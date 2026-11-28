@@ -1,5 +1,6 @@
 package com.leyu.melora.playback.sdk
 
+import com.leyu.melora.playback.IsolatedSettingsRule
 import com.leyu.melora.releaseAudioCacheFixture
 import android.content.Context
 import android.content.ContextWrapper
@@ -43,6 +44,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
+import org.junit.Rule
+import org.junit.rules.TestRule
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -50,6 +53,8 @@ import org.junit.runner.RunWith
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @RunWith(AndroidJUnit4::class)
 class PlaybackResolutionInstrumentedTest {
+    @get:Rule val isolatedSettings: TestRule = IsolatedSettingsRule()
+
     private val context = FixtureContext(InstrumentationRegistry.getInstrumentation().targetContext)
     private lateinit var media: ResolutionMediaServer
     private val store get() = LxScriptStore(context)

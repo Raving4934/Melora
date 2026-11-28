@@ -9,7 +9,6 @@ import com.leyu.melora.startup.StartupPage
 import com.leyu.melora.startup.resolveStartupTab
 import java.util.UUID
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
@@ -17,41 +16,21 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Before
+import org.junit.Rule
+import org.junit.rules.TestRule
 import org.junit.Test
 import org.junit.runner.RunWith
 
 /** 真实持久化验证只使用测试专属 prefs，不覆盖应用或用户的设置文件。 */
 @RunWith(AndroidJUnit4::class)
 class StartupSettingsInstrumentedTest {
-    private val prefsField = MeloraSettings.javaClass.getDeclaredField("prefs").apply { isAccessible = true }
-    private val initializedField = MeloraSettings.javaClass.getDeclaredField("initialized").apply { isAccessible = true }
-    private lateinit var context: StartupContext
-    private var previousPrefs: Any? = null
-    private var previousInitialized = false
-    private lateinit var previousStates: List<Pair<MutableStateFlow<Any>, Any>>
+    @get:Rule val isolatedSettings: TestRule = IsolatedSettingsRule()
 
-    @Before
-    @Suppress("UNCHECKED_CAST")
-    fun setUp() {
-        context = StartupContext(InstrumentationRegistry.getInstrumentation().targetContext)
-        previousPrefs = prefsField.get(null)
-        previousInitialized = initializedField.getBoolean(null)
-        previousStates = MeloraSettings.javaClass.declaredFields
-            .filter { it.type == MutableStateFlow::class.java }
-            .map { field ->
-                val state = field.apply { isAccessible = true }.get(null) as MutableStateFlow<Any>
-                state to state.value
-            }
-        prefsField.set(null, context.settingsPrefs)
-        initializedField.setBoolean(null, false)
-    }
+    private val initializedField = MeloraSettings.javaClass.getDeclaredField("initialized").apply { isAccessible = true }
+    private val context = StartupContext(InstrumentationRegistry.getInstrumentation().targetContext)
 
     @After
     fun tearDown() {
-        prefsField.set(null, previousPrefs)
-        initializedField.setBoolean(null, previousInitialized)
-        previousStates.forEach { (state, value) -> state.value = value }
         context.cleanup()
     }
 

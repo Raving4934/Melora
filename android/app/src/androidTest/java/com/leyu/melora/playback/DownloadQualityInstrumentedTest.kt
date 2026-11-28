@@ -27,6 +27,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Before
+import org.junit.Rule
+import org.junit.rules.TestRule
 import org.junit.Test
 import org.junit.Assert.*
 import org.junit.runner.RunWith
@@ -36,6 +38,8 @@ import org.junit.runner.RunWith
 @SdkSuppress(minSdkVersion = 29)
 @RunWith(AndroidJUnit4::class)
 class DownloadQualityInstrumentedTest {
+    @get:Rule val isolatedSettings: TestRule = IsolatedSettingsRule()
+
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = FixtureContext(instrumentation.targetContext)
     private val tree get() = DocumentsContract.buildTreeDocumentUri("${instrumentation.context.packageName}.download-fixture", "root")

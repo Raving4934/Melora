@@ -39,6 +39,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
+import org.junit.Rule
+import org.junit.rules.TestRule
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -47,6 +49,8 @@ import org.junit.runner.RunWith
 @SdkSuppress(minSdkVersion = 29)
 @RunWith(AndroidJUnit4::class)
 class DownloadTransferInstrumentedTest {
+    @get:Rule val isolatedSettings: TestRule = IsolatedSettingsRule()
+
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = TransferFixtureContext(instrumentation.targetContext)
     private val scriptStore by lazy { LxScriptStore(context) }
