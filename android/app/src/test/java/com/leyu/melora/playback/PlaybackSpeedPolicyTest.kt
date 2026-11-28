@@ -6,16 +6,19 @@ import org.junit.Test
 class PlaybackSpeedPolicyTest {
     @Test
     fun supportedSpeedsAlwaysKeepOriginalPitch() {
-        listOf(0.75f, 1f, 1.25f, 1.5f, 2f).forEach { speed ->
-            val parameters = PlaybackController.pitchCorrectedPlaybackParameters(speed)
+        (2..12).map { it / 4f }.forEach { speed ->
+            val parameters = pitchCorrectedPlaybackParameters(speed)
             assertEquals(speed, parameters.speed, 0.0001f)
             assertEquals(1f, parameters.pitch, 0.0001f)
         }
     }
 
     @Test
-    fun speedIsClampedToSafeSonicRange() {
-        assertEquals(0.5f, PlaybackController.pitchCorrectedPlaybackParameters(0.1f).speed, 0.0001f)
-        assertEquals(2f, PlaybackController.pitchCorrectedPlaybackParameters(3f).speed, 0.0001f)
+    fun speedIsClampedToTheSupportedRange() {
+        assertEquals(0.5f, pitchCorrectedPlaybackParameters(0.1f).speed, 0.0001f)
+        assertEquals(3f, pitchCorrectedPlaybackParameters(5f).speed, 0.0001f)
+        assertEquals(1f, normalizePlaybackSpeed(Float.NaN), 0f)
+        assertEquals(1f, normalizePlaybackSpeed(Float.POSITIVE_INFINITY), 0f)
+        assertEquals(1.2f, normalizePlaybackSpeed(1.2f), 0f)
     }
 }

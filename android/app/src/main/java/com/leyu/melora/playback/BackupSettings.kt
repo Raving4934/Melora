@@ -60,6 +60,8 @@ internal object BackupSettings {
         field("miniLyricsEnabled", MeloraSettings.KEY_MINI_LYRICS_ENABLED, MeloraSettings.miniLyricsEnabled, ::backupBoolean),
         field("playerCoverStyle", MeloraSettings.KEY_PLAYER_COVER_STYLE, MeloraSettings.playerCoverStyle, { PlayerCoverStyle.restore(it as? String, MeloraSettings.playerCoverStyle.value) }, PlayerCoverStyle::storageValue),
         field("musicPlayMode", MeloraSettings.KEY_MUSIC_PLAY_MODE, MeloraSettings.musicPlayMode, { PlayMode.restore(it as? String, MeloraSettings.musicPlayMode.value) }, PlayMode::storageValue),
+        field("musicPlaybackSpeed", MeloraSettings.KEY_MUSIC_PLAYBACK_SPEED, MeloraSettings.musicPlaybackSpeed, ::backupPlaybackSpeed),
+        field("bookPlaybackSpeed", MeloraSettings.KEY_BOOK_PLAYBACK_SPEED, MeloraSettings.bookPlaybackSpeed, ::backupPlaybackSpeed),
         field("playerLyrics", MeloraSettings.KEY_PLAYER_LYRICS, MeloraSettings.playerLyrics,
             { LyricsUiConfig.fromJson(it as? JSONObject ?: error("全屏歌词设置无效")) }, LyricsUiConfig::toJson),
         field("notificationCover", MeloraSettings.KEY_NOTIFICATION_COVER, MeloraSettings.showNotificationCover, ::backupBoolean),
@@ -164,15 +166,24 @@ internal fun backupBoolean(value: Any): Boolean = when (value) {
 private fun backupString(value: Any): String = (value as? String)?.also {
     require(it.length <= 16_384) { "备份设置文字过长" }
 } ?: error("备份文字字段无效")
+private fun backupPlaybackSpeed(value: Any): Float =
+    finiteBackupNumber("播放倍速", value).coerceIn(MIN_PLAYBACK_SPEED.toDouble(), MAX_PLAYBACK_SPEED.toDouble()).toFloat()
+
 internal fun backupFolders(value: Any): List<String> {
     require(value is JSONArray && value.length() <= 256) { "本地目录列表无效或过大" }
     return List(value.length()) { backupString(value.get(it)).also { path ->
         require(path.isNotBlank()) { "本地目录不能为空" }
     } }.distinct()
 }
-private fun backupNumber(name: String, value: Any): Number {
+private fun finiteBackupNumber(name: String, value: Any): Double {
     val number = (value as? Number)?.toDouble() ?: (value as? String)?.toDoubleOrNull()
         ?: error("$name 数值无效")
+    require(number.isFinite()) { "$name 数值超出范围" }
+    return number
+}
+
+private fun backupNumber(name: String, value: Any): Number {
+    val number = finiteBackupNumber(name, value)
     val range = when (name) {
         "lastTab", "startupTab" -> 0.0..7.0
         "playlistSort" -> 0.0..1.0
@@ -185,7 +196,7 @@ private fun backupNumber(name: String, value: Any): Number {
         "lyricColorIndex" -> 0.0..32.0
         else -> error("未知数值设置$name")
     }
-    require(number.isFinite() && number in range) { "$name 数值超出范围" }
+    require(number in range) { "$name 数值超出范围" }
     if (name !in setOf("lyricFontSize", "lyricMaxLines", "lyricAlpha")) {
         require(number == number.toInt().toDouble()) { "$name 必须为整数" }
     }

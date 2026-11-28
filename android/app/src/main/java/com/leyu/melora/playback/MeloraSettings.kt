@@ -107,6 +107,8 @@ object MeloraSettings {
     val miniLyricsEnabled = MutableStateFlow(true)
     val playerCoverStyle = MutableStateFlow(PlayerCoverStyle.Default)
     internal val musicPlayMode = MutableStateFlow(PlayMode.List)
+    internal val musicPlaybackSpeed = MutableStateFlow(1f)
+    internal val bookPlaybackSpeed = MutableStateFlow(1f)
     val playerLyrics = MutableStateFlow(LyricsUiConfig())
     // 音效预设ID由AudioEffects唯一目录校验，实际应用结果由播放服务发布。
     val audioEffectPreset = MutableStateFlow("off")
@@ -189,6 +191,8 @@ object MeloraSettings {
             prefs.getString(KEY_PLAYER_COVER_STYLE, null),
         )
         musicPlayMode.value = PlayMode.restore(prefs.getString(KEY_MUSIC_PLAY_MODE, null))
+        musicPlaybackSpeed.value = normalizePlaybackSpeed(prefs.getFloat(KEY_MUSIC_PLAYBACK_SPEED, 1f))
+        bookPlaybackSpeed.value = normalizePlaybackSpeed(prefs.getFloat(KEY_BOOK_PLAYBACK_SPEED, 1f))
         playerLyrics.value = runCatching {
             LyricsUiConfig.fromJson(org.json.JSONObject(prefs.getString(KEY_PLAYER_LYRICS, null) ?: "{}"))
         }.getOrDefault(LyricsUiConfig())
@@ -282,6 +286,13 @@ object MeloraSettings {
     fun updateMiniLyricsEnabled(value: Boolean) = update { miniLyricsEnabled.value = value; persist { putBoolean(KEY_MINI_LYRICS_ENABLED, value) } }
     fun updatePlayerCoverStyle(value: PlayerCoverStyle) = update { playerCoverStyle.value = value; persist { putString(KEY_PLAYER_COVER_STYLE, value.storageValue) } }
     internal fun updateMusicPlayMode(value: PlayMode) = update { musicPlayMode.value = value; persist { putString(KEY_MUSIC_PLAY_MODE, value.storageValue) } }
+    internal fun updatePlaybackSpeed(isBook: Boolean, speed: Float) = update {
+        val state = if (isBook) bookPlaybackSpeed else musicPlaybackSpeed
+        val key = if (isBook) KEY_BOOK_PLAYBACK_SPEED else KEY_MUSIC_PLAYBACK_SPEED
+        val normalized = normalizePlaybackSpeed(speed)
+        state.value = normalized
+        persist { putFloat(key, normalized) }
+    }
     fun toggleAudioEffectPreset(value: String) = update {
         // 读取即时值而不是UI捕获的快照，连续两次点击也能正确开/关。
         updateAudioEffectPreset(if (audioEffectPreset.value == value) AudioEffects.OFF else value)
@@ -420,6 +431,8 @@ object MeloraSettings {
     internal const val KEY_MINI_LYRICS_ENABLED = "player.miniLyricsEnabled"
     internal const val KEY_PLAYER_COVER_STYLE = "player.coverStyle"
     internal const val KEY_MUSIC_PLAY_MODE = "playback.musicPlayMode"
+    internal const val KEY_MUSIC_PLAYBACK_SPEED = "playback.musicSpeed"
+    internal const val KEY_BOOK_PLAYBACK_SPEED = "playback.bookSpeed"
     internal const val KEY_AUDIO_EFFECT = "playback.audioEffect"
     internal const val KEY_NOTIFICATION_COVER = "playback.notificationCover"
     private const val KEY_QUALITY = "playback.quality"

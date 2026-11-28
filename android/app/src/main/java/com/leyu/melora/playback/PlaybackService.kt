@@ -10,7 +10,9 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -101,6 +103,7 @@ class PlaybackService : MediaSessionService() {
             }
         }
         player.followAudioFocusSettings(serviceScope)
+        player.followPlaybackSpeedSettings(serviceScope)
         PlaybackController.sleepTimer.attach(player)
         player.applyPlayMode(MeloraSettings.musicPlayMode.value)
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
@@ -350,6 +353,39 @@ internal class PlaybackSessionCallback(
         val QueueNext = SessionCommand("com.leyu.melora.action.QUEUE_NEXT", Bundle.EMPTY)
         const val TRACK_UID = "uid"
         const val MESSAGE = "message"
+    }
+}
+
+/** 切歌和自动接集时，根据实际播放条目选择倍速。 */
+internal fun Player.followPlaybackSpeedSettings(scope: CoroutineScope) = scope.launch(Dispatchers.Main.immediate) {
+    fun isBook() = OnlineSong.from(currentMediaItem?.mediaId?.let(TrackRegistry::get)?.raw)?.isBookChapter == true
+    fun savedSpeed(book: Boolean) =
+        if (book) MeloraSettings.bookPlaybackSpeed.value else MeloraSettings.musicPlaybackSpeed.value
+
+    fun applySavedSpeed() {
+        val desired = pitchCorrectedPlaybackParameters(savedSpeed(isBook()))
+        if (playbackParameters != desired) playbackParameters = desired
+    }
+
+    val listener = object : Player.Listener {
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = applySavedSpeed()
+
+        override fun onPlaybackParametersChanged(parameters: PlaybackParameters) {
+            if (parameters != playbackParameters) return
+            val book = isBook()
+            val speed = normalizePlaybackSpeed(parameters.speed)
+            if (speed != savedSpeed(book)) MeloraSettings.updatePlaybackSpeed(book, speed)
+            if (parameters.pitch != 1f || parameters.speed != speed) applySavedSpeed()
+        }
+    }
+    addListener(listener)
+    try {
+        applySavedSpeed()
+        // 整包备份可以在播放中恢复，服务应重新读取当前曲目所属的倍速。
+        combine(MeloraSettings.musicPlaybackSpeed, MeloraSettings.bookPlaybackSpeed) { _, _ -> Unit }
+            .collect { applySavedSpeed() }
+    } finally {
+        removeListener(listener)
     }
 }
 

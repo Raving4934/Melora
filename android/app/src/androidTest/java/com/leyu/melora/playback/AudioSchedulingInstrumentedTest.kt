@@ -93,7 +93,7 @@ class AudioSchedulingInstrumentedTest {
         await(fixture, "后向seek后播放头真正推进") {
             fixture.player.isPlaying && fixture.player.currentPosition > backward.positionMs + 100L && concertApplied(fixture)
         }
-        for (speed in listOf(1.5f, 0.75f, 1f)) {
+        for (speed in listOf(1.5f, 3f, 0.75f, 1f)) {
             val reportsBeforeChange = fixture.effects.size
             onMain { fixture.player.setPlaybackSpeed(speed) }
             // 参数回调先于Sonic重配；旧Applied不能证明这次flush已结束，必须等本轮的新回报。

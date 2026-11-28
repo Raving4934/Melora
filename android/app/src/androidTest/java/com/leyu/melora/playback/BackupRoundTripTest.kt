@@ -160,6 +160,61 @@ class BackupRoundTripTest {
     }
 
     @Test
+    fun playbackSpeedsPersistIndependentlyAndSurviveOlderBackups() = runBlocking<Unit> {
+        assertEquals(1f, MeloraSettings.musicPlaybackSpeed.value, 0f)
+        assertEquals(1f, MeloraSettings.bookPlaybackSpeed.value, 0f)
+
+        MeloraSettings.updatePlaybackSpeed(isBook = false, speed = 1.2f)
+        MeloraSettings.updatePlaybackSpeed(isBook = true, speed = 2.25f)
+        val backup = BackupManager.snapshot(context)
+
+        MeloraSettings.updatePlaybackSpeed(isBook = false, speed = 2f)
+        MeloraSettings.updatePlaybackSpeed(isBook = true, speed = 0.75f)
+        BackupManager.restoreText(context, """{"settings":{"showExitButton":false}}""")
+        assertEquals(2f, MeloraSettings.musicPlaybackSpeed.value, 0f)
+        assertEquals(0.75f, MeloraSettings.bookPlaybackSpeed.value, 0f)
+
+        BackupManager.restoreText(context, backup.text)
+        MeloraSettings.musicPlaybackSpeed.value = 1f
+        MeloraSettings.bookPlaybackSpeed.value = 1f
+        MeloraSettings.reloadAfterRestore()
+        assertEquals(1.2f, MeloraSettings.musicPlaybackSpeed.value, 0f)
+        assertEquals(2.25f, MeloraSettings.bookPlaybackSpeed.value, 0f)
+    }
+
+    @Test
+    fun nonFinitePlaybackSpeedRejectsTheWholeBackupWithoutOverwritingSettings() = runBlocking<Unit> {
+        MeloraSettings.updatePlaybackSpeed(isBook = false, speed = 1.25f)
+        MeloraSettings.updatePlaybackSpeed(isBook = true, speed = 2.25f)
+        val originalShowExit = MeloraSettings.showExitButton.value
+        val prefs = context.getSharedPreferences(MeloraSettings.PREFS, Context.MODE_PRIVATE)
+        val original = prefs.all
+
+        for ((field, value) in listOf(
+            "musicPlaybackSpeed" to "NaN",
+            "bookPlaybackSpeed" to "Infinity",
+            "bookPlaybackSpeed" to "-Infinity",
+            "musicPlaybackSpeed" to "1e309",
+        )) {
+            val settings = JSONObject().put("showExitButton", !originalShowExit)
+                .put("musicPlaybackSpeed", 0.75).put("bookPlaybackSpeed", 1.5).put(field, value)
+            val result = runCatching { BackupManager.restoreText(context, JSONObject().put("settings", settings).toString()) }
+            assertTrue("非有限倍速应报错：$field=$value", result.exceptionOrNull()?.message.orEmpty().contains("播放倍速"))
+            assertEquals(original, prefs.all)
+            assertEquals(originalShowExit, MeloraSettings.showExitButton.value)
+            assertEquals(1.25f, MeloraSettings.musicPlaybackSpeed.value, 0f)
+            assertEquals(2.25f, MeloraSettings.bookPlaybackSpeed.value, 0f)
+        }
+    }
+
+    @Test
+    fun finiteBackupPlaybackSpeedsClampBeforeConvertingToFloat() = runBlocking<Unit> {
+        BackupManager.restoreText(context, """{"settings":{"musicPlaybackSpeed":-1e100,"bookPlaybackSpeed":"1e100"}}""")
+        assertEquals(0.5f, MeloraSettings.musicPlaybackSpeed.value, 0f)
+        assertEquals(3f, MeloraSettings.bookPlaybackSpeed.value, 0f)
+    }
+
+    @Test
     fun corruptedDeviceIdKeepsTheOriginalReplicaIdentity() {
         val directory = context.noBackupFilesDir
         val id = java.util.UUID.randomUUID().toString()

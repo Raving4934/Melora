@@ -10,6 +10,7 @@ import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
@@ -45,6 +46,7 @@ class PlaybackExitInstrumentedTest {
 
     @Before fun setUp() {
         check(context.packageName.endsWith(".debug")) { "Service tests require an isolated debug package" }
+        MeloraSettings.init(context)
         UserLibrary.init(context)
         librarySnapshot = UserLibrary.exportSnapshot()
         main {
@@ -193,6 +195,106 @@ class PlaybackExitInstrumentedTest {
             repeat(3) { PlaybackController.init(context) }
             assertSame("回到前台不能重置仍然连接的播放器", connected, controller())
             assertEquals(12_000L, controller().currentPosition)
+        }
+    }
+
+    @Test fun musicAndBookKeepTheirOwnSpeedsAcrossChapterAdvanceAndServiceRecreation() {
+        val musicSpeed = 0.75f
+        val bookSpeed = 1.75f
+        val settings = context.getSharedPreferences(MeloraSettings.PREFS, Context.MODE_PRIVATE)
+        val musicKey = MeloraSettings.KEY_MUSIC_PLAYBACK_SPEED
+        val bookKey = MeloraSettings.KEY_BOOK_PLAYBACK_SPEED
+        val missingKeys = listOf(musicKey, bookKey).filterNot(settings::contains)
+        val previousMusic = MeloraSettings.musicPlaybackSpeed.value
+        val previousBook = MeloraSettings.bookPlaybackSpeed.value
+        val autoClear = MeloraSettings.autoClearPlayed.value
+        val audioUri = Uri.fromFile(audio)
+        val chapters = (1..2).map { number ->
+            val id = "exit_speed_chapter_$number"
+            val name = "测试章节 $number"
+            UiTrack("local_$id", name, "Fixture", "Fixture", "local", raw = JSONObject()
+                .put("source", "local").put("songmid", id).put("name", name)
+                .put("localUri", audioUri.toString()).put("interval", 60).put("isBookChapter", true))
+        }
+        val musicUid = "local_exit_selected"
+        val first = chapters.first().uid
+        val second = chapters.last().uid
+
+        fun atSpeed(uid: String, speed: Float): Boolean {
+            val player = controllerOrNull() ?: return false
+            return player.currentMediaItem?.mediaId == uid && player.playbackParameters == PlaybackParameters(speed, 1f)
+        }
+
+        try {
+            main {
+                MeloraSettings.updatePlaybackSpeed(false, 1f)
+                MeloraSettings.updatePlaybackSpeed(true, 1f)
+                MeloraSettings.autoClearPlayed.value = false
+                TrackRegistry.registerAll(chapters)
+                val player = controller()
+                player.volume = 0f
+                player.repeatMode = Player.REPEAT_MODE_OFF
+                player.shuffleModeEnabled = false
+                val music = requireNotNull(player.currentMediaItem)
+                player.setMediaItems(listOf(music) + chapters.map {
+                    MediaItem.Builder().setMediaId(it.uid).setUri(audioUri).build()
+                }, 0, 0L)
+                player.prepare()
+            }
+            await { atSpeed(musicUid, 1f) && controller().playbackState == Player.STATE_READY }
+            main { PlaybackController.setSpeed(musicSpeed) }
+            await { atSpeed(musicUid, musicSpeed) && MeloraSettings.musicPlaybackSpeed.value == musicSpeed }
+
+            main { controller().seekTo(1, 0L) }
+            await { atSpeed(first, 1f) && controller().playbackState == Player.STATE_READY }
+            // 覆盖系统 MediaController 调速，确认持久化来自真实播放器回调。
+            main { controller().setPlaybackSpeed(bookSpeed) }
+            await { atSpeed(first, bookSpeed) && MeloraSettings.bookPlaybackSpeed.value == bookSpeed }
+            assertEquals(musicSpeed, settings.getFloat(musicKey, -1f), 0f)
+            assertEquals(bookSpeed, settings.getFloat(bookKey, -1f), 0f)
+            main {
+                controller().setPlaybackParameters(PlaybackParameters(bookSpeed, 0.8f))
+                assertEquals(0.8f, controller().playbackParameters.pitch, 0f)
+            }
+            await { atSpeed(first, bookSpeed) }
+
+            main {
+                controller().seekTo(59_600L)
+                controller().play()
+            }
+            await { atSpeed(second, bookSpeed) && controller().isPlaying }
+            main {
+                controller().pause()
+                controller().seekTo(0, 0L)
+            }
+            await { atSpeed(musicUid, musicSpeed) }
+            main { controller().seekTo(2, 10_000L) }
+            await { atSpeed(second, bookSpeed) && !controller().playWhenReady }
+
+            exitFromNotification()
+            main {
+                // 清掉测试章节的内存分类，重建时必须从持久化队列重新读取 isBookChapter。
+                TrackRegistry.register(chapters.last().copy(raw = null))
+                PlaybackController.init(context)
+            }
+            await { PlaybackService.isRunning && atSpeed(second, bookSpeed) && !controller().playWhenReady }
+            main { controller().seekTo(0, 0L) }
+            await { atSpeed(musicUid, musicSpeed) }
+        } finally {
+            main {
+                PlaybackController.clearQueue()
+                MeloraSettings.updatePlaybackSpeed(false, previousMusic)
+                MeloraSettings.updatePlaybackSpeed(true, previousBook)
+                MeloraSettings.autoClearPlayed.value = autoClear
+            }
+            settings.edit().apply { missingKeys.forEach { remove(it) } }.apply()
+            context.getSharedPreferences(BookListeningProgress.PREFS, Context.MODE_PRIVATE).edit().apply {
+                chapters.forEach {
+                    remove(it.uid)
+                    remove("duration:${it.uid}")
+                    remove("completed:${it.uid}")
+                }
+            }.apply()
         }
     }
 

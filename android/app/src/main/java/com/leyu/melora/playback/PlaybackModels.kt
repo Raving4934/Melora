@@ -2,11 +2,20 @@ package com.leyu.melora.playback
 
 import androidx.media3.common.C
 import androidx.media3.common.Format
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.SourceResolver
 import java.util.Locale
 import org.json.JSONObject
+
+internal const val MIN_PLAYBACK_SPEED = 0.5f
+internal const val MAX_PLAYBACK_SPEED = 3f
+
+internal fun normalizePlaybackSpeed(speed: Float): Float =
+    if (speed.isFinite()) speed.coerceIn(MIN_PLAYBACK_SPEED, MAX_PLAYBACK_SPEED) else 1f
+
+internal fun pitchCorrectedPlaybackParameters(speed: Float) = PlaybackParameters(normalizePlaybackSpeed(speed), 1f)
 
 enum class PlayMode(val storageValue: String, @get:Player.RepeatMode internal val repeat: Int, internal val shuffled: Boolean) {
     List("list", Player.REPEAT_MODE_ALL, false),

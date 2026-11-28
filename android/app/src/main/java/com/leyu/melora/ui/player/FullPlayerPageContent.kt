@@ -24,7 +24,10 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Remove
 import kotlinx.coroutines.delay
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.heightIn
@@ -239,6 +242,8 @@ import com.leyu.melora.playback.LyricLine
 import com.leyu.melora.playback.PlayerCoverStyle
 import com.leyu.melora.playback.AudioEffects
 import com.leyu.melora.playback.canonicalBookId
+import com.leyu.melora.playback.MAX_PLAYBACK_SPEED
+import com.leyu.melora.playback.MIN_PLAYBACK_SPEED
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlayerUiState
@@ -1003,7 +1008,12 @@ internal fun FullPlayerPageContent(
     if (showTimerSettings) {
         TimerSettingsBottomSheet(
             currentSpeed = state.speed,
-            onSpeedChange = { PlaybackController.setSpeed(it) },
+            onSpeedChange = { update ->
+                // 播放器同步发布倍速，连续点击直接读取最新档位。
+                val speed = PlaybackController.state.value.speed
+                val updated = update(speed)
+                updated != speed && PlaybackController.setSpeed(updated)
+            },
             onDismiss = { showTimerSettings = false },
         )
     }
@@ -2503,7 +2513,7 @@ private fun LyricsToolButton(
 @Composable
 private fun TimerSettingsBottomSheet(
     currentSpeed: Float,
-    onSpeedChange: (Float) -> Unit,
+    onSpeedChange: ((Float) -> Float) -> Boolean,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberMeloraBottomSheetState(skipPartiallyExpanded = true)
@@ -2511,8 +2521,6 @@ private fun TimerSettingsBottomSheet(
     var extendToFinishTrack by remember { mutableStateOf(true) }
     val sleepRemaining by PlaybackController.sleepRemaining.collectAsStateWithLifecycle()
     val sleepTimerEnabled = sleepRemaining != null
-
-    val speedOptions = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
 
     val colors = LocalPlayerColors.current
 
@@ -2584,41 +2592,7 @@ private fun TimerSettingsBottomSheet(
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp),
                 ) {
-                    // 1. 播放倍速调节：Melora 统一分段胶囊设计
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text("播放倍速", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.textMain)
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = palette.segmentTrack,
-                        ) {
-                            Row(modifier = Modifier.padding(2.dp), verticalAlignment = Alignment.CenterVertically) {
-                                speedOptions.forEach { speed ->
-                                    val isSelected = Math.abs(currentSpeed - speed) < 0.05f
-                                    Surface(
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = if (isSelected) palette.card else Color.Transparent,
-                                        shadowElevation = if (isSelected) 1.dp else 0.dp,
-                                        modifier = Modifier.clickable(
-                                            indication = null,
-                                            interactionSource = remember { MutableInteractionSource() },
-                                        ) { onSpeedChange(speed) },
-                                    ) {
-                                        Text(
-                                            text = "${speed}x",
-                                            fontSize = 12.sp,
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (isSelected) palette.textMain else palette.textSub,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    PlaybackSpeedRow(currentSpeed, onSpeedChange)
 
                     Spacer(Modifier.height(16.dp))
 
@@ -2713,6 +2687,55 @@ private fun TimerSettingsBottomSheet(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+internal fun PlaybackSpeedRow(
+    currentSpeed: Float,
+    onSpeedChange: ((Float) -> Float) -> Boolean,
+) {
+    val palette = currentMeloraSheetPalette()
+    val haptics = LocalHapticFeedback.current
+    val speedText = remember(currentSpeed) { "%.2f".format(Locale.ROOT, currentSpeed).trimEnd('0').trimEnd('.') + "×" }
+    fun step(delta: Float) {
+        val dispatched = onSpeedChange { latest -> (latest + delta).coerceIn(MIN_PLAYBACK_SPEED, MAX_PLAYBACK_SPEED) }
+        if (dispatched) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "播放倍速",
+            modifier = Modifier.weight(1f),
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            color = palette.textMain,
+        )
+        SpeedStepButton(Icons.Rounded.Remove, "降低 0.25 倍速", currentSpeed > MIN_PLAYBACK_SPEED) { step(-0.25f) }
+        Box(
+            modifier = Modifier.width(54.dp).heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(role = Role.Button, onClickLabel = "恢复 1 倍速") { onSpeedChange { 1f } },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(speedText, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = palette.textMain,
+                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"), maxLines = 1)
+        }
+        SpeedStepButton(Icons.Rounded.Add, "提高 0.25 倍速", currentSpeed < MAX_PLAYBACK_SPEED) { step(0.25f) }
+    }
+}
+
+@Composable
+private fun SpeedStepButton(icon: ImageVector, label: String, enabled: Boolean, onClick: () -> Unit) {
+    val palette = currentMeloraSheetPalette()
+    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(48.dp)) {
+        Box(
+            modifier = Modifier.size(30.dp)
+                .background(palette.textMain.copy(alpha = if (enabled) 0.075f else 0.035f), CircleShape)
+                .then(if (palette.isEInk) Modifier.border(1.dp, palette.textSub, CircleShape) else Modifier),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, label, Modifier.size(18.dp), tint = if (enabled) palette.textMain else palette.textMuted)
         }
     }
 }
