@@ -245,31 +245,7 @@ data class AudioSpecification(
             else -> null
         } else null
 
-    val codecLabel: String? get() = when (normalizedMimeType) {
-        "audio/flac", "audio/x-flac" -> "FLAC"
-        "audio/alac" -> "ALAC"
-        "audio/ape", "audio/x-ape" -> "APE"
-        "audio/raw" -> "PCM"
-        "audio/wav", "audio/x-wav" -> "WAV"
-        in DSD_MIME_TYPES -> "DSD"
-        "audio/mpeg" -> "MP3"
-        "audio/mpeg-l1" -> "MP1"
-        "audio/mpeg-l2" -> "MP2"
-        "audio/mp4a-latm", "audio/aac", "audio/aac-adts" -> "AAC"
-        "audio/opus" -> "Opus"
-        "audio/vorbis" -> "Vorbis"
-        "audio/ac3" -> "AC-3"
-        "audio/eac3", "audio/eac3-joc" -> "E-AC-3"
-        "audio/ac4" -> "AC-4"
-        "audio/vnd.dts" -> "DTS"
-        "audio/vnd.dts.hd" -> "DTS-HD"
-        "audio/true-hd" -> "TrueHD"
-        "audio/iamf" -> "IAMF"
-        "audio/mha1", "audio/mhm1" -> "MPEG-H"
-        "audio/amr-wb" -> "AMR-WB"
-        "audio/3gpp", "audio/amr" -> "AMR"
-        else -> null
-    }
+    val codecLabel: String? get() = codecLabelForMime(mimeType)
 
     internal val displayBitrateKbps: Int? get() =
         bitrate.takeIf { it >= 1_000 }?.let { ((it + 500L) / 1_000).toInt() }
@@ -315,6 +291,32 @@ data class AudioSpecification(
     }
 
     companion object {
+        internal fun codecLabelForMime(mime: String?): String? = when (mime?.trim()?.lowercase(Locale.ROOT)) {
+            "audio/flac", "audio/x-flac" -> "FLAC"
+            "audio/alac" -> "ALAC"
+            "audio/ape", "audio/x-ape" -> "APE"
+            "audio/raw" -> "PCM"
+            "audio/wav", "audio/x-wav" -> "WAV"
+            in DSD_MIME_TYPES -> "DSD"
+            "audio/mpeg" -> "MP3"
+            "audio/mpeg-l1" -> "MP1"
+            "audio/mpeg-l2" -> "MP2"
+            "audio/mp4a-latm", "audio/aac", "audio/aac-adts" -> "AAC"
+            "audio/opus" -> "Opus"
+            "audio/vorbis" -> "Vorbis"
+            "audio/ac3" -> "AC-3"
+            "audio/eac3", "audio/eac3-joc" -> "E-AC-3"
+            "audio/ac4" -> "AC-4"
+            "audio/vnd.dts" -> "DTS"
+            "audio/vnd.dts.hd" -> "DTS-HD"
+            "audio/true-hd" -> "TrueHD"
+            "audio/iamf" -> "IAMF"
+            "audio/mha1", "audio/mhm1" -> "MPEG-H"
+            "audio/amr-wb" -> "AMR-WB"
+            "audio/3gpp", "audio/amr" -> "AMR"
+            else -> null
+        }
+
         /** 将当前选中音轨的Media3格式映射为实测规格；不使用Format.bitrate的峰值优先语义。 */
         @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
         fun fromFormat(format: Format): AudioSpecification {

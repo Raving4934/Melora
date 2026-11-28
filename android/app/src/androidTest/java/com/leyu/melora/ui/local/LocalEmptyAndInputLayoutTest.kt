@@ -1,5 +1,7 @@
 package com.leyu.melora.ui.local
 
+import android.graphics.Bitmap
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,8 +62,10 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.playback.ComponentBlurMode
 import com.leyu.melora.playback.MeloraSettings
+import com.leyu.melora.playback.local.LocalMediaIoCoordinator
 import com.leyu.melora.playback.local.LocalSong
 import com.leyu.melora.playback.local.LocalSongsContent
 import com.leyu.melora.playback.local.LocalSortField
@@ -76,13 +80,21 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.assertTextContains
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -96,6 +108,78 @@ class LocalEmptyAndInputLayoutTest {
     @After fun restore() {
         MeloraSettings.componentBlurMode.value = previousBlur
         MeloraSettings.themeMode.value = previousTheme
+    }
+
+    @Test fun refreshingLocalArtworkKeepsThePaintedCoverUntilTheNewFileIsRead() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val directory = Files.createTempDirectory(context.cacheDir.toPath(), "local-artwork-refresh").toFile()
+        try {
+            val coverFile = File(directory, "cover.png")
+            val bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+            try {
+                bitmap.eraseColor(android.graphics.Color.RED)
+                coverFile.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            } finally {
+                bitmap.recycle()
+            }
+            val audio = File(directory, "song.mp3")
+            val replacement = File(directory, "replacement.mp3")
+            for (file in listOf(audio, replacement)) {
+                InstrumentationRegistry.getInstrumentation().context.assets.open("audio/fixture-128.mp3").use { input ->
+                    file.outputStream().use { input.copyTo(it) }
+                }
+            }
+            val original = LocalSong(
+                id = directory.name, uri = Uri.fromFile(audio).toString(), title = "歌曲",
+                artist = "", album = "", durationMs = 0L, sizeBytes = audio.length(), mimeType = "audio/mpeg",
+                sampleRate = 0, bitrate = 0, modifiedAt = audio.lastModified(), addedAt = audio.lastModified(),
+                folder = directory.absolutePath, coverUri = Uri.fromFile(coverFile).toString(),
+            )
+            val song = mutableStateOf(original)
+            compose.setContent {
+                MeloraTheme {
+                    LocalSongArtwork(song.value, Modifier.requiredSize(48.dp).testTag("refreshing-local-cover"))
+                }
+            }
+            val cover = compose.onNodeWithTag("refreshing-local-cover")
+            fun displaysCover(): Boolean {
+                val pixels = cover.captureToImage().toPixelMap()
+                val center = pixels[pixels.width / 2, pixels.height / 2]
+                return center.red > 0.9f && center.green < 0.1f && center.blue < 0.1f
+            }
+            for (file in listOf(audio, replacement)) {
+                compose.runOnIdle { song.value = original }
+                compose.waitUntil(5_000) { displaysCover() }
+                val media = Uri.fromFile(file)
+                val writing = CountDownLatch(1)
+                val finishWrite = CountDownLatch(1)
+                val writer = launch(Dispatchers.Default) {
+                    LocalMediaIoCoordinator.withWrite(context, media) {
+                        writing.countDown()
+                        check(finishWrite.await(15, TimeUnit.SECONDS))
+                    }
+                }
+                try {
+                    assertTrue(writing.await(5, TimeUnit.SECONDS))
+                    compose.runOnIdle {
+                        song.value = original.copy(
+                            uri = media.toString(), modifiedAt = original.modifiedAt + 1, coverUri = null,
+                        )
+                    }
+                    if (file == audio) {
+                        assertTrue("刷新同一首歌时应保留已显示的封面", displaysCover())
+                    } else {
+                        assertFalse("换成不同文件时应清除旧封面", displaysCover())
+                    }
+                } finally {
+                    finishWrite.countDown()
+                }
+                writer.join()
+                compose.waitUntil(5_000) { !displaysCover() }
+            }
+        } finally {
+            directory.deleteRecursively()
+        }
     }
 
     private data class StripeSample(val mean: Float, val contrast: Float)

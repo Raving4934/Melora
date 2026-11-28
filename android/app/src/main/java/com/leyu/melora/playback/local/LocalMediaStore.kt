@@ -197,6 +197,10 @@ object LocalMediaStore {
         commitLocked(merged, confirmed)
     }
 
+    internal fun refreshScannedSong(expected: LocalSong, scanned: LocalSong) = mutate { songs ->
+        songs.map { if (it.id == expected.id) mergeScannedSong(scanned, expected, it) else it }
+    }
+
     /** 清除缓存目录后同步移除只指向该目录的封面地址，避免持久化失效 file URI。 */
     fun invalidateCachedCovers(directory: File): Boolean {
         val root = directory.absolutePath.trimEnd(File.separatorChar) + File.separator

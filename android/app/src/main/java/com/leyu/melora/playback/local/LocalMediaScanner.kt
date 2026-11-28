@@ -12,6 +12,7 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
+import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.UserLibrary
 import java.util.Locale
@@ -154,9 +155,15 @@ object LocalMediaScanner {
                         scannedById.putIfAbsent(song.id, song)
                     }
                     val deleted = missing.filterNot { it.observationKey() in observed }
+                    val baselineById = baseline.associateBy(LocalSong::id)
+                    val scanned = scannedById.values.map { song ->
+                        readChangedLocalSpecifications(song, baselineById[song.id], Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            LocalTagReader.read(appContext, it.uri)
+                        }
+                    }
                     currentCoroutineContext().ensureActive()
                     // 提交时在 LocalMediaStore 锁内合并 baseline/scanned/current，冲突不重做 IO。
-                    LocalMediaStore.commitScanned(baseline, scannedById.values.toList(), deleted)
+                    LocalMediaStore.commitScanned(baseline, scanned, deleted)
                     com.leyu.melora.playback.PlaybackController.checkLocalQueue(appContext)
                     ScanResult(LocalMediaStore.count, failedSources)
                 }
@@ -236,7 +243,28 @@ object LocalMediaScanner {
         return true
     }
 
-    private suspend fun scanMediaStore(context: Context): SourceIndex {
+    /** 旧标签任务已作废。只重读它指向的媒体行，保留下次播放重新匹配的机会。 */
+    internal suspend fun refreshChangedMediaStoreSong(context: Context, expected: LocalSong): Boolean {
+        val reference = LocalMediaReference(expected.id, expected.uri, expected.folder)
+        if (reference.mediaStoreVolume == null || expected.uri.substringAfterLast('/').toLongOrNull() == null) return false
+        return scanSource {
+            val row = scanMediaStore(context, expected.uri.toUri()).songs.singleOrNull() ?: return@scanSource false
+            val current = row.copy(id = expected.id, uri = expected.uri)
+            if (expected.sameFileVersion(current)) return@scanSource false
+            val previous = LocalMediaStore.find(expected.id)?.takeIf(expected::sameFileVersion)
+            val scanned = readChangedLocalSpecifications(current, previous, Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                LocalTagReader.read(context, it.uri)
+            }
+            currentCoroutineContext().ensureActive()
+            LocalMediaStore.refreshScannedSong(expected, scanned)
+            true
+        } == true
+    }
+
+    private suspend fun scanMediaStore(
+        context: Context,
+        uri: Uri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+    ): SourceIndex {
         val projection = arrayOf(
             MediaStore.Audio.Media._ID,
             MediaStore.Audio.Media.TITLE,
@@ -253,7 +281,7 @@ object LocalMediaScanner {
         )
         val result = mutableListOf<LocalSong>()
         val observed = hashSetOf<String>()
-        val cursor = query(context, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, projection)
+        val cursor = query(context, uri, projection)
         cursor.use {
                 val idIndex = it.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
                 val titleIndex = it.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
@@ -426,6 +454,34 @@ object LocalMediaScanner {
         if (album.isNotBlank() && album == folderName) "" else album
 }
 
+/** 有徽标的既有曲目换了文件版本，先读新规格再发布，未变文件继续由扫描合并复用。 */
+internal suspend fun readChangedLocalSpecifications(
+    scanned: LocalSong,
+    previous: LocalSong?,
+    supportsSampleRate: Boolean,
+    readTag: (LocalSong) -> LocalTagReader.Tag?,
+): LocalSong {
+    currentCoroutineContext().ensureActive()
+    if (previous == null || scanned.sameFileVersion(previous) || previous.qualityBadge == null) return scanned
+    return readLocalSpecifications(scanned, supportsSampleRate, readTag)
+}
+
+private suspend fun readLocalSpecifications(
+    song: LocalSong,
+    supportsSampleRate: Boolean,
+    readTag: (LocalSong) -> LocalTagReader.Tag?,
+): LocalSong {
+    if (song.bitrate > 0 && (!supportsSampleRate || song.sampleRate > 0)) return song
+    val tag = readTag(song)
+    currentCoroutineContext().ensureActive()
+    if (tag == null || tag.sampleRate <= 0 && tag.bitrate <= 0 && tag.bitDepth <= 0) return song
+    return song.copy(
+        sampleRate = tag.sampleRate.takeIf { it > 0 } ?: song.sampleRate,
+        bitrate = tag.bitrate.takeIf { it > 0 } ?: song.bitrate,
+        bitDepth = tag.bitDepth.takeIf { it > 0 } ?: song.bitDepth,
+    )
+}
+
 internal suspend fun enrichLocalSpecifications(
     baseline: List<LocalSong>,
     supportsSampleRate: Boolean,
@@ -437,15 +493,7 @@ internal suspend fun enrichLocalSpecifications(
     try {
         baseline.forEachIndexed { index, song ->
             caller.ensureActive()
-            if (song.bitrate > 0 && (!supportsSampleRate || song.sampleRate > 0)) return@forEachIndexed
-            val tag = readTag(song)
-            caller.ensureActive()
-            if (tag == null || tag.sampleRate <= 0 && tag.bitrate <= 0) return@forEachIndexed
-            val updated = song.copy(
-                sampleRate = tag.sampleRate.takeIf { it > 0 } ?: song.sampleRate,
-                bitrate = tag.bitrate.takeIf { it > 0 } ?: song.bitrate,
-                bitDepth = tag.bitDepth.takeIf { it > 0 } ?: song.bitDepth,
-            )
+            val updated = readLocalSpecifications(song, supportsSampleRate, readTag)
             if (updated != song) {
                 val rows = scanned ?: baseline.toMutableList().also { scanned = it }
                 rows[index] = updated
@@ -462,13 +510,17 @@ internal fun preserveLocalEnrichment(scanned: LocalSong, previous: LocalSong?): 
     if (previous == null || previous.modifiedAt != scanned.modifiedAt || previous.sizeBytes != scanned.sizeBytes) {
         return scanned
     }
+    val sameVersion = scanned.sameFileVersion(previous)
+    val keepDetectedCodec = sameVersion && scanned.mimeType != previous.mimeType &&
+        AudioSpecification.codecLabelForMime(scanned.mimeType) == null && AudioSpecification.codecLabelForMime(previous.mimeType) != null
     return scanned.copy(
         artist = scanned.artist.ifBlank { previous.artist },
         album = scanned.album.ifBlank { previous.album },
+        mimeType = if (keepDetectedCodec) previous.mimeType else scanned.mimeType,
         sampleRate = if (scanned.sampleRate > 0) scanned.sampleRate else previous.sampleRate,
         bitrate = if (scanned.bitrate > 0) scanned.bitrate else previous.bitrate,
         bitDepth = if (scanned.bitDepth > 0) scanned.bitDepth else previous.bitDepth,
-        channelCount = if (scanned.channelCount > 0 || !scanned.sameFileVersion(previous)) {
+        channelCount = if (scanned.channelCount > 0 || !sameVersion) {
             scanned.channelCount
         } else previous.channelCount,
         year = if (scanned.year > 0) scanned.year else previous.year,

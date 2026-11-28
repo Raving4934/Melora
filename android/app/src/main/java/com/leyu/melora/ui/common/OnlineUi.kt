@@ -66,6 +66,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -109,6 +110,7 @@ import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.local.LocalMediaStore
 import com.leyu.melora.playback.local.LocalSong
+import com.leyu.melora.playback.local.LocalTagReader
 import com.leyu.melora.playback.sdk.CoverLoader
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.OnlinePlaylist
@@ -192,6 +194,19 @@ internal fun artworkRetryDelayMs(attempt: Int): Long? = when (attempt) {
 
 internal fun preferredLocalArtwork(indexedCover: String?, playbackCover: String?): String? =
     indexedCover?.takeIf { it.isNotBlank() } ?: playbackCover?.takeIf { it.isNotBlank() }
+
+@Composable
+internal fun rememberLocalSongArtwork(song: LocalSong?, playbackCover: String?): String? {
+    if (song == null) return playbackCover
+    val context = LocalContext.current
+    // 同一首歌复查期间保留已读到的封面；换文件后从新曲目的索引开始。
+    val cover = key(song.id, song.uri) {
+        produceState(song.coverUri, song.coverUri, song.modifiedAt, song.sizeBytes) {
+            value = withContext(Dispatchers.IO) { LocalTagReader.bestCoverUri(context, song) }
+        }.value
+    }
+    return preferredLocalArtwork(cover, playbackCover)
+}
 
 /** 仅订阅当前歌曲的封面状态，避免一张图片回填导致整屏歌曲行重组。 */
 @Composable
@@ -556,17 +571,9 @@ fun SongMoreSheet(
     val playbackCover = currentTrack?.artwork?.takeIf {
         currentTrack?.uid == song.uid || (matchedLocal != null && currentLocalId == matchedLocal.id)
     }
-    var localCover by remember(matchedLocal?.id, matchedLocal?.coverUri, playbackCover) {
-        mutableStateOf(preferredLocalArtwork(matchedLocal?.coverUri, playbackCover))
-    }
-    LaunchedEffect(matchedLocal?.id, matchedLocal?.coverUri, playbackCover) {
-        val target = matchedLocal ?: return@LaunchedEffect
-        localCover = withContext(Dispatchers.IO) {
-            com.leyu.melora.playback.local.LocalTagReader.bestCoverUri(context, target)
-        } ?: playbackCover
-    }
+    val localCover = rememberLocalSongArtwork(matchedLocal, playbackCover)
     val onlineCover = rememberOnlineSongCover(song, enabled = matchedLocal == null)
-    val cover = localCover ?: playbackCover ?: onlineCover
+    val cover = localCover ?: onlineCover
     // 已有低音质本地文件不能挡住升级入口，是否重复由下载器依据真实规格判断。
     val downloadAllowed = allowDownload && (!isBook || (matchedLocal == null && DownloadCenter.saved(song.uid) == null))
     var showPlaylistPicker by remember { mutableStateOf(false) }

@@ -11,6 +11,9 @@ import com.leyu.melora.playback.DownloadMetadataWriter
 import com.leyu.melora.playback.detectAudioExtension
 import com.leyu.melora.playback.inspectDownloadAudio
 import com.leyu.melora.playback.sameDownloadedBytes
+import com.leyu.melora.playback.sdk.OnlineCache
+import com.leyu.melora.playback.sdk.OnlineSong
+import com.leyu.melora.playback.sdk.SourceResolver
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -137,6 +140,92 @@ class LocalTagReaderTest {
                 assertEquals(document.length(), LocalMediaStore.find(local.id)?.sizeBytes)
                 assertEquals(document.lastModified(), LocalMediaStore.find(local.id)?.modifiedAt)
             }
+        }
+    }
+
+    @Test fun automaticWriteFailureLeavesTheNextTrackMessageUntouchedAndManualFailureIsVisible() = runBlocking {
+        withTagWriteFixture { file, song, player ->
+            withProviderSong(file, song, player) { uri, local ->
+                val current = requireNotNull(player.value.current)
+                val next = UiTrack("next-track", "下一首", "另一位歌手", "")
+                val nextMessage = "下一首的提示"
+                suspend fun switchTrackAndDrainWrites() {
+                    player.value = PlayerUiState(current = next, message = nextMessage)
+                    LocalTagFiller.consider(context, next)
+                    awaitTagJobs()
+                    InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                }
+
+                queueAutomaticWrite(local, lyricOnly = true)
+                context.contentResolver.call(uri, "setModified", (local.modifiedAt + 10_000L).toString(), null)
+                switchTrackAndDrainWrites()
+                assertFalse("版本校验失败的请求应退出队列", queuedTagWrites().containsKey(local.id))
+                assertEquals(next, player.value.current)
+                assertEquals(nextMessage, player.value.message)
+
+                player.value = PlayerUiState(current = current)
+                queueLyric(player, local, "明确请求写入的歌词")
+                switchTrackAndDrainWrites()
+                assertFalse(queuedTagWrites().containsKey(local.id))
+                assertEquals(next, player.value.current)
+                assertTrue(player.value.message.orEmpty().contains("歌词写入失败"))
+                assertArrayEquals(file.readBytes(),
+                    requireNotNull(context.contentResolver.openInputStream(uri)).use { it.readBytes() })
+            }
+        }
+    }
+
+    @Test fun automaticWriteStillWarnsIfTheOriginalNeedsRecovery() = runBlocking {
+        withTagWriteFixture { file, song, player ->
+            withProviderSong(file, song, player) { uri, local ->
+                val original = file.readBytes()
+                queueAutomaticWrite(local, lyricOnly = true)
+                // 提供器截断文件后抛错，真实写入会保留原件与待恢复日志。
+                context.contentResolver.call(uri, "failNextWrite", null, null)
+                flushTagWrites(player)
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+
+                val pending = File(filesRoot, "local-tag-writes").listFiles()!!.single { File(it, "pending").isFile }
+                val backup = File(pending, "original")
+                assertArrayEquals(original, backup.readBytes())
+                val warning = player.value.message.orEmpty()
+                assertTrue(warning.contains("原文件恢复失败"))
+                assertTrue(warning.contains(backup.absolutePath))
+
+                LocalTagFiller.recoverInterruptedWrites(context)
+                assertFalse(pending.exists())
+                assertArrayEquals(original,
+                    requireNotNull(context.contentResolver.openInputStream(uri)).use { it.readBytes() })
+            }
+        }
+    }
+
+    @Test fun replayKeepsEmbeddedCoverAndSkipsWritingWhenNoMissingTagCanBeFilled() = runBlocking {
+        for (year in listOf(0, 2001)) withTagWriteFixture { file, song, player ->
+            val original = id3Tag(id3Frame("APIC", apicBody(3, "front", 0xFF336699.toInt())),
+                id3Frame("USLT", usltBody("已有歌词"))) + audioAfterId3(file.readBytes())
+            file.writeBytes(original)
+            assertTrue(file.setLastModified(1_700_000_000_000L))
+            val local = song.copy(year = year, sizeBytes = file.length(), modifiedAt = file.lastModified())
+            LocalMediaStore.replaceAll(listOf(local))
+            val track = UiTrack.fromOnline(local.toOnlineSong())
+            val key = SourceResolver.matchingCacheKey(local.toOnlineSong(), "kw", "local:")
+            OnlineCache.put(key, listOf(OnlineSong(JSONObject(local.toOnlineSong().raw.toString()).put("source", "kw"))))
+            MeloraSettings.localAutoFillInfo.value = true
+            try {
+                repeat(2) {
+                    player.value = PlayerUiState(current = track)
+                    LocalTagFiller.consider(context, track)
+                    awaitTagJobs()
+                    assertFalse("没有可写的新字段", queuedTagWrites().containsKey(song.id))
+                    flushTagWrites(player)
+                }
+                val indexed = requireNotNull(LocalMediaStore.find(song.id))
+                assertFalse(shouldFillLocalInfo(indexed))
+                assertTrue(LocalTagReader.isUsableCoverUri(requireNotNull(indexed.coverUri)))
+                assertEquals(local.modifiedAt, file.lastModified())
+                assertArrayEquals(original, file.readBytes())
+            } finally { OnlineCache.clear(key) }
         }
     }
 
@@ -353,7 +442,7 @@ class LocalTagReaderTest {
             jobs.forEach { it.cancel() }
             withTimeout(5_000) { jobs.forEach { it.join() } }
             // 写入失败或断言提前退出时，不把本例的延迟请求泄漏到下一例。
-            for (name in listOf("pendingWrites", "manualWriteIds", "authorizationDeclined", "writeFailureNotified")) {
+            for (name in listOf("pendingWrites", "manualWriteIds", "authorizationDeclined", "writeFailureNotified", "retryAfter")) {
                 val value = LocalTagFiller.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(LocalTagFiller)
                 when (value) {
                     is MutableMap<*, *> -> value.remove(song.id)
@@ -404,19 +493,21 @@ class LocalTagReaderTest {
         awaitTagJobs()
     }
 
-    @Suppress("UNCHECKED_CAST")
     private fun queueAutomaticWrite(song: LocalSong, lyricOnly: Boolean) {
         // 注入在线匹配后的待写请求，实际提交仍完整经过队列、版本校验和文件写入链路，不访问网络。
         val requestClass = LocalTagFiller.javaClass.declaredClasses.single { it.simpleName == "PendingTagWrite" }
-        val constructor = requestClass.declaredConstructors.single { it.parameterCount == 7 }.apply { isAccessible = true }
-        val request = constructor.newInstance(song, null,
+        val constructor = requestClass.declaredConstructors.single { it.parameterCount == 6 }.apply { isAccessible = true }
+        val request = constructor.newInstance(song,
             LocalInfoGaps(artist = false, album = !lyricOnly, cover = false, lyric = lyricOnly, year = false),
             null, EmbeddedLyrics.fromLines(listOf(LyricLine(0, if (lyricOnly) "新增歌词" else "原有歌词"))), true, false)
-        val pending = LocalTagFiller.javaClass.getDeclaredField("pendingWrites").apply { isAccessible = true }
-            .get(LocalTagFiller) as MutableMap<String, Any>
-        pending[song.id] = request
+        queuedTagWrites()[song.id] = request
         MeloraSettings.localAutoFillInfo.value = true
     }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun queuedTagWrites(): MutableMap<String, Any> =
+        LocalTagFiller.javaClass.getDeclaredField("pendingWrites").apply { isAccessible = true }
+            .get(LocalTagFiller) as MutableMap<String, Any>
 
     private fun prepareInterruptedProviderWrite(uri: android.net.Uri, original: ByteArray): File {
         val directory = Files.createTempDirectory(File(filesRoot, "local-tag-writes").apply { mkdirs() }.toPath(), "fixture-").toFile()

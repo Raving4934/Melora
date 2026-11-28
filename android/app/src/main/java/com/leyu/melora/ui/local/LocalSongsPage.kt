@@ -71,6 +71,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -78,6 +79,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.UiTrack
@@ -88,7 +91,6 @@ import com.leyu.melora.playback.local.LocalSong
 import com.leyu.melora.playback.local.LocalSongsContent
 import com.leyu.melora.playback.local.LocalSortField
 import com.leyu.melora.playback.local.sortLocalSongs
-import com.leyu.melora.playback.local.LocalTagReader
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.ui.common.toUiTracks
 import com.leyu.melora.ui.common.AddToPlaylistSheet
@@ -107,6 +109,7 @@ import com.leyu.melora.ui.common.PullRefreshContainer
 import com.leyu.melora.ui.common.LocalSongListState
 import com.leyu.melora.ui.common.SongPlaybackPrefix
 import com.leyu.melora.ui.common.SongMoreSheet
+import com.leyu.melora.ui.common.rememberLocalSongArtwork
 import com.leyu.melora.ui.common.SongSelectionButton
 import com.leyu.melora.ui.common.SongSelectionState
 import com.leyu.melora.ui.common.TextMain
@@ -696,23 +699,23 @@ internal fun LocalSongArtwork(
     modifier: Modifier,
     playbackCover: String? = null,
 ) {
-    val context = LocalContext.current
-    var cover by remember(song.id, song.coverUri, song.modifiedAt, playbackCover) {
-        mutableStateOf(com.leyu.melora.ui.common.preferredLocalArtwork(song.coverUri, playbackCover))
-    }
-    // 当前曲目先与迷你播放器共用已解析封面；文件封面/本地缓存就绪后再接管。
-    LaunchedEffect(song.id, song.coverUri, song.modifiedAt, playbackCover) {
-        cover = withContext(Dispatchers.IO) { LocalTagReader.bestCoverUri(context, song) } ?: playbackCover
-    }
+    val cover = rememberLocalSongArtwork(song, playbackCover)
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
             .background(MeloraAppearance.softFill),
         contentAlignment = Alignment.Center,
     ) {
-        if (cover != null) {
+        if (cover != null) key(song.id, song.uri) {
+            val context = LocalContext.current
+            var displayed by remember { mutableStateOf<Painter?>(null) }
+            val model = remember(context, cover) {
+                ImageRequest.Builder(context).data(cover).crossfade(false).build()
+            }
             AsyncImage(
-                model = cover,
+                model = model,
+                placeholder = displayed,
+                onSuccess = { displayed = it.painter },
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),

@@ -177,6 +177,61 @@ class LocalMediaScannerInstrumentedTest {
     }
 
     @Test
+    fun changedMediaStoreSongRefreshOnlyReplacesItsRowAndClearsOldFileProperties() = runBlocking {
+        val before = mediaSong(2)
+        val after = mediaSong(3)
+        val old = mediaSong(1).copy(
+            uri = "content://media/external_primary/audio/media/1",
+            modifiedAt = 500L, sizeBytes = 4_000_000L,
+            sampleRate = 96_000, bitrate = 2_000_000, bitDepth = 24, channelCount = 2,
+        )
+        LocalMediaStore.replaceAll(listOf(before, old, after))
+        context.useMediaStore(listOf(1L, 2L, 3L), old.folder)
+
+        LocalMediaScanner.refreshChangedMediaStoreSong(context, old)
+
+        val updated = requireNotNull(LocalMediaStore.find(old.id))
+        assertEquals(setOf(Uri.parse(old.uri)), context.mediaProvider.queriedUris.toSet())
+        assertEquals(old.uri, updated.uri)
+        assertEquals("scanned-1", updated.title)
+        assertEquals(1_000L, updated.modifiedAt)
+        assertEquals(3_000_000L, updated.sizeBytes)
+        assertEquals(0, updated.sampleRate)
+        assertEquals(0, updated.bitrate)
+        assertEquals(-1, updated.bitDepth)
+        assertEquals(-1, updated.channelCount)
+        assertNull(updated.coverUri)
+        assertFalse(updated.infoFilled)
+        val expected = listOf(before, updated, after)
+        assertEquals(expected, LocalMediaStore.songs.value)
+        LocalMediaStore.init(context)
+        assertEquals(expected, LocalMediaStore.songs.value)
+    }
+
+    @Test
+    fun pendingMediaStoreRefreshCannotResurrectDeletedSongOrOverwriteConcurrentVersion() = runBlocking {
+        val before = mediaSong(2)
+        val after = mediaSong(3)
+        val old = mediaSong(1).copy(modifiedAt = 500L)
+        val replacement = old.copy(title = "后来导入", modifiedAt = 2_000L, sizeBytes = 5_000_000L)
+        context.useMediaStore(listOf(1L, 2L, 3L), old.folder)
+
+        for (latest in listOf(null, replacement)) {
+            LocalMediaStore.replaceAll(listOf(before, old, after))
+            val expected = listOfNotNull(before, latest, after)
+            context.mediaProvider.queriedUris.clear()
+            context.mediaProvider.onQuery = Runnable { LocalMediaStore.replaceAll(expected) }
+
+            LocalMediaScanner.refreshChangedMediaStoreSong(context, old)
+
+            assertEquals(listOf(Uri.parse(old.uri)), context.mediaProvider.queriedUris)
+            assertEquals(expected, LocalMediaStore.songs.value)
+            LocalMediaStore.init(context)
+            assertEquals(expected, LocalMediaStore.songs.value)
+        }
+    }
+
+    @Test
     fun restrictedMediaStoreRetainsLegacyReferencesWhileAuthorizedDocumentsUpdate() = runBlocking {
         val indexedMedia = mediaSong(1)
         val hiddenMedia = mediaSong(2)

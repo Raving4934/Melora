@@ -234,6 +234,38 @@ class LocalMediaTest {
     }
 
     @Test
+    fun scanningReadsNewSpecificationsOnlyForChangedSongsWithAnExistingBadge() = runBlocking {
+        val played = localSong(id = "changed", mimeType = "audio/flac", sampleRate = 96_000, bitDepth = 24,
+            coverUri = "file:///old.jpg", infoFilled = true).copy(channelCount = 6)
+        val unchanged = played.copy(id = "unchanged")
+        val unmeasured = localSong(id = "unmeasured", sampleRate = 0, bitrate = 0)
+        val baseline = listOf(played, unchanged, unmeasured)
+        LocalMediaStore.replaceAll(baseline)
+        val discovered = baseline.map {
+            it.copy(
+                modifiedAt = it.modifiedAt + if (it.id == unchanged.id) 0L else 1L,
+                sampleRate = 0, bitrate = 0, bitDepth = -1, channelCount = -1, coverUri = null, infoFilled = false,
+            )
+        } + localSong(id = "new", sampleRate = 0, bitrate = 0)
+        val reads = mutableListOf<LocalSong>()
+        val scanned = discovered.map { candidate ->
+            readChangedLocalSpecifications(candidate, baseline.find { it.id == candidate.id }, supportsSampleRate = true) {
+                reads += it
+                assertEquals(played, LocalMediaStore.find(played.id))
+                LocalTagReader.Tag("", "", "", 0L, sampleRate = 44_100, bitrate = 850_000, year = 0, bitDepth = 16)
+            }
+        }
+        LocalMediaStore.commitScanned(baseline, scanned)
+
+        val replacement = requireNotNull(LocalMediaStore.find(played.id))
+        assertEquals(listOf(discovered.first()), reads)
+        assertEquals(discovered.first().copy(sampleRate = 44_100, bitrate = 850_000, bitDepth = 16), replacement)
+        assertEquals("LOSSLESS", replacement.qualityBadge?.label)
+        assertEquals(unchanged, LocalMediaStore.find(unchanged.id))
+        assertEquals(discovered[2], LocalMediaStore.find(unmeasured.id))
+    }
+
+    @Test
     fun partialScanKeepsFailedSourceAndReplacesSuccessfulSource() {
         val failedSourceSong = localSong(
             id = "failed-source",
@@ -363,6 +395,17 @@ class LocalMediaTest {
         val merged = LocalMediaStore.find("preserve-measured")!!
         assertEquals("file:///measured-cover.jpg", merged.coverUri)
         assertEquals(24, merged.bitDepth)
+    }
+
+    @Test
+    fun scanOnlyKeepsMeasuredCodecOverGenericMimeForTheSameFile() {
+        val played = localSong(mimeType = "audio/alac", bitDepth = 24)
+        val scanned = played.copy(mimeType = "audio/mp4", sampleRate = 0, bitrate = 0, bitDepth = -1)
+        assertEquals(played, preserveLocalEnrichment(scanned, played))
+        val explicitCodec = scanned.copy(mimeType = "audio/mp4a-latm")
+        assertEquals(explicitCodec.mimeType, preserveLocalEnrichment(explicitCodec, played).mimeType)
+        val replacement = scanned.copy(modifiedAt = played.modifiedAt + 1)
+        assertEquals(replacement, preserveLocalEnrichment(replacement, played))
     }
 
     @Test
