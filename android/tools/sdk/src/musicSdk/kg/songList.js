@@ -68,14 +68,11 @@ export default {
   ],
   cache: new Map(),
   filterSpecialDetail(rawList) {
-    const ids = new Set()
     const qualityNames = { 2: '128k', 4: '320k', 5: 'flac', 6: 'flac24bit' }
     return rawList.flatMap(item => {
       if (!item) return []
       const songmid = String(item.audio_id ?? '')
-      const uniqueId = songmid || item.hash
-      if (!uniqueId || ids.has(uniqueId)) return []
-      ids.add(uniqueId)
+      if (!songmid && !item.hash) return []
 
       const types = []
       const _types = {}
@@ -471,47 +468,56 @@ export default {
     }
   },
   async getUserListDetail2(global_collection_id, page = 1) {
-    let id = global_collection_id
-    if (id.length > 1000) throw new Error('get list error')
-    const params = 'appid=1058&specialid=0&global_specialid=' + id + '&format=jsonp&srcappid=2919&clientver=20000&clienttime=1586163242519&mid=1586163242519&uuid=1586163242519&dfid=-'
-    let info = await this.createHttp(`https://mobiles.kugou.com/api/v5/special/info_v2?${params}&signature=${signatureParams(params, 'web')}`, {
-      headers: {
-        mid: '1586163242519',
-        Referer: 'https://m3ws.kugou.com/share/index.php',
-        'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 11_0 like Mac OS X) AppleWebKit/604.1.38 (KHTML, like Gecko) Version/11.0 Mobile/15A372 Safari/604.1',
-        dfid: '-',
-        clienttime: '1586163242519',
-      },
-    })
+    const id = String(global_collection_id || '')
+    if (!id || id.length > 1000) throw new Error('get list error')
     const limit = 300
-    const pageParams = 'appid=1058&global_specialid=' + id + '&specialid=0&plat=0&version=8000&page=' + page + '&pagesize=' + limit + '&srcappid=2919&clientver=20000&clienttime=1586163263991&mid=1586163263991&uuid=1586163263991&dfid=-'
-    const response = await this.createHttp(`https://mobiles.kugou.com/api/v5/special/song_v2?${pageParams}&signature=${signatureParams(pageParams, 'web')}`, {
-      headers: {
-        mid: '1586163263991',
-        Referer: 'https://m3ws.kugou.com/share/index.php',
-        'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 11_0 like Mac OS X) AppleWebKit/604.1.38 (KHTML, like Gecko) Version/11.0 Mobile/15A372 Safari/604.1',
-        dfid: '-',
-        clienttime: '1586163263991',
+    const beginIdx = Math.max(0, (page - 1) * limit)
+    const params = [
+      `global_collection_id=${id}`,
+      `begin_idx=${beginIdx}`,
+      `pagesize=${limit}`,
+      'appid=1005',
+      'clientver=11239',
+      'mid=0',
+      'dfid=-',
+      `clienttime=${Math.floor(Date.now() / 1000)}`,
+      'area_code=1',
+      'type=0',
+      'module=CloudMusic',
+      'userid=0',
+    ].join('&')
+    const data = await this.createHttp(
+      `https://gateway.kugou.com/pubsongs/v2/get_other_list_file_nofilt?${params}&signature=${signatureParams(params)}`,
+      {
+        headers: {
+          'User-Agent': 'Android9-AndroidPhone-11239-18-0-playlist-wifi',
+        },
       },
-    })
-    const songInfo = response.info || []
-    const list = await this.getMusicInfos(songInfo)
-    const total = Number(info.songcount) || 0
-    // console.log(info, songInfo, list)
+    )
+    const rawList = data?.songs
+    if (!Array.isArray(rawList) || String(data.pagesize) !== String(limit) || String(data.begin_idx) !== String(beginIdx)) {
+      throw new Error('酷狗歌单分页信息不一致')
+    }
+    const listInfo = data?.list_info || {}
+    const total = Number(data?.count ?? listInfo.count) || 0
+    if (rawList.length > limit || (rawList.length < limit && beginIdx + rawList.length < total)) {
+      throw new Error('酷狗歌单分页条目数不一致')
+    }
+    const cover = listInfo.pic || data?.imgurl || null
     return {
-      list,
-      rawCount: songInfo.length,
+      list: this.filterSpecialDetail(rawList),
+      rawCount: rawList.length,
       page,
       limit,
       total,
       allPage: total ? Math.ceil(total / limit) : 0,
       source: 'kg',
       info: {
-        name: info.specialname,
-        img: info.imgurl && info.imgurl.replace('{size}', 240),
-        desc: info.intro,
-        author: info.nickname,
-        play_count: formatPlayCount(info.playcount),
+        name: listInfo.name || data?.specialname || data?.name,
+        img: cover ? cover.replace('{size}', '240').replace(/^http:/, 'https:') : null,
+        desc: listInfo.intro,
+        author: listInfo.list_create_username || listInfo.nickname,
+        play_count: listInfo.heat != null ? formatPlayCount(listInfo.heat) : undefined,
       },
     }
   },

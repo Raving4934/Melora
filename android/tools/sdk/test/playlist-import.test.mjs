@@ -275,21 +275,69 @@ test('Kugou personal collection uses a stable 300-item page size and propagates 
   api.decodeGcid = async () => 'fixture'
   const requested = []
   api.createHttp = async url => {
-    if (url.includes('/info_v2')) return { songcount: 520, specialname: 'fixture' }
-    const params = new URL(url).searchParams
-    const page = Number(params.get('page')); const limit = Number(params.get('pagesize'))
-    requested.push([page, limit])
-    return { info: Array.from({ length: Math.min(limit, 520 - (page - 1) * limit) }, (_, i) => ({ id: (page - 1) * limit + i + 1 })) }
+    const parsed = new URL(url)
+    assert.equal(parsed.pathname, '/pubsongs/v2/get_other_list_file_nofilt')
+    const params = parsed.searchParams
+    assert.equal(params.get('global_collection_id'), 'fixture')
+    assert.ok(params.get('signature'))
+    const beginIdx = Number(params.get('begin_idx'))
+    const limit = Number(params.get('pagesize'))
+    assert.equal(limit, 300)
+    requested.push([beginIdx, limit])
+    const count = Math.min(limit, 520 - beginIdx)
+    const songs = Array.from({ length: count }, (_, i) => {
+      const seq = beginIdx + i + 1
+      if (seq === 520) return { fileid: 999, shield: 1 }
+      return {
+        audio_id: seq === 299 ? 298 : seq,
+        hash: `hash_${seq}`,
+        name: `歌手 ${seq} - 歌曲 ${seq}`,
+        singerinfo: [{ name: `歌手 ${seq}` }],
+        albuminfo: { id: seq + 1000, name: `专辑 ${seq}` },
+        timelen: 185000,
+        cover: 'http://imge.kugou.com/stdmusic/{size}/song.jpg',
+        relate_goods: [{ level: 2, bitrate: 128, hash: `hash_${seq}`, size: 1024 * 1024 }],
+      }
+    })
+    return {
+      count: 520,
+      pagesize: limit,
+      begin_idx: beginIdx,
+      list_info: {
+        name: 'fixture',
+        pic: 'http://c1.kgimg.com/stdmusic/{size}/cover.jpg',
+        list_create_username: 'tester',
+        intro: 'desc',
+        heat: 1200,
+      },
+      songs,
+    }
   }
-  api.getMusicInfos = async list => list
   const first = await api.getListDetail('https://www.kugou.com/songlist/gcid_fixture/', 1)
   const second = await api.getListDetail('https://www.kugou.com/songlist/gcid_fixture/', 2)
-  assert.deepEqual(requested, [[1, 300], [2, 300]])
-  assert.equal(first.list.at(-1).id, 300)
-  assert.equal(second.list[0].id, 301)
-  assert.equal(second.list.at(-1).id, 520)
+  assert.deepEqual(requested, [[0, 300], [300, 300]])
+  assert.equal(first.rawCount, 300)
+  assert.equal(first.list.length, 300)
+  assert.deepEqual(first.list.slice(297, 299).map(song => [song.songmid, song.hash]),
+    [['298', 'hash_298'], ['298', 'hash_299']])
+  assert.equal(first.list.at(-1).songmid, '300')
+  assert.equal(first.info.name, 'fixture')
+  assert.equal(first.info.img, 'https://c1.kgimg.com/stdmusic/240/cover.jpg')
+  assert.equal(first.info.author, 'tester')
+  assert.equal(second.rawCount, 220)
+  assert.equal(second.list.length, 219)
+  assert.equal(second.list[0].songmid, '301')
+  assert.equal(second.list.at(-1).songmid, '519')
   assert.equal(second.total, 520)
   assert.equal(second.allPage, 2)
+})
+
+test('Kugou refuses inconsistent personal collection pages before importing them', async () => {
+  const api = await platform('kg')
+  for (const response of [{ pagesize: 100 }, { begin_idx: 0 }, { begin_idx: undefined }, { count: 601 }]) {
+    api.createHttp = async () => ({ count: 300, begin_idx: 300, pagesize: 300, songs: [], ...response })
+    await assert.rejects(api.getUserListDetail2('fixture', 2), /酷狗歌单分页/)
+  }
 })
 
 test('Kugou legacy shared list does not shrink final page size and overlap earlier items', async () => {
