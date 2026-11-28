@@ -19,6 +19,7 @@ internal class PcmEffectsAudioProcessor(
     @Volatile private var selection = Selection(initialPreset)
     @Volatile private var configured = false
     private var lastReported: AudioEffects.State? = null
+    var retainHistoryOnNextFlush = false
     private var engine: PcmEffectsEngine? = null
     private var inputFrame = FloatArray(0)
     private var outputFrame = FloatArray(0)
@@ -42,6 +43,8 @@ internal class PcmEffectsAudioProcessor(
     }
 
     override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
+        val retainHistory = retainHistoryOnNextFlush
+        retainHistoryOnNextFlush = false
         // Media3 Pipeline在reset时先flush；尚未配置/配置失败时不能用无效格式建立DSP。
         if (inputAudioFormat == AudioProcessor.AudioFormat.NOT_SET || inputAudioFormat != outputAudioFormat) {
             onReset()
@@ -52,7 +55,8 @@ internal class PcmEffectsAudioProcessor(
         val channels = inputAudioFormat.channelCount
         val current = engine
         if (current != null && current.sampleRate == rate && current.channelCount == channels) {
-            current.reset(request.preset)
+            // Sonic 切速仅重配时间拉伸器，同一 PCM 流的滤波器和混响应继续使用已有样本。
+            if (!retainHistory) current.reset(request.preset)
         } else {
             engine = PcmEffectsEngine(rate, channels, request.preset)
             inputFrame = FloatArray(channels)
@@ -97,6 +101,7 @@ internal class PcmEffectsAudioProcessor(
     }
 
     override fun onReset() {
+        retainHistoryOnNextFlush = false
         configured = false
         engine = null
         inputFrame = FloatArray(0)

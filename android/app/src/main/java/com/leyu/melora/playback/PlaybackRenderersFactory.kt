@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlaybackException
@@ -143,22 +144,35 @@ internal class PlaybackRenderersFactory(
                 }
             }
         }
+        val processors = PlaybackAudioProcessorChain(effects)
         val sink = DefaultAudioSink.Builder(context)
             // float直出/offload会跳过软件音效；保留原整数PCM和Sonic倍速路径。
             .setEnableFloatOutput(false)
             .setEnableAudioOutputPlaybackParameters(false)
-            .setAudioProcessors(arrayOf(effects))
+            .setAudioProcessorChain(processors)
             .setAudioOutputProvider(outputs)
             .build()
         return object : ForwardingAudioSink(sink) {
             override fun getAudioCapabilities() = tracks.audioCapabilities
 
+            override fun setPlaybackParameters(playbackParameters: PlaybackParameters) {
+                processors.onSpeedChangeRequested(playbackParameters)
+                super.setPlaybackParameters(playbackParameters)
+            }
+
+            override fun handleDiscontinuity() {
+                processors.onDiscontinuity()
+                super.handleDiscontinuity()
+            }
+
             override fun flush() {
+                processors.onDiscontinuity()
                 outputProbe.reset()
                 super.flush()
             }
 
             override fun reset() {
+                processors.onDiscontinuity()
                 outputProbe.reset()
                 super.reset()
             }
