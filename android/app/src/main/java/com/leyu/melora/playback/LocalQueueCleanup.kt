@@ -38,8 +38,11 @@ internal fun Player.removeDeletedLocalItems(deleted: DeletedLocalFiles, trackFor
 
 /** 服务未连接时也清理落盘窗口；当前项未删除保持原项，删除则选择之后的第一首幸存项。 */
 internal fun pruneSavedLocalQueue(prefs: SharedPreferences, deleted: DeletedLocalFiles): Boolean {
-    val array = runCatching { JSONArray(prefs.getString("queue", null) ?: return false) }.getOrNull() ?: return false
-    val oldIndex = prefs.getInt("index", 0).coerceIn(0, (array.length() - 1).coerceAtLeast(0))
+    val values = prefs.all
+    val json = values["queue"] as? String ?: return false
+    val array = runCatching { JSONArray(json) }.getOrNull() ?: return false
+    val storedIndex = values["index"]
+    val oldIndex = (storedIndex as? Int ?: 0).coerceIn(0, (array.length() - 1).coerceAtLeast(0))
     val kept = (0 until array.length()).filter { index ->
         val item = array.optJSONObject(index) ?: return@filter true
         !deleted.matches(item.optString("source"), item.optString("uid"), item.optJSONObject("raw")?.optString("localUri"))
@@ -50,7 +53,9 @@ internal fun pruneSavedLocalQueue(prefs: SharedPreferences, deleted: DeletedLoca
         if (kept.isEmpty()) clear() else {
             putString("queue", JSONArray().apply { kept.forEach { put(array.get(it)) } }.toString())
             putInt("index", newIndex)
-            if (kept[newIndex] != oldIndex) remove(PlaybackController.KEY_QUEUE_POSITION)
+            if (kept[newIndex] != oldIndex || (storedIndex != null && storedIndex !is Int)) {
+                remove(PlaybackController.KEY_QUEUE_POSITION)
+            }
         }
     }
     return true

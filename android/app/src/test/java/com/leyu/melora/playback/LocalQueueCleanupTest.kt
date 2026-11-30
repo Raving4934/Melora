@@ -101,6 +101,17 @@ class LocalQueueCleanupTest {
         assertEquals(kept.tracks.map(UiTrack::uid), kept.collectionUids)
     }
 
+    @Test fun savedQueueWithInvalidSelectionDropsTheUnownedPositionWhenPruned() {
+        val saved = saved(listOf(local("a"), local("b")), 1)
+        saved.values["index"] = "bad"
+
+        assertTrue(pruneSavedLocalQueue(saved.prefs, DeletedLocalFiles(setOf("b"), emptySet())))
+
+        assertEquals(listOf("local_a"), saved.uids())
+        assertEquals(0, saved.values["index"])
+        assertFalse(saved.values.containsKey("positionMs"))
+    }
+
     @Test fun explicitRestartSurvivesColdSelectionUntilItsTargetIsDeleted() {
         val pending = PendingPlaybackSelection(listOf(local("a"), local("b")), index = 1, startPositionMs = 0L)
         val kept = pending.without(DeletedLocalFiles(setOf("a"), emptySet()))
@@ -171,6 +182,7 @@ class LocalQueueCleanupTest {
             else -> error(method.name)
         } } as SharedPreferences.Editor
         val prefs = Proxy.newProxyInstance(SharedPreferences::class.java.classLoader, arrayOf(SharedPreferences::class.java)) { _, method, args -> when (method.name) {
+            "getAll" -> values.toMap()
             "getString" -> values[args!![0]] ?: args[1]
             "getInt" -> values[args!![0]] ?: args[1]
             "edit" -> editor

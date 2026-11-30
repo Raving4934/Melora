@@ -1276,7 +1276,7 @@ object PlaybackController {
                 (0 until player.mediaItemCount).mapNotNull { TrackRegistry.get(player.getMediaItemAt(it).mediaId) }
             } else {
                 val prefs = context.getSharedPreferences(PREFS_QUEUE, Context.MODE_PRIVATE)
-                val array = runCatching { JSONArray(prefs.getString(KEY_QUEUE, null) ?: "[]") }.getOrNull() ?: JSONArray()
+                val array = savedQueueArray(prefs.all[KEY_QUEUE]) ?: JSONArray()
                 (0 until array.length()).mapNotNull { array.optJSONObject(it)?.let(::trackFromJson) }
             }
             val resources = tracks.mapNotNull { track -> localResourceUri(track)?.let { track to it } }
@@ -1534,6 +1534,10 @@ object PlaybackController {
     private fun queuePrefs(): android.content.SharedPreferences? =
         appContext?.getSharedPreferences(PREFS_QUEUE, Context.MODE_PRIVATE)
 
+    private fun savedQueueArray(value: Any?): JSONArray? = (value as? String)?.let {
+        runCatching { JSONArray(it) }.getOrNull()
+    }
+
     private fun trackToJson(track: UiTrack): JSONObject = JSONObject().apply {
         put("uid", track.uid)
         put("title", track.title)
@@ -1618,7 +1622,7 @@ object PlaybackController {
         if (player.currentMediaItemIndex != saved.index || player.currentMediaItem?.mediaId != saved.uid) return
         val prefs = queuePrefs() ?: return
         val position = player.currentPosition.coerceAtLeast(0L)
-        if (prefs.getLong(KEY_QUEUE_POSITION, C.TIME_UNSET) != position) {
+        if (prefs.all[KEY_QUEUE_POSITION] != position) {
             prefs.edit { putLong(KEY_QUEUE_POSITION, position) }
         }
     }
@@ -1638,19 +1642,20 @@ object PlaybackController {
             return
         }
         val prefs = queuePrefs() ?: return
-        val json = prefs.getString(KEY_QUEUE, null) ?: return
-        val array = runCatching { JSONArray(json) }.getOrNull() ?: return
+        val values = prefs.all
+        val array = savedQueueArray(values[KEY_QUEUE]) ?: return
         val entries = (0 until array.length()).mapNotNull { i ->
             array.optJSONObject(i)?.let(::trackFromJson)?.let { i to it }
         }
         if (entries.isEmpty()) return
-        val savedIndex = prefs.getInt(KEY_QUEUE_INDEX, 0)
+        val storedIndex = values[KEY_QUEUE_INDEX]
+        val savedIndex = storedIndex as? Int ?: 0
         val index = entries.indexOfFirst { it.first >= savedIndex }.takeIf { it >= 0 } ?: entries.lastIndex
-        val sameSelection = entries[index].first == savedIndex
+        val sameSelection = entries[index].first == savedIndex && (storedIndex == null || storedIndex is Int)
         val tracks = entries.map { it.second }
         TrackRegistry.registerAll(tracks)
-        val savedQueueId = prefs.getString("queueId", null)
-        val bookId = prefs.getString("bookId", null)?.takeIf { id ->
+        val savedQueueId = values["queueId"] as? String
+        val bookId = (values["bookId"] as? String)?.takeIf { id ->
             (savedQueueId == null || savedQueueId == bookQueueId(id)) && tracks.all { OnlineSong.from(it.raw)?.bookId() == id }
         }
         currentQueueId = savedQueueId ?: bookId?.let(::bookQueueId)
@@ -1658,17 +1663,26 @@ object PlaybackController {
             // 旧听书快照缺少来源，只补这个字段，保留原队列、索引和断点。
             if (savedQueueId == null) prefs.edit { putString("queueId", currentQueueId) }
             val windowUids = tracks.map(UiTrack::uid)
-            val removed = prefs.getString(KEY_REMOVED_SOURCE_UIDS, null)?.let { json ->
-                runCatching { JSONArray(json) }.getOrNull()
-            }
+            val removed = savedQueueArray(values[KEY_REMOVED_SOURCE_UIDS])
             val known = if (removed == null) windowUids else windowUids + (0 until removed.length()).mapNotNull { removed.opt(it) as? String }
             collectionSource = CollectionQueueSource(windowUids, known)
         }
         // 无效条目过滤后按原位置映射（不能按uid去重）；替代曲目不继承失效条目的断点。
-        val position = if (sameSelection && MeloraSettings.rememberProgress.value) {
-            prefs.getLong(KEY_QUEUE_POSITION, C.TIME_UNSET).let { if (it >= 0) it else C.TIME_UNSET }
-        } else C.TIME_UNSET
+        val useSavedPosition = sameSelection && MeloraSettings.rememberProgress.value
+        val storedPosition = values[KEY_QUEUE_POSITION]
+        val savedPosition = when (storedPosition) {
+            is Long -> storedPosition
+            is Int -> storedPosition.toLong()
+            is String -> storedPosition.toLongOrNull()
+            else -> null
+        }?.takeIf { it >= 0L }
+        val position = savedPosition.takeIf { useSavedPosition } ?: C.TIME_UNSET
         player.setMediaItems(tracks.map(::buildItem), index, position)
+        if (useSavedPosition && storedPosition != null && storedPosition !is Long) {
+            prefs.edit {
+                if (savedPosition == null) remove(KEY_QUEUE_POSITION) else putLong(KEY_QUEUE_POSITION, savedPosition)
+            }
+        }
         if (bookId != null) bookQueue?.start(bookId, player)
         if (autoPlay) {
             player.prepareAndPlay()

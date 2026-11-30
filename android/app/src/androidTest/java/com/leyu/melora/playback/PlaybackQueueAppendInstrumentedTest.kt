@@ -1075,6 +1075,40 @@ class PlaybackQueueAppendInstrumentedTest {
         }
     }
 
+    @Test fun restoreQueueRecoversAndNormalizesAnIntegerPosition() = withPlayer(empty = true) { _, controller ->
+        val rememberProgress = main { MeloraSettings.rememberProgress.value.also { MeloraSettings.rememberProgress.value = true } }
+        try {
+            writeQueueSnapshot(listOf(track("first"), track("selected")), 1, 9_000L)
+            prefs.edit().putInt("positionMs", 9_000).apply()
+            assertEquals(9_000, prefs.all["positionMs"])
+
+            restoreQueue(controller, autoPlay = false)
+            await { controller.mediaItemCount == 2 }
+            main {
+                assertEquals("selected", controller.currentMediaItem?.mediaId)
+                assertEquals(9_000L, controller.currentPosition)
+            }
+            assertEquals(9_000L, prefs.getLong("positionMs", -1L))
+        } finally { main { MeloraSettings.rememberProgress.value = rememberProgress } }
+    }
+
+    @Test fun restoreQueueKeepsTheSelectedTrackWhenThePositionCannotBeRead() = withPlayer(empty = true) { _, controller ->
+        val rememberProgress = main { MeloraSettings.rememberProgress.value.also { MeloraSettings.rememberProgress.value = true } }
+        try {
+            writeQueueSnapshot(listOf(track("first"), track("selected")), 1, 9_000L)
+            prefs.edit().putString("positionMs", "bad").apply()
+            assertEquals("bad", prefs.all["positionMs"])
+
+            restoreQueue(controller, autoPlay = false)
+            await { controller.mediaItemCount == 2 }
+            main {
+                assertEquals("selected", controller.currentMediaItem?.mediaId)
+                assertEquals(0L, controller.currentPosition)
+            }
+            assertFalse(prefs.contains("positionMs"))
+        } finally { main { MeloraSettings.rememberProgress.value = rememberProgress } }
+    }
+
     @Test fun restoreQueueKeepsTheSelectedOccurrenceAfterDroppingInvalidEntries() = withPlayer(empty = true) { _, controller ->
         val rememberProgress = main { MeloraSettings.rememberProgress.value.also { MeloraSettings.rememberProgress.value = true } }
         try {
