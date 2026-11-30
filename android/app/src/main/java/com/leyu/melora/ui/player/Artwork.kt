@@ -151,6 +151,8 @@ internal fun rememberVinylRotation(playing: Boolean, style: PlayerCoverStyle): (
         if (!playing || style != PlayerCoverStyle.Vinyl) return@LaunchedEffect
         val motionScale = currentCoroutineContext()[MotionDurationScale]
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            // 首次读取可能初始化 Compose 状态，必须放在 snapshotFlow 的只读快照外。
+            motionScale?.scaleFactor
             // 系统关闭动画时静止，避免零时长无限动画忙循环；重新开启动画可恢复。
             snapshotFlow { motionScale?.scaleFactor ?: 1f }.collectLatest { scale ->
                 if (scale <= 0f) return@collectLatest

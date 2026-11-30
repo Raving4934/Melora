@@ -25,8 +25,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.playback.MeloraSettings
+import com.leyu.melora.playback.PlayerCoverStyle
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
@@ -228,6 +230,31 @@ class PlayerMotionStartupInstrumentedTest {
         } finally {
             MeloraSettings.eInkMode.value = before
         }
+    }
+
+    @Test
+    fun vinylScaleInitializesOutsideReadonlySnapshotAndStopsRotationAtZero() {
+        composeRule.mainClock.autoAdvance = false
+        val rotation = AtomicReference<() -> Float>()
+        composeRule.setContent {
+            val angle = rememberVinylRotation(playing = true, style = PlayerCoverStyle.Vinyl)
+            SideEffect { rotation.set(angle) }
+        }
+        composeRule.mainClock.advanceTimeBy(500L)
+        composeRule.runOnIdle {
+            assertEquals(0f, motionScale.factor.floatValue, 0f)
+            assertEquals(0f, rotation.get().invoke(), 0f)
+            motionScale.factor.floatValue = 0.5f
+        }
+        composeRule.mainClock.advanceTimeBy(500L)
+        composeRule.runOnIdle {
+            assertTrue(rotation.get().invoke() > 0f)
+            motionScale.factor.floatValue = 0f
+        }
+        composeRule.mainClock.advanceTimeByFrame()
+        val stoppedAngle = composeRule.runOnIdle { rotation.get().invoke() }
+        composeRule.mainClock.advanceTimeBy(500L)
+        composeRule.runOnIdle { assertEquals(stoppedAngle, rotation.get().invoke(), 0f) }
     }
 
     private class LazilyInitializedMotionScale : MotionDurationScale {
