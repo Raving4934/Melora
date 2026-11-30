@@ -90,6 +90,8 @@ internal fun compatibleSavedUiState(state: Bundle?, apkPath: String): Bundle? = 
     }
 } catch (error: RuntimeException) {
     Log.w("MeloraStartup", "无法读取保存的界面状态，将重新打开页面", error)
+    // 解包失败也可能留下部分已读取字段，框架随后仍会恢复同一个 Bundle。
+    state?.clear()
     null
 }
 
