@@ -18,11 +18,12 @@ private const val LEGACY_BLUR_TOP_BAR = "basic.blurTopBar"
 
 internal fun loadComponentBlurMode(preferences: SharedPreferences): ComponentBlurMode {
     val key = MeloraSettings.KEY_COMPONENT_BLUR_MODE
-    val stored = preferences.getString(key, null)
-    if (!preferences.contains(LEGACY_BLUR_TOP_BAR)) return ComponentBlurMode.restore(stored)
+    val values = preferences.all
+    val stored = values[key] as? String
+    if (!values.containsKey(LEGACY_BLUR_TOP_BAR)) return ComponentBlurMode.restore(stored)
 
     val mode = if (stored == null) {
-        ComponentBlurMode.fromLegacy(preferences.getBoolean(LEGACY_BLUR_TOP_BAR, false))
+        ComponentBlurMode.fromLegacy(values[LEGACY_BLUR_TOP_BAR] as? Boolean ?: false)
     } else {
         ComponentBlurMode.restore(stored)
     }

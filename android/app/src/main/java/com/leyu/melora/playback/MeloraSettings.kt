@@ -27,21 +27,31 @@ object MeloraSettings {
     fun init(context: Context) {
         if (initialized) return
         prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val legacyUpdates = context.getSharedPreferences(PlaylistAutoUpdate.PREFS, Context.MODE_PRIVATE)
-        if (!prefs.contains(KEY_PLAYLIST_AUTO_UPDATE) && legacyUpdates.contains(PlaylistAutoUpdate.LEGACY_ENABLED)) {
-            val oldValue = legacyUpdates.getBoolean(PlaylistAutoUpdate.LEGACY_ENABLED, false)
-            @SuppressLint("UseKtx") // 只有确认新值写盘成功后，才能删除旧设置。
-            val migrated = prefs.edit().putBoolean(KEY_PLAYLIST_AUTO_UPDATE, oldValue).commit()
-            if (migrated) {
-                legacyUpdates.edit { remove(PlaylistAutoUpdate.LEGACY_ENABLED) }
-            }
-        }
+        migratePlaylistAutoUpdate(context)
         prefs.edit {
             remove(LEGACY_BUILTIN_KUWO_UNLOCKED)
             remove(LEGACY_BUILTIN_KUWO_ENABLED)
         }
         load()
         initialized = true
+    }
+
+    private fun migratePlaylistAutoUpdate(context: Context) {
+        fun boolean(value: Any?): Boolean? = when (value) {
+            is Boolean -> value
+            is String -> value.trim().toBooleanStrictOrNull()
+            else -> null
+        }
+
+        val current = prefs.all[KEY_PLAYLIST_AUTO_UPDATE]
+        if (current is Boolean) return
+        val legacy = context.getSharedPreferences(PlaylistAutoUpdate.PREFS, Context.MODE_PRIVATE)
+        val oldValue = legacy.all[PlaylistAutoUpdate.LEGACY_ENABLED]
+        if (current == null && oldValue == null) return
+        val enabled = boolean(current) ?: boolean(oldValue) ?: false
+        @SuppressLint("UseKtx") // 只有确认新值写盘成功后，才能删除旧设置。
+        val migrated = prefs.edit().putBoolean(KEY_PLAYLIST_AUTO_UPDATE, enabled).commit()
+        if (migrated && oldValue != null) legacy.edit { remove(PlaylistAutoUpdate.LEGACY_ENABLED) }
     }
 
     internal fun commitBackupValues(values: Map<String, Any>) {
@@ -147,88 +157,95 @@ object MeloraSettings {
     internal val localSortAscending = MutableStateFlow(true)
 
     private fun load() {
-        autoPlayOnStart.value = prefs.getBoolean(KEY_AUTO_PLAY, false)
-        autoCheckAppUpdates.value = prefs.getBoolean(KEY_AUTO_CHECK_APP_UPDATES, false)
-        restoreLastPage.value = prefs.getBoolean(KEY_RESTORE_LAST_PAGE, true)
-        startupPage.value = StartupPage.fromTab(prefs.getInt(KEY_STARTUP_TAB, StartupPage.LocalSongs.tab))
+        val values = prefs.all
+        // 单个损坏字段只影响自己的默认值，不能中断应用启动。
+        fun boolean(key: String, default: Boolean) = values[key] as? Boolean ?: default
+        fun int(key: String, default: Int) = values[key] as? Int ?: default
+        fun float(key: String, default: Float) = (values[key] as? Float)?.takeIf(Float::isFinite) ?: default
+        fun string(key: String, default: String? = null) = values[key] as? String ?: default
+
+        autoPlayOnStart.value = boolean(KEY_AUTO_PLAY, false)
+        autoCheckAppUpdates.value = boolean(KEY_AUTO_CHECK_APP_UPDATES, false)
+        restoreLastPage.value = boolean(KEY_RESTORE_LAST_PAGE, true)
+        startupPage.value = StartupPage.fromTab(int(KEY_STARTUP_TAB, StartupPage.LocalSongs.tab))
             ?: StartupPage.LocalSongs
-        lastTab.value = prefs.getInt(KEY_LAST_TAB, 5)
-        showExitButton.value = prefs.getBoolean(KEY_SHOW_EXIT, true)
+        lastTab.value = int(KEY_LAST_TAB, 5)
+        showExitButton.value = boolean(KEY_SHOW_EXIT, true)
         themeMode.value = loadThemeMode(prefs)
-        eInkMode.value = prefs.getBoolean(KEY_EINK_MODE, false)
-        hideStatusBar.value = prefs.getBoolean(KEY_HIDE_STATUS_BAR, false)
+        eInkMode.value = boolean(KEY_EINK_MODE, false)
+        hideStatusBar.value = boolean(KEY_HIDE_STATUS_BAR, false)
         componentBlurMode.value = loadComponentBlurMode(prefs)
-        showSongCovers.value = prefs.getBoolean(KEY_SHOW_SONG_COVERS, false)
-        qualityBadgeMode.value = QualityBadgeMode.restore(prefs.getString(KEY_QUALITY_BADGE_MODE, null))
-        pullToRefresh.value = prefs.getBoolean(KEY_PULL_REFRESH, true)
-        downloadPath.value = prefs.getString(KEY_DOWNLOAD_PATH, DEFAULT_DOWNLOAD_PATH) ?: DEFAULT_DOWNLOAD_PATH
-        downloadQuality.value = prefs.getString(KEY_DOWNLOAD_QUALITY, "320k") ?: "320k"
-        downloadSkipSameName.value = prefs.getBoolean(KEY_DL_SKIP_SAME, true)
-        downloadAutoSwitchSource.value = prefs.getBoolean(KEY_DL_AUTO_SWITCH, true)
-        downloadConcurrentTasks.value = prefs.getInt(KEY_DL_CONCURRENT, 2).coerceIn(DOWNLOAD_TASKS)
-        downloadFileNameFormat.value = prefs.getString(KEY_DL_NAME_FORMAT, "song-artist") ?: "song-artist"
-        downloadEmbedCover.value = prefs.getBoolean(KEY_DL_EMBED_COVER, false)
-        downloadEmbedLyric.value = prefs.getBoolean(KEY_DL_EMBED_LYRIC, false)
-        autoSwitchSource.value = prefs.getBoolean(KEY_AUTO_SWITCH_SOURCE, true)
-        searchPlatform.value = prefs.getString(KEY_SEARCH_PLATFORM, "all") ?: "all"
-        leaderboardPlatform.value = prefs.getString(KEY_LEADERBOARD_PLATFORM, "kw") ?: "kw"
-        playlistPlatform.value = prefs.getString(KEY_PLAYLIST_PLATFORM, "kw") ?: "kw"
-        playlistTagId.value = prefs.getString(KEY_PLAYLIST_TAG_ID, "") ?: ""
-        playlistTagName.value = prefs.getString(KEY_PLAYLIST_TAG_NAME, "全部歌单") ?: "全部歌单"
-        playlistSort.value = prefs.getInt(KEY_PLAYLIST_SORT, 0)
-        playlistAutoUpdate.value = prefs.getBoolean(KEY_PLAYLIST_AUTO_UPDATE, false)
-        rememberProgress.value = prefs.getBoolean(KEY_REMEMBER_PROGRESS, true)
-        autoClearPlayed.value = prefs.getBoolean(KEY_AUTO_CLEAR_PLAYED, false)
-        pauseOnOtherAudio.value = prefs.getBoolean(KEY_PAUSE_OTHER_AUDIO, true)
+        showSongCovers.value = boolean(KEY_SHOW_SONG_COVERS, false)
+        qualityBadgeMode.value = QualityBadgeMode.restore(string(KEY_QUALITY_BADGE_MODE, null))
+        pullToRefresh.value = boolean(KEY_PULL_REFRESH, true)
+        downloadPath.value = string(KEY_DOWNLOAD_PATH, DEFAULT_DOWNLOAD_PATH) ?: DEFAULT_DOWNLOAD_PATH
+        downloadQuality.value = string(KEY_DOWNLOAD_QUALITY, "320k") ?: "320k"
+        downloadSkipSameName.value = boolean(KEY_DL_SKIP_SAME, true)
+        downloadAutoSwitchSource.value = boolean(KEY_DL_AUTO_SWITCH, true)
+        downloadConcurrentTasks.value = int(KEY_DL_CONCURRENT, 2).coerceIn(DOWNLOAD_TASKS)
+        downloadFileNameFormat.value = string(KEY_DL_NAME_FORMAT, "song-artist") ?: "song-artist"
+        downloadEmbedCover.value = boolean(KEY_DL_EMBED_COVER, false)
+        downloadEmbedLyric.value = boolean(KEY_DL_EMBED_LYRIC, false)
+        autoSwitchSource.value = boolean(KEY_AUTO_SWITCH_SOURCE, true)
+        searchPlatform.value = string(KEY_SEARCH_PLATFORM, "all") ?: "all"
+        leaderboardPlatform.value = string(KEY_LEADERBOARD_PLATFORM, "kw") ?: "kw"
+        playlistPlatform.value = string(KEY_PLAYLIST_PLATFORM, "kw") ?: "kw"
+        playlistTagId.value = string(KEY_PLAYLIST_TAG_ID, "") ?: ""
+        playlistTagName.value = string(KEY_PLAYLIST_TAG_NAME, "全部歌单") ?: "全部歌单"
+        playlistSort.value = int(KEY_PLAYLIST_SORT, 0)
+        playlistAutoUpdate.value = boolean(KEY_PLAYLIST_AUTO_UPDATE, false)
+        rememberProgress.value = boolean(KEY_REMEMBER_PROGRESS, true)
+        autoClearPlayed.value = boolean(KEY_AUTO_CLEAR_PLAYED, false)
+        pauseOnOtherAudio.value = boolean(KEY_PAUSE_OTHER_AUDIO, true)
         playerThemeMode.value = ThemeMode.restore(
-            prefs.getString(KEY_PLAYER_THEME_MODE, null),
+            string(KEY_PLAYER_THEME_MODE, null),
             legacyFollowSystem = null,
             fallback = ThemeMode.Auto,
         )
-        keepScreenAwake.value = prefs.getBoolean(KEY_KEEP_SCREEN_AWAKE, false)
-        miniLyricsEnabled.value = prefs.getBoolean(KEY_MINI_LYRICS_ENABLED, true)
+        keepScreenAwake.value = boolean(KEY_KEEP_SCREEN_AWAKE, false)
+        miniLyricsEnabled.value = boolean(KEY_MINI_LYRICS_ENABLED, true)
         playerCoverStyle.value = PlayerCoverStyle.restore(
-            prefs.getString(KEY_PLAYER_COVER_STYLE, null),
+            string(KEY_PLAYER_COVER_STYLE, null),
         )
-        musicPlayMode.value = PlayMode.restore(prefs.getString(KEY_MUSIC_PLAY_MODE, null))
-        musicPlaybackSpeed.value = normalizePlaybackSpeed(prefs.getFloat(KEY_MUSIC_PLAYBACK_SPEED, 1f))
-        bookPlaybackSpeed.value = normalizePlaybackSpeed(prefs.getFloat(KEY_BOOK_PLAYBACK_SPEED, 1f))
+        musicPlayMode.value = PlayMode.restore(string(KEY_MUSIC_PLAY_MODE, null))
+        musicPlaybackSpeed.value = normalizePlaybackSpeed(float(KEY_MUSIC_PLAYBACK_SPEED, 1f))
+        bookPlaybackSpeed.value = normalizePlaybackSpeed(float(KEY_BOOK_PLAYBACK_SPEED, 1f))
         playerLyrics.value = runCatching {
-            LyricsUiConfig.fromJson(org.json.JSONObject(prefs.getString(KEY_PLAYER_LYRICS, null) ?: "{}"))
+            LyricsUiConfig.fromJson(org.json.JSONObject(string(KEY_PLAYER_LYRICS, null) ?: "{}"))
         }.getOrDefault(LyricsUiConfig())
-        audioEffectPreset.value = AudioEffects.restoreId(prefs.getString(KEY_AUDIO_EFFECT, null))
-        showNotificationCover.value = prefs.getBoolean(KEY_NOTIFICATION_COVER, true)
+        audioEffectPreset.value = AudioEffects.restoreId(string(KEY_AUDIO_EFFECT, null))
+        showNotificationCover.value = boolean(KEY_NOTIFICATION_COVER, true)
         // 旧版单一音质键迁移为 WiFi 音质
-        playQualityWifi.value = prefs.getString(KEY_QUALITY_WIFI, prefs.getString(KEY_QUALITY, "320k")) ?: "320k"
-        playQualityMobile.value = prefs.getString(KEY_QUALITY_MOBILE, "128k") ?: "128k"
-        maxCacheMb.value = prefs.getInt(KEY_MAX_CACHE_MB, 1024).takeIf { it >= 0 } ?: 1024
-        showDesktopLyrics.value = prefs.getBoolean(KEY_DESKTOP_LYRICS, false)
-        lockLyrics.value = prefs.getBoolean(KEY_LYRICS_LOCK, false)
-        singleLineLyric.value = prefs.getBoolean(KEY_LYRICS_SINGLE_LINE, false)
-        lyricFontSize.value = prefs.getFloat(KEY_LYRICS_FONT_SIZE, 20f).coerceIn(DESKTOP_LYRIC_FONT_SIZE)
-        lyricMaxLines.value = prefs.getFloat(KEY_LYRICS_MAX_LINES, 2f).coerceIn(DESKTOP_LYRIC_LINES)
-        lyricAlpha.value = prefs.getFloat(KEY_LYRICS_ALPHA, 90f).coerceIn(DESKTOP_LYRIC_ALPHA)
-        lyricHAlign.value = prefs.getInt(KEY_LYRICS_H_ALIGN, 1)
-        lyricVAlign.value = prefs.getInt(KEY_LYRICS_V_ALIGN, 1)
+        playQualityWifi.value = string(KEY_QUALITY_WIFI, string(KEY_QUALITY, "320k")) ?: "320k"
+        playQualityMobile.value = string(KEY_QUALITY_MOBILE, "128k") ?: "128k"
+        maxCacheMb.value = int(KEY_MAX_CACHE_MB, 1024).takeIf { it >= 0 } ?: 1024
+        showDesktopLyrics.value = boolean(KEY_DESKTOP_LYRICS, false)
+        lockLyrics.value = boolean(KEY_LYRICS_LOCK, false)
+        singleLineLyric.value = boolean(KEY_LYRICS_SINGLE_LINE, false)
+        lyricFontSize.value = float(KEY_LYRICS_FONT_SIZE, 20f).coerceIn(DESKTOP_LYRIC_FONT_SIZE)
+        lyricMaxLines.value = float(KEY_LYRICS_MAX_LINES, 2f).coerceIn(DESKTOP_LYRIC_LINES)
+        lyricAlpha.value = float(KEY_LYRICS_ALPHA, 90f).coerceIn(DESKTOP_LYRIC_ALPHA)
+        lyricHAlign.value = int(KEY_LYRICS_H_ALIGN, 1)
+        lyricVAlign.value = int(KEY_LYRICS_V_ALIGN, 1)
         desktopLyricPosition.value = runCatching {
-            DesktopLyricPosition.fromJson(JSONObject(prefs.getString(KEY_DESKTOP_LYRIC_POSITION, null) ?: "{}"))
+            DesktopLyricPosition.fromJson(JSONObject(string(KEY_DESKTOP_LYRIC_POSITION, null) ?: "{}"))
         }.getOrDefault(DesktopLyricPosition())
-        lyricColorIndex.value = prefs.getInt(KEY_LYRICS_COLOR_INDEX, 1).coerceIn(DESKTOP_LYRIC_COLORS)
-        lyricBackground.value = prefs.getBoolean(KEY_LYRICS_BACKGROUND, false)
-        notificationLyrics.value = prefs.getBoolean(KEY_NOTIFICATION_LYRICS, false)
-        bluetoothLyrics.value = prefs.getBoolean(KEY_BLUETOOTH_LYRICS, false)
-        sourceAliasEnabled.value = prefs.getBoolean(KEY_SOURCE_ALIAS, true)
-        localUseMediaStore.value = prefs.getBoolean(KEY_LOCAL_MEDIA_STORE, true)
+        lyricColorIndex.value = int(KEY_LYRICS_COLOR_INDEX, 1).coerceIn(DESKTOP_LYRIC_COLORS)
+        lyricBackground.value = boolean(KEY_LYRICS_BACKGROUND, false)
+        notificationLyrics.value = boolean(KEY_NOTIFICATION_LYRICS, false)
+        bluetoothLyrics.value = boolean(KEY_BLUETOOTH_LYRICS, false)
+        sourceAliasEnabled.value = boolean(KEY_SOURCE_ALIAS, true)
+        localUseMediaStore.value = boolean(KEY_LOCAL_MEDIA_STORE, true)
         localFolders.value = runCatching {
-            org.json.JSONArray(prefs.getString(KEY_LOCAL_FOLDERS, "[]") ?: "[]").let { array ->
+            org.json.JSONArray(string(KEY_LOCAL_FOLDERS, "[]") ?: "[]").let { array ->
                 List(array.length()) { array.optString(it) }.filter { it.isNotBlank() }
             }
         }.getOrElse { emptyList() }
-        localExcludeShort.value = prefs.getBoolean(KEY_LOCAL_EXCLUDE_SHORT, true)
-        localExcludeSmall.value = prefs.getBoolean(KEY_LOCAL_EXCLUDE_SMALL, true)
-        localAutoFillInfo.value = prefs.getBoolean(KEY_LOCAL_AUTO_FILL, false)
-        localSortField.value = LocalSortField.restore(prefs.getString(KEY_LOCAL_SORT_FIELD, null))
-        localSortAscending.value = prefs.getBoolean(KEY_LOCAL_SORT_ASCENDING, true)
+        localExcludeShort.value = boolean(KEY_LOCAL_EXCLUDE_SHORT, true)
+        localExcludeSmall.value = boolean(KEY_LOCAL_EXCLUDE_SMALL, true)
+        localAutoFillInfo.value = boolean(KEY_LOCAL_AUTO_FILL, false)
+        localSortField.value = LocalSortField.restore(string(KEY_LOCAL_SORT_FIELD, null))
+        localSortAscending.value = boolean(KEY_LOCAL_SORT_ASCENDING, true)
     }
 
     fun updateAutoPlay(value: Boolean) = update { autoPlayOnStart.value = value; persist { putBoolean(KEY_AUTO_PLAY, value) } }

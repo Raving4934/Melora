@@ -45,6 +45,46 @@ class StartupSettingsInstrumentedTest {
     }
 
     @Test
+    fun legacyPlaylistUpdateStringMigratesWithoutResettingOtherSettings() {
+        val legacy = context.getSharedPreferences(PlaylistAutoUpdate.PREFS, Context.MODE_PRIVATE)
+        assertTrue(legacy.edit().putString(PlaylistAutoUpdate.LEGACY_ENABLED, "true").commit())
+        assertTrue(context.settingsPrefs.edit().putInt(MeloraSettings.KEY_LAST_TAB, 6).commit())
+
+        MeloraSettings.init(context)
+
+        assertTrue(MeloraSettings.playlistAutoUpdate.value)
+        assertTrue(context.settingsPrefs.getBoolean(MeloraSettings.KEY_PLAYLIST_AUTO_UPDATE, false))
+        assertFalse(legacy.contains(PlaylistAutoUpdate.LEGACY_ENABLED))
+        assertEquals(6, MeloraSettings.lastTab.value)
+    }
+
+    @Test
+    fun malformedSettingsFallBackIndividuallyOnStartupAndReload() {
+        val legacy = context.getSharedPreferences(PlaylistAutoUpdate.PREFS, Context.MODE_PRIVATE)
+        assertTrue(legacy.edit().putInt(PlaylistAutoUpdate.LEGACY_ENABLED, 7).commit())
+        assertTrue(context.settingsPrefs.edit()
+            .putString(MeloraSettings.KEY_LAST_TAB, "bad")
+            .putBoolean(MeloraSettings.KEY_RESTORE_LAST_PAGE, false)
+            .putInt(THEME_MODE_PREFERENCE, 7)
+            .putString("basic.followSystemTheme", "bad")
+            .putInt(MeloraSettings.KEY_COMPONENT_BLUR_MODE, 7)
+            .putString("basic.blurTopBar", "bad")
+            .putFloat(MeloraSettings.KEY_LYRICS_ALPHA, Float.NaN)
+            .commit())
+
+        MeloraSettings.init(context)
+        MeloraSettings.reloadAfterRestore()
+
+        assertFalse(MeloraSettings.playlistAutoUpdate.value)
+        assertEquals(false, context.settingsPrefs.all[MeloraSettings.KEY_PLAYLIST_AUTO_UPDATE])
+        assertEquals(5, MeloraSettings.lastTab.value)
+        assertFalse(MeloraSettings.restoreLastPage.value)
+        assertEquals(ThemeMode.Auto, MeloraSettings.themeMode.value)
+        assertEquals(ComponentBlurMode.Off, MeloraSettings.componentBlurMode.value)
+        assertEquals(90f, MeloraSettings.lyricAlpha.value, 0f)
+    }
+
+    @Test
     fun booleanUpdatesAndNavigationSurviveSettingsReinitialization() {
         MeloraSettings.init(context)
         for (enabled in listOf(false, true)) {
