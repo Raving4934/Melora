@@ -866,19 +866,41 @@ class PlayerSheetNavigationInstrumentedTest {
         assertCollapsed()
     }
 
-    @Test fun queueOpenedAtDistantCurrentTrackStillHandsDownwardSwipeBackToPlayer() {
+    @Test fun queueOpenedAtDistantCurrentTrackBrowsesPreviousSongsBeforeReturningAtTheRealTop() {
         show(forcePortrait = true, queueSize = 589, currentIndex = 330)
         expand()
         val headingTop = compose.onNodeWithTag("player-heading").fetchSemanticsNode().boundsInRoot.top
         openQueue()
-        compose.onNodeWithTag("queue-track-330").assertIsDisplayed().assertIsSelected()
-        compose.onNodeWithTag("playback-queue-list").performTouchInput {
+        val list = compose.onNodeWithTag("playback-queue-list")
+        val current = compose.onNodeWithTag("queue-track-330").assertIsDisplayed().assertIsSelected()
+        compose.awaitStable(current)
+        val rowHeight = current.fetchSemanticsNode().boundsInRoot.height
+        val scrollRange = list.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
+        val initialScroll = compose.runOnIdle { scrollRange.value() }
+        list.performTouchInput {
+            down(Offset(width * 0.4f, height * 0.2f))
+            repeat(12) { moveBy(Offset(0f, rowHeight / 8f), delayMillis = 32) }
+            // 用真实拖动确认前一首，不让松手惯性把它继续滑出视口。
+            advanceEventTime(160)
+            up()
+        }
+        compose.awaitStable(list)
+        compose.onNodeWithTag("queue-track-329").assertIsDisplayed()
+        compose.onNodeWithText("收起播放队列").assertIsDisplayed()
+        compose.runOnIdle {
+            assertTrue("当前项在中段时下拉应先浏览之前歌曲", scrollRange.value() < initialScroll)
+            assertEquals(0f, back.sheet.offset, 1f)
+        }
+
+        list.performScrollToIndex(0)
+        compose.awaitStable("queue-track-0")
+        list.performTouchInput {
             swipe(Offset(width * 0.4f, height * 0.15f), Offset(width * 0.4f, height * 0.85f), 400)
         }
-        compose.waitForIdle()
+        compose.awaitStable("player-page-1")
         compose.onNodeWithTag("player-page-1").assertIsDisplayed()
         val heading = compose.onNodeWithTag("player-heading").fetchSemanticsNode().boundsInRoot
-        assertEquals("中途歌曲也必须直接交回播放器，不能先翻330行历史", headingTop, heading.top, 1f)
+        assertEquals("只有列表真实顶部的下拉才交回播放器", headingTop, heading.top, 1f)
         compose.runOnIdle { assertEquals(0f, back.sheet.offset, 1f) }
     }
 

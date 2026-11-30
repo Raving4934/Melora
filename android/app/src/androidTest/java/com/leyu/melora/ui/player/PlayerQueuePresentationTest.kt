@@ -1,15 +1,19 @@
 package com.leyu.melora.ui.player
 
 import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Density
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.leyu.melora.playback.PlayMode
 import com.leyu.melora.playback.PlayerUiState
@@ -31,19 +35,25 @@ class PlayerQueuePresentationTest {
     private val state = mutableStateOf(PlayerUiState())
     private val visible = mutableStateOf(true)
     private val artworkTone = mutableStateOf<Color?>(null)
+    private val viewportHeight = mutableStateOf(600.dp)
+    private val fontScale = mutableStateOf(1f)
+    private val besideTransport = mutableStateOf(false)
     private var selectedIndex = -1
     private var removedIndex = -1
 
     private fun show(index: Int = 30, motion: Boolean = true, queue: List<UiTrack> = tracks) {
         state.value = PlayerUiState(ready = true, queue = queue, current = queue[index], currentIndex = index)
         compose.setContent {
-            MeloraTheme {
-                PlayerAppearanceProvider(dark = true, artworkColor = artworkTone.value) {
-                    QueuePageContent(
-                        state = state.value, onClose = {}, isVisible = visible.value, motionEnabled = motion,
-                        onSelect = { selectedIndex = it }, onRemove = { removedIndex = it },
-                        modifier = Modifier.requiredSize(360.dp, 600.dp),
-                    )
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale.value)) {
+                MeloraTheme {
+                    PlayerAppearanceProvider(dark = true, artworkColor = artworkTone.value) {
+                        QueuePageContent(
+                            state = state.value, onClose = {}, isVisible = visible.value, motionEnabled = motion,
+                            onSelect = { selectedIndex = it }, onRemove = { removedIndex = it },
+                            modifier = Modifier.requiredSize(360.dp, viewportHeight.value),
+                            besideTransport = besideTransport.value,
+                        )
+                    }
                 }
             }
         }
@@ -62,7 +72,7 @@ class PlayerQueuePresentationTest {
     }
     private fun assertCurrentAtTop(index: Int) {
         // 固定动画时钟后仍需等待 Android 完成这一帧的测量和绘制。
-        compose.waitUntil(5_000) { row(index).isDisplayed() }
+        compose.waitUntil(5_000) { row(index).isDisplayed() && abs(offsetFromListTop(index)) <= 1f }
         row(index).assertIsSelected()
         assertEquals("当前项应位于列表可见顶部", 0f, offsetFromListTop(index), 1f)
     }
@@ -72,11 +82,83 @@ class PlayerQueuePresentationTest {
         return compose.runOnIdle { range.value() }
     }
 
+    private fun browsePrevious(currentIndex: Int) {
+        val rowHeight = row(currentIndex).fetchSemanticsNode().boundsInRoot.height
+        list().performTouchInput {
+            down(Offset(width * 0.4f, height * 0.2f))
+            repeat(12) { moveBy(Offset(0f, rowHeight / 8f), delayMillis = 32) }
+            advanceEventTime(160)
+            up()
+        }
+        compose.waitForIdle()
+    }
+
     @Test fun firstOpenLargeQueueShowsCurrentInsteadOfQueueBeginning() {
         show(index = 330)
         assertCurrentAtTop(330)
         row(0).assertDoesNotExist()
         compose.onNodeWithText("331 / 589").assertIsDisplayed()
+    }
+
+    @Test fun nextTrackLeavesPreviousSongsAboveItAndManualHistoryBrowsingIsNotStolen() {
+        show()
+        compose.runOnIdle { select(31) }
+        assertCurrentAtTop(31)
+        browsePrevious(31)
+        row(30).assertIsDisplayed()
+        val (previous, current) = compose.boundsInSameFrame(row(30), row(31))
+        assertTrue("上一首应位于当前曲目上方", previous.top < current.top)
+        val browsedPosition = scrollValue()
+        compose.runOnIdle { select(32) }
+        compose.waitForIdle()
+        assertEquals("回看已播歌曲时不能抢回当前曲目", browsedPosition, scrollValue(), 0.01f)
+
+        list().performScrollToIndex(0)
+        row(0).assertIsDisplayed()
+        compose.runOnIdle { select(33) }
+        compose.waitForIdle()
+        assertEquals("手动回到真实队首也不能重启跟随", 0f, scrollValue(), 0.01f)
+        compose.runOnIdle { visible.value = false }
+        compose.runOnIdle { visible.value = true }
+        assertCurrentAtTop(33)
+    }
+
+    @Test fun lastTrackInAShortQueueStaysAtTopAcrossFontAndViewportChangesWithoutBlankScrolling() {
+        show(index = 2, motion = false, queue = tracks.take(3))
+        assertCurrentAtTop(2)
+        list().performTouchInput { swipeUp(durationMillis = 400) }
+        compose.waitForIdle()
+        assertCurrentAtTop(2)
+
+        compose.runOnIdle {
+            fontScale.value = 1.7f
+            besideTransport.value = true
+            viewportHeight.value = 300.dp
+        }
+        assertCurrentAtTop(2)
+        list().performTouchInput { swipeUp(durationMillis = 400) }
+        compose.waitForIdle()
+        assertCurrentAtTop(2)
+        browsePrevious(2)
+        row(1).assertIsDisplayed()
+        row(2).assertIsDisplayed().assertIsSelected()
+    }
+
+    @Test fun singleTrackCannotScrollPastItIntoTheTrailingSpace() {
+        show(index = 0, motion = false, queue = tracks.take(1))
+        assertCurrentAtTop(0)
+        list().performTouchInput { swipeUp(durationMillis = 400) }
+        compose.waitForIdle()
+        assertCurrentAtTop(0)
+        assertEquals(0f, scrollValue(), 0.01f)
+    }
+
+    @Test fun lastTrackOfALargeQueueCanBeAtTopAndItsPreviousTrackRemainsReachable() {
+        show(index = tracks.lastIndex, motion = false)
+        assertCurrentAtTop(tracks.lastIndex)
+        browsePrevious(tracks.lastIndex)
+        row(tracks.lastIndex - 1).assertIsDisplayed()
+        row(tracks.lastIndex).assertIsDisplayed().assertIsSelected()
     }
 
     @Test fun nextSongScrollsContinuouslyRatherThanJumpingOrReplacingTheList() {
@@ -92,6 +174,24 @@ class PlayerQueuePresentationTest {
             assertTrue("中间帧尚未瞬移到终点: middle=$middleOffset", middleOffset > 1f)
             compose.mainClock.advanceTimeBy(1_000)
             assertCurrentAtTop(31)
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test fun followingTheLastTrackKeepsIntermediateFramesAndFinishesAtTheTop() {
+        show(index = tracks.lastIndex - 1)
+        assertCurrentAtTop(tracks.lastIndex - 1)
+        val startOffset = offsetFromListTop(tracks.lastIndex)
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.runOnUiThread { select(tracks.lastIndex) }
+            compose.mainClock.advanceTimeBy(96)
+            val middleOffset = offsetFromListTop(tracks.lastIndex)
+            assertTrue("末段跟随仍应平滑移动: start=$startOffset middle=$middleOffset", middleOffset < startOffset - 1f)
+            assertTrue("不能因尾部留白直接跳到最后一首: middle=$middleOffset", middleOffset > 1f)
+            compose.mainClock.advanceTimeBy(1_000)
+            assertCurrentAtTop(tracks.lastIndex)
         } finally {
             compose.mainClock.autoAdvance = true
         }
@@ -141,12 +241,12 @@ class PlayerQueuePresentationTest {
         assertCurrentAtTop(31)
     }
 
-    @Test fun downwardGestureAtListTopDoesNotDisableCurrentTrackFollow() {
-        show()
+    @Test fun downwardGestureAtTheRealQueueStartDoesNotDisableCurrentTrackFollow() {
+        show(index = 0)
         list().performTouchInput { swipeDown(durationMillis = 400) }
         compose.waitForIdle()
-        compose.runOnIdle { select(31) }
-        assertCurrentAtTop(31)
+        compose.runOnIdle { select(1) }
+        assertCurrentAtTop(1)
     }
 
     @Test fun draggingInterruptsAutomaticFollowAndLaterSongsDoNotPullItBack() {
@@ -184,6 +284,21 @@ class PlayerQueuePresentationTest {
         compose.onNodeWithText("31 / 589").assertIsDisplayed()
         val (orderedCurrent, orderedNext) = compose.boundsInSameFrame(row(30), row(31))
         assertTrue(orderedNext.top > orderedCurrent.top)
+    }
+
+    @Test fun shuffleHistoryIsAboveCurrentAndStillSelectsTheEngineIndex() {
+        show(motion = false)
+        compose.runOnIdle {
+            state.value = state.value.copy(mode = PlayMode.Shuffle, queueOrder = tracks.indices.reversed().toList())
+        }
+        assertCurrentAtTop(30)
+        browsePrevious(30)
+        val (previous, current) = compose.boundsInSameFrame(row(31), row(30))
+        assertTrue(previous.top < current.top)
+        row(31).assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(31, selectedIndex) }
+        compose.onNodeWithTag("queue-remove-31").performClick()
+        compose.runOnIdle { assertEquals(31, removedIndex) }
     }
 
     @Test fun removingAnEarlierSongKeepsCurrentIdentityAndViewport() {
@@ -224,6 +339,8 @@ class PlayerQueuePresentationTest {
         compose.onAllNodes(currentBars or playingBars, useUnmergedTree = true).assertCountEquals(1)
 
         compose.runOnIdle { select(1) }
+        assertCurrentAtTop(1)
+        browsePrevious(1)
         row(1).assertIsDisplayed().assertIsSelected()
         row(0).assertIsNotSelected()
         marker(1, playingBars).assertIsDisplayed()

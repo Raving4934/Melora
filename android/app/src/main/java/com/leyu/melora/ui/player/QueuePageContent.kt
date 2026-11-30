@@ -14,6 +14,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -45,15 +46,17 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
@@ -68,6 +71,7 @@ import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.ui.common.PlaybackBars
 import com.leyu.melora.ui.common.SongArtwork
+import kotlin.math.abs
 
 // 表头和单曲行共享右侧操作槽，清除文字与移除图标中心保持同轴。
 private val QueueContentInset = 14.dp
@@ -99,34 +103,17 @@ fun QueuePageContent(
             "${track.uid}:$occurrence"
         }
     }
-    val currentKey by rememberUpdatedState(rowKeys.getOrNull(state.currentIndex))
-    val listState = rememberLazyListState()
-    var followCurrent by remember { mutableStateOf(true) }
-    var browseAnchorKey by remember { mutableStateOf<String?>(null) }
-    val anchorRow = if (followCurrent) currentRow else order.indexOf(rowKeys.indexOf(browseAnchorKey))
-    // 只旋转引擎索引的展示起点，不重排播放器：当前项是真正的列表顶端，下滑仍能交回队列页。
-    val displayOrder = remember(order, anchorRow) {
-        if (anchorRow <= 0) order else order.drop(anchorRow) + order.take(anchorRow)
-    }
-    var alignedOrder by remember { mutableStateOf<List<Int>?>(null) }
-    SideEffect {
-        if (isVisible && followCurrent) {
-            if (alignedOrder != displayOrder) {
-                alignedOrder = displayOrder
-                // 在下一次测量使用新起点，不让LazyColumn把旧的首行保持到队尾；位移动画由行key接续。
-                listState.requestScrollToItem(0)
-            }
-        } else if (!isVisible) alignedOrder = null
-    }
-    LaunchedEffect(listState) {
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = currentRow.coerceAtLeast(0))
+    val latestCurrentRow by rememberUpdatedState(currentRow)
+    var followCurrent by remember(state.queueId) { mutableStateOf(true) }
+    var followedRow by remember(state.queueId) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(listState, state.queueId) {
         listState.interactionSource.interactions.collect { interaction ->
-            if (interaction is DragInteraction.Start && followCurrent) {
-                browseAnchorKey = currentKey
-                followCurrent = false
-            } else if ((interaction is DragInteraction.Stop || interaction is DragInteraction.Cancel) &&
-                listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+            if (interaction is DragInteraction.Start) followCurrent = false
+            else if ((interaction is DragInteraction.Stop || interaction is DragInteraction.Cancel) &&
+                listState.firstVisibleItemIndex == latestCurrentRow && listState.firstVisibleItemScrollOffset == 0
             ) {
-                // 顶部下拉交给外层收起、不曾浏览列表的手势，不能误关歌曲跟随。
+                // 当前项处未实际浏览的边界手势不关闭跟随；回看其他歌曲后仍保留用户位置。
                 followCurrent = true
             }
         }
@@ -251,97 +238,115 @@ fun QueuePageContent(
 
         Spacer(Modifier.height(6.dp))
 
-        // 队列列表或空状态展示（清空后留在页面，绝不误闪退）
-        if (state.queue.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = "播放队列为空",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = FullPlayerTextMuted,
-                    )
-                    Text(
-                        text = "去发现更多好音乐吧",
-                        fontSize = 13.sp,
-                        color = FullPlayerTextMuted.copy(alpha = 0.6f),
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                }
+        // 保留真实队列顺序；末行后只补足一屏，允许最后一首靠顶而不滚入全空白。
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            var lastRowHeight by remember { mutableIntStateOf(0) }
+            val trailingSpace = with(LocalDensity.current) {
+                (constraints.maxHeight - lastRowHeight).coerceAtLeast(0).toDp()
             }
-        } else {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.weight(1f).testTag("playback-queue-list"),
-            ) {
-                items(displayOrder, key = { rowKeys[it] }) { index ->
-                    val track = state.queue[index]
-                    val isCurrent = index == state.currentIndex
-                    val selectionColor by animateColorAsState(
-                        if (isCurrent) LocalPlayerColors.current.queueSelected else Color.Transparent,
-                        if (motionEnabled) tween(160) else snap(), label = "queueSelection",
-                    )
-                    Surface(
-                        onClick = { onSelect(index) },
-                        shape = RoundedCornerShape(14.dp),
-                        color = selectionColor,
-                        modifier = Modifier.fillMaxWidth()
-                            .animateItem(
-                                fadeInSpec = if (motionEnabled) tween(140) else null,
-                                placementSpec = if (motionEnabled) spring(dampingRatio = 1f, stiffness = 550f) else null,
-                                fadeOutSpec = if (motionEnabled) tween(100) else null,
-                            )
-                            .testTag("queue-track-$index")
-                            .semantics { selected = isCurrent },
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = QueueContentInset, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+            LaunchedEffect(isVisible, state.queueId, followCurrent, currentRow, order, motionEnabled, maxHeight) {
+                if (!isVisible || !followCurrent || currentRow < 0) {
+                    followedRow = null
+                    return@LaunchedEffect
+                }
+                val animate = motionEnabled && followedRow != null && followedRow != currentRow &&
+                    abs(currentRow - listState.firstVisibleItemIndex) <= 3
+                followedRow = currentRow
+                // 新目标会取消上一段跟随；用户拖动由列表滚动互斥和followCurrent共同接管。
+                if (animate) listState.animateScrollToItem(currentRow)
+                else listState.requestScrollToItem(currentRow)
+            }
+            if (state.queue.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "播放队列为空",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = FullPlayerTextMuted,
+                        )
+                        Text(
+                            text = "去发现更多好音乐吧",
+                            fontSize = 13.sp,
+                            color = FullPlayerTextMuted.copy(alpha = 0.6f),
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize().testTag("playback-queue-list"),
+                    contentPadding = PaddingValues(bottom = trailingSpace),
+                ) {
+                    items(order, key = { rowKeys[it] }) { index ->
+                        val track = state.queue[index]
+                        val isCurrent = index == state.currentIndex
+                        val selectionColor by animateColorAsState(
+                            if (isCurrent) LocalPlayerColors.current.queueSelected else Color.Transparent,
+                            if (motionEnabled) tween(160) else snap(), label = "queueSelection",
+                        )
+                        Surface(
+                            onClick = { onSelect(index) },
+                            shape = RoundedCornerShape(14.dp),
+                            color = selectionColor,
+                            modifier = Modifier.fillMaxWidth()
+                                .onSizeChanged { if (index == order.lastOrNull()) lastRowHeight = it.height }
+                                .animateItem(
+                                    fadeInSpec = if (motionEnabled) tween(140) else null,
+                                    placementSpec = if (motionEnabled) spring(dampingRatio = 1f, stiffness = 550f) else null,
+                                    fadeOutSpec = if (motionEnabled) tween(100) else null,
+                                )
+                                .testTag("queue-track-$index")
+                                .semantics { selected = isCurrent },
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    val titleColor = FullPlayerTextPrimary
-                                    if (isCurrent) {
-                                        PlaybackBars(
-                                            advancing = state.positionAdvancing,
+                            Row(
+                                modifier = Modifier.padding(horizontal = QueueContentInset, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        val titleColor = FullPlayerTextPrimary
+                                        if (isCurrent) {
+                                            PlaybackBars(
+                                                advancing = state.positionAdvancing,
+                                                color = titleColor,
+                                                motionEnabled = isVisible && motionEnabled,
+                                            )
+                                        }
+                                        Text(
+                                            text = track.title,
+                                            style = MaterialTheme.typography.titleSmall,
                                             color = titleColor,
-                                            motionEnabled = isVisible && motionEnabled,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                     Text(
-                                        text = track.title,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = titleColor,
+                                        text = track.artist,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = FullPlayerTextMuted,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                Text(
-                                    text = track.artist,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = FullPlayerTextMuted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            IconButton(
-                                onClick = { onRemove(index) },
-                                modifier = Modifier.size(QueueActionSize).testTag("queue-remove-$index"),
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Remove,
-                                    contentDescription = "移除",
-                                    tint = FullPlayerTextMuted,
-                                    modifier = Modifier.size(20.dp),
-                                )
+                                IconButton(
+                                    onClick = { onRemove(index) },
+                                    modifier = Modifier.size(QueueActionSize).testTag("queue-remove-$index"),
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Remove,
+                                        contentDescription = "移除",
+                                        tint = FullPlayerTextMuted,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
                             }
                         }
                     }
