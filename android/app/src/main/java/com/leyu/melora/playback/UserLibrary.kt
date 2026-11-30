@@ -216,7 +216,7 @@ object UserLibrary {
         snapshot.recents = parseSongs(root.optJSONArray("recents"))
         snapshot.favoritePlaylists = root.optJSONArray("favoritePlaylists")?.let { array ->
             (0 until array.length()).mapNotNull { OnlinePlaylist.from(array.optJSONObject(it)) }
-        }.orEmpty()
+        }.orEmpty().distinctBy { "${it.source}_${it.id}" }
         snapshot.favoriteAlbums = root.optJSONArray("favoriteAlbums")?.let { array ->
             (0 until array.length()).mapNotNull { index ->
                 val node = array.optJSONObject(index) ?: return@mapNotNull null
@@ -228,7 +228,7 @@ object UserLibrary {
                     img = node.optString("img").takeIf { it.isNotBlank() && it != "null" },
                 )
             }
-        }.orEmpty()
+        }.orEmpty().distinctBy(FavoriteAlbum::key)
         snapshot.favoriteArtists = root.optJSONArray("favoriteArtists")?.let { array ->
             (0 until array.length()).mapNotNull { index ->
                 val node = array.optJSONObject(index) ?: return@mapNotNull null
@@ -265,7 +265,7 @@ object UserLibrary {
                 val node = array.optJSONObject(index) ?: return@mapNotNull null
                 playlistFromJson(node)
             }
-        }.orEmpty()
+        }.orEmpty().distinctBy(UserPlaylist::id)
         publish(snapshot)
     }
 

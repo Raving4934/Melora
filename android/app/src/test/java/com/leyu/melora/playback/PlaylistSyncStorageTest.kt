@@ -605,6 +605,52 @@ class PlaylistSyncStorageTest {
         assertArrayEquals(before, File(file.parentFile, "${file.name}.bak").readBytes())
     }
 
+    @Test fun loadingAndRestoringLibraryDeduplicatesCollectionsByTheirListKeys() = isolated { file ->
+        fun favoritePlaylist(source: String, name: String) =
+            JSONObject().put("id", "123").put("source", source).put("name", name)
+
+        fun favoriteAlbum(source: String, cover: String) =
+            JSONObject().put("name", "album").put("artist", "artist").put("source", source).put("img", cover)
+
+        fun userPlaylist(id: String, name: String, songId: String) =
+            JSONObject().put("id", id).put("name", name).put("songs", JSONArray().put(song(songId).raw))
+
+        val library = JSONObject()
+            .put("favoritePlaylists", JSONArray()
+                .put(favoritePlaylist("wy", "favorite"))
+                .put(favoritePlaylist("kw", "other source"))
+                .put(favoritePlaylist("wy", "duplicate favorite")))
+            .put("favoriteAlbums", JSONArray()
+                .put(favoriteAlbum("wy", "first-cover"))
+                .put(favoriteAlbum("kw", "other-cover"))
+                .put(favoriteAlbum("wy", "duplicate-cover")))
+            .put("playlists", JSONArray()
+                .put(userPlaylist("one", "playlist", "first"))
+                .put(userPlaylist("two", "another playlist", "second"))
+                .put(userPlaylist("one", "duplicate playlist", "duplicate")))
+
+        fun assertCollections() {
+            assertEquals(listOf("favorite", "other source"), UserLibrary.favoritePlaylists.value.map { it.name })
+            assertEquals(listOf("first-cover", "other-cover"), UserLibrary.favoriteAlbums.value.map { it.img })
+            assertEquals(listOf("playlist", "another playlist"), UserLibrary.playlists.value.map { it.name })
+            assertEquals(listOf("wy_first", "wy_second"), UserLibrary.playlists.value.map { it.songs.single().uid })
+        }
+
+        file.writeText(library.toString())
+        UserLibrary.reloadAfterRestore()
+        assertCollections()
+
+        UserLibrary.replaceFromBackup(JSONObject()
+            .put("searchHistory", JSONArray().put("local search")).toString())
+        val parsed = parseBackupDocument(JSONObject().put("library", library).toString())
+        UserLibrary.restoreBackupSections(
+            requireNotNull(parsed.library),
+            setOf("favoritePlaylists", "favoriteAlbums", "playlists"),
+        )
+        assertCollections()
+        assertEquals(listOf("local search"), UserLibrary.searchHistory.value)
+    }
+
     @Test fun partialRestoreOnlyOverwritesCategoriesPresentInTheBackup() = isolated {
         UserLibrary.replaceFromBackup(JSONObject()
             .put("favorites", JSONArray().put(song("local-fav").raw))
