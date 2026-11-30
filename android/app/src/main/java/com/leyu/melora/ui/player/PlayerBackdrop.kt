@@ -56,7 +56,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -141,10 +140,10 @@ internal fun rememberPlayerMotionEnabled(isVisible: Boolean): Boolean {
     val animationsEnabled = remember { mutableStateOf(ValueAnimator.areAnimatorsEnabled()) }
     LaunchedEffect(Unit) {
         val motionScale = currentCoroutineContext()[MotionDurationScale]
-        snapshotFlow {
-            motionScale?.scaleFactor ?: if (ValueAnimator.areAnimatorsEnabled()) 1f else 0f
-        }.collectLatest { scale ->
-            animationsEnabled.value = scale > 0f
+        // 窗口首次取倍率时会初始化 Compose 状态，要在 snapshotFlow 的只读快照外读取。
+        animationsEnabled.value = motionScale?.scaleFactor?.let { it > 0f } ?: ValueAnimator.areAnimatorsEnabled()
+        if (motionScale != null) {
+            snapshotFlow { motionScale.scaleFactor > 0f }.collect { animationsEnabled.value = it }
         }
     }
 

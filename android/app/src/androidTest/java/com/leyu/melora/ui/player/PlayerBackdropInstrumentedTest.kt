@@ -8,10 +8,14 @@ import android.os.PowerManager
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.ComposeUiTestConfig
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -20,6 +24,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.leyu.melora.playback.MeloraSettings
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertFalse
@@ -193,5 +198,49 @@ class PlayerBackdropInstrumentedTest {
 
     private companion object {
         const val BACKDROP_TAG = "player-backdrop-instrumented"
+    }
+}
+
+@RunWith(AndroidJUnit4::class)
+class PlayerMotionStartupInstrumentedTest {
+    private val motionScale = LazilyInitializedMotionScale()
+
+    @get:Rule
+    val composeRule = createComposeRule(ComposeUiTestConfig(effectContext = motionScale))
+
+    @Test
+    fun firstScaleReadInitializesOutsideReadonlySnapshotAndStillObservesChanges() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        assumeFalse(context.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true)
+        val before = MeloraSettings.eInkMode.value
+        MeloraSettings.eInkMode.value = false
+        try {
+            val enabled = AtomicReference<Boolean?>(null)
+            composeRule.setContent {
+                val allowMotion = rememberPlayerMotionEnabled(isVisible = true)
+                SideEffect { enabled.set(allowMotion) }
+            }
+            composeRule.waitUntil(5_000L) { enabled.get() == false }
+            composeRule.runOnIdle { motionScale.factor.floatValue = 1f }
+            composeRule.waitUntil(5_000L) { enabled.get() == true }
+            composeRule.runOnIdle { motionScale.factor.floatValue = 0f }
+            composeRule.waitUntil(5_000L) { enabled.get() == false }
+        } finally {
+            MeloraSettings.eInkMode.value = before
+        }
+    }
+
+    private class LazilyInitializedMotionScale : MotionDurationScale {
+        val factor = mutableFloatStateOf(1f)
+        private var initialized = false
+
+        override val scaleFactor: Float
+            get() {
+                if (!initialized) {
+                    factor.floatValue = 0f
+                    initialized = true
+                }
+                return factor.floatValue
+            }
     }
 }
