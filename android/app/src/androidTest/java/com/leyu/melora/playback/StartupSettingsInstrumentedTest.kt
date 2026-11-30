@@ -11,7 +11,6 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.startup.StartupPage
 import com.leyu.melora.startup.resolveStartupTab
-import java.io.FileNotFoundException
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
@@ -230,8 +229,8 @@ class StartupSettingsInstrumentedTest {
         StartupLogger.firstFrame(context, committed = true)
         StartupLogger.recordCrash(context, "不应落盘")
         assertFalse(MeloraSettings.diagnosticLog.value)
-        assertNull(readDiagnosticLog(StartupLogger.STARTUP_FILE))
-        assertNull(readDiagnosticLog(StartupLogger.CRASH_FILE))
+        assertEquals(0, countDiagnosticFiles(StartupLogger.STARTUP_FILE))
+        assertEquals(0, countDiagnosticFiles(StartupLogger.CRASH_FILE))
     }
 
     @Test
@@ -245,13 +244,13 @@ class StartupSettingsInstrumentedTest {
         MeloraSettings.updateDiagnosticLog(context, false)
         StartupLogger.step(context, "不应落盘")
         assertFalse(MeloraSettings.diagnosticLog.value)
-        awaitDiagnosticState { readDiagnosticLog(StartupLogger.STARTUP_FILE) == null }
+        awaitDiagnosticLogsRemoved()
     }
 
     @Test
     fun crashLogOnlyContainsCrashesWhileEnabledAndKeepsTheLatestWithinTheLimit() = withDiagnosticLogOff {
         StartupLogger.recordCrash(context, "先前的私有崩溃")
-        assertNull(readDiagnosticLog(StartupLogger.CRASH_FILE))
+        assertEquals(0, countDiagnosticFiles(StartupLogger.CRASH_FILE))
 
         MeloraSettings.updateDiagnosticLog(context, true)
         StartupLogger.recordCrash(context, "旧".repeat(180_000))
@@ -279,6 +278,7 @@ class StartupSettingsInstrumentedTest {
     @Test
     fun diagnosticLogSwitchIsNotPartOfBackup() = withDiagnosticLogOff {
         MeloraSettings.updateDiagnosticLog(context, true)
+        awaitDiagnosticLog(StartupLogger.STARTUP_FILE, "诊断日志")
         assertFalse(BackupSettings.collect().has("diagnosticLog"))
     }
 
@@ -287,15 +287,19 @@ class StartupSettingsInstrumentedTest {
         assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
         MeloraSettings.init(context)
         MeloraSettings.updateDiagnosticLog(context, false)
+        awaitDiagnosticLogsRemoved()
         try {
             block()
         } finally {
             MeloraSettings.updateDiagnosticLog(context, false)
-            awaitDiagnosticState {
-                readDiagnosticLog(StartupLogger.STARTUP_FILE) == null &&
-                    readDiagnosticLog(StartupLogger.CRASH_FILE) == null
-            }
+            awaitDiagnosticLogsRemoved()
         }
+    }
+
+    // 清理只检查记录是否消失，不能在后台删除期间再打开刚查询到的旧 URI。
+    private fun awaitDiagnosticLogsRemoved() = awaitDiagnosticState {
+        countDiagnosticFiles(StartupLogger.STARTUP_FILE) == 0 &&
+            countDiagnosticFiles(StartupLogger.CRASH_FILE) == 0
     }
 
     private fun awaitDiagnosticLog(name: String, text: String): String? {
@@ -315,29 +319,25 @@ class StartupSettingsInstrumentedTest {
         }
     }
 
-    private fun countDiagnosticFiles(name: String): Int = downloads(name)?.use { it.count } ?: 0
+    private fun countDiagnosticFiles(name: String): Int = downloads(name).use { it.count }
 
     private fun readDiagnosticLog(name: String): String? {
-        val id = downloads(name)?.use { if (it.moveToFirst()) it.getLong(0) else null } ?: return null
+        val id = downloads(name).use { if (it.moveToFirst()) it.getLong(0) else null } ?: return null
         val uri = ContentUris.withAppendedId(downloadCollection(), id)
-        return try {
-            context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-        } catch (_: FileNotFoundException) {
-            // 关闭开关后，后台清理可能在查询与打开之间删除文件。
-            null
-        }
+        return context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
     }
 
     @android.annotation.SuppressLint("NewApi") // withDiagnosticLogOff runs these tests only on Android 10+.
-    private fun downloadCollection() = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+    private fun downloadCollection() = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
 
-    private fun downloads(name: String) = context.contentResolver.query(
+    private fun downloads(name: String) = checkNotNull(context.contentResolver.query(
         downloadCollection(),
         arrayOf(MediaStore.MediaColumns._ID),
-        "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.DISPLAY_NAME} = ?",
-        arrayOf("${StartupLogger.DOWNLOAD_FOLDER}/", name),
-        null,
-    )
+        "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.OWNER_PACKAGE_NAME} = ? " +
+            "AND (${MediaStore.MediaColumns.DISPLAY_NAME} = ? OR ${MediaStore.MediaColumns.DISPLAY_NAME} GLOB ?)",
+        arrayOf("${StartupLogger.DOWNLOAD_FOLDER}/", context.packageName, name, "${name.substringBeforeLast('.')} ([0-9]*).txt"),
+        "${MediaStore.MediaColumns._ID} ASC",
+    ))
 
     private class StartupContext(base: Context) : ContextWrapper(base) {
         private val prefix = "isolated-startup-settings-tests.${UUID.randomUUID()}."
