@@ -389,7 +389,8 @@ internal fun downloadVariantName(baseName: String, extension: String, spec: Audi
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal fun inspectDownloadAudio(context: Context, uri: Uri): DownloadAudio? = LocalMediaIoCoordinator.withRead(context, uri) {
-    val tag = LocalTagReader.read(context, uri.toString())
+    // 完整下载校验随后会自行探测音轨；这里仅取标签，避免重复创建 extractor。
+    val tag = LocalTagReader.read(context, uri.toString(), probeSpecifications = false)
     var id3Bytes = 0L
     val flac = runCatching {
         context.contentResolver.openInputStream(uri)?.buffered()?.use { input ->

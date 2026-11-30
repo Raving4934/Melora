@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.core.net.toUri
+import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.playback.EmbeddedLyrics
 import com.leyu.melora.playback.readId3Prefix
 import com.leyu.melora.playback.skipId3Bytes
@@ -35,6 +36,7 @@ object LocalTagReader {
         val year: Int,
         val bitDepth: Int = -1,
         val mimeType: String? = null,
+        val channelCount: Int = -1,
     )
 
     private const val MAX_MEMORY_COVERS = 256
@@ -54,34 +56,56 @@ object LocalTagReader {
         val lastModified: Long,
     )
 
-    fun read(context: Context, uri: String): Tag? = runCatching {
+    fun read(context: Context, uri: String, probeSpecifications: Boolean = true): Tag? = runCatching {
         LocalMediaIoCoordinator.withRead(context, uri.toUri()) {
-            val retriever = MediaMetadataRetriever()
-            try {
-                retriever.setDataSource(context, uri.toUri())
-                Tag(
-                    mimeType = retriever.string(MediaMetadataRetriever.METADATA_KEY_MIMETYPE).ifBlank { null },
-                    title = retriever.string(MediaMetadataRetriever.METADATA_KEY_TITLE),
-                    artist = retriever.string(MediaMetadataRetriever.METADATA_KEY_ARTIST),
-                    album = retriever.string(MediaMetadataRetriever.METADATA_KEY_ALBUM),
-                    durationMs = retriever.string(MediaMetadataRetriever.METADATA_KEY_DURATION).toLongOrNull() ?: 0L,
-                    sampleRate = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        retriever.string(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE).toIntOrNull() ?: 0
-                    } else 0,
-                    bitrate = retriever.string(MediaMetadataRetriever.METADATA_KEY_BITRATE).toIntOrNull() ?: 0,
-                    year = retriever.string(MediaMetadataRetriever.METADATA_KEY_YEAR).toIntOrNull() ?: 0,
-                    bitDepth = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        retriever.string(MediaMetadataRetriever.METADATA_KEY_BITS_PER_SAMPLE)
-                            .toIntOrNull()
-                            ?.takeIf { it > 0 }
-                            ?: -1
-                    } else {
-                        -1
-                    },
-                )
-            } finally {
-                runCatching { retriever.release() }
+            val tag = readRetrieverTag(context, uri)
+            if (!probeSpecifications || tag == null) return@withRead tag
+            val known = tag.let {
+                AudioSpecification.fromLocal(it.mimeType, uri, it.sampleRate, it.bitrate, it.bitDepth, it.channelCount)
             }
+            if (!needsLocalAudioSpecification(known, requireSampleRate = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)) {
+                return@withRead tag
+            }
+            val probed = LocalAudioSpecificationProbe.readMetadata(context, uri.toUri(), known)
+                ?: return@withRead tag
+            val original = tag
+            original.copy(
+                mimeType = probed.spec.mimeType ?: original.mimeType,
+                sampleRate = probed.spec.sampleRate,
+                bitrate = probed.spec.bitrate,
+                bitDepth = probed.spec.bitDepth,
+                channelCount = probed.spec.channelCount,
+                durationMs = original.durationMs.takeIf { it > 0 } ?: probed.durationMs,
+            )
+        }
+    }.getOrNull()
+
+    private fun readRetrieverTag(context: Context, uri: String): Tag? = runCatching {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(context, uri.toUri())
+            Tag(
+                mimeType = retriever.string(MediaMetadataRetriever.METADATA_KEY_MIMETYPE).ifBlank { null },
+                title = retriever.string(MediaMetadataRetriever.METADATA_KEY_TITLE),
+                artist = retriever.string(MediaMetadataRetriever.METADATA_KEY_ARTIST),
+                album = retriever.string(MediaMetadataRetriever.METADATA_KEY_ALBUM),
+                durationMs = retriever.string(MediaMetadataRetriever.METADATA_KEY_DURATION).toLongOrNull() ?: 0L,
+                sampleRate = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    retriever.string(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE).toIntOrNull() ?: 0
+                } else 0,
+                bitrate = retriever.string(MediaMetadataRetriever.METADATA_KEY_BITRATE).toIntOrNull() ?: 0,
+                year = retriever.string(MediaMetadataRetriever.METADATA_KEY_YEAR).toIntOrNull() ?: 0,
+                bitDepth = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    retriever.string(MediaMetadataRetriever.METADATA_KEY_BITS_PER_SAMPLE)
+                        .toIntOrNull()
+                        ?.takeIf { it > 0 }
+                        ?: -1
+                } else {
+                    -1
+                },
+            )
+        } finally {
+            runCatching { retriever.release() }
         }
     }.getOrNull()
 
