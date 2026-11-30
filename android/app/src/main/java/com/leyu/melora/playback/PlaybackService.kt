@@ -118,8 +118,8 @@ class PlaybackService : MediaSessionService() {
         serviceScope.launch {
             while (isActive) {
                 delay(5_000)
-                progress.checkpoint()
-                PlaybackController.checkpointQueuePosition(player)
+                runPlaybackMaintenance("保存曲目断点") { progress.checkpoint() }
+                runPlaybackMaintenance("保存播放队列断点") { PlaybackController.checkpointQueuePosition(player) }
             }
         }
 

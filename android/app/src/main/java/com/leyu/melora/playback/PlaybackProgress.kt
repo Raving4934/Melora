@@ -12,6 +12,32 @@ import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
+// 正常读路径保持 O(1)，仅旧类型走偏好快照，避免高频回调复制整本听书断点。
+private fun SharedPreferences.progressLong(key: String): Long = try {
+    getLong(key, 0L).coerceAtLeast(0L)
+} catch (_: ClassCastException) {
+    storedProgressLong(all[key]) ?: 0L
+}
+
+private fun storedProgressLong(value: Any?): Long? = when (value) {
+    is Long -> value
+    is Int -> value.toLong()
+    is String -> value.toLongOrNull()
+    else -> null
+}?.takeIf { it >= 0L }
+
+private fun SharedPreferences.progressCompleted(key: String): Boolean = try {
+    getBoolean(key, false)
+} catch (_: ClassCastException) {
+    false
+}
+
+private fun SharedPreferences.progressString(key: String): String? = try {
+    getString(key, null)
+} catch (_: ClassCastException) {
+    null
+}
+
 /**
  * 进度只由服务内的实际播放器读写。所有控制入口共享Media3事件，不使用UI轮询快照。
  * UID键沿用原有Long记录；额外保存实际时长，目录缺少时长时也能在冷启动前判断长音频。
@@ -103,7 +129,7 @@ internal class PlaybackProgress(
             pendingUid = null
             return
         }
-        val saved = prefs.getLong(item.mediaId, 0L)
+        val saved = prefs.progressLong(item.mediaId)
         val song = songFor(item)
         val duration = knownDuration(item, song)
         val book = song?.isBookChapter == true
@@ -152,7 +178,7 @@ internal class PlaybackProgress(
 
     private fun knownDuration(item: MediaItem, song: OnlineSong?): Long =
         durationMs.takeIf { durationUid == item.mediaId && it > 0 }
-            ?: prefs.getLong("duration:${item.mediaId}", 0L).takeIf { it > 0 }
+            ?: prefs.progressLong("duration:${item.mediaId}").takeIf { it > 0 }
             ?: ((song?.intervalSeconds ?: 0) * 1000L)
 
     private fun persist(item: MediaItem, position: Long, finished: Boolean = false, checkpoint: Boolean = false) {
@@ -173,8 +199,8 @@ internal class PlaybackProgress(
             }
             val value = if (finished) 0L else persistedProgressMs(position.coerceAtLeast(0L), duration)
             val durationKey = "duration:${item.mediaId}"
-            if (prefs.getLong(item.mediaId, 0L) == value &&
-                (duration <= 0 || prefs.getLong(durationKey, 0L) == duration)
+            if (prefs.progressLong(item.mediaId) == value &&
+                (duration <= 0 || prefs.progressLong(durationKey) == duration)
             ) return
             prefs.edit {
                 if (value > 0) putLong(item.mediaId, value) else remove(item.mediaId)
@@ -274,7 +300,7 @@ internal object BookListeningProgress {
     internal fun readAlbum(prefs: SharedPreferences, source: String, albumId: String): BookResumePoint? = synchronized(lock) {
         if (!MeloraSettings.rememberProgress.value || source.isBlank()) return@synchronized null
         val id = canonicalBookId(source, albumId) ?: return@synchronized null
-        val song = prefs.getString(bookKey(source, id), null)
+        val song = prefs.progressString(bookKey(source, id))
             ?.let(::parseBookPointer)
             ?.takeIf { bookIdentity(it) == (source to id) }
             ?: return@synchronized null
@@ -288,7 +314,7 @@ internal object BookListeningProgress {
         if (!MeloraSettings.rememberProgress.value) return@synchronized emptyPoint(fallback)
         val identity = bookIdentity(fallback)
         val saved = identity?.let { (source, id) ->
-            prefs.getString(bookKey(source, id), null)?.let(::parseBookPointer)
+            prefs.progressString(bookKey(source, id))?.let(::parseBookPointer)
         }?.takeIf { bookIdentity(it) == identity }
         point(prefs, saved ?: fallback)
     }
@@ -307,7 +333,7 @@ internal object BookListeningProgress {
         val identity = bookIdentity(song) ?: return@synchronized true
         val key = bookKey(identity.first, identity.second)
         val pointer = pointerJson(song)
-        if (prefs.getString(key, null) == pointer) return@synchronized true
+        if (prefs.progressString(key) == pointer) return@synchronized true
         prefs.edit {
             putString(key, pointer)
             putLong("updated:$key", nextBookTimestamp(prefs, key))
@@ -328,29 +354,38 @@ internal object BookListeningProgress {
         write(prefs, song, positionMs, durationMs, completed, restart = false)
     }
 
-    internal fun backupSnapshot(context: Context) = JSONObject(
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).all,
-    )
+    internal fun backupSnapshot(context: Context): JSONObject = JSONObject().apply {
+        for ((key, value) in context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).all) {
+            backupValue(key, value)?.let { put(key, it) }
+        }
+    }
 
     internal fun parseBackup(progress: JSONObject): Map<String, Any> = progress.keys().asSequence().associateWith { key ->
-        val value = progress.get(key)
-        require(key.isNotBlank()) { "播放断点缺少曲目" }
-        when {
-            key.startsWith(BOOK_PREFIX) -> {
-                val song = (value as? String)?.let(::parseBookPointer)
-                val identity = song?.let(::bookIdentity)
-                require(identity != null && key == bookKey(identity.first, identity.second)) { "听书断点章节无效" }
-                value
-            }
-            key.startsWith(COMPLETED_PREFIX) -> {
-                require(value is Boolean) { "听书完成标记无效" }
-                value
-            }
-            else -> {
-                require((value is Int || value is Long) && (value as Number).toLong() >= 0L) { "播放断点数值无效" }
-                (value as Number).toLong()
+        validatedBackupValue(key, progress.get(key))
+    }
+
+    internal fun validateBackup(progress: JSONObject) {
+        for (key in progress.keys()) validatedBackupValue(key, progress.get(key))
+    }
+
+    private fun validatedBackupValue(key: String, value: Any): Any =
+        requireNotNull(backupValue(key, value, allowLegacyNumbers = false)) {
+            when {
+                key.isBlank() -> "播放断点缺少曲目"
+                key.startsWith(BOOK_PREFIX) -> "听书断点章节无效"
+                key.startsWith(COMPLETED_PREFIX) -> "听书完成标记无效"
+                else -> "播放断点数值无效"
             }
         }
+
+    private fun backupValue(key: String, value: Any?, allowLegacyNumbers: Boolean = true): Any? = when {
+        key.isBlank() -> null
+        key.startsWith(BOOK_PREFIX) -> (value as? String)?.takeIf { pointer ->
+            parseBookPointer(pointer)?.let(::bookIdentity)?.let { (source, id) -> key == bookKey(source, id) } == true
+        }
+        key.startsWith(COMPLETED_PREFIX) -> value as? Boolean
+        allowLegacyNumbers || value !is String -> storedProgressLong(value)
+        else -> null
     }
 
     internal fun restoreBackup(context: Context, values: Map<String, Any>) {
@@ -380,10 +415,10 @@ internal object BookListeningProgress {
         val identity = bookIdentity(song)
         val bookKey = identity?.let { (source, id) -> bookKey(source, id) }
         val pointer = identity?.let { pointerJson(song) }
-        val changed = prefs.getLong(song.uid, 0L) != position ||
-            (durationMs > 0L && prefs.getLong(durationKey, 0L) != durationMs) ||
-            prefs.getBoolean(completedKey, false) != completed ||
-            (bookKey != null && prefs.getString(bookKey, null) != pointer)
+        val changed = prefs.progressLong(song.uid) != position ||
+            (durationMs > 0L && prefs.progressLong(durationKey) != durationMs) ||
+            prefs.progressCompleted(completedKey) != completed ||
+            (bookKey != null && prefs.progressString(bookKey) != pointer)
         if (!changed) return
         prefs.edit {
             if (position > 0L) putLong(song.uid, position) else remove(song.uid)
@@ -398,12 +433,12 @@ internal object BookListeningProgress {
     }
 
     private fun point(prefs: SharedPreferences, song: OnlineSong): BookResumePoint {
-        val completed = prefs.getBoolean("$COMPLETED_PREFIX${song.uid}", false)
-        val duration = prefs.getLong("duration:${song.uid}", 0L)
+        val completed = prefs.progressCompleted("$COMPLETED_PREFIX${song.uid}")
+        val duration = prefs.progressLong("duration:${song.uid}")
             .takeIf { it > 0L } ?: song.intervalSeconds * 1_000L
         return BookResumePoint(
             song = song,
-            positionMs = if (completed) 0L else prefs.getLong(song.uid, 0L).coerceAtLeast(0L),
+            positionMs = if (completed) 0L else prefs.progressLong(song.uid),
             durationMs = duration,
             completed = completed,
         )
@@ -427,7 +462,7 @@ internal object BookListeningProgress {
                 val progress = point(prefs, song)
                 put(JSONObject().put("song", song.raw).put("positionMs", progress.positionMs)
                     .put("durationMs", progress.durationMs).put("completed", progress.completed)
-                    .put("updatedAt", prefs.getLong("updated:$key", 0L)))
+                    .put("updatedAt", prefs.progressLong("updated:$key")))
             }
         }
     }
@@ -485,5 +520,6 @@ internal object BookListeningProgress {
         "$BOOK_PREFIX${source.length}:$source:$bookId"
 
     private fun nextBookTimestamp(prefs: SharedPreferences, key: String): Long =
-        maxOf(System.currentTimeMillis(), prefs.getLong("updated:$key", 0L) + 1).coerceAtMost(MAX_LIBRARY_TIMESTAMP)
+        maxOf(System.currentTimeMillis(), prefs.progressLong("updated:$key").coerceAtMost(MAX_LIBRARY_TIMESTAMP - 1) + 1)
+            .coerceAtMost(MAX_LIBRARY_TIMESTAMP)
 }

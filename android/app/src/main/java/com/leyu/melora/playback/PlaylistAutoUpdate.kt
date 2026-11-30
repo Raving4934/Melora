@@ -74,7 +74,13 @@ internal object PlaylistAutoUpdate {
         if (!MeloraSettings.playlistAutoUpdate.value || BackupRestoreTransaction.failure.value != null) return false
         val key = ATTEMPT_PREFIX + id
         val now = System.currentTimeMillis()
-        if (!isPlaylistUpdateDue(preferences.getLong(key, 0L), now)) return false
+        val lastAttempt = try {
+            preferences.getLong(key, 0L)
+        } catch (_: ClassCastException) {
+            // 损坏的节流记录只影响本歌单，下次尝试会写回标准时间戳。
+            0L
+        }
+        if (!isPlaylistUpdateDue(lastAttempt, now)) return false
         preferences.edit { putLong(key, now) }
         return true
     }

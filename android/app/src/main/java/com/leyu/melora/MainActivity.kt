@@ -45,6 +45,7 @@ import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.PlaylistAutoUpdate
 import com.leyu.melora.playback.UpdateChecker
 import com.leyu.melora.playback.WebDavSync
+import com.leyu.melora.playback.runPlaybackMaintenance
 import com.leyu.melora.playback.updateInstallIntent
 import com.leyu.melora.playback.updatePermissionIntent
 import com.leyu.melora.playback.local.LocalTagFiller
@@ -310,7 +311,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             (application as MeloraApplication).awaitStartup()
             // 进程可能仍在而播放服务已退出；重进界面也必须走同一个队列恢复入口。
-            PlaybackController.init(this@MainActivity)
+            runPlaybackMaintenance("前台连接播放服务") { PlaybackController.init(this@MainActivity) }
             PlaybackController.checkLocalQueue(this@MainActivity)
             PlaylistAutoUpdate.onForeground(this@MainActivity)
             WebDavSync.onForeground(this@MainActivity)

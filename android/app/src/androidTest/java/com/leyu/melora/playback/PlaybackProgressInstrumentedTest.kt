@@ -340,6 +340,67 @@ class PlaybackProgressInstrumentedTest {
     }
 
     @Test
+    fun coldQueueRestoresLegacyNumericPositionBeforePreparing() {
+        val track = onlineTrack("legacy_numeric_position", interval = null)
+        assertTrue(progressPrefs.edit()
+            .putInt(track.uid, 48_000)
+            .putString(durationKey(track.uid), LONG_DURATION_MS.toString())
+            .commit())
+
+        withSession { player, controller ->
+            val progress = progressFor(player, mapOf(track.uid to track))
+            try {
+                onMain { controller.setMediaItems(listOf(mediaItem(track, longWav))) }
+                await { player.playbackState == Player.STATE_IDLE && player.currentPosition == 48_000L }
+                assertFalse(onMain { player.playWhenReady })
+                onMain { controller.prepare() }
+                await { player.playbackState == Player.STATE_READY }
+                seekPaused(controller, 51_000L)
+                awaitSaved(track.uid, 50_500L, 51_500L)
+                assertEquals(LONG_DURATION_MS, progressPrefs.getLong(durationKey(track.uid), 0L))
+            } finally { onMain { progress.close() } }
+        }
+    }
+
+    @Test
+    fun corruptedBookFieldsDoNotInterruptPlaybackOrDiscardHealthyBackupFields() {
+        val chapter = onlineTrack("corrupted_chapter", book = true, interval = "00:08")
+        val song = requireNotNull(OnlineSong.from(chapter.raw))
+        val bookKey = "book:${song.source.length}:${song.source}:${song.albumId}"
+        assertTrue(bookProgressPrefs.edit()
+            .putBoolean(chapter.uid, true)
+            .putString(durationKey(chapter.uid), "bad")
+            .putString("completed:${chapter.uid}", "bad")
+            .putInt(bookKey, 1)
+            .putBoolean("updated:$bookKey", true)
+            .putInt("unrelated", 4_000)
+            .commit())
+
+        val point = BookListeningProgress.read(context, song)
+        assertEquals(0L, point.positionMs)
+        assertEquals(SHORT_DURATION_MS, point.durationMs)
+        assertFalse(point.completed)
+        val backup = BookListeningProgress.backupSnapshot(context)
+        assertEquals(mapOf("unrelated" to 4_000L), BookListeningProgress.parseBackup(backup))
+
+        withSession { player, controller ->
+            val progress = progressFor(player, mapOf(chapter.uid to chapter), bookProgressPrefs)
+            try {
+                prepare(controller, listOf(chapter to shortWav))
+                assertEquals(0L, onMain { player.currentPosition })
+                assertEquals(chapter.uid, BookListeningProgress.read(context, song).song.uid)
+                seekPaused(controller, 3_000L)
+                onMain { progress.checkpoint() }
+                assertEquals(3_000L, bookProgressPrefs.getLong(chapter.uid, 0L))
+                assertEquals(SHORT_DURATION_MS, bookProgressPrefs.getLong(durationKey(chapter.uid), 0L))
+                assertTrue(bookProgressPrefs.getLong("updated:$bookKey", 0L) > 0)
+                assertFalse(bookProgressPrefs.contains("completed:${chapter.uid}"))
+                assertEquals(4_000, bookProgressPrefs.getInt("unrelated", 0))
+            } finally { onMain { progress.close() } }
+        }
+    }
+
+    @Test
     fun rememberProgressOffSkipsBothSavingAndRestoring() {
         val track = onlineTrack("test_disabled", interval = null)
         val tracks = mapOf(track.uid to track)
