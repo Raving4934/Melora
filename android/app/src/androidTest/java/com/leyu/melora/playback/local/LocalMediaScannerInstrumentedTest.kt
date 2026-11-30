@@ -420,10 +420,44 @@ class LocalMediaScannerInstrumentedTest {
         val enriched = requireNotNull(LocalMediaStore.find(incomplete.id))
         assertEquals(measured.sampleRate, enriched.sampleRate)
         assertEquals(measured.bitrate, enriched.bitrate)
-        assertEquals(incomplete, enriched.copy(sampleRate = 0, bitrate = 0, bitDepth = incomplete.bitDepth))
+        assertEquals("audio/mpeg", enriched.mimeType)
+        assertEquals(incomplete, enriched.copy(
+            sampleRate = 0, bitrate = 0, bitDepth = incomplete.bitDepth,
+            mimeType = incomplete.mimeType, channelCount = incomplete.channelCount,
+        ))
         assertEquals(complete, LocalMediaStore.find(complete.id))
         LocalMediaStore.init(context)
         assertEquals(enriched, LocalMediaStore.find(incomplete.id))
+    }
+
+    @Test
+    fun enrichmentMakesFlacBadgesAvailableWithoutPlaybackAndSurvivesReload() = runBlocking {
+        val baseline = listOf(16, 24).map { depth ->
+            val audio = File(context.cacheDir, "enrich-$depth.flac")
+            InstrumentationRegistry.getInstrumentation().context.assets.open("audio/fixture-$depth.flac").use { input ->
+                audio.outputStream().use { input.copyTo(it) }
+            }
+            // 已有码率与采样率、仅缺位深的旧索引也必须补全，覆盖原先的提前跳过条件。
+            song("healthy", "healthy/flac-$depth").copy(
+                uri = Uri.fromFile(audio).toString(), mimeType = "audio/flac",
+                sampleRate = 48_000, bitrate = 500_000, bitDepth = -1,
+            ).also { assertNull(it.qualityBadge) }
+        }
+        seed(baseline)
+
+        LocalMediaScanner.enrich(context)
+
+        val completed = LocalMediaStore.snapshot()
+        for ((index, depth) in listOf(16, 24).withIndex()) {
+            val enriched = requireNotNull(LocalMediaStore.find(baseline[index].id))
+            assertEquals(depth, enriched.bitDepth)
+            assertEquals(48_000, enriched.sampleRate)
+            assertEquals(if (depth == 16) "SQ" else "HR", enriched.qualityBadge?.compactLabel)
+            assertEquals(baseline[index].title, enriched.title)
+            assertEquals(baseline[index].artist, enriched.artist)
+        }
+        LocalMediaStore.init(context)
+        assertEquals(completed, LocalMediaStore.snapshot())
     }
 
     @Test

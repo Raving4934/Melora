@@ -1,15 +1,25 @@
 package com.leyu.melora.playback.local
 
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.ContentProvider
+import android.content.ContentResolver
+import android.content.ContentValues
+import android.content.pm.ProviderInfo
+import android.database.Cursor
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.playback.AudioSpecification
 import java.io.File
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -57,6 +67,35 @@ class LocalAudioSpecificationProbeInstrumentedTest {
         assertEquals(48_000, tag.sampleRate)
         assertEquals("Fixture", tag.title)
         assertEquals("Test Artist", tag.artist)
+        assertTrue(tag.retrieverSucceeded)
+    }
+
+    @SdkSuppress(minSdkVersion = 29)
+    @Test
+    fun specificationFallbackDoesNotMarkFailedTagsAsCacheable() {
+        val file = fixture("fixture-24.flac")
+        val fixtureAuthority = "com.leyu.melora.probe-fixture"
+        val provider = TransientReadFailureProvider(file).apply {
+            attachInfo(this@LocalAudioSpecificationProbeInstrumentedTest.context,
+                ProviderInfo().apply { authority = fixtureAuthority })
+        }
+        val resolver = ContentResolver.wrap(provider)
+        val isolated = object : ContextWrapper(context) {
+            override fun getContentResolver() = resolver
+        }
+        val uri = "content://$fixtureAuthority/song.flac"
+
+        // 第一次 MMR 打开失败，随后真正的 STREAMINFO 读取仍然成功。
+        val specificationOnly = requireNotNull(LocalTagReader.read(isolated, uri))
+        assertEquals(24, specificationOnly.bitDepth)
+        assertEquals("", specificationOnly.title)
+        assertFalse(specificationOnly.retrieverSucceeded)
+
+        // 不能把上次规格成功当成标签成功缓存；相同文件再次读取可以恢复标题/歌手。
+        val retried = requireNotNull(LocalTagReader.read(isolated, uri))
+        assertTrue(retried.retrieverSucceeded)
+        assertEquals("Fixture", retried.title)
+        assertEquals("Test Artist", retried.artist)
     }
 
     @Test
@@ -102,5 +141,23 @@ class LocalAudioSpecificationProbeInstrumentedTest {
         }
     }
 
+    private class TransientReadFailureProvider(private val file: File) : ContentProvider() {
+        private var failNextRead = true
 
+        override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+            if (failNextRead) {
+                failNextRead = false
+                throw IllegalStateException("Injected first metadata read failure")
+            }
+            return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+        }
+
+        override fun onCreate() = true
+        override fun getType(uri: Uri) = "audio/flac"
+        override fun query(uri: Uri, projection: Array<out String>?, selection: String?,
+            selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null
+        override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+        override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
+        override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
+    }
 }

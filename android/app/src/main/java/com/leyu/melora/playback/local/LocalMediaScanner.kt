@@ -414,12 +414,14 @@ object LocalMediaScanner {
                         uri = address, title = title, artist = artist,
                         album = cleanFolderAlbum(tag?.album.orEmpty(), folderName),
                         durationMs = tag?.durationMs ?: 0L, sizeBytes = sizeBytes,
-                        mimeType = contentType,
+                        mimeType = measuredLocalMimeType(contentType, tag?.mimeType),
                         sampleRate = tag?.sampleRate ?: 0, bitrate = tag?.bitrate ?: 0,
                         bitDepth = tag?.bitDepth ?: -1,
+                        channelCount = tag?.channelCount ?: -1,
                         modifiedAt = modifiedAt, addedAt = modifiedAt, year = tag?.year ?: 0,
                         folder = folderName,
-                        probedDocumentName = name.takeIf { tag != null && it.isNotBlank() },
+                        // 只取得文件头规格时仍应重试标签；不能把 MMR 失败缓存成标签读取成功。
+                        probedDocumentName = name.takeIf { tag?.retrieverSucceeded == true && it.isNotBlank() },
                     )
                 }
             }
@@ -471,15 +473,24 @@ private suspend fun readLocalSpecifications(
     supportsSampleRate: Boolean,
     readTag: (LocalSong) -> LocalTagReader.Tag?,
 ): LocalSong {
-    if (song.bitrate > 0 && (!supportsSampleRate || song.sampleRate > 0)) return song
+    if (!needsLocalAudioSpecification(song.audioSpecification, requireSampleRate = supportsSampleRate)) return song
     val tag = readTag(song)
     currentCoroutineContext().ensureActive()
-    if (tag == null || tag.sampleRate <= 0 && tag.bitrate <= 0 && tag.bitDepth <= 0) return song
+    if (tag == null) return song
     return song.copy(
+        mimeType = measuredLocalMimeType(song.mimeType, tag.mimeType),
         sampleRate = tag.sampleRate.takeIf { it > 0 } ?: song.sampleRate,
         bitrate = tag.bitrate.takeIf { it > 0 } ?: song.bitrate,
         bitDepth = tag.bitDepth.takeIf { it > 0 } ?: song.bitDepth,
+        channelCount = tag.channelCount.takeIf { it > 0 } ?: song.channelCount,
     )
+}
+
+/** 容器类型不冒充编码；提取器的 PCM 输出也不覆盖已知的无损源格式。 */
+internal fun measuredLocalMimeType(declared: String, measured: String?): String {
+    val codec = AudioSpecification.codecLabelForMime(measured) ?: return declared
+    if (codec == "PCM" && AudioSpecification(declared, 0, 0).isLossless) return declared
+    return measured!!.trim()
 }
 
 internal suspend fun enrichLocalSpecifications(

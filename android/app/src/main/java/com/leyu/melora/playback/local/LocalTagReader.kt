@@ -37,6 +37,8 @@ object LocalTagReader {
         val bitDepth: Int = -1,
         val mimeType: String? = null,
         val channelCount: Int = -1,
+        /** 规格兜底不代表标题/歌手读取成功，SAF 仍需允许下次重试标签。 */
+        internal val retrieverSucceeded: Boolean = true,
     )
 
     private const val MAX_MEMORY_COVERS = 256
@@ -59,8 +61,8 @@ object LocalTagReader {
     fun read(context: Context, uri: String, probeSpecifications: Boolean = true): Tag? = runCatching {
         LocalMediaIoCoordinator.withRead(context, uri.toUri()) {
             val tag = readRetrieverTag(context, uri)
-            if (!probeSpecifications || tag == null) return@withRead tag
-            val known = tag.let {
+            if (!probeSpecifications) return@withRead tag
+            val known = tag?.let {
                 AudioSpecification.fromLocal(it.mimeType, uri, it.sampleRate, it.bitrate, it.bitDepth, it.channelCount)
             }
             if (!needsLocalAudioSpecification(known, requireSampleRate = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)) {
@@ -68,7 +70,7 @@ object LocalTagReader {
             }
             val probed = LocalAudioSpecificationProbe.readMetadata(context, uri.toUri(), known)
                 ?: return@withRead tag
-            val original = tag
+            val original = tag ?: Tag("", "", "", 0L, 0, 0, 0, retrieverSucceeded = false)
             original.copy(
                 mimeType = probed.spec.mimeType ?: original.mimeType,
                 sampleRate = probed.spec.sampleRate,

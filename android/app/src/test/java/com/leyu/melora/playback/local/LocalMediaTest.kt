@@ -212,6 +212,49 @@ class LocalMediaTest {
     }
 
     @Test
+    fun enrichmentStillReadsLosslessDepthWhenRateAndBitrateAreAlreadyKnown() = runBlocking {
+        for (supportsSampleRate in listOf(false, true)) {
+            val missingDepth = localSong(mimeType = "audio/flac", sampleRate = 48_000, bitrate = 900_000)
+            val complete = missingDepth.copy(id = "complete", bitrate = 0, bitDepth = 24)
+            val reads = mutableListOf<String>()
+            var persisted: List<LocalSong>? = null
+            assertNull(missingDepth.qualityBadge)
+
+            enrichLocalSpecifications(listOf(missingDepth, complete), supportsSampleRate, readTag = {
+                reads += it.id
+                LocalTagReader.Tag("", "", "", 0L, 48_000, 900_000, 0,
+                    bitDepth = 24, mimeType = "audio/flac", channelCount = 2)
+            }) { persisted = it }
+
+            assertEquals(listOf(missingDepth.id), reads)
+            val enriched = requireNotNull(persisted).first()
+            assertEquals(missingDepth.copy(bitDepth = 24, channelCount = 2), enriched)
+            assertEquals("HR", enriched.qualityBadge?.compactLabel)
+            assertEquals(complete, persisted.last())
+        }
+    }
+
+    @Test
+    fun enrichmentPersistsActualCodecFromAnAmbiguousContainer() = runBlocking {
+        val container = localSong(uri = "content://media/external/audio/media/1", mimeType = "audio/mp4")
+        var persisted: List<LocalSong>? = null
+
+        enrichLocalSpecifications(listOf(container), supportsSampleRate = false, readTag = {
+            LocalTagReader.Tag("", "", "", 0L, 44_100, 320_000, 0,
+                bitDepth = 16, mimeType = "audio/alac", channelCount = 2)
+        }) { persisted = it }
+
+        val enriched = requireNotNull(persisted).single()
+        assertEquals("ALAC", enriched.audioSpecification.codecLabel)
+        assertEquals("SQ", enriched.qualityBadge?.compactLabel)
+        assertEquals(2, enriched.channelCount)
+        assertEquals(container.title, enriched.title)
+        assertEquals("audio/alac", measuredLocalMimeType("audio/mp4", enriched.mimeType))
+        assertEquals("audio/flac", measuredLocalMimeType("audio/flac", "audio/raw"))
+        assertEquals("audio/flac", measuredLocalMimeType("audio/flac", "application/octet-stream"))
+    }
+
+    @Test
     fun cancellingEnrichmentPersistsOnlyCompletedReads() = runBlocking {
         val first = localSong(id = "finished", sampleRate = 0, bitrate = 0)
         val second = localSong(id = "interrupted", sampleRate = 0, bitrate = 0)
