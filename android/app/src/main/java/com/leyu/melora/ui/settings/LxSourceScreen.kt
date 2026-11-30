@@ -120,6 +120,9 @@ import com.leyu.melora.ui.common.runCatchingCancellable
 import com.leyu.melora.ui.common.sourceAliasDisplay
 import com.leyu.melora.ui.player.platformLabel
 import com.leyu.melora.ui.player.playerSpecificationLabel
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -128,6 +131,7 @@ private val TextMain: Color get() = MeloraAppearance.textMain
 private val TextSub: Color get() = MeloraAppearance.textSub
 private val CardBg: Color get() = MeloraAppearance.card
 private val BrandBlue: Color get() = MeloraAppearance.brand
+private val SourceExportTimestamp = DateTimeFormatter.ofPattern("uuuu-MM-dd_HH-mm-ss", Locale.ROOT)
 
 private data class SourceActionStatus(
     val message: String,
@@ -485,7 +489,12 @@ fun LxSourceScreen(modifier: Modifier = Modifier) {
                     subtitle = "导出 .json 合集，保留音源更新链接",
                     tint = Color(0xFF7C3AED),
                     enabled = scripts.isNotEmpty() && !busy,
-                ) { context.launchSystemFilePicker { bundleExporter.launch("melora-sources.json") } }
+                ) {
+                    context.launchSystemFilePicker {
+                        val timestamp = LocalDateTime.now().format(SourceExportTimestamp)
+                        bundleExporter.launch("melora-sources-$timestamp.json")
+                    }
+                }
                 SettingsDivider(Modifier.padding(start = 68.dp, end = 16.dp))
                 ActionRow(
                     icon = Icons.Rounded.Refresh,
