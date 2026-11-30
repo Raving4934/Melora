@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
@@ -18,6 +19,8 @@ import android.view.KeyEvent
 import android.view.KeyboardShortcutGroup
 import android.view.Menu
 import android.view.MotionEvent
+import android.view.View
+import android.view.ViewTreeObserver
 import android.view.Window
 import android.widget.TextView
 import android.widget.Toast
@@ -32,6 +35,7 @@ import androidx.core.net.toUri
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.doOnPreDraw
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -222,6 +226,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+            observeFirstAppFrame()
             if (BuildConfig.DEBUG) runDebugActions()
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 if (MeloraSettings.showDesktopLyrics.value) DesktopLyricService.setEnabled(this@MainActivity)
@@ -332,6 +337,33 @@ class MainActivity : ComponentActivity() {
             PlaylistAutoUpdate.onForeground(this@MainActivity)
             WebDavSync.onForeground(this@MainActivity)
         }
+    }
+
+    private fun observeFirstAppFrame() {
+        val content = findViewById<View>(android.R.id.content)
+        content.doOnPreDraw {
+            val observer = content.viewTreeObserver
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && content.isHardwareAccelerated) {
+                observer.registerFrameCommitCallback { reportFirstAppFrame(committed = true) }
+            } else {
+                observer.addOnDrawListener(object : ViewTreeObserver.OnDrawListener {
+                    private var recorded = false
+
+                    override fun onDraw() {
+                        if (recorded) return
+                        recorded = true
+                        content.post {
+                            if (observer.isAlive) observer.removeOnDrawListener(this)
+                            reportFirstAppFrame(committed = false)
+                        }
+                    }
+                })
+            }
+        }
+    }
+
+    private fun reportFirstAppFrame(committed: Boolean) {
+        Log.i("MeloraStartup", if (committed) "应用内容首帧已提交" else "应用内容首帧已绘制")
     }
 
     private fun resetRootBackConfirmation() {

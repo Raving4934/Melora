@@ -180,6 +180,7 @@ jobs:
           python3 -B scripts/release/test_licenses.py
           python3 -B scripts/release/test_export_changelog_section.py
           python3 -B scripts/release/test_prepare_android_ui.py
+          python3 -B scripts/release/test_verify_android_cold_start.py
           python3 -B scripts/release/test_prepare_android_network.py
           python3 -B scripts/release/test_recover_android_test_transport.py
           python3 -B scripts/release/test_github_api.py
@@ -390,13 +391,25 @@ jobs:
         run: |
           set -euo pipefail
           python3 -B scripts/release/prepare_android_ui.py 2>&1 | tee "$DEVICE_LOG_DIR/ui-ready.log"
-      - name: 安装测试目标并预置 overlay 权限
+      - name: 安装已构建的 Debug APK
         working-directory: android
         run: |
           set -euo pipefail
           # APK 已在前一步构建；不再为安装单独启动一个 Gradle/ddmlib 生命周期。
           timeout 120 adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk \
             2>&1 | tee "$DEVICE_LOG_DIR/install.log"
+      - name: 验证真实 Android 应用冷启动
+        if: matrix.shard == 0
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          python3 -B scripts/release/verify_android_cold_start.py 2>&1 | tee "$DEVICE_LOG_DIR/cold-start.log"
+          # 仅重置本任务新建 AVD 上的 Debug 测试数据，隔离运行器继续从空数据启动。
+          timeout 30 adb -s "$ANDROID_SERIAL" shell pm clear com.leyu.melora.debug |
+            tee "$DEVICE_LOG_DIR/cold-start-cleanup.log" | grep -Fx 'Success'
+      - name: 为隔离测试预置 overlay 权限
+        run: |
+          set -euo pipefail
           # BackupRoundTripTest 的 overlay 前置条件只授予目标 debug 包，不授予测试 APK。
           adb -s "$ANDROID_SERIAL" shell appops set --uid com.leyu.melora.debug SYSTEM_ALERT_WINDOW allow
           adb -s "$ANDROID_SERIAL" shell appops get com.leyu.melora.debug SYSTEM_ALERT_WINDOW \
@@ -739,15 +752,21 @@ jobs:
           name: android-release-assets-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ steps.artifacts.outputs.dir }}/
           if-no-files-found: error
-          # 发布失败后可单独重跑发布 job；诊断资产仍只保留 3 天。
+          # 发布失败后可单独重跑发布 job。
           retention-days: 30
-      - name: 上传短期 Android 构建诊断资产
+      - name: 关联正式 APK 校验和与 R8 映射
+        env:
+          APK_CHECKSUM: ${{ steps.artifacts.outputs.checksum }}
+        run: cp -- "$APK_CHECKSUM" android/app/build/outputs/mapping/release/apk.sha256
+      - name: 归档 Android Release 崩溃诊断映射
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: android-release-mapping-${{ github.run_id }}-${{ github.run_attempt }}
-          path: android/app/build/outputs/mapping/release/mapping.txt
+          name: android-release-mapping-${{ github.run_id }}-${{ github.run_attempt }}-v${{ steps.version.outputs.version }}
+          path: |
+            android/app/build/outputs/mapping/release/mapping.txt
+            android/app/build/outputs/mapping/release/apk.sha256
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 90
       - name: 清理临时 keystore
         if: always()
         shell: bash

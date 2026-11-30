@@ -363,10 +363,15 @@ class ReleaseWorkflowTest(unittest.TestCase):
         self.assertNotIn("mapping.txt", published)
         self.assertEqual(len(re.findall(r"(?m)^\s+retention-days: 30$", self.android)), 1)
 
-        diagnostic = step(self.android, "上传短期 Android 构建诊断资产")
+        identify = step(self.android, "关联正式 APK 校验和与 R8 映射")
+        self.assertIn("APK_CHECKSUM: ${{ steps.artifacts.outputs.checksum }}", identify)
+        self.assertIn('cp -- "$APK_CHECKSUM" android/app/build/outputs/mapping/release/apk.sha256', identify)
+        diagnostic = step(self.android, "归档 Android Release 崩溃诊断映射")
         self.assertIn("android/app/build/outputs/mapping/release/mapping.txt", diagnostic)
-        self.assertIn("retention-days: 3", diagnostic)
+        self.assertIn("android/app/build/outputs/mapping/release/apk.sha256", diagnostic)
+        self.assertIn("retention-days: 90", diagnostic)
         self.assertIn("github.run_id }}-${{ github.run_attempt", diagnostic)
+        self.assertIn("steps.version.outputs.version", diagnostic)
         for name in ("上传短期 Debug 诊断产物", "保留失败的单元测试与 Debug lint 诊断",
                      "保留失败的 Release lint 诊断", "上传设备回归诊断"):
             with self.subTest(diagnostic=name):
@@ -479,7 +484,7 @@ class ReleaseWorkflowTest(unittest.TestCase):
         self.assertIn("python3 -B scripts/release/prepare_android_network.py", script)
         self.assertIn('tee "$DEVICE_LOG_DIR/network-ready.log"', script)
         self.assertLess(self.android.index("name: 准备并验证非计费测试网络"),
-                        self.android.index("name: 安装测试目标并预置 overlay 权限"))
+                        self.android.index("name: 安装已构建的 Debug APK"))
         self.assertIn("python3 -B scripts/release/test_prepare_android_network.py", self.android)
         source = (ROOT / "scripts/release/prepare_android_network.py").read_text()
         self.assertIn("connectivity-before-tests.log", source)
@@ -916,12 +921,13 @@ class DeviceWorkflowTest(unittest.TestCase):
     def test_device_gate_is_ordered_bounded_and_has_no_test_selection(self) -> None:
         names = (
             "准备设备 SDK 与全新 AVD", "构建设备测试 APK", "启动并校验独立模拟器",
-            "安装测试目标并预置 overlay 权限", "执行完整 Android 设备回归", "校验 Android 设备 JUnit 结果",
+            "安装已构建的 Debug APK", "验证真实 Android 应用冷启动", "为隔离测试预置 overlay 权限",
+            "执行完整 Android 设备回归", "校验 Android 设备 JUnit 结果",
             "收集设备诊断并清理模拟器", "上传设备回归诊断",
         )
         positions = [self.job.index(f"      - name: {name}\n") for name in names]
         self.assertEqual(positions, sorted(positions))
-        for name in names[:5]:
+        for name in ("构建设备测试 APK", "安装已构建的 Debug APK", "为隔离测试预置 overlay 权限", "执行完整 Android 设备回归"):
             self.assertNotRegex(step(self.workflow, name), r"(?m)^        if:")
         for name, task in (
             ("构建设备测试 APK", ":app:assembleDebugAndroidTest"),
@@ -931,13 +937,18 @@ class DeviceWorkflowTest(unittest.TestCase):
             for required in (task, "-Pmelora.debugAbi=x86_64", "--max-workers=1", "--build-cache", "set -euo pipefail", "| tee"):
                 self.assertIn(required, body)
             self.assertNotIn("|| true", body)
-        install = step(self.workflow, "安装测试目标并预置 overlay 权限")
-        overlay = "appops set --uid com.leyu.melora.debug SYSTEM_ALERT_WINDOW allow"
+        install = step(self.workflow, "安装已构建的 Debug APK")
+        overlay = step(self.workflow, "为隔离测试预置 overlay 权限")
         self.assertIn('timeout 120 adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk', install)
         self.assertNotIn("./gradlew", install)
         self.assertNotIn("|| true", install)
-        self.assertLess(install.index("install -r"), install.index(overlay))
-        self.assertIn("appops get com.leyu.melora.debug SYSTEM_ALERT_WINDOW", install)
+        self.assertIn("appops set --uid com.leyu.melora.debug SYSTEM_ALERT_WINDOW allow", overlay)
+        self.assertIn("appops get com.leyu.melora.debug SYSTEM_ALERT_WINDOW", overlay)
+        smoke = step(self.workflow, "验证真实 Android 应用冷启动")
+        self.assertIn("if: matrix.shard == 0", smoke)
+        self.assertIn("timeout-minutes: 4", smoke)
+        self.assertLess(smoke.index("verify_android_cold_start.py"), smoke.index("shell pm clear"))
+        self.assertIn("shell pm clear com.leyu.melora.debug", smoke)
         for selector in ("--tests", "am instrument", "pm grant"):
             self.assertNotIn(selector, self.job)
         self.assertEqual(
@@ -1055,17 +1066,16 @@ class DeviceWorkflowTest(unittest.TestCase):
                 for attempt, (_, message, _) in enumerate(attempts, start=1):
                     self.assertEqual((root.parent / f"connected-tests-attempt-{attempt}.log").read_text(), message)
 
-    def test_prebuilt_install_failure_cannot_continue_to_overlay_setup(self) -> None:
-        script = shell_script(step(self.workflow, "安装测试目标并预置 overlay 权限"))
+    def test_prebuilt_install_propagates_adb_failure(self) -> None:
+        script = shell_script(step(self.workflow, "安装已构建的 Debug APK"))
         with tempfile.TemporaryDirectory(prefix="melora install ") as directory:
             for install_exit in (0, 1):
                 with self.subTest(install_exit=install_exit):
                     adb = Path(directory) / "adb"
                     adb.write_text(
                         "#!/bin/bash\n"
-                        'if [[ "$3" == install ]]; then exit "$INSTALL_EXIT"; fi\n'
                         'echo "$*" >> "$DEVICE_LOG_DIR/adb-calls.log"\n'
-                        'echo "SYSTEM_ALERT_WINDOW: allow"\n'
+                        'exit "$INSTALL_EXIT"\n'
                     )
                     adb.chmod(0o755)
                     calls = Path(directory) / "adb-calls.log"
@@ -1077,7 +1087,9 @@ class DeviceWorkflowTest(unittest.TestCase):
                              "INSTALL_EXIT": str(install_exit)},
                     )
                     self.assertEqual(result.returncode == 0, install_exit == 0, result.stderr)
-                    self.assertEqual(calls.exists(), install_exit == 0)
+                    self.assertEqual(calls.read_text().splitlines(), [
+                        "-s emulator-5554 install -r app/build/outputs/apk/debug/app-debug.apk",
+                    ])
 
     def test_emulator_boot_is_bounded_and_checks_runtime_api_and_abi(self) -> None:
         boot = step(self.workflow, "启动并校验独立模拟器")
@@ -1111,7 +1123,7 @@ class DeviceWorkflowTest(unittest.TestCase):
         self.assertLess(self.job.index("准备并验证非计费测试网络"),
                         self.job.index("验证模拟器桌面窗口可交互"))
         self.assertLess(self.job.index("验证模拟器桌面窗口可交互"),
-                        self.job.index("安装测试目标并预置 overlay 权限"))
+                        self.job.index("安装已构建的 Debug APK"))
         self.assertIn("python3 -B scripts/release/test_prepare_android_ui.py",
                       job(self.workflow, "verify"))
 
