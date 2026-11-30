@@ -122,11 +122,26 @@ class WebDavSyncInstrumentedTest {
     }
 
     @Test
+    fun recordDirectoryWithoutWritePermissionDoesNotEnableSync() = runBlocking {
+        withSyncFixture { context ->
+            LoopbackDav().use { dav ->
+                dav.forbidRecordWrites = true
+                WebDavSync.saveConfig(context, dav.config)
+                val failure = runCatching { WebDavSync.setEnabled(context, true) }.exceptionOrNull()
+                assertEquals(403, (failure as? WebDavException)?.status)
+                assertFalse(WebDavSync.enabled.value)
+                assertNull(WebDavConfigStore.enabledScope(context))
+            }
+        }
+    }
+
+    @Test
     fun noEtagServerCanEnableUploadMergeAndDisableRecordSync() = runBlocking {
         withSyncFixture { context ->
             LoopbackDav().use { dav ->
                 val config = WebDavSync.saveConfig(context, dav.config)
-                val client = WebDavClient(config)
+                val root = WebDavClient(config)
+                val client = WebDavClient(config, childFolder = "records")
                 UserLibrary.replaceFromBackup(library("phone-only").toString())
                 WebDavSync.setEnabled(context, true)
                 assertTrue(WebDavSync.enabled.value)
@@ -134,12 +149,13 @@ class WebDavSyncInstrumentedTest {
                 assertTrue(WebDavSync.status.value, uploaded)
 
                 val phoneFile = client.listNames().single()
+                assertTrue(root.listNames().isEmpty())
                 val phone = RecordReplica.decode(phoneFile, requireNotNull(client.read(phoneFile, MAX_BACKUP_BYTES)))
                 assertTrue(RecordKey("favorites", "kw_phone-only") in phone.edits)
 
                 var tablet = RecordSyncMerge.project(library("tablet-only"), JSONArray())
                 WebDavSyncLedger(File(context.noBackupFilesDir, "tablet")).sync(
-                    UUID.randomUUID().toString(), client, capture = { tablet },
+                    UUID.randomUUID().toString(), root, capture = { tablet },
                     apply = { _, after, prepare, commit ->
                         prepare()
                         tablet = after
@@ -149,6 +165,7 @@ class WebDavSyncInstrumentedTest {
                 )
                 val merged = WebDavSync.syncNow(context)
                 assertTrue(WebDavSync.status.value, merged)
+                assertTrue(client.listNames().contains(root.listNames().single()))
                 assertEquals(setOf("kw_phone-only", "kw_tablet-only"), UserLibrary.favoriteUids.value)
                 UserLibrary.reloadAfterRestore()
                 assertEquals(setOf("kw_phone-only", "kw_tablet-only"), UserLibrary.favoriteUids.value)
@@ -247,6 +264,9 @@ class WebDavSyncInstrumentedTest {
         private val files = linkedMapOf<String, String>()
         val config = WebDavConfig("http://127.0.0.1:${server.localPort}/")
         private val directory = config.validated().folderUrl().encodedPath
+        private val recordsDirectory = directory + "records/"
+        private var recordsCreated = false
+        @Volatile var forbidRecordWrites = false
         private val worker = thread(name = "webdav-test-loopback", isDaemon = true) {
             try {
                 while (!server.isClosed) server.accept().use(::serve)
@@ -264,9 +284,18 @@ class WebDavSyncInstrumentedTest {
             val body = input.readUtf8(headers["content-length"]?.toLong() ?: 0)
             val (status, text) = when {
                 headers.keys.any { it == "if-match" || it == "if-none-match" } -> 412 to ""
-                path == directory && method == "PROPFIND" -> 207 to listing(headers["depth"] == "1")
+                path == directory && method == "PROPFIND" -> 207 to listing(directory, headers["depth"] == "1")
+                path == recordsDirectory && method == "MKCOL" -> {
+                    if (recordsCreated) 405 to "" else {
+                        recordsCreated = true
+                        201 to ""
+                    }
+                }
+                path.startsWith(recordsDirectory) && !recordsCreated -> 404 to ""
+                path == recordsDirectory && method == "PROPFIND" -> 207 to listing(recordsDirectory, headers["depth"] == "1")
                 !path.startsWith(directory) -> 404 to ""
                 method == "GET" -> files[path]?.let { 200 to it } ?: (404 to "")
+                method == "PUT" && path.startsWith(recordsDirectory) && forbidRecordWrites -> 403 to ""
                 method == "PUT" -> { files[path] = body; 201 to "" }
                 method == "DELETE" -> { files.remove(path); 204 to "" }
                 else -> 405 to ""
@@ -279,14 +308,17 @@ class WebDavSyncInstrumentedTest {
             }
         }
 
-        private fun listing(includeFiles: Boolean) = buildString {
+        private fun listing(folder: String, includeFiles: Boolean) = buildString {
             fun resource(path: String, collection: String) {
                 append("<response><href>$path</href><propstat><prop><resourcetype>$collection</resourcetype></prop>")
                 append("<status>HTTP/1.1 200 OK</status></propstat></response>")
             }
             append("<multistatus xmlns=\"DAV:\">")
-            resource(directory, "<collection/>")
-            if (includeFiles) for (path in files.keys) resource(path, "")
+            resource(folder, "<collection/>")
+            if (includeFiles) {
+                if (folder == directory && recordsCreated) resource(recordsDirectory, "<collection/>")
+                for (path in files.keys.filter { it.substringBeforeLast('/') + "/" == folder }) resource(path, "")
+            }
             append("</multistatus>")
         }
 

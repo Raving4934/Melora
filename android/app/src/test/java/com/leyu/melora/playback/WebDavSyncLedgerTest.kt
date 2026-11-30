@@ -19,6 +19,7 @@ class WebDavSyncLedgerTest {
         var writes = 0
         var listing: List<String>? = null
         var unavailable: String? = null
+        var deleteForbidden = false
         override suspend fun listNames() = listing ?: files.keys.toList().reversed()
         override suspend fun read(name: String): String? {
             if (name == unavailable) throw IOException("server unavailable")
@@ -29,7 +30,10 @@ class WebDavSyncLedgerTest {
             writes++
             if (loseReply) { loseReply = false; throw IOException("response lost") }
         }
-        override suspend fun deleteFile(name: String) { files.remove(name) }
+        override suspend fun deleteFile(name: String) {
+            if (deleteForbidden) throw IOException("DELETE forbidden")
+            files.remove(name)
+        }
     }
 
     private class Device(val folder: File, n: Int) {
@@ -37,7 +41,7 @@ class WebDavSyncLedgerTest {
         var data = songs()
         var interruptApply = false
         var conflicts = emptyList<RecordConflict>()
-        suspend fun sync(server: Server, choices: Map<String, Boolean> = emptyMap()) {
+        suspend fun sync(server: Server, choices: Map<String, Boolean> = emptyMap(), legacy: Server? = null) {
             conflicts = WebDavSyncLedger(folder).sync(id, server, { data }, { expected, next, prepare, commit ->
                 if (!RecordSyncMerge.contentEquals(data, expected)) false else {
                     prepare()
@@ -46,10 +50,69 @@ class WebDavSyncLedgerTest {
                     commit()
                     true
                 }
-            }, choices)
+            }, choices, legacy)
         }
     }
     private fun device(n: Int) = Device(temporary.newFolder(), n)
+
+    @Test fun recordDirectoryMigrationKeepsTheCheckoutAndImportsLateOldClientUpdates() = runBlocking {
+        val root = Server().apply { deleteForbidden = true }
+        val records = Server()
+        val phone = device(1)
+        val tablet = device(2)
+        phone.data = songs("phone")
+        phone.sync(root)
+        val obsolete = root.files.keys.single()
+        phone.data = songs("phone", "another")
+        phone.sync(root)
+        tablet.data = songs("tablet")
+        tablet.sync(root)
+        phone.sync(root)
+        val old = root.files.toMap()
+
+        phone.data = songs("tablet") // Offline deletion must survive the directory change.
+        phone.sync(records, legacy = root)
+        assertEquals(setOf("tablet"), ids(phone.data))
+        assertEquals(old, root.files)
+        assertEquals(2, records.files.size)
+        val writes = records.writes
+        root.deleteForbidden = false
+        phone.sync(records, legacy = root)
+        assertEquals(old - obsolete, root.files)
+        assertEquals(writes, records.writes)
+
+        tablet.data = songs("phone", "another", "tablet", "late")
+        tablet.sync(root)
+        phone.sync(records, legacy = root)
+        val newcomer = device(3)
+        newcomer.sync(records)
+        assertEquals(setOf("tablet", "late"), ids(newcomer.data))
+    }
+
+    @Test fun oldVersionIsPrunedOnlyAfterNewUploadIsReadableAndListed() = runBlocking {
+        val records = Server()
+        val phone = device(1)
+        val tablet = device(2)
+        phone.data = songs("old")
+        phone.sync(records)
+        tablet.data = songs("tablet")
+        tablet.sync(records)
+        val original = records.files.keys.toSet()
+
+        phone.data = songs("old", "tablet", "new")
+        records.listing = original.toList()
+        phone.sync(records)
+        assertTrue(records.files.keys.containsAll(original))
+
+        records.listing = null
+        phone.sync(records)
+        assertEquals(2, records.files.size)
+        assertEquals(1, records.files.keys.count { it in original })
+
+        phone.data = songs("tablet", "new", "newer")
+        phone.sync(records)
+        assertEquals("Clean up in the same successful sync", 2, records.files.size)
+    }
 
     @Test fun lostResponseUndoAndAnotherDeviceSurviveRestart() = runBlocking {
         val server = Server()
@@ -240,17 +303,18 @@ class WebDavSyncLedgerTest {
 
     @Test fun firstReadMigratesLegacyBaselineAndCloudOnceWithoutResurrectingDeletedRows() = runBlocking {
         val server = Server()
+        val root = Server()
         val a = device(1)
         File(a.folder, "base.json").writeText(songs("old", "keep").toString())
-        server.files["melora-records-v1.json"] = songs("old", "keep", "remote").put("writeReceipts", JSONObject()).toString()
+        val legacy = songs("old", "keep", "remote").put("writeReceipts", JSONObject()).toString()
+        root.files["melora-records-v1.json"] = legacy
         a.data = songs("keep", "local")
-        a.sync(server)
+        a.sync(server, legacy = root)
         assertEquals(setOf("keep", "local", "remote"), ids(a.data))
-        val legacy = server.files.getValue("melora-records-v1.json")
         val b = device(2)
         b.sync(server)
         assertEquals(ids(a.data), ids(b.data))
-        assertEquals(legacy, server.files["melora-records-v1.json"])
+        assertEquals(mapOf("melora-records-v1.json" to legacy), root.files)
     }
 
     @Test fun migratingAnAcknowledgedV1WriteKeepsAnOfflineUndo() = runBlocking {

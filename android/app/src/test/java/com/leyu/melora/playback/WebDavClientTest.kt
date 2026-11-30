@@ -336,7 +336,7 @@ class WebDavClientTest {
         private val hideProbeFiles: Boolean = false,
     ) : AutoCloseable {
         private val files = mutableMapOf<String, ByteArray>()
-        private var folderExists = false
+        private val folders = mutableSetOf<String>()
         val methods = CopyOnWriteArrayList<String>()
         @Volatile var additionalResponses = ""
         @Volatile var dropResponseAfterNextPut = false
@@ -357,23 +357,25 @@ class WebDavClientTest {
                 return
             }
             val name = path.removePrefix("/dav/Melora/")
+            val parent = name.substringBeforeLast('/', "").let { if (it.isEmpty()) it else "$it/" }
             when (method) {
                 "PROPFIND" -> {
-                    if (!folderExists) {
+                    if (name !in folders) {
                         exchange.reply(404)
                         return
                     }
                     val children = if (exchange.requestHeaders.getFirst("Depth") == "1") {
-                        files.keys.filterNot { hideProbeFiles && it.startsWith("melora-test-") }
+                        files.keys.filter { it.startsWith(name) && '/' !in it.removePrefix(name) }
+                            .filterNot { hideProbeFiles && it.startsWith("melora-test-") }
                             .joinToString("") { davResource("/dav/Melora/$it") } + additionalResponses
                     } else ""
                     exchange.reply(
                         207,
-                        """<d:multistatus xmlns:d="DAV:">${davResource("/dav/Melora/", collection = true)}$children</d:multistatus>""",
+                        """<d:multistatus xmlns:d="DAV:">${davResource(path, collection = true)}$children</d:multistatus>""",
                     )
                 }
                 "MKCOL" -> {
-                    folderExists = folderExistsAfterMkcol
+                    if (folderExistsAfterMkcol) folders += name
                     exchange.reply(mkcolStatus)
                 }
                 "GET" -> {
@@ -393,7 +395,7 @@ class WebDavClientTest {
                     val ifNoneMatch = exchange.requestHeaders.getFirst("If-None-Match")
                     val ifMatch = exchange.requestHeaders.getFirst("If-Match")
                     when {
-                        !folderExists -> exchange.reply(409)
+                        parent !in folders -> exchange.reply(409)
                         ifNoneMatch != null || ifMatch != null -> exchange.reply(400)
                         else -> {
                             val bytes = exchange.requestBody.readBytes()

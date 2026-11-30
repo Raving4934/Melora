@@ -226,7 +226,7 @@ class SyncSettingsPageInstrumentedTest {
                 server.accept().use { connection ->
                     connection.soTimeout = 5_000
                     assertEquals(
-                        "PROPFIND /Melora/ HTTP/1.1",
+                        "PROPFIND /Melora/records/ HTTP/1.1",
                         connection.getInputStream().bufferedReader(Charsets.US_ASCII).readLine(),
                     )
                     assertEquals(initialBounds, compose.awaitStable(keepLatest.assertIsEnabled()))

@@ -10,8 +10,8 @@ internal object WebDavBackup {
     private const val PROBE_LIMIT = 1024
 
     /** 返回清理提示。写入、回读或列举失败会抛出对应的错误。 */
-    suspend fun test(config: WebDavConfig): String? {
-        val client = WebDavClient(config)
+    suspend fun test(config: WebDavConfig, childFolder: String? = null): String? {
+        val client = WebDavClient(config, childFolder)
         client.ensureFolder()
         val id = UUID.randomUUID()
         val name = "melora-test-$id.json"

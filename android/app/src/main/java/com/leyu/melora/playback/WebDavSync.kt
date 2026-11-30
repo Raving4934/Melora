@@ -22,6 +22,7 @@ import java.text.DateFormat
 import java.util.Date
 
 internal object WebDavSync {
+    private const val RECORDS_FOLDER = "records"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val changes = Channel<Unit>(Channel.CONFLATED)
     private val operations = Mutex()
@@ -89,7 +90,7 @@ internal object WebDavSync {
         operations.withLock {
             val key = if (value) {
                 val config = requireNotNull(WebDavConfigStore.load(context)) { "请先保存 WebDAV 配置" }
-                WebDavBackup.test(config)
+                WebDavBackup.test(config, childFolder = RECORDS_FOLDER)
                 config.scopeKey
             } else null
             WebDavConfigStore.setEnabledScope(context, key)
@@ -148,7 +149,7 @@ internal object WebDavSync {
     }
 
     private suspend fun synchronize(context: Context, config: WebDavConfig, choices: Map<String, Boolean>) {
-        val client = WebDavClient(config)
+        val client = WebDavClient(config, childFolder = RECORDS_FOLDER)
         client.ensureFolder()
         // 手动同步包含已提交但尚未落盘的页面操作。
         UserLibrary.enqueueWrite { }.await()
@@ -156,7 +157,7 @@ internal object WebDavSync {
         val conflicts = ledger.sync(WebDavConfigStore.deviceId(context), client,
             capture = { capture(context).portable },
             apply = { sent, agreed, prepare, commit -> applyAgreement(context, sent, agreed, prepare, commit) },
-            choices = choices)
+            choices = choices, legacy = WebDavClient(config))
         _conflicts.value = conflicts
         _status.value = if (conflicts.isEmpty()) "上次同步 ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())}"
             else "等待处理同步冲突"

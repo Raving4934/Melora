@@ -3,6 +3,7 @@ package com.leyu.melora.playback
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 
 private const val LEGACY_FILE = "melora-records-v1.json"
 // 安装 ID 使用随机 v4 UUID。保留此前缀给只读的旧格式快照。
@@ -61,16 +62,22 @@ internal class WebDavSyncLedger(private val directory: File) {
         return name
     }
 
-    private suspend fun replica(name: String, remote: RecordFiles): RecordReplica? {
+    private suspend fun replica(name: String, sources: List<RecordFiles>, copiedFrom: (RecordFiles) -> Unit): RecordReplica? {
         val file = cached(name)
         // 磁盘副本损坏时用服务端的同一哈希修复，保留原件直到校验新副本成功。
         if (file.isFile) runCatching { RecordReplica.decode(name, cachedText(name)) }.getOrNull()?.let { return it }
-        val text = remote.read(name) ?: return null
-        return try {
-            RecordReplica.decode(name, text).also { writeTextAtomically(file, text) }
-        } catch (_: IncompleteRecordReplica) {
-            null
+        for (source in sources) {
+            val text = source.read(name) ?: continue
+            try {
+                return RecordReplica.decode(name, text).also {
+                    writeTextAtomically(file, text)
+                    copiedFrom(source)
+                }
+            } catch (_: IncompleteRecordReplica) {
+                // 同一文件的旧目录副本可能完整。
+            }
         }
+        return null
     }
 
     private suspend fun publish(name: String, remote: RecordFiles) {
@@ -130,17 +137,18 @@ internal class WebDavSyncLedger(private val directory: File) {
     }
 
     private suspend fun migrate(
-        device: String, heads: Map<String, String>, remote: RecordFiles, records: MutableMap<String, RecordReplica?>,
+        device: String, heads: Map<String, String>, remote: RecordFiles, legacy: RecordFiles,
+        records: MutableMap<String, RecordReplica?>,
         capture: () -> JSONObject, apply: ApplyRecords, choices: Map<String, Boolean>,
     ): List<RecordConflict> {
         // v1 已把 agreed 移到 base.json 表示本地事务完成，即使旧 journal 还没清理。
         val oldTransaction = if (File(directory, "pending/agreed").isFile) File(directory, "pending/id").readText() else null
-        val legacy = if (heads.isEmpty() || oldTransaction != null) remote.read(LEGACY_FILE)?.let(::backupObject) else null
-        val receipt = legacy?.optJSONObject("writeReceipts")?.optString(device)
-        legacy?.remove("writeReceipts")
+        val oldDocument = if (heads.isEmpty() || oldTransaction != null) legacy.read(LEGACY_FILE)?.let(::backupObject) else null
+        val receipt = oldDocument?.optJSONObject("writeReceipts")?.optString(device)
+        oldDocument?.remove("writeReceipts")
         val seeds = heads.filterKeys { it.startsWith(LEGACY_PREFIX) }.toMutableMap()
-        if (legacy != null && heads.isEmpty()) {
-            val doc = RecordSyncMerge.validateRemote(legacy)
+        if (oldDocument != null && heads.isEmpty()) {
+            val doc = RecordSyncMerge.validateRemote(oldDocument)
             val digest = boundedBackupJson(doc).sha256Hex()
             val actor = LEGACY_PREFIX + digest.take(4) + "-" + digest.substring(4, 16)
             val origin = RecordHeads(emptyList()).edit(RecordReplica(actor), recordDocument(), doc).copy(sequence = 1L)
@@ -166,17 +174,29 @@ internal class WebDavSyncLedger(private val directory: File) {
     }
 
     suspend fun sync(device: String, remote: RecordFiles, capture: () -> JSONObject, apply: ApplyRecords,
-                     choices: Map<String, Boolean> = emptyMap()): List<RecordConflict> {
+                     choices: Map<String, Boolean> = emptyMap(), legacy: RecordFiles? = null): List<RecordConflict> {
         require(RecordReplica.actor.matches(device) && !device.startsWith(LEGACY_PREFIX))
         val interrupted = recover(capture, apply, choices)
         if (interrupted.isNotEmpty()) return interrupted
         val listed = remote.listNames()
+        val childNames = listed.toHashSet()
+        val rootNames = legacy?.listNames().orEmpty().filter(RecordReplica.filename::matches).toSet()
+        val candidates = listed + rootNames
+        val legacyCopies = (rootNames - childNames).toMutableSet()
         val records = mutableMapOf<String, RecordReplica?>()
-        suspend fun load(name: String) = if (name in records) records[name] else replica(name, remote).also { records[name] = it }
+        suspend fun load(name: String): RecordReplica? {
+            if (name in records) return records[name]
+            val sources = if (name in legacyCopies) listOfNotNull(legacy, remote)
+                else listOfNotNull(remote, legacy?.takeIf { name in rootNames })
+            return replica(name, sources) { source ->
+                if (source === legacy) legacyCopies += name
+            }.also { records[name] = it }
+        }
         val saved = json(CHECKOUT)
-        val initialHeads = if (saved == null) latest(listed, device, ::load) else null
+        val initialHeads = if (saved == null) latest(candidates, device, ::load) else null
         if (initialHeads != null) {
-            val conflicts = migrate(device, initialHeads, remote, records, capture, apply, json("migration-choices").decisions() + choices)
+            val conflicts = migrate(device, initialHeads, remote, legacy ?: remote, records,
+                capture, apply, json("migration-choices").decisions() + choices)
             if (conflicts.isNotEmpty()) return conflicts
         }
         var state = Checkout.read(saved ?: requireNotNull(json(CHECKOUT)))
@@ -190,29 +210,64 @@ internal class WebDavSyncLedger(private val directory: File) {
             state = state.copy(view = snapshot(local), files = state.files + (device to file))
             save(CHECKOUT, state.json()) // 持久发件箱，网络请求之前落盘
         }
-        var files = latest((initialHeads?.values ?: listed) + state.files.values, device, ::load)
+        var files = latest((initialHeads?.values ?: candidates) + state.files.values, device, ::load)
         check(files[device] == state.files[device]) { "本机同步版本已变更，请检查设备标识" }
         val merged = RecordHeads(files.values.map { requireNotNull(records.getValue(it)) }).view(edited, state.choices + choices)
         val ownFile = if (merged.decided !== edited) stage(merged.decided) else files[device]
         if (ownFile != null) files = files + (device to ownFile)
+        // 保留旧目录供尚未升级的设备读取。新版只向子目录发布，复制已校验的旧设备最新版本。
+        for (name in files.values) {
+            if (name != ownFile && name in legacyCopies) publish(name, remote)
+        }
         val target = Checkout(snapshot(merged.records), files, merged.pending)
         if (target != state || !RecordSyncMerge.contentEquals(local, merged.records)) {
             applyView(local, merged.records, target, apply)
         }
         val confirmed = File(directory, "confirmed")
-        if (ownFile != null && (ownFile !in listed || !confirmed.isFile || confirmed.readText() != ownFile)) {
-            publish(ownFile, remote)
-            writeTextAtomically(confirmed, ownFile)
-        }
-        // 仅回收本机旧的完整批次。无 DELETE 权限也能同步，读者始终取各安装的最高版本。
-        val owned = listed.filter { name -> name != ownFile && RecordReplica.filename.matchEntire(name)?.groupValues?.get(1) == device }
-        for (name in owned.takeIf { ownFile in listed }.orEmpty().take(8)) {
-            try { remote.deleteFile(name) } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: java.io.IOException) { break }
+        if (ownFile != null) {
+            val published = ownFile !in childNames || ownFile in legacyCopies || !confirmed.isFile || confirmed.readText() != ownFile
+            if (published) {
+                publish(ownFile, remote)
+                writeTextAtomically(confirmed, ownFile)
+            }
+            pruneOldVersions(device, ownFile, remote, listed, published, legacy, rootNames)
         }
         val keep = files.values.toSet() + target.view
         cache.listFiles()?.filter { it.name !in keep }?.forEach { it.delete() }
         return merged.conflicts
+    }
+
+    private suspend fun pruneOldVersions(
+        device: String, current: String, remote: RecordFiles, listed: List<String>, published: Boolean,
+        legacy: RecordFiles?, rootNames: Set<String>,
+    ) {
+        fun versions(names: Collection<String>) = buildMap {
+            for (name in names) {
+                val parts = RecordReplica.filename.matchEntire(name)?.groupValues ?: continue
+                if (parts[1] == device) parts[2].toLongOrNull()?.let { put(name, it) }
+            }
+        }
+        val sequence = requireNotNull(RecordReplica.filename.matchEntire(current)).groupValues[2].toLong()
+        val outdated = versions(listed).filterValues { it < sequence }.keys
+        val rootVersions = versions(rootNames)
+        val rootSequence = rootVersions.values.maxOrNull()
+        val rootHead = rootVersions.entries.singleOrNull { it.value == rootSequence }
+        val obsoleteInRoot = rootHead?.let { head -> rootVersions.filterValues { it < head.value }.keys }.orEmpty()
+        if (outdated.isEmpty() && obsoleteInRoot.isEmpty()) return
+        // 只有新版本可列出且内容可读时，才回收本机早期版本。清理失败不阻塞同步。
+        try {
+            val visible = if (published) current in remote.listNames() else remote.read(current) == cachedText(current)
+            if (!visible) return
+            outdated.take(8).forEach { remote.deleteFile(it) }
+            // 旧版仍可能访问根目录。仅当最新根目录副本仍完整时才删除更早版本。
+            if (legacy != null && rootHead != null && obsoleteInRoot.isNotEmpty()) {
+                val text = legacy.read(rootHead.key) ?: return
+                if (runCatching { RecordReplica.decode(rootHead.key, text) }.isSuccess) {
+                    obsoleteInRoot.take(8).forEach { legacy.deleteFile(it) }
+                }
+            }
+        } catch (_: IOException) {
+        }
     }
 }
 

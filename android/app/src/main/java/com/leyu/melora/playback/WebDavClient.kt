@@ -28,9 +28,11 @@ import org.xml.sax.helpers.DefaultHandler
 
 internal class WebDavException(message: String, val status: Int? = null, cause: Throwable? = null) : IOException(message, cause)
 
-internal class WebDavClient(config: WebDavConfig) : RecordFiles {
+internal class WebDavClient(config: WebDavConfig, private val childFolder: String? = null) : RecordFiles {
     private val configuration = config.validated()
-    private val folder = configuration.folderUrl()
+    private val folder = configuration.folderUrl().let { root ->
+        childFolder?.let { root.newBuilder().addPathSegment(it).addPathSegment("").build() } ?: root
+    }
     private val folderSegments = folder.pathSegments.dropLast(1)
     private val authorization = configuration.account.takeIf(String::isNotEmpty)?.let {
         Credentials.basic(it, configuration.password, Charsets.UTF_8)
@@ -38,6 +40,7 @@ internal class WebDavClient(config: WebDavConfig) : RecordFiles {
 
     suspend fun ensureFolder() {
         val resources = properties(depth = 0) ?: run {
+            if (childFolder != null) WebDavClient(configuration).ensureFolder()
             val createStatus = request("MKCOL", folder).execute { response ->
                 // 另一台设备可能刚创建了同一个目录，随后仍须确认目录存在。
                 if (response.code != 201 && response.code != 405) response.fail()
