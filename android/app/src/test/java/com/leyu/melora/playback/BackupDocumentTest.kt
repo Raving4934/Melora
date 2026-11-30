@@ -141,10 +141,14 @@ class BackupDocumentTest {
 
     @Test
     fun everyPortableSettingsStateHasExactlyOneExportField() {
+        // 有意不进备份的设置：恢复备份不应把诊断日志悄悄打开。
+        val notBackedUp = setOf("diagnosticLog")
         val fields = MeloraSettings::class.java.declaredFields.filter {
             kotlinx.coroutines.flow.MutableStateFlow::class.java.isAssignableFrom(it.type)
-        }
-        assertEquals(fields.map { it.name }.toString(), fields.size, BackupSettings.collect().length())
+        }.map { it.name }.toSet()
+        assertTrue(fields.containsAll(notBackedUp))
+        assertEquals((fields - notBackedUp).size, BackupSettings.collect().length())
+        assertFalse(BackupSettings.collect().has("diagnosticLog"))
     }
 
     @Test

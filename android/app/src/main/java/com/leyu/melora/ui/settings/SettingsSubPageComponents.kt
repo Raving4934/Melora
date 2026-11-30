@@ -1,5 +1,8 @@
 package com.leyu.melora.ui.settings
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import com.leyu.melora.ui.common.rememberDesktopLyricsToggle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -52,6 +55,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -72,6 +76,7 @@ import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.PlaylistAutoUpdate
 import com.leyu.melora.playback.PlayerCoverStyle
 import com.leyu.melora.playback.QualityBadgeMode
+import com.leyu.melora.playback.StartupLogger
 import com.leyu.melora.startup.StartupPage
 import com.leyu.melora.ui.navigationIcon
 import com.leyu.melora.ui.common.BadgePill
@@ -657,6 +662,10 @@ internal fun OtherSettingsSubPage(onBack: () -> Unit) {
     val updatePlaylists by MeloraSettings.playlistAutoUpdate.collectAsStateWithLifecycle()
     val checkAppUpdates by MeloraSettings.autoCheckAppUpdates.collectAsStateWithLifecycle()
     val eInkMode by MeloraSettings.eInkMode.collectAsStateWithLifecycle()
+    val diagnosticLog by MeloraSettings.diagnosticLog.collectAsStateWithLifecycle()
+    val diagnosticStoragePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) MeloraSettings.updateDiagnosticLog(context, true)
+    }
     val scope = rememberCoroutineScope()
     var cacheStats by remember { mutableStateOf(CacheManager.cachedStats ?: CacheStats(0L, 0L, 0L, 0L)) }
     var cacheBusy by remember { mutableStateOf(true) }
@@ -723,6 +732,20 @@ internal fun OtherSettingsSubPage(onBack: () -> Unit) {
                 SettingsDivider(Modifier.padding(horizontal = 16.dp))
                 SwitchItem("自动检查软件更新", "打开应用时检查新版本，有更新时提醒", checkAppUpdates) {
                     MeloraSettings.updateAutoCheckAppUpdates(it)
+                }
+            }
+        }
+        item { SectionCaption("问题排查") }
+        item {
+            SettingsCard(contentPadding = PaddingValues(vertical = 4.dp)) {
+                SwitchItem("诊断日志", "将启动步骤和崩溃堆栈写入 ${StartupLogger.DOWNLOAD_FOLDER}", diagnosticLog) { enabled ->
+                    if (enabled && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        diagnosticStoragePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    } else {
+                        MeloraSettings.updateDiagnosticLog(context, enabled)
+                    }
                 }
             }
         }

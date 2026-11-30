@@ -21,18 +21,23 @@ object CrashLogger {
     private const val MAX_LOG_BYTES = 512 * 1024L // 最多保留 512KB
     private val lock = Any()
     private lateinit var logFile: File
+    private lateinit var appContext: Context
     private var installedHandler: Thread.UncaughtExceptionHandler? = null
 
     fun init(context: Context) {
         synchronized(lock) {
-            logFile = File(context.applicationContext.filesDir, FILE_NAME)
+            appContext = context.applicationContext
+            logFile = File(appContext.filesDir, FILE_NAME)
             val currentHandler = Thread.getDefaultUncaughtExceptionHandler()
             if (installedHandler != null && currentHandler === installedHandler) return
 
             val previousHandler = currentHandler
             val handler = Thread.UncaughtExceptionHandler { thread, throwable ->
-                recordCrash(thread, throwable)
-                previousHandler?.uncaughtException(thread, throwable)
+                try {
+                    recordCrash(thread, throwable)
+                } finally {
+                    previousHandler?.uncaughtException(thread, throwable)
+                }
             }
             installedHandler = handler
             Thread.setDefaultUncaughtExceptionHandler(handler)
@@ -75,6 +80,8 @@ object CrashLogger {
                 logFile.writeBytes(retained)
             }
         }
+        // 公共目录仅保留开启诊断后发生的崩溃。
+        runCatching { StartupLogger.recordCrash(appContext, entry) }
     }
 
     fun readLog(): String? = synchronized(lock) {
@@ -97,10 +104,14 @@ object CrashLogger {
         }
     }
 
-    fun clearLog(): Boolean = synchronized(lock) {
-        runCatching {
-            if (::logFile.isInitialized && logFile.exists()) logFile.delete() else true
-        }.getOrDefault(false)
+    fun clearLog(): Boolean {
+        val privateDeleted = synchronized(lock) {
+            runCatching {
+                if (::logFile.isInitialized && logFile.exists()) logFile.delete() else true
+            }.getOrDefault(false)
+        }
+        val publicDeleted = !::appContext.isInitialized || StartupLogger.clearCrashLog(appContext)
+        return privateDeleted && publicDeleted
     }
 
     fun getDeviceInfo(): String = buildString {

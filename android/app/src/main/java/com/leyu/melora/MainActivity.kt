@@ -47,6 +47,7 @@ import com.leyu.melora.playback.DesktopLyricService
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.PlaylistAutoUpdate
+import com.leyu.melora.playback.StartupLogger
 import com.leyu.melora.playback.UpdateChecker
 import com.leyu.melora.playback.WebDavSync
 import com.leyu.melora.playback.runPlaybackMaintenance
@@ -226,6 +227,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+            StartupLogger.stepDone(applicationContext, "界面创建", "已设置 Compose 根内容")
             observeFirstAppFrame()
             if (BuildConfig.DEBUG) runDebugActions()
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -364,6 +366,7 @@ class MainActivity : ComponentActivity() {
 
     private fun reportFirstAppFrame(committed: Boolean) {
         Log.i("MeloraStartup", if (committed) "应用内容首帧已提交" else "应用内容首帧已绘制")
+        StartupLogger.firstFrame(applicationContext, committed)
     }
 
     private fun resetRootBackConfirmation() {

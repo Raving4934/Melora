@@ -138,6 +138,8 @@ object MeloraSettings {
     val lyricVAlign = MutableStateFlow(1)
     internal val desktopLyricPosition = MutableStateFlow(DesktopLyricPosition())
     val lyricColorIndex = MutableStateFlow(1)
+    // 仅排查问题时开启：把启动与崩溃日志写到公共目录，不参与备份。
+    val diagnosticLog = MutableStateFlow(false)
     // 桌面歌词底板：默认关闭为纯文字，开启为圆角浅色半透明底板
     val lyricBackground = MutableStateFlow(false)
     // 通知栏歌词：开启后系统通知栏（控制中心/锁屏）实时显示当前歌词行
@@ -231,6 +233,7 @@ object MeloraSettings {
             DesktopLyricPosition.fromJson(JSONObject(string(KEY_DESKTOP_LYRIC_POSITION, null) ?: "{}"))
         }.getOrDefault(DesktopLyricPosition())
         lyricColorIndex.value = int(KEY_LYRICS_COLOR_INDEX, 1).coerceIn(DESKTOP_LYRIC_COLORS)
+        diagnosticLog.value = boolean(KEY_DIAGNOSTIC_LOG, false)
         lyricBackground.value = boolean(KEY_LYRICS_BACKGROUND, false)
         notificationLyrics.value = boolean(KEY_NOTIFICATION_LYRICS, false)
         bluetoothLyrics.value = boolean(KEY_BLUETOOTH_LYRICS, false)
@@ -396,6 +399,12 @@ object MeloraSettings {
         desktopLyricPosition.value = normalized
         persist { putString(KEY_DESKTOP_LYRIC_POSITION, normalized.toJson().toString()) }
     }
+    fun updateDiagnosticLog(context: Context, value: Boolean) = update {
+        diagnosticLog.value = value
+        persist { putBoolean(KEY_DIAGNOSTIC_LOG, value) }
+        StartupLogger.setEnabled(context, value)
+    }
+
     fun updateLyricColorIndex(value: Int) = update {
         val index = value.coerceIn(DESKTOP_LYRIC_COLORS)
         lyricColorIndex.value = index
@@ -472,6 +481,7 @@ object MeloraSettings {
     internal const val KEY_LYRICS_V_ALIGN = "lyrics.vAlign"
     internal const val KEY_DESKTOP_LYRIC_POSITION = "lyrics.position"
     internal const val KEY_LYRICS_COLOR_INDEX = "lyrics.colorIndex"
+    internal const val KEY_DIAGNOSTIC_LOG = "diagnostic.log"
     internal const val KEY_LOCAL_MEDIA_STORE = "local.useMediaStore"
     internal const val KEY_LOCAL_FOLDERS = "local.folders"
     internal const val KEY_LOCAL_EXCLUDE_SHORT = "local.excludeShort"

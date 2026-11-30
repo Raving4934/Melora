@@ -22,6 +22,7 @@ import com.leyu.melora.playback.DownloadCenter
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.PlaylistAutoUpdate
+import com.leyu.melora.playback.StartupLogger
 import com.leyu.melora.playback.WebDavSync
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.local.LocalTagFiller
@@ -48,14 +49,18 @@ class MeloraApplication : Application(), SingletonImageLoader.Factory {
         super.onCreate()
         // 尽早安装崩溃捕获，连设置初始化阶段的异常也能留下现场。
         CrashLogger.init(this)
+        StartupLogger.init(this)
         continueStartup()
     }
 
     /** 恢复失败只开放恢复入口；不让界面或后台服务使用半回滚的数据。 */
     internal fun continueStartup(): Boolean {
         try {
+            StartupLogger.step(this@MeloraApplication, "启动恢复")
             BackupManager.recoverInterruptedRestore(this)
+            StartupLogger.stepDone(this@MeloraApplication, "启动恢复")
         } catch (error: Exception) {
+            StartupLogger.stepFailed(this@MeloraApplication, "启动恢复", error)
             Log.e(TAG, "启动恢复未完成，已保留现场", error)
             return false
         }
@@ -66,7 +71,10 @@ class MeloraApplication : Application(), SingletonImageLoader.Factory {
             }
             return true
         }
+        StartupLogger.step(this@MeloraApplication, "设置加载")
         MeloraSettings.init(this)
+        StartupLogger.setEnabled(this, MeloraSettings.diagnosticLog.value)
+        StartupLogger.stepDone(this@MeloraApplication, "设置加载")
         startupStarted = true
 
         // 用户库、下载记录和一次性音源迁移互不依赖，并行放到 IO 线程；
@@ -92,6 +100,9 @@ class MeloraApplication : Application(), SingletonImageLoader.Factory {
             } finally {
                 // 任一可选模块失败都不能让 Activity 永久等待空白首屏。
                 startupReady.complete(Unit)
+                // 屏障之后记录各持久化数据的状态，用来比对两次启动之间写入了什么。
+                StartupLogger.stepDone(this@MeloraApplication, "启动屏障", "全部模块已执行")
+                StartupLogger.snapshotData(this@MeloraApplication)
             }
         }
         return true
@@ -119,13 +130,17 @@ class MeloraApplication : Application(), SingletonImageLoader.Factory {
     suspend fun awaitStartup() = startupReady.await()
 
     private inline fun runStartupStep(name: String, block: () -> Unit) {
+        StartupLogger.step(this@MeloraApplication, name)
         try {
             block()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Throwable) {
+            StartupLogger.stepFailed(this@MeloraApplication, name, error)
             Log.e(TAG, "$name 初始化失败", error)
+            return
         }
+        StartupLogger.stepDone(this@MeloraApplication, name)
     }
 
     // 应用完全使用用户自行导入的音源脚本；一次性清理历史版本随包自动安装的副本。
