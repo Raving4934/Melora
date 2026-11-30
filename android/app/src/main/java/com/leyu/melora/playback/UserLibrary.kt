@@ -22,6 +22,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.OutputStream
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -169,23 +170,31 @@ object UserLibrary {
             .distinct().toList()
     }
 
-    internal fun backupSnapshot(): String = synchronized(lock) {
-        val entries = favorites.value.size.toLong() + recordedRecents.size + favoritePlaylists.value.size +
-            favoriteAlbums.value.size + favoriteArtists.value.size + recordedContainers.size + searchHistory.value.size +
-            playlists.value.sumOf {
-                it.songs.size.toLong() + 1 + it.lastSyncedUids.orEmpty().size +
-                    it.excludedImportedUids.size + it.locallyAddedUids.size
-            }
-        require(entries <= 50_000) { "用户库超过50000条备份限制" }
-        boundedBackupJson(buildRoot())
+    /** 内容含有索引里的原始 JSON。调用方在同一把锁内编码成独立文件字节。 */
+    internal fun backupSnapshot(fields: Set<String>): JSONObject {
+        check(Thread.holdsLock(lock))
+        return buildRoot(fields = fields)
     }
 
-    fun replaceFromBackup(json: String) {
-        val root = JSONObject(json)
-        BackupStateLock.write {
-            writeTextAtomically(file, root.toString(), keepBackup = true)
-            applyRoot(root)
+    fun replaceFromBackup(json: String) = BackupStateLock.write { replaceRoot(JSONObject(json)) }
+
+    internal fun restoreBackupSections(json: String, fields: Set<String>) = BackupStateLock.write {
+        val incoming = JSONObject(json)
+        // 只覆盖备份中确实存在的类别；缺失的类别保留本机现状，不能静默清空。
+        val present = fields.filterTo(hashSetOf(), incoming::has)
+        if (present.isEmpty()) return@write
+        val merged = buildRoot()
+        for (field in present) {
+            merged.put(field, incoming.get(field))
         }
+        // 清空时间点与 recents 同属“最近播放”，备份未写时应显式归零而不是继承本机旧值。
+        if ("recents" in present && !incoming.has("historyClearedAt")) merged.remove("historyClearedAt")
+        replaceRoot(merged)
+    }
+
+    private fun replaceRoot(root: JSONObject) {
+        writeTextAtomically(file, root.toString(), keepBackup = true)
+        applyRoot(root)
     }
 
     internal fun reloadAfterRestore() = synchronized(lock) {
@@ -260,53 +269,37 @@ object UserLibrary {
         publish(snapshot)
     }
 
-    private fun buildRoot(snapshot: Snapshot = Snapshot()): JSONObject = JSONObject()
-        .put("favorites", songsToJson(snapshot.favorites))
-        .put("recents", songsToJson(snapshot.recents))
-        .apply { if (snapshot.historyClearedAt > 0) put("historyClearedAt", snapshot.historyClearedAt) }
-        .put("searchHistory", JSONArray().apply { snapshot.searchHistory.forEach(::put) })
-        .put("favoritePlaylists", JSONArray().apply { snapshot.favoritePlaylists.forEach { put(it.raw) } })
-        .put("favoriteAlbums", JSONArray().apply {
-            snapshot.favoriteAlbums.forEach { album ->
-                put(
-                    JSONObject()
-                        .put("name", album.name)
-                        .put("artist", album.artist)
-                        .put("source", album.source)
-                        .put("img", album.img ?: ""),
-                )
-            }
-        })
-        .put("favoriteArtists", JSONArray().apply {
-            snapshot.favoriteArtists.forEach { artist ->
-                put(
-                    JSONObject()
-                        .put("name", artist.name)
-                        .put("source", artist.source)
-                        .put("img", artist.img ?: ""),
-                )
-            }
-        })
-        .put("recentContainers", JSONArray().apply {
-            snapshot.recentContainers.forEach { container ->
-                put(
-                    JSONObject()
-                        .put("kind", container.kind)
-                        .put("id", container.id)
-                        .put("name", container.name)
-                        .put("img", container.img ?: "")
-                        .put("source", container.source)
-                        .put("queueId", container.queueId)
-                        .put("updatedAt", container.updatedAt)
-                        .put("artist", container.artist),
-                )
-            }
-        })
-        .put("playlists", JSONArray().apply {
-            snapshot.playlists.forEach { playlist ->
-                put(playlist.toJson())
-            }
-        })
+    private fun buildRoot(snapshot: Snapshot = Snapshot(), fields: Set<String>? = null): JSONObject {
+        val root = JSONObject()
+        fun include(key: String, value: () -> Any) {
+            if (fields == null || key in fields) root.put(key, value())
+        }
+        include("favorites") { songsToJson(snapshot.favorites) }
+        include("recents") { songsToJson(snapshot.recents) }
+        if (snapshot.historyClearedAt > 0) include("historyClearedAt") { snapshot.historyClearedAt }
+        include("searchHistory") { JSONArray(snapshot.searchHistory) }
+        include("favoritePlaylists") { JSONArray(snapshot.favoritePlaylists.map { it.raw }) }
+        include("favoriteAlbums") {
+            JSONArray(snapshot.favoriteAlbums.map { album ->
+                JSONObject().put("name", album.name).put("artist", album.artist)
+                    .put("source", album.source).put("img", album.img.orEmpty())
+            })
+        }
+        include("favoriteArtists") {
+            JSONArray(snapshot.favoriteArtists.map { artist ->
+                JSONObject().put("name", artist.name).put("source", artist.source).put("img", artist.img.orEmpty())
+            })
+        }
+        include("recentContainers") {
+            JSONArray(snapshot.recentContainers.map { container ->
+                JSONObject().put("kind", container.kind).put("id", container.id).put("name", container.name)
+                    .put("img", container.img.orEmpty()).put("source", container.source).put("queueId", container.queueId)
+                    .put("updatedAt", container.updatedAt).put("artist", container.artist)
+            })
+        }
+        include("playlists") { JSONArray(snapshot.playlists.map(UserPlaylist::toJson)) }
+        return root
+    }
 
     private fun parseSongs(array: JSONArray?): List<OnlineSong> =
         if (array == null) emptyList() else (0 until array.length()).mapNotNull { OnlineSong.from(array.optJSONObject(it)) }
@@ -611,13 +604,20 @@ internal fun writeTextAtomically(
     text: String,
     keepBackup: Boolean = false,
     requireAtomicMove: Boolean = false,
+) = writeFileAtomically(target, keepBackup, requireAtomicMove) { it.write(text.toByteArray(Charsets.UTF_8)) }
+
+internal fun writeFileAtomically(
+    target: File,
+    keepBackup: Boolean = false,
+    requireAtomicMove: Boolean = false,
+    write: (OutputStream) -> Unit,
 ) {
     val temp = File(target.parentFile, "${target.name}.tmp")
     val backup = File(target.parentFile, "${target.name}.bak")
     var backupCreated = false
     try {
         temp.outputStream().use {
-            it.write(text.toByteArray(Charsets.UTF_8))
+            write(it)
             it.fd.sync()
         }
         if (keepBackup && target.isFile) {

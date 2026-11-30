@@ -85,7 +85,7 @@ class PlaylistSyncStorageTest {
             var current = UserLibrary.playlists.value.single()
             current = UserLibrary.commitPlaylistSync(previewPlaylistSync(current, remote("b", "c")))
             assertEquals(setOf("wy_a"), current.excludedImportedUids)
-            val backup = parseBackupDocument(JSONObject().put("library", UserLibrary.backupSnapshot()).toString())
+            val backup = decodeBackup(archivePlaylists())
             UserLibrary.replaceFromBackup(backup.library!!)
             current = UserLibrary.playlists.value.single()
             current = UserLibrary.commitPlaylistSync(previewPlaylistSync(current, remote("a", "b", "c")))
@@ -445,7 +445,16 @@ class PlaylistSyncStorageTest {
         UserLibrary.playlists.value = (1..3).map { index ->
             UserLibrary.UserPlaylist("large-$index", "large", many, link, many.mapTo(linkedSetOf()) { it.uid })
         }
-        assertThrows(IllegalArgumentException::class.java) { UserLibrary.backupSnapshot() }
+        assertThrows(IllegalArgumentException::class.java) { archivePlaylists() }
+    }
+
+    private fun archivePlaylists(): okio.ByteString {
+        val section = BackupSection.PLAYLISTS
+        val files = synchronized(BackupStateLock.monitor) {
+            val root = JSONObject().put("library", UserLibrary.backupSnapshot(section.libraryKeys))
+            encodeBackupEntries(root, setOf(section))
+        }
+        return encodeBackupArchive(BackupOrigin("Fixture", "0.2.8"), 1_000L, files)
     }
 
     @Test fun cancellationAtPublicationDoesNotMisreportSuccessfulCommitAsCancelled() = isolated { file ->
@@ -594,6 +603,38 @@ class PlaylistSyncStorageTest {
             requireNotNull(OnlineSong.from(savedSongs.getJSONObject(it))).uid
         })
         assertArrayEquals(before, File(file.parentFile, "${file.name}.bak").readBytes())
+    }
+
+    @Test fun partialRestoreOnlyOverwritesCategoriesPresentInTheBackup() = isolated {
+        UserLibrary.replaceFromBackup(JSONObject()
+            .put("favorites", JSONArray().put(song("local-fav").raw))
+            .put("playlists", JSONArray().put(JSONObject().put("id", "local").put("name", "本地歌单")
+                .put("songs", JSONArray())))
+            .put("recents", JSONArray().put(song("local-recent").raw.put("playedAt", 10L)))
+            .put("historyClearedAt", 99L).toString())
+
+        UserLibrary.restoreBackupSections(
+            JSONObject().put("favorites", JSONArray().put(song("backup-fav").raw))
+                .put("playlists", JSONArray()).toString(),
+            setOf("favorites", "playlists", "recents", "searchHistory"),
+        )
+
+        assertEquals(listOf("backup-fav"), UserLibrary.favorites.value.map { it.songmid })
+        // 缺失的类别保留本机现状，不能被静默清空。
+        assertTrue(UserLibrary.playlists.value.isEmpty())
+        assertEquals(listOf("local-recent"), UserLibrary.recents.value.map { it.songmid })
+        assertEquals(99L, UserLibrary.exportSnapshot().let { JSONObject(it).optLong("historyClearedAt") })
+    }
+
+    @Test fun restoringRecentsWithoutClearTimestampOverridesRatherThanInherits() = isolated {
+        UserLibrary.replaceFromBackup(JSONObject()
+            .put("recents", JSONArray().put(song("local-recent").raw.put("playedAt", 10L)))
+            .put("historyClearedAt", 99L).toString())
+
+        UserLibrary.restoreBackupSections(JSONObject().put("recents", JSONArray()).toString(), setOf("recents"))
+
+        assertTrue(UserLibrary.recents.value.isEmpty())
+        assertEquals(0L, UserLibrary.exportSnapshot().let { JSONObject(it).optLong("historyClearedAt") })
     }
 
     private fun <T> isolated(block: (File) -> T): T {

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -61,6 +62,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -297,28 +299,42 @@ internal fun SubPageTopBar(title: String, onBack: () -> Unit) {
 
 @Composable
 internal fun SettingsEntryItem(
-    icon: ImageVector,
-    iconTint: Color,
+    icon: ImageVector? = null,
+    iconTint: Color = SettingsBrandBlue,
     title: String,
     desc: String? = null,
     enabled: Boolean = true,
+    status: String? = null,
     onClick: () -> Unit,
 ) {
     val chevronTint = if (MeloraAppearance.isDark) MeloraAppearance.textMuted else SettingsTextSub
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        SettingsRowIcon(icon, iconTint, containerSize = 36.dp, iconSize = 20.dp, shape = CircleShape)
-        androidx.compose.foundation.layout.Spacer(Modifier.width(14.dp))
+        if (icon != null) {
+            SettingsRowIcon(icon, iconTint, containerSize = 36.dp, iconSize = 20.dp, shape = CircleShape)
+            Spacer(Modifier.width(14.dp))
+        }
         Column(modifier = Modifier.weight(1f)) {
             Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = SettingsTextMain)
             if (!desc.isNullOrBlank()) {
                 Text(desc, fontSize = 12.sp, color = SettingsTextSub, modifier = Modifier.padding(top = 2.dp))
             }
+        }
+        if (status != null) {
+            Text(
+                status,
+                modifier = Modifier.padding(horizontal = 8.dp),
+                fontSize = 12.sp,
+                color = SettingsTextSub,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
         Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = chevronTint, modifier = Modifier.size(20.dp))
     }

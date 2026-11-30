@@ -2,8 +2,8 @@ package com.leyu.melora.playback
 
 import com.leyu.melora.playback.lx.backupScriptId
 import com.leyu.melora.playback.lx.LxSourceUrlPolicy
-import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.io.OutputStream
 import java.nio.charset.CodingErrorAction
 import okio.Buffer
 import okio.ByteString
@@ -27,6 +27,7 @@ internal data class ParsedBackup(
     val library: String?,
     val scripts: List<BackupScript>?,
     val playbackProgress: Map<String, Any>?,
+    val availableSections: Set<BackupSection>,
 )
 
 /** 不信任provider报告的长度：实际读取计数有上限，取消检查覆盖每个块。 */
@@ -47,7 +48,13 @@ internal fun InputStream.readBackupText(limit: Int = MAX_BACKUP_BYTES, checkCanc
     Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
         .decode(readBackupBytes(limit, checkCancelled).asByteBuffer()).toString()
 
-internal fun backupObject(text: String): JSONObject {
+internal fun backupObject(text: String): JSONObject =
+    requireNotNull(backupJson(text) as? JSONObject) { "备份必须为完整JSON对象" }
+
+internal fun backupArray(text: String): JSONArray =
+    requireNotNull(backupJson(text) as? JSONArray) { "备份必须为完整JSON数组" }
+
+private fun backupJson(text: String): Any {
     require(text.length <= MAX_BACKUP_BYTES && text.toByteArray(Charsets.UTF_8).size <= MAX_BACKUP_BYTES) { "备份超过16 MiB限制" }
     // JSONObject自身没有深度上限；在构造树之前拒绝异常嵌套，兼容历史JSONTokener的单双引号。
     var quote = '\u0000'
@@ -72,61 +79,87 @@ internal fun backupObject(text: String): JSONObject {
     }
     val parser = JSONTokener(text.removePrefix("\uFEFF"))
     val root = parser.nextValue()
-    require(root is JSONObject && parser.nextClean() == '\u0000') { "备份必须为完整JSON对象" }
+    require(parser.nextClean() == '\u0000') { "备份必须为完整JSON文档" }
     return root
 }
 
-internal fun parseBackupDocument(text: String): ParsedBackup {
-    val root = backupObject(text)
+internal fun parseBackupDocument(text: String): ParsedBackup = parseBackupDocument(backupObject(text))
+
+internal fun parseBackupDocument(root: JSONObject, librarySections: Set<BackupSection>? = null): ParsedBackup {
+    validateBackupRoot(root)
+    val settings = root.opt("settings")?.let(::validatedBackupSettings)
+    val library = root.opt("library")?.let(::backupLibraryObject)?.also(::validateBackupLibrary)
+    val scripts = root.opt("scripts")?.let { value ->
+        buildList {
+            forEachBackupScript(value) { id, code, enabled, originUrl ->
+                add(BackupScript(id, code, enabled, originUrl))
+            }
+        }
+    }
+    val progress = root.opt("playbackProgress")?.let(::backupProgressObject)?.let(BookListeningProgress::parseBackup)
+    val availableSections = BackupSection.entries.filterTo(linkedSetOf()) { section ->
+        if (section.libraryKeys.isEmpty()) root.has(section.rootKey)
+        else librarySections?.contains(section) ?: section.libraryKeys.any { library?.has(it) == true }
+    }
+    return ParsedBackup(settings, library?.toString(), scripts, progress, availableSections)
+}
+
+internal fun validateBackupPayload(root: JSONObject) {
+    validateBackupRoot(root)
+    root.opt("settings")?.let(::validatedBackupSettings)
+    root.opt("library")?.let(::backupLibraryObject)?.let(::validateBackupLibrary)
+    root.opt("scripts")?.let { forEachBackupScript(it) { _, _, _, _ -> } }
+    root.opt("playbackProgress")?.let(::backupProgressObject)?.let(BookListeningProgress::validateBackup)
+}
+
+private fun validateBackupRoot(root: JSONObject) {
     if (root.has("version")) {
         val version = root.get("version")
         require((version is Number && version.toDouble() == 1.0) || version == "1") { "不支持的备份版本" }
     }
-    require(listOf("settings", "library", "scripts", "playbackProgress").any(root::has)) { "文件不包含可恢复的备份内容" }
-    val settings = root.opt("settings")?.let {
-        require(it is JSONObject) { "settings 格式无效" }
-        BackupSettings.normalize(it)
-        it
-    }
-    val library = root.opt("library")?.let {
-        val value = when (it) {
-            is JSONObject -> it
-            is String -> backupObject(it)
-            else -> error("library 格式无效")
+    require(BackupSection.entries.any { root.has(it.rootKey) }) { "文件不包含可恢复的备份内容" }
+}
+
+private fun validatedBackupSettings(value: Any): JSONObject {
+    require(value is JSONObject) { "settings 格式无效" }
+    BackupSettings.normalize(value)
+    return value
+}
+
+internal fun backupLibraryObject(value: Any): JSONObject = when (value) {
+    is JSONObject -> value
+    is String -> backupObject(value)
+    else -> error("library 格式无效")
+}
+
+private inline fun forEachBackupScript(
+    value: Any,
+    visit: (id: String, code: String, enabled: Boolean, originUrl: String?) -> Unit,
+) {
+    require(value is JSONArray && value.length() <= 128) { "音源列表无效或超过128个" }
+    val ids = hashSetOf<String>()
+    repeat(value.length()) { index ->
+        val script = value.optJSONObject(index) ?: error("脚本 #${index + 1} 格式无效")
+        val code = script.opt("code") as? String ?: error("脚本 #${index + 1} 缺少代码")
+        require(code.isNotBlank() && code.toByteArray(Charsets.UTF_8).size <= MAX_SCRIPT_BYTES) { "脚本代码为空或超过4 MiB" }
+        val name = if (script.has("fileName")) script.get("fileName") else script.opt("name") ?: "restored.js"
+        require(name is String && name.isNotBlank()) { "脚本文件名无效" }
+        val id = backupScriptId(name)
+        require(ids.add(id)) { "备份包含重名音源: $id" }
+        val originUrl = when (val origin = script.opt("originUrl")) {
+            null -> null
+            JSONObject.NULL -> null
+            is String -> LxSourceUrlPolicy.validate(origin).toString()
+            else -> error("脚本 #${index + 1} 来源链接无效")
         }
-        validateBackupLibrary(value)
-        value.toString()
+        val enabled = if (script.has("enabled")) backupBoolean(script.get("enabled")) else true
+        visit(id, code, enabled, originUrl)
     }
-    val scripts = root.opt("scripts")?.let { value ->
-        require(value is JSONArray && value.length() <= 128) { "音源列表无效或超过128个" }
-        val ids = hashSetOf<String>()
-        List(value.length()) { index ->
-            val script = value.optJSONObject(index) ?: error("脚本 #${index + 1} 格式无效")
-            val code = script.opt("code") as? String ?: error("脚本 #${index + 1} 缺少代码")
-            require(code.isNotBlank() && code.toByteArray(Charsets.UTF_8).size <= MAX_SCRIPT_BYTES) { "脚本代码为空或超过4 MiB" }
-            val name = if (script.has("fileName")) script.get("fileName") else script.opt("name") ?: "restored.js"
-            require(name is String && name.isNotBlank()) { "脚本文件名无效" }
-            val id = backupScriptId(name)
-            require(ids.add(id)) { "备份包含重名音源: $id" }
-            val originUrl = when (val origin = script.opt("originUrl")) {
-                null -> null
-                JSONObject.NULL -> null
-                is String -> LxSourceUrlPolicy.validate(origin).toString()
-                else -> error("脚本 #${index + 1} 来源链接无效")
-            }
-            BackupScript(
-                fileName = id,
-                code = code,
-                enabled = if (script.has("enabled")) backupBoolean(script.get("enabled")) else true,
-                originUrl = originUrl,
-            )
-        }
-    }
-    val progress = root.opt("playbackProgress")?.let { value ->
-        require(value is JSONObject && value.length() <= MAX_ITEMS) { "播放断点格式无效或条目过多" }
-        BookListeningProgress.parseBackup(value)
-    }
-    return ParsedBackup(settings, library, scripts, progress)
+}
+
+private fun backupProgressObject(value: Any): JSONObject {
+    require(value is JSONObject && value.length() <= MAX_ITEMS) { "播放断点格式无效或条目过多" }
+    return value
 }
 
 internal fun validateBackupLibrary(root: JSONObject) {
@@ -180,30 +213,45 @@ internal fun validateBackupLibrary(root: JSONObject) {
 internal fun restoredDownloadPath(savedPath: String, writableTreeUris: Set<String>): String =
     if (savedPath.startsWith("content://") && savedPath !in writableTreeUris) MeloraSettings.DEFAULT_DOWNLOAD_PATH else savedPath
 
-/** 导出时边编码边限额，而不是先拼接一个可能无限大的字符串再检查。 */
-internal fun boundedBackupJson(value: Any, limit: Int = MAX_BACKUP_BYTES): String {
-    val bytes = object : ByteArrayOutputStream(minOf(limit, 64 * 1024)) {
-        override fun write(buffer: ByteArray, offset: Int, length: Int) {
-            require(length <= limit - size()) { "备份超过大小限制（${limit / 1024 / 1024} MiB）" }
-            super.write(buffer, offset, length)
-        }
-        override fun write(value: Int) {
-            require(size() < limit) { "备份超过大小限制" }
-            super.write(value)
-        }
-    }
-    val writer = bytes.writer(Charsets.UTF_8)
-    // 导出、云端写入和下次读回使用同一结构限额，避免上传本机无法重读的快照。
-    var remainingTokens = MAX_STRUCTURE_TOKENS.toLong()
+internal class BackupJsonStructureBudget {
+    private var remaining = MAX_STRUCTURE_TOKENS.toLong()
+
     fun countContainer(depth: Int, size: Int, objectKeys: Int = 0) {
         require(depth < 64) { "备份嵌套过深" }
-        remainingTokens -= 1L + (size - 1).coerceAtLeast(0) + objectKeys
-        require(remainingTokens >= 0) { "备份JSON结构条目过多" }
+        remaining -= 1L + (size - 1).coerceAtLeast(0) + objectKeys
+        require(remaining >= 0) { "备份JSON结构条目过多" }
     }
+}
+
+internal fun boundedBackupJson(value: Any, limit: Int = MAX_BACKUP_BYTES): String =
+    boundedBackupJsonBytes(value, limit).utf8()
+
+/** 导出时边编码边限额，ZIP 直接使用 UTF-8 字节。 */
+internal fun boundedBackupJsonBytes(
+    value: Any,
+    limit: Int,
+    budget: BackupJsonStructureBudget = BackupJsonStructureBudget(),
+    checkCancelled: () -> Unit = {},
+): ByteString {
+    val bytes = Buffer()
+    val output = object : OutputStream() {
+        override fun write(buffer: ByteArray, offset: Int, length: Int) {
+            checkCancelled()
+            require(length <= limit - bytes.size) { "备份超过大小限制（${limit / 1024 / 1024} MiB）" }
+            bytes.write(buffer, offset, length)
+        }
+
+        override fun write(value: Int) {
+            checkCancelled()
+            require(bytes.size < limit) { "备份超过大小限制" }
+            bytes.writeByte(value)
+        }
+    }
+    val writer = output.writer(Charsets.UTF_8)
     fun encode(node: Any?, depth: Int) {
         when (node) {
             is JSONObject -> {
-                countContainer(depth, node.length(), node.length())
+                budget.countContainer(depth, node.length(), node.length())
                 writer.write("{")
                 node.keys().asSequence().forEachIndexed { i, key ->
                     if (i > 0) writer.write(",")
@@ -213,7 +261,7 @@ internal fun boundedBackupJson(value: Any, limit: Int = MAX_BACKUP_BYTES): Strin
                 writer.write("}")
             }
             is JSONArray -> {
-                countContainer(depth, node.length())
+                budget.countContainer(depth, node.length())
                 writer.write("[")
                 repeat(node.length()) { i ->
                     if (i > 0) writer.write(",")
@@ -230,5 +278,5 @@ internal fun boundedBackupJson(value: Any, limit: Int = MAX_BACKUP_BYTES): Strin
         }
     }
     writer.use { encode(value, 0) }
-    return bytes.toString(Charsets.UTF_8.name())
+    return bytes.readByteString()
 }

@@ -21,6 +21,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okio.ByteString
 import okio.ByteString.Companion.encodeUtf8
+import okio.ByteString.Companion.toByteString
 import org.w3c.dom.Element
 import org.xml.sax.InputSource
 import org.xml.sax.SAXException
@@ -86,7 +87,11 @@ internal class WebDavClient(config: WebDavConfig, private val childFolder: Strin
             }
         }
 
-    suspend fun readPrefix(name: String, maxBytes: Int): String? {
+    suspend fun readBackup(name: String): ByteString? = getFile(name) { response ->
+        response.body.byteStream().use { it.readBackupBytes() }
+    }
+
+    suspend fun readPrefix(name: String, maxBytes: Int): ByteString? {
         require(maxBytes in 1..MAX_BACKUP_BYTES)
         return request("GET", fileUrl(name)).header("Range", "bytes=0-${maxBytes - 1}").execute { response ->
             when (response.code) {
@@ -95,7 +100,7 @@ internal class WebDavClient(config: WebDavConfig, private val childFolder: Strin
                 200 -> Unit // 部分服务忽略 Range，仍只取开头。
                 else -> response.fail()
             }
-            response.peekBody(maxBytes.toLong()).bytes().toString(Charsets.UTF_8)
+            response.peekBody(maxBytes.toLong()).bytes().toByteString()
         }
     }
 
@@ -103,18 +108,17 @@ internal class WebDavClient(config: WebDavConfig, private val childFolder: Strin
     override suspend fun writeFile(name: String, text: String) = putFile(name, text.encodeUtf8())
 
     suspend fun saveBackup(name: String, bytes: ByteString) {
-        // 残缺文件可能在 UTF-8 字符中间截断，续写前核对原始字节。
-        suspend fun stored() = getFile(name) { response -> response.body.byteStream().use { it.readBackupBytes() } }
-        val existing = stored()
+        // 重试前核对原始字节，允许补写上一次中断的同名备份。
+        val existing = readBackup(name)
         if (existing == bytes) return
         check(existing == null || bytes.startsWith(existing)) { "网络同名备份已存在" }
         putFile(name, bytes)
-        check(stored() == bytes) { "网络备份读回校验失败" }
+        check(readBackup(name) == bytes) { "网络备份读回校验失败" }
     }
 
     private suspend fun putFile(name: String, bytes: ByteString) {
         require(bytes.size <= MAX_BACKUP_BYTES) { "WebDAV 文件超过大小限制" }
-        request("PUT", fileUrl(name), bytes.toRequestBody(jsonType)).execute { response ->
+        request("PUT", fileUrl(name), bytes.toRequestBody(if (name.endsWith(".zip")) zipType else jsonType)).execute { response ->
             if (response.code != 200 && response.code != 201 && response.code != 204) response.fail()
         }
     }
@@ -179,6 +183,7 @@ internal class WebDavClient(config: WebDavConfig, private val childFolder: Strin
             .callTimeout(30, TimeUnit.SECONDS)
             .build()
 
+        val zipType = "application/zip".toMediaType()
         val jsonType = "application/json; charset=utf-8".toMediaType()
         val propertiesRequest =
             """<propfind xmlns="DAV:"><prop><resourcetype/></prop></propfind>"""

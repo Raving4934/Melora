@@ -27,6 +27,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
+import okio.ByteString.Companion.encodeUtf8
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Before
@@ -119,7 +120,7 @@ class BackupRoundTripTest {
         }
 
         val saved = write.await()
-        val library = JSONObject(requireNotNull(parseBackupDocument(backup.await().text).library))
+        val library = JSONObject(requireNotNull(decodeBackup(backup.await().bytes).library))
         assertEquals(saved.id, library.getJSONArray("playlists").getJSONObject(0).getString("id"))
     }
 
@@ -134,12 +135,12 @@ class BackupRoundTripTest {
         BookListeningProgress.persist(prefs, current, 31_000L, 60_000L, completed = false)
 
         val snapshot = BackupManager.snapshot(context)
-        BackupManager.restoreText(context, """{"settings":{"showExitButton":false}}""")
+        BackupManager.restore(context, """{"settings":{"showExitButton":false}}""".encodeUtf8())
         assertEquals(31_000L, BookListeningProgress.readAlbum(context, "kw", "backup-book")?.positionMs)
         assertTrue(prefs.edit().clear().commit())
         assertNull(BookListeningProgress.readAlbum(context, "kw", "backup-book"))
 
-        BackupManager.restoreText(context, snapshot.text)
+        BackupManager.restore(context, snapshot.bytes)
         assertEquals(current.uid, BookListeningProgress.readAlbum(context, "kw", "backup-book")?.song?.uid)
         assertEquals(31_000L, BookListeningProgress.readChapter(context, current).positionMs)
         assertTrue(BookListeningProgress.readChapter(context, first).completed)
@@ -170,11 +171,11 @@ class BackupRoundTripTest {
 
         MeloraSettings.updatePlaybackSpeed(isBook = false, speed = 2f)
         MeloraSettings.updatePlaybackSpeed(isBook = true, speed = 0.75f)
-        BackupManager.restoreText(context, """{"settings":{"showExitButton":false}}""")
+        BackupManager.restore(context, """{"settings":{"showExitButton":false}}""".encodeUtf8())
         assertEquals(2f, MeloraSettings.musicPlaybackSpeed.value, 0f)
         assertEquals(0.75f, MeloraSettings.bookPlaybackSpeed.value, 0f)
 
-        BackupManager.restoreText(context, backup.text)
+        BackupManager.restore(context, backup.bytes)
         MeloraSettings.musicPlaybackSpeed.value = 1f
         MeloraSettings.bookPlaybackSpeed.value = 1f
         MeloraSettings.reloadAfterRestore()
@@ -198,7 +199,7 @@ class BackupRoundTripTest {
         )) {
             val settings = JSONObject().put("showExitButton", !originalShowExit)
                 .put("musicPlaybackSpeed", 0.75).put("bookPlaybackSpeed", 1.5).put(field, value)
-            val result = runCatching { BackupManager.restoreText(context, JSONObject().put("settings", settings).toString()) }
+            val result = runCatching { BackupManager.restore(context, JSONObject().put("settings", settings).toString().encodeUtf8()) }
             assertTrue("非有限倍速应报错：$field=$value", result.exceptionOrNull()?.message.orEmpty().contains("播放倍速"))
             assertEquals(original, prefs.all)
             assertEquals(originalShowExit, MeloraSettings.showExitButton.value)
@@ -209,7 +210,7 @@ class BackupRoundTripTest {
 
     @Test
     fun finiteBackupPlaybackSpeedsClampBeforeConvertingToFloat() = runBlocking<Unit> {
-        BackupManager.restoreText(context, """{"settings":{"musicPlaybackSpeed":-1e100,"bookPlaybackSpeed":"1e100"}}""")
+        BackupManager.restore(context, """{"settings":{"musicPlaybackSpeed":-1e100,"bookPlaybackSpeed":"1e100"}}""".encodeUtf8())
         assertEquals(0.5f, MeloraSettings.musicPlaybackSpeed.value, 0f)
         assertEquals(3f, MeloraSettings.bookPlaybackSpeed.value, 0f)
     }
@@ -410,7 +411,7 @@ class BackupRoundTripTest {
         val originUrl = "https://example.test/saved.js"
         store.import("saved.js", "// original test source", originUrl)
         withLocalBackup { target ->
-            val parsed = parseBackupDocument(context.contentResolver.openInputStream(target)!!.use { it.readBackupText() })
+            val parsed = decodeBackup(context.contentResolver.openInputStream(target)!!.use { it.readBackupBytes() })
             val exportedScripts = requireNotNull(parsed.scripts)
             assertEquals("测试分类", parsed.settings!!.getString("playlistTagName"))
             assertEquals("saved.js", exportedScripts.single().fileName)
@@ -448,6 +449,121 @@ class BackupRoundTripTest {
             assertEquals(first, UserLibrary.exportSnapshot())
             assertEquals(2, store.list().size)
             assertFalse(File(context.filesDir, "backup-restore").exists())
+        }
+    }
+
+    @Test
+    fun restoringAFileUsesSavedSkipRulesAndPreservesSkippedAndAbsentLibraryGroups() = runBlocking<Unit> {
+        val original = library("saved favorite")
+            .put("playlists", JSONArray().put(JSONObject().put("id", "saved").put("name", "saved list").put("songs", JSONArray())))
+            .put("recents", JSONArray().put(JSONObject().put("source", "kw").put("songmid", "recent").put("name", "saved recent")))
+            .put("searchHistory", JSONArray().put("saved search"))
+        UserLibrary.replaceFromBackup(original.toString())
+        MeloraSettings.updateEInkMode(true)
+        val sections = setOf(BackupSection.FAVORITES, BackupSection.PLAYLISTS, BackupSection.SETTINGS)
+        val snapshot = BackupManager.snapshot(context, sections)
+        val uri = document("selected.zip")
+        File(requireNotNull(uri.path)).outputStream().use { snapshot.bytes.write(it) }
+        val exported = decodeBackup(snapshot.bytes)
+        assertEquals(sections, exported.availableSections)
+        val exportedLibrary = JSONObject(requireNotNull(exported.library))
+        assertFalse(exportedLibrary.has("recents"))
+        assertFalse(exportedLibrary.has("searchHistory"))
+
+        val current = library("phone favorite")
+            .put("playlists", JSONArray().put(JSONObject().put("id", "phone").put("name", "phone list").put("songs", JSONArray())))
+            .put("recents", JSONArray().put(JSONObject().put("source", "kw").put("songmid", "recent").put("name", "phone recent")))
+            .put("historyClearedAt", 5_000)
+            .put("searchHistory", JSONArray().put("phone search"))
+        UserLibrary.replaceFromBackup(current.toString())
+        MeloraSettings.updateEInkMode(false)
+        BackupSchedule.setIgnoredSections(context, forRestore = false, ignored = setOf(BackupSection.FAVORITES))
+        BackupSchedule.setIgnoredSections(context, forRestore = true, ignored = sections)
+        assertEquals("这份备份中的内容均已跳过，未恢复数据。", BackupManager.import(context, uri).getOrThrow())
+        assertEquals("phone favorite", UserLibrary.favorites.value.single().name)
+
+        BackupSchedule.setIgnoredSections(context, forRestore = true, ignored = setOf(BackupSection.PLAYLISTS, BackupSection.SETTINGS))
+        assertEquals("已恢复收藏。", BackupManager.import(context, uri).getOrThrow())
+        UserLibrary.reloadAfterRestore()
+        assertEquals("saved favorite", UserLibrary.favorites.value.single().name)
+        assertEquals("phone list", UserLibrary.playlists.value.single().name)
+        assertEquals("phone recent", UserLibrary.recents.value.single().name)
+        assertEquals(5_000L, JSONObject(UserLibrary.exportSnapshot()).getLong("historyClearedAt"))
+        assertEquals(listOf("phone search"), UserLibrary.searchHistory.value)
+        assertFalse(MeloraSettings.eInkMode.value)
+    }
+
+    @Test
+    fun explicitlyEmptyHistoryCanClearThatGroupWithoutClearingFavorites() = runBlocking<Unit> {
+        UserLibrary.replaceFromBackup(library("favorite").put("searchHistory", JSONArray().put("old search"))
+            .put("historyClearedAt", 5_000).toString())
+        val emptyHistory = """{"library":{"searchHistory":[]}}""".encodeUtf8()
+        BackupManager.restore(context, emptyHistory)
+        UserLibrary.reloadAfterRestore()
+        assertTrue(UserLibrary.searchHistory.value.isEmpty())
+        assertEquals("favorite", UserLibrary.favorites.value.single().name)
+        assertEquals(5_000L, JSONObject(UserLibrary.exportSnapshot()).getLong("historyClearedAt"))
+    }
+
+    @Test
+    fun changingBackupIgnorePreferencesDropsTheStagedSnapshotAndRestoresDefaultsIndependently() = runBlocking<Unit> {
+        val exportIgnored = setOf(BackupSection.RECENT_PLAYS, BackupSection.SEARCH_HISTORY)
+        val restoreIgnored = setOf(BackupSection.SETTINGS)
+        val prefs = context.getSharedPreferences("melora-backup-schedule", Context.MODE_PRIVATE)
+        val staged = File(context.noBackupFilesDir, "auto-backup-snapshot.json").apply { writeText("old payload") }
+        try {
+            assertTrue(prefs.edit().putString("pending", """{"name":"old"}""").commit())
+            BackupSchedule.setIgnoredSections(context, forRestore = true, ignored = restoreIgnored)
+            assertTrue(staged.exists())
+            assertTrue(prefs.contains("pending"))
+            BackupSchedule.setIgnoredSections(context, forRestore = false, ignored = exportIgnored)
+            assertFalse(staged.exists())
+            assertFalse(prefs.contains("pending"))
+            val loaded = BackupSchedule.load(context)
+            assertEquals(exportIgnored, loaded.backupIgnored)
+            assertEquals(restoreIgnored, loaded.restoreIgnored)
+            assertTrue(runCatching {
+                BackupSchedule.setIgnoredSections(context, forRestore = false, ignored = BackupSection.entries.toSet())
+            }.isFailure)
+            assertEquals(exportIgnored, BackupSchedule.load(context).backupIgnored)
+        } finally {
+            prefs.edit().clear().commit()
+            BackupSchedule.load(context)
+        }
+    }
+
+    @Test
+    fun manualAndAutomaticLocalBackupsBothRespectTheSavedExportSelection() = runBlocking<Unit> {
+        UserLibrary.replaceFromBackup(library("exported").put("searchHistory", JSONArray().put("private")).toString())
+        val prefs = context.getSharedPreferences("melora-backup-schedule", Context.MODE_PRIVATE)
+        val included = setOf(BackupSection.FAVORITES)
+        withBackupTree { tree ->
+            try {
+                BackupSchedule.chooseDirectory(context, tree)
+                BackupSchedule.setIgnoredSections(context, forRestore = false, ignored = BackupSection.entries.toSet() - included)
+                assertEquals("本地已备份", BackupSchedule.backupNow(context, BackupDestination.LOCAL))
+                // 直接到期触发任务，避免系统调度与测试竞争。
+                assertTrue(prefs.edit().putString("automatic", BackupDestination.LOCAL.name).remove("success.LOCAL").commit())
+                assertFalse(BackupSchedule.runAutomatic(context, 0x4D4201))
+
+                val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+                val column = DocumentsContract.Document.COLUMN_DOCUMENT_ID
+                val documents = requireNotNull(context.contentResolver.query(children, arrayOf(column), null, null, null)).use { rows ->
+                    buildList { while (rows.moveToNext()) add(DocumentsContract.buildDocumentUriUsingTree(tree, rows.getString(0))) }
+                }
+                assertEquals(2, documents.size)
+                for (document in documents) {
+                    val backup = requireNotNull(context.contentResolver.openInputStream(document)).use {
+                        decodeBackup(it.readBackupBytes())
+                    }
+                    assertEquals(included, backup.availableSections)
+                    assertFalse(JSONObject(requireNotNull(backup.library)).has("searchHistory"))
+                }
+            } finally {
+                BackupSchedule.setAutomatic(context, BackupDestination.OFF)
+                prefs.edit().clear().commit()
+                BackupSchedule.load(context)
+            }
         }
     }
 
@@ -1042,18 +1158,23 @@ class BackupRoundTripTest {
         }
     }
 
-    private suspend fun withLocalBackup(verify: suspend (Uri) -> Unit) {
+    private suspend fun withLocalBackup(verify: suspend (Uri) -> Unit) = withBackupTree { tree ->
+        val snapshot = BackupManager.snapshot(context)
+        LocalBackup.write(context, tree, snapshot, keepLatest = false)
+        verify(DocumentsContract.buildDocumentUriUsingTree(tree, snapshot.id.localName))
+    }
+
+    private suspend fun withBackupTree(verify: suspend (Uri) -> Unit) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val tree = DocumentsContract.buildTreeDocumentUri("${instrumentation.context.packageName}.download-fixture", "root")
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         DownloadFixtureProvider.grantTree(instrumentation, true)
-        context.contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        context.contentResolver.takePersistableUriPermission(tree, flags)
         try {
-            val snapshot = BackupManager.snapshot(context)
-            LocalBackup.write(context, tree, snapshot, keepLatest = false)
-            verify(DocumentsContract.buildDocumentUriUsingTree(tree, snapshot.id.localName))
+            verify(tree)
         } finally {
             context.contentResolver.call(tree, "reset", null, null)
-            context.contentResolver.releasePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            context.contentResolver.releasePersistableUriPermission(tree, flags)
         }
     }
 

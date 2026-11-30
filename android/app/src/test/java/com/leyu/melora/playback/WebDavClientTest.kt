@@ -13,6 +13,7 @@ import javax.net.ssl.SSLPeerUnverifiedException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import okhttp3.Credentials
+import okio.ByteString.Companion.encodeUtf8
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -153,7 +154,7 @@ class WebDavClientTest {
     fun twoDevicesConvergeAndResolveOnlyTheConflictingPlaylistFieldOverPlainWebDav() = runBlocking {
         DavFixture(deleteStatus = 403).use { dav ->
             val client = WebDavClient(dav.config)
-            val backup = BackupSnapshot(BackupFileId(1680049900000, "0123abcd", UUID.randomUUID()), "backup contents")
+            val backup = BackupSnapshot(BackupFileId(1680049900000, "0123abcd", UUID.randomUUID()), backupArchive())
             WebDavBackup.upload(dav.config, backup)
             val phone = SyncDevice(temporary.newFolder(), client)
             val tablet = SyncDevice(temporary.newFolder(), WebDavClient(dav.config))
@@ -181,7 +182,8 @@ class WebDavClientTest {
             }
             assertTrue(client.listNames().count { it.startsWith("melora-records-v2-") } >= 3)
             assertEquals(backup.id, WebDavBackup.list(dav.config).single())
-            assertEquals(backup.text, client.read(backup.id.networkName, 128))
+            assertEquals(backup.bytes, WebDavClient(dav.config, "backups").readBackup(backup.id.networkName))
+            assertEquals(BackupOrigin("Fixture", "0.2.8"), WebDavBackup.readOrigin(dav.config, backup.id))
         }
     }
 
@@ -189,18 +191,18 @@ class WebDavClientTest {
     fun backupUploadCanRetryTheSameIdWithoutOverwritingOtherContent() = runBlocking {
         DavFixture().use { dav ->
             val id = BackupFileId(1680049900000, "0123abcd", UUID.randomUUID())
-            val backup = BackupSnapshot(id, "first backup")
+            val backup = BackupSnapshot(id, backupArchive("Fixture A"))
             dav.dropResponseAfterNextPut = true
             val dropped = runCatching { WebDavBackup.upload(dav.config, backup) }.exceptionOrNull()
             assertTrue(dropped is WebDavException)
             assertTrue(dropped?.message.orEmpty().contains("PUT"))
             WebDavBackup.upload(dav.config, backup)
             val error = assertThrows(IllegalStateException::class.java) {
-                runBlocking { WebDavBackup.upload(dav.config, BackupSnapshot(id, "other backup")) }
+                runBlocking { WebDavBackup.upload(dav.config, BackupSnapshot(id, backupArchive("Fixture B"))) }
             }
             assertTrue(error.message.orEmpty().contains("同名备份"))
             assertEquals(1, dav.methods.count { it == "PUT" })
-            assertEquals(backup.text, WebDavClient(dav.config).read(id.networkName, 128))
+            assertEquals(backup.bytes, WebDavClient(dav.config, "backups").readBackup(id.networkName))
         }
     }
 
@@ -208,16 +210,16 @@ class WebDavClientTest {
     fun truncatedBackupCannotReportSuccessAndCanRetryItsOwnBytePrefix() = runBlocking {
         DavFixture(chunkedReads = true).use { dav ->
             val id = BackupFileId(1680049900000, "0123abcd", UUID.randomUUID())
-            val backup = BackupSnapshot(id, """{"version":1,"settings":{"theme":"中文"}}""")
-            // 截断落在首个汉字内部，读回不能先做 UTF-8 解码。
-            dav.truncateNextPutAt = backup.text.indexOf('中') + 1
+            val backup = BackupSnapshot(id, backupArchive("中文设备"))
+            // 只收到压缩包前缀时，重试同名文件并按二进制读回校验。
+            dav.truncateNextPutAt = backup.bytes.size / 2
             val failure = runCatching { WebDavBackup.upload(dav.config, backup) }.exceptionOrNull()
             assertTrue(failure?.message.orEmpty().contains("校验"))
 
             WebDavBackup.upload(dav.config, backup)
             WebDavBackup.upload(dav.config, backup)
             assertEquals(2, dav.methods.count { it == "PUT" })
-            assertEquals(backup.text, WebDavClient(dav.config).read(id.networkName, 128))
+            assertEquals(backup.bytes, WebDavClient(dav.config, "backups").readBackup(id.networkName))
         }
     }
 
@@ -237,9 +239,12 @@ class WebDavClientTest {
                 davResource("/dav/Melora/nested/$unrelated") +
                 davResource("/dav/Melora/$unrelated", collection = true) +
                 davResource("/dav/Melora/$unrelated", status = 404)
+            val archiveId = BackupFileId(1680049900003, "abcd0123", UUID.randomUUID())
+            WebDavBackup.upload(dav.config, BackupSnapshot(archiveId, backupArchive()))
             val entries = WebDavBackup.list(dav.config)
-            assertEquals(listOf(latest, first), entries.map(BackupFileId::networkName))
-            assertEquals(listOf("bcde1234", "0123abcd"), entries.map { it.device })
+            assertEquals(listOf(archiveId.networkName, latest, first), entries.map(BackupFileId::networkName))
+            assertEquals(listOf("abcd0123", "bcde1234", "0123abcd"), entries.map { it.device })
+            assertEquals(setOf(first, latest, "records.json"), client.listNames().toSet())
         }
     }
 
@@ -265,8 +270,8 @@ class WebDavClientTest {
         server.start()
         try {
             val client = WebDavClient(WebDavConfig("http://127.0.0.1:${server.address.port}"))
-            assertEquals("0123", client.readPrefix("partial", 4))
-            assertEquals("0123", client.readPrefix("full", 4))
+            assertEquals("0123".encodeUtf8(), client.readPrefix("partial", 4))
+            assertEquals("0123".encodeUtf8(), client.readPrefix("full", 4))
             assertNull(client.readPrefix("wrong-offset", 4))
             assertNull(client.readPrefix("missing", 4))
             assertEquals(List(4) { "bytes=0-3" }, ranges)
@@ -300,6 +305,13 @@ class WebDavClientTest {
             assertEquals(listOf("GET"), dav.methods)
         }
     }
+
+    private fun backupArchive(model: String = "Fixture") = encodeBackupArchive(
+        BackupOrigin(model, "0.2.8"),
+        1680049900000L,
+        encodeBackupEntries(JSONObject().put("settings", JSONObject()).put("library", JSONObject())
+            .put("playbackProgress", JSONObject()).put("scripts", JSONArray())),
+    )
 
     private class SyncDevice(private val directory: File, client: WebDavClient) {
         private val id = UUID.randomUUID().toString()

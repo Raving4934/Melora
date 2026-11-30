@@ -17,11 +17,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import okio.ByteString.Companion.encodeUtf8
+import okio.ByteString
+import okio.ByteString.Companion.toByteString
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** v1配置备份：字段预验证→暂存原始快照→可恢复提交；不复制媒体文件或迁移系统授权。 */
+/** 整包备份：字段预验证→暂存原始快照→可恢复提交；不复制媒体文件或迁移系统授权。 */
 object BackupManager {
     private val operations = Mutex()
     private const val RECOVERY_PREFIX = "backup-export-recovery-"
@@ -31,14 +32,23 @@ object BackupManager {
         file -> file.isFile && file.name.startsWith(RECOVERY_PREFIX) && file.length() > 0L
     }?.sortedBy(File::lastModified).orEmpty()
 
+    internal suspend fun recoveryFileName(context: Context): String = withContext(Dispatchers.IO) {
+        val saved = retainedExports(context).firstOrNull() ?: error("没有待取回的原文档副本")
+        val format = saved.inputStream().use { input ->
+            val signature = ByteArray(4)
+            signature.toByteString(0, input.read(signature).coerceAtLeast(0))
+        }
+        "melora-recovered-backup.${if (format.isBackupArchive()) "zip" else "json"}"
+    }
+
     /** 外部存储拒绝回写时，用户可把保留的原文档另存到可用位置；取消/失败不删除副本。 */
     suspend fun saveExportRecovery(context: Context, uri: Uri): Result<String> = ioResult {
         operations.withLock {
             val saved = retainedExports(context).firstOrNull() ?: error("没有待取回的原文档副本")
             require(uri.scheme != "file" || File(requireNotNull(uri.path)).canonicalFile != saved.canonicalFile) { "请选择其它保存位置" }
             val job = currentCoroutineContext()
-            val text = saved.inputStream().use { it.readBackupText { job.ensureActive() } }
-            writeExport(context, uri, text) { job.ensureActive() }
+            val bytes = saved.inputStream().use { it.readBackupBytes { job.ensureActive() } }
+            writeExport(context, uri, bytes) { job.ensureActive() }
             val removed = saved.delete()
             hasExportRecovery.value = retainedExports(context).isNotEmpty()
             if (removed) "原文件副本已导出" else "原文件副本已导出，本地保留副本暂未清理"
@@ -46,81 +56,101 @@ object BackupManager {
     }
 
     suspend fun import(context: Context, uri: Uri): Result<String> = ioResult {
-        operations.withLock {
-            val job = currentCoroutineContext()
-            val text = context.contentResolver.openPickedDocument(uri, "无法读取备份文件，请重新选择")
-                .use { it.readBackupText { job.ensureActive() } }
-            restoreSnapshot(context, text)
-        }
+        val job = currentCoroutineContext()
+        val bytes = context.contentResolver.openPickedDocument(uri, "无法读取备份文件，请重新选择")
+            .use { it.readBackupBytes { job.ensureActive() } }
+        restore(context, bytes)
     }
 
-    internal suspend fun snapshot(context: Context): BackupSnapshot = withContext(Dispatchers.IO) {
+    internal suspend fun snapshot(
+        context: Context,
+        sections: Set<BackupSection> = BackupSection.entries.toSet(),
+    ): BackupSnapshot = withContext(Dispatchers.IO) {
+        require(sections.isNotEmpty()) { "请至少保留一项备份内容" }
         operations.withLock {
             val id = BackupFileId(System.currentTimeMillis(), WebDavConfigStore.deviceId(context).take(8), UUID.randomUUID())
-            BackupSnapshot(id, createSnapshot(context, id.createdAt))
+            BackupSnapshot(id, createSnapshot(context, id.createdAt, sections))
         }
     }
 
-    internal suspend fun restoreText(context: Context, text: String): String = withContext(Dispatchers.IO) {
-        operations.withLock { restoreSnapshot(context, text) }
+    internal suspend fun restore(context: Context, bytes: ByteString): String = withContext(Dispatchers.IO) {
+        val job = currentCoroutineContext()
+        val backup = decodeBackup(bytes) { job.ensureActive() }
+        val selected = backup.availableSections - BackupSchedule.restoreIgnored(context)
+        when {
+            backup.availableSections.isEmpty() -> "这份备份没有可恢复的内容。"
+            selected.isEmpty() -> "这份备份中的内容均已跳过，未恢复数据。"
+            else -> operations.withLock { restoreSnapshot(context, backup, selected) }
+        }
     }
 
-    private suspend fun createSnapshot(context: Context, createdAt: Long): String {
+    private suspend fun createSnapshot(context: Context, createdAt: Long, sections: Set<BackupSection>): ByteString {
         val job = currentCoroutineContext()
-        val root = UserLibrary.enqueueWrite {
+        val libraryFields = sections.flatMapTo(hashSetOf()) { it.libraryKeys }
+        val files = UserLibrary.enqueueWrite {
             synchronized(BackupStateLock.monitor) {
                 job.ensureActive()
                 check(BackupRestoreTransaction.failure.value == null) { "请先完成上一次备份恢复" }
-                val scripts = LxScriptStore(context).backupSnapshot { job.ensureActive() }
-                JSONObject().put(BACKUP_ORIGIN_KEY, BackupOrigin.current().toJson())
-                    .put("version", 1).put("exportedAt", createdAt)
-                    .put("settings", BackupSettings.collect()).put("library", UserLibrary.backupSnapshot())
-                    .put("playbackProgress", BookListeningProgress.backupSnapshot(context))
-                    .put("scripts", JSONArray().apply { scripts.forEach { script ->
-                        val item = JSONObject()
-                            .put("fileName", script.fileName)
-                            .put("code", script.code)
-                            .put("enabled", script.enabled)
-                        script.originUrl?.let { item.put("originUrl", it) }
-                        put(item)
-                    } })
+                val root = JSONObject().apply {
+                    if (BackupSection.SETTINGS in sections) put("settings", BackupSettings.collect())
+                    if (libraryFields.isNotEmpty()) put("library", UserLibrary.backupSnapshot(libraryFields))
+                    if (BackupSection.PLAYBACK_PROGRESS in sections) {
+                        put("playbackProgress", BookListeningProgress.backupSnapshot(context))
+                    }
+                    if (BackupSection.SOURCES in sections) {
+                        val scripts = LxScriptStore(context).backupSnapshot { job.ensureActive() }
+                        put("scripts", JSONArray().apply {
+                            scripts.forEach { script ->
+                                val item = JSONObject().put("fileName", script.fileName)
+                                    .put("code", script.code).put("enabled", script.enabled)
+                                script.originUrl?.let { item.put("originUrl", it) }
+                                put(item)
+                            }
+                        })
+                    }
+                }
+                encodeBackupEntries(root, sections) { job.ensureActive() }
             }
         }.await()
-        job.ensureActive()
-        return boundedBackupJson(root).also(::parseBackupDocument)
+        return encodeBackupArchive(BackupOrigin.current(), createdAt, files) { job.ensureActive() }
     }
 
-    private suspend fun restoreSnapshot(context: Context, text: String): String {
+    private suspend fun restoreSnapshot(context: Context, backup: ParsedBackup, sections: Set<BackupSection>): String {
         val job = currentCoroutineContext()
-        val backup = parseBackupDocument(text)
+        val settingsSelected = BackupSection.SETTINGS in sections
+        val libraryFields = sections.flatMapTo(hashSetOf()) { it.libraryKeys }
+        val progress = backup.playbackProgress.takeIf { BackupSection.PLAYBACK_PROGRESS in sections }
+        val scripts = backup.scripts.takeIf { BackupSection.SOURCES in sections }
         val grants = context.contentResolver.persistedUriPermissions
         val readable = grants.filter { it.isReadPermission }.mapTo(hashSetOf()) { it.uri.toString() }
         val writable = grants.filter { it.isReadPermission && it.isWritePermission }.mapTo(hashSetOf()) { it.uri.toString() }
         var changedScripts: Set<String> = emptySet()
-        val (settingsCount, notice) = withContext(NonCancellable) {
+        val notice = withContext(NonCancellable) {
             UserLibrary.enqueueWrite {
                 synchronized(BackupStateLock.monitor) {
                     job.ensureActive()
                     BackupRestoreTransaction.run(context, { job.ensureActive() }) {
-                        val settings = backup.settings?.let { BackupSettings.prepare(it, readable, writable) }
+                        val settings = backup.settings.takeIf { settingsSelected }
+                            ?.let { BackupSettings.prepare(it, readable, writable) }
                         settings?.first?.let(BackupSettings::apply)
                         job.ensureActive()
-                        backup.library?.let(UserLibrary::replaceFromBackup)
-                        backup.playbackProgress?.let { BookListeningProgress.restoreBackup(context, it) }
+                        if (libraryFields.isNotEmpty()) {
+                            UserLibrary.restoreBackupSections(requireNotNull(backup.library), libraryFields)
+                        }
+                        progress?.let { BookListeningProgress.restoreBackup(context, it) }
                         job.ensureActive()
-                        backup.scripts?.let { changedScripts = LxScriptStore(context).restoreBackup(it) { job.ensureActive() } }
-                        (settings?.first?.length() ?: 0) to settings?.second.orEmpty()
+                        scripts?.let { changedScripts = LxScriptStore(context).restoreBackup(it) { job.ensureActive() } }
+                        settings?.second.orEmpty()
                     }.also {
-                        if (backup.playbackProgress != null) BookListeningProgress.onBackupCommitted()
+                        if (progress != null) BookListeningProgress.onBackupCommitted()
                     }
                 }
             }.await()
         }
         // 提交后即使取消也完成运行时同步，初始化失败只提示运行状态。
-        val runtimeNotice = syncRestoredRuntime(context, changedScripts.takeIf { backup.scripts != null })
-        val progressNotice = if (backup.playbackProgress != null) "播放断点已恢复。" else ""
-        return "恢复完成：设置 $settingsCount 项、脚本 ${backup.scripts?.size ?: 0} 个、用户库${if (backup.library == null) "未包含" else "已恢复"}。" +
-            progressNotice + notice + runtimeNotice
+        val runtimeNotice = syncRestoredRuntime(context, changedScripts.takeIf { scripts != null }, settingsSelected)
+        val restored = BackupSection.entries.filter(sections::contains).joinToString("、") { it.label }
+        return "已恢复$restored。" + notice + runtimeNotice
     }
 
     /** Application初始化任何存储/播放模块之前调用，清理已提交日志或回滚中断事务。 */
@@ -130,14 +160,18 @@ object BackupManager {
     }
 
     /** 正常导入及运行中恢复重试共用运行态同步，不能只重载磁盘快照。 */
-    internal suspend fun syncRestoredRuntime(context: Context, changedScripts: Set<String>?): String =
+    internal suspend fun syncRestoredRuntime(
+        context: Context,
+        changedScripts: Set<String>?,
+        restoreSettings: Boolean = true,
+    ): String =
         withContext(NonCancellable) {
-            SourceResolver.clearCache()
+            if (restoreSettings || changedScripts != null) SourceResolver.clearCache()
             var warning = ""
             if (changedScripts != null) runCatching { LxScriptPool.refresh(context, changedScripts) }.onFailure {
                 warning += "音源已保存，初始化未完成，请到音源设置重试。"
             }
-            withContext(Dispatchers.Main.immediate) {
+            if (restoreSettings) withContext(Dispatchers.Main.immediate) {
                 runCatching { applyRuntimeSettings(context) }.onFailure {
                     warning += "设置已恢复，部分运行状态需重启应用后生效。"
                 }
@@ -154,16 +188,16 @@ object BackupManager {
     }
 
     /** 任意SAF不保证rename原子性：先保留目标原文，写入/关闭失败回写；新建空文档失败则尽力删除。 */
-    private fun writeExport(context: Context, uri: Uri, text: String, checkCancelled: () -> Unit) {
-        val previous = File.createTempFile(RECOVERY_PREFIX, ".json", context.filesDir)
+    private fun writeExport(context: Context, uri: Uri, bytes: ByteString, checkCancelled: () -> Unit) {
+        val previous = File.createTempFile(RECOVERY_PREFIX, ".bak", context.filesDir)
         var retainOriginal = false
         try {
             context.contentResolver.openPickedDocument(uri, "无法读取备份目标以保护原文件，请新建备份文档").use { input ->
-                previous.writeText(input.readBackupText(checkCancelled = checkCancelled))
+                previous.outputStream().use { input.readBackupBytes(checkCancelled = checkCancelled).write(it) }
             }
             checkCancelled()
             try {
-                context.contentResolver.writeVerifiedBackup(uri, text.encodeUtf8(), checkCancelled)
+                context.contentResolver.writeVerifiedBackup(uri, bytes, checkCancelled)
                 checkCancelled()
             } catch (failure: Throwable) {
                 try {

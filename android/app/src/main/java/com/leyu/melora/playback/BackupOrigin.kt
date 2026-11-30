@@ -14,6 +14,15 @@ internal data class BackupOrigin(val model: String, val appVersion: String) {
     fun toJson(): JSONObject = JSONObject().put("model", model).put("appVersion", appVersion)
 
     companion object {
+        fun fromJson(json: JSONObject?): BackupOrigin? =
+            fromParts(json?.opt("model") as? String, json?.opt("appVersion") as? String)
+
+        internal fun fromParts(model: String?, version: String?): BackupOrigin? {
+            val device = model?.validLabel(MAX_MODEL_LENGTH) ?: return null
+            val appVersion = version?.validLabel(MAX_VERSION_LENGTH) ?: return null
+            return BackupOrigin(device, appVersion)
+        }
+
         fun current(): BackupOrigin {
             val model = Build.MODEL.normalizedDevicePart()
             val brand = Build.BRAND.normalizedDevicePart().ifBlank { Build.MANUFACTURER.normalizedDevicePart() }
@@ -60,9 +69,7 @@ private fun JSONTokener.readOriginObject(): BackupOrigin? {
         fields[name] = nextQuotedString() ?: return null
         if (nextClean() != (if (index == 0) ',' else '}')) return null
     }
-    val model = fields["model"]?.validLabel(MAX_MODEL_LENGTH) ?: return null
-    val version = fields["appVersion"]?.validLabel(MAX_VERSION_LENGTH) ?: return null
-    return BackupOrigin(model, version)
+    return BackupOrigin.fromParts(fields["model"], fields["appVersion"])
 }
 
 private fun String.normalizedDevicePart() = label(MAX_MODEL_LENGTH).takeUnless { it.equals(Build.UNKNOWN, ignoreCase = true) }.orEmpty()

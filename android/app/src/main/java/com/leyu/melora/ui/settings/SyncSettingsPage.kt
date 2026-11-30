@@ -7,21 +7,44 @@ import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.Backup
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.HourglassEmpty
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Restore
+import androidx.compose.material.icons.outlined.Save
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.SyncProblem
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -30,15 +53,23 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -46,11 +77,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leyu.melora.playback.BackupDestination
 import com.leyu.melora.playback.BackupManager
 import com.leyu.melora.playback.BackupSchedule
+import com.leyu.melora.playback.BackupSection
 import com.leyu.melora.playback.WebDavBackup
 import com.leyu.melora.playback.WebDavConfig
 import com.leyu.melora.playback.WebDavConfigStore
 import com.leyu.melora.playback.WebDavSync
 import com.leyu.melora.ui.common.MeloraAlertDialog
+import com.leyu.melora.ui.common.MeloraBottomSheet
+import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
+import com.leyu.melora.ui.common.rememberSheetDismiss
 import com.leyu.melora.ui.common.runCatchingCancellable
 import com.leyu.melora.ui.theme.MeloraAppearance
 import kotlinx.coroutines.Dispatchers
@@ -59,6 +94,16 @@ import kotlinx.coroutines.withContext
 
 private enum class FeedbackArea { BACKUPS, PREFERENCES, RECORDS }
 private enum class BackupMenu { BACKUP, RESTORE }
+
+private enum class BackupIgnoreMode(val title: String, val instructions: String) {
+    BACKUP("备份时跳过", "手动和自动备份都会跳过已勾选的内容。至少保留一类。"),
+    RESTORE("恢复时跳过", "恢复备份时会跳过已勾选的内容。"),
+}
+
+private val BackupSectionSelectionSaver = listSaver<Set<BackupSection>, String>(
+    save = { sections -> sections.map(BackupSection::name) },
+    restore = { names -> BackupSection.entries.filterTo(linkedSetOf()) { it.name in names } },
+)
 
 private val BackupDestination.label get() = when (this) {
     BackupDestination.OFF -> "关闭"
@@ -88,6 +133,13 @@ private class OpenBackupDocument(private val tree: Uri?) : ActivityResultContrac
         }
 }
 
+private class CreateBackupRecoveryDocument : ActivityResultContracts.CreateDocument("application/zip") {
+    override fun createIntent(context: Context, input: String): Intent =
+        super.createIntent(context, input).apply {
+            if (input.endsWith(".json")) type = "application/json"
+        }
+}
+
 @Composable
 internal fun SyncSettingsSubPage(onBack: () -> Unit) {
     val context = LocalContext.current.applicationContext
@@ -107,6 +159,7 @@ internal fun SyncSettingsSubPage(onBack: () -> Unit) {
     var configNotice by remember { mutableStateOf("") }
     var showConflicts by rememberSaveable { mutableStateOf(false) }
     var menu by rememberSaveable { mutableStateOf<BackupMenu?>(null) }
+    var ignoreMode by rememberSaveable { mutableStateOf<BackupIgnoreMode?>(null) }
     var pendingDirectoryTarget by rememberSaveable { mutableStateOf<BackupDestination?>(null) }
     var pendingAutomatic by rememberSaveable { mutableStateOf(false) }
     var localRestore by rememberSaveable { mutableStateOf<Uri?>(null) }
@@ -159,7 +212,7 @@ internal fun SyncSettingsSubPage(onBack: () -> Unit) {
     val restorePicker = rememberLauncherForActivityResult(remember(preferences.directory) {
         OpenBackupDocument(preferences.directory)
     }) { uri -> localRestore = uri }
-    val recoveryPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+    val recoveryPicker = rememberLauncherForActivityResult(remember { CreateBackupRecoveryDocument() }) { uri ->
         if (uri != null) runAction("正在导出副本…") { BackupManager.saveExportRecovery(context, uri).getOrThrow() }
     }
 
@@ -195,7 +248,7 @@ internal fun SyncSettingsSubPage(onBack: () -> Unit) {
     val recordsBusy = FeedbackArea.RECORDS in busyAreas
     val recordsAvailable = ready && !recordsBusy
     val preferencesAvailable = ready && FeedbackArea.PREFERENCES !in busyAreas
-    val backupsAvailable = ready && FeedbackArea.BACKUPS !in busyAreas
+    val backupsAvailable = preferencesAvailable && FeedbackArea.BACKUPS !in busyAreas
     SettingsSubPageScaffold(title = "同步与备份", onBack = onBack) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -278,6 +331,18 @@ internal fun SyncSettingsSubPage(onBack: () -> Unit) {
                         ""
                     }
                 }
+                for (mode in BackupIgnoreMode.entries) {
+                    val ignored = if (mode == BackupIgnoreMode.RESTORE) preferences.restoreIgnored else preferences.backupIgnored
+                    SettingsDivider()
+                    SettingsEntryItem(
+                        title = mode.title,
+                        status = if (ignored.isEmpty()) null else "已跳过 ${ignored.size} 类",
+                        enabled = preferencesAvailable && FeedbackArea.BACKUPS !in busyAreas,
+                    ) {
+                        preferenceNotice = ""
+                        ignoreMode = mode
+                    }
+                }
                 OperationNotice(preferenceNotice)
             }
         }
@@ -289,13 +354,17 @@ internal fun SyncSettingsSubPage(onBack: () -> Unit) {
                     openSystemPicker { directoryPicker.launch(preferences.directory) }
                 }
                 SettingsDivider()
-                SettingsEntryItem(Icons.Outlined.Backup, SettingsBrandBlue, "备份", "保存设置、用户库、播放断点与音源脚本", enabled = backupsAvailable) { menu = BackupMenu.BACKUP }
+                SettingsEntryItem(Icons.Outlined.Backup, SettingsBrandBlue, "备份", "按备份设置保存 ZIP 文件", enabled = backupsAvailable) { menu = BackupMenu.BACKUP }
                 SettingsDivider()
-                SettingsEntryItem(Icons.Outlined.Restore, SettingsBrandBlue, "恢复", "从本地文件或网络备份恢复", enabled = backupsAvailable) { menu = BackupMenu.RESTORE }
+                SettingsEntryItem(Icons.Outlined.Restore, SettingsBrandBlue, "恢复", "从本地或网络备份按跳过配置恢复", enabled = backupsAvailable) { menu = BackupMenu.RESTORE }
                 if (recoveryAvailable) {
                     SettingsDivider()
                     SettingsEntryItem(Icons.Outlined.FolderOpen, SettingsBrandBlue, "另存上次保留的原文件副本", enabled = backupsAvailable) {
-                        openSystemPicker { recoveryPicker.launch("melora-recovered-backup.json") }
+                        scope.launch {
+                            runCatchingCancellable { BackupManager.recoveryFileName(context) }
+                                .onSuccess { name -> openSystemPicker { recoveryPicker.launch(name) } }
+                                .onFailure { notice = it.localizedMessage ?: "无法读取原文件副本" }
+                        }
                     }
                 }
                 OperationNotice(notice)
@@ -307,6 +376,15 @@ internal fun SyncSettingsSubPage(onBack: () -> Unit) {
         RecordConflictSheet(syncConflicts, onDismiss = { showConflicts = false }) { choices ->
             WebDavSync.resolve(context, choices)
         }
+    }
+    ignoreMode?.takeIf { ready }?.let { mode ->
+        val forRestore = mode == BackupIgnoreMode.RESTORE
+        BackupIgnoreSheet(
+            mode = mode,
+            initialIgnored = if (forRestore) preferences.restoreIgnored else preferences.backupIgnored,
+            onDismiss = { ignoreMode = null },
+            onSave = { ignored -> BackupSchedule.setIgnoredSections(context, forRestore, ignored) },
+        )
     }
     menu?.let { action ->
         val restoring = action == BackupMenu.RESTORE
@@ -375,6 +453,152 @@ internal fun SyncSettingsSubPage(onBack: () -> Unit) {
             }) { Text("恢复", color = SettingsBrandBlue) } },
             dismissButton = { TextButton(onClick = ::cancel) { Text("取消", color = SettingsTextSub) } },
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BackupIgnoreSheet(
+    mode: BackupIgnoreMode,
+    initialIgnored: Set<BackupSection>,
+    onDismiss: () -> Unit,
+    onSave: suspend (Set<BackupSection>) -> Unit,
+) {
+    var ignored by rememberSaveable(mode, initialIgnored, stateSaver = BackupSectionSelectionSaver) {
+        mutableStateOf(initialIgnored)
+    }
+    var saving by remember { mutableStateOf(false) }
+    var saved by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val sheet = rememberMeloraBottomSheetState(skipPartiallyExpanded = true) {
+        it != SheetValue.Hidden || !saving || saved
+    }
+    val close = rememberSheetDismiss(sheet)
+    val editable = !saving && sheet.targetValue != SheetValue.Hidden
+    val canSave = editable && ignored != initialIgnored &&
+        (mode == BackupIgnoreMode.RESTORE || ignored.size < BackupSection.entries.size)
+
+    MeloraBottomSheet(
+        onDismissRequest = { if (!saving || saved) onDismiss() },
+        sheetState = sheet,
+    ) {
+        Column(
+            Modifier.fillMaxWidth().heightIn(max = 560.dp)
+                .padding(start = 20.dp, end = 20.dp, bottom = 16.dp)
+                .semantics { paneTitle = mode.title },
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    mode.title,
+                    modifier = Modifier.weight(1f).semantics { heading() },
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = SettingsTextMain,
+                )
+                FilledTonalIconButton(
+                    enabled = canSave,
+                    shape = CircleShape,
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = SettingsBrandBlue.copy(alpha = 0.12f),
+                        contentColor = SettingsBrandBlue,
+                        disabledContainerColor = SettingsTextSub.copy(alpha = 0.10f),
+                        disabledContentColor = SettingsTextSub,
+                    ),
+                    onClick = {
+                        if (saving) return@FilledTonalIconButton
+                        saving = true
+                        failure = null
+                        scope.launch {
+                            try {
+                                runCatchingCancellable { onSave(ignored) }
+                                    .onSuccess {
+                                        saved = true
+                                        close(onDismiss)
+                                    }
+                                    .onFailure { failure = it.localizedMessage ?: "无法保存备份设置，请重试" }
+                            } finally {
+                                if (!saved) saving = false
+                            }
+                        }
+                    },
+                ) {
+                    Icon(Icons.Outlined.Save, contentDescription = "保存")
+                }
+            }
+            Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                Text(
+                    mode.instructions,
+                    fontSize = 13.sp,
+                    color = SettingsTextSub,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                )
+                BackupSectionRows(BackupSection.entries, ignored, enabled = editable) { ignored = it }
+            }
+            failure?.let {
+                Text(
+                    it,
+                    fontSize = 13.sp,
+                    color = SettingsTextSub,
+                    modifier = Modifier.padding(top = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+        }
+    }
+}
+
+private val BackupSection.icon get() = when (this) {
+    BackupSection.SETTINGS -> Icons.Outlined.Tune
+    BackupSection.FAVORITES -> Icons.Outlined.FavoriteBorder
+    BackupSection.PLAYLISTS -> Icons.AutoMirrored.Outlined.QueueMusic
+    BackupSection.RECENT_PLAYS -> Icons.Outlined.History
+    BackupSection.SEARCH_HISTORY -> Icons.Outlined.Search
+    BackupSection.PLAYBACK_PROGRESS -> Icons.AutoMirrored.Outlined.MenuBook
+    BackupSection.SOURCES -> Icons.Rounded.Extension
+}
+
+@Composable
+private fun BackupSectionRows(
+    options: List<BackupSection>,
+    selected: Set<BackupSection>,
+    enabled: Boolean = true,
+    onSelection: (Set<BackupSection>) -> Unit,
+) {
+    val keyboardInput = LocalInputModeManager.current.inputMode == InputMode.Keyboard
+    for (section in options) {
+        val checked = section in selected
+        var focused by remember(section) { mutableStateOf(false) }
+        val focusOutline = if (enabled && focused && keyboardInput) {
+            Modifier.border(1.dp, SettingsBrandBlue.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+        } else Modifier
+
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                .then(focusOutline)
+                .onFocusChanged { focused = it.isFocused }
+                .toggleable(
+                    value = checked,
+                    interactionSource = null,
+                    indication = null,
+                    enabled = enabled,
+                    role = Role.Checkbox,
+                ) { onSelection(if (it) selected + section else selected - section) },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(section.icon, contentDescription = null, tint = SettingsTextSub, modifier = Modifier.size(20.dp))
+            Text(section.label, modifier = Modifier.weight(1f), color = if (enabled) SettingsTextMain else SettingsTextSub)
+            Icon(
+                if (checked) Icons.Rounded.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                contentDescription = null,
+                tint = if (checked && enabled) SettingsBrandBlue else SettingsTextSub,
+                modifier = Modifier.size(22.dp),
+            )
+        }
     }
 }
 

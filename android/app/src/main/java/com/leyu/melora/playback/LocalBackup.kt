@@ -25,7 +25,8 @@ internal object LocalBackup {
                 ?: error("无法核对之前写入的备份")
         }
         check(prior == null || snapshot.bytes.startsWith(prior)) { "同名备份已存在" }
-        val saved = existing ?: DocumentsContract.createDocument(resolver, root, "application/json", snapshot.id.localName)
+        val mime = if (snapshot.id.legacy) "application/json" else "application/zip"
+        val saved = existing ?: DocumentsContract.createDocument(resolver, root, mime, snapshot.id.localName)
             ?: error("无法在所选目录创建备份文件")
         try {
             if (prior != snapshot.bytes) resolver.writeVerifiedBackup(saved, snapshot.bytes) { job.ensureActive() }

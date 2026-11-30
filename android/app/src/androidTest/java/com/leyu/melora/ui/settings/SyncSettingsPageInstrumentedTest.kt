@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.view.View
 import android.view.autofill.AutofillManager
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
@@ -17,10 +19,12 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
 import com.leyu.melora.playback.BackupDestination
 import com.leyu.melora.playback.BackupSchedule
+import com.leyu.melora.playback.BackupSection
 import com.leyu.melora.playback.RecordConflict
 import com.leyu.melora.playback.WebDavConfig
 import com.leyu.melora.playback.WebDavConfigStore
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -64,8 +68,21 @@ import org.junit.runner.RunWith
 class SyncSettingsPageInstrumentedTest {
     @get:Rule val compose = createComposeRule()
 
-    private fun openPage() {
-        compose.setContent { MeloraTheme { SyncSettingsSubPage {} } }
+    private fun openPage(fixture: Context? = null, picker: ActivityResultRegistryOwner? = null) {
+        compose.setContent {
+            val activity = LocalContext.current
+            val context = remember(activity, fixture) {
+                if (fixture == null) activity else object : ContextWrapper(activity) {
+                    override fun getApplicationContext() = fixture
+                }
+            }
+            CompositionLocalProvider(
+                LocalContext provides context,
+                LocalActivityResultRegistryOwner provides checkNotNull(picker ?: LocalActivityResultRegistryOwner.current),
+            ) {
+                MeloraTheme { SyncSettingsSubPage {} }
+            }
+        }
         compose.waitUntil(10_000) {
             compose.onAllNodes(hasText("配置") and isEnabled() and hasClickAction()).fetchSemanticsNodes().isNotEmpty()
         }
@@ -185,7 +202,108 @@ class SyncSettingsPageInstrumentedTest {
     }
 
     @Test
-    fun waitingForWebDavDoesNotDisableOrMoveTheLocalBackupSwitch() {
+    fun backupAndRestoreIgnorePreferencesCanBeSavedIndependently() = withSettingsFixture { fixture ->
+        openPage(fixture)
+
+        fun entry(title: String, ignoredCount: Int = 0): SemanticsNodeInteraction {
+            compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
+            compose.onNode(hasScrollAction()).performScrollToNode(hasText(title))
+            val status = if (ignoredCount == 0) {
+                !hasText("已跳过", substring = true) and !hasText("未跳过", substring = true)
+            } else {
+                hasText("已跳过 $ignoredCount 类")
+            }
+            return compose.onNode(hasText(title) and hasClickAction()).assert(status)
+        }
+
+        entry("备份时跳过").performClick()
+        compose.onNode(hasText("备份时跳过") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        val save = compose.onNode(hasContentDescription("保存") and hasClickAction())
+        val saveBounds = compose.awaitStable(save)
+        save.assertIsNotEnabled()
+        val searchHistory = compose.onNodeWithText("搜索历史")
+        searchHistory.performScrollTo().assertIsOff().performClick().assertIsOn()
+        save.assertIsEnabled()
+        searchHistory.performClick().assertIsOff()
+        save.assertIsNotEnabled()
+        searchHistory.performClick().assertIsOn()
+        assertEquals(saveBounds, compose.awaitStable(save))
+        save.performClick()
+        compose.waitUntil(5_000) { BackupSchedule.settings.value.backupIgnored == setOf(BackupSection.SEARCH_HISTORY) }
+        assertEquals(emptySet<BackupSection>(), BackupSchedule.settings.value.restoreIgnored)
+
+        entry("恢复时跳过").performClick()
+        compose.onNodeWithText("搜索历史").performScrollTo().assertIsOff()
+        compose.onNodeWithText("最近播放").performScrollTo().assertIsOff().performClick().assertIsOn()
+        save.performClick()
+        compose.waitUntil(5_000) { BackupSchedule.settings.value.restoreIgnored == setOf(BackupSection.RECENT_PLAYS) }
+        assertEquals(setOf(BackupSection.SEARCH_HISTORY), BackupSchedule.settings.value.backupIgnored)
+
+        entry("备份时跳过", ignoredCount = 1).performClick()
+        for (section in BackupSection.entries.filterNot { it == BackupSection.SEARCH_HISTORY }) {
+            compose.onNodeWithText(section.label).performScrollTo().assertIsOff().performClick()
+        }
+        save.assertIsNotEnabled()
+        dismissSheet()
+        compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
+        assertEquals(setOf(BackupSection.SEARCH_HISTORY), BackupSchedule.settings.value.backupIgnored)
+
+        entry("备份时跳过", ignoredCount = 1).performClick()
+        save.assertIsNotEnabled()
+        searchHistory.performScrollTo().assertIsOn().performClick().assertIsOff()
+        save.assertIsEnabled().performClick()
+        compose.waitUntil(5_000) { BackupSchedule.settings.value.backupIgnored.isEmpty() }
+        assertEquals(setOf(BackupSection.RECENT_PLAYS), BackupSchedule.settings.value.restoreIgnored)
+        entry("备份时跳过").assertIsDisplayed()
+        entry("恢复时跳过", ignoredCount = 1).assertIsDisplayed()
+    }
+
+    @Test
+    fun waitingForWebDavDoesNotDisableOrMoveTheLocalBackupSwitch() = withSettingsFixture { fixture ->
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 5000
+            WebDavConfigStore.save(fixture, WebDavConfig("http://127.0.0.1:${server.localPort}/"))
+            compose.setContent {
+                val activity = LocalContext.current
+                val context = remember(activity) {
+                    object : ContextWrapper(activity) {
+                        override fun getApplicationContext() = fixture
+                    }
+                }
+                CompositionLocalProvider(LocalContext provides context) {
+                    MeloraTheme {
+                        // 窄屏上同步说明会换行，忙态也应保持同一排版高度。
+                        Box(Modifier.width(300.dp)) { SyncSettingsSubPage {} }
+                    }
+                }
+            }
+
+            val sync = hasContentDescription("同步我的记录")
+            val syncSwitch = compose.onNode(sync)
+            val keepLatest = compose.onNode(hasContentDescription("仅保留最新本地备份"))
+            compose.waitUntil(10_000) { compose.onAllNodes(sync and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+            val initialBounds = compose.awaitStable(keepLatest.assertIsEnabled().assertIsOff())
+            syncSwitch.assertIsOff().performSemanticsAction(SemanticsActions.OnClick)
+            // 先让 Compose 测试时钟派发点击启动的协程，再阻塞等待服务端收到请求。
+            compose.awaitStable(compose.onNode(hasContentDescription("正在处理 WebDAV 同步")))
+            syncSwitch.assertIsNotEnabled()
+            server.accept().use { connection ->
+                connection.soTimeout = 5_000
+                assertEquals(
+                    "PROPFIND /Melora/records/ HTTP/1.1",
+                    connection.getInputStream().bufferedReader(Charsets.US_ASCII).readLine(),
+                )
+                assertEquals(initialBounds, compose.awaitStable(keepLatest.assertIsEnabled()))
+                keepLatest.performClick()
+                compose.waitUntil(5_000) { BackupSchedule.settings.value.keepLatest }
+                assertEquals(initialBounds, compose.awaitStable(keepLatest.assertIsEnabled().assertIsOn()))
+                syncSwitch.assertIsNotEnabled()
+            }
+            compose.waitUntil(5_000) { compose.onAllNodes(sync and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        }
+    }
+
+    private fun withSettingsFixture(test: (Context) -> Unit) {
         val target = InstrumentationRegistry.getInstrumentation().targetContext
         val storage = Files.createTempDirectory(target.cacheDir.toPath(), "sync-settings-").toFile()
         val preferenceNames = ConcurrentHashMap.newKeySet<String>()
@@ -196,47 +314,7 @@ class SyncSettingsPageInstrumentedTest {
                 super.getSharedPreferences("${storage.name}.$name".also { preferenceNames.add(it) }, mode)
         }
         try {
-            ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
-                server.soTimeout = 5000
-                WebDavConfigStore.save(fixture, WebDavConfig("http://127.0.0.1:${server.localPort}/"))
-                compose.setContent {
-                    val activity = LocalContext.current
-                    val context = remember(activity) {
-                        object : ContextWrapper(activity) {
-                            override fun getApplicationContext() = fixture
-                        }
-                    }
-                    CompositionLocalProvider(LocalContext provides context) {
-                        MeloraTheme {
-                            // 窄屏上同步说明会换行，忙态也应保持同一排版高度。
-                            Box(Modifier.width(300.dp)) { SyncSettingsSubPage {} }
-                        }
-                    }
-                }
-
-                val sync = hasContentDescription("同步我的记录")
-                val syncSwitch = compose.onNode(sync)
-                val keepLatest = compose.onNode(hasContentDescription("仅保留最新本地备份"))
-                compose.waitUntil(10_000) { compose.onAllNodes(sync and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
-                val initialBounds = compose.awaitStable(keepLatest.assertIsEnabled().assertIsOff())
-                syncSwitch.assertIsOff().performSemanticsAction(SemanticsActions.OnClick)
-                // 先让 Compose 测试时钟派发点击启动的协程，再阻塞等待服务端收到请求。
-                compose.awaitStable(compose.onNode(hasContentDescription("正在处理 WebDAV 同步")))
-                syncSwitch.assertIsNotEnabled()
-                server.accept().use { connection ->
-                    connection.soTimeout = 5_000
-                    assertEquals(
-                        "PROPFIND /Melora/records/ HTTP/1.1",
-                        connection.getInputStream().bufferedReader(Charsets.US_ASCII).readLine(),
-                    )
-                    assertEquals(initialBounds, compose.awaitStable(keepLatest.assertIsEnabled()))
-                    keepLatest.performClick()
-                    compose.waitUntil(5_000) { BackupSchedule.settings.value.keepLatest }
-                    assertEquals(initialBounds, compose.awaitStable(keepLatest.assertIsEnabled().assertIsOn()))
-                    syncSwitch.assertIsNotEnabled()
-                }
-                compose.waitUntil(5_000) { compose.onAllNodes(sync and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
-            }
+            test(fixture)
         } finally {
             preferenceNames.forEach { target.deleteSharedPreferences(it) }
             storage.deleteRecursively()

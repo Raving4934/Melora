@@ -10,6 +10,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
+import okio.ByteString.Companion.encodeUtf8
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -53,7 +55,7 @@ class LocalBackupInstrumentedTest {
         LocalBackup.write(context, tree, latest, keepLatest = true)
         assertEquals(setOf(latest.id.localName, otherDevice.id.localName, "manual.json"), names())
         val latestUri = DocumentsContract.buildDocumentUriUsingTree(tree, latest.id.localName)
-        assertEquals(latest.text, resolver.openInputStream(latestUri)!!.use { it.readBackupText() })
+        assertEquals(latest.bytes, resolver.openInputStream(latestUri)!!.use { it.readBackupBytes() })
         assertTrue(resolver.openInputStream(unrelated)!!.use { it.read() == -1 })
     }
 
@@ -110,8 +112,8 @@ class LocalBackupInstrumentedTest {
             prefs.edit().putString("directory", tree.toString()).putString("automatic", "BOTH")
                 .putString("scope.LOCAL", tree.toString()).putLong("success.LOCAL", now).apply()
             // 放入旧版只包含网络目的地的待重试快照。隔离目录没有 WebDAV 配置，网络会持续失败。
-            val staged = snapshot(now)
-            File(directory, "auto-backup-snapshot.json").writeText(staged.text)
+            val staged = snapshot(now, legacy = networkScope.isNotEmpty())
+            File(directory, "auto-backup-snapshot.json").outputStream().use { staged.bytes.write(it) }
             prefs.edit().putString("pending", JSONObject().put("name", staged.id.localName).put("NETWORK", networkScope).toString()).apply()
 
             assertTrue(BackupSchedule.runAutomatic(fixture, 0x4D4201))
@@ -121,12 +123,12 @@ class LocalBackupInstrumentedTest {
             repeat(2) { assertTrue(BackupSchedule.runAutomatic(fixture, 0x4D4201)) }
             assertEquals(setOf(staged.id.localName), names())
             val uri = DocumentsContract.buildDocumentUriUsingTree(tree, staged.id.localName)
-            assertEquals(staged.text, resolver.openInputStream(uri)!!.use { it.readBackupText() })
+            assertEquals(staged.bytes, resolver.openInputStream(uri)!!.use { it.readBackupBytes() })
             assertEquals(tree.toString(), prefs.getString("scope.LOCAL", null))
             assertEquals(staged.id.uuid.toString(), prefs.getString("done.LOCAL", null))
             val pending = JSONObject(requireNotNull(prefs.getString("pending", null)))
             assertEquals(staged.id.localName, pending.getString("name"))
-            val oldBackup = File(directory, "auto-backup-snapshot.json.bak").apply { writeText(staged.text) }
+            val oldBackup = File(directory, "auto-backup-snapshot.json.bak").apply { outputStream().use { staged.bytes.write(it) } }
             BackupSchedule.setAutomatic(fixture, BackupDestination.OFF)
             assertTrue(!oldBackup.exists() && !File(directory, "auto-backup-snapshot.json").exists())
             assertTrue(!prefs.contains("pending"))
@@ -143,6 +145,12 @@ class LocalBackupInstrumentedTest {
         }
     }
 
-    private fun snapshot(createdAt: Long, device: String = "deadbeef") =
-        BackupSnapshot(BackupFileId(createdAt, device, UUID.randomUUID()), """{"version":1,"exportedAt":$createdAt,"library":"{}"}""")
+    private fun snapshot(createdAt: Long, device: String = "deadbeef", legacy: Boolean = false): BackupSnapshot {
+        val id = BackupFileId(createdAt, device, UUID.randomUUID(), legacy)
+        val bytes = if (legacy) """{"version":1,"exportedAt":$createdAt,"library":"{}"}""".encodeUtf8() else
+            encodeBackupArchive(BackupOrigin("Fixture", "0.2.8"), createdAt,
+                encodeBackupEntries(JSONObject().put("library", JSONObject()).put("settings", JSONObject())
+                    .put("playbackProgress", JSONObject()).put("scripts", JSONArray())))
+        return BackupSnapshot(id, bytes)
+    }
 }

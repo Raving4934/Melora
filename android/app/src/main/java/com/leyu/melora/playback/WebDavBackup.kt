@@ -40,25 +40,35 @@ internal object WebDavBackup {
         return cleanupWarning
     }
 
-    suspend fun list(config: WebDavConfig): List<BackupFileId> = try {
-        WebDavClient(config).listNames().mapNotNull(BackupFileId::parseNetworkName).sortedByDescending(BackupFileId::createdAt)
+    suspend fun list(config: WebDavConfig): List<BackupFileId> {
+        val archives = WebDavClient(config, "backups").availableNames()
+            .mapNotNull(BackupFileId::parseNetworkName).filterNot { it.legacy }
+        val legacy = WebDavClient(config).availableNames()
+            .mapNotNull(BackupFileId::parseNetworkName).filter { it.legacy }
+        return (archives + legacy).sortedByDescending(BackupFileId::createdAt)
+    }
+
+    private suspend fun WebDavClient.availableNames(): List<String> = try {
+        listNames()
     } catch (error: WebDavException) {
         if (error.status != 404) throw error
         emptyList()
     }
 
-    suspend fun readOrigin(config: WebDavConfig, entry: BackupFileId): BackupOrigin? =
-        WebDavClient(config).readPrefix(entry.networkName, 4096)?.let(::readBackupOrigin)
+    private fun client(config: WebDavConfig, id: BackupFileId) =
+        WebDavClient(config, if (id.legacy) null else "backups")
 
-    suspend fun upload(config: WebDavConfig, snapshot: BackupSnapshot) = WebDavClient(config).run {
+    suspend fun readOrigin(config: WebDavConfig, entry: BackupFileId): BackupOrigin? =
+        client(config, entry).readPrefix(entry.networkName, BACKUP_ORIGIN_PREFIX_BYTES)?.let(::readBackupFileOrigin)
+
+    suspend fun upload(config: WebDavConfig, snapshot: BackupSnapshot) = client(config, snapshot.id).run {
         ensureFolder()
         saveBackup(snapshot.id.networkName, snapshot.bytes)
     }
 
     suspend fun restore(context: Context, config: WebDavConfig, entry: BackupFileId): String {
-        val backup = WebDavClient(config).read(entry.networkName, MAX_BACKUP_BYTES)
+        val backup = client(config, entry).readBackup(entry.networkName)
             ?: throw WebDavException("WebDAV 备份文件已不存在")
-        return BackupManager.restoreText(context, backup)
+        return BackupManager.restore(context, backup)
     }
-
 }
