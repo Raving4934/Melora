@@ -180,13 +180,14 @@ object LocalMediaScanner {
     }
 
     /** 后台补全媒体库条目的实测采样率、码率与位深。 */
-    suspend fun enrich(context: Context) = scanMutex.withLock {
+    suspend fun enrich(context: Context, onProgress: (completed: Int, total: Int) -> Unit = { _, _ -> }) = scanMutex.withLock {
         withContext(Dispatchers.IO) {
             val appContext = context.applicationContext
             val baseline = LocalMediaStore.snapshot()
             enrichLocalSpecifications(
                 baseline, supportsSampleRate = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
                 readTag = { LocalTagReader.read(appContext, it.uri) },
+                onProgress = onProgress,
             ) { scanned ->
                 LocalMediaStore.commitScanned(baseline, scanned)
             }
@@ -493,14 +494,32 @@ internal fun measuredLocalMimeType(declared: String, measured: String?): String 
     return measured!!.trim()
 }
 
+private const val SPECIFICATION_PUBLISH_INTERVAL_NANOS = 750_000_000L
+private const val SPECIFICATION_MIN_BATCH_CHANGES = 16
+
 internal suspend fun enrichLocalSpecifications(
     baseline: List<LocalSong>,
     supportsSampleRate: Boolean,
     readTag: (LocalSong) -> LocalTagReader.Tag?,
+    onProgress: (completed: Int, total: Int) -> Unit = { _, _ -> },
+    nanoTime: () -> Long = System::nanoTime,
     commit: (List<LocalSong>) -> Unit,
 ) {
     val caller = currentCoroutineContext()
     var scanned: MutableList<LocalSong>? = null
+    var pendingChanges = 0
+    var publishedOnce = false
+    var completed = 0
+    var lastPublishedAt = nanoTime()
+    fun publishCompleted() {
+        if (pendingChanges == 0) return
+        // 发布独立快照；后续探测不能修改已经交给 StateFlow 和索引层的列表。
+        // 写入失败交给任务入口报告，不在 finally 中重复写同一批。
+        pendingChanges = 0
+        commit(requireNotNull(scanned).toList())
+        publishedOnce = true
+    }
+    onProgress(0, baseline.size)
     try {
         baseline.forEachIndexed { index, song ->
             caller.ensureActive()
@@ -508,11 +527,21 @@ internal suspend fun enrichLocalSpecifications(
             if (updated != song) {
                 val rows = scanned ?: baseline.toMutableList().also { scanned = it }
                 rows[index] = updated
+                pendingChanges++
+            }
+            completed++
+            if (nanoTime() - lastPublishedAt >= SPECIFICATION_PUBLISH_INTERVAL_NANOS) {
+                // 首批尽快可见；之后至少积累一小批，慢 Provider 也不会每读一首就重写整库。
+                if (!publishedOnce || pendingChanges >= SPECIFICATION_MIN_BATCH_CHANGES) publishCompleted()
+                onProgress(completed, baseline.size)
+                // 从落盘结束计时，避免慢设备因一次写入耗时长而每读一首就重写整个索引。
+                lastPublishedAt = nanoTime()
             }
         }
     } finally {
         // 已完成的规格补全可安全提交，扫描前的文件身份仍由索引层做三方校验。
-        scanned?.let(commit)
+        publishCompleted()
+        onProgress(completed, baseline.size)
     }
 }
 

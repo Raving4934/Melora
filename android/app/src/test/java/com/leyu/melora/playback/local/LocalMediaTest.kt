@@ -255,6 +255,101 @@ class LocalMediaTest {
     }
 
     @Test
+    fun enrichmentPublishesCompletedBatchesBeforeReadingTheWholeLibrary() = runBlocking {
+        val baseline = (1..3).map { localSong(id = "song-$it", sampleRate = 0, bitrate = 0) }
+        val published = mutableListOf<List<LocalSong>>()
+        val progress = mutableListOf<Pair<Int, Int>>()
+        var now = 0L
+        enrichLocalSpecifications(baseline, supportsSampleRate = true, readTag = { song ->
+            if (song == baseline[1]) {
+                assertEquals(1, published.size)
+                assertNotNull(published.single().first().qualityBadge)
+                assertEquals(baseline[1], published.single()[1])
+            }
+            // 首首较慢，其余很快：既验证中途可见，也验证结束时会提交不足一批的尾部。
+            now += if (song == baseline.first()) 1_000_000_000L else 10_000_000L
+            LocalTagReader.Tag("", "", "", 0L, 48_000, 192_000, 0)
+        }, onProgress = { completed, total -> progress += completed to total }, nanoTime = { now }) {
+            published += it
+        }
+
+        assertEquals(2, published.size)
+        // 后续更新没有原地修改首次已经发布的列表。
+        assertEquals(baseline[1], published.first()[1])
+        assertTrue(published.last().all { it.qualityBadge != null })
+        assertEquals(listOf(0 to 3, 1 to 3, 3 to 3), progress)
+    }
+
+    @Test
+    fun laterEnrichmentBatchesKeepConcurrentPlaybackEditsAndFileReplacements() = runBlocking {
+        val baseline = (1..3).map { localSong(id = "song-$it", sampleRate = 0, bitrate = 0) }
+        LocalMediaStore.replaceAll(baseline)
+        val replacement = baseline[2].copy(title = "替换后的文件", modifiedAt = 2)
+        var now = 0L
+        var concurrent: LocalSong? = null
+        enrichLocalSpecifications(baseline, supportsSampleRate = true, readTag = { song ->
+            if (song == baseline[1]) {
+                concurrent = requireNotNull(LocalMediaStore.find(baseline[0].id))
+                    .copy(artist = "用户修改的歌手", bitrate = 320_000)
+                LocalMediaStore.replaceAll(listOf(requireNotNull(concurrent), baseline[1], replacement))
+            }
+            now += 1_000_000_000L
+            LocalTagReader.Tag("", "", "", 0L, 48_000, 192_000, 0)
+        }, nanoTime = { now }) { LocalMediaStore.commitScanned(baseline, it) }
+
+        assertEquals(concurrent, LocalMediaStore.find(baseline[0].id))
+        assertEquals(baseline[1].copy(sampleRate = 48_000, bitrate = 192_000), LocalMediaStore.find(baseline[1].id))
+        assertEquals(replacement, LocalMediaStore.find(baseline[2].id))
+    }
+
+    @Test
+    fun slowProvidersDoNotRewriteTheWholeIndexForEverySong() = runBlocking {
+        val baseline = (1..40).map { localSong(id = "slow-$it", sampleRate = 0, bitrate = 0) }
+        var now = 0L
+        var writes = 0
+        var firstPublishedAfter = 0
+        var reads = 0
+        var latest = baseline
+        enrichLocalSpecifications(baseline, supportsSampleRate = true, readTag = {
+            reads++
+            now += 1_000_000_000L
+            LocalTagReader.Tag("", "", "", 0L, 48_000, 192_000, 0)
+        }, nanoTime = { now }) {
+            if (writes == 0) firstPublishedAfter = reads
+            writes++
+            latest = it
+        }
+
+        assertEquals(1, firstPublishedAfter)
+        assertTrue("slow reads must still be batched", writes <= 5)
+        assertTrue(latest.all { it.qualityBadge != null })
+    }
+
+    @Test
+    fun enrichmentWriteFailureIsReportedOnceWithoutContinuingTheScan() = runBlocking {
+        val baseline = (1..3).map { localSong(id = "song-$it", sampleRate = 0, bitrate = 0) }
+        var now = 0L
+        var reads = 0
+        var writes = 0
+        val failure = IOException("disk full")
+        try {
+            enrichLocalSpecifications(baseline, supportsSampleRate = true, readTag = {
+                reads++
+                now += 1_000_000_000L
+                LocalTagReader.Tag("", "", "", 0L, 48_000, 192_000, 0)
+            }, nanoTime = { now }) {
+                writes++
+                throw failure
+            }
+            error("must report the failed index write")
+        } catch (error: IOException) {
+            org.junit.Assert.assertSame(failure, error)
+        }
+        assertEquals(1, reads)
+        assertEquals(1, writes)
+    }
+
+    @Test
     fun cancellingEnrichmentPersistsOnlyCompletedReads() = runBlocking {
         val first = localSong(id = "finished", sampleRate = 0, bitrate = 0)
         val second = localSong(id = "interrupted", sampleRate = 0, bitrate = 0)
