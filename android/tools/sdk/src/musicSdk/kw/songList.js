@@ -181,6 +181,7 @@ export default {
       const total = Number(body.total) || 0
       return {
         list: this.filterListDetail(rawList),
+        memberIds: rawList.map(item => item?.id ?? null),
         rawCount: rawList.length,
         page,
         limit,
@@ -217,6 +218,7 @@ export default {
       const total = Number(body.total) || 0
       return {
         list: this.filterListDetail(rawList),
+        memberIds: rawList.map(item => item?.id ?? null),
         rawCount: rawList.length,
         page,
         limit,
@@ -352,6 +354,7 @@ export default {
     const total = Number(listData.data.total) || 0
     return {
       list: this.filterBDListDetail(rawList),
+      memberIds: rawList.map(item => item?.id ?? null),
       rawCount: rawList.length,
       page,
       limit,

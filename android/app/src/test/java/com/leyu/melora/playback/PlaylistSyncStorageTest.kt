@@ -117,6 +117,110 @@ class PlaylistSyncStorageTest {
         assertEquals(link, UserLibrary.playlists.value.single().importSource)
     }
 
+    @Test fun initialImportKeepsUnavailableMemberIdsThroughReloadAndBackupWithoutExcludingThem() = isolated {
+        val loaded = remote("a").copy(memberUids = listOf("wy_a", "wy_unreadable"), unavailableCount = 1)
+        UserLibrary.createImportedPlaylist("本地名称", loaded)
+        UserLibrary.reloadAfterRestore()
+        val archive = decodeBackup(archivePlaylists())
+        UserLibrary.replaceFromBackup(archive.library!!)
+        val restored = UserLibrary.playlists.value.single()
+
+        assertEquals(link, restored.importSource)
+        assertEquals(setOf("wy_a", "wy_unreadable"), restored.lastSyncedUids)
+        assertTrue(restored.excludedImportedUids.isEmpty())
+        assertTrue(restored.locallyAddedUids.isEmpty())
+        val recovered = previewPlaylistSync(restored, remote("a", "unreadable"))
+        assertEquals(listOf("wy_unreadable"), recovered.added.map { it.uid })
+        kotlinx.coroutines.runBlocking { UserLibrary.commitPlaylistSync(recovered) }
+        assertEquals(listOf("wy_a", "wy_unreadable"), UserLibrary.playlists.value.single().songs.map { it.uid })
+    }
+
+    @Test fun manuallyAddingAnUnavailableMemberSurvivesReloadAndItsLaterRemovalFromTheSource() = isolated {
+        val created = UserLibrary.createImportedPlaylist("本地名称", remote("a")
+            .copy(memberUids = listOf("wy_a", "wy_b"), unavailableCount = 1))
+        UserLibrary.addToPlaylist(created.id, listOf(song("b")))
+        UserLibrary.reloadAfterRestore()
+        val restored = UserLibrary.playlists.value.single()
+
+        assertEquals(setOf("wy_b"), restored.locallyAddedUids)
+        assertTrue(restored.excludedImportedUids.isEmpty())
+        val preview = previewPlaylistSync(restored, remote("a"))
+        assertTrue(preview.removed.isEmpty())
+        kotlinx.coroutines.runBlocking { UserLibrary.commitPlaylistSync(preview) }
+        assertEquals(listOf("wy_a", "wy_b"), UserLibrary.playlists.value.single().songs.map { it.uid })
+    }
+
+    @Test fun addingBackAnExcludedCurrentMemberRestoresSourceManagementButAnOldMemberStaysLocal() = isolated {
+        val current = UserLibrary.createImportedPlaylist("当前来源", remote("a", "b"))
+        UserLibrary.removeFromPlaylist(current.id, "wy_b")
+        UserLibrary.addToPlaylist(current.id, listOf(song("b")))
+        val readded = UserLibrary.playlists.value.single()
+        assertTrue(readded.excludedImportedUids.isEmpty())
+        assertTrue(readded.locallyAddedUids.isEmpty())
+        val removed = kotlinx.coroutines.runBlocking {
+            UserLibrary.commitPlaylistSync(previewPlaylistSync(readded, remote("a")))
+        }
+        assertEquals(listOf("wy_a"), removed.songs.map { it.uid })
+
+        UserLibrary.deletePlaylist(current.id)
+        val old = UserLibrary.createImportedPlaylist("曾经的来源成员", remote("a", "b"))
+        UserLibrary.removeFromPlaylist(old.id, "wy_b")
+        kotlinx.coroutines.runBlocking {
+            UserLibrary.commitPlaylistSync(previewPlaylistSync(UserLibrary.playlists.value.single(), remote("a")))
+        }
+        assertEquals(setOf("wy_b"), UserLibrary.playlists.value.single().excludedImportedUids)
+        UserLibrary.addToPlaylist(old.id, listOf(song("b")))
+        assertEquals(setOf("wy_b"), UserLibrary.playlists.value.single().locallyAddedUids)
+        val kept = previewPlaylistSync(UserLibrary.playlists.value.single(), remote("a"))
+        assertEquals(listOf("wy_a", "wy_b"), kept.updated.songs.map { it.uid })
+    }
+
+    @Test fun partialUpdateBaselineAndLocalIntentSurviveBackupBeforeTheNextCompleteUpdate() = isolated {
+        val created = UserLibrary.createImportedPlaylist("手动名称", remote("a", "b"))
+        UserLibrary.removeFromPlaylist(created.id, "wy_a")
+        UserLibrary.addToPlaylist(created.id, listOf(song("manual")))
+        val current = UserLibrary.playlists.value.single()
+        val partial = previewPlaylistSync(current, remote("c").copy(
+            membershipComplete = false, memberUids = listOf("wy_c", "wy_unknown-details"), unavailableCount = 2,
+        ))
+        kotlinx.coroutines.runBlocking { UserLibrary.commitPlaylistSync(partial) }
+        UserLibrary.replaceFromBackup(decodeBackup(archivePlaylists()).library!!)
+        val restored = UserLibrary.playlists.value.single()
+
+        assertEquals(listOf("wy_b", "wy_manual", "wy_c"), restored.songs.map { it.uid })
+        assertEquals(setOf("wy_a", "wy_b", "wy_c", "wy_unknown-details"), restored.lastSyncedUids)
+        assertEquals(setOf("wy_a"), restored.excludedImportedUids)
+        assertEquals(setOf("wy_manual"), restored.locallyAddedUids)
+        val complete = previewPlaylistSync(restored, remote("a", "c"))
+        assertEquals(listOf("wy_b"), complete.removed.map { it.uid })
+        kotlinx.coroutines.runBlocking { UserLibrary.commitPlaylistSync(complete) }
+        val saved = UserLibrary.playlists.value.single()
+        assertEquals("手动名称", saved.name)
+        assertEquals(listOf("wy_c", "wy_manual"), saved.songs.map { it.uid })
+    }
+
+    @Test fun identityOnlyInitialImportCannotCreateAnEmptyPlaylist() = isolated { file ->
+        val before = file.readBytes()
+        assertThrows(IllegalArgumentException::class.java) {
+            UserLibrary.createImportedPlaylist("不能保存", remote().copy(memberUids = listOf("wy_a"), unavailableCount = 1))
+        }
+        assertTrue(UserLibrary.playlists.value.isEmpty())
+        assertArrayEquals(before, file.readBytes())
+    }
+
+    @Test fun partialPreviewFreezesMemberIdsAndDetailsBeforeConfirmation() = isolated {
+        val before = UserLibrary.createImportedPlaylist("本地名称", remote("a", "b"))
+        val members = mutableListOf("wy_b", "wy_c")
+        val result = remote("b", "c").copy(membershipComplete = false, memberUids = members)
+        val preview = previewPlaylistSync(before, result)
+        members.clear()
+        result.songs.last().raw.put("songmid", "mutated")
+        val saved = kotlinx.coroutines.runBlocking { UserLibrary.commitPlaylistSync(preview) }
+        assertEquals(listOf("wy_a", "wy_b", "wy_c"), saved.songs.map { it.uid })
+        assertEquals(setOf("wy_a", "wy_b", "wy_c"), saved.lastSyncedUids)
+        assertEquals(link, saved.importSource)
+    }
+
     @Test fun repeatedImportIsRejectedWithoutAnyWriteOrChangesToOriginal() = isolated { file ->
         val first = UserLibrary.createImportedPlaylist("手改名", remote("a"))
         UserLibrary.addToPlaylist(first.id, listOf(song("local")))
@@ -231,9 +335,9 @@ class PlaylistSyncStorageTest {
     }
 
     private fun remote(vararg ids: String) = PlaylistImportResult("网易云音乐", "源名称", null,
-        ids.map(::song), ids.size, 0, null, link)
+        ids.map(::song), ids.size, 0, true, link)
 
-    @Test fun overlappingPagesCannotProduceAConfirmableDeletionOrChangeDiskAndMemory() = isolated { file ->
+    @Test fun overlappingPagesOnlyPreviewSafeAdditionsAndKeepOldTracksOnCommit() = isolated { file ->
         val before = UserLibrary.createImportedPlaylist("原歌单", remote("a", "b", "c", "d"))
         val primary = file.readBytes()
         val backupFile = File(file.parentFile, "${file.name}.bak")
@@ -245,7 +349,7 @@ class PlaylistSyncStorageTest {
             readPlaylist = { text, progress ->
                 PlaylistImporter.read(PlaylistImportLink.parse(text), progress) { page ->
                     requested += page
-                    SongPage((if (page == 1) listOf("a", "b") else listOf("b", "c")).map(::song),
+                    SongPage((if (page == 1) listOf("a", "b") else listOf("b", "new")).map(::song),
                         total = 4, page = page, allPage = 2, pageSize = 2)
                 }
             },
@@ -253,14 +357,19 @@ class PlaylistSyncStorageTest {
         kotlinx.coroutines.runBlocking {
             controller.read()
             assertEquals(listOf(1, 2), requested)
-            assertNull("Overlapping pages must not preview removal of managed d", controller.state.value.preview)
-            assertTrue(controller.state.value.error.orEmpty().contains("未获取完整"))
-            assertNull(controller.confirm())
+            val preview = controller.state.value.preview!!
+            assertTrue(preview.deletionsDeferred)
+            assertTrue(preview.removed.isEmpty())
+            assertEquals(listOf("wy_new"), preview.added.map { it.uid })
+            assertSame(before, UserLibrary.playlists.value.single())
+            assertEquals(snapshot, UserLibrary.exportSnapshot())
+            assertArrayEquals(primary, file.readBytes())
+            assertArrayEquals(backup, backupFile.readBytes())
+            val saved = controller.confirm()!!
+            assertEquals(listOf("wy_a", "wy_b", "wy_c", "wy_d", "wy_new"), saved.songs.map { it.uid })
         }
-        assertSame(before, UserLibrary.playlists.value.single())
-        assertEquals(snapshot, UserLibrary.exportSnapshot())
-        assertArrayEquals(primary, file.readBytes())
-        assertArrayEquals(backup, backupFile.readBytes())
+        UserLibrary.reloadAfterRestore()
+        assertEquals(listOf("wy_a", "wy_b", "wy_c", "wy_d", "wy_new"), UserLibrary.playlists.value.single().songs.map { it.uid })
     }
 
     @Test fun overlappingPagesRemainExplicitlySaveableAsAnInitialDeduplicatedImport() = isolated { file ->

@@ -34,7 +34,7 @@ class PlaylistImportDuplicateSheetTest {
     private val alias = PlaylistImportLink.parse("https://music.163.com/playlist/123?changed=2")
     private fun song(id: String) = OnlineSong(JSONObject().put("source", "wy").put("songmid", id).put("name", id))
     private val original = UserLibrary.UserPlaylist("first", "手改名称", listOf(song("old")), source, setOf("wy_old"))
-    private val loaded = PlaylistImportResult("网易云音乐", "新远端名称", null, listOf(song("new")), 1, 0, null, alias)
+    private val loaded = PlaylistImportResult("网易云音乐", "新远端名称", null, listOf(song("new")), 1, 0, true, alias)
     private val library = MutableStateFlow(listOf(original))
     private val creates = AtomicInteger()
     private val commits = AtomicInteger()
@@ -53,7 +53,8 @@ class PlaylistImportDuplicateSheetTest {
 
     private fun show(
         race: Boolean = false,
-        warning: String? = null,
+        membershipComplete: Boolean = true,
+        missingDetails: Boolean = false,
         sheetWidthDp: Int? = null,
         fontScale: Float = 1f,
     ) {
@@ -71,7 +72,12 @@ class PlaylistImportDuplicateSheetTest {
                         onUpdated = { updates.incrementAndGet(); updatedId = it.id; open = false },
                         library = library,
                         readPlaylist = { _, text, _ ->
-                            loaded.copy(importSource = PlaylistImportLink.parse(text), warning = warning)
+                            loaded.copy(importSource = PlaylistImportLink.parse(text), membershipComplete = membershipComplete,
+                                songs = if (missingDetails) emptyList() else loaded.songs,
+                                memberUids = if (missingDetails) original.songs.map { it.uid } else loaded.memberUids,
+                                reportedTotal = if (membershipComplete) 1 else 2,
+                                unavailableCount = if (missingDetails) 1 else 0,
+                                readWarnings = if (membershipComplete) emptyList() else listOf("分页未完整"))
                         },
                         savePlaylist = { name, result, copy ->
                             creates.incrementAndGet()
@@ -232,8 +238,8 @@ class PlaylistImportDuplicateSheetTest {
         assertEquals(0, creates.get()); assertEquals(0, commits.get())
     }
 
-    @Test fun partialCopyIsExplicitAndDuplicateUpdateStillRejectsPartialReads() {
-        show(warning = "分页未完整", sheetWidthDp = 420)
+    @Test fun partialCopyIsExplicitAndDuplicateUpdatePreviewsBeforeConfirmingSafeChanges() {
+        show(membershipComplete = false, sheetWidthDp = 420)
         val copy = compose.onNodeWithTag("playlist-import-copy")
         val update = compose.onNodeWithTag("playlist-import-submit")
         compose.awaitStable(copy)
@@ -243,13 +249,17 @@ class PlaylistImportDuplicateSheetTest {
         compose.onNodeWithTag("playlist-import-submit").performClick()
         compose.awaitStable("playlist-sync-submit")
         compose.onNodeWithTag("playlist-sync-submit").performClick()
-        compose.waitUntil(5_000) { compose.onAllNodesWithTag("playlist-sync-error").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithTag("playlist-sync-preview").assertDoesNotExist()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("playlist-sync-preview").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("playlist-sync-error").assertDoesNotExist()
+        compose.onNodeWithText("确认部分更新").assertIsEnabled()
         assertEquals(0, commits.get()); assertEquals(0, creates.get())
+        compose.onNodeWithText("确认部分更新").performClick()
+        compose.waitUntil(5_000) { updates.get() == 1 }
+        assertEquals(1, commits.get()); assertEquals(0, imports.get()); assertEquals(0, creates.get())
     }
 
     @Test fun narrowPartialCopyStacksActionsAndKeepsTheSongCountReadable() {
-        show(warning = "分页未完整", sheetWidthDp = 336, fontScale = 1.5f)
+        show(membershipComplete = false, sheetWidthDp = 336, fontScale = 1.5f)
         val copy = compose.onNodeWithTag("playlist-import-copy")
         val update = compose.onNodeWithTag("playlist-import-submit")
         compose.awaitStable(copy)
@@ -263,6 +273,23 @@ class PlaylistImportDuplicateSheetTest {
         compose.waitUntil(5_000) { imports.get() == 1 }
         assertTrue(savedAsCopy)
         assertEquals(0, commits.get())
+    }
+
+    @Test fun existingSourceWithoutDetailsAllowsCheckingButNeverCreatesAnEmptyCopy() {
+        show(missingDetails = true)
+        compose.onNodeWithTag("playlist-import-empty").performScrollTo().assertTextContains("不能另存为副本")
+        compose.onNodeWithTag("playlist-import-copy").assertIsNotEnabled().performClick()
+        assertEquals(0, creates.get())
+        compose.onNodeWithTag("playlist-import-submit").assertIsEnabled().performClick()
+        compose.awaitStable("playlist-sync-submit")
+        compose.onNodeWithTag("playlist-sync-submit").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("playlist-sync-preview").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("部分更新 · 暂无可保存变化").assertIsDisplayed()
+        compose.onNodeWithText("歌单已是最新").assertDoesNotExist()
+        compose.onNodeWithText("完成").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("playlist-import-sheet").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(0, creates.get()); assertEquals(0, commits.get())
+        assertEquals(0, imports.get()); assertEquals(0, updates.get())
     }
 
     private fun assertActionTextFits(text: String) {

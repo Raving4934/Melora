@@ -176,7 +176,7 @@ internal fun PlaylistImportSheet(
         val ready = result ?: return
         val trimmedName = name.text.trim().toString()
         if (loading || saving || sheet.targetValue == SheetValue.Hidden ||
-            trimmedName.isEmpty() || !link.text.contentEquals(linkText)
+            trimmedName.isEmpty() || ready.songs.isEmpty() || !link.text.contentEquals(linkText)
         ) return
         saving = true
         error = null
@@ -359,9 +359,17 @@ internal fun PlaylistImportSheet(
                                         }
                                     }
                                     ready.warning?.let { Text(it, color = MeloraAppearance.accent, fontSize = 12.sp, lineHeight = 18.sp) }
-                                } else if (error == null) {
-                                    Text(ready.warning ?: "保存后可从歌单菜单手动更新，也可在「其他设置 → 自动更新」开启自动更新。",
-                                        color = if (ready.warning == null) TextSub else MeloraAppearance.accent, fontSize = 12.sp, lineHeight = 18.sp)
+                                } else if (error == null && (ready.songs.isNotEmpty() || ready.warning != null)) {
+                                    Text(ready.warning ?: if (!ready.membershipComplete) "原歌单尚未读全，将仅保存已获取的歌曲。"
+                                        else "保存后可从歌单菜单手动更新，也可在「其他设置 → 自动更新」开启自动更新。",
+                                        color = if (ready.membershipComplete && ready.warning == null) TextSub else MeloraAppearance.accent,
+                                        fontSize = 12.sp, lineHeight = 18.sp)
+                                }
+                                if (ready.songs.isEmpty()) {
+                                    Text(if (duplicate) "尚未获取可导入的歌曲信息，不能另存为副本；仍可检查已有歌单的更新。"
+                                        else "尚未获取可导入的歌曲信息，不能创建新歌单。请重新读取。",
+                                        color = MeloraAppearance.accent, fontSize = 12.sp, lineHeight = 18.sp,
+                                        modifier = Modifier.testTag("playlist-import-empty"))
                                 }
                                 if (ready.importSource?.identity()?.isCanonical == false) {
                                     Text("此链接暂仅按原链接精确防重，不会跨短链或别名合并。", color = TextSub, fontSize = 12.sp, lineHeight = 18.sp)
@@ -382,6 +390,7 @@ internal fun PlaylistImportSheet(
                     }
                     Spacer(Modifier.height(16.dp))
                     val copyAvailable = duplicate && result != null
+                    val partialImport = result?.let { !it.membershipComplete || it.warning != null } == true
                     PlaylistSheetActions(
                         onSecondary = { keyboard?.hide(); if (copyAvailable) save(allowCopy = true) else dismiss() }, onConfirm = {
                             keyboard?.hide()
@@ -391,15 +400,18 @@ internal fun PlaylistImportSheet(
                             saving -> "保存中…"
                             showProgress -> "读取中…"
                             duplicate -> if (choices.target == null) "选择要更新的歌单" else "更新已有歌单"
-                            result?.warning != null -> "仅导入已获取的 ${result!!.songs.size} 首"
+                            result?.songs?.isEmpty() == true -> "暂无可导入歌曲"
+                            partialImport -> "仅导入已获取的 ${result!!.songs.size} 首"
                             result != null -> "导入 ${result!!.songs.size} 首"
                             error != null -> "重试读取"
                             else -> "读取歌单"
                         },
-                        confirmEnabled = if (result == null) linkText.isNotBlank() else if (duplicate) choices.target != null else name.text.isNotBlank(),
-                        busy = busy, secondaryEnabled = if (copyAvailable) !busy && name.text.isNotBlank() else !saving,
+                        confirmEnabled = if (result == null) linkText.isNotBlank() else if (duplicate) choices.target != null
+                            else result!!.songs.isNotEmpty() && name.text.isNotBlank(),
+                        busy = busy, secondaryEnabled = if (copyAvailable) !busy && result!!.songs.isNotEmpty() && name.text.isNotBlank() else !saving,
                         secondaryText = if (copyAvailable) {
-                            if (result!!.warning == null) "另存为副本" else "另存已获取的 ${result!!.songs.size} 首"
+                            if (result!!.songs.isEmpty()) "无歌曲可另存"
+                            else if (partialImport) "另存已获取的 ${result!!.songs.size} 首" else "另存为副本"
                         } else "取消",
                         secondaryTag = if (copyAvailable) "playlist-import-copy" else "playlist-import-cancel",
                         modifier = Modifier.testTag("playlist-import-actions"),

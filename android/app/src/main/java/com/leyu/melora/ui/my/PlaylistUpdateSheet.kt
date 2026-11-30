@@ -163,6 +163,12 @@ internal fun PlaylistUpdateContent(
                                 Text("查看这次有哪些变化", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                                 Text("读取原歌单，预览新增和移除的歌曲，再决定是否更新。", color = TextSub, fontSize = 12.sp, lineHeight = 18.sp)
                             }
+                            !preview.hasChanges && preview.isPartial -> {
+                                Text("部分更新 · 暂无可保存变化", color = TextMain,
+                                    fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                Text("已读取的内容没有变化，仍有信息未读全。可重新读取后再检查。",
+                                    color = TextSub, fontSize = 12.sp, lineHeight = 18.sp)
+                            }
                             !preview.hasChanges -> {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Icon(Icons.Outlined.CheckCircle, null, tint = BrandBlue, modifier = Modifier.size(22.dp))
@@ -171,7 +177,7 @@ internal fun PlaylistUpdateContent(
                                 Text("与原歌单一致，无需更新。", color = TextSub, fontSize = 12.sp)
                             }
                             else -> {
-                                Text("更新预览 · 更新后 ${preview.updated.songs.size} 首", color = TextMain,
+                                Text("${if (preview.isPartial) "部分更新预览" else "更新预览"} · 更新后 ${preview.updated.songs.size} 首", color = TextMain,
                                     fontSize = 15.sp, fontWeight = FontWeight.Medium)
                                 Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                                     Text("新增 ${preview.added.size} 首", color = BrandBlue, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
@@ -179,10 +185,24 @@ internal fun PlaylistUpdateContent(
                                         fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                                 }
                                 if (preview.added.isEmpty() && preview.removed.isEmpty()) {
-                                    Text("歌曲数量未变，将更新顺序、歌曲信息或来源基线。", color = TextSub, fontSize = 12.sp, lineHeight = 18.sp)
+                                    Text(if (preview.deletionsDeferred) "歌曲数量未变，将保存已读取的歌曲信息或更新记录。"
+                                        else "歌曲数量未变，将更新顺序、歌曲信息或来源基线。",
+                                        color = TextSub, fontSize = 12.sp, lineHeight = 18.sp)
                                 }
                             }
                         }
+                    }
+                }
+            }
+            if (preview?.isPartial == true) {
+                item("partial-note") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.testTag("playlist-sync-partial-note")) {
+                        preview.warning?.let { Text(it, color = MeloraAppearance.accent, fontSize = 12.sp, lineHeight = 18.sp) }
+                        Text(if (preview.deletionsDeferred) {
+                            "原歌单尚未读全，本次保留旧歌和现有顺序，只添加已读取的新歌并更新已有信息。"
+                        } else {
+                            "歌曲名单已读全。缺少信息的旧歌保留原信息，移除操作仅依据已确认的歌曲名单。"
+                        }, color = TextSub, fontSize = 12.sp, lineHeight = 18.sp)
                     }
                 }
             }

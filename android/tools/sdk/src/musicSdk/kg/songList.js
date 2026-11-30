@@ -33,6 +33,9 @@ const embeddedPlaylistInfo = html => {
   throw new Error('酷狗歌单页面信息不完整')
 }
 
+// fileid 和 hash 属于文件身份，不能替代歌曲的 audio_id。
+const playlistMemberIds = rawList => rawList.map(item => item?.audio_id ?? null)
+
 export default {
   listDetailLimit: 10000,
   currentTagInfo: {
@@ -145,6 +148,7 @@ export default {
       const pageSize = Number(body.data.pagesize) || limit
       return {
         list,
+        memberIds: playlistMemberIds(rawList),
         rawCount: rawList.length,
         page: Number(body.data.page) || page,
         limit: pageSize,
@@ -357,12 +361,15 @@ export default {
       })
       // console.log(songList)
     }
-    let list = await this.getMusicInfos(songList || songInfo.list)
+    const rawList = songList || songInfo.list
+    const list = await this.getMusicInfos(rawList)
     return {
       list,
+      memberIds: playlistMemberIds(rawList),
+      rawCount: rawList.length,
       page: 1,
       limit: info.count,
-      total: list.length,
+      total: Number(info.count) || rawList.length,
       source: 'kg',
       info: {
         name: info.name,
@@ -390,6 +397,7 @@ export default {
     // console.log(info, songInfo)
     return {
       list,
+      memberIds: playlistMemberIds(rawList),
       rawCount: rawList.length,
       page,
       limit: this.listDetailLimit,
@@ -454,6 +462,7 @@ export default {
     const rawList = data.list.info || []
     return {
       list: await this.getMusicInfos(rawList),
+      memberIds: playlistMemberIds(rawList),
       rawCount: rawList.length,
       page,
       limit,
@@ -506,6 +515,7 @@ export default {
     const cover = listInfo.pic || data?.imgurl || null
     return {
       list: this.filterSpecialDetail(rawList),
+      memberIds: playlistMemberIds(rawList),
       rawCount: rawList.length,
       page,
       limit,
@@ -543,21 +553,26 @@ export default {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/86.0.4240.198 Safari/537.36',
       },
     })
-    let result = body.match(/var\sdataFromSmarty\s=\s(\[.+?\])/)
-    if (result) result = JSON.parse(result[1])
-    result = await this.getMusicInfos(result)
+    const match = body.match(/var\sdataFromSmarty\s=\s(\[.+?\])/)
+    if (!match) throw new Error('未获取到可公开访问的酷狗歌单歌曲')
+    const rawList = JSON.parse(match[1])
+    const result = {
+      list: await this.getMusicInfos(rawList),
+      memberIds: playlistMemberIds(rawList),
+      rawCount: rawList.length,
+    }
     this.cache.set(key, result)
     return result
   },
 
   async getUserListDetail4(songInfo, chain, page) {
     const limit = 100
-    const [listInfo, list] = await Promise.all([
+    const [listInfo, detail] = await Promise.all([
       this.getListInfoByChain(chain),
       this.getUserListDetailById(songInfo.id, page, limit),
     ])
     return {
-      list: list || [],
+      ...detail,
       page,
       limit,
       total: Number(listInfo.songcount ?? listInfo.count) || 0,
@@ -573,12 +588,12 @@ export default {
   },
 
   async getUserListDetail5(chain) {
-    const [listInfo, list] = await Promise.all([
+    const [listInfo, detail] = await Promise.all([
       this.getListInfoByChain(chain),
       this.getUserListDetailByPcChain(chain),
     ])
     return {
-      list: list || [],
+      ...detail,
       page: 1,
       limit: this.listDetailLimit,
       total: Number(listInfo.songcount ?? listInfo.count) || 0,
@@ -595,7 +610,7 @@ export default {
 
   async getUserListDetailById(id, page, limit) {
     const signature = await handleSignature(id, page, limit)
-    let info = await this.createHttp(`https://pubsongscdn.kugou.com/v2/get_other_list_file?srcappid=2919&clientver=20000&appid=1058&type=0&module=playlist&page=${page}&pagesize=${limit}&specialid=${id}&signature=${signature}`, {
+    const info = await this.createHttp(`https://pubsongscdn.kugou.com/v2/get_other_list_file?srcappid=2919&clientver=20000&appid=1058&type=0&module=playlist&page=${page}&pagesize=${limit}&specialid=${id}&signature=${signature}`, {
       headers: {
         Referer: 'https://m3ws.kugou.com/share/index.php',
         'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 11_0 like Mac OS X) AppleWebKit/604.1.38 (KHTML, like Gecko) Version/11.0 Mobile/15A372 Safari/604.1',
@@ -603,10 +618,12 @@ export default {
       },
     })
 
-    // console.log(info)
-    let result = await this.getMusicInfos(info.info)
-    // console.log(info, songInfo)
-    return result
+    const rawList = info.info
+    return {
+      list: await this.getMusicInfos(rawList),
+      memberIds: playlistMemberIds(rawList),
+      rawCount: rawList.length,
+    }
   },
 
   async getUserListDetail(link, page = 1) {

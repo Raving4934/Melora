@@ -97,26 +97,27 @@ export default {
       if (statusCode !== 200 || body?.code !== this.successCode || !body.playlist) continue
 
       const { playlist } = body
-      const trackIds = Array.isArray(playlist.trackIds) ? playlist.trackIds : []
-      const total = trackIds.length
-      const selectedIds = trackIds.slice(start, start + limit).map(track => track.id)
+      if (!Array.isArray(playlist.trackIds)) continue
+      const trackIds = playlist.trackIds
+      const declaredTotal = Number(playlist.trackCount)
+      const total = Number.isInteger(declaredTotal) && declaredTotal >= 0 ? declaredTotal : trackIds.length
+      const paginationTotal = Math.max(total, trackIds.length)
+      const selectedIds = trackIds.slice(start, start + limit).map(track => track?.id ?? null)
+      const knownIds = selectedIds.filter(id => id != null)
       const tracks = Array.isArray(playlist.tracks) ? playlist.tracks : []
       const privileges = Array.isArray(body.privileges) ? body.privileges : []
       let list = []
-      let rawCount = 0
 
       // v6 返回全部 trackIds，tracks 只有预览。按轨道 ID 选页，不能用预览长度推断总数。
-      if (selectedIds.length > 0) {
-        if (tracks.length === total && privileges.length === total &&
+      if (knownIds.length > 0) {
+        if (tracks.length === paginationTotal && privileges.length === paginationTotal &&
           selectedIds.every((trackId, index) => String(tracks[start + index]?.id) === String(trackId))) {
-          const selectedTracks = tracks.slice(start, start + limit)
+          const selectedTracks = tracks.slice(start, start + selectedIds.length)
           list = formatTrackDetails(selectedTracks, privileges, { playlistOffset: start })
-          rawCount = selectedTracks.length
         } else {
           try {
-            const detail = await musicDetailApi.getList(selectedIds, { cookie })
+            const detail = await musicDetailApi.getList(knownIds, { cookie })
             list = orderPlaylistSongs(detail.list, selectedIds)
-            rawCount = detail.rawCount
           } catch (error) {
             console.log(error)
             continue
@@ -126,11 +127,12 @@ export default {
 
       return {
         list,
-        rawCount,
+        memberIds: selectedIds,
+        rawCount: selectedIds.length,
         page,
         limit,
         total,
-        allPage: Math.ceil(total / limit),
+        allPage: Math.ceil(paginationTotal / limit),
         source: 'wy',
         info: {
           play_count: formatPlayCount(playlist.playCount),

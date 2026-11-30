@@ -30,6 +30,7 @@ internal class PlaylistImportCoordinator(
 
     suspend fun save(name: String, loaded: PlaylistImportResult, allowCopy: Boolean = false): PlaylistImportSave {
         currentCoroutineContext().ensureActive()
+        require(loaded.songs.isNotEmpty()) { "尚未获取可导入的歌曲信息，请重新读取。" }
         return try {
             PlaylistImportSave.Created(savePlaylist(name, loaded, allowCopy))
         } catch (duplicate: PlaylistAlreadyImportedException) {

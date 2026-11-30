@@ -8,6 +8,7 @@ import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.PlaylistImportLink
 import com.leyu.melora.playback.sdk.PlaylistImportResult
+import com.leyu.melora.playback.sdk.PlaylistImporter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -501,7 +502,10 @@ object UserLibrary {
         require(result.songs.isNotEmpty()) { "未获取到歌曲" }
         val matches = matchingImportedPlaylists(playlists.value, source)
         if (!allowCopy && matches.isNotEmpty()) throw PlaylistAlreadyImportedException(matches)
-        createPlaylistSnapshot(UserPlaylist("", name, result.songs, source, result.songs.mapTo(linkedSetOf()) { it.uid }))
+        val members = result.memberUids.filter(String::isNotBlank).toCollection(linkedSetOf())
+            .apply { result.songs.forEach { add(it.uid) } }
+        require(members.size <= PlaylistImporter.MAX_SONGS) { "来源成员超过 ${PlaylistImporter.MAX_SONGS} 首，未创建歌单。" }
+        createPlaylistSnapshot(UserPlaylist("", name, result.songs, source, members))
     }
 
     /** Cancel before entering the commit boundary, never misreport a persisted creation as cancelled. */
@@ -569,7 +573,9 @@ object UserLibrary {
 
         val addedUids = additions.mapTo(linkedSetOf()) { it.uid }
         val localAdditions = if (playlist.importSource == null) emptySet() else {
-            playlist.locallyAddedUids + (addedUids - playlist.lastSyncedUids.orEmpty())
+            // 只有撤销明确的手动移除才恢复源管理；原先缺详情的成员由用户补入时属于本地添加。
+            val restoredSourceSongs = playlist.lastSyncedUids.orEmpty() intersect playlist.excludedImportedUids
+            playlist.locallyAddedUids + (addedUids - restoredSourceSongs)
         }
         val updated = playlist.copy(songs = playlist.songs + additions,
             excludedImportedUids = playlist.excludedImportedUids - addedUids, locallyAddedUids = localAdditions)

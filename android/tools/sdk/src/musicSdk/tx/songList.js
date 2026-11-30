@@ -248,6 +248,7 @@ export default {
     const total = Number(result.total_song_num) || 0
     return {
       list: this.filterListDetail(rawList),
+      memberIds: rawList.map(item => item?.mid ?? null),
       rawCount: rawList.length,
       page,
       limit,
@@ -288,6 +289,7 @@ export default {
     if (!Number.isInteger(total) || total !== rawList.length) return this.getListDetail2(id, page)
     return {
       list: this.filterListDetail(rawList),
+      memberIds: rawList.map(item => item?.mid ?? null),
       rawCount: rawList.length,
       page: 1,
       limit: rawList.length,

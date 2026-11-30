@@ -18,6 +18,8 @@ class PlaylistUpdateActionsTest {
 
     @Test fun statesChooseSafeActionsAndBusyStatesCannotSubmitTwice() {
         val changed = PlaylistSyncPreview(local, local.copy(songs = listOf(song("b"))))
+        val partial = PlaylistSyncPreview(local, local.copy(songs = local.songs + song("b")),
+            isPartial = true, deletionsDeferred = true, warning = "后续分页失败")
         val firstUpdate = PlaylistSyncPreview(local.copy(lastSyncedUids = null), local)
         data class Case(
             val state: PlaylistUpdateState,
@@ -33,8 +35,10 @@ class PlaylistUpdateActionsTest {
             Case(PlaylistUpdateState(), true, PlaylistUpdateAction.READ, "读取更新", true, PlaylistUpdateAction.DISMISS, true),
             Case(PlaylistUpdateState(error = "网络失败"), true, PlaylistUpdateAction.READ, "重试读取", true, PlaylistUpdateAction.DISMISS, true),
             Case(PlaylistUpdateState(preview = changed), true, PlaylistUpdateAction.CONFIRM, "确认更新", true, PlaylistUpdateAction.READ, true),
+            Case(PlaylistUpdateState(preview = partial), true, PlaylistUpdateAction.CONFIRM, "确认部分更新", true, PlaylistUpdateAction.READ, true),
             Case(PlaylistUpdateState(preview = firstUpdate), true, PlaylistUpdateAction.CONFIRM, "确认更新", true, PlaylistUpdateAction.READ, true),
             Case(PlaylistUpdateState(preview = changed, error = "磁盘已满"), true, PlaylistUpdateAction.CONFIRM, "重试保存", true, PlaylistUpdateAction.READ, true),
+            Case(PlaylistUpdateState(preview = partial, error = "磁盘已满"), true, PlaylistUpdateAction.CONFIRM, "重试保存", true, PlaylistUpdateAction.READ, true),
             Case(PlaylistUpdateState(loading = true), true, PlaylistUpdateAction.READ, "读取中…", false, PlaylistUpdateAction.DISMISS, true),
             Case(PlaylistUpdateState(preview = changed, saving = true), true, PlaylistUpdateAction.CONFIRM, "保存中…", false, PlaylistUpdateAction.READ, false),
             Case(PlaylistUpdateState(preview = unchanged, loading = true), true, PlaylistUpdateAction.READ, "读取中…", false, PlaylistUpdateAction.DISMISS, true),
@@ -56,6 +60,16 @@ class PlaylistUpdateActionsTest {
         assertEquals(PlaylistUpdateAction.DISMISS, actions.primary)
         assertTrue(actions.primaryEnabled)
         assertEquals("重新读取", actions.secondaryLabel)
+        assertEquals(PlaylistUpdateAction.READ, actions.secondary)
+        assertTrue(actions.secondaryEnabled)
+    }
+
+    @Test fun partialNoOpOffersCompletionAndRereadWithoutASaveAction() {
+        val partial = PlaylistSyncPreview(local, local, isPartial = true, deletionsDeferred = true, warning = "后续分页失败")
+        val actions = playlistUpdateActions(PlaylistUpdateState(preview = partial), canRead = true)
+        assertEquals(PlaylistUpdateAction.DISMISS, actions.primary)
+        assertEquals("完成", actions.primaryLabel)
+        assertTrue(actions.primaryEnabled)
         assertEquals(PlaylistUpdateAction.READ, actions.secondary)
         assertTrue(actions.secondaryEnabled)
     }

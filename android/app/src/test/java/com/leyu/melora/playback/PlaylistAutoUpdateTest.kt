@@ -23,7 +23,7 @@ class PlaylistAutoUpdateTest {
         assertTrue(isPlaylistUpdateDue(firstAttempt, firstAttempt - 1))
     }
 
-    @Test fun automaticChecksSkipUnboundAndRecentlyCheckedPlaylistsAndKeepIncompleteOnes() = runBlocking {
+    @Test fun automaticChecksSkipUnboundAndRecentPlaylistsAndSafelyMergeIncompleteOnes() = runBlocking {
         val notBound = playlist(1).copy(importSource = null, lastSyncedUids = null)
         val alreadyChecked = playlist(2)
         val incomplete = playlist(3)
@@ -45,7 +45,8 @@ class PlaylistAutoUpdateTest {
             read = { link ->
                 reads += link
                 when (link) {
-                    incomplete.importSource!!.value -> remote(incomplete, song("partial")).copy(warning = "读取不完整")
+                    incomplete.importSource!!.value -> remote(incomplete, song("partial"))
+                        .copy(membershipComplete = false, readWarnings = listOf("读取不完整"))
                     unchanged.importSource!!.value -> remote(unchanged, song("old"))
                     changed.importSource!!.value -> remote(changed, song("new"))
                     else -> error("Unexpected playlist URL")
@@ -60,9 +61,12 @@ class PlaylistAutoUpdateTest {
 
         assertEquals(listOf(alreadyChecked.id, incomplete.id, unchanged.id, changed.id), attempts)
         assertEquals(listOf(incomplete, unchanged, changed).map { it.importSource!!.value }, reads)
-        assertEquals(1, failures.size)
-        assertEquals(changed.id, commits.single().expected.id)
-        assertEquals(listOf("wy_new"), commits.single().updated.songs.map { it.uid })
+        assertTrue(failures.isEmpty())
+        assertEquals(listOf(incomplete.id, changed.id), commits.map { it.expected.id })
+        assertEquals(listOf("wy_old", "wy_partial"), commits.first().updated.songs.map { it.uid })
+        assertEquals(setOf("wy_old", "wy_partial"), commits.first().updated.lastSyncedUids)
+        assertTrue(commits.first().deletionsDeferred)
+        assertEquals(listOf("wy_new"), commits.last().updated.songs.map { it.uid })
     }
 
     @Test fun cancelledReadCannotCommitOrContinueToNextPlaylist() = runBlocking {
@@ -99,7 +103,7 @@ class PlaylistAutoUpdateTest {
     )
 
     private fun remote(playlist: UserLibrary.UserPlaylist, song: OnlineSong) = PlaylistImportResult(
-        "网易云音乐", playlist.name, null, listOf(song), 1, 0, null, playlist.importSource,
+        "网易云音乐", playlist.name, null, listOf(song), 1, 0, true, playlist.importSource,
     )
 
     private fun song(id: String) = OnlineSong(JSONObject().put("source", "wy").put("songmid", id).put("name", id))

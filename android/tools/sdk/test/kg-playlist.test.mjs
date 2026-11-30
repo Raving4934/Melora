@@ -82,6 +82,7 @@ test('KG playlist detail uses the structured endpoint and maps playable songs', 
 
   assert.equal(result.total, 1)
   assert.equal(result.limit, 30)
+  assert.deepEqual(result.memberIds, [42])
   assert.equal(result.list[0].name, '测试歌曲')
   assert.equal(result.list[0].singer, '歌手甲')
   assert.equal(result.list[0].albumName, '测试专辑')

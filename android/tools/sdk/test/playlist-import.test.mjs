@@ -124,10 +124,12 @@ test('Netease v6 complete metadata preserves the page size and final partial pag
   assert.equal(third.total, 2005)
   assert.equal(third.allPage, 3)
   assert.equal(third.rawCount, 5)
+  assert.deepEqual(third.memberIds, [2001, 2002, 2003, 2004, 2005])
   assert.equal(third.info.name, 'fixture')
   assert.equal(third.info.img, 'https://example.test/cover.jpg')
   assert.equal(afterLastPage.rawCount, 0)
   assert.deepEqual(afterLastPage.list, [])
+  assert.deepEqual(afterLastPage.memberIds, [])
 })
 
 test('Netease v6 matches complete privileges by song ID across page boundaries', async () => {
@@ -224,10 +226,95 @@ test('Netease v6 preview completes only the requested page in playlist order and
   assert.deepEqual(requestedIds, [1001, 1002, 1003])
   assert.deepEqual(second.list.map(song => song.songmid), [1001, 1003])
   assert.equal(second.rawCount, 3)
+  assert.deepEqual(second.memberIds, [1001, 1002, 1003])
   assert.equal(second.total, 1003)
   assert.equal(second.page, 2)
   assert.equal(second.limit, 1000)
   assert.equal(second.allPage, 2)
+})
+
+test('Netease membership keeps missing details and repeated IDs in the original order', async () => {
+  const tracks = [21, 22, 21, 23].map(neteaseTrack)
+  const api = await platform('wy', request => {
+    if (new URL(request.url).pathname === neteaseDetailPath) return neteasePlaylist(tracks, [])
+    const songs = [tracks[3], tracks[0]]
+    return { code: 200, songs, privileges: songs.map(neteasePrivilege) }
+  })
+
+  const page = await api.getListDetail('42')
+  assert.deepEqual(page.list.map(song => song.songmid), [21, 23])
+  assert.deepEqual(page.memberIds, [21, 22, 21, 23])
+  assert.equal(page.rawCount, 4)
+  assert.equal(page.total, 4)
+})
+
+test('Netease missing membership is retried instead of becoming an empty playlist', async () => {
+  let calls = 0
+  const api = await platform('wy', () => {
+    calls++
+    return { code: 200, playlist: { trackCount: 12, tracks: [] } }
+  })
+  await assert.rejects(api.getListDetail('42'), /try max num/)
+  assert.equal(calls, 3)
+})
+
+test('Netease preserves a larger declared count without fabricating missing membership', async () => {
+  const tracks = [neteaseTrack(1)]
+  const response = neteasePlaylist(tracks)
+  response.playlist.trackCount = 3
+  const api = await platform('wy', request => new URL(request.url).pathname === neteaseDetailPath
+    ? response : { code: 200, songs: tracks, privileges: tracks.map(neteasePrivilege) })
+  const page = await api.getListDetail('42')
+  assert.deepEqual(page.memberIds, [1])
+  assert.equal(page.rawCount, 1)
+  assert.equal(page.total, 3)
+})
+
+test('Netease complete preview cannot return details outside a shorter member page', async () => {
+  const tracks = Array.from({ length: 1003 }, (_, i) => neteaseTrack(i + 1))
+  const response = neteasePlaylist(tracks)
+  response.playlist.trackIds = response.playlist.trackIds.slice(0, 1001)
+  response.playlist.trackCount = tracks.length
+  const api = await platform('wy', request => {
+    assert.equal(new URL(request.url).pathname, neteaseDetailPath)
+    return response
+  })
+  const page = await api.getListDetail('42', 2)
+  assert.deepEqual(page.memberIds, [1001])
+  assert.deepEqual(page.list.map(song => song.songmid), [1001])
+  assert.equal(page.rawCount, 1)
+  assert.equal(page.total, 1003)
+})
+
+test('Netease keeps a smaller declared total visible while still paging through every known member', async () => {
+  const tracks = Array.from({ length: 1001 }, (_, i) => neteaseTrack(i + 1))
+  const response = neteasePlaylist(tracks)
+  response.playlist.trackCount = 1000
+  const api = await platform('wy', request => {
+    assert.equal(new URL(request.url).pathname, neteaseDetailPath)
+    return response
+  })
+  const first = await api.getListDetail('42', 1)
+  const second = await api.getListDetail('42', 2)
+  assert.equal(first.total, 1000)
+  assert.equal(second.total, 1000)
+  assert.equal(first.allPage, 2)
+  assert.equal(second.allPage, 2)
+  assert.equal(first.memberIds.length, 1000)
+  assert.deepEqual(second.memberIds, [1001])
+  assert.deepEqual(second.list.map(song => song.songmid), [1001])
+  assert.equal(first.rawCount + second.rawCount, 1001)
+})
+
+test('Netease unknown membership slots survive even when no detail ID is available', async () => {
+  const api = await platform('wy', request => {
+    assert.equal(new URL(request.url).pathname, neteaseDetailPath)
+    return { code: 200, playlist: { trackIds: [{}, null], tracks: [] } }
+  })
+  const page = await api.getListDetail('42')
+  assert.deepEqual(page.memberIds, [null, null])
+  assert.deepEqual(page.list, [])
+  assert.equal(page.rawCount, 2)
 })
 
 test('Netease provider retries authorized detail and song completion without leaking the cookie', async () => {
@@ -317,6 +404,8 @@ test('Kugou personal collection uses a stable 300-item page size and propagates 
   const second = await api.getListDetail('https://www.kugou.com/songlist/gcid_fixture/', 2)
   assert.deepEqual(requested, [[0, 300], [300, 300]])
   assert.equal(first.rawCount, 300)
+  assert.equal(first.memberIds.length, 300)
+  assert.deepEqual(first.memberIds.slice(297, 300), [298, 298, 300])
   assert.equal(first.list.length, 300)
   assert.deepEqual(first.list.slice(297, 299).map(song => [song.songmid, song.hash]),
     [['298', 'hash_298'], ['298', 'hash_299']])
@@ -325,6 +414,7 @@ test('Kugou personal collection uses a stable 300-item page size and propagates 
   assert.equal(first.info.img, 'https://c1.kgimg.com/stdmusic/240/cover.jpg')
   assert.equal(first.info.author, 'tester')
   assert.equal(second.rawCount, 220)
+  assert.deepEqual(second.memberIds, [...Array.from({ length: 219 }, (_, i) => i + 301), null])
   assert.equal(second.list.length, 219)
   assert.equal(second.list[0].songmid, '301')
   assert.equal(second.list.at(-1).songmid, '519')
@@ -354,6 +444,68 @@ test('Kugou legacy shared list does not shrink final page size and overlap earli
   assert.equal(page.list[0].id, 181)
   assert.equal(page.total, 195)
   assert.equal(page.allPage, 3)
+})
+
+test('Kugou legacy share paths keep raw audio identities when details are unavailable', async () => {
+  const rawList = [{ audio_id: 9, hash: 'hash-nine' }, { fileid: 99, shield: 1 },
+    { audio_id: 8, hash: 'hash-eight' }, { audio_id: 9, hash: 'hash-nine' }]
+  const api = await platform('kg')
+  api.getMusicInfos = async rows => {
+    assert.deepEqual(rows, rawList)
+    return [{ songmid: 9, hash: 'hash-nine' }]
+  }
+  api.createHttp = async url => {
+    if (url.includes('/command/')) return { info: { type: 4, count: 4 }, list: rawList }
+    if (url.includes('/schain/')) return { info: {}, list: rawList, total: 4 }
+    return { list: { info: rawList } }
+  }
+
+  const pages = [
+    await api.getUserListDetailByCode('42'),
+    await api.getUserListDetail3('chain', 1),
+    await api.getUserListDetailByLink({ info: { '0': { count: 4 } } }, 'https://m3ws.kugou.com/zlist/list', 1),
+  ]
+  for (const page of pages) {
+    assert.deepEqual(page.memberIds, [9, null, 8, 9])
+    assert.equal(page.rawCount, 4)
+    assert.equal(page.total, 4)
+    assert.equal(page.list.length, 1)
+  }
+})
+
+test('QQ membership uses song mid on both detail routes and preserves repeated or unknown members', async () => {
+  const rawList = [{ mid: 'second' }, { id: 42 }, { mid: 'first' }, { mid: 'second' }]
+  const api = await platform('tx', request => request.method === 'GET'
+    ? { code: 0, subcode: 0, cdlist: [{ songnum: 4, songlist: rawList }] }
+    : { code: 0, req_1: { code: 0, data: { total_song_num: 4, songlist: rawList } } })
+  api.filterListDetail = () => [{ songmid: 'second' }]
+  for (const page of [await api.getListDetail('42'), await api.getListDetail2('42', 2)]) {
+    assert.deepEqual(page.memberIds, ['second', null, 'first', 'second'])
+    assert.equal(page.rawCount, 4)
+  }
+})
+
+test('Kuwo membership survives detail filtering on digest and Bodian routes', async () => {
+  const rawList = [{ id: 9 }, {}, { id: 8 }, { id: 9 }]
+  const api = await platform('kw', () => ({ result: 'ok', musiclist: rawList, total: 4,
+    code: 200, data: { list: rawList, total: 4 } }))
+  api.filterListDetail = api.filterBDListDetail = () => [{ songmid: 9 }]
+  for (const page of [await api.getListDetailDigest8('42', 1),
+    await api.getListDetailDigest5Music('42', 1), await api.getListDetailMusicListByBDList('42', '4', 1)]) {
+    assert.deepEqual(page.memberIds, [9, null, 8, 9])
+    assert.equal(page.rawCount, 4)
+  }
+})
+
+test('Migu membership keeps original order and duplicates without substituting copyright IDs', async () => {
+  const api = await platform('mg', () => ({ code: '000000', data: { totalCount: 4, songList: [
+    { songId: 'second', songName: 'second' }, { copyrightId: 'not-a-song-id' },
+    { songId: 'first', songName: 'first' }, { songId: 'second', songName: 'second' },
+  ] } }))
+  const page = await api.getListDetailList('42', 1)
+  assert.deepEqual(page.list.map(song => song.songmid), ['second', 'first'])
+  assert.deepEqual(page.memberIds, ['second', null, 'first', 'second'])
+  assert.equal(page.rawCount, 4)
 })
 
 test('Kuwo digest-five retries keep the metadata operation and requested cursor', async () => {

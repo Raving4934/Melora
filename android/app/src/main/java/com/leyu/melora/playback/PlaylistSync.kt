@@ -10,7 +10,15 @@ import org.json.JSONObject
 internal class PlaylistSyncPreview(
     val expected: UserLibrary.UserPlaylist,
     candidate: UserLibrary.UserPlaylist,
+    val isPartial: Boolean = false,
+    val deletionsDeferred: Boolean = false,
+    val warning: String? = null,
 ) {
+    init {
+        require(candidate.lastSyncedUids.orEmpty().size <= PlaylistImporter.MAX_SONGS) {
+            "来源更新记录超过 ${PlaylistImporter.MAX_SONGS} 首，本次更新未保存。"
+        }
+    }
     // JSONObject is mutable: freeze both the conflict token and the exact user-confirmed result.
     val expectedSnapshot: String = expected.toJson().toString()
     private val updatedSnapshot = candidate.toJson().toString()
@@ -26,23 +34,41 @@ internal class PlaylistSyncPreview(
 }
 
 internal fun previewPlaylistSync(before: UserLibrary.UserPlaylist, remote: PlaylistImportResult): PlaylistSyncPreview {
-    require(remote.warning == null) { "未获取完整歌单，不能更新；本地歌单未改变。${remote.warning.orEmpty()}" }
-    require(remote.songs.isNotEmpty()) { "原歌单为空、私密或不可访问，为避免误删，未更新本地歌单。" }
     val source = requireNotNull(remote.importSource) { "缺少可信歌单来源，请重新读取。" }
     require(PlaylistImportLink.parse(source.value) == source) { "歌单来源无效。" }
     require(before.importSource == null || before.importSource == source) { "读取来源与已绑定歌单不符，不能更新。" }
-    val remoteSongs = remote.songs.filterNot { it.uid in before.excludedImportedUids }
+    val memberUids = remote.memberUids.filter(String::isNotBlank).toCollection(linkedSetOf())
+    val details = remote.songs.associateBy { it.uid }
+    val identitiesAgree = memberUids.size == remote.memberUids.distinct().size &&
+        memberUids.all { it.startsWith("${source.source}_") && it.length > source.source.length + 1 } &&
+        details.keys.all { it in memberUids }
+    val complete = remote.membershipComplete && identitiesAgree
+    val remoteUids = (memberUids + details.keys).toCollection(linkedSetOf())
+    require(remoteUids.isNotEmpty()) { "原歌单为空、私密或不可访问，为避免误删，未更新本地歌单。" }
     val baseline = before.lastSyncedUids.orEmpty()
     val localSongs = before.songs.filter {
         it.uid !in before.excludedImportedUids && (it.uid !in baseline || it.uid in before.locallyAddedUids)
     }
-    val songs = (remoteSongs + localSongs).distinctBy { it.uid }
-    val remoteUids = remote.songs.mapTo(linkedSetOf()) { it.uid }
+    val songs = (if (complete) {
+        val oldDetails = before.songs.associateBy { it.uid }
+        memberUids.filterNot { it in before.excludedImportedUids }
+            .mapNotNull { details[it] ?: oldDetails[it] } + localSongs
+    } else {
+        before.songs.filterNot { it.uid in before.excludedImportedUids }
+            .map { details[it.uid] ?: it } + remote.songs.filterNot { it.uid in before.excludedImportedUids }
+    }).distinctBy { it.uid }
     val localAdditions = localSongs.mapTo(linkedSetOf()) { it.uid }
     // 首次绑定时将重合曲目交给原歌单管理，已有绑定则记住用户添加的曲目。
     if (before.lastSyncedUids == null) localAdditions.removeAll(remoteUids)
+    val unavailable = maxOf(remote.unavailableCount, memberUids.count { it !in details })
+    val warnings = remote.readWarnings + listOfNotNull(
+        "歌曲详情与原歌单成员身份不一致，本次不移除现有歌曲。".takeUnless { identitiesAgree },
+    )
     return PlaylistSyncPreview(before, before.copy(songs = songs, importSource = source,
-        lastSyncedUids = remoteUids, locallyAddedUids = localAdditions))
+        lastSyncedUids = if (complete) remoteUids else baseline + remoteUids, locallyAddedUids = localAdditions),
+        isPartial = !complete || unavailable > 0 || warnings.isNotEmpty(),
+        deletionsDeferred = !complete,
+        warning = remote.copy(unavailableCount = unavailable, readWarnings = warnings).warning)
 }
 
 internal fun UserLibrary.UserPlaylist.toJson(): JSONObject = JSONObject()

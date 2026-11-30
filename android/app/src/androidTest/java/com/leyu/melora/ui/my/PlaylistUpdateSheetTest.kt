@@ -33,10 +33,11 @@ class PlaylistUpdateSheetTest {
     private fun song(id: String) = OnlineSong(JSONObject().put("source", "wy").put("songmid", id).put("name", id))
     private val local get() = UserLibrary.UserPlaylist("local", "手动名称", listOf(song("旧歌曲")), link, setOf("wy_旧歌曲"))
     private val result get() = PlaylistImportResult("网易云音乐", "远端名称", null,
-        (1..80).map { song("新歌曲$it") }, 80, 0, null, link)
+        (1..80).map { song("新歌曲$it") }, 80, 0, true, link)
     private val commits = AtomicInteger()
     private val reads = AtomicInteger()
     private val dismissed = AtomicInteger()
+    private val updated = AtomicInteger()
     private fun show(
         playlist: UserLibrary.UserPlaylist = local,
         compact: Boolean = false,
@@ -48,7 +49,7 @@ class PlaylistUpdateSheetTest {
             CompositionLocalProvider(LocalDensity provides if (compact) Density(5f, 1.3f) else LocalDensity.current) {
               MeloraTheme {
                 if (open) PlaylistUpdateSheet(playlist, onDismiss = { open = false; dismissed.incrementAndGet() },
-                    onUpdated = { open = false }, currentPlaylist = { playlist },
+                    onUpdated = { updated.incrementAndGet(); open = false }, currentPlaylist = { playlist },
                     readPlaylist = { _, _, _ -> reads.incrementAndGet(); read() },
                     commit = { commits.incrementAndGet(); save(it) })
               }
@@ -85,18 +86,57 @@ class PlaylistUpdateSheetTest {
         compose.waitUntil(5_000) { commits.get() == 1 }
     }
 
-    @Test fun incompleteResultOffersRetryNeverConfirmation() {
-        show(read = { if (reads.get() == 1) result.copy(warning = "分页失败") else result })
-        clickRead()
-        compose.waitUntil(5_000) { compose.onAllNodesWithTag("playlist-sync-error").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithTag("playlist-sync-error").assertIsDisplayed()
-        compose.onNodeWithTag("playlist-sync-preview").assertDoesNotExist()
+    @Test fun incompleteResultPreviewsSafePartialChangesAndOnlyConfirmationWrites() {
+        show(read = { result.copy(membershipComplete = false, reportedTotal = 160, readWarnings = listOf("分页失败")) }, save = { preview ->
+            assertTrue(preview.isPartial)
+            assertTrue(preview.deletionsDeferred)
+            assertTrue(preview.removed.isEmpty())
+            assertEquals(local.songs.first().uid, preview.updated.songs.first().uid)
+            preview.updated
+        })
+        clickRead(); waitPreview()
+        compose.onNodeWithText("部分更新预览 · 更新后 81 首").assertIsDisplayed()
+        compose.onNodeWithText("歌单已是最新").assertDoesNotExist()
+        compose.onNodeWithTag("playlist-sync-content").performScrollToNode(hasTestTag("playlist-sync-partial-note"))
+        compose.onNodeWithText("原歌单尚未读全，本次保留旧歌和现有顺序，只添加已读取的新歌并更新已有信息。").assertIsDisplayed()
         assertEquals(0, commits.get())
-        compose.onNodeWithTag("playlist-sync-submit").assertTextContains("重试读取").assertIsEnabled()
-        clickRead()
-        compose.waitUntil(5_000) { reads.get() == 2 }
-        waitPreview()
+        compose.onNodeWithTag("playlist-sync-submit").assertTextContains("确认部分更新").assertIsEnabled().performClick()
+        compose.waitUntil(5_000) { updated.get() == 1 }
+        assertEquals(1, commits.get())
+    }
+
+    @Test fun partialNoOpShowsIncompleteStateAndCompletesWithoutReportingASave() {
+        show(read = { result.copy(songs = local.songs, memberUids = local.songs.map { it.uid }, reportedTotal = 2,
+            membershipComplete = false, readWarnings = listOf("分页失败")) })
+        clickRead(); waitPreview()
+        compose.onNodeWithText("部分更新 · 暂无可保存变化").assertIsDisplayed()
+        compose.onNodeWithText("歌单已是最新").assertDoesNotExist()
+        compose.onNodeWithText("与原歌单一致，无需更新。").assertDoesNotExist()
+        compose.onNodeWithText("完成").assertIsEnabled().performClick()
+        compose.waitUntil(5_000) { dismissed.get() == 1 }
         assertEquals(0, commits.get())
+        assertEquals(0, updated.get())
+    }
+
+    @Test fun completeMembershipWithMissingDetailsShowsTheDifferentRemovalRule() {
+        val before = local.copy(songs = local.songs + song("已移除歌曲"), lastSyncedUids = setOf("wy_旧歌曲", "wy_已移除歌曲"))
+        val remote = result.copy(songs = listOf(song("新歌曲")), memberUids = listOf("wy_旧歌曲", "wy_新歌曲"),
+            reportedTotal = 2, unavailableCount = 1)
+        show(playlist = before, read = { remote }, save = { preview ->
+            assertTrue(preview.isPartial)
+            assertFalse(preview.deletionsDeferred)
+            assertEquals(listOf("wy_已移除歌曲"), preview.removed.map { it.uid })
+            assertEquals(listOf("wy_旧歌曲", "wy_新歌曲"), preview.updated.songs.map { it.uid })
+            preview.updated
+        })
+        clickRead(); waitPreview()
+        compose.onNodeWithText("部分更新预览 · 更新后 2 首").assertIsDisplayed()
+        compose.onNodeWithText("移除 1 首").assertIsDisplayed()
+        compose.onNodeWithTag("playlist-sync-content").performScrollToNode(hasTestTag("playlist-sync-partial-note"))
+        compose.onNodeWithText("歌曲名单已读全。缺少信息的旧歌保留原信息，移除操作仅依据已确认的歌曲名单。").assertIsDisplayed()
+        compose.onNodeWithText("确认部分更新").assertIsEnabled().performClick()
+        compose.waitUntil(5_000) { updated.get() == 1 }
+        assertEquals(1, commits.get())
     }
 
     @Test fun cancelDuringLoadingDoesNotSave() {
@@ -124,7 +164,7 @@ class PlaylistUpdateSheetTest {
     }
 
     @Test fun unchangedPreviewCompletesWithoutCommitting() {
-        show(read = { result.copy(songs = local.songs, reportedTotal = 1) })
+        show(read = { result.copy(songs = local.songs, memberUids = local.songs.map { it.uid }, reportedTotal = 1) })
         clickRead(); waitPreview()
         compose.onNodeWithText("歌单已是最新").assertIsDisplayed()
         captureSheet("unchanged")
@@ -136,7 +176,7 @@ class PlaylistUpdateSheetTest {
     }
 
     @Test fun unchangedPreviewCanReadAgainWithoutCommitting() {
-        show(read = { result.copy(songs = local.songs, reportedTotal = 1) })
+        show(read = { result.copy(songs = local.songs, memberUids = local.songs.map { it.uid }, reportedTotal = 1) })
         clickRead(); waitPreview()
         compose.onNodeWithText("重新读取").assertIsDisplayed().performClick()
         compose.waitUntil(5_000) { reads.get() == 2 }
@@ -205,8 +245,10 @@ class PlaylistUpdateSheetTest {
         compose.onNodeWithText("确认更新").assertIsDisplayed().performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("playlist-sync-error").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("playlist-sync-error").assertIsDisplayed()
+        assertEquals(0, updated.get())
         compose.onNodeWithText("重试保存").assertIsEnabled().performClick()
-        compose.waitUntil(5_000) { commits.get() == 2 }
+        compose.waitUntil(5_000) { updated.get() == 1 }
+        assertEquals(2, commits.get())
         assertEquals(1, reads.get())
     }
     @Test fun readingAndUnchangedResultKeepFooterStableAndShowNameOnlyOnce() {
@@ -222,7 +264,7 @@ class PlaylistUpdateSheetTest {
         compose.waitUntil(5_000) { reads.get() == 1 }
         compose.awaitStable("playlist-sync-submit")
         val loading = compose.onNodeWithTag("playlist-sync-submit").fetchSemanticsNode().boundsInRoot
-        gate.complete(result.copy(songs = local.songs, reportedTotal = 1))
+        gate.complete(result.copy(songs = local.songs, memberUids = local.songs.map { it.uid }, reportedTotal = 1))
         waitPreview()
         compose.awaitStable("playlist-sync-submit")
         val complete = compose.onNodeWithTag("playlist-sync-submit").fetchSemanticsNode().boundsInRoot

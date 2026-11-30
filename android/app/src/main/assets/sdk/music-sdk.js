@@ -9483,6 +9483,7 @@ ${lrcs}`;
         const total = Number(body.total) || 0;
         return {
           list: this.filterListDetail(rawList),
+          memberIds: rawList.map((item) => item?.id ?? null),
           rawCount: rawList.length,
           page,
           limit,
@@ -9517,6 +9518,7 @@ ${lrcs}`;
         const total = Number(body.total) || 0;
         return {
           list: this.filterListDetail(rawList),
+          memberIds: rawList.map((item) => item?.id ?? null),
           rawCount: rawList.length,
           page,
           limit,
@@ -9643,6 +9645,7 @@ ${lrcs}`;
       const total = Number(listData.data.total) || 0;
       return {
         list: this.filterBDListDetail(rawList),
+        memberIds: rawList.map((item) => item?.id ?? null),
         rawCount: rawList.length,
         page,
         limit,
@@ -10383,6 +10386,7 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
     }
     throw new Error("酷狗歌单页面信息不完整");
   };
+  var playlistMemberIds = (rawList) => rawList.map((item) => item?.audio_id ?? null);
   var songList_default2 = {
     listDetailLimit: 1e4,
     currentTagInfo: {
@@ -10491,6 +10495,7 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
         const pageSize = Number(body.data.pagesize) || limit;
         return {
           list,
+          memberIds: playlistMemberIds(rawList),
           rawCount: rawList.length,
           page: Number(body.data.page) || page,
           limit: pageSize,
@@ -10684,12 +10689,15 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
           body: { appid: 1001, clientver: 9020, mid: "21511157a05844bd085308bc76ef3343", clienttime: 640612895, key: "36164c4015e704673c588ee202b9ecb8", data: { id: info.id, type: 3, userid: info.userid, collect_type: 0, page: 1, pagesize: info.count } }
         });
       }
-      let list = await this.getMusicInfos(songList || songInfo.list);
+      const rawList = songList || songInfo.list;
+      const list = await this.getMusicInfos(rawList);
       return {
         list,
+        memberIds: playlistMemberIds(rawList),
+        rawCount: rawList.length,
         page: 1,
         limit: info.count,
-        total: list.length,
+        total: Number(info.count) || rawList.length,
         source: "kg",
         info: {
           name: info.name,
@@ -10715,6 +10723,7 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
       const total = Number(songInfo.total ?? songInfo.info?.count ?? songInfo.count) || 0;
       return {
         list,
+        memberIds: playlistMemberIds(rawList),
         rawCount: rawList.length,
         page,
         limit: this.listDetailLimit,
@@ -10774,6 +10783,7 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
       const rawList = data.list.info || [];
       return {
         list: await this.getMusicInfos(rawList),
+        memberIds: playlistMemberIds(rawList),
         rawCount: rawList.length,
         page,
         limit,
@@ -10826,6 +10836,7 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
       const cover = listInfo.pic || data?.imgurl || null;
       return {
         list: this.filterSpecialDetail(rawList),
+        memberIds: playlistMemberIds(rawList),
         rawCount: rawList.length,
         page,
         limit,
@@ -10861,20 +10872,25 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
           "User-Agent": "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/86.0.4240.198 Safari/537.36"
         }
       });
-      let result = body.match(/var\sdataFromSmarty\s=\s(\[.+?\])/);
-      if (result) result = JSON.parse(result[1]);
-      result = await this.getMusicInfos(result);
+      const match = body.match(/var\sdataFromSmarty\s=\s(\[.+?\])/);
+      if (!match) throw new Error("未获取到可公开访问的酷狗歌单歌曲");
+      const rawList = JSON.parse(match[1]);
+      const result = {
+        list: await this.getMusicInfos(rawList),
+        memberIds: playlistMemberIds(rawList),
+        rawCount: rawList.length
+      };
       this.cache.set(key, result);
       return result;
     },
     async getUserListDetail4(songInfo, chain, page) {
       const limit = 100;
-      const [listInfo, list] = await Promise.all([
+      const [listInfo, detail] = await Promise.all([
         this.getListInfoByChain(chain),
         this.getUserListDetailById(songInfo.id, page, limit)
       ]);
       return {
-        list: list || [],
+        ...detail,
         page,
         limit,
         total: Number(listInfo.songcount ?? listInfo.count) || 0,
@@ -10889,12 +10905,12 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
       };
     },
     async getUserListDetail5(chain) {
-      const [listInfo, list] = await Promise.all([
+      const [listInfo, detail] = await Promise.all([
         this.getListInfoByChain(chain),
         this.getUserListDetailByPcChain(chain)
       ]);
       return {
-        list: list || [],
+        ...detail,
         page: 1,
         limit: this.listDetailLimit,
         total: Number(listInfo.songcount ?? listInfo.count) || 0,
@@ -10910,15 +10926,19 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
     },
     async getUserListDetailById(id, page, limit) {
       const signature = await handleSignature(id, page, limit);
-      let info = await this.createHttp(`https://pubsongscdn.kugou.com/v2/get_other_list_file?srcappid=2919&clientver=20000&appid=1058&type=0&module=playlist&page=${page}&pagesize=${limit}&specialid=${id}&signature=${signature}`, {
+      const info = await this.createHttp(`https://pubsongscdn.kugou.com/v2/get_other_list_file?srcappid=2919&clientver=20000&appid=1058&type=0&module=playlist&page=${page}&pagesize=${limit}&specialid=${id}&signature=${signature}`, {
         headers: {
           Referer: "https://m3ws.kugou.com/share/index.php",
           "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 11_0 like Mac OS X) AppleWebKit/604.1.38 (KHTML, like Gecko) Version/11.0 Mobile/15A372 Safari/604.1",
           dfid: "-"
         }
       });
-      let result = await this.getMusicInfos(info.info);
-      return result;
+      const rawList = info.info;
+      return {
+        list: await this.getMusicInfos(rawList),
+        memberIds: playlistMemberIds(rawList),
+        rawCount: rawList.length
+      };
     },
     async getUserListDetail(link, page = 1) {
       const visited = /* @__PURE__ */ new Set();
@@ -12107,6 +12127,7 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
       const total = Number(result.total_song_num) || 0;
       return {
         list: this.filterListDetail(rawList),
+        memberIds: rawList.map((item) => item?.mid ?? null),
         rawCount: rawList.length,
         page,
         limit,
@@ -12143,6 +12164,7 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
       if (!Number.isInteger(total) || total !== rawList.length) return this.getListDetail2(id, page);
       return {
         list: this.filterListDetail(rawList),
+        memberIds: rawList.map((item) => item?.mid ?? null),
         rawCount: rawList.length,
         page: 1,
         limit: rawList.length,
@@ -13934,23 +13956,24 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
         const { statusCode, body } = await httpFetch(detailUrl, { headers });
         if (statusCode !== 200 || body?.code !== this.successCode || !body.playlist) continue;
         const { playlist } = body;
-        const trackIds = Array.isArray(playlist.trackIds) ? playlist.trackIds : [];
-        const total = trackIds.length;
-        const selectedIds = trackIds.slice(start, start + limit).map((track) => track.id);
+        if (!Array.isArray(playlist.trackIds)) continue;
+        const trackIds = playlist.trackIds;
+        const declaredTotal = Number(playlist.trackCount);
+        const total = Number.isInteger(declaredTotal) && declaredTotal >= 0 ? declaredTotal : trackIds.length;
+        const paginationTotal = Math.max(total, trackIds.length);
+        const selectedIds = trackIds.slice(start, start + limit).map((track) => track?.id ?? null);
+        const knownIds = selectedIds.filter((id2) => id2 != null);
         const tracks = Array.isArray(playlist.tracks) ? playlist.tracks : [];
         const privileges = Array.isArray(body.privileges) ? body.privileges : [];
         let list = [];
-        let rawCount = 0;
-        if (selectedIds.length > 0) {
-          if (tracks.length === total && privileges.length === total && selectedIds.every((trackId, index) => String(tracks[start + index]?.id) === String(trackId))) {
-            const selectedTracks = tracks.slice(start, start + limit);
+        if (knownIds.length > 0) {
+          if (tracks.length === paginationTotal && privileges.length === paginationTotal && selectedIds.every((trackId, index) => String(tracks[start + index]?.id) === String(trackId))) {
+            const selectedTracks = tracks.slice(start, start + selectedIds.length);
             list = formatTrackDetails(selectedTracks, privileges, { playlistOffset: start });
-            rawCount = selectedTracks.length;
           } else {
             try {
-              const detail = await musicDetail_default.getList(selectedIds, { cookie });
+              const detail = await musicDetail_default.getList(knownIds, { cookie });
               list = orderPlaylistSongs(detail.list, selectedIds);
-              rawCount = detail.rawCount;
             } catch (error) {
               console.log(error);
               continue;
@@ -13959,11 +13982,12 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
         }
         return {
           list,
-          rawCount,
+          memberIds: selectedIds,
+          rawCount: selectedIds.length,
           page,
           limit,
           total,
-          allPage: Math.ceil(total / limit),
+          allPage: Math.ceil(paginationTotal / limit),
           source: "wy",
           info: {
             play_count: formatPlayCount(playlist.playCount),
@@ -15008,6 +15032,7 @@ ${result.lyric}`;
         const total = Number(body.data.totalCount) || 0;
         return {
           list: filterMusicInfoListV5(rawList),
+          memberIds: rawList.map((item) => item?.songId ?? null),
           rawCount: rawList.length,
           page,
           limit,
@@ -15656,6 +15681,7 @@ ${result.lyric}`;
   var QUALITY_ORDER = ["master", "atmos_plus", "atmos", "hires", "flac24bit", "flac", "ape", "wav", "320k", "192k", "128k"];
   var decodeEscapes = (text) => typeof text === "string" ? text.replace(/\\+u([0-9a-fA-F]{4})/g, (_, code) => String.fromCharCode(parseInt(code, 16))) : text;
   var normalizeSongs = (list, source) => (Array.isArray(list) ? list : []).map((raw) => normalizeSong(raw, source));
+  var normalizeMemberId = (value) => typeof value === "string" ? value.trim() ? value : null : typeof value === "number" && Number.isFinite(value) ? String(value) : null;
   var normalizeSong = (raw, source) => {
     const out = {};
     for (const key in raw) {
@@ -15792,14 +15818,17 @@ ${result.lyric}`;
       case "playlistSongs": {
         const result = await platform.songList.getListDetail(params.id, params.page || 1);
         const rawList = Array.isArray(result.list) ? result.list : [];
+        const list = normalizeSongs(rawList, source);
         return {
           kind: "songs",
           source,
-          list: normalizeSongs(rawList, source),
+          list,
+          // 成员清单独立于可用详情；未知身份保持 null，不能用详情缺失推断歌曲已被移除。
+          memberIds: Array.isArray(result.memberIds) ? result.memberIds.map(normalizeMemberId) : rawList.map((song) => normalizeMemberId(song?.songmid)).filter((id) => id !== null),
           total: result.total ?? 0,
           allPage: result.allPage ?? 0,
           limit: result.limit ?? 30,
-          page: params.page || 1,
+          page: result.page ?? (params.page || 1),
           playlistName: result.info?.name ?? null,
           playlistCover: result.info?.img ?? null,
           rawCount: Number.isInteger(result.rawCount) && result.rawCount >= 0 ? result.rawCount : rawList.length

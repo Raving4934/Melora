@@ -194,6 +194,8 @@ data class SongPage(
     val rawCount: Int = entries.size,
     /** 实际收到的原始条目累计；不能用去重/过滤后的展示数量代替。 */
     val receivedCount: Int = rawCount,
+    /** 原始成员顺序，保留重复和未知项；null 表示此响应未提供独立的成员证据。 */
+    internal val memberUids: List<String?>? = null,
 ) {
     /** 列表行和播放队列使用同一个 UID，按来源顺序保留首次出现的版本。 */
     private val indexed = IndexedSongs.from(entries)
@@ -240,6 +242,8 @@ data class SongPage(
             loadedCount = received,
         )
         val merged = indexed.append(next.indexed)
+        fun members(snapshot: SongPage, count: Int): List<String?> = snapshot.memberUids
+            ?: (snapshot.entries.map { it.uid } + List((count - snapshot.entries.size).coerceAtLeast(0)) { null })
         return SongPage(
             entries = merged,
             total = resolvedTotal,
@@ -251,6 +255,9 @@ data class SongPage(
             pageSize = next.pageSize,
             rawCount = next.rawCount,
             receivedCount = received,
+            // 聚合快照的成员对应 receivedCount，不能用已去重的展示歌曲覆盖原始证据。
+            memberUids = if (memberUids == null && next.memberUids == null) null
+                else members(this, receivedCount) + members(next, next.rawCount),
         )
     }
 }

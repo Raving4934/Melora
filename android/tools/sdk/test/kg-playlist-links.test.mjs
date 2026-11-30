@@ -114,9 +114,9 @@ test('Redirected legacy zlist fetches its JSON endpoint rather than replaying th
   assert.equal(requests.length, 2)
 })
 
-test('PC fallback keeps chain metadata and caches the normalized song list', async () => {
-  const { api, requests } = await apiWithPage(() => ({ body: 'var dataFromSmarty = [{"hash":"raw-song"}]' }))
-  const metadata = { specialname: 'fixture playlist', count: 1 }
+test('PC fallback caches membership and raw count together with normalized details', async () => {
+  const { api, requests } = await apiWithPage(() => ({ body: 'var dataFromSmarty = [{"hash":"raw-song","audio_id":9},{"fileid":42,"shield":1}]' }))
+  const metadata = { specialname: 'fixture playlist', count: 2 }
   api.cache.set('fixture-pc', metadata)
   let normalizations = 0
   api.getMusicInfos = async rows => {
@@ -128,7 +128,13 @@ test('PC fallback keeps chain metadata and caches the normalized song list', asy
   assert.strictEqual(api.cache.get('fixture-pc'), metadata)
   assert.strictEqual(await api.getListInfoByChain('fixture-pc'), metadata)
   assert.strictEqual(await api.getUserListDetailByPcChain('fixture-pc'), first)
-  assert.equal(first[0].songmid, 'normalized-song')
+  assert.equal(first.list[0].songmid, 'normalized-song')
+  assert.deepEqual(first.memberIds, [9, null])
+  assert.equal(first.rawCount, 2)
+  const fallback = await api.getUserListDetail5('fixture-pc')
+  assert.deepEqual(fallback.memberIds, [9, null])
+  assert.equal(fallback.rawCount, 2)
+  assert.equal(fallback.info.name, 'fixture playlist')
   assert.equal(normalizations, 1)
   assert.equal(requests.length, 1)
 })
@@ -142,6 +148,20 @@ test('Failed PC normalization leaves metadata intact and allows a clean retry', 
   assert.strictEqual(api.cache.get('fixture-retry'), metadata)
   assert.equal(api.cache.has('fixture-retry_pc_list'), false)
   api.getMusicInfos = async () => [{ songmid: 'retried', source: 'kg' }]
-  assert.equal((await api.getUserListDetailByPcChain('fixture-retry'))[0].songmid, 'retried')
+  assert.equal((await api.getUserListDetailByPcChain('fixture-retry')).list[0].songmid, 'retried')
   assert.equal(requests.length, 2)
+})
+
+test('Signed chain fallback forwards membership independently of available details', async () => {
+  const { api } = await apiWithPage()
+  api.getListInfoByChain = async () => ({ count: 4, specialname: 'fixture playlist' })
+  api.getUserListDetailById = async (id, page, limit) => {
+    assert.deepEqual([id, page, limit], ['42', 2, 100])
+    return { list: [{ songmid: '9' }], memberIds: ['9', null, '8', '9'], rawCount: 4 }
+  }
+  const page = await api.getUserListDetail4({ id: '42' }, 'fixture', 2)
+  assert.deepEqual(page.memberIds, ['9', null, '8', '9'])
+  assert.equal(page.rawCount, 4)
+  assert.equal(page.list.length, 1)
+  assert.equal(page.page, 2)
 })

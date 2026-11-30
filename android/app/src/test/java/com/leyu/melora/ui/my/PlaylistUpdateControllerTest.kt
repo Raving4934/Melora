@@ -11,30 +11,87 @@ class PlaylistUpdateControllerTest {
     private val link = PlaylistImportLink.parse("https://music.163.com/#/playlist?id=123")
     private fun song(id: String) = OnlineSong(JSONObject().put("source", "wy").put("songmid", id).put("name", id))
     private val local get() = UserLibrary.UserPlaylist("local", "本地名", listOf(song("a")), link, setOf("wy_a"))
-    private val remote get() = PlaylistImportResult("网易云音乐", "远端名", null, listOf(song("b")), 1, 0, null, link)
+    private val remote get() = PlaylistImportResult("网易云音乐", "远端名", null, listOf(song("b")), 1, 0, true, link)
 
-    @Test fun partialFailureAndFailedRetryCannotLeaveAnOldConfirmablePreview() = runBlocking {
+    @Test fun partialPreviewReplacesThePreviousDiffAndFailedRetryCannotReuseIt() = runBlocking {
         var result = remote
         var fail = false
         var commits = 0
         val controller = PlaylistUpdateController({ local }, { _, _ -> if (fail) error("网络失败") else result }, { commits++; it.updated })
         controller.read()
         assertNotNull(controller.state.value.preview)
-        result = remote.copy(warning = "第2页失败")
+        result = remote.copy(membershipComplete = false, reportedTotal = 2, readWarnings = listOf("第2页失败"))
         controller.read()
-        assertNull(controller.state.value.preview)
-        assertTrue(controller.state.value.error!!.contains("未获取完整"))
-        assertNull(controller.confirm())
+        val partial = checkNotNull(controller.state.value.preview)
+        assertTrue(partial.isPartial)
+        assertTrue(partial.deletionsDeferred)
+        assertTrue(partial.removed.isEmpty())
+        assertEquals(listOf("wy_a", "wy_b"), partial.updated.songs.map { it.uid })
+        assertNull(controller.state.value.error)
         fail = true
         controller.read()
         assertNull(controller.state.value.preview)
         assertTrue(controller.state.value.error!!.contains("网络失败"))
+        assertNull(controller.confirm())
         assertFalse(controller.state.value.busy)
         assertEquals(0, commits)
         fail = false; result = remote
         controller.read()
         assertNotNull(controller.state.value.preview)
         assertNull(controller.state.value.error)
+    }
+
+    @Test fun partialReadCanConfirmKnownAdditionsAndRefreshedDetailsWithoutRemovingOldSongs() = runBlocking {
+        val refreshed = OnlineSong(JSONObject(song("a").raw.toString()).put("name", "已更新的信息"))
+        val partial = remote.copy(songs = listOf(refreshed, song("b")), memberUids = listOf("wy_a", "wy_b"),
+            membershipComplete = false, reportedTotal = 3, readWarnings = listOf("后续分页失败"))
+        var commits = 0
+        val controller = PlaylistUpdateController({ local }, { _, _ -> partial }, { commits++; it.updated })
+        controller.read()
+        val preview = checkNotNull(controller.state.value.preview)
+        assertTrue(preview.isPartial)
+        assertTrue(preview.deletionsDeferred)
+        assertEquals(listOf("wy_b"), preview.added.map { it.uid })
+        assertTrue(preview.removed.isEmpty())
+        assertEquals(0, commits)
+
+        val saved = checkNotNull(controller.confirm())
+        assertEquals(listOf("wy_a", "wy_b"), saved.songs.map { it.uid })
+        assertEquals("已更新的信息", saved.songs.first().name)
+        assertEquals(1, commits)
+    }
+
+    @Test fun completeMembershipWithMissingDetailsPreservesKnownSongsAndAllowsConfirmedRemovals() = runBlocking {
+        val before = local.copy(songs = listOf(song("a"), song("removed")), lastSyncedUids = setOf("wy_a", "wy_removed"))
+        val missingDetails = remote.copy(memberUids = listOf("wy_a", "wy_b"), reportedTotal = 2, unavailableCount = 1)
+        var commits = 0
+        val controller = PlaylistUpdateController({ before }, { _, _ -> missingDetails }, { commits++; it.updated })
+        controller.read()
+        val preview = checkNotNull(controller.state.value.preview)
+        assertTrue(preview.isPartial)
+        assertFalse(preview.deletionsDeferred)
+        assertEquals(listOf("wy_removed"), preview.removed.map { it.uid })
+        assertEquals(listOf("wy_a", "wy_b"), preview.updated.songs.map { it.uid })
+        assertEquals("a", preview.updated.songs.first().name)
+        assertNotNull(controller.confirm())
+        assertEquals(1, commits)
+    }
+
+    @Test fun partialNoOpAndAllMissingDetailsCannotReportASave() = runBlocking {
+        for (complete in listOf(false, true)) {
+            var commits = 0
+            val missingDetails = remote.copy(songs = emptyList(), memberUids = listOf("wy_a"),
+                membershipComplete = complete, reportedTotal = if (complete) 1 else 2, unavailableCount = 1)
+            val controller = PlaylistUpdateController({ local }, { _, _ -> missingDetails }, { commits++; it.updated })
+            controller.read()
+            val preview = checkNotNull(controller.state.value.preview)
+            assertTrue(preview.isPartial)
+            assertEquals(!complete, preview.deletionsDeferred)
+            assertFalse(preview.hasChanges)
+            assertNull(controller.confirm())
+            assertEquals(0, commits)
+            assertNotNull(controller.state.value.preview)
+        }
     }
 
     @Test fun cancellationEvenFromNonCooperativeReaderNeverPublishesPreviewOrError() = runBlocking {
@@ -124,7 +181,7 @@ class PlaylistUpdateControllerTest {
 
     @Test fun unchangedReadCannotBeConfirmedOrWritten() = runBlocking {
         var commits = 0
-        val controller = PlaylistUpdateController({ local }, { _, _ -> remote.copy(songs = local.songs) }, { commits++; it.updated })
+        val controller = PlaylistUpdateController({ local }, { _, _ -> remote.copy(songs = local.songs, memberUids = local.songs.map { it.uid }) }, { commits++; it.updated })
         controller.read()
         assertFalse(controller.state.value.preview!!.hasChanges)
         assertNull(controller.confirm())

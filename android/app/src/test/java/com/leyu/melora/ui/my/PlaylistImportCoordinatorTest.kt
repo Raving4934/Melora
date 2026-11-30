@@ -12,7 +12,7 @@ class PlaylistImportCoordinatorTest {
     private val alias = PlaylistImportLink.parse("https://music.163.com/playlist/123?new=2")
     private fun song(id: String) = OnlineSong(JSONObject().put("source", "wy").put("songmid", id).put("name", id))
     private val original = UserLibrary.UserPlaylist("first", "本地名称", listOf(song("a")), source, setOf("wy_a"))
-    private val loaded = PlaylistImportResult("网易云音乐", "远端名称", null, listOf(song("b")), 1, 0, null, alias)
+    private val loaded = PlaylistImportResult("网易云音乐", "远端名称", null, listOf(song("b")), 1, 0, true, alias)
 
     @Test fun kugouAmbiguousOrDifferentlyCasedQueriesNeverOfferTheWrongUpdateTarget() {
         val specialSource = PlaylistImportLink.parse("https://www.kugou.com/yy/special/single/123.html")
@@ -72,6 +72,18 @@ class PlaylistImportCoordinatorTest {
         val cancelled = PlaylistImportCoordinator({ emptyList() }) { _, _, _ -> saves++; original }
         val job = kotlinx.coroutines.Job().apply { cancel() }
         assertThrows(kotlinx.coroutines.CancellationException::class.java) { runBlocking(job) { cancelled.save("name", loaded) } }
+        assertEquals(0, saves)
+    }
+
+    @Test fun knownMembersWithoutDetailsCanSelectAnExistingPlaylistButCannotCreateAnEmptyCopy() {
+        var saves = 0
+        val coordinator = PlaylistImportCoordinator({ listOf(original) }) { _, _, _ -> saves++; original }
+        val withoutDetails = loaded.copy(songs = emptyList(), memberUids = listOf("wy_a"), unavailableCount = 1)
+        assertEquals(original, coordinator.choices(withoutDetails, null).target)
+        assertSame(original, coordinator.updateTarget(withoutDetails, original.id))
+        for (copy in listOf(false, true)) {
+            assertThrows(IllegalArgumentException::class.java) { runBlocking { coordinator.save("不能创建", withoutDetails, copy) } }
+        }
         assertEquals(0, saves)
     }
 

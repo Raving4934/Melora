@@ -97,6 +97,7 @@ export default {
       const total = Number(body.data.totalCount) || 0
       return {
         list: filterMusicInfoListV5(rawList),
+        memberIds: rawList.map(item => item?.songId ?? null),
         rawCount: rawList.length,
         page,
         limit,

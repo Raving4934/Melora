@@ -177,6 +177,17 @@ object OnlineRepository {
                 .mapNotNull { index -> OnlineSong.from(array.optJSONObject(index)) }
                 .musicOnly()
         }.orEmpty()
+        val memberIds = data.optJSONArray("memberIds")
+        val source = data.optString("source").takeIf { it.isNotBlank() && it != "null" }
+        val memberUids = when {
+            !data.has("memberIds") -> null
+            memberIds == null -> listOf(null)
+            else -> List(memberIds.length()) { index ->
+                (memberIds.opt(index) as? String)
+                    ?.takeIf { it.isNotBlank() && it != "null" && source != null }
+                    ?.let { "${source}_$it" }
+            }
+        }
         return SongPage(
             entries = list,
             total = data.optInt("total"),
@@ -184,8 +195,9 @@ object OnlineRepository {
             allPage = data.optInt("allPage"),
             playlistName = data.optString("playlistName").takeIf { it.isNotBlank() && it != "null" },
             playlistCover = data.optString("playlistCover").takeIf { it.isNotBlank() && it != "null" },
-            pageSize = data.optInt("limit", 30).coerceAtLeast(1),
-            rawCount = data.optInt("rawCount", data.optJSONArray("list")?.length() ?: 0).coerceAtLeast(list.size),
+            pageSize = data.optInt("limit", 30),
+            rawCount = data.optInt("rawCount", data.optJSONArray("list")?.length() ?: 0),
+            memberUids = memberUids,
         )
     }
 

@@ -39,14 +39,15 @@ class PlaylistImporterTest {
         assertNull(result.warning)
     }
 
-    @Test fun deduplicatesByIdentityNotTitleAndDoesNotMergePlatforms() = runBlocking {
+    @Test fun deduplicatesByIdentityNotTitleAndDoesNotTrustMixedPlatformsForDeletion() = runBlocking {
         val first = song(1)
         val result = PlaylistImporter.read(link) {
             SongPage(listOf(first, song(2), first, song(1, "tx")), 4, 1, 1)
         }
         assertEquals(listOf("wy_1", "wy_2", "tx_1"), result.songs.map { it.uid })
         assertEquals(1, result.duplicates)
-        assertNull(result.warning)
+        assertFalse(result.membershipComplete)
+        assertTrue(result.warning.orEmpty().contains("身份不一致"))
     }
 
     @Test fun repeatedPagesStopWithoutPretendingToBeComplete() = runBlocking {
@@ -85,6 +86,8 @@ class PlaylistImporterTest {
     @Test fun filteredRecordsAreClearlyReported() = runBlocking {
         val result = PlaylistImporter.read(link) { page(1..3, 5, all = 1).copy(rawCount = 5) }
         assertEquals(3, result.songs.size)
+        assertFalse(result.membershipComplete)
+        assertEquals(2, result.unavailableCount)
         assertTrue(result.warning.orEmpty().contains("2 条歌曲信息不可用"))
     }
 
@@ -118,6 +121,107 @@ class PlaylistImporterTest {
         assertEquals(listOf("1", "2", "3", "7", "8", "9"), result.songs.map { it.songmid })
         assertTrue(result.warning.orEmpty().contains("3 条歌曲信息不可用"))
         assertFalse(result.warning.orEmpty().contains("重复页面"))
+    }
+
+    @Test fun completeMemberIdsPermitMissingDetailsWithoutLosingTheSourceOrder() = runBlocking {
+        val result = PlaylistImporter.read(link) {
+            page(1..1, 3, all = 1).copy(memberUids = listOf("wy_2", "wy_1", "wy_3"), rawCount = 3)
+        }
+        assertTrue(result.membershipComplete)
+        assertEquals(listOf("wy_2", "wy_1", "wy_3"), result.memberUids)
+        assertEquals(listOf("wy_1"), result.songs.map { it.uid })
+        assertEquals(2, result.unavailableCount)
+        assertTrue(result.readWarnings.isEmpty())
+        assertTrue(result.warning.orEmpty().contains("2 条歌曲信息不可用"))
+    }
+
+    @Test fun knownMembersSurviveAnEntirelyUnavailablePageAndALaterReadFailure() = runBlocking {
+        val result = PlaylistImporter.read(link) { n ->
+            if (n == 2) error("offline")
+            page(IntRange.EMPTY, 4, all = 2, limit = 2)
+                .copy(rawCount = 2, memberUids = listOf("wy_1", "wy_2"))
+        }
+        assertFalse(result.membershipComplete)
+        assertTrue(result.songs.isEmpty())
+        assertEquals(listOf("wy_1", "wy_2"), result.memberUids)
+        assertEquals(2, result.unavailableCount)
+        assertTrue(result.readWarnings.single().contains("第 2 页"))
+    }
+
+    @Test fun completeIdentityOnlyPagesAreReadToCompletionWithoutInventingPlayableRows() = runBlocking {
+        val calls = mutableListOf<Int>()
+        val result = PlaylistImporter.read(link) { n ->
+            calls += n
+            page(IntRange.EMPTY, 4, n, 2, 2)
+                .copy(rawCount = 2, memberUids = listOf("wy_${n * 2 - 1}", "wy_${n * 2}"))
+        }
+        assertEquals(listOf(1, 2), calls)
+        assertTrue(result.membershipComplete)
+        assertTrue(result.songs.isEmpty())
+        assertEquals(listOf("wy_1", "wy_2", "wy_3", "wy_4"), result.memberUids)
+        assertEquals(4, result.unavailableCount)
+    }
+
+    @Test fun unknownOrMissingMemberSlotsAndContradictoryDetailsCannotProveCompleteness() = runBlocking {
+        val variants = listOf(
+            listOf("wy_1", null),
+            listOf("wy_1"),
+            listOf("wy_1", "wy_2", "wy_3"),
+            listOf("wy_2", "wy_3"),
+            listOf("wy_1", ""),
+        )
+        for (members in variants) {
+            val result = PlaylistImporter.read(link) {
+                page(1..1, 2, all = 1).copy(rawCount = 2, memberUids = members)
+            }
+            assertFalse("members=$members", result.membershipComplete)
+            assertTrue(result.readWarnings.isNotEmpty())
+            assertTrue("Readable songs remain known even when the member declaration contradicts them", "wy_1" in result.memberUids)
+            assertFalse("Blank identities must not enter the baseline", "" in result.memberUids)
+        }
+    }
+
+    @Test fun duplicateMembersReuseTheirKnownDetailsAndAreNotMisreportedAsUnavailable() = runBlocking {
+        val result = PlaylistImporter.read(link) {
+            page(1..2, 3, all = 1).copy(rawCount = 3, memberUids = listOf("wy_1", "wy_1", "wy_2"))
+        }
+        assertTrue(result.membershipComplete)
+        assertEquals(1, result.duplicates)
+        assertEquals(0, result.unavailableCount)
+        assertEquals(listOf("wy_1", "wy_2"), result.memberUids)
+        assertNull(result.warning)
+    }
+
+    @Test fun overlappingIdentityOnlyPagesStillDeferDeletionAndStopRepeatedPages() = runBlocking {
+        var calls = 0
+        val result = PlaylistImporter.read(link) { n ->
+            calls++
+            page(IntRange.EMPTY, 6, n, 3, 2).copy(rawCount = 2, memberUids = listOf("wy_1", "wy_2"))
+        }
+        assertEquals(2, calls)
+        assertFalse(result.membershipComplete)
+        assertTrue(result.songs.isEmpty())
+        assertTrue(result.readWarnings.any { "重复页面" in it })
+    }
+
+    @Test fun memberLimitAlsoAppliesWhenNoDetailsAreAvailable() = runBlocking {
+        val ids = (1..PlaylistImporter.MAX_SONGS + 1).map { "wy_$it" }
+        val result = PlaylistImporter.read(link) {
+            page(IntRange.EMPTY, ids.size, all = 1).copy(rawCount = ids.size, memberUids = ids)
+        }
+        assertFalse(result.membershipComplete)
+        assertEquals(PlaylistImporter.MAX_SONGS, result.memberUids.size)
+        assertTrue(result.songs.isEmpty())
+        assertTrue(result.readWarnings.any { "最多读取" in it })
+    }
+
+    @Test fun onlyUnknownMembersWithoutAnyReadableSongCannotBecomeAnUpdateSnapshot() = runBlocking {
+        val error = runCatching {
+            PlaylistImporter.read(link) {
+                page(IntRange.EMPTY, 2, all = 1).copy(rawCount = 2, memberUids = listOf(null, null))
+            }
+        }.exceptionOrNull()
+        assertTrue(error is IllegalStateException)
     }
 
 }

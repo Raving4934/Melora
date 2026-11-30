@@ -9,6 +9,31 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SongPageTest {
+    @Test fun appendedSnapshotsKeepRawMemberOrderDuplicatesAndUnknownSlotsAcrossCacheBranches() {
+        val first = page(1, 1..1, total = 6, all = 2, raw = 3, size = 3)
+            .copy(memberUids = listOf("kg_1", null, "kg_1"))
+        val next = page(2, 2..2, total = 6, all = 2, raw = 3, size = 3)
+            .copy(memberUids = listOf("kg_2", "kg_2", null))
+        val merged = first.append(next, 2)
+        assertEquals(listOf("kg_1", null, "kg_1", "kg_2", "kg_2", null), merged.memberUids)
+        assertEquals(6, merged.receivedCount)
+        assertEquals(3, merged.rawCount)
+        assertEquals(listOf("kg_1", "kg_2"), merged.list.map { it.uid })
+        assertEquals(listOf("kg_1", null, "kg_1"), first.memberUids)
+        val branch = first.append(next.copy(memberUids = listOf("kg_3", null, null)), 2)
+        assertEquals(listOf("kg_1", null, "kg_1", "kg_3", null, null), branch.memberUids)
+        assertEquals(merged.memberUids, merged.copy(playlistCover = "cover").memberUids)
+    }
+
+    @Test fun appendingPageWithoutMemberEvidenceKeepsItsRawDeficitVisible() {
+        val first = page(1, 1..1, total = 3, all = 2, raw = 2, size = 2)
+        val next = page(2, 3..3, total = 3, all = 2, size = 2).copy(memberUids = listOf("kg_3"))
+        val merged = first.append(next, 2)
+        assertEquals(listOf("kg_1", null, "kg_3"), merged.memberUids)
+        assertEquals(3, merged.receivedCount)
+        assertNull(first.memberUids)
+    }
+
     @Test fun firstPageKeepsFirstVersionPerSourceAndCountsEveryReceivedRecord() {
         fun song(source: String, title: String) = OnlineSong(
             JSONObject().put("source", source).put("songmid", "395119045").put("name", title),

@@ -37,10 +37,12 @@ class PlaylistImportSheetTest {
     private val saves = AtomicInteger()
     private val reads = AtomicInteger()
     private val dismissed = AtomicBoolean()
-    private fun result(warning: String? = null) = PlaylistImportResult(
+    private fun result(membershipComplete: Boolean = true) = PlaylistImportResult(
         "网易云音乐", "我的测试歌单", null,
         listOf(OnlineSong(JSONObject().put("source", "wy").put("songmid", "fixture").put("name", "测试单曲"))),
-        1, 0, warning, com.leyu.melora.playback.sdk.PlaylistImportLink.parse("https://music.163.com/#/playlist?id=123"),
+        if (membershipComplete) 1 else 2, 0, membershipComplete,
+        com.leyu.melora.playback.sdk.PlaylistImportLink.parse("https://music.163.com/#/playlist?id=123"),
+        readWarnings = if (membershipComplete) emptyList() else listOf("第 2 页读取失败，尚未获取完整歌单。"),
     )
     private fun show(
         read: suspend (Context, String, (PlaylistImportProgress) -> Unit) -> PlaylistImportResult = { _, _, _ -> result() },
@@ -139,14 +141,33 @@ class PlaylistImportSheetTest {
     }
 
     @Test fun partialResultRequiresExplicitPartialImportAndCanBeReread() {
-        show(read = { _, _, _ -> result("第 2 页读取失败，尚未获取完整歌单。") })
+        show(read = { _, _, _ -> result(membershipComplete = false).copy(readWarnings = emptyList()) })
         compose.waitUntil(5_000) { compose.onAllNodesWithText("仅导入已获取的 1 首").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("原歌单尚未读全，将仅保存已获取的歌曲。").performScrollTo().assertIsDisplayed()
         assertEquals(0, saves.get())
-        compose.onNodeWithContentDescription("重新读取").performClick()
+        compose.onNodeWithContentDescription("重新读取").performScrollTo().performClick()
         compose.waitUntil(5_000) { reads.get() == 2 }
         assertEquals(0, saves.get())
         compose.onNodeWithTag("playlist-import-submit").performClick()
         compose.waitUntil(5_000) { saves.get() == 1 }
+    }
+
+    @Test fun knownMembersWithoutSongDetailsCannotCreateAnEmptyPlaylistAndCanBeReread() {
+        show(read = { _, _, _ ->
+            if (reads.get() == 1) result().copy(songs = emptyList(), unavailableCount = 1) else result()
+        })
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("playlist-import-empty").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("playlist-import-empty").performScrollTo()
+            .assertTextContains("不能创建新歌单")
+        compose.onNodeWithTag("playlist-import-submit").assertTextContains("暂无可导入歌曲").assertIsNotEnabled().performClick()
+        compose.runOnIdle { assertEquals(0, saves.get()) }
+
+        compose.onNodeWithContentDescription("重新读取").performScrollTo().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("导入 1 首").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("playlist-import-empty").assertDoesNotExist()
+        compose.onNodeWithTag("playlist-import-submit").assertIsEnabled().performClick()
+        compose.waitUntil(5_000) { saves.get() == 1 }
+        assertEquals(2, reads.get())
     }
 
     @Test fun replacingShareTextClearsThePreviousPreviewAndReadsTheNewLink() {

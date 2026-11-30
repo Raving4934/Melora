@@ -8,6 +8,37 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OnlineContentBoundaryTest {
+    @Test fun playlistMemberWireIdsKeepOrderDuplicatesAndUnknownSlotsIndependentlyOfSongDetails() {
+        val parse = OnlineRepository::class.java.getDeclaredMethod("songPage", JSONObject::class.java)
+            .apply { isAccessible = true }
+        val response = JSONObject().put("source", "kg")
+            .put("list", JSONArray().put(song("known").raw.put("source", "kg")))
+            .put("memberIds", JSONArray().put("known").put(JSONObject.NULL).put("known").put("missing-details"))
+            .put("rawCount", 4).put("total", 4).put("allPage", 1).put("limit", 300)
+        val result = parse.invoke(OnlineRepository, response) as SongPage
+        assertEquals(listOf("kg_known", null, "kg_known", "kg_missing-details"), result.memberUids)
+        assertEquals(listOf("kg_known"), result.entries.map { it.uid })
+        assertEquals(4, result.rawCount)
+    }
+
+    @Test fun malformedMemberWireValuesNeverBecomeInventedIdentityStringsAndCountsStayUnclamped() {
+        val parse = OnlineRepository::class.java.getDeclaredMethod("songPage", JSONObject::class.java)
+            .apply { isAccessible = true }
+        val response = JSONObject().put("source", "kw")
+            .put("list", JSONArray().put(song("known").raw))
+            .put("memberIds", JSONArray().put(42).put("").put("null").put(JSONObject()).put(false))
+            .put("rawCount", 0).put("limit", 0)
+        val result = parse.invoke(OnlineRepository, response) as SongPage
+        assertEquals(listOf(null, null, null, null, null), result.memberUids)
+        assertEquals(0, result.rawCount)
+        assertEquals(0, result.pageSize)
+        assertEquals(1, result.entries.size)
+        response.remove("memberIds")
+        assertEquals(null, (parse.invoke(OnlineRepository, response) as SongPage).memberUids)
+        response.put("memberIds", "not-an-array")
+        assertEquals(listOf(null), (parse.invoke(OnlineRepository, response) as SongPage).memberUids)
+    }
+
     @Test
     fun lyricMappingPreservesEveryLyricsFieldAndSource() {
         val lyric = OnlineLyric.from(

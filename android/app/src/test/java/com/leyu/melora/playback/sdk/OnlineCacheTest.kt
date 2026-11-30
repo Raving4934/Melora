@@ -101,6 +101,7 @@ class OnlineCacheTest {
             page = 2,
             allPage = 2,
             snapshotHasMore = false,
+            memberUids = listOf("kw_song", "kw_missing-details", null),
         )
         val bookSnapshot = KwBookApi.BookChapters(
             items = listOf(song),
@@ -121,6 +122,7 @@ class OnlineCacheTest {
 
         assertEquals(2, restoredSongs.page)
         assertFalse(restoredSongs.hasMore())
+        assertEquals(songSnapshot.memberUids, restoredSongs.memberUids)
         assertEquals(2, restoredBook.page)
         assertEquals(1, restoredBook.total)
         assertFalse(restoredBook.hasMore)

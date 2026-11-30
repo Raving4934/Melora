@@ -63,6 +63,10 @@ const decodeEscapes = (text) => typeof text === 'string'
 
 const normalizeSongs = (list, source) => (Array.isArray(list) ? list : []).map((raw) => normalizeSong(raw, source))
 
+const normalizeMemberId = value => typeof value === 'string'
+  ? value.trim() ? value : null
+  : typeof value === 'number' && Number.isFinite(value) ? String(value) : null
+
 const normalizeSong = (raw, source) => {
   const out = {}
   for (const key in raw) {
@@ -205,14 +209,19 @@ async function dispatch(action, source, params = {}) {
     case 'playlistSongs': {
       const result = await platform.songList.getListDetail(params.id, params.page || 1)
       const rawList = Array.isArray(result.list) ? result.list : []
+      const list = normalizeSongs(rawList, source)
       return {
         kind: 'songs',
         source,
-        list: normalizeSongs(rawList, source),
+        list,
+        // 成员清单独立于可用详情；未知身份保持 null，不能用详情缺失推断歌曲已被移除。
+        memberIds: Array.isArray(result.memberIds)
+          ? result.memberIds.map(normalizeMemberId)
+          : rawList.map(song => normalizeMemberId(song?.songmid)).filter(id => id !== null),
         total: result.total ?? 0,
         allPage: result.allPage ?? 0,
         limit: result.limit ?? 30,
-        page: params.page || 1,
+        page: result.page ?? (params.page || 1),
         playlistName: result.info?.name ?? null,
         playlistCover: result.info?.img ?? null,
         rawCount: Number.isInteger(result.rawCount) && result.rawCount >= 0 ? result.rawCount : rawList.length,
