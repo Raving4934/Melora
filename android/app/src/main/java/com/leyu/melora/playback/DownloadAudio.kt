@@ -20,7 +20,6 @@ import java.io.ByteArrayInputStream
 import java.io.BufferedInputStream
 import java.io.DataInputStream
 import java.io.EOFException
-import androidx.media3.extractor.FlacStreamMetadata
 import com.leyu.melora.playback.local.LocalMediaIoCoordinator
 import com.leyu.melora.playback.local.LocalTagReader
 import com.leyu.melora.playback.sdk.OnlineSong
@@ -442,21 +441,7 @@ internal fun inspectDownloadAudio(context: Context, uri: Uri): DownloadAudio? = 
     DownloadAudio(spec, duration, tag, flac?.flacPcmChecksum)
 }
 
-/** 从真实STREAMINFO读位深/采样率，兼容无法回传位深的旧系统，不从文件名或请求推断。 */
-@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-internal fun flacDownloadAudio(header: ByteArray): DownloadAudio? {
-    if (header.size < 42 || !hasFlacSignature(header) ||
-        header[4].toInt() and 0x7f != 0 || header[5] != 0.toByte() ||
-        header[6] != 0.toByte() || header[7] != 34.toByte()
-    ) return null
-    val metadata = FlacStreamMetadata(header, 8)
-    if (metadata.sampleRate <= 0 || metadata.bitsPerSample !in 4..32) return null
-    val checksum = header.copyOfRange(26, 42)
-        .takeIf { bytes -> bytes.any { it != 0.toByte() } }?.toHexString()
-    return DownloadAudio(
-        AudioSpecification("audio/flac", metadata.sampleRate, -1, metadata.bitsPerSample, metadata.channels),
-        metadata.totalSamples * 1000 / metadata.sampleRate,
-        null,
-        checksum,
-    )
+/** 从真实 STREAMINFO 读位深/采样率，不从文件名或请求推断。 */
+internal fun flacDownloadAudio(header: ByteArray): DownloadAudio? = parseFlacAudioMetadata(header)?.let {
+    DownloadAudio(it.spec, it.durationMs, null, it.pcmChecksum)
 }
