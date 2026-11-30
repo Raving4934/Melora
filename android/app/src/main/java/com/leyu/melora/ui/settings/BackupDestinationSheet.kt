@@ -76,8 +76,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
-internal class NetworkBackupListing(val config: WebDavConfig, val entries: List<BackupFileId>) {
-    var selected: BackupFileId? = null
+private class NetworkBackupListing(val config: WebDavConfig, val entries: List<BackupFileId>) {
     private val origins = mutableStateMapOf<String, BackupOrigin?>()
     private val readSlots = Semaphore(3)
 
@@ -91,7 +90,7 @@ internal class NetworkBackupListing(val config: WebDavConfig, val entries: List<
     }
 }
 
-internal fun BackupFileId.timestamp() =
+private fun BackupFileId.timestamp() =
     DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM).format(Date(createdAt))
 
 private val backupSheetAccent: Color
@@ -108,7 +107,8 @@ internal fun BackupDestinationSheet(
     networkReady: Boolean,
     onDismiss: () -> Unit,
     networkRestoreConfig: WebDavConfig? = null,
-    onSelectNetworkBackup: (NetworkBackupListing) -> Unit = {},
+    recordsSyncEnabled: Boolean = false,
+    onSelectNetworkBackup: (WebDavConfig, BackupFileId) -> Unit = { _, _ -> },
     onChoose: (BackupDestination) -> Unit,
 ) {
     val sheetState = rememberMeloraBottomSheetState(skipPartiallyExpanded = true)
@@ -208,10 +208,7 @@ internal fun BackupDestinationSheet(
             )
             when {
                 listing != null && listing.entries.isNotEmpty() -> NetworkBackupOptions(listing, canChoose) { entry ->
-                    closeThen {
-                        listing.selected = entry
-                        chooseNetworkBackup(listing)
-                    }
+                    closeThen { chooseNetworkBackup(listing.config, entry) }
                 }
                 result != null -> NetworkRestoreNotice(
                     message = result.fold(
@@ -224,6 +221,9 @@ internal fun BackupDestinationSheet(
                     onClose = { closeThen(onDismiss) },
                 )
                 else -> DestinationOptions(restore, networkReady, canChoose, reading, showProgress, ::select)
+            }
+            if (restore && recordsSyncEnabled) {
+                Text("恢复后的记录变更也会同步到其他设备。", color = SettingsTextSub, fontSize = 12.sp)
             }
         }
     }

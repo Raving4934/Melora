@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
-import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.border
@@ -46,7 +45,6 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -70,7 +68,6 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -82,7 +79,6 @@ import com.leyu.melora.playback.WebDavBackup
 import com.leyu.melora.playback.WebDavConfig
 import com.leyu.melora.playback.WebDavConfigStore
 import com.leyu.melora.playback.WebDavSync
-import com.leyu.melora.ui.common.MeloraAlertDialog
 import com.leyu.melora.ui.common.MeloraBottomSheet
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
 import com.leyu.melora.ui.common.rememberSheetDismiss
@@ -162,8 +158,6 @@ internal fun SyncSettingsSubPage(onBack: () -> Unit) {
     var ignoreMode by rememberSaveable { mutableStateOf<BackupIgnoreMode?>(null) }
     var pendingDirectoryTarget by rememberSaveable { mutableStateOf<BackupDestination?>(null) }
     var pendingAutomatic by rememberSaveable { mutableStateOf(false) }
-    var localRestore by rememberSaveable { mutableStateOf<Uri?>(null) }
-    var remoteRestore by remember { mutableStateOf<NetworkBackupListing?>(null) }
 
     fun runAction(message: String, area: FeedbackArea = FeedbackArea.BACKUPS, action: suspend () -> String) {
         if (area in busyAreas) return
@@ -211,7 +205,9 @@ internal fun SyncSettingsSubPage(onBack: () -> Unit) {
     }
     val restorePicker = rememberLauncherForActivityResult(remember(preferences.directory) {
         OpenBackupDocument(preferences.directory)
-    }) { uri -> localRestore = uri }
+    }) { uri ->
+        if (uri != null) runAction("正在恢复备份…") { BackupManager.import(context, uri).getOrThrow() }
+    }
     val recoveryPicker = rememberLauncherForActivityResult(remember { CreateBackupRecoveryDocument() }) { uri ->
         if (uri != null) runAction("正在导出副本…") { BackupManager.saveExportRecovery(context, uri).getOrThrow() }
     }
@@ -393,66 +389,16 @@ internal fun SyncSettingsSubPage(onBack: () -> Unit) {
             networkReady = saved != null,
             onDismiss = { menu = null },
             networkRestoreConfig = saved.takeIf { restoring },
-            onSelectNetworkBackup = {
-                remoteRestore = it
+            recordsSyncEnabled = syncEnabled,
+            onSelectNetworkBackup = { config, entry ->
                 menu = null
+                runAction("正在恢复备份…") { WebDavBackup.restore(context, config, entry) }
             },
         ) { target ->
             menu = null
             if (restoring) openSystemPicker { restorePicker.launch(arrayOf("*/*")) }
             else selectTarget(target, automatic = false)
         }
-    }
-    val listing = remoteRestore
-    val entry = listing?.selected
-    if (localRestore != null || entry != null) {
-        val uri = localRestore
-        var localName by remember(uri) { mutableStateOf<String?>(null) }
-        LaunchedEffect(uri) {
-            if (uri != null) localName = withContext(Dispatchers.IO) {
-                runCatchingCancellable {
-                    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-                        if (it.moveToFirst()) it.getString(0) else null
-                    }
-                }.getOrNull()
-            }
-        }
-        LaunchedEffect(listing, entry) {
-            if (entry != null) requireNotNull(listing).loadOrigin(entry)
-        }
-        val name = localName ?: uri?.lastPathSegment?.substringAfterLast('/')
-        fun cancel() {
-            remoteRestore = null
-            localRestore = null
-        }
-        MeloraAlertDialog(onDismissRequest = ::cancel, containerColor = SettingsCardBg,
-            title = { Text("恢复这份备份？", color = SettingsTextMain) },
-            text = {
-                Column {
-                    if (entry != null) {
-                        Text(entry.timestamp(), color = SettingsTextSub)
-                        Text(
-                            requireNotNull(listing).deviceLabel(entry),
-                            modifier = Modifier.padding(bottom = 12.dp),
-                            color = SettingsTextSub,
-                            maxLines = 1,
-                            overflow = TextOverflow.MiddleEllipsis,
-                        )
-                    }
-                    Text(listOfNotNull(name, "备份所含的设置、用户库与播放断点将恢复到本机，音源脚本将合并。",
-                        if (syncEnabled) "已开启多设备同步，记录变更也会同步到其他设备。" else null)
-                        .joinToString("\n\n"), color = SettingsTextSub)
-                }
-            },
-            confirmButton = { TextButton(onClick = {
-                cancel()
-                runAction("正在恢复备份…") {
-                    if (entry != null) WebDavBackup.restore(context, requireNotNull(listing).config, entry)
-                    else BackupManager.import(context, requireNotNull(uri)).getOrThrow()
-                }
-            }) { Text("恢复", color = SettingsBrandBlue) } },
-            dismissButton = { TextButton(onClick = ::cancel) { Text("取消", color = SettingsTextSub) } },
-        )
     }
 }
 

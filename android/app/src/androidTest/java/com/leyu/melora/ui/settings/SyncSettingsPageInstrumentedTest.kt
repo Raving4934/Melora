@@ -1,11 +1,16 @@
 package com.leyu.melora.ui.settings
 
+import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
+import android.net.Uri
 import android.view.View
 import android.view.autofill.AutofillManager
 import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
@@ -25,6 +30,7 @@ import com.leyu.melora.playback.WebDavConfig
 import com.leyu.melora.playback.WebDavConfigStore
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -51,14 +57,17 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.core.app.ActivityOptionsCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.theme.MeloraTheme
+import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.nio.file.Files
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -256,6 +265,38 @@ class SyncSettingsPageInstrumentedTest {
         assertEquals(setOf(BackupSection.RECENT_PLAYS), BackupSchedule.settings.value.restoreIgnored)
         entry("备份时跳过").assertIsDisplayed()
         entry("恢复时跳过", ignoredCount = 1).assertIsDisplayed()
+    }
+
+    @Test
+    fun choosingALocalBackupStartsRestoreWithTheSavedSkipRules() = withSettingsFixture { fixture ->
+        runBlocking {
+            BackupSchedule.setIgnoredSections(fixture, forRestore = true, ignored = setOf(BackupSection.SEARCH_HISTORY))
+        }
+        val backup = File(fixture.noBackupFilesDir, "melora-backup.json").apply {
+            writeText("""{"library":{"searchHistory":["测试"]}}""")
+        }
+        var pendingPickerRequest: Int? = null
+        val picker = object : ActivityResultRegistry(), ActivityResultRegistryOwner {
+            override val activityResultRegistry: ActivityResultRegistry get() = this
+            override fun <I, O> onLaunch(
+                requestCode: Int, contract: ActivityResultContract<I, O>, input: I, options: ActivityOptionsCompat?,
+            ) {
+                pendingPickerRequest = requestCode
+            }
+        }
+        openPage(fixture, picker)
+        val page = compose.onNode(hasScrollAction())
+        page.performScrollToNode(hasText("恢复"))
+        compose.onNodeWithText("恢复").performClick()
+        compose.onNodeWithText("本地恢复").performClick()
+        compose.waitUntil(5_000) { compose.runOnIdle { pendingPickerRequest != null } }
+        compose.runOnIdle {
+            val result = Intent().setData(Uri.fromFile(backup))
+            check(picker.dispatchResult(checkNotNull(pendingPickerRequest), Activity.RESULT_OK, result))
+        }
+        val notice = "这份备份中的内容均已跳过，未恢复数据。"
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText(notice)).fetchSemanticsNodes().isNotEmpty() }
+        compose.onAllNodes(isDialog()).assertCountEquals(0)
     }
 
     @Test
