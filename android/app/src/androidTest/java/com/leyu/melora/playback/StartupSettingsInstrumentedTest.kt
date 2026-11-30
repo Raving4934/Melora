@@ -13,7 +13,11 @@ import com.leyu.melora.startup.StartupPage
 import com.leyu.melora.startup.resolveStartupTab
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -32,6 +36,8 @@ class StartupSettingsInstrumentedTest {
     @get:Rule val isolatedSettings: TestRule = IsolatedSettingsRule()
 
     private val initializedField = MeloraSettings.javaClass.getDeclaredField("initialized").apply { isAccessible = true }
+    // 只在日志 IO 完成后模拟新进程的开关初态；这些测试不实际终止应用进程。
+    private val diagnosticEnabledField = StartupLogger.javaClass.getDeclaredField("enabled").apply { isAccessible = true }
     private val context = StartupContext(InstrumentationRegistry.getInstrumentation().targetContext)
 
     @After
@@ -282,18 +288,115 @@ class StartupSettingsInstrumentedTest {
         assertFalse(BackupSettings.collect().has("diagnosticLog"))
     }
 
+    @Test
+    fun initialDisabledStateRemovesLogsLeftBeforePreviousCleanup() = withDiagnosticLogOff {
+        MeloraSettings.updateDiagnosticLog(context, true)
+        StartupLogger.step(context, "上次启动残留")
+        StartupLogger.recordCrash(context, "上次崩溃残留")
+        awaitDiagnosticFlushes()
+        assertEquals(1, countDiagnosticFiles(StartupLogger.STARTUP_FILE))
+        assertEquals(1, countDiagnosticFiles(StartupLogger.CRASH_FILE))
+
+        // 构造“关闭已落盘，但清理尚未执行”的状态，不调用会触发清理的设置更新入口。
+        assertTrue(context.settingsPrefs.edit().putBoolean(MeloraSettings.KEY_DIAGNOSTIC_LOG, false).commit())
+        MeloraSettings.reloadAfterRestore()
+        diagnosticEnabledField.set(StartupLogger, null)
+
+        StartupLogger.init(context)
+        StartupLogger.step(context, "关闭期间不应新增启动日志")
+        StartupLogger.recordCrash(context, "关闭期间不应新增崩溃日志")
+        awaitDiagnosticFlushes()
+        assertFalse(MeloraSettings.diagnosticLog.value)
+        assertFalse(context.settingsPrefs.getBoolean(MeloraSettings.KEY_DIAGNOSTIC_LOG, true))
+        assertEquals(0, countDiagnosticFiles(StartupLogger.STARTUP_FILE))
+        assertEquals(0, countDiagnosticFiles(StartupLogger.CRASH_FILE))
+
+        StartupLogger.init(context)
+        StartupLogger.step(context, "重复初始化后仍不应落盘")
+        StartupLogger.recordCrash(context, "重复初始化后仍不应新增崩溃日志")
+        awaitDiagnosticFlushes()
+        assertEquals(0, countDiagnosticFiles(StartupLogger.STARTUP_FILE))
+        assertEquals(0, countDiagnosticFiles(StartupLogger.CRASH_FILE))
+    }
+
+    @Test
+    fun initialEnabledStateKeepsExistingLogsAndInitializesOnce() = withDiagnosticLogOff {
+        MeloraSettings.updateDiagnosticLog(context, true)
+        StartupLogger.step(context, "应保留的历史启动记录")
+        StartupLogger.recordCrash(context, "应保留的历史崩溃记录")
+        awaitDiagnosticFlushes()
+        val previousStartup = checkNotNull(readDiagnosticLog(StartupLogger.STARTUP_FILE))
+        val previousCrash = checkNotNull(readDiagnosticLog(StartupLogger.CRASH_FILE))
+        assertTrue(context.settingsPrefs.edit().putBoolean(MeloraSettings.KEY_DIAGNOSTIC_LOG, true).commit())
+        diagnosticEnabledField.set(StartupLogger, null)
+
+        StartupLogger.init(context)
+        StartupLogger.init(context)
+        StartupLogger.step(context, "本次启动记录")
+        awaitDiagnosticFlushes()
+
+        val startup = checkNotNull(readDiagnosticLog(StartupLogger.STARTUP_FILE))
+        assertTrue(startup.startsWith(previousStartup))
+        assertTrue(startup.contains("本次启动记录"))
+        assertEquals(1, startup.removePrefix(previousStartup).lineSequence()
+            .count { it == "================ 诊断日志 ================" })
+        assertEquals(previousCrash, readDiagnosticLog(StartupLogger.CRASH_FILE))
+        assertTrue(MeloraSettings.diagnosticLog.value)
+    }
+
+    @Test
+    fun reopeningWhileInitialCleanupIsQueuedKeepsOnlyTheNewSession() = withDiagnosticLogOff {
+        MeloraSettings.updateDiagnosticLog(context, true)
+        StartupLogger.step(context, "应清除的旧启动记录")
+        StartupLogger.recordCrash(context, "应清除的旧崩溃记录")
+        awaitDiagnosticFlushes()
+        assertTrue(context.settingsPrefs.edit().putBoolean(MeloraSettings.KEY_DIAGNOSTIC_LOG, false).commit())
+        MeloraSettings.reloadAfterRestore()
+        diagnosticEnabledField.set(StartupLogger, null)
+        val storageLock = checkNotNull(StartupLogger.javaClass.getDeclaredField("storageLock").apply { isAccessible = true }
+            .get(StartupLogger))
+
+        // 阻止后台任务提前取得存储锁，确定性覆盖清理排队时立即重新开启的顺序。
+        synchronized(storageLock) {
+            StartupLogger.init(context)
+            MeloraSettings.updateDiagnosticLog(context, true)
+            StartupLogger.step(context, "重新开启后的新启动记录")
+        }
+        StartupLogger.recordCrash(context, "重新开启后的新崩溃记录")
+        awaitDiagnosticFlushes()
+
+        val startup = checkNotNull(readDiagnosticLog(StartupLogger.STARTUP_FILE))
+        val crash = checkNotNull(readDiagnosticLog(StartupLogger.CRASH_FILE))
+        assertTrue(startup.contains("重新开启后的新启动记录"))
+        assertFalse(startup.contains("应清除的旧启动记录"))
+        assertTrue(crash.contains("重新开启后的新崩溃记录"))
+        assertFalse(crash.contains("应清除的旧崩溃记录"))
+        assertEquals(1, countDiagnosticFiles(StartupLogger.STARTUP_FILE))
+        assertEquals(1, countDiagnosticFiles(StartupLogger.CRASH_FILE))
+        assertTrue(MeloraSettings.diagnosticLog.value)
+        assertTrue(context.settingsPrefs.getBoolean(MeloraSettings.KEY_DIAGNOSTIC_LOG, false))
+    }
+
     private fun withDiagnosticLogOff(block: () -> Unit) {
         // 这组用例覆盖不申请旧版存储权限的 MediaStore 路径。
         assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
         MeloraSettings.init(context)
         MeloraSettings.updateDiagnosticLog(context, false)
+        awaitDiagnosticFlushes()
         awaitDiagnosticLogsRemoved()
         try {
             block()
         } finally {
             MeloraSettings.updateDiagnosticLog(context, false)
+            awaitDiagnosticFlushes()
             awaitDiagnosticLogsRemoved()
         }
+    }
+
+    private fun awaitDiagnosticFlushes() = runBlocking {
+        val scope = StartupLogger.javaClass.getDeclaredField("scope").apply { isAccessible = true }
+            .get(StartupLogger) as CoroutineScope
+        withTimeout(5_000) { scope.coroutineContext.job.children.toList().joinAll() }
     }
 
     // 清理只检查记录是否消失，不能在后台删除期间再打开刚查询到的旧 URI。

@@ -34,7 +34,8 @@ internal object StartupLogger {
     private val lock = Any()
     private val storageLock = Any()
     private val pending = StringBuilder()
-    private var enabled = false
+    // 首次初始化为关闭时，也要清理上个进程未完成删除的日志。
+    private var enabled: Boolean? = null
     private var firstFrameSeen = false
     private var discardPending = false
     private var flushScheduled = false
@@ -50,7 +51,7 @@ internal object StartupLogger {
     fun setEnabled(context: Context, value: Boolean) = synchronized(lock) {
         if (value == enabled) return@synchronized
         enabled = value
-        if (enabled) {
+        if (value) {
             pending.appendLine("================ 诊断日志 ================")
             pending.appendLine("时间: ${now()}")
             pending.appendLine("应用版本: v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
@@ -116,10 +117,10 @@ internal object StartupLogger {
         runCatching { delete(context, CRASH_FILE) }.isSuccess
     }
 
-    private fun isEnabled() = synchronized(lock) { enabled }
+    private fun isEnabled() = synchronized(lock) { enabled == true }
 
     private fun write(context: Context, message: String) = synchronized(lock) {
-        if (!enabled) return@synchronized
+        if (enabled != true) return@synchronized
         pending.appendLine(message)
         if (pending.length > MAX_LOG_BYTES) pending.delete(0, pending.length - MAX_LOG_BYTES)
         scheduleFlush(context)
@@ -135,7 +136,7 @@ internal object StartupLogger {
     private fun flush(context: Context, crash: String? = null) = synchronized(storageLock) {
         val batch = synchronized(lock) {
             flushScheduled = false
-            LogBatch(discardPending, pending.toString(), crash.takeIf { enabled }).also {
+            LogBatch(discardPending, pending.toString(), crash.takeIf { enabled == true }).also {
                 discardPending = false
                 pending.clear()
             }
