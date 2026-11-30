@@ -1,6 +1,7 @@
 package com.leyu.melora.playback.local
 
 import android.content.Context
+import android.util.Log
 import android.net.Uri
 import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.playback.DeletedLocalFiles
@@ -11,6 +12,7 @@ import com.leyu.melora.playback.sdk.SourceResolver
 import com.leyu.melora.playback.sha256Hex
 import com.leyu.melora.playback.writeTextAtomically
 import java.io.File
+import java.io.IOException
 import java.util.Locale
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
@@ -20,6 +22,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -116,13 +119,26 @@ object LocalMediaStore {
     }
 
     /** 按读取快照提交标签结果，保留同一文件后来测得的音频规格；失效结果不写盘、不发布。 */
-    fun updateMetadata(expected: LocalSong, song: LocalSong): LocalSong? = synchronized(lock) {
-        val latest = byId[expected.id]?.takeIf { expected.sameFileVersion(it) } ?: return@synchronized null
+    internal suspend fun updateMetadata(expected: LocalSong, song: LocalSong): LocalSong? {
         require(song.id == expected.id && song.uri == expected.uri)
-        val updated = song.copy(mimeType = latest.mimeType, sampleRate = latest.sampleRate,
-            bitrate = latest.bitrate, bitDepth = latest.bitDepth, channelCount = latest.channelCount)
-        if (updated != latest) commitLocked(_songs.value.map { if (it.id == expected.id) updated else it })
-        updated
+        return retryIndexWrite { retry ->
+            synchronized(lock) {
+                val latest = byId[expected.id]
+                if (latest == null || !expected.sameFileVersion(latest)) {
+                    // 索引可能已提交，失败的是后续用户库保存。重试只能刷新已提交版本的引用。
+                    if (retry && song.sameFileVersion(latest)) {
+                        UserLibrary.refreshLocalSongs(byId)
+                        return@synchronized latest
+                    }
+                    return@synchronized null
+                }
+                val updated = song.copy(mimeType = latest.mimeType, sampleRate = latest.sampleRate,
+                    bitrate = latest.bitrate, bitDepth = latest.bitDepth, channelCount = latest.channelCount)
+                if (updated != latest) commitLocked(_songs.value.map { if (it.id == expected.id) updated else it })
+                else if (retry) UserLibrary.refreshLocalSongs(byId)
+                updated
+            }
+        }
     }
 
     /**
@@ -133,24 +149,30 @@ object LocalMediaStore {
      */
     fun recordAudioSpecification(observed: LocalSong, spec: AudioSpecification): Job =
         audioSpecificationScope.launch {
-            mutate { current ->
-                // 只允许把这次播放识别到的规格写回同一个文件；删除/替换后的条目不接受旧播放结果。
-                val currentSong = byId[observed.id]?.takeIf(observed::sameFileVersion) ?: return@mutate current
+            try {
+                retryIndexWrite {
+                    mutate { current ->
+                        // 只允许把这次播放识别到的规格写回同一个文件；删除/替换后的条目不接受旧播放结果。
+                        val currentSong = byId[observed.id]?.takeIf(observed::sameFileVersion) ?: return@mutate current
 
-                val measuredMime = spec.mimeType?.trim()?.takeIf { it.isNotEmpty() }
-                // PCM 轨可来自已知无损容器；其余格式以这次实际选中的编码为准。
-                val mime = if (measuredMime == "audio/raw" && currentSong.isLossless) {
-                    currentSong.mimeType
-                } else measuredMime ?: currentSong.mimeType
-                val measured = spec.copy(mimeType = mime).withKnownFileFields(currentSong.audioSpecification)
-                val updated = currentSong.copy(
-                    mimeType = mime,
-                    sampleRate = measured.sampleRate,
-                    bitrate = measured.bitrate,
-                    bitDepth = measured.bitDepth,
-                    channelCount = measured.channelCount,
-                )
-                if (updated == currentSong) current else current.map { if (it.id == updated.id) updated else it }
+                        val measuredMime = spec.mimeType?.trim()?.takeIf { it.isNotEmpty() }
+                        // PCM 轨可来自已知无损容器；其余格式以这次实际选中的编码为准。
+                        val mime = if (measuredMime == "audio/raw" && currentSong.isLossless) {
+                            currentSong.mimeType
+                        } else measuredMime ?: currentSong.mimeType
+                        val measured = spec.copy(mimeType = mime).withKnownFileFields(currentSong.audioSpecification)
+                        val updated = currentSong.copy(
+                            mimeType = mime,
+                            sampleRate = measured.sampleRate,
+                            bitrate = measured.bitrate,
+                            bitDepth = measured.bitDepth,
+                            channelCount = measured.channelCount,
+                        )
+                        if (updated == currentSong) current else current.map { if (it.id == updated.id) updated else it }
+                    }
+                }
+            } catch (error: IOException) {
+                Log.e("LocalMediaStore", "写入本地音频规格失败", error)
             }
         }
 
@@ -424,6 +446,14 @@ object LocalMediaStore {
         val path = parsed?.path.orEmpty()
         return path.substringBeforeLast('/', "").substringAfterLast('/').substringAfter(':')
             .ifBlank { displayName.substringBeforeLast('/', "").substringAfterLast('/').ifBlank { "Melora" } }
+    }
+
+    private suspend fun <T> retryIndexWrite(write: (retry: Boolean) -> T): T = try {
+        write(false)
+    } catch (error: IOException) {
+        Log.w("LocalMediaStore", "本地索引写入失败，稍后重试", error)
+        delay(1_000L)
+        write(true)
     }
 
     private fun persist(snapshot: List<LocalSong>) {

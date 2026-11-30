@@ -2,6 +2,7 @@ package com.leyu.melora.playback
 
 import com.leyu.melora.playback.local.LocalMediaStore
 import com.leyu.melora.playback.local.LocalSong
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -36,7 +37,7 @@ class FavoriteArtistsTest {
             UserLibrary.toggleFavorite(local.toOnlineSong())
 
             val enriched = local.copy(artist = "新歌手", album = "新专辑")
-            LocalMediaStore.updateMetadata(local, enriched)
+            runBlocking { LocalMediaStore.updateMetadata(local, enriched) }
             assertEquals("新歌手", UserLibrary.favorites.value.single().singer)
             assertEquals("新专辑", UserLibrary.favorites.value.single().albumName)
 

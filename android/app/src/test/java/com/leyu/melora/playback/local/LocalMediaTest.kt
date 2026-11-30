@@ -105,7 +105,7 @@ class LocalMediaTest {
     }
 
     @Test
-    fun updateReplacesOneSongAndRebuildsMatchKey() {
+    fun updateReplacesOneSongAndRebuildsMatchKey() = runBlocking {
         LocalMediaStore.replaceAll(listOf(localSong(id = "ms_1", title = "夜曲", artist = "")))
         assertNull(LocalMediaStore.match("夜曲", "周杰伦"))
         LocalMediaStore.updateMetadata(requireNotNull(LocalMediaStore.find("ms_1")), localSong(id = "ms_1", title = "夜曲", artist = "周杰伦"))
@@ -114,7 +114,7 @@ class LocalMediaTest {
     }
 
     @Test
-    fun staleMetadataCannotOverwriteAReplacementAtTheSameUri() {
+    fun staleMetadataCannotOverwriteAReplacementAtTheSameUri() = runBlocking {
         val observed = localSong(id = "same-uri", title = "原曲", modifiedAt = 10, sizeBytes = 100)
         for (replacement in listOf(
             observed.copy(title = "替换后", modifiedAt = 11),
@@ -150,7 +150,7 @@ class LocalMediaTest {
     }
 
     @Test
-    fun duplicateIndexUpdatesKeepTheSamePublishedSnapshot() {
+    fun duplicateIndexUpdatesKeepTheSamePublishedSnapshot() = runBlocking {
         val song = localSong()
         LocalMediaStore.replaceAll(listOf(song))
         val snapshot = LocalMediaStore.songs.value
@@ -319,7 +319,7 @@ class LocalMediaTest {
     }
 
     @Test
-    fun scannedNewFileVersionReplacesConcurrentOldVersionEnrichment() {
+    fun scannedNewFileVersionReplacesConcurrentOldVersionEnrichment() = runBlocking {
         val original = localSong(id = "replaced-during-scan", modifiedAt = 10, sizeBytes = 100,
             coverUri = "file:///old.jpg", infoFilled = true, bitDepth = 24)
         LocalMediaStore.replaceAll(listOf(original))

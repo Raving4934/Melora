@@ -16,6 +16,7 @@ import java.io.IOException;
 /** 本地标签专用夹具，与备份测试的文件、故障开关及 Provider 契约完全隔离。 */
 public final class LocalTagWriteProvider extends ContentProvider {
     private int writesToFail;
+    private int writesOpened;
     private boolean hiddenMetadata;
 
     private File file() {
@@ -26,6 +27,7 @@ public final class LocalTagWriteProvider extends ContentProvider {
     @Override public boolean onCreate() { return true; }
 
     @Override public synchronized ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+        if (mode.contains("w")) writesOpened++;
         if (mode.contains("w") && writesToFail > 0) {
             writesToFail--;
             try (FileOutputStream out = new FileOutputStream(file())) { out.write(new byte[] {1, 2, 3}); }
@@ -40,9 +42,14 @@ public final class LocalTagWriteProvider extends ContentProvider {
             case "reset":
                 try (FileOutputStream ignored = new FileOutputStream(file())) {
                     writesToFail = 0;
+                    writesOpened = 0;
                     hiddenMetadata = false;
                 } catch (IOException error) { throw new IllegalStateException(error); }
                 break;
+            case "writeCount":
+                Bundle count = new Bundle();
+                count.putInt("count", writesOpened);
+                return count;
             case "failNextWrite": writesToFail = 1; break;
             case "hideMetadata": hiddenMetadata = true; break;
             case "showMetadata": hiddenMetadata = false; break;

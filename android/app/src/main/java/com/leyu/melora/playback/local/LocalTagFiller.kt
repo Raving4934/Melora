@@ -97,6 +97,9 @@ object LocalTagFiller {
         scope.launch {
             try {
                 fill(app, track.uid, local)
+            } catch (error: IOException) {
+                retryAfter[local.id] = System.currentTimeMillis() + RETRY_COOLDOWN_MS
+                Log.e(TAG, "保存本地补全信息失败", error)
             } finally {
                 inFlight.remove(local.id)
             }
@@ -289,13 +292,23 @@ object LocalTagFiller {
                 authorizationDeclined.remove(request.local.id)
                 writeFailureNotified.remove(request.local.id)
                 pendingWrites.remove(request.local.id, request)
-                LocalMediaStore.updateMetadata(request.local,
-                    outcome.song.copy(infoFilled = request.resolved || outcome.song.infoFilled))
-                if (request.manual) {
-                    clearManualWriteIdIfIdle(request.local.id)
-                    PlaybackController.postMessage(context, "《${request.local.title}》歌词已写入本地文件")
+                try {
+                    // 文件标签已经写好，只重试索引提交。
+                    LocalMediaStore.updateMetadata(request.local,
+                        outcome.song.copy(infoFilled = request.resolved || outcome.song.infoFilled))
+                    if (request.manual) {
+                        PlaybackController.postMessage(context, "《${request.local.title}》歌词已写入本地文件")
+                    }
+                    Log.i(TAG, "标签写入成功: ${request.local.id} ${request.local.title}")
+                } catch (error: IOException) {
+                    retryAfter[request.local.id] = System.currentTimeMillis() + RETRY_COOLDOWN_MS
+                    Log.e(TAG, "媒体标签已写入，保存本地索引失败", error)
+                    if (request.manual) {
+                        PlaybackController.postMessage(context, "《${request.local.title}》歌词已写入文件，重新扫描可更新索引")
+                    }
+                } finally {
+                    if (request.manual) clearManualWriteIdIfIdle(request.local.id)
                 }
-                Log.i(TAG, "标签写入成功: ${request.local.id} ${request.local.title}")
             }
             TagWriteOutcome.Deferred -> enqueuePendingWrite(request)
             is TagWriteOutcome.NeedsAuthorization -> {

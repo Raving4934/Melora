@@ -7,6 +7,7 @@ import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.playback.PlayerLyric
 import com.leyu.melora.playback.LyricLine
 import com.leyu.melora.playback.UiTrack
+import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.playback.DownloadMetadataWriter
 import com.leyu.melora.playback.detectAudioExtension
 import com.leyu.melora.playback.inspectDownloadAudio
@@ -87,6 +88,54 @@ class LocalTagReaderTest {
             awaitTagJobs()
             org.junit.Assert.assertArrayEquals(replacement, file.readBytes())
             assertEquals(latest, LocalMediaStore.find(song.id))
+        }
+    }
+
+    @Test fun failedAudioSpecificationWriteKeepsIndexAndCanRecover() = runBlocking {
+        withTagWriteFixture { _, song, _ ->
+            val index = File(filesRoot, "local_media.json")
+            val original = index.readBytes()
+            val blockedTemp = File(filesRoot, "local_media.json.tmp")
+            assertTrue(blockedTemp.mkdir())
+            File(blockedTemp, "keep-directory").writeText("block both writes")
+            val spec = AudioSpecification("audio/mpeg", 48_000, 192_000)
+
+            val failed = LocalMediaStore.recordAudioSpecification(song, spec)
+            withTimeout(5_000) { failed.join() }
+            assertFalse(failed.isCancelled)
+            assertEquals(song, LocalMediaStore.find(song.id))
+            assertArrayEquals(original, index.readBytes())
+
+            assertTrue(blockedTemp.deleteRecursively())
+            withTimeout(5_000) { LocalMediaStore.recordAudioSpecification(song, spec).join() }
+            LocalMediaStore.init(context)
+            val recovered = requireNotNull(LocalMediaStore.find(song.id))
+            assertEquals(48_000, recovered.sampleRate)
+            assertEquals(192_000, recovered.bitrate)
+        }
+    }
+
+    @Test fun retryAfterWrittenTagUpdatesOnlyTheIndex() = runBlocking {
+        withTagWriteFixture { file, song, player ->
+            withProviderSong(file, song, player) { uri, local ->
+                val resolver = context.contentResolver
+                val writesBefore = requireNotNull(resolver.call(uri, "writeCount", null, null)).getInt("count")
+                val temp = File(filesRoot, "local_media.json.tmp")
+                // 第一次打开临时文件必失败。写入器清理软链后，延迟重试可写入实际文件。
+                Files.createSymbolicLink(temp.toPath(), filesRoot.toPath())
+                queueLyric(player, local, "一次标签写入，只重试索引")
+                flushTagWrites(player)
+                val written = requireNotNull(resolver.openInputStream(uri)).use { it.readBytes() }
+                assertTrue(requireNotNull(LocalTagReader.embeddedLyricsFromBytes(written))
+                    .plain.contains("一次标签写入，只重试索引"))
+                assertEquals(writesBefore + 1, requireNotNull(resolver.call(uri, "writeCount", null, null)).getInt("count"))
+                assertFalse(Files.isSymbolicLink(temp.toPath()))
+
+                LocalMediaStore.init(context)
+                val recovered = requireNotNull(LocalMediaStore.find(local.id))
+                assertEquals(written.size.toLong(), recovered.sizeBytes)
+                assertTrue(recovered.sizeBytes != local.sizeBytes)
+            }
         }
     }
 
