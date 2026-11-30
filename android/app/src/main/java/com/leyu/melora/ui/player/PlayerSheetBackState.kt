@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
@@ -58,7 +59,12 @@ internal class PlayerSheetBackState(val sheet: AnchoredDraggableState<PlayerShee
 
 @Composable
 internal fun rememberPlayerSheetBackState(): PlayerSheetBackState {
-    val sheet = rememberSaveable(saver = AnchoredDraggableState.Saver<PlayerSheetAnchor>()) {
+    val sheet = rememberSaveable(saver = Saver(
+        save = { it.currentValue.name },
+        restore = { name ->
+            PlayerSheetAnchor.entries.firstOrNull { it.name == name }?.let { AnchoredDraggableState(it) }
+        },
+    )) {
         AnchoredDraggableState(PlayerSheetAnchor.Collapsed)
     }
     return remember(sheet) { PlayerSheetBackState(sheet) }

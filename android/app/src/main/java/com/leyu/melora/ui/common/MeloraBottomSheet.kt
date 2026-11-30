@@ -43,6 +43,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -104,22 +105,20 @@ internal fun rememberMeloraBottomSheetState(
     val positionalThreshold = { with(density) { 56.dp.toPx() } }
     val velocityThreshold = { with(density) { 125.dp.toPx() } }
     val confirmChange: (SheetValue) -> Boolean = { confirm(it) }
+    fun createSheet(initialValue: SheetValue) = SheetState(
+        enabledValues = enabledValues,
+        positionalThreshold = positionalThreshold,
+        velocityThreshold = velocityThreshold,
+        initialValue = initialValue,
+        confirmValueChange = confirmChange,
+    )
     return rememberSaveable(
         enabledValues,
-        saver = SheetState.Saver(
-            enabledValues = enabledValues,
-            positionalThreshold = positionalThreshold,
-            velocityThreshold = velocityThreshold,
-            confirmValueChange = confirmChange,
+        saver = Saver(
+            save = { it.currentValue.name },
+            restore = { name -> enabledValues.firstOrNull { it.name == name }?.let(::createSheet) },
         ),
-    ) {
-        SheetState(
-            enabledValues = enabledValues,
-            positionalThreshold = positionalThreshold,
-            velocityThreshold = velocityThreshold,
-            confirmValueChange = confirmChange,
-        )
-    }
+    ) { createSheet(SheetValue.Hidden) }
 }
 
 /** 内容滚动到下边界后，不能将剩余上抛速度交给抽屉的弹簧动画。下拉关闭仍由抽屉处理。 */

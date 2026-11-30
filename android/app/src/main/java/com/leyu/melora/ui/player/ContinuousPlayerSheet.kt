@@ -84,6 +84,7 @@ import com.leyu.melora.playback.PlayerCoverStyle
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.ui.common.AccentRed
+import com.leyu.melora.ui.common.enumNameSaver
 import com.leyu.melora.ui.common.LocalPageActive
 import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.MeloraCardDark
@@ -146,7 +147,9 @@ internal fun ContinuousPlayerSheet(
     val currentPrevious by rememberUpdatedState(onPrevious)
     val currentNext by rememberUpdatedState(onNext)
     val verticalPagerState = rememberPagerState(pageCount = { 2 })
-    var queueReturnTarget by rememberSaveable { mutableStateOf(PlayerSheetAnchor.Expanded) }
+    var queueReturnTarget by rememberSaveable(stateSaver = enumNameSaver(PlayerSheetAnchor.entries)) {
+        mutableStateOf(PlayerSheetAnchor.Expanded)
+    }
     LaunchedEffect(verticalPagerState.settledPage) {
         if (verticalPagerState.settledPage == 0) queueReturnTarget = PlayerSheetAnchor.Expanded
     }

@@ -79,6 +79,7 @@ import com.leyu.melora.playback.WebDavBackup
 import com.leyu.melora.playback.WebDavConfig
 import com.leyu.melora.playback.WebDavConfigStore
 import com.leyu.melora.playback.WebDavSync
+import com.leyu.melora.ui.common.enumNameSaver
 import com.leyu.melora.ui.common.MeloraBottomSheet
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
 import com.leyu.melora.ui.common.rememberSheetDismiss
@@ -154,9 +155,15 @@ internal fun SyncSettingsSubPage(onBack: () -> Unit) {
     var recordNotice by remember { mutableStateOf("") }
     var configNotice by remember { mutableStateOf("") }
     var showConflicts by rememberSaveable { mutableStateOf(false) }
-    var menu by rememberSaveable { mutableStateOf<BackupMenu?>(null) }
-    var ignoreMode by rememberSaveable { mutableStateOf<BackupIgnoreMode?>(null) }
-    var pendingDirectoryTarget by rememberSaveable { mutableStateOf<BackupDestination?>(null) }
+    var menu by rememberSaveable(stateSaver = enumNameSaver<BackupMenu?>(BackupMenu.entries)) {
+        mutableStateOf<BackupMenu?>(null)
+    }
+    var ignoreMode by rememberSaveable(stateSaver = enumNameSaver<BackupIgnoreMode?>(BackupIgnoreMode.entries)) {
+        mutableStateOf<BackupIgnoreMode?>(null)
+    }
+    var pendingDirectoryTarget by rememberSaveable(
+        stateSaver = enumNameSaver<BackupDestination?>(BackupDestination.entries),
+    ) { mutableStateOf<BackupDestination?>(null) }
     var pendingAutomatic by rememberSaveable { mutableStateOf(false) }
 
     fun runAction(message: String, area: FeedbackArea = FeedbackArea.BACKUPS, action: suspend () -> String) {

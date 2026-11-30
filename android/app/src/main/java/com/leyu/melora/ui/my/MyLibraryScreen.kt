@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.Delete
 import kotlin.math.roundToInt
 import androidx.compose.material.icons.outlined.Person
 import com.leyu.melora.ui.common.PageBackHandler as BackHandler
+import com.leyu.melora.ui.common.enumNameSaver
 import com.leyu.melora.ui.common.DetailPageHost
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -238,7 +239,9 @@ fun MyLibraryScreen(
     val singleSongs = favoriteSongs.filterNot { it.isBookChapter }
     val favoriteChapters = favoriteSongs.filter { it.isBookChapter }
 
-    var page by rememberSaveable { mutableStateOf<MyPage?>(null) }
+    var page by rememberSaveable(stateSaver = enumNameSaver<MyPage?>(MyPage.entries)) {
+        mutableStateOf<MyPage?>(null)
+    }
     var favoritesTab by rememberSaveable { mutableIntStateOf(0) }
     var detail by remember { mutableStateOf<LibraryDetail?>(null) }
     var moreSong by remember { mutableStateOf<OnlineSong?>(null) }

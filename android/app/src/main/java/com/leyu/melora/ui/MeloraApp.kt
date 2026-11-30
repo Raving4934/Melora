@@ -112,6 +112,7 @@ import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.startup.StartupPage
 import com.leyu.melora.ui.common.PageBackHandler
+import com.leyu.melora.ui.common.enumNameSaver
 import com.leyu.melora.ui.common.LocalPageActive
 import com.leyu.melora.ui.common.LocalResetRootBack
 import com.leyu.melora.ui.common.PlatformChoice
@@ -336,7 +337,9 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
     // 当前选中的 Tab，默认停留在“本地歌曲” (索引 5)
     var currentTab by rememberSaveable { mutableIntStateOf(initialTab.coerceIn(0, tabs.lastIndex)) }
     // 搜索页分类状态 (歌曲/歌单/听书)
-    var searchCategory by rememberSaveable { mutableStateOf(SearchCategory.Song) }
+    var searchCategory by rememberSaveable(stateSaver = enumNameSaver(SearchCategory.entries)) {
+        mutableStateOf(SearchCategory.Song)
+    }
 
     // 侧栏跳转设置主菜单；设置页的“关于乐屿”仍从设置内部进入。
     var settingsNavSeq by remember { mutableIntStateOf(0) }
@@ -607,7 +610,9 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                                 )
                                 1 -> LeaderboardScreen(primaryHeader = primaryHeader, scrollToTopRequest = primaryScrollToTopRequest)
                                 2 -> {
-                                    var catalog by rememberSaveable { mutableStateOf<DiscoverCatalog?>(null) }
+                                    var catalog by rememberSaveable(
+                                        stateSaver = enumNameSaver<DiscoverCatalog?>(DiscoverCatalog.entries),
+                                    ) { mutableStateOf<DiscoverCatalog?>(null) }
                                     DetailPageHost(
                                         target = catalog,
                                         detail = { destination ->

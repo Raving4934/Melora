@@ -159,7 +159,8 @@ class SettingsNavigationRestorationTest {
         val row = scrollToBundle(label)
         compose.waitUntil(5_000) { runCatching { row.assertIsEnabled() }.isSuccess }
         row.performClick()
-        compose.waitUntil(5_000) { picker.fileName == "melora-sources.json" }
+        val expectedName = Regex("""melora-sources-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.json""")
+        compose.waitUntil(5_000) { picker.fileName?.matches(expectedName) == true }
     }
 
     private fun scrollToBundle(label: String): SemanticsNodeInteraction {

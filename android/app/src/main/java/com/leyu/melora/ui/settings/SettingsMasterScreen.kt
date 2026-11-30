@@ -2,6 +2,7 @@ package com.leyu.melora.ui.settings
 
 import com.leyu.melora.ui.common.DetailPageHost
 import com.leyu.melora.ui.common.PageBackHandler as BackHandler
+import com.leyu.melora.ui.common.enumNameSaver
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -30,7 +31,9 @@ fun SettingsMasterScreen(
     onOpenDrawer: (() -> Unit)? = null,
     requestSeq: Int = 0,
 ) {
-    var currentSubPage by rememberSaveable(requestSeq) { mutableStateOf(SettingsSubPage.None) }
+    var currentSubPage by rememberSaveable(requestSeq, stateSaver = enumNameSaver(SettingsSubPage.entries)) {
+        mutableStateOf(SettingsSubPage.None)
+    }
 
     // 当处于二级设置页面时，系统返回键先返回一级设置菜单
     if (currentSubPage != SettingsSubPage.None) {

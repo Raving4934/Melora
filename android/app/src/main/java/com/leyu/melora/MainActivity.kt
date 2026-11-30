@@ -73,6 +73,20 @@ import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.launch
 
 private const val DESKTOP_LYRIC_PERMISSION_PENDING = "desktopLyricPermissionPending"
+internal const val SAVED_UI_APK_PATH = "com.leyu.melora.savedUiApkPath"
+
+/** 更新后的 APK 不能假定旧 Bundle 中的 Parcelable 和 Serializable 类型仍可读取。 */
+internal fun compatibleSavedUiState(state: Bundle?, apkPath: String): Bundle? = try {
+    state?.takeIf {
+        val compatible = it.getString(SAVED_UI_APK_PATH) == apkPath
+        // 框架在 onCreate 之后仍会读取原 Bundle，例如恢复窗口层级。
+        if (!compatible) it.clear()
+        compatible
+    }
+} catch (error: RuntimeException) {
+    Log.w("MeloraStartup", "无法读取保存的界面状态，将重新打开页面", error)
+    null
+}
 
 class MainActivity : ComponentActivity() {
     private var backHint: Toast? = null
@@ -136,8 +150,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
-        super.onCreate(savedInstanceState)
-        desktopLyricPermissionPending = savedInstanceState?.getBoolean(DESKTOP_LYRIC_PERMISSION_PENDING) == true
+        val savedUiState = compatibleSavedUiState(savedInstanceState, applicationInfo.sourceDir)
+        super.onCreate(savedUiState)
+        desktopLyricPermissionPending = savedUiState?.getBoolean(DESKTOP_LYRIC_PERMISSION_PENDING) == true
         // 使用公开的 Window.Callback，不覆盖 AndroidX 限制访问的 dispatchKeyEvent。
         // onUserInteraction 也会收到 BACK/触摸 DOWN，不能用它重置二次返回。
         val originalWindowCallback = window.callback
@@ -176,7 +191,7 @@ class MainActivity : ComponentActivity() {
                 explicitTab = intent?.getStringExtra("tab")?.toIntOrNull(),
                 lastTab = MeloraSettings.lastTab.value,
                 restoreLastPage = MeloraSettings.restoreLastPage.value,
-                hasSavedInstanceState = savedInstanceState != null,
+                hasSavedInstanceState = savedUiState != null,
                 startupPage = MeloraSettings.startupPage.value,
             )
             val systemDark = resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
@@ -296,6 +311,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putString(SAVED_UI_APK_PATH, applicationInfo.sourceDir)
         outState.putBoolean(DESKTOP_LYRIC_PERMISSION_PENDING, desktopLyricPermissionPending)
     }
 
