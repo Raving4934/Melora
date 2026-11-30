@@ -36,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +53,8 @@ import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.withPersistableTreeAccess
 import com.leyu.melora.playback.local.LocalMediaScanner
+import com.leyu.melora.playback.local.LocalMediaScanPhase
+import com.leyu.melora.playback.local.LocalMediaScanTasks
 import com.leyu.melora.ui.common.runCatchingCancellable
 import com.leyu.melora.playback.local.LocalMediaStore
 import com.leyu.melora.ui.theme.MeloraAppearance
@@ -75,27 +78,25 @@ internal fun LocalMusicSettingsSubPage(onBack: () -> Unit) {
     val excludeShort by MeloraSettings.localExcludeShort.collectAsStateWithLifecycle()
     val excludeSmall by MeloraSettings.localExcludeSmall.collectAsStateWithLifecycle()
     val autoFillInfo by MeloraSettings.localAutoFillInfo.collectAsStateWithLifecycle()
-    val scanning by LocalMediaStore.isScanning.collectAsStateWithLifecycle()
+    val scanState by LocalMediaScanTasks.state.collectAsStateWithLifecycle()
     val songs by LocalMediaStore.songs.collectAsStateWithLifecycle()
     var hasAllFilesAccess by remember { mutableStateOf(isAllFilesAccessGranted()) }
+    var permissionPending by rememberSaveable { mutableStateOf(false) }
+    var rescanAfterPermission by rememberSaveable { mutableStateOf(false) }
+    val busy = scanState.running || permissionPending
 
-    fun startScan() {
-        PlaybackController.postMessage(context, "正在扫描本地音频…")
-        scope.launch {
-            runCatchingCancellable { LocalMediaScanner.scan(context) }
-                .onSuccess { result ->
-                    PlaybackController.postMessage(context, result.message)
-                    runCatchingCancellable { LocalMediaScanner.enrich(context) }
-                }
-                .onFailure { PlaybackController.postMessage(context, "扫描失败：${it.message ?: "未知错误"}") }
-        }
+    fun startScan(rescanIfRunning: Boolean = false) {
+        LocalMediaScanTasks.request(context, rescanIfRunning)
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
+        permissionPending = false
+        val rescan = rescanAfterPermission
+        rescanAfterPermission = false
         if (granted) {
-            startScan()
+            startScan(rescanIfRunning = rescan)
         } else {
             PlaybackController.postMessage(context, "未获得音频读取权限，无法扫描本地歌曲")
         }
@@ -116,18 +117,21 @@ internal fun LocalMusicSettingsSubPage(onBack: () -> Unit) {
     ) { uri ->
         if (uri != null) {
             val permissionError = "无法保留所选文件夹权限，请重新选择目录"
+            val app = context.applicationContext
             scope.launch {
                 runCatchingCancellable {
                     withContext(Dispatchers.IO) {
                         val path = uri.toString()
-                        context.contentResolver.withPersistableTreeAccess(uri, permissionError) { alreadyAuthorized ->
+                        val changed = app.contentResolver.withPersistableTreeAccess(uri, permissionError) { alreadyAuthorized ->
                             if (alreadyAuthorized && path in MeloraSettings.localFolders.value) false
                             else MeloraSettings.addLocalFolder(path) || !alreadyAuthorized
                         }
+                        // 目录已提交就交给应用任务，不能等切回已可能离开的页面后才发起扫描。
+                        if (changed) LocalMediaScanTasks.request(app, rescanIfRunning = true)
+                        changed
                     }
                 }.onSuccess { changed ->
-                    if (changed) startScan()
-                    else PlaybackController.postMessage(context, "此文件夹已添加")
+                    if (!changed) PlaybackController.postMessage(context, "此文件夹已添加")
                 }.onFailure {
                     PlaybackController.postMessage(context, it.message ?: permissionError)
                 }
@@ -148,9 +152,18 @@ internal fun LocalMusicSettingsSubPage(onBack: () -> Unit) {
             .onFailure { PlaybackController.postMessage(context, "无法打开所有文件访问权限设置") }
     }
 
-    fun requestScan() {
+    fun requestScan(rescanIfRunning: Boolean = false) {
+        if (permissionPending) {
+            rescanAfterPermission = rescanAfterPermission || rescanIfRunning
+            return
+        }
+        if (!rescanIfRunning && LocalMediaScanTasks.state.value.running) return
         val permission = LocalMediaScanner.missingAudioPermission(context)
-        if (permission == null) startScan() else permissionLauncher.launch(permission)
+        if (permission == null) startScan(rescanIfRunning) else {
+            permissionPending = true
+            rescanAfterPermission = rescanIfRunning
+            permissionLauncher.launch(permission)
+        }
     }
 
     SettingsSubPageScaffold(title = "本地歌曲", onBack = onBack) {
@@ -186,22 +199,35 @@ internal fun LocalMusicSettingsSubPage(onBack: () -> Unit) {
                             color = SettingsTextMain,
                         )
                         Text(
-                            text = if (songs.isNotEmpty()) "已收录 ${songs.size} 首设备音频" else "尚未收录本地音频",
+                            text = when {
+                                permissionPending -> "等待音频读取权限…"
+                                scanState.phase == LocalMediaScanPhase.Scanning -> "正在扫描本地音频…"
+                                scanState.phase == LocalMediaScanPhase.Enriching ->
+                                    "正在识别音频信息 ${scanState.completed}/${scanState.total}"
+                                songs.isNotEmpty() -> "已收录 ${songs.size} 首设备音频"
+                                else -> "尚未收录本地音频"
+                            } + if (scanState.rescanPending) "；将按新设置再次扫描" else "",
                             fontSize = 12.sp,
                             color = SettingsTextSub,
                             modifier = Modifier.padding(top = 2.dp),
                         )
                     }
                     Surface(
-                        onClick = { if (!scanning) requestScan() },
+                        onClick = { if (!busy) requestScan() },
+                        enabled = !busy,
                         shape = RoundedCornerShape(10.dp),
-                        color = if (scanning) MeloraAppearance.softFill else MeloraAppearance.tintBlue,
+                        color = if (busy) MeloraAppearance.softFill else MeloraAppearance.tintBlue,
                     ) {
                         Text(
-                            text = if (scanning) "扫描中…" else "开始扫描",
+                            text = when {
+                                permissionPending -> "等待授权…"
+                                scanState.phase == LocalMediaScanPhase.Scanning -> "扫描中…"
+                                scanState.phase == LocalMediaScanPhase.Enriching -> "识别中…"
+                                else -> "开始扫描"
+                            },
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (scanning) SettingsTextSub else SettingsBrandBlue,
+                            color = if (busy) SettingsTextSub else SettingsBrandBlue,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                         )
                     }
@@ -241,7 +267,7 @@ internal fun LocalMusicSettingsSubPage(onBack: () -> Unit) {
                     useMediaStore,
                 ) {
                     MeloraSettings.updateLocalUseMediaStore(it)
-                    if (!scanning) requestScan()
+                    requestScan(rescanIfRunning = true)
                 }
                 SettingsDivider(Modifier.padding(horizontal = 14.dp))
                 SwitchItem(
@@ -250,7 +276,7 @@ internal fun LocalMusicSettingsSubPage(onBack: () -> Unit) {
                     excludeShort,
                 ) {
                     MeloraSettings.updateLocalExcludeShort(it)
-                    if (!scanning) requestScan()
+                    requestScan(rescanIfRunning = true)
                 }
                 SettingsDivider(Modifier.padding(horizontal = 14.dp))
                 SwitchItem(
@@ -259,7 +285,7 @@ internal fun LocalMusicSettingsSubPage(onBack: () -> Unit) {
                     excludeSmall,
                 ) {
                     MeloraSettings.updateLocalExcludeSmall(it)
-                    if (!scanning) requestScan()
+                    requestScan(rescanIfRunning = true)
                 }
                 SettingsDivider(Modifier.padding(horizontal = 14.dp))
                 SwitchItem(
@@ -374,7 +400,7 @@ internal fun LocalMusicSettingsSubPage(onBack: () -> Unit) {
                                 Surface(
                                     onClick = {
                                         MeloraSettings.updateLocalFolders(folders - tree)
-                                        if (!scanning) startScan()
+                                        startScan(rescanIfRunning = true)
                                     },
                                     shape = RoundedCornerShape(8.dp),
                                     color = MeloraAppearance.tintRed,

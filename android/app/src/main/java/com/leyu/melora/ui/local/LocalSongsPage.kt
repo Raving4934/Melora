@@ -86,6 +86,7 @@ import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.local.LocalMediaScanner
+import com.leyu.melora.playback.local.LocalMediaScanTasks
 import com.leyu.melora.playback.local.LocalMediaStore
 import com.leyu.melora.playback.local.LocalSong
 import com.leyu.melora.playback.local.LocalSongsContent
@@ -118,7 +119,6 @@ import com.leyu.melora.ui.common.TextSub
 import com.leyu.melora.ui.common.chromeContentPadding
 import com.leyu.melora.ui.common.chromeHeaderColor
 import com.leyu.melora.ui.theme.MeloraAppearance
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.map
@@ -158,7 +158,6 @@ internal fun LocalSongsPage(
     onBack: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
 
     val sortField by MeloraSettings.localSortField.collectAsStateWithLifecycle()
     val ascending by MeloraSettings.localSortAscending.collectAsStateWithLifecycle()
@@ -172,7 +171,9 @@ internal fun LocalSongsPage(
     val selection = remember { SongSelectionState() }
     val listState = rememberLazyListState()
     val pullEnabled by MeloraSettings.pullToRefresh.collectAsStateWithLifecycle()
-    var refreshing by remember { mutableStateOf(false) }
+    val scanState by LocalMediaScanTasks.state.collectAsStateWithLifecycle()
+    var permissionPending by rememberSaveable { mutableStateOf(false) }
+    val refreshing = scanState.running || permissionPending
     val deletionStep by deletion.step.collectAsStateWithLifecycle()
     LaunchedEffect(deletionStep) {
         val result = (deletionStep as? LocalDeletionStep.Finished)?.result
@@ -185,42 +186,24 @@ internal fun LocalSongsPage(
         if (uniqueTargets.isNotEmpty()) pendingDelete = uniqueTargets
     }
 
-    val launchScan: () -> Unit = {
-        scope.launch {
-            try {
-                val result = LocalMediaScanner.scan(context)
-                if (result.failedSources > 0) PlaybackController.postMessage(context, result.message)
-                try {
-                    LocalMediaScanner.enrich(context)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Throwable) {
-                    // 扫描成功后补全失败不影响已提交的本地索引。
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                PlaybackController.postMessage(context, "扫描失败：${error.message ?: "未知错误"}")
-            } finally {
-                refreshing = false
-            }
-        }
-    }
-
     // 下拉刷新 = 重新扫描本地媒体（含权限申请与元数据补全），免去进设置手动扫描
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
+        permissionPending = false
         if (granted) {
-            launchScan()
+            LocalMediaScanTasks.request(context)
         } else {
             PlaybackController.postMessage(context, "未获得音频读取权限，无法扫描本地歌曲")
-            refreshing = false
         }
     }
     fun triggerScan() {
+        if (permissionPending || LocalMediaScanTasks.state.value.running) return
         val permission = LocalMediaScanner.missingAudioPermission(context)
-        if (permission == null) launchScan() else permissionLauncher.launch(permission)
+        if (permission == null) LocalMediaScanTasks.request(context) else {
+            permissionPending = true
+            permissionLauncher.launch(permission)
+        }
     }
 
     val closeSearch = {
@@ -262,12 +245,7 @@ internal fun LocalSongsPage(
                 onAddToPlaylist = { addToPlaylist = it },
                 pullEnabled = pullEnabled,
                 refreshing = refreshing,
-                onRefresh = {
-                    if (!refreshing) {
-                        refreshing = true
-                        triggerScan()
-                    }
-                },
+                onRefresh = ::triggerScan,
             )
         },
     )
