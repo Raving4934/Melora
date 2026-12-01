@@ -2,6 +2,41 @@
 
 ## [Unreleased]
 
+## [0.2.9] - 2026-12-01
+
+### 安卓客户端
+
+【稳定性与启动诊断】
+
+- 修复系统动画倍率非 1×（如 0.5×、关闭动画或 1.5×）时，冷启动和黑胶封面首次读取动画倍率导致闪退的问题。
+- 修复跨安装恢复界面状态、状态解包失败、启动设置异常旧值以及旧队列断点类型不兼容导致的启动异常与后台任务失败。
+- 新增按需保存启动与崩溃诊断日志的功能；关闭开关后若上次清理未完成，重开应用会自动继续清理残留日志。
+
+【备份、恢复与同步】
+
+- 支持分项 ZIP 备份与选择性恢复。可在「同步与备份」中分别设置「备份时跳过」和「恢复时跳过」，选定备份后直接按跳过规则恢复。
+- WebDAV 同步记录迁移至独立子目录，避免与备份文件混放。收藏和歌单按身份去重，音源导出文件自动附带时间戳。
+
+【本地音乐与媒体库】
+
+- 支持在播放前读取本地音频采样率、码率与位深（复用 FLAC STREAMINFO 解析）并分批更新索引，补全无损音质徽标并保留标签读取重试，减少大曲库索引写入开销。
+- 切换出本地歌曲页后扫描仍继续在后台执行并同步进度，并妥善处理本地索引写入失败。
+
+【播放队列、歌单与界面】
+
+- 播放队列保留播放器真实顺序并自动滚动定位当前歌曲，下滑可回看历史曲目，修复队尾留白与边界回弹被重复定位打断的问题。
+- 改进源歌单更新合并：源接口返回不完整详情时保留旧曲目与顺序，不误删歌曲并在预览中提示部分更新。保留歌单页首屏忙碌期间的上滑续页请求。
+- 统一全局底部抽屉把手外观并补齐中英文无障碍名称与操作；重塑「备份/恢复时跳过」抽屉（分组卡片、跳过计数、复选框及底部操作栏），并适配短窗口与系统大字号。
+
+### 提交追溯
+
+Android 版本号为 0.2.9，versionCode 为 29。完整提交区间见 [android-v0.2.8 至 android-v0.2.9][Android 0.2.9]。
+
+- 动画倍率初始化闪退、启动状态容错与诊断日志。[`c898960`](https://github.com/Raving4934/Melora/commit/c898960f9293c02d15b31034fd304c7bebe2d308)、[`5df3ac8`](https://github.com/Raving4934/Melora/commit/5df3ac88d7227eb92402983fa5b5fca8c18d101f)、[`6653acd`](https://github.com/Raving4934/Melora/commit/6653acdf749e946383d5fa915ebe04652b3f2169)、[`ca9dd47`](https://github.com/Raving4934/Melora/commit/ca9dd47e8a542c574d6c79353067b88e60f1bcfa)、[`924f5bc`](https://github.com/Raving4934/Melora/commit/924f5bcd23118cb118bbfffb8498994944f27d31)、[`8e368eb`](https://github.com/Raving4934/Melora/commit/8e368eb0f44c3cc6d542fdec14b058c4cbd4b0b9)、[`49305b8`](https://github.com/Raving4934/Melora/commit/49305b8db4b75fe6994bcb3aaacc65c59f4f1f4a)、[`46e4f84`](https://github.com/Raving4934/Melora/commit/46e4f84c6fc5e522690aa083421477510d91dbc1)、[`8a6a315`](https://github.com/Raving4934/Melora/commit/8a6a3150f0fb649e994e241a642b6e5124a0f239)
+- 分项 ZIP 备份、选择性恢复、WebDAV 子目录同步、去重与音源导出时间戳。[`ddacbdd`](https://github.com/Raving4934/Melora/commit/ddacbdd65882d14466b2dcc62cb8118ffaf3e1dd)、[`3c9ff6b`](https://github.com/Raving4934/Melora/commit/3c9ff6ba16af8dd30e703b12002518ae96518878)、[`88a8e40`](https://github.com/Raving4934/Melora/commit/88a8e40647100f787216b90501ff8e723bf02c41)、[`b281008`](https://github.com/Raving4934/Melora/commit/b281008b6ab718c8367347142d464d57c5f75b01)、[`1df05fc`](https://github.com/Raving4934/Melora/commit/1df05fc580f5ac27261c39f48307d3f8f027572e)
+- 本地音频规格预读、无损徽标、分批发布与后台扫描续行。[`648791e`](https://github.com/Raving4934/Melora/commit/648791eddb296574931d0e054a155c8d039b2ead)、[`6500bbb`](https://github.com/Raving4934/Melora/commit/6500bbb936c61563035cf088f79c5a07789c3cf8)、[`d198147`](https://github.com/Raving4934/Melora/commit/d198147121112e9105949c3e8ae015d939538aa4)、[`921685d`](https://github.com/Raving4934/Melora/commit/921685d3aecdc7585c0a4efaaceb418906dc18f2)、[`838836c`](https://github.com/Raving4934/Melora/commit/838836c092b76c9389106a3abb69beb6af82d3a5)、[`734f368`](https://github.com/Raving4934/Melora/commit/734f36821c4ff3defe2c6a3648fab7e332bdec22)
+- 播放队列顺序定位、源歌单不完整更新合并、首屏续页及底部弹层打磨。[`eb8a8c3`](https://github.com/Raving4934/Melora/commit/eb8a8c308c662e518ab2a86b8e7937b203b49e64)、[`2fcd770`](https://github.com/Raving4934/Melora/commit/2fcd7703d9e744afc1f0cf60e565da8f6db2d70a)、[`fe491e4`](https://github.com/Raving4934/Melora/commit/fe491e4d0aff084f4e9522045c0f460b1eb115ad)、[`ec15de8`](https://github.com/Raving4934/Melora/commit/ec15de82e5fe168a946237423c7ce905acf13dd8)、[`375ce2c`](https://github.com/Raving4934/Melora/commit/375ce2ceb73299b2f1d104c8ba4e5ff10d9ff5c2)、[`cb214b3`](https://github.com/Raving4934/Melora/commit/cb214b33c50bb6faab4655a1c140da3eb693a702)
+
 ## [0.2.8] - 2026-11-29
 
 ### 安卓客户端
@@ -731,7 +766,9 @@ Android 版本号为 0.2.4，versionCode 为 24。完整 Android 提交区间见
 
 **Docker 镜像：** `ghcr.io/raving4934/melora:0.1.0`（支持 `linux/amd64`、`linux/arm64`）。
 
-[Unreleased]: https://github.com/Raving4934/Melora/compare/android-v0.2.8...HEAD
+[Unreleased]: https://github.com/Raving4934/Melora/compare/android-v0.2.9...HEAD
+[0.2.9]: https://github.com/Raving4934/Melora/compare/android-v0.2.8...android-v0.2.9
+[Android 0.2.9]: https://github.com/Raving4934/Melora/compare/android-v0.2.8...android-v0.2.9
 [0.2.8]: https://github.com/Raving4934/Melora/compare/android-v0.2.7...android-v0.2.8
 [Android 0.2.8]: https://github.com/Raving4934/Melora/compare/android-v0.2.7...android-v0.2.8
 [0.2.7]: https://github.com/Raving4934/Melora/compare/android-v0.2.4...android-v0.2.7
@@ -748,7 +785,7 @@ Android 版本号为 0.2.4，versionCode 为 24。完整 Android 提交区间见
 [Android 0.2.0]: https://github.com/Raving4934/Melora/compare/android-v0.1.10...android-v0.2.0
 [0.1.10]: https://github.com/Raving4934/Melora/compare/android-v0.1.9...android-v0.1.10
 [Android 0.1.10]: https://github.com/Raving4934/Melora/compare/android-v0.1.9...android-v0.1.10
-[Android Unreleased]: https://github.com/Raving4934/Melora/compare/android-v0.2.8...HEAD
+[Android Unreleased]: https://github.com/Raving4934/Melora/compare/android-v0.2.9...HEAD
 [Web Unreleased]: https://github.com/Raving4934/Melora/compare/v0.1.3...HEAD
 [Web 0.1.3]: https://github.com/Raving4934/Melora/compare/v0.1.2...v0.1.3
 [Web 0.1.2]: https://github.com/Raving4934/Melora/compare/v0.1.1...v0.1.2
