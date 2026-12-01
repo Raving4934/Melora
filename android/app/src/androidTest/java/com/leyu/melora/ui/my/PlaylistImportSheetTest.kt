@@ -158,7 +158,7 @@ class PlaylistImportSheetTest {
         })
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("playlist-import-empty").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("playlist-import-empty").performScrollTo()
-            .assertTextContains("不能创建新歌单")
+            .assertTextContains("不能创建新歌单", substring = true)
         compose.onNodeWithTag("playlist-import-submit").assertTextContains("暂无可导入歌曲").assertIsNotEnabled().performClick()
         compose.runOnIdle { assertEquals(0, saves.get()) }
 

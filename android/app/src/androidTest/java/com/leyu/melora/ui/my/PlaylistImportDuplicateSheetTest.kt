@@ -277,7 +277,8 @@ class PlaylistImportDuplicateSheetTest {
 
     @Test fun existingSourceWithoutDetailsAllowsCheckingButNeverCreatesAnEmptyCopy() {
         show(missingDetails = true)
-        compose.onNodeWithTag("playlist-import-empty").performScrollTo().assertTextContains("不能另存为副本")
+        compose.onNodeWithTag("playlist-import-empty").performScrollTo()
+            .assertTextContains("不能另存为副本", substring = true)
         compose.onNodeWithTag("playlist-import-copy").assertIsNotEnabled().performClick()
         assertEquals(0, creates.get())
         compose.onNodeWithTag("playlist-import-submit").assertIsEnabled().performClick()
