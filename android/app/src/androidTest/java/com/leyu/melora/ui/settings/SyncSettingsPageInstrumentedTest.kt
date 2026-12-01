@@ -17,11 +17,14 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.window.DialogWindowProvider
 import com.leyu.melora.playback.BackupDestination
 import com.leyu.melora.playback.BackupSchedule
 import com.leyu.melora.playback.BackupSection
@@ -34,6 +37,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
@@ -67,6 +71,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.nio.file.Files
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.roundToInt
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -77,23 +82,36 @@ import org.junit.runner.RunWith
 class SyncSettingsPageInstrumentedTest {
     @get:Rule val compose = createComposeRule()
 
-    private fun openPage(fixture: Context? = null, picker: ActivityResultRegistryOwner? = null) {
+    private fun openPage(
+        fixture: Context? = null,
+        picker: ActivityResultRegistryOwner? = null,
+        fontScale: Float? = null,
+    ): () -> Unit {
+        val visible = mutableStateOf(true)
         compose.setContent {
-            val activity = LocalContext.current
-            val context = remember(activity, fixture) {
-                if (fixture == null) activity else object : ContextWrapper(activity) {
-                    override fun getApplicationContext() = fixture
+            if (visible.value) {
+                val activity = LocalContext.current
+                val density = LocalDensity.current
+                val context = remember(activity, fixture) {
+                    if (fixture == null) activity else object : ContextWrapper(activity) {
+                        override fun getApplicationContext() = fixture
+                    }
                 }
-            }
-            CompositionLocalProvider(
-                LocalContext provides context,
-                LocalActivityResultRegistryOwner provides checkNotNull(picker ?: LocalActivityResultRegistryOwner.current),
-            ) {
-                MeloraTheme { SyncSettingsSubPage {} }
+                CompositionLocalProvider(
+                    LocalContext provides context,
+                    LocalDensity provides (fontScale?.let { Density(density.density, it) } ?: density),
+                    LocalActivityResultRegistryOwner provides checkNotNull(picker ?: LocalActivityResultRegistryOwner.current),
+                ) {
+                    MeloraTheme { SyncSettingsSubPage {} }
+                }
             }
         }
         compose.waitUntil(10_000) {
             compose.onAllNodes(hasText("配置") and isEnabled() and hasClickAction()).fetchSemanticsNodes().isNotEmpty()
+        }
+        return {
+            compose.runOnIdle { visible.value = false }
+            compose.waitForIdle()
         }
     }
 
@@ -101,6 +119,44 @@ class SyncSettingsPageInstrumentedTest {
         compose.onNode(
             hasAnyAncestor(isDialog()) and SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss),
         ).performSemanticsAction(SemanticsActions.Dismiss)
+    }
+
+    private fun withSheetViewport(widthDp: Int, heightDp: Int, test: () -> Unit) {
+        val dialog = compose.onNode(isDialog()).assertIsDisplayed()
+        val rootView = (dialog.fetchSemanticsNode().root as ViewRootForTest).view
+        val dialogView = generateSequence(rootView) { it.parent as? View }
+            .first { it is DialogWindowProvider }
+        val density = dialogView.resources.displayMetrics.density
+        val targetWidth = (widthDp * density).roundToInt()
+        val targetHeight = (heightDp * density).roundToInt()
+        val originalWidth = dialogView.layoutParams.width
+        val originalHeight = dialogView.layoutParams.height
+        try {
+            compose.runOnUiThread {
+                // ModalBottomSheet 在新窗口中布局，宿主 Box 的尺寸不会限制它。
+                // 约束实际 dialog Compose 容器；Window 自身的 MATCH_PARENT 重设不会覆盖此约束。
+                dialogView.layoutParams = dialogView.layoutParams.apply {
+                    width = targetWidth
+                    height = targetHeight
+                }
+            }
+            compose.waitUntil(5_000) {
+                compose.runOnUiThread { dialogView.width == targetWidth && dialogView.height == targetHeight }
+            }
+            val bounds = compose.awaitStable(dialog.assertIsDisplayed())
+            assertEquals(targetWidth.toFloat(), bounds.width, 1f)
+            assertEquals(targetHeight.toFloat(), bounds.height, 1f)
+            test()
+        } finally {
+            compose.runOnUiThread {
+                if (dialogView.isAttachedToWindow) {
+                    dialogView.layoutParams = dialogView.layoutParams.apply {
+                        this.width = originalWidth
+                        this.height = originalHeight
+                    }
+                }
+            }
+        }
     }
 
     @Test
@@ -227,7 +283,7 @@ class SyncSettingsPageInstrumentedTest {
 
         entry("备份时跳过").performClick()
         compose.onNode(hasText("备份时跳过") and hasAnyAncestor(isDialog())).assertIsDisplayed()
-        val save = compose.onNode(hasContentDescription("保存") and hasClickAction())
+        val save = compose.onNode(hasText("保存") and hasClickAction() and hasAnyAncestor(isDialog()))
         val saveBounds = compose.awaitStable(save)
         save.assertIsNotEnabled()
         val searchHistory = compose.onNodeWithText("搜索历史")
@@ -265,6 +321,69 @@ class SyncSettingsPageInstrumentedTest {
         assertEquals(setOf(BackupSection.RECENT_PLAYS), BackupSchedule.settings.value.restoreIgnored)
         entry("备份时跳过").assertIsDisplayed()
         entry("恢复时跳过", ignoredCount = 1).assertIsDisplayed()
+    }
+
+    @Test
+    fun shortBackupIgnoreSheetWithLargeTextCanReachLastOptionCancelAndSave() = withSettingsFixture { fixture ->
+        val disposePage = openPage(fixture, fontScale = 2f)
+        fun openIgnoreSheet() {
+            compose.onNode(hasScrollAction()).performScrollToNode(hasText("备份时跳过"))
+            compose.onNode(hasText("备份时跳过") and hasClickAction()).performClick()
+            compose.onNode(hasText("备份时跳过") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        }
+        fun action(text: String) = compose.onNode(hasText(text) and hasClickAction() and hasAnyAncestor(isDialog()))
+        fun awaitClosed() = compose.waitUntil(5_000) {
+            compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty()
+        }
+
+        try {
+            openIgnoreSheet()
+            withSheetViewport(widthDp = 300, heightDp = 220) {
+                compose.onNodeWithText("音源").performScrollTo().assertIsDisplayed().assertIsOff().performClick().assertIsOn()
+                action("保存").performScrollTo().assertIsDisplayed().assertIsEnabled()
+                action("取消").performScrollTo().assertIsDisplayed().performClick()
+                awaitClosed()
+            }
+            compose.runOnIdle {
+                assertEquals(emptySet<BackupSection>(), BackupSchedule.settings.value.backupIgnored)
+                assertEquals(emptySet<BackupSection>(), BackupSchedule.settings.value.restoreIgnored)
+            }
+
+            openIgnoreSheet()
+            withSheetViewport(widthDp = 300, heightDp = 220) {
+                compose.onNodeWithText("音源").performScrollTo().assertIsDisplayed().assertIsOff().performClick().assertIsOn()
+                action("保存").performScrollTo().assertIsDisplayed().assertIsEnabled().performClick()
+                compose.waitUntil(5_000) { BackupSchedule.settings.value.backupIgnored == setOf(BackupSection.SOURCES) }
+                awaitClosed()
+            }
+            assertEquals(emptySet<BackupSection>(), BackupSchedule.settings.value.restoreIgnored)
+        } finally {
+            disposePage()
+        }
+    }
+
+    @Test
+    fun backupIgnoreActionsStayVisibleWhileLargeTextOptionsScrollInATallWindow() = withSettingsFixture { fixture ->
+        val disposePage = openPage(fixture, fontScale = 2f)
+        try {
+            compose.onNode(hasScrollAction()).performScrollToNode(hasText("备份时跳过"))
+            compose.onNode(hasText("备份时跳过") and hasClickAction()).performClick()
+            withSheetViewport(widthDp = 300, heightDp = 500) {
+                val save = compose.onNode(hasText("保存") and hasClickAction() and hasAnyAncestor(isDialog()))
+                val cancel = compose.onNode(hasText("取消") and hasClickAction() and hasAnyAncestor(isDialog()))
+                val saveBounds = compose.awaitStable(save.assertIsDisplayed())
+                val cancelBounds = compose.awaitStable(cancel.assertIsDisplayed())
+                val last = compose.onNodeWithText("音源")
+                last.assertIsNotDisplayed().performScrollTo().assertIsDisplayed().performClick().assertIsOn()
+                assertEquals(saveBounds, compose.awaitStable(save.assertIsDisplayed().assertIsEnabled()))
+                assertEquals(cancelBounds, compose.awaitStable(cancel.assertIsDisplayed()))
+                cancel.performClick()
+                compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
+            }
+            assertEquals(emptySet<BackupSection>(), BackupSchedule.settings.value.backupIgnored)
+        } finally {
+            disposePage()
+        }
     }
 
     @Test
