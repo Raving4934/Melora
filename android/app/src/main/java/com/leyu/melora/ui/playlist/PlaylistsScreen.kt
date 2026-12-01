@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.playlist
 
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -51,6 +52,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -70,6 +72,7 @@ import com.leyu.melora.playback.sdk.toCatalogSnapshot
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineRepository
+import com.leyu.melora.playback.sdk.PlaylistPage
 import com.leyu.melora.playback.sdk.TagInfo
 import com.leyu.melora.ui.common.BrandBlue
 import com.leyu.melora.ui.common.ChromeScaffold
@@ -104,11 +107,24 @@ internal class PlaylistPageRequests {
 
     var active by mutableStateOf<Request?>(null)
         private set
+    private var pendingMoreRequest by mutableStateOf<Request?>(null)
     private var closed = false
+
+    val pendingMore: Boolean get() = pendingMoreRequest != null
+    val readyMore: Request? get() = pendingMoreRequest.takeIf { active == null }
+
+    /** 首刷或刷新期间保留一次续页意图；正在续页时不再排队。 */
+    fun requestMore() {
+        if (closed || active?.kind == PlaylistLoad.More || pendingMore) return
+        pendingMoreRequest = Request(PlaylistLoad.More)
+    }
 
     fun begin(kind: PlaylistLoad): Request? {
         if (closed || active != null) return null
-        return Request(kind).also { active = it }
+        val request = if (kind == PlaylistLoad.More) pendingMoreRequest ?: Request(kind) else Request(kind)
+        active = request
+        if (kind == PlaylistLoad.More) pendingMoreRequest = null
+        return request
     }
 
     fun isCurrent(request: Request): Boolean = !closed && active === request
@@ -120,6 +136,7 @@ internal class PlaylistPageRequests {
     fun close() {
         closed = true
         active = null
+        pendingMoreRequest = null
     }
 }
 
@@ -130,6 +147,9 @@ fun PlaylistsScreen(
     modifier: Modifier = Modifier,
     scrollToTopRequest: Int = 0,
     primaryHeader: @Composable () -> Unit = {},
+    loadPage: suspend (Context, String, String, String, Int) -> PlaylistPage = { context, source, sort, tag, page ->
+        OnlineRepository.playlists(context, source, sort, tag, page)
+    },
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -186,7 +206,7 @@ fun PlaylistsScreen(
             val requestedPage = (previous?.page ?: 0) + 1
             val requestToken = requireNotNull(OnlineCache.capturePageSnapshot(pageKey))
             runCatchingCancellable {
-                OnlineRepository.playlists(context, selectedPlatform.id, sortId, selectedTagId, requestedPage)
+                loadPage(context, selectedPlatform.id, sortId, selectedTagId, requestedPage)
             }.onSuccess { result ->
                 if (!requests.isCurrent(request)) return@onSuccess
                 val snapshot = result.toCatalogSnapshot(requestedPage, previous)
@@ -209,9 +229,15 @@ fun PlaylistsScreen(
     }
 
     LaunchedEffect(pageKey, retryKey) { load(PlaylistLoad.Initial) }
+    LaunchedEffect(requests) {
+        // 用意图身份区分相邻续页，避免等待请求时把 false -> true 合并成同一个值。
+        snapshotFlow { requests.readyMore }.collect { request ->
+            if (request != null) load(PlaylistLoad.More)
+        }
+    }
 
     fun loadMore() {
-        scope.launch { load(PlaylistLoad.More) }
+        requests.requestMore()
     }
 
     DetailPageHost(
