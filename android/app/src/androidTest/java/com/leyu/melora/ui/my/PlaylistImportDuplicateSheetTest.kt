@@ -40,6 +40,7 @@ class PlaylistImportDuplicateSheetTest {
     private val commits = AtomicInteger()
     private val updates = AtomicInteger()
     private val imports = AtomicInteger()
+    private val dismissed = AtomicInteger()
     private var savedAsCopy = false
     private var savedName = ""
     private var updatedId = ""
@@ -67,7 +68,7 @@ class PlaylistImportDuplicateSheetTest {
             CompositionLocalProvider(LocalDensity provides density) {
                 MeloraTheme {
                     if (open) PlaylistImportSheet(
-                        onDismiss = { open = false },
+                        onDismiss = { dismissed.incrementAndGet(); open = false },
                         onImported = { imports.incrementAndGet(); open = false },
                         onUpdated = { updates.incrementAndGet(); updatedId = it.id; open = false },
                         library = library,
@@ -288,7 +289,10 @@ class PlaylistImportDuplicateSheetTest {
         compose.onNodeWithText("部分更新 · 暂无可保存变化").assertIsDisplayed()
         compose.onNodeWithText("歌单已是最新").assertDoesNotExist()
         compose.onNodeWithText("完成").performClick()
-        compose.waitUntil(5_000) { compose.onAllNodesWithTag("playlist-import-sheet").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(5_000) { dismissed.get() == 1 }
+        compose.onNodeWithTag("playlist-import-sheet").assertDoesNotExist()
+        compose.onNodeWithTag("playlist-sync-sheet").assertDoesNotExist()
+        assertEquals(1, dismissed.get())
         assertEquals(0, creates.get()); assertEquals(0, commits.get())
         assertEquals(0, imports.get()); assertEquals(0, updates.get())
     }
