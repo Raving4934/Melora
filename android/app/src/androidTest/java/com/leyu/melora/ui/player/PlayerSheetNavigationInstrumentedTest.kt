@@ -507,6 +507,8 @@ class PlayerSheetNavigationInstrumentedTest {
             val title = compose.onNodeWithText("声学调音")
             val pop = compose.onNode(hasText("流行音乐") and hasClickAction())
             val vocal = compose.onNode(hasText("清澈人声") and hasClickAction())
+            // 先完成新窗口的首次 UI 同步，再开始计算几何持续稳定的等待时间。
+            title.assertIsDisplayed()
             compose.awaitStable(title)
             pop.assertIsSelected()
             vocal.assertIsNotSelected()
