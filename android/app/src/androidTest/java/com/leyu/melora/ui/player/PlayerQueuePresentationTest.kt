@@ -9,6 +9,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -22,6 +23,7 @@ import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.boundsInSameFrame
 import com.leyu.melora.ui.theme.MeloraTheme
 import kotlin.math.abs
+import kotlin.time.Duration.Companion.seconds
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -30,7 +32,7 @@ import org.junit.runner.RunWith
 /** 验证真实队列列表的排序、可见锚点与中断；不启动服务、不操作用户播放。 */
 @RunWith(AndroidJUnit4::class)
 class PlayerQueuePresentationTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = createComposeRule(ComposeUiTestConfig(testTimeout = 60.seconds))
     private val tracks = (0 until 589).map { UiTrack("queue-$it", "歌曲 $it", "歌手 $it", "专辑") }
     private val state = mutableStateOf(PlayerUiState())
     private val visible = mutableStateOf(true)
@@ -126,6 +128,9 @@ class PlayerQueuePresentationTest {
     @Test fun lastTrackInAShortQueueStaysAtTopAcrossFontAndViewportChangesWithoutBlankScrolling() {
         show(index = 2, motion = false, queue = tracks.take(3))
         assertCurrentAtTop(2)
+        assertTrue("末项留白不能拉伸歌曲行", row(2).fetchSemanticsNode().size.height < list().fetchSemanticsNode().size.height)
+        list().performTouchInput { click(Offset(centerX, height - 1f)) }
+        compose.runOnIdle { assertEquals("点击末项下方留白不能选择歌曲", -1, selectedIndex) }
         list().performTouchInput { swipeUp(durationMillis = 400) }
         compose.waitForIdle()
         assertCurrentAtTop(2)
@@ -142,6 +147,24 @@ class PlayerQueuePresentationTest {
         browsePrevious(2)
         row(1).assertIsDisplayed()
         row(2).assertIsDisplayed().assertIsSelected()
+    }
+
+    @Test fun lastRowTallerThanTheViewportKeepsItsNaturalHeightAndItsBottomReachable() {
+        fontScale.value = 3f
+        besideTransport.value = true
+        viewportHeight.value = 130.dp
+        show(index = 0, motion = false, queue = tracks.take(1))
+        assertCurrentAtTop(0)
+        val rowHeight = row(0).fetchSemanticsNode().size.height
+        assertTrue("大字体歌曲行不能被限制为一屏高度", rowHeight > list().fetchSemanticsNode().size.height)
+
+        list().performSemanticsAction(SemanticsActions.ScrollBy) { scrollBy -> scrollBy(0f, rowHeight.toFloat()) }
+        compose.waitForIdle()
+        assertTrue("应能滚动到超出可视区的行尾", scrollValue() > 0f)
+        val rowBounds = row(0).getUnclippedBoundsInRoot()
+        val listBounds = list().getUnclippedBoundsInRoot()
+        assertEquals("行尾应可见且不能滚入空白", listBounds.bottom.value, rowBounds.bottom.value, 1f)
+        row(0).assertIsSelected()
     }
 
     @Test fun singleTrackCannotScrollPastItIntoTheTrailingSpace() {
