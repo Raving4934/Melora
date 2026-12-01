@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from verify_android_release_run import (
     VerificationError,
+    _declared_device_shards,
     checkout_commit_from_logs,
     main,
     verify_release_run,
@@ -50,6 +51,21 @@ def build_log(checkout_sha: str = CHECKOUT_SHA) -> bytes:
     ).encode()
 
 
+def device_workflow(shard_count: int) -> bytes:
+    return (
+        "name: Android CI & Release\n\njobs:\n"
+        "  device-regression:\n"
+        "    strategy:\n"
+        "      matrix:\n"
+        "        api: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.api_matrix && '[26,35,37]' || '[35]') }}\n"
+        f"        shard: [{', '.join(str(shard) for shard in range(shard_count))}]\n"
+        "    env:\n"
+        f"      TEST_SHARD_COUNT: {shard_count}\n"
+        "      TEST_SHARD_INDEX: ${{ matrix.shard }}\n"
+        "    steps: []\n"
+    ).encode()
+
+
 class FakeApi:
     def __init__(self) -> None:
         self.workflow = {"id": WORKFLOW_ID, "path": ".github/workflows/android-ci.yml"}
@@ -71,9 +87,8 @@ class FakeApi:
             ("verify", 102),
             ("release-build", 103),
             ("android-ci-result", 104),
-            ("device-regression (35, 0)", 105),
-            ("device-regression (35, 1)", 106),
         )]
+        self.set_device_shards(3)
         self.artifacts = [{
             "id": 11703074332,
             "name": f"android-release-assets-{RUN_ID}-{ATTEMPT}",
@@ -85,6 +100,16 @@ class FakeApi:
         self.logs = build_log()
         self.jobs_by_attempt: dict[int, list[dict[str, object]]] = {}
         self.calls: list[tuple[str, object]] = []
+
+    def set_device_shards(self, shard_count: int, api_levels: tuple[int, ...] = (35,)) -> None:
+        self.source_workflow = device_workflow(shard_count)
+        self.jobs = [job for job in self.jobs if not str(job["name"]).startswith("device-regression")]
+        self.jobs.extend(
+            self.job(f"device-regression ({api_level}, {shard})", 105 + index, "success")
+            for index, (api_level, shard) in enumerate(
+                (api_level, shard) for api_level in api_levels for shard in range(shard_count)
+            )
+        )
 
     @staticmethod
     def job(name: str, job_id: int, conclusion: str) -> dict[str, object]:
@@ -123,6 +148,9 @@ class FakeApi:
 
     def get_bytes(self, path: str, *, accept: str) -> bytes:
         self.calls.append(("get_bytes", (path, accept)))
+        if (path == f"/repos/{REPOSITORY}/contents/.github/workflows/android-ci.yml?ref={WORKFLOW_SHA}"
+                and accept == "application/vnd.github.raw+json"):
+            return self.source_workflow
         if path.endswith("/actions/jobs/103/logs") and accept == "application/vnd.github+json":
             return self.logs
         raise AssertionError(f"unexpected byte GET {path}")
@@ -149,10 +177,61 @@ class VerifyAndroidReleaseRunTest(unittest.TestCase):
         self.assertNotEqual(self.api.run["head_sha"], CHECKOUT_SHA)
         self.assertIn((
             "get_bytes",
+            (f"/repos/{REPOSITORY}/contents/.github/workflows/android-ci.yml?ref={WORKFLOW_SHA}",
+             "application/vnd.github.raw+json"),
+        ), self.api.calls)
+        self.assertIn((
+            "get_bytes",
             ("/repos/Raving4934/Melora/actions/jobs/103/logs", "application/vnd.github+json"),
         ), self.api.calls)
         paginated = [call for call in self.api.calls if call[0] == "get_paginated"]
         self.assertEqual(len(paginated), 2)
+
+    def test_historical_two_shard_run_remains_eligible(self) -> None:
+        self.api.set_device_shards(2)
+        self.assertEqual(self.verify()["artifact_id"], 11703074332)
+
+    def test_source_workflow_requires_an_immutable_full_head_sha(self) -> None:
+        for value in (None, "main", "a" * 39, "a" * 40 + "?ref=main"):
+            with self.subTest(value=value):
+                self.setUp()
+                self.api.run["head_sha"] = value
+                with self.assertRaisesRegex(VerificationError, "workflow head SHA"):
+                    self.verify()
+                self.assertFalse(any(call[0] == "get_bytes" for call in self.api.calls))
+
+    def test_checked_in_workflow_has_the_supported_three_shard_layout(self) -> None:
+        workflow = Path(__file__).resolve().parents[2] / ".github/workflows/android-ci.yml"
+        self.assertEqual(_declared_device_shards(workflow.read_bytes()), (0, 1, 2))
+
+    def test_source_workflow_rejects_inconsistent_or_dynamic_shard_declarations(self) -> None:
+        original = device_workflow(3)
+        invalid = (
+            original.replace(b"TEST_SHARD_COUNT: 3", b"TEST_SHARD_COUNT: 2"),
+            original.replace(b"shard: [0, 1, 2]", b"shard: [0, 1]"),
+            original.replace(b"shard: [0, 1, 2]", b"shard: [0, 2, 3]"),
+            original.replace(b"shard: [0, 1, 2]", b"shard: [1, 0, 2]"),
+            original.replace(b"shard: [0, 1, 2]", b"shard: [0, 1, 1]"),
+            original.replace(b"shard: [0, 1, 2]", b"shard: [0, true, 2]"),
+            original.replace(b"shard: [0, 1, 2]", b"shard: ${{ fromJSON(inputs.shards) }}"),
+            original.replace(b"TEST_SHARD_COUNT: 3", b"TEST_SHARD_COUNT: ${{ inputs.count }}"),
+            original.replace(b"TEST_SHARD_COUNT: 3", b"TEST_SHARD_COUNT: 3\n      TEST_SHARD_COUNT: 2"),
+            original.replace(b"TEST_SHARD_COUNT: 3", b"TEST_SHARD_COUNT: 3\n      'TEST_SHARD_COUNT': 2"),
+            original.replace(b"    env:\n", b"        exclude: []\n    env:\n"),
+            original.replace(b"      matrix:\n", b"      matrix: &shared\n"),
+            original.replace(b"  device-regression:\n", b"  device-regression:\n  device-regression:\n"),
+            device_workflow(4),
+        )
+        for workflow in invalid:
+            with self.subTest(workflow=workflow.decode()):
+                self.api.source_workflow = workflow
+                with self.assertRaisesRegex(VerificationError, "source workflow"):
+                    self.verify()
+
+    def test_source_workflow_must_be_utf8(self) -> None:
+        self.api.source_workflow = b"\xff"
+        with self.assertRaisesRegex(VerificationError, "valid UTF-8"):
+            self.verify()
 
     def test_repository_workflow_event_and_completion_are_enforced(self) -> None:
         with self.subTest("invocation repository"):
@@ -194,9 +273,34 @@ class VerifyAndroidReleaseRunTest(unittest.TestCase):
         self.api.jobs.pop()
         with self.assertRaisesRegex(VerificationError, "shards"):
             self.verify()
+        for conclusion in ("failure", "cancelled", "skipped"):
+            with self.subTest(conclusion=conclusion):
+                self.setUp()
+                self.api.jobs[-1]["conclusion"] = conclusion
+                with self.assertRaisesRegex(VerificationError, "device-regression shard.*successfully"):
+                    self.verify()
+
+    def test_full_api_matrix_requires_all_shards_declared_by_its_source_workflow(self) -> None:
+        for count in (2, 3):
+            with self.subTest(count=count):
+                self.setUp()
+                self.api.set_device_shards(count, (26, 35, 37))
+                self.assertEqual(self.verify()["artifact_id"], 11703074332)
+                self.api.jobs.pop()
+                with self.assertRaisesRegex(VerificationError, "shards"):
+                    self.verify()
+
+    def test_duplicate_or_undeclared_device_shards_are_rejected(self) -> None:
+        self.api.jobs.append(FakeApi.job("device-regression (35, 0)", 108, "success"))
+        with self.assertRaisesRegex(VerificationError, "duplicate device-regression"):
+            self.verify()
         self.setUp()
-        self.api.jobs[-1]["conclusion"] = "cancelled"
-        with self.assertRaisesRegex(VerificationError, "device-regression shard.*successfully"):
+        self.api.jobs.append(FakeApi.job("device-regression (35, 3)", 108, "success"))
+        with self.assertRaisesRegex(VerificationError, "unrecognized device-regression"):
+            self.verify()
+        self.setUp()
+        self.api.source_workflow = device_workflow(2)
+        with self.assertRaisesRegex(VerificationError, "shards"):
             self.verify()
 
     def test_build_checkout_commit_must_match_expected_sha(self) -> None:

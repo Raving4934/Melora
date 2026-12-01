@@ -590,9 +590,9 @@ class DeviceWorkflowTest(unittest.TestCase):
         self.assertIsNotNone(choices)
         self.assertEqual(json.loads(choices.group(1)), [26, 35, 37])
         self.assertEqual(json.loads(choices.group(2)), [35])
-        self.assertIn("        shard: [0, 1]\n", self.job)
+        self.assertIn("        shard: [0, 1, 2]\n", self.job)
         self.assertIn("      TEST_SHARD_INDEX: ${{ matrix.shard }}\n", self.job)
-        self.assertIn("      TEST_SHARD_COUNT: 2\n", self.job)
+        self.assertIn("      TEST_SHARD_COUNT: 3\n", self.job)
         self.assertIn("    needs: prepare\n", self.job)
         self.assertIn("    timeout-minutes: 60\n", self.job)
         self.assertIn("      fail-fast: false\n", self.job)
@@ -658,7 +658,7 @@ class DeviceWorkflowTest(unittest.TestCase):
         script = dedent(initialize.split("        run: |\n", 1)[1])
         with tempfile.TemporaryDirectory(prefix="melora workflow ") as directory:
             shard_paths = []
-            for shard_index in (0, 1):
+            for shard_index in (0, 1, 2):
                 env_file = Path(directory) / f"github-env-{shard_index}"
                 subprocess.run(["bash", "-euc", script], check=True, env={
                     "RUNNER_TEMP": directory, "GITHUB_ENV": str(env_file),
@@ -671,7 +671,7 @@ class DeviceWorkflowTest(unittest.TestCase):
                     f"DEVICE_LOG_DIR={directory}/melora-device-35-{shard_index}",
                 ])
                 shard_paths.append(tuple(values))
-            self.assertEqual(len(set(shard_paths)), 2)
+            self.assertEqual(len(set(shard_paths)), 3)
         self.assertLess(self.job.index("- name: 初始化设备诊断目录"), self.job.index("- uses:"))
 
     def test_native_avd_uses_official_images_and_fresh_writable_storage(self) -> None:
@@ -1047,14 +1047,14 @@ class DeviceWorkflowTest(unittest.TestCase):
                     ["bash", "-euc", script], cwd=root, capture_output=True, text=True, timeout=10,
                     env={**os.environ, "PATH": str(root) + os.pathsep + os.environ["PATH"],
                          "DEVICE_LOG_DIR": directory, "CI_GRADLE_JVM_ARGS": "-Xmx4G",
-                         "TEST_SHARD_COUNT": "2", "TEST_SHARD_INDEX": "1",
+                         "TEST_SHARD_COUNT": "3", "TEST_SHARD_INDEX": "2",
                          "ANDROID_SERIAL": "emulator-5554", "GRADLE_RESULTS": json.dumps(attempts)},
                 )
                 self.assertEqual(result.returncode, expected_exit, result.stdout + result.stderr)
                 calls = [json.loads(line) for line in (root / "gradle-calls.jsonl").read_text().splitlines()]
                 self.assertEqual(len(calls), len(attempts))
-                self.assertIn("-Pandroid.testInstrumentationRunnerArguments.numShards=2", calls[0])
-                self.assertIn("-Pandroid.testInstrumentationRunnerArguments.shardIndex=1", calls[0])
+                self.assertIn("-Pandroid.testInstrumentationRunnerArguments.numShards=3", calls[0])
+                self.assertIn("-Pandroid.testInstrumentationRunnerArguments.shardIndex=2", calls[0])
                 self.assertEqual(calls, [calls[0]] * len(attempts))
                 waits = root / "sleep-calls.log"
                 self.assertEqual(waits.read_text().splitlines() if waits.exists() else [], expected_waits)
@@ -1149,9 +1149,9 @@ class DeviceWorkflowTest(unittest.TestCase):
         self.assertIn("-shard${{ matrix.shard }}", template)
         artifact_names = {
             template.replace("${{ matrix.api }}", "35").replace("${{ matrix.shard }}", str(shard))
-            for shard in (0, 1)
+            for shard in (0, 1, 2)
         }
-        self.assertEqual(len(artifact_names), 2)
+        self.assertEqual(len(artifact_names), 3)
         for required in ("${{ env.DEVICE_LOG_DIR }}/", "android/app/build/outputs/androidTest-results/connected/",
                          "android/app/build/reports/androidTests/connected/", "retention-days: 3",
                          "if-no-files-found: error", "api${{ matrix.api }}", "-shard${{ matrix.shard }}"):

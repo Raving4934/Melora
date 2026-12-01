@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timedelta
+import json
 import os
 import re
 import sys
@@ -23,7 +24,7 @@ SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 RUN_ID_RE = re.compile(r"^[0-9]+$")
 LOG_LINE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)\s*(.*)$")
 CHECKOUT_COMMAND_RE = re.compile(r"(?:##)?\[command\](?:\S*/)?git log -1 --format=%H")
-DEVICE_JOB_RE = re.compile(r"^device-regression \((26|35|37), ([01])\)$")
+DEVICE_JOB_RE = re.compile(r"^device-regression \((26|35|37), ([012])\)$")
 REQUIRED_JOBS = ("prepare", "verify", "release-build", "android-ci-result")
 
 
@@ -120,7 +121,52 @@ def _release_checkout_window(release_job: dict[str, Any]) -> tuple[str, str]:
     return started_at, completed_at
 
 
-def _validate_jobs(api: Any, repository_path: str, run_id: int, attempt: int) -> dict[str, Any]:
+def _declared_device_shards(workflow_bytes: bytes) -> tuple[int, ...]:
+    """Read this repository's static shard layout; reject ambiguous or dynamic YAML."""
+    try:
+        workflow = workflow_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError as error:
+        raise VerificationError("source workflow is not valid UTF-8") from error
+
+    def mapping(text: str, name: str, indent: int) -> str:
+        # Only the checked-in block mapping form is supported. Quoted keys,
+        # anchors and duplicate declarations must not silently select a layout.
+        key = re.escape(name)
+        matches = list(re.finditer(rf"(?m)^{' ' * indent}(?:{key}|'{key}'|\"{key}\")[ \t]*:[^\n]*$", text))
+        if len(matches) != 1 or matches[0].group() != f"{' ' * indent}{name}:":
+            raise VerificationError(f"source workflow has an unsupported {name} declaration")
+        remaining = text[matches[0].end() + 1:]
+        end = re.search(rf"(?m)^ {{0,{indent}}}\S", remaining)
+        return remaining[:end.start()] if end else remaining
+
+    jobs = mapping(workflow, "jobs", 0)
+    device = mapping(jobs, "device-regression", 2)
+    strategy = mapping(device, "strategy", 4)
+    matrix = mapping(strategy, "matrix", 6)
+    entries = [line for line in matrix.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    fields = [re.fullmatch(r"        (api|shard): (.+)", line) for line in entries]
+    if any(field is None for field in fields) or sorted(field.group(1) for field in fields) != ["api", "shard"]:
+        raise VerificationError("source workflow has an unsupported device matrix")
+    shard_value = next(field.group(2) for field in fields if field.group(1) == "shard")
+    try:
+        shards = json.loads(shard_value)
+    except json.JSONDecodeError as error:
+        raise VerificationError("source workflow shard matrix is not a static list") from error
+
+    environment = mapping(device, "env", 4)
+    counts = re.findall(r"(?m)^      (?:TEST_SHARD_COUNT|'TEST_SHARD_COUNT'|\"TEST_SHARD_COUNT\")[ \t]*:[^\n]*$", environment)
+    if len(counts) != 1 or re.fullmatch(r"      TEST_SHARD_COUNT: [23]", counts[0]) is None:
+        raise VerificationError("source workflow must declare a supported TEST_SHARD_COUNT")
+    count = int(counts[0].rsplit(" ", 1)[1])
+    expected = list(range(count))
+    if not isinstance(shards, list) or any(type(shard) is not int for shard in shards) or shards != expected:
+        raise VerificationError("source workflow shard matrix does not match TEST_SHARD_COUNT")
+    return tuple(expected)
+
+
+def _validate_jobs(
+    api: Any, repository_path: str, run_id: int, attempt: int, shard_indices: tuple[int, ...],
+) -> dict[str, Any]:
     jobs_path = f"{repository_path}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"
     jobs = api.get_paginated(jobs_path, result_key="jobs")
     if not isinstance(jobs, list):
@@ -160,9 +206,9 @@ def _validate_jobs(api: Any, repository_path: str, run_id: int, attempt: int) ->
         required[name] = job
 
     if (26, 0) in device_jobs or (37, 0) in device_jobs:
-        expected_shards = {(api_level, shard) for api_level in (26, 35, 37) for shard in (0, 1)}
+        expected_shards = {(api_level, shard) for api_level in (26, 35, 37) for shard in shard_indices}
     else:
-        expected_shards = {(35, 0), (35, 1)}
+        expected_shards = {(35, shard) for shard in shard_indices}
     if set(device_jobs) != expected_shards:
         raise VerificationError("device-regression shards are missing or unexpected")
     for name, job in device_jobs.items():
@@ -244,7 +290,17 @@ def verify_release_run(
     if len(matches) != 1:
         raise VerificationError(f"expected one build-attempt artifact {artifact_name}; found {len(matches)}")
 
-    release_job = _validate_jobs(api, repository_path, run_id, attempt)
+    workflow_sha = source.get("head_sha")
+    if not isinstance(workflow_sha, str) or not SHA_RE.fullmatch(workflow_sha):
+        raise VerificationError("source run has no full workflow head SHA")
+    # workflow_dispatch may build a tag different from the workflow commit.
+    # Read the source run's immutable declaration, never infer it from surviving jobs.
+    workflow_bytes = api.get_bytes(
+        f"{repository_path}/contents/{WORKFLOW_PATH}?ref={workflow_sha.lower()}",
+        accept="application/vnd.github.raw+json",
+    )
+    shard_indices = _declared_device_shards(workflow_bytes)
+    release_job = _validate_jobs(api, repository_path, run_id, attempt, shard_indices)
     release_job_id = _positive_int(release_job.get("id"), "release-build job id")
     step_started_at, step_completed_at = _release_checkout_window(release_job)
     build_log = api.get_bytes(

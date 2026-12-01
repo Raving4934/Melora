@@ -251,14 +251,14 @@ jobs:
       fail-fast: false
       matrix:
         api: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.api_matrix && '[26,35,37]' || '[35]') }}
-        shard: [0, 1]
+        shard: [0, 1, 2]
     defaults:
       run:
         shell: bash
     env:
       API_LEVEL: ${{ matrix.api }}
       TEST_SHARD_INDEX: ${{ matrix.shard }}
-      TEST_SHARD_COUNT: 2
+      TEST_SHARD_COUNT: 3
       ANDROID_SERIAL: emulator-5554
       CI_GRADLE_JVM_ARGS: -Xmx4G -XX:MaxMetaspaceSize=1G -XX:ReservedCodeCacheSize=256m -XX:+HeapDumpOnOutOfMemoryError -XX:ActiveProcessorCount=2 -Dfile.encoding=UTF-8
     steps:
@@ -420,7 +420,7 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf app/build/outputs/androidTest-results/connected app/build/reports/androidTests/connected
-          # runner 自动发现全部测试，再按原生分片划分到两个独立设备。
+          # runner 自动发现全部测试，再按原生分片划分到三个独立设备。
           # 不过滤测试类、不放宽30分钟上限，避免完整串行回归挤占报告收尾时间。
           test_task=:app:connectedDebugAndroidTest
           reports=app/build/outputs/androidTest-results/connected
