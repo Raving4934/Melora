@@ -74,6 +74,7 @@ object PlaybackController {
         }
     }
     private var pendingPlayback: PendingPlaybackSelection? = null
+    private val startupPlayback = PlaybackStartup()
     private var playbackPreflight: Job? = null
     private var urlPrefetchJob: Job? = null
     private var urlPrefetchUid: String? = null
@@ -165,7 +166,9 @@ object PlaybackController {
         }
     val sleepRemaining: StateFlow<Int?> = sleepTimer.remaining
 
-    fun init(context: Context) {
+    fun init(context: Context) = connect(context, allowAutoPlay = true)
+
+    private fun connect(context: Context, allowAutoPlay: Boolean) {
         if (controllerFuture != null) return
         val application = context.applicationContext
         appContext = application
@@ -184,6 +187,7 @@ object PlaybackController {
             registryListenersAttached = true
         }
         val token = SessionToken(application, ComponentName(application, PlaybackService::class.java))
+        startupPlayback.beginConnection(allowAutoPlay)
         val future = MediaController.Builder(application, token).setListener(controllerListener).buildAsync()
         controllerFuture = future
         future.addListener(
@@ -197,7 +201,7 @@ object PlaybackController {
                     val pending = pendingPlayback
                     pendingPlayback = null
                     when {
-                        pending == null -> restoreQueue(player)
+                        pending == null -> restoreInitialQueue(player, application)
                         pending.tracks.isEmpty() -> restoreQueue(player, autoPlay = false)
                         pending.insertSingle -> playTrackNow(pending.tracks.single())
                         pending.collectionUids != null -> playCollectionNow(
@@ -221,6 +225,18 @@ object PlaybackController {
             },
             MoreExecutors.directExecutor(),
         )
+    }
+
+    private fun restoreInitialQueue(player: Player, context: Context) {
+        val result = startupPlayback.restore(
+            autoPlay = MeloraSettings.autoPlayOnStart.value,
+            hasPendingPlayback = { playbackPreflight?.isActive == true || queueLoadJob?.isActive == true || pendingPlayback != null },
+            restoreQueue = { restoreQueue(player, autoPlay = it) },
+            playRecents = { playQueue(context, UserLibrary.recents.value.map(UiTrack::fromOnline)) },
+        )
+        if (result == QueueRestoreResult.Unavailable) {
+            _state.value = _state.value.copy(message = "上次播放队列无法读取，请重新选择歌曲")
+        }
     }
 
     private fun attach(player: MediaController) {
@@ -1088,7 +1104,7 @@ object PlaybackController {
         cancelPendingPlayback()
         _state.value = _state.value.copy(message = null)
         if (container != null) UserLibrary.enqueueWrite { UserLibrary.markContainerPlayed(container) }
-        if (controllerFuture == null) init(context)
+        if (controllerFuture == null) connect(context, allowAutoPlay = false)
     }
 
     /** 单曲与听书章节入口（搜索结果、榜单卡片预览、零散单曲及听书章节）：保留现有队列，已有曲目直接跳转，否则在当前曲目后插入一首；听书章节进入目录续播。 */
@@ -1426,6 +1442,7 @@ object PlaybackController {
     }
 
     private fun cancelPendingPlayback() {
+        startupPlayback.cancelAutoPlay()
         playbackPreflight?.cancel()
         playbackPreflight = null
         // 撤销播放意图必须独立于MediaController是否已经连接。
@@ -1639,19 +1656,21 @@ object PlaybackController {
     }
 
     /** 冷启动恢复上次队列（不自动播放时保持暂停，仅让 mini 播放条出现）。 */
-    private fun restoreQueue(player: Player, autoPlay: Boolean = MeloraSettings.autoPlayOnStart.value) {
+    private fun restoreQueue(player: Player, autoPlay: Boolean = MeloraSettings.autoPlayOnStart.value): QueueRestoreResult {
         if (player.mediaItemCount > 0) {
             // 重连仍存活的服务时先恢复听书上下文，再应用音乐偏好，不能把章节改为随机播放。
             if (bookQueue?.albumId == null) player.bookAlbumId(currentQueueId, TrackRegistry::get)?.let { bookQueue?.start(it, player) }
-            return
+            return QueueRestoreResult.Restored
         }
-        val prefs = queuePrefs() ?: return
+        val prefs = queuePrefs() ?: return QueueRestoreResult.Unavailable
         val values = prefs.all
-        val array = savedQueueArray(values[KEY_QUEUE]) ?: return
+        val savedQueue = values[KEY_QUEUE] ?: return QueueRestoreResult.Empty
+        val array = savedQueueArray(savedQueue) ?: return QueueRestoreResult.Unavailable
+        if (array.length() == 0) return QueueRestoreResult.Empty
         val entries = (0 until array.length()).mapNotNull { i ->
             array.optJSONObject(i)?.let(::trackFromJson)?.let { i to it }
         }
-        if (entries.isEmpty()) return
+        if (entries.isEmpty()) return QueueRestoreResult.Unavailable
         val storedIndex = values[KEY_QUEUE_INDEX]
         val savedIndex = storedIndex as? Int ?: 0
         val index = entries.indexOfFirst { it.first >= savedIndex }.takeIf { it >= 0 } ?: entries.lastIndex
@@ -1697,6 +1716,7 @@ object PlaybackController {
         // 同步修复磁盘坐标，后续检查点和再次冷启动必须继续指向同一项。
         if (entries.size != array.length() || !sameSelection) saveQueue(force = true, player = player)
         Log.d(TAG, "已恢复上次播放队列：${tracks.size} 首，当前第 ${index + 1} 首")
+        return QueueRestoreResult.Restored
     }
 
     private fun Player.playMode(): PlayMode = when {

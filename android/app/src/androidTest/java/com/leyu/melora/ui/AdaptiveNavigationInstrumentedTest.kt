@@ -15,6 +15,7 @@ import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.UiTrack
+import com.leyu.melora.playback.sdk.OnlineSong
 import kotlinx.coroutines.flow.MutableStateFlow
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.ThemeMode
@@ -23,9 +24,12 @@ import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.MeloraTheme
 import org.junit.After
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.json.JSONObject
 
 @RunWith(AndroidJUnit4::class)
 class AdaptiveNavigationInstrumentedTest {
@@ -54,20 +58,23 @@ class AdaptiveNavigationInstrumentedTest {
         compose.waitForIdle()
     }
 
-    @Test fun startupWaitsForPlaybackFlowWithoutFallingThroughToTimeout() {
+    @Test fun startupUiDoesNotSelectRecentsBeforeTheControllerRestores() {
         // 仅替换测试进程中的状态，不连接播放服务、不读取正式应用的数据。
         @Suppress("UNCHECKED_CAST")
         val playback = PlaybackController::class.java.getDeclaredField("_state").apply {
             isAccessible = true
         }.get(null) as MutableStateFlow<PlayerUiState>
         val previousPlayback = playback.value
+        val pendingField = PlaybackController::class.java.getDeclaredField("pendingPlayback").apply { isAccessible = true }
+        val previousPending = pendingField.get(null)
         val previousRecents = UserLibrary.recents.value
         val previousDesktop = MeloraSettings.showDesktopLyrics.value
         val autoStart = mutableStateOf(false)
         val visible = mutableStateOf(true)
         try {
             playback.value = PlayerUiState()
-            UserLibrary.recents.value = emptyList()
+            UserLibrary.recents.value = listOf(OnlineSong(JSONObject()
+                .put("source", "kw").put("songmid", "startup-recent").put("name", "最近播放")))
             MeloraSettings.showDesktopLyrics.value = false
             MeloraSettings.autoPlayOnStart.value = false
             compose.setContent {
@@ -81,10 +88,11 @@ class AdaptiveNavigationInstrumentedTest {
                 MeloraSettings.autoPlayOnStart.value = true
                 autoStart.value = true
             }
-            // 就绪等待必须真正订阅StateFlow，而不是对普通value读取创建snapshotFlow。
-            compose.waitUntil(1_000) { playback.subscriptionCount.value == regularSubscribers + 1 }
-            compose.runOnIdle { playback.value = PlayerUiState(ready = true) }
-            compose.waitUntil(1_000) { playback.subscriptionCount.value == regularSubscribers }
+            compose.waitForIdle()
+            // 自动恢复由控制器的真实连接结果驱动，重建 UI 不能新增等待或待播意图。
+            assertEquals(regularSubscribers, playback.subscriptionCount.value)
+            assertSame(previousPending, pendingField.get(null))
+            assertTrue(PlaybackController.state.value.queue.isEmpty())
         } finally {
             compose.runOnIdle { visible.value = false }
             compose.waitForIdle()

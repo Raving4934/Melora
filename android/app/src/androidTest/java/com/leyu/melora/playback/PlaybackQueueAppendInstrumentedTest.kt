@@ -1051,6 +1051,22 @@ class PlaybackQueueAppendInstrumentedTest {
         }
     }
 
+    @Test fun restoreQueueDistinguishesEmptyStorageFromAnUnreadableSnapshot() = withPlayer(empty = true) { _, controller ->
+        assertEquals(QueueRestoreResult.Empty, restoreQueue(controller, autoPlay = false))
+        prefs.edit().putString("queue", "[]").commit()
+        assertEquals(QueueRestoreResult.Empty, restoreQueue(controller, autoPlay = false))
+        for (unreadable in listOf("not-json", "[null]", "[{}]")) {
+            prefs.edit().putString("queue", unreadable).putInt("index", 3).putLong("positionMs", 17_000).commit()
+            val before = prefs.all
+            assertEquals(QueueRestoreResult.Unavailable, restoreQueue(controller, autoPlay = true))
+            assertEquals("恢复失败必须保留原快照供重试", before, prefs.all)
+            main { assertEquals(0, controller.mediaItemCount); assertFalse(controller.playWhenReady) }
+        }
+        prefs.edit().putInt("queue", 7).commit()
+        assertEquals(QueueRestoreResult.Unavailable, restoreQueue(controller, autoPlay = true))
+        assertEquals(7, prefs.getInt("queue", -1))
+    }
+
     @Test fun restoreQueueRestoresPausedShortMusicSnapshotAtNonFirstIndex() = withPlayer(empty = true) { _, controller ->
         val audio = silentWav()
         val previousRememberProgress = main {
@@ -1060,7 +1076,7 @@ class PlaybackQueueAppendInstrumentedTest {
             // 60秒本地静音音频低于逐曲长音乐阈值；此处只验证队列快照当前位置。
             val tracks = listOf(track("short-first"), fileTrack(audio, "short-selected"))
             writeQueueSnapshot(tracks, index = 1, positionMs = 17_000L)
-            restoreQueue(controller, autoPlay = false)
+            assertEquals(QueueRestoreResult.Restored, restoreQueue(controller, autoPlay = false))
             await { controller.mediaItemCount == 2 && controller.currentMediaItemIndex == 1 }
             main {
                 assertEquals("短歌队列快照", tracks[1].uid, controller.currentMediaItem?.mediaId)
@@ -1656,14 +1672,13 @@ class PlaybackQueueAppendInstrumentedTest {
         }
     }
 
-    private fun restoreQueue(controller: MediaController, autoPlay: Boolean) {
+    private fun restoreQueue(controller: MediaController, autoPlay: Boolean): QueueRestoreResult =
         main {
             PlaybackController.javaClass
                 .getDeclaredMethod("restoreQueue", Player::class.java, Boolean::class.javaPrimitiveType!!)
                 .apply { isAccessible = true }
-                .invoke(PlaybackController, controller, autoPlay)
+                .invoke(PlaybackController, controller, autoPlay) as QueueRestoreResult
         }
-    }
 
     private fun bookChapter(albumId: String, number: Int): UiTrack = UiTrack.fromOnline(OnlineSong(JSONObject()
         .put("source", "kw").put("songmid", "$albumId-$number").put("name", "测试章节 $number")

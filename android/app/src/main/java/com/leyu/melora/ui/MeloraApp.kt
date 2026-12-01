@@ -109,7 +109,6 @@ import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlatformSource
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.PlayerUiState
-import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.startup.StartupPage
 import com.leyu.melora.ui.common.PageBackHandler
 import com.leyu.melora.ui.common.enumNameSaver
@@ -120,7 +119,6 @@ import com.leyu.melora.ui.common.PlatformUnderlineRow
 import com.leyu.melora.ui.common.SourceAliasProvider
 import com.leyu.melora.ui.common.dotColor
 import com.leyu.melora.ui.common.sourceAliasDisplay
-import com.leyu.melora.ui.common.toUiTracks
 import com.leyu.melora.ui.common.titleScrollToTop
 import com.leyu.melora.ui.audiobook.AudiobooksScreen
 import com.leyu.melora.ui.discover.DiscoverScreen
@@ -148,7 +146,6 @@ import com.leyu.melora.ui.search.SearchCategory
 import com.leyu.melora.ui.search.SearchScreen
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import com.leyu.melora.ui.theme.MeloraAppearance
 
@@ -402,19 +399,6 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
     val playerSheetBackState = if (hasActivePlayback) rememberPlayerSheetBackState() else null
     val playerOwnsBack = playerSheetBackState?.ownsBack == true
     val miniBarHeight = if (isPersistentDrawer) DesktopMiniPlayerHeight else MiniPlayerContentHeight
-
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        if (MeloraSettings.autoPlayOnStart.value) {
-            // 等播放服务把上次队列恢复出来；确实没有可恢复内容才兜底播最近播放
-            kotlinx.coroutines.withTimeoutOrNull(2_500) {
-                PlaybackController.state.first { it.ready }
-            }
-            val snapshot = PlaybackController.state.value
-            if (snapshot.current == null && snapshot.queue.isEmpty() && UserLibrary.recents.value.isNotEmpty()) {
-                PlaybackController.playQueue(context, UserLibrary.recents.value.toUiTracks(), 0)
-            }
-        }
-    }
 
     // 记住停留页面：下次启动回到上次的 Tab（搜索/发现/歌单…）
     androidx.compose.runtime.LaunchedEffect(currentTab) {
