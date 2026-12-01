@@ -700,16 +700,27 @@ object PlaybackController {
                 return@launch prepare("音频输出中断，正在恢复播放…")
             }
             val track = failedTrack ?: _state.value.current?.takeIf { it.uid == expectedUid } ?: return@launch
-            val resourceId = TrackRegistry.resolved(track.uid)?.resourceId
+            val resolution = TrackRegistry.resolved(track.uid)
+            val resourceId = resolution?.resourceId
             val failedResource = if (!track.isOnline || resourceId in TrackRegistry.LOCAL_RESOURCE_IDS) {
                 // 旧本地索引可回退到网络；纯本地曲目仍留在原位置。
-                val staleLocal = LocalMediaStore.matchTrack(track)
+                val staleLocal = resolution?.localFile ?: LocalMediaStore.matchTrack(track)
                 if (!track.isOnline || track.source == LocalSong.SOURCE || staleLocal == null ||
                     DownloadCenter.saved(track.uid) != null
                 ) {
                     return@launch stop(if (staleLocal != null) "本地文件无法播放，请检查文件是否仍然存在" else "本地文件无法播放，请检查文件和下载目录权限")
                 }
-                LocalMediaStore.discardIndexEntry(staleLocal.id)
+                if (!discardFailedLocalMatch(
+                        staleLocal,
+                        isCurrent = {
+                            controller === player && player.currentMediaItem?.mediaId == expectedUid &&
+                                generation == recoveryGeneration && player.playWhenReady
+                        },
+                        onPersistenceFailure = { failure ->
+                            reportPlaybackFailure("清理失效的本地播放索引", failure)
+                            stop("本地索引更新失败，已停止播放，请检查存储空间后重试")
+                        },
+                    )) return@launch
                 TrackRegistry.clearResolved(track.uid)
                 "local:${track.uid}"
             } else resourceId?.also(SourceResolver::rejectResource)

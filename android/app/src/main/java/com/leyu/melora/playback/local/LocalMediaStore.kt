@@ -78,6 +78,9 @@ object LocalMediaStore {
 
     internal fun discardIndexEntry(id: String) = mutate { songs -> songs.filterNot { it.id == id } }
 
+    /** 异步错误恢复只移除当时选中的文件版本，不能误删扫描刚发布的替换文件。 */
+    internal fun discardIndexEntry(expected: LocalSong) = mutate { songs -> songs.filterNot(expected::sameFileVersion) }
+
     internal fun removeDeleted(files: DeletedLocalFiles) = synchronized(lock) {
         commitLocked(_songs.value.filterNot { it.id in files.ids || it.uri in files.uris }, files)
     }

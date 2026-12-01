@@ -1,5 +1,7 @@
 package com.leyu.melora.playback
 
+import android.content.Context
+import android.content.ContextWrapper
 import android.net.Uri
 import android.os.SystemClock
 import androidx.media3.common.MediaItem
@@ -17,6 +19,9 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.SourceResolver
+import com.leyu.melora.playback.local.LocalMediaStore
+import com.leyu.melora.playback.local.LocalSong
+import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -73,6 +78,46 @@ class PlaybackResourceRecoveryInstrumentedTest {
         assertEquals(1, source.failedOpens.get())
     }
 
+    @Test fun localIndexWriteFailureStopsTheRealErrorRecoveryWithoutPreparingAgain() =
+        withPlayer(1, localFailure = true) { player, controller, source, uid ->
+            val directory = File(context.cacheDir, "local-recovery-${System.nanoTime()}").apply { mkdirs() }
+            val audio = File(directory, "fixture.wav").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val local = LocalSong("local-recovery", Uri.fromFile(audio).toString(), "Fixture", "Fixture Artist", "Fixture",
+                20_000L, audio.length(), "audio/wav", 8_000, 128_000, 1L, 1L, folder = directory.path)
+            val contextField = LocalMediaStore.javaClass.getDeclaredField("appContext").apply { isAccessible = true }
+            val previousContext = contextField.get(LocalMediaStore)
+            val previousSongs = LocalMediaStore.songs.value
+            try {
+                contextField.set(LocalMediaStore, null)
+                LocalMediaStore.replaceAll(listOf(local))
+                val target = File(directory, "local_media.json").apply { writeText("original-index") }
+                File(directory, "local_media.json.tmp").mkdir()
+                contextField.set(LocalMediaStore, object : ContextWrapper(context) {
+                    override fun getFilesDir(): File = directory
+                    override fun getApplicationContext(): Context = this
+                })
+                main { controller.seekTo(0, 7_500); controller.prepare(); controller.play() }
+                await {
+                    !player.playWhenReady && PlaybackController.state.value.message ==
+                        "本地索引更新失败，已停止播放，请检查存储空间后重试"
+                }
+                main {
+                    assertEquals(uid, player.currentMediaItem?.mediaId)
+                    assertEquals(2, player.mediaItemCount)
+                    assertNotNull(player.playerError)
+                    assertEquals("写失败不能重新打开仍匹配的坏本地资源", 1, source.failedOpens.get())
+                }
+                assertEquals(local, LocalMediaStore.find(local.id))
+                assertEquals("original-index", target.readText())
+                assertTrue(audio.exists())
+            } finally {
+                contextField.set(LocalMediaStore, null)
+                LocalMediaStore.replaceAll(previousSongs)
+                contextField.set(LocalMediaStore, previousContext)
+                directory.deleteRecursively()
+            }
+        }
+
     @Test fun exhaustedLastTrackStopsWithoutRestartingTheFailedItem() =
         assertRecoveryStopsWithoutSuccessor(Player.REPEAT_MODE_OFF)
 
@@ -127,12 +172,13 @@ class PlaybackResourceRecoveryInstrumentedTest {
         repeatMode: Int = Player.REPEAT_MODE_OFF,
         preview: Boolean = false,
         catalogInterval: String = "00:00",
+        localFailure: Boolean = false,
         test: (ExoPlayer, MediaController, Resources, String) -> Unit,
     ) {
         val song = OnlineSong(JSONObject().put("source", "kw").put("songmid", "recovery-${System.nanoTime()}")
             .put("name", "Fixture").put("singer", "Fixture Artist").put("interval", catalogInterval))
         val track = UiTrack.fromOnline(song)
-        val resources = Resources(track.uid, failures, repeatResource, holdFailure, preview)
+        val resources = Resources(track.uid, failures, repeatResource, holdFailure, preview, localFailure)
         val factory = ProgressiveMediaSource.Factory(DataSource.Factory { resources.newSource() })
             .setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy() {
                 override fun getMinimumLoadableRetryCount(dataType: Int): Int = 0
@@ -198,7 +244,10 @@ class PlaybackResourceRecoveryInstrumentedTest {
         return requireNotNull(result).getOrThrow()
     }
 
-    private class Resources(val uid: String, val failures: Int, val repeatResource: Boolean, val holdFailure: Boolean, val preview: Boolean) {
+    private class Resources(
+        val uid: String, val failures: Int, val repeatResource: Boolean, val holdFailure: Boolean,
+        val preview: Boolean, val localFailure: Boolean,
+    ) {
         val failedOpens = AtomicInteger()
         val entered = CountDownLatch(1)
         val release = CountDownLatch(if (holdFailure) 1 else 0)
@@ -222,9 +271,13 @@ class PlaybackResourceRecoveryInstrumentedTest {
                     val attempt = failedOpens.get()
                     val resource = if (repeatResource) "same" else attempt.toString()
                     val cachedClip = preview && !SourceResolver.isRejected(previewId)
+                    val local = if (localFailure && attempt < failures) TrackRegistry.get(uid)?.let(LocalMediaStore::matchTrack) else null
                     wav = if (cachedClip) previewWav else fullWav
-                    TrackRegistry.notifyResolved(uid, "320k", if (cachedClip) previewId else "lx:fixture:$resource",
-                        fromCompleteCache = cachedClip)
+                    TrackRegistry.notifyResolved(uid, "320k", when {
+                        local != null -> "localmedia"
+                        cachedClip -> previewId
+                        else -> "lx:fixture:$resource"
+                    }, fromCompleteCache = cachedClip, localFile = local)
                     if (attempt < failures) {
                         entered.countDown()
                         check(release.await(5, TimeUnit.SECONDS)) { "fixture wait expired" }
