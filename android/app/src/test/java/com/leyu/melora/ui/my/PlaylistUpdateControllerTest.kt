@@ -61,6 +61,27 @@ class PlaylistUpdateControllerTest {
         assertEquals(1, commits)
     }
 
+    @Test fun partialReadWithConfirmedOrderCanSaveAnOrderOnlyCorrection() = runBlocking {
+        val before = local.copy(songs = listOf(song("a"), song("b")), lastSyncedUids = setOf("wy_a", "wy_b"))
+        val reordered = remote.copy(songs = listOf(song("b"), song("a")), memberUids = listOf("wy_b", "wy_a"),
+            reportedTotal = 3, membershipComplete = false, memberOrderComplete = true, unavailableCount = 1)
+        var commits = 0
+        val controller = PlaylistUpdateController({ before }, { _, _ -> reordered }, { commits++; it.updated })
+        controller.read()
+        val preview = checkNotNull(controller.state.value.preview)
+        assertTrue(preview.sourceOrderApplied)
+        assertTrue(preview.deletionsDeferred)
+        assertTrue(preview.added.isEmpty())
+        assertTrue(preview.removed.isEmpty())
+        assertTrue(preview.hasChanges)
+        assertEquals(0, commits)
+
+        val saved = checkNotNull(controller.confirm())
+        assertEquals(listOf("wy_b", "wy_a"), saved.songs.map { it.uid })
+        assertEquals(before.lastSyncedUids, saved.lastSyncedUids)
+        assertEquals(1, commits)
+    }
+
     @Test fun completeMembershipWithMissingDetailsPreservesKnownSongsAndAllowsConfirmedRemovals() = runBlocking {
         val before = local.copy(songs = listOf(song("a"), song("removed")), lastSyncedUids = setOf("wy_a", "wy_removed"))
         val missingDetails = remote.copy(memberUids = listOf("wy_a", "wy_b"), reportedTotal = 2, unavailableCount = 1)

@@ -105,6 +105,33 @@ class PlaylistUpdateSheetTest {
         assertEquals(1, commits.get())
     }
 
+    @Test fun partialOrderOnlyCorrectionExplainsSourceOrderAndRequiresConfirmation() {
+        val before = local.copy(songs = listOf(song("歌曲A"), song("歌曲B")),
+            lastSyncedUids = setOf("wy_歌曲A", "wy_歌曲B"))
+        val reordered = result.copy(songs = before.songs.reversed(), memberUids = listOf("wy_歌曲B", "wy_歌曲A"),
+            reportedTotal = 3, membershipComplete = false, memberOrderComplete = true, unavailableCount = 1)
+        show(playlist = before, read = { reordered }, save = { preview ->
+            assertTrue(preview.sourceOrderApplied)
+            assertTrue(preview.deletionsDeferred)
+            assertTrue(preview.added.isEmpty())
+            assertTrue(preview.removed.isEmpty())
+            assertEquals(listOf("wy_歌曲B", "wy_歌曲A"), preview.updated.songs.map { it.uid })
+            preview.updated
+        })
+        clickRead(); waitPreview()
+        compose.onNodeWithText("部分更新预览 · 更新后 2 首").assertIsDisplayed()
+        compose.onNodeWithText("新增 0 首").assertIsDisplayed()
+        compose.onNodeWithText("移除 0 首").assertIsDisplayed()
+        compose.onNodeWithText("歌曲数量未变，将更新顺序、歌曲信息或来源记录。").assertIsDisplayed()
+        compose.onNodeWithTag("playlist-sync-content").performScrollToNode(hasTestTag("playlist-sync-partial-note"))
+        compose.onNodeWithText("歌曲列表已读完，但部分歌曲无法识别。已识别歌曲按原歌单顺序排列，其他旧歌保留在后面，本次不移除旧歌。")
+            .assertIsDisplayed()
+        assertEquals(0, commits.get())
+        compose.onNodeWithTag("playlist-sync-submit").assertTextContains("确认部分更新").assertIsEnabled().performClick()
+        compose.waitUntil(5_000) { updated.get() == 1 }
+        assertEquals(1, commits.get())
+    }
+
     @Test fun partialNoOpShowsIncompleteStateAndCompletesWithoutReportingASave() {
         show(read = { result.copy(songs = local.songs, memberUids = local.songs.map { it.uid }, reportedTotal = 2,
             membershipComplete = false, readWarnings = listOf("分页失败")) })

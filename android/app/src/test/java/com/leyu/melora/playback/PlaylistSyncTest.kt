@@ -27,9 +27,11 @@ class PlaylistSyncTest {
         incomplete.forEach { result ->
             assertNotNull(result.warning)
             assertFalse(result.membershipComplete)
+            assertFalse(result.memberOrderComplete)
             val preview = previewPlaylistSync(local(), result)
             assertTrue(preview.isPartial)
             assertTrue(preview.deletionsDeferred)
+            assertFalse(preview.sourceOrderApplied)
             assertTrue(preview.removed.isEmpty())
             assertEquals(local().songs.map { it.uid }, preview.updated.songs.map { it.uid })
             assertEquals(local().lastSyncedUids, preview.updated.lastSyncedUids)
@@ -52,7 +54,10 @@ class PlaylistSyncTest {
         val accepted = variants.mapNotNull { (label, last) ->
             val result = PlaylistImporter.read(link) { n -> if (n == 1) first else last }
             val preview = previewPlaylistSync(local(), result)
-            label.takeUnless { !result.membershipComplete && preview.deletionsDeferred && preview.removed.isEmpty() }
+            label.takeUnless {
+                !result.membershipComplete && !result.memberOrderComplete &&
+                    preview.deletionsDeferred && !preview.sourceOrderApplied && preview.removed.isEmpty()
+            }
         }
         assertEquals("Metadata contradictions must not authorize managed deletions", emptyList<String>(), accepted)
     }
@@ -61,12 +66,14 @@ class PlaylistSyncTest {
         val records = listOf(song("a"), song("a"), song("b"), song("c"))
         val complete = PlaylistImporter.read(link) { SongPage(records, 4, 1, 1) }
         assertNull(complete.warning)
+        assertTrue(complete.memberOrderComplete)
         assertEquals(1, complete.duplicates)
         assertEquals(listOf("wy_a", "wy_b", "wy_c"), previewPlaylistSync(local(), complete).updated.lastSyncedUids!!.toList())
         for (reported in listOf(3, 5)) {
             val inconsistent = PlaylistImporter.read(link) { SongPage(records, reported, 1, 1) }
             assertNotNull("total=$reported contradicts four raw records even if deduplication yields three", inconsistent.warning)
             assertFalse(inconsistent.membershipComplete)
+            assertFalse(inconsistent.memberOrderComplete)
             assertTrue(previewPlaylistSync(local(), inconsistent).removed.isEmpty())
         }
     }
@@ -78,7 +85,9 @@ class PlaylistSyncTest {
         }
         val preview = previewPlaylistSync(local(), result)
         assertFalse(result.membershipComplete)
+        assertFalse(result.memberOrderComplete)
         assertTrue(preview.deletionsDeferred)
+        assertFalse(preview.sourceOrderApplied)
         assertTrue(preview.removed.isEmpty())
         assertEquals(listOf("wy_a", "wy_b", "wy_extra", "wy_c", "wy_d"), preview.updated.songs.map { it.uid })
     }
@@ -89,6 +98,7 @@ class PlaylistSyncTest {
                 total = 4, page = n, allPage = 2, pageSize = 2)
         }
         assertNull(result.warning)
+        assertTrue(result.memberOrderComplete)
         assertEquals(1, result.duplicates)
         assertEquals(listOf("wy_a", "wy_b", "wy_c"), previewPlaylistSync(local(), result).updated.lastSyncedUids!!.toList())
     }
@@ -198,6 +208,7 @@ class PlaylistSyncTest {
         assertEquals(setOf("wy_extra"), partial.updated.locallyAddedUids)
         assertTrue(partial.removed.isEmpty())
         assertTrue(partial.deletionsDeferred)
+        assertFalse(partial.sourceOrderApplied)
 
         val complete = previewPlaylistSync(partial.updated, remote("b"))
         assertEquals(listOf("wy_b", "wy_extra"), complete.updated.songs.map { it.uid })
@@ -227,10 +238,154 @@ class PlaylistSyncTest {
         assertEquals(listOf("wy_b"), complete.removed.map { it.uid })
     }
 
+    @Test fun completeKugouPagesWithUnknownSlotsAndInPageDuplicatesPlaceNewSongsInSourceOrder() = runBlocking {
+        val kgLink = PlaylistImportLink.parse("https://www.kugou.com/songlist/gcid_abc123/")
+        fun kgSong(id: String) = song(id, "kg")
+        val before = UserLibrary.UserPlaylist("kg-local", "本地名称",
+            listOf(kgSong("a"), kgSong("b"), kgSong("unconfirmed"), kgSong("manual")),
+            kgLink, setOf("kg_a", "kg_b", "kg_unconfirmed"), locallyAddedUids = setOf("kg_manual"))
+        val requested = mutableListOf<Int>()
+        // 缩小真实酷狗返回的形状：未知槽位计入原始条目，合法重复只出现在同一页。
+        val result = PlaylistImporter.read(kgLink) { page ->
+            requested += page
+            when (page) {
+                1 -> SongPage(listOf(kgSong("top"), kgSong("a"), kgSong("a")),
+                    total = 7, page = 1, allPage = 2, pageSize = 4, rawCount = 4,
+                    memberUids = listOf("kg_top", "kg_a", null, "kg_a"))
+                2 -> SongPage(listOf(kgSong("middle"), kgSong("b")),
+                    total = 7, page = 2, allPage = 2, pageSize = 4, rawCount = 3,
+                    memberUids = listOf("kg_middle", "kg_b", null))
+                else -> error("不应读取额外页面")
+            }
+        }
+
+        assertEquals(listOf(1, 2), requested)
+        assertEquals(7, requireNotNull(result.reportedTotal))
+        assertEquals(1, result.duplicates)
+        assertEquals(2, result.unavailableCount)
+        assertFalse(result.membershipComplete)
+        assertTrue(result.memberOrderComplete)
+        assertEquals(listOf("kg_top", "kg_a", "kg_middle", "kg_b"), result.memberUids)
+        val preview = previewPlaylistSync(before, result)
+        assertEquals(listOf("kg_top", "kg_a", "kg_middle", "kg_b", "kg_unconfirmed", "kg_manual"),
+            preview.updated.songs.map { it.uid })
+        assertEquals(listOf("kg_top", "kg_middle"), preview.added.map { it.uid })
+        assertTrue(preview.removed.isEmpty())
+        assertTrue(preview.deletionsDeferred)
+        assertTrue(preview.sourceOrderApplied)
+        assertEquals(setOf("kg_a", "kg_b", "kg_unconfirmed", "kg_top", "kg_middle"), preview.updated.lastSyncedUids)
+        assertEquals(before.locallyAddedUids, preview.updated.locallyAddedUids)
+        assertEquals(before.id, preview.updated.id)
+        assertEquals(before.name, preview.updated.name)
+    }
+
+    @Test fun knownSourceOrderRepairsPreviouslyAppendedSongsWithoutAdditionsAndIsIdempotent() = runBlocking {
+        val before = local().copy(
+            songs = listOf(song("a"), song("b"), song("late"), song("unconfirmed"), song("extra")),
+            lastSyncedUids = setOf("wy_a", "wy_b", "wy_late", "wy_unconfirmed", "wy_excluded"),
+            excludedImportedUids = setOf("wy_excluded"),
+        )
+        val result = PlaylistImporter.read(link) {
+            SongPage(listOf(song("late"), song("a"), song("b"), song("excluded")),
+                total = 5, page = 1, allPage = 1, pageSize = 5, rawCount = 5,
+                memberUids = listOf("wy_late", "wy_a", "wy_b", "wy_excluded", null))
+        }
+        val preview = previewPlaylistSync(before, result)
+
+        assertFalse(result.membershipComplete)
+        assertTrue(result.memberOrderComplete)
+        assertEquals(listOf("wy_late", "wy_a", "wy_b", "wy_unconfirmed", "wy_extra"), preview.updated.songs.map { it.uid })
+        assertTrue(preview.hasChanges)
+        assertTrue(preview.added.isEmpty())
+        assertTrue(preview.removed.isEmpty())
+        assertTrue(preview.deletionsDeferred)
+        assertTrue(preview.sourceOrderApplied)
+        assertEquals(before.lastSyncedUids, preview.updated.lastSyncedUids)
+        assertEquals(before.excludedImportedUids, preview.updated.excludedImportedUids)
+        assertEquals(before.locallyAddedUids, preview.updated.locallyAddedUids)
+        assertEquals(before.id, preview.updated.id)
+        assertEquals(before.name, preview.updated.name)
+        val repeated = previewPlaylistSync(preview.updated, result)
+        assertFalse(repeated.hasChanges)
+        assertTrue(repeated.added.isEmpty())
+        assertTrue(repeated.removed.isEmpty())
+        assertTrue(repeated.deletionsDeferred)
+        assertTrue(repeated.sourceOrderApplied)
+    }
+
+    @Test fun knownMemberOrderWinsOverDetailOrderAndReusesMissingOldDetails() = runBlocking {
+        val before = local()
+        before.songs.single { it.uid == "wy_b" }.raw.put("albumName", "保留的旧专辑")
+        val refreshedA = song("a").also { it.raw.put("name", "已更新的 A") }
+        val result = PlaylistImporter.read(link) {
+            SongPage(listOf(refreshedA, song("new")), total = 4, page = 1, allPage = 1,
+                pageSize = 4, rawCount = 4, memberUids = listOf("wy_b", "wy_new", "wy_a", null))
+        }
+        val preview = previewPlaylistSync(before, result)
+
+        assertFalse(result.membershipComplete)
+        assertTrue(result.memberOrderComplete)
+        assertEquals(2, result.unavailableCount)
+        assertEquals(listOf("wy_b", "wy_new", "wy_a", "wy_extra"), preview.updated.songs.map { it.uid })
+        assertEquals("b", preview.updated.songs.first().name)
+        assertEquals("保留的旧专辑", preview.updated.songs.first().albumName)
+        assertEquals("已更新的 A", preview.updated.songs.single { it.uid == "wy_a" }.name)
+        assertEquals(listOf("wy_new"), preview.added.map { it.uid })
+        assertTrue(preview.removed.isEmpty())
+        assertTrue(preview.deletionsDeferred)
+        assertTrue(preview.sourceOrderApplied)
+    }
+
+    @Test fun unknownSlotsCannotRestoreOrderEvidenceAfterLaterPageFailuresOrContradictions() = runBlocking {
+        val first = SongPage(listOf(song("b")), total = 4, page = 1, allPage = 2,
+            pageSize = 2, rawCount = 2, memberUids = listOf("wy_b", null))
+        val second = SongPage(listOf(song("new")), total = 4, page = 2, allPage = 2,
+            pageSize = 2, rawCount = 2, memberUids = listOf("wy_new", null))
+        val variants = listOf(
+            Triple("later page failed", null, listOf("wy_a", "wy_b", "wy_extra")),
+            Triple("metadata changed before another unknown slot", second.copy(total = 5),
+                listOf("wy_a", "wy_b", "wy_extra", "wy_new")),
+            Triple("overlapping pages with unknown slots",
+                second.copy(entries = listOf(song("b")), memberUids = listOf("wy_b", null)),
+                listOf("wy_a", "wy_b", "wy_extra")),
+        )
+        for ((label, last, expected) in variants) {
+            val result = PlaylistImporter.read(link) { page ->
+                if (page == 1) first else last ?: error("offline")
+            }
+            val preview = previewPlaylistSync(local(), result)
+            assertFalse(label, result.membershipComplete)
+            assertFalse(label, result.memberOrderComplete)
+            assertFalse(label, preview.sourceOrderApplied)
+            assertTrue(label, preview.deletionsDeferred)
+            assertTrue(label, preview.removed.isEmpty())
+            assertEquals(label, expected, preview.updated.songs.map { it.uid })
+        }
+    }
+
+    @Test fun repairingDetailMembershipCannotRestoreRejectedSourceOrderEvidence() = runBlocking {
+        val result = PlaylistImporter.read(link) {
+            SongPage(listOf(song("new"), song("b")), total = 2, page = 1, allPage = 1,
+                pageSize = 2, rawCount = 2, memberUids = listOf("wy_b", "wy_a"))
+        }
+        // 导入器为保留可用歌曲补入 new 后，结果身份表面一致，但原始成员顺序已失去证据。
+        assertEquals(listOf("wy_b", "wy_a", "wy_new"), result.memberUids)
+        assertTrue(result.songs.all { it.uid in result.memberUids })
+        assertTrue(result.warning.orEmpty().contains("身份不一致"))
+        assertFalse(result.membershipComplete)
+        assertFalse(result.memberOrderComplete)
+        val preview = previewPlaylistSync(local(), result)
+        assertEquals(listOf("wy_a", "wy_b", "wy_extra", "wy_new"), preview.updated.songs.map { it.uid })
+        assertFalse(preview.sourceOrderApplied)
+        assertTrue(preview.deletionsDeferred)
+        assertTrue(preview.removed.isEmpty())
+    }
+
     @Test fun contradictoryMembersCannotAuthorizeDeletionEvenIfAResultClaimsCompleteness() {
         for (ids in listOf(listOf("wy_a"), listOf("wy_b", ""), listOf("tx_b"))) {
-            val preview = previewPlaylistSync(local(), remote("b").copy(memberUids = ids))
+            val preview = previewPlaylistSync(local(), remote("b").copy(memberUids = ids, memberOrderComplete = true))
             assertTrue(preview.deletionsDeferred)
+            assertFalse(preview.sourceOrderApplied)
             assertTrue(preview.isPartial)
             assertTrue(preview.removed.isEmpty())
             assertEquals(listOf("wy_a", "wy_b", "wy_extra"), preview.updated.songs.map { it.uid })

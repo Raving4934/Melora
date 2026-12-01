@@ -185,8 +185,8 @@ internal fun PlaylistUpdateContent(
                                         fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                                 }
                                 if (preview.added.isEmpty() && preview.removed.isEmpty()) {
-                                    Text(if (preview.deletionsDeferred) "歌曲数量未变，将保存已读取的歌曲信息或更新记录。"
-                                        else "歌曲数量未变，将更新顺序、歌曲信息或来源基线。",
+                                    Text(if (preview.sourceOrderApplied) "歌曲数量未变，将更新顺序、歌曲信息或来源记录。"
+                                        else "歌曲数量未变，将保存已读取的歌曲信息或更新记录。",
                                         color = TextSub, fontSize = 12.sp, lineHeight = 18.sp)
                                 }
                             }
@@ -198,7 +198,9 @@ internal fun PlaylistUpdateContent(
                 item("partial-note") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.testTag("playlist-sync-partial-note")) {
                         preview.warning?.let { Text(it, color = MeloraAppearance.accent, fontSize = 12.sp, lineHeight = 18.sp) }
-                        Text(if (preview.deletionsDeferred) {
+                        Text(if (preview.deletionsDeferred && preview.sourceOrderApplied) {
+                            "歌曲列表已读完，但部分歌曲无法识别。已识别歌曲按原歌单顺序排列，其他旧歌保留在后面，本次不移除旧歌。"
+                        } else if (preview.deletionsDeferred) {
                             "原歌单尚未读全，本次保留旧歌和现有顺序，只添加已读取的新歌并更新已有信息。"
                         } else {
                             "歌曲名单已读全。缺少信息的旧歌保留原信息，移除操作仅依据已确认的歌曲名单。"

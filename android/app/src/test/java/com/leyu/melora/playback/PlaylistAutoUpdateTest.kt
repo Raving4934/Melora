@@ -97,6 +97,54 @@ class PlaylistAutoUpdateTest {
         assertEquals(0, commitCount)
     }
 
+    @Test fun automaticCheckRepairsOnlyKnownSourceOrderWithoutWritingAgain() = runBlocking {
+        var current = playlist(1).copy(
+            songs = listOf(song("old"), song("unknown-old"), song("manual"), song("new")),
+            lastSyncedUids = linkedSetOf("wy_old", "wy_unknown-old", "wy_new"),
+            locallyAddedUids = setOf("wy_manual"),
+        )
+        val original = current
+        val loaded = remote(current, song("new")).copy(
+            songs = listOf(song("new"), song("old")), reportedTotal = 3,
+            membershipComplete = false, memberUids = listOf("wy_new", "wy_old"),
+            unavailableCount = 1, memberOrderComplete = true,
+        )
+        val commits = mutableListOf<PlaylistSyncPreview>()
+        var readCount = 0
+
+        repeat(2) {
+            updateImportedPlaylists(
+                playlistIds = listOf(current.id),
+                currentPlaylist = { id -> current.takeIf { it.id == id } },
+                claimAttempt = { true },
+                read = { source ->
+                    assertEquals(current.importSource!!.value, source)
+                    readCount++
+                    loaded
+                },
+                commit = { preview ->
+                    commits += preview
+                    current = preview.updated
+                    current
+                },
+                onFailure = { throw it },
+            )
+        }
+
+        assertEquals(2, readCount)
+        assertEquals(1, commits.size)
+        val applied = commits.single()
+        assertTrue(applied.hasChanges)
+        assertTrue(applied.sourceOrderApplied)
+        assertTrue(applied.isPartial)
+        assertTrue(applied.deletionsDeferred)
+        assertTrue(applied.added.isEmpty())
+        assertTrue(applied.removed.isEmpty())
+        assertEquals(listOf("wy_new", "wy_old", "wy_unknown-old", "wy_manual"), current.songs.map { it.uid })
+        assertEquals(original.lastSyncedUids, current.lastSyncedUids)
+        assertEquals(original.locallyAddedUids, current.locallyAddedUids)
+    }
+
     private fun playlist(id: Int) = UserLibrary.UserPlaylist(
         id.toString(), "歌单 $id", listOf(song("old")),
         PlaylistImportLink.parse("https://music.163.com/#/playlist?id=$id"), setOf("wy_old"),

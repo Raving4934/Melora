@@ -199,6 +199,55 @@ class PlaylistSyncStorageTest {
         assertEquals(listOf("wy_c", "wy_manual"), saved.songs.map { it.uid })
     }
 
+    @Test fun knownSourceOrderRepairsEarlierAppendAndSurvivesReloadAndBackup() = isolated { file ->
+        val created = UserLibrary.createImportedPlaylist("手动名称", remote("a", "unknown-old", "b"))
+        UserLibrary.addToPlaylist(created.id, listOf(song("manual")))
+        // 旧版遇到未知成员时只会追加，新歌已经保存后也应能修复顺序。
+        val previousPartial = remote("new", "a", "b").copy(membershipComplete = false)
+        kotlinx.coroutines.runBlocking {
+            UserLibrary.commitPlaylistSync(previewPlaylistSync(UserLibrary.playlists.value.single(), previousPartial))
+        }
+        val before = UserLibrary.playlists.value.single()
+        assertEquals(listOf("wy_a", "wy_unknown-old", "wy_b", "wy_manual", "wy_new"), before.songs.map { it.uid })
+        val bytes = file.readBytes()
+        val loaded = kotlinx.coroutines.runBlocking {
+            PlaylistImporter.read(link) { page ->
+                SongPage(listOf(song("new"), song("a"), song("b")), total = 4, page = page, allPage = 1,
+                    pageSize = 4, rawCount = 4, memberUids = listOf("wy_new", "wy_a", null, "wy_b"))
+            }
+        }
+        assertFalse(loaded.membershipComplete)
+        assertTrue(loaded.memberOrderComplete)
+        val preview = previewPlaylistSync(before, loaded)
+        val expectedOrder = listOf("wy_new", "wy_a", "wy_b", "wy_unknown-old", "wy_manual")
+        assertTrue(preview.hasChanges)
+        assertTrue(preview.sourceOrderApplied)
+        assertTrue(preview.isPartial)
+        assertTrue(preview.deletionsDeferred)
+        assertTrue(preview.added.isEmpty())
+        assertTrue(preview.removed.isEmpty())
+        assertEquals(expectedOrder, preview.updated.songs.map { it.uid })
+        assertArrayEquals(bytes, file.readBytes())
+
+        val saved = kotlinx.coroutines.runBlocking { UserLibrary.commitPlaylistSync(preview) }
+        assertEquals(expectedOrder, saved.songs.map { it.uid })
+        UserLibrary.reloadAfterRestore()
+        assertEquals(expectedOrder, UserLibrary.playlists.value.single().songs.map { it.uid })
+        UserLibrary.replaceFromBackup(decodeBackup(archivePlaylists()).library!!)
+        val restored = UserLibrary.playlists.value.single()
+        assertEquals("手动名称", restored.name)
+        assertEquals(expectedOrder, restored.songs.map { it.uid })
+        assertEquals(before.lastSyncedUids, restored.lastSyncedUids)
+        assertEquals(setOf("wy_manual"), restored.locallyAddedUids)
+        assertTrue(restored.excludedImportedUids.isEmpty())
+        val repeated = previewPlaylistSync(restored, loaded)
+        assertTrue(repeated.sourceOrderApplied)
+        assertTrue(repeated.deletionsDeferred)
+        assertFalse(repeated.hasChanges)
+        assertTrue(repeated.added.isEmpty())
+        assertTrue(repeated.removed.isEmpty())
+    }
+
     @Test fun identityOnlyInitialImportCannotCreateAnEmptyPlaylist() = isolated { file ->
         val before = file.readBytes()
         assertThrows(IllegalArgumentException::class.java) {

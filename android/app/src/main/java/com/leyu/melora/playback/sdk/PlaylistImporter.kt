@@ -21,6 +21,8 @@ internal data class PlaylistImportResult(
     val memberUids: List<String> = songs.map { it.uid },
     val unavailableCount: Int = 0,
     val readWarnings: List<String> = emptyList(),
+    /** 原始分页已读全，已识别成员的顺序可用；允许存在身份未知的占位项。 */
+    val memberOrderComplete: Boolean = false,
 ) {
     /** 仅供展示；能否推断源删除由 membershipComplete 决定。 */
     val warning: String? get() = (readWarnings + listOfNotNull(
@@ -58,9 +60,11 @@ internal object PlaylistImporter {
         var unavailable = 0
         var duplicates = 0
         var membershipComplete = true
+        var memberOrderComplete = true
         val readWarnings = linkedSetOf<String>()
-        fun incomplete(reason: String) {
+        fun incomplete(reason: String, preserveMemberOrder: Boolean = false) {
             membershipComplete = false
+            if (!preserveMemberOrder) memberOrderComplete = false
             readWarnings += reason
         }
         var pagination: Triple<Int, Int, Int>? = null
@@ -95,7 +99,9 @@ internal object PlaylistImporter {
             val memberCounts = knownMembers.groupingBy { it }.eachCount()
             val detailCounts = result.entries.groupingBy { it.uid }.eachCount()
             if (pageMembers.size != result.rawCount || knownMembers.size != pageMembers.size) {
-                incomplete("部分原歌单成员无法识别，尚未确认完整歌单。")
+                // 未知槽位不影响已知成员的相对顺序；条目丢失或其他分页异常仍不能重排。
+                incomplete("部分原歌单成员无法识别，尚未确认完整歌单。",
+                    preserveMemberOrder = pageMembers.size == result.rawCount)
             }
             if (knownMembers.any { !it.startsWith("${link.source}_") || it.length <= link.source.length + 1 } ||
                 detailCounts.any { (uid, count) -> count > (memberCounts[uid] ?: 0) }) {
@@ -157,7 +163,7 @@ internal object PlaylistImporter {
         return PlaylistImportResult(
             link.platformName, name ?: "${link.platformName}导入歌单", cover,
             songs.values.toList(), total.takeIf { it > 0 }, duplicates, membershipComplete, link,
-            members.toList(), unavailable, readWarnings.toList(),
+            members.toList(), unavailable, readWarnings.toList(), memberOrderComplete,
         )
     }
 }

@@ -13,6 +13,7 @@ internal class PlaylistSyncPreview(
     val isPartial: Boolean = false,
     val deletionsDeferred: Boolean = false,
     val warning: String? = null,
+    val sourceOrderApplied: Boolean = false,
 ) {
     init {
         require(candidate.lastSyncedUids.orEmpty().size <= PlaylistImporter.MAX_SONGS) {
@@ -43,16 +44,20 @@ internal fun previewPlaylistSync(before: UserLibrary.UserPlaylist, remote: Playl
         memberUids.all { it.startsWith("${source.source}_") && it.length > source.source.length + 1 } &&
         details.keys.all { it in memberUids }
     val complete = remote.membershipComplete && identitiesAgree
+    val sourceOrderApplied = complete || (remote.memberOrderComplete && identitiesAgree)
     val remoteUids = (memberUids + details.keys).toCollection(linkedSetOf())
     require(remoteUids.isNotEmpty()) { "原歌单为空、私密或不可访问，为避免误删，未更新本地歌单。" }
     val baseline = before.lastSyncedUids.orEmpty()
     val localSongs = before.songs.filter {
         it.uid !in before.excludedImportedUids && (it.uid !in baseline || it.uid in before.locallyAddedUids)
     }
-    val songs = (if (complete) {
+    val songs = (if (sourceOrderApplied) {
         val oldDetails = before.songs.associateBy { it.uid }
+        // 顺序已确认不代表所有歌曲身份都已确认；部分更新仍保留本次无法确认的旧歌。
+        val retained = if (complete) localSongs
+            else before.songs.filterNot { it.uid in before.excludedImportedUids }
         memberUids.filterNot { it in before.excludedImportedUids }
-            .mapNotNull { details[it] ?: oldDetails[it] } + localSongs
+            .mapNotNull { details[it] ?: oldDetails[it] } + retained
     } else {
         before.songs.filterNot { it.uid in before.excludedImportedUids }
             .map { details[it.uid] ?: it } + remote.songs.filterNot { it.uid in before.excludedImportedUids }
@@ -68,7 +73,8 @@ internal fun previewPlaylistSync(before: UserLibrary.UserPlaylist, remote: Playl
         lastSyncedUids = if (complete) remoteUids else baseline + remoteUids, locallyAddedUids = localAdditions),
         isPartial = !complete || unavailable > 0 || warnings.isNotEmpty(),
         deletionsDeferred = !complete,
-        warning = remote.copy(unavailableCount = unavailable, readWarnings = warnings).warning)
+        warning = remote.copy(unavailableCount = unavailable, readWarnings = warnings).warning,
+        sourceOrderApplied = sourceOrderApplied)
 }
 
 internal fun UserLibrary.UserPlaylist.toJson(): JSONObject = JSONObject()
