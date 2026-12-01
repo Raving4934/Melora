@@ -60,7 +60,6 @@ import com.leyu.melora.playback.BackupOrigin
 import com.leyu.melora.playback.WebDavBackup
 import com.leyu.melora.playback.WebDavConfig
 import com.leyu.melora.ui.common.MeloraBottomSheet
-import com.leyu.melora.ui.common.MeloraSheetHandle
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
 import com.leyu.melora.ui.common.runCatchingCancellable
 import com.leyu.melora.ui.theme.DarkGlass
@@ -181,7 +180,6 @@ internal fun BackupDestinationSheet(
         sheetState = sheetState,
         containerColor = MeloraAppearance.sheet,
         lightFrostTint = LightSheetFrost.tint,
-        dragHandle = { MeloraSheetHandle(color = MeloraAppearance.textSub.copy(alpha = 0.25f)) },
     ) {
         val canChoose = !closing && !finished
         val result = networkResult

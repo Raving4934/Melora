@@ -22,18 +22,25 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.leyu.melora.R
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.theme.MeloraTheme
 import org.junit.Assert.assertEquals
@@ -272,6 +279,56 @@ class MeloraBottomSheetTest {
         } finally {
             root.performTouchInput { up() }
         }
+    }
+
+    @Test
+    fun defaultHandleHasALocalizedNameAndRetainsNativeSheetActions() {
+        val mounted = mutableStateOf(true)
+        var sheetState: SheetState? = null
+        var dismissCount = 0
+        val handleDescription = InstrumentationRegistry.getInstrumentation().targetContext
+            .getString(R.string.bottom_sheet_drag_handle)
+        assertTrue("the default drag handle must have a readable name", handleDescription.isNotBlank())
+
+        compose.setContent {
+            TestSheetHost(
+                mounted = mounted.value,
+                skipPartiallyExpanded = false,
+                sheetHeightFraction = 0.75f,
+                onDismissRequest = {
+                    dismissCount++
+                    mounted.value = false
+                },
+                onReady = { state, _ -> sheetState = state },
+            )
+        }
+        compose.onNodeWithTag(SHEET_CONTENT_TAG).assertIsDisplayed()
+
+        // 名称来自自定义把手；操作来自 Material 外层，必须合并到同一可读节点。
+        val handle = compose.onNodeWithContentDescription(handleDescription)
+        handle.assertIsDisplayed().assert(hasClickAction())
+            .assert(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss))
+            .assert(SemanticsMatcher.keyIsDefined(SemanticsActions.Expand))
+        compose.runOnIdle { assertEquals(SheetValue.PartiallyExpanded, requireNotNull(sheetState).currentValue) }
+
+        handle.performSemanticsAction(SemanticsActions.Expand)
+        compose.waitForIdle()
+        compose.runOnIdle { assertEquals(SheetValue.Expanded, requireNotNull(sheetState).currentValue) }
+        handle.assertIsDisplayed().assert(SemanticsMatcher.keyIsDefined(SemanticsActions.Collapse))
+
+        handle.performSemanticsAction(SemanticsActions.Collapse)
+        compose.waitForIdle()
+        compose.runOnIdle { assertEquals(SheetValue.PartiallyExpanded, requireNotNull(sheetState).currentValue) }
+        handle.assertIsDisplayed().assert(SemanticsMatcher.keyIsDefined(SemanticsActions.Expand))
+
+        handle.performSemanticsAction(SemanticsActions.Dismiss)
+        compose.waitForIdle()
+        compose.runOnIdle {
+            assertEquals(SheetValue.Hidden, requireNotNull(sheetState).currentValue)
+            assertEquals(1, dismissCount)
+        }
+        handle.assertDoesNotExist()
+        compose.onNodeWithTag(SHEET_CONTENT_TAG).assertDoesNotExist()
     }
 
     @Test

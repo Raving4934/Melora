@@ -620,7 +620,6 @@ fun SongMoreSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         lightFrostTint = if (!dark) LightSheetFrost.tint else Color.Unspecified,
-        dragHandle = { MeloraSheetHandle() },
     ) {
         Column(modifier = Modifier.verticalScroll(rememberScrollState()).padding(bottom = 28.dp)) {
             // 头部：48dp 封面缩略图 + 歌名/歌手与专辑

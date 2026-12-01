@@ -64,6 +64,8 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -78,6 +80,7 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.leyu.melora.R
 import com.leyu.melora.ui.theme.DarkGlass
 import com.leyu.melora.ui.theme.LightSheetFrost
 import com.leyu.melora.ui.theme.MeloraAppearance
@@ -160,8 +163,10 @@ internal fun MeloraSheetHandle(
     bottomPadding: Dp = 6.dp,
 ) {
     val glassColor = LocalGlassHandleColor.current
+    val handleDescription = stringResource(R.string.bottom_sheet_drag_handle)
     Box(
-        modifier = Modifier.fillMaxWidth().padding(top = topPadding, bottom = bottomPadding),
+        modifier = Modifier.fillMaxWidth().padding(top = topPadding, bottom = bottomPadding)
+            .semantics { contentDescription = handleDescription },
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -182,11 +187,7 @@ internal fun MeloraBottomSheet(
     shape: Shape = BottomSheetDefaults.ExpandedShape,
     scrimColor: Color = BottomSheetDefaults.ScrimColor,
     lightFrostTint: Color = if (glassBackdropSource(containerColor) != null) LightSheetFrost.tint else Color.Unspecified,
-    dragHandle: @Composable (() -> Unit)? = {
-        val glassColor = LocalGlassHandleColor.current
-        if (glassColor.isSpecified) BottomSheetDefaults.DragHandle(color = glassColor)
-        else BottomSheetDefaults.DragHandle()
-    },
+    dragHandle: @Composable (() -> Unit)? = { MeloraSheetHandle() },
     content: @Composable ColumnScope.() -> Unit,
 ) {
     if (!LocalPageActive.current) return

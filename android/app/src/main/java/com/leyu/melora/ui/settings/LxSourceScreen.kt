@@ -2,7 +2,6 @@ package com.leyu.melora.ui.settings
 
 import com.leyu.melora.ui.common.MeloraBottomSheet
 import com.leyu.melora.ui.common.MeloraSheetActionBar
-import com.leyu.melora.ui.common.MeloraSheetHandle
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
 import com.leyu.melora.ui.common.rememberSheetDismiss
 import android.net.Uri
@@ -562,7 +561,6 @@ private fun SourceModalSheet(
     MeloraBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        dragHandle = { MeloraSheetHandle() },
     ) {
         Column(
             modifier = Modifier
@@ -907,7 +905,6 @@ private fun SourceRow(
         MeloraBottomSheet(
             onDismissRequest = { sheetOpen = false },
             sheetState = sheetState,
-            dragHandle = { MeloraSheetHandle() },
         ) {
             Column(
                 modifier = Modifier
@@ -1192,7 +1189,6 @@ private fun ValidityTestSheet(
     MeloraBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        dragHandle = { MeloraSheetHandle() },
     ) {
         Column(
             modifier = Modifier

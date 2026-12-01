@@ -1,7 +1,6 @@
 package com.leyu.melora.ui.local
 
 import com.leyu.melora.ui.common.MeloraBottomSheet
-import com.leyu.melora.ui.common.MeloraSheetHandle
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
 import com.leyu.melora.ui.common.rememberSheetDismiss
 import androidx.compose.foundation.BorderStroke
@@ -305,7 +304,6 @@ internal fun LocalSortSheet(
     MeloraBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        dragHandle = { MeloraSheetHandle() },
     ) {
         Column(
             modifier = Modifier
