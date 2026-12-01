@@ -90,6 +90,7 @@ object UserLibrary {
     internal const val MAX_RECENTS = 100
     internal const val MAX_RECENT_CONTAINERS = 30
     private lateinit var file: File
+    private var hasReadablePrimary = false
     private val lock = BackupStateLock.monitor
     private val writes = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val mutableRevisions = MutableStateFlow(0L)
@@ -194,7 +195,7 @@ object UserLibrary {
     }
 
     private fun replaceRoot(root: JSONObject) {
-        writeTextAtomically(file, root.toString(), keepBackup = true)
+        persistRoot(root)
         applyRoot(root)
     }
 
@@ -203,11 +204,24 @@ object UserLibrary {
     }
 
     private fun readRoot(): JSONObject {
-        if (!file.isFile) return JSONObject()
-        return runCatching { JSONObject(file.readText()) }.getOrElse {
-            runCatching { file.copyTo(File(file.parentFile, "${file.name}.corrupt-${System.currentTimeMillis()}")) }
-            runCatching { JSONObject(File(file.parentFile, "${file.name}.bak").readText()) }.getOrDefault(JSONObject())
+        hasReadablePrimary = false
+        val primary = runCatching { if (file.isFile) JSONObject(file.readText()) else null }.getOrNull()
+        if (primary != null) {
+            hasReadablePrimary = true
+            return primary
         }
+        if (file.isFile) {
+            runCatching { file.copyTo(File(file.parentFile, "${file.name}.corrupt-${System.currentTimeMillis()}")) }
+        }
+        // 主文件丢失也可能留下完整备份；读取恢复不要求当前磁盘可写。
+        return runCatching { JSONObject(File(file.parentFile, "${file.name}.bak").readText()) }.getOrDefault(JSONObject())
+    }
+
+    private fun persistRoot(root: JSONObject) {
+        // 只有校验成功的主文件才能滚动到备份。回退读取后的首次保存保留健康 .bak。
+        // 原子替换失败不改变主文件：保留原可信状态，让重试仍能修复失败的备份复制。
+        writeTextAtomically(file, root.toString(), keepBackup = hasReadablePrimary, requireAtomicMove = true)
+        hasReadablePrimary = true
     }
 
     private fun applyRoot(root: JSONObject) {
@@ -314,7 +328,7 @@ object UserLibrary {
         val snapshot = Snapshot()
         val result = snapshot.change()
         if (shouldPersist(result)) {
-            writeTextAtomically(file, buildRoot(snapshot).toString(), keepBackup = true)
+            persistRoot(buildRoot(snapshot))
             publish(snapshot)
         }
         result
