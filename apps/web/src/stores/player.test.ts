@@ -274,6 +274,122 @@ describe('无源播放保护', () => {
     expect(useUI.getState().sourceGate).toBe('play')
   })
 
+  it.each([2, 3])('%i 次重叠切歌后无源回滚到已提交歌曲和集合，保留队列编辑与真实媒体', async (count) => {
+    const remaining = { ...track, id: 'demo:remaining' }
+    const added = { ...track, id: 'demo:added' }
+    await player.playCollection('original-list', [track, remaining])
+    await vi.waitFor(() => expect(usePlayer.getState().historyRecorded).toBe(true))
+    const previousURL = currentAudio!.src
+    const loadCalls = currentAudio!.load.mock.calls.length
+    const pauseCalls = currentAudio!.pause.mock.calls.length
+    const releases = new Map<string, (value: Response) => void>()
+    resolve = (url) =>
+      new Promise<Response>((done) => {
+        releases.set(decodeURIComponent(url.pathname.split('/').at(-2)!), done)
+      })
+    const candidates = Array.from({ length: count }, (_, index) => ({
+      ...liveTrack,
+      id: `wy:pending-${index}`,
+    }))
+    const pending: Promise<void>[] = []
+    for (const candidate of candidates) {
+      pending.push(player.playCollection(`candidate-${candidate.id}`, [candidate]))
+      await vi.waitFor(() => expect(releases.has(candidate.id)).toBe(true))
+    }
+    // 候选选择从未提交；对当前队列的编辑、音量和真实播放进度继续有效。
+    player.remove(track.id)
+    player.remove(remaining.id)
+    usePlayer.setState((state) => ({ queue: [...state.queue, added] }))
+    const editedQueue = usePlayer.getState().queue
+    player.volume(0.34)
+    currentAudio!.currentTime = 37
+    releases.get(candidates.at(-1)!.id)!(
+      json({ error: { code: 'lx_source_required', message: '尚未选择可用的 LX 音源' } }, 409),
+    )
+    await pending.at(-1)
+
+    expect(usePlayer.getState()).toMatchObject({
+      track,
+      queue: editedQueue,
+      playing: true,
+      loading: false,
+      position: 37,
+      volume: 0.34,
+      historyRecorded: true,
+    })
+    expect(usePlayingCollection.getState()).toMatchObject({
+      collectionId: 'original-list',
+      trackIds: [track.id, remaining.id],
+    })
+    expect(currentAudio!.paused).toBe(false)
+    expect(currentAudio!.src).toBe(previousURL)
+    expect(currentAudio!.load).toHaveBeenCalledTimes(loadCalls)
+    expect(currentAudio!.pause).toHaveBeenCalledTimes(pauseCalls)
+
+    // 已取消的中间请求即使不理会 AbortSignal 并迟到成功，也不能恢复候选选择。
+    for (const candidate of candidates.slice(0, -1))
+      releases.get(candidate.id)!(json({ ...info, trackId: candidate.id }))
+    await Promise.all(pending)
+    expect(usePlayer.getState().track).toBe(track)
+    expect(usePlayer.getState().queue).toBe(editedQueue)
+    expect(usePlayingCollection.getState().collectionId).toBe('original-list')
+    expect(currentAudio!.src).toBe(previousURL)
+  })
+
+  it.each(['pause', 'error', 'ended'] as const)(
+    '旧媒体在两次重叠解析之间发生 %s 后，无源回滚不能重新声称它在播放',
+    async (interruption) => {
+      await player.play(track)
+      const second = { ...liveTrack, id: 'wy:second' }
+      const third = { ...liveTrack, id: 'wy:third' }
+      const releases = new Map<string, (value: Response) => void>()
+      resolve = (url) =>
+        new Promise<Response>((done) => {
+          releases.set(decodeURIComponent(url.pathname.split('/').at(-2)!), done)
+        })
+      const pendingSecond = player.play(second)
+      await vi.waitFor(() => expect(releases.has(second.id)).toBe(true))
+      if (interruption === 'pause') currentAudio!.pause()
+      else if (interruption === 'error') currentAudio!.fail()
+      else currentAudio!.end()
+      const pendingThird = player.play(third)
+      await vi.waitFor(() => expect(releases.has(third.id)).toBe(true))
+      releases.get(third.id)!(json({ error: { code: 'lx_source_required', message: '无可用音源' } }, 409))
+      await pendingThird
+      releases.get(second.id)!(json({ ...info, trackId: second.id }))
+      await pendingSecond
+
+      expect(usePlayer.getState()).toMatchObject({ track, playing: false, loading: false })
+      expect(usePlayer.getState().queue).toEqual([track])
+    },
+  )
+
+  it('重叠解析期间用户取消最新选择，迟到的无源响应不再回滚', async () => {
+    await player.play(track)
+    const candidates = [
+      { ...liveTrack, id: 'wy:second' },
+      { ...liveTrack, id: 'wy:third' },
+    ]
+    const releases = new Map<string, (value: Response) => void>()
+    resolve = (url) =>
+      new Promise<Response>((done) => {
+        releases.set(decodeURIComponent(url.pathname.split('/').at(-2)!), done)
+      })
+    const pending: Promise<void>[] = []
+    for (const candidate of candidates) {
+      pending.push(player.play(candidate, [candidate]))
+      await vi.waitFor(() => expect(releases.has(candidate.id)).toBe(true))
+    }
+    player.pause()
+    for (const candidate of candidates)
+      releases.get(candidate.id)!(json({ error: { code: 'lx_source_required', message: '无可用音源' } }, 409))
+    await Promise.all(pending)
+
+    expect(usePlayer.getState()).toMatchObject({ track: candidates[1], playing: false, loading: false })
+    expect(usePlayer.getState().queue).toEqual([candidates[1]])
+    expect(currentAudio!.paused).toBe(true)
+  })
+
   it.each(['track', 'quality'] as const)(
     '%s 解析无源只撤销暂存字段，保留用户设置、队列编辑与旧媒体真实进度',
     async (reason) => {

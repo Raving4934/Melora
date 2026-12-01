@@ -150,6 +150,8 @@ type PlayOptions = { preserveCollection?: boolean }
 type ResolveResult = 'resolved' | 'source-required' | 'failed' | 'cancelled'
 type ResolveTransaction = {
   version: number
+  rollbackState: PlayerState
+  rollbackCollection: ReturnType<typeof usePlayingCollection.getState>
   previousTrack: Track | null
   commitSelection?: () => void
   element: HTMLAudioElement | undefined
@@ -545,6 +547,7 @@ type ResolveOptions = {
   reason: 'track' | 'quality' | 'retry' | 'recover'
   sourceGuarded?: boolean
   rollbackState?: PlayerState
+  rollbackCollection?: ReturnType<typeof usePlayingCollection.getState>
   commitSelection?: () => void
 }
 function requestPlayInfo(track: Track, quality: string, signal: AbortSignal, excluded: string[]) {
@@ -560,21 +563,32 @@ function requestPlayInfo(track: Track, quality: string, signal: AbortSignal, exc
 async function resolveTrack(track: Track, options: ResolveOptions): Promise<ResolveResult> {
   if (!options.sourceGuarded && !guardOnlineOperation(track, 'play')) return 'source-required'
   const snapshot = usePlayer.getState()
-  const previousURL = expectedURL
-  const previousMediaActive = activeMedia()
-  const previousDesiredPlaying = desiredPlaying
-  const rollbackState = options.rollbackState ?? snapshot
+  // 前一次解析只发布了候选曲目，真实媒体仍属于它保存的已提交选择。
+  // 连续切歌必须继承这份基线，不能把临时 track / 空 URL 当作可回滚状态。
+  const previousTransaction =
+    resolving && activeResolveTransaction?.version === requestVersion && !activeResolveTransaction.committing
+      ? activeResolveTransaction
+      : undefined
+  const previousURL = previousTransaction?.previousURL ?? expectedURL
+  const previousMediaActive = previousTransaction?.previousMediaActive ?? activeMedia()
+  const previousDesiredPlaying = previousTransaction?.previousDesiredPlaying ?? desiredPlaying
+  const rollbackState = previousTransaction?.rollbackState ?? options.rollbackState ?? snapshot
   const version = ++requestVersion
   const transaction: ResolveTransaction = {
     version,
+    rollbackState,
+    rollbackCollection:
+      previousTransaction?.rollbackCollection ??
+      options.rollbackCollection ??
+      usePlayingCollection.getState(),
     previousTrack: rollbackState.track,
     commitSelection: options.commitSelection,
     element: audio,
     previousURL,
     previousMediaActive,
     previousDesiredPlaying,
-    previousOutcome: playOutcomeSession,
-    oldMediaInterrupted: false,
+    previousOutcome: previousTransaction?.previousOutcome ?? playOutcomeSession,
+    oldMediaInterrupted: previousTransaction?.oldMediaInterrupted ?? false,
     committing: false,
   }
   activeResolveTransaction = transaction
@@ -694,6 +708,7 @@ async function resolveTrack(track: Track, options: ResolveOptions): Promise<Reso
     if (handleSourceRequiredError(error, 'play')) {
       clearStallTimer()
       playOutcomeSession = transaction.previousOutcome
+      usePlayingCollection.setState(transaction.rollbackCollection)
       const restorePlaying =
         previousMediaActive &&
         previousDesiredPlaying &&
@@ -895,6 +910,7 @@ export const player = {
       reason: 'track',
       sourceGuarded: true,
       rollbackState: previousState,
+      rollbackCollection: previousCollection,
       commitSelection: () => {
         if (selectionCommitted) return
         selectionCommitted = true
@@ -911,9 +927,7 @@ export const player = {
           historyRecorded: false,
         }))
       },
-    }).then((result) => {
-      if (result === 'source-required') usePlayingCollection.setState(previousCollection)
-    })
+    }).then(() => undefined)
   },
   pause() {
     desiredPlaying = false
