@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -29,6 +30,16 @@ import org.junit.runner.RunWith
 class SourceImportPickerTest {
     @get:Rule val compose = createComposeRule()
 
+    private fun clickImportAction(label: String) {
+        // 音源初次加载在 IO 线程完成；Compose 空闲和节点可见都不代表入口已启用。
+        compose.waitUntil(5_000) {
+            compose.onAllNodes(hasText(label) and isEnabled()).fetchSemanticsNodes().size == 1
+        }
+        val action = compose.onNodeWithText(label)
+        compose.awaitStable(action)
+        action.assertIsEnabled().performClick()
+    }
+
     private fun select(label: String): Array<String> {
         var selected = emptyArray<String>()
         compose.setContent {
@@ -40,9 +51,7 @@ class SourceImportPickerTest {
                 )
             }
         }
-        val option = compose.onNodeWithText(label)
-        compose.awaitStable(option)
-        option.performClick()
+        clickImportAction(label)
         compose.waitUntil(5_000) { compose.runOnIdle { selected.isNotEmpty() } }
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val intent = ActivityResultContracts.OpenDocument().createIntent(context, selected)
@@ -72,8 +81,8 @@ class SourceImportPickerTest {
     @Test fun onlineImportShowsValidationForTheCurrentUrlAndClearsItWhenEdited() {
         compose.setContent { MeloraTheme { LxSourceScreen() } }
         compose.onNode(hasScrollAction()).performScrollToNode(hasText("导入音源脚本"))
-        compose.onNodeWithText("导入音源脚本").performClick()
-        compose.onNodeWithText("从链接导入").performClick()
+        clickImportAction("导入音源脚本")
+        clickImportAction("从链接导入")
         val submit = compose.onNodeWithText("立即导入")
         compose.awaitStable(submit)
         submit.assertIsNotEnabled()
