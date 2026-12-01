@@ -11,6 +11,12 @@ export default defineConfig({
   use: { baseURL: 'http://127.0.0.1:3781', trace: 'retain-on-failure', screenshot: 'only-on-failure' },
   projects: [
     {
+      name: 'pwa-upgrade',
+      testMatch: 'pwa-upgrade.spec.ts',
+      timeout: 60_000,
+      use: { ...devices['Desktop Chrome'], serviceWorkers: 'allow' },
+    },
+    {
       name: 'live-desktop',
       testMatch: ['live.spec.ts', 'browse-live.spec.ts', 'platforms.spec.ts'],
       use: {

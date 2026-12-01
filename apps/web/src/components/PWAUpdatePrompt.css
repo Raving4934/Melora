@@ -1,0 +1,38 @@
+.pwa-update,
+.pwa-update-chip {
+  position: fixed;
+  z-index: 1200;
+  right: max(16px, var(--safe-area-right));
+  bottom: calc(var(--mini-player-height) + 16px);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--page);
+  color: var(--text-primary);
+  box-shadow: 0 6px 24px #0002;
+}
+.pwa-update {
+  width: min(340px, calc(100vw - 32px));
+  padding: 16px;
+}
+.pwa-update p {
+  color: var(--text-secondary);
+  margin: 8px 0 12px;
+}
+.pwa-update div {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.pwa-update button,
+.pwa-update-chip {
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--page);
+}
+.pwa-update .pwa-update-confirm {
+  border-color: var(--blue);
+  background: var(--blue);
+  color: #fff;
+}

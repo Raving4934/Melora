@@ -8,6 +8,7 @@ import './styles.css'
 import { appBasePath } from './lib/base'
 import { isImmersivePath, setDocumentSurface } from './lib/document-surface'
 import { registerPWA } from './lib/pwa'
+import { PWAUpdatePrompt } from './components/PWAUpdatePrompt'
 if (appBasePath) document.documentElement.dataset.host = 'fnos'
 // 开发入口与生产入口保持一致；生产冷加载的首帧由Go在HTML中提前标记。
 setDocumentSurface(isImmersivePath(window.location.pathname, appBasePath || '/'))
@@ -16,6 +17,7 @@ createRoot(document.getElementById('root')!).render(
     <QueryClientProvider client={queryClient}>
       <BrowserRouter basename={appBasePath || '/'}>
         <App />
+        <PWAUpdatePrompt />
       </BrowserRouter>
     </QueryClientProvider>
   </StrictMode>,
