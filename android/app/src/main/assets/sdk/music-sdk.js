@@ -10274,19 +10274,17 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
       };
     },
     handleResult(rawData) {
-      let ids = /* @__PURE__ */ new Set();
+      const ids = /* @__PURE__ */ new Set();
       const list = [];
-      rawData.forEach((item) => {
-        const key = item.Audioid + item.FileHash;
+      const add = (item) => {
+        const key = JSON.stringify([String(item.Audioid), item.FileHash]);
         if (ids.has(key)) return;
         ids.add(key);
         list.push(this.filterData(item));
-        for (const childItem of item.Grp) {
-          const key2 = item.Audioid + item.FileHash;
-          if (ids.has(key2)) continue;
-          ids.add(key2);
-          list.push(this.filterData(childItem));
-        }
+      };
+      rawData.forEach((item) => {
+        add(item);
+        for (const childItem of Array.isArray(item.Grp) ? item.Grp : []) add(childItem);
       });
       return list;
     },

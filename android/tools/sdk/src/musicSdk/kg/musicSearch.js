@@ -115,19 +115,18 @@ export default {
     }
   },
   handleResult(rawData) {
-    let ids = new Set()
+    const ids = new Set()
     const list = []
-    rawData.forEach(item => {
-      const key = item.Audioid + item.FileHash
+    const add = (item) => {
+      const key = JSON.stringify([String(item.Audioid), item.FileHash])
       if (ids.has(key)) return
       ids.add(key)
       list.push(this.filterData(item))
-      for (const childItem of item.Grp) {
-        const key = item.Audioid + item.FileHash
-        if (ids.has(key)) continue
-        ids.add(key)
-        list.push(this.filterData(childItem))
-      }
+    }
+    rawData.forEach(item => {
+      add(item)
+      // 重复的主结果仍可能携带新的分组歌曲；每首歌独立去重。
+      for (const childItem of Array.isArray(item.Grp) ? item.Grp : []) add(childItem)
     })
     return list
   },
