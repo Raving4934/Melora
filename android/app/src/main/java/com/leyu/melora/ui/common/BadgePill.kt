@@ -13,6 +13,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,6 +37,7 @@ import com.leyu.melora.playback.QualityBadgeMode
 import com.leyu.melora.ui.theme.MeloraAppearance
 
 internal val LocalBadgeThemeDark = compositionLocalOf<Boolean?> { null }
+internal val LocalQualityBadgeMode = compositionLocalOf<State<QualityBadgeMode>?> { null }
 internal val QualityBadgeHeight = 18.dp
 private val BadgeShape = RoundedCornerShape(4.dp)
 private val CompactBadgeWeight = FontWeight(650)
@@ -49,7 +51,8 @@ internal fun BadgePill(
     outlined: Boolean = false,
 ) {
     val eInk = MeloraAppearance.isEInk
-    val resolvedMode = mode ?: MeloraSettings.qualityBadgeMode.collectAsStateWithLifecycle().value
+    val resolvedMode = mode ?: (LocalQualityBadgeMode.current
+        ?: MeloraSettings.qualityBadgeMode.collectAsStateWithLifecycle()).value
     val dark = !eInk && (LocalBadgeThemeDark.current ?: MeloraAppearance.isDark)
     val compact = resolvedMode == QualityBadgeMode.Compact
     // 同一音轨的各个样式共用档位颜色；图文模式的图标仍取自实际编码。

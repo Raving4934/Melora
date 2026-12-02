@@ -1,5 +1,7 @@
 package com.leyu.melora.ui.theme
 
+import com.leyu.melora.ui.common.LocalQualityBadgeMode
+
 import android.app.Activity
 import android.os.Build
 import android.view.ViewTreeObserver
@@ -263,8 +265,10 @@ fun MeloraTheme(
     }
 
     val blurMode by MeloraSettings.componentBlurMode.collectAsStateWithLifecycle()
+    val badgeMode = MeloraSettings.qualityBadgeMode.collectAsStateWithLifecycle()
     CompositionLocalProvider(
         LocalComponentBlurMode provides if (!eInkMode && componentBlurSupported) blurMode else ComponentBlurMode.Off,
+        LocalQualityBadgeMode provides badgeMode,
     ) {
         MeloraMaterialTheme(colorScheme, eInkMode, content)
     }
