@@ -8,6 +8,7 @@ import com.leyu.melora.playback.local.LocalMediaStore
 import com.leyu.melora.playback.local.LocalTagReader
 import com.leyu.melora.playback.local.LocalSong
 import com.leyu.melora.playback.sdk.OnlineSong
+import com.leyu.melora.playback.sdk.FlightFencedException
 import com.leyu.melora.playback.sdk.SingleFlight
 import com.leyu.melora.playback.sdk.SourceResolver
 import java.io.File
@@ -59,12 +60,12 @@ object LyricRepository {
             return@flow
         }
         val version = matchedVersion(app, local)
-        val cached = cache.peek(File(app.cacheDir, "lyrics"), track.uid, version)
+        val snapshot = cache.peek(File(app.cacheDir, "lyrics"), track.uid, version)
+        val cached = snapshot?.lyric
         val initial = chooseLyric(track, embedded, cached, mode)
         if (initial != null) emit(initial)
-        val matched = recoverableOrNull {
-            candidate(app, track, background = background || (local != null && mode == LyricSourceMode.Auto && embedded != null))
-        }
+        if (snapshot?.fresh == true) return@flow
+        val matched = loadCandidate(app, track, local, version, force = false, background = background || embedded != null)
         val resolved = chooseLyric(track, embedded, matched ?: cached, mode)
         if (resolved != null || initial == null) emit(resolved)
     }.flowOn(Dispatchers.IO).distinctUntilChanged()
@@ -78,18 +79,31 @@ object LyricRepository {
         withContext(Dispatchers.IO) {
             val app = context.applicationContext
             val local = LocalMediaStore.matchTrack(track)
-            val version = matchedVersion(app, local)
-            val directory = File(app.cacheDir, "lyrics")
-            recoverableOrNull {
-                cache.load(directory, track.uid, version, force = force) {
-                    val song = local?.toOnlineSong() ?: OnlineSong.from(track.raw)
-                    val remote = song?.let { SourceResolver.lyric(app, it, background, preferWordTimings = local != null, force = force) }
-                    val lines = remote?.let { LyricParser.parse(it.lyric, it.tlyric, it.rlyric, wordByWord = it.lxlyric) }.orEmpty()
-                    if (lines.isEmpty()) null else PlayerLyric(track.uid,
-                        remote?.song?.name ?: track.title, remote?.song?.singer ?: track.artist, lines, remote!!.source)
+            loadCandidate(app, track, local, matchedVersion(app, local), force, background)
+        }
+
+    private suspend fun loadCandidate(
+        app: Context, track: UiTrack, local: LocalSong?, version: String, force: Boolean, background: Boolean,
+    ): PlayerLyric? {
+        val directory = File(app.cacheDir, "lyrics")
+        while (true) {
+            val generation = cache.generation()
+            try {
+                return recoverableOrNull {
+                    cache.load(directory, track.uid, version, generation, force) {
+                        val song = local?.toOnlineSong() ?: OnlineSong.from(track.raw)
+                        val remote = song?.let { SourceResolver.lyric(app, it, background, preferWordTimings = local != null, force = force) }
+                        val lines = remote?.let { LyricParser.parse(it.lyric, it.tlyric, it.rlyric, wordByWord = it.lxlyric) }.orEmpty()
+                        if (lines.isEmpty()) null else PlayerLyric(track.uid,
+                            remote?.song?.name ?: track.title, remote?.song?.singer ?: track.artist, lines, remote!!.source)
+                    }
                 }
+            } catch (_: FlightFencedException) {
+                currentCoroutineContext().ensureActive()
+                if (background || generation == cache.generation()) return null
             }
         }
+    }
 
     suspend fun prefetch(context: Context, track: UiTrack) {
         recoverableOrNull { observe(context, track, background = true).collect {} }
@@ -159,14 +173,21 @@ internal class LyricCacheStore(
     private val lock = Any()
     private val entries = LinkedHashMap<String, Entry>(16, .75f, true)
     private var memoryBytes = 0L
+    private var diskDirectory: File? = null
+    private var spareFiles = 0
+    private var spareBytes = 0L
     @Volatile private var epoch = 0L
     private val flights = SingleFlight<String, Result>(CoroutineScope(SupervisorJob() + Dispatchers.IO), lock)
 
     // 调用方可在切换IO线程前取代次，不争用磁盘提交锁。
     fun generation(): Long = epoch
 
-    suspend fun peek(directory: File, uid: String, version: String = ""): PlayerLyric? = withContext(Dispatchers.IO) {
-        synchronized(lock) { cached(directory, lyricCacheKey(uid, version), uid, version)?.lyric }
+    data class Snapshot(val lyric: PlayerLyric, val fresh: Boolean)
+
+    suspend fun peek(directory: File, uid: String, version: String = ""): Snapshot? = withContext(Dispatchers.IO) {
+        synchronized(lock) { cached(directory, lyricCacheKey(uid, version), uid, version)?.let {
+            Snapshot(it.lyric, it.cacheVersion == CACHE_VERSION && fresh(it.savedAt))
+        } }
     }
 
     suspend fun load(directory: File, uid: String, version: String = "", generation: Long = generation(),
@@ -210,6 +231,7 @@ internal class LyricCacheStore(
         epoch = flights.fence()
         entries.clear()
         memoryBytes = 0
+        diskDirectory = null
         if (directory.exists() && !directory.deleteRecursively()) throw IOException("部分歌词缓存无法删除，请重试")
     }
 
@@ -219,7 +241,7 @@ internal class LyricCacheStore(
             ?.also { File(directory, "$key.json").setLastModified(now()) }
 
     private fun checkGeneration(expected: Long) {
-        if (expected != generation()) throw CancellationException("歌词缓存已清理")
+        if (expected != generation()) throw FlightFencedException()
     }
 
     private fun fresh(savedAt: Long): Boolean = now() - savedAt in 0..ttlMs
@@ -256,7 +278,13 @@ internal class LyricCacheStore(
 
     private fun write(directory: File, key: String, bytes: ByteArray) {
         writeLyricFile(directory, key, bytes).setLastModified(now())
-        // 一次读取类型、大小与修改时间；坏条目不阻断其余文件的容量回收。
+        // 两次盘点之间用新增文件大小保守扣减余量。覆盖写至多让下一次盘点提前。
+        if (directory == diskDirectory && spareFiles > 0 && bytes.size <= spareBytes) {
+            spareFiles--
+            spareBytes -= bytes.size
+            return
+        }
+        // 首次写入和触及容量预算时再盘点；mtime 仍是磁盘淘汰的依据。
         val files = directory.listFiles()?.mapNotNull { file ->
             try {
                 val stat = Files.readAttributes(file.toPath(), BasicFileAttributes::class.java)
@@ -265,12 +293,14 @@ internal class LyricCacheStore(
         }.orEmpty()
         var diskBytes = files.sumOf { it.bytes }
         var count = files.size
-        if (count <= maxDiskFiles && diskBytes <= maxDiskBytes && files.none { it.obsolete }) return
-        for (entry in files.sortedBy { it.modified }) {
+        if (count > maxDiskFiles || diskBytes > maxDiskBytes || files.any { it.obsolete }) for (entry in files.sortedBy { it.modified }) {
             // 旧命名缓存只回收，不保留双套协议；保持原有mtime淘汰次序。
             if (!entry.obsolete && count <= maxDiskFiles && diskBytes <= maxDiskBytes) continue
             if (entry.file.delete()) { count--; diskBytes -= entry.bytes }
         }
+        diskDirectory = directory
+        spareFiles = maxDiskFiles - count
+        spareBytes = maxDiskBytes - diskBytes
     }
 
     private companion object {

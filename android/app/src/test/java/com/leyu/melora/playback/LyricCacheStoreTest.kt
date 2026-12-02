@@ -354,7 +354,7 @@ class LyricCacheStoreTest {
             finish.complete(Unit)
             try { kotlinx.coroutines.withTimeout(5_000) { old.await() }; fail("old producer must be cancelled") } catch (_: CancellationException) { }
             kotlinx.coroutines.withTimeout(5_000) { returned.await() }
-            assertEquals(fresh, store.peek(root, "a"))
+            assertEquals(fresh, store.peek(root, "a")?.lyric)
             assertEquals(fresh, LyricCacheStore().load(root, "a") { error("missing fresh disk entry") })
         } finally { finish.complete(Unit) }
     }
@@ -365,16 +365,16 @@ class LyricCacheStoreTest {
         store.load(root, "a") { old }
         store.load(root, "b") { lyric("b", "另一首") }
         val disk = file("a").readText()
-        assertEquals(old, store.peek(root, "a"))
+        assertEquals(old, store.peek(root, "a")?.lyric)
         assertEquals(old, store.load(root, "a", force = true) { throw java.io.IOException("offline") })
         assertEquals(disk, file("a").readText())
         assertEquals(old, store.load(root, "a", force = true) { null })
         assertEquals("另一首", store.load(root, "b") { error("other cache lost") }!!.lines.single().text)
         val newer = lyric("a", "新歌词")
         assertEquals(newer, store.load(root, "a", force = true) { newer })
-        assertEquals(newer, store.peek(root, "a"))
+        assertEquals(newer, store.peek(root, "a")?.lyric)
         assertEquals(newer, store.load(root, "a") { error("unnecessary fetch") })
         store.clear(root)
-        assertNull(store.peek(root, "a"))
+        assertNull(store.peek(root, "a")?.lyric)
     }
 }
