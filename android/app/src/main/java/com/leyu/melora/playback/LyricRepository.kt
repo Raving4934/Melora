@@ -12,9 +12,7 @@ import com.leyu.melora.playback.sdk.SingleFlight
 import com.leyu.melora.playback.sdk.SourceResolver
 import java.io.File
 import java.io.IOException
-import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.BasicFileAttributes
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -315,18 +313,8 @@ internal class LyricChoiceStore(private val directory: File) {
 }
 
 private fun writeLyricFile(directory: File, key: String, bytes: ByteArray): File {
-    if (!directory.isDirectory && !directory.mkdirs()) throw IOException("无法创建歌词目录")
-    val target = File(directory, "$key.json")
-    val temp = File.createTempFile("lyric-", ".tmp", directory)
-    try {
-        temp.writeBytes(bytes)
-        try {
-            Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-        } catch (_: AtomicMoveNotSupportedException) {
-            Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        }
-    } finally { temp.delete() }
-    return target
+    if (!directory.isDirectory && !directory.mkdirs() && !directory.isDirectory) throw IOException("无法创建歌词目录")
+    return writeCacheFile(File(directory, "$key.json"), bytes)
 }
 
 internal fun lyricCacheKey(uid: String, version: String): String = "$uid\u0000$version".sha256Hex()

@@ -3,12 +3,8 @@ package com.leyu.melora.playback.sdk
 import android.content.Context
 import com.leyu.melora.playback.sha256Hex
 import java.io.File
-import java.io.FileOutputStream
+import com.leyu.melora.playback.writeCacheFile
 import java.io.IOException
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
-import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -267,7 +263,7 @@ object OnlineCache {
                     if (previous?.key == key && previous.writtenAtMs > writtenAtMs) {
                         return@withLock false
                     }
-                    atomicWrite(target, bytes)
+                    writeCacheFile(target, bytes, durable = true)
                     if (!isPageSnapshotCurrent(token, key)) {
                         deleteIfMatches(target, key, writtenAtMs)
                         return@withLock false
@@ -345,30 +341,6 @@ object OnlineCache {
                         if (entry.file.delete()) totalBytes -= entry.size
                     }
                 }
-        }
-    }
-
-    private fun atomicWrite(target: File, bytes: ByteArray) {
-        val parent = requireNotNull(target.parentFile)
-        val temporary = File(parent, "${target.name}.${UUID.randomUUID()}.tmp")
-        try {
-            FileOutputStream(temporary).use { output ->
-                output.write(bytes)
-                output.flush()
-                output.fd.sync()
-            }
-            try {
-                Files.move(
-                    temporary.toPath(),
-                    target.toPath(),
-                    StandardCopyOption.ATOMIC_MOVE,
-                    StandardCopyOption.REPLACE_EXISTING,
-                )
-            } catch (_: AtomicMoveNotSupportedException) {
-                check(temporary.renameTo(target)) { "Unable to atomically replace ${target.name}" }
-            }
-        } finally {
-            if (temporary.exists()) temporary.delete()
         }
     }
 

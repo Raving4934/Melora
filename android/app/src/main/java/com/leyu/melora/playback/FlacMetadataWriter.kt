@@ -4,9 +4,6 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.util.Locale
 
 /** 下载文件的唯一元数据写入口；不同音频容器只在这里分派。 */
@@ -210,19 +207,6 @@ internal object FlacMetadataWriter {
         output.write((block.data.size ushr 8) and 0xFF)
         output.write(block.data.size and 0xFF)
         output.write(block.data)
-    }
-
-    private fun replaceFile(source: File, target: File) {
-        try {
-            Files.move(
-                source.toPath(),
-                target.toPath(),
-                StandardCopyOption.ATOMIC_MOVE,
-                StandardCopyOption.REPLACE_EXISTING,
-            )
-        } catch (_: AtomicMoveNotSupportedException) {
-            Files.move(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        }
     }
 
     private class ByteCursor(private val data: ByteArray) {

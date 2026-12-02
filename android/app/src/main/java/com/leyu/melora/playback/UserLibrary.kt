@@ -23,10 +23,6 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.io.OutputStream
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.util.UUID
 
 /** 用户库（收藏 / 最近播放 / 自建歌单）：所有状态变更与 JSON 快照写入共用同一临界区。 */
@@ -617,47 +613,6 @@ private fun <T> List<T>.retainHistory(limit: Int, source: (T) -> String): List<T
     var localLeft = limit
     var sharedLeft = limit
     return filter { if (source(it) == LocalSong.SOURCE) localLeft-- > 0 else sharedLeft-- > 0 }
-}
-
-internal fun writeTextAtomically(
-    target: File,
-    text: String,
-    keepBackup: Boolean = false,
-    requireAtomicMove: Boolean = false,
-) = writeFileAtomically(target, keepBackup, requireAtomicMove) { it.write(text.toByteArray(Charsets.UTF_8)) }
-
-internal fun writeFileAtomically(
-    target: File,
-    keepBackup: Boolean = false,
-    requireAtomicMove: Boolean = false,
-    write: (OutputStream) -> Unit,
-) {
-    val temp = File(target.parentFile, "${target.name}.tmp")
-    val backup = File(target.parentFile, "${target.name}.bak")
-    var backupCreated = false
-    try {
-        temp.outputStream().use {
-            write(it)
-            it.fd.sync()
-        }
-        if (keepBackup && target.isFile) {
-            target.copyTo(backup, overwrite = true)
-            backupCreated = true
-        }
-        try {
-            Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-        } catch (error: AtomicMoveNotSupportedException) {
-            if (requireAtomicMove) throw error
-            try {
-                Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            } catch (failure: Exception) {
-                if (backupCreated) runCatching { backup.copyTo(target, overwrite = true) }
-                throw failure
-            }
-        }
-    } finally {
-        temp.delete()
-    }
 }
 
 /** 保留原有逐首收藏的置顶顺序；已有收藏不移动，取消收藏保持剩余顺序。 */

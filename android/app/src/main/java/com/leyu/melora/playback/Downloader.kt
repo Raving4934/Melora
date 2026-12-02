@@ -976,12 +976,7 @@ internal fun publishFileAtomically(
 
 private fun moveFileAtomically(staged: File, target: File) {
     try {
-        Files.move(
-            staged.toPath(),
-            target.toPath(),
-            StandardCopyOption.ATOMIC_MOVE,
-            StandardCopyOption.REPLACE_EXISTING,
-        )
+        replaceFile(staged, target, requireAtomicMove = true)
     } catch (error: IOException) {
         throw IllegalStateException("无法安全发布下载文件，原文件未修改", error)
     }

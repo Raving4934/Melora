@@ -1,5 +1,6 @@
 package com.leyu.melora.playback.local
 
+import com.leyu.melora.playback.writeCacheFile
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -212,6 +213,7 @@ object LocalTagReader {
         if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) {
             throw IOException("无法创建本地封面缓存目录：${dir.absolutePath}")
         }
+        val cached = writeCacheFile(File(dir, "$key.img"), bytes)
         if (removePreviousVersions) {
             val prefix = "${safeId(song.id)}-"
             dir.list { _, name -> name.startsWith(prefix) && name != "$key.img" }
@@ -220,8 +222,6 @@ object LocalTagReader {
                     if (file.delete()) coverCache.remove(name.removeSuffix(".img"))
                 }
         }
-        val cached = File(dir, "$key.img")
-        cached.writeBytes(bytes)
         val uri = Uri.fromFile(cached).toString()
         coverCache[key] = uri
         trimDiskCacheLocked(dir, cached)
