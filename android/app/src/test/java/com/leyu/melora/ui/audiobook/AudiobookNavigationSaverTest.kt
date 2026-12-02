@@ -17,10 +17,19 @@ class AudiobookNavigationSaverTest {
         val rank = KwBookApi.BookRankTab(
             "20", "VIP会员榜", listOf(KwBookApi.BookTag("128", "总榜"), KwBookApi.BookTag("130", "新书榜")),
         )
-        val saved = with(BookRankTabSaver) { scope.save(rank) } ?: error("rank was not saved")
+        val destination = BookBrowse.Rank(rank)
+        val saved = with(BookBrowseSaver) { scope.save(destination) } ?: error("rank was not saved")
 
-        assertEquals(rank, BookRankTabSaver.restore(saved))
-        assertEquals(6, (saved as List<*>).size)
+        assertEquals(destination, BookBrowseSaver.restore(saved))
+        assertEquals(7, (saved as List<*>).size)
+    }
+
+    @Test fun libraryRouteRoundTripsIndependentlyFromRankAndAlbumRoutes() {
+        val saved = with(BookBrowseSaver) { scope.save(BookBrowse.Library) } ?: error("library was not saved")
+        assertEquals(BookBrowse.Library, BookBrowseSaver.restore(saved))
+        assertEquals(listOf("library"), saved)
+        assertEquals(null, BookBrowseSaver.restore(listOf("rank", "20", "VIP会员榜")))
+        assertEquals(null, BookBrowseSaver.restore(listOf("rank", "20", "VIP会员榜", "128")))
     }
 
     @Test fun detailSaverRestoresOnlyStableAlbumMetadataAndSearchRoute() {

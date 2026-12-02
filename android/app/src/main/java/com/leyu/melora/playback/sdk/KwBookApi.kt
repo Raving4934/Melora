@@ -13,9 +13,10 @@ import java.util.concurrent.TimeUnit
 internal const val BOOK_CATALOG_PAGE_SIZE = 100
 
 /**
- * 酷我听书目录（与 Web 版 /api/v1/audiobooks 完全同源）：
+ * 酷我听书目录，统一映射为有声专辑及章节：
  * - 专区橱窗 mobileinterfaces.kuwo.cn/er.s (digest=13 即有声专辑)
  * - 榜单 wapi.kuwo.cn/openapi/v1/album/bang（tagList / dataList）
+ * - 小说书库 tingshu.kuwo.cn/v2/api/search/filter/kw（categoryId=2）
  * - 有声专辑章节 wapi.kuwo.cn/api/www/album/albumInfo（每页 100 章）
  * - 听书搜索 search.kuwo.cn/r.s + show_series_listen=1（只出长音频/有声专辑）
  * 章节归一化成 OnlineSong（source=kw）；播放由 SourceResolver 统一交给用户音源。
@@ -24,6 +25,8 @@ object KwBookApi {
     private const val TAG = "KwBookApi"
     private const val PAGE_SIZE_RANK = 50
     private const val PAGE_SIZE_SEARCH = 20
+    private const val PAGE_SIZE_LIBRARY = 20
+    private const val LIBRARY_API = "https://tingshu.kuwo.cn/v2/api/search/filter/kw"
     private const val CHANNEL_SECTIONS_ID = "18"
     private val RANK_WHITELIST = listOf("13", "20", "1", "14", "15")
 
@@ -151,6 +154,14 @@ object KwBookApi {
         return 0
     }
 
+    private fun catalogInt(data: JSONObject, name: String, failure: String): Int {
+        val raw = data.opt(name)
+        check(raw is Int || raw is Long) { failure }
+        val value = (raw as Number).toLong()
+        check(value in 0L..Int.MAX_VALUE.toLong()) { failure }
+        return value.toInt()
+    }
+
     private fun albumRaw(
         rid: String,
         name: String,
@@ -221,17 +232,11 @@ object KwBookApi {
             "听书榜单响应不完整，请重试"
         }
         // 榜单接口明确返回 total/pn/rn；缺失或自相矛盾时失败，不能当成空榜覆盖缓存。
-        fun metadataInt(name: String): Int {
-            val raw = data.opt(name)
-            check(raw is Int || raw is Long) { "听书榜单分页信息无效，请重试" }
-            val value = (raw as Number).toLong()
-            check(value in 0L..Int.MAX_VALUE.toLong()) { "听书榜单分页信息无效，请重试" }
-            return value.toInt()
-        }
-        val total = metadataInt("total")
-        check(metadataInt("pn") == requestedPage) { "听书榜单返回页码不一致，请重试" }
-        val pageSize = metadataInt("rn")
-        check(pageSize in 1..PAGE_SIZE_RANK) { "听书榜单分页信息无效，请重试" }
+        val failure = "听书榜单分页信息无效，请重试"
+        val total = catalogInt(data, "total", failure)
+        check(catalogInt(data, "pn", failure) == requestedPage) { "听书榜单返回页码不一致，请重试" }
+        val pageSize = catalogInt(data, "rn", failure)
+        check(pageSize in 1..PAGE_SIZE_RANK) { failure }
         val offset = (requestedPage.toLong() - 1) * pageSize
         val expectedCount = (total.toLong() - offset).coerceIn(0L, pageSize.toLong()).toInt()
         check(rows.length() == expectedCount) { "听书榜单内容数量不一致，请重试" }
@@ -264,6 +269,93 @@ object KwBookApi {
                     .ifBlank { clean(row.optJSONObject("data")?.let { optText(it, "desc", "description") }.orEmpty()) },
             ),
         )
+    }
+
+    // ---------- 小说书库（独立分类目录，不以榜单或搜索结果拼接） ----------
+
+    suspend fun libraryCategories(): List<BookTag> = libraryCategoriesFromResponse(get(
+        "$LIBRARY_API/classify?categoryId=2&appType=1&loginUid=0&loginSid=0", ::JSONObject,
+    ))
+
+    suspend fun librarySorts(classifyId: String): List<BookTag> = librarySortsFromResponse(get(
+        "$LIBRARY_API/list?categoryId=2&classifyId=${urlencode(classifyId)}&appType=1&loginUid=0&loginSid=0", ::JSONObject,
+    ))
+
+    suspend fun libraryBooks(classifyId: String, sortId: String, page: Int): BookPage =
+        libraryPageFromResponse(get(libraryBooksUrl(classifyId, sortId, page), ::JSONObject), requestedPage = page)
+
+    internal fun libraryBooksUrl(classifyId: String, sortId: String, page: Int): String {
+        require(page > 0) { "小说书库页码无效" }
+        return "$LIBRARY_API/albums?categoryId=2&classifyId=${urlencode(classifyId)}&filterType=" +
+            "&sortType=${urlencode(sortId)}&rn=$PAGE_SIZE_LIBRARY&pn=$page&appType=1&loginUid=0&loginSid=0"
+    }
+
+    private fun libraryResponse(response: JSONObject?): JSONObject {
+        checkNotNull(response) { "小说书库读取失败，请重试" }
+        check(response.optInt("code", -1) == 200) { "小说书库响应失败，请重试" }
+        return response
+    }
+
+    internal fun libraryCategoriesFromResponse(response: JSONObject?): List<BookTag> {
+        val failure = "小说书库题材数据无效，请重试"
+        val rows = checkNotNull(libraryResponse(response).optJSONArray("data")) { failure }
+        val tags = mutableListOf(BookTag("0", "全部")) // 官方分类页使用 0 请求完整小说目录。
+        val seen = mutableSetOf("0")
+        for (i in 0 until rows.length()) {
+            val row = checkNotNull(rows.optJSONObject(i)) { failure }
+            val id = catalogInt(row, "id", failure).toString()
+            val name = clean(row.opt("name") as? String ?: "")
+            check(name.isNotBlank()) { failure }
+            if (seen.add(id)) tags += BookTag(id, name)
+        }
+        check(tags.size > 1) { failure }
+        return tags
+    }
+
+    internal fun librarySortsFromResponse(response: JSONObject?): List<BookTag> {
+        val failure = "小说书库排序数据无效，请重试"
+        val rows = checkNotNull(libraryResponse(response).optJSONObject("data")?.optJSONArray("sortFilter")) { failure }
+        val tags = mutableListOf<BookTag>()
+        val seen = mutableSetOf<String>()
+        for (i in 0 until rows.length()) {
+            val row = checkNotNull(rows.optJSONObject(i)) { failure }
+            val id = (row.opt("tag") as? String)?.trim().orEmpty()
+            val name = clean(row.opt("name") as? String ?: "")
+            check(id.isNotBlank() && name.isNotBlank()) { failure }
+            if (seen.add(id)) tags += BookTag(id, name)
+        }
+        check(tags.isNotEmpty()) { failure }
+        return tags
+    }
+
+    internal fun libraryPageFromResponse(response: JSONObject?, requestedPage: Int): BookPage {
+        require(requestedPage > 0) { "小说书库页码无效" }
+        val failure = "小说书库分页信息无效，请重试"
+        val data = checkNotNull(libraryResponse(response).optJSONObject("data")) { failure }
+        val rows = checkNotNull(data.optJSONArray("data")) { failure }
+        val total = catalogInt(data, "total", failure)
+        // 书库不回显 pn/rn，使用实际请求页和官方规定的每页 20 条校验完整性。
+        val offset = (requestedPage.toLong() - 1) * PAGE_SIZE_LIBRARY
+        val expectedCount = (total.toLong() - offset).coerceIn(0L, PAGE_SIZE_LIBRARY.toLong()).toInt()
+        check(rows.length() == expectedCount) { "小说书库内容数量不一致，请重试" }
+        val items = mutableListOf<OnlinePlaylist>()
+        val seen = mutableSetOf<String>()
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            val rid = optText(row, "albumId").toLongOrNull()?.takeIf { it > 0L }?.toString() ?: continue
+            val name = clean(row.opt("albumName") as? String ?: "")
+            if (name.isBlank() || !seen.add(rid)) continue
+            OnlinePlaylist.from(albumRaw(
+                rid = rid,
+                name = name,
+                cover = normalizeImage(optText(row, "coverImg")),
+                author = clean(optText(row, "artistName")),
+                total = optLong(row, "songTotal").coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                playCount = optLong(row, "playCnt"),
+                description = clean(optText(row, "title")),
+            ))?.let(items::add)
+        }
+        return BookPage(items, hasMore = offset + rows.length() < total, total = total)
     }
 
     // ---------- 专区橱窗 ----------

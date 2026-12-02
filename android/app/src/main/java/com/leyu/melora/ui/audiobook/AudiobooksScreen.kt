@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.StarOutline
@@ -42,6 +43,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leyu.melora.playback.MeloraSettings
@@ -60,10 +62,12 @@ import com.leyu.melora.ui.theme.LightSheetFrost
 import com.leyu.melora.ui.theme.MeloraAppearance
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import android.os.SystemClock
 import org.json.JSONObject
 
-private const val RANK_TTL = 24 * 60 * 60 * 1000L
+internal const val BOOK_METADATA_TTL = 24 * 60 * 60 * 1000L
 private const val LIST_TTL = 15 * 60 * 1000L
 private val DefaultRanks = listOf(
     KwBookApi.BookRankTab("13", "热播榜", listOf(KwBookApi.BookTag("27", "总榜"))),
@@ -100,11 +104,24 @@ internal val BookDetailSaver = listSaver<BookDetail?, String>(
     } },
 )
 
-internal val BookRankTabSaver = listSaver<KwBookApi.BookRankTab?, String>(
-    save = { rank -> rank?.let { listOf(it.id, it.name) + it.tags.flatMap { tag -> listOf(tag.id, tag.name) } }.orEmpty() },
-    restore = { saved -> if (saved.isEmpty()) null else KwBookApi.BookRankTab(
-        saved[0], saved[1], saved.drop(2).chunked(2).map { KwBookApi.BookTag(it[0], it[1]) },
-    ) },
+internal sealed interface BookBrowse {
+    data class Rank(val tab: KwBookApi.BookRankTab) : BookBrowse
+    data object Library : BookBrowse
+}
+
+internal val BookBrowseSaver = listSaver<BookBrowse?, String>(
+    save = { page -> when (page) {
+        null -> emptyList()
+        BookBrowse.Library -> listOf("library")
+        is BookBrowse.Rank -> with(page.tab) { listOf("rank", id, name) + tags.flatMap { listOf(it.id, it.name) } }
+    } },
+    restore = { saved -> when (saved.firstOrNull()) {
+        "library" -> BookBrowse.Library
+        "rank" -> if (saved.size >= 5 && saved.size % 2 == 1) BookBrowse.Rank(KwBookApi.BookRankTab(
+            saved[1], saved[2], saved.drop(3).chunked(2).map { KwBookApi.BookTag(it[0], it[1]) },
+        )) else null
+        else -> null
+    } },
 )
 
 @Composable
@@ -119,13 +136,13 @@ fun AudiobooksScreen(
     var ranks by remember {
         mutableStateOf(OnlineCache.peek<List<KwBookApi.BookRankTab>>("book.ranks")?.takeIf { it.isNotEmpty() } ?: DefaultRanks)
     }
-    var rankPage by rememberSaveable(stateSaver = BookRankTabSaver) { mutableStateOf<KwBookApi.BookRankTab?>(null) }
+    var browsePage by rememberSaveable(stateSaver = BookBrowseSaver) { mutableStateOf<BookBrowse?>(null) }
     var detail by rememberSaveable(stateSaver = BookDetailSaver) { mutableStateOf<BookDetail?>(null) }
     val recentChapter = remember(recentSongs) { recentSongs.firstOrNull(OnlineSong::isBookChapter) }
     val recentPlaylist = remember(recentChapter) { recentChapter?.let(::bookAlbumOf) }
 
     LaunchedEffect(Unit) {
-        val cached = OnlineCache.get<List<KwBookApi.BookRankTab>>("book.ranks", RANK_TTL)
+        val cached = OnlineCache.get<List<KwBookApi.BookRankTab>>("book.ranks", BOOK_METADATA_TTL)
         if (!cached.isNullOrEmpty()) ranks = cached else runCatchingCancellable { KwBookApi.ranks() }.onSuccess {
             if (it.isNotEmpty()) { ranks = it; OnlineCache.put("book.ranks", it) }
         }
@@ -163,10 +180,16 @@ fun AudiobooksScreen(
         },
     ) {
         DetailPageHost(
-            target = rankPage,
+            target = browsePage,
             modifier = Modifier.fillMaxSize(),
-            contentKey = { it.id },
-            detail = { rank -> RankPage(rank, onBack = { rankPage = null }, onOpen = { detail = BookDetail.Album(it) }) },
+            contentKey = { when (it) {
+                is BookBrowse.Rank -> "rank:${it.tab.id}"
+                BookBrowse.Library -> "library"
+            } },
+            detail = { page -> when (page) {
+                is BookBrowse.Rank -> RankPage(page.tab, onBack = { browsePage = null }, onOpen = { detail = BookDetail.Album(it) })
+                BookBrowse.Library -> BookLibraryPage(onBack = { browsePage = null }, onOpen = { detail = BookDetail.Album(it) })
+            } },
         ) {
             // 首页始终展示热播榜；打开其他榜单不能换掉仍参与过渡的首页数据。
             val homeTab = ranks.firstOrNull { it.id == "13" } ?: DefaultRanks.first()
@@ -188,8 +211,23 @@ fun AudiobooksScreen(
                             else detail = BookDetail.Album(recentPlaylist)
                         },
                         onRecentPlay = { recentChapter?.let { PlaybackController.playTrack(context, UiTrack.fromOnline(it)) } },
-                        onRank = { id -> rankPage = ranks.firstOrNull { it.id == id } ?: DefaultRanks.first { it.id == id } },
+                        onRank = { id -> browsePage = BookBrowse.Rank(ranks.firstOrNull { it.id == id } ?: DefaultRanks.first { it.id == id }) },
                     )
+                }
+                item("library-entry") {
+                    Surface(
+                        onClick = { browsePage = BookBrowse.Library }, shape = RoundedCornerShape(16.dp),
+                        color = MeloraAppearance.card, border = MeloraAppearance.cardBorder,
+                    ) {
+                        Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.AutoStories, null, tint = BrandBlue, modifier = Modifier.size(24.dp))
+                            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                                Text("分类书库", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = TextMain)
+                                Text("按题材发现更多作品", fontSize = 11.sp, color = TextSub)
+                            }
+                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = TextSub)
+                        }
+                    }
                 }
                 item("hot-title") { SectionTitle(snapshot) }
             }
@@ -224,6 +262,7 @@ internal fun BookCatalogContent(
     loadPage: suspend (Int) -> KwBookApi.BookPage,
     onOpen: (OnlinePlaylist) -> Unit,
     primaryHeader: @Composable (LazyListState) -> Unit,
+    headerHeight: Dp = 64.dp,
     scrollToTopRequest: Int = 0,
     pullEnabled: Boolean = false,
     emptyMessage: String = "暂无相关内容",
@@ -244,6 +283,7 @@ internal fun BookCatalogContent(
             val result = runCatchingCancellable { loadPage(number) }
             // 首次空白页骨架至少完整显示300ms；缓存刷新不延迟、不清空已有卡片。
             skeletonSince?.let { delay((300L - (SystemClock.uptimeMillis() - it)).coerceAtLeast(0L)) }
+            currentCoroutineContext().ensureActive()
             result.onSuccess {
                     error = null
                     snapshot = snapshot.withPage(it, number)
@@ -276,7 +316,7 @@ internal fun BookCatalogContent(
     }
     ChromeScaffold(
         modifier = Modifier.fillMaxSize(),
-        expectedTopBarHeight = 64.dp,
+        expectedTopBarHeight = headerHeight,
         topBar = { primaryHeader(listState) },
     ) {
         PullRefreshContainer(enabled = pullEnabled, refreshing = loadState == BookLoad.Refresh, onRefresh = ::refresh, modifier = Modifier.fillMaxSize()) {
@@ -339,8 +379,8 @@ private fun SectionTitle(snapshot: BookCatalogSnapshot) {
 private fun RankPage(tab: KwBookApi.BookRankTab, onBack: () -> Unit, onOpen: (OnlinePlaylist) -> Unit) {
     BackHandler(onBack = onBack)
     val pullEnabled by MeloraSettings.pullToRefresh.collectAsStateWithLifecycle()
-    var selectedTag by rememberSaveable(tab.id) { mutableIntStateOf(0) }
-    val tag = tab.tags.getOrElse(selectedTag) { tab.tags.first() }
+    var selectedTag by rememberSaveable(tab.id) { mutableStateOf(tab.tags.first().id) }
+    val tag = tab.tags.firstOrNull { it.id == selectedTag } ?: tab.tags.first()
     var showCategories by remember { mutableStateOf(false) }
     val hasCategories = tab.tags.size > 1
     BookCatalogContent(
@@ -386,13 +426,17 @@ private fun RankPage(tab: KwBookApi.BookRankTab, onBack: () -> Unit, onOpen: (On
         }
     }
     if (showCategories && hasCategories) {
-        RankCategorySheet(tab, tag.id, { showCategories = false; selectedTag = it }, { showCategories = false })
+        BookOptionsSheet("${tab.name}分类", tab.tags, tag.id,
+            onSelect = { showCategories = false; selectedTag = it }, onDismiss = { showCategories = false })
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-private fun RankCategorySheet(tab: KwBookApi.BookRankTab, selectedTag: String, onSelect: (Int) -> Unit, onDismiss: () -> Unit) {
+internal fun BookOptionsSheet(
+    title: String, options: List<KwBookApi.BookTag>, selectedId: String,
+    onSelect: (String) -> Unit, onDismiss: () -> Unit,
+) {
     val sheetState = rememberMeloraBottomSheetState(skipPartiallyExpanded = true)
     val closeSheet = rememberSheetDismiss(sheetState)
     MeloraBottomSheet(
@@ -403,25 +447,18 @@ private fun RankCategorySheet(tab: KwBookApi.BookRankTab, selectedTag: String, o
     ) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 24.dp)) {
             Text(
-                text = tab.name,
+                text = title,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Medium,
                 color = MeloraAppearance.textMain,
-                modifier = Modifier.padding(top = 4.dp, bottom = 6.dp),
-            )
-            Text(
-                text = "选择${tab.name}分类",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                color = MeloraAppearance.textSub,
-                modifier = Modifier.padding(bottom = 12.dp),
+                modifier = Modifier.padding(top = 4.dp, bottom = 12.dp),
             )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                tab.tags.forEachIndexed { tagIndex, item ->
+                options.forEach { item ->
                     SheetTagChip(
                         label = item.name,
-                        isSelected = item.id == selectedTag,
-                    ) { closeSheet { onSelect(tagIndex) } }
+                        isSelected = item.id == selectedId,
+                    ) { closeSheet { onSelect(item.id) } }
                 }
             }
         }
