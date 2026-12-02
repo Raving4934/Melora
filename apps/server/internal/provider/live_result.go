@@ -130,8 +130,9 @@ func parseSourceMediaResult(raw json.RawMessage, candidate resolveCandidate, act
 		if duration := mediaInfoDuration(musicInfo); duration > 0 {
 			result.Track.Duration = duration
 		}
-		if image := mediaInfoText(musicInfo, "img", "pic", "coverUrl"); image != "" {
-			result.Track.CoverURL = catalog.NormalizeCoverURL(image)
+		image := mediaInfoText(musicInfo, "img", "pic", "coverUrl")
+		if target, valid := catalog.CoverTarget(catalog.NormalizeCoverURL(image)); valid {
+			result.Track.CoverURL = target
 		}
 	}
 	if resourceID != "" {

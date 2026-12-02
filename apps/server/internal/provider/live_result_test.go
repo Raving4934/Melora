@@ -101,6 +101,30 @@ func TestParseSourceMediaResultResourceID(t *testing.T) {
 	}
 }
 
+func TestSourceMediaResultUsesAllowedCatalogCover(t *testing.T) {
+	track := fixtureTrack()
+	track.CoverURL = "https://p1.music.126.net/original.jpg"
+	candidate := resolveCandidate{quality: "320k", source: lxsource.Source{Status: "ready", Platforms: map[string]lxruntime.Source{
+		"wy": {Actions: []string{"musicUrl"}, Qualitys: []string{"320k"}},
+	}}}
+	for _, tc := range []struct{ image, want string }{
+		{"http://p2.music.126.net/alternate.jpg", "https://p2.music.126.net/alternate.jpg"},
+		{"https://unlisted.example.com/cover.jpg", track.CoverURL},
+	} {
+		raw, err := json.Marshal(map[string]any{
+			"url": "https://8.8.8.8/audio.mp3", "type": "320k",
+			"musicInfo": map[string]any{"source": "wy", "songmid": "123", "img": tc.image},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := parseSourceMediaResult(raw, candidate, track, nil)
+		if err != nil || result.Track.CoverURL != tc.want {
+			t.Fatalf("unexpected cover after resolving: %q %v", result.Track.CoverURL, err)
+		}
+	}
+}
+
 func TestResourceIdentityIncludesLongResourceIDTail(t *testing.T) {
 	for _, size := range []int{600, 8192, 16 << 10} {
 		t.Run(fmt.Sprintf("%d bytes", size), func(t *testing.T) {
