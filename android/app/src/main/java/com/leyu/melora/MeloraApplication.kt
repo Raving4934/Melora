@@ -87,7 +87,12 @@ class MeloraApplication : Application(), SingletonImageLoader.Factory {
                         async { runStartupStep("用户库") { UserLibrary.init(this@MeloraApplication) } },
                         async { runStartupStep("下载记录") { DownloadCenter.init(filesDir) } },
                         async { runStartupStep("本地媒体") { LocalMediaStore.init(this@MeloraApplication) } },
-                        async { runStartupStep("历史音源迁移") { removeLegacyPresetSources() } },
+                        async {
+                            runStartupStep("音源状态") {
+                                removeLegacyPresetSources()
+                                LxScriptStore(this@MeloraApplication).hasEnabledScripts()
+                            }
+                        },
                     ).forEach { it.await() }
                 }
                 runStartupStep("歌单更新") { PlaylistAutoUpdate.init(this@MeloraApplication) }

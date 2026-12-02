@@ -10,6 +10,7 @@ import com.leyu.melora.playback.MAX_BACKUP_BYTES
 import com.leyu.melora.playback.readBackupText
 import com.leyu.melora.playback.replaceValues
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 data class LxScript(
     val id: String,
@@ -21,7 +22,7 @@ data class LxScript(
 )
 
 class LxScriptStore(context: Context) {
-    private val dir = File(context.filesDir, DIRECTORY).apply { mkdirs() }
+    private val dir = File(context.filesDir, DIRECTORY).absoluteFile
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     private class ScriptRevision(val number: Long, var metadata: Map<String, String>? = null)
@@ -31,6 +32,7 @@ class LxScriptStore(context: Context) {
         const val PREFS = "lx-sources"
         private const val ORIGIN_PREFIX = "origin:"
         private val enabledStateLock = BackupStateLock.monitor
+        private val enabledSnapshots = ConcurrentHashMap<File, Boolean>()
         // 引擎与展示元数据共用文件版本，开关仍读取当前偏好。
         private val contentRevisions = mutableMapOf<File, ScriptRevision>()
         private var nextRevision = 0L
@@ -38,18 +40,24 @@ class LxScriptStore(context: Context) {
         private fun originKey(id: String) = "$ORIGIN_PREFIX$id"
 
         internal fun invalidateDirectoryRevisions(directory: File) = synchronized(enabledStateLock) {
+            enabledSnapshots.remove(directory.absoluteFile)
             contentRevisions.keys.removeAll { it.parentFile == directory.absoluteFile }
         }
     }
 
-    private fun scriptFiles() = dir.listFiles { it.isFile && it.name.endsWith(".js") }
+    private fun scriptFiles(): Array<File>? {
+        if (!dir.isDirectory && !dir.mkdirs()) return null
+        return dir.listFiles { it.isFile && it.name.endsWith(".js") }
+    }
 
     fun list(): List<LxScript> = synchronized(enabledStateLock) {
         scriptFiles().orEmpty().map { script(it) }.sortedBy(LxScript::name)
     }
 
-    fun hasEnabledScripts(): Boolean = synchronized(enabledStateLock) {
-        prefs.all.any { (id, value) -> value == true && id.endsWith(".js") && dir.resolve(id).isFile }
+    fun hasEnabledScripts(): Boolean = enabledSnapshots[dir] ?: synchronized(enabledStateLock) {
+        enabledSnapshots.getOrPut(dir) {
+            prefs.all.any { (id, value) -> value == true && id.endsWith(".js") && dir.resolve(id).isFile }
+        }
     }
 
     fun code(id: String): String? = content(id)?.first
@@ -110,6 +118,8 @@ class LxScriptStore(context: Context) {
             // 旧导出缺少来源字段。同名且内容完全相同时，沿用该文件已有的链接。
             val savedOrigin = normalizedOriginUrl ?: prefs.getString(originKey(file.name), null).takeIf { currentCode == code }
             if (currentCode != code) {
+                check(dir.isDirectory || dir.mkdirs()) { "无法创建音源目录" }
+                enabledSnapshots.remove(dir)
                 writeTextAtomically(file, code)
                 contentChanged(file, code)
             }
@@ -136,6 +146,7 @@ class LxScriptStore(context: Context) {
 
     fun remove(id: String) = BackupStateLock.write {
         val file = dir.resolve(id)
+        enabledSnapshots.remove(dir)
         check(!file.exists() || file.delete()) { "无法删除音源文件" }
         contentRevisions.remove(file.absoluteFile)
         dir.resolve("$id.bak").delete()
@@ -168,6 +179,7 @@ class LxScriptStore(context: Context) {
                 putBoolean(scriptId, scriptId in nextEnabledIds)
             }
         }
+        enabledSnapshots[dir] = nextEnabledIds.isNotEmpty()
         nextEnabledIds
     }
 
@@ -188,6 +200,7 @@ class LxScriptStore(context: Context) {
 
     /** 保持历史合并语义：同名覆盖、其它已装源保留；单选启用状态最后统一commit。 */
     internal fun restoreBackup(scripts: List<BackupScript>, checkCancelled: () -> Unit) = BackupStateLock.write {
+        enabledSnapshots.remove(dir)
         val installed = (scriptFiles() ?: error("无法读取音源目录")).mapTo(linkedSetOf()) { it.name }
         var enabled = installed.filter { prefs.getBoolean(it, false) }.toSet()
         val originUrls = linkedMapOf<String, String>()
