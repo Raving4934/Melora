@@ -55,7 +55,7 @@ class PlaybackQueueAppendInstrumentedTest {
     private val testContext = object : ContextWrapper(context) {
         override fun getApplicationContext(): Context = this
         override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
-            instrumentation.context.getSharedPreferences("queue-fixture.$name", mode)
+            baseContext.getSharedPreferences("queue-fixture.$name", mode)
     }
     private val prefs get() = testContext.getSharedPreferences("melora-queue", 0)
     private val checkpointPrefs get() = testContext.getSharedPreferences(PlaybackController.PREFS_QUEUE_POSITION, 0)
@@ -1779,10 +1779,7 @@ class PlaybackQueueAppendInstrumentedTest {
         } finally {
             main {
                 PlaybackController.clearQueue()
-                @Suppress("UNCHECKED_CAST")
-                val registry = TrackRegistry::class.java.getDeclaredField("tracks").apply { isAccessible = true }
-                    .get(TrackRegistry) as MutableMap<String, UiTrack>
-                touched.forEach(registry::remove)
+                TrackRegistry.forget(touched)
             }
         }
     }

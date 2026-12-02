@@ -372,6 +372,7 @@ class ScriptRuntimeContractTest {
         val scriptDirectory = File(root, LxScriptStore.DIRECTORY)
         try {
             val store = LxScriptStore(context)
+            check(scriptDirectory.mkdirs())
             scriptDirectory.resolve("fixture.js").writeText("""
                 lx.send(lx.EVENT_NAMES.inited, {status:true, sources:{
                   kw:{actions:['lyric']}, local:{actions:['musicUrl']}

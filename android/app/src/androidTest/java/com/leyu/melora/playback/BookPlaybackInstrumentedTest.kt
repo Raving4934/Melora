@@ -214,10 +214,6 @@ class BookPlaybackInstrumentedTest {
         val chapters = (41..46).map(::track)
         val earlier = requireNotNull(OnlineSong.from(chapters[0].raw))
         val later = requireNotNull(OnlineSong.from(chapters[1].raw))
-        val registryField = TrackRegistry::class.java.getDeclaredField("tracks").apply { isAccessible = true }
-        @Suppress("UNCHECKED_CAST")
-        val registry = registryField.get(TrackRegistry) as java.util.concurrent.ConcurrentHashMap<String, UiTrack>
-        val previousTracks = chapters.associate { it.uid to registry[it.uid] }
         try {
             MeloraSettings.rememberProgress.value = true
             val items = chapters.map(item)
@@ -280,9 +276,6 @@ class BookPlaybackInstrumentedTest {
             MeloraSettings.rememberProgress.value = previousRememberProgress
             progressPrefs.edit().clear().commit()
             queuePrefs.edit().clear().commit()
-            previousTracks.forEach { (uid, previous) ->
-                if (previous == null) registry.remove(uid) else registry[uid] = previous
-            }
         }
     }
 
@@ -299,10 +292,6 @@ class BookPlaybackInstrumentedTest {
     }
 
     @Test fun controllerResumeKeepsActiveChapterAndRestartSeeksThatChapterToZero() = withBook { player, controller, queue, item ->
-        val registryField = TrackRegistry::class.java.getDeclaredField("tracks").apply { isAccessible = true }
-        @Suppress("UNCHECKED_CAST")
-        val registry = registryField.get(TrackRegistry) as java.util.concurrent.ConcurrentHashMap<String, UiTrack>
-        val previousTracks = registry.toMap()
         val previousRememberProgress = MeloraSettings.rememberProgress.value
         val testContext = isolatedContext()
         val progressPrefs = testContext.getSharedPreferences("melora-progress", Context.MODE_PRIVATE)
@@ -366,8 +355,6 @@ class BookPlaybackInstrumentedTest {
             MeloraSettings.rememberProgress.value = previousRememberProgress
             progressPrefs.edit().clear().commit()
             queuePrefs.edit().clear().commit()
-            registry.clear()
-            registry.putAll(previousTracks)
         }
     }
 
@@ -436,10 +423,12 @@ class BookPlaybackInstrumentedTest {
         val session = main { MediaSession.Builder(context, player).setId("book-test-${System.nanoTime()}").build() }
         var controller: MediaController? = null
         var queue: BookPlaybackQueue? = null
+        val previousTracks = linkedMapOf<String, UiTrack?>()
         try {
             val remote = main { MediaController.Builder(context, session.token).buildAsync() }.get(5, TimeUnit.SECONDS)
             controller = remote
             val item: (UiTrack) -> MediaItem = {
+                if (!previousTracks.containsKey(it.uid)) previousTracks[it.uid] = TrackRegistry.get(it.uid)
                 TrackRegistry.register(it)
                 MediaItem.Builder().setMediaId(it.uid).setUri(Uri.fromFile(file)).build()
             }
@@ -459,6 +448,9 @@ class BookPlaybackInstrumentedTest {
                 controller?.release()
                 session.release()
                 player.release()
+                previousTracks.forEach { (uid, previous) ->
+                    if (previous == null) TrackRegistry.forget(listOf(uid)) else TrackRegistry.register(previous)
+                }
             }
             file.delete()
         }
@@ -492,7 +484,7 @@ class BookPlaybackInstrumentedTest {
         return object : ContextWrapper(context) {
             override fun getApplicationContext(): Context = this
             override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
-                instrumentation.context.getSharedPreferences("$namespace.$name", mode)
+                baseContext.getSharedPreferences("$namespace.$name", mode)
         }
     }
 
