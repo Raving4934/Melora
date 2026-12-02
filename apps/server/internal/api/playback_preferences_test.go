@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"melora/internal/model"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -44,6 +45,15 @@ func TestPlaybackPageProtocolDoesNotTrustForwardedOrDowngradeTLS(t *testing.T) {
 	if s.playbackPageScheme(r) != "http" {
 		t.Fatal("trusted forwarded header")
 	}
+	// A configured HTTPS proxy takes precedence over a conflicting page hint.
+	_, proxyNet, _ := net.ParseCIDR("172.17.0.0/16")
+	s.auth.trusted = []*net.IPNet{proxyNet}
+	r.RemoteAddr = "172.17.0.1:1234"
+	r.Header.Set(clientOriginHeader, "http://music.example.com")
+	if s.playbackPageScheme(r) != "https" {
+		t.Fatal("trusted HTTPS proxy was downgraded")
+	}
+	r.Header.Del("X-Forwarded-Proto")
 	r.TLS = &tls.ConnectionState{}
 	r.Header.Set(clientOriginHeader, "http://music.example.com")
 	if s.playbackPageScheme(r) != "https" {

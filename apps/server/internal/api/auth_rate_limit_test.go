@@ -98,6 +98,16 @@ func TestLoginLimiterHasGlobalFallback(t *testing.T) {
 	}
 }
 
+func TestClientIPFollowsCompleteTrustedProxyChain(t *testing.T) {
+	_, proxyNet, _ := net.ParseCIDR("172.17.0.0/16")
+	s := newSessions("test-only-strong-authentication-token", "admin", "", []*net.IPNet{proxyNet})
+	r := limiterRequest("172.17.0.1:1234", "198.51.100.7")
+	r.Header.Add("X-Forwarded-For", "198.51.100.8, 172.17.0.2")
+	if ip := s.clientIP(r); !ip.Equal(net.ParseIP("198.51.100.8")) {
+		t.Fatalf("unexpected address from trusted proxy chain: %v", ip)
+	}
+}
+
 func TestLoginLimiterClientTableIsBoundedTTLAndLRU(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	s := newSessions("test-only-strong-authentication-token", "admin", "", nil)

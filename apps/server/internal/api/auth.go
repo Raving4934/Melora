@@ -113,25 +113,25 @@ func ipInAny(nets []*net.IPNet, ip net.IP) bool {
 // clientIP 只在 TCP 对端属于显式配置的可信代理时读取转发头；
 // X-Forwarded-For 从右往左取第一个非代理地址，兼容多级代理链。
 func (s *sessions) clientIP(r *http.Request) net.IP {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = strings.Trim(r.RemoteAddr, "[]")
-	}
-	peer := net.ParseIP(host)
+	peer := remoteIP(r)
 	if peer == nil || !ipInAny(s.trusted, peer) {
 		return peer
 	}
-	if raw := r.Header.Get("X-Forwarded-For"); raw != "" && len(raw) <= 256 {
+	if raw := strings.Join(r.Header.Values("X-Forwarded-For"), ","); raw != "" {
+		if len(raw) > 256 {
+			return peer
+		}
 		parts := strings.Split(raw, ",")
-		if len(parts) <= 8 {
-			for i := len(parts) - 1; i >= 0; i-- {
-				ip := net.ParseIP(strings.TrimSpace(parts[i]))
-				if ip == nil {
-					return peer
-				}
-				if !ipInAny(s.trusted, ip) {
-					return ip
-				}
+		if len(parts) > 8 {
+			return peer
+		}
+		for i := len(parts) - 1; i >= 0; i-- {
+			ip := net.ParseIP(strings.TrimSpace(parts[i]))
+			if ip == nil {
+				return peer
+			}
+			if !ipInAny(s.trusted, ip) {
+				return ip
 			}
 		}
 	}

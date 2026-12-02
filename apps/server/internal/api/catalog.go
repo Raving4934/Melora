@@ -320,9 +320,9 @@ func (s *Server) lyrics(w http.ResponseWriter, r *http.Request) {
 }
 
 // 页面协议提示只限制响应中的媒体地址，不用于鉴权或发起代理请求。
-// TLS请求永不降级；网关缺少页面提示时保守按HTTPS，避免把内部socket的HTTP当外部页面协议。
+// TLS 和可信代理确认的 HTTPS 优先。网关缺少页面提示时按 HTTPS 处理。
 func (s *Server) playbackPageScheme(r *http.Request) string {
-	if r.TLS != nil {
+	if s.effectiveScheme(r) == "https" {
 		return "https"
 	}
 	if len(r.Header.Values(clientOriginHeader)) == 1 {
