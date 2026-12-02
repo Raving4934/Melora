@@ -1,20 +1,14 @@
 package com.leyu.melora.playback.lx
 
 import android.content.Context
-import com.leyu.melora.playback.AudioCacheStore
+import com.leyu.melora.playback.probeHttpAudioPrefix
 import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.playback.NetworkState
 import com.leyu.melora.playback.PlatformSource
-import com.leyu.melora.playback.isNonAudioResponseContentType
-import com.leyu.melora.playback.probeDownloadUpgrade
-import com.leyu.melora.playback.readResponse
 import com.leyu.melora.playback.sdk.LxScriptPool
 import com.leyu.melora.playback.sdk.OnlineRepository
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.SourceResolver
-import java.io.IOException
-import java.io.InterruptedIOException
-import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -22,9 +16,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.Request
-import okhttp3.Response
 import org.json.JSONObject
 
 /** 用户主动检查时使用独立的脚本实例和有限的媒体前缀，不写入播放解析或磁盘音频缓存。 */
@@ -32,7 +23,6 @@ internal object LxInspector {
     private const val CATALOG_TIMEOUT_MS = 5_000L
     private const val SCRIPT_TIMEOUT_MS = 6_000L
     private const val MEDIA_TIMEOUT_MS = 4_000L
-    private const val MEDIA_PREFIX_LIMIT = 128 * 1024
     private val sample = OnlineSong(JSONObject()
         .put("source", "kw")
         .put("songmid", "296504")
@@ -143,54 +133,12 @@ internal object LxInspector {
             .maxByOrNull { it.second }?.first
 
     suspend fun probeMedia(url: String): LinkProbe {
-        val address = url.toHttpUrlOrNull() ?: return LinkProbe(LinkStatus.INVALID, "播放链接格式错误")
-        val request = Request.Builder()
-            .url(address)
-            .header("User-Agent", AudioCacheStore.USER_AGENT)
-            .header("Range", "bytes=0-${MEDIA_PREFIX_LIMIT - 1}")
-            .build()
-        return try {
-            withTimeoutOrNull(MEDIA_TIMEOUT_MS) {
-                val call = AudioCacheStore.mediaHttpClient.newCall(request)
-                call.readResponse { response ->
-                    try {
-                        probeResponse(response)
-                    } finally {
-                        // 服务端忽略 Range 时，阻止连接复用前继续读取整个响应体。
-                        if (response.body.contentLength() !in 0L..MEDIA_PREFIX_LIMIT.toLong()) call.cancel()
-                    }
-                }
-            } ?: LinkProbe(LinkStatus.INCONCLUSIVE, "链接读取超时")
-        } catch (_: InterruptedIOException) {
-            LinkProbe(LinkStatus.INCONCLUSIVE, "链接读取超时")
-        } catch (_: IOException) {
-            LinkProbe(LinkStatus.INCONCLUSIVE, "播放链接读取失败")
+        val probe = probeHttpAudioPrefix(url, MEDIA_TIMEOUT_MS)
+        val status = when {
+            probe.spec != null -> LinkStatus.VALID
+            probe.invalid -> LinkStatus.INVALID
+            else -> LinkStatus.INCONCLUSIVE
         }
-    }
-
-    private fun probeResponse(response: Response): LinkProbe {
-        if (!response.isSuccessful) {
-            val status = when (response.code) {
-                401, 403, 404, 410 -> LinkStatus.INVALID
-                else -> LinkStatus.INCONCLUSIVE
-            }
-            return LinkProbe(status, "打开链接失败 · HTTP ${response.code}")
-        }
-        val type = response.header("Content-Type").orEmpty().substringBefore(';').trim().lowercase(Locale.ROOT)
-        if (type == "text/html" || type == "application/xhtml+xml") return LinkProbe(LinkStatus.INVALID, "链接返回网页")
-        if (isNonAudioResponseContentType(type)) return LinkProbe(LinkStatus.INVALID, "链接返回非音频内容")
-        val prefix = response.peekBody(512).string().trimStart { it.isWhitespace() || it == '\uFEFF' }
-        if (prefix.startsWith("<!doctype html", ignoreCase = true) || prefix.startsWith("<html", ignoreCase = true)) {
-            return LinkProbe(LinkStatus.INVALID, "链接返回网页")
-        }
-        if (prefix.startsWith("#EXTM3U")) {
-            return LinkProbe(LinkStatus.INCONCLUSIVE, "链接返回播放列表，尚未验证音频")
-        }
-        val probe = probeDownloadUpgrade(response.body.byteStream())
-        return when {
-            probe.spec != null -> LinkProbe(LinkStatus.VALID, "已识别音频", probe.spec)
-            probe.prefix.isEmpty() -> LinkProbe(LinkStatus.INVALID, "链接返回空内容")
-            else -> LinkProbe(LinkStatus.INCONCLUSIVE, "链接已响应，暂无法确认音频格式")
-        }
+        return LinkProbe(status, probe.message, probe.spec)
     }
 }

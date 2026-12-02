@@ -70,16 +70,25 @@ class LxInspectorTest {
         assertNull(playlist.spec)
     }
 
+    @Test
+    fun partialResponseMustStartAtTheBeginningEvenIfItLooksLikeHtml() {
+        val probe = probe("text/html", "<html>middle</html>".toByteArray(), responseCode = 206,
+            contentRange = "bytes 100-118/200")
+        assertEquals(LinkStatus.INCONCLUSIVE, probe.status)
+    }
+
     private fun probe(
         type: String,
         bytes: ByteArray,
         range: AtomicReference<String>? = null,
         responseCode: Int = 200,
+        contentRange: String? = null,
     ): LxInspector.LinkProbe {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/") { exchange ->
             exchange.use {
                 range?.set(exchange.requestHeaders.getFirst("Range"))
+                contentRange?.let { exchange.responseHeaders.set("Content-Range", it) }
                 exchange.responseHeaders.set("Content-Type", type)
                 exchange.sendResponseHeaders(responseCode, bytes.size.toLong())
                 exchange.responseBody.write(bytes)

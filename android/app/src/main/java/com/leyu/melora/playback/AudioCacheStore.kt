@@ -28,9 +28,7 @@ import java.net.URLEncoder
 import java.util.PriorityQueue
 import java.util.concurrent.TimeUnit
 import okhttp3.Call
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Protocol
-import okhttp3.Request
 import kotlinx.coroutines.currentCoroutineContext
 import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
@@ -88,49 +86,13 @@ object AudioCacheStore {
         .protocols(listOf(Protocol.HTTP_1_1))
         .build()
 
-    /** 竞速时最多读取一个前缀。网络错误、限时未读到或不支持 Range 时交给正常播放。 */
     internal suspend fun probePlaybackCandidate(url: String): PlaybackCandidateProbe? {
-        val address = url.toHttpUrlOrNull() ?: return null
-        val request = Request.Builder().url(address)
-            .header("User-Agent", USER_AGENT)
-            .header("Accept-Encoding", "identity")
-            .header("Range", "bytes=0-${AUDIO_PREFIX_PROBE_BYTES - 1}")
-            .build()
-        return try {
-            withTimeoutOrNull(450L) {
-                val call = mediaHttpClient.newCall(request)
-                call.readResponse { response ->
-                    var readBytes = 0
-                    try {
-                        if (response.code != 200 && response.code != 206) return@readResponse null
-                        if (response.code == 206 &&
-                            response.header("Content-Range")?.startsWith("bytes 0-", ignoreCase = true) != true
-                        ) return@readResponse null
-                        if (isNonAudioResponseContentType(response.header("Content-Type"))) {
-                            return@readResponse PlaybackCandidateProbe(nonAudio = true)
-                        }
-                        val lead = response.peekBody(512).string().trimStart { it.isWhitespace() || it == '\uFEFF' }
-                        if (lead.startsWith("<!doctype html", ignoreCase = true) ||
-                            lead.startsWith("<html", ignoreCase = true)
-                        ) return@readResponse PlaybackCandidateProbe(nonAudio = true)
-                        if (lead.startsWith("#EXTM3U")) return@readResponse null
-                        val probe = probeDownloadUpgrade(response.body.byteStream())
-                        readBytes = probe.prefix.size
-                        val spec = probe.spec ?: return@readResponse null
-                        // 没有整个文件的时长证据时，Media3 的 MP3 前缀码率可能只来自首帧。
-                        val measured = if (spec.mimeType == "audio/mpeg" && probe.durationMs == null) {
-                            spec.copy(bitrate = -1)
-                        } else spec
-                        PlaybackCandidateProbe(measured, probe.durationMs)
-                    } finally {
-                        // 服务端忽略 Range 或正文未读完时，阻止关闭响应前继续吞下整个文件。
-                        if (response.body.contentLength() !in 0L..readBytes.toLong()) call.cancel()
-                    }
-                }
-            }
-        } catch (_: IOException) {
-            null
-        }
+        val prefix = probeHttpAudioPrefix(url, 450L)
+        if (prefix.nonAudio) return PlaybackCandidateProbe(nonAudio = true)
+        val spec = prefix.spec ?: return null
+        // 无完整时长证据时，MP3 前缀码率可能只代表首帧。
+        val measured = if (spec.mimeType == "audio/mpeg" && prefix.durationMs == null) spec.copy(bitrate = -1) else spec
+        return PlaybackCandidateProbe(measured, prefix.durationMs)
     }
 
     private val initLock = Any()
@@ -173,7 +135,7 @@ object AudioCacheStore {
     ): CachedAudioInput {
         val appContext = context.applicationContext
         val online = NetworkState.isConnected(appContext) && com.leyu.melora.playback.sdk.LxScriptPool.hasEnabledScripts(appContext)
-        AudioCacheIndex(obtainCache(appContext)).find(song, preferredQuality, online, excludedResources)
+        cacheIndex(appContext).find(song, preferredQuality, online, excludedResources)
             ?.let { resource -> openComplete(appContext, resource)?.let { return it } }
 
         val resolve = suspend {
@@ -206,7 +168,7 @@ object AudioCacheStore {
     ): AudioCacheResource? {
         val appContext = context.applicationContext
         val online = NetworkState.isConnected(appContext) && com.leyu.melora.playback.sdk.LxScriptPool.hasEnabledScripts(appContext)
-        AudioCacheIndex(obtainCache(appContext)).find(song, preferredQuality, online)?.let { return it }
+        cacheIndex(appContext).find(song, preferredQuality, online)?.let { return it }
 
         if (online) return null
         val legacyKey = audioCacheKey(song.uid, preferredQuality)
@@ -221,7 +183,7 @@ object AudioCacheStore {
         resolved: SourceResolver.Resolved,
     ): AudioCacheResource {
         return synchronized(metadataLock) {
-            AudioCacheIndex(obtainCache(context.applicationContext)).register(uid, preferredQuality, resolved)
+            cacheIndex(context.applicationContext).register(uid, preferredQuality, resolved)
         }
     }
 
@@ -288,6 +250,7 @@ object AudioCacheStore {
         jobs.joinAll()
         // 直接传已取得的实例，不依赖异步attach是否已完成。
         checkNotNull(evictor).clearAll(sharedCache)
+        synchronized(metadataLock) { index = null }
     }
 
     /** 播放解析后的真实 URL 与物理 key。 */
@@ -300,7 +263,7 @@ object AudioCacheStore {
     /** 首次识别实际音轨后落盘；只改元信息，物理文件/片段key保持稳定。 */
     internal fun recordObservedQuality(context: Context, resourceId: String, quality: String) {
         synchronized(metadataLock) {
-            AudioCacheIndex(obtainCache(context.applicationContext)).recordObservedQuality(resourceId, quality)
+            cacheIndex(context.applicationContext).recordObservedQuality(resourceId, quality)
         }
     }
 
@@ -421,6 +384,12 @@ object AudioCacheStore {
         return length > 0L && sharedCache.isCached(key, 0L, length)
     }
 
+    private var index: AudioCacheIndex? = null
+    private fun cacheIndex(context: Context): AudioCacheIndex = synchronized(metadataLock) {
+        val current = obtainCache(context)
+        index?.takeIf { it.cache === current } ?: AudioCacheIndex(current).also { index = it }
+    }
+
     private fun obtainCache(context: Context): SimpleCache {
         cache?.let { return it }
         synchronized(initLock) {
@@ -536,7 +505,24 @@ private fun ContentMetadata.string(key: String): String? =
     get(key, "")?.takeIf { it.isNotBlank() }
 
 /** 索引与音频共用 Media3 元数据存储；无额外数据库、音频副本或跨来源分片合并。 */
-internal class AudioCacheIndex(private val cache: Cache) {
+internal class AudioCacheIndex(val cache: Cache) {
+    private var indexedKeys: Set<String> = emptySet()
+    private var recordingsByTitle: Map<String, List<Pair<String, OnlineSong>>> = emptyMap()
+
+    /** SimpleCache 可自行淘汰文件。仅在物理键集合或登记的录音变化时重建标题目录。 */
+    @Synchronized
+    private fun matchingRecordings(title: String, keys: Set<String>): List<Pair<String, OnlineSong>> {
+        if (keys != indexedKeys) {
+            recordingsByTitle = keys.mapNotNull { key ->
+                val json = cache.getContentMetadata(key).string(META_RECORDING) ?: return@mapNotNull null
+                runCatching { OnlineSong.from(JSONObject(json)) }.getOrNull()?.let { key to it }
+            }.groupBy { SourceResolver.recordingTextKey(it.second.name) }
+            indexedKeys = keys
+        }
+        return recordingsByTitle[SourceResolver.recordingTextKey(title)].orEmpty()
+    }
+
+    @Synchronized
     fun register(uid: String, preferredQuality: String, resolved: SourceResolver.Resolved): AudioCacheResource {
         val quality = SourceResolver.observedQuality(resolved.resourceId) ?: resolved.quality
         // 实测规格可能修正源的错标，但同一文件的物理 key 不变。
@@ -566,6 +552,8 @@ internal class AudioCacheIndex(private val cache: Cache) {
             }.toString())
         runCatching {
             cache.applyContentMetadataMutations(key, metadata)
+            indexedKeys = emptySet()
+            recordingsByTitle = emptyMap()
             cache.applyContentMetadataMutations(audioCacheKey(uid, preferredQuality), ContentMetadataMutations()
                 .remove(META_VERIFIED_QUALITY)
                 .set(META_ALIAS_RESOURCE, key))
@@ -579,8 +567,9 @@ internal class AudioCacheIndex(private val cache: Cache) {
         online: Boolean,
         excludedResources: Set<String> = emptySet(),
     ): AudioCacheResource? {
-        val (ownKeys, otherKeys) = cache.keys.asSequence().filter { it.startsWith("melora://audio/") }
-            .partition { it.startsWith("melora://audio/${song.uid}?") }
+        val allKeys = cache.keys.filterTo(linkedSetOf()) { it.startsWith("melora://audio/") }
+        val ownPrefix = "melora://audio/${song.uid}?"
+        val ownKeys = allKeys.filter { it.startsWith(ownPrefix) }
         // 原 UID 的不完整资源也要恢复实测音质，避免后续网络解析重新相信源的错标。
         ownKeys.forEach { key -> restoreVerifiedQuality(audioResourceId(key), cache.getContentMetadata(key)) }
         val alias = cache.getContentMetadata(audioCacheKey(song.uid, preferredQuality)).string(META_ALIAS_RESOURCE)
@@ -615,9 +604,8 @@ internal class AudioCacheIndex(private val cache: Cache) {
         (sameTierFallback ?: offlineFallback)?.let { return it }
         if (song.isBookChapter || song.intervalSeconds <= 0) return null
         // 线性建堆，依次探测最高优先级的完整资源，保持跨别名的音质回填顺序。
-        val candidates = PriorityQueue(otherKeys.mapNotNull { key ->
-            val raw = cache.getContentMetadata(key).string(META_RECORDING) ?: return@mapNotNull null
-            val candidate = runCatching { OnlineSong.from(JSONObject(raw)) }.getOrNull() ?: return@mapNotNull null
+        val candidates = PriorityQueue(matchingRecordings(song.name, allKeys).mapNotNull { (key, candidate) ->
+            if (key.startsWith(ownPrefix)) return@mapNotNull null
             val delta = kotlin.math.abs(song.intervalSeconds.toLong() - candidate.intervalSeconds.toLong())
             if (candidate.intervalSeconds <= 0 || delta > 2) return@mapNotNull null
             val score = SourceResolver.alternativeScore(song, candidate) ?: return@mapNotNull null

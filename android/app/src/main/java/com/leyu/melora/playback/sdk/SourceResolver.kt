@@ -648,7 +648,7 @@ object SourceResolver {
 
     private fun OnlineSong.canMatchAlternatives(requireArtist: Boolean = true): Boolean =
         !isBookChapter && source.isNotBlank() && songmid.isNotBlank() &&
-            filterStr(name).isNotBlank() && (!requireArtist || artistNames(singer).isNotEmpty())
+            recordingTextKey(name).isNotBlank() && (!requireArtist || artistNames(singer).isNotEmpty())
 
     internal fun matchingCacheKey(
         song: OnlineSong,
@@ -659,9 +659,9 @@ object SourceResolver {
 
     internal fun alternativeCacheKey(song: OnlineSong): String = listOf(
         song.source,
-        filterStr(song.name),
+        recordingTextKey(song.name),
         artistNames(song.singer).sorted().joinToString(","),
-        filterStr(song.albumName),
+        recordingTextKey(song.albumName),
         song.intervalSeconds.toString(),
         versionTags(song).sorted().joinToString(","),
     ).joinToString("|")
@@ -671,14 +671,14 @@ object SourceResolver {
         if (song.isBookChapter || candidate.isBookChapter || song.source.isBlank() || song.songmid.isBlank() ||
             candidate.source.isBlank() || candidate.songmid.isBlank()
         ) return null
-        val name = filterStr(song.name)
-        if (name.isBlank() || filterStr(candidate.name) != name) return null
+        val name = recordingTextKey(song.name)
+        if (name.isBlank() || recordingTextKey(candidate.name) != name) return null
         val artists = artistNames(song.singer)
         if (artists.isEmpty() || artists != artistNames(candidate.singer)) return null
         if (!sameRecordingVersion(song, candidate)) return null
 
-        val album = filterStr(song.albumName)
-        val albumMatch = album.isNotEmpty() && filterStr(candidate.albumName) == album
+        val album = recordingTextKey(song.albumName)
+        val albumMatch = album.isNotEmpty() && recordingTextKey(candidate.albumName) == album
         val knownDurations = song.intervalSeconds > 0 && candidate.intervalSeconds > 0
         if (knownDurations && kotlin.math.abs(candidate.intervalSeconds - song.intervalSeconds) > 5) return null
         if (!knownDurations && !albumMatch) return null
@@ -694,11 +694,11 @@ object SourceResolver {
         if (song.isBookChapter || candidate.isBookChapter || song.source.isBlank() || song.songmid.isBlank() ||
             candidate.source.isBlank() || candidate.songmid.isBlank()
         ) return null
-        val name = filterStr(song.name)
-        if (name.isBlank() || filterStr(candidate.name) != name) return null
+        val name = recordingTextKey(song.name)
+        if (name.isBlank() || recordingTextKey(candidate.name) != name) return null
         if (!sameRecordingVersion(song, candidate)) return null
-        val album = filterStr(song.albumName)
-        val albumMatch = album.isNotEmpty() && filterStr(candidate.albumName) == album
+        val album = recordingTextKey(song.albumName)
+        val albumMatch = album.isNotEmpty() && recordingTextKey(candidate.albumName) == album
         val knownDurations = song.intervalSeconds > 0 && candidate.intervalSeconds > 0
         if (knownDurations && kotlin.math.abs(candidate.intervalSeconds - song.intervalSeconds) > 5) return null
         if (!knownDurations && !albumMatch) return null
@@ -718,12 +718,12 @@ object SourceResolver {
         "(?:\\balternate[ -]?take\\b|另一录音版本)",
     ).map { Regex(it, RegexOption.IGNORE_CASE) }
 
-    private fun filterStr(value: String?): String = Normalizer.normalize(value.orEmpty(), Normalizer.Form.NFKC)
+    internal fun recordingTextKey(value: String?): String = Normalizer.normalize(value.orEmpty(), Normalizer.Form.NFKC)
         .lowercase(Locale.ROOT).replace(punctuation, "")
 
     private fun artistNames(value: String): Set<String> {
         val artists = Normalizer.normalize(value, Normalizer.Form.NFKC).split(artistSeparator)
-            .map(::filterStr).filter(String::isNotBlank).toSet()
+            .map(::recordingTextKey).filter(String::isNotBlank).toSet()
         return artists.takeUnless { it.any(unknownArtists::contains) }.orEmpty()
     }
 
