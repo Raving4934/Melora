@@ -142,6 +142,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import com.leyu.melora.ui.theme.MeloraAppearance
+import com.leyu.melora.ui.theme.currentMeloraSheetPalette
 
 private val PrimaryTopBarHeight = 64.dp
 // 统一全局背景底色：高端暖灰画布 (0xFFF4F5F7)
@@ -151,7 +152,6 @@ private val TextGray: Color get() = MeloraAppearance.textSub
 
 // 侧栏便当卡片：统一使用发丝微描边，彻底消除单向物理阴影带来的发脏不均
 private val DrawerCardColor: Color get() = if (MeloraAppearance.isDark) MeloraAppearance.card else Color.White
-private val DrawerSelectedFill: Color get() = if (MeloraAppearance.isDark) Color(0xFF242428) else MeloraAppearance.softFill
 
 internal fun shouldUsePersistentDrawer(windowWidth: Dp, windowHeight: Dp): Boolean =
     windowWidth >= 600.dp && windowHeight >= 480.dp
@@ -830,31 +830,31 @@ private fun LeaderboardPlatformFilter(onOpenPlatformPicker: () -> Unit) {
 // 侧栏列表项：精致微徽标设计
 @Composable
 private fun DrawerItemEntry(item: MainTabItem, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val eInk = MeloraAppearance.isEInk
-    val dark = MeloraAppearance.isDark
+    val palette = currentMeloraSheetPalette()
+    val dark = palette.isDark
     val iconBg = when {
-        eInk -> if (selected) MeloraAppearance.segmentTrack else MeloraAppearance.softFill
-        dark && selected -> MeloraAppearance.brand.copy(alpha = 0.16f)
-        dark -> Color(0xFF222226)
-        else -> item.color.copy(alpha = 0.12f)
+        palette.isEInk -> if (selected) palette.segmentTrack else palette.softFill
+        dark && selected -> palette.brand.copy(alpha = 0.16f)
+        else -> palette.iconWell(item.color.copy(alpha = 0.12f))
     }
     val iconTint = when {
-        eInk -> TextDark
-        dark && selected -> MeloraAppearance.brand
-        dark -> MeloraAppearance.textSub
+        palette.isEInk -> palette.textMain
+        dark && selected -> palette.brand
+        dark -> palette.textSub
         else -> item.color
     }
     val labelColor = when {
-        selected && dark -> MeloraAppearance.brand
-        selected -> MeloraAppearance.brand.copy(alpha = 0.75f)
-        else -> TextDark
+        selected && dark -> palette.brand
+        selected -> palette.brand.copy(alpha = 0.75f)
+        else -> palette.textMain
     }
+    val rowColor = if (dark) Color(0xFF242428) else palette.softFill
     Row(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 2.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) DrawerSelectedFill else Color.Transparent)
+            .background(if (selected) rowColor else Color.Transparent)
             .selectable(selected = selected, role = Role.Tab, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,

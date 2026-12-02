@@ -47,7 +47,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -75,6 +74,7 @@ import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
 import com.leyu.melora.ui.common.rememberSheetDismiss
 import com.leyu.melora.ui.common.runCatchingCancellable
 import com.leyu.melora.ui.theme.MeloraAppearance
+import com.leyu.melora.ui.theme.currentMeloraSheetPalette
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import kotlinx.coroutines.launch
 
@@ -290,12 +290,13 @@ private fun WebDavConnectionEditor(
 
 @Composable
 private fun WebDavIcon() {
+    val palette = currentMeloraSheetPalette()
     Box(
         modifier = Modifier.size(40.dp).clip(RoundedCornerShape(12.dp))
-            .background(if (MeloraAppearance.isDark) Color(0xFF222226) else MeloraAppearance.tintBlue),
+            .background(palette.iconWell(palette.tintBlue)),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(Icons.Outlined.CloudQueue, null, tint = SettingsBrandBlue, modifier = Modifier.size(22.dp))
+        Icon(Icons.Outlined.CloudQueue, null, tint = palette.brand, modifier = Modifier.size(22.dp))
     }
 }
 

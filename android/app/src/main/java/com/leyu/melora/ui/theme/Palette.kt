@@ -103,6 +103,8 @@ internal class MeloraThemePalette(val isDark: Boolean, val isEInk: Boolean = fal
         else -> Color(0x0A000000)
     }
     val chipBorder: BorderStroke = BorderStroke(if (isEInk) 0.9.dp else 0.5.dp, chipBorderColor)
+
+    internal fun iconWell(lightFill: Color): Color = if (isDark) DarkGlass.icon else lightFill
 }
 
 object MeloraAppearance {
@@ -110,14 +112,21 @@ object MeloraAppearance {
     private val darkPalette = MeloraThemePalette(isDark = true)
     private val eInkPalette = MeloraThemePalette(isDark = false, isEInk = true)
 
-    var isDark: Boolean by mutableStateOf(false)
-        internal set
+    private data class Mode(val dark: Boolean = false, val eInk: Boolean = false)
+    private var mode by mutableStateOf(Mode())
 
-    var isEInk: Boolean by mutableStateOf(false)
-        internal set
+    var isDark: Boolean
+        get() = mode.dark
+        internal set(value) { mode = mode.copy(dark = value) }
 
-    internal fun palette(dark: Boolean): MeloraThemePalette = when {
-        isEInk -> eInkPalette
+    var isEInk: Boolean
+        get() = mode.eInk
+        internal set(value) { mode = mode.copy(eInk = value) }
+
+    internal fun update(dark: Boolean, eInk: Boolean) { mode = Mode(dark, eInk) }
+
+    internal fun palette(dark: Boolean, eInk: Boolean = isEInk): MeloraThemePalette = when {
+        eInk -> eInkPalette
         dark -> darkPalette
         else -> lightPalette
     }

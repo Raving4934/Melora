@@ -95,7 +95,6 @@ import androidx.compose.ui.zIndex
 import com.leyu.melora.R
 import com.leyu.melora.ui.theme.DarkGlass
 import com.leyu.melora.ui.theme.LightSheetFrost
-import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.SystemBarsVisibility
 import com.leyu.melora.ui.theme.currentMeloraSheetPalette
 import dev.chrisbanes.haze.hazeSource
@@ -245,7 +244,7 @@ internal fun MeloraSheetHandle(
 
 @Composable
 internal fun MeloraWaitingIndicator(modifier: Modifier, color: Color, strokeWidth: Dp) {
-    if (MeloraAppearance.isEInk) {
+    if (currentMeloraSheetPalette().isEInk) {
         Icon(
             Icons.Outlined.HourglassEmpty,
             contentDescription = null,
@@ -272,7 +271,7 @@ internal fun MeloraBottomSheet(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     if (!LocalPageActive.current) return
-    val eInk = MeloraAppearance.isEInk
+    val eInk = currentMeloraSheetPalette().isEInk
     val resolvedContainerColor = if (eInk) Color.White else containerColor
     val glassSource = if (eInk) null else glassBackdropSource(resolvedContainerColor)
     val lightFrost = !eInk && lightFrostTint.isSpecified && resolvedContainerColor.isSpecified &&

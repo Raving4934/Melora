@@ -62,6 +62,7 @@ import com.leyu.melora.ui.common.SongArtwork
 import com.leyu.melora.ui.common.TextMain
 import com.leyu.melora.ui.common.TextSub
 import com.leyu.melora.ui.theme.MeloraAppearance
+import com.leyu.melora.ui.theme.currentMeloraSheetPalette
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -432,18 +433,19 @@ internal fun PlaylistSheetHeader(
     subtitle: String,
     onImportClick: (() -> Unit)? = null,
 ) {
+    val palette = currentMeloraSheetPalette()
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(
             Modifier.size(40.dp).clip(RoundedCornerShape(12.dp))
-                .background(if (MeloraAppearance.isDark) Color(0xFF222226) else MeloraAppearance.tintBlue),
+                .background(palette.iconWell(palette.tintBlue)),
             Alignment.Center,
         ) {
-            Icon(icon, null, tint = BrandBlue, modifier = Modifier.size(22.dp))
+            Icon(icon, null, tint = palette.brand, modifier = Modifier.size(22.dp))
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(title, fontSize = 17.sp, fontWeight = FontWeight.Medium, color = TextMain,
+                Text(title, fontSize = 17.sp, fontWeight = FontWeight.Medium, color = palette.textMain,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 if (onImportClick != null) {
                     Spacer(Modifier.width(8.dp))
@@ -452,13 +454,13 @@ internal fun PlaylistSheetHeader(
                             .clickable(role = Role.Button, onClick = onImportClick),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(Icons.Outlined.Link, null, tint = BrandBlue, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Outlined.Link, null, tint = palette.brand, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("从链接导入", fontSize = 13.sp, lineHeight = 18.sp, color = BrandBlue, maxLines = 1)
+                        Text("从链接导入", fontSize = 13.sp, lineHeight = 18.sp, color = palette.brand, maxLines = 1)
                     }
                 }
             }
-            Text(subtitle, fontSize = 12.sp, lineHeight = 18.sp, color = TextSub, modifier = Modifier.padding(top = 2.dp))
+            Text(subtitle, fontSize = 12.sp, lineHeight = 18.sp, color = palette.textSub, modifier = Modifier.padding(top = 2.dp))
         }
     }
 }

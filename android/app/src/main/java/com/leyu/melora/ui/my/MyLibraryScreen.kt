@@ -197,6 +197,7 @@ import com.leyu.melora.ui.player.SongsCollection
 import com.leyu.melora.ui.player.platformLabel
 import com.leyu.melora.ui.player.SongsCollectionPage
 import com.leyu.melora.ui.theme.MeloraAppearance
+import com.leyu.melora.ui.theme.currentMeloraSheetPalette
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -2030,6 +2031,7 @@ private fun DownloadRecordSheet(
         sheetState = sheetState,
         dragHandle = { MeloraSheetHandle(color = MeloraAppearance.divider) },
     ) {
+        val palette = currentMeloraSheetPalette()
         Column(modifier = Modifier.verticalScroll(rememberScrollState()).padding(bottom = 28.dp)) {
             // 头部卡片：48dp 封面/下载图标 + 任务名与状态详情
             Row(
@@ -2049,13 +2051,13 @@ private fun DownloadRecordSheet(
                         modifier = Modifier
                             .size(48.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (MeloraAppearance.isDark) Color(0xFF222226) else BrandBlue.copy(alpha = 0.12f)),
+                            .background(palette.iconWell(palette.brand.copy(alpha = 0.12f))),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             Icons.Outlined.Download,
                             contentDescription = null,
-                            tint = BrandBlue,
+                            tint = palette.brand,
                             modifier = Modifier.size(24.dp),
                         )
                     }
@@ -2407,6 +2409,7 @@ internal fun PlaylistMoreSheet(
         sheetState = sheetState,
         dragHandle = { MeloraSheetHandle(color = MeloraAppearance.divider) },
     ) {
+        val palette = currentMeloraSheetPalette()
         Column(modifier = Modifier.verticalScroll(rememberScrollState()).padding(bottom = 28.dp)) {
             // 头部卡片：48dp 歌单封面/图集 + 歌单名与歌曲数量
             Row(
@@ -2427,13 +2430,13 @@ internal fun PlaylistMoreSheet(
                         modifier = Modifier
                             .size(48.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (MeloraAppearance.isDark) Color(0xFF222226) else BrandBlue.copy(alpha = 0.12f)),
+                            .background(palette.iconWell(palette.brand.copy(alpha = 0.12f))),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             Icons.AutoMirrored.Rounded.QueueMusic,
                             contentDescription = null,
-                            tint = BrandBlue,
+                            tint = palette.brand,
                             modifier = Modifier.size(24.dp),
                         )
                     }

@@ -258,34 +258,32 @@ fun MeloraTheme(
         else -> LightColors
     }
 
-    // 同步全局外观调色板，使硬编码设计令牌随主题切换。
-    SideEffect {
-        MeloraAppearance.isDark = darkTheme
-        MeloraAppearance.isEInk = eInkMode
-    }
+    // 旧的全局颜色入口仍接收提交后的外观，抽屉和 Material 调色板在当前布局立即生效。
+    SideEffect { MeloraAppearance.update(darkTheme, eInkMode) }
 
     val blurMode by MeloraSettings.componentBlurMode.collectAsStateWithLifecycle()
     val badgeMode = MeloraSettings.qualityBadgeMode.collectAsStateWithLifecycle()
     CompositionLocalProvider(
         LocalComponentBlurMode provides if (!eInkMode && componentBlurSupported) blurMode else ComponentBlurMode.Off,
         LocalQualityBadgeMode provides badgeMode,
+        LocalSheetPalette provides MeloraAppearance.palette(darkTheme, eInkMode),
     ) {
         MeloraMaterialTheme(colorScheme, eInkMode, content)
     }
 }
 
-/** 局部抽屉主题覆盖（例如全屏播放页独立深/浅色）；未提供时沿用全局 MeloraAppearance.isDark。 */
-internal val LocalSheetDarkOverride = staticCompositionLocalOf<Boolean?> { null }
+/** 局部抽屉主题覆盖随当前 Compose 树传递。 */
+private val LocalSheetPalette = compositionLocalOf<MeloraThemePalette?> { null }
 
 @Composable
 internal fun currentMeloraSheetPalette(): MeloraThemePalette =
-    MeloraAppearance.palette(LocalSheetDarkOverride.current ?: MeloraAppearance.isDark)
+    LocalSheetPalette.current ?: MeloraAppearance.palette(MeloraAppearance.isDark)
 
 @Composable
 internal fun WithMeloraSheetTheme(darkTheme: Boolean, content: @Composable () -> Unit) {
-    val eInk = MeloraAppearance.isEInk
+    val eInk = currentMeloraSheetPalette().isEInk
     val resolvedDark = !eInk && darkTheme
-    CompositionLocalProvider(LocalSheetDarkOverride provides resolvedDark) {
+    CompositionLocalProvider(LocalSheetPalette provides MeloraAppearance.palette(resolvedDark, eInk)) {
         MeloraMaterialTheme(
             colorScheme = when {
                 eInk -> EInkColors
