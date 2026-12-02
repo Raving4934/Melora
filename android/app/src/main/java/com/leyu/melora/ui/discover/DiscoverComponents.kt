@@ -254,10 +254,13 @@ internal fun MillionPlaylistsPage(
                         .padding(top = LocalChromeTopInset.current),
                 )
                 else -> {
+                    val footerKey = "more:${items.size}"
                     LoadMoreOnScroll(
                         listState = listState,
                         enabled = hasMore,
                         loading = loading,
+                        contentCount = items.size,
+                        footerKey = footerKey,
                         onLoadMore = { load(checkNotNull(snapshot).page + 1, append = true) },
                     )
                     LazyColumn(
@@ -284,7 +287,7 @@ internal fun MillionPlaylistsPage(
                             }
                         }
                         if (hasMore) {
-                            item {
+                            item(key = footerKey) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()

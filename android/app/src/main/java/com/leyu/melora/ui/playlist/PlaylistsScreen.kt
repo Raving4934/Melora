@@ -298,7 +298,11 @@ fun PlaylistsScreen(
                                     .padding(top = LocalChromeTopInset.current),
                             )
                             else -> {
-                                LoadMoreOnScroll(listState, hasMore, loadingMore, onLoadMore = ::loadMore)
+                                val footerKey = "more:${playlists.size}"
+                                LoadMoreOnScroll(
+                                    listState, hasMore, loadingMore, contentCount = playlists.size,
+                                    footerKey = footerKey, fillViewport = true, onLoadMore = ::loadMore,
+                                )
                                 LazyColumn(
                                     state = listState,
                                     modifier = Modifier.fillMaxSize(),
@@ -328,7 +332,7 @@ fun PlaylistsScreen(
                                         }
                                     }
                                 if (hasMore) {
-                                    item {
+                                    item(key = footerKey) {
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()

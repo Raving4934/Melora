@@ -501,7 +501,10 @@ private fun BookGrid(
         val direction = LocalLayoutDirection.current
         val contentWidth = maxWidth - padding.calculateLeftPadding(direction) - padding.calculateRightPadding(direction)
         val columns = responsiveGridColumns(contentWidth, horizontalSpacing = 10.dp)
-        if (playlists.isNotEmpty()) LoadMoreOnScroll(state, hasMore, loadingMore, onLoadMore = onLoadMore)
+        val footerKey = "more:${playlists.size}"
+        if (playlists.isNotEmpty()) LoadMoreOnScroll(
+            state, hasMore, loadingMore, contentCount = playlists.size, footerKey = footerKey, onLoadMore = onLoadMore,
+        )
         LazyColumn(state = state, modifier = Modifier.fillMaxSize(), contentPadding = chromeContentPadding(padding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             before()
             when {
@@ -515,7 +518,7 @@ private fun BookGrid(
                     }
                 }
             }
-            if (hasMore) item("more") {
+            if (hasMore) item(footerKey) {
                 Box(Modifier.fillMaxWidth().padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
                     if (loadingMore) CircularProgressIndicator(Modifier.size(18.dp), color = BrandBlue, strokeWidth = 1.7.dp)
                     else Text("点击加载更多", fontSize = 13.sp, color = BrandBlue, modifier = Modifier.clickable(onClick = onLoadMore).padding(8.dp))

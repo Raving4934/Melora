@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.ComposeUiTestConfig
 import androidx.compose.ui.test.assertIsDisplayed
@@ -179,6 +180,81 @@ class PlaylistPaginationTest {
         } finally { failure.complete(Unit) }
     }
 
+    @Test fun aShortFirstPageFillsEachNewBatchUntilTheListCanScroll() {
+        show { number -> when (number) {
+            1, 2 -> page(number, count = 1)
+            3 -> page(number).copy(total = 60, hasMore = true)
+            else -> error("unexpected page $number")
+        } }
+
+        // 前两页合并后仍只有一行，补页不能只依赖网格行数改变。
+        compose.waitUntil(5_000) { OnlineCache.peek<CachedPlaylistPage>(key)?.page == 3 }
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.runOnIdle {
+            assertEquals(listOf(1, 2, 3), calls.toList())
+            val snapshot = checkNotNull(OnlineCache.peek<CachedPlaylistPage>(key))
+            assertEquals(14, snapshot.list.size)
+            assertTrue(snapshot.hasMore)
+        }
+    }
+
+    @Test fun aFailedShortPageWaitsForManualRetryBeforeFillingTheNextBatch() {
+        show { number -> when (number) {
+            1 -> page(number, count = 1)
+            2 -> {
+                if (calls.count { it == 2 } == 1) throw IOException("fixture page failure")
+                page(number, count = 1)
+            }
+            3 -> page(number).copy(total = 60, hasMore = true)
+            else -> error("unexpected page $number")
+        } }
+
+        compose.waitUntil(5_000) { PlaybackController.state.value.message == "fixture page failure" }
+        compose.awaitStable(compose.onNodeWithText("上滑加载更多"))
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.runOnIdle { assertEquals(listOf(1, 2), calls.toList()) }
+
+        compose.onNodeWithText("上滑加载更多").performClick()
+        compose.waitUntil(5_000) { OnlineCache.peek<CachedPlaylistPage>(key)?.page == 3 }
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.runOnIdle {
+            assertEquals(listOf(1, 2, 2, 3), calls.toList())
+            assertEquals(14, OnlineCache.peek<CachedPlaylistPage>(key)?.list?.size)
+        }
+    }
+
+    @Test fun oneDragCanLoadTwoQuickPagesWithoutLiftingTheFinger() {
+        OnlineCache.put(key, CachedPlaylistPage(page(1, count = 6).list, page = 1, hasMore = true))
+        show { number -> when (number) {
+            2 -> page(number, count = 2)
+            3 -> page(number)
+            else -> error("unexpected page $number")
+        } }
+        compose.awaitStable(compose.onNodeWithText("测试歌单 1"))
+        compose.runOnIdle { assertTrue(calls.isEmpty()) }
+
+        list().performTouchInput { down(Offset(center.x, height * 0.95f)) }
+        try {
+            list().performTouchInput {
+                moveTo(Offset(center.x, height * 0.35f), delayMillis = 160)
+            }
+            compose.waitUntil(5_000) { OnlineCache.peek<CachedPlaylistPage>(key)?.page == 2 }
+            // 新增一行把当前批次的页脚推到视口外，不能借上一批布局直接请求第三页。
+            compose.runOnIdle { assertEquals(listOf(2), calls.toList()) }
+
+            // 不抬手，继续向上拖到新页脚；续页不能依赖另一轮 down/up。
+            list().performTouchInput {
+                moveTo(Offset(center.x, height * 0.02f), delayMillis = 160)
+            }
+            compose.waitUntil(5_000) { OnlineCache.peek<CachedPlaylistPage>(key)?.page == 3 }
+            compose.runOnIdle {
+                assertEquals(listOf(2, 3), calls.toList())
+                assertEquals(20, OnlineCache.peek<CachedPlaylistPage>(key)?.list?.size)
+            }
+        } finally { list().performTouchInput { up() } }
+        compose.runOnIdle { assertEquals(listOf(2, 3), calls.toList()) }
+    }
+
     @Test fun kugouSortClickStartsPageOneAndRejectsThePreviousSortsLateNextPage() {
         MeloraSettings.updatePlaylistPlatform("kg")
         val hotKey = resetPage("kg", "hot", tag)
@@ -322,8 +398,8 @@ class PlaylistPaginationTest {
 
     private data class PageRequest(val source: String, val sort: String, val category: String, val page: Int)
 
-    private fun page(number: Int, source: String = "kw", prefix: String = "测试歌单"): PlaylistPage = PlaylistPage(
-        list = ((number - 1) * 12 + 1..number * 12).map { index ->
+    private fun page(number: Int, source: String = "kw", prefix: String = "测试歌单", count: Int = 12): PlaylistPage = PlaylistPage(
+        list = ((number - 1) * 12 + 1..(number - 1) * 12 + count).map { index ->
             OnlinePlaylist(JSONObject().put("source", source).put("id", "$tag-$source-$prefix-$index")
                 .put("name", "$prefix $index").put("img", "file:///pagination-fixture.jpg"))
         },

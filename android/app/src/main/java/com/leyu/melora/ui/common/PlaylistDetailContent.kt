@@ -614,6 +614,7 @@ fun PlaylistDetailContent(
                     },
                 ) else null
                 val canPlayPlaylist = songs.isNotEmpty() || playButton.intent != CollectionPlayIntent.PlayAll
+                val paginationFooterKey = "loadMore:${songs.size}"
 
                 fun LazyListScope.playlistSongItems() {
                     itemsIndexed(displaySongs, key = { _, song -> song.uid }) { index, song ->
@@ -654,7 +655,7 @@ fun PlaylistDetailContent(
                         }
                     }
                     if (hasMore) {
-                        item(key = "loadMore") {
+                        item(key = paginationFooterKey) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -806,6 +807,8 @@ fun PlaylistDetailContent(
                                             listState,
                                             enabled = hasMore && pendingBookUid == null,
                                             loading = loadingMore || bookPageLoading,
+                                            contentCount = songs.size,
+                                            footerKey = paginationFooterKey,
                                             onLoadMore = ::loadMore,
                                         )
                                         Column(
@@ -1007,6 +1010,8 @@ fun PlaylistDetailContent(
                             else -> {
                                 LoadMoreOnScroll(listState,
                                     enabled = hasMore && pendingBookUid == null,
+                                    contentCount = songs.size,
+                                    footerKey = paginationFooterKey,
                                     loading = loadingMore || bookPageLoading, onLoadMore = ::loadMore)
                                 LazyColumn(
                                     state = listState,

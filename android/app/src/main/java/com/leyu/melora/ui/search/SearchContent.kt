@@ -101,7 +101,8 @@ internal fun SearchResultsContent(
     val footerKey = if (songResults) results.songs.size else results.playlists.size
     LoadMoreOnScroll(
         listState, enabled = results.hasMore && error == null, loading = loading,
-        fillViewportFooterKey = footerKey, onLoadMore = onLoadPage,
+        contentCount = footerKey,
+        footerKey = footerKey, fillViewport = true, onLoadMore = onLoadPage,
     )
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val columns = if (songResults) 1 else responsiveGridColumns(maxWidth, horizontalSpacing = 10.dp)
