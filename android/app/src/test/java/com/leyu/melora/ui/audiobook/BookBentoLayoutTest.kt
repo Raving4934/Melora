@@ -1,19 +1,19 @@
 package com.leyu.melora.ui.audiobook
 
+import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class BookBentoLayoutTest {
-    @Test fun phoneAndTabletShortcutsStayCompactAndTwoByTwo() {
-        assertEquals(85f, bookShortcutCardWidth(328f, 138f, 360f), 0f)
-        assertEquals(136f, bookShortcutCardWidth(430f, 138f, 462f), 0f)
-        assertEquals(160f, bookShortcutCardWidth(832f, 138f, 800f), 0f)
-        assertEquals(160f, bookShortcutCardWidth(1040f, 138f, 800f), 0f)
+    @Test fun tabletHeaderFollowsTheAvailableCatalogWidth() {
+        assertEquals(0, bookBentoColumns(559.dp, 800.dp))
+        assertEquals(3, bookBentoColumns(560.dp, 800.dp))
+        assertEquals(3, bookBentoColumns(939.dp, 800.dp))
+        assertEquals(5, bookBentoColumns(940.dp, 800.dp))
     }
 
-    @Test fun compactPhoneLandscapeKeepsOriginalEqualColumns() {
-        assertEquals(265f, bookShortcutCardWidth(688f, 138f, 360f), 0f)
-        assertEquals(265f, bookShortcutCardWidth(688f, 138f, 599f), 0f)
-        assertEquals(160f, bookShortcutCardWidth(688f, 138f, 600f), 0f)
+    @Test fun compactPhoneKeepsItsNarrowRecentCoverInBothOrientations() {
+        assertEquals(0, bookBentoColumns(328.dp, 360.dp))
+        assertEquals(0, bookBentoColumns(688.dp, 360.dp))
     }
 }

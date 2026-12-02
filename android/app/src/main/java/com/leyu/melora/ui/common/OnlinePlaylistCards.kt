@@ -42,6 +42,8 @@ import com.leyu.melora.playback.sdk.OnlineRepository
 import com.leyu.melora.playback.sdk.SongPage
 import com.leyu.melora.ui.theme.MeloraAppearance
 
+internal val CatalogGridSpacing = 10.dp
+
 internal fun LazyListScope.playlistGridItems(
     playlists: List<OnlinePlaylist>,
     columns: Int,

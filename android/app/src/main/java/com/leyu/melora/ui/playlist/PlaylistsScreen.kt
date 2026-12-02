@@ -42,6 +42,7 @@ import com.leyu.melora.playback.sdk.OnlineRepository
 import com.leyu.melora.playback.sdk.PlaylistPage
 import com.leyu.melora.ui.common.playlistGridItems
 import com.leyu.melora.ui.common.BrandBlue
+import com.leyu.melora.ui.common.CatalogGridSpacing
 import com.leyu.melora.ui.common.ChromeScaffold
 import com.leyu.melora.ui.common.DetailPageHost
 import com.leyu.melora.ui.common.LocalChromeTopInset
@@ -229,14 +230,14 @@ fun PlaylistsScreen(
                         .padding(horizontal = 16.dp)
                         .padding(top = 8.dp),
                 ) {
-                    val columns = responsiveGridColumns(maxWidth)
+                    val columns = responsiveGridColumns(maxWidth, horizontalSpacing = CatalogGridSpacing)
                     SkeletonCrossfade(
                         visible = loading,
                         modifier = Modifier.fillMaxSize(),
                         skeleton = {
                             SkeletonGrid(
                                 columns = columns,
-                                cards = columns * 2,
+                                spacing = CatalogGridSpacing,
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .padding(top = LocalChromeTopInset.current),
@@ -266,10 +267,10 @@ fun PlaylistsScreen(
                                 LazyColumn(
                                     state = listState,
                                     modifier = Modifier.fillMaxSize(),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(CatalogGridSpacing),
                                     contentPadding = chromeContentPadding(PaddingValues(bottom = 24.dp)),
                                 ) {
-                                    playlistGridItems(playlists, columns) { openedPlaylist = it }
+                                    playlistGridItems(playlists, columns, spacing = CatalogGridSpacing) { openedPlaylist = it }
                                 if (hasMore) {
                                     item(key = footerKey) {
                                         Box(

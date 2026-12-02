@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -48,6 +49,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -108,14 +111,6 @@ internal fun discoverDateInfo(
     )
 }
 
-// 发现页架构（100% 对齐用户设计参考图）：
-// 1. 顶部 1+1+2+2 卡片流设计：
-//    - [1] 每日推荐 (高 175dp，宽 138dp，左上角醒目明黄日历标签 "13 / Sep"，封面底图，右下白三角播放钮)
-//    - [1] 猜你喜欢 (高 175dp，宽 138dp，封面底图，标题 + 歌曲副标，右下白三角播放钮)
-//    - [2] 上为「百万收藏」珊瑚红背景带爱心浮印，下为「新歌推荐」暖橙背景带音符浮印
-//    - [2] 左滑完整可见：上为「歌单广场」淡紫渐变带歌单浮印，下为「排行榜」鲜绿渐变带榜单浮印
-// 2. 推荐精选歌单（横滑大方卡）
-// 3. 畅销听书专区（一体化白卡）
 @Composable
 fun DiscoverScreen(
     modifier: Modifier = Modifier,
@@ -346,28 +341,38 @@ fun DiscoverScreen(
                         onRefresh = refresh,
                         modifier = Modifier.fillMaxSize(),
                     ) {
-                        Column(
+                        BoxWithConstraints(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(horizontal = 16.dp),
                         ) {
+                            val window = LocalWindowInfo.current.containerSize
+                            val expanded = with(LocalDensity.current) {
+                                usesWideDiscoverLayout(maxWidth, window.width.toDp(), window.height.toDp())
+                            }
+                            val playlistCardWidth = if (expanded) {
+                                (maxWidth - DiscoverPlaylistGap * (DISCOVER_PLAYLIST_COLUMNS - 1)) /
+                                    DISCOVER_PLAYLIST_COLUMNS
+                            } else DiscoverPlaylistCardWidth
                             LazyColumn(
                                 state = listState,
                                 modifier = Modifier.fillMaxSize(),
                                 verticalArrangement = Arrangement.spacedBy(20.dp),
                                 contentPadding = chromeContentPadding(PaddingValues(bottom = 36.dp)),
                             ) {
-                                // --- 1. 顶部 1 + 1 + 2 + 2 矩阵横滑卡片流 (严格对齐参考图) ---
                                 item {
+                                    val scroll = if (expanded) Modifier else Modifier.horizontalScroll(rememberScrollState())
                                     Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState())
-                                            .padding(vertical = 4.dp),
+                                        modifier = Modifier.fillMaxWidth().then(scroll).padding(vertical = 4.dp),
                                         horizontalArrangement = Arrangement.spacedBy(DISCOVER_TOP_HORIZONTAL_GAP_DP.dp),
                                     ) {
-                                        // [1] 每日推荐 (高 175dp, 宽 138dp)
+                                        val recommendation = if (expanded) Modifier.weight(1.2f)
+                                            else Modifier.width(DISCOVER_TOP_PRIMARY_CARD_WIDTH_DP.dp)
+                                        val shortcutStack = (if (expanded) Modifier.weight(1f)
+                                            else Modifier.width(DISCOVER_TOP_STACK_WIDTH_DP.dp))
+                                            .height(DISCOVER_TOP_CARD_HEIGHT_DP.dp)
                                         DailyRecommendCard(
+                                            modifier = recommendation,
                                             day = dateInfo.day,
                                             month = dateInfo.month,
                                             subtitle = dailySong?.let { "${it.name} · ${it.singer}" }
@@ -381,8 +386,8 @@ fun DiscoverScreen(
                                             },
                                         )
 
-                                        // [1] 猜你喜欢 (高 175dp, 宽 138dp)
                                         GuessYouLikeCard(
+                                            modifier = recommendation,
                                             subtitle = visibleGuessSongs.firstOrNull()?.let { "${it.name} · ${it.singer}" }
                                                 ?: if (guessFailed) "加载失败，点开重试" else "暂无推荐，点开重试",
                                             loading = guessLoading,
@@ -394,11 +399,8 @@ fun DiscoverScreen(
                                             },
                                         )
 
-                                        // [2] 百万收藏 + 新歌推荐 (两张小方卡上下堆叠，高 175dp, 宽 116dp)
                                         Column(
-                                            modifier = Modifier
-                                                .width(DISCOVER_TOP_STACK_WIDTH_DP.dp)
-                                                .height(DISCOVER_TOP_CARD_HEIGHT_DP.dp),
+                                            modifier = shortcutStack,
                                             verticalArrangement = Arrangement.spacedBy(DISCOVER_TOP_STACK_GAP_DP.dp),
                                         ) {
                                             // 上卡：百万热播 (柔和珊瑚红 + 火焰浮印，真实播放量 ≥ 100 万的歌单页)
@@ -426,11 +428,8 @@ fun DiscoverScreen(
                                             )
                                         }
 
-                                        // [2] 歌单广场 + 排行榜 (剩余的 2，左滑完整可见)
                                         Column(
-                                            modifier = Modifier
-                                                .width(DISCOVER_TOP_STACK_WIDTH_DP.dp)
-                                                .height(DISCOVER_TOP_CARD_HEIGHT_DP.dp),
+                                            modifier = shortcutStack,
                                             verticalArrangement = Arrangement.spacedBy(DISCOVER_TOP_STACK_GAP_DP.dp),
                                         ) {
                                             // 上卡：歌单广场 (柔和雾紫渐变 + 歌单浮水印)
@@ -458,7 +457,7 @@ fun DiscoverScreen(
                                     }
                                 }
 
-                                // --- 2. 推荐精选歌单 (横滑大方卡) ---
+                                // 推荐精选歌单
                                 item {
                                     Column {
                                         Row(
@@ -498,9 +497,11 @@ fun DiscoverScreen(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
                                                         .horizontalScroll(rememberScrollState()),
-                                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(DiscoverPlaylistGap),
                                                 ) {
-                                                    repeat(3) { SkeletonDiscoverPlaylistCard() }
+                                                    repeat(if (expanded) DISCOVER_PLAYLIST_COLUMNS else 3) {
+                                                        SkeletonDiscoverPlaylistCard(playlistCardWidth)
+                                                    }
                                                 }
                                             },
                                         ) {
@@ -511,7 +512,7 @@ fun DiscoverScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .horizontalScroll(rememberScrollState()),
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(DiscoverPlaylistGap),
                                         ) {
                                             playlists.forEach { pl ->
                                                 Surface(
@@ -520,7 +521,7 @@ fun DiscoverScreen(
                                                     color = CardBg,
                                                     shadowElevation = 0.dp,
                                                     border = MeloraAppearance.cardBorder,
-                                                    modifier = Modifier.width(136.dp),
+                                                    modifier = Modifier.width(playlistCardWidth),
                                                 ) {
                                                     Box(
                                                         modifier = Modifier

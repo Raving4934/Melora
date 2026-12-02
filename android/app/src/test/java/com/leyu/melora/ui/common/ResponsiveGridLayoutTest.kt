@@ -16,6 +16,12 @@ class ResponsiveGridLayoutTest {
         }
     }
 
+    @Test fun portraitTabletCatalogFitsThreeCardsBesideTheSidebar() {
+        val pane = 800.dp - 208.dp - 16.dp * 2
+        assertEquals(3, responsiveGridColumns(pane, horizontalSpacing = CatalogGridSpacing))
+        assertEquals(2, responsiveGridColumns(pane - 1.dp, horizontalSpacing = CatalogGridSpacing))
+    }
+
     @Test fun columnThresholdIncludesAllHorizontalGaps() {
         assertEquals(2, responsiveGridColumns(563.dp))
         assertEquals(3, responsiveGridColumns(564.dp))

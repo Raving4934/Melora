@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -459,9 +460,14 @@ internal fun BookOptionsSheet(
     }
 }
 
-// 只限制大屏快捷卡宽度；手机竖屏和紧凑横屏仍按原有两列等分。
-internal fun bookShortcutCardWidth(availableWidthDp: Float, recentWidthDp: Float, shortestWindowSideDp: Float): Float =
-    ((availableWidthDp - recentWidthDp - 20f) / 2f).coerceIn(0f, if (shortestWindowSideDp >= 600f) 160f else Float.MAX_VALUE)
+internal fun bookBentoColumns(width: Dp, shortestWindowSide: Dp): Int {
+    val columns = responsiveGridColumns(width, horizontalSpacing = CatalogGridSpacing)
+    return when {
+        columns >= 5 -> 5
+        columns >= 3 && shortestWindowSide >= 600.dp -> 3
+        else -> 0 // 窄屏保留紧凑的最近收听封面，快捷入口平分余宽。
+    }
+}
 
 @Composable
 internal fun BookBento(
@@ -469,18 +475,18 @@ internal fun BookBento(
     onRecent: () -> Unit, onRecentPlay: () -> Unit, onLibrary: () -> Unit, onRank: (String) -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val recentWidth = minOf(138.dp, maxWidth)
-        val spacing = 10.dp
+        val spacing = CatalogGridSpacing
         val density = LocalDensity.current
         val window = LocalWindowInfo.current.containerSize
         val shortestSide = with(density) { minOf(window.width, window.height).toDp() }
-        val shortcutWidth = bookShortcutCardWidth(maxWidth.value, recentWidth.value, shortestSide.value).dp
-        val shortcutGroupWidth = shortcutWidth * 2 + spacing
-        val height = 190.dp * maxOf(1f, density.fontScale)
+        val columns = bookBentoColumns(maxWidth, shortestSide)
+        val singleRow = columns == 5
+        val recentWidth = if (columns > 0) (maxWidth - spacing * (columns - 1)) / columns else minOf(138.dp, maxWidth)
+        val height = (if (singleRow) 144.dp else 190.dp) * maxOf(1f, density.fontScale)
         Row(Modifier.fillMaxWidth().height(height), horizontalArrangement = Arrangement.spacedBy(spacing)) {
             RecentCard(recent, chapter, onRecent, onRecentPlay, Modifier.width(recentWidth))
-            Column(Modifier.width(shortcutGroupWidth).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(spacing)) {
-                Shortcuts.chunked(2).forEach { row ->
+            Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(spacing)) {
+                Shortcuts.chunked(if (singleRow) Shortcuts.size else 2).forEach { row ->
                     Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(spacing)) {
                         row.forEach { shortcut ->
                             val split = shortcut.tabId == "15"
@@ -556,7 +562,7 @@ private fun BookGrid(
     BoxWithConstraints(modifier.fillMaxSize()) {
         val direction = LocalLayoutDirection.current
         val contentWidth = maxWidth - padding.calculateLeftPadding(direction) - padding.calculateRightPadding(direction)
-        val columns = responsiveGridColumns(contentWidth, horizontalSpacing = 10.dp)
+        val columns = responsiveGridColumns(contentWidth, horizontalSpacing = CatalogGridSpacing)
         val footerKey = "more:${playlists.size}"
         // 缓存首屏可同步刷新，完成代次保证相同条目仍能重新补页。
         if (playlists.isNotEmpty() && !loading) key(firstPageGeneration) {
@@ -565,13 +571,13 @@ private fun BookGrid(
                 footerKey = footerKey, fillViewport = true, retryShortPageOnDrag = !pullEnabled, onLoadMore = onLoadMore,
             )
         }
-        LazyColumn(state = state, modifier = Modifier.fillMaxSize(), contentPadding = chromeContentPadding(padding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        LazyColumn(state = state, modifier = Modifier.fillMaxSize(), contentPadding = chromeContentPadding(padding), verticalArrangement = Arrangement.spacedBy(CatalogGridSpacing)) {
             before()
             when {
                 error != null && playlists.isEmpty() -> item("error") { Box(Modifier.fillMaxWidth().height(360.dp)) { ErrorState(error, modifier = Modifier.fillMaxSize(), onRetry = onRetry, retrying = loading) } }
-                loading && playlists.isEmpty() -> item("loading") { SkeletonGrid(columns = columns, cards = columns * 2, spacing = 10.dp) }
+                loading && playlists.isEmpty() -> item("loading") { SkeletonGrid(columns = columns, spacing = CatalogGridSpacing) }
                 playlists.isEmpty() -> item("empty") { Box(Modifier.fillMaxWidth().height(360.dp)) { EmptyState(if (hasMore) "当前页暂无匹配作品，点击下方继续加载" else emptyMessage, Modifier.fillMaxSize()) } }
-                else -> playlistGridItems(playlists, columns, spacing = 10.dp, onOpen = onOpen)
+                else -> playlistGridItems(playlists, columns, spacing = CatalogGridSpacing, onOpen = onOpen)
             }
             if (hasMore) item(footerKey) {
                 Box(Modifier.fillMaxWidth().padding(vertical = 16.dp), contentAlignment = Alignment.Center) {

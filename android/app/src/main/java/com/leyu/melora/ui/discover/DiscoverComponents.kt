@@ -55,6 +55,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.leyu.melora.playback.sdk.OnlineCache
@@ -85,7 +86,7 @@ internal val CardBg: Color get() = MeloraAppearance.card
 internal val BrandBlue: Color get() = MeloraAppearance.brand
 internal val DividerSoft: Color get() = MeloraAppearance.divider
 
-// 顶部 1+1+2+2 卡片的几何契约：内容可横向滚动，但卡片本身不随状态或字体变化。
+// 窄屏推荐条的卡片尺寸与横向滚动间距。
 internal const val DISCOVER_TOP_CARD_HEIGHT_DP = 175
 internal const val DISCOVER_TOP_PRIMARY_CARD_WIDTH_DP = 138
 internal const val DISCOVER_TOP_STACK_WIDTH_DP = 116
@@ -95,13 +96,22 @@ internal const val DISCOVER_TOP_STACK_GAP_DP = 9
 internal fun discoverStackCardHeightDp(): Int =
     (DISCOVER_TOP_CARD_HEIGHT_DP - DISCOVER_TOP_STACK_GAP_DP) / 2
 
-// 发现页歌单卡骨架：与 136dp 横滑全幅卡同构（1:1 整卡微光）
+internal const val DISCOVER_PLAYLIST_COLUMNS = 6
+internal val DiscoverPlaylistCardWidth = 136.dp
+internal val DiscoverPlaylistGap = 12.dp
+
+internal fun usesWideDiscoverLayout(contentWidth: Dp, windowWidth: Dp, windowHeight: Dp): Boolean =
+    windowWidth > windowHeight && windowHeight >= 600.dp &&
+        contentWidth >= DiscoverPlaylistCardWidth * DISCOVER_PLAYLIST_COLUMNS +
+            DiscoverPlaylistGap * (DISCOVER_PLAYLIST_COLUMNS - 1)
+
+// 推荐歌单加载占位和成品卡片共用宽度及方形比例。
 @Composable
-internal fun SkeletonDiscoverPlaylistCard() {
+internal fun SkeletonDiscoverPlaylistCard(width: Dp) {
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = CardBg,
-        modifier = Modifier.width(136.dp),
+        modifier = Modifier.width(width),
     ) {
         Box(
             modifier = Modifier
@@ -314,6 +324,7 @@ internal fun DailyRecommendCard(
     queueId: String,
     onPlay: () -> Unit,
     onClick: () -> Unit,
+    modifier: Modifier,
 ) {
     Surface(
         onClick = onClick,
@@ -321,9 +332,7 @@ internal fun DailyRecommendCard(
         color = Color(0xFF1C1C20),
         shadowElevation = 0.dp,
         border = MeloraAppearance.cardBorder,
-        modifier = Modifier
-            .width(DISCOVER_TOP_PRIMARY_CARD_WIDTH_DP.dp)
-            .height(DISCOVER_TOP_CARD_HEIGHT_DP.dp),
+        modifier = modifier.height(DISCOVER_TOP_CARD_HEIGHT_DP.dp),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             // 背景封面底图（关闭单曲封面或未加载时不显示占位图）
@@ -434,6 +443,7 @@ internal fun GuessYouLikeCard(
     queueId: String,
     onPlay: () -> Unit,
     onClick: () -> Unit,
+    modifier: Modifier,
 ) {
     Surface(
         onClick = onClick,
@@ -441,9 +451,7 @@ internal fun GuessYouLikeCard(
         color = Color(0xFF1C1C20),
         shadowElevation = 0.dp,
         border = MeloraAppearance.cardBorder,
-        modifier = Modifier
-            .width(DISCOVER_TOP_PRIMARY_CARD_WIDTH_DP.dp)
-            .height(DISCOVER_TOP_CARD_HEIGHT_DP.dp),
+        modifier = modifier.height(DISCOVER_TOP_CARD_HEIGHT_DP.dp),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             // 背景封面底图（关闭单曲封面或未加载时不显示占位图）

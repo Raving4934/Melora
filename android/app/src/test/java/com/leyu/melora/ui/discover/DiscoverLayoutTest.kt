@@ -1,9 +1,12 @@
 package com.leyu.melora.ui.discover
 
+import androidx.compose.ui.unit.dp
 import java.util.Calendar
 import java.util.GregorianCalendar
 import java.util.TimeZone
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DiscoverLayoutTest {
@@ -12,6 +15,15 @@ class DiscoverLayoutTest {
     fun topCardStripKeepsTheOneOneTwoTwoGeometry() {
         assertEquals(175, DISCOVER_TOP_CARD_HEIGHT_DP)
         assertEquals(83, discoverStackCardHeightDp())
+    }
+
+    @Test
+    fun featuredPlaylistsFillTheWideLandscapePane() {
+        assertTrue(usesWideDiscoverLayout(1040.dp, 1280.dp, 800.dp))
+        assertTrue(usesWideDiscoverLayout(876.dp, 1116.dp, 800.dp))
+        assertFalse(usesWideDiscoverLayout(875.dp, 1115.dp, 800.dp))
+        assertFalse(usesWideDiscoverLayout(1040.dp, 1280.dp, 480.dp))
+        assertFalse(usesWideDiscoverLayout(1040.dp, 1280.dp, 1600.dp))
     }
 
     @Test

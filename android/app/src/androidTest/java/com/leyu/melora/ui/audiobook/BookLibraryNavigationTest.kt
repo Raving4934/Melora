@@ -16,6 +16,8 @@ import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -68,13 +70,27 @@ class BookLibraryNavigationTest {
         OnlineCache.clear("book.library.")
     }
 
-    @Test fun recentCardFillsLeftColumnAndLibraryIsBelowBestsellers() {
+    @Test fun recentCardFillsLeftColumnAndLibraryIsBelowBestsellers() = checkShortcutLayout(390)
+
+    @Test fun wideCatalogAlignsFiveColumnsAcrossThePane() = checkShortcutLayout(1040)
+
+    @Test fun portraitTabletAlignsThreeColumnsAcrossThePane() = checkShortcutLayout(560)
+
+    private fun checkShortcutLayout(widthDp: Int) {
+        val wide = widthDp == 1040
         var libraryOpened = false
         var expectedHeightPx = 0f
         compose.setContent {
-            MeloraTheme {
-                expectedHeightPx = with(LocalDensity.current) { 190.dp.toPx() * fontScale.coerceAtLeast(1f) }
-                BookBento(null, null, {}, {}, { libraryOpened = true }, {})
+            val width = widthDp.dp
+            val window = LocalWindowInfo.current.containerSize
+            val density = Density(if (widthDp == 560) minOf(window.width, window.height) / 800f else window.width / width.value)
+            CompositionLocalProvider(LocalDensity provides density) {
+                MeloraTheme {
+                    expectedHeightPx = with(density) { (if (wide) 144.dp else 190.dp).toPx() }
+                    Box(Modifier.size(width, 240.dp).testTag("book-pane")) {
+                        BookBento(null, null, {}, {}, { libraryOpened = true }, {})
+                    }
+                }
             }
         }
         val recent = compose.awaitStable(compose.onNodeWithText("最近收听"))
@@ -87,8 +103,24 @@ class BookLibraryNavigationTest {
         assertEquals(expectedHeightPx, recent.height, 1f)
         assertEquals(vip.top, reputation.top, 1f)
         assertEquals(vip.bottom, reputation.bottom, 1f)
-        assertEquals(vip.width, reputation.width, 1f)
-        assertEquals(novels.top, best.top, 1f)
+        assertEquals(vip.width, reputation.width, 2f)
+        if (wide) {
+            val columns = listOf(recent, vip, reputation, novels, best)
+            columns.zipWithNext().forEach { (left, right) ->
+                assertTrue(left.right < right.left)
+                assertEquals(left.width, right.width, 2f)
+                assertEquals(left.top, right.top, 1f)
+            }
+            assertEquals(recent.bottom, vip.bottom, 1f)
+        } else {
+            if (widthDp == 560) {
+                assertEquals(recent.width, vip.width, 2f)
+                assertEquals(vip.left - recent.right, reputation.left - vip.right, 2f)
+                assertEquals(compose.onNodeWithTag("book-pane").fetchSemanticsNode().boundsInRoot.right, reputation.right, 2f)
+            }
+            assertEquals(novels.top, best.top, 1f)
+            assertEquals(vip.left, novels.left, 1f)
+        }
         assertEquals(novels.bottom, bounds.bottom, 1f)
         assertEquals(best.height, bounds.height, 1f)
         assertTrue(recent.right <= best.left && recent.top <= best.top)
