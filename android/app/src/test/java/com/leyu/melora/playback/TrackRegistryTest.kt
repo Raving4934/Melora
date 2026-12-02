@@ -81,6 +81,25 @@ class TrackRegistryTest {
     }
 
     @Test
+    fun lateResolutionFromRetiredQueueCannotChangeAReenqueuedTrack() {
+        val track = UiTrack.fromOnline(onlineSong("wy", "original", "Original", null))
+        val uid = track.uid
+        TrackRegistry.register(track)
+        val retired = requireNotNull(TrackRegistry.entry(uid))
+        TrackRegistry.notifyResolved(uid, "320k", "lx:script:old", entry = retired)
+
+        TrackRegistry.forget(setOf(uid))
+        assertNull(TrackRegistry.get(uid))
+        assertNull(TrackRegistry.resolved(uid))
+
+        TrackRegistry.register(track)
+        TrackRegistry.notifyResolved(uid, "flac", "lx:script:new")
+        TrackRegistry.notifyResolved(uid, "128k", "lx:script:late", entry = retired)
+        TrackRegistry.clearResolved(uid, retired)
+        assertEquals("lx:script:new", TrackRegistry.resolved(uid)?.resourceId)
+    }
+
+    @Test
     fun clearingResolutionNotifiesOnceAndKeepsOtherPreloadedSources() {
         val uid = "kw_reload"
         val preloaded = "kw_next"

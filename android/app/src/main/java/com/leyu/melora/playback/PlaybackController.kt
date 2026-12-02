@@ -157,6 +157,7 @@ object PlaybackController {
         val owner: String? = null, val published: List<UiTrack>? = null,
     )
     private var lastSavedQueue: SavedQueueSelection? = null
+    private val pendingNextTracks = mutableMapOf<String, Int>()
     internal val sleepTimer = PlaybackSleepTimer(scope)
     private var collectionSource: CollectionQueueSource? = null
     // 当前队列来源标识（卡片播放按钮据此显示播放/暂停）
@@ -184,7 +185,11 @@ object PlaybackController {
         }
         if (!registryListenersAttached) {
             TrackRegistry.onResolved { scope.launch { runPlaybackMaintenance("发布音源解析结果") { publish() } } }
-            TrackRegistry.onArtwork { _, _ -> scope.launch { runPlaybackMaintenance("发布播放封面") { publish() } } }
+            TrackRegistry.onArtwork { uid, _ -> scope.launch {
+                if (_state.value.queue.any { it.uid == uid }) {
+                    runPlaybackMaintenance("发布播放封面") { publish(refreshOrder = false) }
+                }
+            } }
             registryListenersAttached = true
         }
         val token = SessionToken(application, ComponentName(application, PlaybackService::class.java))
@@ -385,7 +390,7 @@ object PlaybackController {
         }
     }
 
-    internal fun onPlaybackTimelineChanged(player: Player, timeline: Timeline) {
+    internal fun onPlaybackTimelineChanged(player: Player, timeline: Timeline): Boolean {
         val presentation = presentationTimeline?.takeIf { it.owner.get() === player }
             ?: PresentationTimeline(player).also { presentationTimeline = it }
         val change = presentation.writing
@@ -395,7 +400,9 @@ object PlaybackController {
             window != null && window.mediaItem === update.item &&
                 update.previous.isSameItem(PlaybackWindow(window.uid, update.item))
         }
-        if (presentation.written == null) presentation.queueIdentity = Any()
+        val queueChanged = presentation.written == null
+        if (queueChanged) presentation.queueIdentity = Any()
+        return queueChanged
     }
 
     internal fun clearPresentationMetadata(player: Player) {
@@ -757,7 +764,11 @@ object PlaybackController {
     private fun buildItem(track: UiTrack): MediaItem {
         if (track.source == LocalSong.SOURCE) {
             LocalMediaStore.matchTrack(track)?.let { local ->
-                TrackRegistry.register(track.copy(raw = JSONObject(track.raw?.toString() ?: "{}").put("localUri", local.uri).put("localFolder", local.folder)))
+                val raw = track.raw
+                if (raw?.optString("localUri") != local.uri || raw.optString("localFolder") != local.folder) {
+                    TrackRegistry.register(track.copy(raw = JSONObject(raw?.toString() ?: "{}")
+                        .put("localUri", local.uri).put("localFolder", local.folder)))
+                }
             }
         }
         val metadata = MediaMetadata.Builder()
@@ -1195,12 +1206,19 @@ object PlaybackController {
             return
         }
         if (TrackRegistry.get(track.uid) == null) TrackRegistry.register(track)
-        val result = player.sendCustomCommand(
-            PlaybackSessionCallback.QueueNext,
-            Bundle().apply { putString(PlaybackSessionCallback.TRACK_UID, track.uid) },
-        )
+        pendingNextTracks[track.uid] = (pendingNextTracks[track.uid] ?: 0) + 1
+        val result = try {
+            player.sendCustomCommand(
+                PlaybackSessionCallback.QueueNext,
+                Bundle().apply { putString(PlaybackSessionCallback.TRACK_UID, track.uid) },
+            )
+        } catch (failure: Exception) {
+            finishQueueNext(track.uid)
+            throw failure
+        }
         result.addListener({
             scope.launch {
+                finishQueueNext(track.uid)
                 if (controller !== player) return@launch
                 val response = runCatching { result.get() }.getOrNull()
                 _state.value = _state.value.copy(message =
@@ -1211,6 +1229,20 @@ object PlaybackController {
                 publish()
             }
         }, MoreExecutors.directExecutor())
+    }
+
+    private fun finishQueueNext(uid: String) {
+        val pending = pendingNextTracks[uid] ?: return
+        if (pending <= 1) pendingNextTracks.remove(uid) else pendingNextTracks[uid] = pending - 1
+    }
+
+    /** 服务退役的条目仍可能存在于控制器刚提交的新队列中。 */
+    internal fun forgetRetiredTracks(uids: Set<String>) {
+        if (uids.isEmpty()) return
+        val protected = controller?.let { player ->
+            (0 until player.mediaItemCount).mapTo(hashSetOf()) { player.getMediaItemAt(it).mediaId }
+        }.orEmpty()
+        TrackRegistry.forget(uids.filterNot { it in protected || pendingNextTracks.containsKey(it) })
     }
 
     /** 只由本应用的会话命令调用；原始队列与随机后继必须在同一个实际播放器上同步修改。 */
@@ -1763,6 +1795,7 @@ internal fun savedQueuePosition(queue: Map<String, *>, checkpoint: Map<String, *
         else -> null
     }?.takeIf { it >= 0L }
 }
+
 
 internal inline fun runPlaybackMaintenance(operation: String, action: () -> Unit) {
     try {

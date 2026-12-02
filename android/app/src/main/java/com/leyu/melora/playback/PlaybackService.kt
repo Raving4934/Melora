@@ -50,6 +50,7 @@ class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var playbackProgress: PlaybackProgress? = null
     private var audioOutputMonitor: AudioOutputMonitor? = null
+    private var registeredQueue = emptySet<String>()
     private lateinit var bluetoothOutput: StateFlow<Boolean>
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val notificationId = notificationIds.incrementAndGet()
@@ -140,11 +141,20 @@ class PlaybackService : MediaSessionService() {
             .build()
 
         player.addListener(object : Player.Listener {
+            private var playlistChanged = false
+
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
-                PlaybackController.onPlaybackTimelineChanged(player, timeline)
+                val queueChanged = PlaybackController.onPlaybackTimelineChanged(player, timeline)
+                if (queueChanged && reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) playlistChanged = true
             }
 
             override fun onEvents(player: Player, events: Player.Events) {
+                if (playlistChanged) {
+                    playlistChanged = false
+                    val current = (0 until player.mediaItemCount).mapTo(hashSetOf()) { player.getMediaItemAt(it).mediaId }
+                    PlaybackController.forgetRetiredTracks(registeredQueue - current)
+                    registeredQueue = current
+                }
                 if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_MEDIA_METADATA_CHANGED)) refreshCustomLayout()
                 if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) refreshNotificationMetadata()
             }
@@ -274,6 +284,8 @@ class PlaybackService : MediaSessionService() {
             player.release()
         }
         mediaSession = null
+        PlaybackController.forgetRetiredTracks(registeredQueue)
+        registeredQueue = emptySet()
     }
 
     companion object {
