@@ -55,7 +55,8 @@ internal fun BookLibraryPage(
     var error by remember(selectedCategory) { mutableStateOf<String?>(null) }
     var loading by remember(selectedCategory) { mutableStateOf(true) }
     var retry by remember { mutableIntStateOf(0) }
-    var showFilters by remember { mutableStateOf(false) }
+    // 打开时固定本次可选项，后台排序到达后在下次打开时展示。
+    var filterOptions by remember { mutableStateOf<LibraryMetadata?>(null) }
 
     LaunchedEffect(selectedCategory, retry) {
         error = null
@@ -96,8 +97,8 @@ internal fun BookLibraryPage(
     val header: @Composable (LazyListState?) -> Unit = { listState ->
         BookLibraryHeader(
             category = current?.category?.name ?: "分类", enabled = current != null,
-            expanded = showFilters, listState = listState,
-            onBack = onBack, onFilters = { showFilters = true },
+            expanded = filterOptions != null, listState = listState,
+            onBack = onBack, onFilters = { filterOptions = current },
         )
     }
     if (current != null && sort != null) {
@@ -118,13 +119,14 @@ internal fun BookLibraryPage(
             }
         }
     }
-    if (showFilters && current != null) {
+    filterOptions?.let { options ->
         BookOptionsSheet(
-            title = "分类与排序", options = current.categories, selectedId = current.category.id,
-            onSelect = { showFilters = false; selectedCategory = it },
-            onDismiss = { showFilters = false },
-            sorts = current.sorts, selectedSortId = sort?.id.orEmpty(),
-            onSelectSort = { showFilters = false; selectedSort = it },
+            title = if (options.sorts.isEmpty()) "小说分类" else "分类与排序",
+            options = options.categories, selectedId = options.category.id,
+            onSelect = { filterOptions = null; selectedCategory = it },
+            onDismiss = { filterOptions = null },
+            sorts = options.sorts, selectedSortId = sort?.id.orEmpty(),
+            onSelectSort = { filterOptions = null; selectedSort = it },
         )
     }
 }

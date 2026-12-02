@@ -2,6 +2,11 @@ package com.leyu.melora.ui.audiobook
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
@@ -101,6 +106,43 @@ class BookLibraryNavigationTest {
         }
         assertSnapshot("0", "pubDate", 2)
         assertSnapshot("42", "pubDate", 1)
+    }
+
+    @Test fun lastCategoryRemainsReachableInShortSheetWithLargeText() {
+        var selected = ""
+        val options = (1..24).map { KwBookApi.BookTag("$it", "分类 $it") }
+        compose.setContent {
+            val density = LocalWindowInfo.current.containerSize.height / 220f
+            CompositionLocalProvider(LocalDensity provides Density(density, 1.4f)) {
+                MeloraTheme {
+                    BookOptionsSheet("分类与排序", options, "", { selected = it }, {}, sorts, "tsScore")
+                }
+            }
+        }
+        val last = compose.onNodeWithText("分类 24")
+        last.performScrollTo()
+        compose.awaitStable(last)
+        last.performClick()
+        compose.waitUntil(5_000) { selected == "24" }
+    }
+
+    @Test fun loadingSortsKeepsOpenCategoryChoicesStableUntilReopened() {
+        val pendingSorts = CompletableDeferred<List<KwBookApi.BookTag>>()
+        show(loadSorts = { pendingSorts.await() })
+        val button = compose.onNodeWithContentDescription("选择听书分类和排序")
+        compose.waitUntil(5_000) { sortCalls.contains("0") }
+        button.performClick()
+        val choice = compose.onNode(hasText("都市传说") and hasAnyAncestor(isDialog()))
+        val bounds = compose.awaitStable(choice)
+
+        pendingSorts.complete(sorts)
+        compose.waitUntil(5_000) { bookCalls.contains(BookRequest("0", "tsScore", 1)) }
+        compose.onNodeWithText("最新上架").assertDoesNotExist()
+        assertEquals(bounds, compose.awaitStable(choice))
+        choice.performClick()
+        awaitBook("42", "tsScore")
+        choose("最新上架")
+        awaitBook("42", "pubDate")
     }
 
     @Test fun lateCategoryMetadataAndBookPageCannotReplaceTheNewCategoryOrRefillCancelledCaches() {
