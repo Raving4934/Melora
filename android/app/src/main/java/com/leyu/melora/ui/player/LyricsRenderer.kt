@@ -286,8 +286,12 @@ internal fun DrawScope.drawTimedWords(
     fun flush() {
         val span = pending ?: return
         val rect = span.bounds
-        translate(top = pendingY) {
-            clipRect(left, rect.top, right, rect.bottom) { drawText(text, color = pendingColor) }
+        if (lifted) {
+            translate(top = pendingY) {
+                clipRect(left, rect.top, right, rect.bottom) { drawText(text, color = pendingColor) }
+            }
+        } else {
+            drawGradient(Rect(left, rect.top, right, rect.bottom), span.rtl, right - left)
         }
         pending = null
     }
