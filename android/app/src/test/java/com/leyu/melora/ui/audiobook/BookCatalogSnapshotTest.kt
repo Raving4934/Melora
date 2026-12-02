@@ -34,7 +34,6 @@ class BookCatalogSnapshotTest {
         assertEquals(3, restored.page + 1)
         assertTrue(restored.hasMore)
         assertEquals(101, restored.total)
-        assertEquals("已加载 3 / 101 部", restored.countText)
     }
 
     @Test fun refreshReplacesTheOldPagesWithoutMutatingTheDisplayedSnapshot() {
@@ -78,7 +77,6 @@ class BookCatalogSnapshotTest {
     @Test fun anUnknownTotalIsNotInferredFromTheNumberOfLoadedAuthorWorks() {
         val snapshot = BookCatalogSnapshot().withPage(page("book-a", "book-b"), 1)
         assertNull(snapshot.total)
-        assertEquals("已加载 2 部", snapshot.countText)
         assertTrue(snapshot.hasMore)
     }
 
@@ -128,7 +126,6 @@ class BookCatalogSnapshotTest {
         assertTrue(refreshed.items.isEmpty())
         assertFalse(refreshed.hasMore)
         assertEquals(0, refreshed.total)
-        assertEquals("已加载 0 / 0 部", refreshed.countText)
         assertSame(refreshed, OnlineCache.peek<BookCatalogSnapshot>(key))
     }
 }

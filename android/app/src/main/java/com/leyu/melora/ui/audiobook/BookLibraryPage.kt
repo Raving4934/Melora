@@ -109,11 +109,7 @@ internal fun BookLibraryPage(
             pullEnabled = pullEnabled,
             emptyMessage = "这个分类暂无作品",
             padding = PaddingValues(16.dp, 8.dp, 16.dp, 24.dp),
-        ) { snapshot ->
-            if (snapshot.page > 0) item("library-count") {
-                Text(snapshot.countText, fontSize = 11.sp, color = TextSub)
-            }
-        }
+        )
     } else {
         ChromeScaffold(expectedTopBarHeight = 112.dp, topBar = { header(null) }) {
             Box(Modifier.fillMaxSize().padding(chromeContentPadding(PaddingValues(16.dp))), contentAlignment = Alignment.Center) {

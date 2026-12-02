@@ -59,9 +59,7 @@ class BookCatalogPagingTest {
                         onOpen = {},
                         primaryHeader = { Text("测试榜单") },
                         pullEnabled = true,
-                    ) { snapshot ->
-                        item("count") { Text(snapshot.countText) }
-                    }
+                    )
                 }
             }
         }
@@ -97,7 +95,7 @@ class BookCatalogPagingTest {
         compose.waitUntil(5_000) { OnlineCache.peek<BookCatalogSnapshot>(key)?.total == 2 }
         compose.awaitStable(compose.onNodeWithText("测试作品 2"))
         compose.onNodeWithText("测试作品 1").assertDoesNotExist()
-        compose.onNodeWithText("已加载 2 / 2 部").assertIsDisplayed()
+        compose.onNodeWithText("测试作品 3").assertIsDisplayed()
         compose.runOnIdle { assertEquals(listOf(1), calls.toList()) }
     }
 

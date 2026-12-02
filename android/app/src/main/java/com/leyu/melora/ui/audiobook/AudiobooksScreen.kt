@@ -19,7 +19,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.StarOutline
@@ -211,25 +210,11 @@ fun AudiobooksScreen(
                             else detail = BookDetail.Album(recentPlaylist)
                         },
                         onRecentPlay = { recentChapter?.let { PlaybackController.playTrack(context, UiTrack.fromOnline(it)) } },
+                        onLibrary = { browsePage = BookBrowse.Library },
                         onRank = { id -> browsePage = BookBrowse.Rank(ranks.firstOrNull { it.id == id } ?: DefaultRanks.first { it.id == id }) },
                     )
                 }
-                item("library-entry") {
-                    Surface(
-                        onClick = { browsePage = BookBrowse.Library }, shape = RoundedCornerShape(16.dp),
-                        color = MeloraAppearance.card, border = MeloraAppearance.cardBorder,
-                    ) {
-                        Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Outlined.AutoStories, null, tint = BrandBlue, modifier = Modifier.size(24.dp))
-                            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                                Text("分类书库", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = TextMain)
-                                Text("按题材发现更多作品", fontSize = 11.sp, color = TextSub)
-                            }
-                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = TextSub)
-                        }
-                    }
-                }
-                item("hot-title") { SectionTitle(snapshot) }
+                item("hot-title") { SectionTitle(snapshot.items.size) }
             }
         }
     }
@@ -248,9 +233,6 @@ internal data class BookCatalogSnapshot(
         hasMore = result.hasMore,
         total = result.total,
     )
-
-    val countText: String
-        get() = total?.let { "已加载 ${items.size} / $it 部" } ?: "已加载 ${items.size} 部"
 }
 
 private enum class BookLoad { Idle, Initial, Refresh, More }
@@ -368,10 +350,10 @@ internal fun BookAuthorPage(author: String, onBack: () -> Unit, standalone: Bool
 }
 
 @Composable
-private fun SectionTitle(snapshot: BookCatalogSnapshot) {
+private fun SectionTitle(count: Int) {
     Row(Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 12.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         Text("热播榜", fontSize = 19.sp, fontWeight = FontWeight.Medium, color = TextMain)
-        if (snapshot.page > 0) Text(snapshot.countText, fontSize = 11.sp, color = TextSub)
+        if (count > 0) Text("$count 部", fontSize = 11.sp, color = TextSub)
     }
 }
 
@@ -420,11 +402,7 @@ private fun RankPage(tab: KwBookApi.BookRankTab, onBack: () -> Unit, onOpen: (On
                 }
             }
         },
-    ) { snapshot ->
-        if (snapshot.page > 0) item("rank-count") {
-            Text(snapshot.countText, fontSize = 11.sp, color = TextSub, modifier = Modifier.padding(bottom = 4.dp))
-        }
-    }
+    )
     if (showCategories && hasCategories) {
         BookOptionsSheet("${tab.name}分类", tab.tags, tag.id,
             onSelect = { showCategories = false; selectedTag = it }, onDismiss = { showCategories = false })
@@ -472,17 +450,37 @@ internal fun bookShortcutCardWidth(availableWidthDp: Float, recentWidthDp: Float
 @Composable
 private fun BookBento(
     recent: OnlinePlaylist?, chapter: OnlineSong?, ranks: List<KwBookApi.BookRankTab>,
-    onRecent: () -> Unit, onRecentPlay: () -> Unit, onRank: (String) -> Unit,
+    onRecent: () -> Unit, onRecentPlay: () -> Unit, onLibrary: () -> Unit, onRank: (String) -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val recentWidth = minOf(138.dp, maxWidth)
         val spacing = 10.dp
+        val density = LocalDensity.current
         val window = LocalWindowInfo.current.containerSize
-        val shortestSide = with(LocalDensity.current) { minOf(window.width, window.height).toDp() }
+        val shortestSide = with(density) { minOf(window.width, window.height).toDp() }
         val shortcutWidth = bookShortcutCardWidth(maxWidth.value, recentWidth.value, shortestSide.value).dp
         val shortcutGroupWidth = shortcutWidth * 2 + spacing
-        Row(Modifier.fillMaxWidth().height(190.dp), horizontalArrangement = Arrangement.spacedBy(spacing)) {
-            RecentCard(recent, chapter, onRecent, onRecentPlay, Modifier.width(recentWidth))
+        // 默认按 144 + 10 + 48dp 分配左列，大字体时同步增高，避免标题与徽标重叠。
+        val height = 202.dp * maxOf(1f, density.fontScale)
+        Row(Modifier.fillMaxWidth().height(height), horizontalArrangement = Arrangement.spacedBy(spacing)) {
+            Column(Modifier.width(recentWidth).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(spacing)) {
+                RecentCard(recent, chapter, onRecent, onRecentPlay, Modifier.fillMaxWidth().weight(3f))
+                Surface(
+                    onClick = onLibrary, shape = RoundedCornerShape(16.dp),
+                    color = MeloraAppearance.card, border = MeloraAppearance.cardBorder,
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                ) {
+                    Row(
+                        Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Outlined.AutoStories, null, tint = BrandBlue, modifier = Modifier.size(20.dp))
+                        Text("分类书库", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = TextMain,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
             Column(Modifier.width(shortcutGroupWidth).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(spacing)) {
                 Shortcuts.chunked(2).forEach { shortcuts ->
                     Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(spacing)) {
