@@ -38,6 +38,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -445,8 +447,8 @@ internal fun PlaylistSheetHeader(
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(title, fontSize = 17.sp, fontWeight = FontWeight.Medium, color = palette.textMain,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text(title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = palette.textMain,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).semantics { heading() })
                 if (onImportClick != null) {
                     Spacer(Modifier.width(8.dp))
                     Row(
@@ -477,6 +479,8 @@ internal fun PlaylistSheetActions(
     secondaryText: String = "取消",
     submitTag: String = "playlist-import-submit",
     secondaryTag: String = "playlist-import-cancel",
+    secondaryWeight: Float = 1f,
+    primaryWeight: Float = 1.6f,
 ) {
     MeloraSheetActionBar(
         secondaryText = secondaryText,
@@ -487,8 +491,8 @@ internal fun PlaylistSheetActions(
         secondaryEnabled = secondaryEnabled,
         primaryEnabled = confirmEnabled && !busy,
         primaryWorking = false,
-        secondaryWeight = 1f,
-        primaryWeight = 1.6f,
+        secondaryWeight = secondaryWeight,
+        primaryWeight = primaryWeight,
         minHeight = 48.dp,
         secondaryModifier = Modifier.testTag(secondaryTag),
         primaryModifier = Modifier.testTag(submitTag),
