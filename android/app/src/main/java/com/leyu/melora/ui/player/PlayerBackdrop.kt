@@ -394,7 +394,7 @@ private object PlayerBackdropCache {
         synchronized(lock) {
             entries[key] = entry
             while (entries.size > BackdropCacheCapacity) {
-                entries.entries.iterator().apply { next(); remove() }
+                entries.remove(entries.keys.first())
             }
         }
     }

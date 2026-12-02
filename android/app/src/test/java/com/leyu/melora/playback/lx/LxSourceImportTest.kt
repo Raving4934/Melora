@@ -257,7 +257,7 @@ class LxSourceImportTest {
         val unsafe = JSONObject(bundle).apply {
             getJSONArray("scripts").getJSONObject(1).put("originUrl", "https://user:password@example.test/source.js")
         }
-        assertThrows(IllegalArgumentException::class.java) { parse(unsafe.toString()) }
+        assertThrows(IllegalArgumentException::class.java) { val _ = parse(unsafe.toString()) }
     }
 
     @Test

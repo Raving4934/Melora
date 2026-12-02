@@ -1356,7 +1356,7 @@ class PlaybackQueueAppendInstrumentedTest {
         main { PlaybackController.addToQueue(testContext, listOf(track("c"))) }
         await { player.mediaItemCount == 3 }
         val lyricJob = Job()
-        val lyricState = field("_lyric").get(PlaybackController) as MutableStateFlow<PlayerLyric?>
+        val lyricState = mutableLyricState()
         main {
             field("lyricJob").set(PlaybackController, lyricJob)
             lyricState.value = PlayerLyric("a", "a", "artist", listOf(LyricLine(0, "old")), "test")
@@ -1375,7 +1375,7 @@ class PlaybackQueueAppendInstrumentedTest {
 
     @Test fun removingLastQueueItemCancelsCurrentLyricLoadThroughPublish() = withPlayer(listen = true) { _, _ ->
         val lyricJob = Job()
-        val lyricState = field("_lyric").get(PlaybackController) as MutableStateFlow<PlayerLyric?>
+        val lyricState = mutableLyricState()
         main {
             field("lyricJob").set(PlaybackController, lyricJob)
             lyricState.value = PlayerLyric("a", "a", "artist", listOf(LyricLine(0, "old")), "test")
@@ -1809,8 +1809,7 @@ class PlaybackQueueAppendInstrumentedTest {
         @Suppress("UNCHECKED_CAST")
         val state = field("_state").get(PlaybackController) as MutableStateFlow<PlayerUiState>
         val previousState = state.value
-        @Suppress("UNCHECKED_CAST")
-        val lyricState = field("_lyric").get(PlaybackController) as MutableStateFlow<PlayerLyric?>
+        val lyricState = mutableLyricState()
         val previousLyric = lyricState.value
         val previousController = previous["controller"] as? MediaController
         val savedPreferences = prefs.all
@@ -1875,6 +1874,12 @@ class PlaybackQueueAppendInstrumentedTest {
     }
 
     private fun field(name: String) = PlaybackController.javaClass.getDeclaredField(name).apply { isAccessible = true }
+
+    // 队列测试需写入私有歌词状态，泛型参数由 PlaybackController._lyric 的声明保证。
+    @Suppress("UNCHECKED_CAST")
+    private fun mutableLyricState(): MutableStateFlow<PlayerLyric?> =
+        field("_lyric").get(PlaybackController) as MutableStateFlow<PlayerLyric?>
+
     private fun uids(player: Player) = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }
     private fun describePlayback(player: Player): String =
         "count=${player.mediaItemCount}, index=${player.currentMediaItemIndex}, uid=${player.currentMediaItem?.mediaId}, " +

@@ -446,12 +446,14 @@ class MainActivity : ComponentActivity() {
 
     // 高刷新率：向系统申请本窗口使用设备支持的最高刷新率，滚动更顺滑（系统仍会自动降帧省电）
     private fun requestHighRefreshRate() {
-        runCatching {
+        try {
             @Suppress("DEPRECATION")
             val display = windowManager.defaultDisplay ?: return
             val maxRate = display.supportedModes.maxOfOrNull { it.refreshRate } ?: return
             if (maxRate <= 60.5f) return
             window.attributes = window.attributes.apply { preferredRefreshRate = maxRate }
+        } catch (error: RuntimeException) {
+            Log.w("MeloraDisplay", "无法设置首选刷新率", error)
         }
     }
 }

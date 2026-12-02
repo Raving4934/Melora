@@ -178,7 +178,7 @@ object PlaybackController {
             val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
                 override fun onChange(selfChange: Boolean) { checkLocalQueue(application) }
             }
-            runCatching {
+            val _ = runCatching {
                 application.contentResolver.registerContentObserver(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true, observer)
                 localQueueObserver = observer
             }

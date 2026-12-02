@@ -94,7 +94,7 @@ class BasicSettingsInstrumentedTest {
                 compose.onNode(selectedRow).assertIsDisplayed()
                 val layouts = mutableListOf<TextLayoutResult>()
                 compose.onNode(hasText(label), useUnmergedTree = true)
-                    .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+                    .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
                 val layout = layouts.single()
                 val lastLine = layout.lineCount - 1
                 // 语义回调按最大可用宽度重建段落，短文本控件仍按自然宽度测量。

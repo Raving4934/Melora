@@ -38,11 +38,11 @@ class ApkInstallInstrumentedTest {
         ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
             server.soTimeout = 5_000
             val serving = thread(isDaemon = true, name = "apk-cancel-fixture") {
-                runCatching {
+                val _ = runCatching {
                     server.accept().use { socket ->
                         socket.soTimeout = 5_000
                         val reader = socket.getInputStream().bufferedReader()
-                        while (!reader.readLine().isNullOrEmpty()) Unit
+                        while (!reader.readLine().isNullOrEmpty()) { /* Drain request headers. */ }
                         socket.getOutputStream().apply {
                             write("HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\nConnection: close\r\n\r\n".toByteArray())
                             write(ByteArray(128))

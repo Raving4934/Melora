@@ -296,7 +296,7 @@ class SearchInputInstrumentedTest {
             platformOption(platform).performScrollTo().assertIsDisplayed()
             val layouts = mutableListOf<TextLayoutResult>()
             compose.onNode(hasAnyAncestor(isPopup()) and hasText(label), useUnmergedTree = true)
-                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
             val layout = layouts.single()
             assertFalse(label, layout.hasVisualOverflow)
             assertEquals(label.length, layout.getLineEnd(layout.lineCount - 1))

@@ -55,7 +55,7 @@ class KwBookApiLibraryTest {
         for (body in listOf(null, JSONObject("""{"code":500}"""), JSONObject("""{"code":200}"""),
             response(JSONObject()), response(JSONArray()))) {
             for (parse in listOf(KwBookApi::libraryCategoriesFromResponse, KwBookApi::librarySortsFromResponse)) {
-                assertThrows(IllegalStateException::class.java) { parse(body) }
+                assertThrows(IllegalStateException::class.java) { val _ = parse(body) }
             }
         }
     }

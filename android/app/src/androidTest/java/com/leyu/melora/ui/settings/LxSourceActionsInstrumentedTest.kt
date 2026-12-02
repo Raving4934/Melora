@@ -394,7 +394,7 @@ class LxSourceActionsInstrumentedTest {
         val status = compose.onNodeWithText(label, substring = true, useUnmergedTree = true)
         compose.awaitStable(status)
         val layouts = mutableListOf<TextLayoutResult>()
-        status.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        status.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
         return layouts.single().layoutInput.style.color
     }
 

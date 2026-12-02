@@ -317,7 +317,7 @@ class LeaderboardSwitchRaceInstrumentedTest {
 
         override fun close() {
             releaseGate.countDown()
-            runCatching { server.close() }
+            val _ = runCatching { server.close() }
             worker.join(1_000)
         }
     }

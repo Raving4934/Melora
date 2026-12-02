@@ -212,7 +212,7 @@ object UserLibrary {
             return primary
         }
         if (file.isFile) {
-            runCatching { file.copyTo(File(file.parentFile, "${file.name}.corrupt-${System.currentTimeMillis()}")) }
+            val _ = runCatching { file.copyTo(File(file.parentFile, "${file.name}.corrupt-${System.currentTimeMillis()}")) }
         }
         // 主文件丢失也可能留下完整备份；读取恢复不要求当前磁盘可写。
         return runCatching { JSONObject(File(file.parentFile, "${file.name}.bak").readText()) }.getOrDefault(JSONObject())

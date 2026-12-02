@@ -279,7 +279,7 @@ internal fun PlaylistUpdateContent(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     Box(
-                                        modifier = iconWellModifier(palette, palette.iconWell(palette.tintBlue)),
+                                        modifier = Modifier.playlistIconWell(palette, palette.iconWell(palette.tintBlue)),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         MeloraWaitingIndicator(Modifier.size(16.dp), color = palette.brand, strokeWidth = 2.dp)
@@ -595,9 +595,9 @@ internal fun PlaylistUpdateContent(
     }
 }
 
-private fun iconWellModifier(palette: MeloraThemePalette, bg: Color): Modifier {
+private fun Modifier.playlistIconWell(palette: MeloraThemePalette, bg: Color): Modifier {
     val shape = RoundedCornerShape(9.dp)
-    val base = Modifier.size(28.dp).clip(shape).background(bg)
+    val base = size(28.dp).clip(shape).background(bg)
     return if (palette.isEInk) base.border(0.9.dp, Color.Black, shape) else base
 }
 
@@ -614,7 +614,7 @@ private fun StatusHeading(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Box(
-            modifier = iconWellModifier(palette, iconBg),
+            modifier = Modifier.playlistIconWell(palette, iconBg),
             contentAlignment = Alignment.Center,
         ) {
             Icon(icon, null, tint = iconTint, modifier = Modifier.size(16.dp))

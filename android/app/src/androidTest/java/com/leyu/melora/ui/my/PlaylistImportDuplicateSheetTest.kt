@@ -306,7 +306,7 @@ class PlaylistImportDuplicateSheetTest {
     private fun assertActionTextFits(text: String) {
         val layouts = mutableListOf<TextLayoutResult>()
         compose.onNodeWithText(text, useUnmergedTree = true).assertIsDisplayed()
-            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
         val layout = layouts.single()
         val lastLine = layout.lineCount - 1
         assertFalse("按钮文案被省略：$text", layout.isLineEllipsized(lastLine))

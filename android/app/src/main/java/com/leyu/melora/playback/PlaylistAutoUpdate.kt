@@ -108,7 +108,9 @@ internal suspend fun updateImportedPlaylists(
             val current = currentPlaylist(id) ?: continue
             if (current.importSource != source) continue
             val preview = previewPlaylistSync(current, result)
-            if (preview.hasChanges) commit(preview)
+            if (preview.hasChanges) {
+                val _ = commit(preview)
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {

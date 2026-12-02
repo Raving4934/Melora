@@ -204,7 +204,9 @@ class DesktopLyricService : Service() {
         val changed = oldWidth != layoutParams.width || oldHeight != layoutParams.height || oldFlags != layoutParams.flags ||
             layoutParams.x != x || layoutParams.y != y
         layoutParams.x = x; layoutParams.y = y
-        if (changed && view.isAttachedToWindow) runCatching { windowManager.updateViewLayout(view, layoutParams) }
+        if (changed && view.isAttachedToWindow) {
+            val _ = runCatching { windowManager.updateViewLayout(view, layoutParams) }
+        }
         positionPanel()
     }
 
@@ -221,7 +223,7 @@ class DesktopLyricService : Service() {
         val (x, y) = geometry().panelOffset(layoutParams.x, layoutParams.y, panelParams.width, panelParams.height,
             (8 * resources.displayMetrics.density).roundToInt())
         panelParams.x = x; panelParams.y = y
-        runCatching { windowManager.updateViewLayout(panel, panelParams) }
+        val _ = runCatching { windowManager.updateViewLayout(panel, panelParams) }
     }
 
     private fun measurePanel() {
@@ -266,7 +268,7 @@ class DesktopLyricService : Service() {
                     if (dragging) {
                         val (x, y) = geometry().clamp(startX + dx.roundToInt(), startY + dy.roundToInt())
                         layoutParams.x = x; layoutParams.y = y
-                        runCatching { windowManager.updateViewLayout(view, layoutParams) }
+                        val _ = runCatching { windowManager.updateViewLayout(view, layoutParams) }
                         positionPanel()
                     }
                     true
@@ -415,7 +417,7 @@ class DesktopLyricService : Service() {
         lyricView?.removeCallbacks(hidePanelRunnable)
         panel.animate().cancel()
         if (!visible) {
-            runCatching { windowManager.removeViewImmediate(panel) }
+            val _ = runCatching { windowManager.removeViewImmediate(panel) }
             panel.visibility = View.GONE
             return
         }
@@ -547,8 +549,12 @@ class DesktopLyricService : Service() {
         lineTickPosted = false
         dragEnabled = null
         panelView?.animate()?.cancel()
-        panelView?.takeIf { it.isAttachedToWindow }?.let { runCatching { windowManager.removeViewImmediate(it) } }
-        lyricView?.takeIf { it.isAttachedToWindow }?.let { runCatching { windowManager.removeViewImmediate(it) } }
+        panelView?.takeIf { it.isAttachedToWindow }?.let {
+            val _ = runCatching { windowManager.removeViewImmediate(it) }
+        }
+        lyricView?.takeIf { it.isAttachedToWindow }?.let {
+            val _ = runCatching { windowManager.removeViewImmediate(it) }
+        }
         panelView = null
         playPauseButton = null
         lockButton = null

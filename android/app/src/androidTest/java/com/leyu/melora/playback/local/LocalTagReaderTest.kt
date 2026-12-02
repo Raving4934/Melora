@@ -31,6 +31,7 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
+import java.util.UUID
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertArrayEquals
@@ -53,7 +54,7 @@ class LocalTagReaderTest {
     @Before
     fun setUp() {
         val target = InstrumentationRegistry.getInstrumentation().targetContext
-        val suffix = "${System.currentTimeMillis()}-${Thread.currentThread().id}"
+        val suffix = UUID.randomUUID().toString()
         cacheRoot = File(target.cacheDir, "local-tag-reader-test-$suffix")
         filesRoot = File(target.filesDir, "local-tag-reader-test-$suffix")
         cacheRoot.mkdirs()
@@ -65,7 +66,7 @@ class LocalTagReaderTest {
 
     @After
     fun tearDown() {
-        runCatching { LocalTagReader.clearCoverCache(context) }
+        val _ = runCatching { LocalTagReader.clearCoverCache(context) }
         resetIndex()
         cacheRoot.deleteRecursively()
         filesRoot.deleteRecursively()

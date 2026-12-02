@@ -795,8 +795,8 @@ class ScriptRuntimeContractTest {
     private suspend fun closeInjectedSlots(slots: List<Any>) {
         slots.forEach { slot ->
             (field(slot, "worker").get(slot) as? Job)?.cancelAndJoin()
-            (field(slot, "high").get(slot) as Channel<Any?>).cancel()
-            (field(slot, "low").get(slot) as Channel<Any?>).cancel()
+            (field(slot, "high").get(slot) as Channel<*>).cancel()
+            (field(slot, "low").get(slot) as Channel<*>).cancel()
             (field(slot, "engine").get(slot) as? LxScriptEngine)?.close()
             (field(slot, "dispatcher").get(slot) as Closeable).close()
         }
@@ -837,7 +837,7 @@ class ScriptRuntimeContractTest {
                     client = socket
                     socket.soTimeout = 3_000
                     val reader = socket.getInputStream().bufferedReader(StandardCharsets.US_ASCII)
-                    while (!reader.readLine().isNullOrEmpty()) Unit
+                    while (!reader.readLine().isNullOrEmpty()) { /* Drain request headers. */ }
                     requestReceived.countDown()
                     if (holdResponseUntilReleased) responseGate.await()
                     else Thread.sleep(responseDelayMs)
@@ -862,8 +862,8 @@ class ScriptRuntimeContractTest {
         fun responseWasWritten(): Boolean = responseWritten
 
         override fun close() {
-            runCatching { server.close() }
-            runCatching { client?.close() }
+            val _ = runCatching { server.close() }
+            val _ = runCatching { client?.close() }
             responseGate.countDown()
             worker.interrupt()
             worker.join(1_000)

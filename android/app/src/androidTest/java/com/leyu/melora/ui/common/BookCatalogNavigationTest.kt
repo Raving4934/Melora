@@ -330,7 +330,7 @@ class BookCatalogNavigationTest {
                 compose.runOnIdle { width.value = pane.dp; scale.value = font }
                 compose.awaitStable(picker)
                 val layouts = mutableListOf<TextLayoutResult>()
-                label.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+                label.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
                 val layout = layouts.single()
                 val scenario = "${pane}dp，字号 $font"
                 assertEquals(scenario, 1, layout.lineCount)

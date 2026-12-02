@@ -80,7 +80,7 @@ internal object WebDavConfigStore {
             val oldFile = legacyFile(context)
             val text = oldFile.readEncrypted() ?: return@synchronized null
             val config = decode(text)
-            runCatching {
+            val _ = runCatching {
                 prefs.saveConnection(text, prefs.getString(SCOPE, null)?.takeIf { it == config.scopeKey })
                 oldFile.delete()
             }
@@ -122,7 +122,7 @@ internal object WebDavConfigStore {
         } catch (error: Exception) {
             throw IllegalStateException("无法在本机保存 WebDAV 配置", error)
         }
-        runCatching { legacyFile(context).delete() }
+        val _ = runCatching { legacyFile(context).delete() }
         validated
     }
 
@@ -148,7 +148,9 @@ internal object WebDavConfigStore {
         val saved = runCatching { readDeviceId(backup) }.getOrNull()
         val id = current ?: saved ?: confirmedDeviceId(directory) ?: UUID.randomUUID().toString()
         if (current != id) writeTextAtomically(file, id)
-        if (saved != id) runCatching { writeTextAtomically(backup, id) }
+        if (saved != id) {
+            val _ = runCatching { writeTextAtomically(backup, id) }
+        }
         id
     }
 

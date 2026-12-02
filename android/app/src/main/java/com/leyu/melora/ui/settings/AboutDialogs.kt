@@ -5,6 +5,7 @@ import com.leyu.melora.ui.common.MeloraWaitingIndicator
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
 import com.leyu.melora.ui.common.rememberSheetDismiss
 import com.leyu.melora.ui.common.runCatchingCancellable
+import android.content.Context
 import android.content.Intent
 import java.net.URLEncoder
 import androidx.compose.foundation.background
@@ -156,6 +157,14 @@ internal fun AboutModalSheet(
     }
 }
 
+private fun Context.openProjectLink(url: String) {
+    try {
+        startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
+    } catch (_: RuntimeException) {
+        PlaybackController.postMessage(this, "无法打开链接，请检查浏览器设置")
+    }
+}
+
 // ---------------- 1. 检测更新 ----------------
 @Composable
 private fun UpdateContent() {
@@ -169,7 +178,7 @@ private fun UpdateContent() {
         onInstall = updater::install,
         onCheck = updater::checkForUpdates,
         onReleases = {
-            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, "https://github.com/Raving4934/Melora/releases".toUri())) }
+            context.openProjectLink("https://github.com/Raving4934/Melora/releases")
         },
     )
 }
@@ -712,7 +721,7 @@ private fun FaqContent() {
                 val body = buildIssueBody(logText)
                 val url = "https://github.com/Raving4934/Melora/issues/new?body=" +
                     URLEncoder.encode(body, "UTF-8")
-                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }
+                context.openProjectLink(url)
             },
             shape = RoundedCornerShape(14.dp),
             colors = ButtonDefaults.buttonColors(containerColor = SettingsBrandBlue),

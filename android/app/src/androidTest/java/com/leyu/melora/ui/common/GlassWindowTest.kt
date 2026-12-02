@@ -198,7 +198,7 @@ class GlassWindowTest {
         val hint = compose.onNodeWithText("新建歌单名称…", useUnmergedTree = true)
         compose.awaitStable(hint)
         val layouts = mutableListOf<TextLayoutResult>()
-        hint.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        hint.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
         val ink = layouts.single().layoutInput.style.color
         val fill = MeloraAppearance.softFill
         assertTrue("深色输入框的启用态提示应清晰可读", (ink.luminance() + 0.05f) / (fill.luminance() + 0.05f) >= 4.5f)

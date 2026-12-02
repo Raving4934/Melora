@@ -300,7 +300,7 @@ object AudioCacheStore {
         return try {
             runInterruptible { dataSource.openAsInput(dataSpec, complete, completeCacheHit = true) }
         } catch (error: Throwable) {
-            runCatching { dataSource.close() }
+            val _ = runCatching { dataSource.close() }
             if (error is CancellationException) throw error
             null
         }
@@ -325,7 +325,7 @@ object AudioCacheStore {
             }
         } catch (error: Throwable) {
             transfer.cancel()
-            runCatching { dataSource.close() }
+            runCatching { dataSource.close() }.exceptionOrNull()?.let(error::addSuppressed)
             throw error
         }
     }
@@ -367,14 +367,14 @@ object AudioCacheStore {
                 }
             }
         }
-        runCatching { networkManager?.registerDefaultNetworkCallback(callback) }
+        val _ = runCatching { networkManager?.registerDefaultNetworkCallback(callback) }
         try {
             if (!NetworkState.isUnmetered(context)) return
             runInterruptible { writer.cache() }
         } finally {
             transfer.complete()
             writer.cancel()
-            runCatching { networkManager?.unregisterNetworkCallback(callback) }
+            val _ = runCatching { networkManager?.unregisterNetworkCallback(callback) }
         }
     }
 
@@ -483,7 +483,7 @@ object AudioCacheStore {
             completeCacheHit = completeCacheHit,
         )
     } catch (error: Throwable) {
-        runCatching { close() }
+        runCatching { close() }.exceptionOrNull()?.let(error::addSuppressed)
         throw error
     }
 

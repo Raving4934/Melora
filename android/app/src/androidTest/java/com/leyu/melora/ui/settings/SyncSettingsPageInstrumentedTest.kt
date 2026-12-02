@@ -506,7 +506,7 @@ class SyncSettingsPageInstrumentedTest {
         fun field(label: String) = compose.onNode(hasContentDescription(label) and hasSetTextAction())
         fun checkPasswordDisplay(expected: String) {
             val layouts = mutableListOf<TextLayoutResult>()
-            field("密码").performScrollTo().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            field("密码").performScrollTo().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
             assertEquals(expected, layouts.single().layoutInput.text.text)
         }
 

@@ -58,7 +58,9 @@ internal object BackupRestoreTransaction {
                 check(retireJournal(context, journal)) { "无法清理恢复日志" }
             }
             directory(context).parentFile?.listFiles { file -> file.name.startsWith("backup-restore-cleanup-") }
-                ?.forEach { runCatching { it.deleteRecursively() } }
+                ?.forEach {
+                    val _ = runCatching { it.deleteRecursively() }
+                }
             pendingRecovery = null
             _failure.value = null
         } catch (error: Exception) {
@@ -111,7 +113,7 @@ internal object BackupRestoreTransaction {
             checkCancelled()
             writeTextAtomically(File(directory(context), "committed"), "1", requireAtomicMove = true)
             // 提交已完成。清理失败只留下可幂等清理的committed日志，不把成功谎报为失败。
-            runCatching { retireJournal(context, directory(context)) }
+            val _ = runCatching { retireJournal(context, directory(context)) }
             result
         } catch (failure: Throwable) {
             try {
@@ -248,7 +250,7 @@ internal object BackupRestoreTransaction {
     private fun retireJournal(context: Context, journal: File): Boolean {
         val retired = File(context.filesDir, "backup-restore-cleanup-${UUID.randomUUID()}")
         if (!journal.renameTo(retired)) return false
-        runCatching { retired.deleteRecursively() }
+        val _ = runCatching { retired.deleteRecursively() }
         return true
     }
 }

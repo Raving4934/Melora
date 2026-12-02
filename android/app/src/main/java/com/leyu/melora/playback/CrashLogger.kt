@@ -63,7 +63,7 @@ object CrashLogger {
 
         synchronized(lock) {
             if (!::logFile.isInitialized) return
-            runCatching {
+            val _ = runCatching {
                 val existing = (readTailBytes(logFile) ?: ByteArray(0))
                 val entryBytes = entry.toByteArray(StandardCharsets.UTF_8)
                 val maxBytes = MAX_LOG_BYTES.toInt()
@@ -81,7 +81,7 @@ object CrashLogger {
             }
         }
         // 公共目录仅保留开启诊断后发生的崩溃。
-        runCatching { StartupLogger.recordCrash(appContext, entry) }
+        val _ = runCatching { StartupLogger.recordCrash(appContext, entry) }
     }
 
     fun readLog(): String? = synchronized(lock) {

@@ -496,7 +496,7 @@ class BackupRoundTripTest {
             MeloraSettings.updateLyricBackground(false)
             MeloraSettings.updateNotificationLyrics(false)
 
-            BackupManager.import(context, target).getOrThrow()
+            val _ = BackupManager.import(context, target).getOrThrow()
             assertEquals(expected, desktopLyricSnapshot())
         }
     }
@@ -528,7 +528,7 @@ class BackupRoundTripTest {
             UserLibrary.replaceFromBackup(library("changed").toString())
             store.import("saved.js", "// changed test source", "https://stale.example.test/saved.js")
             store.import("other.js", "// not part of backup")
-            BackupManager.import(context, target).getOrThrow()
+            val _ = BackupManager.import(context, target).getOrThrow()
             assertTrue(MeloraSettings.eInkMode.value)
             MeloraSettings.eInkMode.value = false
             assertEquals(LyricsUiConfig(26f, true, true, true), MeloraSettings.playerLyrics.value)
@@ -548,7 +548,7 @@ class BackupRoundTripTest {
             val first = UserLibrary.exportSnapshot()
             val sourceFile = File(context.filesDir, "lx-sources/saved.js")
             val previousStamp = sourceFile.lastModified()
-            BackupManager.import(context, target).getOrThrow()
+            val _ = BackupManager.import(context, target).getOrThrow()
             assertEquals("unchanged scripts must not be rewritten/restarted", previousStamp, sourceFile.lastModified())
             assertEquals(first, UserLibrary.exportSnapshot())
             assertEquals(2, store.list().size)
@@ -687,7 +687,7 @@ class BackupRoundTripTest {
                 .put("enabled", false)))
             .toString())
 
-        BackupManager.import(context, target).getOrThrow()
+        val _ = BackupManager.import(context, target).getOrThrow()
 
         assertNull(store.list().single().originUrl)
         assertEquals(previousStamp, sourceFile.lastModified())
@@ -1204,14 +1204,14 @@ class BackupRoundTripTest {
             assertEquals(enabled, MeloraSettings.bluetoothLyrics.value)
             withLocalBackup { backup ->
                 MeloraSettings.updateBluetoothLyrics(!enabled)
-                BackupManager.import(context, backup).getOrThrow()
+                val _ = BackupManager.import(context, backup).getOrThrow()
                 assertEquals(enabled, MeloraSettings.bluetoothLyrics.value)
             }
         }
         MeloraSettings.updateBluetoothLyrics(true)
         val older = document("before-bluetooth-lyrics.json")
         File(older.path!!).writeText("""{"settings":{"notificationLyrics":false}}""")
-        BackupManager.import(context, older).getOrThrow()
+        val _ = BackupManager.import(context, older).getOrThrow()
         assertTrue(MeloraSettings.bluetoothLyrics.value)
         assertFalse(MeloraSettings.notificationLyrics.value)
     }
@@ -1253,7 +1253,7 @@ class BackupRoundTripTest {
         assertTrue(BackupManager.saveExportRecovery(context, uri).isFailure)
         assertTrue(saved.exists())
         assertEquals(previous, context.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() })
-        BackupManager.saveExportRecovery(context, uri).getOrThrow()
+        val _ = BackupManager.saveExportRecovery(context, uri).getOrThrow()
         assertEquals(previous + "\n", context.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() })
         assertFalse(saved.exists())
         context.contentResolver.call(uri, "reset", null, null)
@@ -1278,11 +1278,11 @@ class BackupRoundTripTest {
         BackupManager.recoverInterruptedRestore(context) // 重启后仍发现待取回副本。
         assertTrue(BackupManager.hasExportRecovery.value)
         val first = document("saved-legacy.json")
-        BackupManager.saveExportRecovery(context, first).getOrThrow()
+        val _ = BackupManager.saveExportRecovery(context, first).getOrThrow()
         assertEquals("original from an older installation", File(first.path!!).readText())
         assertTrue(BackupManager.hasExportRecovery.value)
         val recovered = document("saved-original.json")
-        BackupManager.saveExportRecovery(context, recovered).getOrThrow()
+        val _ = BackupManager.saveExportRecovery(context, recovered).getOrThrow()
         assertEquals(original, File(recovered.path!!).readText())
         assertFalse(saved.exists())
         assertFalse(BackupManager.hasExportRecovery.value)

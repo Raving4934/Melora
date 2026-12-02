@@ -39,7 +39,7 @@ class LocalBackupInstrumentedTest {
 
     @After
     fun releaseFixture() {
-        runCatching { resolver.call(tree, "reset", null, null) }
+        val _ = runCatching { resolver.call(tree, "reset", null, null) }
         if (resolver.persistedUriPermissions.any { it.uri == tree }) resolver.releasePersistableUriPermission(tree, flags)
     }
 

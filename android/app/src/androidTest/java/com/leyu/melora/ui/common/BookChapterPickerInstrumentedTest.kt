@@ -88,7 +88,7 @@ class BookChapterPickerInstrumentedTest {
         segment.assertIsSelected()
         val label = compose.onNodeWithText("1801–1900", useUnmergedTree = true)
         val layouts = mutableListOf<TextLayoutResult>()
-        label.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        label.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
         assertEquals("四位数区间应完整显示在一行", "1801–1900".length, layouts.single().getLineEnd(0, visibleEnd = true))
         val layout = layouts.single()
         assertEquals(1, layout.lineCount)
@@ -120,13 +120,13 @@ class BookChapterPickerInstrumentedTest {
         val (inputBounds, actionBounds) = compose.boundsInSameFrame(field, action)
         assertTrue("定位按钮应位于输入区右侧", actionBounds.left >= inputBounds.right)
         val initialWidth = actionBounds.width
-        field.performSemanticsAction(SemanticsActions.SetText) { it(AnnotatedString("仙卫")) }
+        field.performSemanticsAction(SemanticsActions.SetText) { check(it(AnnotatedString("仙卫"))) }
         compose.awaitStable(action)
         compose.onNodeWithContentDescription("搜索章节名").assertIsEnabled()
         assertEquals(initialWidth, compose.boundsInSameFrame(action).single().width, 0f)
         assertEquals(androidx.compose.ui.text.input.ImeAction.Search,
             field.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.ImeAction])
-        field.performSemanticsAction(SemanticsActions.SetText) { it(AnnotatedString("第42章")) }
+        field.performSemanticsAction(SemanticsActions.SetText) { check(it(AnnotatedString("第42章"))) }
         compose.awaitStable(action)
         compose.onNodeWithContentDescription("定位集数").assertIsEnabled()
         assertEquals(initialWidth, compose.boundsInSameFrame(action).single().width, 0f)
@@ -168,7 +168,7 @@ class BookChapterPickerInstrumentedTest {
 
         val query = compose.onNodeWithTag("book-chapter-query")
         compose.awaitStable(query)
-        query.performSemanticsAction(SemanticsActions.SetText) { it(AnnotatedString("原始")) }
+        query.performSemanticsAction(SemanticsActions.SetText) { check(it(AnnotatedString("原始"))) }
         compose.waitUntil(5_000) { loadEntered.isCompleted }
         val body = compose.onNodeWithTag("book-picker-body")
         val results = compose.onNodeWithTag("book-chapter-search-results")
@@ -236,7 +236,7 @@ class BookChapterPickerInstrumentedTest {
         for (label in listOf("目录分段", "每段 100 集", "2301–2393")) {
             val node = compose.onNodeWithText(label, useUnmergedTree = true)
             val layouts = mutableListOf<TextLayoutResult>()
-            node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
             val bounds = compose.boundsInSameFrame(node).single()
             val layout = layouts.single()
             assertEquals("$label 不应省略字", label.length, layout.getLineEnd(0, visibleEnd = true))
@@ -267,7 +267,7 @@ class BookChapterPickerInstrumentedTest {
         } }
         val field = compose.onNodeWithTag("book-chapter-query")
         compose.awaitStable(field)
-        field.performSemanticsAction(SemanticsActions.SetText) { it(AnnotatedString("1984")) }
+        field.performSemanticsAction(SemanticsActions.SetText) { check(it(AnnotatedString("1984"))) }
         compose.awaitStable(compose.onNodeWithText("按章节名查找"))
         assertEquals("纯数字不会自动扫描整本目录", 0, loads)
         compose.onNodeWithText("按章节名查找").performClick()
@@ -287,7 +287,7 @@ class BookChapterPickerInstrumentedTest {
         } }
         val field = compose.onNodeWithTag("book-chapter-query")
         compose.awaitStable(field)
-        field.performSemanticsAction(SemanticsActions.SetText) { it(AnnotatedString("远处")) }
+        field.performSemanticsAction(SemanticsActions.SetText) { check(it(AnnotatedString("远处"))) }
         compose.waitUntil(5_000) { started.isCompleted }
         compose.onNodeWithContentDescription("清空选集输入").performClick()
         compose.awaitStable(compose.onNodeWithContentDescription("目录 201–297"))

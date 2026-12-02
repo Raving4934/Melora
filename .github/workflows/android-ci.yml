@@ -131,9 +131,9 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: '26.13.1'
+          node-version: '26.14.0'
           cache: npm
           cache-dependency-path: android/tools/sdk/package-lock.json
       - name: 校验公开全源码 baseline
@@ -162,7 +162,7 @@ jobs:
             android/**/build.gradle*
       - uses: android-actions/setup-android@v4.0.4
         with:
-          cmdline-tools-version: '16111833'
+          cmdline-tools-version: '17093898'
           packages: platform-tools
           log-accepted-android-sdk-licenses: false
       - name: 安装项目声明的 Android SDK 与 NDK
@@ -285,7 +285,7 @@ jobs:
             android/**/build.gradle*
       - uses: android-actions/setup-android@v4.0.4
         with:
-          cmdline-tools-version: '16111833'
+          cmdline-tools-version: '17093898'
           packages: platform-tools
           log-accepted-android-sdk-licenses: false
       - name: 准备设备 SDK 与全新 AVD
@@ -642,7 +642,7 @@ jobs:
             android/**/build.gradle*
       - uses: android-actions/setup-android@v4.0.4
         with:
-          cmdline-tools-version: '16111833'
+          cmdline-tools-version: '17093898'
           packages: platform-tools
           log-accepted-android-sdk-licenses: false
       - name: 校验 Android 标签格式

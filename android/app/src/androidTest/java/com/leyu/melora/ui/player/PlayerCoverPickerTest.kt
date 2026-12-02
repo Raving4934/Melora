@@ -377,7 +377,7 @@ class PlayerCoverPickerTest {
     private fun assertTextColor(text: String, expected: Color) {
         val layouts = mutableListOf<TextLayoutResult>()
         compose.onNodeWithText(text, useUnmergedTree = true)
-            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
         assertEquals("Expected one text layout for '$text'", 1, layouts.size)
         assertEquals("Unexpected text color for '$text'", expected, layouts.single().layoutInput.style.color)
     }

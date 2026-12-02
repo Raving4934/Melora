@@ -405,7 +405,7 @@ class ImmersiveLyricsTest {
     private fun textLayout(text: String): TextLayoutResult {
         val results = mutableListOf<TextLayoutResult>()
         composeRule.onNodeWithText(text, useUnmergedTree = true)
-            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(results)) }
         return results.single()
     }
 

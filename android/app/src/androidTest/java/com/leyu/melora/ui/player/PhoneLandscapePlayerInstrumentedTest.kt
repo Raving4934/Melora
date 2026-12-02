@@ -330,7 +330,7 @@ class PhoneLandscapePlayerInstrumentedTest {
     fun compactLandscapeShowsTheWholeLongTitle() {
         showPlayer(viewport = DpSize(720.dp, 360.dp), simulateHiddenBars = true)
         val layouts = mutableListOf<TextLayoutResult>()
-        selectLongTitle().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        selectLongTitle().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
         val text = layouts.single()
         assertEquals("这一视口应能单行显示完整歌名，实测宽度 ${text.size.width}", 1, text.lineCount)
         assertFalse("歌名结尾应完整可见", text.isLineEllipsized(0))

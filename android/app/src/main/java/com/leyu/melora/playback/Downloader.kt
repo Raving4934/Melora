@@ -536,7 +536,9 @@ object Downloader {
                     throw failure
                 }
             }
-        } finally { runCatching { temp.delete() } }
+        } finally {
+            val _ = runCatching { temp.delete() }
+        }
     }
 
     private fun sameDownloadTarget(
@@ -669,8 +671,8 @@ object Downloader {
                 }
             } finally {
                 if (!keepTemporaryFile) {
-                    runCatching { input?.stream?.close() }
-                    runCatching { temp.delete() }
+                    val _ = runCatching { input?.stream?.close() }
+                    val _ = runCatching { temp.delete() }
                 }
             }
         }
@@ -778,7 +780,7 @@ object Downloader {
                     }
                 }
             } catch (failure: Exception) {
-                runCatching { input.stream.close() }
+                runCatching { input.stream.close() }.exceptionOrNull()?.let(failure::addSuppressed)
                 throw failure
             }
         }
@@ -893,7 +895,7 @@ object Downloader {
             check(resolver.update(uri, values, null, null) > 0) { "无法发布系统媒体库文件" }
             return uri
         } catch (error: Throwable) {
-            runCatching { resolver.delete(uri, null, null) }
+            runCatching { resolver.delete(uri, null, null) }.exceptionOrNull()?.let(error::addSuppressed)
             throw error
         }
     }
@@ -910,7 +912,11 @@ object Downloader {
             check(tree.findFile(displayName) == null && staged.renameTo(displayName)) { "无法安全发布，原文件未修改" }
             published = true
             return staged.uri
-        } finally { if (!published) runCatching { staged.delete() } }
+        } finally {
+            if (!published) {
+                val _ = runCatching { staged.delete() }
+            }
+        }
     }
 
     private fun saveToPublicDir(displayName: String, input: InputStream): Uri {
@@ -963,7 +969,7 @@ internal fun publishFileAtomically(
         staged.outputStream().use { copyNonEmpty(input, it) }
         moveFileAtomically(staged, target)
     } finally {
-        runCatching { if (staged.exists()) staged.delete() }
+        val _ = runCatching { if (staged.exists()) staged.delete() }
     }
 }
 
@@ -1048,7 +1054,7 @@ private object DownloadNotifications {
         ) {
             return
         }
-        runCatching { NotificationManagerCompat.from(context).notify(id, notification) }
+        val _ = runCatching { NotificationManagerCompat.from(context).notify(id, notification) }
     }
 }
 
@@ -1110,7 +1116,7 @@ internal object Id3Writer {
             }
             moveFileAtomically(temp, file)
         } finally {
-            runCatching { if (temp.exists()) temp.delete() }
+            val _ = runCatching { if (temp.exists()) temp.delete() }
         }
     }
 

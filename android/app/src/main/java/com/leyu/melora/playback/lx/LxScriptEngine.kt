@@ -319,8 +319,8 @@ class LxScriptEngine(private val context: Context) : Closeable {
     }
 
     override fun close() {
-        runCatching { jsContext.close() }
-        runCatching { quickJs.close() }
+        val _ = runCatching { jsContext.close() }
+        val _ = runCatching { quickJs.close() }
     }
 
 }

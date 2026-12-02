@@ -147,7 +147,7 @@ class TabletPlayerInstrumentedTest {
         showPlayer()
         val layouts = mutableListOf<TextLayoutResult>()
         compose.onNode(hasText("在平板上听见海风，第 4 句") and hasAnyAncestor(hasTestTag("player-mini-lyrics")), useUnmergedTree = true)
-            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
         assertEquals(24.sp, layouts.single().layoutInput.style.fontSize)
         val preview = compose.onNodeWithTag("player-mini-lyrics").fetchSemanticsNode().boundsInRoot
         val transport = compose.onNodeWithTag("player-transport").fetchSemanticsNode().boundsInRoot
@@ -156,7 +156,7 @@ class TabletPlayerInstrumentedTest {
         compose.waitForIdle()
         layouts.clear()
         compose.onNode(hasText("在平板上听见海风，第 4 句") and hasAnyAncestor(hasTestTag("player-mini-lyrics")), useUnmergedTree = true)
-            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
         assertEquals("手机仍使用原16sp迷你歌词", 16.sp, layouts.single().layoutInput.style.fontSize)
     }
 

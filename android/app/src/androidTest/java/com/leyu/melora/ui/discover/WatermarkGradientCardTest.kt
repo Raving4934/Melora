@@ -60,7 +60,7 @@ class WatermarkGradientCardTest {
         fun checkTitle(title: String, vararg lines: String) {
             val layouts = mutableListOf<TextLayoutResult>()
             compose.onNodeWithText(title, useUnmergedTree = true)
-                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
             val layout = layouts.single()
             assertEquals(title, lines.size, layout.lineCount)
             assertTrue(title, (0 until layout.lineCount).none { layout.isLineEllipsized(it) })

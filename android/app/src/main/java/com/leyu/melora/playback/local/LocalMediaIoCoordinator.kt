@@ -197,7 +197,7 @@ private class CoordinatedDataSource(
                 length
             }
         } catch (error: Throwable) {
-            runCatching { closeSession(session) }
+            runCatching { closeSession(session) }.exceptionOrNull()?.let(error::addSuppressed)
             throw error
         }
     }

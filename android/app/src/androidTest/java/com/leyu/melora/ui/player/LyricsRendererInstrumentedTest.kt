@@ -586,7 +586,9 @@ class LyricsRendererInstrumentedTest {
             composeRule.onNodeWithTag(VIEWPORT_TAG).performTouchInput { cancel() }
             pointerHeld = false
         } finally {
-            if (pointerHeld) runCatching { composeRule.onNodeWithTag(VIEWPORT_TAG).performTouchInput { cancel() } }
+            if (pointerHeld) {
+                val _ = runCatching { composeRule.onNodeWithTag(VIEWPORT_TAG).performTouchInput { cancel() } }
+            }
             composeRule.mainClock.autoAdvance = true
         }
     }

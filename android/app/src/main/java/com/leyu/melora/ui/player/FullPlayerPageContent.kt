@@ -550,7 +550,7 @@ internal fun FullPlayerPageContent(
             if (!immersive || !isVisible || !coverPageVisible) controlsVisible = false
             else if (controlsVisible) { delay(3_000); controlsVisible = false }
         }
-        val interact = { controlsVisible = true; controlInteraction++ }
+        val interact: () -> Unit = { controlsVisible = true; controlInteraction++ }
         val tapArtwork: () -> Unit = { if (immersive) interact() }
         val artworkActions = Modifier.combinedClickable(
             interactionSource = remember { MutableInteractionSource() }, indication = null,
@@ -2213,7 +2213,7 @@ private fun LyricsPage(
             if (!stageMode || !isVisible) controlsVisible = false
             else if (controlsVisible) { delay(3_000); controlsVisible = false }
         }
-        val interact = { controlsVisible = true; controlInteraction++ }
+        val interact: () -> Unit = { controlsVisible = true; controlInteraction++ }
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -2672,7 +2672,7 @@ internal fun PlaybackSpeedRow(
         Box(
             modifier = Modifier.width(54.dp).heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .clickable(role = Role.Button, onClickLabel = "恢复 1 倍速") { onSpeedChange { 1f } },
+                .clickable(role = Role.Button, onClickLabel = "恢复 1 倍速") { val _ = onSpeedChange { 1f } },
             contentAlignment = Alignment.Center,
         ) {
             Text(speedText, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = palette.textMain,

@@ -130,7 +130,7 @@ object LocalTagReader {
                 },
             )
         } finally {
-            runCatching { retriever.release() }
+            val _ = runCatching { retriever.release() }
         }
     }.getOrNull()
 

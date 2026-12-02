@@ -91,7 +91,7 @@ class DownloadQualityInstrumentedTest {
             assertEquals(record, DownloadCenter.saved(song.uid))
             assertArrayEquals(original, bytes(record.savedUri))
         } finally { blocker.deleteRecursively() }
-        Downloader.removeRecordOnly(context, song.uid).getOrThrow()
+        val _ = Downloader.removeRecordOnly(context, song.uid).getOrThrow()
         assertNull(DownloadCenter.saved(song.uid))
         assertArrayEquals(original, bytes(record.savedUri))
     }
@@ -112,7 +112,7 @@ class DownloadQualityInstrumentedTest {
             assertFalse(LocalMediaStore.songs.value.any { it.uri == record.savedUri })
         } finally { blocker.deleteRecursively() }
         val pending = DownloadCenter.records.value.first { it.id == song.uid }
-        Downloader.deletePermanently(context, pending).getOrThrow()
+        val _ = Downloader.deletePermanently(context, pending).getOrThrow()
         assertFalse(DownloadCenter.records.value.any { it.id == song.uid })
         assertTrue(files().isEmpty())
     }
@@ -231,7 +231,7 @@ class DownloadQualityInstrumentedTest {
             awaitQueuedRecord()
         } finally {
             gate.release()
-            task.await().getOrThrow()
+            val _ = task.await().getOrThrow()
         }
     }
 
@@ -302,7 +302,7 @@ class DownloadQualityInstrumentedTest {
 
             gate.release()
             slotReleased = true
-            task.await().getOrThrow()
+            val _ = task.await().getOrThrow()
 
             val completed = requireNotNull(DownloadCenter.saved(song.uid))
             val savedUri = requireNotNull(completed.savedUri)
@@ -310,7 +310,7 @@ class DownloadQualityInstrumentedTest {
             assertEquals(1, files().size)
             assertTrue(LocalMediaStore.songs.value.any { it.uri == savedUri })
 
-            Downloader.deletePermanently(context, oldRecord).getOrThrow()
+            val _ = Downloader.deletePermanently(context, oldRecord).getOrThrow()
 
             assertTrue(files().isEmpty())
             assertFalse(LocalMediaStore.songs.value.any { it.uri == savedUri })
@@ -337,7 +337,7 @@ class DownloadQualityInstrumentedTest {
         assertTrue(LocalMediaStore.songs.value.any { it.uri == oldUri })
         assertTrue(LocalMediaStore.songs.value.any { it.uri == newUri })
 
-        Downloader.deletePermanently(context, oldRecord).getOrThrow()
+        val _ = Downloader.deletePermanently(context, oldRecord).getOrThrow()
 
         assertFalse(files().contains(oldName))
         assertTrue(files().contains(newName))
@@ -374,7 +374,7 @@ class DownloadQualityInstrumentedTest {
                 awaitCondition("永久删除未到达索引交接") { DownloadCenter.saved(song.uid) == null }
                 retry = Downloader.retry(context, record)
             }
-            requireNotNull(deletion).await().getOrThrow()
+            val _ = requireNotNull(deletion).await().getOrThrow()
             gate.release()
             slotReleased = true
             val retryResult = requireNotNull(retry).await()
@@ -388,7 +388,7 @@ class DownloadQualityInstrumentedTest {
             retry?.cancel()
             retry?.join()
             if (deletion?.isCompleted == false) {
-                runCatching { withTimeout(5_000) { requireNotNull(deletion).await() } }
+                val _ = runCatching { withTimeout(5_000) { requireNotNull(deletion).await() } }
             }
         }
     }
@@ -413,7 +413,7 @@ class DownloadQualityInstrumentedTest {
             assertEquals(DownloadCenter.Status.Downloading, DownloadCenter.records.value.first { it.id == song.uid }.status)
         } finally {
             gate.release()
-            ordinary.await().getOrThrow()
+            val _ = ordinary.await().getOrThrow()
         }
     }
 
@@ -431,7 +431,7 @@ class DownloadQualityInstrumentedTest {
             assertSame(first, second)
             gate.release()
             slotReleased = true
-            first.await().getOrThrow()
+            val _ = first.await().getOrThrow()
         } finally {
             if (!slotReleased) gate.release()
         }
@@ -523,7 +523,7 @@ class DownloadQualityInstrumentedTest {
         val upgraded = requireNotNull(DownloadCenter.saved(song.uid))
         assertTrue(upgraded.fileName!!.contains("[HR]"))
         assertArrayEquals(original, bytes(old.savedUri))
-        Downloader.deleteSaved(context, old).getOrThrow()
+        val _ = Downloader.deleteSaved(context, old).getOrThrow()
         assertEquals(upgraded.savedUri, DownloadCenter.saved(song.uid)?.savedUri)
         assertEquals(24, inspectDownloadAudio(context, Uri.parse(upgraded.savedUri))?.spec?.bitDepth)
         assertEquals(1, files().size)
@@ -622,7 +622,7 @@ class DownloadQualityInstrumentedTest {
         val interrupted = DownloadCenter.records.value.first { it.id == song.uid }
         assertFalse(interrupted.hasSavedResource)
         repeat(2) {
-            Downloader.retry(context, interrupted).await().getOrThrow()
+            val _ = Downloader.retry(context, interrupted).await().getOrThrow()
             val recovered = DownloadCenter.records.value.first { it.id == song.uid }
             assertEquals(DownloadCenter.Status.Done, recovered.status)
             assertEquals(published.savedUri, recovered.savedUri)
@@ -680,7 +680,7 @@ class DownloadQualityInstrumentedTest {
         val local = localFixture("fixture-128.mp3")
         seed("320k", "fixture-320.mp3")
         MeloraSettings.downloadQuality.value = "320k"
-        Downloader.upgrade(context, song, local).await().getOrThrow()
+        val _ = Downloader.upgrade(context, song, local).await().getOrThrow()
         assertEquals("HQ", DownloadCenter.saved(song.uid)?.audioSpec?.qualityBadge?.label)
         assertEquals(1, files().size)
     }
@@ -690,7 +690,7 @@ class DownloadQualityInstrumentedTest {
         val before = bytes(local.uri)
         seed("flac24bit", "fixture-24.flac")
         MeloraSettings.downloadQuality.value = "flac24bit"
-        Downloader.upgrade(context, song, local).await().getOrThrow()
+        val _ = Downloader.upgrade(context, song, local).await().getOrThrow()
         val record = requireNotNull(DownloadCenter.saved(song.uid))
         assertEquals(DownloadCenter.Status.Done, record.status)
         assertEquals(24, inspectDownloadAudio(context, Uri.parse(record.savedUri))?.spec?.bitDepth)
@@ -730,7 +730,7 @@ class DownloadQualityInstrumentedTest {
             val record = DownloadCenter.records.value.first { it.id == id }
             seed("flac24bit", "fixture-24.flac")
             MeloraSettings.downloadQuality.value = "flac24bit"
-            Downloader.retry(context, record).await().getOrThrow()
+            val _ = Downloader.retry(context, record).await().getOrThrow()
             assertEquals(DownloadCenter.Status.Done, DownloadCenter.records.value.first { it.id == id }.status)
             assertFalse(DownloadCenter.records.value.any { it.id == song.uid })
             assertEquals(local, DownloadCenter.saved(id)?.upgradeFrom)

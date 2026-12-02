@@ -127,7 +127,7 @@ class LocalMediaIoCoordinatorTest {
             source.open(DataSpec(uri))
             val writer = executor.submit {
                 runBlocking {
-                    LocalMediaIoCoordinator.withWrite(context, uri) { Unit }
+                    LocalMediaIoCoordinator.withWrite(context, uri) {}
                 }
             }
             Thread.sleep(60)
@@ -137,7 +137,7 @@ class LocalMediaIoCoordinatorTest {
             assertTrue(upstream.closed)
             assertEquals(0, LocalMediaIoCoordinator.entryCount())
         } finally {
-            runCatching { source.close() }
+            val _ = runCatching { source.close() }
             executor.shutdownNow()
         }
     }
@@ -155,7 +155,7 @@ class LocalMediaIoCoordinatorTest {
             Thread.sleep(60)
             assertFalse(closing.isDone)
             val writer = executor.submit {
-                runBlocking { LocalMediaIoCoordinator.withWrite(context, uri) { Unit } }
+                runBlocking { LocalMediaIoCoordinator.withWrite(context, uri) {} }
             }
             Thread.sleep(60)
             assertFalse(writer.isDone)
@@ -167,7 +167,7 @@ class LocalMediaIoCoordinatorTest {
             assertEquals(0, LocalMediaIoCoordinator.entryCount())
         } finally {
             upstream.allowOpen.countDown()
-            runCatching { source.close() }
+            val _ = runCatching { source.close() }
             executor.shutdownNow()
         }
     }
@@ -199,7 +199,7 @@ class LocalMediaIoCoordinatorTest {
             assertEquals(0, LocalMediaIoCoordinator.entryCount())
         } finally {
             release.countDown()
-            runCatching { source.close() }
+            val _ = runCatching { source.close() }
             executor.shutdownNow()
         }
     }
@@ -229,7 +229,7 @@ class LocalMediaIoCoordinatorTest {
             assertTrue(runCatching { source.open(DataSpec(uri)) }.isFailure)
             assertEquals(0, LocalMediaIoCoordinator.entryCount())
         } finally {
-            runCatching { source.close() }
+            val _ = runCatching { source.close() }
             executor.shutdownNow()
             file.delete()
         }
@@ -247,7 +247,7 @@ class LocalMediaIoCoordinatorTest {
         val executor = Executors.newSingleThreadExecutor()
         try {
             val writer = executor.submit {
-                runBlocking { LocalMediaIoCoordinator.withWrite(context, child) { Unit } }
+                runBlocking { LocalMediaIoCoordinator.withWrite(context, child) {} }
             }
             Thread.sleep(60)
             assertFalse(writer.isDone)

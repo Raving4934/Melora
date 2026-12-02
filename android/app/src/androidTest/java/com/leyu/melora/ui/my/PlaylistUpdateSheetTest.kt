@@ -68,12 +68,13 @@ class PlaylistUpdateSheetTest {
         }
     }
     private fun clickRead() {
+        compose.awaitStable("playlist-sync-sheet")
         val submit = compose.onNodeWithTag("playlist-sync-submit")
         if (!submit.isDisplayed()) {
             compose.onNodeWithTag("playlist-sync-content").performScrollToNode(hasTestTag("playlist-sync-submit"))
         }
         compose.awaitStable(submit)
-        submit.performClick()
+        submit.assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
     }
     private fun captureSheet(name: String) {
         compose.awaitStable("playlist-sync-sheet")
@@ -88,7 +89,7 @@ class PlaylistUpdateSheetTest {
 
     private fun SemanticsNodeInteraction.textLayout(): TextLayoutResult {
         val layouts = mutableListOf<TextLayoutResult>()
-        performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
         return layouts.single()
     }
 

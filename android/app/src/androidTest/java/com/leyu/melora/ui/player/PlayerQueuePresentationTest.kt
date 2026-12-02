@@ -158,7 +158,7 @@ class PlayerQueuePresentationTest {
         val rowHeight = row(0).fetchSemanticsNode().size.height
         assertTrue("大字体歌曲行不能被限制为一屏高度", rowHeight > list().fetchSemanticsNode().size.height)
 
-        list().performSemanticsAction(SemanticsActions.ScrollBy) { scrollBy -> scrollBy(0f, rowHeight.toFloat()) }
+        list().performSemanticsAction(SemanticsActions.ScrollBy) { scrollBy -> check(scrollBy(0f, rowHeight.toFloat())) }
         compose.waitForIdle()
         assertTrue("应能滚动到超出可视区的行尾", scrollValue() > 0f)
         val rowBounds = row(0).getUnclippedBoundsInRoot()

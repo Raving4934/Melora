@@ -31,7 +31,9 @@ internal object LocalBackup {
         try {
             if (prior != snapshot.bytes) resolver.writeVerifiedBackup(saved, snapshot.bytes) { job.ensureActive() }
         } catch (failure: Exception) {
-            if (existing == null) runCatching { DocumentsContract.deleteDocument(resolver, saved) }
+            if (existing == null) {
+                runCatching { DocumentsContract.deleteDocument(resolver, saved) }.exceptionOrNull()?.let(failure::addSuppressed)
+            }
             throw failure
         }
         job.ensureActive()
@@ -92,7 +94,9 @@ internal inline fun <T> ContentResolver.withPersistableTreeAccess(
         }
         verify(added == 0)
     } catch (failure: Exception) {
-        if (acquired != 0) runCatching { releasePersistableUriPermission(tree, acquired) }
+        if (acquired != 0) {
+            runCatching { releasePersistableUriPermission(tree, acquired) }.exceptionOrNull()?.let(failure::addSuppressed)
+        }
         if (failure is SecurityException) throw IllegalStateException(permissionError, failure)
         throw failure
     }

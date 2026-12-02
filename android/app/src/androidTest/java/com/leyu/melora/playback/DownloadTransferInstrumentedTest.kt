@@ -109,7 +109,7 @@ class DownloadTransferInstrumentedTest {
             val song = song("transfer-master")
             MeloraSettings.downloadSkipSameName.value = true
             MeloraSettings.downloadQuality.value = "flac24bit"
-            download(song).getOrThrow()
+            val _ = download(song).getOrThrow()
             val ordinary = requireNotNull(DownloadCenter.saved(song.uid))
             assertEquals(48_000, ordinary.audioSpec?.sampleRate)
             assertEquals(null, ordinary.sourceQuality)
@@ -146,7 +146,7 @@ class DownloadTransferInstrumentedTest {
             val song = song("transfer-master-same-pcm")
             MeloraSettings.downloadSkipSameName.value = true
             MeloraSettings.downloadQuality.value = "flac24bit"
-            download(song).getOrThrow()
+            val _ = download(song).getOrThrow()
             val savedUri = requireNotNull(DownloadCenter.saved(song.uid)?.savedUri)
 
             MeloraSettings.downloadQuality.value = "master"
@@ -172,7 +172,7 @@ class DownloadTransferInstrumentedTest {
             val song = song("transfer-master-file-disappears")
             MeloraSettings.downloadSkipSameName.value = true
             MeloraSettings.downloadQuality.value = "flac24bit"
-            download(song).getOrThrow()
+            val _ = download(song).getOrThrow()
             val savedUri = Uri.parse(requireNotNull(DownloadCenter.saved(song.uid)?.savedUri))
 
             MeloraSettings.downloadQuality.value = "master"
@@ -228,7 +228,7 @@ class DownloadTransferInstrumentedTest {
                 assertTemporaryFilesClean()
                 assertTrue(blocker.deleteRecursively())
                 MeloraSettings.downloadSkipSameName.value = true
-                withTimeout(20_000) { download(song) }.getOrThrow()
+                val _ = withTimeout(20_000) { download(song) }.getOrThrow()
                 assertEquals(DownloadCenter.Status.Done, DownloadCenter.records.value.first { it.id == song.uid }.status)
                 assertEquals("失败重试不得留下重复文件", 1, listFiles().size)
             } finally {
@@ -310,12 +310,13 @@ class DownloadTransferInstrumentedTest {
         )).use { server ->
             installSources(server, Source("primary", "/blocked"), Source("backup", "/unused"))
             val song = song("transfer-cancel")
-            val task = launch(Dispatchers.IO) { runCatching { download(song) } }
+            val task = Downloader.enqueue(context, song)
             try {
                 assertTrue("download did not open the loopback response", headersSent.await(8, TimeUnit.SECONDS))
                 Downloader.pause(context, song.uid)
                 // 服务端仍然阻塞：不能先放行响应再把任务退出当作取消成功。
                 withTimeout(2_000) { task.join() }
+                assertTrue("pause must cancel the in-flight download", task.isCancelled)
             } finally {
                 resumeBody.countDown()
                 withTimeout(8_000) { task.join() }
@@ -416,7 +417,7 @@ class DownloadTransferInstrumentedTest {
             server.resetGate("/preview")
             MeloraSettings.updateDownloadAutoSwitchSource(true)
 
-            withTimeout(25_000) { Downloader.retry(context, record).await() }.getOrThrow()
+            val _ = withTimeout(25_000) { Downloader.retry(context, record).await() }.getOrThrow()
 
             assertEquals(2, server.count("/preview"))
             assertEquals(1, server.count("/full"))
@@ -464,7 +465,7 @@ class DownloadTransferInstrumentedTest {
         )).use { server ->
             val song = song("transfer-upgrade-history")
             installSources(server, Source("initial", "/old"))
-            download(song).getOrThrow()
+            val _ = download(song).getOrThrow()
             val old = requireNotNull(DownloadCenter.saved(song.uid))
             val local = requireNotNull(LocalMediaStore.findByUri(requireNotNull(old.savedUri)))
             scriptStore.list().forEach { scriptStore.remove(it.id) }
@@ -476,7 +477,7 @@ class DownloadTransferInstrumentedTest {
                 DownloadCenter.records.collect { list -> list.firstOrNull { it.id == song.uid }?.let(snapshots::add) }
             }
             try {
-                withTimeout(25_000) { Downloader.upgrade(context, song, local).await() }.getOrThrow()
+                val _ = withTimeout(25_000) { Downloader.upgrade(context, song, local).await() }.getOrThrow()
                 assertTrue(snapshots.filter { it.status == DownloadCenter.Status.Done && it.savedUri == old.savedUri }
                     .all { it.percent == old.percent && it.detail == old.detail })
                 assertEquals(24, DownloadCenter.saved(song.uid)?.audioSpec?.bitDepth)

@@ -213,7 +213,9 @@ internal object StartupLogger {
                     resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
                 }
             } catch (error: Exception) {
-                if (existing == null) runCatching { resolver.delete(uri, null, null) }
+                if (existing == null) {
+                    runCatching { resolver.delete(uri, null, null) }.exceptionOrNull()?.let(error::addSuppressed)
+                }
                 throw error
             }
         } else {

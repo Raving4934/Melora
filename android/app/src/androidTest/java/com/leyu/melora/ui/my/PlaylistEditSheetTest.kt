@@ -268,7 +268,7 @@ class PlaylistEditSheetTest {
         val entry = compose.onNodeWithText("从链接导入")
         compose.awaitStable(entry)
         val layouts = mutableListOf<TextLayoutResult>()
-        entry.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        entry.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
         assertEquals(1, layouts.single().lineCount)
         val layout = layouts.single()
         assertFalse(layout.didOverflowHeight)

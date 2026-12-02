@@ -34,7 +34,9 @@ internal fun writeFileAtomically(
         try {
             replaceFile(temp, target, requireAtomicMove)
         } catch (failure: Exception) {
-            if (!requireAtomicMove && backupCreated) runCatching { backup.copyTo(target, overwrite = true) }
+            if (!requireAtomicMove && backupCreated) {
+                runCatching { backup.copyTo(target, overwrite = true) }.exceptionOrNull()?.let(failure::addSuppressed)
+            }
             throw failure
         }
     } finally {

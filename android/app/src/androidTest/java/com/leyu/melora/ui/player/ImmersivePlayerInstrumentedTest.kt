@@ -88,7 +88,7 @@ class ImmersivePlayerInstrumentedTest {
     private fun textLayout(text: String, substring: Boolean = false): TextLayoutResult {
         val layouts = mutableListOf<TextLayoutResult>()
         compose.onNodeWithText(text, substring = substring, useUnmergedTree = true)
-            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
         return layouts.single()
     }
     private val immersive = mutableStateOf(false)

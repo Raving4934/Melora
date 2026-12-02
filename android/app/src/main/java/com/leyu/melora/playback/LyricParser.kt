@@ -317,20 +317,20 @@ object LyricParser {
         }
         val factory = DocumentBuilderFactory.newInstance()
         factory.isNamespaceAware = true
-        runCatching { factory.isExpandEntityReferences = false }
-        runCatching { factory.isXIncludeAware = false }
+        val _ = runCatching { factory.isExpandEntityReferences = false }
+        val _ = runCatching { factory.isXIncludeAware = false }
         listOf(
             "http://apache.org/xml/features/disallow-doctype-decl",
             "http://xml.org/sax/features/external-general-entities",
             "http://xml.org/sax/features/external-parameter-entities",
             "http://apache.org/xml/features/nonvalidating/load-external-dtd",
         ).forEach { feature ->
-            runCatching { factory.setFeature(feature, feature.endsWith("disallow-doctype-decl")) }
+            val _ = runCatching { factory.setFeature(feature, feature.endsWith("disallow-doctype-decl")) }
         }
         // Android 编译 API 不暴露 XMLConstants.ACCESS_EXTERNAL_*；使用 JAXP 属性名字符串，
         // 不支持时由前面的 DTD/ENTITY 拒绝、关闭实体展开和空 EntityResolver 兜底。
-        runCatching { factory.setAttribute("http://javax.xml.XMLConstants/property/accessExternalDTD", "") }
-        runCatching { factory.setAttribute("http://javax.xml.XMLConstants/property/accessExternalSchema", "") }
+        val _ = runCatching { factory.setAttribute("http://javax.xml.XMLConstants/property/accessExternalDTD", "") }
+        val _ = runCatching { factory.setAttribute("http://javax.xml.XMLConstants/property/accessExternalSchema", "") }
         val builder = factory.newDocumentBuilder().apply {
             setEntityResolver { _, _ -> InputSource(StringReader("")) }
         }

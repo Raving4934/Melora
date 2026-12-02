@@ -214,9 +214,11 @@ object BackupManager {
                     failure.addSuppressed(rollbackFailure)
                     retainOriginal = previous.length() > 0L
                     if (retainOriginal) hasExportRecovery.value = true
-                    if (previous.length() == 0L) runCatching {
-                        if (uri.scheme == "file") File(requireNotNull(uri.path)).delete()
-                        else DocumentsContract.deleteDocument(context.contentResolver, uri)
+                    if (previous.length() == 0L) {
+                        runCatching {
+                            if (uri.scheme == "file") File(requireNotNull(uri.path)).delete()
+                            else DocumentsContract.deleteDocument(context.contentResolver, uri)
+                        }.exceptionOrNull()?.let(failure::addSuppressed)
                     }
                     throw IllegalStateException(if (retainOriginal) {
                         "备份写入失败且目标不可还原。原文件副本已保留，请在备份设置中另存副本，取回前勿清除应用数据。"

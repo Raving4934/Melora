@@ -208,7 +208,7 @@ class SongPlaybackIndicatorTest {
 
     private fun assertSingleEllipsizedLine(title: SemanticsNodeInteraction) {
         val layouts = mutableListOf<TextLayoutResult>()
-        title.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        title.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
         val layout = layouts.single()
         assertEquals(1, layout.lineCount)
         assertTrue(layout.isLineEllipsized(0))

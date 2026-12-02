@@ -832,7 +832,7 @@ class LocalEmptyAndInputLayoutTest {
             val field = compose.onNode(hasSetTextAction())
             val hint = compose.onNodeWithText("在 0 首歌曲中搜索", useUnmergedTree = true)
             val layouts = mutableListOf<TextLayoutResult>()
-            field.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            field.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
             assertTrue("搜索框应提供真实文字布局", layouts.isNotEmpty())
             val cursorY = field.fetchSemanticsNode().boundsInRoot.top + layouts.single().getCursorRect(0).center.y
             val hintY = hint.fetchSemanticsNode().boundsInRoot.center.y

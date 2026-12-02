@@ -182,7 +182,7 @@ class BackupDocumentTest {
     }
 
     private fun script(name: String, code: String = "// script") = JSONObject().put("fileName", name).put("code", code)
-    private fun rejected(block: () -> Any?) {
+    private fun rejected(block: () -> Unit) {
         try { block(); fail("invalid backup accepted") } catch (_: IllegalArgumentException) { } catch (_: IllegalStateException) { }
     }
 }

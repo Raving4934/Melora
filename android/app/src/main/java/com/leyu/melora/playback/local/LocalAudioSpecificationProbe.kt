@@ -76,7 +76,7 @@ internal object LocalAudioSpecificationProbe {
                 } else 0L,
             )
         } finally {
-            runCatching { extractor.release() }
+            val _ = runCatching { extractor.release() }
         }
     }.getOrNull()
 }

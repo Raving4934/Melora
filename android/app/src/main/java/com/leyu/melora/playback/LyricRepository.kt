@@ -130,7 +130,7 @@ object LyricRepository {
             val columns = if (uri.authority == MediaStore.AUTHORITY)
                 arrayOf(MediaStore.MediaColumns.DATE_MODIFIED, MediaStore.MediaColumns.SIZE)
             else arrayOf(DocumentsContract.Document.COLUMN_LAST_MODIFIED, DocumentsContract.Document.COLUMN_SIZE)
-            runCatching {
+            val _ = runCatching {
                 context.contentResolver.query(uri, columns, null, null, null)?.use { cursor ->
                     if (cursor.moveToFirst()) {
                         if (!cursor.isNull(0)) modified = cursor.getLong(0)
