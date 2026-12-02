@@ -19,6 +19,7 @@ import com.leyu.melora.playback.PlayerLyric
 import com.leyu.melora.playback.TrackRegistry
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.recoverableOrNull
+import com.leyu.melora.playback.sameDownloadedBytes
 import com.leyu.melora.playback.sdk.CoverLoader
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.SourceResolver
@@ -313,7 +314,7 @@ object LocalTagFiller {
             TagWriteOutcome.Deferred -> enqueuePendingWrite(request)
             is TagWriteOutcome.NeedsAuthorization -> {
                 if (!requestWriteAuthorization(context, request, outcome.error)) {
-                    notifyWriteFailure(context, request, outcome.error)
+                    notifyWriteFailure(context, request, outcome.error, outcome.backup)
                 }
             }
             is TagWriteOutcome.Failed -> notifyWriteFailure(context, request, outcome.error, outcome.backup)
@@ -408,7 +409,13 @@ object LocalTagFiller {
             } ?: error("无法读取媒体文件")
             transaction.original.copyTo(transaction.rewritten)
             writeMetadata(transaction.rewritten, extension, local, request)
-            transaction.overwrite(uri.toString()) {
+            transaction.overwrite(uri.toString(), originalIntact = {
+                context.contentResolver.openInputStream(uri)?.use { current ->
+                    transaction.original.inputStream().use { original ->
+                        sameDownloadedBytes(original, current, flac = false)
+                    }
+                } == true
+            }) {
                 context.contentResolver.openOutputStream(uri, "rwt") ?: error("无法打开媒体文件写入流")
             }
             val actual = checkNotNull(writtenVersion)
@@ -420,9 +427,9 @@ object LocalTagFiller {
                     "本地标签写入取消且原文件恢复失败；原始备份保留在 ${transaction.original.absolutePath}")
                 throw error
             }
-            if (transaction.pending) return TagWriteOutcome.Failed(error, transaction.original)
-            if (error is SecurityException && allowAuthorization) return TagWriteOutcome.NeedsAuthorization(error)
-            return TagWriteOutcome.Failed(error)
+            val backup = transaction.original.takeIf { transaction.pending }
+            return if (error is SecurityException && allowAuthorization) TagWriteOutcome.NeedsAuthorization(error, backup)
+            else TagWriteOutcome.Failed(error, backup)
         } finally {
             transaction.close()
         }
@@ -700,7 +707,7 @@ object LocalTagFiller {
     private sealed interface TagWriteOutcome {
         data class Written(val song: LocalSong) : TagWriteOutcome
         data object Deferred : TagWriteOutcome
-        data class NeedsAuthorization(val error: SecurityException) : TagWriteOutcome
+        data class NeedsAuthorization(val error: SecurityException, val backup: File? = null) : TagWriteOutcome
         data class Failed(val error: Throwable, val backup: File? = null) : TagWriteOutcome
     }
 
@@ -747,7 +754,7 @@ internal class ContentTagWrite(
     private val journal = File(directory, "pending")
     val pending: Boolean get() = journal.exists()
 
-    fun overwrite(uri: String, openOutput: () -> OutputStream) {
+    fun overwrite(uri: String, originalIntact: () -> Boolean = { false }, openOutput: () -> OutputStream) {
         val ready = File(directory, "ready")
         ready.outputStream().use { output ->
             output.write(uri.toByteArray(Charsets.UTF_8))
@@ -757,8 +764,8 @@ internal class ContentTagWrite(
         val output = try {
             openOutput()
         } catch (error: Throwable) {
-            // 尚未拿到写流，不立即尝试第二次写入；系统授权仍由原入口处理。
-            if (error is SecurityException) {
+            // 提供器可能在返回写流前截断文件。只有确认字节未变化才能撤销恢复日志。
+            if (error is Exception && error !is CancellationException && runCatching(originalIntact).getOrDefault(false)) {
                 try { Files.delete(journal.toPath()) } catch (cleanup: Exception) { error.addSuppressed(cleanup) }
             }
             throw error
@@ -790,7 +797,7 @@ internal class ContentTagWrite(
     }
 
     override fun close() {
-        if (!pending) directory.deleteRecursively()
+        if (pending) rewritten.delete() else directory.deleteRecursively()
     }
 
     companion object {

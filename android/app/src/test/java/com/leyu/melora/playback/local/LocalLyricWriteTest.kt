@@ -12,6 +12,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
 
 class LocalLyricWriteTest {
     @After
@@ -177,6 +180,44 @@ class LocalLyricWriteTest {
         } finally { root.deleteRecursively() }
     }
 
+    @Test fun failedOpenRetiresOnlyAnUnchangedOriginal() {
+        for (truncate in listOf(false, true)) {
+            val root = Files.createTempDirectory("tag-open-failure").toFile()
+            try {
+                val directory = File(root, "transaction").apply { mkdir() }
+                val target = File(root, "track.mp3").apply { writeText("original audio") }
+                val failure = if (truncate) SecurityException("provider truncated before refusing")
+                else IOException("provider did not open the file")
+                val transaction = ContentTagWrite(directory)
+                transaction.use {
+                    it.original.writeBytes(target.readBytes())
+                    it.rewritten.writeText("new tags")
+                    var opens = 0
+                    val error = org.junit.Assert.assertThrows(failure.javaClass) {
+                        it.overwrite("content://fixture/audio", originalIntact = {
+                            target.readBytes().contentEquals(it.original.readBytes())
+                        }) {
+                            opens++
+                            if (truncate) target.outputStream().close()
+                            throw failure
+                        }
+                    }
+                    org.junit.Assert.assertSame(failure, error)
+                    assertEquals(1, opens)
+                    assertEquals(truncate, it.pending)
+                }
+                assertFalse(transaction.rewritten.exists())
+                if (truncate) {
+                    assertEquals("", target.readText())
+                    assertEquals("original audio", transaction.original.readText())
+                    ContentTagWrite(directory).use { it.recover { target.outputStream() } }
+                }
+                assertFalse(directory.exists())
+                assertEquals("original audio", target.readText())
+            } finally { root.deleteRecursively() }
+        }
+    }
+
     @Test fun missingOriginalNeverTruncatesTargetDuringRecovery() {
         val directory = java.nio.file.Files.createTempDirectory("tag-missing-original").toFile()
         try {
@@ -320,7 +361,10 @@ class LocalLyricWriteTest {
             val rewritten = transaction.rewritten.apply { writeText("new") }
             var opens = 0
             org.junit.Assert.assertThrows(SecurityException::class.java) {
-                transaction.overwrite("content://fixture/audio") { opens++; throw SecurityException("denied") }
+                transaction.overwrite("content://fixture/audio", originalIntact = { true }) {
+                    opens++
+                    throw SecurityException("denied")
+                }
             }
             assertEquals(1, opens)
             opens = 0
