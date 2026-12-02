@@ -42,7 +42,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leyu.melora.playback.MeloraSettings
@@ -244,7 +243,6 @@ internal fun BookCatalogContent(
     loadPage: suspend (Int) -> KwBookApi.BookPage,
     onOpen: (OnlinePlaylist) -> Unit,
     primaryHeader: @Composable (LazyListState) -> Unit,
-    headerHeight: Dp = 64.dp,
     scrollToTopRequest: Int = 0,
     pullEnabled: Boolean = false,
     emptyMessage: String = "暂无相关内容",
@@ -298,7 +296,7 @@ internal fun BookCatalogContent(
     }
     ChromeScaffold(
         modifier = Modifier.fillMaxSize(),
-        expectedTopBarHeight = headerHeight,
+        expectedTopBarHeight = 64.dp,
         topBar = { primaryHeader(listState) },
     ) {
         PullRefreshContainer(enabled = pullEnabled, refreshing = loadState == BookLoad.Refresh, onRefresh = ::refresh, modifier = Modifier.fillMaxSize()) {
@@ -414,6 +412,8 @@ private fun RankPage(tab: KwBookApi.BookRankTab, onBack: () -> Unit, onOpen: (On
 internal fun BookOptionsSheet(
     title: String, options: List<KwBookApi.BookTag>, selectedId: String,
     onSelect: (String) -> Unit, onDismiss: () -> Unit,
+    sorts: List<KwBookApi.BookTag> = emptyList(), selectedSortId: String = "",
+    onSelectSort: (String) -> Unit = {},
 ) {
     val sheetState = rememberMeloraBottomSheetState(skipPartiallyExpanded = true)
     val closeSheet = rememberSheetDismiss(sheetState)
@@ -431,6 +431,17 @@ internal fun BookOptionsSheet(
                 color = MeloraAppearance.textMain,
                 modifier = Modifier.padding(top = 4.dp, bottom = 12.dp),
             )
+            if (sorts.isNotEmpty()) {
+                Text("排序方式", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MeloraAppearance.textSub,
+                    modifier = Modifier.padding(bottom = 8.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    sorts.forEach { sort ->
+                        SheetTagChip(sort.name, selectedSortId == sort.id) { closeSheet { onSelectSort(sort.id) } }
+                    }
+                }
+                Text("小说分类", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MeloraAppearance.textSub,
+                    modifier = Modifier.padding(top = 18.dp, bottom = 8.dp))
+            }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 options.forEach { item ->
                     SheetTagChip(
@@ -465,21 +476,13 @@ private fun BookBento(
         Row(Modifier.fillMaxWidth().height(height), horizontalArrangement = Arrangement.spacedBy(spacing)) {
             Column(Modifier.width(recentWidth).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(spacing)) {
                 RecentCard(recent, chapter, onRecent, onRecentPlay, Modifier.fillMaxWidth().weight(3f))
-                Surface(
-                    onClick = onLibrary, shape = RoundedCornerShape(16.dp),
-                    color = MeloraAppearance.card, border = MeloraAppearance.cardBorder,
+                WatermarkGradientCard(
+                    title = "分类书库",
+                    icon = Icons.Outlined.AutoStories,
+                    gradient = Brush.linearGradient(listOf(Color(0xFF5E6EAD), Color(0xFF46558E))),
+                    onClick = onLibrary,
                     modifier = Modifier.fillMaxWidth().weight(1f),
-                ) {
-                    Row(
-                        Modifier.fillMaxSize().padding(horizontal = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Outlined.AutoStories, null, tint = BrandBlue, modifier = Modifier.size(20.dp))
-                        Text("分类书库", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = TextMain,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
+                )
             }
             Column(Modifier.width(shortcutGroupWidth).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(spacing)) {
                 Shortcuts.chunked(2).forEach { shortcuts ->
@@ -519,7 +522,7 @@ private fun RecentCard(
             Surface(shape = RoundedCornerShape(10.dp), color = Color.Black.copy(.42f), modifier = Modifier.align(Alignment.TopStart).padding(10.dp)) {
                 Text("最近收听", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.White, modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp))
             }
-            Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = 12.dp, end = 48.dp, bottom = 12.dp)) {
+            Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = 12.dp, end = if (playlist == null) 12.dp else 48.dp, bottom = 12.dp)) {
                 Text(playlist?.name ?: "暂无收听记录", fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(chapter?.displayName() ?: if (playlist == null) "从热播榜发现好节目" else "继续上次的节目", fontSize = 11.sp, color = Color.White.copy(.78f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp))
             }

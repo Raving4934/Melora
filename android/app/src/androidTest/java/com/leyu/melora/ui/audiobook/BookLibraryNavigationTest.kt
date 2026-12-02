@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
@@ -67,23 +68,24 @@ class BookLibraryNavigationTest {
         awaitBook("0", "tsScore")
         loadNextPage("0", "tsScore", 2)
 
-        choose("选择听书排序", "最新上架")
+        choose("最新上架")
         awaitBook("0", "pubDate")
         assertSnapshot("0", "pubDate", 1)
         compose.onNodeWithText(bookName("0", "tsScore", 1)).assertDoesNotExist()
         loadNextPage("0", "pubDate", 2)
 
-        choose("选择听书分类", "都市传说")
+        choose("都市传说")
         awaitBook("42", "pubDate")
-        compose.onNodeWithText("最新上架").assertIsDisplayed()
+        compose.onNodeWithText("最新上架").assertDoesNotExist()
+        choose("最新上架", alreadySelected = true)
         compose.onNodeWithText(bookName("0", "pubDate", 1)).assertDoesNotExist()
         assertSnapshot("42", "pubDate", 1)
 
         // 返回已看过的组合复用自己的两页；后续请求必须从它的第 3 页继续。
-        choose("选择听书分类", "全部")
+        choose("全部")
         awaitBook("0", "pubDate")
         assertSnapshot("0", "pubDate", 2)
-        choose("选择听书排序", "综合排序")
+        choose("综合排序")
         awaitBook("0", "tsScore")
         assertSnapshot("0", "tsScore", 2)
         loadNextPage("0", "tsScore", 3)
@@ -125,16 +127,17 @@ class BookLibraryNavigationTest {
             requestNextPage("0", "tsScore", 2)
 
             // A 的下一页和 B 的排序元数据均在途时，再切到 C。
-            choose("选择听书分类", "都市传说")
+            choose("都市传说")
             compose.waitUntil(5_000) { sortCalls.contains("42") }
-            choose("选择听书分类", "悬疑推理")
+            choose("悬疑推理")
             awaitBook("1550", "tsScore")
 
             oldSorts.complete(sorts.reversed())
             compose.waitUntil(5_000) { sortsReturned.isCompleted }
             compose.waitForIdle()
             compose.onNodeWithText("悬疑推理").assertIsDisplayed()
-            compose.onNodeWithText("综合排序").assertIsDisplayed()
+            compose.onNodeWithText("综合排序").assertDoesNotExist()
+            choose("综合排序", alreadySelected = true)
             assertNull(OnlineCache.peek<List<KwBookApi.BookTag>>("book.library.sorts.42"))
 
             oldBooks.complete(page(BookRequest("0", "tsScore", 2)))
@@ -179,15 +182,16 @@ class BookLibraryNavigationTest {
         }
     }
 
-    private fun choose(description: String, label: String) {
-        val button = compose.onNodeWithContentDescription(description)
+    private fun choose(label: String, alreadySelected: Boolean = false) {
+        val button = compose.onNodeWithContentDescription("选择听书分类和排序")
         compose.awaitStable(button)
         button.performClick()
         val option = compose.onNode(hasText(label) and hasAnyAncestor(isDialog()))
         compose.awaitStable(option)
+        if (alreadySelected) option.assertIsSelected()
         option.performClick()
         compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
-        compose.awaitStable(compose.onNodeWithContentDescription("选择听书分类"))
+        compose.awaitStable(compose.onNodeWithContentDescription("选择听书分类和排序"))
     }
 
     private fun awaitBook(category: String, sort: String) {
