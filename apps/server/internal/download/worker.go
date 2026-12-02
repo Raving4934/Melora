@@ -71,6 +71,17 @@ func (m *Manager) state(e *entry, state string) error {
 	return m.update(e, func(j *model.DownloadJob) { j.State = state; j.Speed = 0; j.Error = "" })
 }
 
+// 定期刷新下载界面。分段、暂停、失败和完成时再写入磁盘，
+// 进程重启后从实际临时文件长度恢复进度。
+func (m *Manager) reportProgress(e *entry, bytesDone, speed int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e.job.BytesDone = bytesDone
+	e.job.Speed = speed
+	e.job.UpdatedAt = timestamp()
+	m.publishLocked()
+}
+
 func (m *Manager) run(ctx context.Context, e *entry, root *os.Root) (result error) {
 	m.mu.Lock()
 	job := cloneJob(e.job)
@@ -532,13 +543,8 @@ func (m *Manager) transferResponse(ctx context.Context, e *entry, root *os.Root,
 			}
 			now := time.Now()
 			if now.Sub(last) >= m.limits.progress {
-				if err := file.Sync(); err != nil {
-					return diskError(err)
-				}
 				speed := int64(float64(done-lastBytes) / now.Sub(last).Seconds())
-				if err := m.update(e, func(j *model.DownloadJob) { j.BytesDone = done; j.Speed = speed }); err != nil {
-					return err
-				}
+				m.reportProgress(e, done, speed)
 				last, lastBytes = now, done
 			}
 		}

@@ -368,6 +368,31 @@ func TestActivePausePersistenceFailureIsNotAcknowledged(t *testing.T) {
 	}
 }
 
+func TestProgressUpdatesSubscribersWithoutPersisting(t *testing.T) {
+	e := &entry{job: model.DownloadJob{ID: "progress", State: "downloading"}}
+	m := &Manager{
+		jobs:        map[string]*entry{e.job.ID: e},
+		order:       []string{e.job.ID},
+		subscribers: make(map[uint64]chan []model.DownloadJob),
+		persist: func(model.DownloadJob) error {
+			t.Fatal("periodic progress wrote a durable record")
+			return nil
+		},
+	}
+	updates, unsubscribe := m.Updates()
+	defer unsubscribe()
+	<-updates
+	m.reportProgress(e, 4096, 512)
+	select {
+	case jobs := <-updates:
+		if jobs[0].BytesDone != 4096 || jobs[0].Speed != 512 || jobs[0].State != "downloading" {
+			t.Fatalf("unexpected progress event: %+v", jobs[0])
+		}
+	default:
+		t.Fatal("missing progress event")
+	}
+}
+
 func TestRecoveredDescendingInputKeepsNewestFirst(t *testing.T) {
 	initial := []model.DownloadJob{
 		{ID: "newest", Track: testTrack("newest"), Quality: "standard", State: "downloading", CreatedAt: "2026-09-07T12:00:00Z"},

@@ -148,8 +148,11 @@ func (s *Server) downloadAction(w http.ResponseWriter, r *http.Request) {
 		missing(w)
 		return
 	}
-	s.settingsMu.Lock()
-	defer s.settingsMu.Unlock()
+	needsAuthorization := action == "resume" || action == "retry"
+	if needsAuthorization {
+		s.settingsMu.Lock()
+		defer s.settingsMu.Unlock()
+	}
 	exists := false
 	for _, job := range s.downloads.List() {
 		if job.ID == r.PathValue("id") {
@@ -161,7 +164,7 @@ func (s *Server) downloadAction(w http.ResponseWriter, r *http.Request) {
 		missing(w)
 		return
 	}
-	if action == "resume" || action == "retry" {
+	if needsAuthorization {
 		if !s.activeProvider(w, r) {
 			return
 		}
