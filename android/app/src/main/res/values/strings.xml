@@ -2,4 +2,11 @@
 <resources>
     <string name="app_name">Melora</string>
     <string name="bottom_sheet_drag_handle">底部面板拖动手柄</string>
+    <string name="previous_track">上一首</string>
+    <string name="next_track">下一首</string>
+    <string name="close_lyrics">关闭桌面歌词</string>
+    <string name="play_track">播放</string>
+    <string name="pause_track">暂停</string>
+    <string name="lock_lyrics">锁定歌词</string>
+    <string name="unlock_lyrics">解锁歌词</string>
 </resources>

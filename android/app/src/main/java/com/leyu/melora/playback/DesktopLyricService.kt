@@ -329,6 +329,7 @@ class DesktopLyricService : Service() {
             touchSize,
             if (MeloraSettings.lockLyrics.value) iconActive else idle,
         ).apply {
+            contentDescription = getString(if (MeloraSettings.lockLyrics.value) R.string.unlock_lyrics else R.string.lock_lyrics)
             setOnClickListener {
                 MeloraSettings.updateLockLyrics(!MeloraSettings.lockLyrics.value)
                 setPanelVisible(false)
@@ -344,6 +345,7 @@ class DesktopLyricService : Service() {
             },
         )
         iconButton(R.drawable.ic_lyric_prev, iconSize, touchSize, idle).apply {
+            contentDescription = getString(R.string.previous_track)
             setOnClickListener { PlaybackController.previous() }
         }
 
@@ -366,6 +368,7 @@ class DesktopLyricService : Service() {
         panel.addView(playPauseButton)
 
         iconButton(R.drawable.ic_lyric_next, iconSize, touchSize, idle).apply {
+            contentDescription = getString(R.string.next_track)
             setOnClickListener { PlaybackController.next() }
         }
         panel.addView(
@@ -378,6 +381,7 @@ class DesktopLyricService : Service() {
             },
         )
         iconButton(R.drawable.ic_lyric_close, (18 * density).toInt(), touchSize, "#FF8A93A3".toColorInt()).apply {
+            contentDescription = getString(R.string.close_lyrics)
             setOnClickListener { setEnabled(this@DesktopLyricService, requested = false) }
         }
         val unspecified = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
@@ -399,6 +403,7 @@ class DesktopLyricService : Service() {
     }
 
     private fun updatePlayPauseIcon(playing: Boolean) {
+        playPauseButton?.contentDescription = getString(if (playing) R.string.pause_track else R.string.play_track)
         playPauseButton?.setImageResource(
             if (playing) R.drawable.ic_lyric_pause else R.drawable.ic_lyric_play,
         )
@@ -456,6 +461,7 @@ class DesktopLyricService : Service() {
         } else null
         val locked = MeloraSettings.lockLyrics.value
         if (locked) setPanelVisible(false)
+        lockButton?.contentDescription = getString(if (locked) R.string.unlock_lyrics else R.string.lock_lyrics)
         lockButton?.setImageResource(if (locked) R.drawable.ic_lyric_lock else R.drawable.ic_lyric_unlock)
         lockButton?.setColorFilter(if (locked) iconActive else "#FF333A46".toColorInt())
         configureDragging(view)

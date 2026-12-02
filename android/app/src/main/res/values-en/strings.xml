@@ -2,4 +2,11 @@
 <resources>
     <string name="app_name">Melora</string>
     <string name="bottom_sheet_drag_handle">Bottom sheet drag handle</string>
+    <string name="previous_track">Previous track</string>
+    <string name="next_track">Next track</string>
+    <string name="close_lyrics">Close desktop lyrics</string>
+    <string name="play_track">Play</string>
+    <string name="pause_track">Pause</string>
+    <string name="lock_lyrics">Lock lyrics</string>
+    <string name="unlock_lyrics">Unlock lyrics</string>
 </resources>
