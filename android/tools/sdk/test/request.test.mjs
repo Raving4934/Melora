@@ -9,12 +9,13 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 globalThis.__lxNative = {
   http(payloadJson) {
     const payload = JSON.parse(payloadJson)
+    const text = JSON.stringify({ method: payload.method, url: payload.url })
     return JSON.stringify({
       statusCode: 200,
       statusMessage: 'OK',
       headers: { 'content-type': 'application/json' },
       finalUrl: 'https://example.test/final',
-      raw: Buffer.from(JSON.stringify({ method: payload.method, url: payload.url })).toString('base64'),
+      ...(payload.textResponse ? { text } : { raw: Buffer.from(text).toString('base64') }),
     })
   },
 }
@@ -40,6 +41,12 @@ test('httpFetch exposes one Promise-based request contract', async () => {
   assert.equal(response.statusCode, 200)
   assert.deepEqual(response.body, { method: 'GET', url: 'https://example.test/data' })
   assert.equal(response.url, 'https://example.test/final')
+})
+
+test('httpFetch keeps binary bodies as buffers', async () => {
+  const response = await httpFetch('https://example.test/data', { binary: true })
+  assert.equal(Buffer.isBuffer(response.body), true)
+  assert.deepEqual(JSON.parse(response.body.toString('utf8')), { method: 'GET', url: 'https://example.test/data' })
 })
 
 

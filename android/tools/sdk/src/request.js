@@ -34,6 +34,7 @@ const doRequest = (url, options = {}) => {
     headers,
     timeout: Number(options.timeout) || 15000,
     responseType: 'text',
+    textResponse: !options.binary,
   }
   if (body != null) payload.body = body
 
@@ -51,7 +52,7 @@ const doRequest = (url, options = {}) => {
     }
   }
 
-  const text = Buffer.from(raw.raw || '', 'base64').toString('utf8')
+  const text = raw.text ?? Buffer.from(raw.raw || '', 'base64').toString('utf8')
   let parsed = text
   try {
     parsed = JSON.parse(text)

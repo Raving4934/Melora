@@ -121,6 +121,9 @@
 
   const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
 
+  const B64_VALUES = new Uint8Array(128)
+  for (let i = 0; i < B64.length; ++i) B64_VALUES[B64.charCodeAt(i)] = i
+
   function bytesToBase64(bytes) {
     let out = ''
     for (let i = 0; i < bytes.length; i += 3) {
@@ -137,18 +140,18 @@
 
   function base64ToBytes(text) {
     const clean = String(text).replace(/[^A-Za-z0-9+/=]/g, '')
-    const bytes = []
-    for (let i = 0; i < clean.length; i += 4) {
-      const c0 = B64.indexOf(clean[i])
-      const c1 = B64.indexOf(clean[i + 1])
-      const c2 = B64.indexOf(clean[i + 2])
-      const c3 = B64.indexOf(clean[i + 3])
-      const value = (c0 << 18) | (c1 << 12) | ((c2 < 0 ? 0 : c2) << 6) | (c3 < 0 ? 0 : c3)
-      bytes.push((value >> 16) & 255)
-      if (clean[i + 2] !== undefined && clean[i + 2] !== '=') bytes.push((value >> 8) & 255)
-      if (clean[i + 3] !== undefined && clean[i + 3] !== '=') bytes.push(value & 255)
+    const padding = clean.indexOf('=')
+    const length = padding < 0 ? clean.length : padding
+    const bytes = new LxBuffer(Math.floor(length * 3 / 4))
+    let offset = 0
+    for (let i = 0; offset < bytes.length; i += 4) {
+      const value = (B64_VALUES[clean.charCodeAt(i)] << 18) | (B64_VALUES[clean.charCodeAt(i + 1)] << 12) |
+        (B64_VALUES[clean.charCodeAt(i + 2)] << 6) | B64_VALUES[clean.charCodeAt(i + 3)]
+      bytes[offset++] = value >> 16
+      if (offset < bytes.length) bytes[offset++] = value >> 8
+      if (offset < bytes.length) bytes[offset++] = value
     }
-    return Uint8Array.from(bytes)
+    return bytes
   }
 
   function utf8Encode(text) {
@@ -190,7 +193,7 @@
   class LxBuffer extends Uint8Array {
     static from(value, encoding) {
       if (typeof value === 'string') {
-        if (encoding === 'base64') return new LxBuffer(base64ToBytes(value))
+        if (encoding === 'base64') return base64ToBytes(value)
         if (encoding === 'hex') {
           const clean = value.replace(/[^0-9a-f]/gi, '')
           const bytes = new Uint8Array(Math.floor(clean.length / 2))
@@ -289,6 +292,7 @@
       headers: Object.assign({}, defaultRequestHeaders, opts.headers || {}),
       timeout: opts.timeout || 15000,
       responseType: opts.responseType || '',
+      textResponse: opts.binary !== true && opts.responseType !== 'arraybuffer',
       maxResponseBytes: opts.maxResponseBytes,
     }
     if (opts.body != null) {
@@ -302,18 +306,27 @@
   }
 
   function requestResponse(raw, payload, binary) {
-    const rawBuffer = LxBuffer.from(base64ToBytes(raw.raw || ''))
+    const hasText = typeof raw.text === 'string'
     const response = {
       statusCode: raw.statusCode,
       statusMessage: raw.statusMessage || '',
       headers: raw.headers || {},
       url: raw.finalUrl || payload.url,
-      raw: rawBuffer,
+      raw: hasText ? undefined : base64ToBytes(raw.raw || ''),
     }
-    if (binary === true) response.body = rawBuffer
-    else if (payload.responseType === 'arraybuffer') response.body = rawBuffer.toArrayBuffer()
+    if (hasText) {
+      let rawBuffer
+      Object.defineProperty(response, 'raw', {
+        enumerable: true,
+        configurable: true,
+        get() { return rawBuffer ?? (rawBuffer = LxBuffer.from(raw.text)) },
+        set(value) { Object.defineProperty(this, 'raw', { value, enumerable: true, writable: true, configurable: true }) },
+      })
+    }
+    if (binary === true) response.body = response.raw
+    else if (payload.responseType === 'arraybuffer') response.body = response.raw.toArrayBuffer()
     else {
-      const text = rawBuffer.toString()
+      const text = hasText ? raw.text : response.raw.toString()
       response.body = text
       if (payload.responseType !== 'text') {
         try {
@@ -341,13 +354,13 @@
     str2b64: (text) => bytesToBase64(utf8Encode(String(text))),
     b642str: (text) => utf8Decode(base64ToBytes(text)),
     buf2b64: (value) => toBase64(value),
-    b642buf: (text) => LxBuffer.from(base64ToBytes(text)),
+    b642buf: base64ToBytes,
     md5,
     sha1: (text) => native.hash('sha1', bytesToBase64(utf8Encode(String(text)))),
     sha256: (text) => native.hash('sha256', bytesToBase64(utf8Encode(String(text)))),
     rand: (min, max, length, type = 'string') => {
       const size = Math.max(1, Math.min(4096, Number(length) || 16))
-      if (type === 'hex') return LxBuffer.from(base64ToBytes(native.randomBase64(size))).toString('hex')
+      if (type === 'hex') return base64ToBytes(native.randomBase64(size)).toString('hex')
       if (type === 'base64') return native.randomBase64(size)
       const lower = Math.min(Number(min) || 0, Number(max) || 0)
       const upper = Math.max(Number(min) || 0, Number(max) || 0)
@@ -360,24 +373,18 @@
       return out
     },
     zlib: {
-      inflate: (value) => LxBuffer.from(base64ToBytes(native.zlibInflate(toBase64(value)))),
-      deflate: (value) => LxBuffer.from(base64ToBytes(native.zlibDeflate(toBase64(value)))),
+      inflate: (value) => base64ToBytes(native.zlibInflate(toBase64(value))),
+      deflate: (value) => base64ToBytes(native.zlibDeflate(toBase64(value))),
     },
     crypto: {
       md5,
-      randomBytes: (length) => LxBuffer.from(base64ToBytes(native.randomBase64(Math.max(1, Number(length) || 16)))),
+      randomBytes: (length) => base64ToBytes(native.randomBase64(Math.max(1, Number(length) || 16))),
       aesEncrypt: (value, mode, key, iv) =>
-        LxBuffer.from(
-          base64ToBytes(native.aes('encrypt', mode, toBase64(key), iv ? toBase64(iv) : '', toBase64(value))),
-        ),
+        base64ToBytes(native.aes('encrypt', mode, toBase64(key), iv ? toBase64(iv) : '', toBase64(value))),
       aesDecrypt: (value, mode, key, iv) =>
-        LxBuffer.from(
-          base64ToBytes(native.aes('decrypt', mode, toBase64(key), iv ? toBase64(iv) : '', toBase64(value))),
-        ),
+        base64ToBytes(native.aes('decrypt', mode, toBase64(key), iv ? toBase64(iv) : '', toBase64(value))),
       rsaEncrypt: (value, keyPem, padding) =>
-        LxBuffer.from(
-          base64ToBytes(native.rsaEncrypt(toBase64(value), String(keyPem), padding || 'RSA/ECB/NoPadding')),
-        ),
+        base64ToBytes(native.rsaEncrypt(toBase64(value), String(keyPem), padding || 'RSA/ECB/NoPadding')),
     },
   }
 

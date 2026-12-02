@@ -60,6 +60,27 @@ class ScriptRuntimeContractTest {
         }
     }
 
+    @Test(timeout = 5_000)
+    fun httpTextAndRawBytesSurviveTheQuickJsHostBridge() {
+        val value = "乐屿🎵\u0000歌词"
+        val bytes = value.encodeToByteArray()
+        DelayedHttpServer(0, responseBody = bytes).use { server ->
+            LxScriptEngine(InstrumentationRegistry.getInstrumentation().targetContext).use { engine ->
+                engine.load("""
+                    lx.on('request', async ({info}) => {
+                      const response = await lx.request(info.url, {responseType:'text'});
+                      return { body: response.body, raw: response.raw.toString('base64'),
+                        type: response.headers['content-type'] };
+                    });
+                """.trimIndent(), "text-http.js")
+                val result = engine.request("kw", "musicUrl", JSONObject().put("url", server.url), 2_000) as JSONObject
+                assertEquals(value, result.getString("body"))
+                assertEquals(java.util.Base64.getEncoder().encodeToString(bytes), result.getString("raw"))
+                assertEquals("text/plain", result.getString("type"))
+            }
+        }
+    }
+
     @Test fun requestErrorCodesSurviveSyncAndAsyncQuickJsFailures() {
         LxScriptEngine(InstrumentationRegistry.getInstrumentation().targetContext).use { engine ->
             engine.load("""
@@ -800,6 +821,7 @@ class ScriptRuntimeContractTest {
     private class DelayedHttpServer(
         private val responseDelayMs: Long,
         private val holdResponseUntilReleased: Boolean = false,
+        private val responseBody: ByteArray = "delayed".encodeToByteArray(),
         private val beforeResponse: () -> Unit = {},
     ) : Closeable {
         private val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
@@ -819,12 +841,11 @@ class ScriptRuntimeContractTest {
                     if (holdResponseUntilReleased) responseGate.await()
                     else Thread.sleep(responseDelayMs)
                     beforeResponse()
-                    val body = "delayed".toByteArray(StandardCharsets.UTF_8)
                     val headers = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n" +
-                        "Content-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+                        "Content-Length: ${responseBody.size}\r\nConnection: close\r\n\r\n"
                     socket.getOutputStream().apply {
                         write(headers.toByteArray(StandardCharsets.US_ASCII))
-                        write(body)
+                        write(responseBody)
                         flush()
                     }
                     responseWritten = true

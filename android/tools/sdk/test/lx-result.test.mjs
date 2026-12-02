@@ -41,6 +41,82 @@ test('LX mobile exposes MD5 and buffer conversion through the standard utility p
   })
 })
 
+function requestFixture(respond) {
+  const completions = []
+  const context = vm.createContext({
+    __lxNative: {
+      scope: { current: () => '', enter: () => '' },
+      startHttp(input, _scope, requestId) {
+        completions.push(JSON.stringify({ requestId, statusCode: 200, ...respond(JSON.parse(input)) }))
+        return ''
+      },
+      takeHttpResponse: () => completions.shift() ?? '',
+    },
+  })
+  vm.runInContext(shim, context)
+  return async (source) => {
+    const task = vm.runInContext(source, context)
+    context.__lxTick()
+    return JSON.parse(await task)
+  }
+}
+
+test('LX text responses retain writable raw bytes on demand', async () => {
+  const title = '乐屿🎵\0歌词'
+  const text = JSON.stringify({ title })
+  const fetch = requestFixture(payload => {
+    assert.equal(payload.textResponse, true)
+    return { text }
+  })
+  const result = await fetch(`(async () => {
+    const response = await lx.request('https://example.test/text')
+    const bytes = response.raw
+    const sameBytes = response.raw === bytes
+    response.raw = undefined
+    const preservedAssignment = response.raw === undefined
+    response.raw = lx.utils.buffer.from('new')
+    return JSON.stringify({
+      title: response.body.title,
+      raw: bytes.toString('base64'),
+      sameBytes,
+      preservedAssignment,
+      replacement: response.raw.toString(),
+      enumerable: Object.keys(response).includes('raw'),
+    })
+  })()`)
+  assert.deepEqual(result, {
+    title, raw: Buffer.from(text).toString('base64'), sameBytes: true, preservedAssignment: true,
+    replacement: 'new', enumerable: true,
+  })
+})
+
+test('LX binary and arraybuffer responses expose exact underlying buffer lengths', async () => {
+  for (const values of [[], [255], [0, 254], [1, 2, 3], [0, 61, 255, 127]]) {
+    for (const options of [{ binary: true }, { responseType: 'arraybuffer' }]) {
+      const fetch = requestFixture(payload => {
+        assert.equal(payload.textResponse, false)
+        return { raw: Buffer.from(values).toString('base64') }
+      })
+      const result = await fetch(`(async () => {
+        const response = await lx.request('https://example.test/binary', ${JSON.stringify(options)})
+        const raw = response.raw
+        const original = Array.from(raw)
+        const buffer = raw.buffer
+        const sameBody = response.body === raw
+        if (raw.length) raw[0] ^= 0xff
+        const body = Array.from(new Uint8Array(response.body))
+        response.raw = null
+        return JSON.stringify({ original, body, bufferLength: buffer.byteLength, sameBody, rawChanged: response.raw === null })
+      })()`)
+      const body = values.slice()
+      if (options.binary && body.length) body[0] ^= 0xff
+      assert.deepEqual(result, {
+        original: values, body, bufferLength: values.length, sameBody: options.binary === true, rawChanged: true,
+      })
+    }
+  }
+})
+
 test('LX preserves optional business error codes for synchronous and asynchronous failures', async () => {
   for (const async of [false, true]) {
     for (const code of ['MUSIC_UNAVAILABLE', 'UNKNOWN', undefined, 42]) {

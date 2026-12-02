@@ -12,11 +12,12 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.ResponseBody
+import okio.Buffer
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.IOException
-import java.nio.charset.StandardCharsets
+import java.nio.charset.CharacterCodingException
 import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -42,7 +43,7 @@ private const val HTTP_TIMEOUT = "http 请求超时"
 
 private val bufferedHttpBodyBytes = AtomicLong()
 
-/** 异步读入与排队交付共用预算，按原始响应体字节计量。 */
+/** 同步读取、异步读取与排队交付共用预算，按原始响应体字节计量。 */
 internal class LxHttpBodyReservation : Closeable {
     private var reservedBytes = 0L
 
@@ -199,7 +200,7 @@ class LxHost internal constructor(
         val call = createHttpCall(payload, httpDeadline(payload, context?.deadlineNanos))
         token?.register(call)
         try {
-            httpResponse(call.execute(), payload.optInt("maxResponseBytes", 0)).toString()
+            LxHttpBodyReservation().use { budget -> httpResponse(call.execute(), payload, budget).toString() }
         } finally {
             token?.finish(call)
         }
@@ -213,7 +214,6 @@ class LxHost internal constructor(
         val deadline = httpDeadline(payload, context.asyncDeadlineNanos)
         val token = context.token
         val call = createHttpCall(payload, deadline)
-        val limit = payload.optInt("maxResponseBytes", 0)
         val pending = LxRequestToken.PendingHttp(id, deadline)
         token.register(call, pending)
         try {
@@ -225,7 +225,7 @@ class LxHost internal constructor(
                 override fun onResponse(call: Call, response: Response) {
                     val body = LxHttpBodyReservation()
                     val result = try {
-                        LxHttpResponse(pending.result(httpResponse(response, limit, body)), body)
+                        LxHttpResponse(pending.result(httpResponse(response, payload, body)), body)
                     } catch (error: Exception) {
                         body.close()
                         LxHttpResponse(pending.result(httpFailure(error)))
@@ -286,17 +286,32 @@ class LxHost internal constructor(
 
     private fun httpResponse(
         response: Response,
-        limit: Int,
-        reservation: LxHttpBodyReservation? = null,
+        payload: JSONObject,
+        reservation: LxHttpBodyReservation,
     ): JSONObject = response.use {
         JSONObject().apply {
             put("statusCode", response.code)
             put("statusMessage", response.message)
             put("finalUrl", response.request.url.toString())
             put("headers", JSONObject().apply {
-                response.headers.forEach { (name, value) -> put(name, value) }
+                val cookies = response.headers.values("set-cookie").joinToString("\n")
+                for ((name, value) in response.headers) {
+                    val lowercase = name.lowercase()
+                    val header = if (lowercase == "set-cookie") cookies else value
+                    put(name, header)
+                    put(lowercase, header)
+                }
             })
-            put("raw", readBodyBase64(response.body, limit, reservation))
+            val bytes = readBody(response.body, payload.optInt("maxResponseBytes", 0), reservation)
+            // 仅无损 UTF-8 采用文本通路，损坏文本和二进制仍保留精确的原始字节。
+            val text = if (payload.optBoolean("textResponse")) {
+                try {
+                    bytes.decodeToString(throwOnInvalidSequence = true)
+                } catch (_: CharacterCodingException) {
+                    null
+                }
+            } else null
+            if (text != null) put("text", text) else put("raw", JavaBase64.getEncoder().encodeToString(bytes))
         }
     }
 
@@ -361,27 +376,24 @@ class LxHost internal constructor(
         return Base64.encodeToString(cipher.doFinal(Base64.decode(dataBase64, Base64.DEFAULT)), Base64.NO_WRAP)
     }
 
-    private fun readBodyBase64(body: ResponseBody, requestedLimit: Int, reservation: LxHttpBodyReservation?): String {
+    private fun readBody(body: ResponseBody, requestedLimit: Int, reservation: LxHttpBodyReservation): ByteArray {
         val limited = requestedLimit in 1..MAX_HTTP_BODY_BYTES.toInt()
         val limit = if (limited) requestedLimit.toLong() else MAX_HTTP_BODY_BYTES
         if (!limited && body.contentLength() > limit) throw IOException(BODY_TOO_LARGE)
-        val encoded = ByteArrayOutputStream()
-        JavaBase64.getEncoder().wrap(encoded).use { output ->
-            body.byteStream().use { input ->
-                val buffer = ByteArray(16 * 1024)
-                var total = 0L
-                while (true) {
-                    if (limited && total >= limit) break
-                    val count = input.read(buffer, 0, if (limited) minOf(buffer.size.toLong(), limit - total).toInt() else buffer.size)
-                    if (count < 0) break
-                    total += count
-                    if (total > MAX_HTTP_BODY_BYTES) throw IOException(BODY_TOO_LARGE)
-                    reservation?.reserve(count)
-                    output.write(buffer, 0, count)
-                }
+        val output = Buffer()
+        try {
+            val source = body.source()
+            while (!limited || output.size < limit) {
+                val byteCount = if (limited) minOf(16 * 1024L, limit - output.size) else 16 * 1024L
+                val count = source.read(output, byteCount)
+                if (count < 0) break
+                if (output.size > MAX_HTTP_BODY_BYTES) throw IOException(BODY_TOO_LARGE)
+                reservation.reserve(count.toInt())
             }
+            return output.readByteArray()
+        } finally {
+            output.clear()
         }
-        return encoded.toString(StandardCharsets.US_ASCII.name())
     }
 
     private inline fun compressResult(block: () -> ByteArray): String =

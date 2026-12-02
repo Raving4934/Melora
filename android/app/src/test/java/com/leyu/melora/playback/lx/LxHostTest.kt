@@ -198,9 +198,12 @@ class LxHostTest {
                     val rejected = asyncResult(host, token, "rejected")
                     assertTrue(rejected.getString("error").contains("16 MiB"))
                     assertFalse(rejected.has("raw"))
-                    assertEquals(200, JSONObject(host.http(requestPayload())).getInt("statusCode"))
+                    val synchronous = JSONObject(host.http(textPayload()))
+                    assertTrue(synchronous.getString("error").contains("16 MiB"))
+                    assertFalse(synchronous.has("text"))
 
                     first.cancel()
+                    assertEquals("ok", JSONObject(host.http(textPayload())).getString("text"))
                     val retried = asyncResult(host, token, "retry")
                     assertEquals("ok", String(Base64.getDecoder().decode(retried.getString("raw"))))
                 }
@@ -228,6 +231,55 @@ class LxHostTest {
         assertEquals(200, result.getInt("statusCode"))
         assertEquals("https://cdn.example.test/final", result.getString("finalUrl"))
         assertEquals("hello", String(Base64.getDecoder().decode(result.getString("raw"))))
+    }
+
+    @Test(timeout = 4_000)
+    fun textHttpPreservesUnicodeRepeatedCookiesAndHeaderAliases() {
+        val content = "\uFEFF乐屿🎵\u0000歌词"
+        val host = LxHost(client { chain ->
+            Response.Builder()
+                .request(chain.request())
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .addHeader("Content-Type", "text/plain")
+                .addHeader("X-Fixture", "first")
+                .addHeader("X-Fixture", "last")
+                .addHeader("Set-Cookie", "kw_token=abc; Path=/")
+                .addHeader("set-cookie", "extra=yes; Path=/")
+                .body(content.toResponseBody())
+                .build()
+        })
+        val token = host.newRequestToken()
+        host.withinRequestDeadline(token, monotonicDeadlineAfter(3_000)) {
+            val sync = JSONObject(host.http(textPayload()))
+            val async = asyncResult(host, token, "text", textPayload())
+            for (result in listOf(sync, async)) {
+                assertEquals(content, result.getString("text"))
+                assertFalse(result.has("raw"))
+                val headers = result.getJSONObject("headers")
+                assertEquals("text/plain", headers.getString("Content-Type"))
+                assertEquals("text/plain", headers.getString("content-type"))
+                assertEquals("last", headers.getString("X-Fixture"))
+                assertEquals("last", headers.getString("x-fixture"))
+                assertEquals("kw_token=abc; Path=/\nextra=yes; Path=/", headers.getString("set-cookie"))
+                assertEquals(headers.getString("set-cookie"), headers.getString("Set-Cookie"))
+            }
+        }
+    }
+
+    @Test
+    fun invalidOrTruncatedUtf8PreservesBytes() {
+        val malformed = byteArrayOf(65, 0xc3.toByte(), 0x28)
+        val invalid = JSONObject(LxHost(clientReturning { malformed.toResponseBody() }).http(textPayload()))
+        assertFalse(invalid.has("text"))
+        assertArrayEquals(malformed, Base64.getDecoder().decode(invalid.getString("raw")))
+
+        val prefix = JSONObject(textPayload()).put("maxResponseBytes", 2).toString()
+        val song = "歌".encodeToByteArray()
+        val truncated = JSONObject(LxHost(clientReturning { song.toResponseBody() }).http(prefix))
+        assertFalse(truncated.has("text"))
+        assertArrayEquals(song.copyOf(2), Base64.getDecoder().decode(truncated.getString("raw")))
     }
 
     @Test
@@ -393,6 +445,8 @@ class LxHostTest {
         .put("url", "https://origin.example.test/start")
         .put("method", "GET")
         .toString()
+
+    private fun textPayload(): String = JSONObject(requestPayload()).put("textResponse", true).toString()
 
     private companion object {
         const val HTTP_LIMIT = 8L * 1024 * 1024

@@ -2092,7 +2092,8 @@
       method,
       headers,
       timeout: Number(options.timeout) || 15e3,
-      responseType: "text"
+      responseType: "text",
+      textResponse: !options.binary
     };
     if (body != null) payload.body = body;
     const raw = JSON.parse(native.http(JSON.stringify(payload)));
@@ -2107,7 +2108,7 @@
         url: responseUrl
       };
     }
-    const text = import_buffer2.Buffer.from(raw.raw || "", "base64").toString("utf8");
+    const text = raw.text ?? import_buffer2.Buffer.from(raw.raw || "", "base64").toString("utf8");
     let parsed = text;
     try {
       parsed = JSON.parse(text);
