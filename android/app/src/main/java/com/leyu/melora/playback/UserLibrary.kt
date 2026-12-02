@@ -90,11 +90,13 @@ object UserLibrary {
     private val lock = BackupStateLock.monitor
     private val writes = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val mutableRevisions = MutableStateFlow(0L)
+    private val mutableSyncChanges = MutableStateFlow(0L)
     private var historyClearedAt = 0L
     // 显示窗口和入库窗口分开。设备本地播放不挤出云端最近记录。
     private var recordedRecents = emptyList<OnlineSong>()
     private var recordedContainers = emptyList<RecentContainer>()
     internal val revisions = mutableRevisions.asStateFlow()
+    internal val syncChanges = mutableSyncChanges.asStateFlow()
 
     val favorites = MutableStateFlow<List<OnlineSong>>(emptyList())
     val recents = MutableStateFlow<List<OnlineSong>>(emptyList())
@@ -131,7 +133,7 @@ object UserLibrary {
             .coerceAtMost(MAX_LIBRARY_TIMESTAMP)
     }
 
-    private fun publish(snapshot: Snapshot) {
+    private fun publish(snapshot: Snapshot, sync: Boolean = true) {
         historyClearedAt = snapshot.historyClearedAt
         favorites.value = snapshot.favorites
         recordedRecents = snapshot.recents
@@ -145,6 +147,7 @@ object UserLibrary {
         searchHistory.value = snapshot.searchHistory
         playlists.value = snapshot.playlists
         mutableRevisions.value++
+        if (sync) mutableSyncChanges.value++
     }
 
     fun init(context: Context) {
@@ -168,13 +171,15 @@ object UserLibrary {
             .distinct().toList()
     }
 
-    /** 内容含有索引里的原始 JSON。调用方在同一把锁内编码成独立文件字节。 */
-    internal fun backupSnapshot(fields: Set<String>): JSONObject {
+    /** 已发布条目以替换副本的方式更新，抓取后的快照可在锁外编码。 */
+    internal fun backupSnapshot(fields: Set<String>? = null): JSONObject {
         check(Thread.holdsLock(lock))
         return buildRoot(fields = fields)
     }
 
     fun replaceFromBackup(json: String) = BackupStateLock.write { replaceRoot(JSONObject(json)) }
+
+    internal fun replaceFromSync(root: JSONObject) = BackupStateLock.write { replaceRoot(root, sync = false) }
 
     internal fun restoreBackupSections(json: String, fields: Set<String>) = BackupStateLock.write {
         val incoming = JSONObject(json)
@@ -190,9 +195,9 @@ object UserLibrary {
         replaceRoot(merged)
     }
 
-    private fun replaceRoot(root: JSONObject) {
+    private fun replaceRoot(root: JSONObject, sync: Boolean = true) {
         persistRoot(root)
-        applyRoot(root)
+        applyRoot(root, sync)
     }
 
     internal fun reloadAfterRestore() = synchronized(lock) {
@@ -220,7 +225,7 @@ object UserLibrary {
         hasReadablePrimary = true
     }
 
-    private fun applyRoot(root: JSONObject) {
+    private fun applyRoot(root: JSONObject, sync: Boolean = true) {
         val snapshot = Snapshot()
         snapshot.historyClearedAt = root.optLong("historyClearedAt").coerceIn(0L, MAX_LIBRARY_TIMESTAMP)
         snapshot.favorites = parseSongs(root.optJSONArray("favorites"))
@@ -277,7 +282,7 @@ object UserLibrary {
                 playlistFromJson(node)
             }
         }.orEmpty().distinctBy(UserPlaylist::id)
-        publish(snapshot)
+        publish(snapshot, sync)
     }
 
     private fun buildRoot(snapshot: Snapshot = Snapshot(), fields: Set<String>? = null): JSONObject {
@@ -319,13 +324,14 @@ object UserLibrary {
 
     private inline fun <T> mutate(
         shouldPersist: (T) -> Boolean = { true },
+        sync: Boolean = true,
         change: Snapshot.() -> T,
     ): T = BackupStateLock.write {
         val snapshot = Snapshot()
         val result = snapshot.change()
         if (shouldPersist(result)) {
             persistRoot(buildRoot(snapshot))
-            publish(snapshot)
+            publish(snapshot, sync)
         }
         result
     }
@@ -342,7 +348,7 @@ object UserLibrary {
     }
 
     /** 批量设置而非逐首反转，一次持久化；重复取消不会意外重新收藏。 */
-    fun setFavorites(songs: List<OnlineSong>, favorite: Boolean): Int = mutate {
+    fun setFavorites(songs: List<OnlineSong>, favorite: Boolean): Int = mutate(shouldPersist = { it > 0 }) {
         val before = favorites
         val after = updatedFavoriteSongs(before, songs, favorite)
         favorites = after
@@ -491,12 +497,21 @@ object UserLibrary {
 
     fun addSearchKeyword(word: String) {
         val trimmed = word.trim()
-        if (trimmed.isNotEmpty()) mutate {
-            searchHistory = (listOf(trimmed) + searchHistory.filterNot { it == trimmed }).take(12)
+        if (trimmed.isNotEmpty()) mutate(shouldPersist = { it }, sync = false) {
+            val next = (listOf(trimmed) + searchHistory.filterNot { it == trimmed }).take(12)
+            if (next == searchHistory) return@mutate false
+            searchHistory = next
+            true
         }
     }
 
-    fun clearSearchHistory() = mutate { searchHistory = emptyList() }
+    fun clearSearchHistory() {
+        mutate(shouldPersist = { it }, sync = false) {
+            if (searchHistory.isEmpty()) return@mutate false
+            searchHistory = emptyList()
+            true
+        }
+    }
 
     fun createPlaylist(name: String, songs: List<OnlineSong> = emptyList()): UserPlaylist =
         createPlaylistSnapshot(UserPlaylist("", name, songs))
@@ -566,10 +581,23 @@ object UserLibrary {
         }
     }
 
-    fun deletePlaylist(id: String) = mutate { playlists = playlists.filterNot { it.id == id } }
+    fun deletePlaylist(id: String) {
+        mutate(shouldPersist = { it }) {
+            val next = playlists.filterNot { it.id == id }
+            if (next.size == playlists.size) return@mutate false
+            playlists = next
+            true
+        }
+    }
 
-    fun renamePlaylist(id: String, name: String) = mutate {
-        playlists = playlists.map { if (it.id == id) it.copy(name = name.ifBlank { it.name }) else it }
+    fun renamePlaylist(id: String, name: String) {
+        if (name.isBlank()) return
+        mutate(shouldPersist = { it }) {
+            val next = playlists.map { if (it.id == id && it.name != name) it.copy(name = name) else it }
+            if (next == playlists) return@mutate false
+            playlists = next
+            true
+        }
     }
 
     /** 返回实际新增数量；歌单已删除时返回null，无变化不写盘。 */

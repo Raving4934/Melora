@@ -632,7 +632,7 @@ class PlaybackProgressInstrumentedTest {
     }
 
     @Test
-    fun pausedCheckpointPreservesSyncedRewindUntilLocalPlaybackMoves() {
+    fun activeCheckpointPreservesSyncedRewindUntilExplicitSeek() {
         val chapter = onlineTrack("sync_paused", book = true, bookId = "sync_book")
         val song = OnlineSong.from(chapter.raw)!!
         withSession { player, controller ->
@@ -648,6 +648,10 @@ class PlaybackProgressInstrumentedTest {
                 onMain { progress.checkpoint() }
                 assertEquals(6_000L, BookListeningProgress.read(context, song).positionMs)
                 assertTrue(onMain { near(player.currentPosition, 38_000L, 100L) })
+                onMain { controller.play() }
+                await { player.isPlaying && player.currentPosition > 38_400L }
+                onMain { progress.checkpoint() }
+                assertEquals(6_000L, BookListeningProgress.read(context, song).positionMs)
                 seekPaused(controller, 12_000L)
                 assertTrue(BookListeningProgress.read(context, song).positionMs in 11_900L..12_100L)
             } finally {

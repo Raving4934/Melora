@@ -56,6 +56,7 @@ internal class PlaybackProgress(
     private var selectedBookUid: String? = null
     private var lastBookCheckpoint: BookCheckpoint? = null
     private var backupRevision = BookListeningProgress.backupRevision
+    private var syncRevision = BookListeningProgress.syncRevision
     private var restoredActiveUid: String? = null
     private data class BookCheckpoint(val uid: String, val position: Long, val duration: Long, val finished: Boolean)
 
@@ -79,6 +80,7 @@ internal class PlaybackProgress(
             }
             // 旧窗口离场时仍保护备份；即便新窗口播放同一 UID，也应独立记录进度。
             restoredActiveUid = null
+            syncRevision = BookListeningProgress.syncRevision
             explicitStartUid = newPosition.mediaItem?.mediaId?.takeIf {
                 reason != Player.DISCONTINUITY_REASON_AUTO_TRANSITION && newPosition.positionMs > 0
             }
@@ -103,6 +105,7 @@ internal class PlaybackProgress(
         if (mediaItem?.mediaId != restoredActiveUid || reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
             restoredActiveUid = null
         }
+        if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) syncRevision = BookListeningProgress.syncRevision
         backupRevision = BookListeningProgress.backupRevision
         mediaItem?.let(::selectBook)
         pendingUid = mediaItem?.mediaId?.takeIf {
@@ -160,7 +163,7 @@ internal class PlaybackProgress(
         val song = songFor(item)?.takeIf { it.isBookChapter } ?: return
         if (selectedBookUid == song.uid) return
         synchronized(BackupStateLock.monitor) {
-            observeProgressRestore(item.mediaId)
+            observeProgressRestore(item.mediaId, song)
             if (restoredActiveUid != song.uid && BookListeningProgress.select(prefs, song)) selectedBookUid = song.uid
         }
     }
@@ -184,10 +187,10 @@ internal class PlaybackProgress(
     private fun persist(item: MediaItem, position: Long, finished: Boolean = false, checkpoint: Boolean = false) {
         synchronized(BackupStateLock.monitor) {
             if (!isEnabled() || item.mediaId.isBlank() || BackupRestoreTransaction.failure.value != null) return
-            observeProgressRestore(item.mediaId)
+            val song = songFor(item)
+            observeProgressRestore(item.mediaId, song)
             if (checkpoint && restoredActiveUid == item.mediaId) return
             if (!checkpoint) restoredActiveUid = null
-            val song = songFor(item)
             val duration = knownDuration(item, song)
             if (song?.isBookChapter == true) {
                 // 暂停时仍有服务定时器；相同的本机采样不能盖过另一设备刚同步的断点。
@@ -209,12 +212,16 @@ internal class PlaybackProgress(
         }
     }
 
-    private fun observeProgressRestore(activeUid: String) {
+    private fun observeProgressRestore(activeUid: String, song: OnlineSong?) {
         val revision = BookListeningProgress.backupRevision
-        if (revision == backupRevision) return
+        val synced = BookListeningProgress.syncRevision
+        if (revision != backupRevision || (synced != syncRevision && song != null &&
+                BookListeningProgress.wasSyncedAfter(song, syncRevision))) {
+            // 当前播放仍保持连续，用户显式拖动或切换曲目后再接受新的本机断点。
+            restoredActiveUid = activeUid
+        }
         backupRevision = revision
-        // 正在播放的一次会话保持当前画面与声音，直到用户拖动或实际切换媒体才接管恢复后的断点。
-        restoredActiveUid = activeUid
+        syncRevision = synced
     }
 
     fun close() {
@@ -279,10 +286,24 @@ internal object BookListeningProgress {
     private const val COMPLETED_PREFIX = "completed:"
     private val lock = BackupStateLock.monitor
     private val mutableUpdates = MutableStateFlow(0L)
+    private val mutableLocalUpdates = MutableStateFlow(0L)
+    private data class ParsedPointer(val value: String, val song: OnlineSong?)
+    private val pointers = object : LinkedHashMap<String, ParsedPointer>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: Map.Entry<String, ParsedPointer>?) = size > 128
+    }
     @Volatile var backupRevision = 0L
         private set
+    @Volatile var syncRevision = 0L
+        private set
+    private val syncedBooks = mutableMapOf<String, Long>()
 
     val updates: StateFlow<Long> = mutableUpdates
+    val localUpdates: StateFlow<Long> = mutableLocalUpdates
+
+    internal fun wasSyncedAfter(song: OnlineSong, revision: Long): Boolean = synchronized(lock) {
+        val (source, id) = bookIdentity(song) ?: return@synchronized false
+        (syncedBooks[bookKey(source, id)] ?: 0L) > revision
+    }
 
     fun read(context: android.content.Context, fallback: OnlineSong): BookResumePoint =
         read(context.applicationContext.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE), fallback)
@@ -300,8 +321,7 @@ internal object BookListeningProgress {
     internal fun readAlbum(prefs: SharedPreferences, source: String, albumId: String): BookResumePoint? = synchronized(lock) {
         if (!MeloraSettings.rememberProgress.value || source.isBlank()) return@synchronized null
         val id = canonicalBookId(source, albumId) ?: return@synchronized null
-        val song = prefs.progressString(bookKey(source, id))
-            ?.let(::parseBookPointer)
+        val song = readPointer(prefs, bookKey(source, id))
             ?.takeIf { bookIdentity(it) == (source to id) }
             ?: return@synchronized null
         val saved = point(prefs, song)
@@ -314,7 +334,7 @@ internal object BookListeningProgress {
         if (!MeloraSettings.rememberProgress.value) return@synchronized emptyPoint(fallback)
         val identity = bookIdentity(fallback)
         val saved = identity?.let { (source, id) ->
-            prefs.progressString(bookKey(source, id))?.let(::parseBookPointer)
+            readPointer(prefs, bookKey(source, id))
         }?.takeIf { bookIdentity(it) == identity }
         point(prefs, saved ?: fallback)
     }
@@ -339,6 +359,7 @@ internal object BookListeningProgress {
             putLong("updated:$key", nextBookTimestamp(prefs, key))
         }
         mutableUpdates.value += 1L
+        mutableLocalUpdates.value += 1L
         true
     }
 
@@ -399,6 +420,7 @@ internal object BookListeningProgress {
     internal fun onBackupCommitted() = synchronized(lock) {
         backupRevision++
         onRestore()
+        mutableLocalUpdates.value += 1L
     }
 
     private fun write(
@@ -430,6 +452,7 @@ internal object BookListeningProgress {
             }
         }
         mutableUpdates.value += 1L
+        mutableLocalUpdates.value += 1L
     }
 
     private fun point(prefs: SharedPreferences, song: OnlineSong): BookResumePoint {
@@ -480,10 +503,15 @@ internal object BookListeningProgress {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val editor = prefs.edit()
         var changed = false
+        val changedProgress = mutableListOf<String>()
         for (key in old.keys + new.keys) {
             val record = new[key]
-            if (RecordSyncMerge.contentEquals(record, old[key])) continue
+            val previousRecord = old[key]
+            if (RecordSyncMerge.contentEquals(record, previousRecord)) continue
             changed = true
+            if (record == null || previousRecord == null || !RecordSyncMerge.sameBookPoint(record, previousRecord)) {
+                changedProgress += key
+            }
             if (record == null) {
                 editor.remove(key).remove("updated:$key")
                 continue
@@ -491,19 +519,32 @@ internal object BookListeningProgress {
             val song = requireNotNull(OnlineSong.from(record.getJSONObject("song")))
             editor.putString(key, pointerJson(song)).putLong("updated:$key", record.getLong("updatedAt"))
             editor.putLong(song.uid, record.getLong("positionMs"))
-                .putLong("duration:${song.uid}", record.getLong("durationMs"))
                 .putBoolean("$COMPLETED_PREFIX${song.uid}", record.getBoolean("completed"))
+            val duration = record.getLong("durationMs")
+            if (duration > 0L) editor.putLong("duration:${song.uid}", duration)
         }
         if (changed) {
             check(editor.commit()) { "无法保存听书进度" }
+            if (changedProgress.isNotEmpty()) {
+                val revision = syncRevision + 1L
+                changedProgress.forEach { syncedBooks[it] = revision }
+                syncRevision = revision
+            }
             mutableUpdates.value += 1L
         }
     }
 
     private fun pointerJson(song: OnlineSong): String = JSONObject()
         .put("uid", song.uid)
-        .put("raw", JSONObject(song.raw.toString()))
+        .put("raw", song.raw)
         .toString()
+
+    private fun readPointer(prefs: SharedPreferences, key: String): OnlineSong? {
+        val value = prefs.progressString(key) ?: return null
+        val cached = pointers[key]
+        if (cached?.value == value) return cached.song
+        return parseBookPointer(value).also { pointers[key] = ParsedPointer(value, it) }
+    }
 
     private fun parseBookPointer(value: String): OnlineSong? = runCatching {
         val record = backupObject(value)

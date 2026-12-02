@@ -43,11 +43,11 @@ internal object WebDavSync {
         syncConfig(app).onFailure(::showFailure)
         started = true
         scope.launch {
-            UserLibrary.revisions.drop(1).collect { if (enabled.value) changes.trySend(Unit) }
+            UserLibrary.syncChanges.drop(1).collect { if (enabled.value) changes.trySend(Unit) }
         }
         scope.launch {
             // 断点每几秒刷新。一个收听时段批量发布一次，手动同步与前台恢复仍立即读取最新断点。
-            BookListeningProgress.updates.drop(1).collect {
+            BookListeningProgress.localUpdates.drop(1).collect {
                 if (enabled.value) {
                     delay(120_000)
                     if (enabled.value) changes.trySend(Unit)
@@ -164,15 +164,14 @@ internal object WebDavSync {
     }
 
     private data class Capture(val library: JSONObject, val portable: JSONObject, val libraryRevision: Long, val booksRevision: Long)
-    private data class RawRecords(val library: String, val books: JSONArray, val libraryRevision: Long, val booksRevision: Long)
+    private data class RawRecords(val library: JSONObject, val books: JSONArray, val libraryRevision: Long, val booksRevision: Long)
 
     private fun capture(context: Context): Capture {
         val raw = BackupStateLock.write {
-            RawRecords(UserLibrary.exportSnapshot(), BookListeningProgress.syncSnapshot(context),
+            RawRecords(UserLibrary.backupSnapshot(), BookListeningProgress.syncSnapshot(context),
                 UserLibrary.revisions.value, BookListeningProgress.updates.value)
         }
-        val library = JSONObject(raw.library)
-        return Capture(library, RecordSyncMerge.project(library, raw.books), raw.libraryRevision, raw.booksRevision)
+        return Capture(raw.library, RecordSyncMerge.project(raw.library, raw.books), raw.libraryRevision, raw.booksRevision)
     }
 
     private fun applyAgreement(context: Context, sent: JSONObject, agreed: JSONObject,
@@ -180,12 +179,12 @@ internal object WebDavSync {
         val current = capture(context)
         if (!RecordSyncMerge.contentEquals(current.portable, sent)) return false
         val library = RecordSyncMerge.applyLibrary(current.library, agreed)
-        val libraryText = if (RecordSyncMerge.contentEquals(current.library, library)) null else library.toString()
+        val libraryChanged = !RecordSyncMerge.contentEquals(current.library, library)
         return BackupStateLock.write {
             if (UserLibrary.revisions.value != current.libraryRevision ||
                 BookListeningProgress.updates.value != current.booksRevision) return@write false
             prepare()
-            if (libraryText != null) UserLibrary.replaceFromBackup(libraryText)
+            if (libraryChanged) UserLibrary.replaceFromSync(library)
             BookListeningProgress.applySync(context, sent.getJSONArray("books"), agreed.getJSONArray("books"))
             commit()
             true
