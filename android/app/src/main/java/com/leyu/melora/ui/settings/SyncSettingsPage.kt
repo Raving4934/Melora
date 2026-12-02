@@ -290,7 +290,7 @@ internal fun SyncSettingsSubPage(onBack: () -> Unit) {
                 }
                 OperationNotice(configNotice)
                 SettingsDivider()
-                SwitchItem("同步我的记录", "跨设备同步收藏，歌单，最近播放，听书断点",
+                SwitchItem("同步我的记录", "同步收藏、歌单、最近播放和听书断点。各设备均需使用 0.2.9 或更高版本才能双向同步。",
                     syncEnabled, enabled = recordsAvailable && (syncEnabled || saved != null)) { value ->
                     runAction("", FeedbackArea.RECORDS) {
                         WebDavSync.setEnabled(context, value)
