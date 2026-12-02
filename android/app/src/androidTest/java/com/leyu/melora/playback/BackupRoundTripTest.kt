@@ -161,6 +161,59 @@ class BackupRoundTripTest {
     }
 
     @Test
+    fun nonFinitePreferencesCanBeRestoredAndSurviveInterruptedSettingsRollback() = runBlocking<Unit> {
+        val settings = context.getSharedPreferences(MeloraSettings.PREFS, Context.MODE_PRIVATE)
+        val invalid = mapOf(MeloraSettings.KEY_LYRICS_ALPHA to Float.NaN, "oldInfinity" to Float.POSITIVE_INFINITY)
+        settings.replaceValues(invalid)
+        val progressBackup = """{"playbackProgress":{"kw_backup_fixture":42000}}""".encodeUtf8()
+
+        assertEquals("已恢复听书断点。", BackupManager.restore(context, progressBackup))
+        assertEquals(42_000L, context.getSharedPreferences(BookListeningProgress.PREFS, Context.MODE_PRIVATE)
+            .getLong(PROGRESS_FIXTURE_UID, 0L))
+
+        BackupRestoreTransaction.prepare(context, setOf(BackupRestoreTransaction.Store.SETTINGS))
+        settings.replaceValues(invalid.mapValues { 0f })
+        BackupRestoreTransaction.recover(context)
+        invalid.forEach { (key, value) ->
+            assertEquals(value.toRawBits(), settings.getFloat(key, 0f).toRawBits())
+        }
+
+        assertEquals("已恢复应用设置。",
+            BackupManager.restore(context, """{"settings":{"showExitButton":false}}""".encodeUtf8()))
+        assertFalse(MeloraSettings.showExitButton.value)
+    }
+
+    @Test
+    fun settingsOnlyRestoreSnapshotsAndRollsBackOnlySettings() = runBlocking<Unit> {
+        seedExistingData()
+        val before = diskSnapshot()
+        val journal = File(context.filesDir, "backup-restore")
+        val commits = mutableListOf<String>()
+        val stores = mutableListOf<Set<String>>()
+        context.commitAction = { name ->
+            commits.add(name)
+            stores.add(journal.list().orEmpty().toSet())
+            if (name == MeloraSettings.PREFS && commits.size == 1) {
+                // 让设置保存成功，再让最终提交标记失败以执行回滚。
+                check(File(journal, "committed.tmp").mkdir())
+            }
+            true
+        }
+        try {
+            val result = runCatching {
+                BackupManager.restore(context, """{"settings":{"showExitButton":false}}""".encodeUtf8())
+            }
+            assertTrue(result.isFailure)
+        } finally {
+            context.commitAction = null
+        }
+        assertEquals(listOf(MeloraSettings.PREFS, MeloraSettings.PREFS), commits)
+        assertEquals(setOf("preferences.json", "ready"), stores.first())
+        assertEquals(before, diskSnapshot())
+        assertTrue(MeloraSettings.showExitButton.value)
+    }
+
+    @Test
     fun playbackSpeedsPersistIndependentlyAndSurviveOlderBackups() = runBlocking<Unit> {
         assertEquals(1f, MeloraSettings.musicPlaybackSpeed.value, 0f)
         assertEquals(1f, MeloraSettings.bookPlaybackSpeed.value, 0f)
@@ -805,6 +858,28 @@ class BackupRoundTripTest {
         assertEquals("existing", UserLibrary.favorites.value.single().name)
         BackupManager.recoverInterruptedRestore(context)
         assertEquals(before, diskSnapshot())
+    }
+
+    @Test
+    fun legacyReadyJournalWithoutProgressStillRollsBackFinitePreferences() {
+        seedExistingData()
+        val prefs = context.getSharedPreferences(MeloraSettings.PREFS, Context.MODE_PRIVATE)
+        prefs.replaceValues(mapOf(MeloraSettings.KEY_LYRICS_ALPHA to 0.5f))
+        val before = diskSnapshot()
+        BackupRestoreTransaction.prepare(context)
+        val journal = File(context.filesDir, "backup-restore")
+        File(journal, "ready").writeText("1")
+        val file = File(journal, "preferences.json")
+        val snapshot = JSONObject(file.readText())
+        snapshot.remove(BookListeningProgress.PREFS)
+        snapshot.getJSONObject(MeloraSettings.PREFS)
+            .put(MeloraSettings.KEY_LYRICS_ALPHA, JSONArray().put("float").put(0.5))
+        file.writeText(snapshot.toString())
+
+        writeRestoreCandidate()
+        BackupRestoreTransaction.recover(context)
+        assertEquals(before, diskSnapshot())
+        assertEquals(0.5f, prefs.getFloat(MeloraSettings.KEY_LYRICS_ALPHA, 1f), 0f)
     }
 
     @Test

@@ -26,6 +26,13 @@ internal object BackupStateLock {
 // 仅保存 applicationContext，绝不持有 Activity；未完成恢复期间必须强引用，恢复/保留成功即清空。
 @SuppressLint("StaticFieldLeak")
 internal object BackupRestoreTransaction {
+    enum class Store(val preferences: String? = null) {
+        SETTINGS(MeloraSettings.PREFS),
+        LIBRARY,
+        PROGRESS(BookListeningProgress.PREFS),
+        SOURCES(LxScriptStore.PREFS),
+    }
+
     private var pendingRecovery: Context? = null
     private val _failure = MutableStateFlow<Exception?>(null)
     val failure = _failure.asStateFlow()
@@ -37,8 +44,7 @@ internal object BackupRestoreTransaction {
 
     private fun directory(context: Context) = File(context.filesDir, "backup-restore")
     private val libraryFiles = listOf("user-library.json", "user-library.json.bak", "user-library.json.tmp")
-    private val requiredPreferences = listOf(MeloraSettings.PREFS, LxScriptStore.PREFS)
-    private val preferenceNames = requiredPreferences + BookListeningProgress.PREFS
+    private val allStores = Store.entries.toSet()
 
     fun recover(context: Context) = synchronized(BackupStateLock.monitor) {
         try {
@@ -47,9 +53,6 @@ internal object BackupRestoreTransaction {
                 val committed = File(journal, "committed")
                 if (File(journal, "ready").isFile && !(committed.isFile && committed.readText() == "1")) {
                     rollback(context, journal)
-                    MeloraSettings.reloadAfterRestore()
-                    UserLibrary.reloadAfterRestore()
-                    BookListeningProgress.onRestore()
                 }
                 // 先退出活动路径再删除：清理中断不能遗留可回滚已接受新业务的旧 ready 日志。
                 check(retireJournal(context, journal)) { "无法清理恢复日志" }
@@ -67,28 +70,42 @@ internal object BackupRestoreTransaction {
     }
 
     /** 单独暴露准备阶段给故障恢复测试；正式入口始终通过run提交。 */
-    fun prepare(context: Context, checkCancelled: () -> Unit = {}) {
+    fun prepare(
+        context: Context,
+        stores: Set<Store> = allStores,
+        checkCancelled: () -> Unit = {},
+    ) {
         recover(context)
+        require(stores.isNotEmpty())
         val journal = directory(context)
         check(journal.mkdirs()) { "无法创建恢复暂存目录" }
         val preferences = JSONObject()
-        preferenceNames.forEach { name ->
+        stores.mapNotNull(Store::preferences).forEach { name ->
             preferences.put(name, encodePreferences(context.getSharedPreferences(name, Context.MODE_PRIVATE)))
         }
         writeTextAtomically(File(journal, "preferences.json"), preferences.toString(), requireAtomicMove = true)
-        libraryFiles.forEach { name ->
+        if (Store.LIBRARY in stores) libraryFiles.forEach { name ->
             val source = File(context.filesDir, name)
             if (source.isFile) copyFile(source, File(journal, name), checkCancelled)
         }
-        val sourceDir = File(context.filesDir, LxScriptStore.DIRECTORY)
-        if (sourceDir.exists()) copyTree(sourceDir, File(journal, "sources"), checkCancelled)
+        if (Store.SOURCES in stores) {
+            val sourceDir = File(context.filesDir, LxScriptStore.DIRECTORY)
+            if (sourceDir.exists()) copyTree(sourceDir, File(journal, "sources"), checkCancelled)
+        }
         checkCancelled()
-        writeTextAtomically(File(journal, "ready"), "1", requireAtomicMove = true)
+        writeTextAtomically(
+            File(journal, "ready"), JSONArray(stores.map(Store::name)).toString(), requireAtomicMove = true,
+        )
     }
 
-    fun <T> run(context: Context, checkCancelled: () -> Unit, write: () -> T): T = synchronized(BackupStateLock.monitor) {
+    fun <T> run(
+        context: Context,
+        checkCancelled: () -> Unit,
+        stores: Set<Store> = allStores,
+        write: () -> T,
+    ): T = synchronized(BackupStateLock.monitor) {
         try {
-            prepare(context, checkCancelled)
+            prepare(context, stores, checkCancelled)
             checkCancelled()
             val result = write()
             checkCancelled()
@@ -114,7 +131,7 @@ internal object BackupRestoreTransaction {
             val journal = directory(context)
             check(journal.isDirectory) { "无法保留恢复快照，请释放存储空间后重试" }
             // commit=false 也可能已更新 SharedPreferences 缓存，必须确认当前值均落盘。
-            preferenceNames.forEach { name ->
+            Store.entries.mapNotNull(Store::preferences).forEach { name ->
                 val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
                 prefs.replaceValues(prefs.all, clear = true)
             }
@@ -134,28 +151,42 @@ internal object BackupRestoreTransaction {
     }
 
     private fun rollback(context: Context, journal: File) {
+        val marker = File(journal, "ready").readText()
+        val legacy = marker == "1"
+        val stores = if (legacy) allStores else JSONArray(marker).let { array ->
+            List(array.length()) { Store.valueOf(array.getString(it)) }.toSet().also {
+                require(it.isNotEmpty() && it.size == array.length()) { "无效恢复日志" }
+            }
+        }
         // 必须一次解析全部偏好，再动用户库/音源。后一个偏好损坏也不能造成半回滚。
-        val preferences = decodePreferences(journal)
-        libraryFiles.forEach { name ->
+        val preferences = decodePreferences(journal, stores, legacy)
+        if (Store.LIBRARY in stores) libraryFiles.forEach { name ->
             val saved = File(journal, name)
             val target = File(context.filesDir, name)
             if (saved.isFile) copyFile(saved, target) else check(!target.exists() || target.delete()) { "无法回滚用户库" }
         }
-        val sourceDir = File(context.filesDir, LxScriptStore.DIRECTORY)
-        LxScriptStore.invalidateDirectoryRevisions(sourceDir)
-        check(!sourceDir.exists() || sourceDir.deleteRecursively()) { "无法回滚音源目录" }
-        val sources = File(journal, "sources")
-        if (sources.exists()) copyTree(sources, sourceDir)
+        if (Store.SOURCES in stores) {
+            val sourceDir = File(context.filesDir, LxScriptStore.DIRECTORY)
+            LxScriptStore.invalidateDirectoryRevisions(sourceDir)
+            check(!sourceDir.exists() || sourceDir.deleteRecursively()) { "无法回滚音源目录" }
+            val sources = File(journal, "sources")
+            if (sources.exists()) copyTree(sources, sourceDir)
+        }
         preferences.forEach { (name, values) ->
             context.getSharedPreferences(name, Context.MODE_PRIVATE).replaceValues(values, clear = true)
         }
+        if (Store.SETTINGS in stores) MeloraSettings.reloadAfterRestore()
+        if (Store.LIBRARY in stores) UserLibrary.reloadAfterRestore()
+        if (Store.PROGRESS in stores) BookListeningProgress.onRestore()
     }
 
-    private fun decodePreferences(journal: File): Map<String, Map<String, Any>> {
+    private fun decodePreferences(journal: File, stores: Set<Store>, legacy: Boolean): Map<String, Map<String, Any>> {
         val preferences = JSONObject(File(journal, "preferences.json").inputStream().use { it.readBackupText() })
         // 旧版未完成的恢复日志只有设置和音源偏好。
-        require(requiredPreferences.all(preferences::has)) { "无效恢复日志" }
-        return preferenceNames.filter(preferences::has).associateWith { name ->
+        val names = stores.mapNotNull(Store::preferences)
+        val required = if (legacy) names - BookListeningProgress.PREFS else names
+        require(required.all(preferences::has)) { "无效恢复日志" }
+        return names.filter(preferences::has).associateWith { name ->
             val saved = preferences.getJSONObject(name)
             saved.keys().asSequence().associateWith { key ->
                 val field = saved.getJSONArray(key)
@@ -164,6 +195,7 @@ internal object BackupRestoreTransaction {
                     "int" -> field.getInt(1)
                     "long" -> field.getLong(1)
                     "float" -> field.getDouble(1).toFloat()
+                    "float-bits" -> Float.fromBits(field.getInt(1))
                     "string" -> field.getString(1)
                     "set" -> field.getJSONArray(1).let { array -> List(array.length()) { array.getString(it) }.toSet() }
                     else -> error("无效恢复日志")
@@ -178,12 +210,17 @@ internal object BackupRestoreTransaction {
                 is Boolean -> "boolean"
                 is Int -> "int"
                 is Long -> "long"
-                is Float -> "float"
+                is Float -> "float-bits"
                 is String -> "string"
                 is Set<*> -> "set"
                 else -> error("不支持的原始偏好类型: $key")
             }
-            put(key, JSONArray().put(type).put(if (value is Set<*>) JSONArray(value) else value))
+            val encoded = when (value) {
+                is Float -> value.toRawBits()
+                is Set<*> -> JSONArray(value)
+                else -> value
+            }
+            put(key, JSONArray().put(type).put(encoded))
         }
     }
 

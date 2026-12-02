@@ -121,6 +121,12 @@ object BackupManager {
         val libraryFields = sections.flatMapTo(hashSetOf()) { it.libraryKeys }
         val progress = backup.playbackProgress.takeIf { BackupSection.PLAYBACK_PROGRESS in sections }
         val scripts = backup.scripts.takeIf { BackupSection.SOURCES in sections }
+        val stores = buildSet {
+            if (settingsSelected) add(BackupRestoreTransaction.Store.SETTINGS)
+            if (libraryFields.isNotEmpty()) add(BackupRestoreTransaction.Store.LIBRARY)
+            if (progress != null) add(BackupRestoreTransaction.Store.PROGRESS)
+            if (scripts != null) add(BackupRestoreTransaction.Store.SOURCES)
+        }
         val grants = context.contentResolver.persistedUriPermissions
         val readable = grants.filter { it.isReadPermission }.mapTo(hashSetOf()) { it.uri.toString() }
         val writable = grants.filter { it.isReadPermission && it.isWritePermission }.mapTo(hashSetOf()) { it.uri.toString() }
@@ -129,7 +135,7 @@ object BackupManager {
             UserLibrary.enqueueWrite {
                 synchronized(BackupStateLock.monitor) {
                     job.ensureActive()
-                    BackupRestoreTransaction.run(context, { job.ensureActive() }) {
+                    BackupRestoreTransaction.run(context, { job.ensureActive() }, stores) {
                         val settings = backup.settings.takeIf { settingsSelected }
                             ?.let { BackupSettings.prepare(it, readable, writable) }
                         settings?.first?.let(BackupSettings::apply)
