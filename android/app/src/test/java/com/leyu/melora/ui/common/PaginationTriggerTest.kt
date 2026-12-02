@@ -221,6 +221,15 @@ class PaginationTriggerTest {
         assertFalse(trigger.shouldRequest(shortPage.copy(dragGeneration = 1)))
     }
 
+    @Test fun aShortPageWithPullToRefreshDoesNotTreatDragAsAnotherPageRequest() {
+        val trigger = PaginationTrigger(retryShortPageOnDrag = false)
+        val shortPage = viewport(count = 2, total = 2, first = 0, last = 1, shortKey = 2)
+        assertTrue(trigger.shouldRequest(shortPage))
+        assertFalse(trigger.shouldRequest(shortPage.copy(scrolling = true, dragGeneration = 1)))
+        assertFalse(trigger.shouldRequest(shortPage.copy(dragGeneration = 1, endedDragGeneration = 1)))
+        assertTrue(trigger.shouldRequest(shortPage.copy(shortPageKey = 3)))
+    }
+
     @Test fun shortPageFillingAlsoRequiresTheMeasuredFooterForThatBatch() {
         val trigger = PaginationTrigger()
         assertTrue(trigger.shouldRequest(viewport(count = 1, total = 2, first = 0, last = 1, shortKey = 1)))

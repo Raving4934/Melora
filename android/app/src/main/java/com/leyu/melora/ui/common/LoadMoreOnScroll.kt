@@ -26,7 +26,7 @@ internal data class PaginationSnapshot(
     val shortPageKey: Any?,
 )
 
-internal class PaginationTrigger {
+internal class PaginationTrigger(private val retryShortPageOnDrag: Boolean = true) {
     private var previous: PaginationSnapshot? = null
     private var requestedContentCount: Int? = null
     private var pendingContentCount: Int? = null
@@ -67,7 +67,9 @@ internal class PaginationTrigger {
         }
         // 必须是这一批数据的实测页脚，不能把新 contentCount 与上一批的 layout 拼在一起。
         if (!snapshot.enabled || !snapshot.footerVisible) return false
-        if ((newDrag || snapshot.scrolling || movedForward) && requestedContentCount != snapshot.contentCount) {
+        if (snapshot.shortPageKey != null && !retryShortPageOnDrag) {
+            pendingContentCount = null
+        } else if ((newDrag || snapshot.scrolling || movedForward) && requestedContentCount != snapshot.contentCount) {
             pendingContentCount = snapshot.contentCount
         }
         if (snapshot.loading) return false
@@ -90,6 +92,7 @@ internal fun LoadMoreOnScroll(
     contentCount: Int,
     footerKey: Any,
     fillViewport: Boolean = false,
+    retryShortPageOnDrag: Boolean = true,
     onLoadMore: () -> Unit,
 ) {
     val latestEnabled by rememberUpdatedState(enabled)
@@ -99,11 +102,11 @@ internal fun LoadMoreOnScroll(
     val latestFooterKey by rememberUpdatedState(footerKey)
     val latestFillViewport by rememberUpdatedState(fillViewport)
 
-    LaunchedEffect(listState) {
+    LaunchedEffect(listState, retryShortPageOnDrag) {
         var dragGeneration by mutableIntStateOf(0)
         var endedDragGeneration by mutableIntStateOf(0)
         var currentDrag: DragInteraction.Start? = null
-        val trigger = PaginationTrigger()
+        val trigger = PaginationTrigger(retryShortPageOnDrag)
         coroutineScope {
             launch {
                 listState.interactionSource.interactions.collect { interaction ->

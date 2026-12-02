@@ -252,6 +252,7 @@ internal fun BookCatalogContent(
     var snapshot by remember { mutableStateOf(OnlineCache.peek<BookCatalogSnapshot>(cacheKey) ?: BookCatalogSnapshot()) }
     var loadState by remember { mutableStateOf(if (snapshot.page == 0) BookLoad.Initial else BookLoad.Idle) }
     var error by remember { mutableStateOf<String?>(null) }
+    var firstPageGeneration by remember { mutableIntStateOf(0) }
     FastScrollToTopEffect(scrollToTopRequest, listState)
 
     suspend fun load(number: Int) {
@@ -264,6 +265,7 @@ internal fun BookCatalogContent(
             result.onSuccess {
                     error = null
                     snapshot = snapshot.withPage(it, number)
+                    if (number == 1) firstPageGeneration++
                     OnlineCache.put(cacheKey, snapshot)
                 }
                 .onFailure {
@@ -298,7 +300,7 @@ internal fun BookCatalogContent(
     ) {
         PullRefreshContainer(enabled = pullEnabled, refreshing = loadState == BookLoad.Refresh, onRefresh = ::refresh, modifier = Modifier.fillMaxSize()) {
             BookGrid(listState, snapshot.items, loadState == BookLoad.Initial || loadState == BookLoad.Refresh, error, snapshot.hasMore, loadState == BookLoad.More,
-                ::refresh, ::loadMore, onOpen, padding = padding, emptyMessage = emptyMessage) { before(snapshot) }
+                ::refresh, ::loadMore, onOpen, firstPageGeneration, pullEnabled, padding = padding, emptyMessage = emptyMessage) { before(snapshot) }
         }
     }
 }
@@ -538,7 +540,8 @@ private fun RecentCard(
 @Composable
 private fun BookGrid(
     state: LazyListState, playlists: List<OnlinePlaylist>, loading: Boolean, error: String?, hasMore: Boolean, loadingMore: Boolean,
-    onRetry: () -> Unit, onLoadMore: () -> Unit, onOpen: (OnlinePlaylist) -> Unit, modifier: Modifier = Modifier,
+    onRetry: () -> Unit, onLoadMore: () -> Unit, onOpen: (OnlinePlaylist) -> Unit, firstPageGeneration: Int, pullEnabled: Boolean,
+    modifier: Modifier = Modifier,
     padding: PaddingValues = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
     emptyMessage: String = "暂无相关内容", before: LazyListScope.() -> Unit = {},
 ) {
@@ -547,11 +550,13 @@ private fun BookGrid(
         val contentWidth = maxWidth - padding.calculateLeftPadding(direction) - padding.calculateRightPadding(direction)
         val columns = responsiveGridColumns(contentWidth, horizontalSpacing = 10.dp)
         val footerKey = "more:${playlists.size}"
-        // 刷新后重新建立首屏补页状态；续页期间保留触发器，失败不能自动循环重试。
-        if (playlists.isNotEmpty() && !loading) LoadMoreOnScroll(
-            state, hasMore, loadingMore, contentCount = playlists.size,
-            footerKey = footerKey, fillViewport = true, onLoadMore = onLoadMore,
-        )
+        // 缓存首屏可同步刷新，完成代次保证相同条目仍能重新补页。
+        if (playlists.isNotEmpty() && !loading) key(firstPageGeneration) {
+            LoadMoreOnScroll(
+                state, hasMore, loadingMore, contentCount = playlists.size,
+                footerKey = footerKey, fillViewport = true, retryShortPageOnDrag = !pullEnabled, onLoadMore = onLoadMore,
+            )
+        }
         LazyColumn(state = state, modifier = Modifier.fillMaxSize(), contentPadding = chromeContentPadding(padding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             before()
             when {
