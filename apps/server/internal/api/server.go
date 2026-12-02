@@ -278,6 +278,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mux.ServeHTTP(w, r)
 }
+
+func requestEnded(w http.ResponseWriter, r *http.Request) bool {
+	err := r.Context().Err()
+	if errors.Is(err, context.DeadlineExceeded) {
+		fail(w, http.StatusGatewayTimeout, "request_timeout", "请求处理超时，请稍后重试")
+	}
+	return err != nil
+}
+
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"status": "ok", "name": "Melora", "version": version.Value, "demo": s.live == nil})
 }

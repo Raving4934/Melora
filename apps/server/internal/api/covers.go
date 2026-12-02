@@ -25,7 +25,7 @@ func (s *Server) cover(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "invalid_cover_url", "封面地址不在允许范围")
 			return
 		}
-		if errors.Is(err, r.Context().Err()) {
+		if requestEnded(w, r) {
 			return
 		}
 		fail(w, 502, "cover_unavailable", "封面暂不可用")

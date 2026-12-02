@@ -3,14 +3,27 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"melora/internal/model"
 	"melora/internal/store"
 )
+
+func TestStorageDirectoryDeadlineReturnsTimeout(t *testing.T) {
+	s, _, _ := setup(t, "")
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/storage/directories", nil)
+	w := httptest.NewRecorder()
+	s.storageDirectories(w, r)
+	assertStatus(t, w, http.StatusGatewayTimeout)
+}
 
 func TestStorageStatusReadOnlyAuthorizedAndNoPathOverride(t *testing.T) {
 	s, db, music := setup(t, "")

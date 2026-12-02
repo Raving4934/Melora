@@ -99,7 +99,7 @@ func (s *Server) storageDirectories(w http.ResponseWriter, r *http.Request) {
 		result.Roots = []string{}
 		var first error
 		for _, path := range roots {
-			if r.Context().Err() != nil {
+			if requestEnded(w, r) {
 				return
 			}
 			root, directory, err := s.cfg.OpenDownloadDirectoryInfo(path)
@@ -149,7 +149,7 @@ func (s *Server) storageDirectories(w http.ResponseWriter, r *http.Request) {
 	// 最多检查4096个目录项、返回256个目录，避免扫描大型共享目录耗尽内存/阻塞请求。
 	examined := 0
 	for examined < 4096 {
-		if r.Context().Err() != nil {
+		if requestEnded(w, r) {
 			return
 		}
 		entries, readErr := dir.ReadDir(min(256, 4096-examined))
@@ -165,7 +165,7 @@ func (s *Server) storageDirectories(w http.ResponseWriter, r *http.Request) {
 			if (!entry.IsDir() && entry.Type()&os.ModeSymlink == 0) || strings.HasPrefix(name, ".") || strings.ContainsAny(name, "\x00\r\n") {
 				continue
 			}
-			if r.Context().Err() != nil {
+			if requestEnded(w, r) {
 				return
 			}
 			candidate, child, openErr := s.cfg.OpenDownloadDirectoryInfo(filepath.Join(selected, name))
