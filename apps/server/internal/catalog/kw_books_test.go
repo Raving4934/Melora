@@ -116,6 +116,17 @@ func TestKWBookHomePartialAndTotalFailure(t *testing.T) {
 	if len(home.Channels) != 0 || len(home.Ranks) != 4 {
 		t.Fatalf("partial home wrong: %+v", home)
 	}
+	withChannels := kwBookHomeResponder(t)
+	client = kwTestClient(t, func(r *http.Request) *http.Response {
+		if r.URL.Host == "wapi.kuwo.cn" {
+			return &http.Response{StatusCode: 500, Body: io.NopCloser(strings.NewReader("bad")), Header: http.Header{}}
+		}
+		return withChannels(r)
+	})
+	home, err = client.BookHome(t.Context())
+	if err != nil || len(home.Channels) == 0 || home.Ranks == nil || len(home.Ranks) != 0 {
+		t.Fatalf("missing ranks must be an empty list: %+v, %v", home, err)
+	}
 
 	allFail := kwTestClient(t, func(r *http.Request) *http.Response {
 		return &http.Response{StatusCode: 500, Body: io.NopCloser(strings.NewReader("bad")), Header: http.Header{}}

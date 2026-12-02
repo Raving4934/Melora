@@ -120,7 +120,9 @@ func (k *KW) BookHome(ctx context.Context) (BookHome, error) {
 			out.Channels = append(out.Channels, channels[i])
 		}
 	}
-	out.Ranks = ranks
+	if ranks != nil {
+		out.Ranks = ranks
+	}
 	if len(out.Channels) == 0 && len(out.Ranks) == 0 {
 		return out, kwErrUnavailable
 	}
