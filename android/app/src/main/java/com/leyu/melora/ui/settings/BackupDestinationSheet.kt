@@ -72,19 +72,19 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 
 private class NetworkBackupListing(val config: WebDavConfig, val entries: List<BackupFileId>) {
-    private val origins = mutableStateMapOf<String, BackupOrigin?>()
-    private val readSlots = Semaphore(3)
+    private val origins = mutableStateMapOf<String, Result<BackupOrigin?>>()
 
-    fun deviceLabel(entry: BackupFileId): String =
-        origins[entry.networkName]?.let { "${it.model} · 乐屿 v${it.appVersion}" } ?: "设备 ${entry.device}"
+    fun deviceLabel(entry: BackupFileId): String {
+        val result = origins[entry.networkName] ?: return "正在读取设备信息…"
+        if (result.isFailure) return "设备 ${entry.device} · 设备信息读取失败"
+        return result.getOrNull()?.let { "${it.model} · 乐屿 v${it.appVersion}" } ?: "设备 ${entry.device}"
+    }
 
-    suspend fun loadOrigin(entry: BackupFileId) = readSlots.withPermit {
-        if (entry.networkName !in origins) {
-            origins[entry.networkName] = runCatchingCancellable { WebDavBackup.readOrigin(config, entry) }.getOrNull()
+    suspend fun loadOrigin(entry: BackupFileId) {
+        if (origins[entry.networkName]?.isSuccess != true) {
+            origins[entry.networkName] = runCatchingCancellable { WebDavBackup.readOrigin(config, entry) }
         }
     }
 }

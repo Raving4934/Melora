@@ -3,11 +3,15 @@ package com.leyu.melora.playback
 import android.content.Context
 import java.util.UUID
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal object WebDavBackup {
     private const val PROBE_LIMIT = 1024
+    private val previewLock = Mutex()
 
     /** 返回清理提示。写入、回读或列举失败会抛出对应的错误。 */
     suspend fun test(config: WebDavConfig, childFolder: String? = null): String? {
@@ -58,8 +62,25 @@ internal object WebDavBackup {
     private fun client(config: WebDavConfig, id: BackupFileId) =
         WebDavClient(config, if (id.legacy) null else "backups")
 
-    suspend fun readOrigin(config: WebDavConfig, entry: BackupFileId): BackupOrigin? =
-        client(config, entry).readPrefix(entry.networkName, BACKUP_ORIGIN_PREFIX_BYTES)?.let(::readBackupFileOrigin)
+    suspend fun readOrigin(config: WebDavConfig, entry: BackupFileId): BackupOrigin? {
+        val client = client(config, entry)
+        // 部分 WebDAV 服务在同时读取多个预览时会偶发返回 401。
+        suspend fun prefix() = previewLock.withLock {
+            client.readPrefix(entry.networkName, BACKUP_ORIGIN_PREFIX_BYTES)
+        }
+        val bytes = try {
+            prefix()
+        } catch (error: WebDavException) {
+            when (error.status) {
+                null -> if (error.cause is javax.net.ssl.SSLException) throw error
+                401, 408, 500, 502, 503, 504 -> Unit
+                else -> throw error
+            }
+            delay(250)
+            prefix()
+        }
+        return readBackupFileOrigin(bytes)
+    }
 
     suspend fun upload(config: WebDavConfig, snapshot: BackupSnapshot) = client(config, snapshot.id).run {
         ensureFolder()

@@ -91,12 +91,13 @@ internal class WebDavClient(config: WebDavConfig, private val childFolder: Strin
         response.body.byteStream().use { it.readBackupBytes() }
     }
 
-    suspend fun readPrefix(name: String, maxBytes: Int): ByteString? {
+    suspend fun readPrefix(name: String, maxBytes: Int): ByteString {
         require(maxBytes in 1..MAX_BACKUP_BYTES)
         return request("GET", fileUrl(name)).header("Range", "bytes=0-${maxBytes - 1}").execute { response ->
             when (response.code) {
-                404, 416 -> return@execute null
-                206 -> if (response.header("Content-Range")?.startsWith("bytes 0-", ignoreCase = true) != true) return@execute null
+                206 -> if (response.header("Content-Range")?.startsWith("bytes 0-", ignoreCase = true) != true) {
+                    throw WebDavException("服务器未返回备份文件的开头", response.code)
+                }
                 200 -> Unit // 部分服务忽略 Range，仍只取开头。
                 else -> response.fail()
             }

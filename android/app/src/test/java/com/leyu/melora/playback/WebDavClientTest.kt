@@ -8,9 +8,13 @@ import java.net.InetSocketAddress
 import java.security.cert.CertificateException
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLPeerUnverifiedException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import okhttp3.Credentials
 import okio.ByteString.Companion.encodeUtf8
@@ -264,6 +268,7 @@ class WebDavClientTest {
                     it.responseHeaders.add("Content-Range", "bytes 4-7/10")
                     it.reply(206, "4567")
                 }
+                "unsatisfiable" -> it.reply(416)
                 else -> it.reply(404)
             }
         } }
@@ -272,11 +277,87 @@ class WebDavClientTest {
             val client = WebDavClient(WebDavConfig("http://127.0.0.1:${server.address.port}"))
             assertEquals("0123".encodeUtf8(), client.readPrefix("partial", 4))
             assertEquals("0123".encodeUtf8(), client.readPrefix("full", 4))
-            assertNull(client.readPrefix("wrong-offset", 4))
-            assertNull(client.readPrefix("missing", 4))
-            assertEquals(List(4) { "bytes=0-3" }, ranges)
+            for ((name, status) in mapOf("wrong-offset" to 206, "unsatisfiable" to 416, "missing" to 404)) {
+                val failure = runCatching { client.readPrefix(name, 4) }.exceptionOrNull()
+                assertTrue(failure is WebDavException)
+                assertEquals(status, (failure as WebDavException).status)
+            }
+            assertEquals(List(5) { "bytes=0-3" }, ranges)
         } finally {
             server.stop(0)
+        }
+    }
+
+    @Test
+    fun backupOriginPreviewsRunOneAtATimeAndRetryUnauthorizedOnce() = runBlocking {
+        val first = BackupFileId(1680049900000L, "0123abcd", UUID.randomUUID())
+        val second = first.copy(uuid = UUID.randomUUID())
+        val archives = mapOf(
+            first.networkName to backupArchive("Phone").toByteArray(),
+            second.networkName to backupArchive("Tablet").toByteArray(),
+        )
+        val requestedFiles = CopyOnWriteArrayList<String>()
+        val requestsInFlight = AtomicInteger()
+        val overlapped = AtomicBoolean()
+        val firstUnauthorized = AtomicBoolean(true)
+        withPreviewServer({ exchange ->
+            val name = exchange.requestURI.path.substringAfterLast('/')
+            requestedFiles += name
+            if (requestsInFlight.incrementAndGet() > 1) overlapped.set(true)
+            try {
+                Thread.sleep(100)
+            } finally {
+                requestsInFlight.decrementAndGet()
+            }
+            if (name == first.networkName && firstUnauthorized.getAndSet(false)) {
+                exchange.reply(401)
+            } else {
+                val bytes = archives.getValue(name)
+                exchange.responseHeaders.set("Content-Range", "bytes 0-${bytes.size - 1}/${bytes.size}")
+                exchange.replyBytes(206, bytes, chunked = false)
+            }
+        }) { config ->
+            val origins = listOf(first, second).map { entry ->
+                async { WebDavBackup.readOrigin(config, entry) }
+            }.awaitAll()
+
+            assertEquals(listOf(BackupOrigin("Phone", "0.2.8"), BackupOrigin("Tablet", "0.2.8")), origins)
+            assertEquals(2, requestedFiles.count { it == first.networkName })
+            assertEquals(1, requestedFiles.count { it == second.networkName })
+            assertFalse(overlapped.get())
+        }
+    }
+
+    @Test
+    fun backupOriginPreviewSurfacesPersistentUnauthorizedAfterOneRetry() = runBlocking {
+        val requests = AtomicInteger()
+        withPreviewServer({ exchange ->
+            requests.incrementAndGet()
+            exchange.reply(401)
+        }) { config ->
+            val entry = BackupFileId(1680049900000L, "0123abcd", UUID.randomUUID())
+            val failure = runCatching { WebDavBackup.readOrigin(config, entry) }.exceptionOrNull()
+            assertTrue(failure is WebDavException)
+            assertEquals(401, (failure as WebDavException).status)
+            assertEquals(2, requests.get())
+        }
+    }
+
+    private suspend fun withPreviewServer(
+        respond: (HttpExchange) -> Unit,
+        test: suspend (WebDavConfig) -> Unit,
+    ) {
+        val workers = Executors.newFixedThreadPool(2)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            executor = workers
+            createContext("/") { exchange -> exchange.use(respond) }
+            start()
+        }
+        try {
+            test(WebDavConfig("http://127.0.0.1:${server.address.port}", "test", "pass"))
+        } finally {
+            server.stop(0)
+            workers.shutdownNow()
         }
     }
 
