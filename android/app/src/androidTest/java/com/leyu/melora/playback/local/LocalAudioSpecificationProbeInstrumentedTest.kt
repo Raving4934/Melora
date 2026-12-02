@@ -57,6 +57,37 @@ class LocalAudioSpecificationProbeInstrumentedTest {
         }
     }
 
+    @SdkSuppress(minSdkVersion = 29)
+    @Test
+    fun indexReadsKnownFlacWithOneFileOpenAndKeepsItsBitrate() {
+        val provider = ProbeFileProvider(fixture("fixture-24.flac"))
+        val (isolated, uri) = fixtureSource(provider)
+        val song = indexedFlac(uri)
+
+        val spec = requireNotNull(LocalAudioSpecificationProbe.readForIndex(isolated, song))
+
+        assertEquals(1, provider.opens)
+        assertEquals("audio/flac", spec.mimeType)
+        assertEquals(48_000, spec.sampleRate)
+        assertEquals(24, spec.bitDepth)
+        assertEquals(1, spec.channelCount)
+        assertEquals(song.bitrate, spec.bitrate)
+        assertEquals("HR", spec.qualityBadge?.compactLabel)
+    }
+
+    @SdkSuppress(minSdkVersion = 29)
+    @Test
+    fun indexFallsBackWhenReadingTheFlacHeaderFails() {
+        val provider = ProbeFileProvider(fixture("fixture-16.flac"), failNextRead = true)
+        val (isolated, uri) = fixtureSource(provider)
+
+        val spec = requireNotNull(LocalAudioSpecificationProbe.readForIndex(isolated, indexedFlac(uri)))
+
+        assertTrue(provider.opens > 1)
+        assertEquals(16, spec.bitDepth)
+        assertEquals("SQ", spec.qualityBadge?.compactLabel)
+    }
+
     @Test
     fun tagReaderReturnsFlacDepthWithoutRelyingOnApi31MetadataKeys() {
         val file = fixture("fixture-24.flac")
@@ -74,16 +105,7 @@ class LocalAudioSpecificationProbeInstrumentedTest {
     @Test
     fun specificationFallbackDoesNotMarkFailedTagsAsCacheable() {
         val file = fixture("fixture-24.flac")
-        val fixtureAuthority = "com.leyu.melora.probe-fixture"
-        val provider = TransientReadFailureProvider(file).apply {
-            attachInfo(this@LocalAudioSpecificationProbeInstrumentedTest.context,
-                ProviderInfo().apply { authority = fixtureAuthority })
-        }
-        val resolver = ContentResolver.wrap(provider)
-        val isolated = object : ContextWrapper(context) {
-            override fun getContentResolver() = resolver
-        }
-        val uri = "content://$fixtureAuthority/song.flac"
+        val (isolated, uri) = fixtureSource(ProbeFileProvider(file, failNextRead = true))
 
         // 第一次 MMR 打开失败，随后真正的 STREAMINFO 读取仍然成功。
         val specificationOnly = requireNotNull(LocalTagReader.read(isolated, uri))
@@ -131,8 +153,37 @@ class LocalAudioSpecificationProbeInstrumentedTest {
     @Test
     fun nonAudioFileDoesNotReceiveAFlacBadgeFromItsExtension() {
         val file = File(root, "not-audio.flac").apply { writeText("not an audio file") }
+        val uri = Uri.fromFile(file)
 
-        assertNull(LocalAudioSpecificationProbe.read(context, Uri.fromFile(file)))
+        assertNull(LocalAudioSpecificationProbe.read(context, uri))
+        assertNull(LocalAudioSpecificationProbe.readForIndex(context, indexedFlac(uri.toString()))?.qualityBadge)
+    }
+
+    private fun indexedFlac(uri: String) = LocalSong(
+        id = "fixture",
+        uri = uri,
+        title = "Fixture",
+        artist = "Test Artist",
+        album = "",
+        durationMs = 0L,
+        sizeBytes = 0L,
+        mimeType = "audio/flac",
+        sampleRate = 0,
+        bitrate = 900_000,
+        modifiedAt = 0L,
+        addedAt = 0L,
+        folder = "",
+    )
+
+    @androidx.annotation.RequiresApi(29)
+    private fun fixtureSource(provider: ProbeFileProvider): Pair<Context, String> {
+        val authority = "com.leyu.melora.probe-fixture"
+        provider.attachInfo(context, ProviderInfo().apply { this.authority = authority })
+        val resolver = ContentResolver.wrap(provider)
+        val isolated = object : ContextWrapper(context) {
+            override fun getContentResolver() = resolver
+        }
+        return isolated to "content://$authority/song.flac"
     }
 
     private fun fixture(name: String): File = File(root, name).also { file ->
@@ -141,10 +192,15 @@ class LocalAudioSpecificationProbeInstrumentedTest {
         }
     }
 
-    private class TransientReadFailureProvider(private val file: File) : ContentProvider() {
-        private var failNextRead = true
+    private class ProbeFileProvider(
+        private val file: File,
+        private var failNextRead: Boolean = false,
+    ) : ContentProvider() {
+        var opens = 0
+            private set
 
         override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+            opens++
             if (failNextRead) {
                 failNextRead = false
                 throw IllegalStateException("Injected first metadata read failure")

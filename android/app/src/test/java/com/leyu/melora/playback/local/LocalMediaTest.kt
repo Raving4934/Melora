@@ -265,9 +265,9 @@ class LocalMediaTest {
         val unknown = localSong(id = "unknown", sampleRate = 0, bitrate = 0)
         val reads = mutableListOf<String>()
         var persisted: List<LocalSong>? = null
-        enrichLocalSpecifications(listOf(known, unknown), supportsSampleRate = false, readTag = {
+        enrichLocalSpecifications(listOf(known, unknown), supportsSampleRate = false, readSpec = {
             reads += it.id
-            LocalTagReader.Tag("", "", "", 0L, sampleRate = 0, bitrate = 192_000, year = 0)
+            AudioSpecification("audio/mpeg", 0, 192_000)
         }) { persisted = it }
 
         assertEquals(listOf(unknown.id), reads)
@@ -283,10 +283,9 @@ class LocalMediaTest {
             var persisted: List<LocalSong>? = null
             assertNull(missingDepth.qualityBadge)
 
-            enrichLocalSpecifications(listOf(missingDepth, complete), supportsSampleRate, readTag = {
+            enrichLocalSpecifications(listOf(missingDepth, complete), supportsSampleRate, readSpec = {
                 reads += it.id
-                LocalTagReader.Tag("", "", "", 0L, 48_000, 900_000, 0,
-                    bitDepth = 24, mimeType = "audio/flac", channelCount = 2)
+                AudioSpecification("audio/flac", 48_000, 900_000, bitDepth = 24, channelCount = 2)
             }) { persisted = it }
 
             assertEquals(listOf(missingDepth.id), reads)
@@ -302,9 +301,8 @@ class LocalMediaTest {
         val container = localSong(uri = "content://media/external/audio/media/1", mimeType = "audio/mp4")
         var persisted: List<LocalSong>? = null
 
-        enrichLocalSpecifications(listOf(container), supportsSampleRate = false, readTag = {
-            LocalTagReader.Tag("", "", "", 0L, 44_100, 320_000, 0,
-                bitDepth = 16, mimeType = "audio/alac", channelCount = 2)
+        enrichLocalSpecifications(listOf(container), supportsSampleRate = false, readSpec = {
+            AudioSpecification("audio/alac", 44_100, 320_000, bitDepth = 16, channelCount = 2)
         }) { persisted = it }
 
         val enriched = requireNotNull(persisted).single()
@@ -323,7 +321,7 @@ class LocalMediaTest {
         val published = mutableListOf<List<LocalSong>>()
         val progress = mutableListOf<Pair<Int, Int>>()
         var now = 0L
-        enrichLocalSpecifications(baseline, supportsSampleRate = true, readTag = { song ->
+        enrichLocalSpecifications(baseline, supportsSampleRate = true, readSpec = { song ->
             if (song == baseline[1]) {
                 assertEquals(1, published.size)
                 assertNotNull(published.single().first().qualityBadge)
@@ -331,7 +329,7 @@ class LocalMediaTest {
             }
             // 首首较慢，其余很快：既验证中途可见，也验证结束时会提交不足一批的尾部。
             now += if (song == baseline.first()) 1_000_000_000L else 10_000_000L
-            LocalTagReader.Tag("", "", "", 0L, 48_000, 192_000, 0)
+            AudioSpecification("audio/mpeg", 48_000, 192_000)
         }, onProgress = { completed, total -> progress += completed to total }, nanoTime = { now }) {
             published += it
         }
@@ -350,14 +348,14 @@ class LocalMediaTest {
         val replacement = baseline[2].copy(title = "替换后的文件", modifiedAt = 2)
         var now = 0L
         var concurrent: LocalSong? = null
-        enrichLocalSpecifications(baseline, supportsSampleRate = true, readTag = { song ->
+        enrichLocalSpecifications(baseline, supportsSampleRate = true, readSpec = { song ->
             if (song == baseline[1]) {
                 concurrent = requireNotNull(LocalMediaStore.find(baseline[0].id))
                     .copy(artist = "用户修改的歌手", bitrate = 320_000)
                 LocalMediaStore.replaceAll(listOf(requireNotNull(concurrent), baseline[1], replacement))
             }
             now += 1_000_000_000L
-            LocalTagReader.Tag("", "", "", 0L, 48_000, 192_000, 0)
+            AudioSpecification("audio/mpeg", 48_000, 192_000)
         }, nanoTime = { now }) { LocalMediaStore.publishScannedSpecifications(baseline, it) }
         LocalMediaStore.saveScannedSpecifications()
 
@@ -374,10 +372,10 @@ class LocalMediaTest {
         var firstPublishedAfter = 0
         var reads = 0
         var latest = baseline
-        enrichLocalSpecifications(baseline, supportsSampleRate = true, readTag = {
+        enrichLocalSpecifications(baseline, supportsSampleRate = true, readSpec = {
             reads++
             now += 1_000_000_000L
-            LocalTagReader.Tag("", "", "", 0L, 48_000, 192_000, 0)
+            AudioSpecification("audio/mpeg", 48_000, 192_000)
         }, nanoTime = { now }) {
             if (publications == 0) firstPublishedAfter = reads
             publications++
@@ -397,10 +395,10 @@ class LocalMediaTest {
         var publications = 0
         val failure = IllegalStateException("index publication failed")
         try {
-            enrichLocalSpecifications(baseline, supportsSampleRate = true, readTag = {
+            enrichLocalSpecifications(baseline, supportsSampleRate = true, readSpec = {
                 reads++
                 now += 1_000_000_000L
-                LocalTagReader.Tag("", "", "", 0L, 48_000, 192_000, 0)
+                AudioSpecification("audio/mpeg", 48_000, 192_000)
             }, nanoTime = { now }) {
                 publications++
                 throw failure
@@ -422,10 +420,10 @@ class LocalMediaTest {
         var persisted: List<LocalSong>? = null
         val job = launch {
             val coroutine = currentCoroutineContext()
-            enrichLocalSpecifications(listOf(first, second, third), supportsSampleRate = true, readTag = {
+            enrichLocalSpecifications(listOf(first, second, third), supportsSampleRate = true, readSpec = {
                 reads += it.id
                 if (it == second) coroutine.cancel()
-                LocalTagReader.Tag("", "", "", 0L, sampleRate = 48_000, bitrate = 192_000, year = 0)
+                AudioSpecification("audio/mpeg", 48_000, 192_000)
             }) { persisted = it }
         }
         job.join()
@@ -454,7 +452,7 @@ class LocalMediaTest {
             readChangedLocalSpecifications(candidate, baseline.find { it.id == candidate.id }, supportsSampleRate = true) {
                 reads += it
                 assertEquals(played, LocalMediaStore.find(played.id))
-                LocalTagReader.Tag("", "", "", 0L, sampleRate = 44_100, bitrate = 850_000, year = 0, bitDepth = 16)
+                AudioSpecification("audio/flac", 44_100, 850_000, bitDepth = 16)
             }
         }
         LocalMediaStore.commitScanned(baseline, scanned)
@@ -597,6 +595,21 @@ class LocalMediaTest {
         val merged = LocalMediaStore.find("preserve-measured")!!
         assertEquals("file:///measured-cover.jpg", merged.coverUri)
         assertEquals(24, merged.bitDepth)
+    }
+
+    @Test
+    fun scanPreservesMeasuredBitrateForTheSameFileVersion() = runBlocking {
+        val measured = localSong(uri = "content://media/external/audio/media/1", bitrate = 320_000)
+        val indexed = measured.copy(bitrate = 192_000)
+
+        suspend fun scan(song: LocalSong, previous: LocalSong) =
+            readChangedLocalSpecifications(song, previous, supportsSampleRate = true) { null }
+
+        assertEquals(measured, scan(indexed, measured))
+        assertEquals(indexed, scan(indexed, measured.copy(bitrate = 0)))
+
+        val replaced = indexed.copy(modifiedAt = indexed.modifiedAt + 1)
+        assertEquals(replaced, scan(replaced, measured))
     }
 
     @Test

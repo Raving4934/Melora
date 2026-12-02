@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
+import androidx.core.net.toUri
 import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.playback.FlacAudioMetadata
 import com.leyu.melora.playback.readFlacStreamInfo
@@ -23,6 +24,24 @@ internal fun needsLocalAudioSpecification(
 
 /** 仅在 IO 线程补全文件规格，不创建播放器，不重复读取 MMR，也不做整曲下载校验。 */
 internal object LocalAudioSpecificationProbe {
+    fun readForIndex(context: Context, song: LocalSong): AudioSpecification? {
+        val known = song.audioSpecification
+        // 媒体库已有实测码率，原生 FLAC 只需 STREAMINFO 即可补齐其他规格。
+        if (known.codecLabel == "FLAC" && known.bitrate > 0) {
+            val uri = song.uri.toUri()
+            val header = runCatching {
+                LocalMediaIoCoordinator.withRead(context, uri) { readFlacHeader(context, uri) }
+            }.getOrNull()
+            if (header != null) return mergeLocalAudioSpecification(header.spec, known)
+        }
+        return LocalTagReader.read(context, song.uri)?.let { tag ->
+            AudioSpecification(tag.mimeType, tag.sampleRate, tag.bitrate, tag.bitDepth, tag.channelCount)
+        }
+    }
+
+    private fun readFlacHeader(context: Context, uri: Uri): FlacAudioMetadata? =
+        context.contentResolver.openInputStream(uri)?.buffered()?.use(::readLocalFlacMetadata)
+
     fun read(context: Context, uri: Uri, known: AudioSpecification? = null): AudioSpecification? =
         runCatching {
             LocalMediaIoCoordinator.withRead(context, uri) { readMetadataUnderReadLease(context, uri, known)?.spec }
@@ -33,9 +52,7 @@ internal object LocalAudioSpecificationProbe {
         uri: Uri,
         known: AudioSpecification? = null,
     ): LocalAudioFileMetadata? = runCatching {
-        val flac = runCatching {
-            context.contentResolver.openInputStream(uri)?.buffered()?.use(::readLocalFlacMetadata)
-        }.getOrNull()
+        val flac = runCatching { readFlacHeader(context, uri) }.getOrNull()
         if (flac != null) {
             return@runCatching LocalAudioFileMetadata(
                 mergeLocalAudioSpecification(flac.spec, known), flac.durationMs,

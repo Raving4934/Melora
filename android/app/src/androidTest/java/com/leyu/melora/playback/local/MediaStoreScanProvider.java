@@ -22,6 +22,8 @@ public final class MediaStoreScanProvider extends ContentProvider {
     public long shortTrackId = -1;
     public long smallTrackId = -1;
     public long nonMusicTrackId = -1;
+    public boolean rejectBitrateColumn;
+    public int bitrate;
 
     public MediaStoreScanProvider(ContentProvider documents) { this.documents = documents; }
 
@@ -33,6 +35,9 @@ public final class MediaStoreScanProvider extends ContentProvider {
     }
     @Override public Cursor query(Uri uri, String[] projection, String selection, String[] args, String order) {
         queriedUris.add(uri);
+        if (rejectBitrateColumn && projection != null && Arrays.asList(projection).contains("bitrate")) {
+            throw new IllegalArgumentException("Unsupported bitrate column");
+        }
         if (onQuery != null && projection != null && Arrays.asList(projection).contains("_id")) {
             Runnable callback = onQuery;
             onQuery = null;
@@ -59,6 +64,7 @@ public final class MediaStoreScanProvider extends ContentProvider {
                     case "year": value = 2024; break;
                     case "_data": value = folder + "/song-" + id + ".mp3"; break;
                     case "is_music": value = id == nonMusicTrackId ? 0 : 1; break;
+                    case "bitrate": value = bitrate; break;
                     default: value = null;
                 }
                 row.add(value);

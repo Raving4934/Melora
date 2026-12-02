@@ -158,7 +158,7 @@ object LocalMediaScanner {
                     val baselineById = baseline.associateBy(LocalSong::id)
                     val scanned = scannedById.values.map { song ->
                         readChangedLocalSpecifications(song, baselineById[song.id], Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            LocalTagReader.read(appContext, it.uri)
+                            LocalAudioSpecificationProbe.readForIndex(appContext, it)
                         }
                     }
                     currentCoroutineContext().ensureActive()
@@ -187,7 +187,7 @@ object LocalMediaScanner {
             try {
                 enrichLocalSpecifications(
                     baseline, supportsSampleRate = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
-                    readTag = { LocalTagReader.read(appContext, it.uri) },
+                    readSpec = { LocalAudioSpecificationProbe.readForIndex(appContext, it) },
                     onProgress = onProgress,
                 ) { scanned ->
                     LocalMediaStore.publishScannedSpecifications(baseline, scanned)
@@ -258,7 +258,7 @@ object LocalMediaScanner {
             if (expected.sameFileVersion(current)) return@scanSource false
             val previous = LocalMediaStore.find(expected.id)?.takeIf(expected::sameFileVersion)
             val scanned = readChangedLocalSpecifications(current, previous, Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                LocalTagReader.read(context, it.uri)
+                LocalAudioSpecificationProbe.readForIndex(context, it)
             }
             currentCoroutineContext().ensureActive()
             LocalMediaStore.refreshScannedSong(expected, scanned)
@@ -270,6 +270,7 @@ object LocalMediaScanner {
         context: Context,
         uri: Uri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
     ): SourceIndex {
+        val bitrateColumn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) MediaStore.MediaColumns.BITRATE else null
         val projection = arrayOf(
             MediaStore.Audio.Media._ID,
             MediaStore.Audio.Media.TITLE,
@@ -286,7 +287,12 @@ object LocalMediaScanner {
         )
         val result = mutableListOf<LocalSong>()
         val observed = hashSetOf<String>()
-        val cursor = query(context, uri, projection)
+        val cursor = if (bitrateColumn == null) query(context, uri, projection) else try {
+            query(context, uri, projection + bitrateColumn)
+        } catch (_: IllegalArgumentException) {
+            // 个别系统媒体提供器不接受可选列，仍可读取基础目录并从文件补全。
+            query(context, uri, projection)
+        }
         cursor.use {
                 val idIndex = it.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
                 val titleIndex = it.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
@@ -300,6 +306,7 @@ object LocalMediaScanner {
                 val yearIndex = it.getColumnIndexOrThrow(MediaStore.Audio.Media.YEAR)
                 val pathIndex = it.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)
                 val musicIndex = it.getColumnIndexOrThrow(MediaStore.Audio.Media.IS_MUSIC)
+                val bitrateIndex = bitrateColumn?.let(it::getColumnIndex) ?: -1
                 while (it.moveToNext()) {
                     currentCoroutineContext().ensureActive()
                     val mediaId = it.getLong(idIndex)
@@ -328,7 +335,7 @@ object LocalMediaScanner {
                         sizeBytes = it.getLong(sizeIndex),
                         mimeType = it.getString(mimeIndex).orEmpty(),
                         sampleRate = 0,
-                        bitrate = 0,
+                        bitrate = if (bitrateIndex >= 0) it.getInt(bitrateIndex).coerceAtLeast(0) else 0,
                         modifiedAt = it.getLong(modifiedIndex) * 1000L,
                         addedAt = it.getLong(addedIndex) * 1000L,
                         year = it.getInt(yearIndex),
@@ -466,28 +473,35 @@ internal suspend fun readChangedLocalSpecifications(
     scanned: LocalSong,
     previous: LocalSong?,
     supportsSampleRate: Boolean,
-    readTag: (LocalSong) -> LocalTagReader.Tag?,
+    readSpec: (LocalSong) -> AudioSpecification?,
 ): LocalSong {
     currentCoroutineContext().ensureActive()
-    if (previous == null || scanned.sameFileVersion(previous) || previous.qualityBadge == null) return scanned
-    return readLocalSpecifications(scanned, supportsSampleRate, readTag)
+    if (scanned.sameFileVersion(previous)) {
+        // 同一文件的播放/探测实测值优先于媒体库的文件级码率。
+        val measuredBitrate = previous?.bitrate ?: 0
+        return if (scanned.uri.startsWith("content://media/") && measuredBitrate > 0 && scanned.bitrate > 0 && scanned.bitrate != measuredBitrate) {
+            scanned.copy(bitrate = measuredBitrate)
+        } else scanned
+    }
+    if (previous?.qualityBadge == null) return scanned
+    return readLocalSpecifications(scanned, supportsSampleRate, readSpec)
 }
 
 private suspend fun readLocalSpecifications(
     song: LocalSong,
     supportsSampleRate: Boolean,
-    readTag: (LocalSong) -> LocalTagReader.Tag?,
+    readSpec: (LocalSong) -> AudioSpecification?,
 ): LocalSong {
     if (!needsLocalAudioSpecification(song.audioSpecification, requireSampleRate = supportsSampleRate)) return song
-    val tag = readTag(song)
+    val spec = readSpec(song)
     currentCoroutineContext().ensureActive()
-    if (tag == null) return song
+    if (spec == null) return song
     return song.copy(
-        mimeType = measuredLocalMimeType(song.mimeType, tag.mimeType),
-        sampleRate = tag.sampleRate.takeIf { it > 0 } ?: song.sampleRate,
-        bitrate = tag.bitrate.takeIf { it > 0 } ?: song.bitrate,
-        bitDepth = tag.bitDepth.takeIf { it > 0 } ?: song.bitDepth,
-        channelCount = tag.channelCount.takeIf { it > 0 } ?: song.channelCount,
+        mimeType = measuredLocalMimeType(song.mimeType, spec.mimeType),
+        sampleRate = spec.sampleRate.takeIf { it > 0 } ?: song.sampleRate,
+        bitrate = spec.bitrate.takeIf { it > 0 } ?: song.bitrate,
+        bitDepth = spec.bitDepth.takeIf { it > 0 } ?: song.bitDepth,
+        channelCount = spec.channelCount.takeIf { it > 0 } ?: song.channelCount,
     )
 }
 
@@ -504,7 +518,7 @@ private const val SPECIFICATION_MIN_BATCH_CHANGES = 16
 internal suspend fun enrichLocalSpecifications(
     baseline: List<LocalSong>,
     supportsSampleRate: Boolean,
-    readTag: (LocalSong) -> LocalTagReader.Tag?,
+    readSpec: (LocalSong) -> AudioSpecification?,
     onProgress: (completed: Int, total: Int) -> Unit = { _, _ -> },
     nanoTime: () -> Long = System::nanoTime,
     publish: (List<LocalSong>) -> Unit,
@@ -527,7 +541,7 @@ internal suspend fun enrichLocalSpecifications(
     try {
         baseline.forEachIndexed { index, song ->
             caller.ensureActive()
-            val updated = readLocalSpecifications(song, supportsSampleRate, readTag)
+            val updated = readLocalSpecifications(song, supportsSampleRate, readSpec)
             if (updated != song) {
                 val rows = scanned ?: baseline.toMutableList().also { scanned = it }
                 rows[index] = updated

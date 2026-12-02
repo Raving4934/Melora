@@ -129,6 +129,34 @@ class LocalMediaScannerInstrumentedTest {
         assertMediaReferences(setOf(primary.id, offline.id))
     }
 
+    @SdkSuppress(minSdkVersion = 30)
+    @Test
+    fun mediaStoreRejectingBitrateColumnStillScans() = runBlocking {
+        val song = mediaSong(1)
+        context.useMediaStore(listOf(1L), song.folder)
+        context.mediaProvider.rejectBitrateColumn = true
+        context.mediaProvider.bitrate = 192_000
+
+        assertEquals(LocalMediaScanner.ScanResult(1, 0), LocalMediaScanner.scan(context))
+        assertEquals("scanned-1", LocalMediaStore.find(song.id)?.title)
+        assertEquals(0, LocalMediaStore.find(song.id)?.bitrate)
+        assertEquals(2, context.mediaProvider.queriedUris.size)
+    }
+
+    @SdkSuppress(minSdkVersion = 30)
+    @Test
+    fun mediaStoreBitrateIsAvailableWhenTheListIsPublished() = runBlocking {
+        val song = mediaSong(1)
+        context.useMediaStore(listOf(1L), song.folder)
+        context.mediaProvider.bitrate = 192_000
+
+        assertEquals(LocalMediaScanner.ScanResult(1, 0), LocalMediaScanner.scan(context))
+        val indexed = requireNotNull(LocalMediaStore.find(song.id))
+        assertEquals(192_000, indexed.bitrate)
+        assertEquals("192K", indexed.qualityBadge?.label)
+        assertEquals(1, context.mediaProvider.queriedUris.size)
+    }
+
     @Test
     fun completedEmptyMountedMediaVolumeStillPrunesItsLibraryReferences() = runBlocking {
         val primary = mediaSong(1)
