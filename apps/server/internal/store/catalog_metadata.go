@@ -75,33 +75,28 @@ func (s *Store) SaveCatalogMetadata(ctx context.Context, items []model.CatalogMe
 	if len(items) > 1000 {
 		return errCatalogMetadata
 	}
-	type row struct {
-		id  string
-		raw []byte
+	if len(items) == 0 {
+		return nil
 	}
-	rows := make([]row, 0, len(items))
+	now := time.Now()
+	args := make([]any, 0, len(items)*3)
 	for _, item := range items {
 		raw, err := encodeCatalogMetadata(item)
 		if err != nil {
 			return err
 		}
-		rows = append(rows, row{item.Track.ID, raw})
-	}
-	if len(rows) == 0 {
-		return nil
+		args = append(args, item.Track.ID, string(raw), now.Unix())
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	now := time.Now().Unix()
-	for _, r := range rows {
-		if _, err = tx.ExecContext(ctx, `INSERT INTO catalog_metadata(id,payload,updated_at) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, updated_at=excluded.updated_at`, r.id, string(r.raw), now); err != nil {
-			return err
-		}
+	values := strings.Repeat("(?,?,?),", len(items)-1) + "(?,?,?)"
+	if _, err = tx.ExecContext(ctx, `INSERT INTO catalog_metadata(id,payload,updated_at) VALUES`+values+` ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, updated_at=excluded.updated_at`, args...); err != nil {
+		return err
 	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM catalog_metadata WHERE id IN (SELECT id FROM catalog_metadata ORDER BY updated_at DESC,id DESC LIMIT -1 OFFSET 4000) OR updated_at<?`, time.Now().Add(-14*24*time.Hour).Unix()); err != nil {
+	if _, err = tx.ExecContext(ctx, `DELETE FROM catalog_metadata WHERE id IN (SELECT id FROM catalog_metadata ORDER BY updated_at DESC,id DESC LIMIT -1 OFFSET 4000) OR updated_at<?`, now.Add(-14*24*time.Hour).Unix()); err != nil {
 		return err
 	}
 	return tx.Commit()

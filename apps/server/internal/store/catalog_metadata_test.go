@@ -44,3 +44,28 @@ func TestPrivateCatalogMetadataPersistsAndRejectsMediaOrCredentials(t *testing.T
 		t.Fatal("stale persisted metadata used indefinitely")
 	}
 }
+
+func TestCatalogMetadataUpsertHandlesFullBatchAndRepeatedID(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "music.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	items := make([]model.CatalogMetadata, 1000)
+	for i := range items {
+		items[i].Track = model.Track{ID: fmt.Sprintf("wy:%d", i), ProviderID: "wy", Title: "原始标题"}
+	}
+	items[999].Track = items[0].Track
+	items[999].Track.Title = "更新后的标题"
+	if err := db.SaveCatalogMetadata(t.Context(), items); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.CatalogMetadata(t.Context(), items[0].Track.ID)
+	if err != nil || got.Track.Title != items[999].Track.Title {
+		t.Fatalf("last value for repeated ID did not win: %+v, %v", got, err)
+	}
+	var count int
+	if err := db.db.QueryRow("SELECT COUNT(*) FROM catalog_metadata").Scan(&count); err != nil || count != 999 {
+		t.Fatalf("batch row count = %d, %v", count, err)
+	}
+}
