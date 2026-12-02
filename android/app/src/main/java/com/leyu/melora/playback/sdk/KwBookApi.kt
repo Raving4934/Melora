@@ -390,22 +390,29 @@ object KwBookApi {
 
     suspend fun album(albumRef: String, page: Int): BookChapters {
         val rid = albumRef.removePrefix("book_album_").removePrefix("kw:book_album_")
-        if (rid.isBlank()) return BookChapters(emptyList(), false, page = page)
+        require(rid.isNotBlank() && page > 0) { "听书目录请求无效" }
         val url = "https://wapi.kuwo.cn/api/www/album/albumInfo" +
             "?albumId=${urlencode(rid)}&pn=$page&rn=$BOOK_CATALOG_PAGE_SIZE&httpsStatus=1"
-        val response = get(url, ::JSONObject) ?: return BookChapters(emptyList(), false, page = page)
-        return albumPageFromResponse(rid, page, response)
+        return albumPageFromResponse(rid, page, get(url, ::JSONObject))
     }
 
-    internal fun albumPageFromResponse(albumId: String, page: Int, response: JSONObject): BookChapters {
-        if (response.optInt("code", -1) != 200) return BookChapters(emptyList(), false, page = page)
-        val data = response.optJSONObject("data") ?: return BookChapters(emptyList(), false, page = page)
+    internal fun albumPageFromResponse(albumId: String, page: Int, response: JSONObject?): BookChapters {
+        checkNotNull(response) { "听书目录读取失败，请重试" }
+        check(response.optInt("code", -1) == 200) {
+            clean(response.opt("msg") as? String ?: "")
+                .replace(Regex("[\\p{Cc}\\p{Cf}\\s]+"), " ").trim().take(160)
+                .ifBlank { "听书目录响应失败，请重试" }
+        }
+        val data = checkNotNull(response.optJSONObject("data")) { "听书目录响应不完整，请重试" }
         val actualId = optText(data, "albumid", "albumId").substringBefore(".")
-        if (actualId.isNotBlank() && actualId != albumId) return BookChapters(emptyList(), false, page = page)
+        check(actualId.isBlank() || actualId == albumId) { "听书目录与所选专辑不一致，请重试" }
         val albumTitle = clean(optText(data, "album"))
         val metadata = bookMetadataFromDetail(data)
-        val rows = data.optJSONArray("musicList") ?: return BookChapters(emptyList(), false, metadata, page)
-        if (rows.length() > BOOK_CATALOG_PAGE_SIZE) return BookChapters(emptyList(), false, metadata, page)
+        val rows = checkNotNull(data.optJSONArray("musicList")) { "听书目录响应不完整，请重试" }
+        check(rows.length() <= BOOK_CATALOG_PAGE_SIZE) { "听书目录分页信息无效，请重试" }
+        check(rows.length() > 0 || metadata.total <= 0 || (page.toLong() - 1) * BOOK_CATALOG_PAGE_SIZE >= metadata.total) {
+            "听书目录当前页缺少章节，请重试"
+        }
         // 章节接口的行有时不带 albumid：用已校验的专辑 id 兜底，保证播放页“出自专辑”能复用章节顺序
         val resolvedAlbumId = actualId.ifBlank { albumId }
         val items = mutableListOf<OnlineSong>()
@@ -416,6 +423,7 @@ object KwBookApi {
             song.raw.put("bookOrdinal", (page - 1) * BOOK_CATALOG_PAGE_SIZE + i + 1)
             items += song
         }
+        check(rows.length() == 0 || items.isNotEmpty()) { "听书目录章节数据无效，请重试" }
         val hasMore = bookPageHasMore(page, metadata.total, rows.length())
         items.forEachIndexed { index, song ->
             song.raw.put("bookPage", page)
