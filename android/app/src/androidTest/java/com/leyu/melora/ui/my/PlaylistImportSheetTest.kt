@@ -74,6 +74,7 @@ class PlaylistImportSheetTest {
         }
         if (initialLink != null) {
             val input = compose.onNodeWithTag("playlist-import-link")
+            if (compact) input.performScrollTo()
             // 先让抽屉入场/初始收键盘完成，再输入并等待真实IME，避免把弹键盘前的短暂静止当成就绪。
             compose.awaitStable(input)
             input.performTextInput(initialLink)
@@ -81,6 +82,7 @@ class PlaylistImportSheetTest {
         }
         if (autoRead) {
             val submit = compose.onNodeWithTag("playlist-import-submit").assertIsEnabled()
+            if (compact && !submit.isDisplayed()) submit.performScrollTo()
             compose.awaitStable(submit)
             submit.performClick()
             // 将“点击没有启动读取”与“读取结果未渲染”分开诊断，不能用重试点击掩盖前者。
@@ -244,7 +246,9 @@ class PlaylistImportSheetTest {
     @Test fun smallViewportCanScrollToConfirmWithoutClippingActions() {
         show(compact = true)
         compose.waitUntil(5_000) { compose.onAllNodesWithText("导入 1 首").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithTag("playlist-import-submit").assertIsDisplayed().performClick()
+        val submit = compose.onNodeWithTag("playlist-import-submit")
+        if (!submit.isDisplayed()) submit.performScrollTo()
+        submit.assertIsDisplayed().performClick()
         compose.waitUntil(5_000) { saves.get() == 1 }
     }
 

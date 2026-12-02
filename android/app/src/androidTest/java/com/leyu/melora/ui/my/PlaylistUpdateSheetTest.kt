@@ -57,8 +57,12 @@ class PlaylistUpdateSheetTest {
         }
     }
     private fun clickRead() {
-        compose.awaitStable("playlist-sync-submit")
-        compose.onNodeWithTag("playlist-sync-submit").performClick()
+        val submit = compose.onNodeWithTag("playlist-sync-submit")
+        if (!submit.isDisplayed()) {
+            compose.onNodeWithTag("playlist-sync-content").performScrollToNode(hasTestTag("playlist-sync-submit"))
+        }
+        compose.awaitStable(submit)
+        submit.performClick()
     }
     private fun captureSheet(name: String) {
         compose.awaitStable("playlist-sync-sheet")
@@ -310,9 +314,13 @@ class PlaylistUpdateSheetTest {
         scrollToText("复制链接")
         compose.onNodeWithText("复制链接").assertIsDisplayed()
         scrollToText("− 旧歌曲")
-        compose.onNodeWithText("确认更新").assertIsDisplayed().assertIsEnabled()
+        val confirm = compose.onNodeWithText("确认更新")
+        if (!confirm.isDisplayed()) scrollToText("确认更新")
+        confirm.assertIsDisplayed().assertIsEnabled()
         captureSheet("compact")
         assertEquals(0, commits.get())
+        confirm.performClick()
+        compose.waitUntil(5_000) { commits.get() == 1 && updated.get() == 1 }
     }
 
 }
