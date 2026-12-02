@@ -166,8 +166,12 @@ internal fun rememberSheetDismiss(sheetState: SheetState): (() -> Unit) -> Unit 
 
 private val LocalGlassHandleColor = compositionLocalOf { Color.Unspecified }
 
-internal fun Density.sheetControlsFit(height: Dp): Boolean =
-    height >= 112.dp + 24.sp.toDp() * 8
+internal fun Density.sheetControlsFit(height: Dp): Boolean {
+    // 为窄屏折行的两行按钮和间隔预留空间，正文至少能显示五行。
+    val controls = (SheetActionMinHeight + SheetActionSpacing) * 2
+    val titleAndBody = 20.sp.toDp() * (2 + 5)
+    return height >= controls + titleAndBody
+}
 
 /** 短窗或大字号时，标题、正文和操作栏一起滚动。 */
 @Composable
@@ -443,6 +447,7 @@ internal fun SheetTagChip(
 
 private val SheetButtonHorizontalPadding = 12.dp
 private val SheetActionSpacing = 12.dp
+private val SheetActionMinHeight = 44.dp
 private const val SHEET_BUTTON_MAX_LINES = 2
 
 @Composable
@@ -461,7 +466,7 @@ internal fun MeloraSheetButton(
     primary: Boolean = false,
     enabled: Boolean = true,
     working: Boolean = false,
-    minHeight: Dp = 44.dp,
+    minHeight: Dp = SheetActionMinHeight,
     maxLines: Int = SHEET_BUTTON_MAX_LINES,
 ) {
     val palette = currentMeloraSheetPalette()
@@ -527,7 +532,7 @@ internal fun MeloraSheetActionBar(
     primaryWorking: Boolean = false,
     secondaryWeight: Float = 1f,
     primaryWeight: Float = 1f,
-    minHeight: Dp = 44.dp,
+    minHeight: Dp = SheetActionMinHeight,
     secondaryModifier: Modifier = Modifier,
     primaryModifier: Modifier = Modifier,
     stackWhenLabelsOverflow: Boolean = false,
