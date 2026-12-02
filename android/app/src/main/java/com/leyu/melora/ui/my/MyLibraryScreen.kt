@@ -196,6 +196,7 @@ import com.leyu.melora.ui.player.platformLabel
 import com.leyu.melora.ui.player.SongsCollectionPage
 import com.leyu.melora.ui.theme.MeloraAppearance
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -1575,6 +1576,7 @@ private fun BookProgramRow(
 private fun DownloadsPage(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    fun pause(id: String) { scope.launch(Dispatchers.IO) { Downloader.pause(context, id) } }
     val records by DownloadCenter.records.collectAsStateWithLifecycle()
     var actionRecordId by remember { mutableStateOf<String?>(null) }
     var addToPlaylistSong by remember { mutableStateOf<OnlineSong?>(null) }
@@ -1610,8 +1612,10 @@ private fun DownloadsPage(onBack: () -> Unit) {
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .clickable {
-                            PlaybackController.postMessage(context, if (DownloadCenter.clearFinished())
-                                "已清除结束记录，本地文件仍保留" else "清除记录失败，请检查存储后重试")
+                            scope.launch(Dispatchers.IO) {
+                                PlaybackController.postMessage(context, if (DownloadCenter.clearFinished())
+                                    "已清除结束记录，本地文件仍保留" else "清除记录失败，请检查存储后重试")
+                            }
                         }
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                 )
@@ -1633,7 +1637,7 @@ private fun DownloadsPage(onBack: () -> Unit) {
                 items(records, key = { it.id }) { record ->
                     SwipeToRevealDeleteCard(
                         onDelete = {
-                            scope.launch {
+                            scope.launch(Dispatchers.IO) {
                                 Downloader.deletePermanently(context, record)
                                     .onSuccess { PlaybackController.postMessage(context, it) }
                                     .onFailure { PlaybackController.postMessage(context, it.message ?: "删除失败") }
@@ -1642,7 +1646,7 @@ private fun DownloadsPage(onBack: () -> Unit) {
                     ) {
                         DownloadRecordCard(
                             record = record,
-                            onPause = { Downloader.pause(context, record.id) },
+                            onPause = { pause(record.id) },
                             onResume = { retry(record) },
                             onRetry = { retry(record) },
                             onMore = { actionRecordId = record.id },
@@ -1666,7 +1670,7 @@ private fun DownloadsPage(onBack: () -> Unit) {
                 actionRecordId = null
             },
             onPause = {
-                Downloader.pause(context, record.id)
+                pause(record.id)
                 actionRecordId = null
             },
             onResume = {
@@ -1678,7 +1682,7 @@ private fun DownloadsPage(onBack: () -> Unit) {
                 actionRecordId = null
             },
             onDeleteFile = {
-                scope.launch {
+                scope.launch(Dispatchers.IO) {
                     Downloader.deletePermanently(context, record)
                         .onSuccess { PlaybackController.postMessage(context, it) }
                         .onFailure { PlaybackController.postMessage(context, it.message ?: "删除失败") }
@@ -1686,9 +1690,11 @@ private fun DownloadsPage(onBack: () -> Unit) {
                 actionRecordId = null
             },
             onRemoveRecord = {
-                Downloader.removeRecordOnly(context, record.id)
-                    .onSuccess { PlaybackController.postMessage(context, it) }
-                    .onFailure { PlaybackController.postMessage(context, it.message ?: "移除记录失败") }
+                scope.launch(Dispatchers.IO) {
+                    Downloader.removeRecordOnly(context, record.id)
+                        .onSuccess { PlaybackController.postMessage(context, it) }
+                        .onFailure { PlaybackController.postMessage(context, it.message ?: "移除记录失败") }
+                }
                 actionRecordId = null
             },
             onAddToPlaylist = {

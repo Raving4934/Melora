@@ -33,8 +33,6 @@ import java.io.InputStream
 import java.io.ByteArrayInputStream
 import java.io.SequenceInputStream
 import java.io.OutputStream
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
@@ -99,6 +97,9 @@ object Downloader {
     private val slots = DynamicDownloadGate(MeloraSettings.downloadConcurrentTasks)
     private val taskScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val taskLock = Any()
+    // 同曲的持久化与撤销必须有序。短时占用全局任务表，不在该锁下落盘或通知。
+    private val recordLocks = Array(64) { Any() }
+    private fun recordLock(id: String) = recordLocks[id.hashCode() and (recordLocks.size - 1)]
     private val deletingTasks = mutableSetOf<String>()
     private data class DownloadRequest(
         val quality: String, val path: String, val nameFormat: String,
@@ -148,14 +149,14 @@ object Downloader {
         submit(context, requireNotNull(record.song), record.upgradeFrom, record.id)
 
     /** 取消指定歌曲的唯一在途任务；终态由调用方明确写入，旧任务不得覆盖新状态。 */
-    private fun cancel(uid: String): Boolean {
-        val active = synchronized(taskLock) { tasks.remove(uid) } ?: return false
+    private fun cancel(uid: String): Boolean = synchronized(recordLock(uid)) {
+        val active = synchronized(taskLock) { tasks.remove(uid) } ?: return@synchronized false
         active.task.cancel(CancellationException("下载已取消"))
-        return true
+        true
     }
 
     /** 暂停下载：终止当前传输并保留记录；继续时会重新建立下载流。 */
-    fun pause(context: Context, uid: String) {
+    fun pause(context: Context, uid: String) = synchronized(recordLock(uid)) {
         cancel(uid)
         DownloadCenter.paused(uid, "已暂停，继续后将重新建立下载")
         DownloadNotifications.cancel(context, uid.hashCode())
@@ -190,9 +191,9 @@ object Downloader {
     }
 
     /** 仅移除已结束记录，绝不停止任务、绝不删除本地文件。 */
-    fun removeRecordOnly(context: Context, id: String): Result<String> = synchronized(taskLock) {
+    fun removeRecordOnly(context: Context, id: String): Result<String> = synchronized(recordLock(id)) {
         runCatching {
-            check(id !in deletingTasks) { DELETE_IN_PROGRESS_MESSAGE }
+            check(synchronized(taskLock) { id !in deletingTasks }) { DELETE_IN_PROGRESS_MESSAGE }
             val record = checkNotNull(DownloadCenter.records.value.firstOrNull { it.id == id }) { "下载记录已不存在" }
             check(record.status != DownloadCenter.Status.Downloading && record.status != DownloadCenter.Status.Paused) {
                 "任务尚未结束，请先暂停或删除任务"
@@ -316,7 +317,7 @@ object Downloader {
     private suspend fun postCurrentMessage(context: Context, taskId: String, token: Long, message: String) {
         // 等主线程发布提示再完成回执，并在投递时确认任务仍有效。
         withContext(Dispatchers.Main) {
-            updateCurrent(taskId, token) { PlaybackController.postMessage(context, message) }
+            if (synchronized(taskLock) { tasks[taskId]?.token == token }) PlaybackController.postMessage(context, message)
         }
     }
 
@@ -325,16 +326,18 @@ object Downloader {
         if (!current) throw CancellationException("下载已取消")
     }
 
-    private inline fun updateCurrent(uid: String, token: Long, update: () -> Unit): Boolean = synchronized(taskLock) {
-        if (tasks[uid]?.token != token) return@synchronized false
-        update()
-        true
-    }
+    private inline fun updateCurrent(uid: String, token: Long, update: (ActiveDownload) -> Unit): Boolean =
+        synchronized(recordLock(uid)) {
+            val active = synchronized(taskLock) { tasks[uid] }
+            if (active == null || active.token != token) return@synchronized false
+            update(active)
+            true
+        }
 
     private fun failCurrent(context: Context, uid: String, token: Long, failure: Throwable) {
         val message = failure.message ?: "下载失败"
         updateCurrent(uid, token) {
-            if (tasks[uid]?.recordStarted == true) {
+            if (it.recordStarted) {
                 DownloadCenter.failed(uid, message)
                 DownloadNotifications.failed(context, uid.hashCode(), message)
             }
@@ -449,8 +452,7 @@ object Downloader {
         try {
             ensureCurrent(recordId, token)
             if (upgradeBaseline != null && isBetterDownloadQuality(audio.spec, upgradeBaseline, request.prefersMaster) != true) {
-                updateCurrent(recordId, token) {
-                    val active = tasks.getValue(recordId)
+                updateCurrent(recordId, token) { active ->
                     DownloadCenter.restoreRecord(recordId, active.previousRecord)
                     active.recordStarted = false
                     DownloadNotifications.cancel(context, notificationId)
@@ -602,7 +604,7 @@ object Downloader {
                         }
                     }
                     if (baseline != null) updateCurrent(recordId, token) {
-                        tasks.getValue(recordId).recordStarted = true
+                        it.recordStarted = true
                         check(DownloadCenter.start(song, "已确认更高音质，开始下载…", id = recordId, upgradeFrom = request.upgradeFrom)) { "无法保存下载记录" }
                     }
                     updateCurrent(recordId, token) {
@@ -660,7 +662,7 @@ object Downloader {
                 excludedResources += failedResource
                 updateCurrent(recordId, token) {
                     // 升级尚在探测阶段时，不能把旧的已完成记录进度改成0或提前显示下载通知。
-                    if (tasks.getValue(recordId).recordStarted) {
+                    if (it.recordStarted) {
                         DownloadCenter.progress(recordId, 0)
                         DownloadNotifications.progress(context, notificationId, baseName, null)
                     }
