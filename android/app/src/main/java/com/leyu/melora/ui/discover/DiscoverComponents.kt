@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -46,8 +47,14 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.ParagraphStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.leyu.melora.playback.sdk.OnlineCache
@@ -506,6 +513,8 @@ internal fun WatermarkGradientCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
+    titleMaxLines: Int = 1,
+    titleBreakAfter: Int? = null,
 ) {
     val eInk = MeloraAppearance.isEInk
     Surface(
@@ -528,19 +537,40 @@ internal fun WatermarkGradientCard(
                         .offset(x = 12.dp, y = 12.dp),
                 )
             }
-            Text(
-                text = title,
+            val titleStyle = LocalTextStyle.current.copy(
                 fontSize = if (compact) 13.sp else 16.sp,
                 fontWeight = FontWeight.Bold,
                 color = if (eInk) MeloraAppearance.textMain else Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                softWrap = false,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(if (compact) Alignment.CenterStart else Alignment.TopStart)
-                    .then(if (compact) Modifier.padding(horizontal = 8.dp) else Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp)),
-            )
+            ).let { if (titleMaxLines > 1) it.copy(lineBreak = LineBreak.Heading, lineHeight = 20.sp) else it }
+            val titleModifier = Modifier.fillMaxWidth()
+                .align(if (compact) Alignment.CenterStart else Alignment.TopStart)
+                .then(if (compact) Modifier.padding(horizontal = 8.dp) else Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp))
+            val label = remember(title) { AnnotatedString(title) }
+            val drawTitle: @Composable (AnnotatedString, Modifier) -> Unit = { text, modifier ->
+                Text(text, modifier, style = titleStyle, maxLines = titleMaxLines,
+                    softWrap = titleMaxLines > 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (titleBreakAfter == null) {
+                drawTitle(label, titleModifier)
+            } else {
+                BoxWithConstraints(titleModifier) {
+                    val textMeasurer = rememberTextMeasurer()
+                    val singleLineWidth = textMeasurer.measure(label, titleStyle, softWrap = false, maxLines = 1).size.width
+                    val resolved = if (singleLineWidth <= constraints.maxWidth) label else {
+                        // 段落边界控制视觉断行，同时保留完整的无障碍标题。
+                        val split = remember(title, titleBreakAfter) {
+                            buildAnnotatedString {
+                                append(title)
+                                addStyle(ParagraphStyle(), 0, titleBreakAfter)
+                            }
+                        }
+                        val layout = textMeasurer.measure(split, titleStyle, maxLines = titleMaxLines,
+                            constraints = Constraints(maxWidth = constraints.maxWidth))
+                        if (layout.hasVisualOverflow) label else split
+                    }
+                    drawTitle(resolved, Modifier.fillMaxWidth())
+                }
+            }
         }
     }
 }

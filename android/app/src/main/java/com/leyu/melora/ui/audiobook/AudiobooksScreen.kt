@@ -72,11 +72,17 @@ private val DefaultRanks = listOf(
     KwBookApi.BookRankTab("14", "口碑榜", listOf(KwBookApi.BookTag("28", "总榜"))),
     KwBookApi.BookRankTab("15", "畅销榜", listOf(KwBookApi.BookTag("29", "总榜"))),
 )
-private data class Shortcut(val tabId: String, val label: String, val icon: ImageVector, val colors: List<Color>)
+private data class Shortcut(
+    val tabId: String,
+    val label: String,
+    val icon: ImageVector,
+    val colors: List<Color>,
+    val titleBreakAfter: Int? = null,
+)
 private val Shortcuts = listOf(
-    Shortcut("20", "VIP会员榜", Icons.Outlined.WorkspacePremium, listOf(Color(0xFFA65E19), Color(0xFFD68D3E))),
+    Shortcut("20", "VIP会员榜", Icons.Outlined.WorkspacePremium, listOf(Color(0xFFA65E19), Color(0xFFD68D3E)), titleBreakAfter = "VIP".length),
     Shortcut("14", "口碑榜", Icons.Outlined.StarOutline, listOf(Color(0xFF9575B8), Color(0xFF77589C))),
-    Shortcut("1", "有声小说榜", Icons.Outlined.AutoStories, listOf(Color(0xFF5A8EC9), Color(0xFF4172AD))),
+    Shortcut("1", "有声小说榜", Icons.Outlined.AutoStories, listOf(Color(0xFF5A8EC9), Color(0xFF4172AD)), titleBreakAfter = "有声".length),
     Shortcut("15", "畅销榜", Icons.AutoMirrored.Outlined.TrendingUp, listOf(Color(0xFFD86B68), Color(0xFFBC5352))),
 )
 
@@ -484,6 +490,8 @@ internal fun BookBento(
                                     gradient = Brush.linearGradient(shortcut.colors),
                                     onClick = { onRank(shortcut.tabId) }, modifier = Modifier.weight(1f),
                                     compact = split,
+                                    titleMaxLines = if (split) 1 else 2,
+                                    titleBreakAfter = shortcut.titleBreakAfter,
                                 )
                                 if (split) {
                                     WatermarkGradientCard(

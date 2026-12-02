@@ -1,21 +1,31 @@
 package com.leyu.melora.ui.discover
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.ThemeMode
 import com.leyu.melora.ui.awaitStable
+import com.leyu.melora.ui.audiobook.BookBento
 import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.MeloraTheme
 import org.junit.Assert.assertEquals
@@ -27,6 +37,48 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class WatermarkGradientCardTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun bookRankTitlesWrapWithoutTruncationOnNarrowPhones() {
+        val width = mutableStateOf(328.dp)
+        compose.setContent {
+            MeloraTheme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1f)) {
+                    Box(Modifier.requiredWidth(width.value)) {
+                        BookBento(
+                            recent = null,
+                            chapter = null,
+                            onRecent = {},
+                            onRecentPlay = {},
+                            onLibrary = {},
+                            onRank = {},
+                        )
+                    }
+                }
+            }
+        }
+
+        fun checkTitle(title: String, vararg lines: String) {
+            val layouts = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithText(title, useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            val layout = layouts.single()
+            assertEquals(title, lines.size, layout.lineCount)
+            assertTrue(title, (0 until layout.lineCount).none { layout.isLineEllipsized(it) })
+            assertEquals(lines.toList(), (0 until layout.lineCount).map { line ->
+                title.substring(layout.getLineStart(line), layout.getLineEnd(line, visibleEnd = true))
+            })
+        }
+
+        checkTitle("VIP会员榜", "VIP", "会员榜")
+        checkTitle("有声小说榜", "有声", "小说榜")
+        checkTitle("口碑榜", "口碑榜")
+        checkTitle("畅销榜", "畅销榜")
+        checkTitle("分类书库", "分类书库")
+
+        compose.runOnIdle { width.value = 390.dp }
+        checkTitle("VIP会员榜", "VIP会员榜")
+        checkTitle("有声小说榜", "有声小说榜")
+    }
 
     @Test fun shortcutUsesInkPaletteAndPreservesItsClickAction() {
         val previousTheme = MeloraSettings.themeMode.value
