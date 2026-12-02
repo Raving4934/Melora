@@ -177,7 +177,7 @@ fun AudiobooksScreen(
                 pullEnabled = pullEnabled,
                 primaryHeader = { primaryHeader { detail = BookDetail.Search() } },
                 onOpen = { detail = BookDetail.Album(it) },
-            ) { count ->
+            ) { snapshot ->
                 item("bento") {
                     BookBento(
                         recent = recentPlaylist,
@@ -191,7 +191,7 @@ fun AudiobooksScreen(
                         onRank = { id -> rankPage = ranks.firstOrNull { it.id == id } ?: DefaultRanks.first { it.id == id } },
                     )
                 }
-                item("hot-title") { SectionTitle(count) }
+                item("hot-title") { SectionTitle(snapshot) }
             }
         }
     }
@@ -202,19 +202,24 @@ internal data class BookCatalogSnapshot(
     val items: List<OnlinePlaylist> = emptyList(),
     val page: Int = 0,
     val hasMore: Boolean = false,
+    val total: Int? = null,
 ) {
     fun withPage(result: KwBookApi.BookPage, number: Int) = BookCatalogSnapshot(
         items = (if (number == 1) result.items else items + result.items).distinctBy(OnlinePlaylist::id),
         page = number,
         hasMore = result.hasMore,
+        total = result.total,
     )
+
+    val countText: String
+        get() = total?.let { "已加载 ${items.size} / $it 部" } ?: "已加载 ${items.size} 部"
 }
 
 private enum class BookLoad { Idle, Initial, Refresh, More }
 
 /** 首页、榜单与创作者作品各自持有状态，共用加载/分页/卡片渲染链路。 */
 @Composable
-private fun BookCatalogContent(
+internal fun BookCatalogContent(
     cacheKey: String,
     loadPage: suspend (Int) -> KwBookApi.BookPage,
     onOpen: (OnlinePlaylist) -> Unit,
@@ -223,7 +228,7 @@ private fun BookCatalogContent(
     pullEnabled: Boolean = false,
     emptyMessage: String = "暂无相关内容",
     padding: PaddingValues = PaddingValues(16.dp, 0.dp, 16.dp, 24.dp),
-    before: LazyListScope.(Int) -> Unit = {},
+    before: LazyListScope.(BookCatalogSnapshot) -> Unit = {},
 ) = key(cacheKey) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -276,7 +281,7 @@ private fun BookCatalogContent(
     ) {
         PullRefreshContainer(enabled = pullEnabled, refreshing = loadState == BookLoad.Refresh, onRefresh = ::refresh, modifier = Modifier.fillMaxSize()) {
             BookGrid(listState, snapshot.items, loadState == BookLoad.Initial || loadState == BookLoad.Refresh, error, snapshot.hasMore, loadState == BookLoad.More,
-                ::refresh, ::loadMore, onOpen, padding = padding, emptyMessage = emptyMessage) { before(snapshot.items.size) }
+                ::refresh, ::loadMore, onOpen, padding = padding, emptyMessage = emptyMessage) { before(snapshot) }
         }
     }
 }
@@ -323,16 +328,17 @@ internal fun BookAuthorPage(author: String, onBack: () -> Unit, standalone: Bool
 }
 
 @Composable
-private fun SectionTitle(count: Int) {
+private fun SectionTitle(snapshot: BookCatalogSnapshot) {
     Row(Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 12.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-        Text("热搜榜", fontSize = 19.sp, fontWeight = FontWeight.Medium, color = TextMain)
-        if (count > 0) Text("$count 部", fontSize = 11.sp, color = TextSub)
+        Text("热播榜", fontSize = 19.sp, fontWeight = FontWeight.Medium, color = TextMain)
+        if (snapshot.page > 0) Text(snapshot.countText, fontSize = 11.sp, color = TextSub)
     }
 }
 
 @Composable
 private fun RankPage(tab: KwBookApi.BookRankTab, onBack: () -> Unit, onOpen: (OnlinePlaylist) -> Unit) {
     BackHandler(onBack = onBack)
+    val pullEnabled by MeloraSettings.pullToRefresh.collectAsStateWithLifecycle()
     var selectedTag by rememberSaveable(tab.id) { mutableIntStateOf(0) }
     val tag = tab.tags.getOrElse(selectedTag) { tab.tags.first() }
     var showCategories by remember { mutableStateOf(false) }
@@ -341,6 +347,7 @@ private fun RankPage(tab: KwBookApi.BookRankTab, onBack: () -> Unit, onOpen: (On
         cacheKey = "book.rank.${tab.id}.${tag.id}",
         loadPage = { KwBookApi.rank(tab.id, tag.id, it) },
         onOpen = onOpen,
+        pullEnabled = pullEnabled,
         padding = PaddingValues(16.dp, 8.dp, 16.dp, 24.dp),
         primaryHeader = { listState ->
             val scrollToTop = rememberFastScrollToTop(listState)
@@ -373,7 +380,11 @@ private fun RankPage(tab: KwBookApi.BookRankTab, onBack: () -> Unit, onOpen: (On
                 }
             }
         },
-    )
+    ) { snapshot ->
+        if (snapshot.page > 0) item("rank-count") {
+            Text(snapshot.countText, fontSize = 11.sp, color = TextSub, modifier = Modifier.padding(bottom = 4.dp))
+        }
+    }
     if (showCategories && hasCategories) {
         RankCategorySheet(tab, tag.id, { showCategories = false; selectedTag = it }, { showCategories = false })
     }
@@ -475,7 +486,7 @@ private fun RecentCard(
             }
             Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = 12.dp, end = 48.dp, bottom = 12.dp)) {
                 Text(playlist?.name ?: "暂无收听记录", fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(chapter?.displayName() ?: if (playlist == null) "从热搜榜发现好节目" else "继续上次的节目", fontSize = 11.sp, color = Color.White.copy(.78f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp))
+                Text(chapter?.displayName() ?: if (playlist == null) "从热播榜发现好节目" else "继续上次的节目", fontSize = 11.sp, color = Color.White.copy(.78f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp))
             }
             if (playlist != null) {
                 CardPlayButton(
@@ -502,8 +513,10 @@ private fun BookGrid(
         val contentWidth = maxWidth - padding.calculateLeftPadding(direction) - padding.calculateRightPadding(direction)
         val columns = responsiveGridColumns(contentWidth, horizontalSpacing = 10.dp)
         val footerKey = "more:${playlists.size}"
-        if (playlists.isNotEmpty()) LoadMoreOnScroll(
-            state, hasMore, loadingMore, contentCount = playlists.size, footerKey = footerKey, onLoadMore = onLoadMore,
+        // 刷新后重新建立首屏补页状态；续页期间保留触发器，失败不能自动循环重试。
+        if (playlists.isNotEmpty() && !loading) LoadMoreOnScroll(
+            state, hasMore, loadingMore, contentCount = playlists.size,
+            footerKey = footerKey, fillViewport = true, onLoadMore = onLoadMore,
         )
         LazyColumn(state = state, modifier = Modifier.fillMaxSize(), contentPadding = chromeContentPadding(padding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             before()
@@ -523,6 +536,10 @@ private fun BookGrid(
                     if (loadingMore) CircularProgressIndicator(Modifier.size(18.dp), color = BrandBlue, strokeWidth = 1.7.dp)
                     else Text("点击加载更多", fontSize = 13.sp, color = BrandBlue, modifier = Modifier.clickable(onClick = onLoadMore).padding(8.dp))
                 }
+            } else if (playlists.isNotEmpty() && !loading) item("end") {
+                Text("已加载完毕", fontSize = 12.sp, color = TextSub,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             }
         }
     }

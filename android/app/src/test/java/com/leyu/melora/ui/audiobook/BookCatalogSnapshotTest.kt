@@ -11,7 +11,8 @@ import org.junit.Test
 class BookCatalogSnapshotTest {
     @After fun cleanup() = OnlineCache.clear("book.")
     private fun album(id: String) = OnlinePlaylist(JSONObject().put("id", id).put("source", "kw"))
-    private fun page(vararg ids: String, hasMore: Boolean = true) = KwBookApi.BookPage(ids.map(::album), hasMore)
+    private fun page(vararg ids: String, hasMore: Boolean = true, total: Int? = null) =
+        KwBookApi.BookPage(ids.map(::album), hasMore, total)
 
     @Test fun openingAndUpdatingAllFourRanksDoesNotReplaceTheHomeSnapshot() {
         val home = BookCatalogSnapshot().withPage(page("home"), 1)
@@ -25,21 +26,26 @@ class BookCatalogSnapshotTest {
     }
 
     @Test fun reentryRestoresTheCursorAndRemovesOverlappingAlbums() {
-        val snapshot = BookCatalogSnapshot().withPage(page("a", "b"), 1).withPage(page("b", "c"), 2)
+        val snapshot = BookCatalogSnapshot().withPage(page("a", "b", total = 100), 1)
+            .withPage(page("b", "c", total = 101), 2)
         OnlineCache.put("book.rank.20.128", snapshot)
         val restored = checkNotNull(OnlineCache.get<BookCatalogSnapshot>("book.rank.20.128", 10000))
         assertEquals(listOf("a", "b", "c"), restored.items.map { it.id })
         assertEquals(3, restored.page + 1)
         assertTrue(restored.hasMore)
+        assertEquals(101, restored.total)
+        assertEquals("已加载 3 / 101 部", restored.countText)
     }
 
     @Test fun refreshReplacesTheOldPagesWithoutMutatingTheDisplayedSnapshot() {
-        val old = BookCatalogSnapshot().withPage(page("old"), 3)
-        val refreshed = old.withPage(page("fresh", hasMore = false), 1)
+        val old = BookCatalogSnapshot().withPage(page("old", total = 150), 3)
+        val refreshed = old.withPage(page("fresh", hasMore = false, total = 1), 1)
         assertEquals(listOf("old"), old.items.map { it.id })
         assertEquals(listOf("fresh"), refreshed.items.map { it.id })
         assertEquals(1, refreshed.page)
         assertFalse(refreshed.hasMore)
+        assertEquals(150, old.total)
+        assertEquals(1, refreshed.total)
     }
 
     @Test fun exhaustionComesFromTheResponseNotTheCachedItemCount() {
@@ -69,6 +75,13 @@ class BookCatalogSnapshotTest {
         assertTrue(emptyPage.hasMore)
     }
 
+    @Test fun anUnknownTotalIsNotInferredFromTheNumberOfLoadedAuthorWorks() {
+        val snapshot = BookCatalogSnapshot().withPage(page("book-a", "book-b"), 1)
+        assertNull(snapshot.total)
+        assertEquals("已加载 2 部", snapshot.countText)
+        assertTrue(snapshot.hasMore)
+    }
+
     @Test fun authorsAndRanksNeverShareTheirCache() {
         val first = BookCatalogSnapshot().withPage(page("a"), 1)
         val second = BookCatalogSnapshot().withPage(page("b"), 2)
@@ -94,7 +107,7 @@ class BookCatalogSnapshotTest {
         for (requested in listOf(1, 3)) {
             var shown = old
             OnlineCache.put(key, old)
-            val result = runCatching { KwBookApi.rankPageFromResponse(null) }
+            val result = runCatching { KwBookApi.rankPageFromResponse(null, requestedPage = requested) }
                 .onSuccess { shown = shown.withPage(it, requested); OnlineCache.put(key, shown) }
             assertTrue(result.isFailure)
             assertSame(old, shown)
@@ -107,11 +120,15 @@ class BookCatalogSnapshotTest {
     @Test fun legitimateEmptyRankRefreshMayReplaceAndCacheOldContent() {
         val key = "book.rank.13.27"
         val old = BookCatalogSnapshot().withPage(page("old"), 2)
-        val empty = KwBookApi.rankPageFromResponse(JSONObject("""{"code":200,"data":{"list":[]}}"""))
+        val empty = KwBookApi.rankPageFromResponse(
+            JSONObject("""{"code":200,"data":{"list":[],"total":0,"pn":1,"rn":50}}"""), requestedPage = 1,
+        )
         val refreshed = old.withPage(empty, 1)
         OnlineCache.put(key, refreshed)
         assertTrue(refreshed.items.isEmpty())
         assertFalse(refreshed.hasMore)
+        assertEquals(0, refreshed.total)
+        assertEquals("已加载 0 / 0 部", refreshed.countText)
         assertSame(refreshed, OnlineCache.peek<BookCatalogSnapshot>(key))
     }
 }

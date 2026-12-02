@@ -37,7 +37,7 @@ object KwBookApi {
     data class BookTag(val id: String, val name: String)
     data class BookRankTab(val id: String, val name: String, val tags: List<BookTag>)
     data class BookSection(val id: String, val title: String, val items: List<OnlinePlaylist>)
-    data class BookPage(val items: List<OnlinePlaylist>, val hasMore: Boolean)
+    data class BookPage(val items: List<OnlinePlaylist>, val hasMore: Boolean, val total: Int? = null)
     data class BookMetadata(
         val description: String = "",
         val playCount: Long = 0,
@@ -209,15 +209,33 @@ object KwBookApi {
     suspend fun rank(tabId: String, tagId: String, page: Int): BookPage {
         val url = "https://wapi.kuwo.cn/openapi/v1/album/bang/dataList" +
             "?tabId=${urlencode(tabId)}&tagId=${urlencode(tagId)}&pn=$page&rn=$PAGE_SIZE_RANK"
-        return rankPageFromResponse(get(url, ::JSONObject))
+        return rankPageFromResponse(get(url, ::JSONObject), requestedPage = page)
     }
 
-    internal fun rankPageFromResponse(response: JSONObject?): BookPage {
+    internal fun rankPageFromResponse(response: JSONObject?, requestedPage: Int): BookPage {
+        require(requestedPage > 0) { "听书榜单页码无效" }
         checkNotNull(response) { "听书榜单读取失败，请重试" }
         check(response.optInt("code", -1) == 200) { "听书榜单响应失败，请重试" }
-        val rows = checkNotNull(response.optJSONObject("data")?.optJSONArray("list")) {
+        val data = checkNotNull(response.optJSONObject("data")) { "听书榜单响应不完整，请重试" }
+        val rows = checkNotNull(data.optJSONArray("list")) {
             "听书榜单响应不完整，请重试"
         }
+        // 榜单接口明确返回 total/pn/rn；缺失或自相矛盾时失败，不能当成空榜覆盖缓存。
+        fun metadataInt(name: String): Int {
+            val raw = data.opt(name)
+            check(raw is Int || raw is Long) { "听书榜单分页信息无效，请重试" }
+            val value = (raw as Number).toLong()
+            check(value in 0L..Int.MAX_VALUE.toLong()) { "听书榜单分页信息无效，请重试" }
+            return value.toInt()
+        }
+        val total = metadataInt("total")
+        check(metadataInt("pn") == requestedPage) { "听书榜单返回页码不一致，请重试" }
+        val pageSize = metadataInt("rn")
+        check(pageSize in 1..PAGE_SIZE_RANK) { "听书榜单分页信息无效，请重试" }
+        val offset = (requestedPage.toLong() - 1) * pageSize
+        val expectedCount = (total.toLong() - offset).coerceIn(0L, pageSize.toLong()).toInt()
+        check(rows.length() == expectedCount) { "听书榜单内容数量不一致，请重试" }
+
         val items = mutableListOf<OnlinePlaylist>()
         val seen = mutableSetOf<String>()
         for (i in 0 until rows.length()) {
@@ -225,7 +243,7 @@ object KwBookApi {
             if (!seen.add(item.id)) continue
             items += item
         }
-        return BookPage(items, rows.length() >= PAGE_SIZE_RANK)
+        return BookPage(items, hasMore = offset + rows.length() < total, total = total)
     }
 
     private fun rankItem(row: JSONObject): OnlinePlaylist? {
