@@ -203,7 +203,6 @@ fun AudiobooksScreen(
                     BookBento(
                         recent = recentPlaylist,
                         chapter = recentChapter,
-                        ranks = ranks,
                         onRecent = {
                             if (recentPlaylist == null) PlaybackController.postMessage(context, "暂无最近收听记录")
                             else detail = BookDetail.Album(recentPlaylist)
@@ -459,8 +458,8 @@ internal fun bookShortcutCardWidth(availableWidthDp: Float, recentWidthDp: Float
     ((availableWidthDp - recentWidthDp - 20f) / 2f).coerceIn(0f, if (shortestWindowSideDp >= 600f) 160f else Float.MAX_VALUE)
 
 @Composable
-private fun BookBento(
-    recent: OnlinePlaylist?, chapter: OnlineSong?, ranks: List<KwBookApi.BookRankTab>,
+internal fun BookBento(
+    recent: OnlinePlaylist?, chapter: OnlineSong?,
     onRecent: () -> Unit, onRecentPlay: () -> Unit, onLibrary: () -> Unit, onRank: (String) -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -471,30 +470,29 @@ private fun BookBento(
         val shortestSide = with(density) { minOf(window.width, window.height).toDp() }
         val shortcutWidth = bookShortcutCardWidth(maxWidth.value, recentWidth.value, shortestSide.value).dp
         val shortcutGroupWidth = shortcutWidth * 2 + spacing
-        // 默认按 144 + 10 + 48dp 分配左列，大字体时同步增高，避免标题与徽标重叠。
-        val height = 202.dp * maxOf(1f, density.fontScale)
+        val height = 190.dp * maxOf(1f, density.fontScale)
         Row(Modifier.fillMaxWidth().height(height), horizontalArrangement = Arrangement.spacedBy(spacing)) {
-            Column(Modifier.width(recentWidth).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(spacing)) {
-                RecentCard(recent, chapter, onRecent, onRecentPlay, Modifier.fillMaxWidth().weight(3f))
-                WatermarkGradientCard(
-                    title = "分类书库",
-                    icon = Icons.Outlined.AutoStories,
-                    gradient = Brush.linearGradient(listOf(Color(0xFF5E6EAD), Color(0xFF46558E))),
-                    onClick = onLibrary,
-                    modifier = Modifier.fillMaxWidth().weight(1f),
-                )
-            }
+            RecentCard(recent, chapter, onRecent, onRecentPlay, Modifier.width(recentWidth))
             Column(Modifier.width(shortcutGroupWidth).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(spacing)) {
-                Shortcuts.chunked(2).forEach { shortcuts ->
+                Shortcuts.chunked(2).forEach { row ->
                     Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(spacing)) {
-                        shortcuts.forEach { shortcut ->
-                            WatermarkGradientCard(
-                                title = shortcut.label,
-                                icon = shortcut.icon,
-                                gradient = Brush.linearGradient(shortcut.colors),
-                                onClick = { onRank(ranks.firstOrNull { it.id == shortcut.tabId }?.id ?: shortcut.tabId) },
-                                modifier = Modifier.weight(1f).fillMaxHeight(),
-                            )
+                        row.forEach { shortcut ->
+                            val split = shortcut.tabId == "15"
+                            Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(spacing)) {
+                                WatermarkGradientCard(
+                                    title = shortcut.label, icon = shortcut.icon,
+                                    gradient = Brush.linearGradient(shortcut.colors),
+                                    onClick = { onRank(shortcut.tabId) }, modifier = Modifier.weight(1f),
+                                    compact = split,
+                                )
+                                if (split) {
+                                    WatermarkGradientCard(
+                                        title = "分类书库", icon = Icons.Outlined.AutoStories,
+                                        gradient = Brush.linearGradient(listOf(Color(0xFF5E6EAD), Color(0xFF46558E))),
+                                        onClick = onLibrary, modifier = Modifier.weight(1f), compact = true,
+                                    )
+                                }
+                            }
                         }
                     }
                 }

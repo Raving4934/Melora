@@ -68,6 +68,37 @@ class BookLibraryNavigationTest {
         OnlineCache.clear("book.library.")
     }
 
+    @Test fun recentCardFillsLeftColumnAndLibraryIsBelowBestsellers() {
+        var libraryOpened = false
+        var expectedHeightPx = 0f
+        compose.setContent {
+            MeloraTheme {
+                expectedHeightPx = with(LocalDensity.current) { 190.dp.toPx() * fontScale.coerceAtLeast(1f) }
+                BookBento(null, null, {}, {}, { libraryOpened = true }, {})
+            }
+        }
+        val recent = compose.awaitStable(compose.onNodeWithText("最近收听"))
+        val best = compose.awaitStable(compose.onNodeWithText("畅销榜"))
+        val library = compose.onNodeWithText("分类书库")
+        val bounds = compose.awaitStable(library)
+        val vip = compose.awaitStable(compose.onNodeWithText("VIP会员榜"))
+        val reputation = compose.awaitStable(compose.onNodeWithText("口碑榜"))
+        val novels = compose.awaitStable(compose.onNodeWithText("有声小说榜"))
+        assertEquals(expectedHeightPx, recent.height, 1f)
+        assertEquals(vip.top, reputation.top, 1f)
+        assertEquals(vip.bottom, reputation.bottom, 1f)
+        assertEquals(vip.width, reputation.width, 1f)
+        assertEquals(novels.top, best.top, 1f)
+        assertEquals(novels.bottom, bounds.bottom, 1f)
+        assertEquals(best.height, bounds.height, 1f)
+        assertTrue(recent.right <= best.left && recent.top <= best.top)
+        assertEquals(best.left, bounds.left, 1f)
+        assertTrue(best.bottom <= bounds.top)
+        assertEquals(recent.bottom, bounds.bottom, 1f)
+        library.performClick()
+        compose.runOnIdle { assertTrue(libraryOpened) }
+    }
+
     @Test fun categoryAndSortChangesStartTheirOwnPagesAndRestoreTheirOwnCachedCursor() {
         show()
         awaitBook("0", "tsScore")

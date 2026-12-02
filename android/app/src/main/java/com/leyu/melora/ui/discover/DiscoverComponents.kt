@@ -521,6 +521,7 @@ internal fun WatermarkGradientCard(
     gradient: Brush,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     val eInk = MeloraAppearance.isEInk
     Surface(
@@ -545,7 +546,7 @@ internal fun WatermarkGradientCard(
             }
             Text(
                 text = title,
-                fontSize = 16.sp,
+                fontSize = if (compact) 13.sp else 16.sp,
                 fontWeight = FontWeight.Bold,
                 color = if (eInk) MeloraAppearance.textMain else Color.White,
                 maxLines = 1,
@@ -553,8 +554,8 @@ internal fun WatermarkGradientCard(
                 softWrap = false,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .align(Alignment.TopStart)
-                    .padding(start = 12.dp, end = 12.dp, top = 12.dp),
+                    .align(if (compact) Alignment.CenterStart else Alignment.TopStart)
+                    .then(if (compact) Modifier.padding(horizontal = 8.dp) else Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp)),
             )
         }
     }
