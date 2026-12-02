@@ -320,14 +320,16 @@ data class AudioSpecification(
         /** 将当前选中音轨的Media3格式映射为实测规格；不使用Format.bitrate的峰值优先语义。 */
         @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
         fun fromFormat(format: Format): AudioSpecification {
-            val bitDepth = when (format.pcmEncoding) {
-                C.ENCODING_PCM_8BIT -> 8
-                C.ENCODING_PCM_16BIT, C.ENCODING_PCM_16BIT_BIG_ENDIAN -> 16
-                C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT_BIG_ENDIAN -> 24
-                C.ENCODING_PCM_32BIT, C.ENCODING_PCM_32BIT_BIG_ENDIAN -> 32
-                else -> -1
-            }
-            return AudioSpecification(format.sampleMimeType, format.sampleRate, format.averageBitrate, bitDepth, format.channelCount)
+            return AudioSpecification(format.sampleMimeType, format.sampleRate, format.averageBitrate, pcmDepth(format.pcmEncoding), format.channelCount)
+        }
+
+        @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+        internal fun pcmDepth(encoding: Int): Int = when (encoding) {
+            C.ENCODING_PCM_8BIT -> 8
+            C.ENCODING_PCM_16BIT, C.ENCODING_PCM_16BIT_BIG_ENDIAN -> 16
+            C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT_BIG_ENDIAN -> 24
+            C.ENCODING_PCM_32BIT, C.ENCODING_PCM_32BIT_BIG_ENDIAN -> 32
+            else -> -1
         }
 
         /**

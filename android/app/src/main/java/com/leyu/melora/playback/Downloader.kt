@@ -878,7 +878,7 @@ object Downloader {
     private fun saveToMediaStore(context: Context, displayName: String, input: InputStream): Uri {
         val values = ContentValues().apply {
             put(MediaStore.Audio.Media.DISPLAY_NAME, displayName)
-            put(MediaStore.Audio.Media.MIME_TYPE, mimeOf(displayName))
+            put(MediaStore.Audio.Media.MIME_TYPE, audioContentTypeFromFileName(displayName))
             put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/Melora")
             put(MediaStore.Audio.Media.IS_PENDING, 1)
         }
@@ -902,7 +902,8 @@ object Downloader {
     private fun saveToTree(context: Context, treeUri: String, displayName: String, input: InputStream): Uri {
         val tree = DocumentFile.fromTreeUri(context, treeUri.toUri()) ?: error("无法访问下载目录")
         check(tree.findFile(displayName) == null) { "目标名称已被占用，原文件未修改，请重试" }
-        val staged = tree.createFile(mimeOf(displayName), ".melora-${UUID.randomUUID()}.part") ?: error("无法创建下载临时文件")
+        val staged = tree.createFile(audioContentTypeFromFileName(displayName), ".melora-${UUID.randomUUID()}.part")
+            ?: error("无法创建下载临时文件")
         var published = false
         try {
             context.contentResolver.openOutputStream(staged.uri, "w")?.use { copyNonEmpty(input, it) } ?: error("无法写入下载目录")
@@ -919,16 +920,6 @@ object Downloader {
         check(!target.exists()) { "目标名称已被占用，原文件未修改，请重试" }
         publishFileAtomically(target, input)
         return Uri.fromFile(target)
-    }
-
-    private fun mimeOf(name: String): String = when {
-        name.endsWith(".flac") -> "audio/flac"
-        name.endsWith(".m4a") -> "audio/mp4"
-        name.endsWith(".wav") -> "audio/wav"
-        name.endsWith(".ape") -> "audio/ape"
-        name.endsWith(".ogg") -> "audio/ogg"
-        name.endsWith(".aac") -> "audio/aac"
-        else -> "audio/mpeg"
     }
 }
 

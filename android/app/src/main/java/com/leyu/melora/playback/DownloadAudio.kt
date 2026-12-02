@@ -28,6 +28,25 @@ import java.io.InputStream
 import java.io.OutputStream
 import org.json.JSONObject
 
+/** HTTP 类型允许别名，写入媒体库时使用每种容器的规范类型。 */
+private val audioContainerTypes = mapOf(
+    "flac" to listOf("audio/flac", "audio/x-flac"),
+    "m4a" to listOf("audio/mp4", "audio/x-m4a"),
+    "aac" to listOf("audio/aac", "audio/x-aac"),
+    "wav" to listOf("audio/wav", "audio/x-wav", "audio/wave"),
+    "ape" to listOf("audio/ape", "audio/x-ape", "audio/monkeys-audio"),
+    "ogg" to listOf("audio/ogg", "application/ogg"),
+    "mp3" to listOf("audio/mpeg", "audio/mp3"),
+)
+private val audioExtensionsByContentType = buildMap {
+    audioContainerTypes.forEach { (extension, types) -> types.forEach { put(it, ".$extension") } }
+}
+
+internal fun audioExtensionFromContentType(contentType: String?): String? = audioExtensionsByContentType[contentType?.lowercase()]
+
+internal fun audioContentTypeFromFileName(fileName: String): String =
+    audioContainerTypes[fileName.substringAfterLast('.', "")]?.first() ?: "audio/mpeg"
+
 /** 仅在下载任务IO线程检查单个候选/临时文件，不参与首播、列表或全库扫描。 */
 internal data class DownloadAudio(
     val spec: AudioSpecification,
@@ -117,6 +136,20 @@ internal fun InputStream.skipId3Bytes(size: Int) {
         if (skipped > 0) remaining -= skipped
         else if (read() < 0) throw EOFException("ID3 tag truncated")
         else remaining--
+    }
+}
+
+/** 探测媒体规格时限制标签数量和长度，写入或比较完整文件仍保留所有合法标签。 */
+internal const val AUDIO_PROBE_MAX_ID3_BYTES = 16 * 1024 * 1024
+
+internal fun BufferedInputStream.skipAudioProbeId3(): Long? {
+    var offset = 0L
+    var count = 0
+    while (true) {
+        val tag = readId3Prefix() ?: return offset
+        offset += tag.header.size.toLong() + tag.bodySize + tag.footerSize
+        if (++count > 8 || offset > AUDIO_PROBE_MAX_ID3_BYTES) return null
+        skipId3Bytes(tag.bodySize + tag.footerSize)
     }
 }
 
@@ -218,7 +251,7 @@ internal fun probeDownloadUpgrade(input: InputStream): DownloadUpgradeProbe {
     var prefix = readDownloadUpgradePrefix(input, limit = initialLimit)
     var audioOffset = prefix.audioPayloadOffset()
     // 第一段可能在 ID3 内或只读到容器头的一部分，先补齐再交给解封装器。
-    if (audioOffset > 0 && prefix.size - audioOffset < 42 && prefix.size == initialLimit) {
+    if (audioOffset > 0 && prefix.size - audioOffset < FLAC_STREAM_INFO_HEADER_BYTES && prefix.size == initialLimit) {
         prefix = readDownloadUpgradePrefix(input, prefix)
         audioOffset = prefix.audioPayloadOffset()
     }
@@ -238,7 +271,7 @@ internal fun readDownloadUpgradePrefix(input: InputStream, initial: ByteArray = 
     var count = initial.size
     while (count < buffer.size) {
         // FLAC只需42字节；其它容器先探测8KiB，信息不足才扩至上限，且不重复读取网络。
-        val target = if (count < 42) minOf(42, limit) else limit
+        val target = if (count < FLAC_STREAM_INFO_HEADER_BYTES) minOf(FLAC_STREAM_INFO_HEADER_BYTES, limit) else limit
         val read = input.read(buffer, count, target - count)
         when {
             read < 0 -> break
@@ -249,7 +282,7 @@ internal fun readDownloadUpgradePrefix(input: InputStream, initial: ByteArray = 
                 buffer[count++] = one.toByte()
             }
         }
-        if (count >= 42 && hasFlacSignature(buffer)) break
+        if (count >= FLAC_STREAM_INFO_HEADER_BYTES && hasFlacSignature(buffer)) break
     }
     return buffer.copyOf(count)
 }
@@ -310,7 +343,7 @@ private fun mediaPrefixAudioInfo(prefix: ByteArray): PrefixAudioInfo? {
         try {
             extractor.setDataSource(source)
             extractor.readAudioFormat()?.let { format ->
-                val spec = format.downloadAudioSpec()
+                val spec = format.toAudioSpecification()
                 // MP3只接受上面的Media3 CBR/Xing/VBRI结果，不使用平台前缀估码率。
                 val measured = if (spec.mimeType == "audio/mpeg") spec.copy(bitrate = -1) else spec
                 // MP4 容器的音轨时长来自元数据。其它格式可能按前缀大小估算。
@@ -334,16 +367,10 @@ private fun MediaExtractor.readAudioFormat(): MediaFormat? {
 
 /** 前缀预检与完整文件校验使用同一份音轨字段映射，未知位深不能推断为16bit。 */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-private fun MediaFormat.downloadAudioSpec(tag: LocalTagReader.Tag? = null): AudioSpecification {
+internal fun MediaFormat.toAudioSpecification(tag: LocalTagReader.Tag? = null): AudioSpecification {
     fun number(key: String, fallback: Int = -1): Int =
         if (containsKey(key)) getInteger(key).takeIf { it > 0 } ?: fallback else fallback
-    val depth = when (number(MediaFormat.KEY_PCM_ENCODING, C.ENCODING_INVALID)) {
-        C.ENCODING_PCM_8BIT -> 8
-        C.ENCODING_PCM_16BIT, C.ENCODING_PCM_16BIT_BIG_ENDIAN -> 16
-        C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT_BIG_ENDIAN -> 24
-        C.ENCODING_PCM_32BIT, C.ENCODING_PCM_32BIT_BIG_ENDIAN -> 32
-        else -> tag?.bitDepth ?: -1
-    }
+    val depth = AudioSpecification.pcmDepth(number(MediaFormat.KEY_PCM_ENCODING)).takeIf { it > 0 } ?: tag?.bitDepth ?: -1
     return AudioSpecification(
         mimeType = getString(MediaFormat.KEY_MIME),
         sampleRate = number(MediaFormat.KEY_SAMPLE_RATE, tag?.sampleRate ?: -1),
@@ -390,19 +417,12 @@ internal fun downloadVariantName(baseName: String, extension: String, spec: Audi
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal fun inspectDownloadAudio(context: Context, uri: Uri): DownloadAudio? = LocalMediaIoCoordinator.withRead(context, uri) {
     // 完整下载校验随后会自行探测音轨；这里仅取标签，避免重复创建 extractor。
-    val tag = LocalTagReader.read(context, uri.toString(), probeSpecifications = false)
+    val tag = LocalTagReader.readTagUnderReadLease(context, uri)
     var id3Bytes = 0L
     val flac = runCatching {
         context.contentResolver.openInputStream(uri)?.buffered()?.use { input ->
-            id3Bytes = input.skipId3Prefix()
-            val header = ByteArray(42)
-            var count = 0
-            while (count < header.size) {
-                val read = input.read(header, count, header.size - count)
-                if (read <= 0) break
-                count += read
-            }
-            flacDownloadAudio(header.copyOf(count))
+            id3Bytes = input.skipAudioProbeId3() ?: return@use null
+            input.readFlacStreamInfo()
         }
     }.getOrNull()
     fun extract(offset: Long): MediaFormat? = runCatching {
@@ -428,7 +448,7 @@ internal fun inspectDownloadAudio(context: Context, uri: Uri): DownloadAudio? = 
     } else {
         extract(0L) ?: if (id3Bytes > 0L) extract(id3Bytes) else null
     }
-    val extracted = format?.downloadAudioSpec(tag)
+    val extracted = format?.toAudioSpecification(tag)
     // 系统 FLACExtractor 可能直接输出 PCM，容器与位深仍由 STREAMINFO 确定。
     if (flac != null && extracted?.mimeType != "audio/flac" && extracted?.mimeType != "audio/raw") {
         return@withRead null
@@ -439,7 +459,7 @@ internal fun inspectDownloadAudio(context: Context, uri: Uri): DownloadAudio? = 
     val duration = flac?.durationMs?.takeIf { it > 0 } ?: tag?.durationMs?.takeIf { it > 0 }
         ?: format?.takeIf { it.containsKey(MediaFormat.KEY_DURATION) }
             ?.getLong(MediaFormat.KEY_DURATION)?.div(1_000)?.coerceAtLeast(0L) ?: 0L
-    DownloadAudio(spec, duration, tag, flac?.flacPcmChecksum)
+    DownloadAudio(spec, duration, tag, flac?.pcmChecksum)
 }
 
 /** 从真实 STREAMINFO 读位深/采样率，不从文件名或请求推断。 */

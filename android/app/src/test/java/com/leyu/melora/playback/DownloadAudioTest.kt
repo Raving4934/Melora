@@ -14,6 +14,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DownloadAudioTest {
+    @Test
+    fun downloadContainerTypeKeepsHttpAliasesAndCanonicalMediaStoreType() {
+        assertEquals(".m4a", audioExtensionFromContentType("Audio/X-M4A"))
+        assertEquals(".ogg", audioExtensionFromContentType("application/ogg"))
+        assertEquals("audio/mp4", audioContentTypeFromFileName("song.m4a"))
+        assertEquals("audio/ogg", audioContentTypeFromFileName("song.ogg"))
+        assertNull(audioExtensionFromContentType("audio/mp4a-latm"))
+        assertEquals("audio/mpeg", audioContentTypeFromFileName("song"))
+    }
+
     @Test fun flacUsesStreamInfoNotFileNameOrSourceClaim() {
         for (depth in listOf(16, 24, 32)) {
             val header = flacHeader(depth)

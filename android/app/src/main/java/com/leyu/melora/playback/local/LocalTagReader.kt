@@ -52,24 +52,45 @@ object LocalTagReader {
             size > MAX_MEMORY_COVERS
     }
     private var coverGeneration = 0L
+    private var diskCovers: DiskCoverIndex? = null
 
-    private data class DiskCoverEntry(
-        val file: File,
-        val sizeBytes: Long,
-        val lastModified: Long,
-    )
+    private data class DiskCoverEntry(val sizeBytes: Long, val lastModified: Long)
 
-    fun read(context: Context, uri: String, probeSpecifications: Boolean = true): Tag? = runCatching {
-        LocalMediaIoCoordinator.withRead(context, uri.toUri()) {
-            val tag = readRetrieverTag(context, uri)
-            if (!probeSpecifications) return@withRead tag
+    private class DiskCoverIndex(val directory: File) {
+        var directoryModified = directory.lastModified()
+        val entries = LinkedHashMap<File, DiskCoverEntry>()
+        var totalBytes = 0L
+            private set
+
+        init {
+            directory.listFiles { _, name -> name.endsWith(".img") }?.forEach { file ->
+                try {
+                    val attrs = Files.readAttributes(file.toPath(), BasicFileAttributes::class.java)
+                    if (attrs.isRegularFile) put(file, attrs.size(), attrs.lastModifiedTime().toMillis())
+                } catch (_: IOException) { /* 跳过失效文件，保留目录与链接。 */ }
+            }
+        }
+
+        fun put(file: File, size: Long, modified: Long) {
+            totalBytes += size - (entries.put(file, DiskCoverEntry(size, modified))?.sizeBytes ?: 0L)
+        }
+
+        fun remove(file: File) {
+            totalBytes -= entries.remove(file)?.sizeBytes ?: 0L
+        }
+    }
+
+    fun read(context: Context, uri: String): Tag? = runCatching {
+        val parsed = uri.toUri()
+        LocalMediaIoCoordinator.withRead(context, parsed) {
+            val tag = readTagUnderReadLease(context, parsed)
             val known = tag?.let {
                 AudioSpecification.fromLocal(it.mimeType, uri, it.sampleRate, it.bitrate, it.bitDepth, it.channelCount)
             }
             if (!needsLocalAudioSpecification(known, requireSampleRate = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)) {
                 return@withRead tag
             }
-            val probed = LocalAudioSpecificationProbe.readMetadata(context, uri.toUri(), known)
+            val probed = LocalAudioSpecificationProbe.readMetadataUnderReadLease(context, parsed, known)
                 ?: return@withRead tag
             val original = tag ?: Tag("", "", "", 0L, 0, 0, 0, retrieverSucceeded = false)
             original.copy(
@@ -83,10 +104,11 @@ object LocalTagReader {
         }
     }.getOrNull()
 
-    private fun readRetrieverTag(context: Context, uri: String): Tag? = runCatching {
+    /** 调用方已经取得文件读取租约，可在同一租约下继续探测规格。 */
+    internal fun readTagUnderReadLease(context: Context, uri: Uri): Tag? = runCatching {
         val retriever = MediaMetadataRetriever()
         try {
-            retriever.setDataSource(context, uri.toUri())
+            retriever.setDataSource(context, uri)
             Tag(
                 mimeType = retriever.string(MediaMetadataRetriever.METADATA_KEY_MIMETYPE).ifBlank { null },
                 title = retriever.string(MediaMetadataRetriever.METADATA_KEY_TITLE),
@@ -183,6 +205,7 @@ object LocalTagReader {
         coverLock.withLock {
             coverGeneration++
             coverCache.clear()
+            diskCovers = null
             var failure: Throwable? = null
             try {
                 if (directory.exists() && (!directory.deleteRecursively() || directory.exists())) {
@@ -213,48 +236,36 @@ object LocalTagReader {
         if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) {
             throw IOException("无法创建本地封面缓存目录：${dir.absolutePath}")
         }
+        // 系统清理缓存或切换目录时重新盘点。平时通过本次写入、删除增量维护。
+        val index = diskCovers?.takeIf { it.directory == dir && it.directoryModified == dir.lastModified() }
+            ?: DiskCoverIndex(dir).also { diskCovers = it }
         val cached = writeCacheFile(File(dir, "$key.img"), bytes)
+        index.put(cached, bytes.size.toLong(), cached.lastModified())
         if (removePreviousVersions) {
             val prefix = "${safeId(song.id)}-"
-            dir.list { _, name -> name.startsWith(prefix) && name != "$key.img" }
-                ?.forEach { name ->
-                    val file = File(dir, name)
-                    if (file.delete()) coverCache.remove(name.removeSuffix(".img"))
-                }
+            index.entries.keys.filter { it != cached && it.name.startsWith(prefix) }
+                .forEach { removeCoverLocked(index, it) }
         }
         val uri = Uri.fromFile(cached).toString()
         coverCache[key] = uri
-        trimDiskCacheLocked(dir, cached)
+        trimDiskCacheLocked(index, cached)
+        index.directoryModified = dir.lastModified()
         uri
     }.getOrNull()
 
-    private fun trimDiskCacheLocked(dir: File, keep: File) {
-        // 只枚举封面缓存目录，不扫描本地音频索引或媒体库。
-        // 不传 NOFOLLOW_LINKS，保持与 File.isFile 一样默认跟随符号链接；单条属性读取失败只跳过该条目。
-        val entries = dir.listFiles { _, name -> name.endsWith(".img") }
-            ?.mapNotNull { file ->
-                try {
-                    val attributes = Files.readAttributes(file.toPath(), BasicFileAttributes::class.java)
-                    if (attributes.isRegularFile) DiskCoverEntry(file, attributes.size(), attributes.lastModifiedTime().toMillis()) else null
-                } catch (_: IOException) {
-                    null
-                }
-            }
-            .orEmpty()
-        var totalBytes = entries.sumOf { it.sizeBytes }
-        var count = entries.size
-        if (count <= MAX_DISK_COVERS && totalBytes <= MAX_DISK_COVER_BYTES) return
+    private fun trimDiskCacheLocked(index: DiskCoverIndex, keep: File) {
+        fun fits() = index.entries.size <= MAX_DISK_COVERS && index.totalBytes <= MAX_DISK_COVER_BYTES
+        if (fits()) return
+        for ((file, _) in index.entries.entries.sortedBy { it.value.lastModified }) {
+            if (fits()) break
+            if (file != keep) removeCoverLocked(index, file)
+        }
+    }
 
-        // sortedBy 是稳定排序，相同 mtime 继续保持 listFiles 的原有顺序。
-        for (entry in entries.sortedBy { it.lastModified }) {
-            if (count <= MAX_DISK_COVERS && totalBytes <= MAX_DISK_COVER_BYTES) break
-            val file = entry.file
-            if (file == keep) continue
-            if (file.delete()) {
-                count--
-                totalBytes -= entry.sizeBytes
-                coverCache.remove(file.name.removeSuffix(".img"))
-            }
+    private fun removeCoverLocked(index: DiskCoverIndex, file: File) {
+        if (file.delete() || !file.exists()) {
+            index.remove(file)
+            coverCache.remove(file.name.removeSuffix(".img"))
         }
     }
 

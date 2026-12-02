@@ -703,14 +703,3 @@ internal fun audioResourceId(key: String): String? =
     key.substringAfter("&res=", "").substringBefore('&').takeIf { it.isNotBlank() }?.let { encoded ->
         runCatching { java.net.URLDecoder.decode(encoded, Charsets.UTF_8.name()) }.getOrNull()
     }
-
-internal fun audioExtensionFromContentType(contentType: String?): String? = when (contentType?.lowercase()) {
-    "audio/flac", "audio/x-flac" -> ".flac"
-    "audio/mp4", "audio/x-m4a" -> ".m4a"
-    "audio/aac", "audio/x-aac" -> ".aac"
-    "audio/wav", "audio/x-wav", "audio/wave" -> ".wav"
-    "audio/ape", "audio/x-ape", "audio/monkeys-audio" -> ".ape"
-    "audio/ogg", "application/ogg" -> ".ogg"
-    "audio/mpeg", "audio/mp3" -> ".mp3"
-    else -> null
-}

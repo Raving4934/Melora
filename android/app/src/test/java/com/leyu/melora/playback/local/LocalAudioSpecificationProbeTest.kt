@@ -1,6 +1,7 @@
 package com.leyu.melora.playback.local
 
 import com.leyu.melora.playback.AudioSpecification
+import com.leyu.melora.playback.AUDIO_PROBE_MAX_ID3_BYTES
 import java.io.ByteArrayInputStream
 import java.nio.ByteBuffer
 import org.junit.Assert.assertEquals
@@ -56,7 +57,7 @@ class LocalAudioSpecificationProbeTest {
 
     @Test
     fun oversizedOrRepeatedId3PrefixesStopBeforeAnUnboundedSkip() {
-        val source = object : ByteArrayInputStream(id3Header(LOCAL_AUDIO_MAX_ID3_PREFIX_BYTES) + flacHeader(24)) {
+        val source = object : ByteArrayInputStream(id3Header(AUDIO_PROBE_MAX_ID3_BYTES) + flacHeader(24)) {
             override fun skip(count: Long): Long = error("oversized tag must not be traversed")
         }
         assertNull(readLocalFlacMetadata(source.buffered()))

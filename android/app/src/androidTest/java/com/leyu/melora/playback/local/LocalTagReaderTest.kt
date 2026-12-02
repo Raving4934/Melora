@@ -787,6 +787,22 @@ class LocalTagReaderTest {
     }
 
     @Test
+    fun diskCoverIndexRefreshesAfterTheCacheDirectoryChanges() {
+        val directory = File(cacheRoot, LOCAL_COVER_CACHE_DIR)
+        assertNotNull(LocalTagReader.cacheCover(context, testSong("initial"), byteArrayOf(1)))
+        val oversized = File(directory, "external.img")
+        RandomAccessFile(oversized, "rw").use { it.setLength(64L * 1024L * 1024L) }
+        val oldTime = System.currentTimeMillis() - 3_600_000L
+        assertTrue(oversized.setLastModified(oldTime))
+        assertTrue(directory.setLastModified(oldTime))
+
+        assertNotNull(LocalTagReader.cacheCover(context, testSong("current"), byteArrayOf(2)))
+
+        assertFalse(oversized.exists())
+        assertTrue(File(directory, "current-1.img").isFile)
+    }
+
+    @Test
     fun diskCacheSkipsDirectoriesAndDanglingLinksWhenTrimming() {
         val directory = File(cacheRoot, LOCAL_COVER_CACHE_DIR).apply { mkdirs() }
         val blockedDirectory = File(directory, "blocked.img").apply { mkdirs() }

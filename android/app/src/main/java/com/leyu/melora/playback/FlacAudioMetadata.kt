@@ -1,6 +1,9 @@
 package com.leyu.melora.playback
 
 import androidx.media3.extractor.FlacStreamMetadata
+import java.io.DataInputStream
+import java.io.EOFException
+import java.io.InputStream
 
 internal const val FLAC_STREAM_INFO_HEADER_BYTES = 42
 
@@ -9,6 +12,17 @@ internal data class FlacAudioMetadata(
     val durationMs: Long,
     val pcmChecksum: String?,
 )
+
+/** 输入流已经位于音频容器起点，只读固定长度的 STREAMINFO。 */
+internal fun InputStream.readFlacStreamInfo(): FlacAudioMetadata? {
+    val header = ByteArray(FLAC_STREAM_INFO_HEADER_BYTES)
+    try {
+        DataInputStream(this).readFully(header)
+    } catch (_: EOFException) {
+        return null
+    }
+    return parseFlacAudioMetadata(header)
+}
 
 /** 下载验真与本地索引共用真实 STREAMINFO；解析本身不依赖播放器或系统媒体 API。 */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
