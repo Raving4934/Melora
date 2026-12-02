@@ -21,16 +21,20 @@ import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.offset
 import androidx.compose.material.icons.outlined.Delete
 import kotlin.math.roundToInt
 import androidx.compose.material.icons.outlined.Person
@@ -74,7 +78,6 @@ import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
@@ -106,9 +109,9 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -152,7 +155,6 @@ import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.sdk.BoardItem
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
-import com.leyu.melora.playback.sdk.OnlineRepository
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.Recommender
 import com.leyu.melora.playback.sdk.SongPage
@@ -1723,6 +1725,8 @@ private fun SwipeToRevealDeleteCard(
     val totalRevealWidth = deleteButtonWidth + spacing
     val totalRevealPx = with(density) { totalRevealWidth.toPx() }
     var offsetX by remember { mutableFloatStateOf(0f) }
+    val revealed by remember { derivedStateOf { offsetX < -1f } }
+    val direction = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
     var settleJob by remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
     val shape = RoundedCornerShape(16.dp)
@@ -1748,7 +1752,7 @@ private fun SwipeToRevealDeleteCard(
                 // Child 0: 歌曲卡片（占满整个视口宽度）
                 Box(
                     modifier = Modifier.clickable(
-                        enabled = offsetX < -1f,
+                        enabled = revealed,
                         onClick = { settle(0f) },
                     ),
                 ) {
@@ -1790,21 +1794,28 @@ private fun SwipeToRevealDeleteCard(
             },
             modifier = Modifier
                 .fillMaxWidth()
-                .offset { IntOffset(offsetX.roundToInt(), 0) }
-                .pointerInput(totalRevealPx) {
+                .pointerInput(totalRevealPx, direction) {
                     val tracker = VelocityTracker()
-                    detectHorizontalDragGestures(
-                        onDragStart = {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, overSlop ->
+                            val delta = overSlop * direction
+                            if (delta >= 0f && offsetX >= 0f) return@awaitHorizontalTouchSlopOrCancellation
+                            change.consume()
                             settleJob?.cancel()
                             tracker.resetTracking()
-                        },
-                        onHorizontalDrag = { change, dragAmount ->
+                            tracker.addPosition(down.uptimeMillis, down.position)
+                            tracker.addPosition(change.uptimeMillis, change.position)
+                            offsetX = (offsetX + delta).coerceIn(-totalRevealPx, 0f)
+                        } ?: return@awaitEachGesture
+                        val ended = horizontalDrag(drag.id) { change ->
+                            val delta = change.positionChange().x * direction
                             change.consume()
                             tracker.addPosition(change.uptimeMillis, change.position)
-                            offsetX = (offsetX + dragAmount).coerceIn(-totalRevealPx, 0f)
-                        },
-                        onDragEnd = {
-                            val velocity = tracker.calculateVelocity().x
+                            offsetX = (offsetX + delta).coerceIn(-totalRevealPx, 0f)
+                        }
+                        if (ended) {
+                            val velocity = tracker.calculateVelocity().x * direction
                             val target = when {
                                 velocity < -400f -> -totalRevealPx
                                 velocity > 400f -> 0f
@@ -1812,9 +1823,10 @@ private fun SwipeToRevealDeleteCard(
                                 else -> 0f
                             }
                             if (kotlin.math.abs(target - offsetX) < 1f) offsetX = target else settle(target)
-                        },
-                        onDragCancel = { settle(0f) },
-                    )
+                        } else {
+                            settle(0f)
+                        }
+                    }
                 },
         ) { measurables, constraints ->
             val cardWidth = constraints.maxWidth
@@ -1835,8 +1847,9 @@ private fun SwipeToRevealDeleteCard(
             )
 
             layout(cardWidth, cardHeight) {
-                cardPlaceable.placeRelative(0, 0)
-                deletePlaceable.placeRelative(cardWidth + gap, 0)
+                val offset = offsetX.roundToInt()
+                cardPlaceable.placeRelative(offset, 0)
+                deletePlaceable.placeRelative(cardWidth + gap + offset, 0)
             }
         }
     }
