@@ -162,8 +162,7 @@ fun PlaylistsScreen(
     val pullEnabled by MeloraSettings.pullToRefresh.collectAsStateWithLifecycle()
     var openedPlaylist by remember { mutableStateOf<OnlinePlaylist?>(null) }
 
-    // 仅酷我官方接口支持"最热/最新"；酷狗/企鹅两参数同榜、网易仅最热、咪咕仅推荐
-    val sortId = if (selectedPlatform.id == "kw" && sortOrder == 1) "new" else "hot"
+    val sortId = playlistSorting(selectedPlatform.id, selectedTagId, sortOrder).selected.id
     val pageKey = "playlists.${selectedPlatform.id}.$sortId.$selectedTagId"
     val listState = key(pageKey) { rememberLazyListState() }
     FastScrollToTopEffect(scrollToTopRequest, listState)

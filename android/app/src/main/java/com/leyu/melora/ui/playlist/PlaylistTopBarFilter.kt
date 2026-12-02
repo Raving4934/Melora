@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -47,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
@@ -74,7 +77,7 @@ private val AllPlaylists = Tag("", "全部歌单")
 
 /**
  * 歌单页顶栏右侧三件套（互相独立）：
- * 1. 最热/最新段选（仅酷我支持）
+ * 1. 当前平台与分类支持的排序段选
  * 2. 分类筛选胶囊 → 底部面板
  * 3. 平台胶囊 → 顶栏平台选择态（由宿主切换，五个平台）
  */
@@ -84,9 +87,10 @@ fun PlaylistTopBarFilter(onOpenPlatformPicker: () -> Unit) {
     val platformId by MeloraSettings.playlistPlatform.collectAsStateWithLifecycle()
     val platform = PlatformSource.musicPlatform(platformId) ?: PlatformSource.Kuwo
     val tagName by MeloraSettings.playlistTagName.collectAsStateWithLifecycle()
+    val tagId by MeloraSettings.playlistTagId.collectAsStateWithLifecycle()
     val sortOrder by MeloraSettings.playlistSort.collectAsStateWithLifecycle()
     var showCategorySheet by remember { mutableStateOf(false) }
-    val sortOptions = if (platform.id == "kw") listOf("最热", "最新") else emptyList()
+    val sorting = playlistSorting(platform.id, tagId, sortOrder)
 
     Row(
         modifier = Modifier
@@ -94,8 +98,8 @@ fun PlaylistTopBarFilter(onOpenPlatformPicker: () -> Unit) {
             .padding(end = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // 1. 排序（仅酷我）
-        if (sortOptions.size > 1) {
+        // 1. 排序
+        if (sorting.options.size > 1) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = Color.Transparent,
@@ -104,17 +108,20 @@ fun PlaylistTopBarFilter(onOpenPlatformPicker: () -> Unit) {
                 Row(
                     modifier = Modifier
                         .fillMaxHeight()
-                        .padding(2.dp),
+                        .padding(2.dp)
+                        .selectableGroup(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    sortOptions.forEachIndexed { index, label ->
-                        val isSelected = sortOrder == index
+                    sorting.options.forEachIndexed { index, option ->
+                        val isSelected = sorting.selected == option
                         Surface(
                             shape = RoundedCornerShape(9.dp),
                             color = Color.Transparent,
                             modifier = Modifier
                                 .height(44.dp)
-                                .clickable(
+                                .selectable(
+                                    selected = isSelected,
+                                    role = Role.RadioButton,
                                     indication = null,
                                     interactionSource = remember(index) { MutableInteractionSource() },
                                 ) { MeloraSettings.updatePlaylistSort(index) },
@@ -124,7 +131,7 @@ fun PlaylistTopBarFilter(onOpenPlatformPicker: () -> Unit) {
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = label,
+                                    text = option.label,
                                     fontSize = 11.sp,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                     color = if (isSelected) MeloraAppearance.brand else MeloraAppearance.textSub,

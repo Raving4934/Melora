@@ -10,10 +10,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.ComposeUiTestConfig
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
@@ -32,9 +34,11 @@ import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -48,8 +52,10 @@ class PlaylistPaginationTest {
     @get:Rule val compose = createComposeRule(ComposeUiTestConfig(testTimeout = 60.seconds))
     private val tag = "pagination-${System.nanoTime()}"
     private val key = "playlists.kw.hot.$tag"
+    private val cacheKeys = linkedSetOf(key)
     private val mounted = mutableStateOf(true)
     private val calls = CopyOnWriteArrayList<Int>()
+    private val catalogCalls = CopyOnWriteArrayList<PageRequest>()
     private val originalPlatform = MeloraSettings.playlistPlatform.value
     private val originalTag = MeloraSettings.playlistTagId.value
     private val originalTagName = MeloraSettings.playlistTagName.value
@@ -73,7 +79,7 @@ class PlaylistPaginationTest {
         MeloraSettings.updatePlaylistPlatform(originalPlatform)
         MeloraSettings.updatePlaylistTag(originalTag, originalTagName)
         MeloraSettings.updatePlaylistSort(originalSort)
-        OnlineCache.clear(key)
+        cacheKeys.forEach(OnlineCache::clear)
         runBlocking { diskMutex.withLock { context.root.deleteRecursively() } }
     }
 
@@ -173,16 +179,127 @@ class PlaylistPaginationTest {
         } finally { failure.complete(Unit) }
     }
 
+    @Test fun kugouSortClickStartsPageOneAndRejectsThePreviousSortsLateNextPage() {
+        MeloraSettings.updatePlaylistPlatform("kg")
+        val hotKey = resetPage("kg", "hot", tag)
+        val newKey = resetPage("kg", "new", tag)
+        val oldPage = CompletableDeferred<PlaylistPage>()
+        val oldFinished = CompletableDeferred<Unit>()
+        showCatalog { source, sort, category, number ->
+            check(source == "kg" && category == tag)
+            if (sort == "hot" && number == 2) {
+                try { withContext(NonCancellable) { oldPage.await() } }
+                finally { oldFinished.complete(Unit) }
+            } else page(number, source, if (sort == "new") "最新歌单" else "热门歌单")
+        }
+        try {
+            compose.awaitStable(compose.onNodeWithText("热门歌单 1"))
+            compose.onNodeWithText("最热").assertIsSelected()
+            swipeToFooter()
+            compose.waitUntil(5_000) { catalogCalls.size == 2 }
+            compose.onNodeWithText("最新").performClick()
+            compose.awaitStable(compose.onNodeWithText("最新歌单 1"))
+            compose.onNodeWithText("最新").assertIsSelected()
+            compose.runOnIdle {
+                assertEquals(listOf(
+                    PageRequest("kg", "hot", tag, 1),
+                    PageRequest("kg", "hot", tag, 2),
+                    PageRequest("kg", "new", tag, 1),
+                ), catalogCalls.toList())
+                assertEquals(1, MeloraSettings.playlistSort.value)
+            }
+
+            oldPage.complete(page(2, "kg", "热门歌单"))
+            compose.waitUntil(5_000) { oldFinished.isCompleted }
+            compose.runOnIdle {
+                assertEquals(1, OnlineCache.peek<CachedPlaylistPage>(hotKey)?.page)
+                val newest = checkNotNull(OnlineCache.peek<CachedPlaylistPage>(newKey))
+                assertEquals(1, newest.page)
+                assertTrue(newest.list.all { it.name.startsWith("最新歌单") })
+            }
+            compose.onNodeWithText("最新歌单 1").assertIsDisplayed()
+        } finally { oldPage.complete(page(2, "kg", "热门歌单")) }
+    }
+
+    @Test fun kuwoCategoryHidesSortingAndReturningToAllRestoresTheNewPreference() {
+        MeloraSettings.updatePlaylistTag("", "全部歌单")
+        MeloraSettings.updatePlaylistSort(1)
+        resetPage("kw", "new", "")
+        resetPage("kw", "hot", tag)
+        showCatalog { source, sort, _, number ->
+            page(number, source, if (sort == "new") "最新歌单" else "分类歌单")
+        }
+
+        compose.awaitStable(compose.onNodeWithText("最新歌单 1"))
+        compose.onNodeWithText("最新").assertIsDisplayed().assertIsSelected()
+        compose.runOnIdle { MeloraSettings.updatePlaylistTag(tag, "分类测试") }
+        compose.awaitStable(compose.onNodeWithText("分类歌单 1"))
+        compose.onNodeWithText("最新").assertDoesNotExist()
+        compose.onNodeWithText("最热").assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals(1, MeloraSettings.playlistSort.value)
+            MeloraSettings.updatePlaylistTag("", "全部歌单")
+        }
+        compose.awaitStable(compose.onNodeWithText("最新歌单 1"))
+        compose.onNodeWithText("最新").assertIsDisplayed().assertIsSelected()
+        compose.runOnIdle {
+            assertEquals(listOf(PageRequest("kw", "new", "", 1), PageRequest("kw", "hot", tag, 1)), catalogCalls.toList())
+            assertEquals(1, MeloraSettings.playlistSort.value)
+        }
+    }
+
+    @Test fun platformChangesUseTheAvailableDefaultAndKeepTheSavedNewPreference() {
+        MeloraSettings.updatePlaylistPlatform("kg")
+        MeloraSettings.updatePlaylistTag("", "全部歌单")
+        MeloraSettings.updatePlaylistSort(1)
+        resetPage("kg", "new", "")
+        resetPage("tx", "hot", "")
+        resetPage("mg", "recommend", "")
+        showCatalog { source, _, _, number -> page(number, source, "$source 歌单") }
+
+        compose.awaitStable(compose.onNodeWithText("kg 歌单 1"))
+        for (source in listOf("tx", "mg")) {
+            compose.runOnIdle { MeloraSettings.updatePlaylistPlatform(source) }
+            compose.awaitStable(compose.onNodeWithText("$source 歌单 1"))
+            compose.onNodeWithText("最新").assertDoesNotExist()
+            compose.onNodeWithText("最热").assertDoesNotExist()
+            compose.runOnIdle { assertEquals(1, MeloraSettings.playlistSort.value) }
+        }
+        compose.runOnIdle { MeloraSettings.updatePlaylistPlatform("kg") }
+        compose.awaitStable(compose.onNodeWithText("kg 歌单 1"))
+        compose.onNodeWithText("最新").assertIsDisplayed().assertIsSelected()
+        compose.runOnIdle {
+            assertEquals(listOf(
+                PageRequest("kg", "new", "", 1),
+                PageRequest("tx", "hot", "", 1),
+                PageRequest("mg", "recommend", "", 1),
+            ), catalogCalls.toList())
+        }
+    }
+
     private fun show(load: suspend (Int) -> PlaylistPage) {
+        showCatalog(showFilter = false) { source, sort, category, number ->
+            check(source == "kw" && sort == "hot" && category == tag)
+            calls += number
+            load(number)
+        }
+    }
+
+    private fun showCatalog(
+        showFilter: Boolean = true,
+        load: suspend (String, String, String, Int) -> PlaylistPage,
+    ) {
         compose.setContent {
             CompositionLocalProvider(LocalContext provides context) {
                 MeloraTheme {
                     if (mounted.value) Box(Modifier.size(350.dp, 440.dp)) {
-                        PlaylistsScreen(loadPage = { _, source, sort, category, number ->
-                            check(source == "kw" && sort == "hot" && category == tag)
-                            calls += number
-                            load(number)
-                        })
+                        PlaylistsScreen(
+                            primaryHeader = { if (showFilter) PlaylistTopBarFilter(onOpenPlatformPicker = {}) },
+                            loadPage = { _, source, sort, category, number ->
+                                catalogCalls += PageRequest(source, sort, category, number)
+                                load(source, sort, category, number)
+                            },
+                        )
                     }
                 }
             }
@@ -200,10 +317,15 @@ class PlaylistPaginationTest {
         compose.onNodeWithText("上滑加载更多").assertIsDisplayed()
     }
 
-    private fun page(number: Int): PlaylistPage = PlaylistPage(
+    private fun resetPage(source: String, sort: String, category: String): String =
+        "playlists.$source.$sort.$category".also { cacheKeys += it; OnlineCache.clear(it) }
+
+    private data class PageRequest(val source: String, val sort: String, val category: String, val page: Int)
+
+    private fun page(number: Int, source: String = "kw", prefix: String = "测试歌单"): PlaylistPage = PlaylistPage(
         list = ((number - 1) * 12 + 1..number * 12).map { index ->
-            OnlinePlaylist(JSONObject().put("source", "kw").put("id", "$tag-$index")
-                .put("name", "测试歌单 $index").put("img", "file:///pagination-fixture.jpg"))
+            OnlinePlaylist(JSONObject().put("source", source).put("id", "$tag-$source-$prefix-$index")
+                .put("name", "$prefix $index").put("img", "file:///pagination-fixture.jpg"))
         },
         total = 36, page = number, pageSize = 12, hasMore = number < 3,
     )
