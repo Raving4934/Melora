@@ -153,6 +153,7 @@ object PlaybackController {
     // 队列持久化指纹：避免同一队列反复写盘
     private data class SavedQueueSelection(
         val fingerprint: String, val uid: String, val index: Int,
+        val checkpointId: String,
         val owner: String? = null, val published: List<UiTrack>? = null,
     )
     private var lastSavedQueue: SavedQueueSelection? = null
@@ -1557,14 +1558,19 @@ object PlaybackController {
     }
 
     private const val PREFS_QUEUE = "melora-queue"
+    internal const val PREFS_QUEUE_POSITION = "melora-queue-position"
     private const val KEY_QUEUE = "queue"
     private const val KEY_QUEUE_INDEX = "index"
     private const val KEY_REMOVED_SOURCE_UIDS = "removedSourceUids"
     internal const val KEY_QUEUE_POSITION = "positionMs"
+    internal const val KEY_QUEUE_CHECKPOINT = "checkpointId"
     private const val MAX_SAVED_QUEUE = 200
 
     private fun queuePrefs(): android.content.SharedPreferences? =
         appContext?.getSharedPreferences(PREFS_QUEUE, Context.MODE_PRIVATE)
+
+    private fun queuePositionPrefs(): android.content.SharedPreferences? =
+        appContext?.getSharedPreferences(PREFS_QUEUE_POSITION, Context.MODE_PRIVATE)
 
     private fun savedQueueArray(value: Any?): JSONArray? = (value as? String)?.let {
         runCatching { JSONArray(it) }.getOrNull()
@@ -1635,16 +1641,18 @@ object PlaybackController {
         val removed = if (known.size == all.size && all.indices.all { known[it] == all[it].uid }) {
             emptyList()
         } else missingCollectionUids(known, all.asSequence().map(UiTrack::uid))
+        val checkpointId = java.util.UUID.randomUUID().toString()
         prefs.edit {
             if (removed.isEmpty()) remove(KEY_REMOVED_SOURCE_UIDS)
             else putString(KEY_REMOVED_SOURCE_UIDS, JSONArray(removed).toString())
             putString(KEY_QUEUE, array.toString())
             putInt(KEY_QUEUE_INDEX, (index - window.first).coerceAtLeast(0))
             putLong(KEY_QUEUE_POSITION, position)
+            putString(KEY_QUEUE_CHECKPOINT, checkpointId)
             putString("bookId", bookId)
             putString("queueId", currentQueueId)
         }
-        lastSavedQueue = SavedQueueSelection(fingerprint, all[index].uid, index, owner, publishedQueue?.takeIf { it === all })
+        lastSavedQueue = SavedQueueSelection(fingerprint, all[index].uid, index, checkpointId, owner, publishedQueue?.takeIf { it === all })
     }
 
     /** 服务定时只更新现有快照的位置；曲目/索引不一致时等待结构保存，绝不把B的断点写给A。 */
@@ -1652,10 +1660,14 @@ object PlaybackController {
         if (editingQueue) return
         val saved = lastSavedQueue ?: return
         if (player.currentMediaItemIndex != saved.index || player.currentMediaItem?.mediaId != saved.uid) return
-        val prefs = queuePrefs() ?: return
+        val prefs = queuePositionPrefs() ?: return
         val position = player.currentPosition.coerceAtLeast(0L)
-        if (prefs.all[KEY_QUEUE_POSITION] != position) {
-            prefs.edit { putLong(KEY_QUEUE_POSITION, position) }
+        val values = prefs.all
+        if (values[KEY_QUEUE_CHECKPOINT] != saved.checkpointId || values[KEY_QUEUE_POSITION] != position) {
+            prefs.edit {
+                putString(KEY_QUEUE_CHECKPOINT, saved.checkpointId)
+                putLong(KEY_QUEUE_POSITION, position)
+            }
         }
     }
 
@@ -1663,6 +1675,7 @@ object PlaybackController {
         // 队列真正移空后，后续追加内容不能继承已不存在的集合来源。
         currentQueueId = null
         queuePrefs()?.edit { clear() }
+        queuePositionPrefs()?.edit { clear() }
         lastSavedQueue = null
     }
 
@@ -1703,26 +1716,26 @@ object PlaybackController {
         }
         // 无效条目过滤后按原位置映射（不能按uid去重）；替代曲目不继承失效条目的断点。
         val useSavedPosition = sameSelection && MeloraSettings.rememberProgress.value
-        val storedPosition = values[KEY_QUEUE_POSITION]
-        val savedPosition = when (storedPosition) {
-            is Long -> storedPosition
-            is Int -> storedPosition.toLong()
-            is String -> storedPosition.toLongOrNull()
-            else -> null
-        }?.takeIf { it >= 0L }
-        val position = savedPosition.takeIf { useSavedPosition } ?: C.TIME_UNSET
+        val position = savedQueuePosition(values, queuePositionPrefs()?.all.orEmpty()).takeIf { useSavedPosition } ?: C.TIME_UNSET
         player.setMediaItems(tracks.map(::buildItem), index, position)
-        if (useSavedPosition && storedPosition != null && storedPosition !is Long) {
-            prefs.edit {
-                if (savedPosition == null) remove(KEY_QUEUE_POSITION) else putLong(KEY_QUEUE_POSITION, savedPosition)
-            }
-        }
         if (bookId != null) bookQueue?.start(bookId, player)
         if (autoPlay) {
             player.prepareAndPlay()
         }
+        // 设定媒体项时可能同步触发队列保存。此处沿用最新快照的身份，避免检查点仍引用旧快照。
+        val stored = prefs.all
+        val existingCheckpointId = stored[KEY_QUEUE_CHECKPOINT] as? String
+        val checkpointId = existingCheckpointId ?: java.util.UUID.randomUUID().toString()
+        val storedPosition = stored[KEY_QUEUE_POSITION]
+        prefs.edit {
+            if (existingCheckpointId == null) putString(KEY_QUEUE_CHECKPOINT, checkpointId)
+            if (useSavedPosition && storedPosition != null && storedPosition !is Long) {
+                val originalPosition = savedQueuePosition(stored, emptyMap<String, Any>())
+                if (originalPosition == null) remove(KEY_QUEUE_POSITION) else putLong(KEY_QUEUE_POSITION, originalPosition)
+            }
+        }
         lastSavedQueue = SavedQueueSelection(
-            "${bookQueue?.albumId}:${currentQueueId}:" + playbackQueueFingerprint(tracks, index), tracks[index].uid, index,
+            "${bookQueue?.albumId}:${currentQueueId}:" + playbackQueueFingerprint(tracks, index), tracks[index].uid, index, checkpointId,
         )
         // 同步修复磁盘坐标，后续检查点和再次冷启动必须继续指向同一项。
         if (entries.size != array.length() || !sameSelection) saveQueue(force = true, player = player)
@@ -1737,6 +1750,19 @@ object PlaybackController {
     }
 }
 
+/** 跨文件写入中断时只使用和已提交队列一致的断点。 */
+internal fun savedQueuePosition(queue: Map<String, *>, checkpoint: Map<String, *>): Long? {
+    val checkpointId = queue[PlaybackController.KEY_QUEUE_CHECKPOINT] as? String
+    val position = if (checkpointId != null && checkpoint[PlaybackController.KEY_QUEUE_CHECKPOINT] == checkpointId) {
+        (checkpoint[PlaybackController.KEY_QUEUE_POSITION] as? Long)?.takeIf { it >= 0L }
+    } else null
+    return position ?: when (val stored = queue[PlaybackController.KEY_QUEUE_POSITION]) {
+        is Long -> stored
+        is Int -> stored.toLong()
+        is String -> stored.toLongOrNull()
+        else -> null
+    }?.takeIf { it >= 0L }
+}
 
 internal inline fun runPlaybackMaintenance(operation: String, action: () -> Unit) {
     try {

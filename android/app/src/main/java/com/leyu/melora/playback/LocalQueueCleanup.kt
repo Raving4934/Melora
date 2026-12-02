@@ -55,6 +55,7 @@ internal fun pruneSavedLocalQueue(prefs: SharedPreferences, deleted: DeletedLoca
             putInt("index", newIndex)
             if (kept[newIndex] != oldIndex || (storedIndex != null && storedIndex !is Int)) {
                 remove(PlaybackController.KEY_QUEUE_POSITION)
+                remove(PlaybackController.KEY_QUEUE_CHECKPOINT)
             }
         }
     }

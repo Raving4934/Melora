@@ -11,6 +11,17 @@ import org.junit.Test
 
 class PlaybackQueuePersistenceTest {
     @Test
+    fun queueCheckpointUsesOnlyTheCommittedSelectionAndReadsLegacyPositions() {
+        val queue = mapOf("checkpointId" to "a", "positionMs" to 12_000L)
+        assertEquals(36_000L, savedQueuePosition(queue, mapOf("checkpointId" to "a", "positionMs" to 36_000L)))
+        assertEquals(12_000L, savedQueuePosition(queue, mapOf("checkpointId" to "b", "positionMs" to 36_000L)))
+        assertEquals(12_000L, savedQueuePosition(queue, mapOf("checkpointId" to "a", "positionMs" to -1L)))
+        assertEquals(9_000L, savedQueuePosition(mapOf("positionMs" to 9_000), emptyMap<String, Any>()))
+        assertEquals(8_000L, savedQueuePosition(mapOf("positionMs" to "8000"), emptyMap<String, Any>()))
+        assertNull(savedQueuePosition(emptyMap<String, Any>(), mapOf("positionMs" to 37_000L)))
+    }
+
+    @Test
     fun queueOrderDefaultsToTheRawQueueIndices() {
         assertTrue(PlayerUiState().queueOrder.isEmpty())
         assertEquals(listOf(0, 1), PlayerUiState(queue = listOf(track("a"), track("b"))).queueOrder)

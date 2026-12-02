@@ -58,6 +58,8 @@ class PlaybackQueueAppendInstrumentedTest {
             instrumentation.context.getSharedPreferences("queue-fixture.$name", mode)
     }
     private val prefs get() = testContext.getSharedPreferences("melora-queue", 0)
+    private val checkpointPrefs get() = testContext.getSharedPreferences(PlaybackController.PREFS_QUEUE_POSITION, 0)
+    private fun readSavedPosition() = savedQueuePosition(prefs.all, checkpointPrefs.all) ?: -1L
     private fun track(id: String) = UiTrack(id, "同名歌曲", "测试歌手", "测试专辑")
 
     @Test fun localLibraryTapReplacesFilteredAndSelectedQueues() =
@@ -941,19 +943,19 @@ class PlaybackQueueAppendInstrumentedTest {
             val saved = JSONArray(prefs.getString("queue", "[]"))
             assertEquals(listOf("a", "b", "c"), (0 until saved.length()).map { saved.getJSONObject(it).getString("uid") })
             assertEquals(1, prefs.getInt("index", -1))
-            assertTrue("退出前=$beforeExitPosition，持久化=${prefs.getLong("positionMs", -1L)}",
-                kotlin.math.abs(prefs.getLong("positionMs", -1L) - beforeExitPosition) <= 1_000L)
+            assertTrue("退出前=$beforeExitPosition，持久化=${readSavedPosition()}",
+                kotlin.math.abs(readSavedPosition() - beforeExitPosition) <= 1_000L)
             main {
                 assertEquals(3, player.mediaItemCount)
                 assertFalse(player.playWhenReady)
             }
 
             // 已解绑后的重复退出无 Player，必须幂等且不能把已保存断点覆盖为 0。
-            val savedPosition = prefs.getLong("positionMs", -1L)
+            val savedPosition = readSavedPosition()
             main { PlaybackController.exitPlayback() }
             assertEquals(saved.toString(), JSONArray(prefs.getString("queue", "[]")).toString())
             assertEquals(1, prefs.getInt("index", -1))
-            assertEquals(savedPosition, prefs.getLong("positionMs", -1L))
+            assertEquals(savedPosition, readSavedPosition())
         }
 
     @Test fun serviceExitSnapshotRestoresForNextControllerConnection() =
@@ -973,7 +975,7 @@ class PlaybackQueueAppendInstrumentedTest {
                 PlaybackController.exitPlayback(player)
             }
             await { !controller.isConnected }
-            assertTrue(kotlin.math.abs(prefs.getLong("positionMs", -1L) - beforeExitPosition) <= 1_000L)
+            assertTrue(kotlin.math.abs(readSavedPosition() - beforeExitPosition) <= 1_000L)
 
             // 冷重建一个新的本地 MediaSession/Controller；只恢复队列快照，不触发网络解析。
             withFreshController { _, restored ->
@@ -995,12 +997,12 @@ class PlaybackQueueAppendInstrumentedTest {
         }
         try {
             main { PlaybackController.saveQueue(force = true, player = player) }
-            val queueJson = prefs.getString("queue", null)
+            val originalSnapshot = prefs.all
             main { player.seekTo(37_000) }
             await { player.currentPosition == 37_000L }
             main { PlaybackController.checkpointQueuePosition(player) }
-            assertEquals("不能重写整份队列", queueJson, prefs.getString("queue", null))
-            assertEquals(37_000L, prefs.getLong("positionMs", -1L))
+            assertEquals("不能重写整份队列", originalSnapshot, prefs.all)
+            assertEquals(37_000L, readSavedPosition())
             // 不执行exitPlayback/saveQueue；仅从已落盘快照新建会话，模拟异常终止后的冷恢复。
             withFreshController { _, restored ->
                 restoreQueue(restored, autoPlay = false)
@@ -1016,12 +1018,12 @@ class PlaybackQueueAppendInstrumentedTest {
 
     @Test fun periodicPositionCannotBeWrittenIntoAnotherSongsSnapshot() = withPlayer { player, _ ->
         main { PlaybackController.saveQueue(force = true, player = player) }
-        val before = prefs.getLong("positionMs", -1L)
+        val before = readSavedPosition()
         main { player.seekTo(1, 37_000) }
         await { player.currentMediaItemIndex == 1 && player.currentPosition == 37_000L }
         main { PlaybackController.checkpointQueuePosition(player) }
         assertEquals(0, prefs.getInt("index", -1))
-        assertEquals("结构快照还是A，不能写入B的37秒", before, prefs.getLong("positionMs", -1L))
+        assertEquals("结构快照还是A，不能写入B的37秒", before, readSavedPosition())
         main {
             PlaybackController.saveQueue(player = player)
             player.seekTo(41_000)
@@ -1029,7 +1031,7 @@ class PlaybackQueueAppendInstrumentedTest {
         await { player.currentPosition == 41_000L }
         main { PlaybackController.checkpointQueuePosition(player) }
         assertEquals(1, prefs.getInt("index", -1))
-        assertEquals(41_000L, prefs.getLong("positionMs", -1L))
+        assertEquals(41_000L, readSavedPosition())
     }
 
     @Test fun periodicCheckpointDoesNotEnumerateQueueAndDoesNotRewriteUnchangedPosition() = withPlayer { player, _ ->
@@ -1043,11 +1045,16 @@ class PlaybackQueueAppendInstrumentedTest {
                 override fun getMediaItemAt(index: Int): MediaItem = error("定时位置保存不能读取或遍历全队列")
             }
             prefs.registerOnSharedPreferenceChangeListener(listener)
+            checkpointPrefs.registerOnSharedPreferenceChangeListener(listener)
             try {
                 PlaybackController.checkpointQueuePosition(bounded)
                 PlaybackController.checkpointQueuePosition(bounded)
-                assertEquals(listOf("positionMs"), changedKeys)
-            } finally { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+                assertEquals(setOf("positionMs", "checkpointId"), changedKeys.toSet())
+                assertEquals(2, changedKeys.size)
+            } finally {
+                prefs.unregisterOnSharedPreferenceChangeListener(listener)
+                checkpointPrefs.unregisterOnSharedPreferenceChangeListener(listener)
+            }
         }
     }
 
@@ -1247,7 +1254,8 @@ class PlaybackQueueAppendInstrumentedTest {
                 }
                 restoreQueue(controller, autoPlay = false)
                 await { player.mediaItemCount == chapters.size && player.currentMediaItemIndex == 1 }
-                assertEquals(oldSnapshot + ("queueId" to bookQueueId(albumId)), prefs.all)
+                assertEquals(oldSnapshot + ("queueId" to bookQueueId(albumId)), prefs.all - "checkpointId")
+                assertNotNull(prefs.getString("checkpointId", null))
                 val token = main {
                     assertEquals(albumId, coldBook.albumId)
                     assertEquals(17_000L, player.currentPosition)
@@ -1713,6 +1721,7 @@ class PlaybackQueueAppendInstrumentedTest {
         prefs.edit()
             .putString("queue", queue.toString())
             .putInt("index", index)
+            .remove("checkpointId")
             .apply {
                 if (positionMs == null) remove("positionMs") else putLong("positionMs", positionMs)
             }
@@ -1808,7 +1817,9 @@ class PlaybackQueueAppendInstrumentedTest {
         val previousLyric = lyricState.value
         val previousController = previous["controller"] as? MediaController
         val savedPreferences = prefs.all
+        val savedCheckpoint = checkpointPrefs.all
         prefs.edit().clear().commit()
+        checkpointPrefs.edit().clear().commit()
         try {
             main {
                 (fields.getValue("positionJob").get(PlaybackController) as? Job)?.cancel()
@@ -1861,6 +1872,7 @@ class PlaybackQueueAppendInstrumentedTest {
                     is Long -> putLong(key, value)
                 } }
             }.commit()
+            checkpointPrefs.replaceValues(savedCheckpoint, clear = true)
             audio.delete()
         }
     }

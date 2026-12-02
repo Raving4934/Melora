@@ -39,6 +39,8 @@ class PlaybackExitInstrumentedTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = instrumentation.targetContext
     private val prefs get() = context.getSharedPreferences("melora-queue", Context.MODE_PRIVATE)
+    private val checkpointPrefs get() = context.getSharedPreferences(PlaybackController.PREFS_QUEUE_POSITION, Context.MODE_PRIVATE)
+    private fun readSavedPosition() = savedQueuePosition(prefs.all, checkpointPrefs.all) ?: -1L
     private lateinit var audio: File
     private var autoPlay = false
     private var rememberProgress = true
@@ -60,6 +62,7 @@ class PlaybackExitInstrumentedTest {
         context.stopService(Intent(context, PlaybackService::class.java))
         await { !PlaybackService.isRunning }
         prefs.edit().clear().commit()
+        checkpointPrefs.edit().clear().commit()
         val bytes = 8_000 * 2 * 60
         val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
             put("RIFF".toByteArray()); putInt(bytes + 36); put("WAVEfmt ".toByteArray())
@@ -105,6 +108,7 @@ class PlaybackExitInstrumentedTest {
             MeloraSettings.rememberProgress.value = rememberProgress
         }
         prefs.edit().clear().commit()
+        checkpointPrefs.edit().clear().commit()
         if (::audio.isInitialized) audio.delete()
         librarySnapshot?.let(UserLibrary::replaceFromBackup)
     }
@@ -177,7 +181,7 @@ class PlaybackExitInstrumentedTest {
     @Test fun notificationExitStopsServiceAndReopeningRestoresPausedMiniWithoutSelectingASong() {
         exitFromNotification()
         assertEquals(1, prefs.getInt("index", -1))
-        assertEquals(12_000L, prefs.getLong("positionMs", -1))
+        assertEquals(12_000L, readSavedPosition())
         assertTrue(prefs.contains("queue"))
         main {
             assertNull(PlaybackController.state.value.current)
@@ -304,7 +308,7 @@ class PlaybackExitInstrumentedTest {
         main { PlaybackController.requestExit() }
         awaitExited()
         assertEquals(1, prefs.getInt("index", -1))
-        assertTrue("应用内退出必须保留真实断点", prefs.getLong("positionMs", -1) >= 12_000L)
+        assertTrue("应用内退出必须保留真实断点", readSavedPosition() >= 12_000L)
         assertTrue(prefs.contains("queue"))
         main {
             assertNull(PlaybackController.state.value.current)
@@ -332,7 +336,7 @@ class PlaybackExitInstrumentedTest {
         }
         awaitExited()
         assertEquals(1, prefs.getInt("index", -1))
-        assertTrue("重连中退出也必须保存服务端实际位置", prefs.getLong("positionMs", -1) >= 12_000L)
+        assertTrue("重连中退出也必须保存服务端实际位置", readSavedPosition() >= 12_000L)
         assertTrue(prefs.contains("queue"))
     }
 
@@ -411,7 +415,7 @@ class PlaybackExitInstrumentedTest {
             assertNull(PlaybackController.state.value.current)
             assertFalse(PlaybackController.state.value.playing)
             assertEquals(savedQueue, prefs.getString("queue", null))
-            assertEquals(12_000L, prefs.getLong("positionMs", -1))
+            assertEquals(12_000L, readSavedPosition())
         }
         awaitExited()
         main { MeloraSettings.autoPlayOnStart.value = false; PlaybackController.init(context) }
