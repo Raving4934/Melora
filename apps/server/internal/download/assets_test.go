@@ -520,3 +520,54 @@ func TestV5HTTPAudioDownloadDoesNotGuessHTTPS(t *testing.T) {
 		t.Fatal("public HTTP audio did not complete safely")
 	}
 }
+
+func TestPublishedAudioRemainsFinalizingDuringSlowSidecar(t *testing.T) {
+	track := testTrack("slow-sidecar")
+	storageStarted, releaseStorage := make(chan struct{}), make(chan struct{})
+	var startOnce, releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseStorage) }) }
+	defer release()
+	m := testManager(t, t.TempDir(), func(r *http.Request) (*http.Response, error) {
+		return response(r, 200, v5MP3()), nil
+	}, nil, nil, nil, func(deps *dependencies) {
+		deps.probe = func(root *os.Root) (storage.Info, error) {
+			if _, err := root.Lstat(track.Title + ".mp3"); err == nil {
+				startOnce.Do(func() { close(storageStarted) })
+				<-releaseStorage
+			}
+			return capacity(1 << 30), nil
+		}
+	})
+	if err := m.SetMetadataFetcher(func(context.Context, model.DownloadJob) (MetadataAssets, error) {
+		return MetadataAssets{Lyrics: "[00:00.00] 测试歌词"}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	job, err := m.CreateWithOptions(track, "standard", model.Settings{FileNameFormat: "title", WriteLyrics: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-storageStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("download did not start writing the lyrics file")
+	}
+	action := make(chan error, 1)
+	go func() {
+		_, err := m.Action(job.ID, "cancel")
+		action <- err
+	}()
+	select {
+	case err := <-action:
+		if !errors.Is(err, errAction) || m.List()[0].State != "finalizing" {
+			t.Fatalf("published audio was mutable during sidecar write: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("sidecar held the queue lock")
+	}
+	release()
+	done := waitJob(t, m, job.ID, "completed")
+	if done.LyricsPath == "" || !bytes.Equal(readTarget(t, done), v5MP3()) {
+		t.Fatalf("download or sidecar incomplete: %+v", done)
+	}
+}

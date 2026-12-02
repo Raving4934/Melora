@@ -188,7 +188,7 @@ func sidecarWarning(status string) string {
 	return ""
 }
 
-// 调用方持有 Manager.mu。将 sidecar 结果纳入 completed 的同一次持久化；
+// 将 sidecar 结果纳入 completed 的同一次持久化；
 // 私有恢复检查点记录结果，完成提交失败后也不会覆盖或重试已有用户文件。
 func (m *Manager) completeMetadata(root *os.Root, job *model.DownloadJob, meta *partialMeta) {
 	job.MetadataPath, job.Warning = "", ""

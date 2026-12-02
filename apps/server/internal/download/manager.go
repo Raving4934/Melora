@@ -55,14 +55,15 @@ type dependencies struct {
 	limits    limits
 }
 type entry struct {
-	job     model.DownloadJob
-	root    string
-	running bool
-	stop    string
-	cancel  context.CancelFunc
-	done    chan struct{}
-	lastErr error
-	fetch   MetadataFetcher
+	job       model.DownloadJob
+	root      string
+	running   bool
+	published bool
+	stop      string
+	cancel    context.CancelFunc
+	done      chan struct{}
+	lastErr   error
+	fetch     MetadataFetcher
 }
 
 type Manager struct {
@@ -399,9 +400,8 @@ func (m *Manager) Action(id, action string) (model.DownloadJob, error) {
 		m.mu.Unlock()
 		return model.DownloadJob{}, errAction
 	}
-	// finalizing 在同一把锁内发布文件及 completed；worker 收尾期间也不能
-	// 接受完成任务的取消/暂停，否则 API 会错误确认一个未执行的操作。
-	if e.job.State == "completed" {
+	// 音频成功发布后，附属文件仍可在后台收尾。此时暂停或取消已无法生效。
+	if e.published || e.job.State == "completed" {
 		job := cloneJob(e.job)
 		m.mu.Unlock()
 		return job, errAction
@@ -620,6 +620,7 @@ func (m *Manager) worker() {
 			m.failureLocked(e, cloneJob(e.job), safeError(result))
 		}
 		e.running = false
+		e.published = false
 		e.cancel = nil
 		e.stop = ""
 		m.running--

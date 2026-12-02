@@ -111,7 +111,7 @@ func (m *Manager) planName(job *model.DownloadJob) error {
 	return errCollision
 }
 
-// 调用方持有 m.mu 直到 completed；保留原预留名，发生冲突才递增，不填回更小空号。
+// 调用方持有 m.mu 直到无覆盖发布结束。保留原预留名，发生冲突才递增，不填回更小空号。
 // 每次候选都先保存 checkpoint，再持久化 TargetPath，最后原子不覆盖发布。
 // checkpoint 成功而回调失败时由 run 校验并接回该名称，绝不删除 part 来“解决”冲突。
 func (m *Manager) publishNamedLocked(ctx context.Context, e *entry, root *os.Root, file *os.File, source string, next *model.DownloadJob, meta *partialMeta) error {

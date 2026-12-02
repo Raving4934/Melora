@@ -784,8 +784,8 @@ func (m *Manager) finish(ctx context.Context, e *entry, root *os.Root, file *os.
 	}
 	meta.SHA256 = digest
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if e.stop != "" || ctx.Err() != nil {
+		m.mu.Unlock()
 		return context.Canceled
 	}
 	next := cloneJob(e.job)
@@ -794,8 +794,11 @@ func (m *Manager) finish(ctx context.Context, e *entry, root *os.Root, file *os.
 	next.BytesDone = meta.Total
 	next.BytesTotal = meta.Total
 	if err := m.publishNamedLocked(ctx, e, root, publishFile, publishName, &next, meta); err != nil {
+		m.mu.Unlock()
 		return err
 	}
+	e.published = true
+	m.mu.Unlock()
 	syncErr := syncDirectory(root)
 	next.State = "completed"
 	next.Error = ""
@@ -817,6 +820,8 @@ func (m *Manager) finish(ctx context.Context, e *entry, root *os.Root, file *os.
 		m.completeExtras(root, &next, meta, assets)
 	}
 	next.Warning = mergeWarning(next.Warning, mediaWarning(*meta))
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if err := m.commitCompletedLocked(e, next); err != nil {
 		return err
 	}
@@ -861,8 +866,8 @@ func (m *Manager) recoverFinal(ctx context.Context, e *entry, root *os.Root, job
 		assets = m.fetchAssets(ctx, e, job, &meta)
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if e.stop != "" || ctx.Err() != nil {
+		m.mu.Unlock()
 		return context.Canceled
 	}
 	next := cloneJob(e.job)
@@ -872,6 +877,8 @@ func (m *Manager) recoverFinal(ctx context.Context, e *entry, root *os.Root, job
 	next.BytesDone = meta.Total
 	next.BytesTotal = meta.Total
 	next.TargetPath = targetPath(e.root, job, meta.Extension)
+	e.published = true
+	m.mu.Unlock()
 	if job.FileNameFormat == "" || job.WriteMetadata {
 		m.completeMetadata(root, &next, &meta)
 	} else {
@@ -886,5 +893,7 @@ func (m *Manager) recoverFinal(ctx context.Context, e *entry, root *os.Root, job
 		m.completeExtras(root, &next, &meta, assets)
 	}
 	next.Warning = mergeWarning(next.Warning, mediaWarning(meta))
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	return m.commitCompletedLocked(e, next)
 }
