@@ -8,7 +8,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,10 +24,14 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -39,6 +42,29 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.leyu.melora.ui.theme.MeloraAppearance
 
+private val LocalSkeletonPulse = compositionLocalOf<State<Float>?> { null }
+
+@Composable
+internal fun WithSkeletonPulse(content: @Composable () -> Unit) {
+    if (MeloraAppearance.isEInk || LocalSkeletonPulse.current != null) {
+        content()
+    } else {
+        CompositionLocalProvider(LocalSkeletonPulse provides rememberSkeletonPulse(), content = content)
+    }
+}
+
+@Composable
+private fun rememberSkeletonPulse(): State<Float> =
+    rememberInfiniteTransition(label = "skeleton").animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "pulse",
+    )
+
 // 骨架屏微光块：浅灰底 + 无方向的柔和呼吸，避免定向扫光的"张开"错觉
 @Composable
 fun ShimmerBox(
@@ -48,23 +74,12 @@ fun ShimmerBox(
     highlightColor: Color? = null,
 ) {
     val base = baseColor ?: MeloraAppearance.skeleton
-    val fill = if (MeloraAppearance.isEInk) base else {
-        val transition = rememberInfiniteTransition(label = "skeleton")
-        val pulse by transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "pulse",
-        )
-        lerp(base, highlightColor ?: lerp(base, MeloraAppearance.card, 0.55f), pulse)
-    }
+    val pulse = if (MeloraAppearance.isEInk) null else LocalSkeletonPulse.current ?: rememberSkeletonPulse()
+    val highlight = highlightColor ?: lerp(base, MeloraAppearance.card, 0.55f)
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(cornerRadius))
-            .background(fill),
+            .drawBehind { drawRect(lerp(base, highlight, pulse?.value ?: 0f)) },
     )
 }
 
@@ -111,7 +126,7 @@ fun SkeletonCrossfade(
         label = "skeletonSwap",
         modifier = modifier,
     ) { showSkeleton ->
-        if (showSkeleton) skeleton() else content()
+        if (showSkeleton) WithSkeletonPulse(skeleton) else content()
     }
 }
 
@@ -126,7 +141,7 @@ fun SkeletonSongList(
     showMore: Boolean = true,
     rowSpacing: Dp = 0.dp,
     showDividers: Boolean = false,
-) {
+) = WithSkeletonPulse {
     val showCovers by LocalSongListState.current.showCovers
     Column(
         modifier = modifier
@@ -197,7 +212,7 @@ fun SkeletonGrid(
     columns: Int = 2,
     cards: Int = columns * 2,
     spacing: Dp = 12.dp,
-) {
+) = WithSkeletonPulse {
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(spacing),
@@ -230,7 +245,7 @@ private fun SkeletonGridCard(modifier: Modifier = Modifier) {
 
 /** 榜单预览行骨架：与 BoardPeekCard 里 序号+歌名+歌手 的三行完全同构。 */
 @Composable
-fun SkeletonPreviewRows(modifier: Modifier = Modifier, rows: Int = 3) {
+fun SkeletonPreviewRows(modifier: Modifier = Modifier, rows: Int = 3) = WithSkeletonPulse {
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -275,7 +290,7 @@ fun SkeletonLeaderboard(
     modifier: Modifier = Modifier,
     genreColumns: Int = 3,
     featuredColumns: Int = 1,
-) {
+) = WithSkeletonPulse {
     val columns = featuredColumns.coerceIn(1, 3)
     Column(
         modifier = modifier

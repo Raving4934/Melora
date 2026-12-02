@@ -47,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlendMode
@@ -285,12 +286,8 @@ internal fun DrawScope.drawTimedWords(
     fun flush() {
         val span = pending ?: return
         val rect = span.bounds
-        if (lifted) {
-            translate(top = pendingY) {
-                clipRect(left, rect.top, right, rect.bottom) { drawText(text, color = pendingColor) }
-            }
-        } else {
-            drawGradient(Rect(left, rect.top, right, rect.bottom), span.rtl, right - left)
+        translate(top = pendingY) {
+            clipRect(left, rect.top, right, rect.bottom) { drawText(text, color = pendingColor) }
         }
         pending = null
     }
@@ -443,18 +440,18 @@ internal fun interludeDotVisuals(
 internal fun Modifier.lyricViewportFade(edgeFraction: Float = 0.12f): Modifier =
     if (MeloraAppearance.isEInk) this
     else graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-        .drawWithContent {
-            drawContent()
+        .drawWithCache {
             val fade = edgeFraction.coerceIn(0f, 0.45f)
-            drawRect(
-                brush = Brush.verticalGradient(
-                    0f to Color.Transparent,
-                    fade to Color.Black,
-                    (1f - fade) to Color.Black,
-                    1f to Color.Transparent,
-                ),
-                blendMode = BlendMode.DstIn,
+            val brush = Brush.verticalGradient(
+                0f to Color.Transparent,
+                fade to Color.Black,
+                (1f - fade) to Color.Black,
+                1f to Color.Transparent,
             )
+            onDrawWithContent {
+                drawContent()
+                drawRect(brush = brush, blendMode = BlendMode.DstIn)
+            }
         }
 
 private fun immersiveLyricsScale(distance: Int): Float = when (distance) {
@@ -936,18 +933,15 @@ internal fun stageLineProgress(lines: List<LyricLine>, index: Int, positionMs: L
 
 private fun Modifier.horizontalWingFade(leftEdge: Boolean): Modifier =
     graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-        .drawWithContent {
-            drawContent()
-            drawRect(
-                brush = Brush.horizontalGradient(
-                    if (leftEdge) {
-                        listOf(Color.Black, Color.Black, Color.Transparent)
-                    } else {
-                        listOf(Color.Transparent, Color.Black, Color.Black)
-                    },
-                ),
-                blendMode = BlendMode.DstIn,
+        .drawWithCache {
+            val brush = Brush.horizontalGradient(
+                if (leftEdge) listOf(Color.Black, Color.Black, Color.Transparent)
+                else listOf(Color.Transparent, Color.Black, Color.Black),
             )
+            onDrawWithContent {
+                drawContent()
+                drawRect(brush = brush, blendMode = BlendMode.DstIn)
+            }
         }
 
 private fun DrawScope.drawStageStardust(
@@ -1006,7 +1000,6 @@ internal fun ImmersiveStageLyrics(
     val displayIndex = frame.focusIndex.coerceAtLeast(0)
     val heroEmphasized = displayIndex in frame.activeIndices || (frame.activeIndices.isEmpty() && frame.focusIndex == displayIndex)
     val interlude = remember(lines, frame) { lyricInterludeForFrame(lines, frame) }
-    val seconds by remember(position) { derivedStateOf { position.value / 1_000L } }
     val prevText = lines.getOrNull(displayIndex - 1)?.text?.takeIf { it.isNotBlank() }
     val nextText = lines.getOrNull(displayIndex + 1)?.text?.takeIf { it.isNotBlank() }
     val stardustAlpha by animateFloatAsState(
@@ -1189,20 +1182,15 @@ internal fun ImmersiveStageLyrics(
                     .padding(top = if (largeStage) 24.dp else 18.dp, start = 32.dp, end = 32.dp),
             )
         }
-        val timeLabel = if (durationMs > 0L) {
-            "${formatClock(seconds * 1_000L)} / ${formatClock(durationMs)}"
-        } else {
-            formatClock(seconds * 1_000L)
-        }
-        Text(
-            text = timeLabel,
+        StageTrackTime(
+            position = position,
+            durationMs = durationMs,
             style = baseStyle.copy(
                 fontSize = if (largeStage) 12.sp else 11.sp,
                 fontFeatureSettings = "tnum",
                 textAlign = TextAlign.Center,
             ),
             color = ink.copy(alpha = 0.32f),
-            maxLines = 1,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = if (largeStage) 20.dp else 14.dp),
@@ -1519,16 +1507,33 @@ private fun EInkStageProgress(position: State<Long>, durationMs: Long, baseStyle
         }
         Spacer(Modifier.height(8.dp))
     }
-    val seconds by remember(position) { derivedStateOf(structuralEqualityPolicy()) { position.value / 1_000L } }
-    val elapsed = formatClock(seconds * 1_000L)
-    Text(
-        text = if (durationMs > 0L) "$elapsed / ${formatClock(durationMs)}" else elapsed,
+    StageTrackTime(
+        position = position,
+        durationMs = durationMs,
         style = baseStyle.copy(
             fontSize = if (largeStage) 13.sp else 12.sp,
             fontFeatureSettings = "tnum",
             textAlign = TextAlign.Center,
         ),
         color = Color.Black.copy(alpha = 0.72f),
+    )
+}
+
+@Composable
+private fun StageTrackTime(
+    position: State<Long>,
+    durationMs: Long,
+    style: TextStyle,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    val seconds by remember(position) { derivedStateOf { position.value / 1_000L } }
+    val elapsed = formatClock(seconds * 1_000L)
+    Text(
+        text = if (durationMs > 0L) "$elapsed / ${formatClock(durationMs)}" else elapsed,
+        style = style,
+        color = color,
+        modifier = modifier,
         maxLines = 1,
     )
 }

@@ -141,7 +141,6 @@ internal fun ContinuousPlayerSheet(
         eInkTimeline = timeline.takeIf { eInkMode },
     )
     val lyricFrameState = rememberLyricFrame(displayLyricLines, lyricPosition, timeline)
-    val lyricFrame by lyricFrameState
     val sheetState = backState.sheet
     val swipeOffset = remember(track.uid) { mutableFloatStateOf(0f) }
     val currentPrevious by rememberUpdatedState(onPrevious)
@@ -334,10 +333,6 @@ internal fun ContinuousPlayerSheet(
 
         val maxSwipePx = with(density) { 88.dp.toPx() }
         val swipeThresholdPx = with(density) { 56.dp.toPx() }
-        // 迷你条第二行：当前歌词（无歌词/间奏时给出占位）
-        val currentLine = lyricLines.getOrNull(lyricFrame.focusIndex)
-        val currentLyricText = currentLine?.text?.trim()?.ifBlank { "♪" }
-            ?: if (lyricLines.isEmpty()) "暂无歌词" else "♪"
         // 播放状态优先于歌词：缓冲/解析/换源时给出明确状态，真正播放后才展示歌词
         val playbackStatus = when {
             state.message?.contains("重新解析") == true || state.message?.contains("换源") == true ->
@@ -348,7 +343,6 @@ internal fun ContinuousPlayerSheet(
             state.buffering -> "缓冲中…"
             else -> null
         }
-        val subtitleText = playbackStatus ?: currentLyricText
 
         val viewConfiguration = LocalViewConfiguration.current
         val verticalViewConfiguration = rememberPlayerVerticalViewConfiguration()
@@ -526,6 +520,8 @@ internal fun ContinuousPlayerSheet(
                         )
                     }
                     val miniSubtitle: @Composable (Modifier) -> Unit = { subtitleModifier ->
+                        val lyricFrame = lyricFrameState.value
+                        val currentLine = lyricLines.getOrNull(lyricFrame.focusIndex)
                         if (playbackStatus == null && currentLine != null) {
                             TimedLyricText(
                                 line = currentLine,
@@ -539,7 +535,7 @@ internal fun ContinuousPlayerSheet(
                             )
                         } else {
                             Text(
-                                text = subtitleText,
+                                text = playbackStatus ?: if (lyricLines.isEmpty()) "暂无歌词" else "♪",
                                 fontSize = 12.sp,
                                 color = miniColors.onSurfaceVariant,
                                 maxLines = 1,

@@ -225,6 +225,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.foundation.Canvas
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -441,7 +444,7 @@ internal fun FullPlayerPageContent(
                     .coerceIn(0f, 1f)
             }
         }
-        val t = immersion.value
+        val showWatermark by remember(immersion) { derivedStateOf { immersion.value > 0f } }
         val permanentInsets = WindowInsets.displayCutout.union(WindowInsets.ime).union(WindowInsets.captionBar)
         val playerInsets = (if (landscapeImmersivePager) permanentInsets else WindowInsets.safeDrawing)
             .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
@@ -450,7 +453,7 @@ internal fun FullPlayerPageContent(
             if (motionEnabled) spring(dampingRatio = 1f, stiffness = 220f) else snap(), label = "playerTopInset",
         )
         // 竖屏保持纯净；横屏普通页和封面沉浸展示歌名纹理，滑到第3页剧场歌词时平滑让位给两侧流动大字。
-        if (!MeloraAppearance.isEInk && t > 0f && maxWidth > maxHeight) ImmersiveTitleWatermark(
+        if (!MeloraAppearance.isEInk && maxWidth > maxHeight && showWatermark) ImmersiveTitleWatermark(
             title = track?.title.orEmpty(), immersion = immersion,
             playing = state.positionAdvancing, motionEnabled = motionEnabled && isVisible,
             modifier = Modifier.fillMaxSize()
@@ -561,6 +564,7 @@ internal fun FullPlayerPageContent(
                 rotationZ = -0.5f * immersion.value
                 cameraDistance = 16f * density
             }, contentAlignment = Alignment.Center) {
+                val t = immersion.value
                 ImmersiveCoverProgress(lyricPosition, state.durationMs, immersion, roundness = roundness,
                     modifier = Modifier.matchParentSize())
                 NowPlayingArtwork(
@@ -2011,9 +2015,6 @@ private fun PlayerCoverPage(
 ) {
     val lines = remember(track?.uid, track?.title, track?.artist, lyrics) { fullPlayerLyricsOrFallback(track, lyrics) }
     val canPlayLyrics = immersive && lyrics.isNotEmpty()
-    val c = roundness.value
-    // 横屏的两个独立布局只报告各自端点；连续插值由共有的封面完成。
-    val t = if (twoPanes) (if (immersive) 1f else 0f) else immersion.value
     val miniFontSize = if (largePortrait) 24f else if (compact) 12f else 16f
     val previewHeight = if (compact) 28.dp else with(LocalDensity.current) { maxOf(24f, miniFontSize * 1.5f).sp.toDp() * 5 } + 12.dp
     val normalLyricsVisible = miniLyricsEnabled && lyricsInCover
@@ -2025,6 +2026,9 @@ private fun PlayerCoverPage(
     val posterReservedHeight = if (posterTitleVisible) posterBaseTopGap + posterTitleHeight + posterBaseBottomGap else 0.dp
     val normalContentHeight = if (normalLyricsVisible) normalLyricsHeight else posterReservedHeight
     BoxWithConstraints(Modifier.fillMaxSize()) {
+        val c = roundness.value
+        // 横屏的两个独立布局只报告各自端点；连续插值由共有的封面完成。
+        val t = if (twoPanes) (if (immersive) 1f else 0f) else immersion.value
         val paneWidth = maxWidth
         val targetLandscape = if (compact) landscapeImmersiveLayout(paneWidth.value, maxHeight.value) else null
         // 进出时用完整控件和系统栏的端点，避免从变化中的剩余空间重复推算封面大小。
@@ -2503,7 +2507,7 @@ private fun TimerSettingsBottomSheet(
                         modifier = Modifier
                             .size(44.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (palette.isDark) Color(0xFF222226) else palette.brand.copy(alpha = 0.12f)),
+                            .background(if (palette.isDark) DarkGlass.icon else palette.brand.copy(alpha = 0.12f)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -2934,21 +2938,18 @@ private fun AudioVisualizerBars(active: Boolean, color: Color) {
             )
         }
     } else null
-    Row(
-        modifier = Modifier
-            .width(42.dp)
-            .height(22.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
-        verticalAlignment = Alignment.Bottom,
-    ) {
-        for (index in 0 until 6) {
-            val h = animatedHeights?.get(index)?.value ?: (6f + (index % 3) * 2f)
-            Box(
-                modifier = Modifier
-                    .width(4.dp)
-                    .height(h.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(color),
+    Canvas(Modifier.size(width = 42.dp, height = 22.dp)) {
+        val width = 4.dp.roundToPx().toFloat()
+        val step = width + 3.dp.roundToPx()
+        repeat(6) { index ->
+            val height = (animatedHeights?.get(index)?.value ?: (6f + (index % 3) * 2f)).dp.roundToPx().toFloat()
+            val start = step * index
+            val left = if (layoutDirection == LayoutDirection.Rtl) size.width - start - width else start
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(left, size.height - height),
+                size = Size(width, height),
+                cornerRadius = CornerRadius(2.dp.toPx()),
             )
         }
     }
