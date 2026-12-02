@@ -133,11 +133,13 @@ internal object BackupSchedule {
         val prefs = preferences(context)
         val settings = prefs.readSettings()
         val remote = if (destination.network) attempt { loadWebDav(context) } else null
-        val snapshot = BackupManager.snapshot(context, BackupSection.entries.toSet() - settings.backupIgnored)
         val targets = destinations.filter { destination.includes(it) }
         val scopes = targetScopes(targets, settings, remote)
+        val snapshot = if (scopes.values.any(String::isNotEmpty)) {
+            BackupManager.snapshot(context, BackupSection.entries.toSet() - settings.backupIgnored)
+        } else null
         writeDestinations(context, scopes.keys, settings, remote, snapshot) { target ->
-            prefs.recordSuccess(target, scopes.getValue(target), snapshot.id)
+            prefs.recordSuccess(target, scopes.getValue(target), checkNotNull(snapshot).id)
         }.joinToString(" · ") { it.message }
     }
 
@@ -199,16 +201,16 @@ internal object BackupSchedule {
         targets: Collection<BackupDestination>,
         settings: BackupPreferences,
         remote: Result<WebDavConfig>?,
-        snapshot: BackupSnapshot,
+        snapshot: BackupSnapshot?,
         onSuccess: (BackupDestination) -> Unit = {},
     ): List<Outcome> = targets.map { target ->
         val local = target == BackupDestination.LOCAL
         val result = attempt {
             val message = if (local) {
                 val tree = requireNotNull(settings.directory) { "请先选择本地备份目录" }
-                LocalBackup.write(context, tree, snapshot, settings.keepLatest)
+                LocalBackup.write(context, tree, checkNotNull(snapshot), settings.keepLatest)
             } else {
-                WebDavBackup.upload(requireNotNull(remote).getOrThrow(), snapshot)
+                WebDavBackup.upload(requireNotNull(remote).getOrThrow(), checkNotNull(snapshot))
                 "网络已备份"
             }
             onSuccess(target)

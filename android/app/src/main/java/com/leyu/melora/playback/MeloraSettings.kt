@@ -32,7 +32,7 @@ object MeloraSettings {
             remove(LEGACY_BUILTIN_KUWO_UNLOCKED)
             remove(LEGACY_BUILTIN_KUWO_ENABLED)
         }
-        load()
+        load(migrate = true)
         initialized = true
     }
 
@@ -58,7 +58,7 @@ object MeloraSettings {
         if (initialized) prefs.replaceValues(values)
     }
 
-    internal fun reloadAfterRestore() { if (initialized) load() }
+    internal fun reloadAfterRestore() { if (initialized) load(migrate = false) }
 
     private inline fun update(block: () -> Unit) = synchronized(BackupStateLock.monitor) {
         // 恢复对话框处理失败事务期间，不接受来自后台或旧界面的设置变更。
@@ -158,7 +158,7 @@ object MeloraSettings {
     internal val localSortField = MutableStateFlow(LocalSortField.FileName)
     internal val localSortAscending = MutableStateFlow(true)
 
-    private fun load() {
+    private fun load(migrate: Boolean) {
         val values = prefs.all
         // 单个损坏字段只影响自己的默认值，不能中断应用启动。
         fun boolean(key: String, default: Boolean) = values[key] as? Boolean ?: default
@@ -173,10 +173,10 @@ object MeloraSettings {
             ?: StartupPage.LocalSongs
         lastTab.value = int(KEY_LAST_TAB, 5)
         showExitButton.value = boolean(KEY_SHOW_EXIT, true)
-        themeMode.value = loadThemeMode(prefs)
+        themeMode.value = loadThemeMode(prefs, migrate)
         eInkMode.value = boolean(KEY_EINK_MODE, false)
         hideStatusBar.value = boolean(KEY_HIDE_STATUS_BAR, false)
-        componentBlurMode.value = loadComponentBlurMode(prefs)
+        componentBlurMode.value = loadComponentBlurMode(prefs, migrate)
         showSongCovers.value = boolean(KEY_SHOW_SONG_COVERS, false)
         qualityBadgeMode.value = QualityBadgeMode.restore(string(KEY_QUALITY_BADGE_MODE, null))
         pullToRefresh.value = boolean(KEY_PULL_REFRESH, true)

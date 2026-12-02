@@ -25,13 +25,13 @@ internal const val THEME_MODE_PREFERENCE = "basic.themeMode"
 private const val LEGACY_FOLLOW_THEME = "basic.followSystemTheme"
 
 /** 仅在载入边界迁移旧布尔值；完成后偏好文件只保留三档主题键。 */
-internal fun loadThemeMode(preferences: SharedPreferences): ThemeMode {
+internal fun loadThemeMode(preferences: SharedPreferences, migrate: Boolean = true): ThemeMode {
     val values = preferences.all
     val stored = values[THEME_MODE_PREFERENCE] as? String
     val hasLegacy = values.containsKey(LEGACY_FOLLOW_THEME)
     val legacy = values[LEGACY_FOLLOW_THEME] as? Boolean
     val mode = ThemeMode.restore(stored, legacy)
-    if (stored != mode.storageValue || hasLegacy) {
+    if (migrate && (stored != mode.storageValue || hasLegacy)) {
         preferences.edit {
             putString(THEME_MODE_PREFERENCE, mode.storageValue)
             remove(LEGACY_FOLLOW_THEME)

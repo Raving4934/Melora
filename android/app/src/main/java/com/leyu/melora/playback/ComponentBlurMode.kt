@@ -16,7 +16,7 @@ enum class ComponentBlurMode(val storageValue: String) {
 
 private const val LEGACY_BLUR_TOP_BAR = "basic.blurTopBar"
 
-internal fun loadComponentBlurMode(preferences: SharedPreferences): ComponentBlurMode {
+internal fun loadComponentBlurMode(preferences: SharedPreferences, migrate: Boolean = true): ComponentBlurMode {
     val key = MeloraSettings.KEY_COMPONENT_BLUR_MODE
     val values = preferences.all
     val stored = values[key] as? String
@@ -27,7 +27,7 @@ internal fun loadComponentBlurMode(preferences: SharedPreferences): ComponentBlu
     } else {
         ComponentBlurMode.restore(stored)
     }
-    preferences.edit {
+    if (migrate) preferences.edit {
         if (stored == null) putString(key, mode.storageValue)
         remove(LEGACY_BLUR_TOP_BAR)
     }
