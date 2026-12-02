@@ -73,6 +73,67 @@ class LocalMediaTest {
     }
 
     @Test
+    fun enrichmentPublishesBeforeWritingAndAFailedWriteKeepsTheLastDurableEdit() {
+        val root = Files.createTempDirectory("local-enrichment-commit").toFile()
+        val filesDir = File(root, "files").apply { mkdirs() }
+        val target = File(filesDir, "local_media.json")
+        val contextField = LocalMediaStore.javaClass.getDeclaredField("appContext").apply { isAccessible = true }
+        val previousContext = contextField.get(LocalMediaStore)
+        val previousSongs = LocalMediaStore.snapshot()
+        val baseline = (1..4).map { localSong(id = "staged-$it", sampleRate = 0, bitrate = 0) }
+        val firstMeasured = baseline[0].copy(sampleRate = 48_000, bitrate = 192_000)
+        val secondMeasured = baseline[1].copy(sampleRate = 48_000, bitrate = 192_000)
+
+        try {
+            LocalMediaStore.init(IndexFilesContext(filesDir))
+            LocalMediaStore.replaceAll(baseline)
+            val originalBytes = target.readText()
+
+            LocalMediaStore.publishScannedSpecifications(baseline, listOf(firstMeasured) + baseline.drop(1))
+            assertEquals(firstMeasured, LocalMediaStore.songs.value.first())
+            assertEquals(firstMeasured, LocalMediaStore.find(firstMeasured.id))
+            assertEquals(originalBytes, target.readText())
+            val firstTwoMeasured = listOf(firstMeasured, secondMeasured) + baseline.drop(2)
+            LocalMediaStore.publishScannedSpecifications(baseline, firstTwoMeasured)
+            assertEquals(secondMeasured, LocalMediaStore.songs.value[1])
+            assertEquals(originalBytes, target.readText())
+            LocalMediaStore.saveScannedSpecifications()
+            LocalMediaStore.init(IndexFilesContext(filesDir))
+            assertEquals(firstTwoMeasured, LocalMediaStore.songs.value)
+
+            // A concurrent edit commits the displayed specifications along with the edit.
+            val thirdMeasured = baseline[2].copy(sampleRate = 48_000, bitrate = 192_000)
+            val firstThreeMeasured = listOf(firstMeasured, secondMeasured, thirdMeasured, baseline[3])
+            LocalMediaStore.publishScannedSpecifications(firstTwoMeasured, firstThreeMeasured)
+            val edited = firstMeasured.copy(artist = "用户修改的歌手")
+            val committed = listOf(edited, secondMeasured, thirdMeasured, baseline[3])
+            LocalMediaStore.replaceAll(committed)
+            val editedBytes = target.readText()
+            val fourthMeasured = baseline[3].copy(sampleRate = 48_000, bitrate = 192_000)
+            val allMeasured = firstThreeMeasured.dropLast(1) + fourthMeasured
+            LocalMediaStore.publishScannedSpecifications(firstTwoMeasured, allMeasured)
+            val expected = committed.dropLast(1) + fourthMeasured
+            assertEquals(expected, LocalMediaStore.songs.value)
+            val blockedTemp = File(filesDir, "local_media.json.tmp").apply { mkdir() }
+            assertThrows(IOException::class.java) { LocalMediaStore.saveScannedSpecifications() }
+            assertEquals(editedBytes, target.readText())
+            assertEquals(committed, LocalMediaStore.songs.value)
+            assertEquals(baseline[3], LocalMediaStore.find(fourthMeasured.id))
+
+            blockedTemp.delete()
+            LocalMediaStore.publishScannedSpecifications(firstTwoMeasured, allMeasured)
+            LocalMediaStore.saveScannedSpecifications()
+            LocalMediaStore.init(IndexFilesContext(filesDir))
+            assertEquals(expected, LocalMediaStore.songs.value)
+        } finally {
+            contextField.set(LocalMediaStore, null)
+            LocalMediaStore.replaceAll(previousSongs)
+            contextField.set(LocalMediaStore, previousContext)
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun matchKeyIgnoresCasePunctuationAndDecorations() {
         assertEquals(
             LocalSong.titleKeyOf("夜曲 (Live)"),
@@ -295,7 +356,8 @@ class LocalMediaTest {
             }
             now += 1_000_000_000L
             LocalTagReader.Tag("", "", "", 0L, 48_000, 192_000, 0)
-        }, nanoTime = { now }) { LocalMediaStore.commitScanned(baseline, it) }
+        }, nanoTime = { now }) { LocalMediaStore.publishScannedSpecifications(baseline, it) }
+        LocalMediaStore.saveScannedSpecifications()
 
         assertEquals(concurrent, LocalMediaStore.find(baseline[0].id))
         assertEquals(baseline[1].copy(sampleRate = 48_000, bitrate = 192_000), LocalMediaStore.find(baseline[1].id))
@@ -303,10 +365,10 @@ class LocalMediaTest {
     }
 
     @Test
-    fun slowProvidersDoNotRewriteTheWholeIndexForEverySong() = runBlocking {
+    fun slowProvidersLimitTheFrequencyOfInMemoryPublications() = runBlocking {
         val baseline = (1..40).map { localSong(id = "slow-$it", sampleRate = 0, bitrate = 0) }
         var now = 0L
-        var writes = 0
+        var publications = 0
         var firstPublishedAfter = 0
         var reads = 0
         var latest = baseline
@@ -315,38 +377,38 @@ class LocalMediaTest {
             now += 1_000_000_000L
             LocalTagReader.Tag("", "", "", 0L, 48_000, 192_000, 0)
         }, nanoTime = { now }) {
-            if (writes == 0) firstPublishedAfter = reads
-            writes++
+            if (publications == 0) firstPublishedAfter = reads
+            publications++
             latest = it
         }
 
         assertEquals(1, firstPublishedAfter)
-        assertTrue("slow reads must still be batched", writes <= 5)
+        assertTrue("slow reads must still be batched", publications <= 5)
         assertTrue(latest.all { it.qualityBadge != null })
     }
 
     @Test
-    fun enrichmentWriteFailureIsReportedOnceWithoutContinuingTheScan() = runBlocking {
+    fun enrichmentPublicationFailureIsReportedOnceWithoutContinuingTheScan() = runBlocking {
         val baseline = (1..3).map { localSong(id = "song-$it", sampleRate = 0, bitrate = 0) }
         var now = 0L
         var reads = 0
-        var writes = 0
-        val failure = IOException("disk full")
+        var publications = 0
+        val failure = IllegalStateException("index publication failed")
         try {
             enrichLocalSpecifications(baseline, supportsSampleRate = true, readTag = {
                 reads++
                 now += 1_000_000_000L
                 LocalTagReader.Tag("", "", "", 0L, 48_000, 192_000, 0)
             }, nanoTime = { now }) {
-                writes++
+                publications++
                 throw failure
             }
-            error("must report the failed index write")
-        } catch (error: IOException) {
+            error("must report the failed publication")
+        } catch (error: IllegalStateException) {
             org.junit.Assert.assertSame(failure, error)
         }
         assertEquals(1, reads)
-        assertEquals(1, writes)
+        assertEquals(1, publications)
     }
 
     @Test

@@ -41,6 +41,8 @@ object LocalMediaStore {
 
     private val _songs = MutableStateFlow<List<LocalSong>>(emptyList())
     val songs: StateFlow<List<LocalSong>> = _songs.asStateFlow()
+    // 规格补全可在一次扫描内分批显示；只保留最后一次落盘的索引用于写入失败时恢复。
+    private var durableBeforeEnrichment: PreparedIndex? = null
 
     private val scanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = scanning.asStateFlow()
@@ -57,6 +59,7 @@ object LocalMediaStore {
         synchronized(lock) {
             val prepared = prepareIndex(loaded)
             if (prepared.songs != loaded) persist(prepared.songs)
+            durableBeforeEnrichment = null
             applyIndex(prepared)
             refreshLibrary()
         }
@@ -206,13 +209,7 @@ object LocalMediaStore {
         scanned: List<LocalSong>,
         missing: List<LocalMediaReference> = emptyList(),
     ) = synchronized(lock) {
-        val baselineById = baseline.associateBy(LocalSong::id)
-        val scannedIds = scanned.mapTo(hashSetOf(), LocalSong::id)
-        val merged = scanned.mapNotNull { song ->
-            val old = baselineById[song.id]
-            val current = byId[song.id]
-            if (current == null && old != null) null else mergeScannedSong(song, old, current)
-        } + _songs.value.filter { it.id !in scannedIds && it != baselineById[it.id] }
+        val merged = mergeScanned(baseline, scanned)
         val confirmed = missing.takeIf { it.isNotEmpty() }?.let {
             val remainingIds = merged.mapTo(hashSetOf(), LocalSong::id)
             val remainingUris = merged.mapTo(hashSetOf(), LocalSong::uri)
@@ -220,6 +217,38 @@ object LocalMediaStore {
             DeletedLocalFiles(deleted.mapTo(hashSetOf(), LocalMediaReference::id), deleted.mapTo(hashSetOf(), LocalMediaReference::uri))
         }
         commitLocked(merged, confirmed)
+    }
+
+    internal fun publishScannedSpecifications(baseline: List<LocalSong>, scanned: List<LocalSong>) = synchronized(lock) {
+        val current = _songs.value
+        val merged = mergeScanned(baseline, scanned)
+        if (merged != current) {
+            val prepared = prepareIndex(merged)
+            if (durableBeforeEnrichment == null) durableBeforeEnrichment = PreparedIndex(current, byId)
+            applyIndex(prepared)
+        }
+    }
+
+    internal fun saveScannedSpecifications() = synchronized(lock) {
+        val before = durableBeforeEnrichment ?: return@synchronized
+        try {
+            persist(_songs.value)
+        } catch (failure: Exception) {
+            applyIndex(before)
+            throw failure
+        } finally {
+            durableBeforeEnrichment = null
+        }
+    }
+
+    private fun mergeScanned(baseline: List<LocalSong>, scanned: List<LocalSong>): List<LocalSong> {
+        val baselineById = baseline.associateBy(LocalSong::id)
+        val scannedIds = scanned.mapTo(hashSetOf(), LocalSong::id)
+        return scanned.mapNotNull { song ->
+            val old = baselineById[song.id]
+            val current = byId[song.id]
+            if (current == null && old != null) null else mergeScannedSong(song, old, current)
+        } + _songs.value.filter { it.id !in scannedIds && it != baselineById[it.id] }
     }
 
     internal fun refreshScannedSong(expected: LocalSong, scanned: LocalSong) = mutate { songs ->
@@ -325,6 +354,7 @@ object LocalMediaStore {
         val prepared = updated.takeUnless { it == current }?.let(::prepareIndex)?.takeUnless { it.songs == current }
         if (prepared != null) {
             persist(prepared.songs)
+            durableBeforeEnrichment = null
             applyIndex(prepared)
         }
         if (prepared != null || deleted != null) UserLibrary.refreshLocalSongs(byId, previousById, deleted)
