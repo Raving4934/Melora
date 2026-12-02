@@ -37,14 +37,14 @@ internal object BackupSettings {
         }, StartupPage::tab),
         field("lastTab", MeloraSettings.KEY_LAST_TAB, MeloraSettings.lastTab, { backupNumber("lastTab", it).toInt() }),
         field("showExitButton", MeloraSettings.KEY_SHOW_EXIT, MeloraSettings.showExitButton, ::backupBoolean),
-        field("themeMode", THEME_MODE_PREFERENCE, MeloraSettings.themeMode, { ThemeMode.restore(it as? String, null, MeloraSettings.themeMode.value) }, ThemeMode::storageValue),
+        field("themeMode", THEME_MODE_PREFERENCE, MeloraSettings.themeMode, { ThemeMode.restore(backupEnumText(it), null, MeloraSettings.themeMode.value) }, ThemeMode::storageValue),
         field("eInkMode", MeloraSettings.KEY_EINK_MODE, MeloraSettings.eInkMode, ::backupBoolean),
         field("hideStatusBar", MeloraSettings.KEY_HIDE_STATUS_BAR, MeloraSettings.hideStatusBar, ::backupBoolean),
         field("componentBlurMode", MeloraSettings.KEY_COMPONENT_BLUR_MODE, MeloraSettings.componentBlurMode,
             { ComponentBlurMode.restore(backupString(it), MeloraSettings.componentBlurMode.value) }, ComponentBlurMode::storageValue),
         field("showSongCovers", MeloraSettings.KEY_SHOW_SONG_COVERS, MeloraSettings.showSongCovers, ::backupBoolean),
         field("qualityBadgeMode", MeloraSettings.KEY_QUALITY_BADGE_MODE, MeloraSettings.qualityBadgeMode,
-            { QualityBadgeMode.restore(it as? String, MeloraSettings.qualityBadgeMode.value) }, QualityBadgeMode::storageValue),
+            { QualityBadgeMode.restore(backupEnumText(it), MeloraSettings.qualityBadgeMode.value) }, QualityBadgeMode::storageValue),
         field("pullToRefresh", MeloraSettings.KEY_PULL_REFRESH, MeloraSettings.pullToRefresh, ::backupBoolean),
         field("sourceAliasEnabled", MeloraSettings.KEY_SOURCE_ALIAS, MeloraSettings.sourceAliasEnabled, ::backupBoolean),
         field("searchPlatform", MeloraSettings.KEY_SEARCH_PLATFORM, MeloraSettings.searchPlatform, ::backupString),
@@ -55,11 +55,11 @@ internal object BackupSettings {
         field("autoClearPlayed", MeloraSettings.KEY_AUTO_CLEAR_PLAYED, MeloraSettings.autoClearPlayed, ::backupBoolean),
         field("pauseOnOtherAudio", MeloraSettings.KEY_PAUSE_OTHER_AUDIO, MeloraSettings.pauseOnOtherAudio, ::backupBoolean),
         field("audioEffectPreset", MeloraSettings.KEY_AUDIO_EFFECT, MeloraSettings.audioEffectPreset, { AudioEffects.restoreId(it as? String, MeloraSettings.audioEffectPreset.value) }),
-        field("playerThemeMode", MeloraSettings.KEY_PLAYER_THEME_MODE, MeloraSettings.playerThemeMode, { ThemeMode.restore(it as? String, null, MeloraSettings.playerThemeMode.value) }, ThemeMode::storageValue),
+        field("playerThemeMode", MeloraSettings.KEY_PLAYER_THEME_MODE, MeloraSettings.playerThemeMode, { ThemeMode.restore(backupEnumText(it), null, MeloraSettings.playerThemeMode.value) }, ThemeMode::storageValue),
         field("keepScreenAwake", MeloraSettings.KEY_KEEP_SCREEN_AWAKE, MeloraSettings.keepScreenAwake, ::backupBoolean),
         field("miniLyricsEnabled", MeloraSettings.KEY_MINI_LYRICS_ENABLED, MeloraSettings.miniLyricsEnabled, ::backupBoolean),
-        field("playerCoverStyle", MeloraSettings.KEY_PLAYER_COVER_STYLE, MeloraSettings.playerCoverStyle, { PlayerCoverStyle.restore(it as? String, MeloraSettings.playerCoverStyle.value) }, PlayerCoverStyle::storageValue),
-        field("musicPlayMode", MeloraSettings.KEY_MUSIC_PLAY_MODE, MeloraSettings.musicPlayMode, { PlayMode.restore(it as? String, MeloraSettings.musicPlayMode.value) }, PlayMode::storageValue),
+        field("playerCoverStyle", MeloraSettings.KEY_PLAYER_COVER_STYLE, MeloraSettings.playerCoverStyle, { PlayerCoverStyle.restore(backupEnumText(it), MeloraSettings.playerCoverStyle.value) }, PlayerCoverStyle::storageValue),
+        field("musicPlayMode", MeloraSettings.KEY_MUSIC_PLAY_MODE, MeloraSettings.musicPlayMode, { PlayMode.restore(backupEnumText(it), MeloraSettings.musicPlayMode.value) }, PlayMode::storageValue),
         field("musicPlaybackSpeed", MeloraSettings.KEY_MUSIC_PLAYBACK_SPEED, MeloraSettings.musicPlaybackSpeed, ::backupPlaybackSpeed),
         field("bookPlaybackSpeed", MeloraSettings.KEY_BOOK_PLAYBACK_SPEED, MeloraSettings.bookPlaybackSpeed, ::backupPlaybackSpeed),
         field("playerLyrics", MeloraSettings.KEY_PLAYER_LYRICS, MeloraSettings.playerLyrics,
@@ -83,7 +83,7 @@ internal object BackupSettings {
         field("localExcludeShort", MeloraSettings.KEY_LOCAL_EXCLUDE_SHORT, MeloraSettings.localExcludeShort, ::backupBoolean),
         field("localExcludeSmall", MeloraSettings.KEY_LOCAL_EXCLUDE_SMALL, MeloraSettings.localExcludeSmall, ::backupBoolean),
         field("localAutoFillInfo", MeloraSettings.KEY_LOCAL_AUTO_FILL, MeloraSettings.localAutoFillInfo, ::backupBoolean),
-        field("localSortField", MeloraSettings.KEY_LOCAL_SORT_FIELD, MeloraSettings.localSortField, { LocalSortField.restore(it as? String) }, LocalSortField::storageValue),
+        field("localSortField", MeloraSettings.KEY_LOCAL_SORT_FIELD, MeloraSettings.localSortField, { LocalSortField.restore(backupEnumText(it)) }, LocalSortField::storageValue),
         field("localSortAscending", MeloraSettings.KEY_LOCAL_SORT_ASCENDING, MeloraSettings.localSortAscending, ::backupBoolean),
         field("showDesktopLyrics", MeloraSettings.KEY_DESKTOP_LYRICS, MeloraSettings.showDesktopLyrics, ::backupBoolean),
         field("lockLyrics", MeloraSettings.KEY_LYRICS_LOCK, MeloraSettings.lockLyrics, ::backupBoolean),
@@ -139,7 +139,7 @@ internal object BackupSettings {
         if (node.has("followSystemTheme")) {
             val value = node.opt("followSystemTheme")
             val legacy = value as? Boolean ?: (value as? String)?.lowercase()?.toBooleanStrictOrNull()
-            put("themeMode", ThemeMode.restore(node.opt("themeMode") as? String, legacy, MeloraSettings.themeMode.value).storageValue)
+            put("themeMode", ThemeMode.restore(backupEnumText(node.opt("themeMode")), legacy, MeloraSettings.themeMode.value).storageValue)
         }
         if (!node.has("componentBlurMode")) node.opt("blurTopBar")?.let {
             put("componentBlurMode", ComponentBlurMode.fromLegacy(backupBoolean(it)).storageValue)
@@ -166,6 +166,10 @@ internal fun backupBoolean(value: Any): Boolean = when (value) {
 private fun backupString(value: Any): String = (value as? String)?.also {
     require(it.length <= 16_384) { "备份设置文字过长" }
 } ?: error("备份文字字段无效")
+// 旧备份可能用显式 null 表示缺省。非空的枚举字段只接受文本，未知名称由各枚举兼容处理。
+private fun backupEnumText(value: Any?): String? =
+    if (value == null || value === JSONObject.NULL) null else backupString(value)
+
 private fun backupPlaybackSpeed(value: Any): Float =
     finiteBackupNumber("播放倍速", value).coerceIn(MIN_PLAYBACK_SPEED.toDouble(), MAX_PLAYBACK_SPEED.toDouble()).toFloat()
 

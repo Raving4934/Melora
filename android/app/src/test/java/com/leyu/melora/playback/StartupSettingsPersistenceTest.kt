@@ -108,6 +108,17 @@ class StartupSettingsPersistenceTest {
     }
 
     @Test
+    fun malformedEnumTypesAreRejectedEvenWhenLegacyThemeExists() {
+        for (key in listOf("themeMode", "qualityBadgeMode", "playerThemeMode",
+            "playerCoverStyle", "musicPlayMode", "localSortField")) {
+            for (value in listOf(3, false, JSONObject(), JSONArray())) {
+                val backup = JSONObject().put("followSystemTheme", true).put(key, value)
+                assertThrows(RuntimeException::class.java) { BackupSettings.normalize(backup) }
+            }
+        }
+    }
+
+    @Test
     fun backupCannotSupplyAPageOutsideTheStartupChoices() = withStartupSettings {
         for (value in listOf(-1, 7, 8, 1.5, "invalid")) {
             val backup = JSONObject().put("startupTab", value)
