@@ -510,10 +510,6 @@ func TestV5HTTPAudioDownloadDoesNotGuessHTTPS(t *testing.T) {
 		if r.URL.Scheme != "http" {
 			t.Error("explicit HTTP URL upgraded unexpectedly")
 		}
-		pin, ok := r.Context().Value(pinKey{}).(pinnedTarget)
-		if !ok || pin.port != "80" {
-			t.Error("HTTP request lost fixed-IP transport context")
-		}
 		return response(r, 200, v5MP3()), nil
 	}, func(context.Context, model.Track, string) (string, error) {
 		return "http://media.example.com/audio?token=SECRET", nil

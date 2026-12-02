@@ -118,6 +118,7 @@ type pinKey struct{}
 type pinnedTarget struct {
 	host, port string
 	ips        []netip.Addr
+	idle       time.Duration
 }
 
 type safeTransport struct {
@@ -128,6 +129,7 @@ type safeTransport struct {
 	redirectHostSuffixes map[string]bool // 固定 CDN 域及其子域；仅受信任内置客户端配置。
 	allowPublicHTTP      bool            // 仅父进程创建 LX Broker 时设置；脚本不能修改。
 	metadataOnly         bool            // 媒体 URL 校验使用独立契约，不套用元数据端口策略。
+	download             bool            // 下载保留签名查询串，并允许慢速流式响应。
 	base                 http.RoundTripper
 	lookup               lookupFunc
 	interfaceAddrs       func() ([]net.Addr, error) // 仅包内测试可替换；生产固定为 net.InterfaceAddrs。
@@ -235,7 +237,11 @@ func (s *safeTransport) target(ctx context.Context, u *url.URL) (pinnedTarget, e
 			return pinnedTarget{}, errUnsafeURL
 		}
 	}
-	pin := pinnedTarget{host: host, port: port, ips: append([]netip.Addr(nil), ips...)}
+	idle := 5 * time.Second
+	if s.download {
+		idle = 30 * time.Second
+	}
+	pin := pinnedTarget{host: host, port: port, ips: append([]netip.Addr(nil), ips...), idle: idle}
 	return pin, nil
 }
 
@@ -249,9 +255,20 @@ func (s *safeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	pin, err := s.target(req.Context(), req.URL)
 	if err != nil {
+		if s.download {
+			switch err {
+			case errUnsafeURL:
+				err = ErrDownloadURL
+			case errDNS:
+				err = ErrDownloadDNS
+			}
+		}
 		return nil, err
 	}
 	cloned := req.Clone(context.WithValue(req.Context(), pinKey{}, pin))
+	if s.download {
+		return s.base.RoundTrip(cloned)
+	}
 	// Node legacy URL（固定 LX Needle）会转义 query 中的字面空格/引号。
 	// 不能 ParseQuery/重新排序或解码百分号，否则会改写重复键和已签名参数。
 	cloned.URL.RawQuery = lxQueryEscapes.Replace(cloned.URL.RawQuery)
@@ -282,7 +299,7 @@ func pinnedDial(dial dialFunc) dialFunc {
 			}
 			conn, err := dial(ctx, "tcp", net.JoinHostPort(ip.String(), pin.port))
 			if err == nil {
-				return &idleConn{Conn: conn}, nil
+				return &idleConn{Conn: conn, timeout: pin.idle}, nil
 			}
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -292,14 +309,17 @@ func pinnedDial(dial dialFunc) dialFunc {
 	}
 }
 
-type idleConn struct{ net.Conn }
+type idleConn struct {
+	net.Conn
+	timeout time.Duration
+}
 
 func (c *idleConn) Read(p []byte) (int, error) {
-	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_ = c.SetReadDeadline(time.Now().Add(c.timeout))
 	return c.Conn.Read(p)
 }
 func (c *idleConn) Write(p []byte) (int, error) {
-	_ = c.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	_ = c.SetWriteDeadline(time.Now().Add(c.timeout))
 	return c.Conn.Write(p)
 }
 

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sort"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"melora/internal/model"
+	"melora/internal/netguard"
 	"melora/internal/storage"
 )
 
@@ -48,7 +50,7 @@ func defaultLimits() limits {
 
 type dependencies struct {
 	probe     spaceProbe
-	lookup    lookupFunc
+	lookup    func(context.Context, string, string) ([]netip.Addr, error)
 	transport http.RoundTripper
 	limits    limits
 }
@@ -111,7 +113,7 @@ func newManager(root string, concurrency int, resolve Resolver, persist Persiste
 	if err != nil {
 		return nil, err
 	}
-	client, closeIdle := makeClient(deps.lookup, deps.transport)
+	client, closeIdle := netguard.NewDownloadClient(deps.lookup, deps.transport)
 	lim := deps.limits
 	if lim.maxBytes == 0 {
 		lim = defaultLimits()
