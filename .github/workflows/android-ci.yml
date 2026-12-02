@@ -269,6 +269,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: ${{ matrix.shard == 0 && '0' || '1' }}
           persist-credentials: false
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -345,14 +346,13 @@ jobs:
           ./gradlew --no-daemon --build-cache --max-workers=1 \
             -Dorg.gradle.jvmargs="$CI_GRADLE_JVM_ARGS" -Pmelora.debugAbi=x86_64 \
             :app:assembleDebug :app:assembleDebugAndroidTest 2>&1 | tee "$DEVICE_LOG_DIR/build.log"
-      - name: 检出 0.2.8 升级基线
+      - name: 检出上一个 Android 正式版作为升级基线
         if: matrix.shard == 0
-        uses: actions/checkout@v7.0.1
-        with:
-          repository: Raving4934/Melora
-          ref: 4ff0e2291fae1995ab55da1b4f0ba489cc11e866 # android-v0.2.8
-          path: upgrade-baseline
-          persist-credentials: false
+        run: |
+          set -euo pipefail
+          baseline=$(git describe --first-parent --tags --abbrev=0 --match 'android-v[0-9]*' --exclude 'android-v*-*' --exclude 'android-v*+*' HEAD^)
+          echo "升级基线 $baseline → $(git rev-parse --short HEAD)"
+          git worktree add --detach upgrade-baseline "refs/tags/$baseline"
       - name: 检出本次工作流的冷启动验证脚本
         if: matrix.shard == 0
         uses: actions/checkout@v7.0.1
@@ -362,7 +362,7 @@ jobs:
           sparse-checkout: scripts/release/verify_android_cold_start.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      - name: 构建同签名 0.2.8 Debug APK
+      - name: 构建同签名基线 Debug APK
         if: matrix.shard == 0
         working-directory: upgrade-baseline/android
         run: |
@@ -417,7 +417,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -B scripts/release/prepare_android_ui.py 2>&1 | tee "$DEVICE_LOG_DIR/ui-ready.log"
-      - name: 在 0.2.8 上准备暂停队列
+      - name: 在上一正式版上准备暂停队列
         if: matrix.shard == 0
         timeout-minutes: 4
         run: |
