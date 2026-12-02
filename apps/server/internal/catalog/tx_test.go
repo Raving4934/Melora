@@ -134,6 +134,24 @@ func TestTXConstructorAndColdTrackMusicInfo(t *testing.T) {
 	}
 }
 
+func TestRegistryColdTXMusicInfoReusesFetchedTrack(t *testing.T) {
+	calls := 0
+	q := txTestClient(t, func(txTestRPCRequest) any {
+		calls++
+		return map[string]any{"track_info": txTestSong(txTestMID, 97773)}
+	})
+	r := NewRegistry(map[string]Adapter{"tx": q})
+	id := "tx:" + txTestMID
+	info, err := r.MusicInfo(t.Context(), id)
+	if err != nil || info["songmid"] != txTestMID {
+		t.Fatalf("musicInfo unavailable: %v, %v", info, err)
+	}
+	track, err := r.Track(t.Context(), id)
+	if err != nil || track.ID != id || calls != 1 {
+		t.Fatalf("expected both metadata views from one fetch: %+v, %v, calls=%d", track, err, calls)
+	}
+}
+
 func TestTXResourceNamespacesRejectBeforeNetwork(t *testing.T) {
 	q := NewTX(txTestDoer(func(*http.Request) (*http.Response, error) {
 		t.Error("invalid ID reached network")

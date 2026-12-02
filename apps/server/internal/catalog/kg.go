@@ -606,13 +606,14 @@ func (k *KG) Track(ctx context.Context, raw string) (model.Track, error) {
 func (k *KG) MusicInfo(ctx context.Context, raw string) (map[string]any, error) {
 	ctx, cancel := context.WithTimeout(ctx, 9*time.Second)
 	defer cancel()
-	_, music, err := k.kgTrackInfo(ctx, raw)
+	track, music, err := k.kgTrackInfo(ctx, raw)
 	if err != nil {
 		return nil, err
 	}
-	if music["songmid"].(int64) <= 0 {
+	if songID, ok := music["songmid"].(int64); !ok || songID <= 0 {
 		return nil, kgRemoteError{}
 	}
+	k.metadata.put(model.CatalogMetadata{Track: track, MusicInfo: music})
 	return music, nil
 }
 func kgLyricName(s string) string {

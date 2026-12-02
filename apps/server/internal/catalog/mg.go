@@ -626,6 +626,7 @@ func (m *MG) MusicInfo(ctx context.Context, raw string) (map[string]any, error) 
 	if info == nil {
 		return nil, ErrUnavailable
 	}
+	m.metadata.put(model.CatalogMetadata{Track: track, MusicInfo: info})
 	return info, nil
 }
 func mgMusicInfo(row mgObject, track model.Track) map[string]any {

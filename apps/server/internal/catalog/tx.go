@@ -281,7 +281,12 @@ func (q *TX) MusicInfo(ctx context.Context, id string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return txMusicInfo(song)
+	music, err := txMusicInfo(song)
+	if err == nil {
+		track, _ := txTrack(song)
+		q.metadata.put(model.CatalogMetadata{Track: track, MusicInfo: music})
+	}
+	return music, err
 }
 func txMusicInfo(song txSong) (map[string]any, error) {
 	track, valid := txTrack(song)

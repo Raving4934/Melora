@@ -814,7 +814,10 @@ func (k *KW) Track(ctx context.Context, raw string) (model.Track, error) {
 	return track, err
 }
 func (k *KW) MusicInfo(ctx context.Context, raw string) (map[string]any, error) {
-	_, music, err := k.kwSongInfo(ctx, raw)
+	track, music, err := k.kwSongInfo(ctx, raw)
+	if err == nil {
+		k.metadata.put(model.CatalogMetadata{Track: track, MusicInfo: music})
+	}
 	return music, err
 }
 func (k *KW) kwLyricData(ctx context.Context, raw string) (kwObject, error) {

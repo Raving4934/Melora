@@ -296,21 +296,30 @@ func (r *Registry) MusicInfo(ctx context.Context, id string) (map[string]any, er
 	if e != nil {
 		return nil, e
 	}
-	if cached, ok := r.cachedMetadata(ctx, id); ok && len(cached.MusicInfo) > 0 {
-		return cached.MusicInfo, nil
+	item, hasTrack := r.cachedMetadata(ctx, id)
+	if hasTrack && len(item.MusicInfo) > 0 {
+		return item.MusicInfo, nil
 	}
 	music, err := a.MusicInfo(ctx, id)
-	if err == nil {
-		track, e := r.Track(ctx, id)
-		if e == nil {
-			item := model.CatalogMetadata{Track: track, MusicInfo: music}
-			r.metadata.put(item)
-			if r.metadataStore != nil {
-				_ = r.metadataStore.SaveCatalogMetadata(ctx, []model.CatalogMetadata{item})
-			}
+	if err != nil {
+		return music, err
+	}
+	if !hasTrack {
+		item, hasTrack = adapterMetadata(a, id)
+	}
+	if !hasTrack {
+		// 独立 Adapter 可以只实现公开接口，此时还需单独获取显示元数据。
+		item.Track, err = a.Track(ctx, id)
+		if err != nil {
+			return music, nil
 		}
 	}
-	return music, err
+	item.MusicInfo = music
+	r.metadata.put(item)
+	if r.metadataStore != nil {
+		_ = r.metadataStore.SaveCatalogMetadata(ctx, []model.CatalogMetadata{item})
+	}
+	return music, nil
 }
 func (r *Registry) Playlist(ctx context.Context, id string) (model.Collection, error) {
 	a, e := r.byID(id)
