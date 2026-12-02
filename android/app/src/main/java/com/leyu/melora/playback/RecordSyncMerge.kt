@@ -672,6 +672,9 @@ internal object RecordSyncMerge {
     private fun isLocalUid(uid: String): Boolean = uid.startsWith("${LocalSong.SOURCE}_")
 
     private val localFields = setOf("uri", "localuri", "localpath", "filepath", "relativepath")
+    private val displayFields = setOf(
+        "name", "title", "singer", "artist", "album", "albumname", "description", "desc", "subtitle", "alias",
+    )
     @SuppressLint("SdCardPath") // 识别导入数据里的设备路径以避免上传，不在这些路径读写文件。
     private val localUriPrefixes = listOf("content:", "file:", "android.resource:", "/storage/", "/sdcard/", "/mnt/", "/data/")
 
@@ -680,24 +683,24 @@ internal object RecordSyncMerge {
         while (visited.hasNext()) {
             val name = visited.next()
             if (name == "playedAt" && field != "recents") continue
-            if (name.lowercase() !in localFields) portableValue(row.get(name), depth = 0)?.let { put(name, it) }
+            if (name.lowercase() !in localFields) portableValue(row.get(name), name, depth = 0)?.let { put(name, it) }
         }
     }
 
-    private fun portableValue(value: Any, depth: Int): Any? {
+    private fun portableValue(value: Any, field: String, depth: Int): Any? {
         require(depth <= 64) { "同步记录嵌套过深" }
         return when (value) {
             is String -> value.takeUnless { text ->
                 val trimmed = text.trimStart()
-                localUriPrefixes.any { trimmed.startsWith(it, ignoreCase = true) }
+                field.lowercase() !in displayFields && localUriPrefixes.any { trimmed.startsWith(it, ignoreCase = true) }
             }
             is JSONObject -> JSONObject().apply {
                 for (name in value.keys()) {
-                    if (name.lowercase() !in localFields) portableValue(value.get(name), depth + 1)?.let { put(name, it) }
+                    if (name.lowercase() !in localFields) portableValue(value.get(name), name, depth + 1)?.let { put(name, it) }
                 }
             }
             is JSONArray -> JSONArray().apply {
-                for (index in 0 until value.length()) portableValue(value.get(index), depth + 1)?.let { put(it) }
+                for (index in 0 until value.length()) portableValue(value.get(index), field, depth + 1)?.let { put(it) }
             }
             else -> value
         }

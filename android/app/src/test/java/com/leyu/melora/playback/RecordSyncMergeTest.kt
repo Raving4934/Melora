@@ -311,6 +311,23 @@ class RecordSyncMergeTest {
         assertTrue(RecordSyncMerge.contentEquals(online, applied.getJSONArray("favorites").getJSONObject(0)))
     }
 
+    @Test fun deviceUriPrefixesInTitlesRemainPortable() {
+        val favorite = song("file").put("name", "File: 01").put("singer", "Content: Artist")
+        val collection = playlistFavorite("content").put("name", "Content: 02")
+            .put("extra", JSONObject().put("img", "content://device/art").put("title", "File: Details"))
+        val document = project(JSONObject()
+            .put("favorites", JSONArray(listOf(favorite)))
+            .put("favoritePlaylists", JSONArray(listOf(collection))))
+        val roundTrip = RecordSyncMerge.parse(document.toString()).library()
+        val sharedSong = rows(roundTrip.getJSONArray("favorites")).single()
+        val sharedCollection = rows(roundTrip.getJSONArray("favoritePlaylists")).single()
+        assertEquals("File: 01", sharedSong.getString("name"))
+        assertEquals("Content: Artist", sharedSong.getString("singer"))
+        assertEquals("Content: 02", sharedCollection.getString("name"))
+        assertEquals("File: Details", sharedCollection.getJSONObject("extra").getString("title"))
+        assertFalse(sharedCollection.getJSONObject("extra").has("img"))
+    }
+
     @Test fun invalidAndPartialRemoteFilesFailBeforeTheyCanDeleteLocalRows() {
         val missing = snapshot(emptyList()).apply { library().remove("recents") }
         assertThrows(IllegalArgumentException::class.java) { RecordSyncMerge.parse(missing.toString()) }
