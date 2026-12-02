@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Headphones
@@ -39,6 +41,24 @@ import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineRepository
 import com.leyu.melora.playback.sdk.SongPage
 import com.leyu.melora.ui.theme.MeloraAppearance
+
+internal fun LazyListScope.playlistGridItems(
+    playlists: List<OnlinePlaylist>,
+    columns: Int,
+    spacing: Dp = 12.dp,
+    onOpen: (OnlinePlaylist) -> Unit,
+) {
+    items(
+        items = playlists.chunked(columns),
+        key = { row -> row.first().let { "${it.source}:${it.id}" } },
+        contentType = { "playlist-grid-row" },
+    ) { row ->
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(spacing)) {
+            row.forEach { playlist -> OnlinePlaylistCard(playlist, { onOpen(playlist) }, Modifier.weight(1f)) }
+            repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+        }
+    }
+}
 
 internal fun OnlinePlaylist.markCollectionPlayed(queueId: String) =
     recordContainerPlayback(

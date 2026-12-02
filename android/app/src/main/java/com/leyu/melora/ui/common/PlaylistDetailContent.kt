@@ -28,18 +28,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material3.Surface
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.rounded.MyLocation
 import com.leyu.melora.ui.theme.MeloraAppearance
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -71,7 +67,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.UserLibrary
@@ -119,6 +114,15 @@ private fun Modifier.bookChapterHighlight(highlight: BookChapterHighlight?): Mod
 /** 使用自然流中的占位项定位；不再读取已被 native stickyHeader 平移后的坐标。 */
 internal fun shouldPinPlaylistControls(firstVisibleIndex: Int, controlBarTop: Int?, headerBottom: Int): Boolean =
     controlBarTop?.let { it <= headerBottom } ?: (firstVisibleIndex > 1)
+
+internal fun LazyListState.playlistControlsPinned(headerBottom: Int): Boolean {
+    val first = firstVisibleItemIndex
+    if (first == 0 && firstVisibleItemScrollOffset == 0) return false
+    val layout = layoutInfo
+    val top = layout.visibleItemsInfo.firstOrNull { it.key == "controlBar" }
+        ?.let { it.offset - layout.viewportStartOffset }
+    return shouldPinPlaylistControls(first, top, headerBottom)
+}
 
 /**
  * 通用歌单/专辑详情：头部信息 + 播放全部 + 歌曲列表。
@@ -198,8 +202,11 @@ fun PlaylistDetailContent(
                 bookCatalog.pages.toSortedMap().flatMap { (page, data) -> data.items.map { it.uid to page } }
                     .distinctBy { it.first }.toMap()
             }
-            val visibleBookPage by remember(chapterPages, listState) {
-                derivedStateOf { listState.layoutInfo.visibleItemsInfo.firstNotNullOfOrNull { chapterPages[it.key] } }
+            val visibleBookPage by remember(isBook, chapterPages, listState) {
+                derivedStateOf {
+                    if (!isBook || chapterPages.isEmpty()) null
+                    else listState.layoutInfo.visibleItemsInfo.firstNotNullOfOrNull { chapterPages[it.key] }
+                }
             }
             val activePage = visibleBookPage ?: activeBookPage
             val hasMore = if (isBook) bookCatalog.nextPage(bookDescending) != null else songSnapshot?.hasMore() ?: false
@@ -707,166 +714,136 @@ fun PlaylistDetailContent(
                             }
                         }
                     }
-                    Box(Modifier.fillMaxSize().testTag("playlist-two-pane"), contentAlignment = Alignment.TopCenter) {
-                        Row(
-                            Modifier.widthIn(max = 1160.dp).fillMaxSize().padding(horizontal = 28.dp),
-                            horizontalArrangement = Arrangement.spacedBy(32.dp),
-                        ) {
-                            Column(
-                                Modifier
-                                    .width(300.dp)
-                                    .fillMaxHeight()
-                                    .then(bodyHazeModifier)
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(top = chromeTopInset + 16.dp, bottom = 28.dp)
-                                    .testTag("playlist-showcase-pane"),
-                            ) {
-                                CollectionHeroArtwork(
-                                    image = playlist.img,
-                                    artist = false,
-                                    size = 196.dp,
-                                    cornerRadius = 18,
-                                )
-                                Spacer(Modifier.height(20.dp))
+                    CollectionTwoPane(
+                        topInset = chromeTopInset,
+                        haze = bodyHazeModifier,
+                        tagPrefix = "playlist",
+                        showcase = {
+                            CollectionHeroArtwork(
+                                image = playlist.img,
+                                artist = false,
+                                size = 196.dp,
+                                cornerRadius = 18,
+                            )
+                            Spacer(Modifier.height(20.dp))
+                            Text(
+                                text = playlist.name,
+                                fontSize = 22.sp,
+                                lineHeight = 28.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = TextMain,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = header.primary,
+                                fontSize = 13.5.sp,
+                                lineHeight = 20.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = TextSub,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (header.secondary.isNotBlank()) {
                                 Text(
-                                    text = playlist.name,
-                                    fontSize = 22.sp,
-                                    lineHeight = 28.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = TextMain,
-                                    maxLines = 3,
+                                    text = header.secondary,
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 18.sp,
+                                    color = TextMuted,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
-                                )
-                                Spacer(Modifier.height(8.dp))
-                                Text(
-                                    text = header.primary,
-                                    fontSize = 13.5.sp,
-                                    lineHeight = 20.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = TextSub,
-                                    maxLines = 4,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (header.secondary.isNotBlank()) {
-                                    Text(
-                                        text = header.secondary,
-                                        fontSize = 12.5.sp,
-                                        lineHeight = 18.sp,
-                                        color = TextMuted,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(top = 6.dp),
-                                    )
-                                }
-                                Spacer(Modifier.height(22.dp))
-                                CollectionShowcaseActions(
-                                    canPlay = canPlayPlaylist,
-                                    canSelect = songs.isNotEmpty(),
-                                    favorite = isFav,
-                                    favoriteEnabled = true,
-                                    selectionActive = selection.active,
-                                    loading = loading && songs.isEmpty(),
-                                    playLabel = playButton.label,
-                                    playPause = playButton.pause,
-                                    onPlay = onPlayButton,
-                                    onFavorite = { submitLibraryWrite { UserLibrary.toggleFavoritePlaylist(detailPlaylist) } },
-                                    onSelect = selection::start,
+                                    modifier = Modifier.padding(top = 6.dp),
                                 )
                             }
-                            Box(
-                                Modifier
-                                    .padding(top = chromeTopInset + 16.dp, bottom = 28.dp)
-                                    .width(0.6.dp)
-                                    .fillMaxHeight()
-                                    .background(DividerSoft.copy(alpha = 0.65f)),
+                            Spacer(Modifier.height(22.dp))
+                            CollectionShowcaseActions(
+                                canPlay = canPlayPlaylist,
+                                canSelect = songs.isNotEmpty(),
+                                favorite = isFav,
+                                favoriteEnabled = true,
+                                selectionActive = selection.active,
+                                loading = loading && songs.isEmpty(),
+                                playLabel = playButton.label,
+                                playPause = playButton.pause,
+                                onPlay = onPlayButton,
+                                onFavorite = { submitLibraryWrite { UserLibrary.toggleFavoritePlaylist(detailPlaylist) } },
+                                onSelect = selection::start,
                             )
-                            Box(Modifier.weight(1f).fillMaxHeight().testTag("playlist-tracklist-pane")) {
-                                when {
-                                    error != null -> ErrorState(
-                                        error!!,
-                                        onRetry = {
-                                            if (!loading) {
-                                                loading = true
-                                                if (isBook) requestBookPage(activeBookPage, preserveScroll = true)
-                                                else scope.launch { loadFirstPage() }
-                                            }
-                                        },
-                                        retrying = loading,
-                                        modifier = Modifier.fillMaxSize().padding(top = chromeTopInset),
+                        },
+                    ) {
+                        Box(Modifier.weight(1f).fillMaxHeight().testTag("playlist-tracklist-pane")) {
+                            when {
+                                error != null -> ErrorState(
+                                    error!!,
+                                    onRetry = {
+                                        if (!loading) {
+                                            loading = true
+                                            if (isBook) requestBookPage(activeBookPage, preserveScroll = true)
+                                            else scope.launch { loadFirstPage() }
+                                        }
+                                    },
+                                    retrying = loading,
+                                    modifier = Modifier.fillMaxSize().padding(top = chromeTopInset),
+                                )
+                                loading && songs.isEmpty() -> Column(
+                                    modifier = Modifier.fillMaxSize().padding(top = chromeTopInset + 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    bookToolbar()
+                                    SkeletonSongList(modifier = Modifier.weight(1f).then(bodyHazeModifier), rows = 7, rowSpacing = 2.dp)
+                                }
+                                songs.isEmpty() -> EmptyState(emptyHint, Modifier.fillMaxSize().padding(top = chromeTopInset))
+                                else -> {
+                                    LoadMoreOnScroll(
+                                        listState,
+                                        enabled = hasMore && pendingBookUid == null,
+                                        loading = loadingMore || bookPageLoading,
+                                        contentCount = songs.size,
+                                        footerKey = paginationFooterKey,
+                                        onLoadMore = ::loadMore,
                                     )
-                                    loading && songs.isEmpty() -> Column(
-                                        modifier = Modifier.fillMaxSize().padding(top = chromeTopInset + 10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    Column(
+                                        Modifier.fillMaxSize()
+                                            .padding(top = if (isBook) chromeTopInset + 10.dp else 0.dp),
                                     ) {
-                                        bookToolbar()
-                                        SkeletonSongList(modifier = Modifier.weight(1f).then(bodyHazeModifier), rows = 7, rowSpacing = 2.dp)
-                                    }
-                                    songs.isEmpty() -> EmptyState(emptyHint, Modifier.fillMaxSize().padding(top = chromeTopInset))
-                                    else -> {
-                                        LoadMoreOnScroll(
-                                            listState,
-                                            enabled = hasMore && pendingBookUid == null,
-                                            loading = loadingMore || bookPageLoading,
-                                            contentCount = songs.size,
-                                            footerKey = paginationFooterKey,
-                                            onLoadMore = ::loadMore,
-                                        )
-                                        Column(
-                                            Modifier.fillMaxSize()
-                                                .padding(top = if (isBook) chromeTopInset + 10.dp else 0.dp),
+                                        if (isBook && !selection.active) bookToolbar()
+                                        LazyColumn(
+                                            state = listState,
+                                            modifier = Modifier.fillMaxWidth().weight(1f).testTag("collection-song-list"),
+                                            contentPadding = if (isBook) PaddingValues(bottom = 28.dp)
+                                                else chromeContentPadding(PaddingValues(top = 10.dp, bottom = 28.dp)),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
                                         ) {
-                                            if (isBook && !selection.active) bookToolbar()
-                                            LazyColumn(
-                                                state = listState,
-                                                modifier = Modifier.fillMaxWidth().weight(1f).testTag("collection-song-list"),
-                                                contentPadding = if (isBook) PaddingValues(bottom = 28.dp)
-                                                    else chromeContentPadding(PaddingValues(top = 10.dp, bottom = 28.dp)),
-                                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                                            ) {
-                                                if (!isBook && !selection.active) {
-                                                    item(key = "tracklistHeader") {
-                                                        Row(
-                                                            Modifier.fillMaxWidth().then(bodyHazeModifier).padding(horizontal = 16.dp, vertical = 6.dp),
-                                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                        ) {
-                                                            Text("歌曲列表", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = TextSub)
-                                                            Text(
-                                                                "${maxOf(totalCount, songs.size)} 首",
-                                                                fontSize = 12.sp,
-                                                                color = TextMuted,
-                                                                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
-                                                            )
-                                                        }
+                                            if (!isBook && !selection.active) {
+                                                item(key = "tracklistHeader") {
+                                                    Row(
+                                                        Modifier.fillMaxWidth().then(bodyHazeModifier).padding(horizontal = 16.dp, vertical = 6.dp),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                    ) {
+                                                        Text("歌曲列表", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = TextSub)
+                                                        Text(
+                                                            "${maxOf(totalCount, songs.size)} 首",
+                                                            fontSize = 12.sp,
+                                                            color = TextMuted,
+                                                            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                                                        )
                                                     }
                                                 }
-                                                playlistSongItems()
                                             }
+                                            playlistSongItems()
                                         }
-                                        if (isBook && !selection.active) {
-                                            Surface(
-                                                onClick = ::locateCurrentBookChapter,
-                                                enabled = currentBookSong != null && !bookPageLoading,
-                                                shape = CircleShape,
-                                                color = MeloraAppearance.card.copy(alpha = 0.82f),
-                                                border = MeloraAppearance.cardBorder,
-                                                shadowElevation = 0.dp,
-                                                modifier = Modifier
-                                                    .align(Alignment.BottomEnd)
-                                                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
-                                                    .padding(end = 6.5.dp, bottom = 26.dp)
-                                                    .size(44.dp),
-                                            ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    Icon(
-                                                        Icons.Rounded.MyLocation,
-                                                        contentDescription = "定位当前播放",
-                                                        tint = if (currentBookSong != null && !bookPageLoading) TextSub else TextMuted,
-                                                        modifier = Modifier.size(19.dp),
-                                                    )
-                                                }
-                                            }
-                                        }
+                                    }
+                                    if (isBook && !selection.active) {
+                                        LocatePlayingButton(
+                                            onClick = ::locateCurrentBookChapter,
+                                            enabled = currentBookSong != null && !bookPageLoading,
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+                                                .padding(end = 6.5.dp, bottom = 26.dp),
+                                        )
                                     }
                                 }
                             }
@@ -878,13 +855,7 @@ fun PlaylistDetailContent(
                     val chromeTopInsetPx = with(density) { chromeTopInset.roundToPx() }
                     val controlBarPinned by remember(listState, chromeTopInsetPx) {
                         derivedStateOf {
-                            !selection.active && shouldPinPlaylistControls(
-                                firstVisibleIndex = listState.firstVisibleItemIndex,
-                                controlBarTop = listState.layoutInfo.visibleItemsInfo
-                                    .firstOrNull { it.key == "controlBar" }
-                                    ?.let { it.offset - listState.layoutInfo.viewportStartOffset },
-                                headerBottom = chromeTopInsetPx,
-                            )
+                            !selection.active && listState.playlistControlsPinned(chromeTopInsetPx)
                         }
                     }
                     val dividerAlpha by animateFloatAsState(
@@ -1097,31 +1068,17 @@ fun PlaylistDetailContent(
                                 }
                                 if (isBook && !selection.active) {
                                     Box(Modifier.then(stageModifier).fillMaxHeight()) {
-                                        Surface(
+                                        LocatePlayingButton(
                                             onClick = ::locateCurrentBookChapter,
                                             enabled = currentBookSong != null && !bookPageLoading,
-                                            shape = CircleShape,
-                                            color = MeloraAppearance.card.copy(alpha = 0.82f),
-                                            border = MeloraAppearance.cardBorder,
-                                            shadowElevation = 0.dp,
                                             modifier = Modifier
                                                 .align(Alignment.BottomEnd)
                                                 .then(
                                                     if (standalone) Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
                                                     else Modifier
                                                 )
-                                                .padding(end = 6.5.dp, bottom = 26.dp)
-                                                .size(44.dp),
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    Icons.Rounded.MyLocation,
-                                                    contentDescription = "定位当前播放",
-                                                    tint = if (currentBookSong != null && !bookPageLoading) TextSub else TextMuted,
-                                                    modifier = Modifier.size(19.dp),
-                                                )
-                                            }
-                                        }
+                                                .padding(end = 6.5.dp, bottom = 26.dp),
+                                        )
                                     }
                                 }
                             }

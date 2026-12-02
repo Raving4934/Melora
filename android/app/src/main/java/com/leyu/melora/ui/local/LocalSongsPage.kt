@@ -1,5 +1,7 @@
 package com.leyu.melora.ui.local
 
+import com.leyu.melora.ui.common.LocatePlayingButton
+import com.leyu.melora.ui.common.SongBatchActionRow
 import com.leyu.melora.ui.common.BatchAction
 import com.leyu.melora.ui.common.submitLibraryWrite
 import com.leyu.melora.ui.common.MeloraAlertDialog
@@ -35,22 +37,14 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.MyLocation
-import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SortByAlpha
-import androidx.compose.material.icons.rounded.ViewList
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ripple
@@ -104,7 +98,6 @@ import com.leyu.melora.ui.common.ChromeScaffold
 import com.leyu.melora.ui.common.DetailPageHost
 import com.leyu.melora.ui.common.rememberFastScrollToTop
 import com.leyu.melora.ui.common.titleScrollToTop
-import com.leyu.melora.ui.common.DividerSoft
 import com.leyu.melora.ui.common.MusicShuffleIcon
 import com.leyu.melora.ui.common.PullRefreshContainer
 import com.leyu.melora.ui.common.LocalSongListState
@@ -317,7 +310,7 @@ internal fun LocalSongsListContent(
     val sourceUids = content?.songUids.orEmpty()
     val sections = content?.sections.orEmpty()
     val scrollToTop = rememberFastScrollToTop(listState)
-    val playingLocalId = rememberPlayingLocalId()
+    val playingLocalId = rememberPlayingLocalId(songs)
     val currentSection by remember(sections, listState) {
         derivedStateOf {
             sections.entries.lastOrNull { it.value <= listState.firstVisibleItemIndex }?.key
@@ -450,7 +443,7 @@ internal fun LocalSongsListContent(
                     )
                 }
             }
-            LocatePlayingButton(
+            LocateLocalPlayingButton(
                 songs = songs,
                 listState = listState,
                 modifier = Modifier
@@ -705,19 +698,15 @@ internal fun LocalSongArtwork(
 }
 
 @Composable
-private fun LocatePlayingButton(
+private fun LocateLocalPlayingButton(
     songs: List<LocalSong>,
     listState: LazyListState,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    Surface(
-        shape = CircleShape,
-        color = MeloraAppearance.card.copy(alpha = 0.82f),
-        border = MeloraAppearance.cardBorder,
-        shadowElevation = 0.dp,
-        modifier = modifier.size(44.dp),
+    LocatePlayingButton(
+        modifier = modifier,
         onClick = {
             // 快速定位当前播放的本地歌曲：本地曲目直接按 id，网络曲目按标题/歌手匹配本地文件
             val target = PlaybackController.state.value.current?.let(LocalMediaStore::matchTrack)
@@ -728,11 +717,7 @@ private fun LocatePlayingButton(
                 PlaybackController.postMessage(context, "当前没有正在播放的本地歌曲")
             }
         },
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(Icons.Rounded.MyLocation, contentDescription = "定位当前播放", tint = TextSub, modifier = Modifier.size(19.dp))
-        }
-    }
+    )
 }
 
 /** 批量操作条：收藏 / 永久删除 / 添加到歌单 / 播放选中队列。列表页与搜索页共用。 */
@@ -750,41 +735,38 @@ internal fun LocalBatchActionsBar(
     }
     var savingFavorites by remember { mutableStateOf(false) }
     val enabled = selected.isNotEmpty() && !savingFavorites
-    Column(Modifier.fillMaxWidth().background(chromeHeaderColor())) {
-        HorizontalDivider(color = DividerSoft, thickness = 0.6.dp)
-        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-            BatchAction(Icons.Rounded.FavoriteBorder, "收藏", enabled) {
-                if (savingFavorites) return@BatchAction
-                savingFavorites = true
-                val requested = selection.selectedUids
-                submitLibraryWrite(onCompletion = { result ->
-                    savingFavorites = false
-                    result.onSuccess { changed ->
-                        val message = if (changed == 0) "所选歌曲已在收藏中" else "已收藏 $changed 首"
-                        PlaybackController.postMessage(context, message)
-                        if (selection.selectedUids === requested) selection.finish()
-                    }
-                }) {
-                    UserLibrary.setFavorites(selected.map { it.toOnlineSong() }, favorite = true)
+    SongBatchActionRow {
+        BatchAction(Icons.Rounded.FavoriteBorder, "收藏", enabled) {
+            if (savingFavorites) return@BatchAction
+            savingFavorites = true
+            val requested = selection.selectedUids
+            submitLibraryWrite(onCompletion = { result ->
+                savingFavorites = false
+                result.onSuccess { changed ->
+                    val message = if (changed == 0) "所选歌曲已在收藏中" else "已收藏 $changed 首"
+                    PlaybackController.postMessage(context, message)
+                    if (selection.selectedUids === requested) selection.finish()
                 }
+            }) {
+                UserLibrary.setFavorites(selected.map { it.toOnlineSong() }, favorite = true)
             }
-            BatchAction(Icons.Outlined.DeleteOutline, "永久删除", enabled) { onDelete(selected) }
-            BatchAction(Icons.AutoMirrored.Outlined.PlaylistAdd, "添加到歌单", enabled) {
-                onAddToPlaylist(selected.map { it.toOnlineSong() })
-            }
-            BatchAction(Icons.AutoMirrored.Rounded.QueueMusic, "播放选中队列", enabled) {
-                PlaybackController.playQueue(context, selected.map { it.toOnlineSong() }.toUiTracks(), 0, "local.selection")
-                selection.finish()
-            }
+        }
+        BatchAction(Icons.Outlined.DeleteOutline, "永久删除", enabled) { onDelete(selected) }
+        BatchAction(Icons.AutoMirrored.Outlined.PlaylistAdd, "添加到歌单", enabled) {
+            onAddToPlaylist(selected.map { it.toOnlineSong() })
+        }
+        BatchAction(Icons.AutoMirrored.Rounded.QueueMusic, "播放选中队列", enabled) {
+            PlaybackController.playQueue(context, selected.map { it.toOnlineSong() }.toUiTracks(), 0, "local.selection")
+            selection.finish()
         }
     }
 }
 
 /** 当前播放曲目对应的本地歌曲 id（网络曲目命中本地文件时同样高亮）。 */
 @Composable
-internal fun rememberPlayingLocalId(): String? {
+internal fun rememberPlayingLocalId(songs: List<LocalSong>): String? {
     val track by remember {
         PlaybackController.state.map { it.current }.distinctUntilChanged { a, b -> a?.uid == b?.uid }
     }.collectAsStateWithLifecycle(initialValue = null)
-    return remember(track?.uid) { track?.let { LocalMediaStore.matchTrack(it)?.id } }
+    return remember(track?.uid, songs) { track?.let { LocalMediaStore.matchTrack(it)?.id } }
 }

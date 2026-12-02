@@ -3,6 +3,8 @@ package com.leyu.melora.ui.common
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -10,6 +12,7 @@ import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
@@ -23,6 +26,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,6 +46,59 @@ import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.ui.theme.MeloraAppearance
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+
+@Composable
+internal fun LocatePlayingButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = CircleShape,
+        color = MeloraAppearance.card.copy(alpha = 0.82f),
+        border = MeloraAppearance.cardBorder,
+        modifier = modifier.size(44.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                Icons.Rounded.MyLocation,
+                contentDescription = "定位当前播放",
+                tint = if (enabled) TextSub else TextMuted,
+                modifier = Modifier.size(19.dp),
+            )
+        }
+    }
+}
+
+/** 歌单、歌手和专辑在宽屏共用展示栏、分隔线与曲目栏。 */
+@Composable
+internal fun CollectionTwoPane(
+    topInset: Dp,
+    haze: Modifier,
+    tagPrefix: String,
+    showcase: @Composable ColumnScope.() -> Unit,
+    tracks: @Composable RowScope.() -> Unit,
+) {
+    Box(Modifier.fillMaxSize().testTag("$tagPrefix-two-pane"), contentAlignment = Alignment.TopCenter) {
+        Row(
+            Modifier.widthIn(max = 1160.dp).fillMaxSize().padding(horizontal = 28.dp),
+            horizontalArrangement = Arrangement.spacedBy(32.dp),
+        ) {
+            Column(
+                Modifier.width(300.dp).fillMaxHeight().then(haze).verticalScroll(rememberScrollState())
+                    .padding(top = topInset + 16.dp, bottom = 28.dp).testTag("$tagPrefix-showcase-pane"),
+                content = showcase,
+            )
+            Box(
+                Modifier.padding(top = topInset + 16.dp, bottom = 28.dp).width(0.6.dp).fillMaxHeight()
+                    .background(DividerSoft.copy(alpha = 0.65f)),
+            )
+            tracks()
+        }
+    }
+}
 
 @Composable
 internal fun PlayAllPill(

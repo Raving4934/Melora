@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.discover
 
+import com.leyu.melora.ui.common.playlistGridItems
 import com.leyu.melora.ui.common.PageBackHandler as BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -11,7 +12,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -269,23 +269,7 @@ internal fun MillionPlaylistsPage(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         contentPadding = chromeContentPadding(PaddingValues(bottom = 24.dp)),
                     ) {
-                        val rows = items.chunked(columns)
-                        items(rows.size, contentType = { "playlists" }) { rowIndex ->
-                            val rowItems = rows[rowIndex]
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                rowItems.forEach { playlist ->
-                                    com.leyu.melora.ui.common.OnlinePlaylistCard(
-                                        playlist = playlist,
-                                        onClick = { onOpen(playlist) },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                                repeat(columns - rowItems.size) { Spacer(Modifier.weight(1f)) }
-                            }
-                        }
+                        playlistGridItems(items, columns, onOpen = onOpen)
                         if (hasMore) {
                             item(key = footerKey) {
                                 Box(

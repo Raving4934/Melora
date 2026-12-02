@@ -206,52 +206,55 @@ internal fun SongBatchActionsBar(
     ) {
         val selected = selection.selectedSongs(songs)
         val enabled = selected.isNotEmpty() && !savingFavorites
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .background(chromeHeaderColor())
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)),
-        ) {
-            HorizontalDivider(color = DividerSoft, thickness = 0.6.dp)
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Row(Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(vertical = 6.dp)) {
-                    BatchAction(
-                        if (removeFavorites) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
-                        if (removeFavorites) "取消收藏" else "收藏", enabled,
-                    ) {
-                        if (savingFavorites) return@BatchAction
-                        savingFavorites = true
-                        val requested = selection.selectedUids
-                        submitLibraryWrite(onCompletion = { result ->
-                            savingFavorites = false
-                            result.onSuccess { changed ->
-                                PlaybackController.postMessage(context, when {
-                                    removeFavorites -> "已取消收藏 $changed 首"
-                                    changed == 0 -> "所选歌曲已在收藏中"
-                                    else -> "已收藏 $changed 首"
-                                })
-                                if (selection.selectedUids === requested) selection.finish()
-                            }
-                        }) {
-                            UserLibrary.setFavorites(selected, favorite = !removeFavorites)
-                        }
+        SongBatchActionRow {
+            BatchAction(
+                if (removeFavorites) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                if (removeFavorites) "取消收藏" else "收藏", enabled,
+            ) {
+                if (savingFavorites) return@BatchAction
+                savingFavorites = true
+                val requested = selection.selectedUids
+                submitLibraryWrite(onCompletion = { result ->
+                    savingFavorites = false
+                    result.onSuccess { changed ->
+                        PlaybackController.postMessage(context, when {
+                            removeFavorites -> "已取消收藏 $changed 首"
+                            changed == 0 -> "所选歌曲已在收藏中"
+                            else -> "已收藏 $changed 首"
+                        })
+                        if (selection.selectedUids === requested) selection.finish()
                     }
-                    BatchAction(Icons.AutoMirrored.Outlined.PlaylistAdd, "添加到歌单", enabled) { addToPlaylist = selected }
-                    BatchAction(Icons.AutoMirrored.Rounded.QueueMusic, "加入播放队列", enabled) {
-                        PlaybackController.addToQueue(context, selected.map(UiTrack::fromOnline))
-                        selection.finish()
-                    }
-                    BatchAction(Icons.Outlined.Download, "下载", enabled) {
-                        val count = Downloader.enqueue(context, selected)
-                        PlaybackController.postMessage(context, "已提交 $count 首下载请求")
-                        selection.finish()
-                    }
+                }) {
+                    UserLibrary.setFavorites(selected, favorite = !removeFavorites)
                 }
+            }
+            BatchAction(Icons.AutoMirrored.Outlined.PlaylistAdd, "添加到歌单", enabled) { addToPlaylist = selected }
+            BatchAction(Icons.AutoMirrored.Rounded.QueueMusic, "加入播放队列", enabled) {
+                PlaybackController.addToQueue(context, selected.map(UiTrack::fromOnline))
+                selection.finish()
+            }
+            BatchAction(Icons.Outlined.Download, "下载", enabled) {
+                val count = Downloader.enqueue(context, selected)
+                PlaybackController.postMessage(context, "已提交 $count 首下载请求")
+                selection.finish()
             }
         }
     }
     addToPlaylist?.let { selected ->
         AddToPlaylistSheet(selected, onAdded = selection::finish, onDismiss = { addToPlaylist = null })
+    }
+}
+
+@Composable
+internal fun SongBatchActionRow(content: @Composable RowScope.() -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().background(chromeHeaderColor())
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)),
+    ) {
+        HorizontalDivider(color = DividerSoft, thickness = 0.6.dp)
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Row(Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(vertical = 6.dp), content = content)
+        }
     }
 }
 

@@ -102,7 +102,7 @@ internal fun LocalSearchPage(
 ) {
     val songs = content?.songs.orEmpty()
     val context = LocalContext.current
-    val playingLocalId = rememberPlayingLocalId()
+    val playingLocalId = rememberPlayingLocalId(songs)
     val listState = rememberLazyListState()
     val query = queryState.text.toString()
     val filtered = remember(songs, query) { if (query.isBlank()) songs else songs.filter { it.matches(query) } }

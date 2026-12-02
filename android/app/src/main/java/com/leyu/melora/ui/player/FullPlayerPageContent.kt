@@ -53,7 +53,8 @@ import com.leyu.melora.playback.sdk.ArtistProfile
 import com.leyu.melora.playback.sdk.CatalogMetadata
 import com.leyu.melora.ui.common.chromeHeaderColor
 import com.leyu.melora.ui.common.ChromeFloatingBar
-import com.leyu.melora.ui.common.shouldPinPlaylistControls
+import com.leyu.melora.ui.common.playlistControlsPinned
+import com.leyu.melora.ui.common.LoadMoreOnScroll
 import com.leyu.melora.ui.common.PlaylistControlsHeight
 import com.leyu.melora.ui.common.SongBatchActionsBar
 import com.leyu.melora.ui.common.SongSelectionTopBar
@@ -192,6 +193,7 @@ import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -259,6 +261,7 @@ import com.leyu.melora.ui.common.OnlineSongRow
 import com.leyu.melora.ui.common.rememberFastScrollToTop
 import com.leyu.melora.ui.common.titleScrollToTop
 import com.leyu.melora.ui.common.CollectionHeroArtwork
+import com.leyu.melora.ui.common.CollectionTwoPane
 import com.leyu.melora.ui.common.CollectionShowcaseActions
 import com.leyu.melora.ui.common.SkeletonSongList
 import com.leyu.melora.ui.common.SongMoreSheet
@@ -266,7 +269,6 @@ import com.leyu.melora.ui.common.sourceAliasDisplay
 import com.leyu.melora.ui.common.toUiTracks
 import com.leyu.melora.ui.common.runCatchingCancellable
 import com.leyu.melora.ui.common.PlaylistDetailContent
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
@@ -1347,15 +1349,13 @@ internal fun SongsCollectionPage(
         ?.let { "${collection.source}_${it}_${collection.artistName.orEmpty()}" }
 
     var songs by remember(collection) { mutableStateOf<List<OnlineSong>>(emptyList()) }
-    var page by remember(collection) { mutableIntStateOf(1) }
-    var hasMore by remember(collection) { mutableStateOf(true) }
+    var nextPage by remember(collection) { mutableStateOf<Int?>(1) }
+    val hasMore = nextPage != null
     var loading by remember(collection) { mutableStateOf(true) }
     var loadingMore by remember(collection) { mutableStateOf(false) }
     var loadMoreFailed by remember(collection) { mutableStateOf(false) }
     var error by remember(collection) { mutableStateOf<String?>(null) }
     var moreSong by remember { mutableStateOf<OnlineSong?>(null) }
-    // 自动补页预算：过滤后命中少时避免连续翻页造成请求风暴，滚动后恢复
-    var autoBudget by remember(collection) { mutableIntStateOf(2) }
 
     val firstSong = songs.firstOrNull()
     LaunchedEffect(collection, isArtist, artistName) {
@@ -1433,26 +1433,14 @@ internal fun SongsCollectionPage(
         if (songs.isEmpty()) loading = true
         try {
             error = null
-            var current = targetPage
-            var extra = 0
             runCatchingCancellable {
-                val collected = mutableListOf<OnlineSong>()
-                var more = true
-                while (more && collected.isEmpty() && extra <= 2) {
-                    val result = OnlineRepository.search(context, collection.source, collection.keyword, current, 30)
-                    collected += result.entries.filter(::matches)
-                    more = result.entries.size >= 30
-                    if (collected.isEmpty() && more) {
-                        current += 1
-                        extra += 1
-                    }
+                collectMatchingSongPage(targetPage, ::matches) { page ->
+                    OnlineRepository.search(context, collection.source, collection.keyword, page)
                 }
-                collected to more
             }
-                .onSuccess { (list, more) ->
+                .onSuccess { (list, next) ->
                     songs = if (targetPage > 1) (songs + list).distinctBy { it.uid } else list.distinctBy { it.uid }
-                    page = current
-                    hasMore = more
+                    nextPage = next
                 }
                 .onFailure {
                     if (songs.isEmpty()) error = it.message ?: "加载失败" else loadMoreFailed = true
@@ -1463,28 +1451,15 @@ internal fun SongsCollectionPage(
         }
     }
 
-    // 用户每次滚动后恢复自动补页预算
-    LaunchedEffect(listState) {
-        snapshotFlow { listState.isScrollInProgress }
-            .collect { scrolling -> if (scrolling) autoBudget = 2 }
-    }
-
-    // 懒加载：滚动接近底部时补下一页；预算用尽后由底部"点击加载更多"接管
-    LaunchedEffect(listState, songs.size, hasMore, loadMoreFailed, autoBudget) {
-        if (!hasMore || loadMoreFailed || autoBudget <= 0) return@LaunchedEffect
-        snapshotFlow {
-            val info = listState.layoutInfo
-            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
-            info.totalItemsCount > 0 && last >= info.totalItemsCount - 3
-        }
-            .distinctUntilChanged()
-            .collect { nearEnd ->
-                if (nearEnd && !loadingMore && songs.isNotEmpty()) {
-                    autoBudget -= 1
-                    load(page + 1)
-                }
-            }
-    }
+    val footerKey = "collection-load-more"
+    LoadMoreOnScroll(
+        listState = listState,
+        enabled = hasMore && songs.isNotEmpty() && !loadMoreFailed,
+        loading = loadingMore,
+        contentCount = songs.size,
+        footerKey = footerKey,
+        onLoadMore = { nextPage?.let(::load) },
+    )
 
     val isFavorite = when {
         isArtist -> favoriteArtists.any { it.key == artistKey }
@@ -1597,10 +1572,13 @@ internal fun SongsCollectionPage(
                 when {
                     loading -> item(key = "loading") { SkeletonSongList(modifier = bodyHazeModifier, rows = 7, rowSpacing = 2.dp) }
                     error != null -> item(key = "error") {
-                        ErrorState(error!!, onRetry = { load(1) }, modifier = Modifier.fillParentMaxHeight(.65f).then(bodyHazeModifier))
+                        ErrorState(error!!, onRetry = { load(request.page) }, modifier = Modifier.fillParentMaxHeight(.65f).then(bodyHazeModifier))
                     }
                     snapshot.isEmpty() -> item(key = "empty") {
-                        EmptyState("没有找到相关歌曲", Modifier.fillParentMaxHeight(.65f).then(bodyHazeModifier))
+                        EmptyState(
+                            if (hasMore) "本次没有找到相关歌曲" else "没有找到相关歌曲",
+                            Modifier.fillParentMaxHeight(.65f).then(bodyHazeModifier),
+                        )
                     }
                     else -> {
                         itemsIndexed(snapshot, key = { index, song -> "${song.uid}:$index" }) { index, song ->
@@ -1627,22 +1605,17 @@ internal fun SongsCollectionPage(
                                 )
                             }
                         }
-                        if (loadingMore || loadMoreFailed || (hasMore && autoBudget == 0)) {
-                            item(key = "loadMore") {
-                                val interactive = !loadingMore && hasMore
-                                Box(Modifier.fillMaxWidth().then(bodyHazeModifier).padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = when {
-                                            loadMoreFailed -> "加载更多失败，点击重试"
-                                            loadingMore -> "正在加载…"
-                                            else -> "点击加载更多"
-                                        },
-                                        fontSize = 13.sp,
-                                        color = if (interactive) MeloraAppearance.brand else MeloraAppearance.textMuted,
-                                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(enabled = interactive) { load(page + 1) }
-                                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                                    )
-                                }
+                    }
+                }
+                if (!loading && error == null && hasMore) {
+                    item(key = footerKey) {
+                        Box(Modifier.fillMaxWidth().then(bodyHazeModifier), contentAlignment = Alignment.Center) {
+                            TextButton(enabled = !loadingMore, onClick = { nextPage?.let(::load) }) {
+                                Text(when {
+                                    loadMoreFailed -> "加载更多失败，点击重试"
+                                    loadingMore -> "正在加载…"
+                                    else -> "点击加载更多"
+                                })
                             }
                         }
                     }
@@ -1650,118 +1623,97 @@ internal fun SongsCollectionPage(
             }
 
             if (twoPane) {
-                Box(Modifier.fillMaxSize().testTag("collection-two-pane"), contentAlignment = Alignment.TopCenter) {
-                    Row(
-                        Modifier.widthIn(max = 1160.dp).fillMaxSize().padding(horizontal = 28.dp),
-                        horizontalArrangement = Arrangement.spacedBy(32.dp),
-                    ) {
-                        Column(
-                            Modifier
-                                .width(300.dp)
-                                .fillMaxHeight()
-                                .then(bodyHazeModifier)
-                                .verticalScroll(rememberScrollState())
-                                .padding(top = topInset + 16.dp, bottom = 28.dp)
-                                .testTag("collection-showcase-pane"),
-                        ) {
-                            CollectionHeroArtwork(
-                                image = artwork,
-                                artist = isArtist,
-                                size = 196.dp,
-                                cornerRadius = 18,
-                            )
-                            Spacer(Modifier.height(20.dp))
+                CollectionTwoPane(
+                    topInset = topInset,
+                    haze = bodyHazeModifier,
+                    tagPrefix = "collection",
+                    showcase = {
+                        CollectionHeroArtwork(
+                            image = artwork,
+                            artist = isArtist,
+                            size = 196.dp,
+                            cornerRadius = 18,
+                        )
+                        Spacer(Modifier.height(20.dp))
+                        Text(
+                            text = collection.title,
+                            fontSize = 24.sp,
+                            lineHeight = 30.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MeloraAppearance.textMain,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = header.primary,
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MeloraAppearance.textSub,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (header.secondary.isNotBlank()) {
                             Text(
-                                text = collection.title,
-                                fontSize = 24.sp,
-                                lineHeight = 30.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MeloraAppearance.textMain,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            Text(
-                                text = header.primary,
-                                fontSize = 14.sp,
-                                lineHeight = 20.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = MeloraAppearance.textSub,
+                                text = header.secondary,
+                                fontSize = 12.5.sp,
+                                lineHeight = 18.sp,
+                                color = MeloraAppearance.textMuted,
                                 maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
-                            )
-                            if (header.secondary.isNotBlank()) {
-                                Text(
-                                    text = header.secondary,
-                                    fontSize = 12.5.sp,
-                                    lineHeight = 18.sp,
-                                    color = MeloraAppearance.textMuted,
-                                    maxLines = 3,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(top = 6.dp),
-                                )
-                            }
-                            Spacer(Modifier.height(22.dp))
-                            CollectionShowcaseActions(
-                                canPlay = songs.isNotEmpty(),
-                                favorite = isFavorite,
-                                favoriteEnabled = onFavorite != null,
-                                selectionActive = selection.active,
-                                loading = loading,
-                                onPlay = playAll,
-                                onFavorite = onFavorite,
-                                onSelect = selection::start,
+                                modifier = Modifier.padding(top = 6.dp),
                             )
                         }
-                        Box(
-                            Modifier
-                                .padding(top = topInset + 16.dp, bottom = 28.dp)
-                                .width(0.6.dp)
-                                .fillMaxHeight()
-                                .background(MeloraAppearance.divider.copy(alpha = 0.65f)),
+                        Spacer(Modifier.height(22.dp))
+                        CollectionShowcaseActions(
+                            canPlay = songs.isNotEmpty(),
+                            favorite = isFavorite,
+                            favoriteEnabled = onFavorite != null,
+                            selectionActive = selection.active,
+                            loading = loading,
+                            onPlay = playAll,
+                            onFavorite = onFavorite,
+                            onSelect = selection::start,
                         )
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier.weight(1f).fillMaxHeight().testTag("collection-tracklist-pane"),
-                            contentPadding = chromeContentPadding(PaddingValues(top = 10.dp, bottom = 28.dp)),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            if (!loading && error == null && songs.isNotEmpty()) {
-                                item(key = "tracklistHeader") {
-                                    Row(
-                                        Modifier.fillMaxWidth().then(bodyHazeModifier).padding(horizontal = 16.dp, vertical = 6.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = if (isArtist) "热门作品" else "专辑曲目",
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = MeloraAppearance.textSub,
-                                        )
-                                        Text(
-                                            text = "${songs.size}${if (hasMore) "+" else ""} 首",
-                                            fontSize = 12.sp,
-                                            color = MeloraAppearance.textMuted,
-                                            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
-                                        )
-                                    }
+                    },
+                ) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.weight(1f).fillMaxHeight().testTag("collection-tracklist-pane"),
+                        contentPadding = chromeContentPadding(PaddingValues(top = 10.dp, bottom = 28.dp)),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        if (!loading && error == null && songs.isNotEmpty()) {
+                            item(key = "tracklistHeader") {
+                                Row(
+                                    Modifier.fillMaxWidth().then(bodyHazeModifier).padding(horizontal = 16.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = if (isArtist) "热门作品" else "专辑曲目",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MeloraAppearance.textSub,
+                                    )
+                                    Text(
+                                        text = "${songs.size}${if (hasMore) "+" else ""} 首",
+                                        fontSize = 12.sp,
+                                        color = MeloraAppearance.textMuted,
+                                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                                    )
                                 }
                             }
-                            collectionTrackItems()
                         }
+                        collectionTrackItems()
                     }
                 }
             } else {
                 val headerBottom = with(LocalDensity.current) { topInset.roundToPx() }
                 val pinned by remember(listState, headerBottom) {
                     derivedStateOf {
-                        !selection.active && shouldPinPlaylistControls(
-                            listState.firstVisibleItemIndex,
-                            listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "controlBar" }
-                                ?.let { it.offset - listState.layoutInfo.viewportStartOffset },
-                            headerBottom,
-                        )
+                        !selection.active && listState.playlistControlsPinned(headerBottom)
                     }
                 }
                 val dividerAlpha by animateFloatAsState(if (pinned && !blurEnabled) 1f else 0f, tween(200), label = "collectionDivider")
