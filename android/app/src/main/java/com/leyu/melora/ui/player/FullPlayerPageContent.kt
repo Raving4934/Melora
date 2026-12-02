@@ -2517,8 +2517,9 @@ private fun TimerSettingsBottomSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberMeloraBottomSheetState(skipPartiallyExpanded = true)
-    val timerState = remember { SliderState(value = 30f, steps = 16, trackRange = 5f..90f) }
-    var extendToFinishTrack by remember { mutableStateOf(true) }
+    val sleepTimer = PlaybackController.sleepTimer
+    val timerState = remember { SliderState(value = sleepTimer.configuredMinutes.toFloat(), steps = 16, trackRange = 5f..90f) }
+    var extendToFinishTrack by remember { mutableStateOf(sleepTimer.extendToFinishTrack) }
     val sleepRemaining by PlaybackController.sleepRemaining.collectAsStateWithLifecycle()
     val sleepTimerEnabled = sleepRemaining != null
 
@@ -2680,7 +2681,7 @@ private fun TimerSettingsBottomSheet(
                             checked = extendToFinishTrack,
                             onCheckedChange = { value ->
                                 extendToFinishTrack = value
-                                if (sleepTimerEnabled) PlaybackController.setSleepTimer(timerState.value.toInt(), value)
+                                sleepTimer.updateExtendToFinishTrack(value)
                             },
                             colors = meloraSwitchColors(),
                         )

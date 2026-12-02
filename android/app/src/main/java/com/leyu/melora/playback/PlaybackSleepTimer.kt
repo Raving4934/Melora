@@ -24,6 +24,10 @@ internal class PlaybackSleepTimer(
     private var player: ExoPlayer? = null
     private var timer: Job? = null
     private var waitingForEnd = false
+    var configuredMinutes = 30
+        private set
+    var extendToFinishTrack = true
+        private set
 
     private val listener = object : Player.Listener {
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -54,6 +58,8 @@ internal class PlaybackSleepTimer(
     fun start(minutes: Int, extendToFinishTrack: Boolean) {
         require(minutes in 0..1_440)
         cancel()
+        configuredMinutes = minutes
+        this.extendToFinishTrack = extendToFinishTrack
         val deadline = nowMs() + minutes * 60_000L
         mutableRemaining.value = minutes * 60
         timer = scope.launch(start = CoroutineStart.LAZY) {
@@ -65,7 +71,7 @@ internal class PlaybackSleepTimer(
             }
             timer = null
             val current = player
-            if (extendToFinishTrack && current != null && current.playWhenReady &&
+            if (this@PlaybackSleepTimer.extendToFinishTrack && current != null && current.playWhenReady &&
                 current.mediaItemCount > 0 &&
                 current.playbackState in listOf(Player.STATE_READY, Player.STATE_BUFFERING)
             ) {
@@ -77,6 +83,11 @@ internal class PlaybackSleepTimer(
                 finish()
             }
         }.also { it.start() }
+    }
+
+    fun updateExtendToFinishTrack(value: Boolean) {
+        extendToFinishTrack = value
+        if (waitingForEnd && !value) finish()
     }
 
     fun cancel() {

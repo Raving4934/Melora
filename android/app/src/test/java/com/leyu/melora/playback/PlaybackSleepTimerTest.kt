@@ -8,6 +8,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
@@ -26,6 +29,30 @@ class PlaybackSleepTimerTest {
         assertEquals(1, playback.pauses)
         assertFalse(playback.pauseAtEnd)
         assertNull(timer.remaining.value)
+    }
+
+    @Test fun changingTrackEndPreferencePreservesTheRunningDeadline() = runBlocking {
+        var now = 0L
+        val testTimer = PlaybackSleepTimer(this) { now }
+        testTimer.attach(playback.player)
+        try {
+            testTimer.start(60, false)
+            now = 30_000L
+            withTimeout(5_000L) { testTimer.remaining.first { it == 3_570 } }
+            testTimer.updateExtendToFinishTrack(true)
+            assertEquals(3_570, testTimer.remaining.value)
+            assertEquals(60, testTimer.configuredMinutes)
+
+            now = 3_600_000L
+            withTimeout(5_000L) { testTimer.remaining.first { it == 0 } }
+            assertTrue(playback.pauseAtEnd)
+            testTimer.updateExtendToFinishTrack(false)
+            assertNull(testTimer.remaining.value)
+            assertFalse(playback.pauseAtEnd)
+            assertEquals(1, playback.pauses)
+        } finally {
+            testTimer.attach(null)
+        }
     }
 
     @Test fun waitUsesRealEndOfItemEvenWhenBuffering() {
