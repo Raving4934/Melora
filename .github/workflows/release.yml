@@ -26,9 +26,9 @@ jobs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: '26.13.1'
+          node-version: '26.14.0'
           cache: npm
       - uses: actions/setup-go@v7.1.0
         with:
@@ -85,9 +85,9 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: '26.13.1'
+          node-version: '26.14.0'
           cache: npm
       - uses: actions/setup-go@v7.1.0
         with:
@@ -186,7 +186,7 @@ jobs:
             --version "${{ needs.verify.outputs.version }}" \
             --section 'Web / NAS、FPK 与 Docker' \
             --output artifacts/RELEASE_NOTES.md
-      - uses: softprops/action-gh-release@v3.0.4
+      - uses: softprops/action-gh-release@v3.0.5
         with:
           name: Melora Web / FPK / Docker v${{ needs.verify.outputs.version }}
           files: |-
