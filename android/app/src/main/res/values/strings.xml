@@ -9,4 +9,11 @@
     <string name="pause_track">暂停</string>
     <string name="lock_lyrics">锁定歌词</string>
     <string name="unlock_lyrics">解锁歌词</string>
+    <string-array name="lyric_theme_color_labels">
+        <item>白色</item>
+        <item>蓝色</item>
+        <item>绿色</item>
+        <item>黄色</item>
+        <item>粉色</item>
+    </string-array>
 </resources>

@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -59,6 +60,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -411,17 +414,18 @@ internal fun SettingsChoiceRow(
 ) {
     val colors = MaterialTheme.colorScheme
     Row(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(spacing),
     ) {
         options.forEach { (value, label) ->
             val isSelected = selected == value
             Surface(
+                selected = isSelected,
                 onClick = { onSelect(value) },
                 shape = RoundedCornerShape(10.dp),
                 color = if (isSelected) colors.primary else MeloraAppearance.softFill,
                 contentColor = if (isSelected) colors.onPrimary else SettingsTextMain,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).semantics { role = Role.RadioButton },
             ) {
                 Box(
                     modifier = Modifier

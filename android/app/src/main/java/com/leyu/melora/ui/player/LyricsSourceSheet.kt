@@ -1,5 +1,8 @@
 package com.leyu.melora.ui.player
 
+import androidx.compose.foundation.border
+import com.leyu.melora.ui.theme.MeloraAppearance
+
 import com.leyu.melora.ui.common.MeloraAlertDialog
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -92,6 +95,7 @@ internal fun LyricsSourceSheet(track: UiTrack, onDismiss: () -> Unit) {
             LyricsCandidateSummary(track, candidate, loading)
             if (local != null) {
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(colors.cardSurface)
+                    .then(if (MeloraAppearance.isEInk) Modifier.border(MeloraAppearance.cardBorder, RoundedCornerShape(16.dp)) else Modifier)
                     .padding(4.dp).selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
                     LyricSourceMode.entries.forEach { option ->
                         val enabled = preferenceReady && !choosing && when (option) {
@@ -138,8 +142,10 @@ internal fun LyricsSourceSheet(track: UiTrack, onDismiss: () -> Unit) {
                 }, color = colors.textSecondary, fontSize = 12.sp, lineHeight = 18.sp, minLines = 2, maxLines = 2,
                     overflow = TextOverflow.Ellipsis)
                 FilledTonalButton(enabled = canWrite && !writing, onClick = { confirmWrite = true },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("lyrics-source-write"),
-                    shape = RoundedCornerShape(14.dp), colors = ButtonDefaults.filledTonalButtonColors(
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("lyrics-source-write")
+                        .then(if (MeloraAppearance.isEInk) Modifier.border(MeloraAppearance.cardBorder, RoundedCornerShape(14.dp)) else Modifier),
+                    colors = ButtonDefaults.filledTonalButtonColors(
                         containerColor = colors.cardSurface, contentColor = colors.textPrimary,
                         disabledContainerColor = colors.cardSurface, disabledContentColor = colors.textPrimary.copy(alpha = 0.4f))) {
                     Text("写入当前歌词", fontSize = 14.sp, fontWeight = FontWeight.Medium)

@@ -9,4 +9,11 @@
     <string name="pause_track">Pause</string>
     <string name="lock_lyrics">Lock lyrics</string>
     <string name="unlock_lyrics">Unlock lyrics</string>
+    <string-array name="lyric_theme_color_labels">
+        <item>White</item>
+        <item>Blue</item>
+        <item>Green</item>
+        <item>Yellow</item>
+        <item>Pink</item>
+    </string-array>
 </resources>

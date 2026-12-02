@@ -1,7 +1,8 @@
 package com.leyu.melora.ui.common
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,6 +49,7 @@ internal fun PlatformUnderlineRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .selectableGroup()
             .height(48.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -59,7 +61,8 @@ internal fun PlatformUnderlineRow(
                     .weight(1f)
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable(
+                    .selectable(
+                        selected = selected,
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         role = Role.RadioButton,

@@ -2,10 +2,12 @@ package com.leyu.melora.ui.settings
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -55,7 +57,7 @@ internal fun <T> VisualChoiceCards(
     modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         options.forEach { item ->
@@ -65,9 +67,10 @@ internal fun <T> VisualChoiceCards(
             val targetTint = if (isSelected) MeloraAppearance.brand else MeloraAppearance.textSub
             val targetTextColor = if (isSelected) MeloraAppearance.brand else MeloraAppearance.textMain
 
-            val bg by animateColorAsState(targetBg, animationSpec = tween(180), label = "choiceBg")
-            val tint by animateColorAsState(targetTint, animationSpec = tween(180), label = "choiceTint")
-            val textColor by animateColorAsState(targetTextColor, animationSpec = tween(180), label = "choiceText")
+            val animationSpec = if (MeloraAppearance.isEInk) snap<Color>() else tween(180)
+            val bg by animateColorAsState(targetBg, animationSpec = animationSpec, label = "choiceBg")
+            val tint by animateColorAsState(targetTint, animationSpec = animationSpec, label = "choiceTint")
+            val textColor by animateColorAsState(targetTextColor, animationSpec = animationSpec, label = "choiceText")
 
             Box(
                 modifier = Modifier
@@ -75,7 +78,8 @@ internal fun <T> VisualChoiceCards(
                     .clip(RoundedCornerShape(14.dp))
                     .background(bg)
                     .border(targetBorder, RoundedCornerShape(14.dp))
-                    .clickable(
+                    .selectable(
+                        selected = isSelected,
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         role = Role.RadioButton,
@@ -208,9 +212,4 @@ internal fun CoverStyleVisualSelector(
         onSelect = onSelect,
         modifier = modifier,
     )
-}
-
-@Composable
-internal fun ThemeModeSettingRow(title: String, mode: ThemeMode, onSelect: (ThemeMode) -> Unit) {
-    ThemeModeVisualSelector(selected = mode, onSelect = onSelect)
 }

@@ -1,5 +1,7 @@
 package com.leyu.melora.ui.player
 
+import com.leyu.melora.ui.theme.MeloraAppearance
+
 import com.leyu.melora.ui.common.MeloraAlertDialog
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
@@ -148,6 +150,7 @@ fun QueuePageContent(
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = FullPlayerCardSurface,
+                border = if (MeloraAppearance.isEInk) MeloraAppearance.cardBorder else null,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 AnimatedContent(
@@ -378,6 +381,7 @@ fun QueuePageContent(
                 onClick = { PlaybackController.cycleMode() },
                 shape = RoundedCornerShape(20.dp),
                 color = FullPlayerCardSurface,
+                border = if (MeloraAppearance.isEInk) MeloraAppearance.cardBorder else null,
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),

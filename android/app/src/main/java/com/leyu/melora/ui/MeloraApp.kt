@@ -54,16 +54,10 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Menu
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -712,6 +706,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
 @Composable
 private fun PlaybackMessage(playback: State<PlayerUiState>, modifier: Modifier) {
     val message by remember(playback) { derivedStateOf { playback.value.message } }
+    val eInk = MeloraAppearance.isEInk
     var displayedMessage by remember { mutableStateOf("") }
     androidx.compose.runtime.LaunchedEffect(message) {
         if (message != null) {
@@ -722,8 +717,10 @@ private fun PlaybackMessage(playback: State<PlayerUiState>, modifier: Modifier) 
     }
     AnimatedVisibility(
         visible = !message.isNullOrBlank(),
-        enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 },
-        exit = fadeOut(tween(160)) + slideOutVertically(tween(180)) { it / 2 },
+        enter = if (eInk) androidx.compose.animation.EnterTransition.None
+            else fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 },
+        exit = if (eInk) androidx.compose.animation.ExitTransition.None
+            else fadeOut(tween(160)) + slideOutVertically(tween(180)) { it / 2 },
         modifier = modifier,
     ) {
         val text = message?.takeIf(String::isNotBlank) ?: displayedMessage
@@ -731,41 +728,37 @@ private fun PlaybackMessage(playback: State<PlayerUiState>, modifier: Modifier) 
             val isDark = MeloraAppearance.isDark
             val isError = text.contains("失败") || text.contains("不可用") || text.contains("错误") || text.contains("无法")
             val isSuccess = text.contains("已") || text.contains("成功") || text.contains("完成")
-            val isWarning = text.contains("超时") || text.contains("未获得") || text.contains("限制") || text.contains("失效")
+            val isWarning = text.contains("超时") || text.contains("未获得") ||
+                text.contains("未找到") || text.contains("限制") || text.contains("失效")
 
             val icon = when {
                 isError -> Icons.Rounded.ErrorOutline
-                isSuccess -> Icons.Rounded.CheckCircle
                 isWarning -> Icons.Rounded.WarningAmber
+                isSuccess -> Icons.Rounded.CheckCircle
                 text.contains("下载") -> Icons.Outlined.Download
                 else -> Icons.Outlined.Info
             }
-            val iconTint = if (isDark) {
-                when {
-                    isError -> Color(0xFFF87171) // 柔和珊红
-                    isSuccess -> Color(0xFF34D399) // 翠玉绿
-                    isWarning -> Color(0xFFFBBF24) // 琥珀金
-                    else -> Color(0xFF60A5FA) // 晴空蓝
-                }
-            } else {
-                when {
-                    isError -> Color(0xFFDC2626) // 绯红
-                    isSuccess -> Color(0xFF059669) // 祖母绿
-                    isWarning -> Color(0xFFD97706) // 暖琥珀
-                    else -> Color(0xFF2563EB) // 品牌钴蓝
-                }
+            val iconTint = when {
+                eInk -> Color.Black
+                isError -> if (isDark) Color(0xFFF87171) else Color(0xFFDC2626)
+                isWarning -> if (isDark) Color(0xFFFBBF24) else Color(0xFFD97706)
+                isSuccess -> if (isDark) Color(0xFF34D399) else Color(0xFF059669)
+                else -> if (isDark) Color(0xFF60A5FA) else Color(0xFF2563EB)
             }
 
-            // 浅色模式采用纯净浅色半透明（0xF2FFFFFF）+ 细微浅边；深色模式中性深炭（0xFF18181B）+ 细微亮边；shadowElevation 归零彻底干掉怪光晕
-            val capsuleBg = if (isDark) Color(0xFF18181B) else Color(0xF2FFFFFF)
+            val capsuleBg = when {
+                eInk -> Color.White
+                isDark -> Color(0xFF18181B)
+                else -> Color(0xF2FFFFFF)
+            }
             val capsuleBorder = if (isDark) Color(0x1AFFFFFF) else Color(0x14000000)
-            val textColor = if (isDark) MeloraAppearance.textMain else Color(0xFF111827)
+            val textColor = MeloraAppearance.textMain
 
             Surface(
                 shape = RoundedCornerShape(22.dp),
                 color = capsuleBg,
                 shadowElevation = 0.dp,
-                border = BorderStroke(1.dp, capsuleBorder),
+                border = if (eInk) MeloraAppearance.cardBorder else BorderStroke(1.dp, capsuleBorder),
                 modifier = Modifier.clickable(
                     indication = null,
                     interactionSource = remember { MutableInteractionSource() },

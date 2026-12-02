@@ -3,8 +3,10 @@ package com.leyu.melora.ui.common
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -29,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
@@ -36,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.leyu.melora.ui.theme.MeloraAppearance
 
 // 轻量级"呼吸感"文本 Tab：无底槽、无涟漪
 // 选中 = 钴蓝文字 + 底部微弧指示条；未选中 = 静谧灰。可带小号计数（存活才显示）。
@@ -48,28 +52,32 @@ fun TextTabItem(
     count: Int? = null,
 ) {
     val active = BrandBlue
+    val eInk = MeloraAppearance.isEInk
     val textColor by animateColorAsState(
         targetValue = if (selected) active else TextSub,
-        animationSpec = tween(durationMillis = 200),
+        animationSpec = if (eInk) snap() else tween(durationMillis = 200),
         label = "textTabColor",
     )
     val countColor by animateColorAsState(
         targetValue = if (selected) active.copy(alpha = 0.72f) else TextMuted,
-        animationSpec = tween(durationMillis = 200),
+        animationSpec = if (eInk) snap() else tween(durationMillis = 200),
         label = "textTabCount",
     )
     val indicatorAlpha by animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
-        animationSpec = tween(durationMillis = 200),
+        animationSpec = if (eInk) snap() else tween(durationMillis = 200),
         label = "textTabIndicator",
     )
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
-            .clickable(
+            .selectable(
+                selected = selected,
                 indication = null,
                 interactionSource = remember { MutableInteractionSource() },
-            ) { onClick() }
+                role = Role.Tab,
+                onClick = onClick,
+            )
             .padding(horizontal = 6.dp, vertical = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -111,6 +119,7 @@ fun TextTabs(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .selectableGroup()
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,

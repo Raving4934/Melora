@@ -1,5 +1,12 @@
 package com.leyu.melora.ui.settings
 
+import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -8,8 +15,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,8 +40,6 @@ import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -51,7 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -74,7 +77,6 @@ import com.leyu.melora.playback.formatCacheBytes
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.PlaylistAutoUpdate
-import com.leyu.melora.playback.PlayerCoverStyle
 import com.leyu.melora.playback.QualityBadgeMode
 import com.leyu.melora.playback.StartupLogger
 import com.leyu.melora.startup.StartupPage
@@ -536,6 +538,7 @@ internal fun DesktopLyricsSubPage(onBack: () -> Unit) {
     val selectedColorIndex by MeloraSettings.lyricColorIndex.collectAsStateWithLifecycle()
 
     val themeColors = listOf(Color.White, Color(0xFF38BDF8), Color(0xFF4ADE80), Color(0xFFFBBF24), Color(0xFFFB7185))
+    val colorLabels = stringArrayResource(R.array.lyric_theme_color_labels)
     val toggleDesktopLyrics = rememberDesktopLyricsToggle()
 
     SettingsSubPageScaffold(title = "桌面歌词", onBack = onBack) {
@@ -570,7 +573,10 @@ internal fun DesktopLyricsSubPage(onBack: () -> Unit) {
             SettingsCard {
                 Text("歌词主题色", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = SettingsTextMain)
                 Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Row(
+                    modifier = Modifier.selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
                     themeColors.forEachIndexed { index, color ->
                         val isSelected = selectedColorIndex == index
                         Box(
@@ -578,7 +584,9 @@ internal fun DesktopLyricsSubPage(onBack: () -> Unit) {
                                 .size(34.dp)
                                 .clip(CircleShape)
                                 .background(color)
-                                .clickable {
+                                .border(MeloraAppearance.chipBorder, CircleShape)
+                                .semantics { contentDescription = colorLabels[index] }
+                                .selectable(selected = isSelected, role = Role.RadioButton) {
                                     MeloraSettings.updateLyricColorIndex(index)
                                 },
                             contentAlignment = Alignment.Center,
