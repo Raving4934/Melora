@@ -108,9 +108,6 @@ func (s *Server) chartShowcase(w http.ResponseWriter, r *http.Request) {
 			var detailErr error
 			if s.live != nil {
 				detail, detailErr = s.live.Catalog.Chart(r.Context(), visible[index].ID)
-				if detailErr == nil {
-					detail = s.live.EnrichCollection(detail)
-				}
 			} else {
 				var exists bool
 				detail, exists = s.demo.Chart(visible[index].ID)
@@ -125,6 +122,9 @@ func (s *Server) chartShowcase(w http.ResponseWriter, r *http.Request) {
 			}
 			if len(detail.Tracks) > chartShowcasePreview {
 				detail.Tracks = detail.Tracks[:chartShowcasePreview]
+			}
+			if s.live != nil {
+				detail = s.live.EnrichCollection(detail)
 			}
 			visible[index] = detail
 		}(index)

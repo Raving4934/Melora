@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -32,10 +33,17 @@ func NewLive(sources *lxsource.Manager, client *catalog.WY) *Live {
 func (l *Live) SetAutoSwitch(enabled bool) { l.autoSwitchDisabled.Store(!enabled) }
 func (l *Live) AutoSwitchEnabled() bool    { return !l.autoSwitchDisabled.Load() }
 func (l *Live) Qualities(platform string) []string {
+	return qualitiesForSources(l.orderedSources(), platform)
+}
+
+func (l *Live) orderedSources() []lxsource.Source {
 	if l.Sources == nil {
-		return []string{}
+		return nil
 	}
-	ordered := orderedSources(l.Sources.List(), ResolveOptions{AutoSwitch: l.AutoSwitchEnabled()})
+	return orderedSources(l.Sources.List(), ResolveOptions{AutoSwitch: l.AutoSwitchEnabled()})
+}
+
+func qualitiesForSources(ordered []lxsource.Source, platform string) []string {
 	out := []string{}
 	seen := map[string]bool{}
 	for _, source := range ordered {
@@ -86,20 +94,38 @@ func (l *Live) RequireSourceForTrack(id string, autoSwitch bool) error {
 }
 
 func (l *Live) Enrich(track model.Track) model.Track {
-	track.CoverURL = catalog.NormalizeCoverURL(track.CoverURL)
-	if track.ProviderID == "demo" {
-		track.CanDownload = false
-		track.Qualities = []string{}
-		return track
+	qualities := []string{}
+	if track.ProviderID != "demo" {
+		qualities = l.Qualities(track.ProviderID)
 	}
-	track.Qualities = l.Qualities(track.ProviderID)
-	track.CanDownload = len(track.Qualities) > 0
+	return enrichTrack(track, qualities)
+}
+
+func enrichTrack(track model.Track, qualities []string) model.Track {
+	track.CoverURL = catalog.NormalizeCoverURL(track.CoverURL)
+	track.Qualities = qualities
+	track.CanDownload = len(qualities) > 0
 	return track
 }
+
 func (l *Live) EnrichTracks(tracks []model.Track) []model.Track {
 	out := make([]model.Track, len(tracks))
-	for i, t := range tracks {
-		out[i] = l.Enrich(t)
+	var sources []lxsource.Source
+	qualities := make(map[string][]string)
+	for i, track := range tracks {
+		if track.ProviderID == "demo" {
+			out[i] = enrichTrack(track, []string{})
+			continue
+		}
+		options, ok := qualities[track.ProviderID]
+		if !ok {
+			if len(qualities) == 0 {
+				sources = l.orderedSources()
+			}
+			options = qualitiesForSources(sources, track.ProviderID)
+			qualities[track.ProviderID] = options
+		}
+		out[i] = enrichTrack(track, slices.Clone(options))
 	}
 	return out
 }

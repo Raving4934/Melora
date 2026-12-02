@@ -10,10 +10,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -151,12 +153,19 @@ func (m *Manager) Close() error {
 	}
 	return errors.Join(runnerErr, m.root.Close())
 }
-func validID(id string) bool { return regexp.MustCompile(`^[a-f0-9]{24}$`).MatchString(id) }
+
+var sourceIDPattern = regexp.MustCompile(`^[a-f0-9]{24}$`)
+
+func validID(id string) bool { return sourceIDPattern.MatchString(id) }
 func clone(source Source) Source {
-	data, _ := json.Marshal(source)
-	var out Source
-	_ = json.Unmarshal(data, &out)
-	return out
+	source.AllowHTTPHosts = slices.Clone(source.AllowHTTPHosts)
+	source.Platforms = maps.Clone(source.Platforms)
+	for platform, capability := range source.Platforms {
+		capability.Actions = slices.Clone(capability.Actions)
+		capability.Qualitys = slices.Clone(capability.Qualitys)
+		source.Platforms[platform] = capability
+	}
+	return source
 }
 func (m *Manager) List() State {
 	m.mu.Lock()

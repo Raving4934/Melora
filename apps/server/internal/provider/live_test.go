@@ -265,3 +265,19 @@ func TestLiveV5AutoSwitchCapabilityStateConcurrent(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestEnrichTracksPreservesIndependentCapabilities(t *testing.T) {
+	l, _, _, _ := liveFixture(t, 2, map[string][]string{"// fixture 0": {"128k"}, "// fixture 1": {"320k", "flac"}})
+	track := fixtureTrack()
+	unsupported := track
+	unsupported.ProviderID = "tx"
+	items := l.EnrichTracks([]model.Track{track, unsupported, track})
+	want := []string{"128k", "320k", "flac"}
+	if !items[0].CanDownload || !reflect.DeepEqual(items[0].Qualities, want) || items[1].CanDownload || !reflect.DeepEqual(items[1].Qualities, []string{}) {
+		t.Fatalf("unexpected capabilities: %+v", items)
+	}
+	items[0].Qualities[0] = "modified"
+	if !reflect.DeepEqual(items[2].Qualities, want) || !reflect.DeepEqual(l.Qualities("wy"), want) {
+		t.Fatal("track mutations reached other tracks or the source registry")
+	}
+}
