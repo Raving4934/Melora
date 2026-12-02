@@ -17119,7 +17119,6 @@ SPLcom/leyu/melora/playback/sdk/OnlineRepository;-><init>()V
 SPLcom/leyu/melora/playback/sdk/OnlineRepository;->boardSongs$default(Lcom/leyu/melora/playback/sdk/OnlineRepository;Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;IZLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 SPLcom/leyu/melora/playback/sdk/OnlineRepository;->boardSongs(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;IZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 SPLcom/leyu/melora/playback/sdk/OnlineRepository;->boards(Landroid/content/Context;Ljava/lang/String;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
-SPLcom/leyu/melora/playback/sdk/OnlineRepository;->platformSortId(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
 SPLcom/leyu/melora/playback/sdk/OnlineRepository;->playlists$default(Lcom/leyu/melora/playback/sdk/OnlineRepository;Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;IZLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 SPLcom/leyu/melora/playback/sdk/OnlineRepository;->playlists(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;IZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 Lcom/leyu/melora/playback/sdk/OnlineRepository$boardSongs$1;

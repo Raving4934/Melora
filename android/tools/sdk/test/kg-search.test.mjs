@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { searchWithFixture } from './helpers/shipped-search.mjs'
+import { sdkWithFixture } from './helpers/shipped-sdk.mjs'
+
+const search = { action: 'search', source: 'kg', params: { text: 'fixture', page: 1, limit: 30 } }
 
 const song = (id, fields = {}) => ({
   Audioid: id,
@@ -19,7 +21,7 @@ const song = (id, fields = {}) => ({
   ...fields,
 })
 
-const fallbackSearch = (lists) => searchWithFixture('kg', url => {
+const fallbackSearch = (lists) => sdkWithFixture(search, url => {
   if (url.hostname === 'mobilecdn.kugou.com') return { data: { info: [], total: 0 } }
   assert.equal(url.hostname, 'songsearch.kugou.com')
   return { error_code: 0, data: { lists, total: lists.length } }
@@ -53,7 +55,7 @@ test('Kugou fallback accepts results with absent or empty grouping metadata', as
 })
 
 test('Kugou primary search still returns directly without requesting the fallback', async () => {
-  const { requests, data } = await searchWithFixture('kg', url => {
+  const { requests, data } = await sdkWithFixture(search, url => {
     assert.equal(url.hostname, 'mobilecdn.kugou.com')
     return { data: { total: 1, info: [{
       audio_id: 7, hash: 'primary-hash', songname: 'primary', singername: 'artist',

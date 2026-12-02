@@ -195,7 +195,9 @@ async function dispatch(action, source, params = {}) {
       }
     }
     case 'playlists': {
-      const result = await platform.songList.getList(params.sortId ?? 'hot', params.tagId ?? '', params.page || 1)
+      const requestedSort = params.sortId ?? 'hot'
+      const sortId = platform.songList.sortList.find(item => item.tid === requestedSort || String(item.id) === String(requestedSort))?.id ?? requestedSort
+      const result = await platform.songList.getList(sortId, params.tagId ?? '', params.page || 1)
       return {
         kind: 'playlists',
         source,

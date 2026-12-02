@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { searchWithFixture } from './helpers/shipped-search.mjs'
+import { sdkWithFixture } from './helpers/shipped-sdk.mjs'
+
+const search = { action: 'search', source: 'mg', params: { text: 'fixture', page: 1, limit: 30 } }
 
 const image = 'https://images.example.test/cover.jpg'
 const fixtures = [
@@ -21,7 +23,7 @@ const fixtures = [
 
 for (const [description, fields, expected] of fixtures) {
   test(`Migu search normalizes the selected artwork: ${description}`, async () => {
-    const { requests, data } = await searchWithFixture('mg', url => {
+    const { requests, data } = await sdkWithFixture(search, url => {
       assert.equal(url.hostname, 'jadeite.migu.cn')
       return { code: '000000', songResultData: { totalCount: 1, resultList: [[{
         songId: 'migu-song', copyrightId: 'copyright', name: 'song', album: 'album',

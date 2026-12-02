@@ -107,13 +107,6 @@ object OnlineRepository {
         return TagInfo(hot, groups)
     }
 
-    /** 各平台排序参数不同：kg 最热6/最新7，tx 最热5/最新2，其余沿用 hot/new。 */
-    private fun platformSortId(source: String, sortId: String): String = when (source) {
-        "kg" -> if (sortId == "new") "7" else "6"
-        "tx" -> if (sortId == "new") "2" else "5"
-        else -> sortId
-    }
-
     suspend fun playlists(
         context: Context,
         source: String,
@@ -123,7 +116,7 @@ object OnlineRepository {
         background: Boolean = false,
     ): PlaylistPage {
         val data = MusicSdkEngine.call(context, "playlists", source, JSONObject()
-            .put("sortId", platformSortId(source, sortId)).put("tagId", tagId).put("page", page), background = background)
+            .put("sortId", sortId).put("tagId", tagId).put("page", page), background = background)
         return playlistPage(data)
     }
 
