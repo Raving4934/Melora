@@ -18,6 +18,24 @@ import static org.junit.Assert.*;
 /** 仅合成JS对象，不加载用户脚本/设置，也不访问网络。 */
 @RunWith(AndroidJUnit4.class)
 public class QuickJsLifecycleInstrumentedTest {
+    @Test
+    public void stringsPreserveEmbeddedZeroAndSupplementaryCharacters() {
+        try (QuickJS runtime = QuickJS.createRuntime(); JSContext context = runtime.createContext()) {
+            assertEquals("前" + (char) 0 + "🎵后",
+                    context.executeStringScript("'前' + String.fromCharCode(0) + '🎵后'", "text.js"));
+            String name = "曲" + (char) 0 + "🎵";
+            JSObject object = new JSObject(context);
+            try {
+                object.set(name, name);
+                assertTrue(object.contains(name));
+                assertEquals(name, object.getString(name));
+                assertArrayEquals(new String[]{name}, object.getKeys());
+            } finally { object.close(); }
+            assertEquals(12, context.executeIntegerScript("12.75", "number.js"));
+            assertEquals(42, context.executeIntegerScript("42n", "bigint.js"));
+        }
+    }
+
     @Test(timeout = 5000)
     public void queuedErrorsReachTheCallerWithoutKillingTheWorker() {
         try (QuickJS runtime = QuickJS.createRuntimeWithEventQueue(); JSContext context = runtime.createContext()) {

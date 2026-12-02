@@ -86,6 +86,32 @@ public:
     ScopedUtfChars &operator=(const ScopedUtfChars &) = delete;
     const char *get() const { return chars_; }
 
+    JSValue string(JSContext *ctx) const {
+        if (chars_ == nullptr) return JS_EXCEPTION;
+        if (strstr(chars_, "\xc0\x80") == nullptr) return JS_NewString(ctx, chars_);
+        size_t size = strlen(chars_);
+        auto *copy = static_cast<char *>(js_malloc(ctx, size));
+        if (copy == nullptr) return JS_EXCEPTION;
+        size_t length = 0;
+        for (size_t i = 0; i < size; ++i) {
+            if (static_cast<unsigned char>(chars_[i]) == 0xc0) { copy[length++] = 0; ++i; }
+            else copy[length++] = chars_[i];
+        }
+        JSValue result = JS_NewStringLen(ctx, copy, length);
+        js_free(ctx, copy);
+        return result;
+    }
+
+    JSAtom atom(JSContext *ctx) const {
+        if (chars_ == nullptr) return JS_ATOM_NULL;
+        if (strstr(chars_, "\xc0\x80") == nullptr) return JS_NewAtom(ctx, chars_);
+        JSValue key = string(ctx);
+        if (JS_IsException(key)) return JS_ATOM_NULL;
+        JSAtom result = JS_ValueToAtom(ctx, key);
+        JS_FreeValue(ctx, key);
+        return result;
+    }
+
 private:
     JNIEnv *env_;
     jstring value_;
@@ -200,8 +226,7 @@ JSValue JobjectToJSValue(JNIEnv *env, JSContext *ctx, jobject value) {
         return JS_NewBool(ctx, env->CallBooleanMethod(value, booleanValueMethodID));
     } else if (env->IsInstanceOf(value, stringCls)) {
         ScopedUtfChars text(env, (jstring) value);
-        if (text.get() == nullptr) return JS_EXCEPTION;
-        return JS_NewString(ctx, text.get());
+        return text.string(ctx);
     } else if (env->IsInstanceOf(value, jsValueCls)) {
         return JS_DupValue(ctx, TO_JS_VALUE(env, value));
     }
@@ -235,6 +260,35 @@ int GetObjectType(JSContext *ctx, JSValue result) {
     return TYPE_UNKNOWN;
 }
 
+// QuickJS CESU-8 already encodes surrogate code units separately. JNI also
+// requires U+0000 to be encoded as C0 80, including inside property names.
+static jstring toJavaString(JNIEnv *env, JSContext *ctx, JSValueConst value) {
+    size_t length;
+    const char *text = JS_ToCStringLen2(ctx, &length, value, true);
+    if (text == nullptr) return nullptr;
+    const char *zero = static_cast<const char *>(memchr(text, 0, length));
+    jstring result = nullptr;
+    if (zero == nullptr) {
+        result = env->NewStringUTF(text);
+    } else {
+        size_t zeros = 0;
+        for (size_t i = zero - text; i < length; ++i) zeros += text[i] == 0;
+        auto *encoded = static_cast<char *>(js_malloc(ctx, length + zeros + 1));
+        if (encoded != nullptr) {
+            char *out = encoded;
+            for (size_t i = 0; i < length; ++i) {
+                if (text[i] == 0) { *out++ = (char)0xc0; *out++ = (char)0x80; }
+                else *out++ = text[i];
+            }
+            *out = 0;
+            result = env->NewStringUTF(encoded);
+            js_free(ctx, encoded);
+        }
+    }
+    JS_FreeCString(ctx, text);
+    return result;
+}
+
 jobject To_JObject(JNIEnv *env, jlong context_ptr, int expected_type, JSValue result) {
     auto *ctx = reinterpret_cast<JSContext *>(context_ptr);
     if (JS_IsException(result) || env->ExceptionCheck()) {
@@ -251,9 +305,16 @@ jobject To_JObject(JNIEnv *env, jlong context_ptr, int expected_type, JSValue re
     }
     jobject converted = nullptr;
     switch (expected_type) {
-        case TYPE_INTEGER:
-            converted = env->NewObject(integerCls, integerInitMethodID, JS_VALUE_GET_INT(result));
+        case TYPE_INTEGER: {
+            int32_t number;
+            if (JS_IsBigInt(ctx, result)) {
+                int64_t wide;
+                if (JS_ToBigInt64(ctx, &wide, result) < 0) break;
+                number = static_cast<int32_t>(wide);
+            } else if (JS_ToInt32(ctx, &number, result) < 0) break;
+            converted = env->NewObject(integerCls, integerInitMethodID, number);
             break;
+        }
         case TYPE_DOUBLE: {
             double pres;
             if (JS_ToFloat64(ctx, &pres, result) < 0) break;
@@ -263,14 +324,9 @@ jobject To_JObject(JNIEnv *env, jlong context_ptr, int expected_type, JSValue re
         case TYPE_BOOLEAN:
             converted = env->NewObject(booleanCls, booleanInitMethodID, JS_VALUE_GET_BOOL(result));
             break;
-        case TYPE_STRING: {
-            const char *text = JS_ToCString(ctx, result);
-            if (text != nullptr) {
-                converted = env->NewStringUTF(text);
-                JS_FreeCString(ctx, text);
-            }
+        case TYPE_STRING:
+            converted = toJavaString(env, ctx, result);
             break;
-        }
         case TYPE_JS_ARRAY:
         case TYPE_JS_OBJECT:
         case TYPE_JS_FUNCTION:
@@ -543,7 +599,10 @@ Java_com_quickjs_QuickJSNativeImpl__1get(JNIEnv *env, jclass clazz, jlong contex
     if (key_text.get() == nullptr) return nullptr;
     auto *ctx = reinterpret_cast<JSContext *>(context_ptr);
     JSValue this_obj = TO_JS_VALUE(env, object_handle);
-    JSValue result = JS_GetPropertyStr(ctx, this_obj, key_text.get());
+    JSAtom atom = key_text.atom(ctx);
+    if (atom == JS_ATOM_NULL) return nullptr;
+    JSValue result = JS_GetProperty(ctx, this_obj, atom);
+    JS_FreeAtom(ctx, atom);
     return To_JObject(env, context_ptr, expected_type, result);
 }
 extern "C"
@@ -554,7 +613,10 @@ Java_com_quickjs_QuickJSNativeImpl__1getValue(JNIEnv *env, jclass clazz, jlong c
     if (key_text.get() == nullptr) return nullptr;
     auto *ctx = reinterpret_cast<JSContext *>(context_ptr);
     JSValue this_obj = TO_JS_VALUE(env, object_handle);
-    JSValue result = JS_GetPropertyStr(ctx, this_obj, key_text.get());
+    JSAtom atom = key_text.atom(ctx);
+    if (atom == JS_ATOM_NULL) return nullptr;
+    JSValue result = JS_GetProperty(ctx, this_obj, atom);
+    JS_FreeAtom(ctx, atom);
     return TO_JAVA_OBJECT(env, ctx, result);
 }
 
@@ -591,15 +653,14 @@ Java_com_quickjs_QuickJSNativeImpl__1contains(JNIEnv *env, jclass clazz, jlong c
     JSValue this_obj = TO_JS_VALUE(env, object_handle);
     ScopedUtfChars key_text(env, key);
     if (key_text.get() == nullptr) return JNI_FALSE;
-    JSAtom atom = JS_NewAtom(ctx, key_text.get());
+    JSAtom atom = key_text.atom(ctx);
+    if (atom == JS_ATOM_NULL) return JNI_FALSE;
     int result = JS_HasProperty(ctx, this_obj, atom);
     JS_FreeAtom(ctx, atom);
     return result;
 }
 
-static bool setStringElement(JNIEnv *env, jobjectArray array, jsize index, const char *text) {
-    if (env->ExceptionCheck()) return false;
-    jstring value = env->NewStringUTF(text);
+static bool setStringElement(JNIEnv *env, jobjectArray array, jsize index, jstring value) {
     if (value == nullptr) return false;
     env->SetObjectArrayElement(array, index, value);
     env->DeleteLocalRef(value);
@@ -620,9 +681,7 @@ Java_com_quickjs_QuickJSNativeImpl__1getKeys(JNIEnv *env, jclass clazz, jlong co
     jobjectArray stringArray = env->NewObjectArray(len, stringCls, nullptr);
     for (uint32_t i = 0; stringArray != nullptr && i < len; ++i) {
         JSValue name = JS_AtomToString(ctx, tab[i].atom);
-        const char *text = JS_IsException(name) ? nullptr : JS_ToCStringLen2(ctx, nullptr, name, true);
-        bool stored = text != nullptr && setStringElement(env, stringArray, i, text);
-        JS_FreeCString(ctx, text);
+        bool stored = !JS_IsException(name) && setStringElement(env, stringArray, i, toJavaString(env, ctx, name));
         JS_FreeValue(ctx, name);
         if (!stored) {
             env->DeleteLocalRef(stringArray);
@@ -687,7 +746,10 @@ Java_com_quickjs_QuickJSNativeImpl__1executeFunction(JNIEnv *env, jclass clazz, 
     if (name_text.get() == nullptr) return nullptr;
     auto *ctx = reinterpret_cast<JSContext *>(context_ptr);
     JSValue this_obj = TO_JS_VALUE(env, object_handle);
-    JSValue func_obj = JS_GetPropertyStr(ctx, this_obj, name_text.get());
+    JSAtom atom = name_text.atom(ctx);
+    if (atom == JS_ATOM_NULL) return nullptr;
+    JSValue func_obj = JS_GetProperty(ctx, this_obj, atom);
+    JS_FreeAtom(ctx, atom);
     JSValue value = executeFunction(env, context_ptr, object_handle, func_obj, parameters_handle);
     jobject result = To_JObject(env, context_ptr, expected_type, value);
     return result;
@@ -784,9 +846,12 @@ Java_com_quickjs_QuickJSNativeImpl__1registerJavaMethod(JNIEnv *env, jclass claz
     ScopedUtfChars name_text(env, function_name);
     if (name_text.get() == nullptr) return nullptr;
     auto *ctx = reinterpret_cast<JSContext *>(context_ptr);
+    JSAtom atom = name_text.atom(ctx);
+    if (atom == JS_ATOM_NULL) return nullptr;
     JSValue func = newFunction(context_ptr, void_method, callbackId);
     JSValue this_obj = TO_JS_VALUE(env, object_handle);
-    JS_SetPropertyStr(ctx, this_obj, name_text.get(), JS_DupValue(ctx, func));
+    JS_SetProperty(ctx, this_obj, atom, JS_DupValue(ctx, func));
+    JS_FreeAtom(ctx, atom);
     return TO_JAVA_OBJECT(env, ctx, func);
 }
 
@@ -809,7 +874,10 @@ Java_com_quickjs_QuickJSNativeImpl__1set(JNIEnv *env, jclass clazz, jlong contex
     JSValue this_obj = TO_JS_VALUE(env, object_handle);
     JSValue js_value = JobjectToJSValue(env, ctx, value);
     if (JS_IsException(js_value)) return;
-    JS_SetPropertyStr(ctx, this_obj, key_text.get(), js_value);
+    JSAtom atom = key_text.atom(ctx);
+    if (atom == JS_ATOM_NULL) { JS_FreeValue(ctx, js_value); return; }
+    JS_SetProperty(ctx, this_obj, atom, js_value);
+    JS_FreeAtom(ctx, atom);
 }
 
 extern "C"
@@ -839,9 +907,8 @@ Java_com_quickjs_QuickJSNativeImpl__1Undefined(JNIEnv *env, jclass clazz, jlong 
 
 static bool setExceptionField(JNIEnv *env, JSContext *ctx, jobjectArray array, jsize index,
                               JSValue value, const char *fallback) {
-    const char *text = JS_IsString(value) ? JS_ToCStringLen2(ctx, nullptr, value, true) : nullptr;
-    const bool stored = setStringElement(env, array, index, text != nullptr ? text : fallback);
-    JS_FreeCString(ctx, text);
+    jstring text = JS_IsString(value) ? toJavaString(env, ctx, value) : env->NewStringUTF(fallback);
+    const bool stored = setStringElement(env, array, index, text);
     JS_FreeValue(ctx, value);
     // 清掉读取 name/message/stack 时产生的二次异常，原异常由调用方报告。
     if (JS_HasException(ctx)) JS_FreeValue(ctx, JS_GetException(ctx));
