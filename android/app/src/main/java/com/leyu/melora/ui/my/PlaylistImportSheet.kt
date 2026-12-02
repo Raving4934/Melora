@@ -13,14 +13,12 @@ import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Close
@@ -55,6 +53,7 @@ import com.leyu.melora.playback.sdk.PlaylistImportResult
 import com.leyu.melora.playback.sdk.PlaylistImporter
 import com.leyu.melora.ui.common.BrandBlue
 import com.leyu.melora.ui.common.MeloraBottomSheet
+import com.leyu.melora.ui.common.MeloraSheetForm
 import com.leyu.melora.ui.common.MeloraSheetActionBar
 import com.leyu.melora.ui.common.MeloraSheetHandle
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
@@ -232,22 +231,54 @@ internal fun PlaylistImportSheet(
                 val keyboard = LocalSoftwareKeyboardController.current
                 LaunchedEffect(Unit) { keyboard?.hide() }
                 val duplicateNameCounts = choices.matches.groupingBy { it.name }.eachCount()
-                Column(
-                    Modifier.fillMaxWidth().imePadding().heightIn(max = 440.dp).fillMaxHeight()
+                MeloraSheetForm(
+                    modifier = Modifier.fillMaxWidth().imePadding().heightIn(max = 440.dp).fillMaxHeight()
                         .testTag("playlist-import-sheet").padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
-                ) {
-                    Row(Modifier.fillMaxWidth().padding(bottom = 16.dp).testTag("playlist-import-header"),
-                        verticalAlignment = Alignment.Top) {
-                        Box(Modifier.weight(1f)) {
-                            PlaylistSheetHeader(Icons.Outlined.Link, "导入歌单", "粘贴分享链接，收藏整张歌单")
+                    fillBody = true,
+                    header = {
+                        Row(Modifier.fillMaxWidth().padding(bottom = 16.dp).testTag("playlist-import-header"),
+                            verticalAlignment = Alignment.Top) {
+                            Box(Modifier.weight(1f)) {
+                                PlaylistSheetHeader(Icons.Outlined.Link, "导入歌单", "粘贴分享链接，收藏整张歌单")
+                            }
+                            IconButton(onClick = dismiss, enabled = !saving) {
+                                Icon(Icons.Outlined.Close, "关闭导入歌单", tint = TextSub, modifier = Modifier.size(20.dp))
+                            }
                         }
-                        IconButton(onClick = dismiss, enabled = !saving) {
-                            Icon(Icons.Outlined.Close, "关闭导入歌单", tint = TextSub, modifier = Modifier.size(20.dp))
-                        }
-                    }
+                    },
+                    actions = {
+                        Spacer(Modifier.height(16.dp))
+                        val copyAvailable = duplicate && result != null
+                        val partialImport = result?.let { !it.membershipComplete || it.warning != null } == true
+                        PlaylistSheetActions(
+                            onSecondary = { keyboard?.hide(); if (copyAvailable) save(allowCopy = true) else dismiss() }, onConfirm = {
+                                keyboard?.hide()
+                                if (result == null) read() else if (duplicate) updateExisting() else save()
+                            },
+                            confirmText = when {
+                                saving -> "保存中…"
+                                showProgress -> "读取中…"
+                                duplicate -> if (choices.target == null) "选择要更新的歌单" else "更新已有歌单"
+                                result?.songs?.isEmpty() == true -> "暂无可导入歌曲"
+                                partialImport -> "仅导入已获取的 ${result!!.songs.size} 首"
+                                result != null -> "导入 ${result!!.songs.size} 首"
+                                error != null -> "重试读取"
+                                else -> "读取歌单"
+                            },
+                            confirmEnabled = if (result == null) linkText.isNotBlank() else if (duplicate) choices.target != null
+                                else result!!.songs.isNotEmpty() && name.text.isNotBlank(),
+                            busy = busy, secondaryEnabled = if (copyAvailable) !busy && result!!.songs.isNotEmpty() && name.text.isNotBlank() else !saving,
+                            secondaryText = if (copyAvailable) {
+                                if (result!!.songs.isEmpty()) "无歌曲可另存"
+                                else if (partialImport) "另存已获取的 ${result!!.songs.size} 首" else "另存为副本"
+                            } else "取消",
+                            secondaryTag = if (copyAvailable) "playlist-import-copy" else "playlist-import-cancel",
+                            modifier = Modifier.testTag("playlist-import-actions"),
+                        )
+                    },
+                ) { bodyModifier ->
                     Column(
-                        Modifier.weight(1f).fillMaxWidth()
-                            .verticalScroll(rememberScrollState()).testTag("playlist-import-body"),
+                        bodyModifier.fillMaxWidth().testTag("playlist-import-body"),
                     ) {
                         val expanded = result == null || sourceExpanded
                         Surface(shape = RoundedCornerShape(16.dp), color = MeloraAppearance.card,
@@ -296,7 +327,7 @@ internal fun PlaylistImportSheet(
                                     state = link, enabled = !busy, lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 3),
                                     textStyle = TextStyle(color = TextMain, fontSize = 14.sp, lineHeight = 21.sp),
                                     cursorBrush = SolidColor(BrandBlue),
-                                    modifier = Modifier.fillMaxWidth().height(84.dp).padding(horizontal = 12.dp, vertical = 8.dp).testTag("playlist-import-link"),
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 84.dp).padding(horizontal = 12.dp, vertical = 8.dp).testTag("playlist-import-link"),
                                     decorator = { field ->
                                         Box {
                                             if (linkText.isBlank()) Text("粘贴链接或整段分享文字", color = TextSub, fontSize = 14.sp, lineHeight = 21.sp)
@@ -388,34 +419,6 @@ internal fun PlaylistImportSheet(
                             }
                         }
                     }
-                    Spacer(Modifier.height(16.dp))
-                    val copyAvailable = duplicate && result != null
-                    val partialImport = result?.let { !it.membershipComplete || it.warning != null } == true
-                    PlaylistSheetActions(
-                        onSecondary = { keyboard?.hide(); if (copyAvailable) save(allowCopy = true) else dismiss() }, onConfirm = {
-                            keyboard?.hide()
-                            if (result == null) read() else if (duplicate) updateExisting() else save()
-                        },
-                        confirmText = when {
-                            saving -> "保存中…"
-                            showProgress -> "读取中…"
-                            duplicate -> if (choices.target == null) "选择要更新的歌单" else "更新已有歌单"
-                            result?.songs?.isEmpty() == true -> "暂无可导入歌曲"
-                            partialImport -> "仅导入已获取的 ${result!!.songs.size} 首"
-                            result != null -> "导入 ${result!!.songs.size} 首"
-                            error != null -> "重试读取"
-                            else -> "读取歌单"
-                        },
-                        confirmEnabled = if (result == null) linkText.isNotBlank() else if (duplicate) choices.target != null
-                            else result!!.songs.isNotEmpty() && name.text.isNotBlank(),
-                        busy = busy, secondaryEnabled = if (copyAvailable) !busy && result!!.songs.isNotEmpty() && name.text.isNotBlank() else !saving,
-                        secondaryText = if (copyAvailable) {
-                            if (result!!.songs.isEmpty()) "无歌曲可另存"
-                            else if (partialImport) "另存已获取的 ${result!!.songs.size} 首" else "另存为副本"
-                        } else "取消",
-                        secondaryTag = if (copyAvailable) "playlist-import-copy" else "playlist-import-cancel",
-                        modifier = Modifier.testTag("playlist-import-actions"),
-                    )
                 }
             }
         }

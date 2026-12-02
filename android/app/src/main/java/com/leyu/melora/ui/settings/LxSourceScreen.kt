@@ -1,6 +1,8 @@
 package com.leyu.melora.ui.settings
 
 import com.leyu.melora.ui.common.MeloraBottomSheet
+import com.leyu.melora.ui.common.MeloraWaitingIndicator
+import com.leyu.melora.ui.common.MeloraSheetForm
 import com.leyu.melora.ui.common.MeloraSheetActionBar
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
 import com.leyu.melora.ui.common.rememberSheetDismiss
@@ -23,8 +25,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.unit.Dp
@@ -36,7 +36,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -60,16 +59,10 @@ import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Upload
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -114,6 +107,7 @@ import com.leyu.melora.playback.lx.LxScriptStore
 import com.leyu.melora.playback.sdk.LxScriptPool
 import com.leyu.melora.playback.sdk.SourceResolver
 import com.leyu.melora.ui.theme.MeloraAppearance
+import com.leyu.melora.ui.theme.DarkGlass
 import com.leyu.melora.ui.theme.meloraSwitchColors
 import com.leyu.melora.ui.common.runCatchingCancellable
 import com.leyu.melora.ui.common.sourceAliasDisplay
@@ -177,37 +171,31 @@ fun LxSourceScreen(modifier: Modifier = Modifier) {
         sourceStatuses = sourceStatuses + (scriptId to status)
     }
 
-    fun reloadAllSources(message: String) {
+    fun refreshSources(message: String, changedIds: Set<String>? = null) {
         val operationId = ++sourceOperationId
-        operationInProgress = true
+        val reloadingAll = changedIds == null
+        if (reloadingAll) operationInProgress = true
         scope.launch(Dispatchers.IO) {
-            val result = runCatchingCancellable { LxScriptPool.reload(context) }
-            SourceResolver.clearCache()
-            val refreshed = store.list()
-            withContext(Dispatchers.Main) {
-                if (operationId != sourceOperationId) return@withContext
-                scripts = refreshed
-                operationInProgress = false
-                notify(result.fold(
-                    onSuccess = { "$message，已加载 $it 个音源脚本" },
-                    onFailure = { "$message，但重新加载失败：${it.message ?: "未知错误"}" },
-                ))
+            val result = runCatchingCancellable {
+                val count = try {
+                    if (changedIds == null) LxScriptPool.reload(context) else {
+                        LxScriptPool.refresh(context, changedIds)
+                        null
+                    }
+                } finally {
+                    SourceResolver.clearCache()
+                }
+                store.list() to count
             }
-        }
-    }
-
-    fun refreshChangedSources(changedIds: Set<String>, message: String) {
-        val operationId = ++sourceOperationId
-        scope.launch(Dispatchers.IO) {
-            val result = runCatchingCancellable { LxScriptPool.refresh(context, changedIds) }
-            SourceResolver.clearCache()
-            val refreshed = store.list()
             withContext(Dispatchers.Main) {
                 if (operationId != sourceOperationId) return@withContext
-                scripts = refreshed
+                if (reloadingAll) operationInProgress = false
                 notify(result.fold(
-                    onSuccess = { "$message，后台初始化完成" },
-                    onFailure = { "$message，但后台初始化失败：${it.message ?: "未知错误"}" },
+                    onSuccess = { (refreshed, count) ->
+                        scripts = refreshed
+                        if (count != null) "$message，已加载 $count 个音源脚本" else "$message，后台初始化完成"
+                    },
+                    onFailure = { "$message，但刷新音源失败：${it.localizedMessage ?: "未知错误"}" },
                 ))
             }
         }
@@ -220,7 +208,7 @@ fun LxSourceScreen(modifier: Modifier = Modifier) {
         sourceStatuses = sourceStatuses - imported.map { it.id }.toSet()
         onSuccess()
         val message = "已导入 ${imported.joinToString("、") { it.name }}"
-        refreshChangedSources(imported.mapTo(linkedSetOf()) { it.id }, message)
+        refreshSources(message, imported.mapTo(linkedSetOf()) { it.id })
     }
 
     fun launchSourceImport(
@@ -272,7 +260,7 @@ fun LxSourceScreen(modifier: Modifier = Modifier) {
             }
             withContext(Dispatchers.Main) {
                 if (operationId != sourceOperationId) return@withContext
-                notify(result.getOrDefault(failure))
+                notify(result.getOrElse { error -> error.localizedMessage?.let { "$failure：$it" } ?: failure })
                 operationInProgress = false
             }
         }
@@ -502,7 +490,7 @@ fun LxSourceScreen(modifier: Modifier = Modifier) {
                     tint = Color(0xFF0284C7),
                     enabled = !busy,
                 ) {
-                    reloadAllSources("已重新加载音源脚本并清空解析缓存")
+                    refreshSources("已清空解析缓存")
                 }
             }
         }
@@ -577,7 +565,7 @@ private fun SourceModalSheet(
             ) {
                 SourceIcon(
                     icon = icon, tint = BrandBlue,
-                    background = if (MeloraAppearance.isDark) Color(0xFF222226) else BrandBlue.copy(alpha = 0.12f),
+                    background = if (MeloraAppearance.isDark) DarkGlass.icon else BrandBlue.copy(alpha = 0.12f),
                     size = 44.dp, iconSize = 22.dp, radius = 12.dp,
                 )
                 Spacer(Modifier.width(12.dp))
@@ -700,11 +688,11 @@ private fun OnlineSourceImportSheet(
             },
             modifier = Modifier
                 .fillMaxWidth()
-                .height(46.dp),
+                .heightIn(min = 46.dp),
         ) {
             Row(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
                     .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -752,7 +740,7 @@ private fun OnlineSourceImportSheet(
                             .size(20.dp)
                             .clip(CircleShape)
                             .background(MeloraAppearance.softFill)
-                            .clickable { urlField.clearText() },
+                            .clickable(enabled = !busy && !imported) { urlField.clearText() },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -920,7 +908,7 @@ private fun SourceRow(
                 ) {
                     SourceIcon(
                         icon = Icons.Rounded.Extension, tint = BrandBlue,
-                        background = if (MeloraAppearance.isDark) Color(0xFF222226) else BrandBlue.copy(alpha = 0.12f),
+                        background = if (MeloraAppearance.isDark) DarkGlass.icon else BrandBlue.copy(alpha = 0.12f),
                         size = 44.dp, iconSize = 22.dp, radius = 12.dp,
                     )
                     Spacer(Modifier.width(12.dp))
@@ -995,7 +983,7 @@ private fun SourceRow(
                             SourceGroupActionRow(
                                 icon = Icons.Rounded.Build,
                                 iconTint = BrandBlue,
-                                iconBg = if (dark) Color(0xFF222226) else BrandBlue.copy(alpha = 0.10f),
+                                iconBg = if (dark) DarkGlass.icon else BrandBlue.copy(alpha = 0.10f),
                                 title = "有效性测试",
                                 subtitle = "检查脚本协议，逐平台验证播放链接",
                                 titleColor = TextMain,
@@ -1093,7 +1081,7 @@ private fun LinkedSourceUpdateAction(
     SourceGroupActionRow(
         icon = Icons.Rounded.Refresh,
         iconTint = BrandBlue,
-        iconBg = if (MeloraAppearance.isDark) Color(0xFF222226) else BrandBlue.copy(alpha = 0.10f),
+        iconBg = if (MeloraAppearance.isDark) DarkGlass.icon else BrandBlue.copy(alpha = 0.10f),
         title = if (update == null) "检查更新" else "应用更新",
         subtitle = subtitle,
         titleColor = TextMain,
@@ -1190,99 +1178,108 @@ private fun ValidityTestSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 540.dp)
-                .fillMaxHeight(0.84f)
+        MeloraSheetForm(
+            modifier = Modifier.fillMaxWidth().heightIn(max = 540.dp).fillMaxHeight(0.84f)
                 .padding(bottom = 20.dp),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 2.dp)
-                    .padding(bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "有效性测试",
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = TextMain,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = if (tests.isNotEmpty()) "${script.name} · 试播 ${LxInspector.sampleLabel}" else script.name,
-                        fontSize = 12.sp,
-                        color = TextSub,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (tests.isNotEmpty()) {
-                    val doneCount = tests.count { it.result != null }
-                    val summary = snapshot?.summary()
-                    val summaryLabel = summary?.message?.removePrefix("测试链接 · ").orEmpty()
-                    val pillBg = when {
-                        running -> if (eInk) Color.White else MeloraAppearance.softFill
-                        summary?.result == LinkStatus.VALID -> when {
-                            eInk -> Color.White
-                            dark -> Color(0xFF172D20)
-                            else -> Color(0xFFE7F6EC)
-                        }
-                        summary?.result == LinkStatus.INVALID -> when {
-                            eInk -> Color.White
-                            dark -> Color(0xFF311A1D)
-                            else -> Color(0xFFFDECEC)
-                        }
-                        else -> if (eInk) Color.White else MeloraAppearance.softFill
+            fillBody = true,
+            header = {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 2.dp)
+                        .padding(bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "有效性测试",
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextMain,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = if (tests.isNotEmpty()) "${script.name} · 试播 ${LxInspector.sampleLabel}" else script.name,
+                            fontSize = 12.sp,
+                            color = TextSub,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                    val pillBorder = if (eInk) MeloraAppearance.chipBorder else null
-                    Spacer(Modifier.width(10.dp))
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = pillBg,
-                        border = pillBorder,
-                    ) {
-                        Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
-                            if (running) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(11.dp),
-                                        strokeWidth = 1.5.dp,
-                                        color = if (eInk) TextMain else BrandBlue,
-                                    )
-                                    Spacer(Modifier.width(6.dp))
+                    if (tests.isNotEmpty()) {
+                        val doneCount = tests.count { it.result != null }
+                        val summary = snapshot?.summary()
+                        val summaryLabel = summary?.message?.removePrefix("测试链接 · ").orEmpty()
+                        val pillBg = when {
+                            running -> if (eInk) Color.White else MeloraAppearance.softFill
+                            summary?.result == LinkStatus.VALID -> when {
+                                eInk -> Color.White
+                                dark -> Color(0xFF172D20)
+                                else -> Color(0xFFE7F6EC)
+                            }
+                            summary?.result == LinkStatus.INVALID -> when {
+                                eInk -> Color.White
+                                dark -> Color(0xFF311A1D)
+                                else -> Color(0xFFFDECEC)
+                            }
+                            else -> if (eInk) Color.White else MeloraAppearance.softFill
+                        }
+                        val pillBorder = if (eInk) MeloraAppearance.chipBorder else null
+                        Spacer(Modifier.width(10.dp))
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = pillBg,
+                            border = pillBorder,
+                        ) {
+                            Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
+                                if (running) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        MeloraWaitingIndicator(
+                                            modifier = Modifier.size(11.dp),
+                                            strokeWidth = 1.5.dp,
+                                            color = if (eInk) TextMain else BrandBlue,
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = "已测 $doneCount/${tests.size}",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = TextSub,
+                                            style = TextStyle(fontFeatureSettings = "tnum"),
+                                        )
+                                    }
+                                } else if (summary != null) {
                                     Text(
-                                        text = "已测 $doneCount/${tests.size}",
+                                        text = summaryLabel,
                                         fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = TextSub,
-                                        style = TextStyle(fontFeatureSettings = "tnum"),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = summary.result.textColor,
                                     )
                                 }
-                            } else if (summary != null) {
-                                Text(
-                                    text = summaryLabel,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = summary.result.textColor,
-                                )
                             }
                         }
                     }
                 }
-            }
-
+            },
+            actions = {
+                Spacer(Modifier.height(14.dp))
+                MeloraSheetActionBar(
+                    secondaryText = "重新测试",
+                    onSecondary = {
+                        report = snapshot?.copy(platforms = tests.map { it.copy(result = null, elapsedMs = null) })
+                        attempt++
+                    },
+                    secondaryEnabled = !running,
+                    primaryText = "关闭",
+                    onPrimary = { closeSheet(onDismiss) },
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            },
+        ) { bodyModifier ->
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .padding(horizontal = 16.dp)
-                    .verticalScroll(rememberScrollState()),
+                modifier = bodyModifier.fillMaxWidth().padding(horizontal = 16.dp),
             ) {
                 ValidityProtocolBanner(snapshot, protocolChecked, failure)
                 if (tests.isNotEmpty()) {
@@ -1308,19 +1305,6 @@ private fun ValidityTestSheet(
                     }
                 }
             }
-
-            Spacer(Modifier.height(14.dp))
-            MeloraSheetActionBar(
-                secondaryText = "重新测试",
-                onSecondary = {
-                    report = snapshot?.copy(platforms = tests.map { it.copy(result = null, elapsedMs = null) })
-                    attempt++
-                },
-                secondaryEnabled = !running,
-                primaryText = "关闭",
-                onPrimary = { closeSheet(onDismiss) },
-                modifier = Modifier.padding(horizontal = 16.dp),
-            )
         }
     }
 }
@@ -1390,7 +1374,7 @@ private fun ValidityProtocolBanner(snapshot: LxInspector.ValidityTest?, protocol
                             tint = protocolStatus.textColor,
                             modifier = Modifier.size(15.dp),
                         )
-                        else -> CircularProgressIndicator(
+                        else -> MeloraWaitingIndicator(
                             modifier = Modifier.size(13.dp),
                             strokeWidth = 1.6.dp,
                             color = if (eInk) TextMain else BrandBlue,
@@ -1503,7 +1487,7 @@ private fun PlaybackTestRow(test: LxInspector.PlatformTest, running: Boolean, ac
                             },
                         ),
                 )
-                active -> CircularProgressIndicator(
+                active -> MeloraWaitingIndicator(
                     modifier = Modifier.size(14.dp),
                     strokeWidth = 1.6.dp,
                     color = if (eInk) TextMain else BrandBlue,
@@ -1615,7 +1599,7 @@ private fun SourceStatusSummary(
                     contentAlignment = Alignment.Center,
                 ) {
                     when {
-                        busy -> CircularProgressIndicator(
+                        busy -> MeloraWaitingIndicator(
                             modifier = Modifier.size(14.dp),
                             strokeWidth = 1.8.dp,
                             color = statusColor,
@@ -1763,7 +1747,7 @@ private fun SourceSheetAction(
     onClick: () -> Unit,
 ) {
     val dark = MeloraAppearance.isDark
-    val resolvedIconBg = if (dark) Color(0xFF222226) else iconBg
+    val resolvedIconBg = if (dark) DarkGlass.icon else iconBg
     val resolvedIconTint = if (dark) MeloraAppearance.textMain.copy(alpha = 0.86f) else iconTint
     Surface(
         shape = RoundedCornerShape(14.dp),

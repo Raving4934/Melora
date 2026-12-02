@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,7 +31,6 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.MusicNote
-import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
@@ -45,7 +43,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -957,167 +954,163 @@ fun AddToPlaylistSheet(
         lightFrostTint = if (!palette.isDark) LightSheetFrost.tint else Color.Unspecified,
         dragHandle = { MeloraSheetHandle(topPadding = 8.dp, bottomPadding = 4.dp) },
     ) {
-        Column(
-            modifier = Modifier
-                .padding(bottom = 24.dp)
-                .imePadding(),
-        ) {
-            Text(
-                "添加到歌单",
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Medium,
-                color = palette.textMain,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
-            )
-
-            // 精致新建栏：浅色圆角胶囊底 + 嵌入式 BasicTextField + 创建按钮
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = palette.softFill,
-                border = palette.chipBorder,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 6.dp)
-                    .height(44.dp),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(start = 14.dp, end = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val hintColor = if (canAdd) palette.textSub else palette.textMuted
-                    Icon(
-                        Icons.Outlined.AddCircleOutline,
-                        contentDescription = null,
-                        tint = hintColor,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    BasicTextField(
-                        state = newName,
-                        enabled = canAdd,
-                        lineLimits = TextFieldLineLimits.SingleLine,
-                        textStyle = TextStyle(
-                            fontSize = 14.sp,
-                            color = palette.textMain,
-                            fontWeight = FontWeight.Medium,
-                            lineHeight = 18.sp,
-                        ),
-                        cursorBrush = SolidColor(palette.brand),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        onKeyboardAction = { addSongs(null) },
-                        modifier = Modifier.weight(1f),
-                        decorator = { innerTextField ->
-                            Box(
-                                modifier = Modifier.fillMaxWidth(),
-                                contentAlignment = Alignment.CenterStart,
-                            ) {
-                                if (newName.text.isEmpty()) {
-                                    Text(
-                                        "新建歌单名称…",
-                                        fontSize = 13.sp,
-                                        color = hintColor,
-                                    )
-                                }
-                                innerTextField()
-                            }
-                        },
-                    )
-                    if (newName.text.isNotBlank()) {
-                        Surface(
-                            onClick = { addSongs(null) },
-                            enabled = canAdd,
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.primary,
-                        ) {
-                            Text(
-                                "创建并添加",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (playlists.isNotEmpty()) {
+        MeloraSheetList(
+            modifier = Modifier.fillMaxWidth().imePadding().heightIn(max = 470.dp).padding(bottom = 24.dp),
+            contentPadding = PaddingValues(vertical = 4.dp),
+            // 输入框始终属于同一个懒加载项，打开键盘时保留输入焦点。
+            pinControls = false,
+            header = {
                 Text(
-                    text = "我的歌单 (${playlists.size})",
-                    fontSize = 12.sp,
+                    "添加到歌单",
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.Medium,
-                    color = palette.textSub,
-                    modifier = Modifier.padding(start = 20.dp, top = 10.dp, bottom = 4.dp),
+                    color = palette.textMain,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
                 )
-                LazyColumn(
+
+                // 精致新建栏：浅色圆角胶囊底 + 嵌入式 BasicTextField + 创建按钮
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = palette.softFill,
+                    border = palette.chipBorder,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 340.dp),
-                    contentPadding = PaddingValues(vertical = 4.dp),
+                        .padding(horizontal = 20.dp, vertical = 6.dp)
+                        .heightIn(min = 44.dp),
                 ) {
-                    items(playlists, key = { it.id }) { playlist ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(enabled = canAdd) {
-                                    addSongs(playlist)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val hintColor = if (canAdd) palette.textSub else palette.textMuted
+                        Icon(
+                            Icons.Outlined.AddCircleOutline,
+                            contentDescription = null,
+                            tint = hintColor,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        BasicTextField(
+                            state = newName,
+                            enabled = canAdd,
+                            lineLimits = TextFieldLineLimits.SingleLine,
+                            textStyle = TextStyle(
+                                fontSize = 14.sp,
+                                color = palette.textMain,
+                                fontWeight = FontWeight.Medium,
+                                lineHeight = 18.sp,
+                            ),
+                            cursorBrush = SolidColor(palette.brand),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            onKeyboardAction = { addSongs(null) },
+                            modifier = Modifier.weight(1f),
+                            decorator = { innerTextField ->
+                                Box(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentAlignment = Alignment.CenterStart,
+                                ) {
+                                    if (newName.text.isEmpty()) {
+                                        Text(
+                                            "新建歌单名称…",
+                                            fontSize = 13.sp,
+                                            color = hintColor,
+                                        )
+                                    }
+                                    innerTextField()
                                 }
-                                .padding(horizontal = 20.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            val cover = playlist.songs.firstOrNull()?.img
-                            Box(
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(palette.tintBlue),
-                                contentAlignment = Alignment.Center,
+                            },
+                        )
+                        if (newName.text.isNotBlank()) {
+                            Surface(
+                                onClick = { addSongs(null) },
+                                enabled = canAdd,
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.primary,
                             ) {
-                                if (!cover.isNullOrBlank()) {
-                                    SongArtwork(
-                                        cover,
-                                        Modifier.fillMaxSize(),
-                                        cornerRadius = 10,
-                                    )
-                                } else {
-                                    Icon(
-                                        Icons.AutoMirrored.Rounded.QueueMusic,
-                                        contentDescription = null,
-                                        tint = palette.brand,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = playlist.name,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = palette.textMain,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = "${playlist.songs.size} 首歌曲",
-                                    fontSize = 11.sp,
-                                    color = palette.textSub,
-                                    modifier = Modifier.padding(top = 2.dp),
+                                    "创建并添加",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                 )
                             }
-                            Icon(
-                                Icons.Outlined.Add,
-                                contentDescription = "添加到歌单",
-                                tint = palette.textMuted,
-                                modifier = Modifier.size(18.dp),
-                            )
                         }
                     }
                 }
-            } else {
-                Spacer(Modifier.height(16.dp))
-                EmptyState("还没有歌单，在上方输入名称创建吧")
+
+                if (playlists.isNotEmpty()) {
+                    Text(
+                        text = "我的歌单 (${playlists.size})",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textSub,
+                        modifier = Modifier.padding(start = 20.dp, top = 10.dp, bottom = 4.dp),
+                    )
+                }
+            },
+        ) {
+            items(playlists, key = { it.id }) { playlist ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = canAdd) {
+                            addSongs(playlist)
+                        }
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val cover = playlist.songs.firstOrNull()?.img
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.tintBlue),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (!cover.isNullOrBlank()) {
+                            SongArtwork(
+                                cover,
+                                Modifier.fillMaxSize(),
+                                cornerRadius = 10,
+                            )
+                        } else {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.QueueMusic,
+                                contentDescription = null,
+                                tint = palette.brand,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = playlist.name,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.textMain,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${playlist.songs.size} 首歌曲",
+                            fontSize = 11.sp,
+                            color = palette.textSub,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                    Icon(
+                        Icons.Outlined.Add,
+                        contentDescription = "添加到歌单",
+                        tint = palette.textMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            if (playlists.isEmpty()) {
+                item("empty") { EmptyState("还没有歌单，在上方输入名称创建吧") }
             }
         }
     }

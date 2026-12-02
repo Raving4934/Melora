@@ -192,6 +192,7 @@ internal fun BackupDestinationSheet(
         Column(
             modifier = Modifier.fillMaxWidth()
                 .then(if (MeloraAppearance.isEInk) Modifier else Modifier.animateContentSize(tween(180)))
+                .verticalScroll(rememberScrollState())
                 .padding(start = 20.dp, end = 20.dp, bottom = 28.dp)
                 .semantics { paneTitle = title },
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -237,7 +238,7 @@ private fun DestinationOptions(
     onChoose: (BackupDestination) -> Unit,
 ) {
     Column(
-        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+        modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -318,7 +319,7 @@ private fun NetworkRestoreNotice(
     onClose: () -> Unit,
 ) {
     Column(
-        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+        modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {

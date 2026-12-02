@@ -1,6 +1,7 @@
 package com.leyu.melora.ui.settings
 
 import com.leyu.melora.ui.common.MeloraBottomSheet
+import com.leyu.melora.ui.common.MeloraWaitingIndicator
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
 import com.leyu.melora.ui.common.rememberSheetDismiss
 import com.leyu.melora.ui.common.runCatchingCancellable
@@ -13,7 +14,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,11 +35,9 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Update
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -55,7 +52,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import android.content.ClipData
@@ -220,7 +216,7 @@ internal fun ApkUpdatePanel(
             contentAlignment = Alignment.Center,
         ) {
             if (phase == ApkUpdatePhase.Checking) {
-                CircularProgressIndicator(modifier = Modifier.size(32.dp), color = SettingsBrandBlue, strokeWidth = 3.dp)
+                MeloraWaitingIndicator(modifier = Modifier.size(32.dp), color = SettingsBrandBlue, strokeWidth = 3.dp)
             } else {
                 Icon(
                     when {
@@ -252,7 +248,7 @@ internal fun ApkUpdatePanel(
                 )
             }
         }
-        Column(modifier = Modifier.fillMaxWidth().height(76.dp), verticalArrangement = Arrangement.Center) {
+        Column(modifier = Modifier.fillMaxWidth().heightIn(min = 76.dp), verticalArrangement = Arrangement.Center) {
             val status = state.message ?: when (phase) {
                 ApkUpdatePhase.Downloading -> (transferTotal?.let {
                     "${formatCacheBytes(state.bytes)} / ${formatCacheBytes(it)}"
@@ -278,11 +274,11 @@ internal fun ApkUpdatePanel(
             enabled = action != null,
             shape = RoundedCornerShape(14.dp),
             colors = ButtonDefaults.buttonColors(containerColor = SettingsBrandBlue),
-            modifier = Modifier.fillMaxWidth().height(46.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
         ) {
             Text(actionLabel, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
         }
-        Box(Modifier.fillMaxWidth().height(44.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxWidth().heightIn(min = 44.dp), contentAlignment = Alignment.Center) {
             when {
                 transferring -> TextButton(onClick = onCancel) { Text("取消", color = SettingsTextSub) }
                 phase == ApkUpdatePhase.Latest -> TextButton(onClick = onReleases) { Text("查看 GitHub Releases 仓库页面", color = SettingsTextSub, fontSize = 12.sp) }
@@ -349,7 +345,7 @@ private fun OpenSourceLicensesContent() {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(520.dp)
+            .heightIn(max = 520.dp)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -532,6 +528,8 @@ private fun CrashLogContent() {
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(max = 520.dp)
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 16.dp),
     ) {
         val currentLog = logText
@@ -543,7 +541,7 @@ private fun CrashLogContent() {
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                CircularProgressIndicator(
+                MeloraWaitingIndicator(
                     modifier = Modifier.size(28.dp),
                     color = SettingsBrandBlue,
                     strokeWidth = 2.5.dp,
@@ -599,7 +597,7 @@ private fun CrashLogContent() {
                         }
                     },
                     shape = CircleShape,
-                    modifier = Modifier.weight(1f).height(44.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp),
                 ) {
                     Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(6.dp))
@@ -614,7 +612,7 @@ private fun CrashLogContent() {
                     },
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(containerColor = SettingsBrandBlue),
-                    modifier = Modifier.weight(1f).height(44.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp),
                 ) {
                     Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(6.dp))
@@ -663,7 +661,7 @@ private fun CrashLogContent() {
                         }
                     },
                     shape = CircleShape,
-                    modifier = Modifier.fillMaxWidth().height(44.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
                 ) {
                     Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
@@ -718,7 +716,7 @@ private fun FaqContent() {
             },
             shape = RoundedCornerShape(14.dp),
             colors = ButtonDefaults.buttonColors(containerColor = SettingsBrandBlue),
-            modifier = Modifier.fillMaxWidth().height(46.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
         ) {
             Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))

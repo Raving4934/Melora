@@ -6,25 +6,32 @@ import androidx.core.graphics.ColorUtils
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.isDialog
@@ -34,10 +41,15 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.sp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.R
@@ -56,6 +68,64 @@ private typealias SheetDismissRequest = (() -> Unit) -> Unit
 @RunWith(AndroidJUnit4::class)
 class MeloraBottomSheetTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test
+    fun shortLargeTextFormInRealDialogCanReachOptionsAndActions() {
+        var confirms = 0
+        compose.setContent {
+            MeloraTheme {
+                val density = LocalDensity.current
+                CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 1.8f)) {
+                    MeloraBottomSheet(onDismissRequest = {}, sheetState = rememberMeloraBottomSheetState(true)) {
+                        MeloraSheetForm(
+                            modifier = Modifier.width(300.dp).height(220.dp).testTag(SHEET_CONTENT_TAG),
+                            header = { Text("表单标题", fontSize = 20.sp) },
+                            actions = { TextButton(onClick = { confirms++ }) { Text("确认保存") } },
+                        ) { body ->
+                            Column(body) {
+                                repeat(8) { Text("选项 ${it + 1}", fontSize = 20.sp) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        compose.awaitStable(SHEET_CONTENT_TAG)
+        compose.onNode(isDialog()).assertExists()
+        compose.onNodeWithText("选项 8").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("确认保存").performScrollTo().assertIsDisplayed().performClick()
+        assertEquals(1, confirms)
+    }
+
+    @Test
+    fun shortLargeTextLazyListKeepsDeferredRowsAndActionsReachable() {
+        var confirms = 0
+        compose.setContent {
+            MeloraTheme {
+                val density = LocalDensity.current
+                CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 1.8f)) {
+                    MeloraBottomSheet(onDismissRequest = {}, sheetState = rememberMeloraBottomSheetState(true)) {
+                        MeloraSheetList(
+                            modifier = Modifier.width(300.dp).height(220.dp),
+                            listModifier = Modifier.testTag(SHEET_CONTENT_TAG),
+                            header = { Text("列表标题", fontSize = 20.sp) },
+                            actions = { TextButton(onClick = { confirms++ }) { Text("应用选择") } },
+                        ) {
+                            items(12) { index -> Text("记录 ${index + 1}", fontSize = 20.sp) }
+                        }
+                    }
+                }
+            }
+        }
+        compose.awaitStable(SHEET_CONTENT_TAG)
+        compose.onNode(isDialog()).assertExists()
+        val list = compose.onNodeWithTag(SHEET_CONTENT_TAG)
+        list.performScrollToNode(hasText("记录 12"))
+        compose.onNodeWithText("记录 12").assertIsDisplayed()
+        list.performScrollToNode(hasText("应用选择"))
+        compose.onNodeWithText("应用选择").assertIsDisplayed().performClick()
+        assertEquals(1, confirms)
+    }
 
     @Test
     fun explicitDismissCallsBackOnceOnlyAfterSheetIsHidden() {

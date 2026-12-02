@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicSecureTextField
 import androidx.compose.foundation.text.BasicTextField
@@ -20,7 +19,6 @@ import androidx.compose.foundation.text.input.TextFieldDecorator
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudQueue
@@ -31,13 +29,11 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SheetValue
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
@@ -49,7 +45,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -74,6 +69,7 @@ import com.leyu.melora.playback.WebDavBackup
 import com.leyu.melora.playback.WebDavConfig
 import com.leyu.melora.playback.WebDavSync
 import com.leyu.melora.ui.common.MeloraBottomSheet
+import com.leyu.melora.ui.common.MeloraSheetForm
 import com.leyu.melora.ui.common.MeloraSheetActionBar
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
 import com.leyu.melora.ui.common.rememberSheetDismiss
@@ -191,29 +187,52 @@ private fun WebDavConnectionEditor(
         val focusManager = LocalFocusManager.current
         val keyboard = LocalSoftwareKeyboardController.current
         val busy = action != null
-        Column(
-            modifier = Modifier.fillMaxWidth()
-                .imePadding()
-                .heightIn(max = 600.dp)
+        MeloraSheetForm(
+            modifier = Modifier.fillMaxWidth().imePadding().heightIn(max = 600.dp)
                 .padding(start = 20.dp, end = 20.dp, bottom = 16.dp)
                 .semantics { paneTitle = "WebDAV 配置" },
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                WebDavIcon()
-                Text(
-                    "WebDAV 配置",
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = SettingsTextMain,
-                    modifier = Modifier.weight(1f),
+            header = {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    WebDavIcon()
+                    Text(
+                        "WebDAV 配置",
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SettingsTextMain,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            },
+            actions = {
+                WebDavFeedback(draftFeedback, action)
+                val canSubmit = !busy && draft.server.isNotBlank()
+                MeloraSheetActionBar(
+                    secondaryText = "测试配置",
+                    onSecondary = {
+                        focusManager.clearFocus()
+                        keyboard?.hide()
+                        runAction(ConnectionAction.Test)
+                    },
+                    secondaryEnabled = canSubmit,
+                    secondaryWorking = action == ConnectionAction.Test,
+                    primaryText = "保存配置",
+                    onPrimary = {
+                        focusManager.clearFocus()
+                        keyboard?.hide()
+                        runAction(ConnectionAction.Save)
+                    },
+                    primaryEnabled = canSubmit && draft != config,
+                    primaryWorking = action == ConnectionAction.Save,
+                    minHeight = 48.dp,
                 )
-            }
+            },
+        ) { bodyModifier ->
             Column(
-                modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                modifier = bodyModifier,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 SettingsCard(contentPadding = PaddingValues(0.dp)) {
@@ -265,27 +284,6 @@ private fun WebDavConnectionEditor(
                     )
                 }
             }
-            WebDavFeedback(draftFeedback, action)
-            val canSubmit = !busy && draft.server.isNotBlank()
-            MeloraSheetActionBar(
-                secondaryText = "测试配置",
-                onSecondary = {
-                    focusManager.clearFocus()
-                    keyboard?.hide()
-                    runAction(ConnectionAction.Test)
-                },
-                secondaryEnabled = canSubmit,
-                secondaryWorking = action == ConnectionAction.Test,
-                primaryText = "保存配置",
-                onPrimary = {
-                    focusManager.clearFocus()
-                    keyboard?.hide()
-                    runAction(ConnectionAction.Save)
-                },
-                primaryEnabled = canSubmit && draft != config,
-                primaryWorking = action == ConnectionAction.Save,
-                minHeight = 48.dp,
-            )
         }
     }
 }

@@ -1,5 +1,10 @@
 package com.leyu.melora.ui.common
 
+import androidx.compose.animation.core.snap
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -81,7 +86,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.leyu.melora.playback.sdk.BOOK_CATALOG_PAGE_SIZE
 import com.leyu.melora.playback.sdk.KwBookApi
-import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.ui.theme.MeloraAppearance
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -354,7 +358,7 @@ internal fun BookChapterPicker(
     }
 
     MeloraBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = MeloraAppearance.sheetCard) {
-        BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 16.dp)) {
+        BoxWithConstraints(Modifier.fillMaxWidth().imePadding().padding(start = 20.dp, end = 20.dp, bottom = 16.dp)) {
             val density = LocalDensity.current
             val textMeasurer = rememberTextMeasurer()
             val itemSpacing = 8.dp
@@ -374,9 +378,13 @@ internal fun BookChapterPicker(
             val gridState = key(columnCount, pageCount, currentPage, descending) {
                 rememberLazyGridState(initialFirstVisibleItemIndex = firstRow * columnCount)
             }
-            val bodyHeight by animateDpAsState(if (searchByTitle) 260.dp else gridHeight,
-                tween(220), label = "chapterPickerContentHeight")
-            Column(Modifier.fillMaxWidth().padding(bottom = 16.dp).testTag("book-chapter-picker")) {
+            val bodyHeight by animateDpAsState(
+                if (searchByTitle) 260.dp else gridHeight,
+                if (MeloraAppearance.isEInk) snap() else tween(220),
+                label = "chapterPickerContentHeight",
+            )
+            val scroll = if (density.sheetControlsFit(maxHeight)) Modifier else Modifier.verticalScroll(rememberScrollState())
+            Column(Modifier.fillMaxWidth().then(scroll).padding(bottom = 16.dp).testTag("book-chapter-picker")) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("选集", Modifier.semantics { heading() }, fontSize = 21.sp, lineHeight = 28.sp,
                         fontWeight = FontWeight.SemiBold, color = TextMain)
@@ -410,8 +418,8 @@ internal fun BookChapterPicker(
                 )
                 Spacer(Modifier.height(6.dp))
                 val statusHeight = maxOf(44.dp, with(density) { 18.sp.toDp() } + 12.dp)
-                Box(Modifier.fillMaxWidth().height(statusHeight)) {
-                    Row(Modifier.fillMaxWidth().fillMaxHeight(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.fillMaxWidth().heightIn(min = statusHeight)) {
+                    Row(Modifier.fillMaxWidth().heightIn(min = statusHeight), verticalAlignment = Alignment.CenterVertically) {
                         val status = when {
                             !searchByTitle -> "目录分段"
                             error != null -> error!!
@@ -552,7 +560,7 @@ private fun BookChapterSearchBar(
                 contentColor = if (actionEnabled) BrandBlue else TextMuted,
                 shape = CircleShape,
                 border = if (actionEnabled) BorderStroke(1.dp, BrandBlue.copy(alpha = .16f)) else MeloraAppearance.cardBorder,
-                modifier = modifier.width(actionWidth).height(controlHeight).testTag("book-chapter-query-action")
+                modifier = modifier.width(actionWidth).heightIn(min = controlHeight).testTag("book-chapter-query-action")
                     .semantics { contentDescription = if (searchByTitle) "搜索章节名" else actionLabel },
             ) {
                 Row(

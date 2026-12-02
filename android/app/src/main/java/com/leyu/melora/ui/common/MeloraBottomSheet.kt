@@ -6,12 +6,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.rememberScrollableState
 import androidx.compose.foundation.gestures.scrollable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -21,11 +24,18 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.HourglassEmpty
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -66,6 +76,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -155,6 +167,61 @@ internal fun rememberSheetDismiss(sheetState: SheetState): (() -> Unit) -> Unit 
 
 private val LocalGlassHandleColor = compositionLocalOf { Color.Unspecified }
 
+internal fun Density.sheetControlsFit(height: Dp): Boolean =
+    height >= 112.dp + 24.sp.toDp() * 8
+
+/** 短窗或大字号时，标题、正文和操作栏一起滚动。 */
+@Composable
+internal fun MeloraSheetForm(
+    modifier: Modifier = Modifier,
+    fillBody: Boolean = false,
+    header: @Composable () -> Unit,
+    actions: @Composable () -> Unit,
+    body: @Composable (Modifier) -> Unit,
+) {
+    BoxWithConstraints(modifier) {
+        val pinControls = with(LocalDensity.current) { sheetControlsFit(maxHeight) }
+        val scroll = rememberScrollState()
+        Column(Modifier.fillMaxWidth().then(if (pinControls) Modifier else Modifier.verticalScroll(scroll))) {
+            header()
+            body(if (pinControls) Modifier.weight(1f, fill = fillBody).verticalScroll(scroll) else Modifier)
+            actions()
+        }
+    }
+}
+
+/** 大列表继续懒加载，空间不够时把固定控件放回同一个列表。 */
+@Composable
+internal fun MeloraSheetList(
+    modifier: Modifier = Modifier,
+    listModifier: Modifier = Modifier,
+    state: LazyListState = rememberLazyListState(),
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+    verticalArrangement: Arrangement.Vertical = Arrangement.Top,
+    pinControls: Boolean = true,
+    header: @Composable () -> Unit,
+    actions: (@Composable () -> Unit)? = null,
+    entries: LazyListScope.() -> Unit,
+) {
+    BoxWithConstraints(modifier) {
+        val controlsPinned = pinControls && with(LocalDensity.current) { sheetControlsFit(maxHeight) }
+        Column(Modifier.fillMaxWidth()) {
+            if (controlsPinned) header()
+            LazyColumn(
+                modifier = listModifier.fillMaxWidth().weight(1f, fill = false),
+                state = state,
+                contentPadding = contentPadding,
+                verticalArrangement = verticalArrangement,
+            ) {
+                if (!controlsPinned) item("sheet-header") { Column { header() } }
+                entries()
+                if (!controlsPinned && actions != null) item("sheet-actions") { Column { actions() } }
+            }
+            if (controlsPinned) actions?.invoke()
+        }
+    }
+}
+
 @Composable
 internal fun MeloraSheetHandle(
     color: Color = currentMeloraSheetPalette().textSub.copy(alpha = 0.25f),
@@ -173,6 +240,20 @@ internal fun MeloraSheetHandle(
             Modifier.size(width, 4.dp)
                 .background(if (glassColor.isSpecified) glassColor else color, RoundedCornerShape(2.dp)),
         )
+    }
+}
+
+@Composable
+internal fun MeloraWaitingIndicator(modifier: Modifier, color: Color, strokeWidth: Dp) {
+    if (MeloraAppearance.isEInk) {
+        Icon(
+            Icons.Outlined.HourglassEmpty,
+            contentDescription = null,
+            tint = color,
+            modifier = modifier.semantics { progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate },
+        )
+    } else {
+        CircularProgressIndicator(modifier = modifier, color = color, strokeWidth = strokeWidth)
     }
 }
 
@@ -423,7 +504,7 @@ internal fun MeloraSheetButton(
                 overflow = TextOverflow.Ellipsis,
             )
             if (working) {
-                CircularProgressIndicator(
+                MeloraWaitingIndicator(
                     color = content,
                     modifier = Modifier.size(18.dp),
                     strokeWidth = 2.dp,

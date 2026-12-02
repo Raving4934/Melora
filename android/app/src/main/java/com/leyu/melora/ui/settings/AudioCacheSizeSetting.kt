@@ -12,13 +12,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material3.ButtonDefaults
@@ -145,7 +143,7 @@ private fun CacheLimitDialog(maxCacheMb: Int, onDismiss: () -> Unit, onSave: (In
         title = { Text("缓存上限", color = SettingsTextMain, fontWeight = FontWeight.SemiBold) },
         text = {
             Column(
-                modifier = Modifier.widthIn(max = 288.dp).fillMaxWidth().verticalScroll(rememberScrollState()),
+                modifier = Modifier.widthIn(max = 288.dp).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(9.dp),
             ) {
                 val fieldFill = when {

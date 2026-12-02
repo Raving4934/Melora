@@ -1,5 +1,7 @@
 package com.leyu.melora.ui.common
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -62,12 +64,12 @@ internal fun MeloraAlertDialog(
                 contentColor = contentColorFor(containerColor),
                 tonalElevation = AlertDialogDefaults.TonalElevation,
             ) {
-                Column(Modifier.padding(24.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(24.dp)) {
                     CompositionLocalProvider(LocalContentColor provides AlertDialogDefaults.titleContentColor) {
                         ProvideTextStyle(MaterialTheme.typography.headlineSmall, title)
                     }
                     Spacer(Modifier.height(16.dp))
-                    Box(Modifier.weight(1f, fill = false).padding(bottom = 24.dp)) {
+                    Box(Modifier.padding(bottom = 24.dp)) {
                         CompositionLocalProvider(LocalContentColor provides AlertDialogDefaults.textContentColor) {
                             ProvideTextStyle(MaterialTheme.typography.bodyMedium, text)
                         }
