@@ -200,7 +200,7 @@ class ReleaseWorkflowTest(unittest.TestCase):
         for name in ("verify", "device-regression", "release-build"):
             with self.subTest(job=name):
                 body = job(self.android, name)
-                self.assertEqual(body.count("uses: actions/checkout@"), 1)
+                self.assertEqual(body.count("uses: actions/checkout@"), 3 if name == "device-regression" else 1)
                 self.assertIn("ref: ${{ needs.prepare.outputs.sha }}", body)
                 self.assertNotIn("ref: ${{ github.sha }}", body)
 
@@ -921,7 +921,8 @@ class DeviceWorkflowTest(unittest.TestCase):
     def test_device_gate_is_ordered_bounded_and_has_no_test_selection(self) -> None:
         names = (
             "准备设备 SDK 与全新 AVD", "构建设备测试 APK", "启动并校验独立模拟器",
-            "安装已构建的 Debug APK", "验证真实 Android 应用冷启动", "为隔离测试预置 overlay 权限",
+            "在 0.2.8 上准备暂停队列", "安装已构建的 Debug APK", "验证覆盖升级后的暂停队列",
+            "验证真实 Android 应用冷启动", "为隔离测试预置 overlay 权限",
             "执行完整 Android 设备回归", "校验 Android 设备 JUnit 结果",
             "收集设备诊断并清理模拟器", "上传设备回归诊断",
         )
@@ -944,11 +945,36 @@ class DeviceWorkflowTest(unittest.TestCase):
         self.assertNotIn("|| true", install)
         self.assertIn("appops set --uid com.leyu.melora.debug SYSTEM_ALERT_WINDOW allow", overlay)
         self.assertIn("appops get com.leyu.melora.debug SYSTEM_ALERT_WINDOW", overlay)
+        baseline = step(self.workflow, "检出 0.2.8 升级基线")
+        self.assertIn("ref: 4ff0e2291fae1995ab55da1b4f0ba489cc11e866", baseline)
+        self.assertIn("persist-credentials: false", baseline)
+        smoke_script = step(self.workflow, "检出本次工作流的冷启动验证脚本")
+        self.assertIn("ref: ${{ github.workflow_sha }}", smoke_script)
+        self.assertIn("sparse-checkout: scripts/release/verify_android_cold_start.py", smoke_script)
+        baseline_build = step(self.workflow, "构建同签名 0.2.8 Debug APK")
+        self.assertIn("working-directory: upgrade-baseline/android", baseline_build)
+        self.assertIn("-Pmelora.debugAbi=x86_64", baseline_build)
+        self.assertIn(":app:assembleDebug", baseline_build)
+        seed = step(self.workflow, "在 0.2.8 上准备暂停队列")
+        self.assertIn('install upgrade-baseline/android/app/build/outputs/apk/debug/app-debug.apk', seed)
+        self.assertIn("upgrade-tools/scripts/release/verify_android_cold_start.py --seed-upgrade", seed)
+        upgrade = step(self.workflow, "验证覆盖升级后的暂停队列")
         smoke = step(self.workflow, "验证真实 Android 应用冷启动")
-        self.assertIn("if: matrix.shard == 0", smoke)
+        for upgrade_step in (baseline, smoke_script, baseline_build, seed, upgrade, smoke):
+            self.assertIn("if: matrix.shard == 0", upgrade_step)
+        for fixture_step in (seed, upgrade):
+            self.assertIn('DEVICE_LOG_DIR="$DEVICE_LOG_DIR/upgrade"', fixture_step)
+        self.assertIn("timeout-minutes: 4", upgrade)
+        self.assertIn("upgrade-tools/scripts/release/verify_android_cold_start.py --verify-upgrade", upgrade)
+        self.assertLess(upgrade.index("--verify-upgrade"), upgrade.index("shell pm clear"))
+        self.assertIn("shell pm clear com.leyu.melora.debug", upgrade)
+        self.assertIn("upgrade-cleanup.log", upgrade)
         self.assertIn("timeout-minutes: 4", smoke)
+        self.assertIn("upgrade-tools/scripts/release/verify_android_cold_start.py 2>&1", smoke)
+        self.assertNotIn('DEVICE_LOG_DIR="$DEVICE_LOG_DIR/upgrade"', smoke)
         self.assertLess(smoke.index("verify_android_cold_start.py"), smoke.index("shell pm clear"))
         self.assertIn("shell pm clear com.leyu.melora.debug", smoke)
+        self.assertIn("cold-start-cleanup.log", smoke)
         for selector in ("--tests", "am instrument", "pm grant"):
             self.assertNotIn(selector, self.job)
         self.assertEqual(

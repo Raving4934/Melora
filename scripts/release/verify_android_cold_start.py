@@ -3,15 +3,21 @@
 
 from __future__ import annotations
 
+import argparse
+import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import time
+import xml.etree.ElementTree as ET
 
 
 PACKAGE = "com.leyu.melora.debug"
 ACTIVITY = PACKAGE + "/com.leyu.melora.MainActivity"
+TRACK_TITLE = "Melora upgrade fixture"
+HIERARCHY_PATH = "/data/local/tmp/melora-upgrade-window.xml"
+ANIMATOR_SCALE = "animator_duration_scale"
 FRAME_LOG = re.compile(r"\s(\d+)\s+\d+\s+I\s+MeloraStartup\s*:\s+应用内容首帧已(?:提交|绘制)$", re.MULTILINE)
 
 
@@ -26,23 +32,97 @@ def running_pid(serial: str) -> str:
     return pid
 
 
-def verify_cold_starts(
-    serial: str, log_dir: Path, *, frame_timeout: float = 30, settle_seconds: float = 5,
-) -> None:
+def require_emulator(serial: str) -> None:
     if not re.fullmatch(r"emulator-\d+", serial):
         raise RuntimeError("Cold-start verification is restricted to the CI emulator")
+
+
+def cold_launch(serial: str, log_path: Path, label: str) -> str:
+    adb(serial, "shell", "am", "force-stop", PACKAGE)
+    launch = adb(serial, "shell", "am", "start", "-W", "-n", ACTIVITY, timeout=60)
+    log_path.write_text(launch)
+    properties = dict(line.split(": ", 1) for line in launch.splitlines() if ": " in line)
+    # Android 8 不报告 LaunchState；由 PID 另行验证两次各为独立启动。
+    if properties.get("Status") != "ok" or properties.get("LaunchState", "COLD") != "COLD":
+        raise RuntimeError(f"{label} failed: {launch.strip()}")
+    return running_pid(serial)
+
+
+def verify_paused_queue(serial: str, pid: str, log_path: Path, *, wait_seconds: float = 20) -> None:
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        adb(serial, "shell", "rm", "-f", HIERARCHY_PATH)
+        try:
+            result = adb(serial, "shell", "uiautomator", "dump", HIERARCHY_PATH)
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+            # UI 探针可能单独退出；仍检查应用进程，并在本次等待期限内重读。
+            result = str(error)
+        log_path.write_text(result)
+        if result.strip().endswith(f": {HIERARCHY_PATH}"):
+            xml = adb(serial, "shell", "cat", HIERARCHY_PATH)
+            log_path.write_text(xml)
+            nodes = [node for node in ET.fromstring(xml).iter("node") if node.get("package") == PACKAGE]
+            names = {node.get("content-desc") for node in nodes}
+            if any(node.get("text") == TRACK_TITLE for node in nodes) and {"播放", "播放队列"} <= names:
+                if "暂停" in names:
+                    raise RuntimeError("Saved queue started playing automatically")
+                if running_pid(serial) != pid:
+                    raise RuntimeError("App process changed while restoring the saved queue")
+                return
+        if running_pid(serial) != pid:
+            raise RuntimeError("App process changed before the saved queue appeared")
+        if time.monotonic() >= deadline:
+            raise RuntimeError("Saved queue did not appear in the paused mini player")
+        time.sleep(1)
+
+
+def seed_upgrade_queue(serial: str, log_dir: Path) -> None:
+    require_emulator(serial)
+    log_dir.mkdir(parents=True, exist_ok=True)
+    adb(serial, "shell", "am", "force-stop", PACKAGE)
+    adb(serial, "shell", "run-as", PACKAGE, "mkdir", "-p", "shared_prefs")
+    track = json.dumps([{"uid": "wy_upgrade_fixture", "title": TRACK_TITLE, "source": "wy"}])
+    for name, body in {
+        "melora-queue": f'<string name="queue">{track}</string><int name="index" value="0" />',
+        "melora-settings": '<boolean name="basic.autoPlayOnStart" value="false" />'
+                           '<string name="player.coverStyle">default</string>',
+    }.items():
+        subprocess.run(
+            ["adb", "-s", serial, "shell", "-T", "run-as", PACKAGE, "tee", f"shared_prefs/{name}.xml"],
+            input=f'<?xml version="1.0" encoding="utf-8" standalone="yes" ?><map>{body}</map>',
+            text=True, stdout=subprocess.DEVNULL, check=True, timeout=15,
+        )
+    pid = cold_launch(serial, log_dir / "upgrade-before-activity.log", "Previous-version cold start")
+    verify_paused_queue(serial, pid, log_dir / "upgrade-before-window.xml")
+    adb(serial, "shell", "am", "force-stop", PACKAGE)
+    print("Verified previous-version Debug app restored the paused queue", flush=True)
+
+
+def verify_upgraded_cold_starts(serial: str, log_dir: Path) -> None:
+    require_emulator(serial)
+    setting = ("shell", "settings")
+    original = adb(serial, *setting, "get", "global", ANIMATOR_SCALE).strip()
+    try:
+        adb(serial, *setting, "put", "global", ANIMATOR_SCALE, "0.5")
+        if adb(serial, *setting, "get", "global", ANIMATOR_SCALE).strip() != "0.5":
+            raise RuntimeError("Could not set the animator duration scale to 0.5")
+        verify_cold_starts(serial, log_dir, expect_queue=True)
+    finally:
+        if original == "null":
+            adb(serial, *setting, "delete", "global", ANIMATOR_SCALE)
+        else:
+            adb(serial, *setting, "put", "global", ANIMATOR_SCALE, original)
+
+
+def verify_cold_starts(
+    serial: str, log_dir: Path, *, frame_timeout: float = 30, settle_seconds: float = 5,
+    expect_queue: bool = False,
+) -> None:
+    require_emulator(serial)
     log_dir.mkdir(parents=True, exist_ok=True)
     previous_pid = None
     for attempt in (1, 2):
-        # 保留应用数据，第二次启动加载第一次留下的状态。
-        adb(serial, "shell", "am", "force-stop", PACKAGE)
-        launch = adb(serial, "shell", "am", "start", "-W", "-n", ACTIVITY, timeout=60)
-        (log_dir / f"cold-start-{attempt}-activity.log").write_text(launch)
-        properties = dict(line.split(": ", 1) for line in launch.splitlines() if ": " in line)
-        # Android 8 不报告 LaunchState；第二次的进程身份仍须与第一次不同。
-        if properties.get("Status") != "ok" or properties.get("LaunchState", "COLD") != "COLD":
-            raise RuntimeError(f"Cold start {attempt} failed: {launch.strip()}")
-        pid = running_pid(serial)
+        pid = cold_launch(serial, log_dir / f"cold-start-{attempt}-activity.log", f"Cold start {attempt}")
         if pid == previous_pid:
             raise RuntimeError(f"Cold start {attempt} reused process {pid}")
         previous_pid = pid
@@ -64,6 +144,9 @@ def verify_cold_starts(
                 raise RuntimeError(f"Cold start {attempt} never drew an app frame in process {pid}")
             time.sleep(1)
 
+        if expect_queue:
+            verify_paused_queue(serial, pid, log_dir / f"cold-start-{attempt}-window.xml")
+
         # 首帧后的播放服务等仍在启动，短时观察同一进程，拦住绘制后立即崩溃。
         time.sleep(settle_seconds)
         if running_pid(serial) != pid:
@@ -72,4 +155,9 @@ def verify_cold_starts(
 
 
 if __name__ == "__main__":
-    verify_cold_starts(os.environ["ANDROID_SERIAL"], Path(os.environ["DEVICE_LOG_DIR"]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--seed-upgrade", dest="action", action="store_const", const=seed_upgrade_queue)
+    modes.add_argument("--verify-upgrade", dest="action", action="store_const", const=verify_upgraded_cold_starts)
+    parser.set_defaults(action=verify_cold_starts)
+    parser.parse_args().action(os.environ["ANDROID_SERIAL"], Path(os.environ["DEVICE_LOG_DIR"]))

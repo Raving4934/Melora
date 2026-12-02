@@ -345,6 +345,32 @@ jobs:
           ./gradlew --no-daemon --build-cache --max-workers=1 \
             -Dorg.gradle.jvmargs="$CI_GRADLE_JVM_ARGS" -Pmelora.debugAbi=x86_64 \
             :app:assembleDebug :app:assembleDebugAndroidTest 2>&1 | tee "$DEVICE_LOG_DIR/build.log"
+      - name: 检出 0.2.8 升级基线
+        if: matrix.shard == 0
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: Raving4934/Melora
+          ref: 4ff0e2291fae1995ab55da1b4f0ba489cc11e866 # android-v0.2.8
+          path: upgrade-baseline
+          persist-credentials: false
+      - name: 检出本次工作流的冷启动验证脚本
+        if: matrix.shard == 0
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: upgrade-tools
+          sparse-checkout: scripts/release/verify_android_cold_start.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: 构建同签名 0.2.8 Debug APK
+        if: matrix.shard == 0
+        working-directory: upgrade-baseline/android
+        run: |
+          set -euo pipefail
+          # 与当前 x86_64 Debug APK 共用同一 runner 的默认调试密钥。
+          ./gradlew --no-daemon --build-cache --max-workers=1 \
+            -Dorg.gradle.jvmargs="$CI_GRADLE_JVM_ARGS" -Pmelora.debugAbi=x86_64 \
+            :app:assembleDebug 2>&1 | tee "$DEVICE_LOG_DIR/upgrade-baseline-build.log"
       - name: 启动并校验独立模拟器
         run: |
           set -euo pipefail
@@ -391,6 +417,16 @@ jobs:
         run: |
           set -euo pipefail
           python3 -B scripts/release/prepare_android_ui.py 2>&1 | tee "$DEVICE_LOG_DIR/ui-ready.log"
+      - name: 在 0.2.8 上准备暂停队列
+        if: matrix.shard == 0
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          timeout 120 adb -s "$ANDROID_SERIAL" install upgrade-baseline/android/app/build/outputs/apk/debug/app-debug.apk \
+            2>&1 | tee "$DEVICE_LOG_DIR/upgrade-baseline-install.log"
+          DEVICE_LOG_DIR="$DEVICE_LOG_DIR/upgrade" \
+            python3 -B upgrade-tools/scripts/release/verify_android_cold_start.py --seed-upgrade \
+            2>&1 | tee "$DEVICE_LOG_DIR/upgrade-seed.log"
       - name: 安装已构建的 Debug APK
         working-directory: android
         run: |
@@ -398,12 +434,23 @@ jobs:
           # APK 已在前一步构建；不再为安装单独启动一个 Gradle/ddmlib 生命周期。
           timeout 120 adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk \
             2>&1 | tee "$DEVICE_LOG_DIR/install.log"
+      - name: 验证覆盖升级后的暂停队列
+        if: matrix.shard == 0
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          DEVICE_LOG_DIR="$DEVICE_LOG_DIR/upgrade" \
+            python3 -B upgrade-tools/scripts/release/verify_android_cold_start.py --verify-upgrade \
+            2>&1 | tee "$DEVICE_LOG_DIR/upgrade-cold-start.log"
+          timeout 30 adb -s "$ANDROID_SERIAL" shell pm clear com.leyu.melora.debug |
+            tee "$DEVICE_LOG_DIR/upgrade-cleanup.log" | grep -Fx 'Success'
       - name: 验证真实 Android 应用冷启动
         if: matrix.shard == 0
         timeout-minutes: 4
         run: |
           set -euo pipefail
-          python3 -B scripts/release/verify_android_cold_start.py 2>&1 | tee "$DEVICE_LOG_DIR/cold-start.log"
+          python3 -B upgrade-tools/scripts/release/verify_android_cold_start.py 2>&1 |
+            tee "$DEVICE_LOG_DIR/cold-start.log"
           # 仅重置本任务新建 AVD 上的 Debug 测试数据，隔离运行器继续从空数据启动。
           timeout 30 adb -s "$ANDROID_SERIAL" shell pm clear com.leyu.melora.debug |
             tee "$DEVICE_LOG_DIR/cold-start-cleanup.log" | grep -Fx 'Success'
