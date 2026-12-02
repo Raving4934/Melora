@@ -86,6 +86,27 @@ object OnlineRepository {
         return songPage(data)
     }
 
+    suspend fun boardBooks(context: Context, source: String, bangId: String, page: Int = 1, limit: Int? = null): PlaylistPage {
+        val params = JSONObject().put("bangId", bangId).put("page", page)
+        limit?.let { params.put("limit", it) }
+        return playlistPage(MusicSdkEngine.call(context, "boardBooks", source, params))
+    }
+
+    suspend fun bookChapters(context: Context, source: String, albumId: String, page: Int): KwBookApi.BookChapters {
+        if (source == "kw") return KwBookApi.album(albumId, page)
+        require(source == "tx") { "此平台暂不支持听书目录" }
+        val params = JSONObject().put("id", albumId).put("page", page).put("limit", BOOK_CATALOG_PAGE_SIZE)
+        val data = MusicSdkEngine.call(context, "bookChapters", source, params)
+        val rows = data.getJSONArray("list")
+        val items = List(rows.length()) { index -> OnlineSong(rows.getJSONObject(index)) }
+        val first = items.firstOrNull()
+        return KwBookApi.BookChapters(
+            items, data.getBoolean("hasMore"),
+            KwBookApi.BookMetadata(total = data.getInt("total"), author = first?.singer.orEmpty(), artwork = first?.img),
+            data.getInt("page"),
+        )
+    }
+
     suspend fun playlistTags(context: Context, source: String, background: Boolean = false): TagInfo {
         val data = MusicSdkEngine.call(context, "playlistTags", source, background = background)
         val hot = data.optJSONArray("hotTag")?.let { array ->

@@ -100,6 +100,11 @@ class LibraryTabsTest {
         assertEquals("book_album_42", book.id)
         assertEquals("示例", book.name)
         assertTrue(book.isBookAlbum)
+        val qqChapter = OnlineSong(JSONObject(chapter.raw.toString()).put("source", "tx").put("albumId", "000HiJZD1F4wUi"))
+        val qqBook = requireNotNull(bookAlbumOf(qqChapter))
+        assertEquals("000HiJZD1F4wUi", qqBook.id)
+        assertEquals("tx", qqBook.source)
+        assertTrue(qqBook.isBookAlbum)
         assertFalse(OnlineSong(JSONObject().put("name", "第三集").put("albumId", "42")).isBookChapter)
     }
 
@@ -145,6 +150,9 @@ class LibraryTabsTest {
         val music = playlistFromContainer(recent.copy(kind = "playlist", id = "42"))
         assertEquals("42", music.id)
         assertFalse(music.isBookAlbum)
+        val qqBook = playlistFromContainer(recent.copy(source = "tx", id = "000HiJZD1F4wUi"))
+        assertEquals("000HiJZD1F4wUi", qqBook.id)
+        assertTrue(qqBook.isBookAlbum)
     }
 
 }

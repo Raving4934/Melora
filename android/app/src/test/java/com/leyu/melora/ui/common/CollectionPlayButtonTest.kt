@@ -1,6 +1,6 @@
 package com.leyu.melora.ui.common
 
-import com.leyu.melora.playback.bookQueueId
+import com.leyu.melora.playback.BookAlbumRef
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
@@ -48,7 +48,7 @@ class CollectionPlayButtonTest {
 
     @Test
     fun bookQueueIdentityMatchesPlayBookForEveryAlbumIdForm() {
-        val expected = bookQueueId("12345")
+        val expected = BookAlbumRef("kw", "12345").queueId
         assertEquals(expected, collectionQueueId("kw", "book_album_12345", isBook = true))
         assertEquals(expected, collectionQueueId("kw", "kw:book_album_12345", isBook = true))
         assertEquals(expected, collectionQueueId("kw", "12345", isBook = true))

@@ -6,7 +6,7 @@ import { createNative } from '../../native-node.mjs'
 const bundle = await readFile(new URL('../../../../app/src/main/assets/sdk/music-sdk.js', import.meta.url), 'utf8')
 
 // Exercise the exact asset shipped in the APK, replacing only the native HTTP boundary.
-export async function sdkWithFixture(call, fixture) {
+export async function sdkWithFixture(call, fixture, { expectError = false } = {}) {
   const requests = []
   const context = vm.createContext({
     __lxNative: {
@@ -14,7 +14,7 @@ export async function sdkWithFixture(call, fixture) {
       http(payload) {
         const request = JSON.parse(payload)
         requests.push(request)
-        const body = fixture(new URL(request.url))
+        const body = fixture(new URL(request.url), request)
         return JSON.stringify({
           statusCode: 200,
           finalUrl: request.url,
@@ -27,6 +27,6 @@ export async function sdkWithFixture(call, fixture) {
   context.__meloraInvoke(JSON.stringify(call))
   await new Promise(resolve => setImmediate(resolve))
   const response = JSON.parse(context.__meloraTake())
-  assert.equal(response.ok, true, response.error)
-  return { requests, data: response.data }
+  assert.equal(response.ok, !expectError, response.error)
+  return { requests, data: response.data, error: response.error }
 }

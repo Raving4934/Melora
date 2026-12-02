@@ -290,7 +290,7 @@ data class OnlinePlaylist(val raw: JSONObject) {
     val playNum: Long get() = raw.optLong("play_num")
     val total: Int get() = raw.optInt("total")
     val source: String get() = raw.optString("source")
-    /** 有声专辑：听书目录统一用 book_album_ 前缀，兼容旧数据的 kind 标记。 */
+    /** QQ 有声专辑使用原始 albumMid；酷我也可通过既有的 ID 前缀识别。 */
     val isBookAlbum: Boolean get() = id.startsWith("book_album_") || raw.optString("kind") == "book"
 
     companion object {
@@ -337,7 +337,9 @@ data class BoardItem(
     val name: String,
     val bangid: String,
     val img: String? = null,
-)
+) {
+    fun isBookChart(source: String): Boolean = source == "tx" && bangid == "75"
+}
 
 data class Tag(val id: String, val name: String)
 

@@ -79,10 +79,14 @@ import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.ui.common.SongArtwork
 import com.leyu.melora.ui.common.PullRefreshContainer
 import com.leyu.melora.playback.sdk.BoardItem
+import com.leyu.melora.playback.sdk.KwBookApi
 import com.leyu.melora.playback.sdk.OnlineCache
+import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineRepository
 import com.leyu.melora.playback.sdk.OnlineSong
+import com.leyu.melora.playback.sdk.PlaylistPage
 import com.leyu.melora.playback.sdk.SongPage
+import com.leyu.melora.ui.audiobook.BookCatalogContent
 import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.common.BrandBlue
 import com.leyu.melora.ui.common.CardPlayButton
@@ -90,6 +94,7 @@ import com.leyu.melora.ui.common.CardWhite
 import com.leyu.melora.ui.common.DividerSoft
 import com.leyu.melora.ui.common.EmptyState
 import com.leyu.melora.ui.common.ErrorState
+import com.leyu.melora.ui.common.PlaylistDetailContent
 import com.leyu.melora.ui.common.SkeletonCrossfade
 import com.leyu.melora.ui.common.SkeletonLeaderboard
 import com.leyu.melora.ui.common.SkeletonPreviewRows
@@ -111,9 +116,11 @@ private const val BOARD_SONGS_TTL_MS = 15 * 60 * 1000L
 private const val BOARD_PREVIEW_LIMIT = 3
 private fun boardPreviewCacheKey(platform: String, boardId: String) = "boardSongsPreview.$platform.$boardId"
 private fun boardPageCacheKey(platform: String, boardId: String) = "boardSongsPage.$platform.$boardId"
+private fun bookBoardPreviewCacheKey(platform: String, boardId: String) = "boardBooksPreview.$platform.$boardId"
 
 private enum class LeaderboardLoad { Initial, Retry, Refresh }
 private class LeaderboardRequest(val kind: LeaderboardLoad)
+private data class BoardSelection(val platform: PlatformSource, val board: BoardItem)
 
 /** 详情与播放只使用完整第一页快照，预览使用独立的三首快照，避免内容边界互相污染。 */
 private suspend fun loadBoardFirstPage(context: Context, platform: String, boardId: String) =
@@ -132,6 +139,35 @@ private suspend fun loadBoardPreview(context: Context, platform: String, boardId
             .let { it.copy(entries = it.list.take(BOARD_PREVIEW_LIMIT)) }
     }
 }
+
+private data class BoardPreviewEntry(
+    val name: String,
+    val subtitle: String,
+    val artwork: String?,
+    val song: OnlineSong? = null,
+)
+
+private fun OnlineSong.boardPreviewEntry() = BoardPreviewEntry(name, singer, img, song = this)
+private fun OnlinePlaylist.boardPreviewEntry() = BoardPreviewEntry(name, author, img)
+
+private fun cachedBoardPreview(platform: String, board: BoardItem): List<BoardPreviewEntry> =
+    if (board.isBookChart(platform)) {
+        OnlineCache.peek<PlaylistPage>(bookBoardPreviewCacheKey(platform, board.bangid))
+            ?.list.orEmpty().map { it.boardPreviewEntry() }
+    } else {
+        (OnlineCache.peek<SongPage>(boardPreviewCacheKey(platform, board.bangid))
+            ?: OnlineCache.peek<SongPage>(boardPageCacheKey(platform, board.bangid)))
+            ?.list.orEmpty().take(BOARD_PREVIEW_LIMIT).map { it.boardPreviewEntry() }
+    }
+
+private suspend fun loadBoardPreviewEntries(context: Context, platform: String, board: BoardItem): List<BoardPreviewEntry> =
+    if (board.isBookChart(platform)) {
+        OnlineCache.refresh<PlaylistPage>(bookBoardPreviewCacheKey(platform, board.bangid), BOARD_SONGS_TTL_MS) {
+            OnlineRepository.boardBooks(context, platform, board.bangid, page = 1, limit = BOARD_PREVIEW_LIMIT)
+        }.list.map { it.boardPreviewEntry() }
+    } else {
+        loadBoardPreview(context, platform, board.bangid).list.map { it.boardPreviewEntry() }
+    }
 
 private fun playBoard(context: Context, platform: String, board: BoardItem) {
     val queueId = "board.$platform.${board.bangid}"
@@ -206,7 +242,7 @@ fun LeaderboardScreen(
         mutableStateOf(OnlineCache.peek<List<BoardItem>>(boardsKey).orEmpty())
     }
     var loading by remember(platform.id) { mutableStateOf(boards.isEmpty()) }
-    var selectedBoard by remember { mutableStateOf<BoardItem?>(null) }
+    var selectedBoard by remember { mutableStateOf<BoardSelection?>(null) }
     val listState = key(platform.id) { rememberLazyListState() }
     FastScrollToTopEffect(scrollToTopRequest, listState)
 
@@ -283,10 +319,10 @@ fun LeaderboardScreen(
     DetailPageHost(
         target = selectedBoard,
         modifier = modifier,
-        contentKey = { board -> "${platform.id}:${board.bangid}" },
-        detail = { board ->
+        contentKey = { (source, board) -> "${source.id}:${board.bangid}" },
+        detail = { (source, board) ->
             BoardDetailContent(
-                platform = platform,
+                platform = source,
                 board = board,
                 onBack = { selectedBoard = null },
             )
@@ -406,7 +442,7 @@ fun LeaderboardScreen(
                                                     board = board,
                                                     gradient = peakGradients[position % peakGradients.size],
                                                     badgeColor = peakBadges[position % peakBadges.size],
-                                                    onOpen = { selectedBoard = board },
+                                                    onOpen = { selectedBoard = BoardSelection(platform, board) },
                                                     modifier = Modifier.weight(1f),
                                                 )
                                             }
@@ -452,7 +488,7 @@ fun LeaderboardScreen(
                                                     board = board,
                                                     tagColor = tagColor,
                                                     modifier = Modifier.weight(1f),
-                                                    onClick = { selectedBoard = board },
+                                                    onClick = { selectedBoard = BoardSelection(platform, board) },
                                                 )
                                             }
                                             repeat(genreColumns - rowItems.size) { Spacer(Modifier.weight(1f)) }
@@ -468,6 +504,73 @@ fun LeaderboardScreen(
     }
 }
 
+@Composable
+internal fun BoardBookDetailContent(
+    platform: PlatformSource,
+    board: BoardItem,
+    onBack: () -> Unit,
+    loadPage: suspend (Context, String, String, Int) -> PlaylistPage = { context, source, id, page ->
+        OnlineRepository.boardBooks(context, source, id, page)
+    },
+    loadChapters: (suspend (String, Int) -> KwBookApi.BookChapters)? = null,
+) = key(platform.id, board.bangid) {
+    val context = LocalContext.current
+    val pullEnabled by MeloraSettings.pullToRefresh.collectAsStateWithLifecycle()
+    var opened by remember { mutableStateOf<OnlinePlaylist?>(null) }
+    BackHandler(enabled = opened == null, onBack = onBack)
+    DetailPageHost(
+        target = opened,
+        contentKey = { "${it.source}:${it.id}" },
+        detail = { playlist ->
+            PlaylistDetailContent(
+                playlist,
+                onBack = { opened = null },
+                emptyHint = "该有声专辑暂无可播放章节",
+                loadBookPage = loadChapters,
+            )
+        },
+    ) {
+        BookCatalogContent(
+            cacheKey = "boardBooksPage.${platform.id}.${board.bangid}",
+            loadPage = { page ->
+                val result = loadPage(context, platform.id, board.bangid, page)
+                KwBookApi.BookPage(result.list, result.hasMore == true, result.total)
+            },
+            onOpen = { opened = it },
+            primaryHeader = { listState ->
+                BoardDetailHeader(board.name, onBack, rememberFastScrollToTop(listState))
+            },
+            pullEnabled = pullEnabled,
+            emptyMessage = "榜单暂无有声作品",
+            padding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 24.dp),
+        )
+    }
+}
+
+@Composable
+private fun BoardDetailHeader(
+    title: String,
+    onBack: () -> Unit,
+    scrollToTop: () -> Unit,
+    action: @Composable () -> Unit = {},
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onBack) {
+            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回", tint = TextMain)
+        }
+        Column(
+            modifier = Modifier.weight(1f).fillMaxHeight().titleScrollToTop(scrollToTop),
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(title, fontSize = 17.sp, fontWeight = FontWeight.Medium, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        action()
+    }
+}
+
 // 榜单歌曲详情
 @Composable
 internal fun BoardDetailContent(
@@ -475,6 +578,10 @@ internal fun BoardDetailContent(
     board: BoardItem,
     onBack: () -> Unit,
 ) {
+    if (board.isBookChart(platform.id)) {
+        BoardBookDetailContent(platform, board, onBack)
+        return
+    }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val boardKey = "${platform.id}:${board.bangid}"
@@ -525,25 +632,7 @@ internal fun BoardDetailContent(
     LaunchedEffect(boardKey) { load(1, append = false) }
 
     ChromeScaffold(expectedTopBarHeight = 64.dp, topBar = {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(64.dp)
-                .padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回", tint = TextMain)
-            }
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .titleScrollToTop(scrollToTop),
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Text(board.name, fontSize = 17.sp, fontWeight = FontWeight.Medium, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
+        BoardDetailHeader(board.name, onBack, scrollToTop) {
             if (songs.isNotEmpty()) {
                 PlayAllPill(
                     onClick = {
@@ -662,21 +751,18 @@ private fun BoardPeekCard(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    // 预览只读取三首快照；详情与播放使用另一条完整分页快照。
+    val isBookChart = board.isBookChart(platform)
     val boardKey = "$platform:${board.bangid}"
-    val peekCacheKey = boardPreviewCacheKey(platform, board.bangid)
-    var songs by remember(boardKey) {
-        mutableStateOf((OnlineCache.peek<SongPage>(peekCacheKey)
-            ?: OnlineCache.peek<SongPage>(boardPageCacheKey(platform, board.bangid)))?.list?.take(BOARD_PREVIEW_LIMIT).orEmpty())
-    }
+    var entries by remember(boardKey) { mutableStateOf(cachedBoardPreview(platform, board)) }
     var failed by remember(boardKey) { mutableStateOf(false) }
+    var loaded by remember(boardKey) { mutableStateOf(false) }
     var attempt by remember(boardKey) { mutableIntStateOf(0) }
 
     LaunchedEffect(boardKey, attempt) {
-        if (songs.isEmpty()) failed = false
-        runCatchingCancellable { loadBoardPreview(context, platform, board.bangid) }
-            .onSuccess { songs = it.list }
-            .onFailure { if (songs.isEmpty()) failed = true }
+        if (entries.isEmpty()) failed = false
+        runCatchingCancellable { loadBoardPreviewEntries(context, platform, board) }
+            .onSuccess { entries = it; loaded = true }
+            .onFailure { if (entries.isEmpty()) failed = true }
     }
 
     Surface(
@@ -721,7 +807,7 @@ private fun BoardPeekCard(
                                 .fillMaxSize()
                                 .background(gradient),
                         )
-                        val cover = board.img ?: songs.firstOrNull()?.img
+                        val cover = board.img ?: entries.firstOrNull()?.artwork
                         if (cover != null) {
                             SongArtwork(cover, Modifier.fillMaxSize(), cornerRadius = 16)
                             Box(
@@ -730,15 +816,30 @@ private fun BoardPeekCard(
                                     .background(Color.Black.copy(alpha = 0.16f)),
                             )
                         }
-                        CardPlayButton(
-                            queueId = "board.$platform.${board.bangid}",
-                            onPlay = { playBoard(context, platform, board) },
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(7.dp),
-                            size = 26.dp,
-                            iconSize = 16.dp,
-                        )
+                        if (isBookChart) {
+                            Text(
+                                text = board.name,
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.align(Alignment.BottomStart)
+                                    .fillMaxWidth()
+                                    .background(Color.Black.copy(alpha = 0.62f))
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                            )
+                        } else {
+                            CardPlayButton(
+                                queueId = "board.$platform.${board.bangid}",
+                                onPlay = { playBoard(context, platform, board) },
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(7.dp),
+                                size = 26.dp,
+                                iconSize = 16.dp,
+                            )
+                        }
                     }
                 }
             }
@@ -753,8 +854,9 @@ private fun BoardPeekCard(
             ) {
                 Crossfade(
                     targetState = when {
-                        songs.isNotEmpty() -> 1
+                        entries.isNotEmpty() -> 1
                         failed -> 2
+                        loaded -> 3
                         else -> 0
                     },
                     modifier = Modifier.fillMaxSize(),
@@ -770,13 +872,15 @@ private fun BoardPeekCard(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalArrangement = Arrangement.spacedBy(7.dp),
                             ) {
-                                songs.forEachIndexed { index, song ->
+                                entries.forEachIndexed { index, entry ->
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(8.dp))
                                             .clickable {
-                                                PlaybackController.playTrack(context, UiTrack.fromOnline(song))
+                                                val song = entry.song
+                                                if (song != null) PlaybackController.playTrack(context, UiTrack.fromOnline(song))
+                                                else onOpen()
                                             }
                                             .padding(vertical = 1.dp),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -788,9 +892,9 @@ private fun BoardPeekCard(
                                             color = if (index == 0) badgeColor else TextMuted,
                                             modifier = Modifier.width(18.dp),
                                         )
-                                        SongPlaybackPrefix(isCurrentListSong(song.uid))
+                                        entry.song?.let { SongPlaybackPrefix(isCurrentListSong(it.uid)) }
                                         Text(
-                                            text = song.name,
+                                            text = entry.name,
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.Medium,
                                             color = TextMain,
@@ -798,16 +902,18 @@ private fun BoardPeekCard(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(2f, fill = false),
                                         )
-                                        Text(
-                                            text = " - ${song.singer}",
-                                            fontSize = 11.sp,
-                                            color = TextSub,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false),
-                                        )
+                                        if (entry.subtitle.isNotBlank()) {
+                                            Text(
+                                                text = " - ${entry.subtitle}",
+                                                fontSize = 11.sp,
+                                                color = TextSub,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                        }
                                     }
-                                    if (index < songs.lastIndex) {
+                                    if (index < entries.lastIndex) {
                                         HorizontalDivider(
                                             color = DividerSoft,
                                             thickness = 0.6.dp,
@@ -835,6 +941,13 @@ private fun BoardPeekCard(
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                             }
+                            3 -> Text(
+                                text = if (isBookChart) "榜单暂无有声作品" else "榜单暂无歌曲",
+                                fontSize = 12.sp,
+                                color = TextSub,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                             else -> SkeletonPreviewRows(modifier = Modifier.fillMaxWidth())
                         }
                     }
@@ -854,6 +967,7 @@ private fun GenreBoardCard(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val isBookChart = board.isBookChart(platform)
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
@@ -902,24 +1016,26 @@ private fun GenreBoardCard(
                     ),
             )
 
-            Box(
-                modifier = Modifier
-                    .padding(6.dp)
-                    .align(Alignment.BottomEnd),
-            ) {
-                CardPlayButton(
-                    queueId = "board.$platform.${board.bangid}",
-                    onPlay = { playBoard(context, platform, board) },
-                    size = 24.dp,
-                    iconSize = 14.dp,
-                )
+            if (!isBookChart) {
+                Box(
+                    modifier = Modifier
+                        .padding(6.dp)
+                        .align(Alignment.BottomEnd),
+                ) {
+                    CardPlayButton(
+                        queueId = "board.$platform.${board.bangid}",
+                        onPlay = { playBoard(context, platform, board) },
+                        size = 24.dp,
+                        iconSize = 14.dp,
+                    )
+                }
             }
 
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
-                    .padding(start = 8.dp, end = 36.dp, bottom = 8.dp),
+                    .padding(start = 8.dp, end = if (isBookChart) 8.dp else 36.dp, bottom = 8.dp),
             ) {
                 Text(
                     text = board.name,

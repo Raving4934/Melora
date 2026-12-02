@@ -17,18 +17,30 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** 章节坐标随曲目保存，裁剪持久化队列后仍从窗口尾章继续，而不是跳过未保存的章节。 */
-internal fun OnlineSong.bookId(): String? = canonicalBookId(source, albumId)
-    ?.takeIf { source == "kw" && isBookChapter }
+/** 专辑 ID 只在各平台内唯一。保留酷我已有的队列 ID 和缓存键。 */
+internal data class BookAlbumRef(val source: String, val id: String) {
+    val playlistId: String get() = if (source == "kw") "book_album_$id" else id
+    val queueId: String get() = "playlist.$source.$playlistId"
+    val detailCacheKey: String
+        get() = if (source == "kw") "playlistDetail.book.$playlistId" else "playlistDetail.book.$source.$playlistId"
+}
 
-internal fun bookQueueId(id: String): String = "playlist.kw.book_album_$id"
+internal fun bookAlbumRef(source: String, albumId: String): BookAlbumRef? {
+    if (source != "kw" && source != "tx") return null
+    val id = canonicalBookId(source, albumId)?.takeUnless { it.equals("null", ignoreCase = true) } ?: return null
+    return BookAlbumRef(source, id)
+}
+
+/** 章节坐标随曲目保存，裁剪持久化队列后仍从窗口尾章继续。 */
+internal fun OnlineSong.bookAlbumRef(): BookAlbumRef? =
+    if (isBookChapter) bookAlbumRef(source, albumId) else null
 
 /** 旧记录逐页定位；持久化尾页终态只是提示，必须新鲜读取原尾页再决定是否结束。 */
 internal suspend fun followingBookChapters(
     tail: OnlineSong,
-    load: suspend (String, Int) -> KwBookApi.BookChapters,
+    load: suspend (BookAlbumRef, Int) -> KwBookApi.BookChapters,
 ): List<OnlineSong> {
-    val id = checkNotNull(tail.bookId())
+    val album = checkNotNull(tail.bookAlbumRef())
     val knownPage = tail.raw.optInt("bookPage", 0)
     val lastInPage = tail.raw.optBoolean("bookPageEnd")
     val refreshTail = knownPage > 0 && lastInPage && !tail.raw.optBoolean("bookHasMore")
@@ -38,16 +50,16 @@ internal suspend fun followingBookChapters(
     while (true) {
         currentCoroutineContext().ensureActive()
         val fetch: suspend () -> KwBookApi.BookChapters = {
-            load(id, page).also { result ->
+            load(album, page).also { result ->
                 check(result.items.isNotEmpty()) { "后续章节加载失败，请点击播放或下一集重试" }
-                check(result.items.all { it.bookId() == id }) { "章节目录不匹配，请重试" }
+                check(result.items.all { it.bookAlbumRef() == album }) { "章节目录不匹配，请重试" }
                 check(!refreshTail || page != knownPage || result.items.any { it.uid == tail.uid }) {
                     "未找到当前章节，请重新打开目录选择章节"
                 }
             }.copy(page = page)
         }
         val result = if (refreshTail && page == knownPage) {
-            val key = "playlistDetail.book.book_album_$id"
+            val key = album.detailCacheKey
             OnlineCache.refresh(bookCatalogPageCacheKey(key, page), OnlineCache.CATALOG_TTL_MS,
                 force = true, cancelWhenUnobserved = true) {
                 // 第一页有两个既有缓存入口；同时强刷，不能让任一旧终态充当网络结果。
@@ -72,11 +84,11 @@ internal suspend fun followingBookChapters(
 
 /** 仅完整属于同一专辑的章节队列才采用听书规则；缺少登记信息或混合曲目不能猜测。 */
 @androidx.annotation.OptIn(UnstableApi::class)
-internal fun Player.bookAlbumId(queueId: String?, trackFor: (String) -> UiTrack?): String? {
-    val albumId = currentMediaItem?.mediaId?.let(trackFor)?.raw?.let(OnlineSong::from)?.bookId() ?: return null
-    if (queueId != bookQueueId(albumId)) return null
-    return albumId.takeIf { id -> (0 until mediaItemCount).all { index ->
-        trackFor(getMediaItemAt(index).mediaId)?.raw?.let(OnlineSong::from)?.bookId() == id
+internal fun Player.bookAlbumRef(queueId: String?, trackFor: (String) -> UiTrack?): BookAlbumRef? {
+    val album = currentMediaItem?.mediaId?.let(trackFor)?.raw?.let(OnlineSong::from)?.bookAlbumRef() ?: return null
+    if (queueId != album.queueId) return null
+    return album.takeIf { expected -> (0 until mediaItemCount).all { index ->
+        trackFor(getMediaItemAt(index).mediaId)?.raw?.let(OnlineSong::from)?.bookAlbumRef() == expected
     } }
 }
 
@@ -87,11 +99,11 @@ internal class BookPlaybackQueue(
     private val scope: CoroutineScope,
     private val trackFor: (String) -> UiTrack?,
     private val itemFor: (UiTrack) -> MediaItem,
-    private val loadPage: suspend (String, Int) -> KwBookApi.BookChapters,
+    private val loadPage: suspend (BookAlbumRef, Int) -> KwBookApi.BookChapters,
     private val changed: () -> Unit,
     private val reportError: (String) -> Unit,
 ) {
-    var albumId: String? = null
+    var album: BookAlbumRef? = null
         private set
     private var tail: OnlineSong? = null
     private var job: Job? = null
@@ -102,7 +114,7 @@ internal class BookPlaybackQueue(
     private var musicShuffle = false
 
     fun applyMusicMode(mode: PlayMode) {
-        if (albumId == null) {
+        if (album == null) {
             player.applyPlayMode(mode)
         } else {
             musicRepeat = mode.repeat
@@ -110,9 +122,9 @@ internal class BookPlaybackQueue(
         }
     }
 
-    fun start(id: String, player: Player = this.player) {
+    fun start(ref: BookAlbumRef, player: Player = this.player) {
         stop(player)
-        albumId = id
+        album = ref
         musicRepeat = player.repeatMode
         musicShuffle = player.shuffleModeEnabled
         tail = player.takeIf { it.mediaItemCount > 0 }
@@ -127,8 +139,8 @@ internal class BookPlaybackQueue(
     fun stop(player: Player = this.player) {
         job?.cancel()
         job = null
-        val wasActive = albumId != null
-        albumId = null
+        val wasActive = album != null
+        album = null
         tail = null
         canAppend = true
         advance = null
@@ -157,7 +169,7 @@ internal class BookPlaybackQueue(
     }
 
     fun check() {
-        if (albumId == null) return
+        if (album == null) return
         if (player.mediaItemCount == 0) return stop()
         advance = advance?.takeIf { it.from == player.currentMediaItem?.mediaId }
         if (!player.playWhenReady) cancelErrorAdvance()

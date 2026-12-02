@@ -679,13 +679,13 @@ class PlaybackQueueAppendInstrumentedTest {
     @Test fun leavingBookQueueAppliesSavedShuffleBeforeChoosingNext() = withPlayer(listen = true) { player, controller ->
         setShuffleFixture(player, controller, current = 0, order = intArrayOf(0, 2, 1, 3))
         val book = main { field("bookQueue").get(PlaybackController) as BookPlaybackQueue }
-        main { book.start("queue-next-fixture") }
+        main { book.start(BookAlbumRef("kw", "queue-next-fixture")) }
         await { !player.shuffleModeEnabled && !controller.shuffleModeEnabled }
         // d不在原始下一首位置，退出听书后必须按恢复的音乐随机模式设置真正后继。
         main { PlaybackController.addToQueueNext(testContext, track("d")) }
         await { player.shuffleModeEnabled && controller.shuffleModeEnabled && controller.nextMediaItemIndex == 1 }
         main {
-            assertNull(book.albumId)
+            assertNull(book.album)
             assertEquals("d", player.getMediaItemAt(player.nextMediaItemIndex).mediaId)
             assertEquals("a", player.currentMediaItem?.mediaId)
             assertTrue(player.currentPosition in 11_800L..12_200L)
@@ -870,7 +870,7 @@ class PlaybackQueueAppendInstrumentedTest {
             main {
                 TrackRegistry.register(track("b").copy(raw = song.raw))
                 field("bookQueue").set(PlaybackController, null)
-                field("currentQueueId").set(PlaybackController, bookQueueId(albumId))
+                field("currentQueueId").set(PlaybackController, BookAlbumRef("kw", albumId).queueId)
                 state.value = state.value.copy(message = null, pendingQueueId = null)
                 controller.repeatMode = Player.REPEAT_MODE_OFF
                 controller.seekTo(1, 59_900L)
@@ -1235,10 +1235,17 @@ class PlaybackQueueAppendInstrumentedTest {
     }
 
     @Test fun restoreLegacyBookSnapshotPersistsSourceAndContinuesAfterReconnect() =
+        restoreBookSnapshotAndReconnect("kw", savedQueueId = false)
+
+    @Test fun restoresQqBookQueueAndContinuesFromTheSameProviderAfterReconnect() =
+        restoreBookSnapshotAndReconnect("tx", savedQueueId = true)
+
+    private fun restoreBookSnapshotAndReconnect(source: String, savedQueueId: Boolean) =
         withPlayer(empty = true) { player, controller ->
             val albumId = "legacy-book-reconnect"
-            val chapters = (95..100).map { bookChapter(albumId, it) }
-            val following = (101..105).map { bookChapter(albumId, it) }
+            val album = BookAlbumRef(source, albumId)
+            val chapters = (95..100).map { bookChapter(albumId, it, source) }
+            val following = (101..105).map { bookChapter(albumId, it, source) }
             val requests = AtomicInteger()
             val scope = CoroutineScope(Dispatchers.Main.immediate)
             val rememberProgress = main {
@@ -1246,7 +1253,9 @@ class PlaybackQueueAppendInstrumentedTest {
             }
             try {
                 writeQueueSnapshot(chapters, index = 1, positionMs = 17_000L)
-                prefs.edit().putString("bookId", albumId).commit()
+                prefs.edit().putString("bookId", albumId).apply {
+                    if (savedQueueId) putString("queueId", album.queueId)
+                }.commit()
                 val oldSnapshot = prefs.all
                 val coldBook = main {
                     field("controllerFuture").set(PlaybackController, Futures.immediateFuture(controller))
@@ -1254,10 +1263,10 @@ class PlaybackQueueAppendInstrumentedTest {
                 }
                 restoreQueue(controller, autoPlay = false)
                 await { player.mediaItemCount == chapters.size && player.currentMediaItemIndex == 1 }
-                assertEquals(oldSnapshot + ("queueId" to bookQueueId(albumId)), prefs.all - "checkpointId")
+                assertEquals(oldSnapshot + ("queueId" to album.queueId), prefs.all - "checkpointId")
                 assertNotNull(prefs.getString("checkpointId", null))
                 val token = main {
-                    assertEquals(albumId, coldBook.albumId)
+                    assertEquals(album, coldBook.album)
                     assertEquals(17_000L, player.currentPosition)
                     assertFalse(player.playWhenReady)
                     requireNotNull(controller.connectedToken).also { controller.release() }
@@ -1273,8 +1282,8 @@ class PlaybackQueueAppendInstrumentedTest {
                     val book = main {
                         assertEquals(chapters.map(UiTrack::uid), uids(reconnected))
                         field("controller").set(PlaybackController, reconnected)
-                        installBookQueue(reconnected, scope) { id, page ->
-                            assertEquals(albumId, id)
+                        installBookQueue(reconnected, scope) { requestedAlbum, page ->
+                            assertEquals(album, requestedAlbum)
                             assertEquals(2, page)
                             requests.incrementAndGet()
                             KwBookApi.BookChapters(following.map { OnlineSong.from(it.raw)!! }, hasMore = false, page = page)
@@ -1282,7 +1291,7 @@ class PlaybackQueueAppendInstrumentedTest {
                     }
                     restoreQueue(reconnected, autoPlay = false)
                     main {
-                        assertEquals(albumId, book.albumId)
+                        assertEquals(album, book.album)
                         assertEquals(17_000L, reconnected.currentPosition)
                         assertEquals(Player.REPEAT_MODE_OFF, reconnected.repeatMode)
                         reconnected.seekTo(chapters.lastIndex, 0L)
@@ -1310,6 +1319,7 @@ class PlaybackQueueAppendInstrumentedTest {
             listOf(first, bookChapter(albumId, 2)) to "user_playlist.book-chapters",
             listOf(first, track("legacy-mixed-music")) to null,
             listOf(first, bookChapter("different-book", 2)) to null,
+            listOf(first, bookChapter(albumId, 2, "tx")) to null,
         )
         for ((tracks, source) in cases) {
             withPlayer(empty = true) { player, controller ->
@@ -1321,7 +1331,7 @@ class PlaybackQueueAppendInstrumentedTest {
                     restoreQueue(controller, autoPlay = false)
                     await { uids(player) == tracks.map(UiTrack::uid) }
                     main {
-                        assertNull(book.albumId)
+                        assertNull(book.album)
                         assertEquals(source, field("currentQueueId").get(PlaybackController))
                     }
                     assertEquals(source, prefs.getString("queueId", null))
@@ -1688,15 +1698,15 @@ class PlaybackQueueAppendInstrumentedTest {
                 .invoke(PlaybackController, controller, autoPlay) as QueueRestoreResult
         }
 
-    private fun bookChapter(albumId: String, number: Int): UiTrack = UiTrack.fromOnline(OnlineSong(JSONObject()
-        .put("source", "kw").put("songmid", "$albumId-$number").put("name", "测试章节 $number")
+    private fun bookChapter(albumId: String, number: Int, source: String = "kw"): UiTrack = UiTrack.fromOnline(OnlineSong(JSONObject()
+        .put("source", source).put("songmid", "$albumId-$number").put("name", "测试章节 $number")
         .put("albumId", albumId).put("isBookChapter", true)
         .put("bookPage", (number - 1) / 100 + 1).put("bookPageEnd", number % 100 == 0).put("bookHasMore", true)))
 
     private fun installBookQueue(
         controller: MediaController,
         scope: CoroutineScope,
-        load: suspend (String, Int) -> KwBookApi.BookChapters = { _, _ -> error("本场景无需载入后续目录") },
+        load: suspend (BookAlbumRef, Int) -> KwBookApi.BookChapters = { _, _ -> error("本场景无需载入后续目录") },
     ): BookPlaybackQueue = BookPlaybackQueue(
         controller, scope, TrackRegistry::get,
         { MediaItem.Builder().setMediaId(it.uid).setUri(TrackRegistry.songUri(it.uid)).build() },

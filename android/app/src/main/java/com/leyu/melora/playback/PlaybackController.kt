@@ -31,6 +31,7 @@ import com.leyu.melora.playback.sdk.CoverLoader
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.KwBookApi
 import com.leyu.melora.playback.sdk.OnlinePlaylist
+import com.leyu.melora.playback.sdk.OnlineRepository
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.local.LocalMediaStore
 import com.leyu.melora.playback.local.LocalTagFiller
@@ -247,7 +248,8 @@ object PlaybackController {
 
     private fun attach(player: MediaController) {
         bookQueue = BookPlaybackQueue(
-            player, scope, TrackRegistry::get, ::buildItem, KwBookApi::album,
+            player, scope, TrackRegistry::get, ::buildItem,
+            { album, page -> OnlineRepository.bookChapters(checkNotNull(appContext), album.source, album.id, page) },
             changed = { saveQueue(force = true); publish() },
             reportError = { _state.value = _state.value.copy(message = it) },
         )
@@ -823,10 +825,10 @@ object PlaybackController {
             }
         }
         player.setMediaItems(items, index, startPositionMs ?: C.TIME_UNSET)
-        val bookId = OnlineSong.from(tracks[index].raw)?.bookId()
-        if (bookId != null && queueId == bookQueueId(bookId) &&
-            tracks.all { OnlineSong.from(it.raw)?.bookId() == bookId }
-        ) bookQueue?.start(bookId)
+        val book = OnlineSong.from(tracks[index].raw)?.bookAlbumRef()
+        if (book != null && queueId == book.queueId &&
+            tracks.all { OnlineSong.from(it.raw)?.bookAlbumRef() == book }
+        ) bookQueue?.start(book)
         player.prepareAndPlay()
         saveQueue(force = true)
         publish()
@@ -903,19 +905,19 @@ object PlaybackController {
 
     /** 听书卡片“播放全部”：保留完整目录快照的分页信息，后续章节由播放层续页。 */
     fun playBook(context: Context, playlist: OnlinePlaylist) {
-        val id = playlist.id.removePrefix("kw:").removePrefix("book_album_")
-        if (id.isBlank()) return
-        val container = UserLibrary.PlayContainer("book", playlist.id, playlist.name, playlist.img, playlist.source, bookQueueId(id), artist = playlist.author)
+        val book = bookAlbumRef(playlist.source, playlist.id) ?: return
+        val container = UserLibrary.PlayContainer("book", book.playlistId, playlist.name, playlist.img,
+            book.source, book.queueId, artist = playlist.author)
         UserLibrary.enqueueWrite { UserLibrary.markContainerPlayed(container) }
         requestQueue<KwBookApi.BookChapters>(
-            context, bookQueueId(id), "playlistDetail.book.book_album_$id", { it.items },
-        ) { KwBookApi.album(id, 1) }
+            context, book.queueId, book.detailCacheKey, { it.items },
+        ) { OnlineRepository.bookChapters(context, book.source, book.id, 1) }
     }
 
     /** 任意单章入口都在这里接入同书目录；不会把听书语义散落到各个页面。 */
-    private fun playBookChapterNow(track: UiTrack, id: String, restart: Boolean = false) {
+    private fun playBookChapterNow(track: UiTrack, book: BookAlbumRef, restart: Boolean = false) {
         val player = controller
-        if (player != null && bookQueue?.albumId == id) {
+        if (player != null && bookQueue?.album == book) {
             val index = (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == track.uid }
             if (index != null) {
                 if (player.playerError != null) { errorRecovery.reset(); consecutiveErrors = 0 }
@@ -932,28 +934,28 @@ object PlaybackController {
                 return
             }
         }
-        val cached = OnlineCache.peek<KwBookApi.BookChapters>("playlistDetail.book.book_album_$id")?.items.orEmpty()
+        val cached = OnlineCache.peek<KwBookApi.BookChapters>(book.detailCacheKey)?.items.orEmpty()
         val index = cached.indexOfFirst { it.uid == track.uid }
         val tracks = if (index >= 0) cached.map(UiTrack::fromOnline) else listOf(track)
-        playQueueNow(tracks, index.coerceAtLeast(0), bookQueueId(id), if (restart) 0L else null)
+        playQueueNow(tracks, index.coerceAtLeast(0), book.queueId, if (restart) 0L else null)
     }
 
     /** 最近节目按书续听；正在播放同一本书时保留当前章节和实时位置。 */
     fun resumeBook(context: Context, song: OnlineSong) {
-        val id = song.bookId()
-        if (id == null) {
+        val book = song.bookAlbumRef()
+        if (book == null) {
             // 旧记录或其它平台没有可用目录身份，只续听此章节，不猜测专辑或下一章。
             playTrack(context, UiTrack.fromOnline(song))
             return
         }
         val active = controller?.takeIf { it.isConnected }
         val current = active?.currentMediaItem?.mediaId?.let(TrackRegistry::get)
-        val currentSong = OnlineSong.from(current?.raw)?.takeIf { it.bookId() == id }
+        val currentSong = OnlineSong.from(current?.raw)?.takeIf { it.bookAlbumRef() == book }
         if (active != null && currentSong != null && active.playbackState != Player.STATE_ENDED) {
             playTrack(context, checkNotNull(current))
             return
         }
-        if (active != null && currentSong != null && bookQueue?.albumId == id && active.hasNextMediaItem()) {
+        if (active != null && currentSong != null && bookQueue?.album == book && active.hasNextMediaItem()) {
             // 结束后才补回的下一章已经在队列中，不再依赖网络重复查目录。
             cancelPendingPlayback()
             next()
@@ -965,23 +967,25 @@ object PlaybackController {
         // 断点和后续目录都可取消，恢复期间保留当前音频。
         appContext = context.applicationContext
         cancelPendingPlayback()
-        _state.value = _state.value.copy(pendingQueueId = bookQueueId(id), message = null)
+        _state.value = _state.value.copy(pendingQueueId = book.queueId, message = null)
         queueLoadJob = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val saved = withContext(Dispatchers.IO) { BookListeningProgress.read(context, song) }
                 val chapter = currentSong ?: saved.song
                 val completed = activeChapterEnded || (saved.completed && saved.song.uid == chapter.uid)
                 val following = if (completed) withContext(Dispatchers.IO) {
-                    followingBookChapters(chapter, KwBookApi::album)
+                    followingBookChapters(chapter) { album, page ->
+                        OnlineRepository.bookChapters(context, album.source, album.id, page)
+                    }
                 } else emptyList()
                 if (queueLoadJob !== coroutineContext[Job]) return@launch
                 queueLoadJob = null
                 _state.value = _state.value.copy(pendingQueueId = null)
                 if (!completed) playTrack(context, UiTrack.fromOnline(chapter))
                 else if (following.isEmpty()) postMessage(context, "这本书已听完")
-                else playQueue(context, following.map(UiTrack::fromOnline), 0, bookQueueId(id),
-                    UserLibrary.PlayContainer("book", "book_album_$id", chapter.albumName.ifBlank { chapter.name },
-                        chapter.img, chapter.source, bookQueueId(id), artist = chapter.singer))
+                else playQueue(context, following.map(UiTrack::fromOnline), 0, book.queueId,
+                    UserLibrary.PlayContainer("book", book.playlistId, chapter.albumName.ifBlank { chapter.name },
+                        chapter.img, book.source, book.queueId, artist = chapter.singer))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -997,14 +1001,14 @@ object PlaybackController {
     }
 
     fun restartBookChapter(context: Context, song: OnlineSong) {
-        val id = song.bookId()
+        val book = song.bookAlbumRef()
         val track = UiTrack.fromOnline(song)
-        val container = id?.let { UserLibrary.PlayContainer(
-            "book", "book_album_$it", song.albumName.ifBlank { song.name }, song.img, song.source, bookQueueId(it),
+        val container = book?.let { UserLibrary.PlayContainer(
+            "book", it.playlistId, song.albumName.ifBlank { song.name }, song.img, it.source, it.queueId,
             artist = song.singer,
         ) }
         requestPlayback(context, track, container) {
-            if (id != null) playBookChapterNow(track, id, restart = true)
+            if (book != null) playBookChapterNow(track, book, restart = true)
             else playQueueNow(listOf(track), 0, null, startPositionMs = 0L)
         }
     }
@@ -1063,7 +1067,7 @@ object PlaybackController {
         }
         restoreQueue(player, autoPlay = false)
         val source = collectionSource
-        if (source == null || queueId == null || queueId != currentQueueId || bookQueue?.albumId != null || player.mediaItemCount == 0) {
+        if (source == null || queueId == null || queueId != currentQueueId || bookQueue?.album != null || player.mediaItemCount == 0) {
             playQueueNow(sourceUids.indices.map(trackAt), startIndex, queueId, sourceUids = sourceUids)
             return
         }
@@ -1131,12 +1135,13 @@ object PlaybackController {
 
     /** 单曲与听书章节入口（搜索结果、榜单卡片预览、零散单曲及听书章节）：保留现有队列，已有曲目直接跳转，否则在当前曲目后插入一首；听书章节进入目录续播。 */
     fun playTrack(context: Context, track: UiTrack, container: UserLibrary.PlayContainer? = null) {
-        val bookId = OnlineSong.from(track.raw)?.bookId()
-        val origin = container ?: bookId?.let {
-            UserLibrary.PlayContainer("book", "book_album_$it", track.album.ifBlank { track.title }, track.artwork, track.source, bookQueueId(it), artist = track.artist)
+        val book = OnlineSong.from(track.raw)?.bookAlbumRef()
+        val origin = container ?: book?.let {
+            UserLibrary.PlayContainer("book", it.playlistId, track.album.ifBlank { track.title }, track.artwork,
+                it.source, it.queueId, artist = track.artist)
         }
         requestPlayback(context, track, origin) {
-            if (bookId != null) playBookChapterNow(track, bookId) else playTrackNow(track)
+            if (book != null) playBookChapterNow(track, book) else playTrackNow(track)
         }
     }
 
@@ -1389,7 +1394,7 @@ object PlaybackController {
         // ENDED仍可能保留playWhenReady=true；继续收听必须查下一章，而不是误执行pause。
         if (player.playbackState == Player.STATE_ENDED) {
             val chapter = player.currentMediaItem?.mediaId?.let(TrackRegistry::get)?.raw
-                ?.let(OnlineSong::from)?.takeIf { it.bookId() != null }
+                ?.let(OnlineSong::from)?.takeIf { it.bookAlbumRef() != null }
             val context = appContext
             if (chapter != null && context != null) {
                 resumeBook(context, chapter)
@@ -1469,7 +1474,7 @@ object PlaybackController {
 
     fun cycleMode() {
         val player = controller ?: return
-        if (bookQueue?.albumId != null) {
+        if (bookQueue?.album != null) {
             _state.value = _state.value.copy(message = "听书按章节顺序播放")
             return
         }
@@ -1642,7 +1647,7 @@ object PlaybackController {
             return
         }
         val index = player.currentMediaItemIndex.coerceAtLeast(0)
-        val bookId = bookQueue?.albumId ?: player.bookAlbumId(currentQueueId, TrackRegistry::get)
+        val bookId = (bookQueue?.album ?: player.bookAlbumRef(currentQueueId, TrackRegistry::get))?.id
         val owner = "${bookId}:${currentQueueId}:"
         val saved = lastSavedQueue
         if (!force && publishedQueue != null && saved != null && saved.published === publishedQueue && saved.index == index && saved.owner == owner) {
@@ -1714,7 +1719,7 @@ object PlaybackController {
     private fun restoreQueue(player: Player, autoPlay: Boolean = MeloraSettings.autoPlayOnStart.value): QueueRestoreResult {
         if (player.mediaItemCount > 0) {
             // 重连仍存活的服务时先恢复听书上下文，再应用音乐偏好，不能把章节改为随机播放。
-            if (bookQueue?.albumId == null) player.bookAlbumId(currentQueueId, TrackRegistry::get)?.let { bookQueue?.start(it, player) }
+            if (bookQueue?.album == null) player.bookAlbumRef(currentQueueId, TrackRegistry::get)?.let { bookQueue?.start(it, player) }
             return QueueRestoreResult.Restored
         }
         val prefs = queuePrefs() ?: return QueueRestoreResult.Unavailable
@@ -1733,10 +1738,12 @@ object PlaybackController {
         val tracks = entries.map { it.second }
         TrackRegistry.registerAll(tracks)
         val savedQueueId = values["queueId"] as? String
-        val bookId = (values["bookId"] as? String)?.takeIf { id ->
-            (savedQueueId == null || savedQueueId == bookQueueId(id)) && tracks.all { OnlineSong.from(it.raw)?.bookId() == id }
+        val savedBookId = values["bookId"] as? String
+        val book = OnlineSong.from(tracks[index].raw)?.bookAlbumRef()?.takeIf { album ->
+            album.id == savedBookId && (savedQueueId == null || savedQueueId == album.queueId) &&
+                tracks.all { OnlineSong.from(it.raw)?.bookAlbumRef() == album }
         }
-        currentQueueId = savedQueueId ?: bookId?.let(::bookQueueId)
+        currentQueueId = savedQueueId ?: book?.queueId
         if (currentQueueId != null) {
             // 旧听书快照缺少来源，只补这个字段，保留原队列、索引和断点。
             if (savedQueueId == null) prefs.edit { putString("queueId", currentQueueId) }
@@ -1749,7 +1756,7 @@ object PlaybackController {
         val useSavedPosition = sameSelection && MeloraSettings.rememberProgress.value
         val position = savedQueuePosition(values, queuePositionPrefs()?.all.orEmpty()).takeIf { useSavedPosition } ?: C.TIME_UNSET
         player.setMediaItems(tracks.map(::buildItem), index, position)
-        if (bookId != null) bookQueue?.start(bookId, player)
+        if (book != null) bookQueue?.start(book, player)
         if (autoPlay) {
             player.prepareAndPlay()
         }
@@ -1766,7 +1773,7 @@ object PlaybackController {
             }
         }
         lastSavedQueue = SavedQueueSelection(
-            "${bookQueue?.albumId}:${currentQueueId}:" + playbackQueueFingerprint(tracks, index), tracks[index].uid, index, checkpointId,
+            "${bookQueue?.album?.id}:${currentQueueId}:" + playbackQueueFingerprint(tracks, index), tracks[index].uid, index, checkpointId,
         )
         // 同步修复磁盘坐标，后续检查点和再次冷启动必须继续指向同一项。
         if (entries.size != array.length() || !sameSelection) saveQueue(force = true, player = player)

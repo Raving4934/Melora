@@ -70,7 +70,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.UserLibrary
-import com.leyu.melora.playback.canonicalBookId
+import com.leyu.melora.playback.bookAlbumRef
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.KwBookApi
@@ -135,7 +135,7 @@ fun PlaylistDetailContent(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     emptyHint: String = "歌单暂无可播放歌曲",
-    loadBookPage: suspend (String, Int) -> KwBookApi.BookChapters = KwBookApi::album,
+    loadBookPage: (suspend (String, Int) -> KwBookApi.BookChapters)? = null,
     standalone: Boolean = false,
 ) {
     // 同 ID 跨平台不是同一详情；同时重建状态并取消旧页面的分页协程。
@@ -165,7 +165,15 @@ fun PlaylistDetailContent(
                 Modifier
             }
             val isBook = playlist.isBookAlbum
-            val detailCacheKey = "playlistDetail.${if (isBook) "book" else playlist.source}.${playlist.id}"
+            val book = remember(playlist.source, playlist.id, isBook) {
+                if (isBook) bookAlbumRef(playlist.source, playlist.id) else null
+            }
+            val detailCacheKey = book?.detailCacheKey ?: "playlistDetail.${playlist.source}.${playlist.id}"
+            val loadChapters: suspend (Int) -> KwBookApi.BookChapters = { page ->
+                loadBookPage?.invoke(playlist.id, page) ?: OnlineRepository.bookChapters(
+                    context, playlist.source, checkNotNull(book) { "此平台暂未接入听书目录" }.id, page,
+                )
+            }
             var activeBookPage by rememberSaveable(detailCacheKey) { mutableIntStateOf(1) }
             var bookDescending by rememberSaveable(detailCacheKey) { mutableStateOf(false) }
             var bookPickerOpen by remember { mutableStateOf(false) }
@@ -234,12 +242,7 @@ fun PlaylistDetailContent(
                 playlist.source,
                 playlist.id,
             ) {
-                OnlineSong.from(currentTrack?.raw)?.takeIf { song ->
-                    val currentAlbumId = canonicalBookId(song.source, song.albumId)
-                    val detailAlbumId = canonicalBookId(playlist.source, playlist.id)
-                    song.isBookChapter && song.source == playlist.source &&
-                        currentAlbumId != null && currentAlbumId == detailAlbumId
-                }
+                OnlineSong.from(currentTrack?.raw)?.takeIf { book != null && it.bookAlbumRef() == book }
             }
             var moreSong by remember { mutableStateOf<OnlineSong?>(null) }
 
@@ -344,9 +347,7 @@ fun PlaylistDetailContent(
                 bookRequestJob = scope.launch {
                     try {
                         if (hasTarget) {
-                            val found = findBookChapterPage(requestedPage, matches) { page ->
-                                loadBookPage(playlist.id, page)
-                            }
+                            val found = findBookChapterPage(requestedPage, matches, loadChapters)
                             if (!bookCatalog.isCurrentRequest(generation)) return@launch
                             if (found == null) {
                                 val target = targetEpisode?.let { "第 $it 集／章" } ?: "当前章节"
@@ -368,7 +369,7 @@ fun PlaylistDetailContent(
                                 applyBookResponse(generation, requestedPage, cached, null,
                                     preserveScroll, directionOnAccept, append)
                             }
-                            val fresh = loadBookPage(playlist.id, requestedPage)
+                            val fresh = loadChapters(requestedPage)
                             if (!bookCatalog.isCurrentRequest(generation)) return@launch
                             applyBookResponse(generation, requestedPage, fresh, null,
                                 preserveScroll = preserveScroll || cached != null,
@@ -1098,7 +1099,7 @@ fun PlaylistDetailContent(
                     },
                     onSelectPage = { page -> requestBookPage(page) },
                     searchPages = { OnlineCache.cachedBookChapterPages(detailCacheKey) },
-                    loadSearchPage = { page -> loadBookPage(playlist.id, page) },
+                    loadSearchPage = loadChapters,
                     detailCacheKey = detailCacheKey,
                     onSelectChapter = { match ->
                         val generation = beginBookRequest()

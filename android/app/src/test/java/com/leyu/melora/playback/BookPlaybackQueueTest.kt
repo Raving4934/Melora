@@ -25,25 +25,46 @@ import org.junit.Test
 
 @androidx.annotation.OptIn(UnstableApi::class)
 class BookPlaybackQueueTest {
+    private val fixture = BookAlbumRef("kw", "fixture")
+
     @After fun clearBookCache() { OnlineCache.clear("playlistDetail.book.") }
 
     @Test fun onlyBookChaptersWithAlbumIdentityUseBookQueue() {
-        assertNull(chapter(1).let { OnlineSong(JSONObject(it.raw.toString()).put("isBookChapter", false)) }.bookId())
-        assertNull(OnlineSong(JSONObject(chapter(1).raw.toString()).put("albumId", "")).bookId())
-        assertEquals("fixture", chapter(1).bookId())
-        assertEquals("fixture", OnlineSong(JSONObject(chapter(1).raw.toString()).put("albumId", "kw:book_album_fixture")).bookId())
+        assertNull(chapter(1).let { OnlineSong(JSONObject(it.raw.toString()).put("isBookChapter", false)) }.bookAlbumRef())
+        assertNull(OnlineSong(JSONObject(chapter(1).raw.toString()).put("albumId", "")).bookAlbumRef())
+        assertEquals(fixture, chapter(1).bookAlbumRef())
+        assertEquals(fixture, OnlineSong(JSONObject(chapter(1).raw.toString()).put("albumId", "kw:book_album_fixture")).bookAlbumRef())
     }
 
     @Test fun chapter100Loads101WithoutFetchingPreviousPages() = runBlocking {
         val calls = mutableListOf<Int>()
         val result = followingBookChapters(chapter(100)) { id, page ->
-            assertEquals("fixture", id)
+            assertEquals(fixture, id)
             calls += page
             page(page)
         }
         assertEquals(listOf(2), calls)
         assertEquals("kw_chapter_101", result.first().uid)
         assertEquals("kw_chapter_200", result.last().uid)
+    }
+
+    @Test fun qqChapterContinuesInQqAndRejectsMatchingAlbumIdFromKuwo(): Unit = runBlocking {
+        fun qq(song: OnlineSong) = OnlineSong(JSONObject(song.raw.toString()).put("source", "tx"))
+        val tail = qq(chapter(100))
+        val album = BookAlbumRef("tx", "fixture")
+        val next = followingBookChapters(tail) { requestedAlbum, page ->
+            assertEquals(album, requestedAlbum)
+            assertEquals(2, page)
+            val result = page(page)
+            result.copy(items = result.items.map(::qq))
+        }
+        assertEquals("tx_chapter_101", next.first().uid)
+        assertEquals("tx_chapter_200", next.last().uid)
+        assertNull(Queue(tail, chapter(1)).player.bookAlbumRef(album.queueId, TrackRegistry::get))
+        assertEquals(album, Queue(tail, next.first()).player.bookAlbumRef(album.queueId, TrackRegistry::get))
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking { followingBookChapters(tail) { _, page -> page(page) } }
+        }
     }
 
     @Test fun middleOfPageStartsWithFollowingChapter() = runBlocking {
@@ -134,7 +155,7 @@ class BookPlaybackQueueTest {
             calls++
             terminalPage(requested, if (calls == 1) 237 else 240)
         }
-        manager.start("fixture")
+        manager.start(fixture)
         coroutineContext[Job]!!.children.toList().forEach { it.join() }
         repeat(100) { manager.check() }
         assertEquals(1, calls)
@@ -248,7 +269,7 @@ class BookPlaybackQueueTest {
         val response = CompletableDeferred<KwBookApi.BookChapters>()
         val queue = Queue(chapter(100))
         val manager = manager(queue, this) { _, _ -> loaded.complete(Unit); response.await() }
-        manager.start("fixture")
+        manager.start(fixture)
         loaded.await()
         assertEquals("kw_chapter_100", queue.items[queue.index].mediaId)
         assertEquals(1, queue.items.size)
@@ -264,7 +285,7 @@ class BookPlaybackQueueTest {
         val response = CompletableDeferred<KwBookApi.BookChapters>()
         val queue = Queue(chapter(100)).apply { state = Player.STATE_ENDED }
         val manager = manager(queue, this) { _, _ -> started.complete(Unit); response.await() }
-        manager.start("fixture")
+        manager.start(fixture)
         started.await()
         queue.playWhenReady = false
         response.complete(page(2))
@@ -281,7 +302,7 @@ class BookPlaybackQueueTest {
     @Test fun endedChapterAdvancesWhenNextPageArrives() = runBlocking {
         val queue = Queue(chapter(100)).apply { state = Player.STATE_ENDED }
         val manager = manager(queue, this) { _, p -> page(p) }
-        manager.start("fixture")
+        manager.start(fixture)
         await { queue.index == 1 }
         assertEquals("kw_chapter_101", queue.items[queue.index].mediaId)
         assertTrue(queue.playWhenReady)
@@ -293,7 +314,7 @@ class BookPlaybackQueueTest {
         val response = CompletableDeferred<KwBookApi.BookChapters>()
         val queue = Queue(chapter(100))
         val manager = manager(queue, this) { _, _ -> started.complete(Unit); response.await() }
-        manager.start("fixture")
+        manager.start(fixture)
         started.await()
         assertTrue(manager.requestContinuation())
         assertEquals(0, queue.index)
@@ -308,7 +329,7 @@ class BookPlaybackQueueTest {
         val response = CompletableDeferred<KwBookApi.BookChapters>()
         val queue = Queue(chapter(100))
         val manager = manager(queue, this) { _, _ -> started.complete(Unit); response.await() }
-        manager.start("fixture")
+        manager.start(fixture)
         started.await()
 
         assertTrue(manager.requestContinuation { error("目录有下一章，应继续播放") })
@@ -327,7 +348,7 @@ class BookPlaybackQueueTest {
             var unavailable = 0
             var calls = 0
             val manager = manager(queue, this) { _, _ -> calls++; started.complete(Unit); response.await() }
-            manager.start("fixture")
+            manager.start(fixture)
             started.await()
             assertTrue(manager.requestContinuation { unavailable++ })
             val result = if (failed) KwBookApi.BookChapters(emptyList(), false) else terminalPage(3, 237)
@@ -347,7 +368,7 @@ class BookPlaybackQueueTest {
         val response = CompletableDeferred<KwBookApi.BookChapters>()
         val queue = Queue(chapter(100))
         val manager = manager(queue, this) { _, _ -> started.complete(Unit); response.await() }
-        manager.start("fixture")
+        manager.start(fixture)
         started.await()
         assertTrue(manager.requestContinuation { error("暂停后不应继续处理旧错误") })
         queue.playWhenReady = false
@@ -362,17 +383,17 @@ class BookPlaybackQueueTest {
     }
 
     @Test fun reconnectOnlyRecognizesCompleteSingleAlbumBookQueues() {
-        val queueId = bookQueueId("fixture")
-        assertNull(Queue().player.bookAlbumId(queueId, TrackRegistry::get))
+        val queueId = fixture.queueId
+        assertNull(Queue().player.bookAlbumRef(queueId, TrackRegistry::get))
         val chapters = Queue(chapter(1), chapter(2))
-        assertEquals("fixture", chapters.player.bookAlbumId(queueId, TrackRegistry::get))
-        assertNull(chapters.player.bookAlbumId(queueId) { null })
-        assertNull(chapters.player.bookAlbumId("user_playlist.fixture", TrackRegistry::get))
-        assertNull(chapters.player.bookAlbumId(null, TrackRegistry::get))
+        assertEquals(fixture, chapters.player.bookAlbumRef(queueId, TrackRegistry::get))
+        assertNull(chapters.player.bookAlbumRef(queueId) { null })
+        assertNull(chapters.player.bookAlbumRef("user_playlist.fixture", TrackRegistry::get))
+        assertNull(chapters.player.bookAlbumRef(null, TrackRegistry::get))
         val otherAlbum = Queue(chapter(1), otherBook(chapter(2)))
-        assertNull(otherAlbum.player.bookAlbumId(queueId, TrackRegistry::get))
+        assertNull(otherAlbum.player.bookAlbumRef(queueId, TrackRegistry::get))
         val music = OnlineSong(JSONObject(chapter(2).raw.toString()).put("isBookChapter", false))
-        assertNull(Queue(chapter(1), music).player.bookAlbumId(queueId, TrackRegistry::get))
+        assertNull(Queue(chapter(1), music).player.bookAlbumRef(queueId, TrackRegistry::get))
     }
 
     @Test fun persistedMusicModesNeverMakeBookChaptersRepeatOrShuffle() = runBlocking {
@@ -380,7 +401,7 @@ class BookPlaybackQueueTest {
             val queue = Queue(chapter(1))
             queue.player.applyPlayMode(mode)
             val manager = manager(queue, this) { _, _ -> error("尾章未到，不应加载") }
-            manager.start("fixture")
+            manager.start(fixture)
             assertEquals(Player.REPEAT_MODE_OFF, queue.repeat)
             assertFalse(queue.shuffle)
             manager.stop()
@@ -396,7 +417,7 @@ class BookPlaybackQueueTest {
         val manager = manager(queue, this) { _, _ -> error("尾章未到，不应加载") }
         manager.applyMusicMode(PlayMode.Single)
         assertEquals(Player.REPEAT_MODE_ONE, queue.repeat)
-        manager.start("fixture")
+        manager.start(fixture)
         manager.applyMusicMode(PlayMode.Shuffle)
         assertEquals(Player.REPEAT_MODE_OFF, queue.repeat)
         assertFalse(queue.shuffle)
@@ -410,15 +431,15 @@ class BookPlaybackQueueTest {
         val oldResponse = CompletableDeferred<KwBookApi.BookChapters>()
         val queue = Queue(chapter(100)).apply { repeat = Player.REPEAT_MODE_ONE; shuffle = true }
         val manager = manager(queue, this) { id, p ->
-            if (id == "fixture") { oldStarted.complete(Unit); oldResponse.await() }
+            if (id == fixture) { oldStarted.complete(Unit); oldResponse.await() }
             else KwBookApi.BookChapters(page(p).items.map { otherBook(it) }, true, page = p)
         }
-        manager.start("fixture")
+        manager.start(fixture)
         oldStarted.await()
         assertEquals(Player.REPEAT_MODE_OFF, queue.repeat)
         assertFalse(queue.shuffle)
         queue.replace(otherBook(chapter(100)))
-        manager.start("other")
+        manager.start(BookAlbumRef("kw", "other"))
         oldResponse.complete(page(2))
         await { queue.items.size == 101 }
         assertTrue(queue.items.all { it.mediaId.startsWith("kw_other_") })
@@ -436,11 +457,11 @@ class BookPlaybackQueueTest {
             if (calls == 1) error("暂时离线")
             page(p)
         }
-        manager.start("fixture")
+        manager.start(fixture)
         await { errors.size == 1 }
         repeat(100) { manager.check() }
         assertEquals(1, calls)
-        assertEquals("fixture", manager.albumId)
+        assertEquals(fixture, manager.album)
         assertEquals(1, queue.items.size)
         manager.retry()
         await { queue.items.size == 101 }
@@ -453,13 +474,13 @@ class BookPlaybackQueueTest {
         val response = CompletableDeferred<KwBookApi.BookChapters>()
         val queue = Queue(chapter(100))
         val manager = manager(queue, this) { _, _ -> started.complete(Unit); response.await() }
-        manager.start("fixture")
+        manager.start(fixture)
         started.await()
         queue.items.clear()
         manager.check()
         response.complete(page(2))
         delay(30)
-        assertNull(manager.albumId)
+        assertNull(manager.album)
         assertTrue(queue.items.isEmpty())
     }
 
@@ -467,7 +488,7 @@ class BookPlaybackQueueTest {
         queue: Queue,
         scope: CoroutineScope,
         errors: MutableList<String> = mutableListOf(),
-        load: suspend (String, Int) -> KwBookApi.BookChapters,
+        load: suspend (BookAlbumRef, Int) -> KwBookApi.BookChapters,
     ) = BookPlaybackQueue(
         queue.player, scope, TrackRegistry::get, { MediaItem.Builder().setMediaId(it.uid).build() },
         load, {}, { errors += it },

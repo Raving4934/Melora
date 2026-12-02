@@ -239,6 +239,8 @@ private val sdkActionNames = mapOf(
     "hotSearch" to "热搜",
     "boards" to "排行榜",
     "boardSongs" to "榜单",
+    "boardBooks" to "有声榜",
+    "bookChapters" to "听书目录",
     "playlistTags" to "歌单分类",
     "playlists" to "歌单列表",
     "playlistSongs" to "歌单",

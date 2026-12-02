@@ -55,6 +55,17 @@ class ArtistCollectionTest {
         assertNull(playerAlbumDestination(album.copy(bookAlbumId = "null"), emptyList()))
     }
 
+    @Test fun qqBookOpensTheOriginalAlbumAndIgnoresKuwoSearchMatches() {
+        val album = SongsCollection("作品", "听书", "作品", "tx", albumName = "作品", preferBook = true)
+        val target = playerAlbumDestination(album.copy(bookAlbumId = "000HiJZD1F4wUi"), emptyList())
+            as FullPlayerDetailTarget.Playlist
+        assertEquals("000HiJZD1F4wUi", target.value.id)
+        assertEquals("tx", target.value.source)
+        assertTrue(target.value.isBookAlbum)
+        val kuwo = OnlinePlaylist(JSONObject().put("source", "kw").put("id", "book_album_456").put("name", "作品"))
+        assertNull(playerAlbumDestination(album, listOf(kuwo)))
+    }
+
     @Test fun musicAlbumKeepsItsCollectionAndBookAuthorIsNotAnAlbum() {
         val album = SongsCollection("音乐专辑", "专辑", "音乐专辑", "wy", albumName = "音乐专辑")
         assertEquals(FullPlayerDetailTarget.Collection(album), playerAlbumDestination(album, emptyList()))

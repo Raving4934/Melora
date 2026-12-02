@@ -6,8 +6,8 @@ import com.leyu.melora.ui.common.MeloraBottomSheet
 import com.leyu.melora.ui.common.MeloraSheetHandle
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
 import com.leyu.melora.ui.common.bookAlbumOf
-import com.leyu.melora.playback.bookId
 import com.leyu.melora.playback.canonicalBookId
+import com.leyu.melora.playback.bookAlbumRef
 import com.leyu.melora.playback.BookListeningProgress
 import com.leyu.melora.ui.common.chapterTitle
 import com.leyu.melora.ui.common.rememberBookAlbumSubtitle
@@ -207,7 +207,7 @@ private sealed interface LibraryDetail {
     data class Playlist(val value: OnlinePlaylist) : LibraryDetail
     data class UserPlaylist(val value: UserLibrary.UserPlaylist) : LibraryDetail
     data class Collection(val value: SongsCollection) : LibraryDetail
-    data class Board(val value: BoardItem) : LibraryDetail
+    data class Board(val value: BoardItem, val source: String) : LibraryDetail
     data class Container(val value: UserLibrary.RecentContainer) : LibraryDetail
 }
 
@@ -256,7 +256,8 @@ fun MyLibraryScreen(
     }
     val resumeProgram: (OnlineSong) -> Unit = { song ->
         val current = OnlineSong.from(PlaybackController.state.value.current?.raw)
-        val alreadyListening = song.bookId() != null && current?.bookId() == song.bookId()
+        val book = song.bookAlbumRef()
+        val alreadyListening = book != null && current?.bookAlbumRef() == book
         PlaybackController.resumeBook(context, song)
         if (alreadyListening) onOpenPlayer()
     }
@@ -274,7 +275,7 @@ fun MyLibraryScreen(
                     name = container.name,
                     bangid = container.id,
                     img = container.img,
-                ))
+                ), container.source)
             }
             "daily", "guess", "new" -> detail = LibraryDetail.Container(container)
             "album" -> detail = LibraryDetail.Collection(SongsCollection(
@@ -390,8 +391,7 @@ fun MyLibraryScreen(
             )
             is LibraryDetail.Collection -> SongsCollectionPage(target.value, onBack = { detail = null })
             is LibraryDetail.Board -> {
-                val source = recentContainers.firstOrNull { it.kind == "board" && it.id == target.value.bangid }?.source ?: "kw"
-                val platform = PlatformSource.musicPlatform(source) ?: PlatformSource.Kuwo
+                val platform = PlatformSource.musicPlatform(target.source) ?: PlatformSource.Kuwo
                 BoardDetailContent(platform = platform, board = target.value, onBack = { detail = null })
             }
             is LibraryDetail.Container -> {
@@ -1007,7 +1007,8 @@ private fun containerCoverSong(container: UserLibrary.RecentContainer): OnlineSo
 internal fun playlistFromContainer(container: UserLibrary.RecentContainer): OnlinePlaylist {
     val raw = JSONObject().apply {
         val id = if (container.kind == "book") {
-            canonicalBookId(container.source, container.id)?.let { "book_album_$it" } ?: container.id
+            bookAlbumRef(container.source, container.id)?.playlistId
+                ?: canonicalBookId(container.source, container.id)?.let { "book_album_$it" } ?: container.id
         } else container.id
         put("id", id)
         put("kind", container.kind)

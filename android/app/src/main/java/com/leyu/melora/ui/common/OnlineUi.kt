@@ -95,6 +95,7 @@ import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.BookListeningProgress
 import com.leyu.melora.playback.BookResumePoint
 import com.leyu.melora.playback.canonicalBookId
+import com.leyu.melora.playback.bookAlbumRef
 import com.leyu.melora.playback.DownloadCenter
 import androidx.compose.material.icons.outlined.Replay
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -455,7 +456,8 @@ internal fun chapterTitle(song: OnlineSong): String =
 internal fun bookAlbumOf(song: OnlineSong): OnlinePlaylist? {
     val albumId = canonicalBookId(song.source, song.albumId) ?: return null
     val raw = JSONObject().apply {
-        put("id", "book_album_$albumId")
+        put("id", bookAlbumRef(song.source, albumId)?.playlistId ?: "book_album_$albumId")
+        put("kind", "book")
         put("name", song.albumName.ifBlank { song.name })
         put("source", song.source)
         put("author", song.singer)
@@ -511,9 +513,9 @@ internal fun rememberBookAlbumSubtitle(source: String, albumId: String, author: 
     val (point, recentChapter) = rememberBookAlbumResumePoint(source, albumId)
     val id = remember(source, albumId) { canonicalBookId(source, albumId) }
     return remember(source, id, author, total, point, recentChapter) {
-        val metadata = if (source == "kw" && id != null) {
-            OnlineCache.peek<KwBookApi.BookChapters>("playlistDetail.book.book_album_$id")?.metadata
-        } else null
+        val metadata = id?.let { bookAlbumRef(source, it) }?.let {
+            OnlineCache.peek<KwBookApi.BookChapters>(it.detailCacheKey)?.metadata
+        }
         val resolvedAuthor = listOf(author, point?.song?.singer.orEmpty(), recentChapter?.singer.orEmpty(),
             metadata?.author.orEmpty()).firstOrNull { it.isNotBlank() && !it.equals("null", true) }.orEmpty()
         bookAlbumSubtitle(resolvedAuthor, point, total.takeIf { it > 0 } ?: metadata?.total ?: 0)

@@ -47,6 +47,7 @@ import org.junit.runner.RunWith
 class BookPlaybackInstrumentedTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = instrumentation.targetContext
+    private val fixture = BookAlbumRef("kw", "fixture")
 
     @Test fun mixedPlaylistChapterTapOpensBookAndPlayAllKeepsMusic() {
         val bookId = "mixed-queue-${System.nanoTime()}"
@@ -85,13 +86,13 @@ class BookPlaybackInstrumentedTest {
                                 ) { error("点播章节应由书本目录提供曲目") }
                             }
                             await {
-                                queue.albumId == bookId && player.currentMediaItem?.mediaId == initial.uid &&
+                                queue.album == BookAlbumRef("kw", bookId) && player.currentMediaItem?.mediaId == initial.uid &&
                                     player.mediaItemCount == 2 && player.getMediaItemAt(1).mediaId == chapters[1].uid &&
                                     player.isPlaying
                             }
                             main { PlaybackController.playQueue(testContext, mixed, 0, playlistId) }
                             await {
-                                queue.albumId == null && player.currentMediaItem?.mediaId == initial.uid &&
+                                queue.album == null && player.currentMediaItem?.mediaId == initial.uid &&
                                     player.mediaItemCount == 2 && player.getMediaItemAt(1).mediaId == music.uid &&
                                     player.playbackState == Player.STATE_READY
                             }
@@ -114,7 +115,7 @@ class BookPlaybackInstrumentedTest {
             player.repeatMode = Player.REPEAT_MODE_ALL
             player.shuffleModeEnabled = true
             controller.setMediaItem(item(track(100)))
-            queue.start("fixture")
+            queue.start(fixture)
             controller.prepare()
         }
         await { controller.playbackState == Player.STATE_READY && controller.mediaItemCount == 101 }
@@ -132,7 +133,7 @@ class BookPlaybackInstrumentedTest {
         withBook(load = { _, _ -> response.await() }) { player, controller, queue, item ->
             main {
                 controller.setMediaItem(item(track(100)))
-                queue.start("fixture")
+                queue.start(fixture)
                 controller.prepare()
             }
             await { controller.playbackState == Player.STATE_READY }
@@ -165,7 +166,7 @@ class BookPlaybackInstrumentedTest {
         withBook(load = { _, _ -> response.await() }) { player, controller, queue, item ->
             main {
                 controller.setMediaItem(item(track(100)))
-                queue.start("fixture")
+                queue.start(fixture)
                 assertTrue(queue.requestContinuation())
                 controller.play()
             }
@@ -176,7 +177,7 @@ class BookPlaybackInstrumentedTest {
                 throw AssertionError(main {
                     "engine=${player.currentMediaItem?.mediaId}/${player.playbackState}/${player.playWhenReady}, " +
                         "controller=${controller.currentMediaItem?.mediaId}/${controller.playbackState}/${controller.playWhenReady}, " +
-                        "count=${controller.mediaItemCount}, book=${queue.albumId}"
+                        "count=${controller.mediaItemCount}, book=${queue.album}"
                 }, failure)
             }
         }
@@ -189,7 +190,7 @@ class BookPlaybackInstrumentedTest {
         try {
             main {
                 controller.setMediaItems(listOf(item(track(100))), 0, C.TIME_UNSET)
-                queue.start("fixture")
+                queue.start(fixture)
                 controller.prepare()
             }
             await { player.playbackState == Player.STATE_READY && player.currentPosition in 31_500L..32_500L }
@@ -243,7 +244,7 @@ class BookPlaybackInstrumentedTest {
                         try {
                             main {
                                 controller.setMediaItems(items, 1, C.TIME_UNSET)
-                                queue.start("fixture")
+                                queue.start(fixture)
                                 controller.prepare()
                             }
                             await {
@@ -258,7 +259,7 @@ class BookPlaybackInstrumentedTest {
                                     player.isPlaying && player.currentPosition in 31_500L..33_500L
                             }
                             main {
-                                assertEquals("fixture", queue.albumId)
+                                assertEquals(fixture, queue.album)
                                 assertEquals(chapters.map { it.uid },
                                     (0 until controller.mediaItemCount).map { controller.getMediaItemAt(it).mediaId })
                                 controller.seekTo(59_500L)
@@ -282,7 +283,7 @@ class BookPlaybackInstrumentedTest {
     @Test fun restoredQueueWindowContinuesAfter755NotAfterLastOriginallyLoadedPage() = withBook { _, controller, queue, item ->
         main {
             controller.setMediaItems((556..755).map { item(track(it)) }, 199, C.TIME_UNSET)
-            queue.start("fixture")
+            queue.start(fixture)
         }
         await { controller.mediaItemCount == 245 }
         main {
@@ -312,14 +313,14 @@ class BookPlaybackInstrumentedTest {
                     try {
                         main {
                             controller.setMediaItems(chapters.map(item), 0, C.TIME_UNSET)
-                            queue.start("fixture")
+                            queue.start(fixture)
                             controller.prepare()
                         }
                         await {
                             player.playbackState == Player.STATE_READY &&
                                 player.currentMediaItem?.mediaId == currentSong.uid
                         }
-                        assertEquals("整书队列应复用本地测试队列而不请求目录", "fixture", queue.albumId)
+                        assertEquals("整书队列应复用本地测试队列而不请求目录", fixture, queue.album)
                         main {
                             controller.pause()
                             controller.seekTo(24_000L)
@@ -404,7 +405,7 @@ class BookPlaybackInstrumentedTest {
     }
 
     private fun withBook(
-        load: suspend (String, Int) -> KwBookApi.BookChapters = { _, p -> page(p) },
+        load: suspend (BookAlbumRef, Int) -> KwBookApi.BookChapters = { _, p -> page(p) },
         resolveQueueItems: Boolean = false,
         test: (ExoPlayer, MediaController, BookPlaybackQueue, (UiTrack) -> MediaItem) -> Unit,
     ) {
@@ -540,7 +541,7 @@ class BookPlaybackInstrumentedTest {
                 fields.getValue("controllerFuture").set(PlaybackController, Futures.immediateFuture(controller))
                 fields.getValue("bookQueue").set(PlaybackController, queue)
                 fields.getValue("appContext").set(PlaybackController, testContext.applicationContext)
-                fields.getValue("currentQueueId").set(PlaybackController, bookQueueId("fixture"))
+                fields.getValue("currentQueueId").set(PlaybackController, fixture.queueId)
                 fields.getValue("lastSavedQueue").set(PlaybackController, null)
                 // 只验证播放与断点时，跳过无关的网络封面和歌词刷新。
                 if (detailUid != null) fields.getValue("detailUid").set(PlaybackController, detailUid)

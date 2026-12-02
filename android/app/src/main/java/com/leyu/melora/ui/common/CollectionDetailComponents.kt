@@ -38,8 +38,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.PlayerUiState
-import com.leyu.melora.playback.bookQueueId
-import com.leyu.melora.playback.canonicalBookId
+import com.leyu.melora.playback.bookAlbumRef
 import com.leyu.melora.playback.sdk.AlbumProfile
 import com.leyu.melora.playback.sdk.ArtistProfile
 import com.leyu.melora.playback.sdk.OnlineSong
@@ -279,7 +278,7 @@ internal fun CollectionShowcaseActions(
 
 /** 详情页的队列身份必须与卡片/playBook 一致，否则无法识别“本集合正在播放”。 */
 internal fun collectionQueueId(source: String, id: String, isBook: Boolean): String =
-    canonicalBookId(source, id)?.takeIf { isBook }?.let(::bookQueueId) ?: "playlist.$source.$id"
+    (if (isBook) bookAlbumRef(source, id)?.queueId else null) ?: "playlist.$source.$id"
 
 internal enum class CollectionPlayIntent { PlayAll, Resume, Toggle }
 

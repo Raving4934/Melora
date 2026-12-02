@@ -21,6 +21,7 @@ import kgPic from './src/musicSdk/kg/pic'
 import txMusicSearch from './src/musicSdk/tx/musicSearch'
 import txSongList from './src/musicSdk/tx/songList'
 import txLeaderboard from './src/musicSdk/tx/leaderboard'
+import { getBookBoard, getBookChapters } from './src/musicSdk/tx/books'
 import txHotSearch from './src/musicSdk/tx/hotSearch'
 import txTipSearch from './src/musicSdk/tx/tipSearch'
 import txLyric from './src/musicSdk/tx/lyric'
@@ -181,6 +182,20 @@ async function dispatch(action, source, params = {}) {
         limit: result.limit ?? 30,
         page: params.page || 1,
       }
+    }
+    case 'boardBooks': {
+      if (source !== 'tx') throw new Error('此平台暂无有声榜')
+      const page = params.page || 1
+      const limit = params.limit || 30
+      const result = await getBookBoard(params.bangId, page, limit)
+      return { ...result, kind: 'playlists', source, page, limit, list: normalizePlaylists(result.list, source) }
+    }
+    case 'bookChapters': {
+      if (source !== 'tx') throw new Error('此平台不支持此章节目录')
+      const page = params.page || 1
+      const limit = params.limit || 100
+      const result = await getBookChapters(params.id, page, limit)
+      return { ...result, kind: 'songs', source, page, limit, list: normalizeSongs(result.list, source) }
     }
     case 'playlistTags': {
       const result = await platform.songList.getTags()

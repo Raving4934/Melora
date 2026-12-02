@@ -286,10 +286,11 @@ internal fun AlbumInfoCard(
 @Composable
 internal fun ArtistInfoCard(
     track: UiTrack?,
-    onOpenArtist: (String) -> Unit,
+    onOpenArtist: ((String) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val artistName = track?.artist?.takeIf { it.isNotBlank() }
+    val canOpenArtist = artistName != null && onOpenArtist != null
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = FullPlayerCardSurface,
@@ -317,7 +318,7 @@ internal fun ArtistInfoCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .clickable(enabled = artistName != null) { artistName?.let(onOpenArtist) }
+                    .clickable(enabled = canOpenArtist) { if (artistName != null) onOpenArtist?.invoke(artistName) }
                     .padding(vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -368,7 +369,7 @@ internal fun ArtistInfoCard(
                         modifier = Modifier.padding(top = 2.dp),
                     )
                 }
-                if (artistName != null) {
+                if (canOpenArtist) {
                     Icon(
                         Icons.AutoMirrored.Outlined.KeyboardArrowRight,
                         contentDescription = "查看歌手歌曲",

@@ -246,7 +246,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leyu.melora.playback.LyricLine
 import com.leyu.melora.playback.PlayerCoverStyle
 import com.leyu.melora.playback.AudioEffects
-import com.leyu.melora.playback.canonicalBookId
+import com.leyu.melora.playback.bookAlbumRef
 import com.leyu.melora.playback.MAX_PLAYBACK_SPEED
 import com.leyu.melora.playback.MIN_PLAYBACK_SPEED
 import com.leyu.melora.playback.PlaybackController
@@ -337,10 +337,9 @@ internal fun FullPlayerPageContent(
     LaunchedEffect(pendingBookCollection) {
         val pending = pendingBookCollection ?: return@LaunchedEffect
         val destination = runCatchingCancellable {
-            playerAlbumDestination(pending, emptyList()) ?: playerAlbumDestination(
-                pending,
-                KwBookApi.search(pending.albumName ?: pending.keyword, 1).items,
-            )
+            playerAlbumDestination(pending, emptyList()) ?: if (pending.source == "kw") {
+                playerAlbumDestination(pending, KwBookApi.search(pending.albumName ?: pending.keyword, 1).items)
+            } else null
         }.getOrNull()
         if (pendingBookCollection == pending) {
             pendingBookCollection = null
@@ -689,7 +688,7 @@ internal fun FullPlayerPageContent(
                                     openedDetail = FullPlayerDetailTarget.Collection(collection)
                                 }
                             },
-                            onOpenArtist = { artist ->
+                            onOpenArtist = if (track?.source == "tx" && track.raw?.optBoolean("isBookChapter") == true) null else { artist ->
                                 onImmersiveChange(false)
                                 pendingBookCollection = null
                                 openedDetail = FullPlayerDetailTarget.Collection(artistCollection(track, artist))
@@ -1067,7 +1066,7 @@ private fun AudioInfoPage(
     audioSpec: AudioSpecification?,
     sourceLabel: String,
     onOpenAlbum: (String) -> Unit,
-    onOpenArtist: (String) -> Unit,
+    onOpenArtist: ((String) -> Unit)?,
     compactSpacing: Boolean = false,
     largePortrait: Boolean = false,
 ) {
@@ -1145,12 +1144,13 @@ internal fun ImmersiveTrackNotes(
     audioSpec: AudioSpecification?,
     sourceLabel: String,
     onOpenAlbum: (String) -> Unit,
-    onOpenArtist: (String) -> Unit,
+    onOpenArtist: ((String) -> Unit)?,
 ) {
     BoxWithConstraints(Modifier.fillMaxSize().testTag("immersive-track-notes")) {
         val viewportHeight = maxHeight
         val twoColumn = maxWidth >= 600.dp && (maxHeight < 500.dp || maxWidth >= 840.dp)
         val artist = track?.artist?.takeIf { it.isNotBlank() }
+        val canOpenArtist = artist != null && onOpenArtist != null
         val album = track?.album?.takeIf { it.isNotBlank() }
         val identityBlock: @Composable () -> Unit = {
             Text("唱片内页", fontSize = 11.sp, letterSpacing = 3.sp,
@@ -1162,12 +1162,12 @@ internal fun ImmersiveTrackNotes(
                 fontWeight = FontWeight.Bold,
                 color = FullPlayerTextPrimary)
             Row(Modifier.fillMaxWidth().testTag("immersive-artist")
-                .clickable(enabled = artist != null, role = Role.Button, onClickLabel = "查看歌手歌曲") {
-                    artist?.let(onOpenArtist)
+                .clickable(enabled = canOpenArtist, role = Role.Button, onClickLabel = "查看歌手歌曲") {
+                    if (artist != null) onOpenArtist?.invoke(artist)
                 }.padding(vertical = if (twoColumn) 10.dp else 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(artist ?: "未知艺术家", fontSize = 18.sp, lineHeight = 26.sp,
                     color = FullPlayerTextMuted, modifier = Modifier.weight(1f))
-                if (artist != null) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null,
+                if (canOpenArtist) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null,
                     tint = FullPlayerTextMuted.copy(alpha = 0.5f), modifier = Modifier.size(18.dp))
             }
             if (twoColumn) {
@@ -1273,24 +1273,21 @@ internal fun playerAlbumDestination(
 
     val title = (collection.albumName ?: collection.keyword).trim()
     if (title.isBlank()) return null
-    fun canonicalId(source: String, value: String): String? = canonicalBookId(source, value)
-        ?.takeUnless { it.equals("null", ignoreCase = true) }
-
-    val knownId = collection.bookAlbumId?.let { canonicalId(collection.source, it) }
-    val matched = if (knownId == null) {
-        searchResults.firstOrNull { it.isBookAlbum && it.name.trim().equals(title, ignoreCase = true) }
-            ?: searchResults.firstOrNull {
-                it.isBookAlbum && (it.name.contains(title, ignoreCase = true) || title.contains(it.name, ignoreCase = true))
+    val known = collection.bookAlbumId?.let { bookAlbumRef(collection.source, it) }
+    val matched = if (known == null) {
+        val candidates = searchResults.filter { it.source == collection.source && it.isBookAlbum }
+        candidates.firstOrNull { it.name.trim().equals(title, ignoreCase = true) }
+            ?: candidates.firstOrNull {
+                it.name.contains(title, ignoreCase = true) || title.contains(it.name, ignoreCase = true)
             }
     } else null
-    val id = knownId ?: matched?.let { canonicalId(it.source, it.id) } ?: return null
-    val source = if (knownId != null) collection.source else matched?.source?.ifBlank { "kw" } ?: "kw"
+    val book = known ?: matched?.let { bookAlbumRef(it.source, it.id) } ?: return null
 
     return FullPlayerDetailTarget.Playlist(
         OnlinePlaylist(JSONObject()
-            .put("id", "book_album_$id")
+            .put("id", book.playlistId)
             .put("name", matched?.name?.takeIf(String::isNotBlank) ?: collection.title)
-            .put("source", source.ifBlank { "kw" })
+            .put("source", book.source)
             .put("kind", "book")
             .put("img", collection.artwork ?: matched?.img.orEmpty())
             .put("author", collection.artistName ?: matched?.author.orEmpty())
