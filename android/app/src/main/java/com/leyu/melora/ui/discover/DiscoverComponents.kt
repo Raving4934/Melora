@@ -514,7 +514,6 @@ internal fun GuessYouLikeCard(
     }
 }
 
-// 上下堆叠小方卡 (对齐参考图：百万收藏 / 新歌推荐 / 歌单广场 / 排行榜，带大号浮水印底图)
 @Composable
 internal fun WatermarkGradientCard(
     title: String,
@@ -523,36 +522,32 @@ internal fun WatermarkGradientCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val eInk = MeloraAppearance.isEInk
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
-        color = Color.Transparent,
-        shadowElevation = 0.dp,
+        color = if (eInk) MeloraAppearance.card else Color.Transparent,
+        border = if (eInk) MeloraAppearance.cardBorder else null,
         modifier = modifier.fillMaxWidth(),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(gradient)
-                .clip(RoundedCornerShape(16.dp)),
-        ) {
-            // 右下角大号半透明浮水印背景图标 (严格对齐参考图百万收藏的红心浮印与新歌推荐的音符浮印)
-            Icon(
-                icon,
-                contentDescription = null,
-                tint = Color.White.copy(alpha = 0.20f),
-                modifier = Modifier
-                    .size(72.dp)
-                    .align(Alignment.BottomEnd)
-                    .offset(x = 12.dp, y = 12.dp),
-            )
-
-            // 左上角大标题
+        val background = if (eInk) Modifier else Modifier.background(gradient)
+        Box(Modifier.fillMaxSize().then(background)) {
+            if (!eInk) {
+                Icon(
+                    icon,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.20f),
+                    modifier = Modifier
+                        .size(72.dp)
+                        .align(Alignment.BottomEnd)
+                        .offset(x = 12.dp, y = 12.dp),
+                )
+            }
             Text(
                 text = title,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color.White,
+                color = if (eInk) MeloraAppearance.textMain else Color.White,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 softWrap = false,
