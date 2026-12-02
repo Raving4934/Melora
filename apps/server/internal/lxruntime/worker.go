@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"runtime/metrics"
 	"slices"
 	"strings"
 	"time"
@@ -79,7 +80,7 @@ func WorkerMain() (code int) {
 		w.callbacks = make(map[int]goja.Callable)
 		w.timerCount, w.requestCount, w.turns = 0, 0, 0
 		w.fault, w.unsupported = nil, ""
-		result, err := w.run()
+		result, err := w.runWithMemoryWatch()
 		answer := message{Kind: "result", CallID: w.input.CallID, Result: result,
 			Retire: w.input.Session && (w.input.CallID >= maxSessionCalls || workerShouldRetire() || len(w.callbacks) > 0 || len(w.timers) > 0)}
 		if err != nil {
@@ -113,6 +114,29 @@ func WorkerMain() (code int) {
 			break
 		}
 	}
+}
+
+func (w *runtimeWorker) runWithMemoryWatch() (json.RawMessage, error) {
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+		// 两个累积计数来自同一堆快照，其差值等同于当前 HeapAlloc。
+		samples := []metrics.Sample{{Name: "/gc/heap/allocs:bytes"}, {Name: "/gc/heap/frees:bytes"}}
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				metrics.Read(samples)
+				if samples[0].Value.Uint64()-samples[1].Value.Uint64() > 128<<20 {
+					os.Exit(72)
+				}
+			}
+		}
+	}()
+	return w.run()
 }
 
 func (w *runtimeWorker) run() (json.RawMessage, error) {

@@ -3,7 +3,6 @@
 package lxruntime
 
 import (
-	"os"
 	"os/exec"
 	"runtime"
 	"runtime/debug"
@@ -23,7 +22,7 @@ func killProcess(cmd *exec.Cmd) {
 	}
 }
 func workerLimits() error {
-	// AS 是硬上限，Go 内存限制是软目标；watchdog 在 HeapAlloc 越界时直接退出。
+	// AS 是硬上限，Go 内存限制是软目标；执行期间另有堆用量检查。
 	// 不设置按 UID 全局计数的 NPROC，以免影响同用户运行的 NAS 服务。
 	for _, limit := range []struct {
 		resource int
@@ -43,17 +42,6 @@ func workerLimits() error {
 	debug.SetGCPercent(50)
 	debug.SetMaxStack(4 << 20)
 	runtime.GOMAXPROCS(1)
-	go func() {
-		ticker := time.NewTicker(10 * time.Millisecond)
-		defer ticker.Stop()
-		for range ticker.C {
-			var stats runtime.MemStats
-			runtime.ReadMemStats(&stats)
-			if stats.HeapAlloc > 128<<20 {
-				os.Exit(72)
-			}
-		}
-	}()
 	return nil
 }
 
