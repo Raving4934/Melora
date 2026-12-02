@@ -1629,8 +1629,8 @@ internal fun SongsCollectionPage(
             if (twoPane) {
                 CollectionTwoPane(
                     topInset = topInset,
-                    haze = bodyHazeModifier,
                     tagPrefix = "collection",
+                    showcaseHaze = controlBarHazeState.takeIf { blurEnabled },
                     showcase = {
                         CollectionHeroArtwork(
                             image = artwork,

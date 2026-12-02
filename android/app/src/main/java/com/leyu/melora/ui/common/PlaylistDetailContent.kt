@@ -716,8 +716,8 @@ fun PlaylistDetailContent(
                     }
                     CollectionTwoPane(
                         topInset = chromeTopInset,
-                        haze = bodyHazeModifier,
                         tagPrefix = "playlist",
+                        showcaseHaze = controlBarHazeState.takeIf { blurEnabled },
                         showcase = {
                             CollectionHeroArtwork(
                                 image = playlist.img,

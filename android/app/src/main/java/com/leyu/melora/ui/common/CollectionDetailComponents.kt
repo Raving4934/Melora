@@ -44,6 +44,8 @@ import com.leyu.melora.playback.sdk.AlbumProfile
 import com.leyu.melora.playback.sdk.ArtistProfile
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.ui.theme.MeloraAppearance
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
@@ -76,8 +78,8 @@ internal fun LocatePlayingButton(
 @Composable
 internal fun CollectionTwoPane(
     topInset: Dp,
-    haze: Modifier,
     tagPrefix: String,
+    showcaseHaze: HazeState?,
     showcase: @Composable ColumnScope.() -> Unit,
     tracks: @Composable RowScope.() -> Unit,
 ) {
@@ -87,7 +89,9 @@ internal fun CollectionTwoPane(
             horizontalArrangement = Arrangement.spacedBy(32.dp),
         ) {
             Column(
-                Modifier.width(300.dp).fillMaxHeight().then(haze).verticalScroll(rememberScrollState())
+                Modifier.width(300.dp).fillMaxHeight()
+                    .then(if (showcaseHaze != null) Modifier.hazeSource(showcaseHaze) else Modifier)
+                    .verticalScroll(rememberScrollState())
                     .padding(top = topInset + 16.dp, bottom = 28.dp).testTag("$tagPrefix-showcase-pane"),
                 content = showcase,
             )
