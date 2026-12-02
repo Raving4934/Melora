@@ -20,7 +20,7 @@ func TestV5HandlerReturnNormalization(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			code := `lx.on(lx.EVENT_NAMES.request,()=>` + expression + `);` + initScript
-			result, err := Invoke(t.Context(), code, "wy", "musicUrl", nil, Options{})
+			result, err := invokeInFreshPool(t.Context(), code, "wy", "musicUrl", nil, Options{})
 			if err != nil || !json.Valid(result) {
 				t.Fatalf("valid return rejected: %v", err)
 			}
@@ -34,7 +34,7 @@ func TestV5ThenableRejectAndThrowStayRedacted(t *testing.T) {
 		`({get then(){throw new Error('SECRET_TOKEN')}})`,
 		`({toJSON(){throw new Error('SECRET_TOKEN')}})`,
 	} {
-		_, err := Invoke(context.Background(), `lx.on(lx.EVENT_NAMES.request,()=>`+expression+`);`+initScript, "wy", "musicUrl", nil, Options{})
+		_, err := invokeInFreshPool(context.Background(), `lx.on(lx.EVENT_NAMES.request,()=>`+expression+`);`+initScript, "wy", "musicUrl", nil, Options{})
 		if err == nil || strings.Contains(err.Error(), "SECRET") {
 			t.Fatalf("invalid rejection handling: %v", err)
 		}

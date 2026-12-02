@@ -22,7 +22,7 @@ func (w *closedWorkerInput) Write([]byte) (int, error) {
 }
 
 func TestFinalResultSurvivesClosedReplyPipe(t *testing.T) {
-	for _, result := range []message{{Kind: "result", Error: "limit"}, {Kind: "result", Result: []byte(`"completed"`)}} {
+	for _, result := range []message{{Kind: "result", CallID: 1, Error: "limit"}, {Kind: "result", CallID: 1, Result: []byte(`"completed"`)}} {
 		input := &closedWorkerInput{closed: make(chan struct{})}
 		out, writer := io.Pipe()
 		defer out.Close()
@@ -31,7 +31,7 @@ func TestFinalResultSurvivesClosedReplyPipe(t *testing.T) {
 		go func() {
 			defer close(producer)
 			defer writer.Close()
-			request := message{Kind: "request", ID: 1, Request: &netguard.Request{URL: "https://metadata.example.com/"}}
+			request := message{Kind: "request", CallID: 1, ID: 1, Request: &netguard.Request{URL: "https://metadata.example.com/"}}
 			if writeFrame(writer, request) != nil {
 				return
 			}
@@ -43,7 +43,7 @@ func TestFinalResultSurvivesClosedReplyPipe(t *testing.T) {
 			return netguard.Response{Body: []byte(`{}`)}, nil
 		}}
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		actual, err := exchange(ctx, input, out, broker)
+		actual, _, err := exchangeCall(ctx, input, out, broker, 1)
 		cancel()
 		if result.Error == "limit" {
 			if !errors.Is(err, ErrLimit) {
@@ -61,14 +61,14 @@ func TestClosedReplyPipeWithoutFinalResultIsStillResourceFailure(t *testing.T) {
 	out, writer := io.Pipe()
 	defer out.Close()
 	go func() {
-		_ = writeFrame(writer, message{Kind: "request", ID: 1, Request: &netguard.Request{URL: "https://metadata.example.com/"}})
+		_ = writeFrame(writer, message{Kind: "request", CallID: 1, ID: 1, Request: &netguard.Request{URL: "https://metadata.example.com/"}})
 		<-input.closed
 		_ = writer.Close() // 真正异常退出，没有伪造 completed 或 limit。
 	}()
 	broker := &fakeBroker{fn: func(context.Context, netguard.Request) (netguard.Response, error) { return netguard.Response{}, nil }}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if _, err := exchange(ctx, input, out, broker); !errors.Is(err, ErrResource) {
+	if _, _, err := exchangeCall(ctx, input, out, broker, 1); !errors.Is(err, ErrResource) {
 		t.Fatalf("crash not preserved: %v", err)
 	}
 }

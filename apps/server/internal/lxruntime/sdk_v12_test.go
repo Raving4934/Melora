@@ -78,7 +78,7 @@ func TestV12SDKBufferNodeCompatibility(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			result, err := Invoke(t.Context(), invokeScript(`return lx.utils.buffer.bufToString(`+tc.expression+`,'hex');`), "wy", "musicUrl", nil, Options{})
+			result, err := invokeInFreshPool(t.Context(), invokeScript(`return lx.utils.buffer.bufToString(`+tc.expression+`,'hex');`), "wy", "musicUrl", nil, Options{})
 			var got string
 			if err != nil || json.Unmarshal(result, &got) != nil || got != tc.want {
 				t.Fatalf("buffer fixture: got=%s want=%q err=%v", result, tc.want, err)
@@ -97,7 +97,7 @@ func TestV12SDKBufferBoundsStayEnforced(t *testing.T) {
 		`lx.utils.buffer.from({type:'Buffer',data:'not an array'})`,
 		`lx.utils.buffer.from('%invalid','base64')`,
 	} {
-		_, err := Invoke(t.Context(), invokeScript(`return `+expression+`;`), "wy", "musicUrl", nil, Options{})
+		_, err := invokeInFreshPool(t.Context(), invokeScript(`return `+expression+`;`), "wy", "musicUrl", nil, Options{})
 		if err == nil {
 			t.Errorf("invalid input unexpectedly accepted: %s", expression)
 		}
@@ -108,7 +108,7 @@ func TestV12SDKBufferBoundsStayEnforced(t *testing.T) {
 		`lx.utils.buffer.from('z'.repeat(2097153),'hex')`,
 		`lx.utils.buffer.from('A'.repeat(2097153),'base64')`,
 	} {
-		_, err := Invoke(t.Context(), invokeScript(`return `+expression+`;`), "wy", "musicUrl", nil, Options{})
+		_, err := invokeInFreshPool(t.Context(), invokeScript(`return `+expression+`;`), "wy", "musicUrl", nil, Options{})
 		if !errors.Is(err, ErrLimit) {
 			t.Errorf("input byte limit changed: err=%v", err)
 		}
@@ -133,7 +133,7 @@ func TestV12SDKRequestEncodingLimitsAndNoHostEscalation(t *testing.T) {
 	}
 	// 编码改动不能使脚本获得新的父进程权限；公网 HTTP 默认仍在连接前被拒绝。
 	code := invokeScript(`return new Promise(resolve=>lx.request('http://8.8.8.8/fixture',{body:{a:'ok'},allowPublicHTTP:true,rejectUnauthorized:false},(err,resp)=>resolve({blocked:!!err,empty:resp===null})));`)
-	result, err := Invoke(t.Context(), code, "wy", "musicUrl", nil, Options{})
+	result, err := invokeInFreshPool(t.Context(), code, "wy", "musicUrl", nil, Options{})
 	if err != nil || !strings.Contains(string(result), `"blocked":true`) || !strings.Contains(string(result), `"empty":true`) {
 		t.Fatalf("script raised host permissions: result=%s err=%v", result, err)
 	}

@@ -54,7 +54,7 @@ func WorkerMain() (code int) {
 	if err := readFrame(os.Stdin, &input, maxFrameBytes); err != nil {
 		return 70
 	}
-	if len(input.Code) == 0 || len(input.Code) > maxCodeBytes || len(input.Info) > maxInfoBytes || len(input.Platform) > 32 || len(input.Action) > 32 || input.Session && input.CallID != 1 || !input.Session && input.CallID != 0 {
+	if len(input.Code) == 0 || len(input.Code) > maxCodeBytes || len(input.Info) > maxInfoBytes || len(input.Platform) > 32 || len(input.Action) > 32 || input.CallID != 1 {
 		return 70
 	}
 	inbox := make(chan message, 16)
@@ -82,7 +82,7 @@ func WorkerMain() (code int) {
 		w.fault, w.unsupported = nil, ""
 		result, err := w.runWithMemoryWatch()
 		answer := message{Kind: "result", CallID: w.input.CallID, Result: result,
-			Retire: w.input.Session && (w.input.CallID >= maxSessionCalls || workerShouldRetire() || len(w.callbacks) > 0 || len(w.timers) > 0)}
+			Retire: w.input.CallID >= maxSessionCalls || workerShouldRetire() || len(w.callbacks) > 0 || len(w.timers) > 0}
 		if err != nil {
 			answer.Result = nil
 			answer.Error = wireError(err)
@@ -95,7 +95,7 @@ func WorkerMain() (code int) {
 		if writeFrame(os.Stdout, answer) != nil {
 			return 70
 		}
-		if !w.input.Session || err != nil || answer.Retire {
+		if err != nil || answer.Retire {
 			return 0
 		}
 		for {
@@ -107,7 +107,7 @@ func WorkerMain() (code int) {
 			if msg.Kind == "response" && msg.CallID <= w.input.CallID {
 				continue
 			}
-			if msg.Kind != "invoke" || msg.CallID != w.input.CallID+1 || msg.Invoke == nil || msg.Invoke.CallID != msg.CallID || !msg.Invoke.Session || msg.Invoke.Code != "" || len(msg.Invoke.Info) > maxInfoBytes || len(msg.Invoke.Platform) > 32 || len(msg.Invoke.Action) > 32 {
+			if msg.Kind != "invoke" || msg.CallID != w.input.CallID+1 || msg.Invoke == nil || msg.Invoke.CallID != msg.CallID || msg.Invoke.Code != "" || len(msg.Invoke.Info) > maxInfoBytes || len(msg.Invoke.Platform) > 32 || len(msg.Invoke.Action) > 32 {
 				return 70
 			}
 			w.input = *msg.Invoke

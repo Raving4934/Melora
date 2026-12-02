@@ -26,77 +26,6 @@ type metadataBroker interface {
 	Close()
 }
 
-func execute(ctx context.Context, input invocation, opts Options) (json.RawMessage, error) {
-	broker, err := netguard.NewBroker(opts)
-	if err != nil {
-		return nil, ErrNetwork
-	}
-	defer broker.Close()
-	return executeWithBroker(ctx, input, broker)
-}
-func executeWithBroker(ctx context.Context, input invocation, broker metadataBroker) (json.RawMessage, error) {
-	if len(input.Code) == 0 || len(input.Code) > maxCodeBytes || !utf8.ValidString(input.Code) || len(input.Info) > maxInfoBytes || len(input.Platform) > 32 || len(input.Action) > 32 {
-		return nil, ErrLimit
-	}
-	deadline := 12 * time.Second
-	if input.Inspect {
-		deadline = 6 * time.Second
-	}
-	ctx, cancel := context.WithTimeout(ctx, deadline)
-	defer cancel()
-	select {
-	case workerSlots <- struct{}{}:
-		defer func() { <-workerSlots }()
-	case <-ctx.Done():
-		return nil, ErrTimeout
-	}
-	if ctx.Err() != nil {
-		return nil, ErrTimeout
-	}
-	binary, err := executablePath()
-	if err != nil {
-		return nil, ErrResource
-	}
-	cmd := exec.CommandContext(ctx, binary, WorkerArgument)
-	cmd.Env = []string{"LANG=C.UTF-8", "TZ=UTC", "GOMAXPROCS=1", "GOMEMLIMIT=96MiB", "GOGC=50", "GOTRACEBACK=none"}
-	cmd.Dir = "/"
-	cmd.Stderr = io.Discard // 不将脚本异常、panic/OOM、响应或 secret 转发到系统日志。
-	configureProcess(cmd)
-	in, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, ErrResource
-	}
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		in.Close()
-		return nil, ErrResource
-	}
-	if err = cmd.Start(); err != nil {
-		in.Close()
-		out.Close()
-		// 取得槽位后的取消仍可能发生在 Start 前；与运行中取消保持相同分类。
-		if ctx.Err() != nil {
-			return nil, ErrTimeout
-		}
-		return nil, ErrResource
-	}
-	defer func() { killProcess(cmd); in.Close(); out.Close(); _ = cmd.Wait() }()
-	if err = writeFrame(in, input); err != nil {
-		if ctx.Err() != nil {
-			return nil, ErrTimeout
-		}
-		return nil, ErrResource
-	}
-	return exchange(ctx, in, out, broker)
-}
-
-// 请求管道关闭与 worker stdout 的最终结果并不同步；必须读完结果帧，
-// 不能把向已退出 worker 发送回包的 EPIPE 误判为执行失败。
-func exchange(ctx context.Context, in io.Writer, out io.Reader, broker metadataBroker) (json.RawMessage, error) {
-	result, _, err := exchangeCall(ctx, in, out, broker, 0)
-	return result, err
-}
-
 func exchangeCall(ctx context.Context, in io.Writer, out io.Reader, broker metadataBroker, callID uint64) (result json.RawMessage, retire bool, err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	readerDone := make(chan struct{})
@@ -179,10 +108,7 @@ func exchangeCall(ctx context.Context, in io.Writer, out io.Reader, broker metad
 			switch event.Kind {
 			case "request":
 				requests++
-				maxID := netguard.MaxRequests
-				if callID != 0 {
-					maxID *= maxSessionCalls
-				}
+				const maxID = netguard.MaxRequests * maxSessionCalls
 				if requests > netguard.MaxRequests || event.Request == nil || event.ID < 1 || event.ID > maxID {
 					return nil, true, ErrLimit
 				}
@@ -457,7 +383,7 @@ func (p *Pool) execute(ctx context.Context, input invocation, opts Options) (jso
 	p.calls.Add(1)
 	p.mu.Unlock()
 	defer p.calls.Done()
-	// Pool 只保留原 standalone 的硬墙钟上限；provider 的 8s/5s 与总预算由上游 context 控制。
+	// 进程调用有墙钟上限。provider 的 8s/5s 与总预算由上游 context 控制。
 	budget := 12 * time.Second
 	if input.Inspect {
 		budget = 6 * time.Second
@@ -495,6 +421,9 @@ func (p *Pool) execute(ctx context.Context, input invocation, opts Options) (jso
 	if entry.process == nil {
 		process, err := startSessionProcess(p.notifyExit)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ErrTimeout
+			}
 			return nil, err
 		}
 		// reaper 只读 idle entry；busy 不变直到本调用 release。
@@ -569,7 +498,6 @@ func (p *sessionProcess) call(ctx context.Context, input invocation, broker meta
 	defer stopMonitor()
 	p.sequence++
 	input.CallID = p.sequence
-	input.Session = true
 	var err error
 	if p.sequence == 1 {
 		err = writeFrame(p.input, input)

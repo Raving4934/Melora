@@ -34,26 +34,6 @@ var (
 	ErrNetwork     = errors.New("LX 元数据网络请求被安全策略拒绝或失败")
 )
 
-func Inspect(ctx context.Context, code string, opts Options) (Descriptor, error) {
-	result, err := execute(ctx, invocation{Code: code, Inspect: true}, opts)
-	if err != nil {
-		return Descriptor{}, err
-	}
-	var descriptor Descriptor
-	if json.Unmarshal(result, &descriptor) != nil || !validDescriptor(descriptor) {
-		return Descriptor{}, ErrProtocol
-	}
-	return descriptor, nil
-}
-
-func Invoke(ctx context.Context, code, platform, action string, info map[string]any, opts Options) (json.RawMessage, error) {
-	encoded, err := json.Marshal(info)
-	if err != nil || len(encoded) > maxInfoBytes {
-		return nil, ErrLimit
-	}
-	return execute(ctx, invocation{Code: code, Platform: platform, Action: action, Info: encoded}, opts)
-}
-
 // ErrClosed 不包含脚本或调用细节，Manager 关闭后不再启动子进程。
 var ErrClosed = errors.New("LX 会话池已关闭")
 

@@ -16,7 +16,6 @@ const (
 )
 
 type invocation struct {
-	Session  bool            `json:"session,omitempty"`
 	CallID   uint64          `json:"callId,omitempty"`
 	Code     string          `json:"code"`
 	Inspect  bool            `json:"inspect"`

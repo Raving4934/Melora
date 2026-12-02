@@ -56,7 +56,7 @@ func invokeScript(body string) string {
 }
 func call(t *testing.T, code string) json.RawMessage {
 	t.Helper()
-	result, err := Invoke(context.Background(), code, "wy", "musicUrl", map[string]any{"type": "128k", "musicInfo": map[string]any{"id": "licensed-test"}}, Options{})
+	result, err := invokeInFreshPool(context.Background(), code, "wy", "musicUrl", map[string]any{"type": "128k", "musicInfo": map[string]any{"id": "licensed-test"}}, Options{})
 	if err != nil {
 		t.Fatalf("worker failed: %v", err)
 	}
@@ -73,8 +73,23 @@ func (b *fakeBroker) Do(ctx context.Context, r netguard.Request) (netguard.Respo
 	return b.fn(ctx, r)
 }
 func (b *fakeBroker) Close() {}
+func inspectInFreshPool(ctx context.Context, code string, opts Options) (Descriptor, error) {
+	pool := NewPool()
+	defer pool.Close()
+	return pool.Inspect(ctx, code, opts)
+}
+
+func invokeInFreshPool(ctx context.Context, code, platform, action string, info map[string]any, opts Options) (json.RawMessage, error) {
+	pool := NewPool()
+	defer pool.Close()
+	return pool.Invoke(ctx, code, platform, action, info, opts)
+}
+
 func withBroker(ctx context.Context, code string, inspect bool, b metadataBroker) (json.RawMessage, error) {
-	return executeWithBroker(ctx, invocation{Code: code, Inspect: inspect, Platform: "wy", Action: "musicUrl", Info: json.RawMessage(`{"type":"128k","musicInfo":{"id":"safe"}}`)}, b)
+	pool := NewPool()
+	defer pool.Close()
+	pool.newBroker = func(Options) (metadataBroker, error) { return b, nil }
+	return pool.execute(ctx, invocation{Code: code, Inspect: inspect, Platform: "wy", Action: "musicUrl", Info: json.RawMessage(`{"type":"128k","musicInfo":{"id":"safe"}}`)}, Options{})
 }
 
 func TestRealWorkerPromiseBuffersCryptoAndSDK(t *testing.T) {
@@ -117,7 +132,7 @@ func TestRealWorkerMinimalEnvironmentAndNoHostAPIs(t *testing.T) {
 		t.Fatal(got)
 	}
 	for _, name := range []string{"require", "fs", "process"} {
-		_, err := Invoke(context.Background(), invokeScript(`return `+name+`;`), "wy", "musicUrl", nil, Options{})
+		_, err := invokeInFreshPool(context.Background(), invokeScript(`return `+name+`;`), "wy", "musicUrl", nil, Options{})
 		if err == nil || strings.Contains(err.Error(), "SECRET") {
 			t.Fatalf("host API accepted: %s %v", name, err)
 		}
@@ -127,12 +142,12 @@ func TestRealWorkerInfiniteLoopCancellationAndRecovery(t *testing.T) {
 	for _, script := range []string{`while(true){}`, invokeScript(`while(true){}`), invokeScript(`return new Promise(()=>{});`), `Promise.resolve().then(function loop(){return Promise.resolve().then(loop)});` + initScript} {
 		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
 		started := time.Now()
-		_, err := Inspect(ctx, script, Options{})
+		_, err := inspectInFreshPool(ctx, script, Options{})
 		cancel()
 		// Invoke 专门覆盖 handler 内死循环。
 		if strings.Contains(script, "lx.on") {
 			ctx, cancel = context.WithTimeout(context.Background(), 120*time.Millisecond)
-			_, err = Invoke(ctx, script, "wy", "musicUrl", nil, Options{})
+			_, err = invokeInFreshPool(ctx, script, "wy", "musicUrl", nil, Options{})
 			cancel()
 		}
 		if !errors.Is(err, ErrTimeout) || time.Since(started) > 2*time.Second {
@@ -145,7 +160,7 @@ func TestRealWorkerInfiniteLoopCancellationAndRecovery(t *testing.T) {
 }
 func TestRealWorkerMemoryHardLimit(t *testing.T) {
 	started := time.Now()
-	_, err := Inspect(context.Background(), `const retained=[];while(true){retained.push(new Uint8Array(1024*1024));}`, Options{})
+	_, err := inspectInFreshPool(context.Background(), `const retained=[];while(true){retained.push(new Uint8Array(1024*1024));}`, Options{})
 	if !errors.Is(err, ErrResource) {
 		t.Fatalf("unbounded memory not stopped: %v", err)
 	}
@@ -158,7 +173,7 @@ func TestRealWorkerMemoryHardLimit(t *testing.T) {
 }
 func TestErrorsNeverExposeScriptSecrets(t *testing.T) {
 	for _, code := range []string{`throw new Error('https://secret/private?token=SECRET');`, invokeScript(`throw {message:'SECRET',toString(){return 'PRIVATE-SECRET'}};`), `const token='SECRET'; syntax invalid`, invokeScript(`return {toJSON(){throw new Error('SECRET')}};`)} {
-		_, err := Invoke(context.Background(), code, "wy", "musicUrl", nil, Options{})
+		_, err := invokeInFreshPool(context.Background(), code, "wy", "musicUrl", nil, Options{})
 		if err == nil || strings.Contains(err.Error(), "SECRET") || strings.Contains(err.Error(), "http") {
 			t.Fatalf("unsafe error: %v", err)
 		}
@@ -236,7 +251,7 @@ func TestRealWorkerConcurrencyLimit(t *testing.T) {
 			defer wg.Done()
 			ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 			defer cancel()
-			_, err := Inspect(ctx, `while(true){}`, Options{})
+			_, err := inspectInFreshPool(ctx, `while(true){}`, Options{})
 			if !errors.Is(err, ErrTimeout) {
 				t.Errorf("worker %d: expected timeout, got %v", i, err)
 			}
@@ -271,7 +286,7 @@ func TestRealWorkerStartErrorClassification(t *testing.T) {
 				}
 				return missing, nil
 			}
-			_, err := Inspect(ctx, initScript, Options{})
+			_, err := inspectInFreshPool(ctx, initScript, Options{})
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("expected %v, got %v", tc.want, err)
 			}
@@ -329,7 +344,7 @@ func TestSourceMapsDoNotLoadFilesAndUpdateEventsAreInert(t *testing.T) {
 }
 func TestBoundedBuffersAndCompressedBomb(t *testing.T) {
 	for _, body := range []string{`return lx.utils.crypto.randomBytes(1024*1024+1);`, `return lx.utils.buffer.from('x'.repeat(1024*1024+1));`} {
-		_, err := Invoke(context.Background(), invokeScript(body), "wy", "musicUrl", nil, Options{})
+		_, err := invokeInFreshPool(context.Background(), invokeScript(body), "wy", "musicUrl", nil, Options{})
 		if !errors.Is(err, ErrLimit) {
 			t.Fatalf("buffer limit not enforced: %v", err)
 		}
@@ -339,7 +354,7 @@ func TestBoundedBuffersAndCompressedBomb(t *testing.T) {
 	_, _ = writer.Write(bytes.Repeat([]byte("x"), (1<<20)+1))
 	_ = writer.Close()
 	data := base64.StdEncoding.EncodeToString(compressed.Bytes())
-	_, err := Invoke(context.Background(), invokeScript(`return await lx.utils.zlib.inflate(lx.utils.buffer.from('`+data+`','base64'));`), "wy", "musicUrl", nil, Options{})
+	_, err := invokeInFreshPool(context.Background(), invokeScript(`return await lx.utils.zlib.inflate(lx.utils.buffer.from('`+data+`','base64'));`), "wy", "musicUrl", nil, Options{})
 	if !errors.Is(err, ErrLimit) {
 		t.Fatalf("inflate exceeded bound: %v", err)
 	}
@@ -370,7 +385,7 @@ func TestRSAAndOtherAESModes(t *testing.T) {
 			t.Fatal("empty AES output")
 		}
 	}
-	_, err = Invoke(context.Background(), invokeScript(`return lx.utils.crypto.aesEncrypt('x','aes-128-gcm','0123456789abcdef','SECRET');`), "wy", "musicUrl", nil, Options{})
+	_, err = invokeInFreshPool(context.Background(), invokeScript(`return lx.utils.crypto.aesEncrypt('x','aes-128-gcm','0123456789abcdef','SECRET');`), "wy", "musicUrl", nil, Options{})
 	if !errors.Is(err, ErrUnsupported) || strings.Contains(err.Error(), "SECRET") {
 		t.Fatalf("unsupported crypto disclosure: %v", err)
 	}

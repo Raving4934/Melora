@@ -65,15 +65,6 @@ type Runner interface {
 	Inspect(context.Context, string, lxruntime.Options) (lxruntime.Descriptor, error)
 	Invoke(context.Context, string, string, string, map[string]any, lxruntime.Options) (json.RawMessage, error)
 }
-type ProcessRunner struct{}
-
-func (ProcessRunner) Inspect(ctx context.Context, code string, opts lxruntime.Options) (lxruntime.Descriptor, error) {
-	return lxruntime.Inspect(ctx, code, opts)
-}
-func (ProcessRunner) Invoke(ctx context.Context, code, platform, action string, info map[string]any, opts lxruntime.Options) (json.RawMessage, error) {
-	return lxruntime.Invoke(ctx, code, platform, action, info, opts)
-}
-
 type Manager struct {
 	mu       sync.Mutex
 	root     *os.Root

@@ -502,14 +502,14 @@ func TestSessionCloseCancelsActiveBrokerAndWaitersWithoutLeaks(t *testing.T) {
 		t.Fatal("slot/process leaked")
 	}
 }
-func TestSessionIdleWorkersDoNotStarveLegacyOneshot(t *testing.T) {
+func TestSessionIdleWorkersDoNotStarveOtherPools(t *testing.T) {
 	p := NewPool()
 	t.Cleanup(func() { _ = p.Close() })
 	sessionCall(t, p, sessionCounterScript, Options{})
 	sessionCall(t, p, sessionCounterScript+"\n// second", Options{})
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if _, err := Inspect(ctx, initScript, Options{}); err != nil {
+	if _, err := inspectInFreshPool(ctx, initScript, Options{}); err != nil {
 		t.Fatalf("idle pool monopolized global execution tokens: %v", err)
 	}
 	if len(workerSlots) != 0 {

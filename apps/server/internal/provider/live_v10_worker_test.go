@@ -2,7 +2,7 @@
 
 package provider
 
-// ProcessRunner 复用当前二进制；race shadow memory 与真实 worker 的硬资源上限冲突。
+// LX 会话池复用当前二进制；race shadow memory 与真实 worker 的硬资源上限冲突。
 // 本用例用普通二进制验证真实隔离进程；race 则覆盖 live_v10_source_test.go 的
 // Manager/provider 切源集成，以及 lxruntime 包的真实非插桩 worker + 插桩父进程。
 
