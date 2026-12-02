@@ -137,9 +137,9 @@ internal object BackupRestoreTransaction {
             }
             MeloraSettings.reloadAfterRestore()
             UserLibrary.reloadAfterRestore()
-            BookListeningProgress.onRestore()
             val retained = File(context.filesDir, "backup-restore-retained-${UUID.randomUUID()}")
             check(journal.renameTo(retained)) { "无法保留恢复快照，请释放存储空间后重试" }
+            BookListeningProgress.onBackupCommitted()
             pendingRecovery = null
             _failure.value = null
             retained

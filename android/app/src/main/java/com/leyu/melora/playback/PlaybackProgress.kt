@@ -500,38 +500,35 @@ internal object BookListeningProgress {
         }
         val old = byBook(previous)
         val new = byBook(merged)
+        val changes = (old.keys + new.keys).filter { key -> !RecordSyncMerge.contentEquals(new[key], old[key]) }
+        if (changes.isEmpty()) return@write
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val editor = prefs.edit()
-        var changed = false
         val changedProgress = mutableListOf<String>()
-        for (key in old.keys + new.keys) {
-            val record = new[key]
-            val previousRecord = old[key]
-            if (RecordSyncMerge.contentEquals(record, previousRecord)) continue
-            changed = true
-            if (record == null || previousRecord == null || !RecordSyncMerge.sameBookPoint(record, previousRecord)) {
-                changedProgress += key
+        prefs.commitOrRestore("无法保存听书进度") {
+            for (key in changes) {
+                val record = new[key]
+                val previousRecord = old[key]
+                if (record == null || previousRecord == null || !RecordSyncMerge.sameBookPoint(record, previousRecord)) {
+                    changedProgress += key
+                }
+                if (record == null) {
+                    remove(key).remove("updated:$key")
+                    continue
+                }
+                val song = requireNotNull(OnlineSong.from(record.getJSONObject("song")))
+                putString(key, pointerJson(song)).putLong("updated:$key", record.getLong("updatedAt"))
+                putLong(song.uid, record.getLong("positionMs"))
+                    .putBoolean("$COMPLETED_PREFIX${song.uid}", record.getBoolean("completed"))
+                val duration = record.getLong("durationMs")
+                if (duration > 0L) putLong("duration:${song.uid}", duration)
             }
-            if (record == null) {
-                editor.remove(key).remove("updated:$key")
-                continue
-            }
-            val song = requireNotNull(OnlineSong.from(record.getJSONObject("song")))
-            editor.putString(key, pointerJson(song)).putLong("updated:$key", record.getLong("updatedAt"))
-            editor.putLong(song.uid, record.getLong("positionMs"))
-                .putBoolean("$COMPLETED_PREFIX${song.uid}", record.getBoolean("completed"))
-            val duration = record.getLong("durationMs")
-            if (duration > 0L) editor.putLong("duration:${song.uid}", duration)
         }
-        if (changed) {
-            check(editor.commit()) { "无法保存听书进度" }
-            if (changedProgress.isNotEmpty()) {
-                val revision = syncRevision + 1L
-                changedProgress.forEach { syncedBooks[it] = revision }
-                syncRevision = revision
-            }
-            mutableUpdates.value += 1L
+        if (changedProgress.isNotEmpty()) {
+            val revision = syncRevision + 1L
+            changedProgress.forEach { syncedBooks[it] = revision }
+            syncRevision = revision
         }
+        mutableUpdates.value += 1L
     }
 
     private fun pointerJson(song: OnlineSong): String = JSONObject()
