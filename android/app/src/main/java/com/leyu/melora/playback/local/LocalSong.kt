@@ -3,6 +3,7 @@ package com.leyu.melora.playback.local
 import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.playback.AudioQualityBadge
 import com.leyu.melora.playback.sdk.OnlineSong
+import java.text.Normalizer
 import java.util.Locale
 import org.json.JSONObject
 
@@ -137,7 +138,7 @@ data class LocalSong(
         fun artistKeyOf(artist: String): String = normalize(artist)
 
         private fun normalize(raw: String): String =
-            raw.lowercase(Locale.ROOT)
+            Normalizer.normalize(raw, Normalizer.Form.NFKC).lowercase(Locale.ROOT)
                 .replace(titleDecoration, "")
                 .replace(punctuation, "")
 

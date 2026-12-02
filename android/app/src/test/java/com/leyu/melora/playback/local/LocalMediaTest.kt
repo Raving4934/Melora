@@ -141,6 +141,8 @@ class LocalMediaTest {
         )
         assertEquals(LocalSong.artistKeyOf("周杰伦"), LocalSong.artistKeyOf("周 杰 伦"))
         assertEquals(LocalSong.titleKeyOf("ABC!"), LocalSong.titleKeyOf("abc"))
+        assertEquals(LocalSong.titleKeyOf("夜曲"), LocalSong.titleKeyOf("夜曲（Ｌｉｖｅ）"))
+        assertEquals(LocalSong.artistKeyOf("A B"), LocalSong.artistKeyOf("Ａ　Ｂ"))
         assertEquals(
             LocalSong.artistKeyOf("A、B"),
             LocalSong.artistKeyOf("A B"),
