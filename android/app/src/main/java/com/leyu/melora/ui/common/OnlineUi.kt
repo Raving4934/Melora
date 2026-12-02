@@ -471,8 +471,14 @@ internal fun rememberBookResumePoint(song: OnlineSong, chapterOnly: Boolean = fa
     val context = LocalContext.current
     val revision by BookListeningProgress.updates.collectAsStateWithLifecycle()
     val enabled by MeloraSettings.rememberProgress.collectAsStateWithLifecycle()
-    return remember(song, chapterOnly, revision, enabled) {
-        if (chapterOnly) BookListeningProgress.readChapter(context, song) else BookListeningProgress.read(context, song)
+    val initial = remember(song) { BookResumePoint(song, 0L, song.intervalSeconds * 1_000L, false) }
+    if (!enabled) return initial
+    return key(context, song.uid, chapterOnly) {
+        produceState(initial, song, revision) {
+            value = withContext(Dispatchers.IO) {
+                if (chapterOnly) BookListeningProgress.readChapter(context, song) else BookListeningProgress.read(context, song)
+            }
+        }.value
     }
 }
 
@@ -487,11 +493,14 @@ internal fun rememberBookAlbumResumePoint(source: String, albumId: String): Pair
     val recentChapter = remember(source, id, recents) {
         if (id == null) null else recents.firstOrNull { BookListeningProgress.bookIdentity(it) == (source to id) }
     }
-    val point = remember(source, id, revision, enabled, recentChapter) {
-        if (!enabled || id == null) null else {
-            BookListeningProgress.readAlbum(context, source, id)
-                ?: recentChapter?.let { BookListeningProgress.read(context, it) }
-        }
+    if (!enabled || id == null) return null to recentChapter
+    val point = key(context, source, id) {
+        produceState<BookResumePoint?>(null, revision, recentChapter) {
+            value = withContext(Dispatchers.IO) {
+                BookListeningProgress.readAlbum(context, source, id)
+                    ?: recentChapter?.let { BookListeningProgress.read(context, it) }
+            }
+        }.value
     }
     return point to recentChapter
 }

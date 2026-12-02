@@ -5,22 +5,28 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Density
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.material3.Text
 import androidx.compose.ui.graphics.asAndroidBitmap
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.Build
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.leyu.melora.playback.BookListeningProgress
+import com.leyu.melora.playback.BackupStateLock
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.boundsInSameFrame
 import com.leyu.melora.ui.common.SongListStateProvider
 import com.leyu.melora.ui.common.SongMoreSheet
+import com.leyu.melora.ui.common.rememberBookResumePoint
 import com.leyu.melora.ui.theme.MeloraTheme
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -67,6 +73,37 @@ class BookProgramUiTest {
         compose.awaitStable(lastAction)
         lastAction.assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals(1, deleted) }
+    }
+
+    @Test fun chapterProgressDoesNotBlockCompositionWhileBackupOwnsTheStateLock() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs = context.getSharedPreferences(BookListeningProgress.PREFS, Context.MODE_PRIVATE)
+        val enabled = MeloraSettings.rememberProgress.value
+        val albumId = "book-ui-lock-${System.nanoTime()}"
+        val song = OnlineSong(JSONObject(chapter.raw.toString()).put("albumId", albumId).put("songmid", albumId))
+        val acquired = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        MeloraSettings.rememberProgress.value = true
+        BookListeningProgress.persist(prefs, song, 62_000L, 360_000L, completed = false)
+        val backup = thread {
+            synchronized(BackupStateLock.monitor) {
+                acquired.countDown()
+                release.await(8, TimeUnit.SECONDS)
+            }
+        }
+        try {
+            assertTrue(acquired.await(5, TimeUnit.SECONDS))
+            compose.setContent { Text(rememberBookResumePoint(song, chapterOnly = true).positionMs.toString()) }
+            compose.onNodeWithText("0").assertIsDisplayed()
+            release.countDown()
+            compose.awaitStable(compose.onNodeWithText("62000"))
+        } finally {
+            release.countDown()
+            backup.join(5_000)
+            MeloraSettings.rememberProgress.value = enabled
+            val pointer = "book:2:kw:$albumId"
+            prefs.edit().remove(song.uid).remove("duration:${song.uid}").remove(pointer).remove("updated:$pointer").commit()
+        }
     }
 
     @Test fun recentChaptersKeepTheirOwnProgressAndActionsInBothTabs() {

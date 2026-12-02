@@ -961,25 +961,24 @@ object PlaybackController {
             publish()
             return
         }
-        val saved = BookListeningProgress.read(context, song)
-        val chapter = currentSong ?: saved.song
-        val completed = (currentSong != null && active?.playbackState == Player.STATE_ENDED) ||
-            (saved.completed && saved.song.uid == chapter.uid)
-        if (!completed) {
-            playTrack(context, UiTrack.fromOnline(chapter))
-            return
-        }
-        // 只在明确播完时查下一章；目录请求可取消，不打断当前音频，不顺序预载整本书。
+        val activeChapterEnded = currentSong != null && active?.playbackState == Player.STATE_ENDED
+        // 断点和后续目录都可取消，恢复期间保留当前音频。
         appContext = context.applicationContext
         cancelPendingPlayback()
         _state.value = _state.value.copy(pendingQueueId = bookQueueId(id), message = null)
         queueLoadJob = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                val following = withContext(Dispatchers.IO) { followingBookChapters(chapter, KwBookApi::album) }
+                val saved = withContext(Dispatchers.IO) { BookListeningProgress.read(context, song) }
+                val chapter = currentSong ?: saved.song
+                val completed = activeChapterEnded || (saved.completed && saved.song.uid == chapter.uid)
+                val following = if (completed) withContext(Dispatchers.IO) {
+                    followingBookChapters(chapter, KwBookApi::album)
+                } else emptyList()
                 if (queueLoadJob !== coroutineContext[Job]) return@launch
                 queueLoadJob = null
                 _state.value = _state.value.copy(pendingQueueId = null)
-                if (following.isEmpty()) postMessage(context, "这本书已听完")
+                if (!completed) playTrack(context, UiTrack.fromOnline(chapter))
+                else if (following.isEmpty()) postMessage(context, "这本书已听完")
                 else playQueue(context, following.map(UiTrack::fromOnline), 0, bookQueueId(id),
                     UserLibrary.PlayContainer("book", "book_album_$id", chapter.albumName.ifBlank { chapter.name },
                         chapter.img, chapter.source, bookQueueId(id), artist = chapter.singer))
