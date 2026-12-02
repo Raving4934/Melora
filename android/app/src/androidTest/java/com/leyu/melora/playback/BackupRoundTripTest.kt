@@ -161,6 +161,57 @@ class BackupRoundTripTest {
     }
 
     @Test
+    fun failedBookSyncRestoresTheCheckpointBeforePublishingAnyUpdate() {
+        val progress = BookListeningProgress
+        val prefs = context.getSharedPreferences(progress.PREFS, Context.MODE_PRIVATE)
+        val chapter = OnlineSong(JSONObject().put("source", "kw").put("songmid", "sync-failure-chapter")
+            .put("name", "测试章节").put("albumId", "sync-failure-book").put("isBookChapter", true))
+        val originalPosition = 31_000L
+        val incomingPosition = 7_000L
+        progress.persist(prefs, chapter, originalPosition, 60_000L, completed = false)
+        val original = prefs.all
+        val previous = progress.syncSnapshot(context)
+        val merged = JSONArray(previous.toString())
+        val record = merged.getJSONObject(0)
+        record.put("positionMs", incomingPosition).put("updatedAt", record.getLong("updatedAt") + 1L)
+        val revision = progress.syncRevision
+        val updates = progress.updates.value
+        val localUpdates = progress.localUpdates.value
+        context.emulateMemoryFirstCommitFailures()
+        var commits = 0
+        context.commitAction = { name ->
+            assertEquals(progress.PREFS, name)
+            if (++commits == 1) false else {
+                // 回滚写入前，失败提交已经改了可读内存，持久化快照仍是旧值。
+                assertEquals(incomingPosition, prefs.getLong(chapter.uid, 0L))
+                assertEquals(original, context.persistedPreferenceValues(progress.PREFS))
+                true
+            }
+        }
+        try {
+            val error = assertThrows(IllegalStateException::class.java) { progress.applySync(context, previous, merged) }
+            assertEquals("无法保存听书进度", error.message)
+            assertEquals(2, commits)
+            assertEquals(original, prefs.all)
+            assertEquals(original, context.persistedPreferenceValues(progress.PREFS))
+            assertEquals(originalPosition, progress.readChapter(context, chapter).positionMs)
+            assertEquals(revision, progress.syncRevision)
+            assertFalse(progress.wasSyncedAfter(chapter, revision))
+            assertEquals(updates, progress.updates.value)
+            assertEquals(localUpdates, progress.localUpdates.value)
+        } finally {
+            context.commitAction = null
+        }
+
+        progress.applySync(context, previous, merged)
+        assertEquals(incomingPosition, progress.readChapter(context, chapter).positionMs)
+        assertEquals(revision + 1L, progress.syncRevision)
+        assertTrue(progress.wasSyncedAfter(chapter, revision))
+        assertEquals(updates + 1L, progress.updates.value)
+        assertEquals(localUpdates, progress.localUpdates.value)
+    }
+
+    @Test
     fun nonFinitePreferencesCanBeRestoredAndSurviveInterruptedSettingsRollback() = runBlocking<Unit> {
         val settings = context.getSharedPreferences(MeloraSettings.PREFS, Context.MODE_PRIVATE)
         val invalid = mapOf(MeloraSettings.KEY_LYRICS_ALPHA to Float.NaN, "oldInfinity" to Float.POSITIVE_INFINITY)
@@ -821,6 +872,46 @@ class BackupRoundTripTest {
             assertNull(BackupRestoreTransaction.failure.value)
             assertFalse(journal.exists())
         }
+    }
+
+    @Test
+    fun retentionJournalRenameFailureDoesNotPublishBookProgress() = runBlocking<Unit> {
+        failCommitAndRollback(memoryFirstFailure = true)
+        val progress = BookListeningProgress
+        val revision = progress.backupRevision
+        val updates = progress.updates.value
+        val localUpdates = progress.localUpdates.value
+        val files = context.filesDir
+        val journal = File(files, "backup-restore")
+        val marker = File(journal, "ready").readText()
+        val commits = mutableListOf<String>()
+        context.commitAction = { name -> commits += name; true }
+
+        // 禁止在同一父目录重命名日志，偏好仍写入单独的测试偏好目录。
+        assertTrue(files.setWritable(false, false))
+        try {
+            val error = assertThrows(IllegalStateException::class.java) { BackupRestoreTransaction.retain(context) }
+            assertEquals("无法保留恢复快照，请释放存储空间后重试", error.message)
+            assertEquals(transactionPreferences.toSet(), commits.toSet())
+            assertEquals(42_000L, context.persistedPreferenceValues(progress.PREFS)[PROGRESS_FIXTURE_UID])
+            assertSame(error, BackupRestoreTransaction.failure.value)
+            assertEquals(marker, File(journal, "ready").readText())
+            assertFalse(files.listFiles().orEmpty().any { it.name.startsWith("backup-restore-retained-") })
+            assertEquals(revision, progress.backupRevision)
+            assertEquals(updates, progress.updates.value)
+            assertEquals(localUpdates, progress.localUpdates.value)
+        } finally {
+            context.commitAction = null
+            assertTrue(files.setWritable(true))
+        }
+
+        val retained = BackupRestoreTransaction.retain(context)
+        assertFalse(journal.exists())
+        assertEquals(marker, File(retained, "ready").readText())
+        assertNull(BackupRestoreTransaction.failure.value)
+        assertEquals(revision + 1L, progress.backupRevision)
+        assertEquals(updates + 1L, progress.updates.value)
+        assertEquals(localUpdates + 1L, progress.localUpdates.value)
     }
 
     @Test
