@@ -17,21 +17,18 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlineSong
 import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONObject
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** 完整推荐列表使用离线数据；冷加载、缓存和重入均不能被当成可分页榜单。 */
+/** 冷加载、卡片传入的推荐列表与重入均不能被当成可分页榜单。 */
 @RunWith(AndroidJUnit4::class)
 class RecommendationSongsPageTest {
     @get:Rule val compose = createComposeRule()
-    private val cacheKey = "test.recommendation.${System.nanoTime()}"
     private val visible = mutableStateOf(true)
     private val rows = (1..30).map { index ->
         OnlineSong(JSONObject().put("source", "test").put("songmid", index.toString())
@@ -39,20 +36,19 @@ class RecommendationSongsPageTest {
     }
     private val shared = SongListState(mutableStateOf(emptyList()), mutableStateOf(false), mutableStateOf(null))
 
-    @After fun cleanup() { OnlineCache.clear(cacheKey) }
-
     @Test fun coldThirtySongListEndsWithoutFetchingAnotherBatch() {
         val calls = AtomicInteger()
         show { calls.incrementAndGet(); rows }
         assertLastSongWithoutPagination()
         assertEquals(1, calls.get())
-        assertEquals(rows, OnlineCache.peek<List<OnlineSong>>(cacheKey))
     }
 
-    @Test fun cachedThirtySongListAndReentryNeverInferAnotherPage() {
-        OnlineCache.put(cacheKey, rows)
+    @Test fun displayedCardSnapshotAndReentryNeverFetchAnotherBatch() {
         val calls = AtomicInteger()
-        show { calls.incrementAndGet(); rows }
+        show(initialSongs = rows) {
+            calls.incrementAndGet()
+            emptyList()
+        }
         assertLastSongWithoutPagination()
         compose.runOnIdle { visible.value = false }
         compose.waitForIdle()
@@ -82,15 +78,15 @@ class RecommendationSongsPageTest {
         assertEquals(1, calls.get())
     }
 
-    private fun show(fetch: suspend () -> List<OnlineSong>) {
+    private fun show(initialSongs: List<OnlineSong> = emptyList(), fetch: suspend () -> List<OnlineSong>) {
         compose.setContent {
             MaterialTheme {
                 CompositionLocalProvider(LocalSongListState provides shared) {
                     if (visible.value) {
                         OnlineSongsPage(
                             title = "新歌推荐", subtitle = "近期新歌精选 30 首",
-                            queueId = "test.recommendation", cacheKey = cacheKey,
-                            onBack = {}, fetchSongs = fetch,
+                            queueId = "test.recommendation",
+                            onBack = {}, initialSongs = initialSongs, fetchSongs = fetch,
                         )
                     } else {
                         Box(Modifier.fillMaxSize())

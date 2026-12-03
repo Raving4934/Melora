@@ -1,6 +1,9 @@
 package com.leyu.melora.ui.discover
 
-import com.leyu.melora.ui.common.recordContainerPlayback
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import com.leyu.melora.ui.common.collectionQueueId
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -36,12 +39,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,11 +58,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlaybackController
-import com.leyu.melora.playback.UserLibrary
-import com.leyu.melora.playback.sdk.CoverLoader
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineRepository
@@ -74,6 +78,7 @@ import com.leyu.melora.ui.common.chromeContentPadding
 import com.leyu.melora.ui.common.OnlineSongsPage
 import com.leyu.melora.ui.common.PlaylistDetailContent
 import com.leyu.melora.ui.common.PullRefreshContainer
+import com.leyu.melora.ui.common.RecommendationSongs
 import com.leyu.melora.ui.common.ShimmerBox
 import com.leyu.melora.ui.common.SkeletonCrossfade
 import com.leyu.melora.ui.common.SongArtwork
@@ -81,8 +86,11 @@ import com.leyu.melora.ui.common.playOnlinePlaylist
 import com.leyu.melora.ui.common.rememberOnlineSongCover
 import com.leyu.melora.ui.common.runCatchingCancellable
 import com.leyu.melora.ui.common.toUiTracks
+import com.leyu.melora.ui.common.withRecommendationArtwork
 import com.leyu.melora.ui.theme.MeloraAppearance
 import java.text.SimpleDateFormat
+import java.time.LocalDate
+import java.time.ZonedDateTime
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
@@ -94,6 +102,11 @@ private const val CACHE_TTL = 15 * 60 * 1000L
 internal data class DiscoverDateInfo(
     val day: String,
     val month: String,
+)
+
+private data class DiscoverSongs(
+    val recommendation: RecommendationSongs,
+    val snapshot: List<OnlineSong>,
 )
 
 /** 日/月必须从同一个时间快照生成，避免午夜边界出现跨日组合。 */
@@ -119,19 +132,19 @@ fun DiscoverScreen(
     primaryHeader: @Composable () -> Unit = {},
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     FastScrollToTopEffect(scrollToTopRequest, listState)
 
-    // 入页只读取一次日期快照，日/月一致；异步内容重组不重复格式化时间。
-    val dateInfo = remember { discoverDateInfo() }
+    var localDate by remember { mutableStateOf(LocalDate.now()) }
+    var dateInfo by remember { mutableStateOf(discoverDateInfo()) }
 
-    // 秒开优先：先拿已有缓存（哪怕过期）渲染，过期内容由后台静默替换，进页不闪空
-    var dailySong by remember { mutableStateOf(OnlineCache.peek<OnlineSong>("discover.daily")) }
-    var guessSongs by remember { mutableStateOf(OnlineCache.peek<List<OnlineSong>>("discover.guess").orEmpty()) }
+    // 每个推荐位保留最后一次展示的完整列表，加载期间可以继续查看和播放。
+    var dailySongs by remember { mutableStateOf(RecommendationSongs.Daily.peek()) }
+    var guessSongs by remember { mutableStateOf(RecommendationSongs.Guess.peek()) }
+    var newSongs by remember { mutableStateOf(RecommendationSongs.New.peek()) }
     var playlists by remember { mutableStateOf(OnlineCache.peek<List<OnlinePlaylist>>("discover.playlists").orEmpty()) }
     var audiobooks by remember { mutableStateOf(OnlineCache.peek<List<OnlinePlaylist>>("discover.books").orEmpty()) }
-    var dailyLoading by remember { mutableStateOf(dailySong == null) }
+    var dailyLoading by remember { mutableStateOf(dailySongs.isEmpty()) }
     var guessLoading by remember { mutableStateOf(guessSongs.isEmpty()) }
     var dailyFailed by remember { mutableStateOf(false) }
     var guessFailed by remember { mutableStateOf(false) }
@@ -142,80 +155,95 @@ fun DiscoverScreen(
     var millionDetail by remember { mutableStateOf<Unit?>(null) }
     var refreshTick by remember { mutableIntStateOf(0) }
     var refreshing by remember { mutableStateOf(false) }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        localDate = LocalDate.now()
+        if (!refreshing) refreshTick++
+    }
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                val today = LocalDate.now()
+                if (today != localDate) {
+                    localDate = today
+                    refreshTick++
+                }
+            }
+        }
+        val filter = IntentFilter(Intent.ACTION_DATE_CHANGED).apply {
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        onDispose { context.unregisterReceiver(receiver) }
+    }
+
     val refresh = {
         if (!refreshing) {
+            localDate = LocalDate.now()
             refreshing = true
             refreshTick++
         }
     }
     val pullEnabled by MeloraSettings.pullToRefresh.collectAsStateWithLifecycle()
     // 推荐位例外：无论单曲封面开关如何，始终加载卡片封面。
+    val dailySong = dailySongs.firstOrNull()
+    val guessSong = guessSongs.firstOrNull()
     val dailyArtwork = rememberOnlineSongCover(dailySong, enabled = true)
-    // 旧快照/分区先后返回时也避免两张主卡出现同一首；完整播放池仍以推荐域为准。
-    val visibleGuessSongs = guessSongs.filterNot { it.uid == dailySong?.uid }.take(6)
-    val guessArtwork = rememberOnlineSongCover(visibleGuessSongs.firstOrNull(), enabled = true)
+    val guessArtwork = rememberOnlineSongCover(guessSong, enabled = true)
+
+    fun displayedSongs(recommendation: RecommendationSongs): List<OnlineSong> = when (recommendation) {
+        RecommendationSongs.Daily -> dailySongs
+        RecommendationSongs.Guess -> guessSongs
+        RecommendationSongs.New -> newSongs
+    }
+
+    suspend fun loadSongs(
+        recommendation: RecommendationSongs,
+        force: Boolean = false,
+    ): List<OnlineSong> {
+        val round = refreshTick
+        val started = ZonedDateTime.now()
+        val songs = recommendation.load(context, refresh = force)
+        if (songs.isNotEmpty() && refreshTick == round && LocalDate.now() == started.toLocalDate()) {
+            when (recommendation) {
+                RecommendationSongs.Daily -> {
+                    dailySongs = songs
+                    dateInfo = discoverDateInfo(Date.from(started.toInstant()), TimeZone.getTimeZone(started.zone.id))
+                }
+                RecommendationSongs.Guess -> guessSongs = songs
+                RecommendationSongs.New -> newSongs = songs
+            }
+        }
+        return songs
+    }
 
     // 每块独立启动/显示；猜你喜欢的每日池去重依赖由推荐域处理，不在页面串行等待。
     LaunchedEffect(refreshTick) {
         val round = refreshTick
-        val force = round > 0
+        if (round == 0) return@LaunchedEffect
+        val force = refreshing
         if (force) Recommender.beginDiscoveryRefresh()
         try {
             coroutineScope {
                 launch {
-                    val fresh = OnlineCache.get<OnlineSong>("discover.daily", CACHE_TTL)
-                    if (!force && fresh != null) {
-                        dailySong = fresh
-                        dailyLoading = false
-                    } else {
-                        dailyLoading = dailySong == null
-                        dailyFailed = false
-                        try {
-                            runCatchingCancellable { Recommender.daily(context, refresh = force) }
-                                .onSuccess { list ->
-                                    list.firstOrNull()?.let { first ->
-                                        dailySong = first
-                                        OnlineCache.put("discover.daily", first)
-                                        OnlineCache.put("discover.daily.list", list)
-                                    }
-                                }
-                                .onFailure { dailyFailed = true }
-                        } finally { if (refreshTick == round) dailyLoading = false }
-                    }
+                    dailyLoading = dailySongs.isEmpty()
+                    dailyFailed = false
+                    try {
+                        runCatchingCancellable { loadSongs(RecommendationSongs.Daily) }
+                            .onFailure { dailyFailed = true }
+                    } finally { if (refreshTick == round) dailyLoading = false }
                 }
                 launch {
-                    val fresh = OnlineCache.get<List<OnlineSong>>("discover.guess", CACHE_TTL)
-                    if (!force && !fresh.isNullOrEmpty()) {
-                        guessSongs = fresh
-                        guessLoading = false
-                    } else {
-                        guessLoading = guessSongs.isEmpty()
-                        guessFailed = false
-                        try {
-                            runCatchingCancellable { Recommender.guess(context, refresh = force) }
-                                .onSuccess { list ->
-                                    if (list.isNotEmpty()) {
-                                        // 推荐域已排除本轮每日完整池，不依赖可能仍未回填的页面字段。
-                                        guessSongs = list.take(6)
-                                        OnlineCache.put("discover.guess", guessSongs)
-                                        OnlineCache.put("discover.guess.list", list)
-                                    }
-                                }
-                                .onFailure { guessFailed = true }
-                        } finally { if (refreshTick == round) guessLoading = false }
-                    }
+                    guessLoading = guessSongs.isEmpty()
+                    guessFailed = false
+                    try {
+                        runCatchingCancellable { loadSongs(RecommendationSongs.Guess, force) }
+                            .onFailure { guessFailed = true }
+                    } finally { if (refreshTick == round) guessLoading = false }
                 }
                 launch {
-                    val fresh = OnlineCache.get<List<OnlineSong>>("discover.new", CACHE_TTL)
-                    if (force || fresh.isNullOrEmpty()) {
-                        runCatchingCancellable { Recommender.newSongs(context, refresh = force) }
-                            .onSuccess { list ->
-                                if (list.isNotEmpty()) {
-                                    OnlineCache.put("discover.new", list)
-                                    OnlineCache.put("discover.new.list", list)
-                                }
-                            }
-                    }
+                    runCatchingCancellable { loadSongs(RecommendationSongs.New, force) }
                 }
                 launch {
                     val fresh = OnlineCache.get<List<OnlinePlaylist>>("discover.playlists", CACHE_TTL)
@@ -257,27 +285,24 @@ fun DiscoverScreen(
         } finally { if (refreshTick == round) refreshing = false }
     }
 
-    // 三个推荐入口均读取推荐域完整列表，新歌也不能绕回榜单分页。
-    suspend fun discoverSongs(source: String): List<OnlineSong> = when (source) {
-        "rec.daily" -> Recommender.daily(context)
-        "rec.guess" -> Recommender.guess(context)
-        else -> Recommender.newSongs(context)
+    fun openSongs(recommendation: RecommendationSongs) {
+        openedSongsPage = DiscoverSongs(recommendation, displayedSongs(recommendation))
     }
 
-    // 卡片播放按钮：优先缓存秒播，未缓存则获取完整推荐列表后再播
-    fun playDiscoverSongs(source: String, queueId: String, cacheKey: String, containerName: String, containerKind: String) {
-        val cached = OnlineCache.peek<List<OnlineSong>>(cacheKey)
-        recordContainerPlayback(
-            UserLibrary.PlayContainer(
-                kind = containerKind,
-                id = queueId,
-                name = containerName,
-                img = cached?.firstOrNull()?.let { CoverLoader.cachedUrl(it) } ?: cached?.firstOrNull()?.img,
-                source = "kw",
-                queueId = queueId,
-            ),
-        )
-        PlaybackController.requestQueue(context, queueId, cacheKey, songs = { it }) { discoverSongs(source) }
+    fun playSongs(recommendation: RecommendationSongs) {
+        val snapshot = displayedSongs(recommendation)
+        val container = recommendation.container()
+        if (snapshot.isNotEmpty()) {
+            PlaybackController.playQueue(
+                context, snapshot.toUiTracks(), 0, recommendation.queueId,
+                container.withRecommendationArtwork(snapshot),
+            )
+        } else {
+            PlaybackController.requestQueue<List<OnlineSong>>(
+                context, recommendation.queueId, cacheKey = null, songs = { it },
+                container = container::withRecommendationArtwork,
+            ) { loadSongs(recommendation) }
+        }
     }
 
     DetailPageHost(
@@ -294,28 +319,17 @@ fun DiscoverScreen(
         DetailPageHost(
             target = openedSongsPage,
             modifier = Modifier.fillMaxSize(),
-            contentKey = { songs -> songs.cacheKey },
+            contentKey = { it.recommendation },
             detail = { target ->
-                val containerKind = when (target.queueId) {
-                    "discover.daily" -> "daily"
-                    "discover.guess" -> "guess"
-                    else -> "new"
-                }
+                val recommendation = target.recommendation
                 OnlineSongsPage(
-                    title = target.title,
-                    subtitle = target.subtitle,
-                    queueId = target.queueId,
-                    cacheKey = target.cacheKey,
+                    title = recommendation.title,
+                    subtitle = recommendation.subtitle,
+                    queueId = recommendation.queueId,
                     onBack = { openedSongsPage = null },
-                    container = UserLibrary.PlayContainer(
-                        kind = containerKind,
-                        id = target.queueId,
-                        name = target.title,
-                        img = null,
-                        source = "kw",
-                        queueId = target.queueId,
-                    ),
-                    fetchSongs = { discoverSongs(target.source) },
+                    container = recommendation.container(),
+                    initialSongs = target.snapshot,
+                    fetchSongs = { displayedSongs(recommendation).ifEmpty { loadSongs(recommendation) } },
                 )
             },
         ) {
@@ -379,24 +393,20 @@ fun DiscoverScreen(
                                                 ?: if (dailyFailed) "加载失败，点开重试" else "暂无推荐，点开重试",
                                             loading = dailyLoading,
                                             artwork = dailyArtwork,
-                                            queueId = "discover.daily",
-                                            onPlay = { playDiscoverSongs("rec.daily", "discover.daily", "discover.daily.list", "每日推荐", "daily") },
-                                            onClick = {
-                                                openedSongsPage = DiscoverSongs("每日推荐", "根据口味每日精选 30 首", "rec.daily", "discover.daily", "discover.daily.list")
-                                            },
+                                            queueId = RecommendationSongs.Daily.queueId,
+                                            onPlay = { playSongs(RecommendationSongs.Daily) },
+                                            onClick = { openSongs(RecommendationSongs.Daily) },
                                         )
 
                                         GuessYouLikeCard(
                                             modifier = recommendation,
-                                            subtitle = visibleGuessSongs.firstOrNull()?.let { "${it.name} · ${it.singer}" }
+                                            subtitle = guessSong?.let { "${it.name} · ${it.singer}" }
                                                 ?: if (guessFailed) "加载失败，点开重试" else "暂无推荐，点开重试",
                                             loading = guessLoading,
                                             artwork = guessArtwork,
-                                            queueId = "discover.guess",
-                                            onPlay = { playDiscoverSongs("rec.guess", "discover.guess", "discover.guess.list", "猜你喜欢", "guess") },
-                                            onClick = {
-                                                openedSongsPage = DiscoverSongs("猜你喜欢", "根据你的最近播放推荐 30 首", "rec.guess", "discover.guess", "discover.guess.list")
-                                            },
+                                            queueId = RecommendationSongs.Guess.queueId,
+                                            onPlay = { playSongs(RecommendationSongs.Guess) },
+                                            onClick = { openSongs(RecommendationSongs.Guess) },
                                         )
 
                                         Column(
@@ -421,9 +431,7 @@ fun DiscoverScreen(
                                                 gradient = Brush.linearGradient(
                                                     listOf(Color(0xFFA65E19), Color(0xFFD68D3E)),
                                                 ),
-                                                onClick = {
-                                                    openedSongsPage = DiscoverSongs("新歌推荐", "近期新歌精选 30 首", "17", "discover.new", "discover.new.list")
-                                                },
+                                                onClick = { openSongs(RecommendationSongs.New) },
                                                 modifier = Modifier.weight(1f),
                                             )
                                         }

@@ -213,7 +213,7 @@ object PlaybackController {
                         pending.insertSingle -> playTrackNow(pending.tracks.single())
                         pending.collectionUids != null -> playCollectionNow(
                             pending.tracks[pending.index], pending.index, pending.queueId,
-                            pending.collectionUids, pending.tracks::get,
+                            pending.collectionUids, pending.sourceMayGrow, pending.tracks::get,
                         )
                         else -> playQueueNow(pending.tracks, pending.index, pending.queueId, pending.startPositionMs)
                     }
@@ -855,17 +855,19 @@ object PlaybackController {
     /**
      * 卡片队列唯一入口：缓存快照即播，过期后台单飞刷新，不改变当前队列/进度。
      * 无缓存时发布 pending，切换卡片取消旧等待者，网络结果不抢播。
+     * 推荐器负责缓存时可直接加载，不再写一份队列目录缓存。
      */
     fun <T : Any> requestQueue(
         context: Context,
         queueId: String,
-        cacheKey: String,
+        cacheKey: String?,
         songs: (T) -> List<OnlineSong>,
+        container: ((List<OnlineSong>) -> UserLibrary.PlayContainer)? = null,
         load: suspend () -> T,
     ) {
-        val cached = OnlineCache.peek<T>(cacheKey)?.let(songs)
-        if (!cached.isNullOrEmpty()) {
-            playQueue(context, cached.map(UiTrack::fromOnline), 0, queueId)
+        val cached = cacheKey?.let { OnlineCache.peek<T>(it) }?.let(songs)
+        if (cacheKey != null && !cached.isNullOrEmpty()) {
+            playQueue(context, cached.map(UiTrack::fromOnline), 0, queueId, container?.invoke(cached))
             if (OnlineCache.get<T>(cacheKey, OnlineCache.CATALOG_TTL_MS) == null) {
                 scope.launch(Dispatchers.IO) {
                     recoverableOrNull { OnlineCache.refresh(cacheKey, OnlineCache.CATALOG_TTL_MS, load = load) }
@@ -880,12 +882,14 @@ object PlaybackController {
         // 先登记任务身份，再启动，避免同步缓存完成或旧请求取消回调抢占新请求。
         queueLoadJob = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                val tracks = songs(OnlineCache.refresh(cacheKey, OnlineCache.CATALOG_TTL_MS, load = load)).map(UiTrack::fromOnline)
-                check(tracks.isNotEmpty()) { "暂无可播放内容" }
+                val fetched = if (cacheKey == null) load()
+                    else OnlineCache.refresh(cacheKey, OnlineCache.CATALOG_TTL_MS, load = load)
+                val snapshot = songs(fetched)
+                check(snapshot.isNotEmpty()) { "暂无可播放内容" }
                 if (queueLoadJob === coroutineContext[Job]) {
                     queueLoadJob = null
                     // 冷/热目录都必须经过同一个本地资源与音源检查入口。
-                    playQueue(context, tracks, 0, queueId)
+                    playQueue(context, snapshot.map(UiTrack::fromOnline), 0, queueId, container?.invoke(snapshot))
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -1027,7 +1031,10 @@ object PlaybackController {
         }
     }
 
-    /** 点选集合中的一行。UID 和按索引取曲的函数必须来自该行渲染时的同一份快照。 */
+    /**
+     * 点选集合中的一行。UID 和取曲函数必须来自同一份快照。
+     * 固定推荐批次只在来源歌曲顺序一致时复用队列。
+     */
     fun playFromCollection(
         context: Context,
         selected: UiTrack,
@@ -1035,6 +1042,7 @@ object PlaybackController {
         queueId: String? = null,
         container: UserLibrary.PlayContainer? = null,
         sourceUids: List<String>,
+        sourceMayGrow: Boolean = true,
         trackAt: (Int) -> UiTrack,
     ) {
         if (sourceUids.getOrNull(startIndex) != selected.uid) return
@@ -1043,7 +1051,7 @@ object PlaybackController {
             return
         }
         requestPlayback(context, selected, container) {
-            playCollectionNow(selected, startIndex, queueId ?: container?.queueId, sourceUids, trackAt)
+            playCollectionNow(selected, startIndex, queueId ?: container?.queueId, sourceUids, sourceMayGrow, trackAt)
         }
     }
 
@@ -1052,6 +1060,7 @@ object PlaybackController {
         startIndex: Int,
         queueId: String?,
         sourceUids: List<String>,
+        sourceMayGrow: Boolean,
         trackAt: (Int) -> UiTrack,
     ) {
         val player = controller
@@ -1061,13 +1070,17 @@ object PlaybackController {
                 override val size = sourceUids.size
                 override fun get(index: Int) = if (index == startIndex) selected else trackAt(index)
             }
-            pendingPlayback = PendingPlaybackSelection(pendingTracks, startIndex, queueId, collectionUids = sourceUids)
+            pendingPlayback = PendingPlaybackSelection(
+                pendingTracks, startIndex, queueId, collectionUids = sourceUids, sourceMayGrow = sourceMayGrow,
+            )
             _state.value = _state.value.copy(pendingQueueId = queueId)
             return
         }
         restoreQueue(player, autoPlay = false)
         val source = collectionSource
-        if (source == null || queueId == null || queueId != currentQueueId || bookQueue?.album != null || player.mediaItemCount == 0) {
+        if (source == null || queueId == null || queueId != currentQueueId || bookQueue?.album != null ||
+            player.mediaItemCount == 0 || (!sourceMayGrow && source.visibleUids != sourceUids)
+        ) {
             playQueueNow(sourceUids.indices.map(trackAt), startIndex, queueId, sourceUids = sourceUids)
             return
         }
@@ -1598,9 +1611,11 @@ object PlaybackController {
     private const val KEY_QUEUE = "queue"
     private const val KEY_QUEUE_INDEX = "index"
     private const val KEY_REMOVED_SOURCE_UIDS = "removedSourceUids"
+    private const val KEY_RECOMMENDATION_SOURCE_UIDS = "recommendationSourceUids"
     internal const val KEY_QUEUE_POSITION = "positionMs"
     internal const val KEY_QUEUE_CHECKPOINT = "checkpointId"
     private const val MAX_SAVED_QUEUE = 200
+    private val recommendationQueueIds = setOf("discover.daily", "discover.guess", "discover.new")
 
     private fun queuePrefs(): android.content.SharedPreferences? =
         appContext?.getSharedPreferences(PREFS_QUEUE, Context.MODE_PRIVATE)
@@ -1610,6 +1625,14 @@ object PlaybackController {
 
     private fun savedQueueArray(value: Any?): JSONArray? = (value as? String)?.let {
         runCatching { JSONArray(it) }.getOrNull()
+    }
+
+    private fun savedRecommendationSource(value: Any?): List<String>? {
+        val array = savedQueueArray(value) ?: return null
+        if (array.length() !in 1..MAX_SAVED_QUEUE) return null
+        return (0 until array.length()).map { index ->
+            (array.opt(index) as? String)?.takeIf(String::isNotBlank) ?: return null
+        }
     }
 
     private fun trackToJson(track: UiTrack): JSONObject = JSONObject().apply {
@@ -1647,8 +1670,9 @@ object PlaybackController {
             return
         }
         val index = player.currentMediaItemIndex.coerceAtLeast(0)
-        val bookId = (bookQueue?.album ?: player.bookAlbumRef(currentQueueId, TrackRegistry::get))?.id
-        val owner = "${bookId}:${currentQueueId}:"
+        val queueId = currentQueueId
+        val bookId = (bookQueue?.album ?: player.bookAlbumRef(queueId, TrackRegistry::get))?.id
+        val owner = "${bookId}:${queueId}:"
         val saved = lastSavedQueue
         if (!force && publishedQueue != null && saved != null && saved.published === publishedQueue && saved.index == index && saved.owner == owner) {
             checkpointQueuePosition(player)
@@ -1677,16 +1701,21 @@ object PlaybackController {
         val removed = if (known.size == all.size && all.indices.all { known[it] == all[it].uid }) {
             emptyList()
         } else missingCollectionUids(known, all.asSequence().map(UiTrack::uid))
+        // 用户可编辑正在播放的队列。固定推荐额外保存源列表顺序，用来区分重进同批和点播新批。
+        val recommendationSource = collectionSource
+            ?.takeIf { queueId != null && queueId in recommendationQueueIds && it.hasOriginalOrder }
+            ?.visibleUids?.takeIf { it.size in 1..MAX_SAVED_QUEUE }
         val checkpointId = java.util.UUID.randomUUID().toString()
         prefs.edit {
             if (removed.isEmpty()) remove(KEY_REMOVED_SOURCE_UIDS)
             else putString(KEY_REMOVED_SOURCE_UIDS, JSONArray(removed).toString())
+            putString(KEY_RECOMMENDATION_SOURCE_UIDS, recommendationSource?.let { JSONArray(it).toString() })
             putString(KEY_QUEUE, array.toString())
             putInt(KEY_QUEUE_INDEX, (index - window.first).coerceAtLeast(0))
             putLong(KEY_QUEUE_POSITION, position)
             putString(KEY_QUEUE_CHECKPOINT, checkpointId)
             putString("bookId", bookId)
-            putString("queueId", currentQueueId)
+            putString("queueId", queueId)
         }
         lastSavedQueue = SavedQueueSelection(fingerprint, all[index].uid, index, checkpointId, owner, publishedQueue?.takeIf { it === all })
     }
@@ -1747,10 +1776,18 @@ object PlaybackController {
         if (currentQueueId != null) {
             // 旧听书快照缺少来源，只补这个字段，保留原队列、索引和断点。
             if (savedQueueId == null) prefs.edit { putString("queueId", currentQueueId) }
-            val windowUids = tracks.map(UiTrack::uid)
-            val removed = savedQueueArray(values[KEY_REMOVED_SOURCE_UIDS])
-            val known = if (removed == null) windowUids else windowUids + (0 until removed.length()).mapNotNull { removed.opt(it) as? String }
-            collectionSource = CollectionQueueSource(windowUids, known)
+            val recommendationSource = if (savedQueueId != null && savedQueueId in recommendationQueueIds) {
+                savedRecommendationSource(values[KEY_RECOMMENDATION_SOURCE_UIDS])
+            } else null
+            collectionSource = if (recommendationSource != null) {
+                CollectionQueueSource(recommendationSource)
+            } else {
+                val windowUids = tracks.map(UiTrack::uid)
+                val removed = savedQueueArray(values[KEY_REMOVED_SOURCE_UIDS])
+                val known = if (removed == null) windowUids else windowUids +
+                    (0 until removed.length()).mapNotNull { removed.opt(it) as? String }
+                CollectionQueueSource(windowUids, known, hasOriginalOrder = false)
+            }
         }
         // 无效条目过滤后按原位置映射（不能按uid去重）；替代曲目不继承失效条目的断点。
         val useSavedPosition = sameSelection && MeloraSettings.rememberProgress.value

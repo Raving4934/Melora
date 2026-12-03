@@ -41,6 +41,7 @@ import androidx.compose.material.icons.outlined.Person
 import com.leyu.melora.ui.common.PageBackHandler as BackHandler
 import com.leyu.melora.ui.common.enumNameSaver
 import com.leyu.melora.ui.common.DetailPageHost
+import com.leyu.melora.ui.common.RecommendationSongs
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -156,7 +157,6 @@ import com.leyu.melora.playback.sdk.BoardItem
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineSong
-import com.leyu.melora.playback.sdk.Recommender
 import com.leyu.melora.playback.sdk.SongPage
 import com.leyu.melora.ui.common.SongBatchActionsBar
 import com.leyu.melora.ui.common.SongSelectionButton
@@ -298,12 +298,6 @@ fun MyLibraryScreen(
         }
     }
 
-    suspend fun fetchContainerSongs(kind: String): List<OnlineSong> = when (kind) {
-        "daily" -> Recommender.daily(context)
-        "guess" -> Recommender.guess(context)
-        else -> Recommender.newSongs(context)
-    }
-
     if (showCreateSheet) {
         PlaylistEditSheet(
             isRename = false,
@@ -396,14 +390,16 @@ fun MyLibraryScreen(
             }
             is LibraryDetail.Container -> {
                 val container = target.value
+                val recommendation = RecommendationSongs.entries.firstOrNull { it.kind == container.kind }
+                    ?: RecommendationSongs.New
                 OnlineSongsPage(
                     title = container.name, subtitle = "最近播放 · 为你精选", queueId = container.queueId,
-                    cacheKey = "discover.${container.kind}.list", onBack = { detail = null },
+                    onBack = { detail = null },
                     container = UserLibrary.PlayContainer(
                         kind = container.kind, id = container.id, name = container.name, img = container.img,
                         source = container.source, queueId = container.queueId,
                     ),
-                    fetchSongs = { fetchContainerSongs(container.kind) },
+                    fetchSongs = { recommendation.load(context) },
                 )
             }
         }
@@ -996,11 +992,8 @@ private fun containerLabel(kind: String): String = when (kind) {
 
 /** 推荐位/榜单类容器的封面兜底：取该容器缓存列表的第一首歌（在线缓存未命中则返回 null）。 */
 private fun containerCoverSong(container: UserLibrary.RecentContainer): OnlineSong? = when (container.kind) {
-    "daily" -> OnlineCache.peek<List<OnlineSong>>("discover.daily.list")?.firstOrNull()
-    "guess" -> OnlineCache.peek<List<OnlineSong>>("discover.guess.list")?.firstOrNull()
-    "new" -> OnlineCache.peek<List<OnlineSong>>("discover.new.list")?.firstOrNull()
     "board" -> OnlineCache.peek<SongPage>("boardSongsPage.${container.source}.${container.id}")?.list?.firstOrNull()
-    else -> null
+    else -> RecommendationSongs.entries.firstOrNull { it.kind == container.kind }?.peek()?.firstOrNull()
 }
 
 /** 由最近容器恢复真实类型和作者；旧听书裸ID也统一进入章节目录。 */

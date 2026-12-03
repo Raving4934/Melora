@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.common
 
+import android.content.Context
 import com.leyu.melora.ui.common.PageBackHandler as BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -11,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -40,14 +40,39 @@ import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.sdk.CoverLoader
-import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlineSong
+import com.leyu.melora.playback.sdk.Recommender
 
-private const val SONGS_PAGE_TTL = 15 * 60 * 1000L
+internal enum class RecommendationSongs(val kind: String, val title: String, val subtitle: String) {
+    Daily("daily", "每日推荐", "按你的收藏口味每日精选"),
+    Guess("guess", "猜你喜欢", "根据你最近听过的音乐推荐"),
+    New("new", "新歌推荐", "近期新歌精选 30 首");
+
+    val queueId: String get() = "discover.$kind"
+
+    fun peek(): List<OnlineSong> = when (this) {
+        Daily -> Recommender.peekDaily()
+        Guess -> Recommender.peekGuess()
+        New -> Recommender.peekNewSongs()
+    }.orEmpty()
+
+    suspend fun load(context: Context, refresh: Boolean = false): List<OnlineSong> = when (this) {
+        Daily -> Recommender.daily(context)
+        Guess -> Recommender.guess(context, refresh)
+        New -> Recommender.newSongs(context, refresh)
+    }
+
+    fun container() = UserLibrary.PlayContainer(kind, queueId, title, null, "kw", queueId)
+}
+
+internal fun UserLibrary.PlayContainer.withRecommendationArtwork(songs: List<OnlineSong>): UserLibrary.PlayContainer {
+    val first = songs.firstOrNull() ?: return this
+    return copy(img = CoverLoader.cachedUrl(first) ?: first.img ?: img)
+}
 
 /**
  * 固定推荐歌曲页（每日推荐/猜你喜欢/新歌推荐）：
- * - 秒开：先取缓存渲染，过期后台静默刷新；过滤数据缺失才显示骨架
+ * - 打开时使用入口提供的同一批歌曲，缺少数据才向推荐器加载
  * - 推荐域返回完整列表，不以满30首推断分页，不追加榜单数据
  * - 播放全部/点歌均带 queueId，卡片播放按钮据此跟随播放状态
  */
@@ -56,53 +81,31 @@ fun OnlineSongsPage(
     title: String,
     subtitle: String,
     queueId: String,
-    cacheKey: String,
     onBack: () -> Unit,
     container: UserLibrary.PlayContainer? = null,
+    initialSongs: List<OnlineSong> = emptyList(),
     fetchSongs: suspend () -> List<OnlineSong>,
 ) {
     val context = LocalContext.current
-    val listState = key(cacheKey) { rememberLazyListState() }
+    val listState = key(queueId) { rememberLazyListState() }
     val scrollToTop = rememberFastScrollToTop(listState)
     val favoriteUids by UserLibrary.favoriteUids.collectAsStateWithLifecycle()
     // 系统返回键先退出本页回到列表，而不是退出应用
     BackHandler(onBack = onBack)
 
-    fun markContainer(list: List<OnlineSong>) {
-        val base = container ?: return
-        if (base.img == null) {
-            val first = list.firstOrNull()
-            val cover = first?.let { CoverLoader.cachedUrl(it) } ?: first?.img
-            recordContainerPlayback(if (cover == null) base else base.copy(img = cover))
-        } else {
-            recordContainerPlayback(base)
-        }
-    }
-
-    var songs by remember(cacheKey) {
-        mutableStateOf(OnlineCache.peek<List<OnlineSong>>(cacheKey).orEmpty())
-    }
-    var loading by remember(cacheKey) { mutableStateOf(songs.isEmpty()) }
-    var error by remember(cacheKey) { mutableStateOf<String?>(null) }
-    var retryKey by remember(cacheKey) { mutableIntStateOf(0) }
+    var songs by remember(queueId) { mutableStateOf(initialSongs) }
+    var loading by remember(queueId) { mutableStateOf(songs.isEmpty()) }
+    var error by remember(queueId) { mutableStateOf<String?>(null) }
+    var retryKey by remember(queueId) { mutableIntStateOf(0) }
     var moreSong by remember { mutableStateOf<OnlineSong?>(null) }
 
-    LaunchedEffect(cacheKey, retryKey) {
-        val fresh = OnlineCache.get<List<OnlineSong>>(cacheKey, SONGS_PAGE_TTL)
-        if (fresh != null && retryKey == 0) {
-            songs = fresh
-            loading = false
-            error = null
-            return@LaunchedEffect
-        }
-        if (songs.isEmpty()) loading = true
+    LaunchedEffect(queueId, retryKey) {
+        if (songs.isNotEmpty()) return@LaunchedEffect
+        loading = true
         error = null
         runCatchingCancellable { fetchSongs() }
-            .onSuccess { result ->
-                songs = result
-                if (result.isNotEmpty()) OnlineCache.put(cacheKey, result)
-            }
-            .onFailure { if (songs.isEmpty()) error = it.message ?: "加载失败" }
+            .onSuccess { songs = it }
+            .onFailure { error = it.message ?: "加载失败" }
         loading = false
     }
 
@@ -144,8 +147,10 @@ fun OnlineSongsPage(
                 if (songs.isNotEmpty()) {
                     PlayAllPill(
                         onClick = {
-                            markContainer(songs)
-                            PlaybackController.playQueue(context, songs.toUiTracks(), 0, queueId)
+                            PlaybackController.playQueue(
+                                context, songs.toUiTracks(), 0, queueId,
+                                container?.withRecommendationArtwork(songs),
+                            )
                         },
                         modifier = Modifier.padding(end = 8.dp),
                     )
@@ -181,13 +186,14 @@ fun OnlineSongsPage(
                             isFavorite = song.uid in favoriteUids,
                             onMore = { moreSong = song },
                             onClick = {
-                                markContainer(snapshot)
                                 PlaybackController.playFromCollection(
                                     context,
                                     selected = UiTrack.fromOnline(song),
                                     startIndex = index,
                                     queueId = queueId,
+                                    container = container?.withRecommendationArtwork(snapshot),
                                     sourceUids = sourceUids,
+                                    sourceMayGrow = false,
                                 ) { trackIndex -> UiTrack.fromOnline(snapshot[trackIndex]) }
                             },
                         )

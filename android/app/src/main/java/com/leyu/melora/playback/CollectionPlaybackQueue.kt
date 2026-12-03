@@ -3,6 +3,7 @@ package com.leyu.melora.playback
 internal data class CollectionQueueSource(
     val visibleUids: List<String>,
     val knownUids: List<String> = visibleUids,
+    val hasOriginalOrder: Boolean = true,
 ) {
     val knownCounts: Map<String, Int> by lazy(LazyThreadSafetyMode.NONE) {
         knownUids.groupingBy { it }.eachCount()

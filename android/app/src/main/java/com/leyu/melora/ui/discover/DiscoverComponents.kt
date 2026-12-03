@@ -124,15 +124,6 @@ internal fun SkeletonDiscoverPlaylistCard(width: Dp) {
     }
 }
 
-// 发现页推荐位详情页描述（每日推荐/猜你喜欢/新歌推荐 30 首）
-internal data class DiscoverSongs(
-    val title: String,
-    val subtitle: String,
-    val source: String,
-    val queueId: String,
-    val cacheKey: String,
-)
-
 internal const val MILLION_PLAYLISTS_CACHE_KEY = "discover.million.playlists"
 
 /** 一份快照同时保存内容与游标，重入后不能拿第N页的列表配第1页游标。 */

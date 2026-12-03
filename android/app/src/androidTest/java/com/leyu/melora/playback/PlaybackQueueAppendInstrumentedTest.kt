@@ -131,6 +131,70 @@ class PlaybackQueueAppendInstrumentedTest {
             main { assertEquals(listOf(3, 4), created) }
         }
 
+    @Test fun selectingFromANewRecommendationBatchReplacesTheOldQueue() =
+        withCollectionPlayback { player, _, fileTrack ->
+            val tracks = listOf("a", "b", "c", "d").map(fileTrack)
+            val oldBatch = tracks.take(3)
+            val selected = tracks[1]
+            val newBatch = listOf(selected, tracks[3])
+            val next = fileTrack("manual-next")
+            val queueId = "discover.guess"
+            main { PlaybackController.playQueue(testContext, oldBatch, 1, queueId) }
+            await { uids(player) == oldBatch.map(UiTrack::uid) }
+            main { PlaybackController.addToQueueNext(testContext, next) }
+            val edited = listOf(tracks[0], selected, next, tracks[2]).map(UiTrack::uid)
+            await { uids(player) == edited }
+
+            main {
+                PlaybackController.playFromCollection(
+                    testContext, selected, 1, queueId, sourceUids = oldBatch.map(UiTrack::uid),
+                    sourceMayGrow = false, trackAt = oldBatch::get,
+                )
+            }
+            await { uids(player) == edited && player.currentMediaItem?.mediaId == selected.uid }
+
+            main {
+                PlaybackController.playFromCollection(
+                    testContext, selected, 0, queueId, sourceUids = newBatch.map(UiTrack::uid),
+                    sourceMayGrow = false, trackAt = newBatch::get,
+                )
+            }
+            await { uids(player) == newBatch.map(UiTrack::uid) && player.currentMediaItemIndex == 0 }
+        }
+
+    @Test fun restoredRecommendationBatchKeepsAddedAndRemovedSongsWhenSelectingAgain() =
+        withCollectionPlayback { player, controller, fileTrack ->
+            val batch = listOf("a", "b", "c").map(fileTrack)
+            val selected = batch[1]
+            val next = fileTrack("manual-next")
+            val queueId = "discover.daily"
+            val sourceUids = batch.map(UiTrack::uid)
+            main { PlaybackController.playQueue(testContext, batch, 1, queueId) }
+            await { uids(player) == sourceUids && player.currentMediaItem?.mediaId == selected.uid }
+            main { PlaybackController.removeFromQueue(0) }
+            await { uids(player) == sourceUids.drop(1) }
+            main { PlaybackController.addToQueueNext(testContext, next) }
+            val edited = listOf(selected, next, batch.last()).map(UiTrack::uid)
+            await { uids(player) == edited }
+
+            main {
+                controller.clearMediaItems()
+                field("currentQueueId").set(PlaybackController, null)
+                field("collectionSource").set(PlaybackController, null)
+                field("lastSavedQueue").set(PlaybackController, null)
+            }
+            await { player.mediaItemCount == 0 }
+            restoreQueue(controller, autoPlay = false)
+            await { uids(player) == edited && player.currentMediaItem?.mediaId == selected.uid }
+            main {
+                PlaybackController.playFromCollection(
+                    testContext, selected, 1, queueId, sourceUids = sourceUids,
+                    sourceMayGrow = false, trackAt = batch::get,
+                )
+            }
+            await { uids(player) == edited && player.currentMediaItem?.mediaId == selected.uid }
+        }
+
     @Test fun shufflePageExtensionPreservesTheManualNextSuccessor() =
         withCollectionPlayback { player, controller, fileTrack ->
             val firstPage = listOf("a", "b", "c").map(fileTrack)
