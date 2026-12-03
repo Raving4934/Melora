@@ -439,7 +439,7 @@ jobs:
         timeout-minutes: 4
         run: |
           set -euo pipefail
-          DEVICE_LOG_DIR="$DEVICE_LOG_DIR/upgrade" \
+          ANDROID_DEVICE_LOGCAT="$DEVICE_LOG_DIR/logcat.log" DEVICE_LOG_DIR="$DEVICE_LOG_DIR/upgrade" \
             python3 -B upgrade-tools/scripts/release/verify_android_cold_start.py --verify-upgrade \
             2>&1 | tee "$DEVICE_LOG_DIR/upgrade-cold-start.log"
           timeout 30 adb -s "$ANDROID_SERIAL" shell pm clear com.leyu.melora.debug |

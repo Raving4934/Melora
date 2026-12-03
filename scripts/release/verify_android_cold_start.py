@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+from typing import BinaryIO, TextIO
 import re
 import subprocess
 import time
@@ -114,35 +115,45 @@ def verify_upgraded_cold_starts(serial: str, log_dir: Path) -> None:
             adb(serial, *setting, "put", "global", ANIMATOR_SCALE, original)
 
 
+def read_first_frame(source: BinaryIO, evidence: TextIO, pid: str) -> bool:
+    while True:
+        offset = source.tell()
+        line = source.readline()
+        if not line.endswith(b"\n"):
+            source.seek(offset)  # logcat 仍可能在追加这一行。
+            return False
+        if b"MeloraStartup" in line:
+            text = line.decode("utf-8", errors="replace")
+            evidence.write(text)
+            match = FRAME_LOG.search(text)
+            if match and match[1] == pid:
+                return True
+
+
 def verify_cold_starts(
     serial: str, log_dir: Path, *, frame_timeout: float = 30, settle_seconds: float = 5,
     expect_queue: bool = False,
 ) -> None:
     require_emulator(serial)
     log_dir.mkdir(parents=True, exist_ok=True)
+    device_log = Path(os.environ.get("ANDROID_DEVICE_LOGCAT", log_dir / "logcat.log"))
     previous_pid = None
     for attempt in (1, 2):
+        start_offset = device_log.stat().st_size
         pid = cold_launch(serial, log_dir / f"cold-start-{attempt}-activity.log", f"Cold start {attempt}")
         if pid == previous_pid:
             raise RuntimeError(f"Cold start {attempt} reused process {pid}")
         previous_pid = pid
 
         deadline = time.monotonic() + frame_timeout
-        while True:
-            # 只读有界的 main 缓冲，避免一次大日志转储阻塞整个冷启动检查。
-            try:
-                frames = adb(serial, "shell", "logcat", "-b", "main", "-t", "1000",
-                             "-v", "threadtime", "-s", "MeloraStartup:I", timeout=5)
-            except subprocess.TimeoutExpired:
-                frames = "Timed out reading the main log buffer; will retry.\n"
-            (log_dir / f"cold-start-{attempt}-frames.log").write_text(frames)
-            if pid in FRAME_LOG.findall(frames):
-                break
-            if running_pid(serial) != pid:
-                raise RuntimeError(f"Cold start {attempt} changed process before its first frame")
-            if time.monotonic() >= deadline:
-                raise RuntimeError(f"Cold start {attempt} never drew an app frame in process {pid}")
-            time.sleep(1)
+        with device_log.open("rb") as source, (log_dir / f"cold-start-{attempt}-frames.log").open("w") as evidence:
+            source.seek(start_offset)
+            while not read_first_frame(source, evidence, pid):
+                if running_pid(serial) != pid:
+                    raise RuntimeError(f"Cold start {attempt} changed process before its first frame")
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(f"Cold start {attempt} never drew an app frame in process {pid}")
+                time.sleep(1)
 
         if expect_queue:
             verify_paused_queue(serial, pid, log_dir / f"cold-start-{attempt}-window.xml")

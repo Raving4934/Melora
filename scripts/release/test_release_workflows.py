@@ -967,6 +967,7 @@ class DeviceWorkflowTest(unittest.TestCase):
         for fixture_step in (seed, upgrade):
             self.assertIn('DEVICE_LOG_DIR="$DEVICE_LOG_DIR/upgrade"', fixture_step)
         self.assertIn("timeout-minutes: 4", upgrade)
+        self.assertIn('ANDROID_DEVICE_LOGCAT="$DEVICE_LOG_DIR/logcat.log"', upgrade)
         self.assertIn("upgrade-tools/scripts/release/verify_android_cold_start.py --verify-upgrade", upgrade)
         self.assertLess(upgrade.index("--verify-upgrade"), upgrade.index("shell pm clear"))
         self.assertIn("shell pm clear com.leyu.melora.debug", upgrade)
