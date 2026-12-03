@@ -4,6 +4,7 @@ import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.boundsInSameFrame
 
 import android.graphics.Bitmap
+import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsetsController
 import androidx.compose.foundation.layout.Box
@@ -25,6 +26,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -871,12 +873,18 @@ class ImmersivePlayerInstrumentedTest {
         val after = compose.onNodeWithTag("player-pages").fetchSemanticsNode().boundsInRoot
         assertEquals(before.height, after.height, 1f)
         compose.onNodeWithContentDescription("歌词来源与写入").performClick()
-        compose.onNodeWithTag("lyrics-source-sheet").assertIsDisplayed()
+        val sheet = compose.onNodeWithTag("lyrics-source-sheet").assertIsDisplayed()
         compose.onNodeWithTag("lyrics-source-write").assertDoesNotExist()
         compose.onAllNodesWithText("晚风与海 · 测试歌手").assertCountEquals(1)
         compose.onNodeWithTag("lyrics-source-confirm-write").assertDoesNotExist()
-        Espresso.pressBack()
-        compose.onNodeWithTag("lyrics-source-sheet").assertDoesNotExist()
+        val sheetView = (sheet.fetchSemanticsNode().root as ViewRootForTest).view
+        compose.waitUntil("歌词来源窗口获得焦点", 5_000) {
+            compose.runOnUiThread { sheetView.hasWindowFocus() }
+        }
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        compose.waitUntil("返回键关闭歌词来源窗口", 5_000) {
+            compose.onAllNodesWithTag("lyrics-source-sheet").fetchSemanticsNodes().isEmpty()
+        }
         compose.onNodeWithTag("player-pages").assertIsDisplayed()
         compose.runOnIdle { assertFalse(immersive.value) }
     }
