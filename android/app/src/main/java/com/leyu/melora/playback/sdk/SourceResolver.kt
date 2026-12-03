@@ -706,8 +706,8 @@ object SourceResolver {
     }
 
     private val punctuation = Regex("[\\p{P}\\p{Z}\\s]+")
-    private val artistSeparator = Regex("\\s*(?:[、,，/&;；]|\\s+(?:feat\\.?|ft\\.?|featuring|and|×|x)\\s+)\\s*", RegexOption.IGNORE_CASE)
-    private val unknownArtists = setOf("未知", "未知歌手", "未知艺术家", "群星", "unknown", "unknownartist", "variousartists", "va", "null")
+    private val artistSeparator = Regex("\\s*(?:[、,，/&;；|]|\\s+(?:feat\\.?|ft\\.?|featuring|and|×|x)\\s+)\\s*", RegexOption.IGNORE_CASE)
+    internal val unknownArtists = setOf("未知", "未知歌手", "未知艺术家", "群星", "unknown", "unknownartist", "variousartists", "va", "null")
     private val versions = listOf(
         "(?:\\blive\\b|live版|现场|演唱会)", "(?:\\bremix\\b|\\bdj\\b|混音)",
         "(?:\\binstrumental\\b|off[ -]?vocal|伴奏|纯音乐)", "(?:\\bcover\\b|翻唱)",
@@ -721,8 +721,11 @@ object SourceResolver {
     internal fun recordingTextKey(value: String?): String = Normalizer.normalize(value.orEmpty(), Normalizer.Form.NFKC)
         .lowercase(Locale.ROOT).replace(punctuation, "")
 
+    internal fun splitArtists(value: String): List<String> =
+        Normalizer.normalize(value, Normalizer.Form.NFKC).trim().split(artistSeparator)
+
     private fun artistNames(value: String): Set<String> {
-        val artists = Normalizer.normalize(value, Normalizer.Form.NFKC).split(artistSeparator)
+        val artists = splitArtists(value)
             .map(::recordingTextKey).filter(String::isNotBlank).toSet()
         return artists.takeUnless { it.any(unknownArtists::contains) }.orEmpty()
     }

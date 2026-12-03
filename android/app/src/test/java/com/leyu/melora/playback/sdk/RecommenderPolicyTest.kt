@@ -17,10 +17,47 @@ class RecommenderPolicyTest {
             song("5", "D"),
         )
 
-        val result = Recommender.diversifySongs(candidates, excluded = setOf("kw_5"), limit = 6, perArtist = 1)
+        val result = Recommender.diversifySongs(candidates, excluded = listOf(song("5", "D")), limit = 6, perArtist = 1)
 
         assertEquals(listOf("kw_1", "kw_4", "kw_2"), result.map { it.uid })
         assertFalse(result.any { it.isBookChapter })
+    }
+
+    @Test
+    fun `known recordings and duplicates across platforms are skipped while other versions remain`() {
+        val known = song("known", "歌手与乐队", source = "tx", name = "同一首歌")
+        val original = song("original", "歌手与乐队", name = "同一首歌")
+        val live = song("live", "歌手与乐队", album = "现场版", name = "同一首歌")
+        val cover = song("cover", "其他歌手", name = "同一首歌")
+        val duplicate = song("duplicate", "其他歌手", source = "wy", name = "同一首歌")
+
+        val result = Recommender.diversifySongs(listOf(original, live, cover, duplicate), listOf(known), limit = 6)
+
+        assertEquals(listOf(live, cover), result)
+    }
+
+    @Test
+    fun `artist affinity combines matching credits and preserves names with brackets`() {
+        val seeds = Recommender.artistSeeds(
+            favorites = listOf(song("1", "(G)I-DLE"), song("2", "Second Artist ft. Guest")),
+            recents = listOf(song("3", "（Ｇ）Ｉ－ＤＬＥ"), song("4", "群星")),
+            favoriteWeight = 4,
+            recentWeight = 1,
+            affinities = listOf("Favorite Artist" to 2.0),
+        )
+
+        assertEquals(listOf("Favorite Artist", "(G)I-DLE", "Second Artist", "Guest"), seeds)
+    }
+
+    @Test
+    fun `daily seed rotation keeps the three strongest preferences and changes one query`() {
+        val favorites = (1..8).map { song("$it", "Artist $it") }
+
+        val first = Recommender.artistSeeds(favorites, emptyList(), 4, 1, day = 20_000L)
+        val second = Recommender.artistSeeds(favorites, emptyList(), 4, 1, day = 20_001L)
+
+        assertEquals(listOf("Artist 1", "Artist 2", "Artist 3", "Artist 4"), first)
+        assertEquals(listOf("Artist 1", "Artist 2", "Artist 3", "Artist 5"), second)
     }
 
     @Test
@@ -34,12 +71,21 @@ class RecommenderPolicyTest {
         assertEquals(listOf("a", "x", "m", "b", "c", "z"), result)
     }
 
-    private fun song(id: String, artist: String, isBook: Boolean = false) = OnlineSong(
+    private fun song(
+        id: String,
+        artist: String,
+        isBook: Boolean = false,
+        source: String = "kw",
+        name: String = "song-$id",
+        album: String = "",
+    ) = OnlineSong(
         JSONObject()
-            .put("source", "kw")
+            .put("source", source)
             .put("songmid", id)
-            .put("name", "song-$id")
+            .put("name", name)
+            .put("albumName", album)
             .put("singer", artist)
+            .put("interval", "3:40")
             .put("isBookChapter", isBook),
     )
 }

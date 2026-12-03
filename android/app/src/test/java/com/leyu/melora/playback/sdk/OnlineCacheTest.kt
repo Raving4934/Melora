@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import java.io.File
 import java.nio.file.Files
+import java.time.LocalDate
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -33,6 +34,41 @@ class OnlineCacheTest {
         OnlineCache.clear()
         runBlocking { OnlineCache.clearDisk(snapshotContext) }
         snapshotRoot.deleteRecursively()
+    }
+
+    @Test fun discoveryReusesTodaysDailyAndRotatesOnlyGuessOnRefresh() = runBlocking {
+        // 用已缓存的榜单模拟相同上游响应，确保换批来自选曲本身。
+        val boards = listOf("16", "17", "93").associateWith { board ->
+            (1..75).map { index ->
+                OnlineSong(JSONObject().put("source", "kw").put("songmid", "$board-$index")
+                    .put("name", "$board song $index").put("singer", "artist $index"))
+            }
+        }
+        suspend fun seedBoards() {
+            Recommender.beginDiscoveryRefresh()
+            for ((board, songs) in boards) {
+                val key = "recommend.base.board-songs.kw\u001f${board}\u001f1"
+                Recommender.refreshShared(key, 60_000L, refresh = true) { songs }
+            }
+        }
+        seedBoards()
+        val daily = Recommender.daily(snapshotContext).map { it.uid }
+        val first = Recommender.guess(snapshotContext).map { it.uid }
+        assertEquals(30, daily.size)
+        assertEquals(30, first.size)
+        assertTrue(daily.intersect(first.toSet()).isEmpty())
+        assertEquals(first, Recommender.guess(snapshotContext).map { it.uid })
+
+        seedBoards()
+        val next = Recommender.guess(snapshotContext, refresh = true).map { it.uid }
+        assertEquals(30, next.size)
+        assertTrue(next.intersect((daily + first).toSet()).isEmpty())
+        assertEquals(next, Recommender.peekGuess()?.map { it.uid })
+
+        OnlineCache.clear()
+        assertNull(Recommender.peekDaily())
+        assertEquals(daily, Recommender.daily(snapshotContext, refresh = true).map { it.uid })
+        assertEquals(daily, Recommender.peekDaily()?.map { it.uid })
     }
 
     @Test fun ttlMissRetainsSnapshotForImmediatePlayback() {
@@ -193,6 +229,59 @@ class OnlineCacheTest {
             ),
         )
         assertNull(OnlineCache.hydratePlaylistFirstPage(snapshotContext, key))
+    }
+
+    @Test fun dailyRecommendationRestoresFirstBatchWithPlaybackMetadata() = runBlocking {
+        val key = dailyRecommendationCacheKey(LocalDate.now().toEpochDay())
+        val songs = listOf(recommendedSong("a"), recommendedSong("b"))
+        assertTrue(OnlineCache.persistDailyRecommendation(snapshotContext, key, songs, snapshotToken(key)))
+        assertFalse(OnlineCache.persistDailyRecommendation(snapshotContext, key, songs.reversed(), snapshotToken(key)))
+        OnlineCache.clear()
+
+        val restored = requireNotNull(OnlineCache.hydrateDailyRecommendation(snapshotContext, key, snapshotToken(key)))
+        assertEquals(songs.map(OnlineSong::uid), restored.map(OnlineSong::uid))
+        assertEquals(songs.map(OnlineSong::name), restored.map(OnlineSong::name))
+        assertEquals(listOf("file-a", "file-b"), restored.map {
+            it.raw.getJSONObject("_types").getJSONObject("flac").getString("hash")
+        })
+        assertSame(restored, OnlineCache.peek<List<OnlineSong>>(key))
+    }
+
+    @Test fun dailyRecommendationReplacesObsoleteOrCorruptSnapshotInOneFile() = runBlocking {
+        val day = LocalDate.now().toEpochDay()
+        val today = dailyRecommendationCacheKey(day)
+        val yesterday = dailyRecommendationCacheKey(day - 1)
+        val songs = listOf(recommendedSong("a"))
+        assertTrue(OnlineCache.persistDailyRecommendation(snapshotContext, today, songs, snapshotToken(today)))
+        assertFalse(OnlineCache.persistDailyRecommendation(snapshotContext, yesterday, songs, snapshotToken(yesterday)))
+        val directory = snapshotRoot.resolve(SNAPSHOT_DIRECTORY)
+        val file = requireNotNull(directory.listFiles()?.single())
+        val staleSnapshots = listOf(
+            yesterday to songs,
+            "$DAILY_RECOMMENDATION_NAMESPACE.v0.$day" to songs,
+            today to (songs + songs),
+        )
+        for ((key, items) in staleSnapshots) {
+            file.writeBytes(OnlineCacheSnapshotCodec.encodeDailyRecommendation(key, items, System.currentTimeMillis()))
+            OnlineCache.clear()
+
+            assertNull(OnlineCache.hydrateDailyRecommendation(snapshotContext, today, snapshotToken(today)))
+            assertFalse(file.exists())
+            assertTrue(OnlineCache.persistDailyRecommendation(snapshotContext, today, songs, snapshotToken(today)))
+            assertEquals(listOf(file), directory.listFiles()?.toList())
+        }
+    }
+
+    @Test fun clearingDiskFencesPendingDailyRecommendationWrites() = runBlocking {
+        val key = dailyRecommendationCacheKey(LocalDate.now().toEpochDay())
+        val songs = listOf(recommendedSong("a"))
+        val pending = snapshotToken(key)
+        assertTrue(OnlineCache.persistDailyRecommendation(snapshotContext, key, songs, pending))
+
+        OnlineCache.clearDisk(snapshotContext)
+        assertFalse(OnlineCache.persistDailyRecommendation(snapshotContext, key, songs, pending))
+        assertNull(OnlineCache.hydrateDailyRecommendation(snapshotContext, key, snapshotToken(key)))
+        assertFalse(snapshotRoot.resolve(SNAPSHOT_DIRECTORY).exists())
     }
 
     @Test fun corruptedDiskSnapshotFallsBackToNetwork() = runBlocking {
@@ -575,6 +664,14 @@ private fun playlist(id: String): OnlinePlaylist = OnlinePlaylist(
         .put("source", "kw")
         .put("author", "作者")
         .put("play_count", "100")
+)
+
+private fun recommendedSong(id: String): OnlineSong = OnlineSong(
+    JSONObject()
+        .put("source", "kw")
+        .put("songmid", id)
+        .put("name", "推荐歌曲 $id")
+        .put("_types", JSONObject().put("flac", JSONObject().put("hash", "file-$id"))),
 )
 
 private class SnapshotContext(private val root: File) : ContextWrapper(null) {

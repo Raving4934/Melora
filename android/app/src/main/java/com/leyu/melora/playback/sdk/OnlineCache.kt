@@ -2,9 +2,10 @@ package com.leyu.melora.playback.sdk
 
 import android.content.Context
 import com.leyu.melora.playback.sha256Hex
-import java.io.File
 import com.leyu.melora.playback.writeCacheFile
+import java.io.File
 import java.io.IOException
+import java.time.LocalDate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -18,6 +19,9 @@ import kotlinx.coroutines.withContext
 
 /** 有界进程缓存；过期数据只作即时展示/播放快照，刷新结果供下次读取。 */
 internal const val SNAPSHOT_DIRECTORY = "online-cache-v1"
+
+private const val DAILY_RECOMMENDATION_SNAPSHOT_FILE = "daily-recommendation.json"
+private const val DAILY_RECOMMENDATION_SNAPSHOT_MAX_BYTES = 512L * 1024L
 
 private fun bookCatalogPagePrefix(detailCacheKey: String) = "$detailCacheKey.window."
 
@@ -40,9 +44,8 @@ object OnlineCache {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val refreshing = SingleFlight<String, Any>(scope, lock)
 
-    /** 只覆盖本切片的两个页面族，不为其它 namespace 提供持久化通道。 */
-    private var boardSnapshotGeneration = 0L
-    private var playlistSnapshotGeneration = 0L
+    /** 只有 PageSnapshotFamily 白名单允许持久化。 */
+    private val snapshotGenerations = LongArray(PageSnapshotFamily.entries.size)
     private val diskMutex = Mutex()
 
     @Suppress("UNCHECKED_CAST")
@@ -100,6 +103,17 @@ object OnlineCache {
             OnlineCacheSnapshotCodec.decodePlaylistFirstPage(key, bytes, nowMs)
         }
 
+    internal suspend fun hydrateDailyRecommendation(
+        context: Context,
+        key: String,
+        token: PageSnapshotToken,
+    ): List<OnlineSong>? {
+        if (token.family != PageSnapshotFamily.DAILY_RECOMMENDATION) return null
+        return readDiskSnapshot(context, key, token) { bytes, nowMs ->
+            OnlineCacheSnapshotCodec.decodeDailyRecommendation(key, bytes, nowMs)
+        }
+    }
+
     /** 只允许把榜单目录白名单写入磁盘，失败时不影响内存缓存或页面刷新。 */
     internal suspend fun persistBoardList(
         context: Context,
@@ -130,13 +144,27 @@ object OnlineCache {
         }
     }
 
-    /** 清理本切片的全部磁盘快照与页面内存；删除失败必须向 CacheManager 抛 IOException。 */
+    internal suspend fun persistDailyRecommendation(
+        context: Context,
+        key: String,
+        value: List<OnlineSong>,
+        token: PageSnapshotToken,
+    ): Boolean {
+        if (token.family != PageSnapshotFamily.DAILY_RECOMMENDATION || value.isEmpty()) return false
+        val writtenAtMs = System.currentTimeMillis()
+        return writeDiskSnapshot(context, key, token, writtenAtMs) {
+            OnlineCacheSnapshotCodec.encodeDailyRecommendation(key, value, writtenAtMs)
+        }
+    }
+
+    /** 清理全部磁盘快照与页面内存；删除失败必须向 CacheManager 抛 IOException。 */
     suspend fun clearDisk(context: Context) {
-        // 直接复用全量内存清理；CacheManager 先 clear() 再调用本方法也是幂等的。
-        clear()
         try {
             withContext(Dispatchers.IO) {
-                diskMutex.withLock { deleteSnapshotDirectory(snapshotDirectory(context)) }
+                diskMutex.withLock {
+                    clear()
+                    deleteSnapshotDirectory(snapshotDirectory(context))
+                }
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -201,16 +229,17 @@ object OnlineCache {
     private suspend fun <T : Any> readDiskSnapshot(
         context: Context,
         key: String,
+        token: PageSnapshotToken? = capturePageSnapshot(key),
         decode: (ByteArray, Long) -> OnlineCacheDecodedSnapshot<T>?,
     ): T? {
-        val token = capturePageSnapshot(key) ?: return null
+        if (token == null) return null
         return try {
             withContext(Dispatchers.IO) {
                 diskMutex.withLock {
                     if (!isPageSnapshotCurrent(token, key)) return@withLock null
                     val file = snapshotFile(context, key)
                     if (!file.isFile) return@withLock null
-                    if (file.length() > ONLINE_CACHE_SNAPSHOT_MAX_BYTES) {
+                    if (file.length() > token.family.maxBytes) {
                         if (isPageSnapshotCurrent(token, key)) file.delete()
                         return@withLock null
                     }
@@ -250,7 +279,7 @@ object OnlineCache {
                 diskMutex.withLock {
                     if (!isPageSnapshotCurrent(token, key)) return@withLock false
                     val bytes = runCatching { encode() }.getOrNull() ?: return@withLock false
-                    if (bytes.isEmpty() || bytes.size.toLong() > ONLINE_CACHE_SNAPSHOT_MAX_BYTES) {
+                    if (bytes.isEmpty() || bytes.size.toLong() > token.family.maxBytes) {
                         return@withLock false
                     }
                     if (!isPageSnapshotCurrent(token, key)) return@withLock false
@@ -260,7 +289,9 @@ object OnlineCache {
                     }
                     val target = snapshotFile(context, key)
                     val previous = metadataOf(target)
-                    if (previous?.key == key && previous.writtenAtMs > writtenAtMs) {
+                    if (previous?.key == key &&
+                        (token.family == PageSnapshotFamily.DAILY_RECOMMENDATION || previous.writtenAtMs > writtenAtMs)
+                    ) {
                         return@withLock false
                     }
                     writeCacheFile(target, bytes, durable = true)
@@ -268,7 +299,9 @@ object OnlineCache {
                         deleteIfMatches(target, key, writtenAtMs)
                         return@withLock false
                     }
-                    pruneDiskSnapshots(directory, target)
+                    if (token.family != PageSnapshotFamily.DAILY_RECOMMENDATION) {
+                        pruneDiskSnapshots(directory, target)
+                    }
                     isPageSnapshotCurrent(token, key)
                 }
             }
@@ -295,7 +328,13 @@ object OnlineCache {
     }
 
     private fun snapshotFile(context: Context, key: String): File =
-        snapshotDirectory(context).resolve("${key.sha256Hex()}.json")
+        snapshotDirectory(context).resolve(
+            if (pageSnapshotFamily(key) == PageSnapshotFamily.DAILY_RECOMMENDATION) {
+                DAILY_RECOMMENDATION_SNAPSHOT_FILE
+            } else {
+                "${key.sha256Hex()}.json"
+            },
+        )
 
     private fun metadataOf(file: File): OnlineCacheSnapshotMetadata? {
         if (!file.isFile || file.length() > ONLINE_CACHE_SNAPSHOT_MAX_BYTES) return null
@@ -307,6 +346,10 @@ object OnlineCache {
         val valid = mutableListOf<DiskFile>()
         directory.listFiles { file -> file.isFile && file.name.endsWith(".json") }
             ?.forEach { file ->
+                if (file.name == DAILY_RECOMMENDATION_SNAPSHOT_FILE) {
+                    if (isExpired(file.lastModified(), nowMs)) file.delete()
+                    return@forEach
+                }
                 if (file.length() > ONLINE_CACHE_SNAPSHOT_MAX_BYTES) {
                     file.delete()
                     return@forEach
@@ -367,35 +410,32 @@ object OnlineCache {
         true
     }
 
-    private fun pageSnapshotFamily(key: String): PageSnapshotFamily? = when {
-        key.startsWith("boards.") -> PageSnapshotFamily.BOARDS
-        key.startsWith("playlists.") -> PageSnapshotFamily.PLAYLISTS
-        else -> null
-    }
+    private fun pageSnapshotFamily(key: String): PageSnapshotFamily? =
+        PageSnapshotFamily.entries.firstOrNull { key.startsWith("${it.namespace}.") }
 
-    private fun generationLocked(family: PageSnapshotFamily): Long = when (family) {
-        PageSnapshotFamily.BOARDS -> boardSnapshotGeneration
-        PageSnapshotFamily.PLAYLISTS -> playlistSnapshotGeneration
-    }
+    private fun generationLocked(family: PageSnapshotFamily): Long = snapshotGenerations[family.ordinal]
 
     private fun isPageSnapshotCurrentLocked(token: PageSnapshotToken, key: String): Boolean =
-        pageSnapshotFamily(key) == token.family && generationLocked(token.family) == token.generation
+        pageSnapshotFamily(key) == token.family && generationLocked(token.family) == token.generation &&
+            (token.family != PageSnapshotFamily.DAILY_RECOMMENDATION ||
+                key == dailyRecommendationCacheKey(LocalDate.now().toEpochDay()))
 
     private fun invalidatePageSnapshotsLocked(prefix: String) {
-        when {
-            prefix.isEmpty() -> {
-                boardSnapshotGeneration++
-                playlistSnapshotGeneration++
+        for (family in PageSnapshotFamily.entries) {
+            if (family.namespace.startsWith(prefix) || prefix.startsWith("${family.namespace}.")) {
+                snapshotGenerations[family.ordinal]++
             }
-            prefix == "boards" || prefix.startsWith("boards.") -> boardSnapshotGeneration++
-            prefix == "playlists" || prefix.startsWith("playlists.") -> playlistSnapshotGeneration++
         }
     }
 }
 
-internal enum class PageSnapshotFamily {
-    BOARDS,
-    PLAYLISTS,
+internal enum class PageSnapshotFamily(
+    val namespace: String,
+    val maxBytes: Long = ONLINE_CACHE_SNAPSHOT_MAX_BYTES,
+) {
+    BOARDS("boards"),
+    PLAYLISTS("playlists"),
+    DAILY_RECOMMENDATION(DAILY_RECOMMENDATION_NAMESPACE, DAILY_RECOMMENDATION_SNAPSHOT_MAX_BYTES),
 }
 
 internal data class PageSnapshotToken(

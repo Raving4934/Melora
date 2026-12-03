@@ -10,6 +10,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -36,7 +37,7 @@ class RecommenderLoadingTest {
             Recommender.buildMusicCandidates(
                 artistSeeds = artistSeeds,
                 fallbackBoards = fallbackBoards,
-                excluded = emptySet(),
+                known = emptyList(),
                 search = { seed ->
                     synchronized(artistStarted) {
                         artistStarted += seed
@@ -53,6 +54,7 @@ class RecommenderLoadingTest {
                     releaseBoards.await()
                     listOf(song("board-$board", "board-$board"))
                 },
+                day = 20_000L,
             )
         }
 
@@ -79,13 +81,14 @@ class RecommenderLoadingTest {
             Recommender.buildMusicCandidates(
                 artistSeeds = listOf("artist-a", "artist-b"),
                 fallbackBoards = emptyList(),
-                excluded = emptySet(),
+                known = emptyList(),
                 search = {
                     started.complete(Unit)
                     release.await()
                     emptyList()
                 },
                 board = { emptyList() },
+                day = 20_000L,
             )
         }
 
@@ -104,8 +107,8 @@ class RecommenderLoadingTest {
         val releaseFallback = CompletableDeferred<Unit>()
 
         val result = async {
-            Recommender.loadGuessCandidates(
-                known = emptySet(),
+            Recommender.buildGuessSongs(
+                known = emptyList(),
                 fallbackBoards = listOf("16"),
                 daily = {
                     dailyStarted.complete(Unit)
@@ -122,6 +125,7 @@ class RecommenderLoadingTest {
                     releaseFallback.await()
                     listOf(song("board-$board", "board-$board"))
                 },
+                day = 20_000L,
             )
         }
 
@@ -135,9 +139,7 @@ class RecommenderLoadingTest {
 
         releaseFallback.complete(Unit)
         releaseDaily.complete(Unit)
-        val (daily, candidates) = result.await()
-        assertEquals(listOf("kw_daily"), daily.map { it.uid })
-        assertEquals(listOf("kw_artist", "kw_board-16"), candidates.map { it.uid })
+        assertEquals(listOf("kw_artist", "kw_board-16"), result.await().map { it.uid })
     }
 
     @Test
@@ -145,8 +147,8 @@ class RecommenderLoadingTest {
         val dailyStarted = CompletableDeferred<Unit>()
         val dailyCancelled = CompletableDeferred<Unit>()
         val result = async {
-            Recommender.loadGuessCandidates(
-                known = emptySet(),
+            Recommender.buildGuessSongs(
+                known = emptyList(),
                 fallbackBoards = emptyList(),
                 daily = {
                     dailyStarted.complete(Unit)
@@ -159,6 +161,7 @@ class RecommenderLoadingTest {
                 },
                 artist = { emptyList() },
                 board = { emptyList() },
+                day = 20_000L,
             )
         }
 
@@ -261,24 +264,17 @@ class RecommenderLoadingTest {
     }
 
     @Test
-    fun `guess uses raw candidates after daily exclusion to fill beyond first thirty`() {
+    fun `guess uses raw candidates after daily exclusion to fill beyond first thirty`() = runBlocking {
         val daily = (1..30).map { song("daily-$it", "daily-$it") }
         val validAfterDaily = (31..60).map { song("valid-$it", "valid-$it") }
-        val rawCandidates = daily + validAfterDaily
-        val dailyIds = daily.mapTo(hashSetOf()) { it.uid }
-
-        val loaded = runBlocking {
-            Recommender.loadArtistCandidates(listOf("seed")) { rawCandidates }
-        }
-        val withFallback = runBlocking {
-            Recommender.loadFallbackCandidatesIfNeeded(
-                candidates = loaded,
-                fallbackBoards = emptyList(),
-                excluded = dailyIds,
-                board = { error("fallback should not be needed") },
-            )
-        }
-        val result = Recommender.selectGuessSongs(withFallback, daily, emptySet())
+        val result = Recommender.buildGuessSongs(
+            known = emptyList(),
+            fallbackBoards = listOf("16"),
+            daily = { daily },
+            artist = { daily + validAfterDaily },
+            board = { error("fallback should not be needed") },
+            day = 20_000L,
+        )
 
         assertEquals(validAfterDaily.map { it.uid }, result.map { it.uid })
     }
@@ -287,10 +283,15 @@ class RecommenderLoadingTest {
     fun `sufficient raw candidates skip fallback requests entirely`() = runBlocking {
         val candidates = (1..40).map { song("valid-$it", "artist-$it") }
         var requests = 0
-        val result = Recommender.loadFallbackCandidatesIfNeeded(
-            candidates, listOf("16", "17", "93"), emptySet(),
-        ) { requests++; emptyList() }
-        assertEquals(candidates, result)
+        val result = Recommender.buildGuessSongs(
+            known = emptyList(),
+            fallbackBoards = listOf("16", "17", "93"),
+            daily = { emptyList() },
+            artist = { candidates },
+            board = { requests++; emptyList() },
+            day = 20_000L,
+        )
+        assertEquals(candidates.take(30), result)
         assertEquals(0, requests)
     }
 
@@ -300,16 +301,102 @@ class RecommenderLoadingTest {
         val kept = listOf(song("kept-1", "kept-1"), song("kept-2", "kept-2"))
         val boards = listOf("93", "17", "16")
         val called = mutableSetOf<String>()
-        val raw = Recommender.loadFallbackCandidatesIfNeeded(
-            daily + kept, boards, daily.mapTo(hashSetOf()) { it.uid },
-        ) { board ->
-            called += board
-            (1..10).map { song("$board-$it", "$board-$it") }
-        }
-        val result = Recommender.selectGuessSongs(raw, daily, emptySet())
-        val expected = kept + boards.flatMap { board -> (1..10).map { song("$board-$it", "$board-$it") } }
+        val result = Recommender.buildGuessSongs(
+            known = emptyList(),
+            fallbackBoards = boards,
+            daily = { daily },
+            artist = { daily + kept },
+            board = { board ->
+                called += board
+                (1..10).map { song("$board-$it", "$board-$it") }
+            },
+            day = 20_000L,
+        )
         assertEquals(boards.toSet(), called)
-        assertEquals(expected.take(30).map { it.uid }, result.map { it.uid })
+        assertEquals(30, result.size)
+        assertEquals(kept, result.take(2))
+        assertEquals(boards.flatMap { board -> (1..10).map { "kw_$board-$it" } }.take(20).toSet(),
+            result.drop(2).take(20).map { it.uid }.toSet())
+        assertTrue(result.drop(22).all { it.songmid.startsWith("16-") })
+    }
+
+    @Test
+    fun `artist search considers tracks beyond the first eight and preserves exact credited artists`() = runBlocking {
+        val candidates = (1..25).map { song("$it", "(G)I-DLE") }
+        val unrelated = song("unrelated", "(G)I-DLE Tribute")
+
+        val result = Recommender.buildMusicCandidates(
+            artistSeeds = listOf("(G)I-DLE"),
+            fallbackBoards = emptyList(),
+            known = candidates.take(8),
+            search = { listOf(unrelated) + candidates },
+            board = { emptyList() },
+            day = 20_000L,
+        )
+
+        assertEquals(4, result.size)
+        assertTrue(result.all { it in candidates.drop(8) })
+    }
+
+    @Test
+    fun `cold start daily board results stay stable within a day and change membership next day`() = runBlocking {
+        val boardSongs = (1..60).map { song("$it", "Artist $it") }
+        suspend fun recommendations(day: Long) = Recommender.buildMusicCandidates(
+            artistSeeds = emptyList(),
+            fallbackBoards = listOf("16"),
+            known = emptyList(),
+            search = { emptyList() },
+            board = { boardSongs },
+            day = day,
+        )
+
+        val first = recommendations(20_000L)
+        assertEquals(30, first.size)
+        assertEquals(first, recommendations(20_000L))
+        assertNotEquals(first.toSet(), recommendations(20_001L).toSet())
+    }
+
+    @Test
+    fun `guess prefers unshown tracks then fills from last batch and rejects the daily recording`() = runBlocking {
+        val oldArtist = song("old", "Artist")
+        val newArtist = song("new-artist", "Artist")
+        val newBoard = song("new-board", "Another artist")
+        val dailyCopy = song("daily-copy", "Third artist")
+        val daily = OnlineSong(JSONObject(dailyCopy.raw.toString()).put("source", "tx"))
+
+        val result = Recommender.buildGuessSongs(
+            known = emptyList(),
+            fallbackBoards = listOf("16"),
+            daily = { listOf(daily) },
+            artist = { listOf(oldArtist, newArtist, dailyCopy) },
+            board = { listOf(newBoard) },
+            previous = listOf(oldArtist),
+            day = 20_000L,
+        )
+
+        assertEquals(listOf(newArtist, newBoard, oldArtist), result)
+    }
+
+    @Test
+    fun `consecutive guess refreshes rotate a large pool beyond two alternating batches`() = runBlocking {
+        val boardSongs = (1..140).map { song("$it", "Artist $it") }
+        suspend fun guess(previous: List<OnlineSong>) = Recommender.buildGuessSongs(
+            known = emptyList(),
+            fallbackBoards = listOf("93"),
+            daily = { emptyList() },
+            artist = { emptyList() },
+            board = { boardSongs },
+            previous = previous,
+            day = 20_000L,
+        )
+
+        val first = guess(emptyList())
+        val second = guess(first)
+        val third = guess(second)
+        assertEquals(listOf(30, 30, 30), listOf(first.size, second.size, third.size))
+        assertTrue(first.intersect(second.toSet()).isEmpty())
+        assertTrue(second.intersect(third.toSet()).isEmpty())
+        assertNotEquals(first.toSet(), third.toSet())
     }
 
     @Test
@@ -352,6 +439,7 @@ class RecommenderLoadingTest {
             .put("source", "kw")
             .put("songmid", id)
             .put("name", "song-$id")
+            .put("interval", "3:40")
             .put("singer", artist),
     )
 }

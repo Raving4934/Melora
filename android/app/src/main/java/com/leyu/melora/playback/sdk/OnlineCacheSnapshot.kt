@@ -1,5 +1,6 @@
 package com.leyu.melora.playback.sdk
 
+import com.leyu.melora.playback.PlatformSource
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -10,6 +11,13 @@ internal const val ONLINE_CACHE_SNAPSHOT_MAX_AGE_MS = 7L * 24L * 60L * 60L * 100
 
 internal const val ONLINE_CACHE_BOARD_LIST_KIND = "board_list"
 internal const val ONLINE_CACHE_PLAYLIST_FIRST_PAGE_KIND = "playlist_first_page"
+internal const val DAILY_RECOMMENDATION_NAMESPACE = "recommend.daily"
+private const val DAILY_RECOMMENDATION_KIND = "daily_recommendation"
+private const val DAILY_RECOMMENDATION_POLICY_VERSION = 1
+private const val DAILY_RECOMMENDATION_MAX_SONGS = 30
+
+internal fun dailyRecommendationCacheKey(epochDay: Long): String =
+    "$DAILY_RECOMMENDATION_NAMESPACE.v$DAILY_RECOMMENDATION_POLICY_VERSION.$epochDay"
 
 /** 歌单广场的内存页快照；磁盘只接受 page=1，后续页仅存在于进程内。 */
 data class CachedPlaylistPage(
@@ -43,15 +51,11 @@ internal data class OnlineCacheDecodedSnapshot<T>(
 
 /**
  * 磁盘快照的显式 JSON 白名单编解码器。
- * 不序列化 raw/Any，版本或字段不完整时整条快照作废，回退到网络加载。
+ * 版本或字段不完整时整条快照作废，回退到网络加载。
  */
 internal object OnlineCacheSnapshotCodec {
     fun encodeBoardList(key: String, value: List<BoardItem>, writtenAtMs: Long): ByteArray =
-        JSONObject()
-            .put("version", ONLINE_CACHE_SNAPSHOT_VERSION)
-            .put("kind", ONLINE_CACHE_BOARD_LIST_KIND)
-            .put("key", key)
-            .put("writtenAt", writtenAtMs)
+        snapshotRoot(key, ONLINE_CACHE_BOARD_LIST_KIND, writtenAtMs)
             .put("items", JSONArray().apply {
                 value.forEach { board ->
                     put(
@@ -70,11 +74,7 @@ internal object OnlineCacheSnapshotCodec {
         key: String,
         value: CachedPlaylistPage,
         writtenAtMs: Long,
-    ): ByteArray = JSONObject()
-        .put("version", ONLINE_CACHE_SNAPSHOT_VERSION)
-        .put("kind", ONLINE_CACHE_PLAYLIST_FIRST_PAGE_KIND)
-        .put("key", key)
-        .put("writtenAt", writtenAtMs)
+    ): ByteArray = snapshotRoot(key, ONLINE_CACHE_PLAYLIST_FIRST_PAGE_KIND, writtenAtMs)
         .put("page", value.page)
         .put("hasMore", value.hasMore)
         .put("total", value.total)
@@ -83,6 +83,46 @@ internal object OnlineCacheSnapshotCodec {
         })
         .toString()
         .toByteArray(Charsets.UTF_8)
+
+    fun encodeDailyRecommendation(
+        key: String,
+        songs: List<OnlineSong>,
+        writtenAtMs: Long,
+    ): ByteArray {
+        // 音源脚本接收完整的目录条目，保留播放与音质解析所需的平台字段。
+        require(songs.size in 1..DAILY_RECOMMENDATION_MAX_SONGS)
+        return snapshotRoot(key, DAILY_RECOMMENDATION_KIND, writtenAtMs)
+            .put("items", JSONArray().apply { songs.forEach { put(it.raw) } })
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+    }
+
+    private fun snapshotRoot(key: String, kind: String, writtenAtMs: Long): JSONObject = JSONObject()
+        .put("version", ONLINE_CACHE_SNAPSHOT_VERSION)
+        .put("kind", kind)
+        .put("key", key)
+        .put("writtenAt", writtenAtMs)
+
+    fun decodeDailyRecommendation(
+        expectedKey: String,
+        bytes: ByteArray,
+        nowMs: Long,
+    ): OnlineCacheDecodedSnapshot<List<OnlineSong>>? {
+        val root = parseAndValidate(expectedKey, DAILY_RECOMMENDATION_KIND, bytes, nowMs) ?: return null
+        val array = root.optJSONArray("items") ?: return null
+        if (array.length() !in 1..DAILY_RECOMMENDATION_MAX_SONGS) return null
+
+        val songs = ArrayList<OnlineSong>(array.length())
+        val seen = HashSet<String>()
+        for (index in 0 until array.length()) {
+            val song = OnlineSong.from(array.optJSONObject(index)) ?: return null
+            if (song.source !in PlatformSource.musicIds || song.isBookChapter || !seen.add(song.uid)) {
+                return null
+            }
+            songs += song
+        }
+        return OnlineCacheDecodedSnapshot(songs, root.writtenAtMs)
+    }
 
     fun readMetadata(bytes: ByteArray): OnlineCacheSnapshotMetadata? = parseRoot(bytes)?.let(::readMetadata)
 
