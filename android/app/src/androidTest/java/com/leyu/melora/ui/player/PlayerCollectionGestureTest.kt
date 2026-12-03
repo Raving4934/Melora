@@ -74,13 +74,13 @@ class PlayerCollectionGestureTest {
             .declaredConstructors.single().apply { isAccessible = true }.newInstance(null)
         OnlineCache.put("catalog.artist.$artist", cached)
         val chapters = (1..40).map { index -> OnlineSong(JSONObject()
-            .put("source", "fixture").put("songmid", "gesture-$index").put("name", "测试章节$index")
+            .put("source", "kw").put("songmid", "gesture-$index").put("name", "测试章节$index")
             .put("singer", artist).put("albumName", album).put("albumId", "gesture-fixture")
             .put("img", "file:///android_asset/gesture-fixture.png").put("isBookChapter", true)) }
         OnlineCache.put("playlistDetail.book.book_album_gesture-fixture", KwBookApi.BookChapters(chapters, false))
         OnlineCache.put("book.author.$artist", BookCatalogSnapshot((1..20).map { index ->
             OnlinePlaylist(JSONObject().put("id", "book_album_gesture-$index").put("name", "测试作品$index")
-                .put("kind", "book").put("source", "fixture").put("author", artist))
+                .put("kind", "book").put("source", "kw").put("author", artist))
         }, page = 1, hasMore = false))
         compose.setContent {
             CompositionLocalProvider(LocalSongListState provides shared) {
