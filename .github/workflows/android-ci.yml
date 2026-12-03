@@ -473,6 +473,8 @@ jobs:
           reports=app/build/outputs/androidTest-results/connected
           transport_retried=0
           maven_attempt=0
+          # 首次使用项目配置。遇到 UTP 限流后才在重试时启用镜像。
+          maven_args=()
           for attempt in 1 2 3 4; do
             attempt_log="$DEVICE_LOG_DIR/connected-tests-attempt-$attempt.log"
             devices_before="$DEVICE_LOG_DIR/devices-before-test-$attempt.log"
@@ -481,7 +483,7 @@ jobs:
               -Dorg.gradle.jvmargs="$CI_GRADLE_JVM_ARGS" -Pmelora.debugAbi=x86_64 \
               -Pandroid.testInstrumentationRunnerArguments.numShards="$TEST_SHARD_COUNT" \
               -Pandroid.testInstrumentationRunnerArguments.shardIndex="$TEST_SHARD_INDEX" \
-              "$test_task" 2>&1 | tee -a "$DEVICE_LOG_DIR/connected-tests.log" "$attempt_log"; then
+              "${maven_args[@]}" "$test_task" 2>&1 | tee -a "$DEVICE_LOG_DIR/connected-tests.log" "$attempt_log"; then
               break
             else
               run_status=("${PIPESTATUS[@]}")
@@ -518,8 +520,28 @@ jobs:
               ' "$attempt_log"; then
               exit "${run_status[0]}"
             fi
+            if (( maven_attempt == 1 )); then
+              mirror_script="$DEVICE_LOG_DIR/utp-central-mirror.init.gradle"
+              cat > "$mirror_script" <<'GRADLE'
+          gradle.settingsEvaluated { settings ->
+              def repositories = settings.dependencyResolutionManagement.repositories
+              def mirror = repositories.maven {
+                  name = 'UtpMavenCentralMirror'
+                  url = 'https://maven-central.storage-download.googleapis.com/maven2/'
+                  content {
+                      onlyForConfigurations('unified-test-platform-gradle-work-action')
+                      includeGroup('org.junit.platform')
+                      includeModule('org.junit', 'junit-bom')
+                  }
+              }
+              repositories.remove(mirror)
+              repositories.addFirst(mirror)
+          }
+          GRADLE
+              maven_args=(--init-script "$mirror_script")
+            fi
             delay=$((maven_attempt * 10))
-            echo "::warning::Maven Central rate-limited Android test-runner dependencies (attempt $maven_attempt/3), retrying in $delay seconds."
+            echo "::warning::Maven Central rate-limited Android test-runner dependencies (attempt $maven_attempt/3), retrying with the JUnit mirror in $delay seconds."
             sleep "$delay"
           done
       - name: 校验 Android 设备 JUnit 结果

@@ -1011,6 +1011,7 @@ class DeviceWorkflowTest(unittest.TestCase):
             ("already started", [(11, "Running tests on devices: melora-ci(AVD) - 15\n" + rate_limit, False)], 11, []),
             ("reports exist", [(12, rate_limit, True)], 12, []),
             ("test assertion", [(13, "> There were failing tests. See the report at:\n" + rate_limit, False)], 13, []),
+            ("test assertion after mirror switch", [limited, (13, "> There were failing tests.\n", True)], 13, ["10"]),
             ("different repository", [(14, rate_limit.replace("repo.maven.apache.org", "dl.google.com"), False)], 14, []),
             ("different configuration", [(15, rate_limit.replace("unified-test-platform-gradle-work-action", "debugRuntimeClasspath"), False)], 15, []),
             ("different task", [(16, rate_limit.replace(":app:connectedDebugAndroidTest", ":app:assembleDebug"), False)], 16, []),
@@ -1084,7 +1085,20 @@ class DeviceWorkflowTest(unittest.TestCase):
                 self.assertEqual(len(calls), len(attempts))
                 self.assertIn("-Pandroid.testInstrumentationRunnerArguments.numShards=3", calls[0])
                 self.assertIn("-Pandroid.testInstrumentationRunnerArguments.shardIndex=2", calls[0])
-                self.assertEqual(calls, [calls[0]] * len(attempts))
+                self.assertNotIn("--init-script", calls[0])
+                mirror_script = root.parent / "utp-central-mirror.init.gradle"
+                if expected_waits:
+                    mirror_contents = mirror_script.read_text()
+                    self.assertIn("https://maven-central.storage-download.googleapis.com/maven2/", mirror_contents)
+                    self.assertIn("onlyForConfigurations('unified-test-platform-gradle-work-action')", mirror_contents)
+                    self.assertIn("includeGroup('org.junit.platform')", mirror_contents)
+                    self.assertIn("includeModule('org.junit', 'junit-bom')", mirror_contents)
+                    self.assertIn("repositories.addFirst(mirror)", mirror_contents)
+                    retry = [*calls[0][:-1], "--init-script", str(mirror_script), calls[0][-1]]
+                    self.assertEqual(calls[1:], [retry] * (len(attempts) - 1))
+                else:
+                    self.assertFalse(mirror_script.exists())
+                    self.assertEqual(calls, [calls[0]] * len(attempts))
                 waits = root / "sleep-calls.log"
                 self.assertEqual(waits.read_text().splitlines() if waits.exists() else [], expected_waits)
                 should_recover = any(attempt == interrupted for attempt in attempts)
