@@ -1033,7 +1033,7 @@ object PlaybackController {
 
     /**
      * 点选集合中的一行。UID 和取曲函数必须来自同一份快照。
-     * 固定推荐批次只在来源歌曲顺序一致时复用队列。
+     * 固定推荐按来源顺序识别批次，每日推荐补齐后可继续使用同一队列。
      */
     fun playFromCollection(
         context: Context,
@@ -1078,8 +1078,11 @@ object PlaybackController {
         }
         restoreQueue(player, autoPlay = false)
         val source = collectionSource
+        val dailyWasExtended = queueId == DAILY_RECOMMENDATION_QUEUE_ID && source?.hasOriginalOrder == true &&
+            source.visibleUids.size < sourceUids.size &&
+            sourceUids.subList(0, source.visibleUids.size) == source.visibleUids
         if (source == null || queueId == null || queueId != currentQueueId || bookQueue?.album != null ||
-            player.mediaItemCount == 0 || (!sourceMayGrow && source.visibleUids != sourceUids)
+            player.mediaItemCount == 0 || (!sourceMayGrow && source.visibleUids != sourceUids && !dailyWasExtended)
         ) {
             playQueueNow(sourceUids.indices.map(trackAt), startIndex, queueId, sourceUids = sourceUids)
             return
@@ -1615,7 +1618,8 @@ object PlaybackController {
     internal const val KEY_QUEUE_POSITION = "positionMs"
     internal const val KEY_QUEUE_CHECKPOINT = "checkpointId"
     private const val MAX_SAVED_QUEUE = 200
-    private val recommendationQueueIds = setOf("discover.daily", "discover.guess", "discover.new")
+    private const val DAILY_RECOMMENDATION_QUEUE_ID = "discover.daily"
+    private val recommendationQueueIds = setOf(DAILY_RECOMMENDATION_QUEUE_ID, "discover.guess", "discover.new")
 
     private fun queuePrefs(): android.content.SharedPreferences? =
         appContext?.getSharedPreferences(PREFS_QUEUE, Context.MODE_PRIVATE)

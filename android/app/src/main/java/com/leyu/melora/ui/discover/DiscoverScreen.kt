@@ -230,7 +230,7 @@ fun DiscoverScreen(
                     dailyLoading = dailySongs.isEmpty()
                     dailyFailed = false
                     try {
-                        runCatchingCancellable { loadSongs(RecommendationSongs.Daily) }
+                        runCatchingCancellable { loadSongs(RecommendationSongs.Daily, force) }
                             .onFailure { dailyFailed = true }
                     } finally { if (refreshTick == round) dailyLoading = false }
                 }

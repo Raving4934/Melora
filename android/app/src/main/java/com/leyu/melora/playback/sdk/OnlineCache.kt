@@ -152,7 +152,14 @@ object OnlineCache {
     ): Boolean {
         if (token.family != PageSnapshotFamily.DAILY_RECOMMENDATION || value.isEmpty()) return false
         val writtenAtMs = System.currentTimeMillis()
-        return writeDiskSnapshot(context, key, token, writtenAtMs) {
+        return writeDiskSnapshot(context, key, token, writtenAtMs, canReplace = { file ->
+            val previous = if (file.isFile && file.length() <= token.family.maxBytes) {
+                OnlineCacheSnapshotCodec.decodeDailyRecommendation(key, file.readBytes(), writtenAtMs)?.value
+            } else null
+            // 同日只允许在原有顺序后补歌，已展示的曲目继续作为列表前缀。
+            previous == null ||
+                (value.size > previous.size && previous.indices.all { previous[it].uid == value[it].uid })
+        }) {
             OnlineCacheSnapshotCodec.encodeDailyRecommendation(key, value, writtenAtMs)
         }
     }
@@ -237,6 +244,8 @@ object OnlineCache {
             withContext(Dispatchers.IO) {
                 diskMutex.withLock {
                     if (!isPageSnapshotCurrent(token, key)) return@withLock null
+                    // 卡片与猜你喜欢可同时冷读日推，避免重复解码并替换正在补齐的内存条目。
+                    if (token.family == PageSnapshotFamily.DAILY_RECOMMENDATION && peek<T>(key) != null) return@withLock null
                     val file = snapshotFile(context, key)
                     if (!file.isFile) return@withLock null
                     if (file.length() > token.family.maxBytes) {
@@ -270,6 +279,10 @@ object OnlineCache {
         key: String,
         token: PageSnapshotToken,
         writtenAtMs: Long,
+        canReplace: (File) -> Boolean = { file ->
+            val previous = metadataOf(file)
+            previous == null || previous.key != key || previous.writtenAtMs <= writtenAtMs
+        },
         encode: () -> ByteArray,
     ): Boolean {
         if (writtenAtMs <= 0L || isExpired(writtenAtMs, System.currentTimeMillis())) return false
@@ -288,12 +301,7 @@ object OnlineCache {
                         return@withLock false
                     }
                     val target = snapshotFile(context, key)
-                    val previous = metadataOf(target)
-                    if (previous?.key == key &&
-                        (token.family == PageSnapshotFamily.DAILY_RECOMMENDATION || previous.writtenAtMs > writtenAtMs)
-                    ) {
-                        return@withLock false
-                    }
+                    if (!canReplace(target) || !isPageSnapshotCurrent(token, key)) return@withLock false
                     writeCacheFile(target, bytes, durable = true)
                     if (!isPageSnapshotCurrent(token, key)) {
                         deleteIfMatches(target, key, writtenAtMs)

@@ -57,7 +57,7 @@ internal enum class RecommendationSongs(val kind: String, val title: String, val
     }.orEmpty()
 
     suspend fun load(context: Context, refresh: Boolean = false): List<OnlineSong> = when (this) {
-        Daily -> Recommender.daily(context)
+        Daily -> Recommender.daily(context, refresh)
         Guess -> Recommender.guess(context, refresh)
         New -> Recommender.newSongs(context, refresh)
     }

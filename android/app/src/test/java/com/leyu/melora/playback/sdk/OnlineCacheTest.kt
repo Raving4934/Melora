@@ -71,6 +71,38 @@ class OnlineCacheTest {
         assertEquals(daily, Recommender.peekDaily()?.map { it.uid })
     }
 
+    @Test fun manualRefreshCompletesPartialDailyFromDiskAndKeepsTheOriginalOrder() = runBlocking {
+        val key = dailyRecommendationCacheKey(LocalDate.now().toEpochDay())
+        val original = listOf(recommendedSong("saved-b"), recommendedSong("saved-a"))
+        fun ids(songs: List<OnlineSong>) = songs.map(OnlineSong::uid)
+        suspend fun seedBoards(candidates: List<OnlineSong>) {
+            Recommender.beginDiscoveryRefresh()
+            for (board in listOf("16", "17", "93")) {
+                val boardKey = "recommend.base.board-songs.kw\u001f${board}\u001f1"
+                Recommender.refreshShared(boardKey, 60_000L, refresh = true) { candidates }
+            }
+        }
+
+        assertTrue(OnlineCache.persistDailyRecommendation(snapshotContext, key, original, snapshotToken(key)))
+        assertEquals(ids(original), ids(Recommender.daily(snapshotContext)))
+        seedBoards(original)
+        assertEquals(ids(original), ids(Recommender.daily(snapshotContext, refresh = true)))
+
+        OnlineCache.clear()
+        val candidates = (1..60).map { index ->
+            OnlineSong(JSONObject().put("source", "kw").put("songmid", "new-$index")
+                .put("name", "New song $index").put("singer", "Artist $index"))
+        }
+        seedBoards(original + candidates)
+        val repaired = Recommender.daily(snapshotContext, refresh = true)
+        assertEquals(30, repaired.size)
+        assertEquals(30, ids(repaired).distinct().size)
+        assertEquals(ids(original), ids(repaired.take(original.size)))
+        assertEquals(ids(repaired), ids(requireNotNull(Recommender.peekDaily())))
+        OnlineCache.clear()
+        assertEquals(ids(repaired), ids(Recommender.daily(snapshotContext, refresh = true)))
+    }
+
     @Test fun ttlMissRetainsSnapshotForImmediatePlayback() {
         val queue = listOf("old")
         OnlineCache.put("songs", queue)
@@ -244,7 +276,26 @@ class OnlineCacheTest {
         assertEquals(listOf("file-a", "file-b"), restored.map {
             it.raw.getJSONObject("_types").getJSONObject("flac").getString("hash")
         })
+        assertNull(OnlineCache.hydrateDailyRecommendation(snapshotContext, key, snapshotToken(key)))
         assertSame(restored, OnlineCache.peek<List<OnlineSong>>(key))
+    }
+
+    @Test fun dailyRecommendationOnlyAppendsToTheStoredSongOrder() = runBlocking {
+        val key = dailyRecommendationCacheKey(LocalDate.now().toEpochDay())
+        val full = (1..30).map { recommendedSong(it.toString()) }
+        val partial = full.take(3)
+
+        assertTrue(OnlineCache.persistDailyRecommendation(snapshotContext, key, partial, snapshotToken(key)))
+        assertFalse(OnlineCache.persistDailyRecommendation(snapshotContext, key, partial.take(2), snapshotToken(key)))
+        assertFalse(
+            OnlineCache.persistDailyRecommendation(snapshotContext, key, partial.reversed() + full[3], snapshotToken(key)),
+        )
+        assertTrue(OnlineCache.persistDailyRecommendation(snapshotContext, key, full, snapshotToken(key)))
+        assertFalse(OnlineCache.persistDailyRecommendation(snapshotContext, key, full, snapshotToken(key)))
+        assertFalse(OnlineCache.persistDailyRecommendation(snapshotContext, key, full.reversed(), snapshotToken(key)))
+
+        val restored = OnlineCache.hydrateDailyRecommendation(snapshotContext, key, snapshotToken(key))
+        assertEquals(full.map(OnlineSong::uid), restored?.map(OnlineSong::uid))
     }
 
     @Test fun dailyRecommendationReplacesObsoleteOrCorruptSnapshotInOneFile() = runBlocking {

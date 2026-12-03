@@ -51,23 +51,31 @@ object Recommender {
 
     fun peekGuess(): List<OnlineSong>? = OnlineCache.peek(guessKey(today()))
 
-    /** 当天首批非空结果由卡片、详情和播放共用，重启后从本地快照恢复。 */
+    /** 当天已展示的顺序固定。下拉时只补空缺，满额后直接复用。 */
     suspend fun daily(context: Context, refresh: Boolean = false): List<OnlineSong> =
         dailyForDay(context, today(), refresh)
 
     private suspend fun dailyForDay(context: Context, day: Long, refresh: Boolean): List<OnlineSong> {
         val key = dailyRecommendationCacheKey(day)
-        return OnlineCache.refresh(key, Long.MAX_VALUE) {
-            val token = checkNotNull(OnlineCache.capturePageSnapshot(key))
-            OnlineCache.hydrateDailyRecommendation(context, key, token) ?: buildMusic(
-                context = context,
-                favoriteWeight = 4,
-                recentWeight = 1,
+        val token = checkNotNull(OnlineCache.capturePageSnapshot(key))
+        if (OnlineCache.peek<List<OnlineSong>>(key) == null) {
+            OnlineCache.hydrateDailyRecommendation(context, key, token)
+        }
+        return OnlineCache.refresh<List<OnlineSong>>(key, Long.MAX_VALUE,
+            acceptCached = { !refresh || it.size >= SONG_LIMIT },
+        ) {
+            val retained = OnlineCache.peek<List<OnlineSong>>(key).orEmpty()
+            buildMusicCandidates(
+                artistSeeds = discoveryArtistSeeds(4, 1, day),
                 fallbackBoards = listOf("16", "17", "93"),
                 known = knownMusicSongs(),
-                refresh = refresh,
+                search = { seed -> cachedSongSearch(context, "kw", seed, 1, 25, refresh) },
+                board = { boardId -> cachedBoardSongs(context, "kw", boardId, 1, refresh) },
                 day = day,
-            ).also { songs -> OnlineCache.persistDailyRecommendation(context, key, songs, token) }
+                retained = retained,
+            ).also { songs ->
+                if (songs.size > retained.size) OnlineCache.persistDailyRecommendation(context, key, songs, token)
+            }
         }
     }
 
@@ -246,23 +254,6 @@ object Recommender {
         return roundRobinDistinct(groups, CARD_LIMIT) { "${it.source}_${it.id}" }
     }
 
-    private suspend fun buildMusic(
-        context: Context,
-        favoriteWeight: Int,
-        recentWeight: Int,
-        fallbackBoards: List<String>,
-        known: List<OnlineSong>,
-        refresh: Boolean,
-        day: Long,
-    ): List<OnlineSong> = buildMusicCandidates(
-        artistSeeds = discoveryArtistSeeds(favoriteWeight, recentWeight, day),
-        fallbackBoards = fallbackBoards,
-        known = known,
-        search = { seed -> cachedSongSearch(context, "kw", seed, 1, 25, refresh) },
-        board = { boardId -> cachedBoardSongs(context, "kw", boardId, 1, refresh) },
-        day = day,
-    )
-
     private suspend fun loadMusicArtistCandidates(
         context: Context,
         favoriteWeight: Int,
@@ -312,7 +303,7 @@ object Recommender {
             if (selection.songs.size < SONG_LIMIT) loadFallbackCandidates(fallbackBoards, orderSeed, board) else null
         }
         val dailySongs = dailyCandidates.await()
-        selectMusic(artistCandidates.await(), knownRecordings, shown, dailySongs) {
+        selectMusic(artistCandidates.await(), SongSelection(knownRecordings, SONG_LIMIT, dailySongs), shown) {
             prefetchedFallback.await() ?: loadFallbackCandidates(fallbackBoards, orderSeed, board)
         }
     }
@@ -332,19 +323,19 @@ object Recommender {
         search: suspend (String) -> List<OnlineSong>,
         board: suspend (String) -> List<OnlineSong>,
         day: Long,
+        retained: List<OnlineSong> = emptyList(),
     ): List<OnlineSong> {
         val artistCandidates = loadArtistCandidates(artistSeeds, day, search)
-        return selectMusic(artistCandidates, RecordingIndex(known)) { loadFallbackCandidates(fallbackBoards, day, board) }
+        val selection = SongSelection(RecordingIndex(known), SONG_LIMIT, retained = retained)
+        return selectMusic(artistCandidates, selection) { loadFallbackCandidates(fallbackBoards, day, board) }
     }
 
     private suspend fun selectMusic(
         artistCandidates: List<OnlineSong>,
-        excluded: RecordingIndex,
+        selection: SongSelection,
         previous: RecordingIndex? = null,
-        daily: List<OnlineSong> = emptyList(),
         loadBoards: suspend () -> List<OnlineSong>,
     ): List<OnlineSong> {
-        val selection = SongSelection(excluded, SONG_LIMIT, daily)
         selection.add(artistCandidates, PERSONALIZED_ARTIST_LIMIT, previous)
         if (selection.songs.size == SONG_LIMIT) return selection.songs
         val boardCandidates = loadBoards()
@@ -522,17 +513,21 @@ object Recommender {
     private class SongSelection(
         private val excluded: RecordingIndex,
         private val limit: Int,
-        daily: List<OnlineSong> = emptyList(),
+        blocked: List<OnlineSong> = emptyList(),
+        retained: List<OnlineSong> = emptyList(),
     ) {
-        val songs = ArrayList<OnlineSong>(limit)
-        private val used = RecordingIndex(daily)
-        private val artistCounts = HashMap<String, Int>()
+        val songs = ArrayList<OnlineSong>(limit).apply { addAll(retained) }
+        private val used = RecordingIndex(blocked + retained)
+        private val artistCounts = retained.groupingBy(::primaryArtist).eachCount().toMutableMap()
+
+        private fun primaryArtist(song: OnlineSong) =
+            SourceResolver.recordingTextKey(SourceResolver.splitArtists(song.singer).first())
 
         fun add(candidates: List<OnlineSong>, perArtist: Int, previous: RecordingIndex? = null) {
             for (song in candidates) {
                 if (songs.size == limit) return
                 if (song.isBookChapter) continue
-                val artist = SourceResolver.recordingTextKey(SourceResolver.splitArtists(song.singer).first())
+                val artist = primaryArtist(song)
                 val count = artistCounts[artist] ?: 0
                 if (count >= perArtist) continue
                 val title = SourceResolver.recordingTextKey(song.name)
