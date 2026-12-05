@@ -840,9 +840,9 @@ class BookCatalogNavigationTest {
 
         queryField().performTextReplacement(title)
         val searchByTitle = compose.onNodeWithText("按章节名查找")
-        compose.awaitStable(searchByTitle)
-        searchByTitle.performClick()
-        compose.waitUntil(10_000) { requests.contains(15) }
+        // 输入法弹出时抽屉会移动。直接触发按钮动作，再等待整本目录搜索完成。
+        searchByTitle.assertIsDisplayed().assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        compose.awaitStable(compose.onNodeWithText("找到 1 条"))
 
         val result = compose.onNode(
             hasText(title) and hasAnyAncestor(hasTestTag("book-chapter-search-results")),
