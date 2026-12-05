@@ -19,8 +19,6 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.common.util.concurrent.Futures
 import com.leyu.melora.playback.sdk.KwBookApi
-import com.leyu.melora.playback.local.LocalMediaStore
-import com.leyu.melora.playback.local.LocalSong
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlineSong
 import java.io.File
@@ -71,38 +69,33 @@ class BookPlaybackInstrumentedTest {
                 val music = UiTrack(uri.buildUpon().fragment("music").build().toString(), "歌曲 A", "测试歌手", "测试专辑")
                 val mixed = listOf(initial, music)
                 val playlistId = "user_playlist.mixed-fixture"
-                val local = LocalSong(
-                    id = bookId, uri = uri.toString(), title = initial.title, artist = initial.artist, album = initial.album,
-                    durationMs = 60_000L, sizeBytes = 960_044L, mimeType = "audio/wav", sampleRate = 8_000,
-                    bitrate = 128_000, modifiedAt = 0L, addedAt = 0L, folder = "",
-                )
-                withIsolatedUserLibrary {
-                    LocalMediaStore.replaceAll(LocalMediaStore.songs.value + local)
-                    try {
-                        withInjectedPlaybackController(testContext, controller, queue, detailUid = initial.uid) {
-                            main {
-                                PlaybackController.playFromCollection(
-                                    testContext, initial, 0, playlistId, sourceUids = mixed.map(UiTrack::uid),
-                                ) { error("点播章节应由书本目录提供曲目") }
+                try {
+                    withIsolatedUserLibrary {
+                        withSavedChapter(chapters.first(), uri) {
+                            withInjectedPlaybackController(testContext, controller, queue, detailUid = initial.uid) {
+                                main {
+                                    PlaybackController.playFromCollection(
+                                        testContext, initial, 0, playlistId, sourceUids = mixed.map(UiTrack::uid),
+                                    ) { error("点播章节应由书本目录提供曲目") }
+                                }
+                                await {
+                                    queue.album == BookAlbumRef("kw", bookId) && player.currentMediaItem?.mediaId == initial.uid &&
+                                        player.mediaItemCount == 2 && player.getMediaItemAt(1).mediaId == chapters[1].uid &&
+                                        player.isPlaying
+                                }
+                                main { PlaybackController.playQueue(testContext, mixed, 0, playlistId) }
+                                await {
+                                    queue.album == null && player.currentMediaItem?.mediaId == initial.uid &&
+                                        player.mediaItemCount == 2 && player.getMediaItemAt(1).mediaId == music.uid &&
+                                        player.playbackState == Player.STATE_READY
+                                }
+                                main { controller.seekTo(59_500L) }
+                                await { player.currentMediaItem?.mediaId == music.uid && player.isPlaying }
                             }
-                            await {
-                                queue.album == BookAlbumRef("kw", bookId) && player.currentMediaItem?.mediaId == initial.uid &&
-                                    player.mediaItemCount == 2 && player.getMediaItemAt(1).mediaId == chapters[1].uid &&
-                                    player.isPlaying
-                            }
-                            main { PlaybackController.playQueue(testContext, mixed, 0, playlistId) }
-                            await {
-                                queue.album == null && player.currentMediaItem?.mediaId == initial.uid &&
-                                    player.mediaItemCount == 2 && player.getMediaItemAt(1).mediaId == music.uid &&
-                                    player.playbackState == Player.STATE_READY
-                            }
-                            main { controller.seekTo(59_500L) }
-                            await { player.currentMediaItem?.mediaId == music.uid && player.isPlaying }
                         }
-                    } finally {
-                        LocalMediaStore.discardIndexEntry(local.id)
-                        testContext.getSharedPreferences("melora-queue", Context.MODE_PRIVATE).edit().clear().commit()
                     }
+                } finally {
+                    testContext.getSharedPreferences("melora-queue", Context.MODE_PRIVATE).edit().clear().commit()
                 }
             }
         } finally {
@@ -218,25 +211,8 @@ class BookPlaybackInstrumentedTest {
         try {
             MeloraSettings.rememberProgress.value = true
             val items = chapters.map(item)
-            val wav = LocalSong(
-                id = "history-resume-${System.nanoTime()}",
-                uri = items.first().localConfiguration!!.uri.toString(),
-                title = earlier.name,
-                artist = earlier.singer,
-                album = earlier.albumName,
-                durationMs = 60_000L,
-                sizeBytes = 960_044L,
-                mimeType = "audio/wav",
-                sampleRate = 8_000,
-                bitrate = 128_000,
-                modifiedAt = 0L,
-                addedAt = 0L,
-                folder = "",
-            )
             withIsolatedUserLibrary {
-                LocalMediaStore.replaceAll(LocalMediaStore.songs.value + wav)
-                try {
-                    assertEquals(wav.id, LocalMediaStore.matchTrack(UiTrack.fromOnline(earlier))?.id)
+                withSavedChapter(earlier, items.first().localConfiguration!!.uri) {
                     withInjectedPlaybackController(testContext, controller, queue, detailUid = earlier.uid) {
                         BookListeningProgress.persist(progressPrefs, earlier, 32_000L, 60_000L, completed = false)
                         BookListeningProgress.persist(progressPrefs, later, 17_000L, 60_000L, completed = false)
@@ -269,8 +245,6 @@ class BookPlaybackInstrumentedTest {
                             main { progress.close() }
                         }
                     }
-                } finally {
-                    LocalMediaStore.discardIndexEntry(wav.id)
                 }
             }
         } finally {
@@ -362,7 +336,6 @@ class BookPlaybackInstrumentedTest {
     @Test fun legacyChapterWithoutSupportedAlbumKeepsResumeAndColdRestartIntents() = withBook(
         load = { _, _ -> error("缺失或不支持的专辑身份不能请求酷我目录") },
     ) { _, controller, queue, item ->
-        val originalLocalSongs = LocalMediaStore.songs.value
         val testContext = isolatedContext()
         val progressPrefs = testContext.getSharedPreferences("melora-progress", Context.MODE_PRIVATE)
         val controllerField = PlaybackController.javaClass.getDeclaredField("controller").apply { isAccessible = true }
@@ -376,30 +349,24 @@ class BookPlaybackInstrumentedTest {
                             .put("name", "旧章节-$source").put("singer", "测试主播").put("isBookChapter", true)
                             .put("albumId", if (source == "kw") "" else "other-platform-book"))
                         val track = UiTrack.fromOnline(song)
-                        val uri = item(track).localConfiguration!!.uri.toString()
-                        LocalMediaStore.replaceAll(listOf(LocalSong(
-                            id = "legacy-$source", uri = uri, title = song.name, artist = song.singer, album = "",
-                            durationMs = 60_000L, sizeBytes = 960_044L, mimeType = "audio/wav", sampleRate = 8_000,
-                            bitrate = 128_000, modifiedAt = 0L, addedAt = 0L, folder = "",
-                        )))
-                        assertNotNull("离线夹具必须命中本地资源，不能执行联网预检", LocalMediaStore.matchTrack(track))
-                        progressPrefs.edit().putLong(song.uid, 23_000L).commit()
-                        main { PlaybackController.resumeBook(testContext, song) }
-                        val resume = main { pendingField.get(PlaybackController) as? PendingPlaybackSelection }
-                        assertEquals(song.uid, resume?.tracks?.single()?.uid)
-                        assertTrue("无目录章节也必须建立续听意图", resume?.insertSingle == true)
-                        assertEquals(23_000L, progressPrefs.getLong(song.uid, 0L))
-                        main { PlaybackController.restartBookChapter(testContext, song) }
-                        val restart = main { pendingField.get(PlaybackController) as? PendingPlaybackSelection }
-                        assertEquals(song.uid, restart?.tracks?.single()?.uid)
-                        assertEquals(0L, restart?.startPositionMs)
-                        assertNull(restart?.queueId)
-                        assertTrue("不可凭空创建专辑容器", UserLibrary.recentContainers.value.isEmpty())
+                        withSavedChapter(song, item(track).localConfiguration!!.uri) {
+                            progressPrefs.edit().putLong(song.uid, 23_000L).commit()
+                            main { PlaybackController.resumeBook(testContext, song) }
+                            val resume = main { pendingField.get(PlaybackController) as? PendingPlaybackSelection }
+                            assertEquals(song.uid, resume?.tracks?.single()?.uid)
+                            assertTrue("无目录章节也必须建立续听意图", resume?.insertSingle == true)
+                            assertEquals(23_000L, progressPrefs.getLong(song.uid, 0L))
+                            main { PlaybackController.restartBookChapter(testContext, song) }
+                            val restart = main { pendingField.get(PlaybackController) as? PendingPlaybackSelection }
+                            assertEquals(song.uid, restart?.tracks?.single()?.uid)
+                            assertEquals(0L, restart?.startPositionMs)
+                            assertNull(restart?.queueId)
+                            assertTrue("不可凭空创建专辑容器", UserLibrary.recentContainers.value.isEmpty())
+                        }
                     }
                 }
             }
         } finally {
-            LocalMediaStore.replaceAll(originalLocalSongs)
             progressPrefs.edit().clear().commit()
         }
     }
@@ -486,6 +453,16 @@ class BookPlaybackInstrumentedTest {
             override fun getApplicationContext(): Context = this
             override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
                 baseContext.getSharedPreferences("$namespace.$name", mode)
+        }
+    }
+
+    private fun withSavedChapter(song: OnlineSong, uri: Uri, block: () -> Unit) {
+        try {
+            check(DownloadCenter.start(song, "已下载章节夹具"))
+            check(DownloadCenter.done(song.uid, "已下载章节夹具", savedUri = uri.toString()))
+            block()
+        } finally {
+            check(DownloadCenter.remove(song.uid))
         }
     }
 

@@ -377,6 +377,34 @@ class PlaybackResolutionInstrumentedTest {
         assertTrue(result.resourceId.startsWith("lx:backup.js:"))
     }
 
+    @Test fun chaptersUseTheirOwnIdsEvenWhenAScriptSearchesMusicByTitle() = runBlocking<Unit> {
+        store.import("primary.js", prioritySource("unavailable", "128k", unavailable = true))
+        store.setEnabled("primary.js", true)
+        store.import("lookup.js", """
+            // @name lookup
+            lx.send('inited', {sources: {kw: {name:'fixture', actions:['musicUrl'], qualitys:['128k']}}});
+            lx.on('request', ({info: {musicInfo: m}}) => {
+                if (m.songName || m.name || m.singer || m.albumName) return '${media.url}/song.mp3';
+                if (m.isBookChapter && m.rid === m.songmid && m.albumId === '9678192') {
+                    return '${media.url}/' + m.rid + '.mp3';
+                }
+                return null;
+            });
+        """.trimIndent())
+        store.setEnabled("lookup.js", false)
+        for ((id, title) in listOf("75452057" to "第526集 孤独患者", "75451935" to "第527集 解药")) {
+            val chapter = OnlineSong(chapterSong(id).raw.put("rid", id).put("name", title).put("songName", title)
+                .put("albumName", "大王饶命").put("albumId", "9678192").put("singer", "刺儿&八音六合"))
+            val music = OnlineSong(JSONObject(chapter.raw.toString()).put("isBookChapter", false))
+            assertEquals("${media.url}/song.mp3", SourceResolver.resolve(context, music, "128k", allowSwitch = true).url)
+            val result = SourceResolver.resolve(context, chapter, "128k", allowSwitch = true)
+            assertEquals("${media.url}/$id.mp3", result.url)
+            assertTrue(result.resourceId.startsWith("lx:lookup.js:"))
+            assertEquals(title, result.song.name)
+            assertEquals("刺儿&八音六合", chapter.singer)
+        }
+    }
+
     @Test fun neteasePlaylistUrlOnlyDowngradeAndPreviewCannotBeatFullLengthHiRes() = runBlocking<Unit> {
         val playlistSong = OnlineSong(JSONObject(song.raw.toString()).put("source", "wy")
             .put("songmid", "123456").put("interval", "00:12").put("albumName", "Fixture Album"))

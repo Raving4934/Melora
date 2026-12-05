@@ -74,6 +74,7 @@ object SourceResolver {
         val allowSwitch: Boolean,
         // 播放有交互时限，下载可等待更久；仅满足目标档位的主源结果跨用途共享。
         val playback: Boolean = true,
+        val bookChapter: Boolean = false,
     )
 
     private data class InFlightKey(
@@ -164,7 +165,7 @@ object SourceResolver {
 
     /** 命中缓存则立即返回（非挂起），供预取判重与点击前的快速检查。 */
     fun peek(song: OnlineSong, preferredQuality: String, allowSwitch: Boolean = true): Resolved? =
-        peek(ResolveKey(song.uid, normalizedQuality(preferredQuality), allowSwitch))
+        peek(ResolveKey(song.uid, normalizedQuality(preferredQuality), allowSwitch, bookChapter = song.isBookChapter))
 
     private fun peek(key: ResolveKey): Resolved? {
         synchronized(cacheLock) {
@@ -180,7 +181,7 @@ object SourceResolver {
     /** 恢复发起后音源已重载或候选已失效时，保留当前播放。 */
     internal fun selectForRebuffer(
         song: OnlineSong, preferredQuality: String, resolved: Resolved, generation: Long,
-    ): Boolean = cache(ResolveKey(song.uid, normalizedQuality(preferredQuality), allowSwitch = true), resolved, generation)
+    ): Boolean = cache(ResolveKey(song.uid, normalizedQuality(preferredQuality), allowSwitch = true, bookChapter = song.isBookChapter), resolved, generation)
 
     private fun cache(key: ResolveKey, resolved: Resolved, generation: Long): Boolean {
         synchronized(cacheLock) {
@@ -220,7 +221,7 @@ object SourceResolver {
             // 完整缓存/本地文件在播放器与下载器的上游已处理；这里只允许启用源解析新的网络资源。
             check(LxScriptPool.hasEnabledScripts(context)) { NO_SOURCE_MESSAGE }
             val generation = inFlight.currentGeneration()
-            val key = ResolveKey(song.uid, normalizedQuality(preferredQuality), allowSwitch, purpose == Purpose.PLAYBACK)
+            val key = ResolveKey(song.uid, normalizedQuality(preferredQuality), allowSwitch, purpose == Purpose.PLAYBACK, song.isBookChapter)
             // 慢源只在本次恢复中排除，不污染下载、缓存或全局失败名单。
             val rejected = rejectedResources() + excludedResources
             val cached = if (isRefresh) null else peek(key)?.takeIf {
@@ -421,21 +422,29 @@ object SourceResolver {
         resolutionAttempt: LxScriptPool.ResolutionAttempt,
         allowMasterAlias: Boolean,
         accept: suspend (Resolved) -> CandidateVerdict<Resolved>,
-    ): Resolved? =
-        LxScriptPool.race(context, song.source, scope, budgetMs, resolutionAttempt,
+    ): Resolved? {
+        // 章节只按平台 ID 取流。保留旧脚本的字段类型，避免仅支持搜歌的源拿章节名去搜同名音乐。
+        val musicInfo = if (song.isBookChapter) JSONObject(song.raw.toString()).apply {
+            put("name", "")
+            if (has("songName")) put("songName", "")
+            put("singer", "")
+            put("albumName", "")
+        } else song.raw
+        return LxScriptPool.race(context, song.source, scope, budgetMs, resolutionAttempt,
             request = { script, support ->
                 selectQuality(quality, support.qualitys, allowMasterAlias)?.let { parameter ->
                     LxScriptPool.ScriptRequest(parameter, script.id, song.source, "musicUrl",
-                        JSONObject().put("type", parameter).put("musicInfo", song.raw), timeoutMs)
+                        JSONObject().put("type", parameter).put("musicInfo", musicInfo), timeoutMs)
                 }
             },
             accept = { result -> scriptResolution(song, result)?.let { accept(it) } ?: CandidateVerdict.Skipped })
+    }
 
     internal fun Resolved.checkedCandidate(
         requested: OnlineSong, primary: Boolean, probe: PlaybackCandidateProbe?,
     ): CandidateVerdict<Resolved> {
         if (probe?.nonAudio == true) return CandidateVerdict.Invalid
-        if (!requested.isBookChapter && isPreviewDuration(requested.intervalSeconds, probe?.durationMs ?: 0L)) {
+        if (isPreviewDuration(requested.intervalSeconds, probe?.durationMs ?: 0L)) {
             return CandidateVerdict.Skipped
         }
         val measured = observedQuality(resourceId) ?: probe?.spec?.verifiedStreamQuality(effectiveQuality)
@@ -446,10 +455,13 @@ object SourceResolver {
     }
 
     internal fun scriptResolution(song: OnlineSong, winner: LxScriptPool.ScriptResult): Resolved? {
-        val url = winner.url ?: return null
+        val url = if (song.isBookChapter) {
+            extractUrl(winner.data) { matchesChapterResponse(song, it) }
+        } else winner.url
+        if (url == null) return null
         val payload = winner.data as? JSONObject
         val actualSource = payload?.optString("source")?.takeIf(String::isNotBlank) ?: song.source
-        val actualSong = payload?.optJSONObject("musicInfo")?.let { raw ->
+        val actualSong = if (song.isBookChapter) song else payload?.optJSONObject("musicInfo")?.let { raw ->
             OnlineSong(JSONObject(raw.toString()).put("source", actualSource))
         } ?: song.takeIf { actualSource == song.source } ?: return null
         if (actualSong.uid != song.uid && alternativeScore(song, actualSong) == null) return null
@@ -465,37 +477,40 @@ object SourceResolver {
         )
     }
 
+    private fun matchesChapterResponse(chapter: OnlineSong, payload: JSONObject): Boolean {
+        fun sameSource(raw: JSONObject) = raw.optString("source").ifBlank { chapter.source } == chapter.source
+        if (!sameSource(payload)) return false
+        val info = payload.optJSONObject("musicInfo") ?: return true
+        val album = info.optString("albumId")
+        return sameSource(info) && info.optString("songmid") == chapter.songmid &&
+            info.optBoolean("isBookChapter", true) &&
+            (album.isBlank() || chapter.albumId.isBlank() || album == chapter.albumId)
+    }
+
     const val NO_SOURCE_MESSAGE = "当前未启用可用音源，无法解析在线音频。请前往设置 → 自定义源导入并启用音源。"
 
     /** 脚本不提供稳定文件ID时保守按URL隔离；无法证明同一文件就不跨新链接拼接旧分片。 */
     internal fun scriptResourceId(scriptId: String, url: String): String =
         "lx:$scriptId:${url.sha256Hex()}"
 
-    internal fun extractUrl(data: Any?): String? = when (data) {
-        is String -> urlFromText(data)
-        is JSONObject -> urlFromObject(data)
-        else -> null
-    }
-
-    private fun urlFromText(text: String): String? {
-        val trimmed = text.trim()
-        if (trimmed.toHttpUrlOrNull() != null) return trimmed
-        if (trimmed.startsWith("{")) {
-            return runCatching { urlFromObject(JSONObject(trimmed)) }.getOrNull()
+    internal fun extractUrl(data: Any?, accepts: (JSONObject) -> Boolean = { true }): String? {
+        val obj = when (data) {
+            is JSONObject -> data
+            is String -> {
+                val text = data.trim()
+                if (text.toHttpUrlOrNull() != null) return text
+                if (!text.startsWith("{")) return null
+                runCatching { JSONObject(text) }.getOrNull() ?: return null
+            }
+            else -> return null
         }
-        return null
-    }
-
-    private fun urlFromObject(obj: JSONObject): String? {
+        if (!accepts(obj)) return null
         for (key in listOf("url", "surl", "musicUrl", "play_url", "urlHttps")) {
             val value = obj.optString(key).trim()
             if (value.toHttpUrlOrNull() != null) return value
         }
         for (key in listOf("data", "result", "body")) {
-            when (val nested = obj.opt(key)) {
-                is JSONObject -> urlFromObject(nested)?.let { return it }
-                is String -> urlFromText(nested)?.let { return it }
-            }
+            extractUrl(obj.opt(key), accepts)?.let { return it }
         }
         return null
     }

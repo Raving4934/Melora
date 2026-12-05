@@ -323,6 +323,18 @@ class AudioCacheIndexTest {
     }
 
     @Test
+    fun chapterWithSameUidAsMusicOnlyReusesItsOwnChapterRecording() {
+        val cache = CacheFixture()
+        val index = AudioCacheIndex(cache.cache)
+        val music = song("kw", "75452057")
+        val chapter = song("kw", "75452057", isBookChapter = true)
+        registerComplete(index, cache, music, resourceId = "music-url")
+        for (online in listOf(true, false)) assertNull(index.find(chapter, "320k", online))
+        val own = registerComplete(index, cache, chapter, resourceId = "chapter-url")
+        assertSameResource(own, index.find(chapter, "320k", online = false))
+    }
+
+    @Test
     fun explicitEditAndTakeVersionsShareTheExistingResolverRules() {
         val original = song("kw", "original")
         listOf("Radio Edit", "Demo", "Alternate Take").forEach { version ->

@@ -110,7 +110,7 @@ internal class AudioOutputMonitor(
         val uid = player.currentMediaItem?.mediaId ?: return
         val resource = TrackRegistry.resolved(uid)?.resourceId?.takeIf { it.startsWith("lx:") } ?: return
         val song = OnlineSong.from(TrackRegistry.get(uid)?.raw) ?: return
-        if (song.isBookChapter || song.source == LocalSong.SOURCE || !isPreviewDuration(song.intervalSeconds, player.duration)) return
+        if (song.source == LocalSong.SOURCE || !isPreviewDuration(song.intervalSeconds, player.duration)) return
 
         val failure = PreviewFailure(uid, player.currentMediaItemIndex, resource)
         pendingPreview = failure

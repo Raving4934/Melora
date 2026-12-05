@@ -111,6 +111,27 @@ class SourceResolverPolicyTest {
     }
 
     @Test
+    fun chapterResponsesPreserveCatalogIdentityAndRejectContradictoryMetadata() {
+        val chapter = OnlineSong(JSONObject().put("source", "kw").put("songmid", "rid-526")
+            .put("name", "孤独患者").put("albumId", "book-a").put("bookOrdinal", 526).put("isBookChapter", true))
+        val url = "https://example.test/audio"
+        fun resolve(data: Any) = SourceResolver.scriptResolution(chapter, LxScriptPool.ScriptResult("128k", "fixture", data))
+        fun result(vararg fields: Pair<String, Any>): JSONObject {
+            val info = JSONObject().put("songmid", chapter.songmid)
+            fields.forEach { (key, value) -> info.put(key, value) }
+            return JSONObject().put("url", url).put("musicInfo", info)
+        }
+        assertEquals(chapter, resolve(url)?.song)
+        assertEquals(chapter, resolve(result())?.song)
+        for (wrong in listOf(result("isBookChapter" to false), result("albumId" to "music-album"),
+            result("source" to "tx"), result("songmid" to "rid-527"), result().put("source", "tx"))) {
+            assertNull(resolve(wrong))
+            assertNull(resolve(JSONObject().put("data", wrong)))
+            assertNull(resolve(JSONObject().put("body", wrong.toString()).toString()))
+        }
+    }
+
+    @Test
     fun scriptCacheIdentityDoesNotMixProvidersOrDifferentFiles() {
         val first = SourceResolver.scriptResourceId("a", "https://cdn.test/song.mp3?file=1")
         assertEquals(first, SourceResolver.scriptResourceId("a", "https://cdn.test/song.mp3?file=1"))

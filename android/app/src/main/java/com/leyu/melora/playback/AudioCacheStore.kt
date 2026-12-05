@@ -578,6 +578,12 @@ internal class AudioCacheIndex(val cache: Cache) {
             val id = audioResourceId(key)
             if (id in excludedResources || SourceResolver.isRejected(id)) return null
             val source = metadata.string(META_SOURCE_IDENTITY) ?: return null
+            if (song.isBookChapter) {
+                if (source != song.uid) return null
+                val recording = metadata.string(META_RECORDING)
+                if (recording != null && !runCatching { JSONObject(recording).optBoolean("isBookChapter", true) }
+                        .getOrDefault(false)) return null
+            }
             if (crossSource && id == null) return null
             val verified = restoreVerifiedQuality(id, metadata)
             // 不把源声明的“无损/320k”扩散给其它曲目；须有解码器或文件探测的实测证据。

@@ -40,6 +40,15 @@ class PlaybackResolutionTest {
             check(PlaybackCandidateProbe(lowSpec, 180_000L)))
     }
 
+    @Test fun shortSongCannotPassAsALongerChapterWhenDurationIsKnown() {
+        val chapter = OnlineSong(JSONObject(song.raw.toString()).put("isBookChapter", true).put("interval", "18:00"))
+        val result = resolved("128k").copy(song = chapter)
+        fun check(duration: Long?) = result.checkedCandidate(chapter, true, PlaybackCandidateProbe(durationMs = duration))
+        assertEquals(CandidateVerdict.Skipped, check(230_000))
+        assertTrue(check(1_080_000) is CandidateVerdict.Accepted)
+        assertTrue(check(null) is CandidateVerdict.Accepted)
+    }
+
     @Test fun slowSourceRecoveryNeverTriesLowerQuality() = runBlocking {
         val attempts = mutableListOf<String>()
         val result = runCatching {

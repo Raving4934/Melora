@@ -168,6 +168,20 @@ class LocalMediaTest {
     }
 
     @Test
+    fun audiobookChapterDoesNotMatchLocalMusicWithTheSameTitleArtistAndDuration() {
+        val local = localSong(title = "孤独患者", artist = "测试主播")
+        LocalMediaStore.replaceAll(listOf(local))
+        val music = online(name = local.title, singer = local.artist).copyRaw(interval = "03:00")
+        val chapter = OnlineSong(JSONObject(music.raw.toString())
+            .put("songmid", "chapter-1")
+            .put("isBookChapter", true))
+
+        assertEquals(local, LocalMediaStore.matchTrack(UiTrack.fromOnline(music)))
+        assertNull(LocalMediaStore.matchSong(chapter))
+        assertNull(LocalMediaStore.matchTrack(UiTrack.fromOnline(chapter)))
+    }
+
+    @Test
     fun updateReplacesOneSongAndRebuildsMatchKey() = runBlocking {
         LocalMediaStore.replaceAll(listOf(localSong(id = "ms_1", title = "夜曲", artist = "")))
         assertNull(LocalMediaStore.match("夜曲", "周杰伦"))
@@ -209,7 +223,9 @@ class LocalMediaTest {
         LocalMediaStore.replaceAll(listOf(studio, live))
 
         assertEquals("live", LocalMediaStore.matchSong(online(name = "夜曲 (Live)").copyRaw(interval = "04:00"))?.id)
-        assertNull(LocalMediaStore.matchSong(online(name = "夜曲").copyRaw(interval = "05:00")))
+        val wrongDuration = online(name = "夜曲").copyRaw(interval = "05:00")
+        assertNull(LocalMediaStore.matchSong(wrongDuration))
+        assertNull(LocalMediaStore.matchTrack(UiTrack.fromOnline(wrongDuration)))
     }
 
     @Test

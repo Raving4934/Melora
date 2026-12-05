@@ -299,6 +299,7 @@ object LocalMediaStore {
     /** 网络曲目 → 本地文件：标题/歌手候选还需通过时长校验，避免 Live/Remix 被归一化后误播。 */
     fun matchSong(song: OnlineSong): LocalSong? {
         if (song.source == LocalSong.SOURCE) return byId[song.songmid]
+        if (song.isBookChapter) return null
         val candidates = byTitle[LocalSong.titleKeyOf(song.name)].orEmpty()
             .filter { SourceResolver.sameRecordingVersion(song, it.song.toOnlineSong()) }
         if (candidates.isEmpty()) return null
@@ -341,7 +342,8 @@ object LocalMediaStore {
 
     fun matchTrack(track: UiTrack): LocalSong? {
         if (track.source == LocalSong.SOURCE) return byId[track.uid.removePrefix("${LocalSong.SOURCE}_")]
-        return OnlineSong.from(track.raw)?.let(::matchSong) ?: match(track.title, track.artist)
+        val raw = track.raw ?: return match(track.title, track.artist)
+        return OnlineSong.from(raw)?.let(::matchSong)
     }
 
     private fun mutate(transform: (List<LocalSong>) -> List<LocalSong>) = synchronized(lock) {
