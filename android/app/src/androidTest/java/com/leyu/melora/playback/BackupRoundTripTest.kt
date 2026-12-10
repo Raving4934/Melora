@@ -10,6 +10,7 @@ import android.provider.DocumentsContract
 import android.provider.Settings as AndroidSettings
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.leyu.melora.releaseAudioCacheFixture
 import com.leyu.melora.playback.local.LocalSortField
 import com.leyu.melora.playback.lx.LxScriptStore
 import com.leyu.melora.playback.sdk.OnlineSong
@@ -72,6 +73,7 @@ class BackupRoundTripTest {
         }
 
         @AfterClass @JvmStatic fun cleanupFixture() {
+            runBlocking { releaseAudioCacheFixture() }
             synchronized(BackupStateLock.monitor) {
                 context.commitAction = null
                 BackupRestoreTransaction.recover(context)
@@ -90,6 +92,8 @@ class BackupRoundTripTest {
         context.commitAction = null
         context.resetPreferenceFailureModel()
         BackupManager.recoverInterruptedRestore(context)
+        // 恢复设置会异步裁剪音频缓存，先归还实例再删除它所在的测试目录。
+        runBlocking { releaseAudioCacheFixture() }
         context.filesDir.deleteRecursively(); context.filesDir.mkdirs()
         context.cacheDir.deleteRecursively(); context.cacheDir.mkdirs()
         for (name in fixturePreferences) {
