@@ -225,7 +225,30 @@ class NetworkPreparationTest(unittest.TestCase):
         self.assertEqual(4, self.now)
         self.assertEqual(4, calls.count(call(SERIAL, *CONNECTIVITY)))
 
-    def test_adb_failure_is_not_suppressed_or_retried(self):
+    def test_transient_dumpsys_exit_255_retries_only_the_failed_read(self):
+        for query, ready in ((WIFI, "Wi-Fi is enabled"), (CONNECTIVITY, connected())):
+            with self.subTest(query=query):
+                self.responses[query] = [subprocess.CalledProcessError(255, "adb"), ready]
+                calls = self.run_prepare()
+                self.assertEqual(2, calls.count(call(SERIAL, *query)))
+                self.assertEqual(3, len(calls))
+
+    def test_persistent_dumpsys_exit_255_and_mutating_command_errors_surface(self):
+        error = subprocess.CalledProcessError(255, "adb")
+        for query, wifi, attempts, timeout in ((WIFI, "unused", 3, 10),
+                                               (WIFI, "unused", 1, 1),
+                                               (ENABLE, "Wi-Fi is disabled", 1, 10)):
+            with self.subTest(query=query, timeout=timeout):
+                self.now = 0
+                self.responses[WIFI] = [wifi]
+                self.responses[query] = [error]
+                with patch.object(self, "shell", wraps=self.shell) as observed:
+                    with self.assertRaises(subprocess.CalledProcessError) as raised:
+                        self.run_prepare(timeout=timeout)
+                self.assertIs(error, raised.exception)
+                self.assertEqual(attempts, sum(c.args[1:] == query for c in observed.call_args_list))
+
+    def test_adb_timeout_is_not_suppressed_or_retried(self):
         for command in (("svc", "wifi", "enable"), WIFI, CONNECTIVITY):
             with self.subTest(command=command):
                 self.responses[WIFI] = ["Wi-Fi is disabled"]

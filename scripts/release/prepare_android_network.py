@@ -194,7 +194,17 @@ def prepare_network(serial: str, log_dir: Path, *, timeout: float = 240) -> None
         return shell(serial, *args, timeout=min(15, remaining))
 
     def read(name: str, *args: str) -> str:
-        value = command(*args)
+        # 刚开机时 dumpsys 可能以 255 中断。只重读状态，不重放修改网络的命令。
+        for attempt in range(1, 4):
+            try:
+                value = command(*args)
+                break
+            except subprocess.CalledProcessError as exc:
+                if (args[0] != "dumpsys" or exc.returncode != 255 or attempt == 3
+                        or time.monotonic() + 1 >= deadline):
+                    raise
+                print(f"{' '.join(args)} exited 255; retrying ({attempt}/2)", flush=True)
+                time.sleep(1)
         (log_dir / name).write_text(value + "\n")
         return value
 
