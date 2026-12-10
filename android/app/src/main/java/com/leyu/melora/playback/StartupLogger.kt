@@ -201,17 +201,15 @@ internal object StartupLogger {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = context.contentResolver
             val existing = findDownload(context, name)
+            // 诊断文本会持续公开追加。直接分配最终路径，避免发布 pending 行时
+            // MediaProvider 先重命名文件、再因路径唯一性冲突而回滚数据库。
             val uri = existing ?: checkNotNull(resolver.insert(downloads(), ContentValues().apply {
                 put(MediaStore.MediaColumns.RELATIVE_PATH, "$DOWNLOAD_FOLDER/")
                 put(MediaStore.MediaColumns.DISPLAY_NAME, name)
                 put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
             }))
             try {
                 checkNotNull(resolver.openFileDescriptor(uri, "rw")).use(action)
-                if (existing == null) {
-                    resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
-                }
             } catch (error: Exception) {
                 if (existing == null) {
                     runCatching { resolver.delete(uri, null, null) }.exceptionOrNull()?.let(error::addSuppressed)

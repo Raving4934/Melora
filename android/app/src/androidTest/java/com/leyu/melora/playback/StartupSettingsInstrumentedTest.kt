@@ -1,13 +1,21 @@
 package com.leyu.melora.playback
 
+import android.content.ContentProvider
+import android.content.ContentResolver
 import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
+import android.content.pm.ProviderInfo
+import android.database.Cursor
+import android.database.sqlite.SQLiteConstraintException
+import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.provider.MediaStore
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.startup.StartupPage
 import com.leyu.melora.startup.resolveStartupTab
@@ -275,7 +283,9 @@ class StartupSettingsInstrumentedTest {
         assertTrue(context.settingsPrefs.edit().putString(privateValue, privateValue).commit())
         MeloraSettings.updateDiagnosticLog(context, true)
         StartupLogger.snapshotData(context)
-        val log = checkNotNull(awaitDiagnosticLog(StartupLogger.STARTUP_FILE, "---- 数据概况 ----"))
+        awaitDiagnosticFlushes()
+        val log = checkNotNull(readDiagnosticLog(StartupLogger.STARTUP_FILE))
+        assertTrue(log.contains("---- 数据概况 ----"))
         assertTrue(log.contains("animator_duration_scale"))
         assertTrue(log.contains("[melora-settings]"))
         assertFalse(log.contains(privateValue))
@@ -284,8 +294,49 @@ class StartupSettingsInstrumentedTest {
     @Test
     fun diagnosticLogSwitchIsNotPartOfBackup() = withDiagnosticLogOff {
         MeloraSettings.updateDiagnosticLog(context, true)
-        awaitDiagnosticLog(StartupLogger.STARTUP_FILE, "诊断日志")
+        awaitDiagnosticFlushes()
+        assertTrue(checkNotNull(readDiagnosticLog(StartupLogger.STARTUP_FILE)).contains("诊断日志"))
         assertFalse(BackupSettings.collect().has("diagnosticLog"))
+    }
+
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q)
+    @Test
+    fun diagnosticLogWritesAndAppendsWhenMediaStoreRejectsPublicationRenames() = withDiagnosticLogOff {
+        val downloads = context.contentResolver
+        val provider = object : ContentProvider() {
+            override fun onCreate() = true
+            override fun getType(uri: Uri) = "text/plain"
+            override fun query(uri: Uri, projection: Array<out String>?, selection: String?,
+                selectionArgs: Array<out String>?, sortOrder: String?): Cursor? =
+                downloads.query(uri, projection, selection, selectionArgs, sortOrder)
+            override fun insert(uri: Uri, values: ContentValues?) = downloads.insert(uri, values)
+            override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) =
+                downloads.delete(uri, selection, selectionArgs)
+            override fun openFile(uri: Uri, mode: String) = checkNotNull(downloads.openFileDescriptor(uri, mode))
+            override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int {
+                if (values?.getAsInteger(MediaStore.MediaColumns.IS_PENDING) == 0) {
+                    throw SQLiteConstraintException("UNIQUE constraint failed: files._data")
+                }
+                return downloads.update(uri, values, selection, selectionArgs)
+            }
+        }
+        provider.attachInfo(context, ProviderInfo().apply { authority = MediaStore.AUTHORITY })
+        val resolver = ContentResolver.wrap(provider)
+        val diagnostics = object : ContextWrapper(context) {
+            override fun getApplicationContext(): Context = this
+            override fun getContentResolver(): ContentResolver = resolver
+        }
+
+        MeloraSettings.updateDiagnosticLog(diagnostics, true)
+        awaitDiagnosticFlushes()
+        val initial = checkNotNull(readDiagnosticLog(StartupLogger.STARTUP_FILE))
+        assertTrue(initial.contains("诊断日志"))
+        StartupLogger.step(diagnostics, "下一条启动记录")
+        awaitDiagnosticFlushes()
+        val log = checkNotNull(readDiagnosticLog(StartupLogger.STARTUP_FILE))
+        assertTrue(log.startsWith(initial))
+        assertEquals(1, log.lineSequence().count { it == "→ 下一条启动记录" })
+        assertEquals(1, countDiagnosticFiles(StartupLogger.STARTUP_FILE))
     }
 
     @Test
@@ -403,15 +454,6 @@ class StartupSettingsInstrumentedTest {
     private fun awaitDiagnosticLogsRemoved() = awaitDiagnosticState {
         countDiagnosticFiles(StartupLogger.STARTUP_FILE) == 0 &&
             countDiagnosticFiles(StartupLogger.CRASH_FILE) == 0
-    }
-
-    private fun awaitDiagnosticLog(name: String, text: String): String? {
-        var log: String? = null
-        awaitDiagnosticState {
-            log = readDiagnosticLog(name)
-            log?.contains(text) == true
-        }
-        return log
     }
 
     private fun awaitDiagnosticState(condition: () -> Boolean) {
