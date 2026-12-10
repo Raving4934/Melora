@@ -54,7 +54,7 @@ internal const val AUDIO_TRANSFER_BUFFER_BYTES = 64 * 1024
 internal data class PlaybackCandidateProbe(
     val spec: AudioSpecification? = null,
     val durationMs: Long? = null,
-    val nonAudio: Boolean = false,
+    val invalid: Boolean = false,
 )
 
 private const val META_PREFIX = ContentMetadata.KEY_CUSTOM_PREFIX + "melora."
@@ -86,10 +86,16 @@ object AudioCacheStore {
         .protocols(listOf(Protocol.HTTP_1_1))
         .build()
 
-    internal suspend fun probePlaybackCandidate(url: String): PlaybackCandidateProbe? {
-        val prefix = probeHttpAudioPrefix(url, 450L)
-        if (prefix.nonAudio) return PlaybackCandidateProbe(nonAudio = true)
-        val spec = prefix.spec ?: return null
+    internal suspend fun probePlaybackCandidate(url: String, verifyAvailability: Boolean = true): PlaybackCandidateProbe? {
+        val prefix = probeHttpAudioPrefix(url, 450L, verifyAvailability)
+        when (prefix.availability) {
+            PrefixAvailability.INVALID -> return PlaybackCandidateProbe(invalid = true)
+            PrefixAvailability.INCONCLUSIVE -> return null
+            // melora:// 按渐进式音频读取，不能播放 HLS 清单。
+            PrefixAvailability.PLAYLIST -> return if (verifyAvailability) PlaybackCandidateProbe(invalid = true) else null
+            PrefixAvailability.RESPONDED -> Unit
+        }
+        val spec = prefix.spec ?: return PlaybackCandidateProbe()
         // 无完整时长证据时，MP3 前缀码率可能只代表首帧。
         val measured = if (spec.mimeType == "audio/mpeg" && prefix.durationMs == null) spec.copy(bitrate = -1) else spec
         return PlaybackCandidateProbe(measured, prefix.durationMs)

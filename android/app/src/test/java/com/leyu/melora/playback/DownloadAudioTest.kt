@@ -4,7 +4,12 @@ import com.leyu.melora.playback.local.LocalTagReader
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import java.net.InetSocketAddress
+import java.net.UnknownHostException
+import java.util.concurrent.ExecutionException
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.InputStream
@@ -73,6 +78,61 @@ class DownloadAudioTest {
         assertEquals(1_000L, probe.durationMs)
         assertArrayEquals(payload, probe.prefix + input.readBytes())
         assertTrue(probe.prefix.size <= AUDIO_PREFIX_PROBE_BYTES)
+    }
+
+    @Test fun playbackRejectsWrappedDnsFailuresWhileDownloadKeepsItsOwnRetryPolicy() = runBlocking {
+        val calls = AudioCacheStore.mediaHttpClient.newBuilder().addInterceptor {
+            throw IOException(ExecutionException(UnknownHostException("chapter.invalid")))
+        }.build()
+        val url = "https://chapter.invalid/audio"
+        assertEquals(PrefixAvailability.INVALID, probeHttpAudioPrefix(url, 2_000, calls = calls).availability)
+        assertEquals(PrefixAvailability.INCONCLUSIVE,
+            probeHttpAudioPrefix(url, 2_000, verifyAvailability = false, calls = calls).availability)
+    }
+
+    @Test fun rangeRefusalFallsBackToPlainGetWithinTheSameProbe() = runBlocking {
+        val requests = mutableListOf<Boolean>()
+        val flac = flacHeader(16)
+        val calls = AudioCacheStore.mediaHttpClient.newBuilder().addInterceptor { chain ->
+            val request = chain.request()
+            val ranged = request.header("Range") != null
+            requests += ranged
+            val code = request.url.encodedPath.substringAfterLast('/').toInt()
+            val status = if (ranged || code == 410) code else 200
+            val bytes = if (ranged || status != 200) byteArrayOf() else flac
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(status).message("fixture").body(bytes.toResponseBody()).build()
+        }.build()
+        for (rangeStatus in listOf(401, 403, 404, 410, 416, 200)) {
+            requests.clear()
+            val probe = probeHttpAudioPrefix("https://chapter.invalid/$rangeStatus", 2_000, calls = calls)
+            assertEquals(listOf(true, false), requests)
+            if (rangeStatus == 410) assertEquals(PrefixAvailability.INVALID, probe.availability)
+            else assertEquals("flac", probe.spec?.verifiedQuality)
+        }
+        requests.clear()
+        val download = probeHttpAudioPrefix("https://chapter.invalid/404", 2_000, verifyAvailability = false, calls = calls)
+        assertEquals(listOf(true), requests)
+        assertEquals(PrefixAvailability.INCONCLUSIVE, download.availability)
+    }
+
+    @Test fun playbackProbeRejectsPlaylistThatProgressiveAudioCannotRead() = runBlocking {
+        val playlist = "#EXTM3U\n#EXTINF:5,\nsegment.aac\n".toByteArray()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { exchange ->
+            exchange.use {
+                exchange.sendResponseHeaders(200, playlist.size.toLong())
+                exchange.responseBody.write(playlist)
+            }
+        }
+        server.start()
+        try {
+            val url = "http://127.0.0.1:${server.address.port}/"
+            assertTrue(AudioCacheStore.probePlaybackCandidate(url)?.invalid == true)
+            assertNull(AudioCacheStore.probePlaybackCandidate(url, verifyAvailability = false))
+        } finally {
+            server.stop(0)
+        }
     }
 
     @Test fun rangeProbeUsesPayloadForQualityAndDurationEvenWhenUrlPromisesHiRes() = runBlocking {

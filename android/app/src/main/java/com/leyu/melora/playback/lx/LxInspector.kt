@@ -1,6 +1,7 @@
 package com.leyu.melora.playback.lx
 
 import android.content.Context
+import com.leyu.melora.playback.PrefixAvailability
 import com.leyu.melora.playback.probeHttpAudioPrefix
 import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.playback.NetworkState
@@ -136,7 +137,7 @@ internal object LxInspector {
         val probe = probeHttpAudioPrefix(url, MEDIA_TIMEOUT_MS)
         val status = when {
             probe.spec != null -> LinkStatus.VALID
-            probe.invalid -> LinkStatus.INVALID
+            probe.availability == PrefixAvailability.INVALID -> LinkStatus.INVALID
             else -> LinkStatus.INCONCLUSIVE
         }
         return LinkProbe(status, probe.message, probe.spec)

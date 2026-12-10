@@ -8,6 +8,10 @@ Used only in the instrumentation APK for actual format/deduplication/publication
 fixture-320.mp3: 1 second of generated stereo silence, MP3 CBR 320kbps.
 Generated locally with ffmpeg lavfi anullsrc and libmp3lame; no third-party audio.
 
+fixture-256.mp3: 13.008 seconds of a generated 660Hz sine wave, MP3 CBR 256kbps.
+This duration keeps the measured bitrate at 256kbps after Media3 accounts for encoder padding.
+ffmpeg -f lavfi -i "sine=frequency=660:sample_rate=48000:duration=13.008" -map_metadata -1 -c:a libmp3lame -b:a 256k -metadata title='Synthetic MP3 256k recovery fixture' -metadata artist='Melora instrumented tests' fixture-256.mp3
+
 AudioSchedulingInstrumentedTest 合成调度夹具（2026-10-12）
 ========================================================
 仅使用本地 ffmpeg 的数学信号发生器，无真实歌曲、第三方录音、网络或用户库。

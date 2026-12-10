@@ -11,6 +11,7 @@ import com.leyu.melora.playback.sdk.LxScriptPool.CandidateVerdict
 import com.leyu.melora.playback.sdk.LxScriptPool.ScriptScope
 import com.leyu.melora.playback.sha256Hex
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -19,9 +20,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.supervisorScope
@@ -50,6 +53,8 @@ object SourceResolver {
     private const val LOCAL_SOURCE = "local"
     private const val LOCAL_MATCH_SOURCE = "kw"
 
+    enum class MediaEvidence { UNCHECKED, RESPONDED, AUDIO, QUALITY }
+
     data class Resolved(
         val url: String,
         val quality: String,
@@ -62,6 +67,7 @@ object SourceResolver {
         // 脚本母带档与解码器测得的音频规格分别保存。
         val sourceQuality: String? = null,
         internal val playbackConfirmation: LxScriptPool.PlaybackConfirmation? = null,
+        internal val evidence: MediaEvidence = MediaEvidence.UNCHECKED,
     ) {
         internal val effectiveQuality: String get() = SourceResolver.effectiveQuality(quality, sourceQuality)
     }
@@ -108,6 +114,7 @@ object SourceResolver {
     private const val DOWNLOAD_TIER_BUDGET_MS = 20_000L
     private const val SOURCE_REQUEST_TIMEOUT_MS = 4_500L
     private const val BACKUP_START_DELAY_MS = 600L
+    private const val CHAPTER_UPGRADE_WAIT_MS = 1_200L
     private const val ALTERNATIVE_START_DELAY_MS = 1_200L
     private const val PLAYBACK_MATCH_TIMEOUT_MS = 3_000L
     private const val DEGRADED_URL_TTL_MS = 45_000L
@@ -196,7 +203,8 @@ object SourceResolver {
             val now = System.currentTimeMillis()
             urlCache.entries.removeAll { it.value.expireAt <= now }
             val expireAt = now + ttlMs
-            val keys = if (measured.fromPrimary && sameTier)
+            // 下载在实际传输前可以返回未验证地址；只有当前地址已验证才能供首播复用。
+            val keys = if (measured.fromPrimary && sameTier && (key.playback || measured.evidence == MediaEvidence.QUALITY))
                 listOf(key, key.copy(playback = !key.playback)) else listOf(key)
             for (target in keys) {
                 urlCache[target] = CachedUrl(measured, expireAt)
@@ -221,10 +229,12 @@ object SourceResolver {
             // 完整缓存/本地文件在播放器与下载器的上游已处理；这里只允许启用源解析新的网络资源。
             check(LxScriptPool.hasEnabledScripts(context)) { NO_SOURCE_MESSAGE }
             val generation = inFlight.currentGeneration()
-            val key = ResolveKey(song.uid, normalizedQuality(preferredQuality), allowSwitch, purpose == Purpose.PLAYBACK, song.isBookChapter)
+            val targetQuality = if (purpose == Purpose.REBUFFER) preferredQuality.trim().lowercase(Locale.ROOT)
+                else normalizedQuality(preferredQuality)
+            val key = ResolveKey(song.uid, targetQuality, allowSwitch, purpose == Purpose.PLAYBACK, song.isBookChapter)
             // 慢源只在本次恢复中排除，不污染下载、缓存或全局失败名单。
             val rejected = rejectedResources() + excludedResources
-            val cached = if (isRefresh) null else peek(key)?.takeIf {
+            val cached = if (isRefresh || purpose == Purpose.REBUFFER) null else peek(key)?.takeIf {
                 it.resourceId !in rejected &&
                     (purpose == Purpose.PLAYBACK || sameQualityTier(key.preferredQuality, it.effectiveQuality))
             }
@@ -267,30 +277,40 @@ object SourceResolver {
             } else emptyMap()
             val otherPlatforms = matches.keys.toList()
             val alternativeSlots = Semaphore(2)
-            val lowerResults = ConcurrentHashMap<String, Resolved>()
             val competingSources = async(start = CoroutineStart.LAZY) {
                 LxScriptPool.hasMultipleScripts(context, key.allowSwitch) ||
                     (otherPlatforms.isNotEmpty() && LxScriptPool.audioSearchPlatforms(context, otherPlatforms).isNotEmpty())
             }
+            val rankChapterCandidates = song.isBookChapter && key.allowSwitch && purpose == Purpose.PLAYBACK &&
+                competingSources.await()
+            val playableChapter = if (rankChapterCandidates && key.preferredQuality == "320k") CompletableDeferred<Unit>() else null
             val probes = ConcurrentHashMap<String, Deferred<PlaybackCandidateProbe?>>()
+            val candidates = ConcurrentLinkedQueue<Resolved>()
+            val priority = compareBy<Resolved> { if (rankChapterCandidates) it.evidence else MediaEvidence.UNCHECKED }
+                .thenBy { qualityRank(it.effectiveQuality) }
+                .thenBy { if (rankChapterCandidates) it.quality.removeSuffix("k").toIntOrNull() ?: 0 else 0 }
+                .thenBy { it.fromPrimary }
             fun usable(result: Resolved) = result.resourceId !in excludedResources && !isRejected(result.resourceId)
-            fun candidate(quality: String) = lowerResults.values.filter {
-                usable(it) && meetsTier(quality, it, purpose)
-            }.maxWithOrNull(compareBy<Resolved> { qualityRank(it.effectiveQuality) }.thenBy { it.fromPrimary })
+            fun candidate(quality: String, minimum: MediaEvidence) = candidates.asSequence()
+                .filter { it.evidence >= minimum && usable(it) && meetsTier(quality, it, purpose) }
+                .maxWithOrNull(priority)
+            val tierEvidence = if (rankChapterCandidates || purpose == Purpose.REBUFFER) MediaEvidence.QUALITY else MediaEvidence.UNCHECKED
 
             suspend fun accept(result: Resolved, quality: String, scope: ScriptScope): CandidateVerdict<Resolved> {
                 if (!usable(result)) return CandidateVerdict.Skipped
-                val probe = if (competingSources.await()) probes.computeIfAbsent(result.url) {
-                    async(start = CoroutineStart.LAZY) { AudioCacheStore.probePlaybackCandidate(it) }
+                val probe = if (purpose == Purpose.REBUFFER || competingSources.await()) probes.computeIfAbsent(result.url) {
+                    async(start = CoroutineStart.LAZY) {
+                        // 下载器在真实传输时处理失效链接并限制重试次数。
+                        AudioCacheStore.probePlaybackCandidate(it, verifyAvailability = purpose != Purpose.DOWNLOAD)
+                    }
                 }.await() else null
                 val checked = result.checkedCandidate(song, scope == ScriptScope.ENABLED, probe)
                 if (checked !is CandidateVerdict.Accepted) return checked
                 val actual = checked.value
-                if (meetsTier(quality, actual, purpose)) return checked
-                if (qualityRank(actual.effectiveQuality) >= 0) {
-                    lowerResults.compute(actual.effectiveQuality) { _, previous ->
-                        previous?.takeIf { usable(it) && (it.fromPrimary || !actual.fromPrimary) } ?: actual
-                    }
+                if (actual.evidence >= tierEvidence && meetsTier(quality, actual, purpose)) return checked
+                if (purpose != Purpose.REBUFFER && qualityRank(actual.effectiveQuality) >= 0) {
+                    candidates.add(actual)
+                    if (actual.evidence >= MediaEvidence.AUDIO) playableChapter?.complete(Unit)
                 }
                 return if (checked.verified) CandidateVerdict.Healthy else CandidateVerdict.Skipped
             }
@@ -322,7 +342,7 @@ object SourceResolver {
             suspend fun chain(): Resolved = resolveTiers(key.preferredQuality, purpose,
                 playbackDeadlineNanos = startedAt + PLAYBACK_TOTAL_BUDGET_MS * 1_000_000L,
             ) { quality, deadlineNanos ->
-                candidate(quality)?.let { return@resolveTiers it }
+                candidate(quality, tierEvidence)?.let { return@resolveTiers it }
                 if (matches.isEmpty()) return@resolveTiers samePlatform(quality, deadlineNanos)
                 val firstPlaybackTier = purpose == Purpose.PLAYBACK && quality == key.preferredQuality
                 val tierStart = System.nanoTime()
@@ -355,8 +375,23 @@ object SourceResolver {
             }
             try {
                 if (purpose == Purpose.PLAYBACK) {
-                    withTimeoutOrNull(PLAYBACK_TOTAL_BUDGET_MS) { attempt { chain() } }
-                        ?: candidate("128k") ?: error("各档播放音质均不可用，请检查网络或音源")
+                    withTimeoutOrNull(PLAYBACK_TOTAL_BUDGET_MS) {
+                        if (playableChapter == null) return@withTimeoutOrNull attempt { chain() }
+                        val search = async { attempt { chain() } }
+                        try {
+                            select {
+                                search.onAwait { it }
+                                // 已验证候选能播后，给更高码率一次短暂机会，再复用已拿到的章节。
+                                playableChapter.onAwait {
+                                    withTimeoutOrNull(CHAPTER_UPGRADE_WAIT_MS) { search.await() }
+                                        ?: candidate("128k", MediaEvidence.AUDIO)
+                                        ?: search.await()
+                                }
+                            }
+                        } finally { search.cancel() }
+                    }
+                        ?: candidate("128k", MediaEvidence.UNCHECKED)
+                        ?: error("各档播放音质均不可用，请检查网络或音源")
                 } else chain()
             } finally {
                 probes.values.forEach { it.cancel() }
@@ -378,7 +413,7 @@ object SourceResolver {
         playbackDeadlineNanos: Long = System.nanoTime() + PLAYBACK_TOTAL_BUDGET_MS * 1_000_000L,
         resolve: suspend (quality: String, tierDeadlineNanos: Long) -> Resolved?,
     ): Resolved {
-        val qualities = if (purpose == Purpose.REBUFFER) listOf(normalizedQuality(preferredQuality))
+        val qualities = if (purpose == Purpose.REBUFFER) listOf(preferredQuality.trim().lowercase(Locale.ROOT))
             else qualityAttempts(preferredQuality)
         for ((index, quality) in qualities.withIndex()) {
             val budget = if (purpose == Purpose.PLAYBACK) {
@@ -443,14 +478,22 @@ object SourceResolver {
     internal fun Resolved.checkedCandidate(
         requested: OnlineSong, primary: Boolean, probe: PlaybackCandidateProbe?,
     ): CandidateVerdict<Resolved> {
-        if (probe?.nonAudio == true) return CandidateVerdict.Invalid
+        if (probe?.invalid == true) return CandidateVerdict.Invalid
         if (isPreviewDuration(requested.intervalSeconds, probe?.durationMs ?: 0L)) {
             return CandidateVerdict.Skipped
         }
-        val measured = observedQuality(resourceId) ?: probe?.spec?.verifiedStreamQuality(effectiveQuality)
-        val verified = probe?.spec != null
+        val observed = observedQuality(resourceId)
+        val spec = probe?.spec
+        val measured = observed ?: spec?.verifiedStreamQuality(effectiveQuality)
+        val evidence = when {
+            probe == null -> MediaEvidence.UNCHECKED
+            spec == null -> MediaEvidence.RESPONDED
+            observed != null || spec.verifiedQuality != null -> MediaEvidence.QUALITY
+            else -> MediaEvidence.AUDIO
+        }
+        val verified = spec != null
         val actual = copy(quality = measured ?: quality, switched = song.uid != requested.uid, fromPrimary = primary,
-            playbackConfirmation = if (verified) null else playbackConfirmation)
+            playbackConfirmation = if (verified) null else playbackConfirmation, evidence = evidence)
         return CandidateVerdict.Accepted(actual, verified)
     }
 
@@ -522,14 +565,17 @@ object SourceResolver {
     internal fun selectQuality(preferred: String, scriptQualitys: List<String>, allowMasterAlias: Boolean = true): String? {
         val normalized = normalizedQuality(preferred)
         val supported = scriptQualitys.map { it.trim().lowercase(Locale.ROOT) }
-        if (normalized == MASTER_QUALITY) return normalized.takeIf(supported::contains)
+        // 恢复保留实际码率。支持原始档位的脚本直接请求它，其余按标准档请求后再核验实测值。
+        val exact = preferred.trim().lowercase(Locale.ROOT)
+        if (exact in supported) return exact
+        if (normalized == MASTER_QUALITY) return null
         if (supported.isEmpty()) return normalized
         if (normalized in supported) return normalized
         return equivalentQualities(normalized).firstOrNull { it in supported && (allowMasterAlias || it != MASTER_QUALITY) }
     }
 
     internal fun sameQualityTier(requested: String, actual: String): Boolean =
-        actual.trim().lowercase(Locale.ROOT) in equivalentQualities(normalizedQuality(requested))
+        actual.trim().lowercase(Locale.ROOT) in equivalentQualities(requested.trim().lowercase(Locale.ROOT))
 
     internal fun qualitySatisfies(requested: String, actual: String): Boolean {
         val normalized = normalizedQuality(requested)

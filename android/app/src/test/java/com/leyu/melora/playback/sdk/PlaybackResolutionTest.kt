@@ -33,10 +33,13 @@ class PlaybackResolutionTest {
             LxScriptPool.ScriptResult("flac24bit", "fast", "https://example.test/fast"))!!
         val lowSpec = AudioSpecification("audio/mpeg", 44100, 128000)
         fun check(probe: PlaybackCandidateProbe?) = low.checkedCandidate(original, true, probe)
-        assertEquals(CandidateVerdict.Invalid, check(PlaybackCandidateProbe(nonAudio = true)))
+        assertEquals(CandidateVerdict.Invalid, check(PlaybackCandidateProbe(invalid = true)))
         assertEquals(CandidateVerdict.Skipped, check(PlaybackCandidateProbe(lowSpec, 30_000L)))
         assertEquals(CandidateVerdict.Accepted(low.copy(fromPrimary = true)), check(null))
-        assertEquals(CandidateVerdict.Accepted(low.copy(quality = "128k", fromPrimary = true), verified = true),
+        val formatOnly = check(PlaybackCandidateProbe(AudioSpecification("audio/mpeg", 44100, 0))) as CandidateVerdict.Accepted<SourceResolver.Resolved>
+        assertEquals(SourceResolver.MediaEvidence.AUDIO, formatOnly.value.evidence)
+        assertEquals("mp3", formatOnly.value.quality)
+        assertEquals(CandidateVerdict.Accepted(low.copy(quality = "128k", fromPrimary = true, evidence = SourceResolver.MediaEvidence.QUALITY), verified = true),
             check(PlaybackCandidateProbe(lowSpec, 180_000L)))
     }
 

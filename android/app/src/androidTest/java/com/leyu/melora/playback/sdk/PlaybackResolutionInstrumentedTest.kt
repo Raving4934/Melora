@@ -161,7 +161,7 @@ class PlaybackResolutionInstrumentedTest {
         recordPlaybackHealthFailure(1)
         recordPlaybackHealthFailure(2)
         val chapter = chapterSong("verified-unprobed")
-        withHealthPlaybackSettings(allowSwitch = false) {
+        withPlaybackSettings(allowSwitch = false) {
             playAndObserveOutput(chapter) { resolution ->
                 assertFalse(resolution.fromCompleteCache)
                 assertTrue(resolution.resourceId.orEmpty().startsWith("lx:feedback-primary.js:"))
@@ -200,7 +200,7 @@ class PlaybackResolutionInstrumentedTest {
         repeat(3) { recordPlaybackHealthFailure(it + 1) }
         assertTrue(prefersHealthBackup())
         val chapter = chapterSong("verified-slow-probe-recovery")
-        withHealthPlaybackSettings(allowSwitch = true) {
+        withPlaybackSettings(allowSwitch = true) {
             playAndObserveOutput(chapter) { resolution ->
                 assertFalse(resolution.fromCompleteCache)
                 assertTrue(resolution.resourceId.orEmpty().startsWith("lx:feedback-primary.js:"))
@@ -218,7 +218,7 @@ class PlaybackResolutionInstrumentedTest {
         val chapter = chapterSong("verified-duplicate-occurrence")
         // 两个媒体项实际加载不同的音频地址，避免完整磁盘缓存短路第二次解析。
         val factory = MeloraDataSourceFactory(context, DefaultHttpDataSource.Factory())
-        withHealthPlaybackSettings(allowSwitch = false) {
+        withPlaybackSettings(allowSwitch = false) {
             withPreparedHealthPlayer(chapter, factory) { first ->
                 val originalResource = checkNotNull(TrackRegistry.resolved(chapter.uid)?.resourceId)
                 assertEquals("${media.url}/verified-duplicate-occurrence-1.flac",
@@ -298,25 +298,29 @@ class PlaybackResolutionInstrumentedTest {
             media.requests.clear()
             val page = if (reported == "320k") "page" else "opaque-page"
             store.import("page.js", source(page, reportedQuality = reported))
-            store.import("music.js", source("music", responseDelay = 800))
+            store.import("music.js", source("verified-music", responseDelay = 800))
             store.setEnabled("page.js", true)
             val song = chapterSong("page-before-media-$reported")
             val result = SourceResolver.resolve(context, song, "320k", allowSwitch = true)
-            assertEquals("${media.url}/music-320k.flac", result.url)
+            assertEquals("${media.url}/verified-music-320k.flac", result.url)
             assertEquals(result, SourceResolver.peek(song, "320k", allowSwitch = true))
             assertEquals(1, media.requests.count { it == "GET /$page-320k.flac" })
-            assertEquals(1, media.requests.count { it == "GET /music-320k.flac" })
+            assertEquals(1, media.requests.count { it == "GET /verified-music-320k.flac" })
         }
     }
 
     @Test fun failedOrUnsupportedMediaProbeLeavesPlaybackToThePlayer() = runBlocking<Unit> {
-        for (name in listOf("head-page", "get-only", "range-unavailable")) {
+        for (name in listOf("head-page", "get-only", "range-unavailable", "range-forbidden")) {
             store.import("music.js", source(name))
             store.import("slow.js", source("slow", responseDelay = 1500))
             store.setEnabled("music.js", true)
-            val result = SourceResolver.resolve(context, chapterSong(name), "320k", allowSwitch = true)
-            assertEquals("${media.url}/$name-320k.flac", result.url)
-            assertEquals(1, media.requests.count { it == "GET /$name-320k.flac" })
+            val quality = if (name == "range-unavailable") "128k" else "320k"
+            val result = SourceResolver.resolve(context, chapterSong(name), quality, allowSwitch = true)
+            val path = "/$name-$quality.flac"
+            assertEquals("${media.url}$path", result.url)
+            assertEquals(if (name.startsWith("range-")) 2 else 1, media.requests.count { it == "GET $path" })
+            if (name == "range-forbidden") assertEquals("flac24bit", result.effectiveQuality)
+            if (name == "range-unavailable") assertEquals("128k", result.effectiveQuality)
         }
         assertTrue(media.requests.none { it.startsWith("HEAD ") })
     }
@@ -368,8 +372,8 @@ class PlaybackResolutionInstrumentedTest {
 
     @Test fun playbackWaitsForTheRequestedTierWhenThePrimaryReportsADowngrade() = runBlocking<Unit> {
         val chapter = chapterSong("playback-highest-tier")
-        store.import("primary.js", prioritySource("primary", "320k"))
-        store.import("backup.js", prioritySource("backup", "flac24bit", responseDelay = 1200))
+        store.import("primary.js", prioritySource("mp3-320-primary", "320k"))
+        store.import("backup.js", prioritySource("verified-backup", "flac24bit", responseDelay = 1200))
         store.setEnabled("primary.js", true)
 
         val result = SourceResolver.resolve(context, chapter, "flac24bit", allowSwitch = true)
@@ -386,7 +390,7 @@ class PlaybackResolutionInstrumentedTest {
             lx.on('request', ({info: {musicInfo: m}}) => {
                 if (m.songName || m.name || m.singer || m.albumName) return '${media.url}/song.mp3';
                 if (m.isBookChapter && m.rid === m.songmid && m.albumId === '9678192') {
-                    return '${media.url}/' + m.rid + '.mp3';
+                    return '${media.url}/chapter-' + m.rid + '.mp3';
                 }
                 return null;
             });
@@ -398,11 +402,229 @@ class PlaybackResolutionInstrumentedTest {
             val music = OnlineSong(JSONObject(chapter.raw.toString()).put("isBookChapter", false))
             assertEquals("${media.url}/song.mp3", SourceResolver.resolve(context, music, "128k", allowSwitch = true).url)
             val result = SourceResolver.resolve(context, chapter, "128k", allowSwitch = true)
-            assertEquals("${media.url}/$id.mp3", result.url)
+            assertEquals("${media.url}/chapter-$id.mp3", result.url)
             assertTrue(result.resourceId.startsWith("lx:lookup.js:"))
             assertEquals(title, result.song.name)
             assertEquals("刺儿&八音六合", chapter.singer)
         }
+    }
+
+    @Test fun unusableChapterBackupUrlsDoNotInterruptAPlayablePrimary() = runBlocking<Unit> {
+        store.import("primary.js", """
+            lx.send('inited', {sources: {kw: {actions: ['musicUrl'], qualitys: ['128k']}}});
+            lx.on('request', ({info: {musicInfo}}) => {
+                const id = musicInfo.songmid;
+                if (id === 'backup-only') return null;
+                return new Promise(resolve => setTimeout(() => {
+                    resolve('${media.url}/chapter-primary-' + id + '.mp3');
+                }, 2000));
+            });
+        """.trimIndent())
+        store.setEnabled("primary.js", true)
+        store.import("backup.js", """
+            lx.send('inited', {sources: {kw: {actions: ['musicUrl'], qualitys: ['128k']}}});
+            let attempt = 0;
+            lx.on('request', ({info: {musicInfo}}) => {
+                const id = musicInfo.songmid;
+                if (!musicInfo.isBookChapter || musicInfo.name) return null;
+                const path = id === 'backup-only' ? 'chapter-backup-' + id : id + '-backup';
+                return '${media.url}/' + path + '.mp3?attempt=' + (++attempt);
+            });
+        """.trimIndent())
+        LxScriptPool.reload(context)
+
+        val chapter = chapterSong("missing-chapter")
+        val primaryPath = "/chapter-primary-missing-chapter.mp3"
+        for (allowSwitch in listOf(false, true)) {
+            media.requests.clear()
+            media.prefixRequests.clear()
+            withPlaybackSettings(allowSwitch, quality = "128k") {
+                playAndObserveOutput(chapter) { resolution ->
+                    assertFalse(resolution.fromCompleteCache)
+                    assertEquals(SourceResolver.scriptResourceId("primary.js", "${media.url}$primaryPath"),
+                        resolution.resourceId)
+                }
+            }
+            val expectedProbes = if (allowSwitch) listOf("/missing-chapter-backup.mp3?attempt=1", primaryPath)
+                else emptyList()
+            assertEquals(expectedProbes, media.prefixRequests.toList())
+            val probeCount = if (allowSwitch) 1 else 0
+            assertTrue("真实播放应打开主源 MP3", media.requests.count { it == "GET $primaryPath" } > probeCount)
+            AudioCacheStore.clearAll(context)
+        }
+
+        for ((index, id) in listOf("expired-chapter", "empty-chapter").withIndex()) {
+            media.prefixRequests.clear()
+            val result = SourceResolver.resolve(context, chapterSong(id), "128k", allowSwitch = true)
+            assertEquals("${media.url}/chapter-primary-$id.mp3", result.url)
+            assertEquals(listOf("/$id-backup.mp3?attempt=${index + 2}", "/chapter-primary-$id.mp3"),
+                media.prefixRequests.toList())
+        }
+
+        val backupOnly = chapterSong("backup-only")
+        withPlaybackSettings(allowSwitch = true, quality = "128k") {
+            playAndObserveOutput(backupOnly) { resolution ->
+                val url = "${media.url}/chapter-backup-backup-only.mp3?attempt=4"
+                assertEquals(SourceResolver.scriptResourceId("backup.js", url), resolution.resourceId)
+            }
+        }
+    }
+
+    @Test fun playableChapterDowngradeWinsOverUnconfirmedBackupWithoutWaitingForStalledSource() = runBlocking<Unit> {
+        store.import("primary.js", source("lower-chapter", reportedQuality = "128k"))
+        store.setEnabled("primary.js", true)
+        installSlowChapterBackup()
+        store.import("stalled.js", source("verified-late-chapter", responseDelay = 4_000))
+        LxScriptPool.reload(context)
+
+        val result = withTimeout(3_000L) {
+            SourceResolver.resolve(context, chapterSong("verified-downgrade"), "320k", allowSwitch = true)
+        }
+        assertEquals("${media.url}/lower-chapter-320k.flac", result.url)
+        assertEquals("128k", result.effectiveQuality)
+        assertTrue("备用源应实际触发超时探测", "/chapter-slow-probe-backup.mp3" in media.prefixRequests)
+        assertTrue("确认主源可播后不必等慢源返回", media.requests.none { it.startsWith("GET /verified-late-chapter-") })
+    }
+
+    @Test fun chapterKeepsSearchingWhenItsVerifiedDowngradeIsRejectedDuringTheUpgradeWindow() = runBlocking<Unit> {
+        store.import("primary.js", source("lower-expiring-chapter", reportedQuality = "128k"))
+        store.setEnabled("primary.js", true)
+        store.import("backup.js", source("verified-late-chapter", responseDelay = 1_800))
+        LxScriptPool.reload(context)
+
+        val pending = async {
+            SourceResolver.resolve(context, chapterSong("expiring-downgrade"), "320k", allowSwitch = true)
+        }
+        val primaryPath = "/lower-expiring-chapter-320k.flac"
+        withTimeout(2_500L) {
+            while (primaryPath !in media.prefixRequests) delay(20L)
+        }
+        // 等回环服务将前缀交给探测器，再让全局拒绝发生在提升音质的等待窗内。
+        delay(250L)
+        SourceResolver.rejectResource(SourceResolver.scriptResourceId("primary.js", "${media.url}$primaryPath"))
+
+        val result = withTimeout(4_000L) { pending.await() }
+        assertEquals("${media.url}/verified-late-chapter-320k.flac", result.url)
+        assertEquals("flac24bit", result.effectiveQuality)
+    }
+
+    @Test fun timedOutChapterBackupStillPlaysWhenPrimaryHasNoResource() = runBlocking<Unit> {
+        store.import("primary.js", prioritySource("unavailable", "320k", unavailable = true))
+        store.setEnabled("primary.js", true)
+        installSlowChapterBackup()
+        LxScriptPool.reload(context)
+
+        withPlaybackSettings(allowSwitch = true, quality = "320k") {
+            playAndObserveOutput(chapterSong("unconfirmed-backup-only")) { resolution ->
+                val path = "/chapter-slow-probe-backup.mp3"
+                assertEquals(SourceResolver.scriptResourceId("backup.js", "${media.url}$path"), resolution.resourceId)
+                assertEquals(listOf(path), media.prefixRequests.toList())
+                assertTrue("备用地址探测超时后仍可实际打开", media.requests.count { it == "GET $path" } > 1)
+            }
+        }
+    }
+
+    @Test fun unknownChapterPayloadCannotDisplaceVerifiedLowerBitrate() = runBlocking<Unit> {
+        store.import("direct.js", source("lower-verified", reportedQuality = "128k"))
+        store.setEnabled("direct.js", true)
+        store.import("opaque.js", source("opaque-unknown", reportedQuality = "320k"))
+        LxScriptPool.reload(context)
+
+        val result = SourceResolver.resolve(context, chapterSong("unknown-body"), "320k", allowSwitch = true)
+        assertEquals("${media.url}/lower-verified-320k.flac", result.url)
+        assertEquals("128k", result.effectiveQuality)
+        assertEquals(listOf("/lower-verified-320k.flac", "/opaque-unknown-320k.flac"),
+            media.prefixRequests.sorted())
+    }
+
+    @Test fun verifiedChapterBackupReplacesAnUnverifiedPrimaryAtTheSameLowerBitrate() = runBlocking<Unit> {
+        store.import("primary.js", source("opaque-unknown", reportedQuality = "128k"))
+        store.setEnabled("primary.js", true)
+        store.import("verified.js", source("lower-verified", responseDelay = 250, reportedQuality = "128k"))
+        LxScriptPool.reload(context)
+
+        val result = SourceResolver.resolve(context, chapterSong("same-lower-tier"), "320k", allowSwitch = true)
+        assertEquals("${media.url}/lower-verified-320k.flac", result.url)
+        assertEquals("128k", result.effectiveQuality)
+        assertEquals(listOf("/lower-verified-320k.flac", "/opaque-unknown-320k.flac"),
+            media.prefixRequests.sorted())
+    }
+
+    @Test fun temporaryFailureFromAnEnabledSourceDoesNotBeatPlayableChapter() = runBlocking<Unit> {
+        store.import("error.js", source("temporary-error-enabled", reportedQuality = "320k"))
+        store.setEnabled("error.js", true)
+        store.import("direct.js", source("lower-verified", responseDelay = 300, reportedQuality = "128k"))
+        store.setEnabled("direct.js", true)
+        LxScriptPool.reload(context)
+
+        val result = SourceResolver.resolve(context, chapterSong("enabled-error"), "320k", allowSwitch = true)
+        assertEquals("${media.url}/lower-verified-320k.flac", result.url)
+        assertEquals("128k", result.effectiveQuality)
+        assertEquals(listOf("/lower-verified-320k.flac", "/temporary-error-enabled-320k.flac"),
+            media.prefixRequests.sorted())
+    }
+
+    @Test fun rebufferRequiresAVerifiedResourceAtTheCurrentQuality() = runBlocking<Unit> {
+        store.import("primary.js", source("verified-primary"))
+        store.setEnabled("primary.js", true)
+        store.import("error.js", source("temporary-error-recovery"))
+        store.import("opaque.js", source("opaque-unknown"))
+        store.import("verified.js", source("verified-full", responseDelay = 350))
+        LxScriptPool.reload(context)
+        val chapter = chapterSong("buffering")
+        val first = SourceResolver.resolve(context, chapter, "flac24bit", allowSwitch = true)
+
+        val recovered = SourceResolver.resolve(context, chapter, "flac24bit", allowSwitch = true,
+            purpose = SourceResolver.Purpose.REBUFFER, excludedResources = setOf(first.resourceId))
+        assertEquals("${media.url}/verified-full-flac24bit.flac", recovered.url)
+        assertEquals("flac24bit", recovered.effectiveQuality)
+        assertTrue(listOf("/temporary-error-recovery-flac24bit.flac", "/opaque-unknown-flac24bit.flac")
+            .all { it in media.prefixRequests })
+        assertEquals(first, SourceResolver.peek(chapter, "flac24bit", allowSwitch = true))
+    }
+
+    @Test fun rebufferUsesMeasured256kWhenTheScriptDeclaresOrReturnsIt() = runBlocking<Unit> {
+        store.import("primary.js", prioritySource("unavailable", "320k", unavailable = true))
+        store.setEnabled("primary.js", true)
+        store.import("mismatch.js", source("mp3-320-mismatch", reportedQuality = "320k"))
+        store.import("mapped.js", source("mp3-256-mapped", responseDelay = 350, reportedQuality = "320k"))
+        LxScriptPool.reload(context)
+        val chapter = chapterSong("recover-256k")
+
+        val mapped = SourceResolver.resolve(context, chapter, "256k", allowSwitch = true,
+            purpose = SourceResolver.Purpose.REBUFFER)
+        assertEquals("${media.url}/mp3-256-mapped-320k.flac", mapped.url)
+        assertEquals("256k", mapped.effectiveQuality)
+        assertTrue("/mp3-320-mismatch-320k.flac" in media.prefixRequests)
+
+        store.remove("mapped.js")
+        store.import("explicit.js", """
+            lx.send('inited', {sources: {kw: {actions: ['musicUrl'], qualitys: ['256k']}}});
+            lx.on('request', ({info}) => '${media.url}/mp3-256-explicit-' + info.type + '.mp3');
+        """.trimIndent())
+        LxScriptPool.reload(context)
+        val explicit = SourceResolver.resolve(context, chapter, "256k", allowSwitch = true,
+            purpose = SourceResolver.Purpose.REBUFFER)
+        assertEquals("${media.url}/mp3-256-explicit-256k.mp3", explicit.url)
+        assertEquals("256k", explicit.effectiveQuality)
+    }
+
+    @Test fun unverifiedDownloadLinkCannotBypassThePlaybackAvailabilityCheck() = runBlocking<Unit> {
+        store.import("primary.js", source("missing-chapter"))
+        store.setEnabled("primary.js", true)
+        store.import("backup.js", source("verified-backup"))
+        LxScriptPool.reload(context)
+        val chapter = chapterSong("expired-download")
+
+        val download = SourceResolver.resolve(context, chapter, "flac24bit", allowSwitch = true,
+            purpose = SourceResolver.Purpose.DOWNLOAD)
+        assertEquals("${media.url}/missing-chapter-flac24bit.flac", download.url)
+        assertNull("未验证的下载解析不能给播放写入缓存",
+            SourceResolver.peek(chapter, "flac24bit", allowSwitch = true))
+
+        val playback = SourceResolver.resolve(context, chapter, "flac24bit", allowSwitch = true)
+        assertEquals("${media.url}/verified-backup-flac24bit.flac", playback.url)
+        assertEquals(2, media.prefixRequests.count { it == "/missing-chapter-flac24bit.flac" })
     }
 
     @Test fun neteasePlaylistUrlOnlyDowngradeAndPreviewCannotBeatFullLengthHiRes() = runBlocking<Unit> {
@@ -425,7 +647,7 @@ class PlaybackResolutionInstrumentedTest {
     @Test fun playbackFallsBackWhenPrimaryHasNoCandidateWithinHedgeWindow() = runBlocking<Unit> {
         val chapter = chapterSong("playback-primary-slow")
         store.import("primary.js", prioritySource("primary", "320k", responseDelay = 3000, unavailable = true))
-        store.import("backup.js", prioritySource("backup", "flac24bit"))
+        store.import("backup.js", prioritySource("verified-backup", "flac24bit"))
         store.setEnabled("primary.js", true)
         val started = android.os.SystemClock.elapsedRealtime()
 
@@ -442,8 +664,8 @@ class PlaybackResolutionInstrumentedTest {
 
     @Test fun latePrimaryDowngradeCannotCancelAnInFlightHigherTierBackup() = runBlocking<Unit> {
         val chapter = chapterSong("playback-primary-late-candidate")
-        store.import("primary.js", prioritySource("primary", "320k", responseDelay = 1200))
-        store.import("backup.js", prioritySource("backup", "flac24bit", responseDelay = 1000))
+        store.import("primary.js", prioritySource("mp3-320-primary", "320k", responseDelay = 1200))
+        store.import("backup.js", prioritySource("verified-backup", "flac24bit", responseDelay = 1000))
         store.setEnabled("primary.js", true)
         val started = android.os.SystemClock.elapsedRealtime()
 
@@ -474,8 +696,8 @@ class PlaybackResolutionInstrumentedTest {
 
     @Test fun rejectedSharedScriptUrlIsSkippedForAnotherUidWhileBackupRemainsUsable() = runBlocking<Unit> {
         val suffix = System.nanoTime().toString()
-        val primary = store.import("shared-primary-$suffix", source("shared-$suffix"))
-        val backup = store.import("shared-backup-$suffix", source("good-$suffix"))
+        val primary = store.import("shared-primary-$suffix", source("verified-shared-$suffix"))
+        val backup = store.import("shared-backup-$suffix", source("verified-good-$suffix"))
         store.setEnabled(primary.id, true)
         LxScriptPool.reload(context)
         val firstSong = OnlineSong(JSONObject(song.raw.toString())
@@ -487,14 +709,14 @@ class PlaybackResolutionInstrumentedTest {
             assertTrue(failed.resourceId.startsWith("lx:${primary.id}:"))
             assertEquals("同一脚本对不同 UID 返回相同 URL，应具有相同物理资源身份",
                 SourceResolver.scriptResourceId(primary.id, failed.url), failed.resourceId)
-            assertTrue(failed.url.startsWith("${media.url}/shared-$suffix-"))
+            assertTrue(failed.url.startsWith("${media.url}/verified-shared-$suffix-"))
 
             SourceResolver.rejectResource(failed.resourceId)
             assertTrue(SourceResolver.isRejected(failed.resourceId))
             val recovered = SourceResolver.resolve(context, nextSong, "320k", allowSwitch = true)
             assertTrue("另一 UID 不得再次解析命中已拒绝 URL", recovered.resourceId.startsWith("lx:${backup.id}:"))
             assertNotEquals(failed.resourceId, recovered.resourceId)
-            assertTrue("未被拒绝的备用 URL 仍可解析", recovered.url.startsWith("${media.url}/good-$suffix-"))
+            assertTrue("未被拒绝的备用 URL 仍可解析", recovered.url.startsWith("${media.url}/verified-good-$suffix-"))
             assertFalse(SourceResolver.isRejected(recovered.resourceId))
         } finally {
             store.remove(primary.id)
@@ -505,10 +727,10 @@ class PlaybackResolutionInstrumentedTest {
     }
 
     @Test fun slowSourceCandidateDoesNotPoisonActiveUrlCacheOrRejectCurrentResource() = runBlocking<Unit> {
-        // 标记章节避免测试任何跨平台公网搜索；脚本只返回合成URL。
+        // 标记章节避免测试任何跨平台公网搜索；脚本返回回环服务上的合成音频。
         val chapter = OnlineSong(JSONObject(song.raw.toString()).put("isBookChapter", true))
-        store.import("primary.js", source("primary"))
-        store.import("backup.js", source("backup"))
+        store.import("primary.js", source("verified-primary"))
+        store.import("backup.js", source("verified-backup"))
         store.setEnabled("primary.js", true)
         val first = SourceResolver.resolve(context, chapter, "flac24bit", allowSwitch = true)
         val generation = SourceResolver.cacheGeneration
@@ -525,8 +747,8 @@ class PlaybackResolutionInstrumentedTest {
 
     @Test fun failedSlowSourceRecoveryDoesNotDowngradeOrDisableOriginal() = runBlocking<Unit> {
         val chapter = OnlineSong(JSONObject(song.raw.toString()).put("isBookChapter", true))
-        store.import("primary.js", source("primary"))
-        store.import("backup.js", source("backup", reportedQuality = "flac"))
+        store.import("primary.js", source("verified-primary"))
+        store.import("backup.js", source("lower-backup", reportedQuality = "flac"))
         store.setEnabled("primary.js", true)
         val first = SourceResolver.resolve(context, chapter, "flac24bit", allowSwitch = true)
         val result = runCatching {
@@ -768,6 +990,13 @@ class PlaybackResolutionInstrumentedTest {
             scope = LxScriptPool.ScriptScope.DISABLED).map { it.first.id })
     }
 
+    private fun installSlowChapterBackup() {
+        store.import("backup.js", """
+            lx.send('inited', {sources: {kw: {actions: ['musicUrl'], qualitys: ['320k']}}});
+            lx.on('request', () => '${media.url}/chapter-slow-probe-backup.mp3');
+        """.trimIndent())
+    }
+
     private suspend fun recordPlaybackHealthFailure(index: Int) {
         val result = runCatching {
             SourceResolver.resolve(context, chapterSong("feedback-failure-$index"), "flac24bit", allowSwitch = false)
@@ -778,13 +1007,17 @@ class PlaybackResolutionInstrumentedTest {
     private suspend fun prefersHealthBackup(): Boolean =
         LxScriptPool.shouldPreferBackup(context, "kw") { "flac24bit" in it.qualitys }
 
-    private suspend fun withHealthPlaybackSettings(allowSwitch: Boolean, test: suspend () -> Unit) {
+    private suspend fun withPlaybackSettings(
+        allowSwitch: Boolean,
+        quality: String = "flac24bit",
+        test: suspend () -> Unit,
+    ) {
         val settings = mapOf(
             MeloraSettings.playQualityWifi to MeloraSettings.playQualityWifi.value,
             MeloraSettings.playQualityMobile to MeloraSettings.playQualityMobile.value,
         )
         val originalSwitch = MeloraSettings.autoSwitchSource.value
-        settings.keys.forEach { it.value = "flac24bit" }
+        settings.keys.forEach { it.value = quality }
         MeloraSettings.autoSwitchSource.value = allowSwitch
         try {
             test()
