@@ -27,7 +27,6 @@ import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Remove
 import kotlinx.coroutines.delay
-import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.heightIn
@@ -131,6 +130,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -249,6 +249,8 @@ import com.leyu.melora.playback.AudioEffects
 import com.leyu.melora.playback.bookAlbumRef
 import com.leyu.melora.playback.MAX_PLAYBACK_SPEED
 import com.leyu.melora.playback.MIN_PLAYBACK_SPEED
+import com.leyu.melora.playback.PLAYBACK_SPEED_STEP
+import com.leyu.melora.playback.normalizePlaybackSpeed
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlayerUiState
@@ -272,6 +274,7 @@ import com.leyu.melora.ui.common.sourceAliasDisplay
 import com.leyu.melora.ui.common.toUiTracks
 import com.leyu.melora.ui.common.runCatchingCancellable
 import com.leyu.melora.ui.common.PlaylistDetailContent
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
@@ -1014,12 +1017,13 @@ internal fun FullPlayerPageContent(
     // 1. 定时与倍速设置底部抽屉
     if (showTimerSettings) {
         TimerSettingsBottomSheet(
-            currentSpeed = state.speed,
-            onSpeedChange = { update ->
-                // 播放器同步发布倍速，连续点击直接读取最新档位。
-                val speed = PlaybackController.state.value.speed
-                val updated = update(speed)
-                updated != speed && PlaybackController.setSpeed(updated)
+            speedRow = {
+                key(track?.audioUid, state.ready) {
+                    PlaybackSpeedRow(state.speed) { update ->
+                        val latest = PlaybackController.state.value
+                        latest.current?.audioUid == track?.audioUid && PlaybackController.setSpeed(update(latest.speed))
+                    }
+                }
             },
             onDismiss = { showTimerSettings = false },
         )
@@ -2475,8 +2479,7 @@ private fun LyricsToolButton(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TimerSettingsBottomSheet(
-    currentSpeed: Float,
-    onSpeedChange: ((Float) -> Float) -> Boolean,
+    speedRow: @Composable () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberMeloraBottomSheetState(skipPartiallyExpanded = true)
@@ -2556,7 +2559,7 @@ private fun TimerSettingsBottomSheet(
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp),
                 ) {
-                    PlaybackSpeedRow(currentSpeed, onSpeedChange)
+                    speedRow()
 
                     Spacer(Modifier.height(16.dp))
 
@@ -2662,10 +2665,11 @@ internal fun PlaybackSpeedRow(
 ) {
     val palette = currentMeloraSheetPalette()
     val haptics = LocalHapticFeedback.current
-    val speedText = remember(currentSpeed) { "%.2f".format(Locale.ROOT, currentSpeed).trimEnd('0').trimEnd('.') + "×" }
-    fun step(delta: Float) {
-        val dispatched = onSpeedChange { latest -> (latest + delta).coerceIn(MIN_PLAYBACK_SPEED, MAX_PLAYBACK_SPEED) }
-        if (dispatched) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    val speedText = currentSpeed.toString().removeSuffix(".0") + "×"
+    fun step(delta: Float): Boolean {
+        val changed = onSpeedChange { normalizePlaybackSpeed(it + delta) }
+        if (changed) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        return changed
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(
@@ -2675,7 +2679,7 @@ internal fun PlaybackSpeedRow(
             fontWeight = FontWeight.Medium,
             color = palette.textMain,
         )
-        SpeedStepButton(Icons.Rounded.Remove, "降低 0.25 倍速", currentSpeed > MIN_PLAYBACK_SPEED) { step(-0.25f) }
+        SpeedStepButton(Icons.Rounded.Remove, "降低 $PLAYBACK_SPEED_STEP 倍速", currentSpeed > MIN_PLAYBACK_SPEED) { step(-PLAYBACK_SPEED_STEP) }
         Box(
             modifier = Modifier.width(54.dp).heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(12.dp))
@@ -2685,14 +2689,38 @@ internal fun PlaybackSpeedRow(
             Text(speedText, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = palette.textMain,
                 style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"), maxLines = 1)
         }
-        SpeedStepButton(Icons.Rounded.Add, "提高 0.25 倍速", currentSpeed < MAX_PLAYBACK_SPEED) { step(0.25f) }
+        SpeedStepButton(Icons.Rounded.Add, "提高 $PLAYBACK_SPEED_STEP 倍速", currentSpeed < MAX_PLAYBACK_SPEED) { step(PLAYBACK_SPEED_STEP) }
     }
 }
 
 @Composable
-private fun SpeedStepButton(icon: ImageVector, label: String, enabled: Boolean, onClick: () -> Unit) {
+private fun SpeedStepButton(icon: ImageVector, label: String, enabled: Boolean, onStep: () -> Boolean) {
     val palette = currentMeloraSheetPalette()
-    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(48.dp)) {
+    val interactions = remember { MutableInteractionSource() }
+    val step by rememberUpdatedState(onStep)
+    var repeated by remember(enabled) { mutableStateOf(false) }
+    // 复用按钮的按压和取消信号，滚动抽屉时停止连调，长按抬手不多走一档。
+    LaunchedEffect(enabled) {
+        if (!enabled) return@LaunchedEffect
+        interactions.interactions.collectLatest { event ->
+            when (event) {
+                is PressInteraction.Press -> {
+                    repeated = false
+                    delay(400)
+                    repeated = true
+                    while (step()) delay(150)
+                }
+                is PressInteraction.Cancel -> repeated = false
+            }
+        }
+    }
+    IconButton(
+        onClick = {
+            if (!repeated) { val _ = step() }
+            repeated = false
+        },
+        enabled = enabled, interactionSource = interactions, modifier = Modifier.size(48.dp),
+    ) {
         Box(
             modifier = Modifier.size(30.dp)
                 .background(palette.textMain.copy(alpha = if (enabled) 0.075f else 0.035f), CircleShape)

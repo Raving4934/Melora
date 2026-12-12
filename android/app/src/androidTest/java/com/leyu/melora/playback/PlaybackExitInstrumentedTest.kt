@@ -203,8 +203,8 @@ class PlaybackExitInstrumentedTest {
     }
 
     @Test fun musicAndBookKeepTheirOwnSpeedsAcrossChapterAdvanceAndServiceRecreation() {
-        val musicSpeed = 0.75f
-        val bookSpeed = 1.75f
+        val musicSpeed = 0.8f
+        val bookSpeed = 1.8f
         val settings = context.getSharedPreferences(MeloraSettings.PREFS, Context.MODE_PRIVATE)
         val musicKey = MeloraSettings.KEY_MUSIC_PLAYBACK_SPEED
         val bookKey = MeloraSettings.KEY_BOOK_PLAYBACK_SPEED
@@ -246,13 +246,27 @@ class PlaybackExitInstrumentedTest {
                 player.prepare()
             }
             await { atSpeed(musicUid, 1f) && controller().playbackState == Player.STATE_READY }
-            main { PlaybackController.setSpeed(musicSpeed) }
+            main { controller().play() }
+            await { controller().isPlaying }
+            main {
+                assertTrue(PlaybackController.setSpeed(1.1f))
+                assertTrue(PlaybackController.setSpeed(1f))
+                assertTrue(PlaybackController.setSpeed(0.9f))
+                assertTrue(PlaybackController.setSpeed(0.75f))
+                PlaybackController.publish()
+                assertEquals(musicSpeed, PlaybackController.state.value.speed, 0f)
+                assertTrue("连点中不应逐档切换播放器", atSpeed(musicUid, 1f))
+            }
             await { atSpeed(musicUid, musicSpeed) && MeloraSettings.musicPlaybackSpeed.value == musicSpeed }
 
-            main { controller().seekTo(1, 0L) }
+            main {
+                assertTrue(PlaybackController.setSpeed(1.4f))
+                controller().seekTo(1, 0L)
+                controller().pause()
+            }
             await { atSpeed(first, 1f) && controller().playbackState == Player.STATE_READY }
             // 覆盖系统 MediaController 调速，确认持久化来自真实播放器回调。
-            main { controller().setPlaybackSpeed(bookSpeed) }
+            main { controller().setPlaybackSpeed(1.75f) }
             await { atSpeed(first, bookSpeed) && MeloraSettings.bookPlaybackSpeed.value == bookSpeed }
             assertEquals(musicSpeed, settings.getFloat(musicKey, -1f), 0f)
             assertEquals(bookSpeed, settings.getFloat(bookKey, -1f), 0f)

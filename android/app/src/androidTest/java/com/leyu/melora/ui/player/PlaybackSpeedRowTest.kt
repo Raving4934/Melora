@@ -49,10 +49,10 @@ class PlaybackSpeedRowTest {
                 }
             }
         }
-        val decrease = compose.onNodeWithContentDescription("降低 0.25 倍速")
-        val increase = compose.onNodeWithContentDescription("提高 0.25 倍速")
+        val decrease = compose.onNodeWithContentDescription("降低 0.1 倍速")
+        val increase = compose.onNodeWithContentDescription("提高 0.1 倍速")
 
-        decrease.performTouchInput { repeat(3) { click(center) } }
+        decrease.performTouchInput { repeat(6) { click(center) } }
         compose.onNodeWithText("0.5×").assertIsDisplayed()
         decrease.assertIsNotEnabled()
         compose.onNodeWithText("0.5×").performTouchInput { click(center) }
@@ -61,26 +61,65 @@ class PlaybackSpeedRowTest {
 
         compose.mainClock.autoAdvance = false
         try {
-            increase.performTouchInput { repeat(9) { click(center) } }
+            increase.performTouchInput { repeat(11) { click(center) } }
         } finally {
             compose.mainClock.autoAdvance = true
         }
-        compose.onNodeWithText("3×").assertIsDisplayed()
+        compose.onNodeWithText("2×").assertIsDisplayed()
         increase.assertIsNotEnabled()
         increase.performTouchInput { click(center) }
-        compose.onNodeWithText("3×").performTouchInput { click(center) }
+        compose.onNodeWithText("2×").performTouchInput { click(center) }
         compose.onNodeWithText("1×").assertIsDisplayed()
         compose.runOnIdle {
             assertEquals(
-                listOf(0.75f, 0.5f, 1f, 1.25f, 1.5f, 1.75f, 2f, 2.25f, 2.5f, 2.75f, 3f, 1f),
+                (9 downTo 5).map { it / 10f } + (10..20).map { it / 10f } + 1f,
                 changed,
             )
         }
     }
 
     @Test
+    fun holdRepeatsUntilReleaseOrCancelWithoutAnExtraStep() {
+        val speed = mutableFloatStateOf(1f)
+        compose.setContent {
+            WithMeloraSheetTheme(darkTheme = false) {
+                PlaybackSpeedRow(speed.floatValue) { update ->
+                    val next = update(speed.floatValue)
+                    (next != speed.floatValue).also { speed.floatValue = next }
+                }
+            }
+        }
+        val increase = compose.onNodeWithContentDescription("提高 0.1 倍速")
+        val decrease = compose.onNodeWithContentDescription("降低 0.1 倍速")
+        compose.mainClock.autoAdvance = false
+        try {
+            increase.performTouchInput { down(center) }
+            compose.mainClock.advanceTimeBy(320)
+            compose.runOnIdle { assertEquals(1f, speed.floatValue, 0f) }
+            compose.mainClock.advanceTimeBy(480)
+            compose.runOnIdle { assertEquals(1.3f, speed.floatValue, 0f) }
+            increase.performTouchInput { up() }
+            compose.mainClock.advanceTimeBy(500)
+            compose.runOnIdle { assertEquals(1.3f, speed.floatValue, 0f) }
+            decrease.performTouchInput { down(center) }
+            compose.mainClock.advanceTimeBy(640)
+            decrease.performTouchInput { cancel() }
+            compose.mainClock.advanceTimeBy(500)
+            compose.runOnIdle { assertEquals(1.1f, speed.floatValue, 0f) }
+            increase.performTouchInput { down(center) }
+            compose.mainClock.advanceTimeBy(2300)
+            increase.performTouchInput { up() }
+            compose.mainClock.advanceTimeByFrame()
+            increase.assertIsNotEnabled()
+            compose.runOnIdle { assertEquals(2f, speed.floatValue, 0f) }
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
     fun onlyDispatchedSpeedStepsRequestHapticFeedback() {
-        val speed = mutableFloatStateOf(0.75f)
+        val speed = mutableFloatStateOf(0.6f)
         var canDispatch = false
         val haptics = mutableListOf<HapticFeedbackType>()
         val feedback = object : HapticFeedback {
@@ -100,12 +139,12 @@ class PlaybackSpeedRowTest {
                 }
             }
         }
-        val decrease = compose.onNodeWithContentDescription("降低 0.25 倍速")
-        val increase = compose.onNodeWithContentDescription("提高 0.25 倍速")
+        val decrease = compose.onNodeWithContentDescription("降低 0.1 倍速")
+        val increase = compose.onNodeWithContentDescription("提高 0.1 倍速")
         val tick = HapticFeedbackType.TextHandleMove
 
         decrease.performTouchInput { click(center) }
-        compose.onNodeWithText("0.75×").assertIsDisplayed()
+        compose.onNodeWithText("0.6×").assertIsDisplayed()
         compose.runOnIdle {
             assertTrue("控制器拒绝请求时不应震动", haptics.isEmpty())
             canDispatch = true
@@ -115,10 +154,10 @@ class PlaybackSpeedRowTest {
         decrease.assertIsNotEnabled().performTouchInput { click(center) }
         compose.runOnIdle {
             assertEquals(listOf(tick), haptics)
-            speed.floatValue = 2.75f
+            speed.floatValue = 1.9f
         }
 
-        compose.onNodeWithText("2.75×").assertIsDisplayed()
+        compose.onNodeWithText("1.9×").assertIsDisplayed()
         // 同一帧投入两次点击。第二次触发时已到上限，即使按钮还未来得及显示禁用，也只震一次。
         compose.mainClock.autoAdvance = false
         try {
@@ -129,7 +168,7 @@ class PlaybackSpeedRowTest {
         increase.assertIsNotEnabled().performTouchInput { click(center) }
         compose.runOnIdle { assertEquals(listOf(tick, tick), haptics) }
 
-        compose.onNodeWithText("3×").performTouchInput { click(center) }
+        compose.onNodeWithText("2×").performTouchInput { click(center) }
         compose.onNodeWithText("1×").assertIsDisplayed()
         compose.runOnIdle { assertEquals(listOf(tick, tick), haptics) }
     }
@@ -145,8 +184,8 @@ class PlaybackSpeedRowTest {
                     Box(Modifier.width(232.dp)) { PlaybackSpeedRow(speed.floatValue) { false } }
                 }
             }
-            val decrease = compose.onNodeWithContentDescription("降低 0.25 倍速")
-            val increase = compose.onNodeWithContentDescription("提高 0.25 倍速")
+            val decrease = compose.onNodeWithContentDescription("降低 0.1 倍速")
+            val increase = compose.onNodeWithContentDescription("提高 0.1 倍速")
             for ((darkMode, eInk) in listOf(false to false, true to false, false to true)) {
                 compose.runOnIdle {
                     dark.value = darkMode
@@ -160,10 +199,10 @@ class PlaybackSpeedRowTest {
                     assertTrue(bounds.right - bounds.left >= 47.5.dp)
                     assertTrue(bounds.bottom - bounds.top >= 47.5.dp)
                 }
-                compose.runOnIdle { speed.floatValue = 1.75f }
-                compose.onNodeWithText("1.75×").assertIsDisplayed()
+                compose.runOnIdle { speed.floatValue = 1.7f }
+                compose.onNodeWithText("1.7×").assertIsDisplayed()
                 assertEquals(left, decrease.getUnclippedBoundsInRoot())
-                assertEquals(middle, compose.onNodeWithText("1.75×").getUnclippedBoundsInRoot())
+                assertEquals(middle, compose.onNodeWithText("1.7×").getUnclippedBoundsInRoot())
                 assertEquals(right, increase.getUnclippedBoundsInRoot())
             }
         } finally {

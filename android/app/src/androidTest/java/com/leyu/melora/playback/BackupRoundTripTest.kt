@@ -283,27 +283,53 @@ class BackupRoundTripTest {
         assertEquals(1f, MeloraSettings.bookPlaybackSpeed.value, 0f)
 
         MeloraSettings.updatePlaybackSpeed(isBook = false, speed = 1.2f)
-        MeloraSettings.updatePlaybackSpeed(isBook = true, speed = 2.25f)
+        MeloraSettings.updatePlaybackSpeed(isBook = true, speed = 1.7f)
         val backup = BackupManager.snapshot(context)
 
         MeloraSettings.updatePlaybackSpeed(isBook = false, speed = 2f)
-        MeloraSettings.updatePlaybackSpeed(isBook = true, speed = 0.75f)
+        MeloraSettings.updatePlaybackSpeed(isBook = true, speed = 0.8f)
         BackupManager.restore(context, """{"settings":{"showExitButton":false}}""".encodeUtf8())
         assertEquals(2f, MeloraSettings.musicPlaybackSpeed.value, 0f)
-        assertEquals(0.75f, MeloraSettings.bookPlaybackSpeed.value, 0f)
+        assertEquals(0.8f, MeloraSettings.bookPlaybackSpeed.value, 0f)
 
         BackupManager.restore(context, backup.bytes)
         MeloraSettings.musicPlaybackSpeed.value = 1f
         MeloraSettings.bookPlaybackSpeed.value = 1f
         MeloraSettings.reloadAfterRestore()
         assertEquals(1.2f, MeloraSettings.musicPlaybackSpeed.value, 0f)
-        assertEquals(2.25f, MeloraSettings.bookPlaybackSpeed.value, 0f)
+        assertEquals(1.7f, MeloraSettings.bookPlaybackSpeed.value, 0f)
+    }
+
+    @Test
+    fun legacyPlaybackSpeedPreferencesAreNormalizedOnLoad() {
+        val prefs = context.getSharedPreferences(MeloraSettings.PREFS, Context.MODE_PRIVATE)
+        assertTrue(prefs.edit()
+            .putFloat(MeloraSettings.KEY_MUSIC_PLAYBACK_SPEED, 0.75f)
+            .putFloat(MeloraSettings.KEY_BOOK_PLAYBACK_SPEED, 2.75f)
+            .commit())
+
+        MeloraSettings.reloadAfterRestore()
+
+        assertEquals(0.8f, MeloraSettings.musicPlaybackSpeed.value, 0f)
+        assertEquals(2f, MeloraSettings.bookPlaybackSpeed.value, 0f)
+    }
+
+    @Test
+    fun legacyBackupPlaybackSpeedsAreNormalizedAndPersisted() = runBlocking<Unit> {
+        val previousBackup = """{"settings":{"musicPlaybackSpeed":1.25,"bookPlaybackSpeed":"3.0"}}""".encodeUtf8()
+        BackupManager.restore(context, previousBackup)
+
+        val prefs = context.getSharedPreferences(MeloraSettings.PREFS, Context.MODE_PRIVATE)
+        assertEquals(1.3f, MeloraSettings.musicPlaybackSpeed.value, 0f)
+        assertEquals(2f, MeloraSettings.bookPlaybackSpeed.value, 0f)
+        assertEquals(1.3f, prefs.getFloat(MeloraSettings.KEY_MUSIC_PLAYBACK_SPEED, -1f), 0f)
+        assertEquals(2f, prefs.getFloat(MeloraSettings.KEY_BOOK_PLAYBACK_SPEED, -1f), 0f)
     }
 
     @Test
     fun nonFinitePlaybackSpeedRejectsTheWholeBackupWithoutOverwritingSettings() = runBlocking<Unit> {
-        MeloraSettings.updatePlaybackSpeed(isBook = false, speed = 1.25f)
-        MeloraSettings.updatePlaybackSpeed(isBook = true, speed = 2.25f)
+        MeloraSettings.updatePlaybackSpeed(isBook = false, speed = 1.3f)
+        MeloraSettings.updatePlaybackSpeed(isBook = true, speed = 1.8f)
         val originalShowExit = MeloraSettings.showExitButton.value
         val prefs = context.getSharedPreferences(MeloraSettings.PREFS, Context.MODE_PRIVATE)
         val original = prefs.all
@@ -320,8 +346,8 @@ class BackupRoundTripTest {
             assertTrue("非有限倍速应报错：$field=$value", result.exceptionOrNull()?.message.orEmpty().contains("播放倍速"))
             assertEquals(original, prefs.all)
             assertEquals(originalShowExit, MeloraSettings.showExitButton.value)
-            assertEquals(1.25f, MeloraSettings.musicPlaybackSpeed.value, 0f)
-            assertEquals(2.25f, MeloraSettings.bookPlaybackSpeed.value, 0f)
+            assertEquals(1.3f, MeloraSettings.musicPlaybackSpeed.value, 0f)
+            assertEquals(1.8f, MeloraSettings.bookPlaybackSpeed.value, 0f)
         }
     }
 
@@ -329,7 +355,7 @@ class BackupRoundTripTest {
     fun finiteBackupPlaybackSpeedsClampBeforeConvertingToFloat() = runBlocking<Unit> {
         BackupManager.restore(context, """{"settings":{"musicPlaybackSpeed":-1e100,"bookPlaybackSpeed":"1e100"}}""".encodeUtf8())
         assertEquals(0.5f, MeloraSettings.musicPlaybackSpeed.value, 0f)
-        assertEquals(3f, MeloraSettings.bookPlaybackSpeed.value, 0f)
+        assertEquals(2f, MeloraSettings.bookPlaybackSpeed.value, 0f)
     }
 
     @Test
@@ -924,13 +950,14 @@ class BackupRoundTripTest {
             try {
                 assertTrue(committing.await(5, TimeUnit.SECONDS))
                 val change = async(Dispatchers.Main) {
-                    val fast = PlaybackParameters(1.25f, 1f)
+                    val fast = PlaybackParameters(1.3f, 1f)
                     player.playbackParameters = PlaybackParameters(1.25f, 0.8f)
                     assertEquals(fast, player.playbackParameters)
                     player.playbackParameters = PlaybackParameters(1.5f, 1f)
                     player.seekTo(1, 0L)
                     assertEquals(PlaybackParameters.DEFAULT, player.playbackParameters)
-                    player.playbackParameters = PlaybackParameters(2f, 1f)
+                    player.playbackParameters = PlaybackParameters(2.75f, 1f)
+                    assertEquals(PlaybackParameters(2f, 1f), player.playbackParameters)
                     player.seekTo(0, 0L)
                     assertEquals(PlaybackParameters(1.5f, 1f), player.playbackParameters)
                     player.playbackParameters = fast
@@ -944,10 +971,10 @@ class BackupRoundTripTest {
             assertTrue(sync.await())
             UserLibrary.enqueueWrite { }.await()
             val prefs = context.getSharedPreferences(MeloraSettings.PREFS, Context.MODE_PRIVATE)
-            assertEquals(1.25f, prefs.getFloat(MeloraSettings.KEY_MUSIC_PLAYBACK_SPEED, 0f), 0f)
+            assertEquals(1.3f, prefs.getFloat(MeloraSettings.KEY_MUSIC_PLAYBACK_SPEED, 0f), 0f)
             assertEquals(2f, prefs.getFloat(MeloraSettings.KEY_BOOK_PLAYBACK_SPEED, 0f), 0f)
             withContext(Dispatchers.Main) {
-                assertEquals(PlaybackParameters(1.25f, 1f), player.playbackParameters)
+                assertEquals(PlaybackParameters(1.3f, 1f), player.playbackParameters)
             }
         } finally {
             release.countDown()

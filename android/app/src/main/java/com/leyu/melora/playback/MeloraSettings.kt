@@ -210,8 +210,14 @@ object MeloraSettings {
             string(KEY_PLAYER_COVER_STYLE, null),
         )
         musicPlayMode.value = PlayMode.restore(string(KEY_MUSIC_PLAY_MODE, null))
-        musicPlaybackSpeed.value = normalizePlaybackSpeed(float(KEY_MUSIC_PLAYBACK_SPEED, 1f))
-        bookPlaybackSpeed.value = normalizePlaybackSpeed(float(KEY_BOOK_PLAYBACK_SPEED, 1f))
+        fun speed(key: String): Float {
+            val stored = float(key, 1f)
+            val normalized = normalizePlaybackSpeed(stored)
+            if (migrate && stored != normalized) prefs.edit { putFloat(key, normalized) }
+            return normalized
+        }
+        musicPlaybackSpeed.value = speed(KEY_MUSIC_PLAYBACK_SPEED)
+        bookPlaybackSpeed.value = speed(KEY_BOOK_PLAYBACK_SPEED)
         playerLyrics.value = runCatching {
             LyricsUiConfig.fromJson(org.json.JSONObject(string(KEY_PLAYER_LYRICS, null) ?: "{}"))
         }.getOrDefault(LyricsUiConfig())

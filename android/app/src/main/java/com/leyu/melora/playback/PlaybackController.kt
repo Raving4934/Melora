@@ -85,6 +85,7 @@ object PlaybackController {
     private var confirmedAudio: Pair<String, String>? = null
     private var registryListenersAttached = false
     private var positionJob: Job? = null
+    private var speedJob: Job? = null
     private var localQueueCheck: Job? = null
     private var localQueueObserver: ContentObserver? = null
     private var editingQueue = false
@@ -282,6 +283,7 @@ object PlaybackController {
                     // MediaController 会把当前项的展示字段替换也报告为切歌。
                     if (!positionDiscontinuity && previous?.isSameItem(current) == true &&
                         previous.item.mediaMetadata != current?.item?.mediaMetadata) return
+                    speedJob?.cancel()
                     interruptRecovery()
                     AudioCacheStore.cancelPrefetch()
                     if (urlPrefetchUid != mediaItem?.mediaId) urlPrefetchJob?.cancel()
@@ -302,6 +304,7 @@ object PlaybackController {
 
                 override fun onEvents(eventsPlayer: Player, events: Player.Events) {
                     if (controller !== player || !player.isConnected) return
+                    if (events.contains(Player.EVENT_PLAYBACK_PARAMETERS_CHANGED)) speedJob?.cancel()
                     bookQueue?.check()
                     if (recoveryJob != null && (!player.playWhenReady || player.playbackState != Player.STATE_BUFFERING)) {
                         interruptRecovery()
@@ -509,7 +512,7 @@ object PlaybackController {
                 player.playbackState == Player.STATE_BUFFERING,
             durationMs = player.duration.takeIf { it > 0 } ?: 0,
             mode = player.playMode(),
-            speed = player.playbackParameters.speed,
+            speed = if (speedJob?.isActive == true) previous.speed else player.playbackParameters.speed,
             quality = resolution?.quality,
             resolvedPlatform = resolution?.platform,
             resolvedBy = resolution?.resourceId,
@@ -1582,12 +1585,25 @@ object PlaybackController {
     fun setSpeed(speed: Float): Boolean {
         val player = controller ?: return false
         if (!player.isConnected || !player.isCommandAvailable(Player.COMMAND_SET_SPEED_AND_PITCH)) return false
-        // Media3 默认通过 SonicAudioProcessor 做时间拉伸；显式锁定 pitch=1.0，
-        // 防止未来其它播放逻辑修改过音调后，倍速出现尖锐或低沉变声。
         val parameters = pitchCorrectedPlaybackParameters(speed)
-        if (parameters == player.playbackParameters) return false
-        player.setPlaybackParameters(parameters)
-        publish(refreshQueue = false, refreshOrder = false)
+        if (parameters.speed == _state.value.speed) return false
+        speedJob?.cancel()
+        // 数字跟手。播放中等连点或长按停下再切换 Sonic，调回原速时连排空也省掉。
+        _state.value = _state.value.copy(speed = parameters.speed)
+        if (parameters == player.playbackParameters) return true
+        if (!player.isPlaying) {
+            player.setPlaybackParameters(parameters)
+            return true
+        }
+        speedJob = scope.launch {
+            delay(200)
+            speedJob = null
+            if (controller !== player || !player.isConnected) return@launch
+            if (player.isCommandAvailable(Player.COMMAND_SET_SPEED_AND_PITCH)) {
+                player.setPlaybackParameters(parameters)
+            }
+            publish(refreshQueue = false, refreshOrder = false)
+        }
         return true
     }
 
@@ -1621,6 +1637,7 @@ object PlaybackController {
 
     /** 主动清空才删除持久化队列；不能与通知退出共用删除路径。 */
     fun clearQueue() {
+        speedJob?.cancel()
         cancelSleepTimer()
         localQueueCheck?.cancel()
         localQueueCheck = null
@@ -1667,6 +1684,7 @@ object PlaybackController {
     }
 
     private fun releaseController() {
+        speedJob?.cancel()
         cancelSleepTimer()
         val previousController = controller
         val previousFuture = controllerFuture

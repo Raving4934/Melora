@@ -171,7 +171,8 @@ private fun backupEnumText(value: Any?): String? =
     if (value == null || value === JSONObject.NULL) null else backupString(value)
 
 private fun backupPlaybackSpeed(value: Any): Float =
-    finiteBackupNumber("播放倍速", value).coerceIn(MIN_PLAYBACK_SPEED.toDouble(), MAX_PLAYBACK_SPEED.toDouble()).toFloat()
+    normalizePlaybackSpeed(finiteBackupNumber("播放倍速", value)
+        .coerceIn(MIN_PLAYBACK_SPEED.toDouble(), MAX_PLAYBACK_SPEED.toDouble()).toFloat())
 
 internal fun backupFolders(value: Any): List<String> {
     require(value is JSONArray && value.length() <= 256) { "本地目录列表无效或过大" }
