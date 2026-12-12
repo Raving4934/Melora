@@ -29920,11 +29920,8 @@ static char *js_default_module_normalize_name(JSContext *ctx,
         return js_strdup(ctx, name);
     }
 
-    p = strrchr(base_name, '/');
-    if (p)
-        len = p - base_name;
-    else
-        len = 0;
+    r = strrchr(base_name, '/');
+    len = r ? r - base_name : 0;
 
     cap = len + strlen(name) + 1 + 1;
     filename = js_malloc(ctx, cap);

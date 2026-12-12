@@ -73,11 +73,6 @@ static void JNICALL releaseUtf(JNIEnv *, jstring value, const char *chars) {
     ++releaseCalls;
 }
 
-static jsize JNICALL utfLength(JNIEnv *, jstring value) {
-    checkedJni();
-    return static_cast<jsize>(static_cast<JavaString *>(value)->text.size());
-}
-
 static jstring JNICALL newString(JNIEnv *, const char *value) {
     checkedJni();
     if (++newCalls == failNew) {
@@ -255,7 +250,6 @@ int main(int argc, char **argv) {
     JNINativeInterface_ table{};
     table.GetStringUTFChars = getUtf;
     table.ReleaseStringUTFChars = releaseUtf;
-    table.GetStringUTFLength = utfLength;
     table.NewStringUTF = newString;
     table.NewObjectArray = newStringArray;
     table.SetObjectArrayElement = setArrayElement;
@@ -397,6 +391,16 @@ int main(int argc, char **argv) {
         returned = Java_com_quickjs_QuickJSNativeImpl__1executeScript(
             env, nullptr, ptr, TYPE_NULL, &source, name == "scriptNoFilename" ? nullptr : &file,
             JS_EVAL_TYPE_GLOBAL);
+    } else if (name == "scriptSupplementary" || name == "scriptZero") {
+        // 模拟 Android GetStringUTFChars：𐐀 由两个代理码元编码，NUL 使用 C0 80。
+        source.text = name == "scriptSupplementary"
+            ? "const \xed\xa0\x81\xed\xb0\x80 = 42; String(\xed\xa0\x81\xed\xb0\x80);"
+            : "'\xc0\x80'.length === 1 && '\xc0\x80'.charCodeAt(0) === 0 ? '42' : 'lost';";
+        returned = Java_com_quickjs_QuickJSNativeImpl__1executeScript(
+            env, nullptr, ptr, TYPE_STRING, &source, &file, JS_EVAL_TYPE_GLOBAL);
+        require(returned != nullptr && static_cast<JavaString *>(returned)->text == "42",
+                "JavaScript source code units changed at the JNI boundary");
+        env->DeleteLocalRef(returned);
     } else if (name == "stringValue") {
         JSValue result = JobjectToJSValue(env, ctx, &value);
         require(failure ? JS_IsException(result) : JS_IsString(result), "string conversion result changed");
@@ -413,13 +417,15 @@ int main(int argc, char **argv) {
             require(std::strcmp(normalized, moduleName) == 0, "normalized name changed");
             js_free(ctx, normalized);
         }
-    } else if (name == "moduleImport" || name == "unicode") {
+    } else if (name == "moduleImport" || name == "unicode" || name == "moduleSupplementary") {
         initES6Module(rt);
         const char *script = "import { answer } from 'module.js'; globalThis.result = answer;";
         if (name == "unicode") {
             moduleName = "模块.js";
             moduleScript = "export const answer = '乐屿';";
             script = "import { answer } from '模块.js'; globalThis.result = answer;";
+        } else if (name == "moduleSupplementary") {
+            moduleScript = "const \xed\xa0\x81\xed\xb0\x80 = 42; export const answer = \xed\xa0\x81\xed\xb0\x80;";
         }
         JSValue result = JS_Eval(ctx, script, std::strlen(script), "main.js", JS_EVAL_TYPE_MODULE);
         require(!JS_IsException(result), "module import failed");

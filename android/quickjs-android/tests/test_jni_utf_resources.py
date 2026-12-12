@@ -16,8 +16,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 CASES = (
     "get", "getValue", "contains", "executeFunction", "registerJavaMethod", "set",
-    "executeScript", "scriptNoFilename", "stringValue", "loader", "normalize",
-    "moduleImport", "invalidModule", "unicode", "getKeys",
+    "executeScript", "scriptNoFilename", "scriptSupplementary", "scriptZero", "stringValue", "loader", "normalize",
+    "moduleImport", "moduleSupplementary", "invalidModule", "unicode", "getKeys",
     "exception", "stringException", "hostCallback", "hostCallbackFailure",
     "get:1", "getValue:1", "contains:1", "executeFunction:1",
     "registerJavaMethod:1", "set:1", "setString:2", "arrayString:1",

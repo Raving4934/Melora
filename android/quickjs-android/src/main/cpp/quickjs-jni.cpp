@@ -112,6 +112,24 @@ public:
         return result;
     }
 
+    JSValue eval(JSContext *ctx, const char *file_name, int flags) const {
+        if (chars_ == nullptr) return JS_EXCEPTION;
+        // JNI 的 NUL 与 UTF-16 代理对采用修改版 UTF-8。源码词法分析需要普通 UTF-8，
+        // 普通 ASCII/BMP 文本可直接使用，避免为每个音源脚本再分配一份源码。
+        if (strchr(chars_, '\xed') == nullptr && strstr(chars_, "\xc0\x80") == nullptr) {
+            return JS_Eval(ctx, chars_, strlen(chars_), file_name, flags);
+        }
+        JSValue source = string(ctx);
+        if (JS_IsException(source)) return JS_EXCEPTION;
+        size_t length = 0;
+        const char *utf8 = JS_ToCStringLen(ctx, &length, source);
+        JS_FreeValue(ctx, source);
+        if (utf8 == nullptr) return JS_EXCEPTION;
+        JSValue result = JS_Eval(ctx, utf8, length, file_name, flags);
+        JS_FreeCString(ctx, utf8);
+        return result;
+    }
+
 private:
     JNIEnv *env_;
     jstring value_;
@@ -534,8 +552,7 @@ Java_com_quickjs_QuickJSNativeImpl__1executeScript(JNIEnv *env, jclass clazz, jl
     if (source_text.get() == nullptr) return nullptr;
     ScopedUtfChars file_name_text(env, file_name);
     if (file_name != nullptr && file_name_text.get() == nullptr) return nullptr;
-    JSValue val = JS_Eval(ctx, source_text.get(), (size_t) env->GetStringUTFLength(source),
-                         file_name != nullptr ? file_name_text.get() : "", eval_flags);
+    JSValue val = source_text.eval(ctx, file_name != nullptr ? file_name_text.get() : "", eval_flags);
     return To_JObject(env, context_ptr, expected_type, val);
 }
 extern "C"
@@ -957,10 +974,7 @@ JSModuleDef *_JSModuleLoaderFunc(JSContext *ctx, const char *module_name, void *
     JSValue func_val = JS_EXCEPTION;
     {
         ScopedUtfChars script(env, result);
-        if (script.get() != nullptr) {
-            func_val = JS_Eval(ctx, script.get(), (size_t) env->GetStringUTFLength(result),
-                              module_name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
-        }
+        func_val = script.eval(ctx, module_name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
     }
     env->DeleteLocalRef(result);
     if (JS_IsException(func_val)) return nullptr;
