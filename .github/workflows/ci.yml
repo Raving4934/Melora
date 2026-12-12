@@ -83,7 +83,7 @@ jobs:
         working-directory: apps/server
       - run: go vet ./...
         working-directory: apps/server
-      - name: 执行 Go 漏洞扫描（govulncheck v1.10.0）
+      - name: 执行 Go 漏洞扫描（govulncheck）
         run: npm run vuln:server
       - name: 在隔离 PID namespace 中执行打包生命周期测试
         run: |

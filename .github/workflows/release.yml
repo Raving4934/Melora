@@ -56,7 +56,7 @@ jobs:
             exit 1
           fi
           echo "version=${version}" >> "$GITHUB_OUTPUT"
-      - name: 执行 Go 漏洞扫描（govulncheck v1.10.0）
+      - name: 执行 Go 漏洞扫描（govulncheck）
         run: npm run vuln:server
       - name: 在隔离 PID namespace 中执行发布前质量门禁
         run: |
