@@ -31,15 +31,21 @@ type lyricsCacheEntry struct {
 }
 
 type lyricsFlight struct {
-	done   chan struct{}
-	lyrics Lyrics
-	err    error
+	done        chan struct{}
+	lyrics      Lyrics
+	err         error
+	interrupted bool
+}
+
+type lyricsCacheKey struct {
+	trackID     string
+	bookAlbumID string
 }
 
 type lyricsCache struct {
 	mu      sync.Mutex
-	entries map[string]lyricsCacheEntry
-	flights map[string]*lyricsFlight
+	entries map[lyricsCacheKey]lyricsCacheEntry
+	flights map[lyricsCacheKey]*lyricsFlight
 }
 
 func cloneLyrics(value Lyrics) Lyrics {
@@ -47,54 +53,36 @@ func cloneLyrics(value Lyrics) Lyrics {
 	return value
 }
 
-func (c *lyricsCache) get(id string) (Lyrics, error, bool) {
+// 缓存命中与加入请求在同一把锁内判断，避免请求完成时再启动一次取词。
+func (c *lyricsCache) begin(key lyricsCacheKey) (lyricsCacheEntry, *lyricsFlight, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	entry, ok := c.entries[id]
-	if !ok || !time.Now().Before(entry.expires) {
-		if ok {
-			delete(c.entries, id)
+	if entry, ok := c.entries[key]; ok {
+		if time.Now().Before(entry.expires) {
+			return entry, nil, false
 		}
-		return Lyrics{}, nil, false
+		delete(c.entries, key)
 	}
-	return cloneLyrics(entry.lyrics), entry.err, true
-}
-
-// begin 保证同一歌曲同时只有一个上游兜底流程；其余请求等待 leader 的结果。
-func (c *lyricsCache) begin(id string) (*lyricsFlight, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.flights == nil {
-		c.flights = map[string]*lyricsFlight{}
+		c.flights = make(map[lyricsCacheKey]*lyricsFlight)
 	}
-	if flight := c.flights[id]; flight != nil {
-		return flight, false
+	if flight := c.flights[key]; flight != nil {
+		return lyricsCacheEntry{}, flight, false
 	}
 	flight := &lyricsFlight{done: make(chan struct{})}
-	c.flights[id] = flight
-	return flight, true
+	c.flights[key] = flight
+	return lyricsCacheEntry{}, flight, true
 }
 
-func (c *lyricsCache) wait(ctx context.Context, flight *lyricsFlight) (Lyrics, error) {
-	select {
-	case <-ctx.Done():
-		return Lyrics{}, ctx.Err()
-	case <-flight.done:
-		return cloneLyrics(flight.lyrics), flight.err
-	}
-}
-
-func (c *lyricsCache) finish(id string, flight *lyricsFlight, lyrics Lyrics, err error) {
+func (c *lyricsCache) finish(key lyricsCacheKey, flight *lyricsFlight, lyrics Lyrics, err error, interrupted, cacheable bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	flight.lyrics, flight.err = cloneLyrics(lyrics), err
-	if c.flights[id] == flight {
-		delete(c.flights, id)
-	}
-	// 客户端取消/超时不形成负缓存；其它缺失或上游故障短暂缓存，避免重复放大请求。
-	if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+	flight.lyrics, flight.err, flight.interrupted = cloneLyrics(lyrics), err, interrupted
+	delete(c.flights, key)
+	// 仅短暂缓存实际缺失或已完成的上游失败，避免重复放大请求。
+	if cacheable && !interrupted && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 		if c.entries == nil {
-			c.entries = map[string]lyricsCacheEntry{}
+			c.entries = make(map[lyricsCacheKey]lyricsCacheEntry)
 		}
 		now := time.Now()
 		for key, entry := range c.entries {
@@ -103,9 +91,10 @@ func (c *lyricsCache) finish(id string, flight *lyricsFlight, lyrics Lyrics, err
 			}
 		}
 		for len(c.entries) >= lyricsCacheMax {
-			oldestKey, oldest := "", time.Time{}
+			var oldestKey lyricsCacheKey
+			var oldest time.Time
 			for key, entry := range c.entries {
-				if oldestKey == "" || entry.expires.Before(oldest) {
+				if oldest.IsZero() || entry.expires.Before(oldest) {
 					oldestKey, oldest = key, entry.expires
 				}
 			}
@@ -115,45 +104,58 @@ func (c *lyricsCache) finish(id string, flight *lyricsFlight, lyrics Lyrics, err
 		if err != nil || len(lyrics.Lines) == 0 {
 			ttl = lyricsNegativeCacheTTL
 		}
-		c.entries[id] = lyricsCacheEntry{lyrics: cloneLyrics(lyrics), err: err, expires: now.Add(ttl)}
+		c.entries[key] = lyricsCacheEntry{lyrics: flight.lyrics, err: err, expires: now.Add(ttl)}
 	}
 	close(flight.done)
 }
 
 // LyricsWithFallback 先取本源歌词；缺失或被版权限制时到其他平台按
 // 标题/歌手/时长匹配同名曲目再取歌词。匹配低于阈值宁可放弃，不给错歌词。
-func (r *Registry) LyricsWithFallback(ctx context.Context, id string) (Lyrics, error) {
-	return r.lyricsWithFallback(ctx, id, lyricsFallbackBudget, lyricsSourceTimeout)
+func (r *Registry) LyricsWithFallback(ctx context.Context, track model.Track) (Lyrics, error) {
+	return r.lyricsWithFallback(ctx, track, lyricsFallbackBudget, lyricsSourceTimeout)
 }
 
-func (r *Registry) lyricsWithFallback(ctx context.Context, id string, budget, sourceTimeout time.Duration) (Lyrics, error) {
-	if cached, err, ok := r.lyricsCache.get(id); ok {
-		return cached, err
+func (r *Registry) lyricsWithFallback(ctx context.Context, track model.Track, budget, sourceTimeout time.Duration) (Lyrics, error) {
+	// 识别为章节后，不能复用之前按音乐匹配得到的歌词。
+	key := lyricsCacheKey{trackID: track.ID, bookAlbumID: track.BookAlbumID}
+	for ctx.Err() == nil {
+		cached, flight, leader := r.lyricsCache.begin(key)
+		if flight == nil {
+			return cloneLyrics(cached.lyrics), cached.err
+		}
+		if leader {
+			lyrics, err, cacheable := r.fetchLyricsWithFallback(ctx, track, budget, sourceTimeout)
+			interruption := ctx.Err()
+			if interruption != nil {
+				lyrics, err = Lyrics{}, interruption
+			}
+			r.lyricsCache.finish(key, flight, lyrics, err, interruption != nil, cacheable)
+			return lyrics, err
+		}
+		select {
+		case <-ctx.Done():
+		case <-flight.done:
+			if !flight.interrupted {
+				return cloneLyrics(flight.lyrics), flight.err
+			}
+		}
 	}
-	flight, leader := r.lyricsCache.begin(id)
-	if !leader {
-		return r.lyricsCache.wait(ctx, flight)
-	}
-	lyrics, err := r.fetchLyricsWithFallback(ctx, id, budget, sourceTimeout)
-	r.lyricsCache.finish(id, flight, lyrics, err)
-	return lyrics, err
+	return Lyrics{}, ctx.Err()
 }
 
-func (r *Registry) fetchLyricsWithFallback(ctx context.Context, id string, budget, sourceTimeout time.Duration) (Lyrics, error) {
+// 布尔值表示结果可进缓存。预算耗尽时仍返回本源结果，但允许新请求重新取词。
+func (r *Registry) fetchLyricsWithFallback(ctx context.Context, track model.Track, budget, sourceTimeout time.Duration) (Lyrics, error, bool) {
 	fallbackCtx, cancelFallback := context.WithTimeout(ctx, budget)
 	defer cancelFallback()
-	own, ownErr := r.Lyrics(fallbackCtx, id)
-	if ownErr == nil && len(own.Lines) > 0 {
-		return own, nil
-	}
-	track, err := r.Track(fallbackCtx, id)
-	if err != nil {
-		return own, ownErr
+	own, ownErr := r.Lyrics(fallbackCtx, track.ID)
+	if ownErr == nil && len(own.Lines) > 0 || track.BookAlbumID != "" {
+		return own, ownErr, fallbackCtx.Err() == nil
 	}
 	query := strings.TrimSpace(track.Title + " " + track.Artist)
 	if query == "" {
-		return own, ownErr
+		return own, ownErr, fallbackCtx.Err() == nil
 	}
+	cacheable := true
 	for _, source := range lyricsFallbackOrder {
 		if fallbackCtx.Err() != nil {
 			break
@@ -163,18 +165,24 @@ func (r *Registry) fetchLyricsWithFallback(ctx context.Context, id string, budge
 		}
 		sourceCtx, cancelSource := context.WithTimeout(fallbackCtx, sourceTimeout)
 		result, err := r.fallbackLyrics(sourceCtx, source, track, query)
+		if sourceCtx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			cacheable = false
+		}
 		cancelSource()
 		if err == nil && len(result.Lines) > 0 {
-			return result, nil
+			return result, nil, true
 		}
 	}
-	return own, ownErr
+	return own, ownErr, cacheable && fallbackCtx.Err() == nil
 }
 
 func (r *Registry) fallbackLyrics(ctx context.Context, source string, want model.Track, query string) (Lyrics, error) {
 	adapter := r.adapters[source]
 	found, err := adapter.Search(ctx, query, "track", 1)
-	if err != nil || len(found.Tracks) == 0 {
+	if err != nil {
+		return Lyrics{}, err
+	}
+	if len(found.Tracks) == 0 {
 		return Lyrics{}, ErrNotFound
 	}
 	var best model.Track

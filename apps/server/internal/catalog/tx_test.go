@@ -344,7 +344,7 @@ func TestTXPlaylistPagingAndCategories(t *testing.T) {
 			return nil
 		}
 	})
-	result, err := q.Playlists(context.Background(), "all", 2)
+	result, _, err := q.Playlists(context.Background(), "all", 2)
 	if err != nil || len(result) != 24 {
 		t.Fatal(result, err)
 	}
@@ -357,7 +357,7 @@ func TestTXPlaylistPagingAndCategories(t *testing.T) {
 	if result[0].ID != "tx:playlist_100" || result[0].TrackCount != 2 {
 		t.Fatal(result[0])
 	}
-	filtered, err := q.Playlists(context.Background(), "tx:category_3317", 2)
+	filtered, _, err := q.Playlists(context.Background(), "tx:category_3317", 2)
 	if err != nil || len(filtered) != 1 || filtered[0].TrackCount != 200 || filtered[0].Category != "tx:category_3317" {
 		t.Fatal(filtered, err)
 	}
@@ -371,12 +371,12 @@ func TestTXPlaylistPagingAndCategories(t *testing.T) {
 	}
 	before := len(params)
 	for _, category := range []string{"tx:chart_26", "-1", "0001", "华语", "1&token=x"} {
-		if _, err := q.Playlists(context.Background(), category, 1); !errors.Is(err, ErrInput) {
+		if _, _, err := q.Playlists(context.Background(), category, 1); !errors.Is(err, ErrInput) {
 			t.Fatal(category, err)
 		}
 	}
 	for _, page := range []int{0, 51} {
-		if _, err := q.Playlists(context.Background(), "all", page); !errors.Is(err, ErrInput) {
+		if _, _, err := q.Playlists(context.Background(), "all", page); !errors.Is(err, ErrInput) {
 			t.Fatal(err)
 		}
 	}
@@ -449,8 +449,8 @@ func TestTXBusinessErrorsMissingSchemasAndHTTPFailures(t *testing.T) {
 				func() error { _, err := q.Search(context.Background(), "test", "track", 1); return err },
 				func() error { _, err := q.Charts(context.Background()); return err },
 				func() error { _, err := q.Chart(context.Background(), "tx:chart_26"); return err },
-				func() error { _, err := q.Playlists(context.Background(), "all", 1); return err },
-				func() error { _, err := q.Playlists(context.Background(), "tx:category_3317", 1); return err },
+				func() error { _, _, err := q.Playlists(context.Background(), "all", 1); return err },
+				func() error { _, _, err := q.Playlists(context.Background(), "tx:category_3317", 1); return err },
 				func() error { _, err := q.PlaylistCategories(context.Background()); return err },
 				func() error { _, err := q.Playlist(context.Background(), "tx:playlist_26"); return err },
 				func() error { _, err := q.Track(context.Background(), "tx:"+txTestMID); return err },
@@ -669,11 +669,11 @@ func TestTXPublicProbeReplay(t *testing.T) {
 		t.Fatal(len(got), err)
 	}
 	for _, page := range []int{1, 2} {
-		if got, err := q.Playlists(context.Background(), "all", page); err != nil || len(got) != 24 {
+		if got, _, err := q.Playlists(context.Background(), "all", page); err != nil || len(got) != 24 {
 			t.Fatal(len(got), err)
 		}
 	}
-	if got, err := q.Playlists(context.Background(), "tx:category_3317", 1); err != nil || len(got) != 24 {
+	if got, _, err := q.Playlists(context.Background(), "tx:category_3317", 1); err != nil || len(got) != 24 {
 		t.Fatal(len(got), err)
 	}
 	if got, err := q.Playlist(context.Background(), "tx:playlist_9607499637"); err != nil || len(got.Tracks) != 200 {
@@ -731,17 +731,17 @@ func TestTXMismatchedDetailsAndMediaMID(t *testing.T) {
 
 func TestTXListEmptyVersusMalformed(t *testing.T) {
 	q := txTestClient(t, func(txTestRPCRequest) any { return map[string]any{"total": 0, "v_playlist": []any{}} })
-	if got, err := q.Playlists(context.Background(), "all", 2); err != nil || got == nil || len(got) != 0 {
+	if got, _, err := q.Playlists(context.Background(), "all", 2); err != nil || got == nil || len(got) != 0 {
 		t.Fatal(got, err)
 	}
 	q = txTestClient(t, func(txTestRPCRequest) any { return map[string]any{"total": 24, "v_playlist": []any{}} })
-	if _, err := q.Playlists(context.Background(), "all", 1); !errors.Is(err, ErrUnavailable) {
+	if _, _, err := q.Playlists(context.Background(), "all", 1); !errors.Is(err, ErrUnavailable) {
 		t.Fatal("contradictory total accepted", err)
 	}
 	q = txTestClient(t, func(txTestRPCRequest) any {
 		return map[string]any{"total": 1, "v_playlist": []any{map[string]any{"tid": 1}}}
 	})
-	if _, err := q.Playlists(context.Background(), "all", 1); !errors.Is(err, ErrUnavailable) {
+	if _, _, err := q.Playlists(context.Background(), "all", 1); !errors.Is(err, ErrUnavailable) {
 		t.Fatal("malformed playlist accepted", err)
 	}
 	q = txTestClient(t, func(txTestRPCRequest) any {

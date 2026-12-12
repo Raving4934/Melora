@@ -24,7 +24,7 @@ func TestSQLiteWALAndReopen(t *testing.T) {
 	if err = db.FavoriteTrack(ctx, track, true); err != nil {
 		t.Fatal(err)
 	}
-	if err = db.AddHistory(ctx, track, model.HistoryKindTrack, ""); err != nil {
+	if err = db.AddHistory(ctx, track, model.HistoryKindTrack, "", 0); err != nil {
 		t.Fatal(err)
 	}
 	settings := DefaultSettings()
@@ -69,7 +69,7 @@ func TestHistoryBoundedAndDeduplicated(t *testing.T) {
 	defer db.Close()
 	ctx := context.Background()
 	for i := 0; i < 510; i++ {
-		if err := db.AddHistory(ctx, model.Track{ID: fmt.Sprint(i)}, "", ""); err != nil {
+		if err := db.AddHistory(ctx, model.Track{ID: fmt.Sprint(i)}, "", "", 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -77,7 +77,7 @@ func TestHistoryBoundedAndDeduplicated(t *testing.T) {
 	if err != nil || len(history) != 500 {
 		t.Fatalf("history length %d, %v", len(history), err)
 	}
-	if err = db.AddHistory(ctx, model.Track{ID: "100", Title: "Again"}, "", ""); err != nil {
+	if err = db.AddHistory(ctx, model.Track{ID: "100", Title: "Again"}, "", "", 0); err != nil {
 		t.Fatal(err)
 	}
 	history, _ = db.History(ctx, "")

@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -140,6 +141,10 @@ func (m *Manager) run(ctx context.Context, e *entry, root *os.Root) (result erro
 			result = err
 		}
 	}()
+	var previousFailure string
+	var excludedSources []string
+	var rejectedMedia map[string]error
+	rangeMode := resumeRange
 	for attempt := 0; attempt < m.limits.attempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -153,53 +158,75 @@ func (m *Manager) run(ctx context.Context, e *entry, root *os.Root) (result erro
 		if err != nil {
 			return errFile
 		}
-		offset := info.Size()
-		if !resumableRepresentation(meta) {
-			offset = 0
+		remaining := meta.Total
+		if rangeMode == noRange {
+			// 替代对象的长度以新响应为准，不沿用拒绝续传的旧声明。
+			remaining = 0
+		} else if resumableRepresentation(meta) {
+			remaining -= info.Size()
 		}
-		if err := m.checkSpace(root, max(meta.Total-offset, 0)); err != nil {
+		if err := m.checkSpace(root, remaining); err != nil {
 			return err
 		}
-		rawURL, err := m.resolve(ctx, cloneJob(job).Track, job.Quality)
+		media, err := m.resolve(ctx, cloneJob(job).Track, job.Quality, excludedSources)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if err != nil {
+			if rejection := rejectedMedia[previousFailure]; rejection != nil {
+				return rejection
+			}
 			err = transient(errResolve)
 		} else {
+			// 关闭换源或没有备用时，解析器可能只返回原来源。无需再次下载同一错误内容。
+			if rejection := rejectedMedia[media.SourceID]; rejection != nil {
+				return rejection
+			}
 			var u *url.URL
-			u, err = url.Parse(rawURL)
+			u, err = url.Parse(media.URL)
 			if err != nil {
 				err = errUnsafeURL
 			} else if err = validateURL(u); err == nil {
-				err = m.transfer(ctx, e, root, file, job, u, &meta)
+				err = m.transfer(ctx, e, root, file, job, u, &meta, rangeMode)
+				rangeMode = resumeRange
 			}
 		}
-		rawURL = "" // 不将临时地址放入持久化记录、事件或日志。
 		if err == nil {
 			return m.finish(ctx, e, root, file, job, &meta)
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		var retry *attemptError
-		if !errors.As(err, &retry) || attempt+1 >= m.limits.attempts {
+		if attempt+1 >= m.limits.attempts {
 			return err
 		}
+		var detail *mediaResponseError
+		if media.SourceID != "" && errors.As(err, &detail) &&
+			(detail.reason == mediaMIMEUnsupported || detail.reason == mediaNotAudio) {
+			if rejectedMedia == nil {
+				rejectedMedia = make(map[string]error)
+			}
+			rejectedMedia[media.SourceID] = err
+			if !slices.Contains(excludedSources, media.SourceID) {
+				excludedSources = append(excludedSources, media.SourceID)
+			}
+			previousFailure = media.SourceID
+			continue
+		}
+		var retry *attemptError
+		if !errors.As(err, &retry) {
+			return err
+		}
+		// 签名链接可能只需重新解析一次。相同音源连续传输失败后，才优先换源。
+		if media.SourceID != "" && !retry.restart {
+			if previousFailure == media.SourceID && !slices.Contains(excludedSources, media.SourceID) {
+				excludedSources = append(excludedSources, media.SourceID)
+			}
+			previousFailure = media.SourceID
+		}
 		if retry.restart {
-			if err := file.Truncate(0); err != nil {
-				return diskError(err)
-			}
-			if _, err := file.Seek(0, io.SeekStart); err != nil {
-				return errFile
-			}
-			meta = partialMeta{}
-			if err := file.Sync(); err != nil {
-				return diskError(err)
-			}
-			if err := m.update(e, func(j *model.DownloadJob) { j.BytesDone = 0; j.BytesTotal = 0 }); err != nil {
-				return err
-			}
+			// 下次从零请求，原有文件和检查点由通过验证的响应一并替换。
+			rangeMode = noRange
 		}
 		state := "retry_wait"
 		if retry.refresh {
@@ -251,15 +278,6 @@ func resumeValidator(meta partialMeta) string {
 	return ""
 }
 
-func matchingValidator(meta partialMeta, h http.Header) bool {
-	validator := resumeValidator(meta)
-	if validator == "" {
-		return false
-	}
-	candidate := partialMeta{ETag: h.Get("ETag"), LastModified: h.Get("Last-Modified"), Date: h.Get("Date")}
-	return resumeValidator(candidate) == validator
-}
-
 func resourceHash(u *url.URL) string {
 	if u == nil {
 		return ""
@@ -274,7 +292,7 @@ func resumableRepresentation(meta partialMeta) bool {
 	return meta.ResourceHash != "" && resumeValidator(meta) != ""
 }
 
-func responseMeta(resp *http.Response, extension string, total int64) partialMeta {
+func responseMeta(resp *http.Response) partialMeta {
 	etag, modified, date := resp.Header.Get("ETag"), resp.Header.Get("Last-Modified"), resp.Header.Get("Date")
 	if len(etag) > 512 || strings.ContainsAny(etag, "\r\n\x00") {
 		// 保留“不可使用的实体标签”语义，不能误用 Last-Modified 代替它。
@@ -290,7 +308,7 @@ func responseMeta(resp *http.Response, extension string, total int64) partialMet
 	if resp.Request != nil {
 		identity = resourceHash(resp.Request.URL)
 	}
-	return partialMeta{Version: 1, ETag: etag, LastModified: modified, Date: date, ResourceHash: identity, Total: total, Extension: extension}
+	return partialMeta{Version: 1, ETag: etag, LastModified: modified, Date: date, ResourceHash: identity}
 }
 
 // 每轮传输有界；外层网络重试仍受 attempts 和总时间限制。分段成功不消耗失败重试。
@@ -301,15 +319,23 @@ var (
 	errNeedWhole = errors.New("internal: require independent representation")
 )
 
-func (m *Manager) transfer(ctx context.Context, e *entry, root *os.Root, file *os.File, job model.DownloadJob, u *url.URL, meta *partialMeta) error {
-	forceFromZero, replaced := false, false
+type downloadRangeMode uint8
+
+const (
+	resumeRange downloadRangeMode = iota
+	noRange
+	rangeFromStart
+)
+
+func (m *Manager) transfer(ctx context.Context, e *entry, root *os.Root, file *os.File, job model.DownloadJob, u *url.URL, meta *partialMeta, mode downloadRangeMode) error {
+	replaced := false
 	for request := 0; request < maxRangeResponses; request++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		err := m.transferResponse(ctx, e, root, file, job, u, meta, forceFromZero)
+		err := m.transferResponse(ctx, e, root, file, job, u, meta, mode)
 		if errors.Is(err, errMoreRange) {
-			forceFromZero = false
+			mode = resumeRange
 			continue
 		}
 		if errors.Is(err, errNeedWhole) {
@@ -318,7 +344,7 @@ func (m *Manager) transfer(ctx context.Context, e *entry, root *os.Root, file *o
 			}
 			// 先请求独立对象；空间、头和魔数检查通过前不丢弃原有 part。
 			// 从零的显式范围请求是一次不同的安全替代，不复用先前未知对象的任何字节。
-			forceFromZero, replaced = true, true
+			mode, replaced = rangeFromStart, true
 			continue
 		}
 		return err
@@ -326,7 +352,7 @@ func (m *Manager) transfer(ctx context.Context, e *entry, root *os.Root, file *o
 	return errRangeLimit
 }
 
-func (m *Manager) transferResponse(ctx context.Context, e *entry, root *os.Root, file *os.File, job model.DownloadJob, u *url.URL, meta *partialMeta, forceFromZero bool) error {
+func (m *Manager) transferResponse(ctx context.Context, e *entry, root *os.Root, file *os.File, job model.DownloadJob, u *url.URL, meta *partialMeta, mode downloadRangeMode) error {
 	info, err := file.Stat()
 	if err != nil {
 		return errFile
@@ -335,7 +361,7 @@ func (m *Manager) transferResponse(ctx context.Context, e *entry, root *os.Root,
 	if offset < 0 || offset > m.limits.maxBytes {
 		return errSize
 	}
-	if forceFromZero || offset > 0 && !resumableRepresentation(*meta) {
+	if mode != resumeRange || offset > 0 && !resumableRepresentation(*meta) {
 		// 旧检查点仍可读取，但缺少身份时只能请求独立对象；暂不删除原有字节。
 		offset = 0
 	}
@@ -349,7 +375,7 @@ func (m *Manager) transferResponse(ctx context.Context, e *entry, root *os.Root,
 	if offset > 0 {
 		req.Header.Set("Range", "bytes="+strconv.FormatInt(offset, 10)+"-")
 		req.Header.Set("If-Range", resumeValidator(*meta))
-	} else if forceFromZero {
+	} else if mode == rangeFromStart {
 		req.Header.Set("Range", "bytes=0-")
 	}
 	resp, err := m.client.Do(req)
@@ -366,14 +392,6 @@ func (m *Manager) transferResponse(ctx context.Context, e *entry, root *os.Root,
 		return transient(errNetwork)
 	}
 	defer resp.Body.Close()
-	// 不把重复的单值范围/身份字段中的第一个值当作唯一真值。
-	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent || resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
-		for _, key := range []string{"Content-Range", "ETag", "Last-Modified", "Date"} {
-			if len(resp.Header.Values(key)) > 1 {
-				return rangeDiagnostic(resp.StatusCode, rangeHeaderDuplicate)
-			}
-		}
-	}
 	switch resp.StatusCode {
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
 		return &attemptError{cause: errSource, refresh: true}
@@ -381,15 +399,28 @@ func (m *Manager) transferResponse(ctx context.Context, e *entry, root *os.Root,
 		return errRateLimited // 限流时停止自动尝试，避免短退避违反服务方的限流窗口。
 	case http.StatusRequestTimeout, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 		return transient(errSource)
-	case http.StatusRequestedRangeNotSatisfiable:
+	case http.StatusOK, http.StatusPartialContent, http.StatusRequestedRangeNotSatisfiable:
+	default:
+		return errSource
+	}
+	// 不把重复的单值范围/身份字段中的第一个值当作唯一真值。
+	for _, key := range []string{"Content-Range", "ETag", "Last-Modified", "Date"} {
+		if len(resp.Header.Values(key)) > 1 {
+			return rangeDiagnostic(resp.StatusCode, rangeHeaderDuplicate)
+		}
+	}
+	candidate := responseMeta(resp)
+	validator := resumeValidator(candidate)
+	differentResource := offset > 0 && candidate.ResourceHash != meta.ResourceHash
+	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+		if differentResource {
+			return errNeedWhole
+		}
 		total, ok := unsatisfiedRange(resp.Header.Get("Content-Range"))
-		if ok && total == offset && total > 0 && total == meta.Total && resumableRepresentation(*meta) && matchingValidator(*meta, resp.Header) && responseMeta(resp, "", total).ResourceHash == meta.ResourceHash {
+		if ok && offset > 0 && total == offset && total == meta.Total && validator == req.Header.Get("If-Range") {
 			return nil
 		}
 		return &attemptError{cause: rangeDiagnostic(http.StatusRequestedRangeNotSatisfiable, rangeUnsatisfiedUnconfirmed), restart: true}
-	case http.StatusOK, http.StatusPartialContent:
-	default:
-		return errSource
 	}
 	if len(resp.Header.Values("Content-Type")) > 1 || len(resp.Header.Values("Content-Encoding")) > 1 {
 		return mediaDiagnostic(mediaHeaderDuplicate)
@@ -428,25 +459,24 @@ func (m *Manager) transferResponse(ctx context.Context, e *entry, root *os.Root,
 		if size > m.limits.maxBytes {
 			return rangeDiagnostic(resp.StatusCode, rangeSizeLimit)
 		}
-		if offset > 0 && meta.Total > 0 && meta.Total != size {
-			return rangeDiagnostic(resp.StatusCode, rangeTotalChanged)
-		}
-		if offset > 0 && !matchingValidator(*meta, resp.Header) {
-			reason := rangeValidatorMismatch
-			if resumeValidator(responseMeta(resp, "", size)) == "" {
-				reason = rangeValidatorUnavailable
-			}
-			return rangeDiagnostic(resp.StatusCode, reason)
-		}
 		expected = end - start + 1
 		if resp.ContentLength >= 0 && resp.ContentLength != expected {
 			return rangeDiagnostic(resp.StatusCode, rangeLengthMismatch)
 		}
-		candidate := responseMeta(resp, "", size)
-		if offset > 0 && candidate.ResourceHash != meta.ResourceHash {
+		if differentResource {
 			return errNeedWhole
 		}
-		if end < size-1 && !resumableRepresentation(candidate) {
+		if offset > 0 && meta.Total > 0 && meta.Total != size {
+			return rangeDiagnostic(resp.StatusCode, rangeTotalChanged)
+		}
+		if offset > 0 && validator != req.Header.Get("If-Range") {
+			reason := rangeValidatorMismatch
+			if validator == "" {
+				reason = rangeValidatorUnavailable
+			}
+			return rangeDiagnostic(resp.StatusCode, reason)
+		}
+		if end < size-1 && (candidate.ResourceHash == "" || validator == "") {
 			return errNeedWhole
 		}
 		total = size
@@ -504,9 +534,9 @@ func (m *Manager) transferResponse(ctx context.Context, e *entry, root *os.Root,
 	if offset == 0 {
 		formats = nil // 独立替代对象不继承原响应声明。
 	}
-	formats = rememberMediaType(formats, mediaType)
-	*meta = responseMeta(resp, extension, max(total, 0))
-	meta.ReportedFormats = formats
+	candidate.ReportedFormats = rememberMediaType(formats, mediaType)
+	candidate.Extension, candidate.Total = extension, max(total, 0)
+	*meta = candidate
 	if err := saveMeta(root, job.ID, *meta); err != nil {
 		return err
 	}

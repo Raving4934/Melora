@@ -51,7 +51,8 @@ func versionKey(raw string) string {
 	return strings.Join(markers, "|")
 }
 func strictSameTrack(original, candidate model.Track) bool {
-	if !validTrackIdentity(candidate) || candidate.ProviderID == original.ProviderID {
+	if original.BookAlbumID != "" || candidate.BookAlbumID != "" ||
+		!validTrackIdentity(candidate) || candidate.ProviderID == original.ProviderID {
 		return false
 	}
 	name, artist := matchKey(original.Title), matchKey(original.Artist)
@@ -71,7 +72,7 @@ func strictSameTrack(original, candidate model.Track) bool {
 	longer := max(original.Duration, candidate.Duration)
 	return difference <= 3 && difference*100 <= longer*2
 }
-func orderedSources(state lxsource.State, opts ResolveOptions) []lxsource.Source {
+func orderedSources(state lxsource.State, autoSwitch bool) []lxsource.Source {
 	out := []lxsource.Source{}
 	for _, source := range state.Items {
 		if source.ID == state.ActiveID {
@@ -82,7 +83,7 @@ func orderedSources(state lxsource.State, opts ResolveOptions) []lxsource.Source
 	if len(out) == 0 {
 		return out
 	}
-	if opts.AutoSwitch {
+	if autoSwitch {
 		for _, source := range state.Items {
 			if source.ID != state.ActiveID {
 				out = append(out, source)
@@ -91,14 +92,13 @@ func orderedSources(state lxsource.State, opts ResolveOptions) []lxsource.Source
 	}
 	return out
 }
-func (l *Live) crossPlans(original model.Track, quality string, opts ResolveOptions) ([]crossPlatformPlan, string) {
-	if !opts.AutoSwitch || l.Sources == nil || l.Catalog == nil {
+func (l *Live) crossPlans(originalPlatform, quality string, opts ResolveOptions, ordered []lxsource.Source) ([]crossPlatformPlan, string) {
+	if !opts.AutoSwitch || l.Catalog == nil {
 		return nil, quality
 	}
-	ordered := orderedSources(l.Sources.List(), opts)
 	out := []crossPlatformPlan{}
 	for _, platform := range l.Catalog.IDs() {
-		if platform == original.ProviderID {
+		if platform == originalPlatform {
 			continue
 		}
 		for _, source := range ordered {

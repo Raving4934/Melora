@@ -46,17 +46,7 @@ func (s *Server) sourceImportURL(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "invalid_source_url_content", err.Error())
 		return
 	}
-	filename := onlineSourceFilename(result)
-	source, created, err := s.sources.Import(r.Context(), filename, result.Body, nil)
-	if err != nil {
-		s.sourceError(w, err)
-		return
-	}
-	status := http.StatusOK
-	if created {
-		status = http.StatusCreated
-	}
-	writeJSON(w, status, source)
+	s.importSource(w, r, onlineSourceFilename(result), result.Body, nil)
 }
 
 func (s *Server) sourceURLFetchError(w http.ResponseWriter, err error) {

@@ -236,6 +236,17 @@ func TestSSEConnectionsAreBounded(t *testing.T) {
 	}
 }
 
+func TestDownloadEventsSendsInitialSnapshotOnce(t *testing.T) {
+	s, _, _ := setup(t, "")
+	// Manager.Updates 关闭时仍提供一条初始快照，随后结束事件流。
+	s.downloads.(*download.Manager).Close()
+	w := request(s, http.MethodGet, "/api/v1/downloads/events", nil, nil)
+	assertStatus(t, w, http.StatusOK)
+	if got := w.Body.String(); got != "event: downloads\ndata: []\n\n" {
+		t.Fatalf("unexpected events for an unchanged download list: %q", got)
+	}
+}
+
 func TestPanicRecoveryAvoidsDoubleWrite(t *testing.T) {
 	s, _, _ := setup(t, "")
 	s.mux.HandleFunc("/api/v1/panic-before-write", func(http.ResponseWriter, *http.Request) {

@@ -104,12 +104,12 @@ func TestV10NamingPinnedDirectorySurvivesPathSwap(t *testing.T) {
 	root := t.TempDir()
 	replacement := t.TempDir()
 	gate := make(chan struct{})
-	m := testManager(t, root, func(r *http.Request) (*http.Response, error) { return response(r, 200, v5MP3()), nil }, func(ctx context.Context, tr model.Track, q string) (string, error) {
+	m := testManager(t, root, func(r *http.Request) (*http.Response, error) { return response(r, 200, v5MP3()), nil }, func(ctx context.Context, tr model.Track, q string, _ []string) (model.PlayInfo, error) {
 		select {
 		case <-gate:
-			return fixedResolver(ctx, tr, q)
+			return fixedResolver(ctx, tr, q, nil)
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return model.PlayInfo{}, ctx.Err()
 		}
 	}, nil, nil, nil)
 	j := createJob(t, m, "pinned")
@@ -202,11 +202,11 @@ func TestV10NamingLegacyFailedRetryRetainsPartAndName(t *testing.T) {
 		res := response(r, 206, body[417:])
 		res.Header.Set("Content-Range", fmt.Sprintf("bytes 417-%d/%d", len(body)-1, len(body)))
 		return res, nil
-	}, func(ctx context.Context, tr model.Track, q string) (string, error) {
+	}, func(ctx context.Context, tr model.Track, q string, _ []string) (model.PlayInfo, error) {
 		if !allow.Load() {
-			return "", errResolve
+			return model.PlayInfo{}, errResolve
 		}
-		return fixedResolver(ctx, tr, q)
+		return fixedResolver(ctx, tr, q, nil)
 	}, nil, []model.DownloadJob{j}, nil)
 	base := baseStem(j)
 	if err := m.files.WriteFile(base+".mp3", []byte("user-file"), 0600); err != nil {

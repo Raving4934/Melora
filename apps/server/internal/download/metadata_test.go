@@ -306,7 +306,7 @@ func TestMetadataRecoveryRejectsArbitraryDBPaths(t *testing.T) {
 }
 
 func TestMetadataRestoreDoesNotTrustLinksOrChangedJSON(t *testing.T) {
-	for _, kind := range []string{"symlink", "hardlink", "changed", "oversize", "missing", "other-root"} {
+	for _, kind := range []string{"symlink", "hardlink", "changed", "oversize", "missing"} {
 		t.Run(kind, func(t *testing.T) {
 			root := t.TempDir()
 			store := &recordingStore{}
@@ -332,8 +332,6 @@ func TestMetadataRestoreDoesNotTrustLinksOrChangedJSON(t *testing.T) {
 				err = os.WriteFile(done.MetadataPath, []byte(`{"url":"https://private/?token=SECRET"}`), 0600)
 			case "oversize":
 				err = os.WriteFile(done.MetadataPath, bytes.Repeat([]byte("x"), maxMetadataBytes+1), 0600)
-			case "other-root":
-				root = t.TempDir()
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -349,6 +347,34 @@ func TestMetadataRestoreDoesNotTrustLinksOrChangedJSON(t *testing.T) {
 				t.Fatal("restore modified external file")
 			}
 		})
+	}
+}
+
+func TestLegacyMetadataIsRecheckedWhenOriginalDirectoryIsAuthorized(t *testing.T) {
+	root := t.TempDir()
+	m := testManager(t, root, func(r *http.Request) (*http.Response, error) {
+		return response(r, 200, audio(2048)), nil
+	}, nil, nil, nil, nil)
+	job := legacyMetadataJob(t, m, testTrack("legacy-directory"))
+	completed := waitJob(t, m, job.ID, "completed")
+	m.Close()
+	if completed.MetadataPath == "" {
+		t.Fatal("fixture did not write the legacy metadata")
+	}
+	if err := os.Remove(completed.MetadataPath); err != nil {
+		t.Fatal(err)
+	}
+	store := &recordingStore{}
+	other := testManager(t, t.TempDir(), nil, nil, store, []model.DownloadJob{completed}, nil)
+	other.Close()
+	saved := store.get(job.ID)
+	if saved.MetadataPath != completed.MetadataPath || saved.Warning != completed.Warning {
+		t.Fatalf("metadata was checked under the wrong download root: %+v", saved)
+	}
+	original := testManager(t, root, nil, nil, nil, []model.DownloadJob{saved}, nil)
+	got := original.List()[0]
+	if got.State != "completed" || got.MetadataPath != "" || got.Warning == "" {
+		t.Fatalf("missing metadata was not detected after authorization returned: %+v", got)
 	}
 }
 

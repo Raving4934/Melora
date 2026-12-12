@@ -8,7 +8,7 @@ import (
 
 func directoryEnv(t *testing.T) (map[string]string, string, string) {
 	t.Helper()
-	base := t.TempDir()
+	base := gatewayTempDir(t)
 	a := filepath.Join(base, "音乐 甲")
 	b := filepath.Join(base, "音乐 乙")
 	for _, p := range []string{a, b, filepath.Join(base, "data"), filepath.Join(base, "web")} {

@@ -205,7 +205,7 @@ func TestCollectionListsDeduplicateUpstreamIDsBeforeLimit(t *testing.T) {
 	if err != nil || len(charts) != 40 || charts[39].ID != "wy:40" {
 		t.Fatal("chart duplicate/limit regression", len(charts), err)
 	}
-	playlists, err := client.Playlists(t.Context(), "all", 2)
+	playlists, _, err := client.Playlists(t.Context(), "all", 2)
 	if err != nil || len(playlists) != 24 || playlists[23].ID != "wy:24" {
 		t.Fatal("playlist duplicate/limit regression", len(playlists), err)
 	}

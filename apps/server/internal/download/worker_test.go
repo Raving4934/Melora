@@ -211,6 +211,53 @@ func TestRange416VerifiedCompleteOrRestart(t *testing.T) {
 		})
 	}
 }
+
+func TestUnconfirmed416KeepsPartialUntilReplacementIsValidated(t *testing.T) {
+	root := t.TempDir()
+	data := audio(8192)
+	prefix := data[:4096]
+	job := seedPartial(t, root, prefix, int64(len(data)))
+	var calls atomic.Int32
+	m := testManager(t, root, func(r *http.Request) (*http.Response, error) {
+		switch calls.Add(1) {
+		case 1:
+			if got := r.Header.Get("Range"); got != "bytes=4096-" {
+				t.Errorf("missing original range: %q", got)
+			}
+			res := response(r, http.StatusRequestedRangeNotSatisfiable, nil)
+			res.Header.Set("Content-Range", "bytes */8192")
+			return res, nil
+		case 2:
+			if got := r.Header.Get("Range"); got != "" {
+				t.Errorf("replacement should start without a range: %q", got)
+			}
+			return response(r, http.StatusOK, []byte("<html>Link expired</html>")), nil
+		default:
+			if r.Header.Get("Range") != "bytes=4096-" || r.Header.Get("If-Range") != `"v1"` {
+				t.Error("retry did not use the original checkpoint")
+			}
+			res := response(r, http.StatusPartialContent, data[4096:])
+			res.Header.Set("Content-Range", "bytes 4096-8191/8192")
+			return res, nil
+		}
+	}, nil, nil, []model.DownloadJob{job}, nil)
+	if _, err := m.Action(job.ID, "resume"); err != nil {
+		t.Fatal(err)
+	}
+	failed := waitJob(t, m, job.ID, "failed")
+	got, err := os.ReadFile(filepath.Join(root, "Singles", partName(job.ID)))
+	if err != nil || !bytes.Equal(got, prefix) || failed.BytesDone != int64(len(prefix)) || failed.BytesTotal != int64(len(data)) {
+		t.Fatalf("invalid replacement discarded a resumable prefix: bytes=%d reported=%d/%d err=%v", len(got), failed.BytesDone, failed.BytesTotal, err)
+	}
+	if _, err := m.Action(job.ID, "retry"); err != nil {
+		t.Fatal(err)
+	}
+	done := waitJob(t, m, job.ID, "completed")
+	if calls.Load() != 3 || !bytes.Equal(readTarget(t, done), data) {
+		t.Fatal("retry did not resume and publish the original audio")
+	}
+}
+
 func TestNoValidatorRestartsInsteadOfJoiningObjects(t *testing.T) {
 	root := t.TempDir()
 	data := audio(8192)
@@ -236,9 +283,9 @@ func TestURLRefreshAndBoundedRetries(t *testing.T) {
 	root := t.TempDir()
 	data := audio(2048)
 	var resolves, requests atomic.Int32
-	resolver := func(context.Context, model.Track, string) (string, error) {
+	resolver := func(context.Context, model.Track, string, []string) (model.PlayInfo, error) {
 		resolves.Add(1)
-		return "https://media.example.com/audio?token=REFRESH-SECRET", nil
+		return model.PlayInfo{URL: "https://media.example.com/audio?token=REFRESH-SECRET"}, nil
 	}
 	store := &recordingStore{}
 	m := testManager(t, root, func(r *http.Request) (*http.Response, error) {
@@ -441,8 +488,8 @@ func TestTotalTimeBudgetAndSafeErrors(t *testing.T) {
 	m3 := testManager(t, t.TempDir(), func(r *http.Request) (*http.Response, error) {
 		t.Error("resolver error made request")
 		return nil, io.EOF
-	}, func(context.Context, model.Track, string) (string, error) {
-		return "https://example.com/?token=URL-SECRET", errors.New("token=RESOLVE-SECRET")
+	}, func(context.Context, model.Track, string, []string) (model.PlayInfo, error) {
+		return model.PlayInfo{URL: "https://example.com/?token=URL-SECRET"}, errors.New("token=RESOLVE-SECRET")
 	}, nil, nil, nil)
 	j = createJob(t, m3, "resolve")
 	failed = waitJob(t, m3, j.ID, "failed")
@@ -484,7 +531,8 @@ func TestMediaFormatSniffing(t *testing.T) {
 func TestLastModifiedAndWeakETagValidation(t *testing.T) {
 	date := "Mon, 07 Sep 2026 01:00:00 GMT"
 	meta := partialMeta{LastModified: date, Date: "Mon, 07 Sep 2026 01:01:00 GMT"}
-	if resumeValidator(meta) != date || !matchingValidator(meta, http.Header{"Last-Modified": []string{date}, "Date": []string{meta.Date}}) {
+	response := &http.Response{Header: http.Header{"Last-Modified": []string{date}, "Date": []string{meta.Date}}}
+	if resumeValidator(meta) != date || resumeValidator(responseMeta(response)) != date {
 		t.Fatal("strong Last-Modified validator rejected")
 	}
 	if resumeValidator(partialMeta{ETag: `W/"weak"`, LastModified: date, Date: meta.Date}) != "" {

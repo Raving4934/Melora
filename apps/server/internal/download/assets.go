@@ -463,38 +463,31 @@ func validateExtrasPath(job model.DownloadJob) error {
 	}
 	return nil
 }
-func restoreExtras(root *os.Root, authorized string, e *entry) {
-	if e.job.LyricsPath == "" && e.job.CoverPath == "" && !e.job.TagsWritten {
+func restoreExtras(root *os.Root, job *model.DownloadJob) {
+	if job.LyricsPath == "" && job.CoverPath == "" && !job.TagsWritten {
 		return
 	}
-	reset := func() {
-		e.job.LyricsPath = ""
-		e.job.CoverPath = ""
-		e.job.TagsWritten = false
-		e.job.Warning = mergeWarning(e.job.Warning, extraWarnings["results"])
-	}
-	if root == nil || e.root != authorized {
-		reset()
-		return
-	}
-	meta, err := loadMeta(root, e.job.ID)
+	meta, err := loadMeta(root, job.ID)
 	if err != nil {
-		reset()
+		job.LyricsPath = ""
+		job.CoverPath = ""
+		job.TagsWritten = false
+		job.Warning = mergeWarning(job.Warning, extraWarnings["results"])
 		return
 	}
-	if e.job.LyricsPath != "" && (meta.Lyrics.State != "written" || checkAsset(root, filepath.Base(e.job.LyricsPath), meta.Lyrics) != nil) {
-		e.job.LyricsPath = ""
-		e.job.Warning = mergeWarning(e.job.Warning, extraWarnings["results"])
+	if job.LyricsPath != "" && (meta.Lyrics.State != "written" || checkAsset(root, filepath.Base(job.LyricsPath), meta.Lyrics) != nil) {
+		job.LyricsPath = ""
+		job.Warning = mergeWarning(job.Warning, extraWarnings["results"])
 	}
-	if e.job.CoverPath != "" && (meta.Cover.State != "written" || checkAsset(root, filepath.Base(e.job.CoverPath), meta.Cover) != nil) {
-		e.job.CoverPath = ""
-		e.job.Warning = mergeWarning(e.job.Warning, extraWarnings["results"])
+	if job.CoverPath != "" && (meta.Cover.State != "written" || checkAsset(root, filepath.Base(job.CoverPath), meta.Cover) != nil) {
+		job.CoverPath = ""
+		job.Warning = mergeWarning(job.Warning, extraWarnings["results"])
 	}
-	if e.job.TagsWritten {
-		info, err := root.Lstat(filepath.Base(e.job.TargetPath))
+	if job.TagsWritten {
+		info, err := root.Lstat(filepath.Base(job.TargetPath))
 		if err != nil || !info.Mode().IsRegular() || !singleLink(info) || !meta.Tagged || info.Size() != meta.FinalBytes {
-			e.job.TagsWritten = false
-			e.job.Warning = mergeWarning(e.job.Warning, extraWarnings["results"])
+			job.TagsWritten = false
+			job.Warning = mergeWarning(job.Warning, extraWarnings["results"])
 		}
 	}
 }

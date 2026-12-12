@@ -147,7 +147,7 @@ func TestPlaylistCategoriesUsesUpstreamNamesGroupsAndFilterIDs(t *testing.T) {
 		t.Fatalf("public JSON contract changed: %s %v", raw, err)
 	}
 	for _, category := range got {
-		if _, err := client.Playlists(t.Context(), category.ID, 1); err != nil {
+		if _, _, err := client.Playlists(t.Context(), category.ID, 1); err != nil {
 			t.Fatal(err)
 		}
 	}

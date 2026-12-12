@@ -18,6 +18,7 @@ const (
 
 type txPlaylistEntry struct {
 	items                          []model.Collection
+	hasMore                        bool
 	freshUntil, expiresAt, retryAt time.Time
 	err                            error
 	ready                          chan struct{}
@@ -46,23 +47,23 @@ func cloneTXPlaylists(items []model.Collection) []model.Collection {
 
 // 同键请求合并；最多 32 个页/分类（含进行中），不会因连续失败延长成功数据寿命。
 // 保留期内刷新失败返回真实旧歌单 + 错误；聚合方必须保留 partial 并标注 playlists scope。
-func (q *TX) Playlists(ctx context.Context, category string, page int) ([]model.Collection, error) {
+func (q *TX) Playlists(ctx context.Context, category string, page int) ([]model.Collection, bool, error) {
 	if page < 1 || page > 50 {
-		return nil, ErrInput
+		return nil, false, ErrInput
 	}
 	if category == "" {
 		category = "all"
 	}
 	if category != "all" {
 		if _, err := txResourceNumber(category, "category"); err != nil {
-			return nil, ErrInput
+			return nil, false, ErrInput
 		}
 	}
 	key := category + ":" + strconv.Itoa(page)
 	c := &q.playlists
 	for {
 		if err := ctx.Err(); err != nil {
-			return nil, txRemoteError{cause: err}
+			return nil, false, txRemoteError{cause: err}
 		}
 		c.mu.Lock()
 		now := time.Now()
@@ -81,18 +82,18 @@ func (q *TX) Playlists(ctx context.Context, category string, page int) ([]model.
 				c.mu.Unlock()
 				select {
 				case <-ctx.Done():
-					return nil, txRemoteError{cause: ctx.Err()}
+					return nil, false, txRemoteError{cause: ctx.Err()}
 				case <-ready:
 					continue
 				}
 			}
 			if now.Before(e.freshUntil) || now.Before(e.retryAt) {
-				items, err := cloneTXPlaylists(e.items), e.err
+				items, more, err := cloneTXPlaylists(e.items), e.hasMore, e.err
 				c.mu.Unlock()
 				if ctx.Err() != nil {
-					return nil, txRemoteError{cause: ctx.Err()}
+					return nil, false, txRemoteError{cause: ctx.Err()}
 				}
-				return items, err
+				return items, more, err
 			}
 		} else {
 			if len(c.entries) >= txPlaylistCacheLimit {
@@ -105,7 +106,7 @@ func (q *TX) Playlists(ctx context.Context, category string, page int) ([]model.
 				}
 				if oldestKey == "" {
 					c.mu.Unlock()
-					return nil, txRemoteError{code: "upstream_unavailable"}
+					return nil, false, txRemoteError{code: "upstream_unavailable"}
 				}
 				delete(c.entries, oldestKey)
 			}
@@ -115,7 +116,7 @@ func (q *TX) Playlists(ctx context.Context, category string, page int) ([]model.
 		e.ready = make(chan struct{})
 		c.mu.Unlock()
 
-		items, err := q.publicPlaylists(ctx, category, page)
+		items, more, err := q.publicPlaylists(ctx, category, page)
 		c.mu.Lock()
 		now = time.Now()
 		if ctx.Err() != nil {
@@ -128,25 +129,28 @@ func (q *TX) Playlists(ctx context.Context, category string, page int) ([]model.
 			var retained []model.Collection
 			if now.Before(e.expiresAt) {
 				retained = cloneTXPlaylists(e.items)
+				more = e.hasMore
+			} else {
+				more = false
 			}
 			c.mu.Unlock()
-			return retained, txRemoteError{cause: ctx.Err()}
+			return retained, more, txRemoteError{cause: ctx.Err()}
 		}
 		if err == nil {
-			e.items = cloneTXPlaylists(items)
+			e.items, e.hasMore = cloneTXPlaylists(items), more
 			e.freshUntil, e.expiresAt = now.Add(txPlaylistFreshTTL), now.Add(txPlaylistRetainTTL)
 			e.retryAt, e.err = time.Time{}, nil
 		} else {
 			e.err, e.retryAt = err, now.Add(txPlaylistBackoff)
 			if !now.Before(e.expiresAt) {
-				e.items = nil
+				e.items, e.hasMore = nil, false
 				e.expiresAt = e.retryAt
 			}
 		}
-		items, err = cloneTXPlaylists(e.items), e.err
+		items, more, err = cloneTXPlaylists(e.items), e.hasMore, e.err
 		close(e.ready)
 		e.ready = nil
 		c.mu.Unlock()
-		return items, err
+		return items, more, err
 	}
 }

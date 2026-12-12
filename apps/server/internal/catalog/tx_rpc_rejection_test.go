@@ -111,7 +111,7 @@ func TestTXSearchRPCRejectionNeverAcceptsRowsOrOtherEnvelopes(t *testing.T) {
 	q := NewTX(txTestDoer(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(txRejectedSearchHTTP))}, nil
 	}))
-	_, err := q.Playlists(t.Context(), "all", 1)
+	_, _, err := q.Playlists(t.Context(), "all", 1)
 	txAssertIssue(t, err, "upstream_rejected") // 不向歌单套用搜索专属语义。
 }
 
@@ -131,7 +131,7 @@ func TestTXSearchRPCRejectionPreservesOtherCapabilitiesAndPlatforms(t *testing.T
 	}
 	_, err = r.SearchFor(t.Context(), "tx", "测试", "track", 1)
 	txAssertIssue(t, err, "access_restricted")
-	items, err := q.Playlists(t.Context(), "all", 1)
+	items, _, err := q.Playlists(t.Context(), "all", 1)
 	if err != nil || len(items) != 1 || items[0].ProviderID != "tx" {
 		t.Fatal("search rejection disabled valid TX playlists")
 	}

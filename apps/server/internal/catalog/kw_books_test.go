@@ -4,9 +4,12 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+
+	"melora/internal/store"
 )
 
 func kwBookSection(label string, items ...map[string]any) map[string]any {
@@ -216,6 +219,80 @@ func TestKWBookAlbumMapsChaptersAndPaging(t *testing.T) {
 	kwRequireNoAuthorization(t, album.Tracks[0])
 }
 
+func TestKWBookAlbumCachesPlayableChaptersFromEveryPage(t *testing.T) {
+	const albumID = "kw:book_album_10250871"
+	const title = "盗墓笔记|周建龙演播"
+	const total = 2*kwBookAlbumPageSize + 3
+	pages := []string{}
+	details := 0
+	client := kwTestClient(t, func(r *http.Request) *http.Response {
+		if r.URL.Path != "/api/www/album/albumInfo" {
+			if r.URL.Query().Get("show_series_listen") == "1" {
+				return kwBookAlbumResponder(t)(r)
+			}
+			details++
+			return &http.Response{StatusCode: 502, Body: http.NoBody, Header: http.Header{}}
+		}
+		q := r.URL.Query()
+		page, err := strconv.Atoi(q.Get("pn"))
+		if err != nil || page < 1 || page > 3 || q.Get("rn") != "100" || q.Get("albumId") != "10250871" || q.Get("httpsStatus") != "1" {
+			t.Fatalf("unexpected chapters request: %s", r.URL)
+		}
+		pages = append(pages, q.Get("pn"))
+		start := (page - 1) * kwBookAlbumPageSize
+		rows := make([]any, 0, kwBookAlbumPageSize)
+		for i := start; i < min(start+kwBookAlbumPageSize, total); i++ {
+			rows = append(rows, map[string]any{
+				"musicrid": "MUSIC_" + strconv.Itoa(193883469+i), "name": "第" + strconv.Itoa(i+1) + "集",
+				"artist": "一路听天下", "album": title, "albumid": 10250871, "duration": "1500",
+			})
+		}
+		if page == 3 {
+			rows[1] = map[string]any{"rid": 193883669, "name": "重复条目", "duration": "30"}
+			rows[2] = map[string]any{"rid": 193883671, "musicrid": "MUSIC_999", "name": "不一致条目"}
+		}
+		return kwTestResponse(kwBookAlbumInfo(10250871, title, total, rows))
+	})
+	db, err := store.Open(filepath.Join(t.TempDir(), "metadata.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	registry := NewRegistry(map[string]Adapter{"kw": client})
+	registry.SetMetadataStore(db)
+	// 新实例只读取同步落盘的章节参数。如果回头再查详情，替身返回 502。
+	cold := NewRegistry(map[string]Adapter{"kw": kwTestClient(t, func(*http.Request) *http.Response {
+		details++
+		return &http.Response{StatusCode: 502, Body: http.NoBody, Header: http.Header{}}
+	})})
+	cold.SetMetadataStore(db)
+	for i, wantCount := range []int{kwBookAlbumPageSize, kwBookAlbumPageSize, 1} {
+		page := i + 1
+		album, err := registry.BookAlbum(t.Context(), albumID, page)
+		if err != nil || album.Page != page || album.Total != total || len(album.Tracks) != wantCount {
+			t.Fatalf("unexpected page %d: got %d tracks with total %d, err=%v", page, len(album.Tracks), album.Total, err)
+		}
+		chapter := album.Tracks[0]
+		kwRequireNoAuthorization(t, chapter)
+		wantRID := strconv.Itoa(193883469 + i*kwBookAlbumPageSize)
+		if chapter.ID != "kw:"+wantRID || chapter.Duration != 1500 {
+			t.Fatalf("incorrect chapter mapping: %+v", chapter)
+		}
+		for _, lookup := range []*Registry{registry, cold} {
+			info, err := lookup.MusicInfo(t.Context(), chapter.ID)
+			if err != nil || info["songmid"] != wantRID || info["albumId"] != "10250871" || info["name"] != chapter.Title {
+				t.Fatalf("chapter metadata mismatch on page %d: %+v %v", page, info, err)
+			}
+		}
+	}
+	if strings.Join(pages, ",") != "1,2,3" || details != 0 {
+		t.Fatalf("unexpected request sequence: pages=%v, detail calls=%d", pages, details)
+	}
+	if _, found := client.metadata.get("kw:193883671"); found {
+		t.Fatal("ambiguous RID was cached")
+	}
+}
+
 func TestKWBookAlbumRejectsOrdinaryAndMalformedAlbums(t *testing.T) {
 	ordinary := kwBookAlbumInfo(14365066, "Mojito", 1, []any{
 		map[string]any{"rid": 97773, "name": "Mojito", "artist": "周杰伦", "album": "Mojito", "albumid": 14365066, "duration": "185"},
@@ -261,6 +338,14 @@ func TestKWBookAlbumRejectsOrdinaryAndMalformedAlbums(t *testing.T) {
 			}
 			return kwBookAlbumResponder(t)(r)
 		}, ErrUnavailable},
+		{"wrong chapter page number", "kw:book_album_10250871", 1, func(r *http.Request) *http.Response {
+			if r.URL.Host == "wapi.kuwo.cn" {
+				response := kwBookAlbumInfo(10250871, "盗墓笔记|周建龙演播", len(onePage), onePage)
+				response["data"].(map[string]any)["pn"] = 2
+				return kwTestResponse(response)
+			}
+			return kwBookAlbumResponder(t)(r)
+		}, ErrUnavailable},
 		{"chapters exceed page contract", "kw:book_album_10250871", 1, func(r *http.Request) *http.Response {
 			if r.URL.Host == "wapi.kuwo.cn" {
 				return kwTestResponse(kwBookAlbumInfo(10250871, "盗墓笔记", len(tooMany), tooMany))
@@ -290,6 +375,99 @@ func TestKWBookAlbumRejectsOrdinaryAndMalformedAlbums(t *testing.T) {
 			client := kwTestClient(t, func(r *http.Request) *http.Response { return tc.respond(r) })
 			if _, err := client.BookAlbum(t.Context(), tc.raw, tc.page); !errors.Is(err, tc.want) {
 				t.Fatalf("want %v, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
+func TestKWBookAlbumClassificationReadsLaterVerifiedPages(t *testing.T) {
+	const target = "10250871"
+	const pageSize = 50
+	for _, tc := range []struct {
+		name  string
+		total int
+		last  string
+		page  int
+		want  error
+		calls int
+	}{
+		{"target at end of first page", pageSize, target, 0, nil, 1},
+		{"target on last page", pageSize + 1, target, 1, nil, 2},
+		{"ordinary album missing from complete results", pageSize + 1, "999", 1, ErrNotFound, 2},
+		{"empty result", 0, "", 0, ErrNotFound, 1},
+		{"repeated page", pageSize + 1, target, 0, ErrUnavailable, 2},
+		{"truncated last page", pageSize + 1, "", 1, ErrUnavailable, 2},
+		{"duplicate album from previous page", pageSize + 1, "1", 1, ErrUnavailable, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls int
+			client := kwTestClient(t, func(r *http.Request) *http.Response {
+				if r.URL.Path == "/api/www/album/albumInfo" {
+					return kwBookAlbumResponder(t)(r)
+				}
+				q := r.URL.Query()
+				if q.Get("pn") != strconv.Itoa(calls) || q.Get("rn") != strconv.Itoa(pageSize) ||
+					q.Get("ft") != "album" || q.Get("show_series_listen") != "1" {
+					t.Fatalf("unexpected classification request: %s", r.URL.RawQuery)
+				}
+				page := calls
+				calls++
+				result := kwBookVerifyList()
+				if page == 0 && tc.total > 0 {
+					ids := make([]string, pageSize)
+					for i := range ids {
+						ids[i] = strconv.Itoa(i + 1)
+					}
+					if tc.total == pageSize {
+						ids[pageSize-1] = tc.last
+					}
+					result = kwBookVerifyList(ids...)
+				}
+				if page > 0 && tc.last != "" {
+					result = kwBookVerifyList(tc.last)
+				}
+				result["total"] = tc.total
+				if page > 0 {
+					page = tc.page
+				}
+				result["pn"] = page
+				return kwTestResponse(result)
+			})
+			if album, err := client.BookAlbum(t.Context(), "kw:book_album_"+target, 1); !errors.Is(err, tc.want) ||
+				calls != tc.calls || err == nil && len(album.Tracks) == 0 {
+				t.Fatalf("verification returned err=%v, requests=%d, tracks=%d; want err=%v requests=%d",
+					err, calls, len(album.Tracks), tc.want, tc.calls)
+			}
+		})
+	}
+}
+
+func TestKWBookAlbumClassificationKeepsValidMatchesBesideMalformedRows(t *testing.T) {
+	const target = "kw:book_album_10250871"
+	for _, tc := range []struct {
+		id   string
+		want error
+	}{
+		{"10250871", nil},
+		{"999", ErrUnavailable},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			client := kwTestClient(t, func(r *http.Request) *http.Response {
+				if r.URL.Path == "/api/www/album/albumInfo" {
+					return kwBookAlbumResponder(t)(r)
+				}
+				return kwTestResponse(map[string]any{"total": 2, "pn": 0, "albumlist": []any{
+					map[string]any{"name": "下架的条目"},
+					map[string]any{"albumid": tc.id, "name": "检索结果"},
+				}})
+			})
+			result, err := client.Search(t.Context(), "盗墓笔记", "book", 1)
+			if err != nil || len(result.Albums) != 1 || result.Albums[0].ID != "kw:book_album_"+tc.id {
+				t.Fatalf("search did not keep the valid book: %+v %v", result, err)
+			}
+			album, err := client.BookAlbum(t.Context(), target, 1)
+			if !errors.Is(err, tc.want) || err == nil && (album.ID != target || len(album.Tracks) == 0) {
+				t.Fatalf("album=%+v err=%v want=%v", album, err, tc.want)
 			}
 		})
 	}

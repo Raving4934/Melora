@@ -82,6 +82,28 @@ func TestDownloadCreateRechecksSourceAfterMetadataLookup(t *testing.T) {
 	}
 }
 
+func TestDownloadDefaultQualityUsesHighResolutionAlias(t *testing.T) {
+	s, _, runner := liveSetup(t, "")
+	runner.qualities = []string{"128k", "hires"}
+	runner.media = "https://8.8.8.8/audio.flac"
+	assertStatus(t, importRequest(t, s, "hi-res.js", "// source declares hires", nil), http.StatusCreated)
+	assertStatus(t, request(s, "PATCH", "/api/v1/settings", map[string]string{
+		"downloadRoot": s.cfg.DownloadRoot, "defaultQuality": "flac24bit",
+	}, nil), http.StatusOK)
+	assertStatus(t, request(s, "GET", "/api/v1/tracks/wy:123/play-info", nil, nil), http.StatusOK)
+	capture := &recordingDownloads{Downloads: s.downloads}
+	s.downloads = capture
+	assertStatus(t, request(s, "POST", "/api/v1/downloads", map[string]string{"trackId": "wy:123"}, nil), http.StatusCreated)
+	if capture.created.Quality != "hires" {
+		t.Fatalf("default high-resolution download used %q", capture.created.Quality)
+	}
+	assertStatus(t, request(s, "POST", "/api/v1/downloads", map[string]string{"trackId": "wy:123", "quality": "128k"}, nil), http.StatusCreated)
+	if capture.created.Quality != "128k" {
+		t.Fatalf("explicit quality was replaced with %q", capture.created.Quality)
+	}
+	assertStatus(t, request(s, "POST", "/api/v1/downloads", map[string]string{"trackId": "wy:123", "quality": "flac"}, nil), http.StatusBadRequest)
+}
+
 type metadataStateDownloads struct{ Downloads }
 
 func (d *metadataStateDownloads) List() []model.DownloadJob {

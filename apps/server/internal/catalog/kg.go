@@ -512,12 +512,12 @@ func (k *KG) kgCollectionTracks(ctx context.Context, out model.Collection, kind,
 	return out, nil
 }
 
-func (k *KG) Playlists(ctx context.Context, category string, page int) ([]model.Collection, error) {
+func (k *KG) Playlists(ctx context.Context, category string, page int) ([]model.Collection, bool, error) {
 	if page < 1 || page > 50 {
-		return nil, ErrInput
+		return nil, false, ErrInput
 	}
 	if category != "" && category != "all" {
-		return nil, ErrUnsupported
+		return nil, false, ErrUnsupported
 	}
 	ctx, cancel := context.WithTimeout(ctx, 9*time.Second)
 	defer cancel()
@@ -526,10 +526,11 @@ func (k *KG) Playlists(ctx context.Context, category string, page int) ([]model.
 	offset := start % kgMobilePageSize
 	out := []model.Collection{}
 	seen := map[string]bool{}
+	more := false
 	for request := 0; request < 2 && len(out) < kgPageSize; request++ {
 		root, err := k.kgGet(ctx, "m.kugou.com", "/plist/index", url.Values{"json": {"true"}, "page": {strconv.Itoa(remotePage)}, "pagesize": {strconv.Itoa(kgMobilePageSize)}})
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		plist := kgObjectAt(root, "plist")
 		data := kgObjectAt(plist, "list")
@@ -540,19 +541,20 @@ func (k *KG) Playlists(ctx context.Context, category string, page int) ([]model.
 			size, sizeOK = kgCount(root, "pagesize")
 		}
 		if !ok || !valid || !sizeOK || size != kgMobilePageSize || len(rows) != min(size, max(0, total-(remotePage-1)*size)) {
-			return nil, kgRemoteError{}
+			return nil, false, kgRemoteError{}
 		}
 		if start >= total {
-			return out, nil
+			return out, false, nil
 		}
+		more = start+kgPageSize < total
 		end := min(len(rows), offset+kgPageSize-len(out))
 		for _, row := range rows[min(offset, len(rows)):end] {
 			item, valid := kgCollection(row, "playlist")
 			if !valid {
-				return nil, kgRemoteError{}
+				return nil, false, kgRemoteError{}
 			}
 			if seen[item.ID] {
-				return nil, kgRemoteError{}
+				return nil, false, kgRemoteError{}
 			}
 			seen[item.ID] = true
 			out = append(out, item)
@@ -567,9 +569,9 @@ func (k *KG) Playlists(ctx context.Context, category string, page int) ([]model.
 		offset = 0
 	}
 	if len(out) == 0 {
-		return nil, kgRemoteError{}
+		return nil, false, kgRemoteError{}
 	}
-	return out, nil
+	return out, more, nil
 }
 func (k *KG) PlaylistCategories(context.Context) ([]PlaylistCategory, error) {
 	// 公开标签端点只返回无 children 的门户分组；对应可分页过滤的 special/list 实网明确拒绝访问。

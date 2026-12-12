@@ -11,6 +11,7 @@ import (
 
 	"melora/internal/lxruntime"
 	"melora/internal/lxsource"
+	"melora/internal/model"
 )
 
 func TestValidResourceID(t *testing.T) {
@@ -37,6 +38,37 @@ func TestValidResourceID(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			if got := validResourceID(test.value); got != test.valid {
 				t.Fatalf("validResourceID(%d bytes) = %v; want %v", len(test.value), got, test.valid)
+			}
+		})
+	}
+}
+
+func TestChapterMediaResultKeepsProviderRIDAndBook(t *testing.T) {
+	track := model.Track{ID: "kw:123", ProviderID: "kw", BookAlbumID: "45", Title: "第001集", Artist: "播音员"}
+	input := map[string]any{"songmid": "123", "albumId": "45"}
+	candidate := resolveCandidate{quality: "128k", source: lxsource.Source{Status: "ready", Platforms: map[string]lxruntime.Source{
+		"kw": {Actions: []string{"musicUrl"}, Qualitys: []string{"128k"}},
+	}}}
+	for _, tc := range []struct {
+		name, raw string
+		valid     bool
+	}{
+		{"URL only", `"https://8.8.8.8/chapter.mp3"`, true},
+		{"legacy wrapped URL", `{"data":{"url":"https://8.8.8.8/chapter.mp3"}}`, true},
+		{"same chapter", `{"url":"https://8.8.8.8/chapter.mp3","musicInfo":{"songmid":"123","albumId":45}}`, true},
+		{"legacy RID", `{"url":"https://8.8.8.8/chapter.mp3","musicInfo":{"songmid":"123","MUSICRID":"MUSIC_123"}}`, true},
+		{"wrong chapter", `{"url":"https://8.8.8.8/other.mp3","musicInfo":{"songmid":"456","albumId":"45"}}`, false},
+		{"conflicting aliases", `{"url":"https://8.8.8.8/other.mp3","musicInfo":{"songmid":"456","id":"123"}}`, false},
+		{"wrong book", `{"url":"https://8.8.8.8/other.mp3","musicInfo":{"songmid":"123","albumid":"46"}}`, false},
+		{"wrong platform", `{"url":"https://8.8.8.8/other.mp3","source":"tx","musicInfo":{"id":"456","name":"第001集","singer":"播音员"}}`, false},
+		{"wrong book inside wrapper", `{"data":{"url":"https://8.8.8.8/other.mp3","musicInfo":{"songmid":123,"albumId":46}}}`, false},
+		{"wrong platform inside serialized wrapper", `"{\"data\":{\"url\":\"https://8.8.8.8/other.mp3\",\"source\":\"tx\"}}"`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := parseSourceMediaResult(json.RawMessage(tc.raw), candidate, track, input)
+			if tc.valid && (err != nil || result.Track.ID != track.ID || result.Track.BookAlbumID != track.BookAlbumID) ||
+				!tc.valid && !errors.Is(err, ErrMediaResult) {
+				t.Fatalf("result=%+v err=%v expected valid=%v", result, err, tc.valid)
 			}
 		})
 	}

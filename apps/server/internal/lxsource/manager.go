@@ -349,8 +349,10 @@ func (m *Manager) Import(ctx context.Context, filename string, data []byte, host
 		m.mu.Unlock()
 		return Source{}, false, err
 	}
+	selectOnSuccess := m.state.ActiveID == ""
+	m.checking[id] = true
 	m.mu.Unlock()
-	source, err = m.Check(ctx, id)
+	source, err = m.inspect(ctx, clone(source), selectOnSuccess)
 	return source, true, err
 }
 func (m *Manager) Check(ctx context.Context, id string) (Source, error) {
@@ -368,6 +370,11 @@ func (m *Manager) Check(ctx context.Context, id string) (Source, error) {
 	source := clone(m.state.Items[i])
 	m.checking[id] = true
 	m.mu.Unlock()
+	return m.inspect(ctx, source, false)
+}
+
+func (m *Manager) inspect(ctx context.Context, source Source, selectOnSuccess bool) (Source, error) {
+	id := source.ID
 	code, err := m.readCode(source)
 	var descriptor lxruntime.Descriptor
 	if err == nil {
@@ -376,11 +383,18 @@ func (m *Manager) Check(ctx context.Context, id string) (Source, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.checking, id)
-	i = m.find(id)
+	i := m.find(id)
 	if i < 0 {
 		return Source{}, ErrMissing
 	}
 	source = m.state.Items[i]
+	if cancelErr := ctx.Err(); cancelErr != nil {
+		// 请求中止只终止本次检查。首次导入还没有结果，需结束 checking 状态。
+		if source.Status != "checking" {
+			return clone(source), cancelErr
+		}
+		err = cancelErr
+	}
 	source.CheckedAt = time.Now().UTC().Format(time.RFC3339)
 	source.Error = ""
 	if err != nil {
@@ -395,7 +409,7 @@ func (m *Manager) Check(ctx context.Context, id string) (Source, error) {
 	}
 	before, active := m.state.Items[i], m.state.ActiveID
 	m.state.Items[i] = source
-	if source.Status == "ready" && m.state.ActiveID == "" {
+	if selectOnSuccess && source.Status == "ready" && m.state.ActiveID == "" {
 		m.state.ActiveID = id
 	}
 	if err = m.save(); err != nil {

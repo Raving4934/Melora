@@ -13,12 +13,23 @@ import (
 // MetadataStore 是可选的私有目录缓存；不可用时仍可正常请求真实上游，不缓存失败或媒体地址。
 type MetadataStore interface {
 	CatalogMetadata(context.Context, string) (model.CatalogMetadata, error)
+	// 成功提交后将 items 更新为实际写入的合并结果。
 	SaveCatalogMetadata(context.Context, []model.CatalogMetadata) error
 }
 type metadataEntry struct {
-	raw     []byte
-	expires time.Time
+	payload     []byte
+	expires     time.Time
+	bookAlbumID string
 }
+
+func (e metadataEntry) decode() (model.CatalogMetadata, bool) {
+	var item model.CatalogMetadata
+	decoder := json.NewDecoder(bytes.NewReader(e.payload))
+	decoder.UseNumber()
+	err := decoder.Decode(&item)
+	return item, err == nil
+}
+
 type metadataMemory struct {
 	mu      sync.Mutex
 	entries map[string]metadataEntry
@@ -32,27 +43,44 @@ func (m *metadataMemory) put(snapshot model.CatalogMetadata) {
 	}
 	snapshot.Track.CanDownload = false
 	snapshot.Track.Qualities = []string{}
-	raw, err := json.Marshal(snapshot)
-	if err != nil || len(raw) > 32<<10 {
+	payload, err := json.Marshal(snapshot)
+	if err != nil {
 		return
 	}
+	now := time.Now()
+	entry := metadataEntry{payload: payload, expires: now.Add(24 * time.Hour), bookAlbumID: snapshot.Track.BookAlbumID}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.entries == nil {
 		m.entries = make(map[string]metadataEntry)
 	}
 	id := snapshot.Track.ID
-	if old, exists := m.entries[id]; exists {
-		m.bytes -= len(old.raw)
+	old, exists := m.entries[id]
+	if exists && now.Before(old.expires) &&
+		(!snapshot.HasCompleteMusicInfo() || old.bookAlbumID != "" || entry.bookAlbumID != "") {
+		if previous, ok := old.decode(); ok {
+			merged, keepAge := model.MergeCatalogMetadata(previous, snapshot)
+			entry.payload, err = json.Marshal(merged)
+			entry.bookAlbumID = merged.Track.BookAlbumID
+			if keepAge {
+				entry.expires = old.expires
+			}
+		}
+	}
+	if err != nil || len(entry.payload) > 32<<10 {
+		return
+	}
+	if exists {
+		m.bytes -= len(old.payload)
 	} else {
 		m.order = append(m.order, id)
 	}
-	m.entries[id] = metadataEntry{raw: raw, expires: time.Now().Add(24 * time.Hour)}
-	m.bytes += len(raw)
+	m.entries[id] = entry
+	m.bytes += len(entry.payload)
 	for len(m.entries) > 4000 || m.bytes > 16<<20 {
 		old := m.order[0]
 		m.order = m.order[1:]
-		m.bytes -= len(m.entries[old].raw)
+		m.bytes -= len(m.entries[old].payload)
 		delete(m.entries, old)
 	}
 }
@@ -60,30 +88,28 @@ func (m *metadataMemory) get(id string) (model.CatalogMetadata, bool) {
 	m.mu.Lock()
 	entry, ok := m.entries[id]
 	m.mu.Unlock()
-	var out model.CatalogMetadata
 	if !ok || time.Now().After(entry.expires) {
-		return out, false
-	}
-	decoder := json.NewDecoder(bytes.NewReader(entry.raw))
-	decoder.UseNumber()
-	if decoder.Decode(&out) != nil || out.Track.ID != id {
 		return model.CatalogMetadata{}, false
 	}
-	return out, true
+	return entry.decode()
 }
 func (r *Registry) SetMetadataStore(store MetadataStore) { r.metadataStore = store }
-func (r *Registry) cachedMetadata(ctx context.Context, id string) (model.CatalogMetadata, bool) {
-	if item, ok := r.metadata.get(id); ok {
-		return item, true
+func (r *Registry) cachedMetadata(ctx context.Context, id string, needsMusicInfo bool) (model.CatalogMetadata, bool) {
+	current, cached := r.metadata.get(id)
+	if cached && (current.HasCompleteMusicInfo() || len(current.MusicInfo) == 0 && !needsMusicInfo) {
+		return current, true
 	}
 	if r.metadataStore != nil {
 		item, err := r.metadataStore.CatalogMetadata(ctx, id)
 		if err == nil && item.Track.ID == id && strings.HasPrefix(id, item.Track.ProviderID+":") {
+			if cached {
+				item, _ = model.MergeCatalogMetadata(item, current)
+			}
 			r.metadata.put(item)
 			return item, true
 		}
 	}
-	return model.CatalogMetadata{}, false
+	return current, cached
 }
 func adapterMetadata(a Adapter, id string) (model.CatalogMetadata, bool) {
 	switch a := a.(type) {
@@ -108,22 +134,51 @@ func (r *Registry) rememberTracks(ctx context.Context, tracks []model.Track) {
 			continue
 		}
 		item, ok := adapterMetadata(a, track.ID)
-		if !ok {
+		if !ok || track.BookAlbumID != "" && item.Track.BookAlbumID != track.BookAlbumID {
 			item = model.CatalogMetadata{Track: track}
 		}
-		if prior, found := r.metadata.get(track.ID); found && item.MusicInfo == nil {
-			item.MusicInfo = prior.MusicInfo
-		}
-		r.metadata.put(item)
 		snapshots = append(snapshots, item)
 		if len(snapshots) == 1000 {
 			break
 		}
 	}
+	r.rememberMetadata(ctx, snapshots)
+}
+
+func (r *Registry) rememberMetadata(ctx context.Context, snapshots []model.CatalogMetadata) {
 	if r.metadataStore != nil && len(snapshots) > 0 {
 		_ = r.metadataStore.SaveCatalogMetadata(ctx, snapshots)
 	}
+	for _, item := range snapshots {
+		r.metadata.put(item)
+	}
 }
+
+// RefineChapter 按 RID 补齐脚本缺少的章节资料，只接纳与已核实父书一致的记录。
+func (r *Registry) RefineChapter(ctx context.Context, chapter model.Track, music map[string]any) (model.CatalogMetadata, bool) {
+	current := model.CatalogMetadata{Track: chapter, MusicInfo: music}
+	client, ok := r.adapters[chapter.ProviderID].(*KW)
+	if !ok || chapter.BookAlbumID == "" || current.HasCompleteMusicInfo() {
+		return model.CatalogMetadata{}, false
+	}
+	detail, err := client.kwSongInfo(ctx, chapter.ID)
+	if err != nil || detail.MusicInfo["albumId"] != chapter.BookAlbumID {
+		return model.CatalogMetadata{}, false
+	}
+	detail.Track.BookAlbumID = chapter.BookAlbumID
+	item, _ := model.MergeCatalogMetadata(current, detail)
+	track := item.Track
+	if !(chapter.Artist == "" && track.Artist != "" || chapter.Album == "" && track.Album != "" ||
+		chapter.Duration <= 0 && track.Duration > 0) {
+		return model.CatalogMetadata{}, false
+	}
+	snapshots := []model.CatalogMetadata{item}
+	r.rememberMetadata(ctx, snapshots)
+	item = snapshots[0]
+	item.Track.CanDownload, item.Track.Qualities = chapter.CanDownload, chapter.Qualities
+	return item, true
+}
+
 func (q *TX) cachedTracks(songs []txSong, limit int) ([]model.Track, error) {
 	tracks, err := txTracks(songs, limit)
 	if err != nil {
@@ -139,15 +194,28 @@ func (q *TX) cachedTracks(songs []txSong, limit int) ([]model.Track, error) {
 	}
 	return tracks, nil
 }
-func (k *KW) cachedTracks(rows []kwObject, limit int) ([]model.Track, error) {
-	tracks, err := kwSongs(rows, limit)
-	if err != nil {
-		return tracks, err
-	}
+func (k *KW) cachedTracks(rows []kwObject, limit int, bookAlbumID string) ([]model.Track, error) {
+	tracks := make([]model.Track, 0, min(len(rows), limit))
+	seen := map[string]bool{}
 	for _, row := range rows {
-		if t, m, ok := kwSong(row); ok {
-			k.metadata.put(model.CatalogMetadata{Track: t, MusicInfo: m})
+		item, ok := kwSong(row)
+		if !ok || seen[item.Track.ID] {
+			continue
 		}
+		seen[item.Track.ID] = true
+		// 章节列表已经验证过父书，随原始 RID 保存身份。
+		if bookAlbumID != "" {
+			item.Track.BookAlbumID = bookAlbumID
+			item.MusicInfo["albumId"] = bookAlbumID
+		}
+		tracks = append(tracks, item.Track)
+		k.metadata.put(item)
+		if len(tracks) == limit {
+			break
+		}
+	}
+	if len(rows) > 0 && len(tracks) == 0 {
+		return nil, kwErrUnavailable
 	}
 	return tracks, nil
 }

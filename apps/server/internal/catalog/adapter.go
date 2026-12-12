@@ -12,7 +12,7 @@ type Adapter interface {
 	Search(context.Context, string, string, int) (SearchResult, error)
 	Charts(context.Context) ([]model.Collection, error)
 	Chart(context.Context, string) (model.Collection, error)
-	Playlists(context.Context, string, int) ([]model.Collection, error)
+	Playlists(context.Context, string, int) (items []model.Collection, hasMore bool, err error)
 	Playlist(context.Context, string) (model.Collection, error)
 	PlaylistCategories(context.Context) ([]PlaylistCategory, error)
 	Track(context.Context, string) (model.Track, error)
@@ -40,8 +40,3 @@ func (c *WY) Chart(ctx context.Context, id string) (model.Collection, error) {
 }
 
 var _ Adapter = (*WY)(nil)
-
-// PlaylistPager 是可选能力，适用于公开推荐目录不可翻页等平台差异。
-type PlaylistPager interface {
-	PlaylistHasMore(category string, page int, items []model.Collection) bool
-}

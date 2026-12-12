@@ -25,7 +25,9 @@ import (
 func TestDownloadStorageDowngradeDoesNotHideOtherErrors(t *testing.T) {
 	settings := store.DefaultSettings()
 	settings.DownloadRoot = filepath.Join(t.TempDir(), "missing")
-	resolver := func(context.Context, model.Track, string) (string, error) { return "", errors.New("unused") }
+	resolver := func(context.Context, model.Track, string, []string) (model.PlayInfo, error) {
+		return model.PlayInfo{}, errors.New("unused")
+	}
 	databaseFailure := errors.New("fixture database failure")
 	_, _, err := initializeDownloads(settings, resolver, func(model.DownloadJob) error { return nil }, nil, func(model.Settings) error { return databaseFailure })
 	if !errors.Is(err, databaseFailure) {
@@ -52,8 +54,8 @@ func TestDownloadStartupChild(t *testing.T) {
 	}
 	os.Exit(0)
 }
-func TestUnavailableSinglesDoesNotPreventApplicationStartup(t *testing.T) {
-	for _, kind := range []string{"symlink", "readonly"} {
+func TestDownloadStorageProblemsDoNotPreventApplicationStartup(t *testing.T) {
+	for _, kind := range []string{"symlink", "readonly", "cancelled-part"} {
 		t.Run(kind, func(t *testing.T) {
 			if kind == "readonly" && os.Geteuid() == 0 {
 				t.Skip("root bypasses Unix directory permission denial")
@@ -76,15 +78,25 @@ func TestUnavailableSinglesDoesNotPreventApplicationStartup(t *testing.T) {
 				t.Fatal(err)
 			}
 			singles := filepath.Join(root, "Singles")
-			if kind == "symlink" {
+			switch kind {
+			case "symlink":
 				if err := os.Symlink(outside, singles); err != nil {
 					t.Fatal(err)
 				}
-			} else {
+			case "readonly":
 				if err := os.Mkdir(singles, 0500); err != nil {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { os.Chmod(singles, 0700) })
+			case "cancelled-part":
+				blocked := filepath.Join(singles, ".melora-cancelled-job.part")
+				if err := os.MkdirAll(blocked, 0700); err != nil {
+					t.Fatal(err)
+				}
+				sentinel = filepath.Join(blocked, "keep")
+				if err := os.WriteFile(sentinel, []byte("preserve me"), 0600); err != nil {
+					t.Fatal(err)
+				}
 			}
 			db, err := store.Open(filepath.Join(data, "melora.db"))
 			if err != nil {
@@ -97,6 +109,13 @@ func TestUnavailableSinglesDoesNotPreventApplicationStartup(t *testing.T) {
 			}
 			if err = db.SaveDownload(model.DownloadJob{ID: "keep-job", Track: model.Track{ID: "demo:fixture", ProviderID: "demo", Title: "preserve"}, Quality: "standard", State: "paused"}); err != nil {
 				t.Fatal(err)
+			}
+			wantRoot := ""
+			if kind == "cancelled-part" {
+				wantRoot = root
+				if err = db.SaveDownload(model.DownloadJob{ID: "cancelled-job", Track: model.Track{ID: "demo:cancelled", ProviderID: "demo", Title: "cancelled"}, Quality: "standard", State: "cancelled"}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			db.Close()
 			listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -154,8 +173,8 @@ func TestUnavailableSinglesDoesNotPreventApplicationStartup(t *testing.T) {
 			var current model.Settings
 			err = json.NewDecoder(resp.Body).Decode(&current)
 			resp.Body.Close()
-			if err != nil || current.DownloadRoot != "" {
-				t.Fatal("unavailable storage not disabled", current, err)
+			if err != nil || current.DownloadRoot != wantRoot {
+				t.Fatalf("download root=%q want=%q err=%v", current.DownloadRoot, wantRoot, err)
 			}
 			resp, err = client.Get("http://" + address + "/api/v1/downloads")
 			if err != nil {
@@ -163,8 +182,22 @@ func TestUnavailableSinglesDoesNotPreventApplicationStartup(t *testing.T) {
 			}
 			body, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
-			if !bytes.Contains(body, []byte(`"id":"keep-job"`)) {
-				t.Fatal("prior job lost", string(body))
+			var jobs []model.DownloadJob
+			if err := json.Unmarshal(body, &jobs); err != nil {
+				t.Fatal(err)
+			}
+			states := map[string]model.DownloadJob{}
+			for _, job := range jobs {
+				states[job.ID] = job
+			}
+			if states["keep-job"].State != "paused" {
+				t.Fatal("unrelated paused download lost", string(body))
+			}
+			if kind == "cancelled-part" {
+				job := states["cancelled-job"]
+				if job.State != "cancelled" || job.Error == "" {
+					t.Fatalf("cleanup failure not recorded: %+v", job)
+				}
 			}
 			remaining, err := os.ReadFile(sentinel)
 			if err != nil || string(remaining) != "preserve me" {

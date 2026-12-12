@@ -14,12 +14,12 @@ import (
 // KW听书目录只读取公开橱窗与专辑章节；音频直链仍由 LX 音源解析。
 // 上游把有声内容和普通单曲混在同一 RID 空间，这里不把它伪装成音乐专辑或新歌。
 const (
-	kwBookAlbumPageSize = 100
-	kwBookRankPageSize  = 50
-	kwBookItemLimit     = 30
-	kwBookSectionLimit  = 30
-	kwBookTagLimit      = 32
-	kwBookVerifyPage    = 50
+	kwBookAlbumPageSize  = 100
+	kwBookRankPageSize   = 50
+	kwBookItemLimit      = 30
+	kwBookSectionLimit   = 30
+	kwBookTagLimit       = 32
+	kwBookVerifyPageSize = 50
 )
 
 // KW听书当前只保留小说专区；评书与儿童专区不再展示。
@@ -399,7 +399,7 @@ func kwBookRankItem(row kwObject) (model.Collection, bool) {
 	return item, true
 }
 
-// BookAlbum 读取有声专辑的章节分页；目录字段与搜索接口共用 kwSong/kwSongs 映射。
+// BookAlbum 读取有声专辑的章节分页，并缓存已经确认的章节播放参数。
 // 独立 book_album_ 命名空间之外，还要用长音频检索确认该专辑确实属于有声目录，
 // 防止伪造 ID 或历史链接把普通音乐专辑标记成有声专辑。
 func (k *KW) BookAlbum(ctx context.Context, raw string, page int) (BookAlbum, error) {
@@ -451,13 +451,13 @@ func (k *KW) BookAlbum(ctx context.Context, raw string, page int) (BookAlbum, er
 	if len(rows) > kwBookAlbumPageSize {
 		return out, kwErrUnavailable
 	}
-	if !kwBookPageConsistent(total, (page-1)*kwBookAlbumPageSize, kwBookAlbumPageSize, len(rows)) {
+	if !kwBookPageConsistent(total, (page-1)*kwBookAlbumPageSize, kwBookAlbumPageSize, len(rows)) || !kwPageMatches(data, page, "pn", "PN") {
 		return out, kwErrUnavailable
 	}
 	if err := k.kwBookAlbumClassified(ctx, rid, title); err != nil {
 		return out, err
 	}
-	tracks, err := kwSongs(rows, kwBookAlbumPageSize)
+	tracks, err := k.cachedTracks(rows, kwBookAlbumPageSize, rid)
 	if err != nil {
 		return out, err
 	}
@@ -475,28 +475,41 @@ func (k *KW) BookAlbum(ctx context.Context, raw string, page int) (BookAlbum, er
 	return out, nil
 }
 
-// kwBookAlbumClassified 用长音频过滤检索同名专辑并要求同 ID 命中；
-// 普通音乐专辑不会出现在 show_series_listen 结果中，因此返回 ErrNotFound。
+// kwBookAlbumClassified 用长音频过滤检索同名专辑。搜完整段仍没有同一 ID 才能确认不存在。
 func (k *KW) kwBookAlbumClassified(ctx context.Context, rid, title string) error {
-	response, err := k.kwGet(ctx, "search.kuwo.cn", "/r.s", url.Values{
-		"all": {title}, "ft": {"album"}, "show_series_listen": {"1"},
-		"pn": {"0"}, "rn": {strconv.Itoa(kwBookVerifyPage)}, "rformat": {"json"},
-		"encoding": {"utf8"}, "client": {"kt"}, "mobi": {"1"}, "newver": {"1"},
-	})
-	if err != nil {
-		return err
-	}
-	if err = kwCheckError(response); err != nil {
-		return err
-	}
-	rows, err := kwObjects(response, "albumlist")
-	if err != nil {
-		return err
-	}
-	for _, row := range rows {
-		if id, ok := kwRemoteID(kwText(row, "albumid", "id")); ok && id == rid {
-			return nil
+	seen := map[string]struct{}{}
+	var expectedTotal int
+	incomplete := false
+	for page := range kwMaxPage {
+		response, err := k.kwSearchPage(ctx, title, "album", page, kwBookVerifyPageSize, true)
+		if err != nil {
+			return err
+		}
+		total, ok := kwCount(response, "total", "TOTAL")
+		rows, err := kwObjects(response, "albumlist")
+		offset := page * kwBookVerifyPageSize
+		if err != nil || !ok || page > 0 && total != expectedTotal || !kwPageMatches(response, page, "pn", "PN") ||
+			!kwBookPageConsistent(total, offset, kwBookVerifyPageSize, len(rows)) {
+			return kwErrUnavailable
+		}
+		expectedTotal = total
+		for _, row := range rows {
+			id, valid := kwRemoteID(kwText(row, "albumid", "id"))
+			if _, repeated := seen[id]; !valid || repeated {
+				incomplete = true
+				continue
+			}
+			if id == rid {
+				return nil
+			}
+			seen[id] = struct{}{}
+		}
+		if offset+len(rows) >= total {
+			if incomplete {
+				return kwErrUnavailable
+			}
+			return ErrNotFound
 		}
 	}
-	return ErrNotFound
+	return kwErrUnavailable
 }

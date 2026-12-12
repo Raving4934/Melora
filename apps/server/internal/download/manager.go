@@ -18,7 +18,8 @@ import (
 	"melora/internal/storage"
 )
 
-type Resolver func(context.Context, model.Track, string) (string, error)
+// Resolver 返回本次媒体的来源，供该任务持续发生传输错误时换源。
+type Resolver func(ctx context.Context, track model.Track, quality string, excludedSources []string) (model.PlayInfo, error)
 
 // Persister 必须同步、原子地保存记录，并在有界时间内返回；不得重入 Manager。
 // 下载地址不进入 DownloadJob 或此回调。
@@ -33,6 +34,8 @@ var (
 	errAction             = errors.New("当前下载状态不允许此操作")
 	errMissing            = errors.New("下载任务不存在")
 	errRootChanged        = errors.New("任务属于其他下载目录，请恢复原授权目录后继续")
+	errDuplicate          = errors.New("相同曲目和音质已有下载任务")
+	errFinalMissing       = errors.New("已下载的音频已移走或删除，可以重新下载")
 )
 
 const defaultMaxBytes int64 = 2 << 30
@@ -161,37 +164,46 @@ func newManager(root string, concurrency int, resolve Resolver, persist Persiste
 		if err := validateMetadataPath(e.job); err != nil {
 			return fail(err)
 		}
-		e.job.Error = ""
-		e.job.Speed = 0
-		if job.State != "completed" && job.State != "cancelled" {
-			e.job.State = "paused"
-			// BytesDone 从实际文件读取，不信任上次进程退出前的进度快照。
-			if files != nil && e.root == clean {
-				info, statErr := files.Lstat(partName(job.ID))
-				if statErr == nil && info.Mode().IsRegular() && singleLink(info) && info.Size() <= lim.maxBytes {
-					e.job.BytesDone = info.Size()
-				} else if errors.Is(statErr, os.ErrNotExist) {
-					e.job.BytesDone = 0
-				} else {
-					e.job.Error = errFile.Error()
-				}
-			}
-		}
 		m.jobs[job.ID] = e
 		m.order = append(m.order, job.ID)
 	}
 	for _, id := range m.order {
 		e := m.jobs[id]
-		restoreMetadata(files, clean, e)
-		restoreExtras(files, clean, e)
+		e.job.Speed = 0
+		if !terminalState(e.job.State) {
+			e.job.State = "paused"
+		}
+		if completedFileMissing(files, clean, e) {
+			e.job = missingFileJob(e.job)
+		}
+		if e.job.State != "failed" && e.job.State != "cancelled" {
+			e.job.Error = ""
+		}
+		// 其它目录的记录保留上次写入结果。重新授权后才能用实际文件校验。
+		if files != nil && e.root == clean {
+			restoreMetadata(files, &e.job)
+			restoreExtras(files, &e.job)
+			switch e.job.State {
+			case "cancelled":
+				// 保留取消状态。单条清理失败可在下次启动或再次取消时重试。
+				e.job.Error = ""
+				if err := removePartial(files, id); err != nil {
+					e.job.Error = err.Error()
+				}
+			case "paused", "failed":
+				// 恢复时以实际半成品为准。保留失败原因，用于后续重试。
+				e.job.BytesDone = 0
+				info, err := files.Lstat(partName(id))
+				if err == nil && info.Mode().IsRegular() && singleLink(info) && info.Size() <= lim.maxBytes {
+					e.job.BytesDone = info.Size()
+				} else if e.job.State == "paused" && !errors.Is(err, os.ErrNotExist) {
+					e.job.Error = errFile.Error()
+				}
+			}
+		}
 		e.job.UpdatedAt = timestamp()
 		if persist(cloneJob(e.job)) != nil {
 			return fail(errPersist)
-		}
-		if e.job.State == "cancelled" && files != nil && e.root == clean {
-			if removePartial(files, id) != nil {
-				return fail(errFile)
-			}
 		}
 	}
 	// 存储层可能按 created_at DESC 返回；内部始终保持创建时间升序，
@@ -218,6 +230,28 @@ func newManager(root string, concurrency int, resolve Resolver, persist Persiste
 func timestamp() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 func cloneJob(job model.DownloadJob) model.DownloadJob {
 	job.Track.Qualities = append([]string(nil), job.Track.Qualities...)
+	return job
+}
+
+func completedFileMissing(files *os.Root, root string, e *entry) bool {
+	if files == nil || e.root != root || e.running || e.job.State != "completed" {
+		return false
+	}
+	base := filepath.Base(e.job.TargetPath)
+	// 空路径和 .audio 占位仍可能出现在旧记录中，不能据此判定已保存文件缺失。
+	if ext := filepath.Ext(base); ext == "" || ext == ".audio" {
+		return false
+	}
+	_, err := files.Lstat(base)
+	return errors.Is(err, os.ErrNotExist)
+}
+
+func missingFileJob(job model.DownloadJob) model.DownloadJob {
+	job.State = "failed"
+	job.Error = errFinalMissing.Error()
+	job.BytesDone, job.BytesTotal, job.Speed = 0, 0, 0
+	job.MetadataPath, job.LyricsPath, job.CoverPath, job.Warning = "", "", "", ""
+	job.TagsWritten = false
 	return job
 }
 func jobStem(job model.DownloadJob) string {
@@ -290,10 +324,8 @@ func (m *Manager) createLocked(track model.Track, quality string, options downlo
 	if !found {
 		return model.DownloadJob{}, errors.New("此曲目不支持请求的音质")
 	}
-	for _, e := range m.jobs {
-		if e.job.Track.ID == track.ID && e.job.Track.ProviderID == track.ProviderID && e.job.Quality == quality && e.job.State != "cancelled" && e.job.State != "failed" {
-			return cloneJob(e.job), errors.New("相同曲目和音质已有下载任务")
-		}
+	if previous, err := m.checkDuplicateLocked(track, quality, ""); err != nil {
+		return previous, err
 	}
 	if len(m.jobs) >= 10000 {
 		return model.DownloadJob{}, errors.New("下载记录数量已达上限")
@@ -317,11 +349,39 @@ func (m *Manager) createLocked(track model.Track, quality string, options downlo
 	m.cond.Broadcast()
 	return cloneJob(job), nil
 }
+
+func (m *Manager) checkDuplicateLocked(track model.Track, quality, currentID string) (model.DownloadJob, error) {
+	for _, e := range m.jobs {
+		job := e.job
+		if e.root != m.root || job.ID == currentID || job.Track.ID != track.ID || job.Track.ProviderID != track.ProviderID ||
+			job.Quality != quality || job.State == "cancelled" || job.State == "failed" {
+			continue
+		}
+		if !completedFileMissing(m.files, m.root, e) {
+			return cloneJob(job), errDuplicate
+		}
+		if err := m.commitLocked(e, missingFileJob(job)); err != nil {
+			return cloneJob(job), err
+		}
+	}
+	return model.DownloadJob{}, nil
+}
+
 func (m *Manager) List() []model.DownloadJob {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.snapshotLocked()
 }
+
+func (m *Manager) Job(id string) (model.DownloadJob, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if e := m.jobs[id]; e != nil {
+		return cloneJob(e.job), true
+	}
+	return model.DownloadJob{}, false
+}
+
 func (m *Manager) snapshotLocked() []model.DownloadJob {
 	out := make([]model.DownloadJob, 0, len(m.order))
 	for i := len(m.order) - 1; i >= 0; i-- {
@@ -383,6 +443,20 @@ func (m *Manager) failureLocked(e *entry, job model.DownloadJob, err error) {
 		m.publishLocked()
 		e.lastErr = errPersist
 	}
+}
+
+// 取消状态落盘后才能删除临时文件，清理失败时也要让任务记录和订阅者看到原因。
+func (m *Manager) cleanupCancelledPartialLocked(e *entry, files *os.Root) error {
+	err := removePartial(files, e.job.ID)
+	if err == nil {
+		return nil
+	}
+	job := cloneJob(e.job)
+	job.Error = err.Error()
+	if persistErr := m.commitLocked(e, job); persistErr != nil {
+		return persistErr
+	}
+	return err
 }
 
 func (m *Manager) Action(id, action string) (model.DownloadJob, error) {
@@ -447,6 +521,11 @@ func (m *Manager) Action(id, action string) (model.DownloadJob, error) {
 		if e.root != m.root {
 			return job, errRootChanged
 		}
+		if action == "retry" {
+			if _, err := m.checkDuplicateLocked(job.Track, job.Quality, job.ID); err != nil {
+				return job, err
+			}
+		}
 		job.State = "queued"
 		job.Error = ""
 	case "cancel":
@@ -465,13 +544,10 @@ func (m *Manager) Action(id, action string) (model.DownloadJob, error) {
 	}
 	e.lastErr = nil
 	if action == "cancel" {
-		if err := removePartial(m.files, job.ID); err != nil {
-			e.lastErr = err
-			return cloneJob(e.job), err
-		}
+		e.lastErr = m.cleanupCancelledPartialLocked(e, m.files)
 	}
 	m.cond.Broadcast()
-	return cloneJob(e.job), nil
+	return cloneJob(e.job), e.lastErr
 }
 
 func (m *Manager) Configure(root string, concurrency int) error {
@@ -608,13 +684,7 @@ func (m *Manager) worker() {
 				e.lastErr = errPersist
 				m.failureLocked(e, job, errPersist)
 			} else if e.stop == "cancelled" {
-				if err := removePartial(files, job.ID); err != nil {
-					e.lastErr = err
-					job.Error = err.Error()
-					if m.commitLocked(e, job) != nil {
-						e.lastErr = errPersist
-					}
-				}
+				e.lastErr = m.cleanupCancelledPartialLocked(e, files)
 			}
 		} else if result != nil && e.job.State != "completed" {
 			m.failureLocked(e, cloneJob(e.job), safeError(result))

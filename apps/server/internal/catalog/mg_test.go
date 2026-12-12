@@ -430,10 +430,10 @@ func TestMGInputAndUnsupportedNeverRequest(t *testing.T) {
 	if _, err := m.Search(t.Context(), string([]byte{0xff}), "track", 1); !errors.Is(err, ErrInput) {
 		t.Fatal(err)
 	}
-	if _, err := m.Playlists(t.Context(), "wy:tag:1", 1); !errors.Is(err, ErrInput) {
+	if _, _, err := m.Playlists(t.Context(), "wy:tag:1", 1); !errors.Is(err, ErrInput) {
 		t.Fatal(err)
 	}
-	if _, err := m.Playlists(t.Context(), "all", 2); !errors.Is(err, ErrUnsupported) {
+	if items, more, err := m.Playlists(t.Context(), "all", 2); err != nil || more || len(items) != 0 {
 		t.Fatal(err)
 	}
 	if _, err := m.NewTracks(t.Context(), "all"); !errors.Is(err, ErrUnsupported) {
@@ -566,7 +566,7 @@ func TestMGLiveAdapter(t *testing.T) {
 	})
 	t.Run("playlists", func(t *testing.T) {
 		m := adapter(t, "adapter_playlists")
-		out, err := m.Playlists(t.Context(), "all", 1)
+		out, _, err := m.Playlists(t.Context(), "all", 1)
 		if err != nil || len(out) == 0 {
 			t.Fatalf("recommend: %v", err)
 		}
@@ -574,11 +574,11 @@ func TestMGLiveAdapter(t *testing.T) {
 		if err != nil || len(categories) == 0 {
 			t.Fatalf("categories: %v", err)
 		}
-		p1, err := m.Playlists(t.Context(), categories[0].ID, 1)
+		p1, _, err := m.Playlists(t.Context(), categories[0].ID, 1)
 		if err != nil || len(p1) == 0 {
 			t.Fatalf("tag page1: %v", err)
 		}
-		p2, err := m.Playlists(t.Context(), categories[0].ID, 2)
+		p2, _, err := m.Playlists(t.Context(), categories[0].ID, 2)
 		if err != nil || len(p2) == 0 {
 			t.Fatalf("tag page2: %v", err)
 		}
@@ -693,14 +693,68 @@ func TestMGPlaylistPagingAndNamespace(t *testing.T) {
 	calls := 0
 	m := NewMG(mgDoerFunc(func(r *http.Request) (*http.Response, error) {
 		calls++
-		if r.URL.Host != "app.c.nf.migu.cn" || r.URL.Path != "/pc/v1.0/template/musiclistplaza-listbytag/release" || r.URL.Query().Get("pageNumber") != "2" || r.URL.Query().Get("tagId") != "123" {
-			t.Fatal("tag page contract")
+		query := r.URL.Query()
+		data := map[string]any{}
+		switch r.URL.Path {
+		case "/pc/bmw/page-data/playlist-square-recommend/v1.0":
+			if query.Get("pageNo") != "1" {
+				t.Fatal("recommendation page contract")
+			}
+			rows := []map[string]string{}
+			for i := range 30 {
+				rows = append(rows, map[string]string{"resId": strconv.Itoa(1000 + i), "txt": "推荐歌单", "resType": "2021"})
+			}
+			data["contents"] = rows
+		case "/pc/v1.0/template/musiclistplaza-listbytag/release":
+			if r.URL.Host != "app.c.nf.migu.cn" || query.Get("pageSize") != "30" || query.Get("tagId") != "123" {
+				t.Fatal("tag page contract")
+			}
+			page := query.Get("pageNumber")
+			count, offset := 30, 0
+			if page == "2" {
+				count, offset = 1, 30
+			} else if page != "1" {
+				t.Fatal("unexpected tag page", page)
+			}
+			rows := []map[string]any{}
+			for i := range count {
+				n := offset + i
+				if n == 29 {
+					n = 28 // upstream duplicate still consumed a slot
+				}
+				rows = append(rows, map[string]any{
+					"title":     "测试歌单",
+					"actionUrl": "http://127.0.0.1/do-not-follow",
+					"logEvent":  map[string]string{"contentId": strconv.Itoa(456 + n), "contentType": "2021"},
+				})
+			}
+			data["contentItemList"] = []map[string]any{{"template": "space"}, {"itemList": rows}}
+		default:
+			t.Fatal("unexpected target", r.URL)
 		}
-		return mgJSONResponse(map[string]any{"code": "000000", "data": map[string]any{"contentItemList": []any{map[string]any{"template": "space"}, map[string]any{"itemList": []any{map[string]any{"title": "测试歌单", "actionUrl": "http://127.0.0.1/do-not-follow", "logEvent": map[string]any{"contentId": "456", "contentType": "2021"}}}}}}}), nil
+		return mgJSONResponse(map[string]any{"code": "000000", "data": data}), nil
 	}))
-	out, err := m.Playlists(t.Context(), "mg:tag:123", 2)
-	if err != nil || calls != 1 || len(out) != 1 || out[0].ID != "mg:playlist:456" {
-		t.Fatalf("%+v %v calls=%d", out, err, calls)
+	for _, tt := range []struct {
+		category    string
+		page, count int
+		more        bool
+		firstID     string
+	}{
+		{"all", 1, 24, false, "mg:playlist:1000"},
+		{"all", 2, 0, false, ""},
+		{"mg:tag:123", 1, 29, true, "mg:playlist:456"},
+		{"mg:tag:123", 2, 1, false, "mg:playlist:486"},
+	} {
+		out, more, err := m.Playlists(t.Context(), tt.category, tt.page)
+		if err != nil || len(out) != tt.count || more != tt.more {
+			t.Fatalf("category=%s page=%d count=%d more=%v err=%v", tt.category, tt.page, len(out), more, err)
+		}
+		if tt.firstID != "" && out[0].ID != tt.firstID {
+			t.Fatalf("category=%s first id=%s want %s", tt.category, out[0].ID, tt.firstID)
+		}
+	}
+	if calls != 3 {
+		t.Fatalf("static recommendation should skip page 2 transport, calls=%d", calls)
 	}
 }
 

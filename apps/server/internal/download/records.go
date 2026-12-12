@@ -7,6 +7,10 @@ import (
 
 var errRecordRemovalUnavailable = errors.New("下载记录清理尚未配置持久化回调")
 
+func terminalState(state string) bool {
+	return state == "completed" || state == "failed" || state == "cancelled"
+}
+
 // SetRecordRemover 是可选能力，不改变 New/Persister 或既有调用者。
 // remover 必须同步、原子、在有界时间内删除给定 ID，失败不得部分提交；
 // 调用时持有 Manager 锁，不能重入 Manager，不能访问下载文件或重新筛选任务状态。
@@ -39,11 +43,7 @@ func (m *Manager) ClearRecords(ctx context.Context) (cleared, remaining int, err
 	for _, id := range m.order {
 		e := m.jobs[id]
 		// completed 已经可见但 run 的 defer/worker 收尾尚未结束时，仍不可删除。
-		if e.running {
-			continue
-		}
-		switch e.job.State {
-		case "completed", "failed", "cancelled":
+		if !e.running && terminalState(e.job.State) {
 			ids = append(ids, id)
 		}
 	}

@@ -33,14 +33,14 @@ func NewLive(sources *lxsource.Manager, client *catalog.WY) *Live {
 func (l *Live) SetAutoSwitch(enabled bool) { l.autoSwitchDisabled.Store(!enabled) }
 func (l *Live) AutoSwitchEnabled() bool    { return !l.autoSwitchDisabled.Load() }
 func (l *Live) Qualities(platform string) []string {
-	return qualitiesForSources(l.orderedSources(), platform)
+	return qualitiesForSources(l.orderedSources(l.AutoSwitchEnabled()), platform)
 }
 
-func (l *Live) orderedSources() []lxsource.Source {
+func (l *Live) orderedSources(autoSwitch bool) []lxsource.Source {
 	if l.Sources == nil {
 		return nil
 	}
-	return orderedSources(l.Sources.List(), ResolveOptions{AutoSwitch: l.AutoSwitchEnabled()})
+	return orderedSources(l.Sources.List(), autoSwitch)
 }
 
 func qualitiesForSources(ordered []lxsource.Source, platform string) []string {
@@ -58,23 +58,13 @@ func qualitiesForSources(ordered []lxsource.Source, platform string) []string {
 }
 
 // RequireSourceForTrack 只读取曲目 ID 与已导入源状态，不访问目录或媒体网络。
-// 播放/下载入口必须先调用它；元数据浏览不调用，因此没有源时仍可独立浏览目录。
-func (l *Live) RequireSourceForTrack(id string, autoSwitch bool) error {
+// 播放可以交给跨平台同曲解析；下载入队仍须验证原平台能力。
+func (l *Live) RequireSourceForTrack(id string, autoSwitch, playback bool) error {
 	platform, local, ok := strings.Cut(id, ":")
 	if !ok || local == "" || catalog.PlatformNames[platform] == "" {
 		return catalog.ErrNotFound
 	}
-	if l.Sources == nil {
-		return lxsource.ErrNoActive
-	}
-	state := l.Sources.List()
-	if state.ActiveID == "" {
-		return lxsource.ErrNoActive
-	}
-	ordered := orderedSources(state, ResolveOptions{AutoSwitch: autoSwitch})
-	if len(ordered) == 0 {
-		return lxsource.ErrNoActive
-	}
+	ordered := l.orderedSources(autoSwitch)
 	ready := false
 	for _, source := range ordered {
 		if source.Status == "ready" {
@@ -88,6 +78,12 @@ func (l *Live) RequireSourceForTrack(id string, autoSwitch bool) error {
 		return lxsource.ErrNoActive
 	}
 	if autoSwitch {
+		if playback {
+			plans, _ := l.crossPlans(platform, "", ResolveOptions{AutoSwitch: true}, ordered)
+			if len(plans) > 0 {
+				return nil
+			}
+		}
 		return ErrNoCandidate
 	}
 	return lxsource.ErrUnsupported
@@ -120,7 +116,7 @@ func (l *Live) EnrichTracks(tracks []model.Track) []model.Track {
 		options, ok := qualities[track.ProviderID]
 		if !ok {
 			if len(qualities) == 0 {
-				sources = l.orderedSources()
+				sources = l.orderedSources(l.AutoSwitchEnabled())
 			}
 			options = qualitiesForSources(sources, track.ProviderID)
 			qualities[track.ProviderID] = options
@@ -136,15 +132,21 @@ func (l *Live) EnrichCollection(p model.Collection) model.Collection {
 	}
 	return p
 }
-func (l *Live) Info(downloads bool) Info { return l.InfoFor("wy", downloads) }
-func (l *Live) InfoFor(platform string, downloads bool) Info {
-	playable := len(l.Qualities(platform)) > 0
-	return Info{ID: platform, Name: catalog.PlatformNames[platform], Description: "平台真实音乐目录；播放地址由当前LX音源解析", Enabled: true, Status: "catalog", Capabilities: Capabilities{Search: true, Charts: true, Playlists: true, Recommendations: platform == "wy", Play: playable, Download: playable && downloads}}
-}
-func (l *Live) Infos(downloads bool) []Info {
+func (l *Live) Infos(downloads, autoSwitch bool) []Info {
+	ordered := l.orderedSources(autoSwitch)
+	// 没有原平台能力时，只要存在任一替代平台，即可交给解析器查找严格同曲。
+	fallback, _ := l.crossPlans("", "", ResolveOptions{AutoSwitch: autoSwitch}, ordered)
 	out := []Info{}
-	for _, id := range l.Catalog.IDs() {
-		out = append(out, l.InfoFor(id, downloads))
+	for _, platform := range l.Catalog.IDs() {
+		direct := len(qualitiesForSources(ordered, platform)) > 0
+		out = append(out, Info{
+			ID: platform, Name: catalog.PlatformNames[platform], Description: "平台真实音乐目录；播放地址由当前LX音源解析",
+			Enabled: true, Status: "catalog",
+			Capabilities: Capabilities{
+				Search: true, Charts: true, Playlists: true, Recommendations: platform == "wy",
+				Play: direct || len(fallback) > 0, Download: direct && downloads,
+			},
+		})
 	}
 	return out
 }
@@ -178,26 +180,14 @@ func (l *Live) ValidateQuality(track model.Track, quality string) (string, error
 		return "", lxsource.ErrUnsupported
 	}
 	if quality == "" || quality == "standard" {
-		for _, q := range qualities {
-			if q == "128k" {
-				return q, nil
-			}
-		}
-		return qualities[0], nil
+		return defaultSourceQuality(qualities), nil
 	}
-	for _, q := range qualities {
-		if quality == q {
-			return q, nil
-		}
+	if actual, ok := selectSourceQuality(qualities, quality); ok {
+		return actual, nil
 	}
 	return "", ErrQuality
 }
 
-// Resolve 保留下载接口的 URL-only 契约；新接口额外返回实际音质与单次源选择。
-func (l *Live) Resolve(ctx context.Context, track model.Track, quality string) (string, error) {
-	out, err := l.ResolveWithOptions(ctx, track, quality, ResolveOptions{AutoSwitch: l.AutoSwitchEnabled()})
-	return out.URL, err
-}
 func (l *Live) PlayInfo(ctx context.Context, track model.Track, quality string) (model.PlayInfo, error) {
 	return l.PlayInfoWithOptions(ctx, track, quality, ResolveOptions{AutoSwitch: l.AutoSwitchEnabled()})
 }

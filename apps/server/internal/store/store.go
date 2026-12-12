@@ -22,8 +22,9 @@ type Store struct {
 }
 
 var (
-	ErrHistoryNotFound      = errors.New("播放历史尚未建立")
-	ErrOutcomeEventConflict = errors.New("播放结局事件内容冲突")
+	ErrHistoryNotFound          = errors.New("播放历史尚未建立")
+	ErrHistoryGenerationChanged = errors.New("播放历史已清空")
+	ErrOutcomeEventConflict     = errors.New("播放结局事件内容冲突")
 )
 
 func DefaultSettings() model.Settings {
@@ -105,6 +106,8 @@ func (s *Store) migrate(ctx context.Context) error {
  CREATE INDEX IF NOT EXISTS history_recent ON play_history(played_at DESC);
  CREATE TABLE IF NOT EXISTS play_outcome_events (event_id TEXT PRIMARY KEY, track_id TEXT NOT NULL, played_ms INTEGER NOT NULL, completed INTEGER NOT NULL CHECK(completed IN (0,1)), recorded_at INTEGER NOT NULL);
  CREATE INDEX IF NOT EXISTS play_outcome_events_recent ON play_outcome_events(recorded_at DESC);
+ CREATE TABLE IF NOT EXISTS history_state (id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER NOT NULL CHECK(typeof(generation)='integer' AND generation>=0));
+ INSERT INTO history_state(id,generation) VALUES(1,0) ON CONFLICT(id) DO NOTHING;
  CREATE TABLE IF NOT EXISTS catalog_metadata (id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER NOT NULL);
  CREATE INDEX IF NOT EXISTS catalog_metadata_recent ON catalog_metadata(updated_at DESC);
  CREATE TABLE IF NOT EXISTS download_jobs (id TEXT PRIMARY KEY, payload TEXT NOT NULL, created_at TEXT NOT NULL);
@@ -291,7 +294,13 @@ func (s *Store) History(ctx context.Context, kind string) ([]model.HistoryEntry,
 	}
 	return result, rows.Err()
 }
-func (s *Store) AddHistory(ctx context.Context, track model.Track, kind, contextID string) error {
+func (s *Store) HistoryGeneration(ctx context.Context) (int64, error) {
+	var generation int64
+	err := s.db.QueryRowContext(ctx, "SELECT generation FROM history_state WHERE id=1").Scan(&generation)
+	return generation, err
+}
+
+func (s *Store) AddHistory(ctx context.Context, track model.Track, kind, contextID string, generation int64) error {
 	if kind == "" {
 		kind = model.HistoryKindTrack
 	}
@@ -307,11 +316,20 @@ func (s *Store) AddHistory(ctx context.Context, track model.Track, kind, context
 		return err
 	}
 	defer tx.Rollback()
-	// 同一首歌重复播放累加 play_count，画像才能区分“偶然听过”和“循环播放”。
-	_, err = tx.ExecContext(ctx, `INSERT INTO play_history(id,payload,played_at,kind,context_id,play_count) VALUES(?,?,?,?,?,1)
- ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,played_at=excluded.played_at,kind=excluded.kind,context_id=excluded.context_id,play_count=play_count+1`, track.ID, string(data), time.Now().UnixNano(), kind, contextID)
+	// 目录读取期间若已清除历史，旧请求不得把记录插入新代际。
+	result, err := tx.ExecContext(ctx, `INSERT INTO play_history(id,payload,played_at,kind,context_id,play_count)
+ SELECT ?,?,?,?,?,1 FROM history_state WHERE id=1 AND generation=?
+ ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,played_at=excluded.played_at,kind=excluded.kind,context_id=excluded.context_id,play_count=play_count+1`,
+		track.ID, string(data), time.Now().UnixNano(), kind, contextID, generation)
 	if err != nil {
 		return err
+	}
+	applied, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if applied == 0 {
+		return ErrHistoryGenerationChanged
 	}
 	_, err = tx.ExecContext(ctx, "DELETE FROM play_history WHERE id NOT IN (SELECT id FROM play_history ORDER BY played_at DESC,id LIMIT 500)")
 	if err != nil {
@@ -321,12 +339,20 @@ func (s *Store) AddHistory(ctx context.Context, track model.Track, kind, context
 }
 
 // RecordHistoryOutcome 记录一次播放结局：完整播完计入 completed，明显提前切歌计入 skip。
-func (s *Store) RecordHistoryOutcome(ctx context.Context, id, eventID string, playedMs int64, completed bool) error {
+func (s *Store) RecordHistoryOutcome(ctx context.Context, id, eventID string, historyGeneration, playedMs int64, completed bool) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	var generation int64
+	if err = tx.QueryRowContext(ctx, "SELECT generation FROM history_state WHERE id=1").Scan(&generation); err != nil {
+		return err
+	}
+	// 老版本未标代际的结局按初始值 0 处理。首次清空后不能归入新记录。
+	if historyGeneration != generation {
+		return ErrHistoryGenerationChanged
+	}
 	if eventID != "" {
 		result, insertErr := tx.ExecContext(ctx, `INSERT INTO play_outcome_events(event_id,track_id,played_ms,completed,recorded_at)
  VALUES(?,?,?,?,?) ON CONFLICT(event_id) DO NOTHING`, eventID, id, playedMs, completed, time.Now().Unix())
@@ -447,6 +473,10 @@ func (s *Store) ClearHistory(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
+	var generation int64
+	if err = tx.QueryRowContext(ctx, "UPDATE history_state SET generation=generation+1 WHERE id=1 RETURNING generation").Scan(&generation); err != nil {
+		return err
+	}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM play_outcome_events"); err != nil {
 		return err
 	}

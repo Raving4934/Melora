@@ -326,20 +326,38 @@ func (c *WY) Charts(ctx context.Context) ([]model.Collection, error) {
 	}
 	return collections(response.List, "排行榜", 40), nil
 }
-func (c *WY) Playlists(ctx context.Context, category string, page int) ([]model.Collection, error) {
+func (c *WY) Playlists(ctx context.Context, category string, page int) ([]model.Collection, bool, error) {
 	if category == "" || category == "all" {
 		category = "全部"
 	}
 	if !utf8.ValidString(category) || utf8.RuneCountInString(category) > 40 || page < 1 || page > 50 {
-		return nil, ErrInput
+		return nil, false, ErrInput
 	}
+	const limit = 24
+	offset := (page - 1) * limit
 	var response struct {
 		Playlists []playlist `json:"playlists"`
+		More      *bool      `json:"more"`
+		Total     *int       `json:"total"`
 	}
-	if err := c.get(ctx, "/api/playlist/list", url.Values{"cat": {category}, "limit": {"24"}, "offset": {strconv.Itoa((page - 1) * 24)}, "order": {"hot"}}, &response); err != nil {
-		return nil, err
+	if err := c.get(ctx, "/api/playlist/list", url.Values{"cat": {category}, "limit": {strconv.Itoa(limit)}, "offset": {strconv.Itoa(offset)}, "order": {"hot"}}, &response); err != nil {
+		return nil, false, err
 	}
-	return collections(response.Playlists, category, 24), nil
+	if response.Playlists == nil {
+		return nil, false, ErrUnavailable
+	}
+	rows := response.Playlists
+	more := len(rows) >= limit
+	if response.More != nil {
+		more = *response.More
+	}
+	if total := response.Total; total != nil && *total > 0 {
+		// 达到总数后，上游可能重发首页并把 more 恢复为 true。
+		remaining := max(0, *total-offset)
+		rows = rows[:min(len(rows), remaining)]
+		more = remaining > limit && (response.More == nil || more)
+	}
+	return collections(rows, category, limit), more, nil
 }
 func (c *WY) Playlist(ctx context.Context, raw string) (model.Collection, error) {
 	n, err := number(raw)
@@ -398,6 +416,7 @@ type SearchResult struct {
 	Total     int                `json:"total"`
 	Page      int                `json:"page"`
 	PageSize  int                `json:"pageSize"`
+	HasMore   bool               `json:"hasMore"`
 }
 
 func (c *WY) Search(ctx context.Context, query, kind string, page int) (SearchResult, error) {

@@ -234,15 +234,15 @@ func kwSongID(object kwObject) (string, bool) {
 	}
 	return rid, rid != ""
 }
-func kwSong(object kwObject) (model.Track, map[string]any, bool) {
+func kwSong(object kwObject) (model.CatalogMetadata, bool) {
 	rid, valid := kwSongID(object)
 	if !valid {
-		return model.Track{}, nil, false
+		return model.CatalogMetadata{}, false
 	}
 
 	name := kwClean(kwText(object, "SONGNAME", "songName", "name", "NAME"), 200)
 	if rid == "" || name == "" {
-		return model.Track{}, nil, false
+		return model.CatalogMetadata{}, false
 	}
 	duration, _ := kwCount(object, "song_duration", "DURATION", "duration")
 	if duration > 24*60*60 {
@@ -270,29 +270,10 @@ func kwSong(object kwObject) (model.Track, map[string]any, bool) {
 		"duration": duration, "interval": fmt.Sprintf("%02d:%02d", duration/60, duration%60), "img": cover,
 		"types": []any{}, "_types": map[string]any{}, "typeUrl": map[string]any{},
 	}
-	return track, music, true
-}
-func kwSongs(rows []kwObject, limit int) ([]model.Track, error) {
-	tracks := []model.Track{}
-	seen := map[string]bool{}
-	for _, row := range rows {
-		track, _, ok := kwSong(row)
-		if !ok {
-			continue
-		}
-		if seen[track.ID] {
-			continue
-		}
-		seen[track.ID] = true
-		tracks = append(tracks, track)
-		if len(tracks) == limit {
-			break
-		}
-	}
-	if len(rows) > 0 && len(tracks) == 0 {
-		return nil, kwErrUnavailable
-	}
-	return tracks, nil
+	return model.CatalogMetadata{
+		Track: track, MusicInfo: music,
+		Partial: track.Artist == "" || track.Album == "" || duration == 0 || albumID == "",
+	}, true
 }
 func kwPlaylistCard(row kwObject, category string) (model.Collection, bool) {
 	rid, ok := kwRemoteID(kwText(row, "playlistid", "id"))
@@ -345,6 +326,19 @@ func kwPageMatches(object kwObject, expected int, names ...string) bool {
 	return true
 }
 
+func (k *KW) kwSearchPage(ctx context.Context, query, kind string, pageIndex, size int, books bool) (kwObject, error) {
+	params := url.Values{"all": {query}, "ft": {kind}, "pn": {strconv.Itoa(pageIndex)}, "rn": {strconv.Itoa(size)}, "rformat": {"json"}, "encoding": {"utf8"}, "client": {"kt"}, "mobi": {"1"}, "newver": {"1"}}
+	if books {
+		// show_series_listen 只返回长音频/有声专辑。
+		params.Set("show_series_listen", "1")
+	}
+	response, err := k.kwGet(ctx, "search.kuwo.cn", "/r.s", params)
+	if err != nil {
+		return nil, err
+	}
+	return response, kwCheckError(response)
+}
+
 func (k *KW) Search(ctx context.Context, query, kind string, page int) (SearchResult, error) {
 	out := SearchResult{Tracks: []model.Track{}, Playlists: []model.Collection{}, Artists: []SearchArtist{}, Albums: []SearchAlbum{}, Page: page, PageSize: kwSearchPageSize}
 	query = strings.TrimSpace(query)
@@ -356,16 +350,8 @@ func (k *KW) Search(ctx context.Context, query, kind string, page int) (SearchRe
 	if !ok {
 		return out, ErrUnsupported
 	}
-	params := url.Values{"all": {query}, "ft": {ft}, "pn": {strconv.Itoa(page - 1)}, "rn": {strconv.Itoa(kwSearchPageSize)}, "rformat": {"json"}, "encoding": {"utf8"}, "client": {"kt"}, "mobi": {"1"}, "newver": {"1"}}
-	if kind == "book" {
-		// show_series_listen 是KW听书客户端的同款过滤：只返回长音频/有声专辑。
-		params.Set("show_series_listen", "1")
-	}
-	response, err := k.kwGet(ctx, "search.kuwo.cn", "/r.s", params)
+	response, err := k.kwSearchPage(ctx, query, ft, page-1, kwSearchPageSize, kind == "book")
 	if err != nil {
-		return out, err
-	}
-	if err = kwCheckError(response); err != nil {
 		return out, err
 	}
 	total, ok := kwCount(response, "TOTAL", "total")
@@ -389,7 +375,7 @@ func (k *KW) Search(ctx context.Context, query, kind string, page int) (SearchRe
 	out.Total = total
 	switch kind {
 	case "track":
-		out.Tracks, err = k.cachedTracks(rows, kwSearchPageSize)
+		out.Tracks, err = k.cachedTracks(rows, kwSearchPageSize, "")
 	case "playlist":
 		out.Playlists, err = kwPlaylistCards(rows, "歌单", kwSearchPageSize)
 	case "artist":
@@ -569,7 +555,7 @@ func (k *KW) Chart(ctx context.Context, raw string) (model.Collection, error) {
 		if cover == "" {
 			cover = kwImage(kwText(data, "img"))
 		}
-		pageTracks, err := k.cachedTracks(rows, kwChartPageSize)
+		pageTracks, err := k.cachedTracks(rows, kwChartPageSize, "")
 		if err != nil {
 			return model.Collection{}, err
 		}
@@ -620,7 +606,7 @@ func (k *KW) trackCollection(response kwObject, raw, category, nameKey, countKey
 	if !kwListConsistent(total, 0, len(rows)) {
 		return model.Collection{}, kwErrUnavailable
 	}
-	tracks, err := k.cachedTracks(rows, kwTrackLimit)
+	tracks, err := k.cachedTracks(rows, kwTrackLimit, "")
 	if err != nil {
 		return model.Collection{}, err
 	}
@@ -635,9 +621,9 @@ func (k *KW) trackCollection(response kwObject, raw, category, nameKey, countKey
 	return model.Collection{ID: raw, ProviderID: "kw", Title: name, Description: description, CoverURL: cover, TrackCount: len(tracks), PlayCount: rawPlayCount(response, "playnum", "playcnt", "playcount"), Category: category, Tracks: tracks}, nil
 }
 
-func (k *KW) Playlists(ctx context.Context, category string, page int) ([]model.Collection, error) {
+func (k *KW) Playlists(ctx context.Context, category string, page int) ([]model.Collection, bool, error) {
 	if !kwPageValid(page) {
-		return nil, ErrInput
+		return nil, false, ErrInput
 	}
 	params := url.Values{"loginUid": {"0"}, "loginSid": {"0"}, "pn": {strconv.Itoa(page)}, "rn": {strconv.Itoa(kwPlaylistPageSize)}}
 	path := "/api/pc/classify/playlist/getRcmPlayList"
@@ -646,44 +632,45 @@ func (k *KW) Playlists(ctx context.Context, category string, page int) ([]model.
 		params.Set("order", "hot")
 	} else {
 		if strings.HasPrefix(category, "kw:zone_") {
-			return nil, ErrUnsupported
+			return nil, false, ErrUnsupported
 		}
 		rid, err := kwParseID(category, "category_")
 		if err != nil {
-			return nil, ErrInput
+			return nil, false, ErrInput
 		}
 		path = "/api/pc/classify/playlist/getTagPlayList"
 		params.Set("id", rid)
 	}
 	response, err := k.kwGet(ctx, "wapi.kuwo.cn", path, params)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err = kwCheckError(response); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err = kwStatus(response, "code"); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	data, err := kwChild(response, "data")
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err = kwCheckError(data); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	rows, err := kwObjects(data, "data")
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	total, ok := kwCount(data, "total")
 	if !ok || !kwListConsistent(total, (page-1)*kwPlaylistPageSize, len(rows)) {
-		return nil, kwErrUnavailable
+		return nil, false, kwErrUnavailable
 	}
 	if !kwPageMatches(data, page, "pn") {
-		return nil, kwErrUnavailable
+		return nil, false, kwErrUnavailable
 	}
-	return kwPlaylistCards(rows, category, kwPlaylistPageSize)
+	items, err := kwPlaylistCards(rows, category, kwPlaylistPageSize)
+	return items, page*kwPlaylistPageSize < total, err
 }
 func (k *KW) Playlist(ctx context.Context, raw string) (model.Collection, error) {
 	rid, err := kwParseID(raw, "playlist_")
@@ -768,57 +755,52 @@ func (k *KW) PlaylistCategories(ctx context.Context) ([]PlaylistCategory, error)
 
 // 按精确 RID 读取单曲资料：不是关键词搜索，也不读取之前的搜索结果或缓存。
 // 公开 r.s 在 rid=MUSIC_<id> 时返回该条目的 abslist，真实不存在时 total=0。
-func (k *KW) kwSongInfo(ctx context.Context, raw string) (model.Track, map[string]any, error) {
+func (k *KW) kwSongInfo(ctx context.Context, raw string) (model.CatalogMetadata, error) {
 	rid, err := kwParseID(raw, "")
 	if err != nil {
-		return model.Track{}, nil, err
+		return model.CatalogMetadata{}, err
 	}
 	response, err := k.kwGet(ctx, "search.kuwo.cn", "/r.s", url.Values{
 		"client": {"kt"}, "ft": {"music"}, "rid": {"MUSIC_" + rid}, "mobi": {"1"}, "newver": {"1"},
 		"rformat": {"json"}, "encoding": {"utf8"}, "pn": {"0"}, "rn": {"1"},
 	})
 	if err != nil {
-		return model.Track{}, nil, err
+		return model.CatalogMetadata{}, err
 	}
 	if err = kwCheckError(response); err != nil {
-		return model.Track{}, nil, err
+		return model.CatalogMetadata{}, err
 	}
 	rows, err := kwObjects(response, "abslist")
 	if err != nil {
-		return model.Track{}, nil, err
+		return model.CatalogMetadata{}, err
 	}
 	total, ok := kwCount(response, "total", "TOTAL")
 	if !ok {
-		return model.Track{}, nil, kwErrUnavailable
+		return model.CatalogMetadata{}, kwErrUnavailable
 	}
 	if total == 0 && len(rows) == 0 {
-		return model.Track{}, nil, ErrNotFound
+		return model.CatalogMetadata{}, ErrNotFound
 	}
 	if total != 1 || len(rows) != 1 {
-		return model.Track{}, nil, kwErrUnavailable
+		return model.CatalogMetadata{}, kwErrUnavailable
 	}
-	track, music, ok := kwSong(rows[0])
+	item, ok := kwSong(rows[0])
 	if !ok {
-		return model.Track{}, nil, kwErrUnavailable
+		return model.CatalogMetadata{}, kwErrUnavailable
 	}
-	if track.ID != raw {
-		return model.Track{}, nil, ErrNotFound
+	if item.Track.ID != raw {
+		return model.CatalogMetadata{}, ErrNotFound
 	}
-	return track, music, nil
+	k.metadata.put(item)
+	return item, nil
 }
 func (k *KW) Track(ctx context.Context, raw string) (model.Track, error) {
-	track, music, err := k.kwSongInfo(ctx, raw)
-	if err == nil {
-		k.metadata.put(model.CatalogMetadata{Track: track, MusicInfo: music})
-	}
-	return track, err
+	item, err := k.kwSongInfo(ctx, raw)
+	return item.Track, err
 }
 func (k *KW) MusicInfo(ctx context.Context, raw string) (map[string]any, error) {
-	track, music, err := k.kwSongInfo(ctx, raw)
-	if err == nil {
-		k.metadata.put(model.CatalogMetadata{Track: track, MusicInfo: music})
-	}
-	return music, err
+	item, err := k.kwSongInfo(ctx, raw)
+	return item.MusicInfo, err
 }
 func (k *KW) kwLyricData(ctx context.Context, raw string) (kwObject, error) {
 	rid, err := kwParseID(raw, "")

@@ -20,12 +20,17 @@ import (
 )
 
 type sourceRunner struct {
-	media string
-	calls int
+	media     string
+	qualities []string
+	calls     int
 }
 
 func (r *sourceRunner) Inspect(context.Context, string, lxruntime.Options) (lxruntime.Descriptor, error) {
-	return lxruntime.Descriptor{Status: true, Sources: map[string]lxruntime.Source{"wy": {Name: "WY", Type: "music", Actions: []string{"musicUrl"}, Qualitys: []string{"128k", "flac"}}}}, nil
+	qualities := r.qualities
+	if len(qualities) == 0 {
+		qualities = []string{"128k", "flac"}
+	}
+	return lxruntime.Descriptor{Status: true, Sources: map[string]lxruntime.Source{"wy": {Name: "WY", Type: "music", Actions: []string{"musicUrl"}, Qualitys: qualities}}}, nil
 }
 func (r *sourceRunner) Invoke(_ context.Context, _ string, platform, action string, info map[string]any, _ lxruntime.Options) (json.RawMessage, error) {
 	r.calls++
@@ -94,6 +99,33 @@ func importRequest(t *testing.T, s *Server, filename, code string, cookie *http.
 	s.ServeHTTP(w, r)
 	return w
 }
+func TestSourceCheckDoesNotSelectAfterRemoveOrClear(t *testing.T) {
+	s, sources, runner := liveSetup(t, "")
+	assertStatus(t, importRequest(t, s, "primary.js", "// primary source", nil), http.StatusCreated)
+	first := sources.List().ActiveID
+	assertStatus(t, importRequest(t, s, "reserve.js", "// reserve source", nil), http.StatusCreated)
+	items := sources.List().Items
+	if first == "" || len(items) != 2 || items[0].ID != first || sources.List().ActiveID != first {
+		t.Fatalf("new import did not preserve selection of the first ready source: %+v", sources.List())
+	}
+	reserve := items[1].ID
+	const play = "/api/v1/tracks/wy:123/play-info"
+	assertStatus(t, request(s, "DELETE", "/api/v1/sources/"+first, nil, nil), http.StatusOK)
+	assertStatus(t, request(s, "POST", "/api/v1/sources/"+reserve+"/check", nil, nil), http.StatusOK)
+	assertStatus(t, request(s, "GET", play, nil, nil), http.StatusConflict)
+	if sources.List().ActiveID != "" {
+		t.Fatal("checking a ready source selected it")
+	}
+	assertStatus(t, request(s, "PUT", "/api/v1/sources/active", map[string]string{"id": reserve}, nil), http.StatusOK)
+	assertStatus(t, request(s, "GET", play, nil, nil), http.StatusOK)
+	assertStatus(t, request(s, "PUT", "/api/v1/sources/active", map[string]string{"id": ""}, nil), http.StatusOK)
+	assertStatus(t, request(s, "POST", "/api/v1/sources/"+reserve+"/check", nil, nil), http.StatusOK)
+	assertStatus(t, request(s, "GET", play, nil, nil), http.StatusConflict)
+	if runner.calls != 1 || sources.List().ActiveID != "" {
+		t.Fatalf("selection was changed by recheck: %+v, invocations=%d", sources.List(), runner.calls)
+	}
+}
+
 func TestLiveCatalogNeverFallsBackToDemo(t *testing.T) {
 	s, _, _ := liveSetup(t, "")
 	w := request(s, "GET", "/api/v1/providers", nil, nil)

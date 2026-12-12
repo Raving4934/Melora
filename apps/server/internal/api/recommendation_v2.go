@@ -85,7 +85,7 @@ func buildPreferenceProfile(
 	}
 	musicHistory := make([]model.HistoryEntry, 0, min(len(history), 40))
 	for _, entry := range history {
-		if entry.Kind == model.HistoryKindAudiobook {
+		if !musicHistoryEntry(entry) {
 			continue
 		}
 		musicHistory = append(musicHistory, entry)
@@ -123,10 +123,18 @@ func buildPreferenceProfile(
 			}
 		}
 	}
-	for _, item := range favorites[:min(len(favorites), 80)] {
+	musicFavoriteCount := 0
+	for _, item := range favorites {
+		if item.Track.BookAlbumID != "" {
+			continue
+		}
 		age := now.Sub(time.Unix(0, item.At)).Seconds()
 		// 主动收藏保留权重下限，避免很久以前的收藏被完全遗忘。
 		addArtists(item.Track, 3*math.Max(0.35, decayFactor(age, favoriteHalfLifeSeconds)))
+		musicFavoriteCount++
+		if musicFavoriteCount == 80 {
+			break
+		}
 	}
 	for _, entry := range musicHistory {
 		age := now.Sub(time.Unix(0, entry.PlayedAt)).Seconds()
@@ -305,7 +313,7 @@ func selectDiscoveryV2(
 		waitForBackWindow
 	)
 	evaluate := func(track model.Track) ([]string, string, decision) {
-		if track.ID == "" || strings.TrimSpace(track.Title) == "" || ids[track.ID] {
+		if track.BookAlbumID != "" || track.ID == "" || strings.TrimSpace(track.Title) == "" || ids[track.ID] {
 			return nil, "", rejectCandidate
 		}
 		key := recommendationTrackKey(track)
@@ -352,7 +360,6 @@ func selectDiscoveryV2(
 	for i := range related {
 		rankedRelated[i] = rankCandidates(profile, related[i])
 	}
-	offsets := make([]int, len(rankedRelated))
 	seedCount := min(len(profile.seeds), len(rankedRelated), 3)
 	nextSeed := 0
 	tryPersonal := func() bool {
@@ -362,33 +369,31 @@ func selectDiscoveryV2(
 		for checked := 0; checked < seedCount; checked++ {
 			i := (nextSeed + checked) % seedCount
 			seed := profile.seeds[i]
-			for offsets[i] < len(rankedRelated[i]) {
-				candidate := rankedRelated[i][offsets[i]]
+			candidates := rankedRelated[i]
+			deferred := candidates[:0]
+			for j, candidate := range candidates {
 				if !recommendationMatches(candidate.track, seed.name) {
-					offsets[i]++
 					continue
 				}
 				// 平台上限必须检查实际候选平台，后备召回不能借用 seed 平台绕过限制。
 				if personalPlatformCounts[candidate.track.ProviderID] >= discoveryPersonalPlatforms {
-					offsets[i]++
 					continue
 				}
 				artists, album, result := evaluate(candidate.track)
 				switch result {
 				case rejectCandidate:
-					offsets[i]++
 					continue
 				case waitForBackWindow:
-					// 同一召回列表都包含 seed 歌手；保留当前位置，进入第 11 首后再继续。
-					break
+					// 合唱可能受另一位歌手的前十首上限约束。保留该曲的顺序，再检查后续候选。
+					deferred = append(deferred, candidate)
 				default:
-					offsets[i]++
+					rankedRelated[i] = append(deferred, candidates[j+1:]...)
 					commit(candidate.track, artists, album, true)
 					nextSeed = (i + 1) % seedCount
 					return true
 				}
-				break
 			}
+			rankedRelated[i] = deferred
 		}
 		return false
 	}

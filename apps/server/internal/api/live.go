@@ -142,8 +142,8 @@ func (s *Server) livePlaylists(w http.ResponseWriter, r *http.Request) {
 	if page == 0 {
 		return
 	}
-	items, err := s.live.Catalog.PlaylistsFor(r.Context(), r.URL.Query().Get("source"), r.URL.Query().Get("category"), page)
-	w.Header().Set("X-Melora-Has-More", strconv.FormatBool(s.live.Catalog.PlaylistsHaveMore(r.URL.Query().Get("category"), page, items)))
+	items, more, err := s.live.Catalog.PlaylistsFor(r.Context(), r.URL.Query().Get("source"), r.URL.Query().Get("category"), page)
+	w.Header().Set("X-Melora-Has-More", strconv.FormatBool(more))
 	s.writeCatalog(w, items, err)
 }
 func (s *Server) livePlaylist(w http.ResponseWriter, r *http.Request) {

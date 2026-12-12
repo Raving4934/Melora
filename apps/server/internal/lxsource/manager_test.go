@@ -338,8 +338,14 @@ func TestCheckErrorStatesAndRecovery(t *testing.T) {
 			if err != nil || recovered.Status != "ready" || recovered.Error != "" {
 				t.Fatalf("recovery failed: %+v %v", recovered, err)
 			}
+			if manager.List().ActiveID != "" {
+				t.Fatal("rechecking a recovered source selected it")
+			}
+			if err := manager.Select(source.ID); err != nil {
+				t.Fatalf("recovered source is not selectable: %v", err)
+			}
 			if active, ok := manager.Active(); !ok || active.ID != source.ID {
-				t.Fatalf("recovered first source not active: %+v %v", active, ok)
+				t.Fatalf("explicit selection did not activate the recovered source: %+v %v", active, ok)
 			}
 		})
 	}

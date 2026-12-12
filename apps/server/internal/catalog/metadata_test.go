@@ -53,6 +53,63 @@ func TestKGSearchMetadataSurvivesColdEndpointFailureAndRestart(t *testing.T) {
 		t.Fatalf("unnecessary cold request: %d", cold.Load())
 	}
 }
+
+func TestKGIncompleteSearchAfterRestartKeepsPersistedMusicInfo(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "catalog.db")
+	var details atomic.Int32
+	makeAdapter := func(includeAudioID bool) *KG {
+		return NewKG(kgTestDoer(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Host == "songsearch.kugou.com" {
+				song := kgTestSong(1)
+				if !includeAudioID {
+					delete(song, "audio_id")
+					song["songname"] = "更新后的歌名"
+				}
+				return kgTestResponse(kgTestAPI(map[string]any{"lists": []any{song}, "total": 1})), nil
+			}
+			details.Add(1)
+			return kgTestResponse(map[string]any{"status": 0, "errcode": 1}), nil
+		}))
+	}
+	first, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { first.Close() })
+	original := NewRegistry(map[string]Adapter{"kg": makeAdapter(true)})
+	original.SetMetadataStore(first)
+	seed, err := original.SearchFor(t.Context(), "kg", "测试", "track", 1)
+	if err != nil || len(seed.Tracks) != 1 {
+		t.Fatal(seed, err)
+	}
+	id := seed.Tracks[0].ID
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	restarted := NewRegistry(map[string]Adapter{"kg": makeAdapter(false)})
+	restarted.SetMetadataStore(db)
+	result, err := restarted.SearchFor(t.Context(), "kg", "测试", "track", 1)
+	if err != nil || len(result.Tracks) != 1 || result.Tracks[0].ID != id {
+		t.Fatal(result, err)
+	}
+	persisted, err := db.CatalogMetadata(t.Context(), id)
+	if err != nil || persisted.Track.Title != "更新后的歌名" || fmt.Sprint(persisted.MusicInfo["songmid"]) != "1001" {
+		t.Fatalf("incomplete row overwrote persisted identity: %+v (%v)", persisted, err)
+	}
+	info, err := restarted.MusicInfo(t.Context(), id)
+	if err != nil || fmt.Sprint(info["songmid"]) != "1001" || details.Load() != 0 {
+		t.Fatalf("playing after incomplete search used the detail endpoint: %+v (%v), calls=%d", info, err, details.Load())
+	}
+	track, err := restarted.Track(t.Context(), id)
+	if err != nil || track.Title != "更新后的歌名" {
+		t.Fatalf("restoring playback metadata dropped the updated display fields: %+v (%v)", track, err)
+	}
+}
 func TestMetadataCacheClonesSnapshotsAndIsBounded(t *testing.T) {
 	var cache metadataMemory
 	item := model.CatalogMetadata{Track: model.Track{ID: "wy:1", ProviderID: "wy", Title: "song", CanDownload: true, Qualities: []string{"flac"}}, MusicInfo: map[string]any{"source": "wy", "songmid": 1, "_types": map[string]any{}}}
@@ -66,6 +123,12 @@ func TestMetadataCacheClonesSnapshotsAndIsBounded(t *testing.T) {
 	again, _ := cache.get("wy:1")
 	if fmt.Sprint(again.MusicInfo["songmid"]) != "1" {
 		t.Fatal("caller mutated cache")
+	}
+	updated := model.CatalogMetadata{Track: item.Track}
+	updated.Track.Title = "更新后的歌名"
+	cache.put(updated)
+	if got, ok := cache.get(item.Track.ID); !ok || got.Track.Title != updated.Track.Title || fmt.Sprint(got.MusicInfo["songmid"]) != "1" {
+		t.Fatalf("track-only update did not preserve the warm LX snapshot: %+v", got)
 	}
 	for i := 2; i < 4100; i++ {
 		cache.put(model.CatalogMetadata{Track: model.Track{ID: fmt.Sprintf("wy:%d", i), ProviderID: "wy", Title: "song"}})

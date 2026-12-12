@@ -26,7 +26,7 @@ func TestRegistryPartialIssuesRetainEachOriginalCause(t *testing.T) {
 				items, e := r.ChartsFor(t.Context(), "all")
 				count, err = len(items), e
 			case "playlists":
-				items, e := r.PlaylistsFor(t.Context(), "all", "", 1)
+				items, _, e := r.PlaylistsFor(t.Context(), "all", "", 1)
 				count, err = len(items), e
 			case "search":
 				items, e := r.SearchFor(t.Context(), "all", "offline fixture", "track", 1)

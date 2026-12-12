@@ -27,7 +27,7 @@ func rangeFLACFixture(size int) []byte {
 
 func rangeTerminal(t *testing.T, m *Manager, id string) model.DownloadJob {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(max(5*time.Second, m.limits.totalTime+2*time.Second))
 	for time.Now().Before(deadline) {
 		for _, job := range m.List() {
 			if job.ID == id && (job.State == "completed" || job.State == "failed") {
@@ -196,33 +196,43 @@ func TestRangeCompatNoValidatorUsesOneIndependentReplacement(t *testing.T) {
 }
 
 func TestRangeCompatSameETagDifferentResourceNeverAppends(t *testing.T) {
-	root := t.TempDir()
-	first := audio(8192)
-	second := append([]byte(nil), first...)
-	for i := 14; i < len(second); i++ {
-		second[i] = 0x36
-	}
-	job := seedPartial(t, root, first[:4096], int64(len(first)))
-	var calls atomic.Int32
-	m := testManager(t, root, func(request *http.Request) (*http.Response, error) {
-		if calls.Add(1) == 2 {
-			if request.Header.Get("Range") != "bytes=0-" || request.Header.Get("If-Range") != "" {
-				t.Error("changed resource did not get an independent from-zero request")
+	for _, size := range []int{8192, 6144, 2048} {
+		t.Run(strconv.Itoa(size), func(t *testing.T) {
+			const offset = 4096
+			root := t.TempDir()
+			first := audio(8192)
+			second := audio(size)
+			for i := 14; i < len(second); i++ {
+				second[i] = 0x36
 			}
-			return response(request, 200, second), nil
-		}
-		result := response(request, 206, second[4096:])
-		result.Header.Set("Content-Range", "bytes 4096-8191/8192")
-		return result, nil
-	}, func(context.Context, model.Track, string) (string, error) {
-		return "https://other-resource.example/representation", nil
-	}, nil, []model.DownloadJob{job}, nil)
-	if _, err := m.Action(job.ID, "resume"); err != nil {
-		t.Fatal(err)
-	}
-	finished := rangeTerminal(t, m, job.ID)
-	if finished.State != "completed" || calls.Load() != 2 || !bytes.Equal(readTarget(t, finished), second) {
-		t.Fatal("identical ETag from a different resource was not replaced with one independent object")
+			job := seedPartial(t, root, first[:offset], int64(len(first)))
+			var calls atomic.Int32
+			m := testManager(t, root, func(request *http.Request) (*http.Response, error) {
+				if calls.Add(1) > 1 {
+					if request.Header.Get("Range") != "bytes=0-" || request.Header.Get("If-Range") != "" {
+						t.Error("changed resource did not get an independent from-zero request")
+					}
+					return response(request, http.StatusOK, second), nil
+				}
+				if size <= offset {
+					result := response(request, http.StatusRequestedRangeNotSatisfiable, nil)
+					result.Header.Set("Content-Range", fmt.Sprintf("bytes */%d", size))
+					return result, nil
+				}
+				result := response(request, http.StatusPartialContent, second[offset:])
+				result.Header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", offset, size-1, size))
+				return result, nil
+			}, func(context.Context, model.Track, string, []string) (model.PlayInfo, error) {
+				return model.PlayInfo{URL: "https://other-resource.example/representation"}, nil
+			}, nil, []model.DownloadJob{job}, nil)
+			if _, err := m.Action(job.ID, "resume"); err != nil {
+				t.Fatal(err)
+			}
+			finished := rangeTerminal(t, m, job.ID)
+			if finished.State != "completed" || calls.Load() != 2 || !bytes.Equal(readTarget(t, finished), second) {
+				t.Fatalf("different resource wasn't downloaded independently: state=%s requests=%d error=%s", finished.State, calls.Load(), finished.Error)
+			}
+		})
 	}
 }
 
@@ -306,11 +316,14 @@ func TestRangeCompatRequestBudget(t *testing.T) {
 		calls.Add(1)
 		offset := rangeOffset(t, request)
 		return rangePart(request, data, offset, min(offset+512, len(data))-1), nil
-	}, nil, nil, nil, nil)
+	}, nil, nil, nil, func(deps *dependencies) {
+		// 每段都同步落盘，给并行 race 测试留出时间触发分段数量上限。
+		deps.limits.totalTime = 30 * time.Second
+	})
 	created := createJob(t, m, "range-budget")
 	job := rangeTerminal(t, m, created.ID)
 	if job.State != "failed" || job.Error != errRangeLimit.Error() || calls.Load() != maxRangeResponses || job.BytesDone != maxRangeResponses*512 {
-		t.Fatalf("range budget not enforced: state=%s calls=%d bytes=%d", job.State, calls.Load(), job.BytesDone)
+		t.Fatalf("range budget not enforced: state=%s error=%q calls=%d bytes=%d", job.State, job.Error, calls.Load(), job.BytesDone)
 	}
 }
 
@@ -550,8 +563,8 @@ func TestRangeCompatIndependentReplacementPreservesPrefixOnPreflightFailure(t *t
 					return response(request, 200, []byte("<html>not an independent audio object</html>")), nil
 				}
 				return response(request, 200, data), nil
-			}, func(context.Context, model.Track, string) (string, error) {
-				return "https://other-resource.example/representation", nil
+			}, func(context.Context, model.Track, string, []string) (model.PlayInfo, error) {
+				return model.PlayInfo{URL: "https://other-resource.example/representation"}, nil
 			}, nil, []model.DownloadJob{created}, func(d *dependencies) {
 				d.probe = func(*os.Root) (storage.Info, error) {
 					if reason == "space" && calls.Load() > 1 {

@@ -77,7 +77,7 @@ func TestTXBoundedPublicMetadataProbe(t *testing.T) {
 	}))
 	tracks, err := q.Search(ctx, "孤独", "track", 1)
 	t.Logf("tracks count=%d available=%t issue=%s", len(tracks.Tracks), err == nil, issueCode(err))
-	playlists, err := q.Playlists(ctx, "all", 1)
+	playlists, _, err := q.Playlists(ctx, "all", 1)
 	t.Logf("playlists count=%d available=%t issue=%s", len(playlists), err == nil, issueCode(err))
 	_, err = q.NewTracks(ctx, "all")
 	t.Logf("new_tracks unsupported=%t requests=%d", errors.Is(err, ErrUnsupported), calls)

@@ -45,6 +45,7 @@ type SearchResult struct {
 	Artists   []Artist           `json:"artists"`
 	Albums    []Album            `json:"albums"`
 	Total     int                `json:"total"`
+	HasMore   bool               `json:"hasMore"`
 }
 type Recommendations struct {
 	Tracks    []model.Track      `json:"tracks"`
@@ -197,15 +198,14 @@ func (d *Demo) PlayInfo(id, quality string) (model.PlayInfo, error) {
 	}
 	return model.PlayInfo{}, errors.New("曲目不存在")
 }
-func (d *Demo) Resolve(ctx context.Context, track model.Track, quality string) (string, error) {
+func (d *Demo) Resolve(ctx context.Context, track model.Track, quality string, _ []string) (model.PlayInfo, error) {
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return model.PlayInfo{}, err
 	}
 	if track.ProviderID != "demo" {
-		return "", errors.New("未知音源")
+		return model.PlayInfo{}, errors.New("未知音源")
 	}
-	info, err := d.PlayInfo(track.ID, quality)
-	return info.URL, err
+	return d.PlayInfo(track.ID, quality)
 }
 func (d *Demo) Lyrics() Lyrics {
 	return Lyrics{Lines: []LyricLine{}, Source: "器乐录音，无歌词；不生成或冒充授权歌词。"}

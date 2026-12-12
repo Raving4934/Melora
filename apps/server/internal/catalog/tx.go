@@ -641,9 +641,9 @@ func txPlaylistCollection(item txPlaylistBasic, category string) (model.Collecti
 	}
 	return model.Collection{ID: "tx:playlist_" + strconv.FormatInt(n, 10), ProviderID: "tx", Title: title, Description: txText(item.Description, 1000), CoverURL: cover, TrackCount: txCount(count), PlayCount: firstPlayCount(item.PlayCount, item.AccessNum), Category: category}, true
 }
-func (q *TX) publicPlaylists(ctx context.Context, category string, page int) ([]model.Collection, error) {
+func (q *TX) publicPlaylists(ctx context.Context, category string, page int) ([]model.Collection, bool, error) {
 	if page < 1 || page > 50 {
-		return nil, ErrInput
+		return nil, false, ErrInput
 	}
 	if category == "" {
 		category = "all"
@@ -657,17 +657,17 @@ func (q *TX) publicPlaylists(ctx context.Context, category string, page int) ([]
 		}
 		err := q.txRPC(ctx, "playlist.PlayListPlazaServer", "get_playlist_by_tag", map[string]any{"id": 10000000, "sin": (page - 1) * txPageSize, "size": txPageSize, "order": 5, "cur_page": page}, &response)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if response.Total == nil {
-			return nil, txUnavailable
+			return nil, false, txUnavailable
 		}
 		items = response.Items
 		total = *response.Total
 	} else {
 		n, err := txResourceNumber(category, "category")
 		if err != nil {
-			return nil, ErrInput
+			return nil, false, ErrInput
 		}
 		var response struct {
 			Content *struct {
@@ -679,10 +679,10 @@ func (q *TX) publicPlaylists(ctx context.Context, category string, page int) ([]
 		}
 		err = q.txRPC(ctx, "playlist.PlayListCategoryServer", "get_category_content", map[string]any{"titleid": n, "caller": "0", "category_id": n, "size": txPageSize, "page": page - 1, "use_page": 1}, &response)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if response.Content == nil || response.Content.Total == nil || response.Content.Items == nil {
-			return nil, txUnavailable
+			return nil, false, txUnavailable
 		}
 		total = *response.Content.Total
 		items = make([]txPlaylistBasic, 0, len(response.Content.Items))
@@ -691,7 +691,7 @@ func (q *TX) publicPlaylists(ctx context.Context, category string, page int) ([]
 		}
 	}
 	if items == nil || total < 0 {
-		return nil, txUnavailable
+		return nil, false, txUnavailable
 	}
 	out := make([]model.Collection, 0, min(len(items), txPageSize))
 	seen := map[string]bool{}
@@ -707,9 +707,9 @@ func (q *TX) publicPlaylists(ctx context.Context, category string, page int) ([]
 		}
 	}
 	if len(out) == 0 && (len(items) > 0 || (page-1)*txPageSize < total) {
-		return nil, txUnavailable
+		return nil, false, txUnavailable
 	}
-	return out, nil
+	return out, page*txPageSize < total, nil
 }
 func (q *TX) PlaylistCategories(ctx context.Context) ([]PlaylistCategory, error) {
 	var response struct {

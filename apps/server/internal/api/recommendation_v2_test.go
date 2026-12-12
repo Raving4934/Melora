@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -251,7 +252,17 @@ func TestPreferenceProfileAppliesLimitsAfterExcludingAudiobooks(t *testing.T) {
 		At:         now.UnixNano(),
 	})
 
-	profile := buildPreferenceProfile(nil, history, playlists, now, 0)
+	favorites := make([]store.TimedTrack, 0, 81)
+	for i := range 80 {
+		favorites = append(favorites, timedFavorite(model.Track{
+			ID: fmt.Sprintf("kw:fav-%d", i), ProviderID: "kw", Artist: "听书演播者", BookAlbumID: "123",
+		}, 0))
+	}
+	favorites = append(favorites, timedFavorite(model.Track{ID: "wy:fav-music", ProviderID: "wy", Artist: "收藏歌手"}, 1))
+	profile := buildPreferenceProfile(favorites, history, playlists, now, 0)
+	if profile.artistScores[normalizedMusicName("收藏歌手")] == 0 || profile.artistScores[normalizedMusicName("听书演播者")] != 0 {
+		t.Fatalf("章节挤占音乐收藏窗口: %+v", profile.artistScores)
+	}
 	if profile.artistScores[normalizedMusicName("有效音乐歌手")] == 0 {
 		t.Fatalf("听书记录占满窗口后，有效音乐历史不应被截断: %+v", profile.artistScores)
 	}
@@ -318,6 +329,41 @@ func TestSelectDiscoveryV2CanReachTwelvePersonalTracks(t *testing.T) {
 		if count > discoveryPersonalPlatforms {
 			t.Fatalf("实际候选平台 %s 超过上限: %d", source, count)
 		}
+	}
+}
+
+func TestSelectDiscoveryV2DeferredDuetDoesNotBlockEligibleSolo(t *testing.T) {
+	profile := preferenceProfile{
+		seeds:        []scoredSeed{{name: "甲", source: "wy", score: 10}, {name: "乙", source: "wy", score: 9}},
+		artistScores: map[string]float64{"甲": 10, "乙": 9},
+	}
+	related := [][]model.Track{
+		{{ID: "wy:a", ProviderID: "wy", Title: "甲独唱", Artist: "甲"}},
+		{
+			{ID: "wy:duet1", ProviderID: "wy", Title: "合作曲目一", Artist: "甲 / 乙"},
+			{ID: "wy:duet2", ProviderID: "wy", Title: "合作曲目二", Artist: "甲 / 乙"},
+			{ID: "wy:b", ProviderID: "wy", Title: "乙独唱", Artist: "乙"},
+		},
+	}
+	for _, publicCount := range []int{0, 10} {
+		t.Run(fmt.Sprint(publicCount), func(t *testing.T) {
+			var public []model.Track
+			for n := range publicCount {
+				name := fmt.Sprintf("公开作品 %d", n)
+				public = append(public, model.Track{ID: fmt.Sprintf("tx:%d", n), ProviderID: "tx", Title: name, Artist: name})
+			}
+			got, _ := selectDiscoveryV2(profile, related, public, nil, nil)
+			index := func(id string) int {
+				return slices.IndexFunc(got, func(track model.Track) bool { return track.ID == id })
+			}
+			if solo := index("wy:b"); solo < 0 || solo >= discoveryFrontWindow {
+				t.Fatalf("前十首中缺少未达上限的独唱: index=%d got=%+v", solo, got)
+			}
+			if duet := index("wy:duet2"); publicCount == 0 && duet != -1 ||
+				publicCount > 0 && duet < discoveryFrontWindow {
+				t.Fatalf("延期合唱未在正确区间入选: index=%d got=%+v", duet, got)
+			}
+		})
 	}
 }
 

@@ -116,23 +116,22 @@ func run(logger *slog.Logger) error {
 			return err
 		}
 		var updatedSettings model.Settings
-		manager, updatedSettings, err = initializeDownloads(settings, func(ctx context.Context, track model.Track, quality string) (string, error) {
+		manager, updatedSettings, err = initializeDownloads(settings, func(ctx context.Context, track model.Track, quality string, excluded []string) (model.PlayInfo, error) {
 			if live != nil {
 				preferences, e := db.Settings(ctx)
 				if e != nil {
-					return "", e
+					return model.PlayInfo{}, e
 				}
-				info, e := live.ResolveWithOptions(ctx, track, quality, provider.ResolveOptions{AutoSwitch: preferences.AutoSwitchSource})
-				return info.URL, e
+				return live.ResolveWithOptions(ctx, track, quality, provider.ResolveOptions{AutoSwitch: preferences.AutoSwitchSource, ExcludeSources: excluded})
 			}
 			enabled, err := db.ProviderEnabled(ctx)
 			if err != nil {
-				return "", errors.New("音源状态不可用")
+				return model.PlayInfo{}, errors.New("音源状态不可用")
 			}
 			if !enabled {
-				return "", errors.New("音源已停用")
+				return model.PlayInfo{}, errors.New("音源已停用")
 			}
-			return demo.Resolve(ctx, track, quality)
+			return demo.Resolve(ctx, track, quality, nil)
 		}, db.SaveDownload, jobs, func(next model.Settings) error { return db.SaveSettings(ctx, next) })
 		if err != nil {
 			return err

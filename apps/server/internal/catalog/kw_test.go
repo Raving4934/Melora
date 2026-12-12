@@ -91,7 +91,7 @@ func TestKWConstructorAndUnsupportedAreOffline(t *testing.T) {
 	if _, err := client.Search(t.Context(), "test", "mv", 1); !errors.Is(err, ErrUnsupported) {
 		t.Fatal("unsupported search type returned empty success")
 	}
-	if _, err := client.Playlists(t.Context(), "kw:zone_211", 1); !errors.Is(err, ErrUnsupported) {
+	if _, _, err := client.Playlists(t.Context(), "kw:zone_211", 1); !errors.Is(err, ErrUnsupported) {
 		t.Fatal("unsupported zone returned empty success")
 	}
 	if calls.Load() != 0 {
@@ -380,15 +380,15 @@ func TestKWPlaylistPagination24AndCategory(t *testing.T) {
 		}
 		return kwTestResponse(map[string]any{"code": 200, "data": map[string]any{"total": 1000, "pn": page, "rn": 24, "data": rows}})
 	})
-	one, err := client.Playlists(t.Context(), "all", 1)
+	one, _, err := client.Playlists(t.Context(), "all", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	two, err := client.Playlists(t.Context(), "all", 2)
+	two, _, err := client.Playlists(t.Context(), "all", 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tagged, err := client.Playlists(t.Context(), "kw:category_1265", 1)
+	tagged, _, err := client.Playlists(t.Context(), "kw:category_1265", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -484,7 +484,7 @@ func TestKWDenialsNeverBecomeEmptySuccess(t *testing.T) {
 		{"search-artist", func(k *KW) error { _, e := k.Search(t.Context(), "test", "artist", 1); return e }},
 		{"charts", func(k *KW) error { _, e := k.Charts(t.Context()); return e }},
 		{"chart", func(k *KW) error { _, e := k.Chart(t.Context(), "kw:chart_93"); return e }},
-		{"playlists", func(k *KW) error { _, e := k.Playlists(t.Context(), "all", 1); return e }},
+		{"playlists", func(k *KW) error { _, _, e := k.Playlists(t.Context(), "all", 1); return e }},
 		{"playlist", func(k *KW) error { _, e := k.Playlist(t.Context(), "kw:playlist_123"); return e }},
 		{"categories", func(k *KW) error { _, e := k.PlaylistCategories(t.Context()); return e }},
 		{"track", func(k *KW) error { _, e := k.Track(t.Context(), "kw:123"); return e }},
@@ -550,7 +550,7 @@ func TestKWMalformedOrContradictoryListsFail(t *testing.T) {
 		map[string]any{"code": 200, "data": map[string]any{"total": 0, "pn": 2, "data": []any{}}},
 	} {
 		k = kwTestClient(t, func(*http.Request) *http.Response { return kwTestResponse(body) })
-		if _, err := k.Playlists(t.Context(), "all", 1); !errors.Is(err, ErrUnavailable) {
+		if _, _, err := k.Playlists(t.Context(), "all", 1); !errors.Is(err, ErrUnavailable) {
 			t.Fatal("malformed playlist page accepted")
 		}
 	}
@@ -572,7 +572,7 @@ func TestKWGenuineEmptySearchAndEndPage(t *testing.T) {
 	k := kwTestClient(t, func(*http.Request) *http.Response {
 		return kwTestResponse(map[string]any{"code": 200, "data": map[string]any{"total": 0, "pn": 1, "data": []any{}}})
 	})
-	if lists, err := k.Playlists(t.Context(), "all", 1); err != nil || len(lists) != 0 {
+	if lists, _, err := k.Playlists(t.Context(), "all", 1); err != nil || len(lists) != 0 {
 		t.Fatal("genuine empty category rejected")
 	}
 }
@@ -611,12 +611,12 @@ func TestKWInvalidQueriesAndPaginationDoNotRequest(t *testing.T) {
 		if _, err := k.Search(t.Context(), "test", "track", page); !errors.Is(err, ErrInput) {
 			t.Fatal("bad search page accepted")
 		}
-		if _, err := k.Playlists(t.Context(), "all", page); !errors.Is(err, ErrInput) {
+		if _, _, err := k.Playlists(t.Context(), "all", page); !errors.Is(err, ErrInput) {
 			t.Fatal("bad playlist page accepted")
 		}
 	}
 	for _, category := range []string{"wy:category_1", "kw:playlist_1", "kw:category_0", "kw:category_1&token=x", "https://private.example/"} {
-		if _, err := k.Playlists(t.Context(), category, 1); !errors.Is(err, ErrInput) {
+		if _, _, err := k.Playlists(t.Context(), category, 1); !errors.Is(err, ErrInput) {
 			t.Fatal("bad category accepted")
 		}
 	}
@@ -775,11 +775,11 @@ func TestKWLivePublicCatalog(t *testing.T) {
 		t.Fatal("no chart tracks")
 	}
 	t.Logf("verified chart=%s tracks=%d", chart.ID, len(chart.Tracks))
-	first, err := client.Playlists(t.Context(), "all", 1)
+	first, _, err := client.Playlists(t.Context(), "all", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := client.Playlists(t.Context(), "all", 2)
+	second, _, err := client.Playlists(t.Context(), "all", 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -802,7 +802,7 @@ func TestKWLivePublicCatalog(t *testing.T) {
 	if len(categories) == 0 {
 		t.Fatal("no supported remote categories")
 	}
-	tagged, err := client.Playlists(t.Context(), categories[0].ID, 1)
+	tagged, _, err := client.Playlists(t.Context(), categories[0].ID, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

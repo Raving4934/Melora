@@ -438,20 +438,20 @@ func (m *MG) PlaylistCategories(ctx context.Context) ([]PlaylistCategory, error)
 	}
 	return out, nil
 }
-func (m *MG) Playlists(ctx context.Context, category string, page int) ([]model.Collection, error) {
+func (m *MG) Playlists(ctx context.Context, category string, page int) ([]model.Collection, bool, error) {
 	if page < 1 || page > 50 {
-		return nil, ErrInput
+		return nil, false, ErrInput
 	}
 	all := category == "" || category == "all" || category == "全部"
 	// 推荐入口返回整页推荐模块，pageNo 不构成可信分页。只开放首页，不制造重复的下一页。
 	if all && page != 1 {
-		return nil, ErrUnsupported
+		return []model.Collection{}, false, nil
 	}
 	var rows []mgObject
 	if all {
 		root, err := m.get(ctx, mgApp, "/pc/bmw/page-data/playlist-square-recommend/v1.0", url.Values{"templateVersion": {"2"}, "pageNo": {"1"}})
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		data, _ := root["data"].(mgObject)
 		for _, row := range mgContents(data["contents"], "resId", 0) {
@@ -462,16 +462,16 @@ func (m *MG) Playlists(ctx context.Context, category string, page int) ([]model.
 	} else {
 		id, err := mgLocalID(category, "tag")
 		if err != nil {
-			return nil, ErrInput
+			return nil, false, ErrInput
 		}
 		root, err := m.get(ctx, mgApp, "/pc/v1.0/template/musiclistplaza-listbytag/release", url.Values{"tagId": {id}, "templateVersion": {"2"}, "pageNumber": {strconv.Itoa(page)}, "pageSize": {"30"}})
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		data, _ := root["data"].(mgObject)
 		blocks, ok := mgRows(data["contentItemList"])
 		if !ok {
-			return nil, ErrUnavailable
+			return nil, false, ErrUnavailable
 		}
 		found := false
 		for _, block := range blocks {
@@ -480,19 +480,19 @@ func (m *MG) Playlists(ctx context.Context, category string, page int) ([]model.
 			}
 			items, ok := mgRows(block["itemList"])
 			if !ok {
-				return nil, ErrUnavailable
+				return nil, false, ErrUnavailable
 			}
 			found = true
 			for _, item := range items {
 				event, _ := item["logEvent"].(mgObject)
 				if mgText(event["contentType"]) != "2021" {
-					return nil, ErrUnavailable
+					return nil, false, ErrUnavailable
 				}
 				rows = append(rows, mgObject{"id": event["contentId"], "title": item["title"], "imageUrl": item["imageUrl"], "playNum": item["playNum"]})
 			}
 		}
 		if !found {
-			return nil, ErrUnavailable
+			return nil, false, ErrUnavailable
 		}
 	}
 	out := []model.Collection{}
@@ -500,7 +500,7 @@ func (m *MG) Playlists(ctx context.Context, category string, page int) ([]model.
 	for _, row := range rows {
 		id, title := mgText(row["id"]), mgClean(row["title"], 200)
 		if !mgValidID(id, false) || title == "" {
-			return nil, ErrUnavailable
+			return nil, false, ErrUnavailable
 		}
 		if seen[id] {
 			continue
@@ -512,9 +512,9 @@ func (m *MG) Playlists(ctx context.Context, category string, page int) ([]model.
 		}
 	}
 	if all && len(out) == 0 {
-		return nil, ErrUnavailable
+		return nil, false, ErrUnavailable
 	}
-	return out, nil
+	return out, !all && len(rows) >= 30, nil
 }
 func (m *MG) Playlist(ctx context.Context, raw string) (model.Collection, error) {
 	id, err := mgLocalID(raw, "playlist")
@@ -677,9 +677,4 @@ func (m *MG) Lyrics(ctx context.Context, raw string) (Lyrics, error) {
 func (m *MG) NewTracks(context.Context, string) ([]model.Track, error) {
 	// 尚无经过验证且独立于热榜的按地区新歌契约，不以榜单伪装新歌。
 	return nil, ErrUnsupported
-}
-
-// 公开推荐目录不是可翻页列表；分类歌单按上游固定30项分页。
-func (m *MG) PlaylistHasMore(category string, page int, items []model.Collection) bool {
-	return category != "" && category != "all" && category != "全部" && len(items) >= 30 && page < 50
 }

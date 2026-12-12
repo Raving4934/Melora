@@ -241,13 +241,10 @@ func (m *Manager) completeMetadata(root *os.Root, job *model.DownloadJob, meta *
 	}
 }
 
-func restoreMetadata(root *os.Root, authorized string, e *entry) {
+func restoreMetadata(root *os.Root, job *model.DownloadJob) {
 	// 旧 job 默认 false；启动不生成、删除或更改任何用户 sidecar。
-	if e.job.MetadataPath == "" {
-		return
-	}
-	if root == nil || e.root != authorized || checkSidecar(root, e.job) != nil {
-		e.job.MetadataPath = ""
-		e.job.Warning = sidecarWarning("file")
+	if job.MetadataPath != "" && checkSidecar(root, *job) != nil {
+		job.MetadataPath = ""
+		job.Warning = sidecarWarning("file")
 	}
 }

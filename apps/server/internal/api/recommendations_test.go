@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"melora/internal/catalog"
 	"melora/internal/model"
+	"melora/internal/netguard"
 	"melora/internal/store"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -72,6 +74,9 @@ func TestDiscoveryUsesActualFavoritesAndDoesNotPretendUnrelatedSearchIsPersonali
 	if !feed.Personalized || len(feed.Tracks) != 3 || feed.Tracks[0].Title != "同歌手新作品" {
 		t.Fatal(feed)
 	}
+	if len(feed.NewTracks) != 1 || feed.NewTracks[0].ID != "wy:fresh" {
+		t.Fatalf("preview must come from the fresh catalog: %+v", feed.NewTracks)
+	}
 	for _, track := range feed.Tracks {
 		if track.ID == "wy:wrong" || track.ID == "wy:old" {
 			t.Fatal("unrelated or heard track recommended", track)
@@ -128,9 +133,10 @@ func (f *scopedRecommendationFixture) NewTracks(ctx context.Context, _ string) (
 	}
 	return f.recommendationFixture.NewTracks(ctx, "all")
 }
-func (f *scopedRecommendationFixture) Playlists(ctx context.Context, _ string, _ int) ([]model.Collection, error) {
+func (f *scopedRecommendationFixture) Playlists(ctx context.Context, _ string, _ int) ([]model.Collection, bool, error) {
 	if f.lists != nil {
-		return f.lists(ctx)
+		items, err := f.lists(ctx)
+		return items, false, err
 	}
 	return f.recommendationFixture.Playlists(ctx, "all", 1)
 }
@@ -195,6 +201,50 @@ func TestRecommendationHealthyResponseCacheAndInvalidation(t *testing.T) {
 	}
 }
 
+func TestRecommendationCacheReflectsSourceChanges(t *testing.T) {
+	s, sources, runner := liveSetup(t, "")
+	s.live.Catalog = catalog.NewRegistry(map[string]catalog.Adapter{"wy": &scopedRecommendationFixture{
+		recommendationFixture: recommendationFixture{platformFixture: platformFixture{id: "wy"}},
+		fresh: func(context.Context) ([]model.Track, error) {
+			return []model.Track{{ID: "wy:fresh", ProviderID: "wy", Title: "新歌", Artist: "歌手"}}, nil
+		},
+	}})
+	assertQualities := func(want ...string) {
+		t.Helper()
+		feed := discoveryTestFeed(t, s)
+		if len(feed.NewTracks) != 1 {
+			t.Fatalf("unexpected new tracks: %+v", feed.NewTracks)
+		}
+		got := feed.NewTracks[0]
+		if got.CanDownload != (len(want) > 0) || !slices.Equal(got.Qualities, want) {
+			t.Fatalf("want qualities %v, got %+v", want, got)
+		}
+	}
+	assertQualities()
+	runner.qualities = []string{"flac"}
+	assertStatus(t, importRequest(t, s, "review.js", "// recommendation fixture", nil), http.StatusCreated)
+	assertQualities("flac")
+	id := sources.List().ActiveID
+	runner.qualities = []string{"320k"}
+	const onlineURL = "https://fixtures.example.test/reserve.js"
+	s.fetchSourceURL = func(context.Context, string) (netguard.PublicFetchResult, error) {
+		return netguard.PublicFetchResult{StatusCode: http.StatusOK, FinalURL: onlineURL, Body: []byte("// reserve fixture")}, nil
+	}
+	assertStatus(t, request(s, http.MethodPost, "/api/v1/sources/import-url", map[string]string{"url": onlineURL}, nil), http.StatusCreated)
+	assertQualities("flac", "320k")
+	assertStatus(t, request(s, http.MethodPatch, "/api/v1/settings", map[string]bool{"autoSwitchSource": false}, nil), http.StatusOK)
+	assertQualities("flac")
+	runner.qualities = []string{"128k"}
+	assertStatus(t, request(s, http.MethodPost, "/api/v1/sources/"+id+"/check", nil, nil), http.StatusOK)
+	assertQualities("128k")
+	assertStatus(t, request(s, http.MethodPut, "/api/v1/sources/active", map[string]string{"id": ""}, nil), http.StatusOK)
+	assertQualities()
+	assertStatus(t, request(s, http.MethodPut, "/api/v1/sources/active", map[string]string{"id": id}, nil), http.StatusOK)
+	assertQualities("128k")
+	assertStatus(t, request(s, http.MethodDelete, "/api/v1/sources/"+id, nil, nil), http.StatusOK)
+	assertQualities()
+}
+
 func TestRecommendationConcurrentRequestsShareOneBuild(t *testing.T) {
 	s, fixtures := scopedRecommendations(t)
 	var calls atomic.Int32
@@ -237,6 +287,69 @@ func TestRecommendationConcurrentRequestsShareOneBuild(t *testing.T) {
 	if calls.Load() != 1 {
 		t.Fatalf("concurrent requests started %d builds", calls.Load())
 	}
+}
+
+type recommendationWaitContext struct {
+	context.Context
+	waiting chan struct{}
+	once    sync.Once
+}
+
+func (c *recommendationWaitContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.waiting) })
+	return c.Context.Done()
+}
+
+func TestRecommendWaitingRequestRetriesWhenFirstRequestCancels(t *testing.T) {
+	s, fixtures := scopedRecommendations(t)
+	f := fixtures["wy"]
+	s.live.Catalog = catalog.NewRegistry(map[string]catalog.Adapter{"wy": f})
+	started := make(chan struct{})
+	var calls atomic.Int32
+	f.fresh = func(ctx context.Context) ([]model.Track, error) {
+		if calls.Add(1) == 1 {
+			close(started)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return []model.Track{{ID: "wy:still-reading", ProviderID: "wy", Title: "新歌", Artist: "歌手"}}, nil
+	}
+	f.lists = func(context.Context) ([]model.Collection, error) { return nil, nil }
+	start := func(ctx context.Context) <-chan *httptest.ResponseRecorder {
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			w := httptest.NewRecorder()
+			s.liveRecommendations(w, httptest.NewRequestWithContext(ctx, "GET", "/api/v1/recommendations/daily", nil))
+			done <- w
+		}()
+		return done
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	first := start(ctx)
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("first request did not start")
+	}
+	reader := &recommendationWaitContext{Context: t.Context(), waiting: make(chan struct{})}
+	next := start(reader)
+	select {
+	case <-reader.waiting:
+	case <-time.After(time.Second):
+		t.Fatal("second request did not join")
+	}
+	cancel()
+	select {
+	case w := <-next:
+		assertStatus(t, w, http.StatusOK)
+		if !strings.Contains(w.Body.String(), "wy:still-reading") || calls.Load() != 2 {
+			t.Fatalf("second request did not rebuild once: %s, calls=%d", w.Body.String(), calls.Load())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("waiting request did not complete")
+	}
+	<-first
 }
 
 func TestRecommendationListenedDepthAndSkipsAffectRanking(t *testing.T) {
@@ -450,6 +563,9 @@ func TestDiscoveryPublicPlaylistFillDoesNotReintroduceKnownOrPretendPersonal(t *
 	feed := discoveryTestFeed(t, s)
 	if len(feed.Tracks) != 1 || feed.Tracks[0].ID != "wy:public" || feed.Personalized || feed.Reason != "公开音乐推荐" {
 		t.Fatal("fill fabricated personalization or reintroduced known music")
+	}
+	if len(feed.NewTracks) != 0 {
+		t.Fatal("public playlist fill must not appear in the new tracks preview")
 	}
 	if len(feed.Issues) != 1 || feed.Issues[0].Scope != "new-tracks" || feed.Issues[0].Code != "unsupported" {
 		t.Fatal(feed.Issues)

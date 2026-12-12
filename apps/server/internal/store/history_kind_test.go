@@ -47,13 +47,13 @@ func TestHistoryKindMigrationAndFiltering(t *testing.T) {
 	if entries[0].Kind != model.HistoryKindTrack || entries[0].ContextID != "" || entries[0].Track.ID != legacyTrack.ID {
 		t.Fatalf("legacy row not normalized: %+v", entries[0])
 	}
-	if err := db.AddHistory(ctx, model.Track{ID: "demo:list"}, model.HistoryKindPlaylist, "wy:playlist_1"); err != nil {
+	if err := db.AddHistory(ctx, model.Track{ID: "demo:list"}, model.HistoryKindPlaylist, "wy:playlist_1", 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AddHistory(ctx, model.Track{ID: "demo:book"}, model.HistoryKindAudiobook, "kw:book_album_10250871"); err != nil {
+	if err := db.AddHistory(ctx, model.Track{ID: "demo:book"}, model.HistoryKindAudiobook, "kw:book_album_10250871", 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AddHistory(ctx, model.Track{ID: "demo:solo"}, model.HistoryKindTrack, "wy:playlist_1"); err != nil {
+	if err := db.AddHistory(ctx, model.Track{ID: "demo:solo"}, model.HistoryKindTrack, "wy:playlist_1", 0); err != nil {
 		t.Fatal(err)
 	}
 	playlists, err := db.History(ctx, model.HistoryKindPlaylist)
@@ -73,7 +73,7 @@ func TestHistoryKindMigrationAndFiltering(t *testing.T) {
 			t.Fatalf("单曲记录不能保留上下文: %+v", entry)
 		}
 	}
-	if err := db.AddHistory(ctx, model.Track{ID: "demo:list", Title: "再次播放"}, model.HistoryKindAudiobook, "kw:book_album_9"); err != nil {
+	if err := db.AddHistory(ctx, model.Track{ID: "demo:list", Title: "再次播放"}, model.HistoryKindAudiobook, "kw:book_album_9", 0); err != nil {
 		t.Fatal(err)
 	}
 	if books, err = db.History(ctx, model.HistoryKindAudiobook); err != nil || len(books) != 2 {

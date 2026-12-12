@@ -11,6 +11,7 @@ type Track struct {
 	CoverURL    string   `json:"coverUrl"`
 	Qualities   []string `json:"qualities"`
 	CanDownload bool     `json:"canDownload"`
+	BookAlbumID string   `json:"bookAlbumId,omitempty"` // 已核实的有声书父专辑。
 }
 type Collection struct {
 	ID          string  `json:"id"`
@@ -124,4 +125,5 @@ type Settings struct {
 type CatalogMetadata struct {
 	Track     Track          `json:"track"`
 	MusicInfo map[string]any `json:"musicInfo,omitempty"`
+	Partial   bool           `json:"partial,omitempty"`
 }

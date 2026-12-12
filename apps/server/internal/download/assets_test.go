@@ -63,12 +63,12 @@ func v5Payload(t *testing.T, b []byte) []byte {
 }
 func TestV5OptionsSnapshotsAndPerJobOverride(t *testing.T) {
 	gate := make(chan struct{})
-	m := testManager(t, t.TempDir(), func(r *http.Request) (*http.Response, error) { return response(r, 200, v5MP3()), nil }, func(ctx context.Context, tr model.Track, q string) (string, error) {
+	m := testManager(t, t.TempDir(), func(r *http.Request) (*http.Response, error) { return response(r, 200, v5MP3()), nil }, func(ctx context.Context, tr model.Track, q string, _ []string) (model.PlayInfo, error) {
 		select {
 		case <-gate:
-			return fixedResolver(ctx, tr, q)
+			return fixedResolver(ctx, tr, q, nil)
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return model.PlayInfo{}, ctx.Err()
 		}
 	}, nil, nil, nil)
 	if err := m.SetOptions(model.Settings{FileNameFormat: "title", WriteLyrics: true}); err != nil {
@@ -511,8 +511,8 @@ func TestV5HTTPAudioDownloadDoesNotGuessHTTPS(t *testing.T) {
 			t.Error("explicit HTTP URL upgraded unexpectedly")
 		}
 		return response(r, 200, v5MP3()), nil
-	}, func(context.Context, model.Track, string) (string, error) {
-		return "http://media.example.com/audio?token=SECRET", nil
+	}, func(context.Context, model.Track, string, []string) (model.PlayInfo, error) {
+		return model.PlayInfo{URL: "http://media.example.com/audio?token=SECRET"}, nil
 	}, nil, nil, nil)
 	job := createJob(t, m, "http-source")
 	done := waitJob(t, m, job.ID, "completed")
@@ -569,5 +569,41 @@ func TestPublishedAudioRemainsFinalizingDuringSlowSidecar(t *testing.T) {
 	done := waitJob(t, m, job.ID, "completed")
 	if done.LyricsPath == "" || !bytes.Equal(readTarget(t, done), v5MP3()) {
 		t.Fatalf("download or sidecar incomplete: %+v", done)
+	}
+}
+
+func TestTemporarilyUnavailableDownloadRootPreservesCompletedMetadata(t *testing.T) {
+	root := t.TempDir()
+	history := &recordingStore{}
+	m := testManager(t, root, func(r *http.Request) (*http.Response, error) {
+		return response(r, 200, v5MP3()), nil
+	}, nil, history, nil, nil)
+	assets := v5Assets(t)
+	if err := m.SetMetadataFetcher(func(context.Context, model.DownloadJob) (MetadataAssets, error) {
+		return assets, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	job, err := m.CreateWithOptions(testTrack("tags"), "standard", model.Settings{WriteLyrics: true, WriteCover: true, EmbedTags: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	completed := waitJob(t, m, job.ID, "completed")
+	m.Close()
+	if completed.LyricsPath == "" || completed.CoverPath == "" || !completed.TagsWritten {
+		t.Fatalf("fixture did not generate all metadata: %+v", completed)
+	}
+	for name, authorized := range map[string]string{"different root": t.TempDir(), "disabled": ""} {
+		t.Run(name, func(t *testing.T) {
+			newHistory := &recordingStore{}
+			restricted := testManager(t, authorized, nil, nil, newHistory, []model.DownloadJob{completed}, nil)
+			restricted.Close()
+			reopened := testManager(t, root, nil, nil, nil, []model.DownloadJob{newHistory.get(job.ID)}, nil)
+			got := reopened.List()[0]
+			if got.State != "completed" || got.Warning != completed.Warning ||
+				got.LyricsPath != completed.LyricsPath || got.CoverPath != completed.CoverPath || !got.TagsWritten {
+				t.Fatalf("temporary root change erased successful metadata: %+v", got)
+			}
+		})
 	}
 }

@@ -38,7 +38,10 @@ func TestSpacePreflightStopsBeforeResolverAndNetwork(t *testing.T) {
 			root := t.TempDir()
 			var resolved, requests atomic.Int32
 			m := testManager(t, root, func(*http.Request) (*http.Response, error) { requests.Add(1); return nil, errNetwork },
-				func(context.Context, model.Track, string) (string, error) { resolved.Add(1); return "", errResolve }, nil, nil,
+				func(context.Context, model.Track, string, []string) (model.PlayInfo, error) {
+					resolved.Add(1)
+					return model.PlayInfo{}, errResolve
+				}, nil, nil,
 				func(d *dependencies) {
 					d.probe = func(*os.Root) (storage.Info, error) { return test.info, test.probeErr }
 				})
@@ -100,6 +103,30 @@ func TestResumeSpaceUsesRemainingNotFullContentLength(t *testing.T) {
 				t.Fatalf("requests=%d", requests.Load())
 			}
 		})
+	}
+}
+
+func TestUnconfirmed416ReplacementUsesItsOwnLength(t *testing.T) {
+	root := t.TempDir()
+	job := seedPartial(t, root, audio(4096), 8192)
+	replacement := audio(2048)
+	var calls atomic.Int32
+	m := testManager(t, root, func(r *http.Request) (*http.Response, error) {
+		if calls.Add(1) == 1 {
+			res := response(r, http.StatusRequestedRangeNotSatisfiable, nil)
+			res.Header.Set("Content-Range", "bytes */2048")
+			return res, nil
+		}
+		return response(r, http.StatusOK, replacement), nil
+	}, nil, nil, []model.DownloadJob{job}, func(d *dependencies) {
+		d.probe = func(*os.Root) (storage.Info, error) { return capacity(spaceReserve + 4096), nil }
+	})
+	if _, err := m.Action(job.ID, "resume"); err != nil {
+		t.Fatal(err)
+	}
+	done := waitJob(t, m, job.ID, "completed")
+	if calls.Load() != 2 || !bytes.Equal(readTarget(t, done), replacement) {
+		t.Fatal("old length affected the replacement download")
 	}
 }
 
@@ -185,8 +212,8 @@ func TestPeriodicSpaceCheckStopsCopyAndRetainsActualOffset(t *testing.T) {
 				}
 				m.Close()
 				m2 := testManager(t, root, nil, nil, nil, []model.DownloadJob{store.get(job.ID)}, func(d *dependencies) { d.limits.maxBytes = 4 << 20 })
-				if restored := m2.List()[0]; restored.State != "paused" || restored.BytesDone != part.Size() {
-					t.Fatalf("lost offset on restart: %+v", restored)
+				if restored := m2.List()[0]; restored.State != "failed" || restored.Error != failed.Error || restored.BytesDone != part.Size() {
+					t.Fatalf("lost failure or offset on restart: %+v", restored)
 				}
 			})
 		}
@@ -240,7 +267,9 @@ func TestSpaceGuardTimeCheckAndENOSPCSanitization(t *testing.T) {
 }
 
 func TestInjectedProbeDoesNotBypassNetworkSafety(t *testing.T) {
-	m, err := newManager(t.TempDir(), 1, func(context.Context, model.Track, string) (string, error) { return "https://127.0.0.1/private", nil }, func(model.DownloadJob) error { return nil }, nil,
+	m, err := newManager(t.TempDir(), 1, func(context.Context, model.Track, string, []string) (model.PlayInfo, error) {
+		return model.PlayInfo{URL: "https://127.0.0.1/private"}, nil
+	}, func(model.DownloadJob) error { return nil }, nil,
 		dependencies{probe: func(*os.Root) (storage.Info, error) { return capacity(1 << 30), nil }})
 	if err != nil {
 		t.Fatal(err)

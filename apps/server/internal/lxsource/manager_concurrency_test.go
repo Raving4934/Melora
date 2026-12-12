@@ -141,9 +141,10 @@ func TestConcurrentCheckRejectsDeleteAndConfigureAndCoalescesInspection(t *testi
 	}
 }
 
-func TestCancelledCheckReleasesConflictAndCanRecover(t *testing.T) {
-	manager, runner, _ := newManager(t)
+func TestCancelledRecheckPreservesReadySource(t *testing.T) {
+	manager, runner, dir := newManager(t)
 	source := importSource(t, manager, "// cancelled check")
+	before := manager.List()
 	ctx, cancel := context.WithCancel(t.Context())
 	entered := make(chan struct{})
 	finished := make(chan struct{})
@@ -166,11 +167,18 @@ func TestCancelledCheckReleasesConflictAndCanRecover(t *testing.T) {
 	cancel()
 	got := awaitSource(t, result)
 	awaitSignal(t, finished, "cancelled check")
-	if got.err != nil || got.source.Status != "error" || got.source.Error != "检查已取消，可重新检查" {
+	if !errors.Is(got.err, context.Canceled) || !reflect.DeepEqual(got.source, source) {
 		t.Fatalf("cancelled check: %+v", got)
 	}
-	if _, ok := manager.Active(); ok {
-		t.Fatal("failed recheck kept source callable")
+	if !reflect.DeepEqual(manager.List(), before) {
+		t.Fatal("cancelled check changed source state")
+	}
+	reopened := newManagerAt(t, dir, runner)
+	if !reflect.DeepEqual(reopened.List(), before) {
+		t.Fatal("cancelled check persisted an error")
+	}
+	if _, err := reopened.Invoke(t.Context(), "fixture", "musicUrl", nil); err != nil {
+		t.Fatalf("previously ready source is no longer callable: %v", err)
 	}
 	if _, err := manager.Configure(source.ID, []string{"after-cancel.example.test"}); err != nil {
 		t.Fatalf("cancellation leaked checking lock: %v", err)
@@ -178,6 +186,27 @@ func TestCancelledCheckReleasesConflictAndCanRecover(t *testing.T) {
 	runner.setInspect(nil)
 	if recovered, err := manager.Check(t.Context(), source.ID); err != nil || recovered.Status != "ready" || recovered.Error != "" {
 		t.Fatalf("recovery after cancellation: %+v %v", recovered, err)
+	}
+}
+
+func TestCancelledImportLeavesSourceAvailableForRecheck(t *testing.T) {
+	manager, runner, _ := newManager(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	runner.setInspect(func(context.Context, string, lxruntime.Options) (lxruntime.Descriptor, error) {
+		cancel()
+		return lxruntime.Descriptor{}, context.Canceled
+	})
+	source, created, err := manager.Import(ctx, "cancelled.js", []byte("// cancelled import"), nil)
+	if err != nil || !created || source.Status != "error" || source.Error != "检查已取消，可重新检查" {
+		t.Fatalf("interrupted import must leave an actionable record: %+v created=%v err=%v", source, created, err)
+	}
+	if manager.List().ActiveID != "" {
+		t.Fatal("unchecked import became active")
+	}
+	runner.setInspect(nil)
+	if checked, err := manager.Check(t.Context(), source.ID); err != nil || checked.Status != "ready" {
+		t.Fatalf("recheck did not recover interrupted import: %+v %v", checked, err)
 	}
 }
 

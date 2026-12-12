@@ -75,11 +75,11 @@ func TestKGConstructorAndInvalidResourceIDsNeverUseNetwork(t *testing.T) {
 	if _, err := k.PlaylistCategories(context.Background()); !errors.Is(err, ErrUnsupported) {
 		t.Fatal(err)
 	}
-	if _, err := k.Playlists(context.Background(), "2005", 1); !errors.Is(err, ErrUnsupported) {
+	if _, _, err := k.Playlists(context.Background(), "2005", 1); !errors.Is(err, ErrUnsupported) {
 		t.Fatal(err)
 	}
 	for _, page := range []int{0, 51} {
-		if _, err := k.Playlists(context.Background(), "all", page); !errors.Is(err, ErrInput) {
+		if _, _, err := k.Playlists(context.Background(), "all", page); !errors.Is(err, ErrInput) {
 			t.Fatal(err)
 		}
 	}
@@ -251,7 +251,7 @@ func TestKGPlaylistsTwentyFourItemsLogicalPagesOverThirtyItemSource(t *testing.T
 		requests           []int
 	}{{1, 24, 1, []int{1}}, {2, 24, 25, []int{1, 2}}, {3, 17, 49, []int{2, 3}}, {4, 0, 0, []int{3}}} {
 		requested = nil
-		got, err := k.Playlists(context.Background(), "all", test.page)
+		got, _, err := k.Playlists(context.Background(), "all", test.page)
 		if err != nil || len(got) != test.count || !reflect.DeepEqual(requested, test.requests) {
 			t.Fatal(test, got, requested, err)
 		}
@@ -282,7 +282,7 @@ func TestKGPartialOrDuplicateRecommendationPagesAreErrors(t *testing.T) {
 			k := NewKG(kgTestDoer(func(*http.Request) (*http.Response, error) {
 				return kgTestResponse(map[string]any{"plist": map[string]any{"pagesize": size, "list": map[string]any{"total": 60, "info": rows}}}), nil
 			}))
-			if _, err := k.Playlists(context.Background(), "", 1); !errors.Is(err, ErrUnavailable) {
+			if _, _, err := k.Playlists(context.Background(), "", 1); !errors.Is(err, ErrUnavailable) {
 				t.Fatal(err)
 			}
 		})
@@ -344,7 +344,7 @@ func TestKGNonzeroErrorsAndMissingPayloadNeverBecomeEmptySuccess(t *testing.T) {
 		if _, err := k.Search(context.Background(), "q", "track", 1); !errors.Is(err, ErrUnavailable) {
 			t.Fatal(payload, err)
 		}
-		if _, err := k.Playlists(context.Background(), "all", 1); !errors.Is(err, ErrUnavailable) {
+		if _, _, err := k.Playlists(context.Background(), "all", 1); !errors.Is(err, ErrUnavailable) {
 			t.Fatal(payload, err)
 		}
 		if _, err := k.Charts(context.Background()); !errors.Is(err, ErrUnavailable) {
@@ -560,7 +560,7 @@ func TestKGLivePublicCatalog(t *testing.T) {
 	t.Run("recommendation_paging_and_playlist", func(t *testing.T) {
 		seen := map[string]bool{}
 		for page := 1; page <= 2; page++ {
-			items, err := k.Playlists(context.Background(), "all", page)
+			items, _, err := k.Playlists(context.Background(), "all", page)
 			if err != nil || len(items) != 24 {
 				t.Fatal(page, len(items), err)
 			}

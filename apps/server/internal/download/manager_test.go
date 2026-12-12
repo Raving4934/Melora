@@ -1,6 +1,7 @@
 package download
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -18,9 +19,9 @@ import (
 func TestCreateMustPersistBeforeAcknowledgementAndWorker(t *testing.T) {
 	var resolved atomic.Int32
 	store := &recordingStore{reject: func(j model.DownloadJob) bool { return j.State == "queued" }}
-	m := testManager(t, t.TempDir(), func(r *http.Request) (*http.Response, error) { return response(r, 200, audio(1024)), nil }, func(ctx context.Context, tr model.Track, q string) (string, error) {
+	m := testManager(t, t.TempDir(), func(r *http.Request) (*http.Response, error) { return response(r, 200, audio(1024)), nil }, func(ctx context.Context, tr model.Track, q string, _ []string) (model.PlayInfo, error) {
 		resolved.Add(1)
-		return fixedResolver(ctx, tr, q)
+		return fixedResolver(ctx, tr, q, nil)
 	}, store, nil, nil)
 	if _, err := m.Create(testTrack("reject"), "standard"); !errors.Is(err, errPersist) || strings.Contains(err.Error(), "SECRET") {
 		t.Fatal("create persistence error not sanitized")
@@ -129,8 +130,14 @@ func TestDisabledRootCapabilitiesAndInvalidConfiguration(t *testing.T) {
 func TestConfigureDifferentRootDoesNotMoveOrDeleteOldParts(t *testing.T) {
 	root := t.TempDir()
 	other := t.TempDir()
-	job := seedPartial(t, root, audio(1024), 2048)
-	m := testManager(t, root, func(*http.Request) (*http.Response, error) { t.Fatal("unexpected request"); return nil, nil }, nil, nil, []model.DownloadJob{job}, nil)
+	data := audio(4096)
+	job := seedPartial(t, root, data[:1024], int64(len(data)))
+	m := testManager(t, root, func(req *http.Request) (*http.Response, error) {
+		if req.Header.Get("Range") != "" {
+			t.Error("new directory attempted to resume an old partial file")
+		}
+		return response(req, http.StatusOK, data), nil
+	}, nil, nil, []model.DownloadJob{job}, nil)
 	if err := m.Configure(other, 2); err != nil {
 		t.Fatal(err)
 	}
@@ -139,11 +146,26 @@ func TestConfigureDifferentRootDoesNotMoveOrDeleteOldParts(t *testing.T) {
 			t.Fatal("old job bound to new root")
 		}
 	}
-	if _, err := os.Stat(filepath.Join(root, "Singles", partName(job.ID))); err != nil {
-		t.Fatal("lost old partial")
+	replacement, err := m.Create(job.Track, job.Quality)
+	if err != nil || replacement.ID == job.ID {
+		t.Fatalf("old directory's paused job blocked a new download: id=%s err=%v", replacement.ID, err)
+	}
+	done := waitJob(t, m, replacement.ID, "completed")
+	waitIdle(t, m, replacement.ID)
+	if filepath.Dir(done.TargetPath) != filepath.Join(other, "Singles") || !bytes.Equal(readTarget(t, done), data) {
+		t.Fatal("new download wasn't saved independently in the selected directory")
+	}
+	if _, err := m.Create(job.Track, job.Quality); !errors.Is(err, errDuplicate) {
+		t.Fatalf("new directory's completed file did not block a duplicate: %v", err)
+	}
+	if part, err := os.ReadFile(filepath.Join(root, "Singles", partName(job.ID))); err != nil || !bytes.Equal(part, data[:1024]) {
+		t.Fatalf("new download changed the old partial: %v", err)
 	}
 	if err := m.Configure(root, 1); err != nil {
 		t.Fatal(err)
+	}
+	if duplicate, err := m.Create(job.Track, job.Quality); !errors.Is(err, errDuplicate) || duplicate.ID != job.ID {
+		t.Fatalf("original paused job wasn't restored as the current directory's duplicate: id=%s err=%v", duplicate.ID, err)
 	}
 	if _, err := m.Action(job.ID, "cancel"); err != nil {
 		t.Fatal(err)
@@ -342,6 +364,49 @@ func TestRecoveryPersisterFailureIsSanitized(t *testing.T) {
 	}
 }
 
+func TestCancelledPartialCleanupFailureVisibleAndRetryable(t *testing.T) {
+	root := t.TempDir()
+	job := seedPartial(t, root, audio(1024), 2048)
+	store := &recordingStore{}
+	m := testManager(t, root, nil, nil, store, []model.DownloadJob{job}, nil)
+	// 模拟磁盘上残留的附加标签临时目录导致清理失败。
+	blocked := filepath.Join(root, "Singles", tagPartName(job.ID))
+	if err := os.Mkdir(blocked, 0700); err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(blocked, "retained")
+	if err := os.WriteFile(child, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	updates, unsubscribe := m.Updates()
+	defer unsubscribe()
+	<-updates
+	got, err := m.Action(job.ID, "cancel")
+	if !errors.Is(err, errFile) || got.State != "cancelled" || got.Error != errFile.Error() {
+		t.Fatalf("清理出错但取消记录未说明原因: state=%s error=%q err=%v", got.State, got.Error, err)
+	}
+	if saved := store.get(job.ID); saved.State != got.State || saved.Error != got.Error {
+		t.Fatalf("持久化未保留清理失败: state=%s error=%q", saved.State, saved.Error)
+	}
+	if event := <-updates; len(event) != 1 || event[0].Error != got.Error {
+		t.Fatalf("事件未保留清理失败: %+v", event)
+	}
+	if err := os.Remove(child); err != nil {
+		t.Fatal(err)
+	}
+	got, err = m.Action(job.ID, "cancel")
+	if err != nil || got.State != "cancelled" || got.Error != "" || store.get(job.ID).Error != "" {
+		t.Fatalf("再次清理后保留了旧错误: state=%s error=%q err=%v", got.State, got.Error, err)
+	}
+	requirePartAbsent(t, root, job.ID)
+	if _, err := os.Lstat(blocked); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("标签临时目录仍未清理: %v", err)
+	}
+	if event := <-updates; len(event) != 1 || event[0].Error != "" {
+		t.Fatalf("再次清理后事件保留了旧错误: %+v", event)
+	}
+}
+
 func TestActivePausePersistenceFailureIsNotAcknowledged(t *testing.T) {
 	root := t.TempDir()
 	blocked := make(chan struct{})
@@ -397,7 +462,7 @@ func TestRecoveredDescendingInputKeepsNewestFirst(t *testing.T) {
 	initial := []model.DownloadJob{
 		{ID: "newest", Track: testTrack("newest"), Quality: "standard", State: "downloading", CreatedAt: "2026-09-07T12:00:00Z"},
 		{ID: "middle", Track: testTrack("middle"), Quality: "standard", State: "paused", CreatedAt: "2026-09-07T11:00:00Z"},
-		{ID: "oldest", Track: testTrack("oldest"), Quality: "standard", State: "failed", CreatedAt: "2026-09-07T10:00:00Z"},
+		{ID: "oldest", Track: testTrack("oldest"), Quality: "standard", State: "failed", Error: "文件未能完整下载", CreatedAt: "2026-09-07T10:00:00Z"},
 	}
 	for range 2 { // 把上次 List 的 DESC 顺序再交给 New，模拟连续重启。
 		m, err := New("", 1, fixedResolver, func(model.DownloadJob) error { return nil }, initial)
@@ -409,9 +474,12 @@ func TestRecoveredDescendingInputKeepsNewestFirst(t *testing.T) {
 		if len(list) != 3 {
 			t.Fatal("recovery lost jobs")
 		}
-		for i, id := range []string{"newest", "middle", "oldest"} {
-			if list[i].ID != id || list[i].State != "paused" {
-				t.Fatalf("recovery reversed cards: %+v", list)
+		for i, want := range initial {
+			if want.State == "downloading" {
+				want.State = "paused"
+			}
+			if list[i].ID != want.ID || list[i].State != want.State || list[i].Error != want.Error {
+				t.Fatalf("recovery changed order or terminal state: %+v", list)
 			}
 		}
 		m.mu.Lock()
@@ -430,6 +498,48 @@ func TestRecoveredDescendingInputKeepsNewestFirst(t *testing.T) {
 		}
 		m.Close()
 		initial = list
+	}
+}
+
+func TestRecoveredFailedDownloadCanStillRetryWithItsPartialFile(t *testing.T) {
+	for _, name := range []string{"present", "missing"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			data := audio(8192)
+			failed := seedPartial(t, root, data[:4096], int64(len(data)))
+			failed.State, failed.Error, failed.BytesDone = "failed", "下载响应异常", 6144
+			wantBytes, wantRange := int64(4096), "bytes=4096-"
+			if name == "missing" {
+				if err := os.Remove(filepath.Join(root, "Singles", partName(failed.ID))); err != nil {
+					t.Fatal(err)
+				}
+				wantBytes, wantRange = 0, ""
+			}
+			storage := &recordingStore{}
+			manager := testManager(t, root, func(r *http.Request) (*http.Response, error) {
+				if got := r.Header.Get("Range"); got != wantRange {
+					t.Errorf("retry range=%q, want %q", got, wantRange)
+				}
+				if wantRange == "" {
+					return response(r, 200, data), nil
+				}
+				res := response(r, 206, data[4096:])
+				res.Header.Set("Content-Range", "bytes 4096-8191/8192")
+				return res, nil
+			}, nil, storage, []model.DownloadJob{failed}, nil)
+			for _, job := range []model.DownloadJob{manager.List()[0], storage.get(failed.ID)} {
+				if job.State != "failed" || job.Error != failed.Error || job.BytesDone != wantBytes {
+					t.Fatalf("unexpected restored failure or byte count: %+v", job)
+				}
+			}
+			if _, err := manager.Action(failed.ID, "retry"); err != nil {
+				t.Fatal(err)
+			}
+			completed := waitJob(t, manager, failed.ID, "completed")
+			if !bytes.Equal(readTarget(t, completed), data) {
+				t.Fatal("retry saved different bytes")
+			}
+		})
 	}
 }
 
@@ -457,5 +567,63 @@ func TestRecoveredOrderUsesTimestampAndStableIDTieBreak(t *testing.T) {
 		}
 		m.Close()
 		initial = list
+	}
+}
+
+func TestMovedCompletedFileCanBeDownloadedAgain(t *testing.T) {
+	for _, restart := range []bool{true, false} {
+		t.Run(map[bool]string{true: "retry after restart", false: "create while running"}[restart], func(t *testing.T) {
+			root := t.TempDir()
+			data := audio(8192)
+			transport := func(req *http.Request) (*http.Response, error) {
+				return response(req, http.StatusOK, data), nil
+			}
+			store := &recordingStore{}
+			manager := testManager(t, root, transport, nil, store, nil, nil)
+			existing := createJob(t, manager, "existing-file")
+			waitJob(t, manager, existing.ID, "completed")
+			job := createJob(t, manager, "moved-file")
+			done := waitJob(t, manager, job.ID, "completed")
+			waitIdle(t, manager, job.ID)
+			if _, err := manager.Create(job.Track, job.Quality); !errors.Is(err, errDuplicate) {
+				t.Fatalf("existing file did not block duplicate download: %v", err)
+			}
+			archive := filepath.Join(t.TempDir(), filepath.Base(done.TargetPath))
+			if err := os.Rename(done.TargetPath, archive); err != nil {
+				t.Fatal(err)
+			}
+			replacementID := job.ID
+			if restart {
+				manager.Close()
+				manager = testManager(t, root, transport, nil, store, []model.DownloadJob{store.get(job.ID), store.get(existing.ID)}, nil)
+				if missing := store.get(job.ID); missing.State != "failed" || missing.Error != errFinalMissing.Error() || missing.BytesDone != 0 {
+					t.Fatalf("missing file did not become retryable: %+v", missing)
+				}
+				if _, err := manager.Action(job.ID, "retry"); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				replacement, err := manager.Create(job.Track, job.Quality)
+				if err != nil {
+					t.Fatalf("missing file blocked a replacement: %v", err)
+				}
+				replacementID = replacement.ID
+			}
+			replacement := waitJob(t, manager, replacementID, "completed")
+			if !bytes.Equal(readTarget(t, replacement), data) {
+				t.Fatal("replacement bytes changed")
+			}
+			if !restart {
+				if _, err := manager.Action(job.ID, "retry"); !errors.Is(err, errDuplicate) {
+					t.Fatalf("retry of old record duplicated a healthy replacement: %v", err)
+				}
+			}
+			if saved := store.get(existing.ID); saved.State != "completed" || !bytes.Equal(readTarget(t, saved), data) {
+				t.Fatalf("another completed download was disturbed: %+v", saved)
+			}
+			if original, err := os.ReadFile(archive); err != nil || !bytes.Equal(original, data) {
+				t.Fatalf("moved audio changed: %v", err)
+			}
+		})
 	}
 }

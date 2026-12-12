@@ -31,13 +31,13 @@ func TestTXPlaylistCacheSuccessTTLBoundsAndClone(t *testing.T) {
 		}
 		return txOnePlaylist()
 	})
-	items, err := q.Playlists(t.Context(), "", 1)
+	items, _, err := q.Playlists(t.Context(), "", 1)
 	if err != nil || len(items) != 1 {
 		t.Fatal("missing success")
 	}
 	items[0].Title = "caller mutation"
 	*items[0].PlayCount = 999
-	again, err := q.Playlists(t.Context(), "all", 1)
+	again, _, err := q.Playlists(t.Context(), "all", 1)
 	if err != nil || again[0].Title == items[0].Title || *again[0].PlayCount != 42 || calls != 1 {
 		t.Fatal("cache alias or redundant fetch")
 	}
@@ -48,7 +48,7 @@ func TestTXPlaylistCacheSuccessTTLBoundsAndClone(t *testing.T) {
 	}
 	q.playlists.mu.Unlock()
 	for i := 1; i <= txPlaylistCacheLimit+5; i++ {
-		if _, err := q.Playlists(t.Context(), fmt.Sprintf("tx:category_%d", i), 1); err != nil {
+		if _, _, err := q.Playlists(t.Context(), fmt.Sprintf("tx:category_%d", i), 1); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -67,7 +67,7 @@ func TestTXPlaylistRefreshFailureRetainsSuccessAndBacksOff(t *testing.T) {
 		}
 		return txTestResponse(map[string]any{"code": 0, "req": map[string]any{"code": 2001}}), nil
 	}))
-	if _, err := q.Playlists(t.Context(), "all", 1); err != nil {
+	if _, _, err := q.Playlists(t.Context(), "all", 1); err != nil {
 		t.Fatal(err)
 	}
 	expireTXFresh(q)
@@ -76,7 +76,7 @@ func TestTXPlaylistRefreshFailureRetainsSuccessAndBacksOff(t *testing.T) {
 	retainedUntil = q.playlists.entries["all:1"].expiresAt
 	q.playlists.mu.Unlock()
 	for i := 0; i < 5; i++ {
-		items, err := q.Playlists(t.Context(), "all", 1)
+		items, _, err := q.Playlists(t.Context(), "all", 1)
 		if len(items) != 1 || !errors.Is(err, ErrUnavailable) {
 			t.Fatal("partial cleared or failure hidden")
 		}
@@ -91,7 +91,7 @@ func TestTXPlaylistRefreshFailureRetainsSuccessAndBacksOff(t *testing.T) {
 	}
 	e.expiresAt = time.Now().Add(-time.Second)
 	q.playlists.mu.Unlock()
-	items, err := q.Playlists(t.Context(), "all", 1)
+	items, _, err := q.Playlists(t.Context(), "all", 1)
 	if len(items) != 0 || err == nil || calls.Load() != 3 {
 		t.Fatal("served expired stale data")
 	}
@@ -108,7 +108,7 @@ func TestTXPlaylistColdFailureAndValidEmptyAreCached(t *testing.T) {
 				return map[string]any{"total": 1, "v_playlist": []any{}}
 			})
 			for i := 0; i < 5; i++ {
-				got, err := q.Playlists(t.Context(), "all", 1)
+				got, _, err := q.Playlists(t.Context(), "all", 1)
 				if (err == nil) != empty || len(got) != 0 || (empty && got == nil) {
 					t.Fatal("empty/failure conflated")
 				}
@@ -135,19 +135,19 @@ func TestTXPlaylistConcurrentCoalescingAndWaiterCancellation(t *testing.T) {
 	}))
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		if _, err := q.Playlists(t.Context(), "all", 1); err != nil {
+		if _, _, err := q.Playlists(t.Context(), "all", 1); err != nil {
 			t.Error(err)
 		}
 	})
 	<-started
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Millisecond)
 	defer cancel()
-	if _, err := q.Playlists(ctx, "all", 1); !errors.Is(err, context.DeadlineExceeded) {
+	if _, _, err := q.Playlists(ctx, "all", 1); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal("waiter cancellation ignored")
 	}
 	for i := 0; i < 20; i++ {
 		wg.Go(func() {
-			if got, err := q.Playlists(t.Context(), "all", 1); err != nil || len(got) != 1 {
+			if got, _, err := q.Playlists(t.Context(), "all", 1); err != nil || len(got) != 1 {
 				t.Error("concurrent read failed")
 			}
 		})
@@ -159,7 +159,7 @@ func TestTXPlaylistConcurrentCoalescingAndWaiterCancellation(t *testing.T) {
 	}
 	cancelled, stop := context.WithCancel(t.Context())
 	stop()
-	if got, err := q.Playlists(cancelled, "all", 1); got != nil || !errors.Is(err, context.Canceled) {
+	if got, _, err := q.Playlists(cancelled, "all", 1); got != nil || !errors.Is(err, context.Canceled) {
 		t.Fatal("cache ignored cancellation")
 	}
 }
@@ -174,14 +174,14 @@ func TestTXPlaylistCancelledLeaderDoesNotPoisonSuccessOrBackoff(t *testing.T) {
 		}
 		return txTestResponse(txTestEnvelope(txOnePlaylist())), nil
 	}))
-	if _, err := q.Playlists(t.Context(), "all", 1); err != nil {
+	if _, _, err := q.Playlists(t.Context(), "all", 1); err != nil {
 		t.Fatal(err)
 	}
 	expireTXFresh(q)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		items, err := q.Playlists(ctx, "all", 1)
+		items, _, err := q.Playlists(ctx, "all", 1)
 		if len(items) != 1 {
 			t.Error("cancelled refresh discarded still-valid partial data")
 		}
@@ -198,7 +198,7 @@ func TestTXPlaylistCancelledLeaderDoesNotPoisonSuccessOrBackoff(t *testing.T) {
 	if retained != 1 {
 		t.Fatal("cancellation cleared success")
 	}
-	if got, err := q.Playlists(t.Context(), "all", 1); err != nil || len(got) != 1 || calls.Load() != 3 {
+	if got, _, err := q.Playlists(t.Context(), "all", 1); err != nil || len(got) != 1 || calls.Load() != 3 {
 		t.Fatal("cancellation cached as failure")
 	}
 }
@@ -218,7 +218,7 @@ func TestTXPlaylistCacheCapsInFlightKeys(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := 1; i <= txPlaylistCacheLimit; i++ {
 		wg.Go(func() {
-			if _, err := q.Playlists(t.Context(), "all", i); err != nil {
+			if _, _, err := q.Playlists(t.Context(), "all", i); err != nil {
 				t.Error(err)
 			}
 		})
@@ -226,7 +226,7 @@ func TestTXPlaylistCacheCapsInFlightKeys(t *testing.T) {
 	for i := 0; i < txPlaylistCacheLimit; i++ {
 		<-started
 	}
-	if _, err := q.Playlists(t.Context(), "all", txPlaylistCacheLimit+1); !errors.Is(err, ErrUnavailable) {
+	if _, _, err := q.Playlists(t.Context(), "all", txPlaylistCacheLimit+1); !errors.Is(err, ErrUnavailable) {
 		t.Error("inflight capacity not enforced")
 	}
 	close(release)
@@ -241,10 +241,38 @@ func TestTXPlaylistObservedCoverVariants(t *testing.T) {
 			q := txTestClient(t, func(txTestRPCRequest) any {
 				return map[string]any{"total": 1, "v_playlist": []any{map[string]any{"tid": 26, "title": "公开歌单", "cover_url_medium": "https://evil.invalid/image.jpg", field: "https://qpic.y.qq.com/cover.jpg"}}}
 			})
-			got, err := q.Playlists(t.Context(), "all", 1)
+			got, _, err := q.Playlists(t.Context(), "all", 1)
 			if err != nil || len(got) != 1 || got[0].CoverURL != "https://qpic.y.qq.com/cover.jpg" {
 				t.Fatal("cover field compatibility failed")
 			}
 		})
+	}
+}
+
+func TestRegistryPlaylistUsesRetainedQQPageAndCursorWhenRefreshFails(t *testing.T) {
+	var calls int
+	q := NewTX(txTestDoer(func(*http.Request) (*http.Response, error) {
+		calls++
+		if calls == 1 {
+			data := map[string]any{
+				"total": 25,
+				"v_playlist": []any{
+					map[string]any{"tid": 26, "title": "公开推荐"}, map[string]any{"tid": 27, "title": ""},
+				},
+			}
+			return txTestResponse(txTestEnvelope(data)), nil
+		}
+		return txTestResponse(map[string]any{"code": 0, "req": map[string]any{"code": 2001}}), nil
+	}))
+	r := NewRegistry(map[string]Adapter{"tx": q})
+	first, more, err := r.PlaylistsFor(t.Context(), "tx", "all", 1)
+	if err != nil || len(first) != 1 || !more {
+		t.Fatalf("first page lost raw cursor: %v more=%v err=%v", first, more, err)
+	}
+	expireTXFresh(q)
+	again, more, err := r.PlaylistsFor(t.Context(), "tx", "all", 1)
+	failed, partial := IsPartial(err)
+	if len(again) != 1 || again[0].ID != first[0].ID || !more || !partial || len(failed) != 1 || failed[0] != "tx" {
+		t.Fatalf("retained page or failure detail lost: %v more=%v err=%v", again, more, err)
 	}
 }

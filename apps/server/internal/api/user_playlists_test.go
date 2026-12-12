@@ -124,7 +124,7 @@ func TestUserPlaylistAPICRUDAndIsolation(t *testing.T) {
 	if err := db.FavoritePlaylist(ctx, model.Collection{ID: "demo:favorite", Title: "收藏歌单"}, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AddHistory(ctx, tracks[0], model.HistoryKindTrack, ""); err != nil {
+	if err := db.AddHistory(ctx, tracks[0], model.HistoryKindTrack, "", 0); err != nil {
 		t.Fatal(err)
 	}
 	file := filepath.Join(music, "keep.ogg")

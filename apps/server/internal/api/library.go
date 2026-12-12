@@ -185,16 +185,25 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		generation, err := s.store.HistoryGeneration(r.Context())
+		if err != nil {
+			s.dbError(w, err)
+			return
+		}
 		track, exists := s.knownTrack(w, body.TrackID, r.Context())
 		if !exists {
 			return
 		}
-		if err := s.store.AddHistory(r.Context(), track, kind, contextID); err != nil {
+		if err := s.store.AddHistory(r.Context(), track, kind, contextID, generation); err != nil {
+			if errors.Is(err, store.ErrHistoryGenerationChanged) {
+				fail(w, http.StatusConflict, "history_generation_changed", "播放历史已清空，旧播放记录已丢弃")
+				return
+			}
 			s.dbError(w, err)
 			return
 		}
 		s.invalidateRecommendations()
-		ok(w)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "historyGeneration": generation})
 	case "DELETE":
 		if err := s.store.ClearHistory(r.Context()); err != nil {
 			s.dbError(w, err)
@@ -206,16 +215,21 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) historyOutcome(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		EventID        string `json:"eventId"`
-		DataGeneration string `json:"dataGeneration"`
-		PlayedMs       int64  `json:"playedMs"`
-		Completed      bool   `json:"completed"`
+		EventID           string `json:"eventId"`
+		DataGeneration    string `json:"dataGeneration"`
+		HistoryGeneration int64  `json:"historyGeneration"`
+		PlayedMs          int64  `json:"playedMs"`
+		Completed         bool   `json:"completed"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
 	if body.PlayedMs < 0 || body.PlayedMs > 6*60*60*1000 {
 		fail(w, 400, "invalid_progress", "playedMs 必须在 0–6 小时内")
+		return
+	}
+	if body.HistoryGeneration < 0 || body.HistoryGeneration > 1<<53-1 {
+		fail(w, 400, "invalid_history_generation", "historyGeneration 无效")
 		return
 	}
 	if body.EventID != "" {
@@ -242,7 +256,11 @@ func (s *Server) historyOutcome(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "invalid_track", "trackId 无效")
 		return
 	}
-	if err := s.store.RecordHistoryOutcome(r.Context(), id, body.EventID, body.PlayedMs, body.Completed); err != nil {
+	if err := s.store.RecordHistoryOutcome(r.Context(), id, body.EventID, body.HistoryGeneration, body.PlayedMs, body.Completed); err != nil {
+		if errors.Is(err, store.ErrHistoryGenerationChanged) {
+			fail(w, http.StatusConflict, "history_generation_changed", "播放历史已清空，旧播放结局已丢弃")
+			return
+		}
 		if errors.Is(err, store.ErrOutcomeEventConflict) {
 			fail(w, http.StatusConflict, "outcome_event_conflict", "eventId 已用于不同的播放结局")
 			return

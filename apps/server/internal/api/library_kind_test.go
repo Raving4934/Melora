@@ -166,3 +166,50 @@ func TestHistoryOutcomeRecordsCompletionAndSkip(t *testing.T) {
 		t.Fatalf("outcome counters %+v", entries[0])
 	}
 }
+
+func TestHistoryClearRejectsOlderEventsAfterSameTrackPlaysAgain(t *testing.T) {
+	s, _, _ := setup(t, "")
+	track := s.demo.Tracks()[0]
+	endpoint := "/api/v1/library/history/" + track.ID + "/outcome"
+	begin := func(trackID string) int64 {
+		t.Helper()
+		w := request(s, "POST", "/api/v1/library/history", map[string]string{"trackId": trackID}, nil)
+		assertStatus(t, w, 200)
+		var response struct {
+			HistoryGeneration *int64 `json:"historyGeneration"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || response.HistoryGeneration == nil {
+			t.Fatalf("missing history generation: %s %v", w.Body.String(), err)
+		}
+		return *response.HistoryGeneration
+	}
+	generation := begin(track.ID)
+	identity := s.store.DataIdentity()
+	old := map[string]any{"eventId": "outcome_before_clear", "dataGeneration": identity.Generation, "historyGeneration": generation, "playedMs": 12_345, "completed": true}
+	assertStatus(t, request(s, "POST", endpoint, old, nil), 200)
+	assertStatus(t, request(s, "DELETE", "/api/v1/library/history", nil, nil), 200)
+	next := begin(track.ID)
+	if next != generation+1 || s.store.DataIdentity() != identity {
+		t.Fatal("clear must advance history generation only")
+	}
+	for _, expired := range []map[string]any{
+		old,
+		{"eventId": "outcome_queued_offline", "dataGeneration": identity.Generation, "historyGeneration": generation, "playedMs": 9_000},
+		{"eventId": "outcome_older_browser", "dataGeneration": identity.Generation, "playedMs": 8_000},
+		{"playedMs": 7_000, "completed": true},
+	} {
+		w := request(s, "POST", endpoint, expired, nil)
+		assertStatus(t, w, 409)
+		if !strings.Contains(w.Body.String(), `"history_generation_changed"`) {
+			t.Fatalf("stale outcome considered retryable: %s", w.Body.String())
+		}
+	}
+	current := map[string]any{"eventId": "outcome_after_clear", "dataGeneration": identity.Generation, "historyGeneration": next, "playedMs": 6_000, "completed": true}
+	assertStatus(t, request(s, "POST", endpoint, current, nil), 200)
+	assertStatus(t, request(s, "POST", endpoint, current, nil), 200)
+	entries := decodeHistory(t, request(s, "GET", "/api/v1/library/history/entries", nil, nil))
+	if len(entries) != 1 || entries[0].Track.ID != track.ID || entries[0].PlayCount != 1 ||
+		entries[0].CompletedCount != 1 || entries[0].ListenedMs != 6_000 {
+		t.Fatalf("older device outcomes altered fresh play history: %+v", entries)
+	}
+}

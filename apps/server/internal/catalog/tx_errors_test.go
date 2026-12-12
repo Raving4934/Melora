@@ -31,7 +31,7 @@ func TestTXSafeErrorClassification(t *testing.T) {
 				calls++
 				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
 			}))
-			_, err := q.Playlists(t.Context(), "all", 1)
+			_, _, err := q.Playlists(t.Context(), "all", 1)
 			var coded interface{ CatalogIssueCode() string }
 			if !errors.Is(err, ErrUnavailable) || !errors.As(err, &coded) || coded.CatalogIssueCode() != tc.code {
 				t.Fatalf("wrong classification: %v", err)

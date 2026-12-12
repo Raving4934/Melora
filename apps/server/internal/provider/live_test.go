@@ -87,18 +87,22 @@ func fixtureTrack() model.Track {
 }
 
 func TestLiveV5URLShapes(t *testing.T) {
+	decode := func(raw string) (string, error) {
+		result, err := parseSourceMediaResult(json.RawMessage(raw), resolveCandidate{}, fixtureTrack(), nil)
+		return result.URL, err
+	}
 	for _, raw := range []string{`"https://8.8.8.8/public.mp3"`, `{"data":{"url":"https://8.8.8.8/public.mp3"}}`, `"{\"data\":{\"url\":\"https://8.8.8.8/public.mp3\"}}"`, `{"url":"not a URL","data":{"musicUrl":"https://8.8.8.8/public.mp3"}}`, `{"result":{"body":"{\"url\":\"https://8.8.8.8/public.mp3\"}"}}`, `[{"playUrl":"https://8.8.8.8/public.mp3"}]`} {
-		got, err := decodeMediaURL(json.RawMessage(raw))
+		got, err := decode(raw)
 		if err != nil || got != "https://8.8.8.8/public.mp3" {
 			t.Fatalf("shape rejected: %v", err)
 		}
 	}
 	for _, raw := range []string{`"not a URL"`, `["https://8.8.8.8/a.mp3","https://8.8.8.8/b.mp3"]`, `{"url":"https://u:p@8.8.8.8/a.mp3"}`, `"//8.8.8.8/a.mp3"`, `"javascript:alert(1)"`, `"https://8.8.8.8/a.mp3#secret"`, strings.Repeat("x", (256<<10)+1), `{"data":{"data":{"data":{"data":{"data":{"data":{"data":{"url":"https://8.8.8.8/a.mp3"}}}}}}}}`} {
-		if _, err := decodeMediaURL(json.RawMessage(raw)); err == nil {
+		if _, err := decode(raw); err == nil {
 			t.Fatal("invalid result accepted")
 		}
 	}
-	if _, err := decodeMediaURL(json.RawMessage(`{"url":"https://8.8.8.8/a.mp3","headers":{"Referer":"SECRET"}}`)); !errors.Is(err, ErrMediaHeaders) {
+	if _, err := decode(`{"url":"https://8.8.8.8/a.mp3","headers":{"Referer":"SECRET"}}`); !errors.Is(err, ErrMediaHeaders) {
 		t.Fatal(err)
 	}
 }
@@ -234,7 +238,7 @@ func TestLiveV5CapabilitiesFollowAutoSwitch(t *testing.T) {
 	if track := l.Enrich(fixtureTrack()); track.CanDownload || len(track.Qualities) != 0 {
 		t.Fatal("disabled without active source advertises capabilities")
 	}
-	if _, err := l.Resolve(t.Context(), fixtureTrack(), "128k"); !errors.Is(err, lxsource.ErrNoActive) {
+	if _, err := l.ResolveWithOptions(t.Context(), fixtureTrack(), "128k", ResolveOptions{AutoSwitch: true}); !errors.Is(err, lxsource.ErrNoActive) {
 		t.Fatal("disabled legacy resolver unexpectedly switched")
 	}
 	l.SetAutoSwitch(true)

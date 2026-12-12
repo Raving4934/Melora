@@ -40,7 +40,6 @@ func clearAPIFixture(t *testing.T, token string) (*Server, *store.Store, *downlo
 	}
 	demo := provider.NewDemo()
 	initial := []model.DownloadJob{{ID: "completed", State: "completed"}, {ID: "cancelled", State: "cancelled"}, {ID: "paused", State: "paused"}, {ID: "restored-failed", State: "failed"}}
-	// 旧 failed 在 New 中按现有契约恢复为 paused，本接口必须保留该暂停记录。
 	m, err := download.New("", 1, demo.Resolve, db.SaveDownload, initial)
 	if err != nil {
 		db.Close()
@@ -90,10 +89,23 @@ func TestDownloadClearRecordsInjectsManagerAndPersistsWithoutAuthorization(t *te
 	updates, cancel := m.Updates()
 	defer cancel()
 	<-updates
-	clearCounts(t, clearAPIRequest(s, "POST", clearRecordURL, "", nil, clearRecordOrigin), 2, 2)
+	clearCounts(t, clearAPIRequest(s, "POST", clearRecordURL, "", nil, clearRecordOrigin), 3, 1)
 	jobs := m.List()
-	if len(jobs) != 2 || jobs[0].State != "paused" || jobs[1].State != "paused" {
+	if len(jobs) != 1 || jobs[0].ID != "paused" || jobs[0].State != "paused" {
 		t.Fatalf("active/paused record cleared: %+v", jobs)
+	}
+	assertStatus(t, clearAPIRequest(s, "GET", "/api/v1/downloads/completed", "", nil, ""), http.StatusNotFound)
+	assertStatus(t, clearAPIRequest(s, "POST", "/api/v1/downloads/completed/retry", "", nil, clearRecordOrigin), http.StatusNotFound)
+	for _, endpoint := range []struct{ method, path string }{
+		{"GET", "/api/v1/downloads/paused"},
+		{"POST", "/api/v1/downloads/paused/pause"},
+	} {
+		response := clearAPIRequest(s, endpoint.method, endpoint.path, "", nil, clearRecordOrigin)
+		assertStatus(t, response, http.StatusOK)
+		var job model.DownloadJob
+		if err := json.Unmarshal(response.Body.Bytes(), &job); err != nil || job.ID != "paused" || job.State != "paused" {
+			t.Fatalf("%s %s returned %s (%v)", endpoint.method, endpoint.path, response.Body.String(), err)
+		}
 	}
 	select {
 	case event := <-updates:
@@ -104,10 +116,10 @@ func TestDownloadClearRecordsInjectsManagerAndPersistsWithoutAuthorization(t *te
 		t.Fatal("API bypassed manager SSE")
 	}
 	saved, err := db.Downloads(t.Context())
-	if err != nil || len(saved) != 2 {
+	if err != nil || len(saved) != 1 {
 		t.Fatalf("DB clear not committed: %+v %v", saved, err)
 	}
-	clearCounts(t, clearAPIRequest(s, "POST", clearRecordURL, "{}", nil, clearRecordOrigin), 0, 2)
+	clearCounts(t, clearAPIRequest(s, "POST", clearRecordURL, "{}", nil, clearRecordOrigin), 0, 1)
 	s.Close()
 	m.Close()
 	initial, err := db.Downloads(t.Context())
@@ -119,10 +131,8 @@ func TestDownloadClearRecordsInjectsManagerAndPersistsWithoutAuthorization(t *te
 		t.Fatal(err)
 	}
 	defer restored.Close()
-	for _, j := range restored.List() {
-		if j.ID == "completed" || j.ID == "cancelled" {
-			t.Fatal("cleared records revived after manager restart")
-		}
+	if remaining := restored.List(); len(remaining) != 1 || remaining[0].ID != "paused" {
+		t.Fatalf("cleared records revived after manager restart: %+v", remaining)
 	}
 }
 
@@ -162,7 +172,7 @@ func TestDownloadClearRecordsUsesExistingAuthenticationAndCSRF(t *testing.T) {
 	if len(m.List()) != 4 {
 		t.Fatal("rejected request mutated records")
 	}
-	clearCounts(t, clearAPIRequest(s, "POST", clearRecordURL, "", cookies[0], clearRecordOrigin), 2, 2)
+	clearCounts(t, clearAPIRequest(s, "POST", clearRecordURL, "", cookies[0], clearRecordOrigin), 3, 1)
 }
 
 func TestDownloadClearRecordsUsesGatewayCSRFAndAdminIdentity(t *testing.T) {
@@ -195,7 +205,7 @@ func TestDownloadClearRecordsUsesGatewayCSRFAndAdminIdentity(t *testing.T) {
 	if len(m.List()) != 4 {
 		t.Fatal("unauthorized gateway clear")
 	}
-	clearCounts(t, makeRequest(true, true, true), 2, 2)
+	clearCounts(t, makeRequest(true, true, true), 3, 1)
 }
 
 type legacyRecordDownloads struct{ Downloads }
@@ -262,7 +272,9 @@ func TestDownloadClearRecordsClearsRealFailedJobAfterRootDisabled(t *testing.T) 
 	s, db, old := clearAPIFixture(t, "")
 	old.Close()
 	root := t.TempDir()
-	resolver := func(context.Context, model.Track, string) (string, error) { return "file:///not-accessed", nil } // URL 策略立即拒绝，不联网/不打开该路径。
+	resolver := func(context.Context, model.Track, string, []string) (model.PlayInfo, error) {
+		return model.PlayInfo{URL: "file:///not-accessed"}, nil
+	} // URL 策略立即拒绝，不联网/不打开该路径。
 	m, err := download.New(root, 1, resolver, db.SaveDownload, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -340,9 +352,9 @@ func TestDownloadClearRecordsSQLiteBatchFailureRollsBackThenRetries(t *testing.T
 	if _, err := raw.ExecContext(t.Context(), `DROP TRIGGER clear_record_fault`); err != nil {
 		t.Fatal(err)
 	}
-	clearCounts(t, clearAPIRequest(s, "POST", clearRecordURL, "", nil, clearRecordOrigin), 2, 2)
+	clearCounts(t, clearAPIRequest(s, "POST", clearRecordURL, "", nil, clearRecordOrigin), 3, 1)
 	saved, err := db.Downloads(t.Context())
-	if err != nil || len(saved) != 2 || len(m.List()) != 2 {
+	if err != nil || len(saved) != 1 || len(m.List()) != 1 {
 		t.Fatalf("retry after DB rollback failed: %+v %v", saved, err)
 	}
 }
@@ -364,13 +376,13 @@ func TestDownloadClearRecordsConcurrentRequestsAreIdempotent(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 			t.Fatal(err)
 		}
-		if got.Cleared != 0 && got.Cleared != 2 || got.Remaining != 2 {
+		if got.Cleared != 0 && got.Cleared != 3 || got.Remaining != 1 {
 			t.Fatal("inconsistent concurrent counts", w.Body.String())
 		}
 		total += got.Cleared
 	}
 	saved, err := db.Downloads(t.Context())
-	if total != 2 || len(m.List()) != 2 || err != nil || len(saved) != 2 {
+	if total != 3 || len(m.List()) != 1 || err != nil || len(saved) != 1 {
 		t.Fatalf("concurrent requests lost/duplicated removal: total=%d saved=%+v err=%v", total, saved, err)
 	}
 }

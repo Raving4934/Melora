@@ -22,7 +22,7 @@ func (s *Server) providers(w http.ResponseWriter, r *http.Request) {
 			s.dbError(w, err)
 			return
 		}
-		writeJSON(w, 200, s.live.Infos(s.cfg.HasDownloadAuthorization() && settings.DownloadRoot != "" && s.downloads != nil))
+		writeJSON(w, 200, s.live.Infos(s.cfg.HasDownloadAuthorization() && settings.DownloadRoot != "" && s.downloads != nil, settings.AutoSwitchSource))
 		return
 	}
 	enabled, ok := s.enabled(w, r)
@@ -137,7 +137,9 @@ func (s *Server) daily(w http.ResponseWriter, r *http.Request) {
 	if enabled {
 		result = s.demo.Daily()
 	}
-	writeJSON(w, 200, discoveryFeed{Tracks: result.Tracks, Playlists: result.Playlists, Reason: "公开音乐推荐"})
+	writeJSON(w, 200, discoveryFeed{
+		Tracks: result.Tracks, NewTracks: result.Tracks, Playlists: result.Playlists, Reason: "公开音乐推荐",
+	})
 }
 func (s *Server) playlists(w http.ResponseWriter, r *http.Request) {
 	if s.live != nil {
@@ -245,7 +247,7 @@ func (s *Server) playInfo(w http.ResponseWriter, r *http.Request) {
 			s.dbError(w, err)
 			return
 		}
-		if err = s.live.RequireSourceForTrack(r.PathValue("id"), settings.AutoSwitchSource); err != nil {
+		if err = s.live.RequireSourceForTrack(r.PathValue("id"), settings.AutoSwitchSource, true); err != nil {
 			if errors.Is(err, lxsource.ErrNoActive) || errors.Is(err, lxsource.ErrUnsupported) {
 				w.Header().Set("X-Melora-Resolve-Stage", "resolve")
 				w.Header().Set("X-Melora-Auto-Switch", strconv.FormatBool(settings.AutoSwitchSource))
@@ -301,14 +303,15 @@ func (s *Server) playInfo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, info)
 }
 func (s *Server) lyrics(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.knownTrack(w, r.PathValue("id"), r.Context()); !ok {
+	track, ok := s.knownTrack(w, r.PathValue("id"), r.Context())
+	if !ok {
 		return
 	}
 	if !s.activeProvider(w, r) {
 		return
 	}
 	if s.live != nil {
-		lines, err := s.live.Catalog.LyricsWithFallback(r.Context(), r.PathValue("id"))
+		lines, err := s.live.Catalog.LyricsWithFallback(r.Context(), track)
 		if err != nil {
 			s.liveError(w, err)
 			return

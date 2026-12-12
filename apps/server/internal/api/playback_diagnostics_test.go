@@ -347,6 +347,61 @@ func TestPlaybackV7UnsupportedFLACNeverFallsBackToLossy(t *testing.T) {
 		t.Fatal("flac was silently downgraded")
 	}
 }
+func TestCrossPlatformOnlySourceIsAvailableForPlayback(t *testing.T) {
+	for _, auto := range []bool{true, false} {
+		t.Run(strconv.FormatBool(auto), func(t *testing.T) {
+			s, _, runner, catalogs, _ := playbackV7Setup(t, map[string][]string{"wy": {"flac"}})
+			playbackV7Settings(t, s, auto, "flac")
+			s.live.SetAutoSwitch(!auto)
+
+			w := request(s, "GET", "/api/v1/providers", nil, nil)
+			assertStatus(t, w, 200)
+			var providers []provider.Info
+			if err := json.Unmarshal(w.Body.Bytes(), &providers); err != nil {
+				t.Fatal(err)
+			}
+			capabilities := map[string]provider.Capabilities{}
+			for _, info := range providers {
+				capabilities[info.ID] = info.Capabilities
+			}
+			if tx, wy := capabilities["tx"], capabilities["wy"]; tx.Play != auto || tx.Download || !wy.Play {
+				t.Fatalf("unexpected capability projection: %+v", capabilities)
+			}
+			// 即使下载目录已授权，没有原平台音源时仍不发布下载能力。
+			for _, info := range s.live.Infos(true, auto) {
+				if info.ID == "tx" && info.Capabilities.Download {
+					t.Fatal("cross-platform playback advertised download authorization")
+				}
+			}
+
+			w = playbackV7Request(s, "?quality=flac")
+			if !auto {
+				playbackV7Failure(t, w, 422, "lx_platform_unsupported")
+				playbackV7Headers(t, w, "resolve", 0, "false")
+				if catalogs[1].searches != 0 || len(runner.recorded()) != 0 {
+					t.Fatal("disabled auto-switch entered cross-platform resolution")
+				}
+				return
+			}
+			assertStatus(t, w, 200)
+			playbackV7Headers(t, w, "resolve", 1, "true")
+			var info model.PlayInfo
+			if json.Unmarshal(w.Body.Bytes(), &info) != nil || info.ResolvedTrack == nil ||
+				info.TrackID != playbackV7TrackID || info.ResolvedTrack.ID != catalogs[1].track.ID || info.Quality != "flac" {
+				t.Fatalf("wrong resolved track or quality: %+v", info)
+			}
+			if calls := runner.recorded(); len(calls) != 1 || calls[0].platform != "wy" || calls[0].quality != "flac" {
+				t.Fatalf("unexpected script calls: %+v", calls)
+			}
+			if catalogs[1].searches != 1 {
+				t.Fatalf("expected strict alternate catalog search, got %d", catalogs[1].searches)
+			}
+			w = request(s, "POST", "/api/v1/downloads", map[string]string{"trackId": playbackV7TrackID}, nil)
+			playbackV7Failure(t, w, 502, "media_unavailable")
+		})
+	}
+}
+
 func TestPlaybackV7StrictCrossPlatformAndRepeatedScriptCounting(t *testing.T) {
 	for _, sameScript := range []bool{false, true} {
 		t.Run(strconv.FormatBool(sameScript), func(t *testing.T) {

@@ -26,7 +26,10 @@ func v10Name(base string, ordinal int) string {
 func TestV10NamingConcurrentReservationsSurviveRestart(t *testing.T) {
 	root := t.TempDir()
 	store := &recordingStore{}
-	resolve := func(ctx context.Context, _ model.Track, _ string) (string, error) { <-ctx.Done(); return "", ctx.Err() }
+	resolve := func(ctx context.Context, _ model.Track, _ string, _ []string) (model.PlayInfo, error) {
+		<-ctx.Done()
+		return model.PlayInfo{}, ctx.Err()
+	}
 	m := testManager(t, root, nil, resolve, store, nil, nil)
 	if err := m.Configure(root, 3); err != nil {
 		t.Fatal(err)
@@ -83,7 +86,10 @@ func TestV10NamingCreationChecksEveryExtensionAndLeafType(t *testing.T) {
 	for _, ext := range extensions {
 		t.Run(ext, func(t *testing.T) {
 			root := t.TempDir()
-			m := testManager(t, root, nil, func(ctx context.Context, _ model.Track, _ string) (string, error) { <-ctx.Done(); return "", ctx.Err() }, nil, nil, nil)
+			m := testManager(t, root, nil, func(ctx context.Context, _ model.Track, _ string, _ []string) (model.PlayInfo, error) {
+				<-ctx.Done()
+				return model.PlayInfo{}, ctx.Err()
+			}, nil, nil, nil)
 			base := "测试歌曲 - 演示艺术家"
 			switch ext {
 			case "symlink":
@@ -197,12 +203,12 @@ func TestV10NamingLateCollisionsRespectQueueAndSidecars(t *testing.T) {
 				}
 				return false
 			}
-			m := testManager(t, root, func(r *http.Request) (*http.Response, error) { return response(r, 200, v5MP3()), nil }, func(ctx context.Context, tr model.Track, q string) (string, error) {
+			m := testManager(t, root, func(r *http.Request) (*http.Response, error) { return response(r, 200, v5MP3()), nil }, func(ctx context.Context, tr model.Track, q string, _ []string) (model.PlayInfo, error) {
 				select {
 				case <-release:
-					return fixedResolver(ctx, tr, q)
+					return fixedResolver(ctx, tr, q, nil)
 				case <-ctx.Done():
-					return "", ctx.Err()
+					return model.PlayInfo{}, ctx.Err()
 				}
 			}, store, nil, nil)
 			assets := v5Assets(t)
@@ -262,12 +268,12 @@ func TestV10NamingConcurrentDetectedFormatsUseFriendlyNames(t *testing.T) {
 		}
 		// FLAC 故意使用 MP3 MIME，依赖既有 v9 结构识别，不改探测策略。
 		return response(r, 200, body), nil
-	}, func(ctx context.Context, tr model.Track, _ string) (string, error) {
+	}, func(ctx context.Context, tr model.Track, _ string, _ []string) (model.PlayInfo, error) {
 		select {
 		case <-gate:
-			return "https://media.example.com/" + tr.ID, nil
+			return model.PlayInfo{URL: "https://media.example.com/" + tr.ID}, nil
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return model.PlayInfo{}, ctx.Err()
 		}
 	}, nil, nil, nil)
 	if err := m.Configure(root, 3); err != nil {

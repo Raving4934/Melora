@@ -47,8 +47,12 @@ func parseSourceMediaResult(raw json.RawMessage, candidate resolveCandidate, act
 		return sourceMediaResult{}, ErrMediaURL
 	}
 	object, isObject := value.(map[string]any)
+	var chapter *model.Track
+	if actual.BookAlbumID != "" {
+		chapter = &actual
+	}
 	if !isObject || !hasMediaResultExtension(object) {
-		resolved, err := decodeMediaURL(raw)
+		resolved, err := readMediaURL(value, chapter)
 		if err != nil {
 			return sourceMediaResult{}, err
 		}
@@ -59,8 +63,7 @@ func parseSourceMediaResult(raw json.RawMessage, candidate resolveCandidate, act
 	if !ok || strings.TrimSpace(urlValue) == "" {
 		return sourceMediaResult{}, ErrMediaResult
 	}
-	urlRaw, _ := json.Marshal(urlValue)
-	resolved, err := decodeMediaURL(urlRaw)
+	resolved, err := readMediaURL(urlValue, chapter)
 	if err != nil {
 		return sourceMediaResult{}, err
 	}
@@ -97,11 +100,14 @@ func parseSourceMediaResult(raw json.RawMessage, candidate resolveCandidate, act
 	var musicInfo map[string]any
 	if value, exists := object["musicInfo"]; exists {
 		musicInfo, ok = value.(map[string]any)
-		if !ok || len(musicInfo) == 0 || !validReturnedMusicInfo(musicInfo, platform, actual, input) {
+		if !ok || len(musicInfo) == 0 || chapter == nil && !validReturnedMusicInfo(musicInfo, platform, actual, input) {
 			return sourceMediaResult{}, ErrMediaResult
 		}
 	}
 	if platform != actual.ProviderID && (musicInfo == nil || mediaInfoText(musicInfo, mediaInfoIdentityFields...) == "") {
+		return sourceMediaResult{}, ErrMediaResult
+	}
+	if chapter != nil && !matchesReturnedChapter(*chapter, object) {
 		return sourceMediaResult{}, ErrMediaResult
 	}
 
@@ -139,6 +145,42 @@ func parseSourceMediaResult(raw json.RawMessage, candidate resolveCandidate, act
 		result.ResourceID = scopedResourceID(candidate.source.ID, platform, result.Track.ID, quality, resourceID)
 	}
 	return result, nil
+}
+
+func matchesReturnedChapter(chapter model.Track, response map[string]any) bool {
+	if raw, exists := response["source"]; exists {
+		source, valid := mediaResultString(raw)
+		if !valid || source != chapter.ProviderID {
+			return false
+		}
+	}
+	raw, exists := response["musicInfo"]
+	if !exists {
+		return true
+	}
+	info, ok := raw.(map[string]any)
+	if !ok || !musicInfoMatchesTrack(info, chapter, false) {
+		return false
+	}
+	if source := mediaInfoText(info, "source"); source != "" && source != chapter.ProviderID {
+		return false
+	}
+	for _, field := range []string{"albumId", "albumid"} {
+		if id := mediaInfoText(info, field); id != "" && id != chapter.BookAlbumID {
+			return false
+		}
+	}
+	_, rid, _ := strings.Cut(chapter.ID, ":")
+	found := false
+	for _, field := range mediaInfoIdentityFields {
+		if id := mediaInfoText(info, field); id != "" {
+			if strings.TrimPrefix(strings.TrimPrefix(id, chapter.ProviderID+":"), "MUSIC_") != rid {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
 }
 
 // 物理资源可以更换；命名空间隔离而不是永久锁死某歌曲→某文件映射。

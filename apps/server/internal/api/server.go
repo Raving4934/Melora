@@ -53,6 +53,7 @@ type Downloads interface {
 	CreateWithOptions(model.Track, string, model.Settings) (model.DownloadJob, error)
 	SetOptions(model.Settings) error
 	List() []model.DownloadJob
+	Job(string) (model.DownloadJob, bool)
 	Action(string, string) (model.DownloadJob, error)
 	Updates() (<-chan []model.DownloadJob, func())
 	Configure(string, int) error

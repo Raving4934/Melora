@@ -99,6 +99,9 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.live != nil {
 		s.live.SetAutoSwitch(next.AutoSwitchSource)
+		if next.AutoSwitchSource != current.AutoSwitchSource {
+			s.invalidateRecommendations()
+		}
 	}
 	writeJSON(w, 200, next)
 }

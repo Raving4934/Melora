@@ -23,8 +23,9 @@ type recommendationCacheEntry struct {
 }
 
 type recommendationFlight struct {
-	done     chan struct{}
-	response recommendationCacheEntry
+	done        chan struct{}
+	response    recommendationCacheEntry
+	interrupted bool
 }
 
 type recommendationRecorder struct {
@@ -88,79 +89,81 @@ func (s *Server) liveRecommendations(w http.ResponseWriter, r *http.Request) {
 	if !valid {
 		return
 	}
-	now := time.Now()
-	s.recommendationMu.Lock()
-	if s.recommendationCache == nil {
-		s.recommendationCache = make(map[string]recommendationCacheEntry)
-	}
-	if s.recommendationFlights == nil {
-		s.recommendationFlights = make(map[string]*recommendationFlight)
-	}
-	revision := s.recommendationRevision
-	key := fmt.Sprintf("%d:%d", revision, batch)
-	if cached, ok := s.recommendationCache[key]; ok && now.Before(cached.expiresAt) {
-		s.recommendationMu.Unlock()
-		writeRecommendationResponse(w, cached)
-		return
-	}
-	if flight, ok := s.recommendationFlights[key]; ok {
-		s.recommendationMu.Unlock()
-		select {
-		case <-flight.done:
-			writeRecommendationResponse(w, flight.response)
-		case <-r.Context().Done():
-			fail(w, http.StatusRequestTimeout, "request_cancelled", "请求已取消")
+	ctx := r.Context()
+	for ctx.Err() == nil {
+		s.recommendationMu.Lock()
+		if s.recommendationCache == nil {
+			s.recommendationCache = make(map[string]recommendationCacheEntry)
 		}
-		return
-	}
-	if len(s.recommendationFlights) >= recommendationFlightLimit {
-		s.recommendationMu.Unlock()
-		fail(w, http.StatusTooManyRequests, "recommendation_busy", "推荐生成繁忙，请稍后重试")
-		return
-	}
-	flight := &recommendationFlight{done: make(chan struct{})}
-	s.recommendationFlights[key] = flight
-	s.recommendationMu.Unlock()
-
-	finished := false
-	defer func() {
-		if finished {
+		if s.recommendationFlights == nil {
+			s.recommendationFlights = make(map[string]*recommendationFlight)
+		}
+		revision := s.recommendationRevision
+		key := fmt.Sprintf("%d:%d", revision, batch)
+		if cached, ok := s.recommendationCache[key]; ok && time.Now().Before(cached.expiresAt) {
+			s.recommendationMu.Unlock()
+			writeRecommendationResponse(w, cached)
 			return
 		}
-		// 构建异常由外层 HTTP 恢复器记录；这里必须先释放等待者，避免同批请求永久挂起。
-		fallback := newRecommendationRecorder()
-		internalError(fallback)
-		s.finishRecommendationFlight(key, revision, flight, fallback.response(time.Now()))
+		if flight := s.recommendationFlights[key]; flight != nil {
+			s.recommendationMu.Unlock()
+			select {
+			case <-flight.done:
+				// 首个请求结束后，仍在等待的请求重新共享一次构建。
+				if flight.interrupted {
+					continue
+				}
+				writeRecommendationResponse(w, flight.response)
+				return
+			case <-ctx.Done():
+				continue
+			}
+		}
+		if len(s.recommendationFlights) >= recommendationFlightLimit {
+			s.recommendationMu.Unlock()
+			fail(w, http.StatusTooManyRequests, "recommendation_busy", "推荐生成繁忙，请稍后重试")
+			return
+		}
+		flight := &recommendationFlight{done: make(chan struct{})}
+		s.recommendationFlights[key] = flight
+		s.recommendationMu.Unlock()
+		writeRecommendationResponse(w, s.buildRecommendationFlight(r, batch, key, revision, flight))
+		return
+	}
+	fail(w, http.StatusRequestTimeout, "request_cancelled", "请求已取消")
+}
+
+func (s *Server) buildRecommendationFlight(r *http.Request, batch int, key string, revision uint64, flight *recommendationFlight) (response recommendationCacheEntry) {
+	defer func() {
+		if response.status == 0 {
+			// 外层 HTTP 恢复器处理异常，同时释放同批请求。
+			fallback := newRecommendationRecorder()
+			internalError(fallback)
+			response = fallback.response(time.Now())
+		}
+		s.finishRecommendationFlight(key, revision, flight, response, r.Context().Err() != nil)
 	}()
+	recorder := newRecommendationRecorder()
 	select {
 	case s.recommendationSlots <- struct{}{}:
 		defer func() { <-s.recommendationSlots }()
+		s.buildLiveRecommendations(recorder, r, batch)
 	case <-r.Context().Done():
-		recorder := newRecommendationRecorder()
 		fail(recorder, http.StatusRequestTimeout, "request_cancelled", "请求已取消")
-		response := recorder.response(time.Now())
-		s.finishRecommendationFlight(key, revision, flight, response)
-		finished = true
-		writeRecommendationResponse(w, response)
-		return
 	}
-	recorder := newRecommendationRecorder()
-	s.buildLiveRecommendations(recorder, r, batch)
-	response := recorder.response(time.Now())
-	s.finishRecommendationFlight(key, revision, flight, response)
-	finished = true
-	writeRecommendationResponse(w, response)
+	return recorder.response(time.Now())
 }
 
-func (s *Server) finishRecommendationFlight(key string, revision uint64, flight *recommendationFlight, response recommendationCacheEntry) {
+func (s *Server) finishRecommendationFlight(key string, revision uint64, flight *recommendationFlight, response recommendationCacheEntry, interrupted bool) {
 	s.recommendationMu.Lock()
 	defer s.recommendationMu.Unlock()
 	flight.response = response
+	flight.interrupted = interrupted
 	if s.recommendationFlights[key] == flight {
 		delete(s.recommendationFlights, key)
 	}
 	// 构建期间若画像已经变化，当前请求仍可返回，但不能污染新代际缓存。
-	if response.status == http.StatusOK && response.header.Get("X-Melora-Unavailable-Sources") == "" && s.recommendationRevision == revision {
+	if !interrupted && response.status == http.StatusOK && response.header.Get("X-Melora-Unavailable-Sources") == "" && s.recommendationRevision == revision {
 		s.recommendationCache[key] = response
 		for len(s.recommendationCache) > recommendationCacheLimit {
 			oldestKey := ""

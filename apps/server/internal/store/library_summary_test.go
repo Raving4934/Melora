@@ -22,16 +22,16 @@ func TestLibrarySummaryUsesDatabaseCounts(t *testing.T) {
 	if err := db.FavoritePlaylist(ctx, model.Collection{ID: "demo:list"}, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AddHistory(ctx, track, model.HistoryKindTrack, ""); err != nil {
+	if err := db.AddHistory(ctx, track, model.HistoryKindTrack, "", 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AddHistory(ctx, model.Track{ID: "demo:two", Title: "Two"}, model.HistoryKindPlaylist, "wy:playlist_1"); err != nil {
+	if err := db.AddHistory(ctx, model.Track{ID: "demo:two", Title: "Two"}, model.HistoryKindPlaylist, "wy:playlist_1", 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AddHistory(ctx, model.Track{ID: "demo:three", Title: "Three"}, model.HistoryKindAudiobook, "kw:book_album_10250871"); err != nil {
+	if err := db.AddHistory(ctx, model.Track{ID: "demo:three", Title: "Three"}, model.HistoryKindAudiobook, "kw:book_album_10250871", 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AddHistory(ctx, model.Track{ID: "demo:four", Title: "Four"}, model.HistoryKindTrack, "ignored"); err != nil {
+	if err := db.AddHistory(ctx, model.Track{ID: "demo:four", Title: "Four"}, model.HistoryKindTrack, "ignored", 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.CreateUserPlaylist(ctx, "Local", ""); err != nil {

@@ -162,9 +162,9 @@ func (a *catalogIssuesAdapter) Charts(ctx context.Context) ([]model.Collection, 
 	}
 	return a.platformFixture.Charts(ctx)
 }
-func (a *catalogIssuesAdapter) Playlists(ctx context.Context, category string, page int) ([]model.Collection, error) {
+func (a *catalogIssuesAdapter) Playlists(ctx context.Context, category string, page int) ([]model.Collection, bool, error) {
 	if a.cause != nil {
-		return nil, a.cause
+		return nil, false, a.cause
 	}
 	return a.platformFixture.Playlists(ctx, category, page)
 }

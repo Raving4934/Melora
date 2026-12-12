@@ -60,6 +60,17 @@ func TestStandaloneInsecureHTTPRequiresExplicitOptIn(t *testing.T) {
 	}
 }
 
+// t.TempDir 会把测试全名拼进路径，容易使有效的测试 Socket 超出系统长度限制。
+func gatewayTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "melora-config-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
+}
+
 func TestGatewayAndLoopbackIgnoreDisabledInsecureHTTP(t *testing.T) {
 	root := t.TempDir()
 	data, web := filepath.Join(root, "data"), filepath.Join(root, "web")
@@ -72,12 +83,7 @@ func TestGatewayAndLoopbackIgnoreDisabledInsecureHTTP(t *testing.T) {
 	if _, err := FromEnv(func(key string) string { return env[key] }); err != nil {
 		t.Fatal("loopback compatibility regression", err)
 	}
-	dir, err := os.MkdirTemp("", "melora-config-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(dir)
-	env["MELORA_SOCKET"] = filepath.Join(dir, "app.sock")
+	env["MELORA_SOCKET"] = filepath.Join(gatewayTempDir(t), "app.sock")
 	env["MELORA_BASE_PATH"] = "/app/melora"
 	env["MELORA_GATEWAY_AUTH"] = "fnos-admin"
 	if _, err := FromEnv(func(key string) string { return env[key] }); err != nil {
@@ -172,15 +178,8 @@ func TestAuthorizedPathAndSymlink(t *testing.T) {
 }
 
 func TestGatewayConfigurationIsExplicitAndBounded(t *testing.T) {
-	root := t.TempDir()
+	root := gatewayTempDir(t)
 	cfg := Config{Addr: "127.0.0.1:3780", DataDir: filepath.Join(root, "data"), WebDir: filepath.Join(root, "web"), SocketPath: filepath.Join(root, "app.sock"), BasePath: "/app/melora", GatewayAuth: "fnos-admin"}
-	// 使用较短的父路径避免测试函数名超过系统 Socket 限长。
-	dir, err := os.MkdirTemp("", "melora-config-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(dir)
-	cfg.SocketPath = filepath.Join(dir, "app.sock")
 	if err := cfg.ValidateGateway(); err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +204,7 @@ func TestGatewayConfigurationIsExplicitAndBounded(t *testing.T) {
 		t.Fatal("socket within public web root")
 	}
 	bad = cfg
-	bad.SocketPath = filepath.Join(dir, strings.Repeat("x", 110))
+	bad.SocketPath = filepath.Join(root, strings.Repeat("x", 110))
 	if bad.ValidateGateway() == nil {
 		t.Fatal("oversized socket path")
 	}

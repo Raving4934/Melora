@@ -44,8 +44,9 @@ func (s *registryStub) Charts(ctx context.Context) ([]model.Collection, error) {
 	}
 	return []model.Collection{{ID: s.prefix + ":chart_1", ProviderID: s.prefix, Title: s.prefix}}, nil
 }
-func (s *registryStub) Playlists(ctx context.Context, category string, page int) ([]model.Collection, error) {
-	return s.Charts(ctx)
+func (s *registryStub) Playlists(ctx context.Context, category string, page int) ([]model.Collection, bool, error) {
+	items, err := s.Charts(ctx)
+	return items, false, err
 }
 func (s *registryStub) PlaylistCategories(context.Context) ([]PlaylistCategory, error) {
 	return []PlaylistCategory{{ID: s.prefix + "-tag", Name: s.prefix, Group: "测试"}}, nil
@@ -135,7 +136,7 @@ func TestRegistrySourceAndIdentityBoundaries(t *testing.T) {
 	if err != nil || categories[0].ID != "tx-tag" {
 		t.Fatal(categories, err)
 	}
-	if _, err = r.PlaylistsFor(t.Context(), "all", "WY分类", 1); !errors.Is(err, ErrInput) {
+	if _, _, err = r.PlaylistsFor(t.Context(), "all", "WY分类", 1); !errors.Is(err, ErrInput) {
 		t.Fatal("foreign category forwarded", err)
 	}
 	if _, err = r.SearchFor(t.Context(), "all", "query", "invalid", 1); !errors.Is(err, ErrInput) {
@@ -162,19 +163,5 @@ func TestRegistryFanoutIsBoundedAndCancellationWorks(t *testing.T) {
 	_, err = r.ChartsFor(ctx, "all")
 	if err == nil || time.Since(start) > 200*time.Millisecond {
 		t.Fatal("cancellation ignored", err)
-	}
-}
-
-func TestRecommendationPageDoesNotInventNextPage(t *testing.T) {
-	items := make([]model.Collection, 30)
-	for i := range items {
-		items[i].ProviderID = "mg"
-	}
-	r := NewRegistry(map[string]Adapter{"mg": NewMG(nil)})
-	if r.PlaylistsHaveMore("all", 1, items) {
-		t.Fatal("non-paged migu recommendation showed next page")
-	}
-	if !r.PlaylistsHaveMore("mg:category_x", 1, items) {
-		t.Fatal("category pagination lost")
 	}
 }

@@ -80,7 +80,7 @@ func (r *Registry) byID(id string) (Adapter, error) {
 }
 
 // fanout 最大并行3个平台，整个聚合有11秒预算；按注册顺序合并而非返回竞争顺序。
-func fanout[T any](ctx context.Context, r *Registry, source string, call func(context.Context, Adapter) (T, error)) ([]T, error) {
+func fanout[T any](ctx context.Context, r *Registry, source string, call func(context.Context, Adapter) (T, error), keepPartial func(T) bool) ([]T, error) {
 	ids, err := r.selected(source)
 	if err != nil {
 		return nil, err
@@ -113,17 +113,18 @@ func fanout[T any](ctx context.Context, r *Registry, source string, call func(co
 		if failures[i] != nil {
 			failed = append(failed, ids[i])
 			causes[ids[i]] = failures[i]
-		} else {
+		}
+		if failures[i] == nil || keepPartial != nil && keepPartial(result) {
 			good = append(good, result)
 		}
 	}
 	if len(failed) == 0 {
 		return good, nil
 	}
-	if len(ids) == 1 {
-		return nil, failures[0]
-	}
 	if len(good) == 0 {
+		if len(ids) == 1 {
+			return nil, failures[0]
+		}
 		return nil, ErrUnavailable
 	}
 	return good, &PartialError{Sources: failed, Causes: causes}
@@ -136,21 +137,35 @@ func combine[T any](parts [][]T) []T {
 	return out
 }
 func (r *Registry) ChartsFor(ctx context.Context, source string) ([]model.Collection, error) {
-	parts, err := fanout(ctx, r, source, func(ctx context.Context, a Adapter) ([]model.Collection, error) { return a.Charts(ctx) })
+	parts, err := fanout(ctx, r, source, func(ctx context.Context, a Adapter) ([]model.Collection, error) { return a.Charts(ctx) }, nil)
 	return combine(parts), err
 }
-func (r *Registry) PlaylistsFor(ctx context.Context, source, category string, page int) ([]model.Collection, error) {
+func (r *Registry) PlaylistsFor(ctx context.Context, source, category string, page int) ([]model.Collection, bool, error) {
 	if page < 1 || page > 50 || len(category) > 256 || !utf8.ValidString(category) {
-		return nil, ErrInput
+		return nil, false, ErrInput
 	}
-	// 分类ID属于具体平台，不能拿WY分类误请求TX/KW等。全部平台仅聚合全部歌单。
-	if source == "all" && category != "" && category != "all" && category != "全部" {
-		return nil, ErrInput
+	// 分类 ID 属于具体平台。全部平台仅聚合全部歌单，并统一该分类的名字。
+	if source == "all" {
+		if category != "" && category != "all" && category != "全部" {
+			return nil, false, ErrInput
+		}
+		category = "all"
 	}
-	parts, err := fanout(ctx, r, source, func(ctx context.Context, a Adapter) ([]model.Collection, error) {
-		return a.Playlists(ctx, category, page)
-	})
-	return combine(parts), err
+	type result struct {
+		items []model.Collection
+		more  bool
+	}
+	pages, err := fanout(ctx, r, source, func(ctx context.Context, a Adapter) (result, error) {
+		items, more, err := a.Playlists(ctx, category, page)
+		return result{items, more}, err
+	}, func(part result) bool { return len(part.items) > 0 })
+	items := []model.Collection{}
+	more := false
+	for _, part := range pages {
+		items = append(items, part.items...)
+		more = more || part.more
+	}
+	return items, more && page < 50, err
 }
 func (r *Registry) CategoriesFor(ctx context.Context, source string) ([]PlaylistCategory, error) {
 	if source == "all" {
@@ -188,7 +203,7 @@ func (r *Registry) SearchFor(ctx context.Context, source, query, kind string, pa
 	if query == "" {
 		return out, nil
 	}
-	results, err := fanout(ctx, r, source, func(ctx context.Context, a Adapter) (SearchResult, error) { return a.Search(ctx, query, kind, page) })
+	results, err := fanout(ctx, r, source, func(ctx context.Context, a Adapter) (SearchResult, error) { return a.Search(ctx, query, kind, page) }, nil)
 	if len(results) > 0 {
 		out.PageSize = 0
 	}
@@ -197,12 +212,16 @@ func (r *Registry) SearchFor(ctx context.Context, source, query, kind string, pa
 		if size <= 0 {
 			size = PageSize
 		}
-		out.PageSize += min(size, 100)
+		size = min(size, 100)
+		out.PageSize += size
 		out.Tracks = append(out.Tracks, part.Tracks...)
 		out.Playlists = append(out.Playlists, part.Playlists...)
 		out.Artists = append(out.Artists, part.Artists...)
 		out.Albums = append(out.Albums, part.Albums...)
-		out.Total += min(max(part.Total, 0), 1000000)
+		total := min(max(part.Total, 0), 1000000)
+		out.Total += total
+		// 各平台的页码独立推进。集合中仍有一个平台未结束，就能翻到下一页。
+		out.HasMore = out.HasMore || page < 50 && page*size < total
 	}
 	// 每个平台第一页的首曲轮流出现，避免首屏全是WY而看起来没有聚合。
 	if source == "all" {
@@ -282,7 +301,7 @@ func (r *Registry) Track(ctx context.Context, id string) (model.Track, error) {
 	if e != nil {
 		return model.Track{}, e
 	}
-	if cached, ok := r.cachedMetadata(ctx, id); ok {
+	if cached, ok := r.cachedMetadata(ctx, id, false); ok {
 		return cached.Track, nil
 	}
 	track, err := a.Track(ctx, id)
@@ -296,7 +315,7 @@ func (r *Registry) MusicInfo(ctx context.Context, id string) (map[string]any, er
 	if e != nil {
 		return nil, e
 	}
-	item, hasTrack := r.cachedMetadata(ctx, id)
+	item, hasTrack := r.cachedMetadata(ctx, id, true)
 	if hasTrack && len(item.MusicInfo) > 0 {
 		return item.MusicInfo, nil
 	}
@@ -315,10 +334,7 @@ func (r *Registry) MusicInfo(ctx context.Context, id string) (map[string]any, er
 		}
 	}
 	item.MusicInfo = music
-	r.metadata.put(item)
-	if r.metadataStore != nil {
-		_ = r.metadataStore.SaveCatalogMetadata(ctx, []model.CatalogMetadata{item})
-	}
+	r.rememberMetadata(ctx, []model.CatalogMetadata{item})
 	return music, nil
 }
 func (r *Registry) Playlist(ctx context.Context, id string) (model.Collection, error) {
@@ -353,7 +369,7 @@ func (r *Registry) Lyrics(ctx context.Context, id string) (Lyrics, error) {
 func (r *Registry) Charts(ctx context.Context) ([]model.Collection, error) {
 	return r.ChartsFor(ctx, "wy")
 }
-func (r *Registry) Playlists(ctx context.Context, category string, page int) ([]model.Collection, error) {
+func (r *Registry) Playlists(ctx context.Context, category string, page int) ([]model.Collection, bool, error) {
 	return r.PlaylistsFor(ctx, "wy", category, page)
 }
 func (r *Registry) Search(ctx context.Context, query, kind string, page int) (SearchResult, error) {
@@ -373,24 +389,6 @@ func IsPartial(err error) ([]string, bool) {
 	ids := append([]string(nil), partial.Sources...)
 	sort.Strings(ids)
 	return ids, true
-}
-
-// PlaylistsHaveMore 尊重平台自身的分页能力，不把聚合后的总条数误当成单页大小。
-func (r *Registry) PlaylistsHaveMore(category string, page int, items []model.Collection) bool {
-	groups := map[string][]model.Collection{}
-	for _, item := range items {
-		groups[item.ProviderID] = append(groups[item.ProviderID], item)
-	}
-	for source, items := range groups {
-		if pager, ok := r.adapters[source].(PlaylistPager); ok {
-			if pager.PlaylistHasMore(category, page, items) {
-				return true
-			}
-		} else if len(items) >= 24 {
-			return true
-		}
-	}
-	return false
 }
 
 func interleaveResults[T any](parts []SearchResult, items func(SearchResult) []T) []T {

@@ -8,6 +8,7 @@ import (
 	"melora/internal/model"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 
 type discoveryFeed struct {
 	Tracks             []model.Track      `json:"tracks"`
+	NewTracks          []model.Track      `json:"newTracks,omitempty"`
 	Playlists          []model.Collection `json:"playlists"`
 	Personalized       bool               `json:"personalized"`
 	Reason             string             `json:"reason"`
@@ -89,7 +91,16 @@ func recommendationTrackKey(track model.Track) string {
 	}
 	return normalizedMusicName(title) + "|" + strings.Join(recommendationArtists(track.Artist), "/")
 }
+
+// 从收藏或播放队列单独点播章节时，Kind 仍会表示单曲来源。此时用已核实的父书身份识别章节。
+func musicHistoryEntry(entry model.HistoryEntry) bool {
+	return entry.Kind != model.HistoryKindAudiobook && entry.Track.BookAlbumID == ""
+}
+
 func recommendationMatches(track model.Track, name string) bool {
+	if track.BookAlbumID != "" {
+		return false
+	}
 	key := normalizedMusicName(name)
 	for _, artist := range recommendationArtists(track.Artist) {
 		if artist == key {
@@ -119,10 +130,12 @@ func (s *Server) buildLiveRecommendations(w http.ResponseWriter, r *http.Request
 	seeds := profile.seeds
 	known := make([]model.Track, 0, len(favorites)+len(historyEntries))
 	for _, item := range favorites {
-		known = append(known, item.Track)
+		if item.Track.BookAlbumID == "" {
+			known = append(known, item.Track)
+		}
 	}
 	for _, entry := range historyEntries {
-		if entry.Kind != model.HistoryKindAudiobook {
+		if musicHistoryEntry(entry) {
 			known = append(known, entry.Track)
 		}
 	}
@@ -197,7 +210,7 @@ func (s *Server) buildLiveRecommendations(w http.ResponseWriter, r *http.Request
 			if e != nil {
 				return e
 			}
-			part.playlists, part.err = adapter.Playlists(fetchCtx, "all", 1)
+			part.playlists, _, part.err = adapter.Playlists(fetchCtx, "all", 1)
 			return part.err
 		})
 	}
@@ -262,7 +275,12 @@ func (s *Server) buildLiveRecommendations(w http.ResponseWriter, r *http.Request
 		}
 	}
 	stopFetch()
-	fresh := results[0].tracks
+	fresh := make([]model.Track, 0, len(results[0].tracks))
+	for _, track := range results[0].tracks {
+		if track.BookAlbumID == "" {
+			fresh = append(fresh, track)
+		}
+	}
 	playlists := []model.Collection{}
 	for _, part := range results {
 		playlists = append(playlists, part.playlists...)
@@ -318,5 +336,11 @@ func (s *Server) buildLiveRecommendations(w http.ResponseWriter, r *http.Request
 	if len(unavailable) > 0 {
 		w.Header().Set("X-Melora-Unavailable-Sources", strings.Join(unavailable, ","))
 	}
-	writeJSON(w, 200, discoveryFeed{Tracks: s.live.EnrichTracks(tracks), Playlists: rankDiscoveryPlaylists(playlists, profile.categories, 12), Personalized: personalized, Reason: reason, Issues: issues, UnavailableSources: unavailable})
+	newTracks := fresh[:min(len(fresh), discoveryTrackLimit)]
+	enriched := s.live.EnrichTracks(slices.Concat(tracks, newTracks))
+	writeJSON(w, 200, discoveryFeed{
+		Tracks: enriched[:len(tracks)], NewTracks: enriched[len(tracks):],
+		Playlists:    rankDiscoveryPlaylists(playlists, profile.categories, 12),
+		Personalized: personalized, Reason: reason, Issues: issues, UnavailableSources: unavailable,
+	})
 }

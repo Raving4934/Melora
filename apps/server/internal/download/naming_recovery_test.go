@@ -62,9 +62,9 @@ func TestV10NamingCheckpointAheadOfSnapshotRecovery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			m := testManager(t, root, nil, func(context.Context, model.Track, string) (string, error) {
+			m := testManager(t, root, nil, func(context.Context, model.Track, string, []string) (model.PlayInfo, error) {
 				t.Error("published checkpoint must not resolve/download")
-				return "", errResolve
+				return model.PlayInfo{}, errResolve
 			}, nil, []model.DownloadJob{j}, nil)
 			if _, err := m.Action(j.ID, "resume"); err != nil {
 				t.Fatal(err)
@@ -179,7 +179,11 @@ func TestV10NamingCrashWindowsPreservePartAndSidecarBinding(t *testing.T) {
 					recovered.mu.Unlock()
 					wantFinal = base + " (3).mp3"
 				}
-				if _, err := recovered.Action(j.ID, "resume"); err != nil {
+				action := "resume"
+				if stage != "completed" {
+					action = "retry"
+				}
+				if _, err := recovered.Action(j.ID, action); err != nil {
 					t.Fatal(err)
 				}
 				done := rangeTerminal(t, recovered, j.ID)

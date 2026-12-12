@@ -108,14 +108,19 @@ func (s *Server) sourceImport(w http.ResponseWriter, r *http.Request) {
 		}
 		part.Close()
 	}
+	s.importSource(w, r, filename, code, hosts)
+}
+
+func (s *Server) importSource(w http.ResponseWriter, r *http.Request, filename string, code []byte, hosts []string) {
 	source, created, err := s.sources.Import(r.Context(), filename, code, hosts)
 	if err != nil {
 		s.sourceError(w, err)
 		return
 	}
-	status := 200
+	status := http.StatusOK
 	if created {
-		status = 201
+		s.invalidateRecommendations()
+		status = http.StatusCreated
 	}
 	writeJSON(w, status, source)
 }
@@ -133,6 +138,7 @@ func (s *Server) sourceActive(w http.ResponseWriter, r *http.Request) {
 		s.sourceError(w, err)
 		return
 	}
+	s.invalidateRecommendations()
 	writeJSON(w, 200, s.sources.List())
 }
 func (s *Server) sourceCheck(w http.ResponseWriter, r *http.Request) {
@@ -144,6 +150,7 @@ func (s *Server) sourceCheck(w http.ResponseWriter, r *http.Request) {
 		s.sourceError(w, err)
 		return
 	}
+	s.invalidateRecommendations()
 	writeJSON(w, 200, source)
 }
 func (s *Server) sourceByID(w http.ResponseWriter, r *http.Request) {
@@ -156,6 +163,7 @@ func (s *Server) sourceByID(w http.ResponseWriter, r *http.Request) {
 			s.sourceError(w, err)
 			return
 		}
+		s.invalidateRecommendations()
 		writeJSON(w, 200, map[string]any{"ok": true, "warning": warning})
 		return
 	}

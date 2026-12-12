@@ -26,8 +26,8 @@ func publicLookup(context.Context, string, string) ([]netip.Addr, error) {
 func testTrack(id string) model.Track {
 	return model.Track{ID: id, ProviderID: "licensed", Title: "测试歌曲", Artist: "演示艺术家", Qualities: []string{"standard", "lossless"}, CanDownload: true}
 }
-func fixedResolver(context.Context, model.Track, string) (string, error) {
-	return "https://media.example.com/audio?token=SECRET-SIGNED-URL", nil
+func fixedResolver(context.Context, model.Track, string, []string) (model.PlayInfo, error) {
+	return model.PlayInfo{URL: "https://media.example.com/audio?token=SECRET-SIGNED-URL"}, nil
 }
 func audio(n int) []byte {
 	b := bytes.Repeat([]byte{0x11}, n)
@@ -143,8 +143,8 @@ func seedPartial(t *testing.T, root string, data []byte, total int64) model.Down
 	if err := files.WriteFile(partName(job.ID), data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	raw, _ := fixedResolver(context.Background(), job.Track, job.Quality)
-	resource, _ := url.Parse(raw)
+	raw, _ := fixedResolver(context.Background(), job.Track, job.Quality, nil)
+	resource, _ := url.Parse(raw.URL)
 	if err := saveMeta(files, job.ID, partialMeta{Version: 1, ETag: `"v1"`, ResourceHash: resourceHash(resource), Total: total, Extension: ".mp3"}); err != nil {
 		t.Fatal(err)
 	}

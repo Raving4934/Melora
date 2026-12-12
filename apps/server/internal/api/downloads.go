@@ -68,13 +68,13 @@ func (s *Server) downloadListCreate(w http.ResponseWriter, r *http.Request) {
 	var settings model.Settings
 	var err error
 	if s.live != nil {
-		// 下载与播放共用同一条本地 LX 源门禁，且必须先于目录详情网络请求。
+		// 下载先检查原平台源能力，再请求目录详情。
 		settings, err = s.store.Settings(r.Context())
 		if err != nil {
 			s.dbError(w, err)
 			return
 		}
-		if err = s.live.RequireSourceForTrack(body.TrackID, settings.AutoSwitchSource); err != nil {
+		if err = s.live.RequireSourceForTrack(body.TrackID, settings.AutoSwitchSource, false); err != nil {
 			s.liveError(w, err)
 			return
 		}
@@ -153,14 +153,8 @@ func (s *Server) downloadAction(w http.ResponseWriter, r *http.Request) {
 		s.settingsMu.Lock()
 		defer s.settingsMu.Unlock()
 	}
-	exists := false
-	for _, job := range s.downloads.List() {
-		if job.ID == r.PathValue("id") {
-			exists = true
-			break
-		}
-	}
-	if !exists {
+	id := r.PathValue("id")
+	if _, exists := s.downloads.Job(id); !exists {
 		missing(w)
 		return
 	}
@@ -182,7 +176,7 @@ func (s *Server) downloadAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	job, err := s.downloads.Action(r.PathValue("id"), action)
+	job, err := s.downloads.Action(id, action)
 	if err != nil {
 		s.logger.Warn("download action rejected", "action", action, "error", err)
 		fail(w, 409, "invalid_download_state", "当前任务状态不支持此操作，或持久化失败")
@@ -226,9 +220,7 @@ func (s *Server) downloadEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		return controller.Flush()
 	}
-	if err := send(s.downloads.List()); err != nil {
-		return
-	}
+	// 订阅已经包含初始快照，后续更新和初始数据都从同一通道发送。
 	// fnOS 会话由网关持有，本服务无法查询撤销状态；定期结束连接，
 	// 让浏览器重连时重新经过网关认证。不会让旧 Header 无限续订会话。
 	var lease <-chan time.Time
@@ -278,11 +270,9 @@ func (s *Server) downloadByID(w http.ResponseWriter, r *http.Request) {
 		fail(w, 503, "downloads_unavailable", "下载管理器尚未初始化")
 		return
 	}
-	for _, job := range s.downloads.List() {
-		if job.ID == r.PathValue("id") {
-			writeJSON(w, 200, job)
-			return
-		}
+	if job, ok := s.downloads.Job(r.PathValue("id")); ok {
+		writeJSON(w, 200, job)
+		return
 	}
 	missing(w)
 }

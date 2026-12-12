@@ -31,7 +31,7 @@ func TestTransferHandlesRealENOSPCWithoutAutomaticRetry(t *testing.T) {
 	job.TargetPath = targetPath(base, job, ".audio")
 	e := &entry{job: job, root: base}
 	u, _ := url.Parse("https://media.example.com/audio")
-	err = m.transfer(context.Background(), e, m.files, full, job, u, &partialMeta{})
+	err = m.transfer(context.Background(), e, m.files, full, job, u, &partialMeta{}, resumeRange)
 	if !errors.Is(err, errSpace) {
 		t.Fatalf("real write ENOSPC misclassified: %v", err)
 	}

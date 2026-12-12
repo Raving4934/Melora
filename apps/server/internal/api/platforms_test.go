@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -33,8 +34,9 @@ func (a *platformFixture) Chart(context.Context, string) (model.Collection, erro
 func (a *platformFixture) Playlist(ctx context.Context, id string) (model.Collection, error) {
 	return a.Chart(ctx, id)
 }
-func (a *platformFixture) Playlists(ctx context.Context, category string, page int) ([]model.Collection, error) {
-	return a.Charts(ctx)
+func (a *platformFixture) Playlists(ctx context.Context, category string, page int) ([]model.Collection, bool, error) {
+	items, err := a.Charts(ctx)
+	return items, false, err
 }
 func (a *platformFixture) PlaylistCategories(context.Context) ([]catalog.PlaylistCategory, error) {
 	return []catalog.PlaylistCategory{{ID: a.id + "-tag", Name: a.id + "分类", Group: "测试"}}, nil
@@ -53,6 +55,62 @@ func (a *platformFixture) Search(context.Context, string, string, int) (catalog.
 		return catalog.SearchResult{}, catalog.ErrUnavailable
 	}
 	return catalog.SearchResult{Tracks: []model.Track{{ID: a.id + ":song", ProviderID: a.id, Title: a.id + "歌曲"}}, Total: 1, PageSize: 20, Page: 1}, nil
+}
+
+type pagedSearchFixture struct {
+	platformFixture
+	total int
+}
+
+func (a *pagedSearchFixture) Search(_ context.Context, _, _ string, page int) (catalog.SearchResult, error) {
+	out := catalog.SearchResult{Total: a.total, Page: page, PageSize: 30}
+	for index := (page - 1) * out.PageSize; index < min(a.total, page*out.PageSize); index++ {
+		out.Tracks = append(out.Tracks, model.Track{ID: fmt.Sprintf("%s:%d", a.id, index), ProviderID: a.id})
+	}
+	return out, nil
+}
+
+func TestAggregatedSearchKeepsEveryPageFromAvailablePlatforms(t *testing.T) {
+	s, _, _ := liveSetup(t, "")
+	s.live.Catalog = catalog.NewRegistry(map[string]catalog.Adapter{
+		"wy": &pagedSearchFixture{platformFixture: platformFixture{id: "wy"}, total: 10},
+		"tx": &pagedSearchFixture{platformFixture: platformFixture{id: "tx"}, total: 65},
+		"kg": &platformFixture{id: "kg", fail: true},
+	})
+	for _, want := range []struct {
+		page, count int
+		hasMore     bool
+	}{{1, 40, true}, {2, 30, true}, {3, 5, false}, {50, 0, false}} {
+		w := request(s, "GET", fmt.Sprintf("/api/v1/search?source=all&q=test&page=%d", want.page), nil, nil)
+		assertStatus(t, w, 200)
+		var result catalog.SearchResult
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.Page != want.page || result.Total != 75 || result.PageSize != 60 ||
+			len(result.Tracks) != want.count || result.HasMore != want.hasMore {
+			t.Errorf("page %d: size=%d total=%d items=%d hasMore=%v", result.Page, result.PageSize, result.Total, len(result.Tracks), result.HasMore)
+		}
+		if w.Header().Get("X-Melora-Unavailable-Sources") != "kg" {
+			t.Error("lost partial platform failure")
+		}
+	}
+}
+
+func TestSearchCapsPaginationEvenWhenThePlatformHasMore(t *testing.T) {
+	s, _, _ := liveSetup(t, "")
+	s.live.Catalog = catalog.NewRegistry(map[string]catalog.Adapter{
+		"wy": &pagedSearchFixture{platformFixture: platformFixture{id: "wy"}, total: 1510},
+	})
+	w := request(s, "GET", "/api/v1/search?source=wy&q=test&page=50", nil, nil)
+	assertStatus(t, w, 200)
+	var result catalog.SearchResult
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Page != 50 || len(result.Tracks) != 30 || result.HasMore {
+		t.Fatalf("page limit changed: %s", w.Body.String())
+	}
 }
 
 type allPlatformRunner struct {
