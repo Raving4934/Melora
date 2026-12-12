@@ -707,6 +707,20 @@ class LifecycleTests(unittest.TestCase):
         self.config.write_text(f'MELORA_ACCESS_MODE=standalone\nMELORA_DOWNLOAD_ROOT={restriction}\n')
         self.run_hook('main', 'start', expected=1)
 
+    def test_missing_pid_keeps_live_gateway_and_config_callback_applies_new_grants(self):
+        self.run_hook('main', 'start')
+        first_pid = self.saved_pid
+        self.pid_file.unlink()
+        self.run_hook('main', 'status')
+        # 重复启动不得再次打开日志或替换网关监听。
+        self.run_hook('main', 'start')
+        self.assertEqual(self.pid_file.read_text(), first_pid)
+        self.pid_file.write_text('incomplete')
+        self.run_hook('config_callback', env=dict(self.env, TRIM_DATA_ACCESSIBLE_PATHS=''))
+        self.assertNotEqual(self.pid_file.read_text(), first_pid)
+        self.assertEqual(self.captured_env()['TRIM_DATA_ACCESSIBLE_PATHS'], '')
+        self.run_hook('main', 'status')
+
     def test_forged_pid_does_not_kill_unrelated_process(self):
         other = subprocess.Popen(['sleep', '30'])
         try:

@@ -360,14 +360,33 @@ discover_managed_processes() {
     MANAGED_STARTS=()
     for proc_dir in /proc/[1-9]*; do
         pid=${proc_dir##*/}
-        [[ $pid != "$$" && $(stat -c %u "$proc_dir" 2>/dev/null) == "$EUID" ]] || continue
-        process_info "$pid" || continue
+        [[ $pid != "$$" && -O $proc_dir ]] || continue
         exe=$(readlink "$proc_dir/exe" 2>/dev/null) || continue
         [[ $exe == "$SERVER" || $exe == "$SERVER (deleted)" ]] || continue
+        process_info "$pid" || continue
         kill -0 "$pid" 2>/dev/null || continue
         MANAGED_PIDS+=("$pid")
         MANAGED_STARTS+=("$PROC_START")
     done
+}
+
+# 主服务由本脚本无参启动；同一二进制的 worker 和健康探针不能代表运行中的主服务。
+is_server_command() {
+    local -a args
+    mapfile -d '' -t args < "/proc/$1/cmdline" 2>/dev/null && (( ${#args[@]} == 1 ))
+}
+
+find_running_server() {
+    PID_FROM_FILE=false
+    if process_matches && is_server_command "$PID"; then PID_FROM_FILE=true; return 0; fi
+    discover_managed_processes
+    local index
+    for index in "${!MANAGED_PIDS[@]}"; do
+        PID=${MANAGED_PIDS[$index]}
+        START=${MANAGED_STARTS[$index]}
+        if is_server_command "$PID" && managed_process_matches "$PID" "$START"; then return 0; fi
+    done
+    return 1
 }
 
 signal_managed_processes() {
@@ -552,16 +571,21 @@ cleanup_failed_start() {
 start_service() {
     command -v timeout >/dev/null || fail '缺少 timeout，不能安全执行健康探测。'
     load_config
-    if process_matches; then
-        if healthcheck && process_matches; then return 0; fi
-        fail '已有受管进程未通过健康检查；请查看私有 server.log，停止后再重试。'
-    fi
     [[ ! -L $PID_FILE ]] || fail 'PID 文件不得为符号链接。'
     if [[ -e $PID_FILE ]]; then
         [[ -f $PID_FILE && $(stat -c %u -- "$PID_FILE") == "$EUID" && $(stat -c %h -- "$PID_FILE") == 1 ]] \
             || fail 'PID 文件必须是包用户持有的普通单链接文件。'
     fi
     if [[ -f $PID_FILE ]]; then chmod 600 -- "$PID_FILE" || fail '无法限制 PID 文件权限。'; fi
+    if find_running_server; then
+        if healthcheck && managed_process_matches "$PID" "$START"; then
+            if [[ $PID_FROM_FILE == false ]]; then
+                printf '%s %s\n' "$PID" "$START" > "$PID_FILE" || fail '无法修复服务 PID 记录。'
+            fi
+            return 0
+        fi
+        fail '已有受管进程未通过健康检查；请查看私有 server.log，停止后再重试。'
+    fi
     : > "$PID_FILE" || fail '无法创建 PID 文件，未启动服务。'
     check_log_file "$LOG_DIR/lifecycle.log"; check_log_file "$LOG_DIR/lifecycle.log.1"
     prepare_server_log
@@ -648,7 +672,7 @@ main() {
         start) start_service ;;
         stop) stop_service ;;
         status)
-            if process_matches && (load_config; command -v timeout >/dev/null && healthcheck) && process_matches; then
+            if find_running_server && (load_config; command -v timeout >/dev/null && healthcheck) && managed_process_matches "$PID" "$START"; then
                 return 0
             else
                 return 3
@@ -670,7 +694,9 @@ purge_managed_root() {
     [[ ! -e $MANAGED_ROOT && ! -L $MANAGED_ROOT ]] || fail "${variable} 私有目录未完全删除。"
 }
 
-purge_external_recovery_files() {
+purge_external_recovery_files() (
+    # fnOS 以冒号分隔字面路径；授权目录名中的 []、* 和 ? 不参与 Shell 路径展开。
+    set -f
     local roots=${TRIM_DATA_ACCESSIBLE_PATHS:-} path resolved
     [[ -n ${TRIM_DATA_SHARE_PATHS:-} ]] && roots=${roots:+$roots:}${TRIM_DATA_SHARE_PATHS}
     [[ -n $roots ]] || return 0
@@ -684,7 +710,7 @@ purge_external_recovery_files() {
             \( -name '.melora-*.json' -o -name '.melora-*.part' \) -delete \
             || fail '无法清理授权目录中的 Melora 恢复文件。'
     done
-}
+)
 
 resolve_uninstall_mode() {
     local custom=${wizard_uninstall_data:-} native=${wizard_delete_data:-false}
@@ -746,7 +772,7 @@ hook() {
             check_paths; prepare_private_dirs; lock_runtime; load_config
             # env 在 exec 时固定；应用配置后必须重启受管服务以刷新授权，不能只重读 Shell。
             # 不启动原本停止的应用，不接管陌生 PID；失败时不回滚到旧授权或启动第二个进程。
-            if process_matches; then
+            if find_running_server; then
                 stop_service
                 start_service
                 audit reconfigured

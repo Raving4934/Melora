@@ -132,6 +132,16 @@ class PurgeTests(unittest.TestCase):
         self.assertIn('未指向本应用', result.stderr)
         self.assertEqual(sentinel.read_text(), 'keep')
 
+    def test_purge_uses_literal_authorized_paths_with_glob_characters(self):
+        roots = [self.root / name for name in ('Disc [1]', 'Disc 1', 'Other')]
+        for root in roots:
+            root.mkdir()
+            (root / '.melora-abc.part').write_text('partial')
+        self.run_shell('purge_external_recovery_files', TRIM_DATA_ACCESSIBLE_PATHS=str(roots[0]),
+                       TRIM_DATA_SHARE_PATHS=str(roots[2]))
+        self.assertEqual([(root / '.melora-abc.part').exists() for root in roots],
+                         [False, True, False])
+
     def test_symlinked_authorized_root_is_not_scanned(self):
         external = self.root / 'external'
         external.mkdir()
