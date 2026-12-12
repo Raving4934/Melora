@@ -665,7 +665,7 @@ internal fun BoardDetailContent(
             songs.isEmpty() -> EmptyState("榜单暂无歌曲", Modifier.fillMaxSize().padding(top = LocalChromeTopInset.current))
             else -> {
                 val snapshot = songs
-                val sourceUids = remember(snapshot) { snapshot.map(OnlineSong::uid) }
+                val sourceUids = remember(snapshot) { snapshot.map(OnlineSong::audioUid) }
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -892,7 +892,7 @@ private fun BoardPeekCard(
                                             color = if (index == 0) badgeColor else TextMuted,
                                             modifier = Modifier.width(18.dp),
                                         )
-                                        entry.song?.let { SongPlaybackPrefix(isCurrentListSong(it.uid)) }
+                                        entry.song?.let { SongPlaybackPrefix(isCurrentListSong(it)) }
                                         Text(
                                             text = entry.name,
                                             fontSize = 13.sp,

@@ -150,7 +150,7 @@ class BackupArchiveTest {
 
     @Test
     fun separatelyEncodedLibrarySectionsShareTheStructureLimit() {
-        val metadata = JSONArray(java.util.Collections.nCopies(260_000, 0))
+        val metadata = JSONArray(java.util.Collections.nCopies(MATERIALIZED_LIBRARY_STRUCTURE_TOKENS / 2, 0))
         val song = JSONObject().put("source", "kw").put("songmid", "fixture").put("extra", metadata)
         val library = JSONObject().put("favorites", JSONArray().put(song)).put("recents", JSONArray().put(song))
         val payload = JSONObject().put("library", library)
@@ -160,6 +160,10 @@ class BackupArchiveTest {
             encodeBackupEntries(payload, favorites + BackupSection.RECENT_PLAYS)
         }
         assertEquals("备份JSON结构条目过多", error.message)
+        val sections = encodeBackupEntries(payload, favorites) +
+            encodeBackupEntries(payload, setOf(BackupSection.RECENT_PLAYS))
+        val oversizedArchive = encodeBackupArchive(origin, createdAt, sections)
+        assertThrows(BackupJsonStructureLimit::class.java) { decodeBackup(oversizedArchive) }
     }
 
     private fun archive(sections: Set<BackupSection> = BackupSection.entries.toSet()) =

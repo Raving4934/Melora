@@ -28,6 +28,12 @@ object OnlineRepository {
         return songPage(data)
     }
 
+    suspend fun collectionSongs(context: Context, source: String, id: String, isAlbum: Boolean, page: Int): SongPage {
+        val params = JSONObject().put("kind", if (isAlbum) "album" else "artist")
+            .put("id", id).put("page", page).put("limit", 30)
+        return songPage(MusicSdkEngine.call(context, "collectionSongs", source, params))
+    }
+
     suspend fun songlistSearch(
         context: Context,
         source: String,
@@ -221,6 +227,7 @@ object OnlineRepository {
             (0 until array.length()).mapNotNull { index -> OnlinePlaylist.from(array.optJSONObject(index)) }
         }.orEmpty()
         return PlaylistPage(list, data.optInt("total"), data.optInt("page", 1),
-            pageSize = data.optInt("limit"), rawCount = raw?.length() ?: 0, hasMore = data.opt("hasMore") as? Boolean)
+            pageSize = data.optInt("limit"), rawCount = data.optInt("rawCount", raw?.length() ?: 0),
+            hasMore = data.opt("hasMore") as? Boolean)
     }
 }

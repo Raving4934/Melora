@@ -176,6 +176,30 @@ class LxSourceImportInstrumentedTest {
     }
 
     @Test
+    fun laterBundleWriteFailureRestoresExistingScriptAndOrigin() = runBlocking<Unit> {
+        val original = "const previousSource = true;"
+        val origin = "https://fixture.example.test/old.js"
+        val old = store.import("same-name.js", original, origin)
+        store.setEnabled(old.id, true)
+        val blocked = File(fixtureContext.filesDir, "${LxScriptStore.DIRECTORY}/blocked.js")
+        assertTrue(blocked.mkdir())
+        File(blocked, "keep").writeText("previous directory")
+
+        val bundle = sourceBundleExport(listOf(
+            LxSourcePayload(old.id, "const replacement = true;", "https://fixture.example.test/new.js"),
+            LxSourcePayload("blocked.js", "const valid = true;", null),
+        ))
+        assertThrows(java.io.IOException::class.java) {
+            runBlocking { importer().importLocal(sourceInput(bundle), "bundle.json") }
+        }
+
+        assertEquals(original, store.code(old.id))
+        assertEquals(old.copy(enabled = true), store.list().single())
+        assertEquals("previous directory", File(blocked, "keep").readText())
+        assertFalse(BackupRestoreTransaction.hasJournal(fixtureContext))
+    }
+
+    @Test
     fun linkedScriptExportReimportsAtTheSizeLimitAndStillFollowsItsOriginalLink() = runBlocking<Unit> {
         val originalCode = "// @version 1\nconst original = true;".padEnd(MAX_IMPORTED_SCRIPT_BYTES, ' ')
         val updatedCode = "// @version 2\nconst updated = true;"

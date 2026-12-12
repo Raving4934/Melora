@@ -62,6 +62,40 @@ class WebDavClientTest {
     }
 
     @Test
+    fun invalidConnectionDraftReportsOneFieldErrorBeforeTestingDirectories() = runBlocking {
+        DavFixture().use { dav ->
+            val draft = dav.config.copy(account = "")
+            assertEquals(WebDavConnectionTest("请输入 WebDAV 账号", true), WebDavBackup.testStorage(draft))
+            assertTrue(dav.methods.isEmpty())
+        }
+    }
+
+    @Test
+    fun connectionTestChecksBothLiveDirectoriesAndReportsPartialFailure() = runBlocking {
+        DavFixture().use { dav ->
+            val result = WebDavBackup.testStorage(dav.config)
+            assertFalse(result.failed)
+            assertEquals("网络备份可用\n记录同步可用", result.message)
+            assertTrue(WebDavDataFolder.entries.all { WebDavClient(dav.config, it.path).listNames().isEmpty() })
+            assertEquals(2, dav.methods.count { it == "DELETE" })
+        }
+        DavFixture(blockedWriteFolder = WebDavDataFolder.Records.path).use { dav ->
+            val result = WebDavBackup.testStorage(dav.config)
+            assertTrue(result.failed)
+            assertTrue(result.message.startsWith("网络备份可用\n记录同步失败"))
+            assertTrue(result.message.contains("403"))
+            assertTrue(WebDavClient(dav.config, WebDavDataFolder.Backups.path).listNames().isEmpty())
+        }
+        DavFixture().use { dav ->
+            dav.listErrors = mapOf("" to 403)
+            val result = WebDavBackup.testStorage(dav.config)
+            assertFalse(result.failed)
+            assertEquals("网络备份可用 · 旧备份目录无读取权限\n记录同步可用", result.message)
+            assertEquals(2, dav.methods.count { it == "PUT" })
+        }
+    }
+
+    @Test
     fun folderCreationRejectedWhenDirectoryIsStillMissing() {
         DavFixture(mkcolStatus = 405, folderExistsAfterMkcol = false).use { dav ->
             val error = assertThrows(WebDavException::class.java) {
@@ -134,7 +168,7 @@ class WebDavClientTest {
                 runBlocking { WebDavClient(dav.config).listNames() }
             }
             assertEquals(404, error.status)
-            assertTrue(WebDavBackup.list(dav.config).isEmpty())
+            assertTrue(WebDavBackup.list(dav.config).entries.isEmpty())
         }
     }
 
@@ -185,7 +219,7 @@ class WebDavClientTest {
                 assertEquals(setOf("手机收藏", "平板收藏"), trackIds(library.getJSONArray("favorites")))
             }
             assertTrue(client.listNames().count { it.startsWith("melora-records-v2-") } >= 3)
-            assertEquals(backup.id, WebDavBackup.list(dav.config).single())
+            assertEquals(backup.id, WebDavBackup.list(dav.config).entries.single())
             assertEquals(backup.bytes, WebDavClient(dav.config, "backups").readBackup(backup.id.networkName))
             assertEquals(BackupOrigin("Fixture", "0.2.8"), WebDavBackup.readOrigin(dav.config, backup.id))
         }
@@ -245,10 +279,51 @@ class WebDavClientTest {
                 davResource("/dav/Melora/$unrelated", status = 404)
             val archiveId = BackupFileId(1680049900003, "abcd0123", UUID.randomUUID())
             WebDavBackup.upload(dav.config, BackupSnapshot(archiveId, backupArchive()))
-            val entries = WebDavBackup.list(dav.config)
+            val listing = WebDavBackup.list(dav.config)
+            val entries = listing.entries
             assertEquals(listOf(archiveId.networkName, latest, first), entries.map(BackupFileId::networkName))
             assertEquals(listOf("abcd0123", "bcde1234", "0123abcd"), entries.map { it.device })
+            assertNull(listing.warning)
             assertEquals(setOf(first, latest, "records.json"), client.listNames().toSet())
+        }
+    }
+
+    @Test
+    fun archivesRemainAvailableWhenLegacyRootListingIsForbidden() = runBlocking {
+        DavFixture().use { dav ->
+            val id = BackupFileId(1680049900000, "0123abcd", UUID.randomUUID())
+            val legacy = id.copy(createdAt = id.createdAt - 1, legacy = true)
+            val bytes = backupArchive()
+            WebDavBackup.upload(dav.config, BackupSnapshot(id, bytes))
+            WebDavClient(dav.config).writeFile(legacy.networkName, "{}")
+            dav.listErrors = mapOf("" to 403)
+
+            val listing = WebDavBackup.list(dav.config)
+            assertEquals(listOf(id), listing.entries)
+            assertEquals("旧备份目录无读取权限", listing.warning)
+            val saved = requireNotNull(WebDavClient(dav.config, "backups").readBackup(listing.entries.single().networkName))
+            assertEquals(bytes, saved)
+            assertEquals(BackupOrigin("Fixture", "0.2.8"), WebDavBackup.readOrigin(dav.config, id))
+            assertTrue(decodeBackup(saved).availableSections.isNotEmpty())
+
+            dav.listErrors = emptyMap()
+            assertEquals(WebDavBackupList(listOf(id, legacy), null), WebDavBackup.list(dav.config))
+        }
+    }
+
+    @Test
+    fun backupListStillReportsAnInaccessibleCurrentDirectoryOrAnUnavailableLegacyServer() = runBlocking {
+        DavFixture().use { dav ->
+            WebDavClient(dav.config, "backups").ensureFolder()
+            for ((folder, status) in listOf("backups/" to 403, "" to 503)) {
+                dav.listErrors = mapOf(folder to status)
+                val error = runCatching { WebDavBackup.list(dav.config) }.exceptionOrNull()
+                assertEquals(status, (error as? WebDavException)?.status)
+                val test = WebDavBackup.testStorage(dav.config)
+                assertTrue(test.failed)
+                assertTrue(test.message.startsWith("网络备份失败"))
+                assertTrue(test.message.endsWith("记录同步可用"))
+            }
         }
     }
 
@@ -427,6 +502,7 @@ class WebDavClientTest {
         private val folderExistsAfterMkcol: Boolean = true,
         private val deleteStatus: Int? = null,
         private val hideProbeFiles: Boolean = false,
+        private val blockedWriteFolder: String? = null,
     ) : AutoCloseable {
         private val files = mutableMapOf<String, ByteArray>()
         private val folders = mutableSetOf<String>()
@@ -434,6 +510,7 @@ class WebDavClientTest {
         @Volatile var additionalResponses = ""
         @Volatile var dropResponseAfterNextPut = false
         @Volatile var truncateNextPutAt: Int? = null
+        @Volatile var listErrors: Map<String, Int> = emptyMap()
         private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
             createContext("/") { exchange -> exchange.use(::respond) }
             start()
@@ -451,6 +528,12 @@ class WebDavClientTest {
             }
             val name = path.removePrefix("/dav/Melora/")
             val parent = name.substringBeforeLast('/', "").let { if (it.isEmpty()) it else "$it/" }
+            if (method == "PROPFIND" && exchange.requestHeaders.getFirst("Depth") == "1") {
+                listErrors[name]?.let {
+                    exchange.reply(it)
+                    return
+                }
+            }
             when (method) {
                 "PROPFIND" -> {
                     if (name !in folders) {
@@ -489,6 +572,7 @@ class WebDavClientTest {
                     val ifMatch = exchange.requestHeaders.getFirst("If-Match")
                     when {
                         parent !in folders -> exchange.reply(409)
+                        parent.removeSuffix("/") == blockedWriteFolder -> exchange.reply(403)
                         ifNoneMatch != null || ifMatch != null -> exchange.reply(400)
                         else -> {
                             val bytes = exchange.requestBody.readBytes()

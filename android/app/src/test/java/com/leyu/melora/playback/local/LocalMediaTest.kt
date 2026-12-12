@@ -217,6 +217,17 @@ class LocalMediaTest {
     }
 
     @Test
+    fun missingArtistCannotMatchAConflictingAlbumWithTheSameDuration() {
+        val unrelated = localSong(id = "unrelated", artist = "", album = "另一张专辑", durationMs = 181_000)
+        val correct = localSong(id = "correct", artist = "", bitrate = 128_000)
+        val song = online().copyRaw(interval = "03:00")
+        LocalMediaStore.replaceAll(listOf(unrelated))
+        assertNull(LocalMediaStore.matchSong(song))
+        LocalMediaStore.replaceAll(listOf(unrelated, correct))
+        assertEquals(correct, LocalMediaStore.matchSong(song))
+    }
+
+    @Test
     fun normalizedVersionsUseClosestDurationInsteadOfHighestBitrate() {
         val studio = localSong(id = "studio", title = "夜曲", durationMs = 180_000, bitrate = 320_000)
         val live = localSong(id = "live", title = "夜曲 (Live)", durationMs = 240_000, bitrate = 128_000)
@@ -226,6 +237,21 @@ class LocalMediaTest {
         val wrongDuration = online(name = "夜曲").copyRaw(interval = "05:00")
         assertNull(LocalMediaStore.matchSong(wrongDuration))
         assertNull(LocalMediaStore.matchTrack(UiTrack.fromOnline(wrongDuration)))
+    }
+
+    @Test
+    fun backingVocalsCannotReplaceTheStudioTrackEvenWithTheSameArtistAndDuration() {
+        val backing = localSong(id = "backing", title = "夜曲（和声版）")
+        val studio = localSong(id = "studio", bitrate = 128_000)
+        LocalMediaStore.replaceAll(listOf(backing))
+        val original = online().copyRaw(interval = "03:00")
+        assertNull(LocalMediaStore.matchSong(original))
+        val withoutRaw = UiTrack.fromOnline(original).copy(raw = null)
+        assertNull(LocalMediaStore.matchTrack(withoutRaw))
+        LocalMediaStore.replaceAll(listOf(backing, studio))
+        assertEquals(studio, LocalMediaStore.matchTrack(withoutRaw))
+        assertEquals(studio, LocalMediaStore.matchSong(original))
+        assertEquals(backing, LocalMediaStore.matchSong(online(name = "夜曲 (和声版)")))
     }
 
     @Test

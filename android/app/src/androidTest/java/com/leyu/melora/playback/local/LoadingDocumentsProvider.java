@@ -46,6 +46,9 @@ public final class LoadingDocumentsProvider extends DocumentsProvider {
     private final Map<String, Listing> listings = new LinkedHashMap<>();
     public final List<String> childQueries = new ArrayList<>();
     public final List<MatrixCursor> cursors = new ArrayList<>();
+    public String emptyDocumentId;
+    public boolean documentLoading;
+    public String documentError;
 
     public void setChildren(String id, List<Document> children, Boolean loading) {
         setChildren(id, children, loading, null);
@@ -63,6 +66,11 @@ public final class LoadingDocumentsProvider extends DocumentsProvider {
     }
 
     @Override public Cursor queryDocument(String documentId, String[] projection) throws FileNotFoundException {
+        if (documentId.equals(emptyDocumentId)) {
+            MatrixCursor result = cursor(projection);
+            result.setExtras(status(documentLoading, documentError));
+            return result;
+        }
         Document document = null;
         for (Listing listing : listings.values()) {
             for (Document child : listing.children) {
@@ -86,13 +94,15 @@ public final class LoadingDocumentsProvider extends DocumentsProvider {
         childQueries.add(parentDocumentId);
         MatrixCursor result = cursor(projection);
         for (Document document : listing.children) addDocument(result, document);
-        Bundle extras = new Bundle();
-        if (listing.loading != null) {
-            extras.putBoolean(DocumentsContract.EXTRA_LOADING, listing.loading);
-        }
-        if (listing.error != null) extras.putString(DocumentsContract.EXTRA_ERROR, listing.error);
-        result.setExtras(extras);
+        result.setExtras(status(listing.loading, listing.error));
         return result;
+    }
+
+    private static Bundle status(Boolean loading, String error) {
+        Bundle extras = new Bundle();
+        if (loading != null) extras.putBoolean(DocumentsContract.EXTRA_LOADING, loading);
+        if (error != null) extras.putString(DocumentsContract.EXTRA_ERROR, error);
+        return extras;
     }
 
     @Override public boolean isChildDocument(String parentDocumentId, String documentId) {

@@ -19,13 +19,15 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.leyu.melora.playback.sdk.OnlineSong
 import kotlin.math.PI
 import kotlin.math.sin
 
 @Composable
-internal fun isCurrentListSong(uid: String): Boolean {
+internal fun isCurrentListSong(song: OnlineSong): Boolean {
+    val uid = song.audioUid
     val track = LocalSongListState.current.currentTrack
-    val current by remember(uid, track) { derivedStateOf { track.value?.uid == uid } }
+    val current by remember(uid, track) { derivedStateOf { track.value?.audioUid == uid } }
     return current
 }
 

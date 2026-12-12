@@ -10,10 +10,10 @@ class CatalogMetadataTest {
     fun artistParserUsesExactMatchAndRealCounts() {
         val body = """{"code":200,"result":{"artists":[
             {"name":"同名歌手.","picUrl":"https://img/fallback","musicSize":2,"albumSize":1},
-            {"name":"同名歌手","picUrl":"https://img/exact","alias":["Alias"],"musicSize":88,"albumSize":12}
+            {"id":12429072,"name":"同名歌手","picUrl":"https://img/exact","alias":["Alias"],"musicSize":88,"albumSize":12}
         ]}}"""
         assertEquals(
-            ArtistProfile("https://img/exact", listOf("Alias"), songCount = 88, albumCount = 12),
+            ArtistProfile("https://img/exact", listOf("Alias"), songCount = 88, albumCount = 12, id = "12429072"),
             artistProfileFromSearch(body, "同名歌手"),
         )
     }
@@ -21,7 +21,7 @@ class CatalogMetadataTest {
     @Test
     fun artistParserDoesNotBorrowCountsFromDifferentName() {
         val body = """{"code":200,"result":{"artists":[
-            {"name":"其他人","picUrl":"https://img/fallback","musicSize":99,"albumSize":20}
+            {"id":101,"name":"其他人","picUrl":"https://img/fallback","musicSize":99,"albumSize":20}
         ]}}"""
         assertEquals(ArtistProfile(image = "https://img/fallback"), artistProfileFromSearch(body, "目标歌手"))
     }
@@ -29,8 +29,8 @@ class CatalogMetadataTest {
     @Test
     fun albumParserRequiresTitleAndArtistMatch() {
         val body = """{"code":200,"result":{"albums":[
-            {"name":"同名专辑","artist":{"name":"其他人"},"size":2},
-            {"name":"同名专辑","artist":{"name":"目标歌手"},"picUrl":"https://img/album",
+            {"id":1,"name":"同名专辑","artist":{"name":"其他人"},"size":2},
+            {"id":"75019098","name":"同名专辑","artist":{"name":"目标歌手"},"picUrl":"https://img/album",
              "publishTime":1059580800000,"type":"专辑","size":11,"company":"发行方"}
         ]}}"""
         assertEquals(
@@ -41,6 +41,7 @@ class CatalogMetadataTest {
                 type = "专辑",
                 trackCount = 11,
                 company = "发行方",
+                id = "75019098",
             ),
             albumProfileFromSearch(body, "同名专辑", "目标歌手"),
         )

@@ -7,7 +7,12 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.playback.local.LocalMediaStore
 import com.leyu.melora.playback.local.LocalSong
+import com.leyu.melora.playback.sdk.OnlineCache
+import com.leyu.melora.playback.sdk.OnlineLyric
+import com.leyu.melora.playback.sdk.OnlineSong
+import com.leyu.melora.playback.sdk.SourceResolver
 import java.io.File
+import org.json.JSONObject
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.first
 import org.junit.After
@@ -35,6 +40,33 @@ class LyricCacheInstrumentedTest {
         Unit
     }
 
+    @Test fun chapterTranscriptAndSongLyricsRemainSeparateAcrossCacheLayers() = runBlocking {
+        val music = OnlineSong(JSONObject().put("source", "kw").put("songmid", "same-number").put("name", "歌"))
+        val chapter = OnlineSong(JSONObject(music.raw.toString()).put("isBookChapter", true).put("name", "章节"))
+        for (song in listOf(music, chapter)) {
+            OnlineCache.put(SourceResolver.LYRIC_LOOKUP_PREFIX + song.audioUid,
+                OnlineLyric("[00:00.00]" + song.name, source = song.source, song = song))
+        }
+        for (song in listOf(music, chapter, music)) {
+            val track = UiTrack.fromOnline(song)
+            val lyric = checkNotNull(LyricRepository.observe(context, track, null).first())
+            assertEquals(song.name, lyric.lines.single().text)
+            assertEquals(song.audioUid, lyric.uid)
+            assertEquals(song.name, notificationLyricLine(true, track.audioUid, 100L, lyric))
+        }
+        val selected = PlayerLyric(music.uid, "歌", "歌手", listOf(
+            LyricLine(0, "唱词", endMs = 500, words = listOf(LyricWord("唱词", 0, 500))),
+        ), "手选")
+        LyricRepository.chooseSource(context, music.audioUid, LyricSourceMode.Matched, selected)
+        val uri = Uri.fromFile(File(context.filesDir, "chapter.mp3")).toString()
+        val indexed = LocalSong("chapter", uri, "歌", "歌手", "专辑", 1_000, 0, "audio/mpeg",
+            44_100, 128_000, 0, 0, folder = context.filesDir.path)
+        val file = LocalPlaybackFile(uri, indexed)
+        val transcript = LyricRepository.observe(context, UiTrack.fromOnline(chapter), file).first()
+        assertEquals("章节", transcript?.lines?.single()?.text)
+        assertEquals(selected, LyricRepository.observe(context, UiTrack.fromOnline(music), file).first())
+    }
+
     @Test fun physicalMp3TagChangeIsSeenWithoutRescanningLibrary() = checkPhysicalTags("fixture-128.mp3", ".mp3")
     @Test fun physicalFlacTagChangeIsSeenWithoutRescanningLibrary() = checkPhysicalTags("fixture-16.flac", ".flac")
 
@@ -48,24 +80,25 @@ class LyricCacheInstrumentedTest {
             44_100, 128_000, file.lastModified(), 0, folder = context.filesDir.path)
         LocalMediaStore.replaceAll(listOf(indexed))
         val track = UiTrack.fromOnline(indexed.toOnlineSong())
+        val local = LocalPlaybackFile(indexed.uri, indexed)
         LyricRepository.chooseSource(context, track.uid, LyricSourceMode.Embedded)
-        assertEquals("旧歌词", LyricRepository.observe(context, track).first()!!.lines.single().text)
+        assertEquals("旧歌词", LyricRepository.observe(context, track, local).first()!!.lines.single().text)
         write("新的正确歌词内容")
         assertTrue(file.setLastModified(indexed.modifiedAt + 2_000))
         // 故意不更新LocalMediaStore：验证读取正在访问的文件版本，而不是只信旧索引。
-        assertEquals("新的正确歌词内容", LyricRepository.observe(context, track).first()!!.lines.single().text)
+        assertEquals("新的正确歌词内容", LyricRepository.observe(context, track, local).first()!!.lines.single().text)
         val audioBeforeClear = file.readBytes()
         LyricRepository.clear(context)
         assertFalse(File(context.cacheDir, "lyrics").exists())
         assertArrayEquals(audioBeforeClear, file.readBytes())
-        assertEquals("新的正确歌词内容", LyricRepository.observe(context, track).first()!!.lines.single().text)
+        assertEquals("新的正确歌词内容", LyricRepository.observe(context, track, local).first()!!.lines.single().text)
         val selected = PlayerLyric(track.uid, "确认版本", "歌手", listOf(
             LyricLine(0, "词", endMs = 500, words = listOf(LyricWord("词", 0, 500))),
         ), "fixture")
         LyricRepository.chooseSource(context, track.uid, LyricSourceMode.Matched, selected)
         LyricRepository.clear(context)
         assertEquals(LyricSourceMode.Matched, LyricRepository.sourceMode(context, track.uid))
-        assertEquals(selected, LyricRepository.observe(context, track).first())
+        assertEquals(selected, LyricRepository.observe(context, track, local).first())
         assertArrayEquals(audioBeforeClear, file.readBytes())
     }
 

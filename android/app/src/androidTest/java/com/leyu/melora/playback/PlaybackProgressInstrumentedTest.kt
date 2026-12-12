@@ -71,7 +71,7 @@ class PlaybackProgressInstrumentedTest {
     fun openPlayerCannotOverwriteRestoredPointUntilUserSeeks() {
         val track = onlineTrack("test_restore_active", book = true, interval = "12:00")
         withSession { player, controller ->
-            val progress = progressFor(player, mapOf(track.uid to track))
+            val progress = progressFor(player, mapOf(track.audioUid to track))
             try {
                 prepare(controller, listOf(track to longWav))
                 seekPaused(controller, 27_000L)
@@ -101,7 +101,7 @@ class PlaybackProgressInstrumentedTest {
         val sibling = requireNotNull(OnlineSong.from(onlineTrack("other_chapter", book = true).raw))
         val queue = listOf(chapter to shortWav)
         withSession { player, controller ->
-            val progress = progressFor(player, mapOf(chapter.uid to chapter), bookProgressPrefs)
+            val progress = progressFor(player, mapOf(chapter.audioUid to chapter), bookProgressPrefs)
             try {
                 prepare(controller, queue)
                 seekPaused(controller, 5_000L)
@@ -134,7 +134,7 @@ class PlaybackProgressInstrumentedTest {
     fun manualQueueReplacementSavesOldTrackBeforeNewSelection() {
         val oldTrack = onlineTrack("test_old", interval = null)
         val newTrack = onlineTrack("test_new", interval = null)
-        val tracks = mapOf(oldTrack.uid to oldTrack, newTrack.uid to newTrack)
+        val tracks = mapOf(oldTrack.audioUid to oldTrack, newTrack.audioUid to newTrack)
 
         withSession { player, controller ->
             val progress = progressFor(player, tracks)
@@ -152,7 +152,7 @@ class PlaybackProgressInstrumentedTest {
                     controller.prepare()
                 }
                 await {
-                    controller.currentMediaItem?.mediaId == newTrack.uid &&
+                    controller.currentMediaItem?.mediaId == newTrack.audioUid &&
                         controller.playbackState == Player.STATE_READY
                 }
                 awaitSaved(oldTrack.uid, 46_000L, 49_000L)
@@ -168,7 +168,7 @@ class PlaybackProgressInstrumentedTest {
         val first = onlineTrack("test_first", interval = null)
         val selected = onlineTrack("test_selected", interval = null)
         val last = onlineTrack("test_last", interval = null)
-        val tracks = mapOf(first.uid to first, selected.uid to selected, last.uid to last)
+        val tracks = mapOf(first.audioUid to first, selected.audioUid to selected, last.audioUid to last)
         progressPrefs.edit()
             .putLong(selected.uid, 42_000L)
             .putLong(durationKey(selected.uid), LONG_DURATION_MS)
@@ -190,7 +190,7 @@ class PlaybackProgressInstrumentedTest {
 
                     onMain { PlaybackController.jumpTo(1) }
                     await {
-                        controller.currentMediaItem?.mediaId == selected.uid &&
+                        controller.currentMediaItem?.mediaId == selected.audioUid &&
                             controller.playbackState == Player.STATE_READY &&
                             near(controller.currentPosition, 42_000L, 1_500L)
                     }
@@ -198,7 +198,7 @@ class PlaybackProgressInstrumentedTest {
 
                     onMain { PlaybackController.next() }
                     await {
-                        controller.currentMediaItem?.mediaId == last.uid &&
+                        controller.currentMediaItem?.mediaId == last.audioUid &&
                             controller.playbackState == Player.STATE_READY
                     }
                     onMain { controller.pause() }
@@ -206,7 +206,7 @@ class PlaybackProgressInstrumentedTest {
                     // 上一首入口从 last 回到 selected，并应按历史位置恢复一次。
                     onMain { PlaybackController.previous() }
                     await {
-                        controller.currentMediaItem?.mediaId == selected.uid &&
+                        controller.currentMediaItem?.mediaId == selected.audioUid &&
                             near(controller.currentPosition, 42_000L, 1_500L)
                     }
                     onMain { controller.pause() }
@@ -214,7 +214,7 @@ class PlaybackProgressInstrumentedTest {
                     // 已超过3秒时再次点上一首是显式 seek(0)，不得又被历史位置拉回。
                     onMain { PlaybackController.previous() }
                     await {
-                        controller.currentMediaItem?.mediaId == selected.uid &&
+                        controller.currentMediaItem?.mediaId == selected.audioUid &&
                             controller.playbackState == Player.STATE_READY &&
                             controller.currentPosition < 1_500L
                     }
@@ -236,7 +236,7 @@ class PlaybackProgressInstrumentedTest {
     fun automaticAdvanceRestoresNextAndClearsFinishedTrack() {
         val first = onlineTrack("test_auto_first", book = true, interval = "00:08")
         val next = onlineTrack("test_auto_next", book = true, interval = "12:00")
-        val tracks = mapOf(first.uid to first, next.uid to next)
+        val tracks = mapOf(first.audioUid to first, next.audioUid to next)
         progressPrefs.edit().putLong(next.uid, 45_000L).commit()
 
         withSession { player, controller ->
@@ -257,7 +257,7 @@ class PlaybackProgressInstrumentedTest {
                 }
 
                 assertTrue("静音本地 WAV 应能自动切到下一首", autoTransition.await(8, TimeUnit.SECONDS))
-                await { controller.currentMediaItem?.mediaId == next.uid && near(controller.currentPosition, 45_000L, 1_500L) }
+                await { controller.currentMediaItem?.mediaId == next.audioUid && near(controller.currentPosition, 45_000L, 1_500L) }
                 awaitSaved(next.uid, 44_000L, 47_000L)
                 assertFalse("已播到近尾的旧曲进度应被清除", progressPrefs.contains(first.uid))
             } finally {
@@ -269,7 +269,7 @@ class PlaybackProgressInstrumentedTest {
     @Test
     fun pauseFlushesCurrentPositionWithoutAnExplicitCheckpoint() {
         val track = onlineTrack("test_pause", interval = null)
-        val tracks = mapOf(track.uid to track)
+        val tracks = mapOf(track.audioUid to track)
 
         withSession { player, controller ->
             val progress = progressFor(player, tracks)
@@ -303,7 +303,7 @@ class PlaybackProgressInstrumentedTest {
     @Test
     fun coldRebuildRestoresLongTrackUsingActualDurationWhenCatalogHasNone() {
         val track = onlineTrack("test_missing_catalog_duration", interval = null)
-        val tracks = mapOf(track.uid to track)
+        val tracks = mapOf(track.audioUid to track)
 
         withSession { player, controller ->
             val progress = progressFor(player, tracks)
@@ -348,7 +348,7 @@ class PlaybackProgressInstrumentedTest {
             .commit())
 
         withSession { player, controller ->
-            val progress = progressFor(player, mapOf(track.uid to track))
+            val progress = progressFor(player, mapOf(track.audioUid to track))
             try {
                 onMain { controller.setMediaItems(listOf(mediaItem(track, longWav))) }
                 await { player.playbackState == Player.STATE_IDLE && player.currentPosition == 48_000L }
@@ -384,7 +384,7 @@ class PlaybackProgressInstrumentedTest {
         assertEquals(mapOf("unrelated" to 4_000L), BookListeningProgress.parseBackup(backup))
 
         withSession { player, controller ->
-            val progress = progressFor(player, mapOf(chapter.uid to chapter), bookProgressPrefs)
+            val progress = progressFor(player, mapOf(chapter.audioUid to chapter), bookProgressPrefs)
             try {
                 prepare(controller, listOf(chapter to shortWav))
                 assertEquals(0L, onMain { player.currentPosition })
@@ -403,7 +403,7 @@ class PlaybackProgressInstrumentedTest {
     @Test
     fun rememberProgressOffSkipsBothSavingAndRestoring() {
         val track = onlineTrack("test_disabled", interval = null)
-        val tracks = mapOf(track.uid to track)
+        val tracks = mapOf(track.audioUid to track)
         var enabled = false
 
         withSession { player, controller ->
@@ -439,7 +439,7 @@ class PlaybackProgressInstrumentedTest {
     @Test
     fun manualSeekOverridesRestoreAndMetadataReplacementDoesNotRestoreAgain() {
         val track = onlineTrack("test_manual_seek", interval = null)
-        val tracks = mapOf(track.uid to track)
+        val tracks = mapOf(track.audioUid to track)
         val restoredPosition = 75_000L
         progressPrefs.edit()
             .putLong(track.uid, restoredPosition)
@@ -481,7 +481,7 @@ class PlaybackProgressInstrumentedTest {
     @Test
     fun repeatOneDoesNotJumpBackToSavedPosition() {
         val track = onlineTrack("test_repeat", book = true, interval = null)
-        val tracks = mapOf(track.uid to track)
+        val tracks = mapOf(track.audioUid to track)
         val savedPosition = 30_000L
         progressPrefs.edit()
             .putLong(track.uid, savedPosition)
@@ -522,7 +522,7 @@ class PlaybackProgressInstrumentedTest {
     @Test
     fun nearEndCheckpointKeepsBookUidProgressAndActualDuration() {
         val track = onlineTrack("test_near_end", book = true, interval = "00:08")
-        val tracks = mapOf(track.uid to track)
+        val tracks = mapOf(track.audioUid to track)
 
         withSession { player, controller ->
             val progress = progressFor(player, tracks, bookProgressPrefs)
@@ -583,10 +583,10 @@ class PlaybackProgressInstrumentedTest {
         progressPrefs.edit().putLong(track.uid, 6_000L).commit()
 
         withSession { player, controller ->
-            val progress = progressFor(player, mapOf(track.uid to track))
+            val progress = progressFor(player, mapOf(track.audioUid to track))
             try {
                 onMain { player.setMediaItem(mediaItem(track, shortWav)) }
-                await { controller.currentMediaItem?.mediaId == track.uid }
+                await { controller.currentMediaItem?.mediaId == track.audioUid }
                 assertEquals("没有真实时长时不能用另一曲目的目录时长跳转", 0L, onMain { player.currentPosition })
                 onMain { player.prepare() }
                 await { controller.playbackState == Player.STATE_READY && controller.duration == SHORT_DURATION_MS }
@@ -599,7 +599,7 @@ class PlaybackProgressInstrumentedTest {
     fun nearEndSeekStaysIncompleteUntilThePlayerActuallyFinishes() {
         val seekTrack = onlineTrack("test_book_seek_end", book = true, interval = "00:08")
         val naturalTrack = onlineTrack("test_book_natural_end", book = true, interval = "00:08")
-        val tracks = listOf(seekTrack, naturalTrack).associateBy { it.uid }
+        val tracks = listOf(seekTrack, naturalTrack).associateBy { it.audioUid }
 
         withSession { player, controller ->
             val progress = progressFor(player, tracks, bookProgressPrefs)
@@ -618,7 +618,7 @@ class PlaybackProgressInstrumentedTest {
                 assertTrue("听书末尾未完成片段应保留 UID 位置", seekPoint.positionMs > 5_000L)
 
                 onMain { controller.seekToDefaultPosition(1); controller.prepare() }
-                await { controller.currentMediaItem?.mediaId == naturalTrack.uid && controller.playbackState == Player.STATE_READY }
+                await { controller.currentMediaItem?.mediaId == naturalTrack.audioUid && controller.playbackState == Player.STATE_READY }
                 seekPaused(controller, SHORT_DURATION_MS - 1_500L)
                 onMain { controller.play() }
                 await(timeoutMs = 5_000L) { player.playbackState == Player.STATE_ENDED }
@@ -636,7 +636,7 @@ class PlaybackProgressInstrumentedTest {
         val chapter = onlineTrack("sync_paused", book = true, bookId = "sync_book")
         val song = OnlineSong.from(chapter.raw)!!
         withSession { player, controller ->
-            val progress = progressFor(player, mapOf(chapter.uid to chapter), bookProgressPrefs)
+            val progress = progressFor(player, mapOf(chapter.audioUid to chapter), bookProgressPrefs)
             try {
                 prepare(controller, listOf(chapter to longWav))
                 seekPaused(controller, 38_000L)
@@ -661,10 +661,72 @@ class PlaybackProgressInstrumentedTest {
     }
 
     @Test
+    fun legacyBookPointerProtectsUnfinishedChapterFromSameNumberMusic() {
+        val music = onlineTrack("legacy_collision")
+        val chapter = OnlineSong.from(onlineTrack("legacy_collision", book = true).raw)!!
+        BookListeningProgress.persist(bookProgressPrefs, chapter, 24_000L, 720_000L, false)
+        val legacy = BookListeningProgress.backupSnapshot(context).apply { remove("kind:${chapter.uid}") }
+        BookListeningProgress.restoreBackup(context, BookListeningProgress.parseBackup(legacy))
+        withSession { player, controller ->
+            val progress = progressFor(player, mapOf(music.audioUid to music), bookProgressPrefs)
+            try {
+                prepare(controller, listOf(music to longWav))
+                assertTrue(onMain { player.currentPosition < 1_000L })
+                seekPaused(controller, 37_000L)
+            } finally {
+                onMain { progress.close() }
+            }
+        }
+        assertEquals(24_000L, BookListeningProgress.readChapter(context, chapter).positionMs)
+        assertEquals(37_000L, bookProgressPrefs.getLong("music:${chapter.uid}", 0L))
+    }
+
+    @Test
+    fun sameNumberSongAndChapterKeepIndependentBookmarksAcrossBackupAndSync() {
+        for (chapterFirst in listOf(false, true)) {
+            bookProgressPrefs.edit().clear().commit()
+            val music = onlineTrack("same")
+            val chapter = onlineTrack("same", book = true)
+            val queue = listOf(music, chapter).let { if (chapterFirst) it.reversed() else it }
+            withSession { player, controller ->
+                val progress = progressFor(player, queue.associateBy { it.audioUid }, bookProgressPrefs)
+                try {
+                    prepare(controller, queue.map { it to longWav })
+                    seekPaused(controller, 24_000L)
+                    onMain { controller.seekToDefaultPosition(1) }
+                    await { player.currentMediaItem?.mediaId == queue[1].audioUid && player.playbackState == Player.STATE_READY }
+                    assertTrue(onMain { player.currentPosition < 1_000L })
+                    seekPaused(controller, 37_000L)
+                } finally {
+                    onMain { progress.close() }
+                }
+            }
+            val backup = BookListeningProgress.backupSnapshot(context)
+            bookProgressPrefs.edit().clear().commit()
+            BookListeningProgress.restoreBackup(context, BookListeningProgress.parseBackup(backup))
+            val previous = BookListeningProgress.syncSnapshot(context)
+            assertEquals(if (chapterFirst) 24_000L else 37_000L, previous.getJSONObject(0).getLong("positionMs"))
+            val updated = org.json.JSONArray(previous.toString())
+            updated.getJSONObject(0).put("positionMs", 6_000L)
+            BookListeningProgress.applySync(context, previous, updated)
+            assertEquals(6_000L, BookListeningProgress.readChapter(context, OnlineSong.from(chapter.raw)!!).positionMs)
+            withSession { player, controller ->
+                val progress = progressFor(player, mapOf(music.audioUid to music), bookProgressPrefs)
+                try {
+                    prepare(controller, listOf(music to longWav))
+                    await { near(player.currentPosition, if (chapterFirst) 37_000L else 24_000L, 200L) }
+                } finally {
+                    onMain { progress.close() }
+                }
+            }
+        }
+    }
+
+    @Test
     fun switchingBetweenBooksSavesEachBookLastChapterSeparately() {
         val chapterA = onlineTrack("test_switch_book_a", book = true, bookId = "book_a")
         val chapterB = onlineTrack("test_switch_book_b", book = true, bookId = "book_b")
-        val tracks = listOf(chapterA, chapterB).associateBy { it.uid }
+        val tracks = listOf(chapterA, chapterB).associateBy { it.audioUid }
 
         withSession { player, controller ->
             val progress = progressFor(player, tracks, bookProgressPrefs)
@@ -672,7 +734,7 @@ class PlaybackProgressInstrumentedTest {
                 prepare(controller, listOf(chapterA to longWav, chapterB to longWav))
                 seekPaused(controller, 24_000L)
                 onMain { controller.seekToDefaultPosition(1) }
-                await { controller.currentMediaItem?.mediaId == chapterB.uid && controller.playbackState == Player.STATE_READY }
+                await { controller.currentMediaItem?.mediaId == chapterB.audioUid && controller.playbackState == Player.STATE_READY }
                 seekPaused(controller, 37_000L)
 
                 val pointA = BookListeningProgress.read(context, OnlineSong.from(chapterA.raw)!!)
@@ -700,7 +762,7 @@ class PlaybackProgressInstrumentedTest {
         withSession { player, controller ->
             val progress = progressFor(
                 player,
-                mapOf(chapterA.uid to chapterA, chapterB.uid to chapterB),
+                mapOf(chapterA.audioUid to chapterA, chapterB.audioUid to chapterB),
                 bookProgressPrefs,
             )
             try {
@@ -710,7 +772,7 @@ class PlaybackProgressInstrumentedTest {
                     controller.seekToDefaultPosition(1)
                     controller.pause()
                 }
-                await { controller.currentMediaItem?.mediaId == chapterB.uid }
+                await { controller.currentMediaItem?.mediaId == chapterB.audioUid }
                 // 模拟立即退出：零位 checkpoint 不得覆盖/删除 B 的旧 UID 断点。
                 onMain { progress.close() }
 
@@ -729,7 +791,7 @@ class PlaybackProgressInstrumentedTest {
     @Test
     fun closeFlushesLastPositionAndDetachesListener() {
         val track = onlineTrack("test_close", interval = null)
-        val tracks = mapOf(track.uid to track)
+        val tracks = mapOf(track.audioUid to track)
 
         withSession { player, controller ->
             val progress = progressFor(player, tracks)
@@ -755,7 +817,7 @@ class PlaybackProgressInstrumentedTest {
         val tracks = listOf("rapid-a", "rapid-b", "rapid-c").map { onlineTrack(it) }
         progressPrefs.edit().putLong(tracks[1].uid, 30_000L).putLong(tracks[2].uid, 45_000L).commit()
         withSession { player, controller ->
-            val progress = progressFor(player, tracks.associateBy { it.uid })
+            val progress = progressFor(player, tracks.associateBy { it.audioUid })
             try {
                 prepare(controller, tracks.map { it to longWav })
                 seekPaused(controller, 17_000L)
@@ -776,7 +838,7 @@ class PlaybackProgressInstrumentedTest {
         val track = onlineTrack("legacy-duration", interval = null)
         progressPrefs.edit().putLong(track.uid, 60_000L).commit()
         withSession { player, controller ->
-            val progress = progressFor(player, mapOf(track.uid to track))
+            val progress = progressFor(player, mapOf(track.audioUid to track))
             try {
                 prepare(controller, listOf(track to longWav))
                 await { near(player.currentPosition, 60_000L, 1_000L) }
@@ -794,7 +856,7 @@ class PlaybackProgressInstrumentedTest {
             .commit()
 
         withSession { player, controller ->
-            val progress = progressFor(player, mapOf(track.uid to track), bookProgressPrefs)
+            val progress = progressFor(player, mapOf(track.audioUid to track), bookProgressPrefs)
             try {
                 prepare(controller, listOf(track to longWav))
                 await { near(controller.currentPosition, 3_000L, 1_000L) }
@@ -810,7 +872,7 @@ class PlaybackProgressInstrumentedTest {
         val track = onlineTrack("preparation-seek", interval = null)
         progressPrefs.edit().putLong(track.uid, 75_000L).commit()
         withSession { player, controller ->
-            val progress = progressFor(player, mapOf(track.uid to track))
+            val progress = progressFor(player, mapOf(track.audioUid to track))
             try {
                 onMain {
                     player.setMediaItems(listOf(mediaItem(track, longWav)))
@@ -938,7 +1000,7 @@ class PlaybackProgressInstrumentedTest {
 
     private fun mediaItem(track: UiTrack, file: File, title: String = track.title): MediaItem =
         MediaItem.Builder()
-            .setMediaId(track.uid)
+            .setMediaId(track.audioUid)
             .setUri(Uri.fromFile(file))
             .setMediaMetadata(
                 MediaMetadata.Builder()

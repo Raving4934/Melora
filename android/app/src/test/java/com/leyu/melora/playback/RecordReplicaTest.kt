@@ -1,10 +1,13 @@
 package com.leyu.melora.playback
 
+import java.util.zip.GZIPOutputStream
+import okio.Buffer
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -131,6 +134,154 @@ class RecordReplicaTest {
     }
 
     @Test
+    fun byteLimitAlsoSelectsTheCompactFormatForAnUnchangedSongList() {
+        val key = RecordKey("playlists", "large-posters")
+        val songs = largePlaylistSongs(count = 3_000, cover = "https://example.test/covers/album.jpg?variant=" + "tag".repeat(770))
+        val original = recordDocument(mapOf(key to playlist(key, "原名", songs)))
+        val added = RecordHeads(emptyList()).edit(RecordReplica(phone), recordDocument(), original)
+        val originalText = added.encode()
+        assertEquals(2, JSONObject(originalText).getInt("version"))
+        assertTrue(originalText.toByteArray().size in (MAX_BACKUP_BYTES / 2 + 1)..MAX_BACKUP_BYTES)
+
+        val desired = recordDocument(mapOf(key to playlist(key, "改名", songs)))
+        val renamed = RecordHeads(listOf(added)).edit(RecordReplica(tablet), original, desired)
+        val encoded = renamed.encode()
+        assertEquals(3, JSONObject(encoded).getInt("version"))
+        assertTrue(encoded.toByteArray().size <= MAX_BACKUP_BYTES)
+        val edit = decode(renamed, encoded).edits.getValue(key)
+        assertEquals("改名", edit.value?.getString("name"))
+        assertTrue(RecordSyncMerge.contentEquals(original, recordDocument(mapOf(key to requireNotNull(edit.before)))))
+        assertTrue(RecordSyncMerge.contentEquals(desired, recordDocument(mapOf(key to requireNotNull(edit.value)))))
+    }
+
+    @Test
+    fun compressedRecordsPreserveTheUncompressedSizeAndStructureLimits() {
+        val key = RecordKey("playlists", "limit")
+        val original = recordDocument(mapOf(key to playlist(key, "备份", largePlaylistSongs(count = 10))))
+        val replica = RecordHeads(emptyList()).edit(RecordReplica(phone), recordDocument(), original)
+        val envelope = backupObject(replica.encode()).put("version", 4)
+        fun payload(write: (GZIPOutputStream) -> Unit): String {
+            val buffer = Buffer()
+            GZIPOutputStream(buffer.outputStream()).use(write)
+            return buffer.readByteString().base64()
+        }
+        val edits = envelope.getJSONArray("edits").toString()
+        val valid = envelope.put("edits", payload { it.write(edits.toByteArray()) }).toString()
+        assertEquals(replica.edits.keys, decode(replica, valid).edits.keys)
+
+        val spaces = ByteArray(1024) { ' '.code.toByte() }
+        val tooManyBytes = payload {
+            repeat(MAX_BACKUP_BYTES / spaces.size) { _ -> it.write(spaces) }
+            it.write(edits.toByteArray())
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            decode(replica, envelope.put("edits", tooManyBytes).toString())
+        }
+        val numbers = ("0,".repeat(1024)).toByteArray()
+        val tooMuchStructure = payload {
+            it.write('['.code)
+            repeat(MATERIALIZED_LIBRARY_STRUCTURE_TOKENS / 1024 + 1) { _ -> it.write(numbers) }
+            it.write('0'.code)
+            it.write(']'.code)
+        }
+        assertThrows(BackupJsonStructureLimit::class.java) {
+            decode(replica, envelope.put("edits", tooMuchStructure).toString())
+        }
+    }
+
+    @Test
+    fun largePlaylistRenameKeepsFullSongsAndMergesWithAnUnpackedV2Edit() {
+        val key = RecordKey("playlists", "same")
+        val songs = largePlaylistSongs()
+        fun document(name: String, tracks: List<JSONObject>) =
+            recordDocument(mapOf(key to playlist(key, name, tracks)))
+        val old = document("原名", songs)
+        val initial = roundTrip(RecordHeads(emptyList()).edit(RecordReplica(car), recordDocument(), old))
+        val heads = RecordHeads(listOf(initial))
+        val edited = heads.edit(RecordReplica(phone), old, document("新名称", songs))
+        val renamed = roundTrip(edited)
+        assertTrue(RecordSyncMerge.contentEquals(edited.edits.getValue(key).before, renamed.edits.getValue(key).before))
+        assertTrue(RecordSyncMerge.contentEquals(edited.edits.getValue(key).value, renamed.edits.getValue(key).value))
+
+        val revisedSong = JSONObject(songs.last().toString()).put("img", "https://example.test/new.jpg")
+        val fewerSongs = document("原名", songs.takeLast(1_000).dropLast(1) + revisedSong)
+        val otherEdit = heads.edit(RecordReplica(tablet), old, fewerSongs)
+        val wireBefore = backupObject(otherEdit.encode()).getJSONArray("edits").getJSONArray(0)
+            .getJSONObject(4).getJSONArray("songs").getJSONObject(0)
+        assertTrue(wireBefore.has("types")) // 旧形态的小编辑仍能与大歌单改名共用祖先。
+        val result = RecordHeads(listOf(initial, renamed, roundTrip(otherEdit))).view(renamed, emptyMap())
+        val merged = recordRows(result.records).getValue(key)
+        val mergedSongs = merged.getJSONArray("songs")
+        assertTrue(result.conflicts.isEmpty())
+        assertEquals("新名称", merged.getString("name"))
+        assertEquals(1_000, mergedSongs.length())
+        assertTrue(RecordSyncMerge.contentEquals(revisedSong, mergedSongs.getJSONObject(999)))
+    }
+
+    @Test
+    fun concurrentLargePlaylistRenameAndMetadataEditRetainBothChanges() {
+        val key = RecordKey("playlists", "same")
+        val songs = largePlaylistSongs()
+        val original = recordDocument(mapOf(key to playlist(key, "原名", songs)))
+        val initial = roundTrip(RecordHeads(emptyList()).edit(RecordReplica(car), recordDocument(), original))
+        val heads = RecordHeads(listOf(initial))
+        val revisedSong = JSONObject(songs.last().toString())
+            .put("hash", "b".repeat(32)).put("img", "https://example.test/new.jpg")
+        val metadata = heads.edit(RecordReplica(phone), original,
+            recordDocument(mapOf(key to playlist(key, "原名", songs.dropLast(1) + revisedSong))))
+        val rename = heads.edit(RecordReplica(tablet), original,
+            recordDocument(mapOf(key to playlist(key, "新名称", songs))))
+
+        for (edit in listOf(metadata, rename)) {
+            val encoded = edit.encode()
+            val wire = backupObject(encoded)
+            assertEquals(3, wire.getInt("version"))
+            val oldSongs = backupArray(wire.getJSONArray("edits").getJSONArray(0).getJSONObject(4).getString("songs"))
+            assertEquals(0, oldSongs.getInt(0))
+            val live = wire.getJSONArray("edits").getJSONArray(0).getJSONObject(5)
+            assertTrue(encoded.length - live.toString().length < 30_000)
+        }
+        val recovered = RecordHeads(listOf(initial, roundTrip(metadata), roundTrip(rename))).view(rename, emptyMap())
+        val merged = recordRows(recovered.records).getValue(key)
+        assertTrue(recovered.conflicts.isEmpty())
+        assertEquals("新名称", merged.getString("name"))
+        assertTrue(RecordSyncMerge.contentEquals(revisedSong, merged.getJSONArray("songs").getJSONObject(3_999)))
+
+        val malformed = backupObject(rename.encode())
+        val before = malformed.getJSONArray("edits").getJSONArray(0).getJSONObject(4)
+        before.put("songs", "[4000]")
+        assertThrows(IllegalArgumentException::class.java) {
+            decode(rename, malformed.toString())
+        }
+    }
+
+    @Test
+    fun twoLargePlaylistReductionsRetainIndependentAncestors() {
+        val first = RecordKey("playlists", "first")
+        val second = RecordKey("playlists", "second")
+        val songs = largePlaylistSongs()
+        val otherSongs = largePlaylistSongs("second-")
+        val bookOne = playlist(first, "第一份", songs)
+        val reducedOne = playlist(first, "第一份", songs.take(100))
+        val bookTwo = playlist(second, "第二份", otherSongs)
+        val reducedTwo = playlist(second, "第二份", otherSongs.take(100))
+        val original = recordDocument(mapOf(first to bookOne))
+        val reducedOneDocument = recordDocument(mapOf(first to reducedOne))
+        val source = roundTrip(RecordHeads(emptyList()).edit(RecordReplica(car), recordDocument(), original))
+        val firstEdit = roundTrip(RecordHeads(listOf(source)).edit(RecordReplica(phone), original, reducedOneDocument))
+        val before = recordDocument(mapOf(first to reducedOne, second to bookTwo))
+        val another = roundTrip(RecordHeads(listOf(source, firstEdit)).edit(RecordReplica(tablet), reducedOneDocument, before))
+        val heads = RecordHeads(listOf(source, firstEdit, another))
+        val reducedBoth = recordDocument(mapOf(first to reducedOne, second to reducedTwo))
+        val bothEdits = roundTrip(heads.edit(firstEdit, before, reducedBoth))
+        assertTrue(RecordSyncMerge.contentEquals(bookOne, bothEdits.edits.getValue(first).before))
+        assertTrue(RecordSyncMerge.contentEquals(bookTwo, bothEdits.edits.getValue(second).before))
+        val merged = RecordHeads(listOf(source, bothEdits, another)).view(bothEdits, emptyMap())
+        assertTrue(merged.conflicts.isEmpty())
+        assertTrue(RecordSyncMerge.contentEquals(reducedBoth, merged.records))
+    }
+
+    @Test
     fun thirdDeviceCanAddTracksWithoutSettlingAnotherDevicesPendingRename() {
         val key = RecordKey("playlists", "same")
         val baseline = recordDocument(mapOf(key to playlist("原名", "原有")))
@@ -184,6 +335,9 @@ class RecordReplicaTest {
     private fun playlist(name: String, vararg songs: String) =
         JSONObject().put("id", "same").put("name", name).put("songs", JSONArray(songs.map(::song)))
 
+    private fun playlist(key: RecordKey, name: String, songs: List<JSONObject>) =
+        JSONObject().put("id", key.id).put("name", name).put("songs", JSONArray(songs))
+
     private fun bookAt(position: Long, time: Long): JSONObject {
         val chapter = JSONObject().put("source", "kw").put("songmid", "chapter").put("name", "一章")
             .put("albumId", "book_album_42").put("isBookChapter", true)
@@ -192,9 +346,29 @@ class RecordReplicaTest {
         return RecordSyncMerge.project(JSONObject(), JSONArray(listOf(point)))
     }
 
-    private fun roundTrip(replica: RecordReplica): RecordReplica {
-        val text = replica.encode()
+    private fun roundTrip(replica: RecordReplica) = decode(replica, replica.encode())
+
+    private fun decode(replica: RecordReplica, text: String): RecordReplica {
         val name = "melora-records-v2-${replica.device}-${replica.sequence}-${text.sha256Hex()}.json"
         return RecordReplica.decode(name, text)
     }
+}
+
+internal fun largePlaylistSongs(
+    prefix: String = "",
+    count: Int = 4_000,
+    cover: String = "https://example.test/covers/album.jpg",
+) = List(count) { index ->
+    val types = JSONArray()
+    val quality = JSONObject()
+    val hash = "a".repeat(32)
+    for (format in listOf("128k", "320k", "flac")) {
+        types.put(JSONObject().put("type", format).put("size", "3.32MB").put("hash", hash))
+        quality.put(format, JSONObject().put("size", "3.32MB").put("hash", hash))
+    }
+    JSONObject().put("source", "kg").put("songmid", "$prefix$index").put("name", "曲目 $index")
+        .put("singer", "歌手").put("albumName", "专辑").put("albumId", 19).put("interval", "04:20")
+        .put("img", cover).put("lrc", JSONObject.NULL)
+        .put("hash", hash).put("otherSource", JSONObject.NULL).put("types", types).put("_types", quality)
+        .put("typeUrl", JSONObject())
 }

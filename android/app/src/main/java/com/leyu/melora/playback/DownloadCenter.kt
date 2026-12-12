@@ -11,7 +11,11 @@ import java.io.File
 
 /** 下载中心：任务状态与已保存资源生命周期分离，供「我的 → 下载」页展示与操作。 */
 object DownloadCenter {
-    enum class Status { Downloading, Paused, Done, Failed }
+    enum class Status {
+        Downloading, Paused, Done, Failed;
+
+        internal val isTerminal: Boolean get() = this == Done || this == Failed
+    }
 
     data class Record(
         val id: String,
@@ -54,7 +58,7 @@ object DownloadCenter {
     }
 
     /** 任务 ID 与解析后的歌曲快照分离；本地歌曲匹配在线资源后仍保持同一条下载记录。 */
-    fun start(song: OnlineSong, detail: String, id: String = song.uid, upgradeFrom: LocalSong? = null) = update(persist = true) { list ->
+    fun start(song: OnlineSong, detail: String, id: String = song.audioUid, upgradeFrom: LocalSong? = null) = update(persist = true) { list ->
         val previous = list.firstOrNull { it.id == id }
         val saved = previous?.takeIf { it.hasSavedResource && hasResourceAddress(it.fileName, it.savedUri) }
         val record = Record(
@@ -80,6 +84,10 @@ object DownloadCenter {
     /** 返回仍有已保存资源地址的记录；任务失败/中断不影响本地资源可读性。 */
     fun saved(id: String): Record? = _records.value.firstOrNull {
         it.id == id && it.hasSavedResource && hasResourceAddress(it.fileName, it.savedUri)
+    }
+
+    internal fun savedFile(songUid: String, uri: String): Record? = _records.value.firstOrNull {
+        it.hasSavedResource && it.savedUri == uri && (it.song?.audioUid == songUid || it.id == songUid)
     }
 
     /** 地址恢复与实测规格共用条件提交；同一资源的任务进度变化不影响回填。 */
@@ -118,44 +126,39 @@ object DownloadCenter {
         audioSpec: AudioSpecification? = null,
         sourceQuality: String? = null,
     ) = update(persist = true, requireSaved = true) { list ->
-        list.map {
-            if (it.id == id) {
-                val nextFileName = fileName ?: it.fileName
-                val nextSavedUri = savedUri ?: it.savedUri
-                val sameSavedResource = it.hasSavedResource && sameResourceAddress(
-                    it.fileName,
-                    it.savedUri,
-                    nextFileName,
-                    nextSavedUri,
-                )
-                val measured = audioSpec ?: it.audioSpec.takeIf { sameSavedResource }
-                it.copy(
-                    status = Status.Done,
-                    percent = 100,
-                    detail = detail,
-                    fileName = nextFileName,
-                    savedUri = nextSavedUri,
-                    hasSavedResource = hasResourceAddress(nextFileName, nextSavedUri),
-                    audioSpec = measured,
-                    sourceQuality = measured?.verifiedQuality?.let { quality ->
-                        SourceResolver.verifiedSourceQuality(
-                            quality,
-                            sourceQuality ?: it.sourceQuality.takeIf { sameSavedResource && audioSpec == null },
-                        )
-                    },
-                    updatedAt = System.currentTimeMillis(),
-                )
-            } else {
-                it
-            }
+        list.recordTerminalChanges { record ->
+            if (record.id != id) return@recordTerminalChanges record
+            val nextFileName = fileName ?: record.fileName
+            val nextSavedUri = savedUri ?: record.savedUri
+            val sameSavedResource = record.hasSavedResource && sameResourceAddress(
+                record.fileName, record.savedUri, nextFileName, nextSavedUri,
+            )
+            val measured = audioSpec ?: record.audioSpec.takeIf { sameSavedResource }
+            record.copy(
+                status = Status.Done,
+                percent = 100,
+                detail = detail,
+                fileName = nextFileName,
+                savedUri = nextSavedUri,
+                hasSavedResource = hasResourceAddress(nextFileName, nextSavedUri),
+                audioSpec = measured,
+                sourceQuality = measured?.verifiedQuality?.let { quality ->
+                    SourceResolver.verifiedSourceQuality(
+                        quality,
+                        sourceQuality ?: record.sourceQuality.takeIf { sameSavedResource && audioSpec == null },
+                    )
+                },
+                updatedAt = System.currentTimeMillis(),
+            )
         }
     }
 
     /** 下载任务可以标记自身失败；播放只可标记仍指向原资源的已完成记录。 */
     fun failed(id: String, message: String, expectedSaved: Record? = null) = update(persist = true) { list ->
-        list.map { record ->
-            if (record.id != id) return@map record
-            if (expectedSaved != null && (record != expectedSaved || record.status != Status.Done)) return@map record
+        list.recordTerminalChanges { record ->
+            if (record.id != id || expectedSaved != null && (record != expectedSaved || record.status != Status.Done)) {
+                return@recordTerminalChanges record
+            }
             record.copy(status = Status.Failed, percent = 0, detail = message, updatedAt = System.currentTimeMillis())
         }
     }
@@ -171,7 +174,7 @@ object DownloadCenter {
 
     /** 删除物理文件后同步清理引用同一URI的记录；不触碰已升级到另一URI的记录。 */
     fun clearSaved(id: String, message: String = "本地文件不存在或目录权限已失效", expectedUri: String? = null) = update(persist = true) { list ->
-        list.map {
+        list.recordTerminalChanges {
             if (if (expectedUri == null) it.id == id else it.savedUri == expectedUri) {
                 it.copy(
                     status = if (it.status == Status.Downloading) it.status else Status.Failed,
@@ -202,6 +205,24 @@ object DownloadCenter {
         }
     }
 
+    /** 停止新任务，沿用仍登记的成品。应用重启后也能从暂停记录恢复这份成品。 */
+    internal fun cancelTask(id: String, previous: Record?) = update(persist = true, requireSaved = true) { list ->
+        val current = list.firstOrNull { it.id == id && !it.status.isTerminal } ?: return@update list
+        if (!current.hasSavedResource) return@update list.filterNot { it.id == id }
+        list.recordTerminalChanges { record ->
+            if (record != current) return@recordTerminalChanges record
+            previous?.takeIf {
+                it.status == Status.Done && it.hasSavedResource &&
+                    sameResourceAddress(current.fileName, current.savedUri, it.fileName, it.savedUri)
+            } ?: record.copy(
+                status = Status.Done,
+                percent = 100,
+                detail = "已保留下载文件：${record.fileName ?: record.name}",
+                updatedAt = System.currentTimeMillis(),
+            )
+        }
+    }
+
     fun remove(id: String) = update(persist = true, requireSaved = true) { list ->
         list.filterNot { it.id == id }
     }
@@ -209,7 +230,7 @@ object DownloadCenter {
     /** 文件已删除后，仅移除仍对应被删资源的记录；已切换到新 URI 的同 ID 记录必须保留。 */
     internal fun removeDeletedResource(expected: Record) = update(persist = true, requireSaved = true) { list ->
         list.filterNot { current ->
-            current.id == expected.id &&
+            current.status.isTerminal && current.id == expected.id &&
                 (!current.hasSavedResource || expected.hasSavedResource && sameResourceAddress(
                     current.fileName,
                     current.savedUri,
@@ -221,7 +242,7 @@ object DownloadCenter {
 
     /** 清空已结束记录，保留进行中与已暂停的任务。 */
     fun clearFinished() = update(persist = true, requireSaved = true) { list ->
-        list.filter { it.status == Status.Downloading || it.status == Status.Paused }
+        list.filterNot { it.status.isTerminal }
     }
 
     internal fun restoreInterrupted(record: Record): Record =
@@ -258,15 +279,22 @@ object DownloadCenter {
         }.getOrNull()
     }
 
+    /** 在同一锁内按终态提交顺序置顶；进度变化和相同终态的更新不影响顺序。 */
+    private inline fun List<Record>.recordTerminalChanges(change: (Record) -> Record): List<Record> {
+        val newest = mutableListOf<Record>()
+        val remaining = mapNotNull { previous ->
+            val next = change(previous)
+            if (next.status != previous.status && next.status.isTerminal) {
+                newest += next
+                null
+            } else next
+        }
+        return if (newest.isEmpty()) remaining else newest + remaining
+    }
+
     private fun retainActiveAndRecentFinished(records: List<Record>): List<Record> {
         var finished = 0
-        return records.filter { record ->
-            if (record.status == Status.Downloading || record.status == Status.Paused) {
-                true
-            } else {
-                finished++ < MAX_FINISHED_RECORDS
-            }
-        }
+        return records.filter { !it.status.isTerminal || finished++ < MAX_FINISHED_RECORDS }
     }
 
     /** 读取旧记录时把顶层 img 一次性迁入 song.img；新格式不再保存重复字段。 */
@@ -291,10 +319,12 @@ object DownloadCenter {
         }
         val keepResource = hasSavedResource && hasResourceAddress(rawFileName, rawSavedUri)
         val audioSpec = node.optJSONObject("audioSpec")?.takeIf { keepResource }?.let(::audioSpecificationFromJson)
+        val song = OnlineSong.from(songRaw)
         return Record(
-            id = id,
+            // 旧章节记录按原 UID 存储。保留本地歌曲匹配在线资源后的独立任务 ID。
+            id = if (song != null && id == song.uid) song.audioUid else id,
             name = node.optString("name"),
-            song = OnlineSong.from(songRaw),
+            song = song,
             status = status,
             percent = node.optInt("percent"),
             detail = node.optString("detail"),

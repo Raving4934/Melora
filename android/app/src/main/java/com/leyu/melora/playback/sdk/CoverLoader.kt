@@ -48,13 +48,13 @@ object CoverLoader {
     private val inFlight = SingleFlight<String, Resolution>(scope, cacheLock)
 
     /** 已有 img 是目录返回的权威地址，不注册到补齐缓存；缺图歌曲才订阅可更新的地址流。 */
-    fun observe(song: OnlineSong): Flow<String?> = song.img?.let(::flowOf) ?: resolved.observe(song.uid)
+    fun observe(song: OnlineSong): Flow<String?> = song.img?.let(::flowOf) ?: resolved.observe(song.audioUid)
 
     /** 过期地址仍可作为即时展示/播放快照；调用方通过 request / resolve 触发后台重查。 */
-    fun cachedUrl(song: OnlineSong): String? = song.img ?: resolved.peek(song.uid)
+    fun cachedUrl(song: OnlineSong): String? = song.img ?: resolved.peek(song.audioUid)
 
     fun request(context: Context, song: OnlineSong) {
-        if (song.img != null || !resolved.needsRefresh(song.uid)) return
+        if (song.img != null || !resolved.needsRefresh(song.audioUid)) return
         val appContext = context.applicationContext
         // 先登记SingleFlight再让出线程，避免清理前排队的请求在清理后才注册。
         // 真正的解析仍由SingleFlight的IO作用域执行。
@@ -64,7 +64,7 @@ object CoverLoader {
     /** UI 与下载器共用同一条限流、合并、可重试的封面解析链路。 */
     suspend fun resolve(context: Context, song: OnlineSong): String? {
         song.img?.let { return it }
-        val uid = song.uid
+        val uid = song.audioUid
         val stale = resolved.peek(uid)
         if (!resolved.needsRefresh(uid)) return stale
 

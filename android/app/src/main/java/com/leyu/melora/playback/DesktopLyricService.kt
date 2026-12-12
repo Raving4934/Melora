@@ -486,7 +486,7 @@ class DesktopLyricService : Service() {
     private fun updatePlaybackSnapshot(state: PlayerUiState, lyric: PlayerLyric?) {
         if (latestState.playing != state.playing) updatePlayPauseIcon(state.playing)
         latestState = state
-        lyricLines = lyric?.takeIf { it.uid == state.current?.uid }?.lines.orEmpty()
+        lyricLines = lyric?.takeIf { it.uid == state.current?.audioUid }?.lines.orEmpty()
     }
 
     private fun scheduleUpdates() {
@@ -528,7 +528,7 @@ class DesktopLyricService : Service() {
         if (force || renderedLines !== lyricLines || renderedIndex != index || renderedTrack != latestState.current) {
             view.submit(lyricLines, index,
                 latestState.current?.let { "${it.title} - ${it.artist}" } ?: "乐屿桌面歌词已开启",
-                animate = !force && renderedTrack?.uid == latestState.current?.uid)
+                animate = !force && renderedTrack?.audioUid == latestState.current?.audioUid)
             renderedLines = lyricLines; renderedIndex = index; renderedTrack = latestState.current
             repositionOverlay()
         }

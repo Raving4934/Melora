@@ -197,9 +197,8 @@ internal class LxSourceImporter(
         originUrl: String?,
     ): List<LxScript> {
         val entries = parseLxSourceDocument(text, fallbackName, maxDocumentBytes, originUrl)
-        // 整包轻量校验通过才开始写盘，避免无效条目导致半导入状态。
-        currentCoroutineContext().ensureActive()
-        return entries.map { store.import(it.fileName, it.code, it.originUrl) }
+        val coroutine = currentCoroutineContext()
+        return store.importAll(entries) { coroutine.ensureActive() }
     }
 }
 

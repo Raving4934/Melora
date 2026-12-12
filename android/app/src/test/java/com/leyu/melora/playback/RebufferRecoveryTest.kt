@@ -11,10 +11,10 @@ class RebufferRecoveryTest {
         val errors = PlaybackErrorRecovery()
         assertTrue(errors.allowOutputRestart())
         assertFalse(errors.allowOutputRestart())
-        assertTrue(errors.allowRetry("A", 0, true))
-        assertFalse(errors.allowRetry("A", 100, true))
-        assertTrue(errors.allowRetry("B", 200, true))
-        assertFalse(errors.allowRetry("C", 300, true))
+        assertTrue(errors.allowNetworkRetry("A", 0, true))
+        assertFalse(errors.allowNetworkRetry("A", 100, true))
+        assertTrue(errors.allowNetworkRetry("B", 200, true))
+        assertFalse(errors.allowNetworkRetry("C", 300, true))
         errors.reset()
         assertTrue(errors.allowOutputRestart())
     }
@@ -132,22 +132,38 @@ class RebufferRecoveryTest {
 
     @Test fun hardFailureRetriesDifferentResourcesAndNeverLoopsOneUrl() {
         val errors = PlaybackErrorRecovery()
-        assertTrue(errors.allowRetry("A", 0, true))
-        assertFalse(errors.allowRetry("A", 100, true))
-        assertTrue(errors.allowRetry("B", 200, true))
-        assertFalse(errors.allowRetry("C", 300, true))
+        assertTrue(errors.allowNetworkRetry("A", 0, true))
+        assertFalse(errors.allowNetworkRetry("A", 100, true))
+        assertTrue(errors.allowNetworkRetry("B", 200, true))
+        assertFalse(errors.allowNetworkRetry("C", 300, true))
     }
 
     @Test fun hardFailureWindowAndDisabledSwitchStayBounded() {
         val errors = PlaybackErrorRecovery()
-        assertTrue(errors.allowRetry("A", 0, true))
-        assertFalse(errors.allowRetry("B", 30_001, true))
+        assertTrue(errors.allowNetworkRetry("A", 0, true))
+        assertFalse(errors.allowNetworkRetry("B", 30_001, true))
         errors.reset()
-        assertTrue(errors.allowRetry("A", 40_000, false))
-        assertFalse(errors.allowRetry("B", 40_001, false))
+        assertTrue(errors.allowNetworkRetry("A", 40_000, false))
+        assertFalse(errors.allowNetworkRetry("B", 40_001, false))
         errors.reset()
-        assertTrue(errors.allowRetry("B", 40_002, true))
+        assertTrue(errors.allowNetworkRetry("B", 40_002, true))
     }
+
+    @Test fun localBackupsCannotExhaustNetworkRetriesButShareTheTimeLimit() {
+        val errors = PlaybackErrorRecovery()
+        assertTrue(errors.allowLocalRetry("file:///higher-quality.flac", 0))
+        assertFalse(errors.allowLocalRetry("file:///higher-quality.flac", 100))
+        assertTrue(errors.allowLocalRetry("content://download/1", 200))
+        assertFalse(errors.allowLocalRetry("content://download/2", 300))
+        assertTrue(errors.allowNetworkRetry("first-source", 400, true))
+        assertTrue(errors.allowNetworkRetry("second-source", 500, true))
+        assertFalse(errors.allowNetworkRetry("third-source", 600, true))
+
+        errors.reset()
+        assertTrue(errors.allowLocalRetry("content://download/1", 1000))
+        assertFalse(errors.allowNetworkRetry("first-source", 31_001, true))
+    }
+
     @Test fun slowResourcesStayExcludedForThisTrackOnly() {
         played(); tick(1000); tick(9000)
         policy.attemptStarted("resource-A")

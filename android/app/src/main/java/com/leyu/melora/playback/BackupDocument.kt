@@ -12,6 +12,7 @@ import org.json.JSONObject
 import org.json.JSONTokener
 
 internal const val MAX_BACKUP_BYTES = 16 * 1024 * 1024
+internal const val MATERIALIZED_LIBRARY_STRUCTURE_TOKENS = 2_000_000
 internal const val MAX_SCRIPT_BYTES = 4 * 1024 * 1024
 internal const val MAX_LIBRARY_TIMESTAMP = 253402300799999L
 private const val MAX_ITEMS = 50_000
@@ -48,28 +49,24 @@ internal fun InputStream.readBackupText(limit: Int = MAX_BACKUP_BYTES, checkCanc
     Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
         .decode(readBackupBytes(limit, checkCancelled).asByteBuffer()).toString()
 
-internal fun backupObject(text: String): JSONObject =
-    requireNotNull(backupJson(text) as? JSONObject) { "备份必须为完整JSON对象" }
+internal fun backupObject(text: String, budget: BackupJsonStructureBudget = BackupJsonStructureBudget()): JSONObject =
+    requireNotNull(backupJson(text, budget) as? JSONObject) { "备份必须为完整JSON对象" }
 
-internal fun backupArray(text: String): JSONArray =
-    requireNotNull(backupJson(text) as? JSONArray) { "备份必须为完整JSON数组" }
+internal fun backupArray(text: String, budget: BackupJsonStructureBudget = BackupJsonStructureBudget()): JSONArray =
+    requireNotNull(backupJson(text, budget) as? JSONArray) { "备份必须为完整JSON数组" }
 
-private fun backupJson(text: String): Any {
+private fun backupJson(text: String, budget: BackupJsonStructureBudget = BackupJsonStructureBudget()): Any {
     require(text.length <= MAX_BACKUP_BYTES && text.toByteArray(Charsets.UTF_8).size <= MAX_BACKUP_BYTES) { "备份超过16 MiB限制" }
     // JSONObject自身没有深度上限；在构造树之前拒绝异常嵌套，兼容历史JSONTokener的单双引号。
     var quote = '\u0000'
     var escape = false
     var depth = 0
-    var structureTokens = 0
     text.forEach { char ->
         if (quote != '\u0000') {
             if (escape) escape = false else if (char == '\\') escape = true else if (char == quote) quote = '\u0000'
         } else {
             // 大量极小对象也能把16MiB文本膨胀成巨量对象；限制建树前的结构密度。
-            if (char == '{' || char == '[' || char == ':' || char == ',') {
-                structureTokens++
-                require(structureTokens <= MAX_STRUCTURE_TOKENS) { "备份JSON结构条目过多" }
-            }
+            if (char == '{' || char == '[' || char == ':' || char == ',') budget.countTokens(1)
             when (char) {
                 '"', '\'' -> quote = char
                 '{', '[' -> { depth++; require(depth <= 64) { "备份嵌套过深" } }
@@ -162,8 +159,15 @@ private fun backupProgressObject(value: Any): JSONObject {
     return value
 }
 
-internal fun validateBackupLibrary(root: JSONObject) {
-    var remaining = MAX_ITEMS
+internal fun validateBackupLibrary(root: JSONObject) = validateLibraryCollections(root, backup = true)
+
+/** 本地资料库能超过导出条目上限，历史歌单的来源解析失败时仍能读取曲目。 */
+internal fun JSONObject.hasReadableLibraryCollections(): Boolean = runCatching {
+    validateLibraryCollections(this, backup = false)
+}.isSuccess
+
+private fun validateLibraryCollections(root: JSONObject, backup: Boolean) {
+    var remaining = if (backup) MAX_ITEMS else Int.MAX_VALUE
     fun array(owner: JSONObject, name: String, visit: (Any) -> Unit) {
         if (!owner.has(name)) return
         val list = owner.get(name)
@@ -203,23 +207,33 @@ internal fun validateBackupLibrary(root: JSONObject) {
         val item = node(value); required(item, "id"); required(item, "name")
         require(item.has("songs")) { "自建歌单缺少歌曲列表" }
         songs(item, "songs")
-        playlistSyncMetadata(item)
-        array(item, "lastSyncedUids") {}
-        array(item, "excludedImportedUids") {}
-        array(item, "locallyAddedUids") {}
+        if (backup) {
+            playlistSyncMetadata(item)
+            array(item, "lastSyncedUids") {}
+            array(item, "excludedImportedUids") {}
+            array(item, "locallyAddedUids") {}
+        }
     }
 }
 
 internal fun restoredDownloadPath(savedPath: String, writableTreeUris: Set<String>): String =
     if (savedPath.startsWith("content://") && savedPath !in writableTreeUris) MeloraSettings.DEFAULT_DOWNLOAD_PATH else savedPath
 
-internal class BackupJsonStructureBudget {
-    private var remaining = MAX_STRUCTURE_TOKENS.toLong()
+internal sealed class BackupJsonLimit(message: String) : IllegalArgumentException(message)
+internal class BackupJsonStructureLimit : BackupJsonLimit("备份JSON结构条目过多")
+private class BackupJsonSizeLimit(message: String) : BackupJsonLimit(message)
+
+internal class BackupJsonStructureBudget(maxTokens: Int = MAX_STRUCTURE_TOKENS) {
+    private var remaining = maxTokens.toLong()
 
     fun countContainer(depth: Int, size: Int, objectKeys: Int = 0) {
         require(depth < 64) { "备份嵌套过深" }
-        remaining -= 1L + (size - 1).coerceAtLeast(0) + objectKeys
-        require(remaining >= 0) { "备份JSON结构条目过多" }
+        countTokens(1L + (size - 1).coerceAtLeast(0) + objectKeys)
+    }
+
+    fun countTokens(count: Long) {
+        remaining -= count
+        if (remaining < 0) throw BackupJsonStructureLimit()
     }
 }
 
@@ -234,16 +248,17 @@ internal fun boundedBackupJsonBytes(
     checkCancelled: () -> Unit = {},
 ): ByteString {
     val bytes = Buffer()
+    val sizeError = "备份超过大小限制（${limit / 1024 / 1024} MiB）"
     val output = object : OutputStream() {
         override fun write(buffer: ByteArray, offset: Int, length: Int) {
             checkCancelled()
-            require(length <= limit - bytes.size) { "备份超过大小限制（${limit / 1024 / 1024} MiB）" }
+            if (length > limit - bytes.size) throw BackupJsonSizeLimit(sizeError)
             bytes.write(buffer, offset, length)
         }
 
         override fun write(value: Int) {
             checkCancelled()
-            require(bytes.size < limit) { "备份超过大小限制" }
+            if (bytes.size >= limit) throw BackupJsonSizeLimit(sizeError)
             bytes.writeByte(value)
         }
     }
@@ -270,7 +285,7 @@ internal fun boundedBackupJsonBytes(
                 writer.write("]")
             }
             is String -> {
-                require(node.length <= limit) { "备份文字过长" }
+                if (node.length > limit) throw BackupJsonSizeLimit("备份文字过长")
                 writer.write(JSONObject.quote(node))
             }
             null, JSONObject.NULL -> writer.write("null")

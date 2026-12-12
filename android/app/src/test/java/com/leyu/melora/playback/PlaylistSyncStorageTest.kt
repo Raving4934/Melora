@@ -78,6 +78,38 @@ class PlaylistSyncStorageTest {
         assertEquals(first.excludedImportedUids, UserLibrary.playlists.value.first().excludedImportedUids)
     }
 
+    @Test fun sourceRefreshNeverReplacesALocalChapterWithASameNumberSong() = isolated {
+        val source = PlaylistImportLink.parse("https://www.kuwo.cn/playlist/123")
+        fun music(id: String) = OnlineSong(song(id).raw.put("source", "kw"))
+        val chapter = OnlineSong(music("7").raw.put("isBookChapter", true).put("albumId", "8").put("name", "第七章"))
+        val incoming = PlaylistImportResult("酷我音乐", "榜单", null, listOf(music("7"), music("9")), 2, 0, true, source)
+        val original = UserLibrary.createPlaylist("混合歌单", listOf(chapter))
+        for (complete in listOf(true, false)) {
+            val result = incoming.copy(membershipComplete = complete)
+            val preview = previewPlaylistSync(original, result)
+            assertEquals(listOf(chapter.audioUid, "kw_9"), preview.updated.songs.map { it.audioUid })
+            assertEquals(setOf(chapter.uid), preview.updated.locallyAddedUids)
+            assertTrue(preview.isPartial)
+            assertFalse(preview.warning.isNullOrBlank())
+        }
+
+        val normal = incoming.copy(songs = listOf(music("9")), memberUids = listOf("kw_9"), reportedTotal = 1)
+        val unidentified = previewPlaylistSync(original, incoming.copy(songs = normal.songs))
+        assertEquals(setOf(chapter.uid), unidentified.updated.locallyAddedUids)
+        assertTrue(previewPlaylistSync(unidentified.updated, normal).removed.isEmpty())
+        kotlinx.coroutines.runBlocking {
+            val created = UserLibrary.createImportedPlaylist("来自网络", normal)
+            UserLibrary.addToPlaylist(created.id, listOf(chapter))
+            fun current() = UserLibrary.playlists.value.single { it.id == created.id }
+            UserLibrary.commitPlaylistSync(previewPlaylistSync(current(), incoming))
+            UserLibrary.replaceFromBackup(decodeBackup(archivePlaylists()).library!!)
+            assertEquals("第七章", current().songs.single { it.uid == chapter.uid }.name)
+            assertFalse(previewPlaylistSync(current(), incoming).hasChanges)
+            val removed = UserLibrary.commitPlaylistSync(previewPlaylistSync(current(), normal))
+            assertEquals(listOf("kw_9", chapter.audioUid), removed.songs.map { it.audioUid })
+        }
+    }
+
     @Test fun manualRemovalSurvivesSourceChangesAndBackupUntilExplicitlyAddedBack() = isolated {
         val playlist = UserLibrary.createImportedPlaylist("自定名称", remote("a", "b"))
         UserLibrary.removeFromPlaylist(playlist.id, "wy_a")

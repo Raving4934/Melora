@@ -72,6 +72,30 @@ class AudioCacheIndexInstrumentedTest {
         assertNull(index.find(target, "128k", online = true))
     }
 
+    @Test fun sameNumberAndUrlKeepMusicAndChapterBytesSeparateAfterReopen() {
+        val music = song("kw")
+        val chapter = OnlineSong(JSONObject(music.raw.toString()).put("isBookChapter", true))
+        val first = checkNotNull(cache)
+        val index = AudioCacheIndex(first)
+        val recordings = listOf(music to ByteArray(4096) { 1 }, chapter to ByteArray(8192) { 2 })
+        for ((track, bytes) in recordings) {
+            val resource = index.register(track.uid, "320k", resolved(track))
+            write(first, resource, bytes)
+            index.recordObservedQuality("fixture:file", "320k")
+        }
+        first.release()
+        cache = null
+        SourceResolver.clearCache()
+        val reopened = SimpleCache(directory, NoOpCacheEvictor(), database).also { cache = it }
+        val restored = AudioCacheIndex(reopened)
+        for ((track, bytes) in recordings) {
+            val hit = checkNotNull(restored.find(track, "320k", online = false))
+            val spec = AudioCacheStore.applyToDataSpec(hit, DataSpec.Builder().setUri("melora://song/${track.uid}").build())
+            val source = CacheDataSource.Factory().setCache(reopened).createDataSource()
+            assertArrayEquals(bytes, DataSourceInputStream(source, spec).use { it.readBytes() })
+        }
+    }
+
     @Test fun measuredHiResAndMasterRemainDistinctAcrossCacheReopen() {
         val track = song("wy")
         val first = checkNotNull(cache)

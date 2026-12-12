@@ -132,7 +132,7 @@ internal fun ContinuousPlayerSheet(
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
     val playerLyric by PlaybackController.lyric.collectAsStateWithLifecycle()
-    val lyricLines = playerLyricLines(track.uid, playerLyric)
+    val lyricLines = playerLyricLines(track.audioUid, playerLyric)
     val displayLyricLines = remember(track, lyricLines) { fullPlayerLyricsOrFallback(track, lyricLines) }
     val timeline = remember(displayLyricLines) { LyricTimeline(displayLyricLines) }
     val lyricPosition = rememberLyricPosition(
@@ -333,15 +333,11 @@ internal fun ContinuousPlayerSheet(
 
         val maxSwipePx = with(density) { 88.dp.toPx() }
         val swipeThresholdPx = with(density) { 56.dp.toPx() }
-        // 播放状态优先于歌词：缓冲/解析/换源时给出明确状态，真正播放后才展示歌词
+        // 临时操作提示与播放无关，只有播放器自身的状态可以替换歌词。
         val playbackStatus = when {
-            state.message?.contains("重新解析") == true || state.message?.contains("换源") == true ->
-                "源不可用，正在自动换源…"
-            state.message?.contains("失败") == true || state.message?.contains("不可用") == true ->
-                "源不可用"
             state.resolving -> "正在解析音源…"
             state.buffering -> "缓冲中…"
-            else -> null
+            else -> state.playbackFailure
         }
 
         val viewConfiguration = LocalViewConfiguration.current
@@ -523,16 +519,20 @@ internal fun ContinuousPlayerSheet(
                         val lyricFrame = lyricFrameState.value
                         val currentLine = lyricLines.getOrNull(lyricFrame.focusIndex)
                         if (playbackStatus == null && currentLine != null) {
-                            TimedLyricText(
-                                line = currentLine,
-                                position = lyricPosition,
-                                active = lyricFrame.focusIndex in lyricFrame.activeIndices,
-                                color = miniColors.onSurfaceVariant,
-                                style = LocalTextStyle.current.copy(fontSize = 12.sp),
-                                modifier = subtitleModifier,
-                                maxLines = 1,
-                                inactiveAlpha = 1f,
-                            )
+                            // 等宽歌词切句时也要从句首开始滚动。
+                            key(track.audioUid, lyricFrame.focusIndex, currentLine.text) {
+                                TimedLyricText(
+                                    line = currentLine,
+                                    position = lyricPosition,
+                                    active = lyricFrame.focusIndex in lyricFrame.activeIndices,
+                                    color = miniColors.onSurfaceVariant,
+                                    style = LocalTextStyle.current.copy(fontSize = 12.sp),
+                                    modifier = subtitleModifier,
+                                    maxLines = 1,
+                                    inactiveAlpha = 1f,
+                                    marquee = showMini && state.playing && playerMotionEnabled,
+                                )
+                            }
                         } else {
                             Text(
                                 text = playbackStatus ?: if (lyricLines.isEmpty()) "暂无歌词" else "♪",

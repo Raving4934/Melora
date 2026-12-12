@@ -23,6 +23,8 @@ public class QuickJsLifecycleInstrumentedTest {
         try (QuickJS runtime = QuickJS.createRuntime(); JSContext context = runtime.createContext()) {
             assertEquals("前" + (char) 0 + "🎵后",
                     context.executeStringScript("'前' + String.fromCharCode(0) + '🎵后'", "text.js"));
+            assertEquals(42, context.executeIntegerScript("const 𐐀 = 42; 𐐀", "unicode-identifier.js"));
+            assertEquals("a" + (char) 0 + "b", context.executeStringScript("'a" + (char) 0 + "b'", "nul.js"));
             String name = "曲" + (char) 0 + "🎵";
             JSObject object = new JSObject(context);
             try {

@@ -39,7 +39,7 @@ internal fun previewPlaylistSync(before: UserLibrary.UserPlaylist, remote: Playl
     require(PlaylistImportLink.parse(source.value) == source) { "歌单来源无效。" }
     require(before.importSource == null || before.importSource == source) { "读取来源与已绑定歌单不符，不能更新。" }
     val memberUids = remote.memberUids.filter(String::isNotBlank).toCollection(linkedSetOf())
-    val details = remote.songs.associateBy { it.uid }
+    val details = remote.songs.associateByTo(linkedMapOf()) { it.uid }
     val identitiesAgree = memberUids.size == remote.memberUids.distinct().size &&
         memberUids.all { it.startsWith("${source.source}_") && it.length > source.source.length + 1 } &&
         details.keys.all { it in memberUids }
@@ -50,6 +50,17 @@ internal fun previewPlaylistSync(before: UserLibrary.UserPlaylist, remote: Playl
     val baseline = before.lastSyncedUids.orEmpty()
     val localSongs = before.songs.filter {
         it.uid !in before.excludedImportedUids && (it.uid !in baseline || it.uid in before.locallyAddedUids)
+    }
+    // 来源成员只有平台编号。同号的章节和歌曲不能互相刷新，也不能因以后来源移除而丢失。
+    val conflicts = mutableSetOf<String>()
+    for (song in before.songs) {
+        val uid = song.uid
+        if (uid in before.excludedImportedUids || uid !in remoteUids) continue
+        val incoming = details[uid]
+        if (incoming != null && incoming.isBookChapter != song.isBookChapter) {
+            conflicts += uid
+            details[uid] = song
+        }
     }
     val songs = (if (sourceOrderApplied) {
         val oldDetails = before.songs.associateBy { it.uid }
@@ -64,9 +75,16 @@ internal fun previewPlaylistSync(before: UserLibrary.UserPlaylist, remote: Playl
     }).distinctBy { it.uid }
     val localAdditions = localSongs.mapTo(linkedSetOf()) { it.uid }
     // 首次绑定时将重合曲目交给原歌单管理，已有绑定则记住用户添加的曲目。
-    if (before.lastSyncedUids == null) localAdditions.removeAll(remoteUids)
+    if (before.lastSyncedUids == null) {
+        for (song in localSongs) {
+            // 只有编号却没有详情时，不能将手工加入的章节交给音乐歌单管理。
+            if (song.uid in remoteUids && (!song.isBookChapter || song.uid in details)) localAdditions.remove(song.uid)
+        }
+    }
+    localAdditions.addAll(conflicts)
     val unavailable = maxOf(remote.unavailableCount, memberUids.count { it !in details })
     val warnings = remote.readWarnings + listOfNotNull(
+        "有 ${conflicts.size} 项歌曲与听书章节编号相同，已保留本地内容。".takeIf { conflicts.isNotEmpty() },
         "歌曲详情与原歌单成员身份不一致，本次不移除现有歌曲。".takeUnless { identitiesAgree },
     )
     return PlaylistSyncPreview(before, before.copy(songs = songs, importSource = source,

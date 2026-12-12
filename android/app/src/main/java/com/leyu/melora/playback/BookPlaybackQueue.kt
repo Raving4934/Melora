@@ -168,6 +168,10 @@ internal class BookPlaybackQueue(
         advance = advance?.takeIf { it.onUnavailable == null }
     }
 
+    fun cancelAdvance() {
+        advance = null
+    }
+
     fun check() {
         if (album == null) return
         if (player.mediaItemCount == 0) return stop()
@@ -200,7 +204,7 @@ internal class BookPlaybackQueue(
                     return@launch
                 }
                 val existing = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }.toSet()
-                val additions = following.distinctBy(OnlineSong::uid).filterNot { it.uid in existing }
+                val additions = following.distinctBy(OnlineSong::audioUid).filterNot { it.audioUid in existing }
                 check(additions.isNotEmpty()) { "章节目录重复，请重新打开目录后重试" }
                 tail = following.last()
                 val tracks = additions.map(UiTrack::fromOnline)

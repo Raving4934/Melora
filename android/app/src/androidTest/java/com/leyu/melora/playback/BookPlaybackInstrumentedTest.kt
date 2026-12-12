@@ -34,6 +34,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -72,25 +73,25 @@ class BookPlaybackInstrumentedTest {
                 try {
                     withIsolatedUserLibrary {
                         withSavedChapter(chapters.first(), uri) {
-                            withInjectedPlaybackController(testContext, controller, queue, detailUid = initial.uid) {
+                            withInjectedPlaybackController(testContext, controller, queue, detailUid = initial.audioUid) {
                                 main {
                                     PlaybackController.playFromCollection(
-                                        testContext, initial, 0, playlistId, sourceUids = mixed.map(UiTrack::uid),
+                                        testContext, initial, 0, playlistId, sourceUids = mixed.map(UiTrack::audioUid),
                                     ) { error("点播章节应由书本目录提供曲目") }
                                 }
                                 await {
-                                    queue.album == BookAlbumRef("kw", bookId) && player.currentMediaItem?.mediaId == initial.uid &&
-                                        player.mediaItemCount == 2 && player.getMediaItemAt(1).mediaId == chapters[1].uid &&
+                                    queue.album == BookAlbumRef("kw", bookId) && player.currentMediaItem?.mediaId == initial.audioUid &&
+                                        player.mediaItemCount == 2 && player.getMediaItemAt(1).mediaId == chapters[1].audioUid &&
                                         player.isPlaying
                                 }
                                 main { PlaybackController.playQueue(testContext, mixed, 0, playlistId) }
                                 await {
-                                    queue.album == null && player.currentMediaItem?.mediaId == initial.uid &&
-                                        player.mediaItemCount == 2 && player.getMediaItemAt(1).mediaId == music.uid &&
+                                    queue.album == null && player.currentMediaItem?.mediaId == initial.audioUid &&
+                                        player.mediaItemCount == 2 && player.getMediaItemAt(1).mediaId == music.audioUid &&
                                         player.playbackState == Player.STATE_READY
                                 }
                                 main { controller.seekTo(59_500L) }
-                                await { player.currentMediaItem?.mediaId == music.uid && player.isPlaying }
+                                await { player.currentMediaItem?.mediaId == music.audioUid && player.isPlaying }
                             }
                         }
                     }
@@ -118,7 +119,7 @@ class BookPlaybackInstrumentedTest {
             controller.seekTo(59_500)
             controller.play()
         }
-        await { player.currentMediaItem?.mediaId == track(101).uid && player.isPlaying }
+        await { player.currentMediaItem?.mediaId == track(101).audioUid && player.isPlaying }
     }
 
     @Test fun pausedEndedChapterDoesNotRestartWhenDirectoryArrives() {
@@ -137,14 +138,14 @@ class BookPlaybackInstrumentedTest {
             await { controller.mediaItemCount == 101 }
             main {
                 assertFalse(player.playWhenReady)
-                assertEquals(track(100).uid, player.currentMediaItem?.mediaId)
+                assertEquals(track(100).audioUid, player.currentMediaItem?.mediaId)
             }
             val resumeContext = isolatedContext()
             try {
                 withIsolatedUserLibrary {
                     withInjectedPlaybackController(resumeContext, controller, queue) {
                         main { PlaybackController.resumeBook(resumeContext, OnlineSong.from(track(100).raw)!!) }
-                        await { player.currentMediaItem?.mediaId == track(101).uid && player.isPlaying }
+                        await { player.currentMediaItem?.mediaId == track(101).audioUid && player.isPlaying }
                     }
                 }
             } finally {
@@ -165,13 +166,42 @@ class BookPlaybackInstrumentedTest {
             }
             response.complete(page(2))
             try {
-                await { player.currentMediaItem?.mediaId == track(101).uid && player.isPlaying }
+                await { player.currentMediaItem?.mediaId == track(101).audioUid && player.isPlaying }
             } catch (failure: AssertionError) {
                 throw AssertionError(main {
                     "engine=${player.currentMediaItem?.mediaId}/${player.playbackState}/${player.playWhenReady}, " +
                         "controller=${controller.currentMediaItem?.mediaId}/${controller.playbackState}/${controller.playWhenReady}, " +
                         "count=${controller.mediaItemCount}, book=${queue.album}"
                 }, failure)
+            }
+        }
+    }
+
+    @Test fun rewindSupersedesPendingNextWithoutDiscardingTheDirectoryPage() {
+        val requested = CompletableDeferred<Unit>()
+        val response = CompletableDeferred<KwBookApi.BookChapters>()
+        val testContext = isolatedContext()
+        withBook(load = { _, _ -> requested.complete(Unit); response.await() }) { player, controller, queue, item ->
+            withInjectedPlaybackController(testContext, controller, queue) {
+                main {
+                    controller.setMediaItem(item(track(100)), 8_000L)
+                    controller.prepare()
+                    controller.play()
+                    queue.start(fixture)
+                }
+                await { requested.isCompleted && player.isPlaying && controller.currentPosition >= 8_000L }
+                main {
+                    PlaybackController.next()
+                    PlaybackController.previous()
+                }
+                await { player.isPlaying && player.currentPosition < 3_000L }
+                response.complete(page(2))
+                await { controller.mediaItemCount == 101 }
+                main {
+                    assertEquals(track(100).audioUid, player.currentMediaItem?.mediaId)
+                    assertEquals(track(100).audioUid, controller.currentMediaItem?.mediaId)
+                    assertEquals(track(101).audioUid, controller.getMediaItemAt(1).mediaId)
+                }
             }
         }
     }
@@ -189,8 +219,8 @@ class BookPlaybackInstrumentedTest {
             await { player.playbackState == Player.STATE_READY && player.currentPosition in 31_500L..32_500L }
             await { controller.mediaItemCount == 101 }
             main {
-                assertEquals(track(100).uid, player.currentMediaItem?.mediaId)
-                assertEquals(track(101).uid, controller.getMediaItemAt(1).mediaId)
+                assertEquals(track(100).audioUid, player.currentMediaItem?.mediaId)
+                assertEquals(track(101).audioUid, controller.getMediaItemAt(1).mediaId)
             }
         } finally {
             main { progress.close() }
@@ -213,7 +243,7 @@ class BookPlaybackInstrumentedTest {
             val items = chapters.map(item)
             withIsolatedUserLibrary {
                 withSavedChapter(earlier, items.first().localConfiguration!!.uri) {
-                    withInjectedPlaybackController(testContext, controller, queue, detailUid = earlier.uid) {
+                    withInjectedPlaybackController(testContext, controller, queue, detailUid = earlier.audioUid) {
                         BookListeningProgress.persist(progressPrefs, earlier, 32_000L, 60_000L, completed = false)
                         BookListeningProgress.persist(progressPrefs, later, 17_000L, 60_000L, completed = false)
                         val progress = main { PlaybackProgress(player, progressPrefs) }
@@ -224,23 +254,23 @@ class BookPlaybackInstrumentedTest {
                                 controller.prepare()
                             }
                             await {
-                                player.currentMediaItem?.mediaId == later.uid &&
+                                player.currentMediaItem?.mediaId == later.audioUid &&
                                     player.playbackState == Player.STATE_READY && player.currentPosition in 16_500L..17_500L
                             }
                             assertEquals(later.uid, BookListeningProgress.read(testContext, earlier).song.uid)
 
                             main { PlaybackController.playTrack(testContext, UiTrack.fromOnline(earlier)) }
                             await {
-                                player.currentMediaItem?.mediaId == earlier.uid &&
+                                player.currentMediaItem?.mediaId == earlier.audioUid &&
                                     player.isPlaying && player.currentPosition in 31_500L..33_500L
                             }
                             main {
                                 assertEquals(fixture, queue.album)
-                                assertEquals(chapters.map { it.uid },
+                                assertEquals(chapters.map { it.audioUid },
                                     (0 until controller.mediaItemCount).map { controller.getMediaItemAt(it).mediaId })
                                 controller.seekTo(59_500L)
                             }
-                            await { player.currentMediaItem?.mediaId == later.uid && player.isPlaying }
+                            await { player.currentMediaItem?.mediaId == later.audioUid && player.isPlaying }
                         } finally {
                             main { progress.close() }
                         }
@@ -261,8 +291,8 @@ class BookPlaybackInstrumentedTest {
         }
         await { controller.mediaItemCount == 245 }
         main {
-            assertEquals(track(755).uid, controller.currentMediaItem?.mediaId)
-            assertEquals(track(756).uid, controller.getMediaItemAt(200).mediaId)
+            assertEquals(track(755).audioUid, controller.currentMediaItem?.mediaId)
+            assertEquals(track(756).audioUid, controller.getMediaItemAt(200).mediaId)
         }
     }
 
@@ -292,7 +322,7 @@ class BookPlaybackInstrumentedTest {
                         }
                         await {
                             player.playbackState == Player.STATE_READY &&
-                                player.currentMediaItem?.mediaId == currentSong.uid
+                                player.currentMediaItem?.mediaId == currentSong.audioUid
                         }
                         assertEquals("整书队列应复用本地测试队列而不请求目录", fixture, queue.album)
                         main {
@@ -307,7 +337,7 @@ class BookPlaybackInstrumentedTest {
                             PlaybackController.resumeBook(testContext, currentSong)
                             controller.pause()
                         }
-                        assertEquals(currentSong.uid, main { player.currentMediaItem?.mediaId })
+                        assertEquals(currentSong.audioUid, main { player.currentMediaItem?.mediaId })
                         assertTrue("续听当前章不得归零或套用另一章断点", main { player.currentPosition in 22_500L..26_000L })
                         assertEquals(54_000L, progressPrefs.getLong(staleBookSong.uid, 0L))
 
@@ -317,7 +347,7 @@ class BookPlaybackInstrumentedTest {
                             PlaybackController.restartBookChapter(testContext, currentSong)
                             controller.pause()
                         }
-                        await { player.currentMediaItem?.mediaId == currentSong.uid && player.currentPosition == 0L }
+                        await { player.currentMediaItem?.mediaId == currentSong.audioUid && player.currentPosition == 0L }
                         assertFalse(progressPrefs.contains(currentSong.uid))
                         assertFalse(progressPrefs.getBoolean("completed:${currentSong.uid}", false))
                         assertEquals(54_000L, progressPrefs.getLong(staleBookSong.uid, 0L))
@@ -332,6 +362,58 @@ class BookPlaybackInstrumentedTest {
             queuePrefs.edit().clear().commit()
         }
     }
+
+    @Test fun resumeAfterColdRestoreSkipsCompletedChapter() = coldCompletedChapter { context, song ->
+        PlaybackController.resumeBook(context, song)
+    }
+
+    @Test fun toggleAfterColdRestoreSkipsCompletedChapter() = coldCompletedChapter { _, _ ->
+        PlaybackController.toggle()
+    }
+
+    @Test fun startupAutoPlaySkipsCompletedChapter() = coldCompletedChapter()
+
+    private fun coldCompletedChapter(resume: ((Context, OnlineSong) -> Unit)? = null) =
+        withBook(resolveQueueItems = true) { player, controller, queue, item ->
+            val testContext = isolatedContext()
+            val chapters = (1..8).map(::track)
+            val first = OnlineSong(chapters.first().raw!!)
+            val progress = testContext.getSharedPreferences(BookListeningProgress.PREFS, 0)
+            val prefs = testContext.getSharedPreferences("melora-queue", 0)
+            val remember = MeloraSettings.rememberProgress.value
+            try {
+                MeloraSettings.rememberProgress.value = true
+                val entries = JSONArray()
+                chapters.forEach {
+                    val _ = item(it) // 由 withBook 在退出时恢复原注册项。
+                    entries.put(JSONObject().put("uid", it.uid).put("title", it.title)
+                        .put("source", it.source).put("raw", it.raw))
+                }
+                prefs.edit().putString("queue", entries.toString()).putInt("index", 0)
+                    .putString("bookId", fixture.id).putString("queueId", fixture.queueId).commit()
+                BookListeningProgress.persist(progress, first, 60_000L, 60_000L, completed = true)
+                withInjectedPlaybackController(testContext, controller, queue, detailUid = chapters[1].audioUid) {
+                    main {
+                        val restored = PlaybackController.javaClass.getDeclaredMethod("restoreQueue", Player::class.java,
+                            Boolean::class.javaPrimitiveType!!).apply { isAccessible = true }
+                            .invoke(PlaybackController, controller, resume == null)
+                        assertEquals(QueueRestoreResult.Restored, restored)
+                    }
+                    if (resume != null) {
+                        await { player.currentMediaItem?.mediaId == first.audioUid }
+                        assertFalse(main { controller.playWhenReady })
+                        main { resume(testContext, first) }
+                    }
+                    await { player.isPlaying }
+                    assertEquals(chapters[1].audioUid, main { player.currentMediaItem?.mediaId })
+                    assertTrue(BookListeningProgress.readChapter(testContext, first).completed)
+                }
+            } finally {
+                MeloraSettings.rememberProgress.value = remember
+                prefs.edit().clear().commit()
+                progress.edit().clear().commit()
+            }
+        }
 
     @Test fun legacyChapterWithoutSupportedAlbumKeepsResumeAndColdRestartIntents() = withBook(
         load = { _, _ -> error("缺失或不支持的专辑身份不能请求酷我目录") },
@@ -396,9 +478,9 @@ class BookPlaybackInstrumentedTest {
             val remote = main { MediaController.Builder(context, session.token).buildAsync() }.get(5, TimeUnit.SECONDS)
             controller = remote
             val item: (UiTrack) -> MediaItem = {
-                if (!previousTracks.containsKey(it.uid)) previousTracks[it.uid] = TrackRegistry.get(it.uid)
+                if (!previousTracks.containsKey(it.audioUid)) previousTracks[it.audioUid] = TrackRegistry.get(it.audioUid)
                 TrackRegistry.register(it)
-                MediaItem.Builder().setMediaId(it.uid).setUri(Uri.fromFile(file)).build()
+                MediaItem.Builder().setMediaId(it.audioUid).setUri(Uri.fromFile(file)).build()
             }
             val active = main {
                 BookPlaybackQueue(remote, scope, TrackRegistry::get, item, load, {}, { error(it) }).also { book ->
@@ -459,10 +541,10 @@ class BookPlaybackInstrumentedTest {
     private fun withSavedChapter(song: OnlineSong, uri: Uri, block: () -> Unit) {
         try {
             check(DownloadCenter.start(song, "已下载章节夹具"))
-            check(DownloadCenter.done(song.uid, "已下载章节夹具", savedUri = uri.toString()))
+            check(DownloadCenter.done(song.audioUid, "已下载章节夹具", savedUri = uri.toString()))
             block()
         } finally {
-            check(DownloadCenter.remove(song.uid))
+            check(DownloadCenter.remove(song.audioUid))
         }
     }
 

@@ -8,6 +8,10 @@ import android.content.SharedPreferences
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.Settings as AndroidSettings
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.releaseAudioCacheFixture
@@ -16,16 +20,21 @@ import com.leyu.melora.playback.lx.LxScriptStore
 import com.leyu.melora.playback.sdk.OnlineSong
 import java.io.File
 import java.io.IOException
+import java.lang.reflect.Proxy
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import okio.ByteString.Companion.encodeUtf8
@@ -74,9 +83,9 @@ class BackupRoundTripTest {
 
         @AfterClass @JvmStatic fun cleanupFixture() {
             runBlocking { releaseAudioCacheFixture() }
+            context.commitAction = null
+            BackupRestoreTransaction.recover(context)
             synchronized(BackupStateLock.monitor) {
-                context.commitAction = null
-                BackupRestoreTransaction.recover(context)
                 libraryFile.set(UserLibrary, previousFile)
                 settingsPrefs.set(MeloraSettings, previousPrefs)
                 settingsInitialized.setBoolean(MeloraSettings, previousInitialized)
@@ -614,6 +623,39 @@ class BackupRoundTripTest {
     }
 
     @Test
+    fun brokenBackupSelectionRetriesWithoutSendingAndCanBeReplaced() = runBlocking<Unit> {
+        val prefs = context.getSharedPreferences("melora-backup-schedule", Context.MODE_PRIVATE)
+        val staged = File(context.noBackupFilesDir, "auto-backup-snapshot.json").apply { writeText("pending") }
+        try {
+            prefs.edit().putString("automatic", "LOCAL").putString("backupIgnored", "FAVORITES")
+                .putStringSet("restoreIgnored", setOf("SETTINGS")).putString("pending", "old").commit()
+            repeat(2) { attempt ->
+                if (attempt == 1) {
+                    prefs.edit().putStringSet("backupIgnored", BackupSection.entries.map { it.name }.toSet()).commit()
+                }
+                val failure = runCatching { BackupSchedule.backupNow(context, BackupDestination.LOCAL) }.exceptionOrNull()
+                assertEquals("请重新设置「备份时跳过」", failure?.message)
+                assertEquals(setOf(BackupSection.SETTINGS), BackupSchedule.restoreIgnored(context))
+                assertTrue(BackupSchedule.runAutomatic(context, 0x4D4201))
+                assertTrue(prefs.getString("lastResult", null).orEmpty().contains("自动备份未完成"))
+                assertEquals("pending", staged.readText())
+                assertEquals("old", prefs.getString("pending", null))
+                assertFalse(prefs.contains("done.LOCAL"))
+            }
+            val skipped = setOf(BackupSection.FAVORITES)
+            val settings = BackupSchedule.setIgnoredSections(context, forRestore = false, ignored = skipped)
+            assertEquals(skipped, settings.backupIgnored)
+            assertEquals(setOf(BackupSection.SETTINGS), settings.restoreIgnored)
+            assertFalse(staged.exists())
+            assertFalse(prefs.contains("pending"))
+        } finally {
+            prefs.edit().clear().commit()
+            staged.delete()
+            BackupSchedule.load(context)
+        }
+    }
+
+    @Test
     fun changingBackupIgnorePreferencesDropsTheStagedSnapshotAndRestoresDefaultsIndependently() = runBlocking<Unit> {
         val exportIgnored = setOf(BackupSection.RECENT_PLAYS, BackupSection.SEARCH_HISTORY)
         val restoreIgnored = setOf(BackupSection.SETTINGS)
@@ -649,6 +691,9 @@ class BackupRoundTripTest {
             try {
                 BackupSchedule.chooseDirectory(context, tree)
                 BackupSchedule.setIgnoredSections(context, forRestore = false, ignored = BackupSection.entries.toSet() - included)
+                // 恢复选项损坏只能阻止恢复，不能让有效的备份选择失效。
+                prefs.edit().putString("restoreIgnored", "invalid").commit()
+                assertTrue(runCatching { BackupSchedule.restoreIgnored(context) }.isFailure)
                 assertEquals("本地已备份", BackupSchedule.backupNow(context, BackupDestination.LOCAL))
                 // 直接到期触发任务，避免系统调度与测试竞争。
                 assertTrue(prefs.edit().putString("automatic", BackupDestination.LOCAL.name).remove("success.LOCAL").commit())
@@ -760,8 +805,11 @@ class BackupRoundTripTest {
         assertFalse(File(context.filesDir, "lx-sources/blocked.js").exists())
         assertTrue(UserLibrary.playlists.value.isEmpty())
 
-        // 存储恢复后，首个成功保存必须先完成旧回滚，再以恢复后的快照构造新状态。
+        // 存储恢复后，普通保存仍不能替恢复入口清除失败标记。
         context.commitAction = null
+        assertTrue(runCatching { UserLibrary.createPlaylist("still-needs-retry") }.isFailure)
+        assertNotNull(BackupRestoreTransaction.failure.value)
+        BackupManager.recoverInterruptedRestore(context)
         val saved = UserLibrary.createPlaylist("saved-after-recovery")
         assertNull(BackupRestoreTransaction.failure.value)
         assertEquals("existing", UserLibrary.favorites.value.single().name)
@@ -787,6 +835,247 @@ class BackupRoundTripTest {
         assertFalse(MeloraSettings.showExitButton.value)
         assertEquals("existing", UserLibrary.recents.value.single().name)
         assertNotNull(LxScriptStore(context).code("after-retry.js"))
+    }
+
+    @Test
+    fun playbackCheckpointReturnsWhileRecoveryCommitWaitsAndSavesAfterward() = runBlocking<Unit> {
+        val prefs = context.getSharedPreferences(BookListeningProgress.PREFS, Context.MODE_PRIVATE)
+        assertTrue(prefs.edit().putLong(PROGRESS_FIXTURE_UID, 8_000L).commit())
+        BackupRestoreTransaction.prepare(context, setOf(BackupRestoreTransaction.Store.PROGRESS))
+        assertTrue(prefs.edit().putLong(PROGRESS_FIXTURE_UID, 11_000L).commit())
+        val player = Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { _, method, _ ->
+            when (method.name) {
+                "addListener", "removeListener" -> null
+                "getCurrentMediaItem" -> MediaItem.Builder().setMediaId(PROGRESS_FIXTURE_UID).build()
+                "getCurrentPosition" -> 20_000L
+                "getDuration" -> 600_000L
+                "getPlaybackState" -> Player.STATE_READY
+                else -> error(method.name)
+            }
+        } as Player
+        val progress = withContext(Dispatchers.Main) { PlaybackProgress(player, prefs, { null }, { true }) }
+        val committing = CountDownLatch(1)
+        val releaseCommit = CountDownLatch(1)
+        context.commitAction = { name ->
+            if (name != BookListeningProgress.PREFS) true else {
+                committing.countDown()
+                releaseCommit.await(10, TimeUnit.SECONDS)
+            }
+        }
+        val recovery = async(Dispatchers.IO) { BackupManager.recoverInterruptedRestore(context) }
+        try {
+            assertTrue(committing.await(5, TimeUnit.SECONDS))
+            val checkpoint = async(Dispatchers.Main) { progress.checkpoint() }
+            assertTrue(withTimeoutOrNull(3_000L) { checkpoint.await(); true } == true)
+            assertEquals(11_000L, prefs.getLong(PROGRESS_FIXTURE_UID, 0L))
+        } finally {
+            releaseCommit.countDown()
+        }
+        recovery.await()
+        context.commitAction = null
+        assertEquals(8_000L, prefs.getLong(PROGRESS_FIXTURE_UID, 0L))
+        withContext(Dispatchers.Main) { progress.close() }
+        assertEquals(20_000L, prefs.getLong(PROGRESS_FIXTURE_UID, 0L))
+    }
+
+    @Test
+    fun chapterFinishingDuringSettingsRestoreIsSavedAfterPlayerCloses() = runBlocking<Unit> {
+        finishChapterDuringRestore(restoreProgress = false)
+    }
+
+    @Test
+    fun chapterFinishingDuringProgressRestoreCannotReplaceTheImportedPoint() = runBlocking<Unit> {
+        finishChapterDuringRestore(restoreProgress = true)
+    }
+
+    @Test
+    fun slowSyncPreservesCompletionAndLetsTheRemoteChangeWinForTheSameBook() = runBlocking<Unit> {
+        finishChapterDuringSync(remoteBookIsPlaying = false)
+        finishChapterDuringSync(remoteBookIsPlaying = true)
+    }
+
+    @Test
+    fun slowSyncDoesNotBlockChangingAndRememberingSpeedsAcrossTracks() = runBlocking<Unit> {
+        val library = JSONObject(UserLibrary.exportSnapshot())
+        val sent = RecordSyncMerge.project(library, BookListeningProgress.syncSnapshot(context))
+        val book = OnlineSong(JSONObject().put("source", "kw").put("songmid", "slow-sync-speed-book")
+            .put("name", "测试章节").put("albumId", "slow-sync-speed-album").put("isBookChapter", true))
+        TrackRegistry.register(UiTrack.fromOnline(book))
+        MeloraSettings.updatePlaybackSpeed(isBook = false, 1f)
+        MeloraSettings.updatePlaybackSpeed(isBook = true, 1f)
+        val player = withContext(Dispatchers.Main) { ExoPlayer.Builder(context).build() }
+        val speedSettings = player.followPlaybackSpeedSettings(this)
+        val committing = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        try {
+            withContext(Dispatchers.Main) {
+                val uri = Uri.fromFile(File(context.cacheDir, "paused-speed-fixture.wav"))
+                player.setMediaItems(listOf(
+                    MediaItem.Builder().setMediaId("kw_slow_sync_speed_music").setUri(uri).build(),
+                    MediaItem.Builder().setMediaId(book.audioUid).setUri(uri).build(),
+                ))
+            }
+            val sync = async(Dispatchers.IO) {
+                WebDavSync.applyAgreement(context, sent, sent, {
+                    committing.countDown()
+                    check(release.await(10, TimeUnit.SECONDS))
+                }, {})
+            }
+            try {
+                assertTrue(committing.await(5, TimeUnit.SECONDS))
+                val change = async(Dispatchers.Main) {
+                    val fast = PlaybackParameters(1.25f, 1f)
+                    player.playbackParameters = PlaybackParameters(1.25f, 0.8f)
+                    assertEquals(fast, player.playbackParameters)
+                    player.playbackParameters = PlaybackParameters(1.5f, 1f)
+                    player.seekTo(1, 0L)
+                    assertEquals(PlaybackParameters.DEFAULT, player.playbackParameters)
+                    player.playbackParameters = PlaybackParameters(2f, 1f)
+                    player.seekTo(0, 0L)
+                    assertEquals(PlaybackParameters(1.5f, 1f), player.playbackParameters)
+                    player.playbackParameters = fast
+                }
+                assertTrue(withTimeoutOrNull(3_000L) { change.await(); true } == true)
+                assertEquals(1f, MeloraSettings.musicPlaybackSpeed.value, 0f)
+                assertEquals(1f, MeloraSettings.bookPlaybackSpeed.value, 0f)
+            } finally {
+                release.countDown()
+            }
+            assertTrue(sync.await())
+            UserLibrary.enqueueWrite { }.await()
+            val prefs = context.getSharedPreferences(MeloraSettings.PREFS, Context.MODE_PRIVATE)
+            assertEquals(1.25f, prefs.getFloat(MeloraSettings.KEY_MUSIC_PLAYBACK_SPEED, 0f), 0f)
+            assertEquals(2f, prefs.getFloat(MeloraSettings.KEY_BOOK_PLAYBACK_SPEED, 0f), 0f)
+            withContext(Dispatchers.Main) {
+                assertEquals(PlaybackParameters(1.25f, 1f), player.playbackParameters)
+            }
+        } finally {
+            release.countDown()
+            withContext(NonCancellable) {
+                speedSettings.cancel()
+                speedSettings.join()
+                UserLibrary.enqueueWrite { }.await()
+                withContext(Dispatchers.Main) { player.release() }
+                TrackRegistry.forget(listOf(book.audioUid))
+            }
+        }
+    }
+
+    private suspend fun finishChapterDuringSync(remoteBookIsPlaying: Boolean) = coroutineScope {
+        val prefs = context.getSharedPreferences(BookListeningProgress.PREFS, Context.MODE_PRIVATE)
+        fun chapter(id: String, book: String) = OnlineSong(JSONObject().put("source", "kw").put("songmid", id)
+            .put("name", id).put("albumId", book).put("interval", "01:00").put("isBookChapter", true))
+        val suffix = remoteBookIsPlaying.toString()
+        val current = chapter("playing-$suffix", "current-book-$suffix")
+        val remote = if (remoteBookIsPlaying) current else chapter("incoming-sync", "another-book")
+        val item = MediaItem.Builder().setMediaId(current.audioUid).build()
+        var state = Player.STATE_READY
+        val player = Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { _, method, _ ->
+            when (method.name) {
+                "addListener", "removeListener" -> null
+                "getCurrentMediaItem" -> item
+                "getCurrentPosition" -> 12_000L
+                "getDuration" -> 60_000L
+                "getPlaybackState" -> state
+                else -> error(method.name)
+            }
+        } as Player
+        val progress = withContext(Dispatchers.Main) {
+            PlaybackProgress(player, prefs, { UiTrack.fromOnline(current) }, { true }).also { it.checkpoint() }
+        }
+        val sent = RecordSyncMerge.project(JSONObject(UserLibrary.exportSnapshot()), BookListeningProgress.syncSnapshot(context))
+        val agreed = JSONObject(sent.toString())
+        val book = JSONObject().put("song", remote.raw).put("positionMs", 42_000L)
+            .put("durationMs", 60_000L).put("completed", false).put("updatedAt", System.currentTimeMillis())
+        agreed.getJSONArray("books").apply {
+            val index = (0 until length()).firstOrNull { getJSONObject(it).getJSONObject("song").optString("songmid") == remote.songmid }
+            if (index == null) put(book) else put(index, book)
+        }
+        val committing = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        context.commitAction = { name ->
+            if (name != BookListeningProgress.PREFS) true else {
+                committing.countDown()
+                release.await(10, TimeUnit.SECONDS)
+            }
+        }
+        val sync = async(Dispatchers.IO) { WebDavSync.applyAgreement(context, sent, agreed, {}, {}) }
+        try {
+            assertTrue(committing.await(5, TimeUnit.SECONDS))
+            val finished = async(Dispatchers.Main) {
+                progress.checkpoint()
+                state = Player.STATE_ENDED
+                progress.close()
+            }
+            assertTrue(withTimeoutOrNull(3_000L) { finished.await(); true } == true)
+            assertFalse(prefs.getBoolean("completed:${current.uid}", false))
+        } finally {
+            release.countDown()
+            context.commitAction = null
+        }
+        assertTrue(sync.await())
+        assertEquals(!remoteBookIsPlaying, prefs.getBoolean("completed:${current.uid}", false))
+        assertEquals(42_000L, prefs.getLong(remote.uid, 0L))
+    }
+
+    private suspend fun finishChapterDuringRestore(restoreProgress: Boolean) = coroutineScope {
+        val prefs = context.getSharedPreferences(BookListeningProgress.PREFS, Context.MODE_PRIVATE)
+        fun chapter(id: String) = OnlineSong(JSONObject().put("source", "kw").put("songmid", id)
+            .put("name", id).put("albumId", "backup-book").put("interval", "01:00").put("isBookChapter", true))
+        val first = chapter("first-before-restore")
+        val next = chapter("next-after-restore")
+        val firstItem = MediaItem.Builder().setMediaId(first.audioUid).build()
+        val nextItem = MediaItem.Builder().setMediaId(next.audioUid).build()
+        var currentItem = firstItem
+        var position = 12_000L
+        val metadata = listOf(first, next).associate { it.audioUid to UiTrack.fromOnline(it) }
+        val player = Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { _, method, _ ->
+            when (method.name) {
+                "addListener", "removeListener" -> null
+                "getCurrentMediaItem" -> currentItem
+                "getCurrentPosition" -> position
+                "getDuration" -> 60_000L
+                "getPlaybackState" -> Player.STATE_READY
+                else -> error(method.name)
+            }
+        } as Player
+        val progress = withContext(Dispatchers.Main) {
+            PlaybackProgress(player, prefs, metadata::get, { true }).also { it.checkpoint() }
+        }
+        val committing = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val store = if (restoreProgress) BookListeningProgress.PREFS else MeloraSettings.PREFS
+        context.commitAction = { name ->
+            if (name != store) true else {
+                committing.countDown()
+                release.await(10, TimeUnit.SECONDS)
+            }
+        }
+        val doc = JSONObject().apply {
+            if (restoreProgress) put("playbackProgress", JSONObject().put(first.uid, 42_000L))
+            else put("settings", JSONObject().put("showExitButton", false))
+        }
+        val recovery = async(Dispatchers.IO) { BackupManager.restore(context, doc.toString().encodeUtf8()) }
+        try {
+            assertTrue(committing.await(5, TimeUnit.SECONDS))
+            withContext(Dispatchers.Main) {
+                currentItem = nextItem
+                position = 0L
+                progress.onPositionDiscontinuity(
+                    Player.PositionInfo("first", 0, firstItem, "first", 0, 60_000L, 60_000L, -1, -1),
+                    Player.PositionInfo("next", 1, nextItem, "next", 1, 0L, 0L, -1, -1),
+                    Player.DISCONTINUITY_REASON_AUTO_TRANSITION,
+                )
+                progress.close()
+            }
+            assertFalse(prefs.getBoolean("completed:${first.uid}", false))
+        } finally {
+            release.countDown()
+        }
+        recovery.await()
+        context.commitAction = null
+        assertEquals(!restoreProgress, prefs.getBoolean("completed:${first.uid}", false))
+        assertEquals(if (restoreProgress) 42_000L else 0L, prefs.getLong(first.uid, 0L))
     }
 
     @Test
@@ -1057,6 +1346,9 @@ class BackupRoundTripTest {
         MeloraSettings.updateShowExit(false)
 
         context.commitAction = null
+        assertTrue(runCatching { UserLibrary.createPlaylist("still-needs-marker-retry") }.isFailure)
+        assertNotNull(BackupRestoreTransaction.failure.value)
+        BackupManager.recoverInterruptedRestore(context)
         val accepted = UserLibrary.createPlaylist("accepted-after-marker-recovery")
         assertNull(BackupRestoreTransaction.failure.value)
         assertEquals(true, context.persistedPreferenceValues(MeloraSettings.PREFS)[MeloraSettings.KEY_SHOW_EXIT])

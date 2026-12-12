@@ -17,8 +17,10 @@ import coil3.request.crossfade
 import com.leyu.melora.playback.BackupManager
 import com.leyu.melora.playback.BackupSchedule
 import com.leyu.melora.playback.BackupRestoreTransaction
+import com.leyu.melora.playback.BookListeningProgress
 import com.leyu.melora.playback.CrashLogger
 import com.leyu.melora.playback.DownloadCenter
+import com.leyu.melora.playback.LocalScanSettings
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.PlaylistAutoUpdate
@@ -37,85 +39,110 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 class MeloraApplication : Application(), SingletonImageLoader.Factory {
     private val startupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val startupReady = CompletableDeferred<Unit>()
-    private var startupStarted = false
+    private val recoveryOperations = Mutex()
+    @Volatile private var startupRecoveryPending = false
     internal val restoreFailure: Exception? get() = BackupRestoreTransaction.failure.value
+    internal val playbackStartupBlocked: Boolean get() = startupRecoveryPending || restoreFailure != null
 
     override fun onCreate() {
         super.onCreate()
         // 尽早安装崩溃捕获，连设置初始化阶段的异常也能留下现场。
         CrashLogger.init(this)
         StartupLogger.init(this)
-        continueStartup()
+        startupRecoveryPending = BackupRestoreTransaction.hasJournal(this)
+        // 无中断日志时立即读设置，允许系统在桌面界面启动前绑定媒体服务。
+        if (!startupRecoveryPending) initializeSettings()
+        startupScope.launch { recoveryOperations.withLock { continueStartup() } }
+    }
+
+    internal suspend fun retryStartup(keepCurrent: Boolean) {
+        startupScope.async {
+            recoveryOperations.withLock {
+                if (restoreFailure != null) continueStartup(keepCurrent)
+            }
+        }.await()
     }
 
     /** 恢复失败只开放恢复入口；不让界面或后台服务使用半回滚的数据。 */
-    internal fun continueStartup(): Boolean {
+    private suspend fun continueStartup(keepCurrent: Boolean = false) {
+        val scanBefore = if (startupReady.isCompleted) LocalScanSettings() else null
         try {
             StartupLogger.step(this@MeloraApplication, "启动恢复")
-            BackupManager.recoverInterruptedRestore(this)
+            BackupManager.recoverInterruptedRestore(this, keepCurrent)
             StartupLogger.stepDone(this@MeloraApplication, "启动恢复")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
             StartupLogger.stepFailed(this@MeloraApplication, "启动恢复", error)
             Log.e(TAG, "启动恢复未完成，已保留现场", error)
-            return false
+            return
         }
-        if (startupStarted) {
-            startupScope.launch {
-                val warning = BackupManager.syncRestoredRuntime(this@MeloraApplication, emptySet())
-                if (warning.isNotEmpty()) Log.w(TAG, warning)
+        runStartupStep("听书断点迁移") {
+            val migration = getSharedPreferences("melora-migration", MODE_PRIVATE)
+            if (!migration.getBoolean(KEY_CHAPTER_KINDS, false)) {
+                BookListeningProgress.migrateLegacyChapters(this)
+                migration.edit { putBoolean(KEY_CHAPTER_KINDS, true) }
             }
-            return true
         }
-        StartupLogger.step(this@MeloraApplication, "设置加载")
-        MeloraSettings.init(this)
-        StartupLogger.setEnabled(this, MeloraSettings.diagnosticLog.value)
-        StartupLogger.stepDone(this@MeloraApplication, "设置加载")
-        startupStarted = true
+        if (startupReady.isCompleted) {
+            val warning = BackupManager.syncRestoredRuntime(
+                this, emptySet(), rescanLocalMedia = keepCurrent || scanBefore != LocalScanSettings(),
+            )
+            if (warning.isNotEmpty()) Log.w(TAG, warning)
+            return
+        }
+        if (startupRecoveryPending) initializeSettings()
+        startupRecoveryPending = false
 
         // 用户库、下载记录和一次性音源迁移互不依赖，并行放到 IO 线程；
         // Activity 等待统一屏障后再首次组合，避免先渲染空列表再整体闪变。
-        startupScope.launch {
-            try {
-                runStartupStep("标签写入恢复") { LocalTagFiller.recoverInterruptedWrites(this@MeloraApplication) }
-                coroutineScope {
-                    listOf(
-                        async { runStartupStep("用户库") { UserLibrary.init(this@MeloraApplication) } },
-                        async { runStartupStep("下载记录") { DownloadCenter.init(filesDir) } },
-                        async { runStartupStep("本地媒体") { LocalMediaStore.init(this@MeloraApplication) } },
-                        async {
-                            runStartupStep("音源状态") {
-                                removeLegacyPresetSources()
-                                LxScriptStore(this@MeloraApplication).hasEnabledScripts()
-                            }
-                        },
-                    ).forEach { it.await() }
-                }
-                runStartupStep("歌单更新") { PlaylistAutoUpdate.init(this@MeloraApplication) }
-                runStartupStep("自动备份") { BackupSchedule.load(this@MeloraApplication) }
-                runStartupStep("记录同步") { WebDavSync.init(this@MeloraApplication) }
-                withContext(Dispatchers.Main.immediate) {
-                    runStartupStep("播放控制器") { PlaybackController.init(this@MeloraApplication) }
-                    runStartupStep("音源预热") { LxScriptPool.warmEnabled(this@MeloraApplication) }
-                }
-            } finally {
-                // 任一可选模块失败都不能让 Activity 永久等待空白首屏。
-                startupReady.complete(Unit)
-                // 屏障之后记录各持久化数据的状态，用来比对两次启动之间写入了什么。
-                StartupLogger.stepDone(this@MeloraApplication, "启动屏障", "全部模块已执行")
-                StartupLogger.snapshotData(this@MeloraApplication)
+        try {
+            runStartupStep("标签写入恢复") { LocalTagFiller.recoverInterruptedWrites(this) }
+            coroutineScope {
+                listOf(
+                    async { runStartupStep("用户库") { UserLibrary.init(this@MeloraApplication) } },
+                    async { runStartupStep("下载记录") { DownloadCenter.init(filesDir) } },
+                    async { runStartupStep("本地媒体") { LocalMediaStore.init(this@MeloraApplication) } },
+                    async {
+                        runStartupStep("音源状态") {
+                            removeLegacyPresetSources()
+                            LxScriptStore(this@MeloraApplication).hasEnabledScripts()
+                        }
+                    },
+                ).forEach { it.await() }
             }
+            runStartupStep("歌单更新") { PlaylistAutoUpdate.init(this) }
+            runStartupStep("自动备份") { BackupSchedule.load(this) }
+            runStartupStep("记录同步") { WebDavSync.init(this) }
+            withContext(Dispatchers.Main.immediate) {
+                runStartupStep("播放控制器") { PlaybackController.init(this@MeloraApplication) }
+                runStartupStep("音源预热") { LxScriptPool.warmEnabled(this@MeloraApplication) }
+            }
+        } finally {
+            // 任一可选模块失败都不能让 Activity 永久等待空白首屏。
+            startupReady.complete(Unit)
+            // 屏障之后记录各持久化数据的状态，用来比对两次启动之间写入了什么。
+            StartupLogger.stepDone(this, "启动屏障", "全部模块已执行")
+            StartupLogger.snapshotData(this)
         }
-        return true
+    }
+
+    private fun initializeSettings() = runStartupStep("设置加载") {
+        MeloraSettings.init(this)
+        StartupLogger.setEnabled(this, MeloraSettings.diagnosticLog.value)
     }
 
     /** 已收到前台启动请求时，先履行系统通知契约再停止，避免恢复入口被FGS超时杀死。 */
     internal fun finishBlockedServiceStart(service: Service, startId: Int): Boolean {
-        if (restoreFailure == null) return false
+        if (!playbackStartupBlocked) return false
+        val failed = restoreFailure != null
         val channel = "melora-startup-recovery"
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(channel, "启动恢复", NotificationManager.IMPORTANCE_LOW),
@@ -124,8 +151,8 @@ class MeloraApplication : Application(), SingletonImageLoader.Factory {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         service.startForeground(0x4D52, Notification.Builder(this, channel)
             .setSmallIcon(android.R.drawable.ic_dialog_alert)
-            .setContentTitle("上次恢复未完成")
-            .setContentText("请打开乐屿处理恢复记录，无需清除应用数据")
+            .setContentTitle(if (failed) "上次恢复未完成" else "正在恢复应用数据")
+            .setContentText(if (failed) "请打开乐屿处理恢复记录，无需清除应用数据" else "请稍后重试")
             .setContentIntent(open).build())
         service.stopForeground(Service.STOP_FOREGROUND_REMOVE)
         service.stopSelf(startId)
@@ -161,6 +188,7 @@ class MeloraApplication : Application(), SingletonImageLoader.Factory {
 
     private companion object {
         const val TAG = "MeloraStartup"
+        const val KEY_CHAPTER_KINDS = "chapter-progress-kinds"
         const val KEY_LEGACY_PRESETS_REMOVED = "legacy-preset-sources-removed"
         val LEGACY_PRESET_IDS = listOf("xinghai.js", "yuxi.js")
     }

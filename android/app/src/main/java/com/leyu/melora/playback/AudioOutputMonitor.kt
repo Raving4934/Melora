@@ -107,8 +107,9 @@ internal class AudioOutputMonitor(
                 Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_POSITION_DISCONTINUITY) ||
             player.isPlayingAd || player.isCurrentMediaItemLive || player.isCurrentMediaItemDynamic
         ) return
-        val uid = player.currentMediaItem?.mediaId ?: return
-        val resource = TrackRegistry.resolved(uid)?.resourceId?.takeIf { it.startsWith("lx:") } ?: return
+        val item = player.currentMediaItem ?: return
+        val uid = item.mediaId
+        val resource = TrackRegistry.resolved(uid, item.localConfiguration?.uri)?.resourceId?.takeIf { it.startsWith("lx:") } ?: return
         val song = OnlineSong.from(TrackRegistry.get(uid)?.raw) ?: return
         if (song.source == LocalSong.SOURCE || !isPreviewDuration(song.intervalSeconds, player.duration)) return
 

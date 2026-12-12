@@ -11,6 +11,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -82,6 +83,29 @@ class DownloadCenterTest {
         assertEquals(published, backup.readText())
         restart()
         assertEquals("已暂停", DownloadCenter.records.value.single().detail)
+    }
+
+    @Test
+    fun sameNumberChapterAndMusicDoNotInheritEachOthersSavedFile() {
+        val music = OnlineSong(songJson(null))
+        val chapter = OnlineSong(songJson(null).put("isBookChapter", true))
+        assertEquals(listOf(music, chapter), distinctDownloadSongs(listOf(music, chapter, music)))
+        for ((first, second) in listOf(music to chapter, chapter to music)) {
+            withRestartableStorage { storage, restart ->
+                // 旧版下载记录的任务 ID 是原 UID。
+                storage.writeText(JSONArray().put(recordJson(first.raw)).toString())
+                restart()
+                val savedId = UiTrack.fromOnline(first).audioUid
+                assertNotNull(DownloadCenter.saved(savedId))
+                assertTrue(DownloadCenter.start(second, "准备下载"))
+                assertNull(DownloadCenter.saved(second.audioUid))
+                DownloadCenter.failed(second.audioUid, "网络中断")
+                restart()
+                assertNull(DownloadCenter.saved(UiTrack.fromOnline(second).audioUid))
+                assertEquals("测试歌曲.flac", DownloadCenter.saved(savedId)?.fileName)
+                assertEquals(2, DownloadCenter.records.value.size)
+            }
+        }
     }
 
     @Test
@@ -258,6 +282,34 @@ class DownloadCenterTest {
         } finally {
             ids.forEach(DownloadCenter::remove)
         }
+    }
+
+    @Test
+    fun oldestActiveTasksThatFinishLastAreRetainedAcrossRestart() = withRestartableStorage { storage, restart ->
+        fun download(id: String) = OnlineSong(songJson(null).put("songmid", id))
+        val delayed = download("delayed")
+        val interrupted = download("interrupted")
+        assertTrue(DownloadCenter.start(delayed, "下载中"))
+        assertTrue(DownloadCenter.start(interrupted, "下载中"))
+        val completed = List(200) { download("completed-$it") }
+        for (song in completed) {
+            assertTrue(DownloadCenter.start(song, "下载中"))
+            assertTrue(DownloadCenter.done(song.uid, "已下载"))
+        }
+        val savedAudio = storage.resolveSibling("delayed.wav").apply { writeText("test audio") }
+        val uri = savedAudio.toPath().toUri().toString()
+        assertTrue(DownloadCenter.done(delayed.uid, "已下载", savedAudio.name, uri))
+        assertTrue(DownloadCenter.failed(interrupted.uid, "网络中断"))
+
+        val expected = listOf(interrupted.uid, delayed.uid) + completed.drop(2).asReversed().map(OnlineSong::uid)
+        fun assertHistory() {
+            assertEquals(expected, DownloadCenter.records.value.map { it.id })
+            assertEquals(uri, DownloadCenter.saved(delayed.uid)?.savedUri)
+            assertTrue(savedAudio.isFile)
+        }
+        assertHistory()
+        restart()
+        assertHistory()
     }
 
     @Test

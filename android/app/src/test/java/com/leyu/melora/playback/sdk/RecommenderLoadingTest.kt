@@ -2,9 +2,15 @@ package com.leyu.melora.playback.sdk
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.After
@@ -433,6 +439,94 @@ class RecommenderLoadingTest {
         assertEquals(listOf("old"), OnlineCache.peek<List<String>>(testCachePrefix))
         assertEquals(listOf("retry"), Recommender.refreshShared<List<String>>(testCachePrefix, 60_000L, true) { listOf("retry") })
     }
+
+    @Test
+    fun `clearing search recommendations fences an older lookup that returns after the retry`() = runBlocking {
+        val started = CompletableDeferred<Job>()
+        val release = CompletableDeferred<Unit>()
+        val old = async {
+            Recommender.cachedSearch(testCachePrefix) {
+                val producer = currentCoroutineContext().job
+                withContext(NonCancellable) {
+                    started.complete(producer)
+                    release.await()
+                    listOf("before clear")
+                }
+            }
+        }
+        val producer = try {
+            val pending = withTimeout(5_000) { started.await() }
+            OnlineCache.clear(testCachePrefix)
+            assertEquals(listOf("retry"), withTimeout(5_000) {
+                Recommender.cachedSearch(testCachePrefix) { listOf("retry") }
+            })
+            pending
+        } finally {
+            release.complete(Unit)
+        }
+        withTimeout(5_000) {
+            old.join()
+            producer.join()
+        }
+        assertEquals(listOf("retry"), OnlineCache.peek<List<String>>(testCachePrefix))
+        assertTrue(old.isCancelled)
+    }
+
+    @Test
+    fun `only search recommendation waiter leaving cancels unfinished work`() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val stopped = CompletableDeferred<Unit>()
+        val lookup = async {
+            Recommender.cachedSearch<String>(testCachePrefix) {
+                try {
+                    started.complete(Unit)
+                    awaitCancellation()
+                } finally {
+                    stopped.complete(Unit)
+                }
+            }
+        }
+        withTimeout(5_000) { started.await() }
+        lookup.cancelAndJoin()
+        withTimeout(5_000) { stopped.await() }
+        assertEquals(listOf("fresh"), Recommender.cachedSearch(testCachePrefix) { listOf("fresh") })
+    }
+
+    @Test
+    fun `duplicate and wrong type book candidates trigger fallback after final filtering`() = runBlocking {
+        val known = (1..3).map { collection("book_album_$it") }
+        val fallback = (4..7).map { collection("book_album_$it") }
+        var calls = 0
+        val selected = Recommender.fillCollectionCards(known + known + collection("ordinary"), books = true) {
+            calls++
+            listOf(known[0], collection("another-playlist")) + fallback
+        }
+        assertEquals(known + fallback.take(3), selected)
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun `identical playlist IDs on different sources count toward the full set`() = runBlocking {
+        val known = (1..3).flatMap { listOf(collection("$it", "kw"), collection("$it", "kg")) }
+        val selected = Recommender.fillCollectionCards(known + known + collection("book_album_extra"), books = false) {
+            error("full selection must not request fallback")
+        }
+        assertEquals(known, selected)
+    }
+
+    @Test
+    fun `fallback deduplicates playlists by both source and ID with first result preferred`() = runBlocking {
+        val preferred = collection("same", "kw")
+        val alternate = collection("same", "tx")
+        val fillers = (1..5).map { collection("new-$it") }
+        val selected = Recommender.fillCollectionCards(List(6) { preferred }, books = false) {
+            listOf(collection("same", "kw"), alternate, alternate) + fillers
+        }
+        assertEquals(listOf(preferred, alternate) + fillers.take(4), selected)
+    }
+
+    private fun collection(id: String, source: String = "kw") =
+        OnlinePlaylist(JSONObject().put("id", id).put("source", source).put("name", "item-$id"))
 
     private fun song(id: String, artist: String) = OnlineSong(
         JSONObject()

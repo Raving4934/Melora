@@ -5,6 +5,7 @@ import com.leyu.melora.ui.awaitStable
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.key
@@ -21,14 +22,22 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.leyu.melora.playback.LocalPlaybackFile
+import com.leyu.melora.playback.PlaybackController
+import com.leyu.melora.playback.PlayerUiState
+import com.leyu.melora.playback.UiTrack
+import com.leyu.melora.playback.local.LocalMediaStore
 import com.leyu.melora.playback.local.LocalSong
 import com.leyu.melora.playback.local.LocalSongIndexLabels
 import com.leyu.melora.playback.local.LocalSongsContent
 import com.leyu.melora.playback.local.LocalSortField
 import com.leyu.melora.playback.local.sortLocalSongs
+import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.ui.common.SongSelectionState
 import com.leyu.melora.ui.common.SongListState
 import com.leyu.melora.ui.common.LocalSongListState
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.json.JSONObject
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -75,6 +84,40 @@ class LocalSongsNavigationInstrumentedTest {
             }
         }
         compose.awaitStable("local-song-index")
+    }
+
+    @Test
+    fun playingRowFollowsTheActualLocalUriEvenWhenOnlineUidStaysTheSame() {
+        val first = songs.value.first()
+        val second = first.copy(id = "another-copy", uri = "file:///nonexistent/another-copy.mp3")
+        val candidates = listOf(first, second)
+        val track = UiTrack.fromOnline(OnlineSong(JSONObject()
+            .put("source", "kw").put("songmid", "local-highlight-fixture")
+            .put("name", first.title).put("singer", first.artist).put("interval", "02:00")))
+        @Suppress("UNCHECKED_CAST")
+        val playback = PlaybackController.javaClass.getDeclaredField("_state").apply { isAccessible = true }
+            .get(PlaybackController) as MutableStateFlow<PlayerUiState>
+        val indexContext = LocalMediaStore.javaClass.getDeclaredField("appContext").apply { isAccessible = true }
+        val previousContext = indexContext.get(LocalMediaStore)
+        val previousSongs = LocalMediaStore.songs.value
+        val previousPlayback = playback.value
+        try {
+            indexContext.set(LocalMediaStore, null)
+            LocalMediaStore.replaceAll(candidates)
+            playback.value = PlayerUiState(current = track,
+                localPlaybackFile = LocalPlaybackFile("file:///nonexistent/unindexed-download.mp3", null))
+            compose.setContent { MaterialTheme { Text(rememberPlayingLocalId(candidates) ?: "无本地播放行") } }
+            compose.awaitStable(compose.onNodeWithText("无本地播放行"))
+
+            compose.runOnIdle { playback.value = playback.value.copy(localPlaybackFile = LocalPlaybackFile(first.uri, first)) }
+            compose.awaitStable(compose.onNodeWithText(first.id))
+            compose.runOnIdle { playback.value = playback.value.copy(localPlaybackFile = LocalPlaybackFile(second.uri, second)) }
+            compose.awaitStable(compose.onNodeWithText(second.id))
+        } finally {
+            playback.value = previousPlayback
+            LocalMediaStore.replaceAll(previousSongs)
+            indexContext.set(LocalMediaStore, previousContext)
+        }
     }
 
     @Test

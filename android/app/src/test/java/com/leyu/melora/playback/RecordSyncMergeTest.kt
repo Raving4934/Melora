@@ -37,6 +37,46 @@ class RecordSyncMergeTest {
         assertTrue(RecordSyncMerge.contentEquals(project(applied), shared))
     }
 
+    @Test fun concurrentSongAndChapterRequireAnExplicitChoiceWithoutChangingTheirLegacyId() {
+        val music = song("42")
+        val chapter = song("42").put("isBookChapter", true)
+        val local = snapshot(listOf(music))
+        val remote = snapshot(listOf(chapter))
+        for (base in listOf(null, snapshot(emptyList()))) {
+            val conflict = RecordSyncMerge.review(base, local, remote).conflicts.single()
+            assertTrue(conflict.localLabel.contains("歌曲"))
+            assertTrue(conflict.remoteLabel.contains("章节"))
+            val reverse = RecordSyncMerge.review(base, remote, local) { if (it.key == conflict.key) false else null }
+            assertEquals(1, reverse.conflicts.size)
+            val resolved = RecordSyncMerge.review(base, local, remote) { false }
+            assertTrue(RecordSyncMerge.contentEquals(remote, resolved.records))
+            assertTrue(resolved.conflicts.isEmpty())
+        }
+        val deleted = snapshot(emptyList())
+        assertEquals(1, RecordSyncMerge.review(local, deleted, remote).conflicts.size)
+        assertEquals(1, RecordSyncMerge.review(null, history(listOf(music), emptyList()),
+            history(listOf(chapter), emptyList())).conflicts.size)
+    }
+
+    @Test fun choosingOneMediaKindInAPlaylistKeepsOtherConcurrentAdditions() {
+        val base = playlistSnapshot(playlist("p", "测试"))
+        val ours = playlistSnapshot(playlist("p", "测试", song("42"), song("a")))
+        val theirs = playlistSnapshot(playlist("p", "测试", song("42").put("isBookChapter", true), song("b")))
+        val conflict = RecordSyncMerge.review(base, ours, theirs).conflicts.single()
+        assertTrue(conflict.localLabel.contains("歌曲"))
+        assertTrue(conflict.remoteLabel.contains("章节"))
+        val result = RecordSyncMerge.review(base, ours, theirs) { false }
+        val songs = rows(result.records.playlist().getJSONArray("songs"))
+        assertEquals(setOf("a", "42", "b"), songs.map { it.getString("songmid") }.toSet())
+        assertTrue(songs.single { it.getString("songmid") == "42" }.getBoolean("isBookChapter"))
+
+        val initial = RecordSyncMerge.review(
+            null, playlistSnapshot(playlist("p", "测试", song("42"))),
+            playlistSnapshot(playlist("p", "测试", song("42").put("isBookChapter", true))),
+        ).conflicts.single()
+        assertNotEquals(initial.localLabel, initial.remoteLabel)
+    }
+
     @Test fun aStaleOfflineDeviceDoesNotRestoreAnUnfavoritedSong() {
         val baseline = snapshot(listOf(song("keep"), song("removed")))
         val updatedServer = snapshot(listOf(song("keep"), song("fromServer")))
@@ -107,6 +147,27 @@ class RecordSyncMergeTest {
         val review = RecordSyncMerge.review(baseline, local, remote)
         assertEquals(listOf("a", "c", "added", "b"), trackIds(review.records.playlist().getJSONArray("songs")))
         assertTrue(review.conflicts.isEmpty())
+    }
+
+    @Test fun localPlaylistSongsStayWithSurvivingOnlineNeighbors() {
+        val first = song("local-one", "local").put("uri", "content://device/1")
+        val second = song("local-two", "local").put("uri", "content://device/2")
+        val local = JSONObject().put("playlists", JSONArray(listOf(
+            playlist("same", "mixed", song("a"), first, song("b"), second, song("c")),
+        )))
+
+        fun applied(vararg ids: String): JSONArray {
+            val remote = playlistSnapshot(playlist("same", "mixed", *ids.map(::song).toTypedArray()))
+            return RecordSyncMerge.applyLibrary(local, remote).getJSONArray("playlists")
+                .getJSONObject(0).getJSONArray("songs")
+        }
+
+        val deletedPrefix = applied("b", "c", "new")
+        assertEquals(listOf("local-one", "b", "local-two", "c", "new"), trackIds(deletedPrefix))
+        assertEquals("content://device/1", deletedPrefix.getJSONObject(0).getString("uri"))
+        assertEquals(listOf("local-one", "b", "local-two", "new"), trackIds(applied("b", "new")))
+        assertEquals(listOf("c", "local-one", "local-two", "b"), trackIds(applied("c", "b")))
+        assertEquals(listOf("new", "local-one", "local-two"), trackIds(applied("new")))
     }
 
     @Test fun importedPlaylistExclusionsFollowEditsAndKeepTracksManaged() {

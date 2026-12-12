@@ -104,7 +104,7 @@ class DownloadQualityInstrumentedTest {
         try {
             assertTrue(blocker.mkdir())
             File(blocker, "keep").writeText("block persistence")
-            val result = Downloader.deletePermanently(context, record)
+            val result = Downloader.delete(context, record)
             assertTrue(result.isFailure)
             assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("记录"))
             assertTrue("文件删除的事实不能被伪造回滚", files().isEmpty())
@@ -112,7 +112,7 @@ class DownloadQualityInstrumentedTest {
             assertFalse(LocalMediaStore.songs.value.any { it.uri == record.savedUri })
         } finally { blocker.deleteRecursively() }
         val pending = DownloadCenter.records.value.first { it.id == song.uid }
-        val _ = Downloader.deletePermanently(context, pending).getOrThrow()
+        val _ = Downloader.delete(context, pending).getOrThrow()
         assertFalse(DownloadCenter.records.value.any { it.id == song.uid })
         assertTrue(files().isEmpty())
     }
@@ -210,7 +210,9 @@ class DownloadQualityInstrumentedTest {
     private suspend fun awaitQueuedRecord(): DownloadCenter.Record {
         // 落盘先于状态发布；必须等待可观察状态，不能把磁盘可见当作内存已更新。
         val snapshot = withTimeout(2_000) {
-            DownloadCenter.records.first { records -> records.any { it.id == song.uid } }
+            DownloadCenter.records.first { records ->
+                records.any { it.id == song.uid && it.status == DownloadCenter.Status.Downloading }
+            }
         }
         val record = snapshot.first { it.id == song.uid }
         val persisted = JSONArray(File(context.filesDir, "downloads.json").readText())
@@ -287,7 +289,7 @@ class DownloadQualityInstrumentedTest {
         }
     }
 
-    @Test fun deletingWithOldDownloadingSnapshotRemovesCompletedFileAndLocalEntry() = runBlocking<Unit> {
+    @Test fun deletingWithOldDownloadingSnapshotKeepsTheJustCompletedFile() = runBlocking<Unit> {
         seed("128k", "fixture-128.mp3")
         MeloraSettings.downloadQuality.value = "128k"
         MeloraSettings.downloadConcurrentTasks.value = 1
@@ -310,13 +312,47 @@ class DownloadQualityInstrumentedTest {
             assertEquals(1, files().size)
             assertTrue(LocalMediaStore.songs.value.any { it.uri == savedUri })
 
-            val _ = Downloader.deletePermanently(context, oldRecord).getOrThrow()
+            val _ = Downloader.delete(context, oldRecord).getOrThrow()
 
-            assertTrue(files().isEmpty())
-            assertFalse(LocalMediaStore.songs.value.any { it.uri == savedUri })
-            assertNull(DownloadCenter.records.value.firstOrNull { it.id == song.uid })
+            assertEquals(1, files().size)
+            assertTrue(LocalMediaStore.songs.value.any { it.uri == savedUri })
+            assertEquals(completed, DownloadCenter.saved(song.uid))
         } finally {
             if (!slotReleased) gate.release()
+        }
+    }
+
+    @Test fun deletingActiveOrPausedRedownloadKeepsPreviousCompletedFile() = runBlocking<Unit> {
+        seed("128k", "fixture-128.mp3")
+        download("128k")
+        val previous = requireNotNull(DownloadCenter.saved(song.uid))
+        val original = bytes(requireNotNull(previous.savedUri))
+        MeloraSettings.downloadConcurrentTasks.value = 1
+        MeloraSettings.downloadQuality.value = "flac24bit"
+        val gate = downloadGate()
+        for (pause in listOf(false, true)) {
+            gate.acquire()
+            val task = Downloader.retry(context, previous)
+            try {
+                val downloading = awaitQueuedRecord()
+                if (pause) Downloader.pause(context, downloading.id)
+                val selected = requireNotNull(DownloadCenter.saved(song.uid))
+                assertEquals(if (pause) DownloadCenter.Status.Paused else DownloadCenter.Status.Downloading, selected.status)
+                assertEquals(previous.savedUri, selected.savedUri)
+                val message = Downloader.delete(context, selected).getOrThrow()
+                withTimeout(5_000) { task.join() }
+                assertTrue(task.isCancelled)
+                assertTrue(message.contains("旧文件仍保留"))
+                val retained = requireNotNull(DownloadCenter.saved(song.uid))
+                assertEquals(DownloadCenter.Status.Done, retained.status)
+                assertEquals(previous.savedUri, retained.savedUri)
+                assertEquals(previous.audioSpec, retained.audioSpec)
+                assertArrayEquals(original, bytes(requireNotNull(retained.savedUri)))
+                assertTrue(LocalMediaStore.songs.value.any { it.uri == previous.savedUri })
+            } finally {
+                task.cancel()
+                gate.release()
+            }
         }
     }
 
@@ -337,7 +373,7 @@ class DownloadQualityInstrumentedTest {
         assertTrue(LocalMediaStore.songs.value.any { it.uri == oldUri })
         assertTrue(LocalMediaStore.songs.value.any { it.uri == newUri })
 
-        val _ = Downloader.deletePermanently(context, oldRecord).getOrThrow()
+        val _ = Downloader.delete(context, oldRecord).getOrThrow()
 
         assertFalse(files().contains(oldName))
         assertTrue(files().contains(newName))
@@ -369,7 +405,7 @@ class DownloadQualityInstrumentedTest {
 
         try {
             synchronized(indexLock) {
-                deletion = async(Dispatchers.IO) { Downloader.deletePermanently(context, record) }
+                deletion = async(Dispatchers.IO) { Downloader.delete(context, record) }
                 // 删除已清除旧URI、正等待本地索引同步；此时让同ID重试尝试提交。
                 awaitCondition("永久删除未到达索引交接") { DownloadCenter.saved(song.uid) == null }
                 retry = Downloader.retry(context, record)

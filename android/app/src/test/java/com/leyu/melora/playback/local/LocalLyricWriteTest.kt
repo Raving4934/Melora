@@ -31,6 +31,7 @@ class LocalLyricWriteTest {
             context = ContextWrapper(null),
             track = localTrack(),
             lyric = lyric(uid = "different-uid"),
+            song = LocalMediaStore.find("ms_1"),
         )
 
         assertEquals("歌词与当前歌曲不匹配，未写入", message)
@@ -44,6 +45,7 @@ class LocalLyricWriteTest {
             context = ContextWrapper(null),
             track = localTrack(),
             lyric = lyric(lines = emptyList()),
+            song = LocalMediaStore.find("ms_1"),
         )
 
         assertEquals("没有可写入的歌词", message)
@@ -57,6 +59,7 @@ class LocalLyricWriteTest {
             context = ContextWrapper(null),
             track = localTrack(),
             lyric = lyric(uid = "local_ms_1"),
+            song = LocalMediaStore.find("ms_1"),
         )
 
         assertEquals("仅支持写入本地 MP3/FLAC 文件", message)
@@ -145,10 +148,10 @@ class LocalLyricWriteTest {
             transaction.original.writeText("old audio")
             transaction.rewritten.writeText("new tags")
             val target = java.io.ByteArrayOutputStream()
-            transaction.overwrite("content://fixture/audio") { target }
+            transaction.overwrite("content://fixture/audio", transaction.original::inputStream) { target }
             assertFalse(transaction.pending)
             // 故意不close，模拟成功提交后、清理事务目录前进程退出。
-            ContentTagWrite(directory).use { it.recover { error("committed write must not be restored") } }
+            ContentTagWrite(directory).use { it.recover({ error("committed write must not be read for recovery") }) { error("committed write must not be restored") } }
             assertEquals("new tags", target.toString("UTF-8"))
             assertFalse(directory.exists())
         } finally { directory.deleteRecursively() }
@@ -160,18 +163,25 @@ class LocalLyricWriteTest {
             val transaction = ContentTagWrite(root)
             transaction.original.writeText("original audio")
             transaction.rewritten.writeText("updated")
+            var openAttempted = false
             org.junit.Assert.assertThrows(java.io.IOException::class.java) {
-                transaction.overwrite("content://fixture/audio") { throw java.io.IOException("provider died") }
+                transaction.overwrite("content://fixture/audio", {
+                    if (openAttempted) throw IOException("provider died before read")
+                    transaction.original.inputStream()
+                }) {
+                    openAttempted = true
+                    throw IOException("provider died")
+                }
             }
             transaction.close()
             assertTrue(transaction.pending)
             org.junit.Assert.assertThrows(SecurityException::class.java) {
-                ContentTagWrite(root).use { it.recover { throw SecurityException("grant expired") } }
+                ContentTagWrite(root).use { it.recover({ throw SecurityException("grant expired") }) { error("target not verified") } }
             }
             assertTrue(transaction.original.exists())
             assertTrue(transaction.pending)
             val output = java.io.ByteArrayOutputStream()
-            ContentTagWrite(root).use { it.recover { uri ->
+            ContentTagWrite(root).use { it.recover({ byteArrayOf().inputStream() }) { uri ->
                 assertEquals("content://fixture/audio", uri)
                 output
             } }
@@ -194,9 +204,7 @@ class LocalLyricWriteTest {
                     it.rewritten.writeText("new tags")
                     var opens = 0
                     val error = org.junit.Assert.assertThrows(failure.javaClass) {
-                        it.overwrite("content://fixture/audio", originalIntact = {
-                            target.readBytes().contentEquals(it.original.readBytes())
-                        }) {
+                        it.overwrite("content://fixture/audio", target::inputStream) {
                             opens++
                             if (truncate) target.outputStream().close()
                             throw failure
@@ -206,11 +214,11 @@ class LocalLyricWriteTest {
                     assertEquals(1, opens)
                     assertEquals(truncate, it.pending)
                 }
-                assertFalse(transaction.rewritten.exists())
+                assertEquals(truncate, transaction.rewritten.exists())
                 if (truncate) {
                     assertEquals("", target.readText())
                     assertEquals("original audio", transaction.original.readText())
-                    ContentTagWrite(directory).use { it.recover { target.outputStream() } }
+                    ContentTagWrite(directory).use { it.recover({ target.inputStream() }) { target.outputStream() } }
                 }
                 assertFalse(directory.exists())
                 assertEquals("original audio", target.readText())
@@ -224,11 +232,60 @@ class LocalLyricWriteTest {
             java.io.File(directory, "pending").writeText("content://fixture/audio")
             var opened = false
             org.junit.Assert.assertThrows(java.io.FileNotFoundException::class.java) {
-                ContentTagWrite(directory).use { it.recover { opened = true; java.io.ByteArrayOutputStream() } }
+                ContentTagWrite(directory).use { it.recover({ byteArrayOf().inputStream() }) { opened = true; java.io.ByteArrayOutputStream() } }
             }
             assertFalse(opened)
             assertTrue(java.io.File(directory, "pending").exists())
         } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun writePreservesExternalReplacementAndRetainsOriginalWithoutSchedulingRecovery() {
+        val directory = Files.createTempDirectory("tag-conflict-before-write").toFile()
+        try {
+            val transaction = ContentTagWrite(directory)
+            transaction.use {
+                it.original.writeText("original audio")
+                it.rewritten.writeText("edited audio")
+                org.junit.Assert.assertThrows(IOException::class.java) {
+                    it.overwrite("content://fixture/audio", { "different song".byteInputStream() }) {
+                        error("Changed file must not be opened for writing")
+                    }
+                }
+                assertFalse(it.pending)
+                it.recover({ error("No pending write") }) { error("No pending write") }
+            }
+            assertEquals("original audio", transaction.original.readText())
+            assertFalse(transaction.rewritten.exists())
+        } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun interruptedWriteNeverOverwritesDifferentAudioNowAtTheSameAddress() {
+        val root = Files.createTempDirectory("tag-replaced-target").toFile()
+        try {
+            val directory = File(root, "transaction").apply { mkdir() }
+            val target = File(root, "track.mp3").apply { writeText("independent replacement") }
+            val uri = "content://fixture/audio"
+            File(directory, "original").writeText("previous audio")
+            File(directory, "rewritten").writeText("edited previous audio")
+            File(directory, "pending").writeText(uri)
+
+            org.junit.Assert.assertThrows(IOException::class.java) {
+                ContentTagWrite(directory).use { transaction ->
+                    transaction.recover({ assertEquals(uri, it); target.inputStream() }) {
+                        error("A different file must never be opened for overwrite")
+                    }
+                }
+            }
+            assertEquals("independent replacement", target.readText())
+            assertEquals("previous audio", File(directory, "original").readText())
+            ContentTagWrite(directory).use { transaction ->
+                assertFalse(transaction.pending)
+                transaction.recover({ error("Resolved conflict must not be read again") }) {
+                    error("Resolved conflict must not be restored")
+                }
+            }
+            assertTrue(File(directory, "original").isFile)
+        } finally { root.deleteRecursively() }
     }
 
     @Test fun recoveryPublishesVersionOnlyAfterCloseAndBeforeRetiringJournal() {
@@ -250,8 +307,8 @@ class LocalLyricWriteTest {
                 receipts++
             })
             transaction.use {
-                it.recover { output }
-                it.recover { error("已恢复的事务不应再次申请写流") }
+                it.recover({ byteArrayOf().inputStream() }) { output }
+                it.recover({ error("已恢复的事务不应再次读取") }) { error("已恢复的事务不应再次申请写流") }
             }
             assertEquals(1, receipts)
             assertEquals("original audio", output.toString("UTF-8"))
@@ -271,7 +328,7 @@ class LocalLyricWriteTest {
                         receipts++
                         throw java.io.IOException("receipt unavailable")
                     }).use { transaction ->
-                        transaction.recover {
+                        transaction.recover({ byteArrayOf().inputStream() }) {
                             object : java.io.ByteArrayOutputStream() {
                                 override fun close() {
                                     if (failClose) throw java.io.IOException("close failed")
@@ -291,7 +348,7 @@ class LocalLyricWriteTest {
     @Test fun failedWriteReceiptPublicationRollsBackBeforeRetiringJournal() {
         val directory = java.nio.file.Files.createTempDirectory("tag-commit-receipt-failure").toFile()
         try {
-            var bytes = byteArrayOf()
+            var bytes = "original audio".toByteArray()
             var closes = 0
             var restorations = 0
             val transaction = ContentTagWrite(directory, onRestored = { _, original ->
@@ -308,7 +365,7 @@ class LocalLyricWriteTest {
             transaction.original.writeText("original audio")
             transaction.rewritten.writeText("updated tags")
             org.junit.Assert.assertThrows(java.io.IOException::class.java) {
-                transaction.overwrite("content://fixture/audio") {
+                transaction.overwrite("content://fixture/audio", { bytes.inputStream() }) {
                     bytes = byteArrayOf()
                     object : java.io.OutputStream() {
                         override fun write(value: Int) { bytes += value.toByte() }
@@ -329,12 +386,12 @@ class LocalLyricWriteTest {
             val directory = java.nio.file.Files.createTempDirectory("lyric-rollback").toFile()
             try {
                 val transaction = ContentTagWrite(directory)
-            val original = transaction.original.apply { writeText("original audio bytes") }
-                val rewritten = transaction.rewritten.apply { writeText("new tags and original audio bytes") }
-                var bytes = byteArrayOf()
+                val original = transaction.original.apply { writeText("original audio bytes") }
+                    transaction.rewritten.writeText("new tags and original audio bytes")
+                var bytes = original.readBytes()
                 var opens = 0
                 val thrown = org.junit.Assert.assertThrows(failure.javaClass) {
-                    transaction.overwrite("content://fixture/audio") {
+                    transaction.overwrite("content://fixture/audio", { bytes.inputStream() }) {
                         val attempt = ++opens
                         bytes = byteArrayOf()
                         object : java.io.OutputStream() {
@@ -358,10 +415,10 @@ class LocalLyricWriteTest {
         try {
             val transaction = ContentTagWrite(directory)
             val original = transaction.original.apply { writeText("original audio") }
-            val rewritten = transaction.rewritten.apply { writeText("new") }
+            transaction.rewritten.writeText("new")
             var opens = 0
             org.junit.Assert.assertThrows(SecurityException::class.java) {
-                transaction.overwrite("content://fixture/audio", originalIntact = { true }) {
+                transaction.overwrite("content://fixture/audio", original::inputStream) {
                     opens++
                     throw SecurityException("denied")
                 }
@@ -369,7 +426,9 @@ class LocalLyricWriteTest {
             assertEquals(1, opens)
             opens = 0
             val thrown = org.junit.Assert.assertThrows(java.io.IOException::class.java) {
-                transaction.overwrite("content://fixture/audio") {
+                transaction.overwrite("content://fixture/audio", {
+                    if (opens == 0) original.inputStream() else byteArrayOf().inputStream()
+                }) {
                     opens++
                     object : java.io.OutputStream() {
                         override fun write(value: Int) { throw java.io.IOException("provider unavailable") }
@@ -422,13 +481,13 @@ internal object ContentTagCrashProcess {
         val directory = java.io.File(args[1])
         val target = java.io.File(args[2])
         if (args[0] == "recover") {
-            ContentTagWrite(directory).use { it.recover { target.outputStream() } }
+            ContentTagWrite(directory).use { it.recover({ target.inputStream() }) { target.outputStream() } }
             return
         }
         ContentTagWrite(directory).use { transaction ->
             target.copyTo(transaction.original)
             transaction.rewritten.writeText("new audio tags")
-            transaction.overwrite(target.toURI().toString()) {
+            transaction.overwrite(target.toURI().toString(), target::inputStream) {
                 val output = target.outputStream()
                 object : java.io.OutputStream() {
                     private var written = 0

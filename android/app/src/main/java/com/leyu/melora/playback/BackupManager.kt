@@ -3,6 +3,7 @@ package com.leyu.melora.playback
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
+import com.leyu.melora.playback.local.LocalMediaScanTasks
 import com.leyu.melora.playback.lx.LxScriptStore
 import com.leyu.melora.playback.sdk.LxScriptPool
 import com.leyu.melora.playback.sdk.SourceResolver
@@ -21,6 +22,13 @@ import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import org.json.JSONArray
 import org.json.JSONObject
+
+internal data class LocalScanSettings(
+    val mediaStore: Boolean = MeloraSettings.localUseMediaStore.value,
+    val folders: List<String> = MeloraSettings.localFolders.value,
+    val excludeShort: Boolean = MeloraSettings.localExcludeShort.value,
+    val excludeSmall: Boolean = MeloraSettings.localExcludeSmall.value,
+)
 
 /** 整包备份：字段预验证→暂存原始快照→可恢复提交；不复制媒体文件或迁移系统授权。 */
 object BackupManager {
@@ -131,36 +139,43 @@ object BackupManager {
         val readable = grants.filter { it.isReadPermission }.mapTo(hashSetOf()) { it.uri.toString() }
         val writable = grants.filter { it.isReadPermission && it.isWritePermission }.mapTo(hashSetOf()) { it.uri.toString() }
         var changedScripts: Set<String> = emptySet()
+        var scanChanged = false
         val notice = withContext(NonCancellable) {
             UserLibrary.enqueueWrite {
-                synchronized(BackupStateLock.monitor) {
+                job.ensureActive()
+                BackupRestoreTransaction.run(context, { job.ensureActive() }, stores, onCommitted = {
+                    if (progress != null) BookListeningProgress.onBackupCommitted()
+                }) {
+                    val scanBefore = if (settingsSelected) LocalScanSettings() else null
+                    val settings = backup.settings.takeIf { settingsSelected }
+                        ?.let { BackupSettings.prepare(it, readable, writable) }
+                    settings?.first?.let(BackupSettings::apply)
                     job.ensureActive()
-                    BackupRestoreTransaction.run(context, { job.ensureActive() }, stores) {
-                        val settings = backup.settings.takeIf { settingsSelected }
-                            ?.let { BackupSettings.prepare(it, readable, writable) }
-                        settings?.first?.let(BackupSettings::apply)
-                        job.ensureActive()
-                        if (libraryFields.isNotEmpty()) {
-                            UserLibrary.restoreBackupSections(requireNotNull(backup.library), libraryFields)
-                        }
-                        progress?.let { BookListeningProgress.restoreBackup(context, it) }
-                        job.ensureActive()
-                        scripts?.let { changedScripts = LxScriptStore(context).restoreBackup(it) { job.ensureActive() } }
-                        settings?.second.orEmpty()
-                    }.also {
-                        if (progress != null) BookListeningProgress.onBackupCommitted()
-                    }
+                    val restoredSyncHistory = if (libraryFields.isNotEmpty()) {
+                        UserLibrary.restoreBackupSections(requireNotNull(backup.library), libraryFields)
+                    } else false
+                    progress?.let { BookListeningProgress.restoreBackup(context, it) }
+                    job.ensureActive()
+                    scripts?.let { changedScripts = LxScriptStore(context).restoreBackup(it) { job.ensureActive() } }
+                    scanChanged = scanBefore != null && scanBefore != LocalScanSettings()
+                    val syncNotice = if (restoredSyncHistory && WebDavSync.enabled.value) {
+                        "最近播放已写入本机。如果先前同步过清空操作，更早的记录可能在下次同步时被移除。"
+                    } else ""
+                    settings?.second.orEmpty() + syncNotice
                 }
             }.await()
         }
         // 提交后即使取消也完成运行时同步，初始化失败只提示运行状态。
-        val runtimeNotice = syncRestoredRuntime(context, changedScripts.takeIf { scripts != null }, settingsSelected)
+        val runtimeNotice = syncRestoredRuntime(
+            context, changedScripts.takeIf { scripts != null }, settingsSelected, rescanLocalMedia = scanChanged,
+        )
         val restored = BackupSection.entries.filter(sections::contains).joinToString("、") { it.label }
         return "已恢复$restored。" + notice + runtimeNotice
     }
 
     /** Application初始化任何存储/播放模块之前调用，清理已提交日志或回滚中断事务。 */
-    internal fun recoverInterruptedRestore(context: Context) {
+    internal fun recoverInterruptedRestore(context: Context, keepCurrent: Boolean = false) {
+        if (keepCurrent) BackupRestoreTransaction.retain(context)
         BackupRestoreTransaction.recover(context)
         hasExportRecovery.value = retainedExports(context).isNotEmpty()
     }
@@ -170,6 +185,7 @@ object BackupManager {
         context: Context,
         changedScripts: Set<String>?,
         restoreSettings: Boolean = true,
+        rescanLocalMedia: Boolean = false,
     ): String =
         withContext(NonCancellable) {
             if (restoreSettings || changedScripts != null) SourceResolver.clearCache()
@@ -181,6 +197,9 @@ object BackupManager {
                 runCatching { applyRuntimeSettings(context) }.onFailure {
                     warning += "设置已恢复，部分运行状态需重启应用后生效。"
                 }
+            }
+            if (rescanLocalMedia) {
+                val _ = LocalMediaScanTasks.request(context, rescanIfRunning = true)
             }
             warning
         }

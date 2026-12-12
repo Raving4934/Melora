@@ -14,19 +14,22 @@ internal data class DeletedLocalFiles(val ids: Set<String>, val uris: Set<String
         else -> false
     }
 
-    fun matches(track: UiTrack): Boolean = matches(track.source, track.uid, track.raw?.optString("localUri"))
+    fun matches(track: UiTrack): Boolean =
+        track.downloadUri in uris || matches(track.source, track.uid, track.raw?.optString("localUri"))
 }
 
 /** 倒序合并相邻区间；批量删除当前曲之前先去掉后方无效条目，避免短暂跳到另一首待删歌曲。 */
 internal fun Player.removeDeletedLocalItems(deleted: DeletedLocalFiles, trackFor: (String) -> UiTrack? = TrackRegistry::get) {
-    val restartSingle = repeatMode == Player.REPEAT_MODE_ONE &&
-        currentMediaItem?.mediaId?.let(trackFor)?.let(deleted::matches) == true
+    fun isDeleted(index: Int): Boolean {
+        val item = getMediaItemAt(index)
+        return item.downloadedAudioUri() in deleted.uris || trackFor(item.mediaId)?.let(deleted::matches) == true
+    }
+    val restartSingle = repeatMode == Player.REPEAT_MODE_ONE && mediaItemCount > 0 && isDeleted(currentMediaItemIndex)
     var end = mediaItemCount
     while (end > 0) {
-        val track = trackFor(getMediaItemAt(end - 1).mediaId)
-        if (track == null || !deleted.matches(track)) { end--; continue }
+        if (!isDeleted(end - 1)) { end--; continue }
         var start = end - 1
-        while (start > 0 && trackFor(getMediaItemAt(start - 1).mediaId)?.let(deleted::matches) == true) start--
+        while (start > 0 && isDeleted(start - 1)) start--
         removeMediaItems(start, end)
         end = start
     }
@@ -45,7 +48,8 @@ internal fun pruneSavedLocalQueue(prefs: SharedPreferences, deleted: DeletedLoca
     val oldIndex = (storedIndex as? Int ?: 0).coerceIn(0, (array.length() - 1).coerceAtLeast(0))
     val kept = (0 until array.length()).filter { index ->
         val item = array.optJSONObject(index) ?: return@filter true
-        !deleted.matches(item.optString("source"), item.optString("uid"), item.optJSONObject("raw")?.optString("localUri"))
+        item.optString("downloadUri") !in deleted.uris &&
+            !deleted.matches(item.optString("source"), item.optString("uid"), item.optJSONObject("raw")?.optString("localUri"))
     }
     if (kept.size == array.length()) return false
     val newIndex = kept.replacementIndex(oldIndex)

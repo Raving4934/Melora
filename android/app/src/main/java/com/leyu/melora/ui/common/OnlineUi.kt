@@ -213,10 +213,12 @@ fun rememberOnlineSongCover(song: OnlineSong?, enabled: Boolean): String? {
     // 目录已给封面时 observe 也只返回常量 flow；不为每行创建一次性生命周期订阅。
     song.img?.let { return it }
     val context = LocalContext.current
-    val cover by remember(song.uid, song.img) { CoverLoader.observe(song) }
-        .collectAsStateWithLifecycle(initialValue = CoverLoader.cachedUrl(song))
-    LaunchedEffect(song.uid, song.img) { CoverLoader.request(context, song) }
-    return cover
+    return key(song.audioUid) {
+        val cover by remember { CoverLoader.observe(song) }
+            .collectAsStateWithLifecycle(initialValue = CoverLoader.cachedUrl(song))
+        LaunchedEffect(Unit) { CoverLoader.request(context, song) }
+        cover
+    }
 }
 
 /** 跨页面列表只订阅一份公共状态；State 的读取留在消费行，不让播放进度广播重组。 */
@@ -240,7 +242,7 @@ internal fun SongListStateProvider(content: @Composable () -> Unit) {
     }
     val currentTrack = remember {
         PlaybackController.state.map { it.current }.distinctUntilChanged { old, new ->
-            old?.uid == new?.uid && old?.artwork == new?.artwork
+            old?.audioUid == new?.audioUid && old?.artwork == new?.artwork
         }
     }.collectAsStateWithLifecycle(initialValue = initialTrack)
     val advancing = remember { PlaybackController.state.map { it.positionAdvancing }.distinctUntilChanged() }
@@ -277,7 +279,7 @@ fun OnlineSongRow(
     val shared = LocalSongListState.current
     val showCovers by shared.showCovers
     val localSongs by shared.localSongs
-    val matchedLocal = remember(song.uid, song.name, song.singer, song.intervalSeconds, localSongs) {
+    val matchedLocal = remember(song, localSongs) {
         LocalMediaStore.matchSong(song)
     }
     val showLocalBadge = song.source == LocalSong.SOURCE || matchedLocal != null
@@ -286,7 +288,7 @@ fun OnlineSongRow(
         if (matchedLocal != null) matchedLocal.qualityBadge else song.bestQualityBadge
     }
     val artwork = rememberOnlineSongCover(song, enabled = showCovers)
-    val highlighted = isCurrent ?: isCurrentListSong(song.uid)
+    val highlighted = isCurrent ?: isCurrentListSong(song)
     val rowBg = if (highlightContainer && highlighted) {
         BrandBlue.copy(alpha = if (com.leyu.melora.ui.theme.MeloraAppearance.isDark) 0.16f else 0.08f)
     } else {
@@ -558,7 +560,7 @@ fun SongMoreSheet(
     val favoriteUids by UserLibrary.favoriteUids.collectAsStateWithLifecycle()
     val isFavorite = song.uid in favoriteUids
     val isBook = song.isBookChapter
-    val book = remember(song.uid) { if (isBook) bookAlbumOf(song) else null }
+    val book = remember(song) { if (isBook) bookAlbumOf(song) else null }
     val favoriteBooks by UserLibrary.favoritePlaylists.collectAsStateWithLifecycle()
     val isBookFavorite = book != null && favoriteBooks.any { it.id == book.id && it.source == book.source }
     // 本地索引、播放器与抽屉只使用一条实时链路：当前歌曲先复用播放器已解析封面，
@@ -567,23 +569,23 @@ fun SongMoreSheet(
     val localSongs by shared.localSongs
     val currentTrack by shared.currentTrack
     val explicitLocalId = localCoverSong?.id
-    val matchedLocal = remember(song.uid, explicitLocalId, localSongs) {
+    val matchedLocal = remember(song, explicitLocalId, localSongs) {
         explicitLocalId?.let { id -> localSongs.firstOrNull { it.id == id } }
             ?: LocalMediaStore.matchSong(song)
     }
-    val currentLocalId = remember(currentTrack?.uid, currentTrack?.artwork, localSongs) {
+    val currentLocalId = remember(currentTrack?.audioUid, currentTrack?.artwork, localSongs) {
         currentTrack?.let(LocalMediaStore::matchTrack)?.id
     }
-    val isCurrentSong = currentTrack?.uid == song.uid ||
+    val isCurrentSong = currentTrack?.audioUid == song.audioUid ||
         (song.source == LocalSong.SOURCE && currentLocalId == song.songmid)
     val playbackCover = currentTrack?.artwork?.takeIf {
-        currentTrack?.uid == song.uid || (matchedLocal != null && currentLocalId == matchedLocal.id)
+        currentTrack?.audioUid == song.audioUid || (matchedLocal != null && currentLocalId == matchedLocal.id)
     }
     val localCover = rememberLocalSongArtwork(matchedLocal, playbackCover)
     val onlineCover = rememberOnlineSongCover(song, enabled = matchedLocal == null)
     val cover = localCover ?: onlineCover
     // 已有低音质本地文件不能挡住升级入口，是否重复由下载器依据真实规格判断。
-    val downloadAllowed = allowDownload && (!isBook || (matchedLocal == null && DownloadCenter.saved(song.uid) == null))
+    val downloadAllowed = allowDownload && (!isBook || (matchedLocal == null && DownloadCenter.saved(song.audioUid) == null))
     var showPlaylistPicker by remember { mutableStateOf(false) }
     val startDownload: () -> Unit = {
         val local = matchedLocal

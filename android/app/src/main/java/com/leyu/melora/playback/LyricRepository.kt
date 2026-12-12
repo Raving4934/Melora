@@ -49,10 +49,9 @@ object LyricRepository {
     suspend fun chooseSource(context: Context, uid: String, mode: LyricSourceMode, selected: PlayerLyric? = null) =
         withContext(Dispatchers.IO) { choices(context.applicationContext).write(uid, mode, selected) }
 
-    fun observe(context: Context, track: UiTrack, background: Boolean = false): Flow<PlayerLyric?> = flow {
+    fun observe(context: Context, track: UiTrack, local: LocalPlaybackFile?, background: Boolean = false): Flow<PlayerLyric?> = flow {
         val app = context.applicationContext
-        val local = LocalMediaStore.matchTrack(track)
-        val choice = if (local == null) LyricChoice() else choices(app).read(track.uid)
+        val choice = if (local == null) LyricChoice() else choices(app).read(track.audioUid)
         val mode = choice.mode
         val embedded = local?.let { readEmbedded(app, track, it) }
         if (mode != LyricSourceMode.Auto || embedded?.lines?.any { it.words.isNotEmpty() } == true) {
@@ -60,7 +59,7 @@ object LyricRepository {
             return@flow
         }
         val version = matchedVersion(app, local)
-        val snapshot = cache.peek(File(app.cacheDir, "lyrics"), track.uid, version)
+        val snapshot = cache.peek(File(app.cacheDir, "lyrics"), track.audioUid, version)
         val cached = snapshot?.lyric
         val initial = chooseLyric(track, embedded, cached, mode)
         if (initial != null) emit(initial)
@@ -70,31 +69,32 @@ object LyricRepository {
         if (resolved != null || initial == null) emit(resolved)
     }.flowOn(Dispatchers.IO).distinctUntilChanged()
 
-    suspend fun embedded(context: Context, track: UiTrack): PlayerLyric? = withContext(Dispatchers.IO) {
-        LocalMediaStore.matchTrack(track)?.let { readEmbedded(context.applicationContext, track, it) }
+    suspend fun embedded(context: Context, track: UiTrack, local: LocalPlaybackFile?): PlayerLyric? = withContext(Dispatchers.IO) {
+        local?.let { readEmbedded(context.applicationContext, track, it) }
     }
 
     /** 手动重新查找也经过同一缓存/请求合并；失败保留旧候选，不清除音乐文件或其它曲目。 */
-    suspend fun candidate(context: Context, track: UiTrack, force: Boolean = false, background: Boolean = false): PlayerLyric? =
+    suspend fun candidate(context: Context, track: UiTrack, local: LocalPlaybackFile?, force: Boolean = false): PlayerLyric? =
         withContext(Dispatchers.IO) {
             val app = context.applicationContext
-            val local = LocalMediaStore.matchTrack(track)
-            loadCandidate(app, track, local, matchedVersion(app, local), force, background)
+            loadCandidate(app, track, local, matchedVersion(app, local), force, background = false)
         }
 
     private suspend fun loadCandidate(
-        app: Context, track: UiTrack, local: LocalSong?, version: String, force: Boolean, background: Boolean,
+        app: Context, track: UiTrack, local: LocalPlaybackFile?, version: String, force: Boolean, background: Boolean,
     ): PlayerLyric? {
         val directory = File(app.cacheDir, "lyrics")
         while (true) {
             val generation = cache.generation()
             try {
                 return recoverableOrNull {
-                    cache.load(directory, track.uid, version, generation, force) {
-                        val song = local?.toOnlineSong() ?: OnlineSong.from(track.raw)
+                    cache.load(directory, track.audioUid, version, generation, force) {
+                        // 下载文件只提供内嵌歌词，听书章节仍按目录身份查询，不能转为本地歌曲匹配。
+                        val song = local?.song?.takeUnless { track.isBookChapter }
+                            ?.toOnlineSong() ?: OnlineSong.from(track.raw)
                         val remote = song?.let { SourceResolver.lyric(app, it, background, preferWordTimings = local != null, force = force) }
                         val lines = remote?.let { LyricParser.parse(it.lyric, it.tlyric, it.rlyric, wordByWord = it.lxlyric) }.orEmpty()
-                        if (lines.isEmpty()) null else PlayerLyric(track.uid,
+                        if (lines.isEmpty()) null else PlayerLyric(track.audioUid,
                             remote?.song?.name ?: track.title, remote?.song?.singer ?: track.artist, lines, remote!!.source)
                     }
                 }
@@ -106,7 +106,8 @@ object LyricRepository {
     }
 
     suspend fun prefetch(context: Context, track: UiTrack) {
-        recoverableOrNull { observe(context, track, background = true).collect {} }
+        val local = if (track.source == LocalSong.SOURCE) LocalMediaStore.matchTrack(track) else null
+        recoverableOrNull { observe(context, track, local?.let { LocalPlaybackFile(it.uri, it) }, background = true).collect {} }
     }
 
     suspend fun clear(context: Context) = withContext(Dispatchers.IO) {
@@ -114,16 +115,17 @@ object LyricRepository {
         cache.clear(File(context.cacheDir, "lyrics"))
     }
 
-    private fun readEmbedded(context: Context, track: UiTrack, local: LocalSong): PlayerLyric? {
+    private fun readEmbedded(context: Context, track: UiTrack, local: LocalPlaybackFile): PlayerLyric? {
         val lines = LocalTagReader.embeddedLyrics(context, local.uri)?.parse().orEmpty()
-        return lines.takeIf { it.isNotEmpty() }?.let { PlayerLyric(track.uid, track.title, track.artist, it, "本地文件") }
+        return lines.takeIf { it.isNotEmpty() }?.let { PlayerLyric(track.audioUid, track.title, track.artist, it, "本地文件") }
     }
 
-    private fun matchedVersion(context: Context, local: LocalSong?): String {
+    private fun matchedVersion(context: Context, local: LocalPlaybackFile?): String {
         if (local == null) return ""
         val uri = local.uri.toUri()
-        var modified = local.modifiedAt
-        var size = local.sizeBytes
+        val song = local.song
+        var modified = song?.modifiedAt ?: 0L
+        var size = song?.sizeBytes ?: 0L
         if (uri.scheme == "file") {
             runCatching { File(java.net.URI(local.uri)) }.getOrNull()?.let { modified = it.lastModified(); size = it.length() }
         } else if (uri.scheme == "content") {
@@ -139,7 +141,7 @@ object LyricRepository {
                 }
             }
         }
-        return "${local.uri}:${local.modifiedAt}:${local.sizeBytes}:$modified:$size:matched\u0000${local.title}\u0000${local.artist}\u0000${local.album}\u0000${local.durationMs}"
+        return "${local.uri}:${song?.modifiedAt}:${song?.sizeBytes}:$modified:$size:matched\u0000${song?.title}\u0000${song?.artist}\u0000${song?.album}\u0000${song?.durationMs}"
     }
 }
 
@@ -153,7 +155,7 @@ internal fun chooseLyric(track: UiTrack, embedded: PlayerLyric?, matched: Player
         else -> {
             val enriched = LyricParser.enrich(embedded.lines, matched.lines)
             if (enriched == embedded.lines) embedded
-            else PlayerLyric(track.uid, track.title, track.artist, enriched, "本地歌词 · ${matched.source}逐字")
+            else PlayerLyric(track.audioUid, track.title, track.artist, enriched, "本地歌词 · ${matched.source}逐字")
         }
     }
 }

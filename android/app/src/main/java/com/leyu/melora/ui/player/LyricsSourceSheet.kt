@@ -31,7 +31,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leyu.melora.playback.*
-import com.leyu.melora.playback.local.LocalMediaStore
 import com.leyu.melora.playback.local.LocalTagFiller
 import com.leyu.melora.playback.local.tagExtension
 import com.leyu.melora.ui.common.MeloraBottomSheet
@@ -45,34 +44,35 @@ import kotlinx.coroutines.withContext
 /** 来源选择不写音频；物理写入只有独立确认按钮才能发起。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun LyricsSourceSheet(track: UiTrack, onDismiss: () -> Unit) {
+internal fun LyricsSourceSheet(track: UiTrack, localFile: LocalPlaybackFile?, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val colors = LocalPlayerColors.current
     val scope = rememberCoroutineScope()
-    val local = LocalMediaStore.matchTrack(track)
+    val local = localFile?.song
     val current by PlaybackController.lyric.collectAsStateWithLifecycle()
-    var mode by remember(track.uid) { mutableStateOf(LyricSourceMode.Auto) }
-    var embedded by remember(track.uid) { mutableStateOf<PlayerLyric?>(null) }
-    var candidate by remember(track.uid) { mutableStateOf<PlayerLyric?>(null) }
-    var loading by remember(track.uid) { mutableStateOf(true) }
-    var preferenceReady by remember(track.uid) { mutableStateOf(false) }
-    var confirmWrite by remember(track.uid) { mutableStateOf(false) }
-    var choosing by remember(track.uid) { mutableStateOf(false) }
-    var writing by remember(track.uid) { mutableStateOf(false) }
+    val audioUid = track.audioUid
+    var mode by remember(audioUid) { mutableStateOf(LyricSourceMode.Auto) }
+    var embedded by remember(audioUid) { mutableStateOf<PlayerLyric?>(null) }
+    var candidate by remember(audioUid) { mutableStateOf<PlayerLyric?>(null) }
+    var loading by remember(audioUid) { mutableStateOf(true) }
+    var preferenceReady by remember(audioUid) { mutableStateOf(false) }
+    var confirmWrite by remember(audioUid) { mutableStateOf(false) }
+    var choosing by remember(audioUid) { mutableStateOf(false) }
+    var writing by remember(audioUid) { mutableStateOf(false) }
     val findCandidate: suspend (Boolean) -> Unit = { force ->
         loading = true
         try {
-            candidate = recoverableOrNull { LyricRepository.candidate(context, track, force = force) }
+            candidate = recoverableOrNull { LyricRepository.candidate(context, track, localFile, force = force) }
         } finally { loading = false }
     }
-    LaunchedEffect(track.uid) {
-        mode = withContext(Dispatchers.IO) { LyricRepository.sourceMode(context, track.uid) }
+    LaunchedEffect(audioUid) {
+        mode = withContext(Dispatchers.IO) { LyricRepository.sourceMode(context, audioUid) }
         preferenceReady = true
-        embedded = LyricRepository.embedded(context, track)
+        embedded = LyricRepository.embedded(context, track, localFile)
         findCandidate(false)
     }
     val canWrite = local != null && tagExtension(local.mimeType, local.uri) != null &&
-        current?.let { it.uid == track.uid && it.lines.isNotEmpty() } == true
+        current?.let { it.uid == audioUid && it.lines.isNotEmpty() } == true
     MeloraBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberMeloraBottomSheetState(skipPartiallyExpanded = true),
@@ -84,7 +84,7 @@ internal fun LyricsSourceSheet(track: UiTrack, onDismiss: () -> Unit) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("歌词来源", color = colors.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 TextButton(enabled = !loading && !choosing,
-                    onClick = { scope.launch { findCandidate(true); PlaybackController.refreshLyrics(track.uid) } },
+                    onClick = { scope.launch { findCandidate(true); PlaybackController.refreshLyrics(audioUid) } },
                     colors = ButtonDefaults.textButtonColors(contentColor = colors.textPrimary, disabledContentColor = colors.textSecondary),
                     contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.width(100.dp).heightIn(min = 48.dp).testTag("lyrics-source-search")) {
                     Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
@@ -93,7 +93,7 @@ internal fun LyricsSourceSheet(track: UiTrack, onDismiss: () -> Unit) {
                 }
             }
             LyricsCandidateSummary(track, candidate, loading)
-            if (local != null) {
+            if (localFile != null) {
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(colors.cardSurface)
                     .then(if (MeloraAppearance.isEInk) Modifier.border(MeloraAppearance.cardBorder, RoundedCornerShape(16.dp)) else Modifier)
                     .padding(4.dp).selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
@@ -113,12 +113,12 @@ internal fun LyricsSourceSheet(track: UiTrack, onDismiss: () -> Unit) {
                                 scope.launch {
                                     try {
                                         val saved = recoverableOrNull {
-                                            LyricRepository.chooseSource(context, track.uid, option, selected)
+                                            LyricRepository.chooseSource(context, audioUid, option, selected)
                                             true
                                         } == true
                                         if (saved) {
                                             mode = option
-                                            PlaybackController.refreshLyrics(track.uid)
+                                            PlaybackController.refreshLyrics(audioUid)
                                         } else PlaybackController.postMessage(context, "无法保存歌词选择，请重试")
                                     } finally { choosing = false }
                                 }
@@ -134,6 +134,7 @@ internal fun LyricsSourceSheet(track: UiTrack, onDismiss: () -> Unit) {
                     }
                 }
                 Text(when {
+                    local == null -> "将当前文件加入本地曲库后即可写入歌词。"
                     tagExtension(local.mimeType, local.uri) == null -> "此格式暂不支持写入，仅支持 MP3 / FLAC。"
                     !canWrite -> "当前歌曲有可用歌词后，即可写入文件。"
                     mode == LyricSourceMode.Auto -> "优先内嵌歌词，仅为同句同时间补充逐字信息。"
@@ -161,12 +162,14 @@ internal fun LyricsSourceSheet(track: UiTrack, onDismiss: () -> Unit) {
         confirmButton = {
             TextButton(onClick = {
                 confirmWrite = false
-                val lyric = current?.takeIf { it.uid == track.uid } ?: return@TextButton
+                val lyric = current?.takeIf { it.uid == audioUid } ?: return@TextButton
+                val active = PlaybackController.state.value
+                if (active.current?.audioUid != audioUid || active.localPlaybackFile?.uri != localFile?.uri) return@TextButton
                 scope.launch {
                     writing = true
                     try {
                         val message = recoverableOrNull {
-                            withContext(Dispatchers.IO) { LocalTagFiller.requestLyricWrite(context, track, lyric) }
+                            withContext(Dispatchers.IO) { LocalTagFiller.requestLyricWrite(context, track, lyric, local) }
                         } ?: "无法排队写入歌词，请重试"
                         PlaybackController.postMessage(context, message)
                     } finally { writing = false }

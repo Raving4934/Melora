@@ -3,9 +3,12 @@ package com.leyu.melora.playback.local
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.EmbeddedLyrics
 import com.leyu.melora.playback.PlaybackController
+import com.leyu.melora.playback.LocalPlaybackFile
+import com.leyu.melora.playback.PlaybackNotice
 import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.playback.PlayerLyric
 import com.leyu.melora.playback.LyricLine
+import com.leyu.melora.playback.LyricRepository
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.playback.DownloadMetadataWriter
@@ -76,7 +79,7 @@ class LocalTagReaderTest {
         for (rescan in listOf(false, true)) for (empty in listOf(false, true)) withTagWriteFixture { file, song, player ->
             val track = requireNotNull(player.value.current)
             LocalTagFiller.requestLyricWrite(context, track, PlayerLyric(track.uid, song.title, song.artist,
-                listOf(LyricLine(0, "旧曲歌词")), "local"))
+                listOf(LyricLine(0, "旧曲歌词")), "local"), song)
             val replacement = if (empty) byteArrayOf() else InstrumentationRegistry.getInstrumentation().context.assets
                 .open("audio/fixture-320.mp3").use { it.readBytes() }
             file.writeBytes(replacement)
@@ -89,6 +92,38 @@ class LocalTagReaderTest {
             awaitTagJobs()
             org.junit.Assert.assertArrayEquals(replacement, file.readBytes())
             assertEquals(latest, LocalMediaStore.find(song.id))
+        }
+    }
+
+    @Test fun embeddedLyricsAndExplicitWriteUseTheSelectedCopyOfAnOnlineTrack() = runBlocking {
+        withTagWriteFixture { file, song, player ->
+            val otherFile = File(filesRoot, "another-copy.mp3")
+            file.copyTo(otherFile)
+            DownloadMetadataWriter.write(file, ".mp3", song.title, song.artist, song.album, null,
+                EmbeddedLyrics("[00:00.00]当前文件歌词"))
+            DownloadMetadataWriter.write(otherFile, ".mp3", song.title, song.artist, song.album, null,
+                EmbeddedLyrics("[00:00.00]另一份文件歌词"))
+            val selected = song.copy(sizeBytes = file.length(), modifiedAt = file.lastModified())
+            val other = song.copy(id = "another-copy", uri = Uri.fromFile(otherFile).toString(),
+                sizeBytes = otherFile.length(), modifiedAt = otherFile.lastModified(), bitrate = 320_000)
+            val track = UiTrack.fromOnline(OnlineSong(JSONObject(song.toOnlineSong().raw.toString())
+                .put("source", "kw").put("songmid", "same-recording")))
+            val activeFile = LocalPlaybackFile(selected.uri, selected)
+            val updatedLyric = PlayerLyric(track.uid, song.title, song.artist,
+                listOf(LyricLine(0, "只写入选中的文件")), "fixture")
+            val unchanged = otherFile.readBytes()
+            LocalMediaStore.replaceAll(listOf(selected, other))
+            assertEquals(other.id, LocalMediaStore.matchTrack(track)?.id)
+
+            player.value = PlayerUiState(current = track, localPlaybackFile = activeFile)
+            assertEquals("当前文件歌词", LyricRepository.embedded(context, track, activeFile)?.lines?.single()?.text)
+            LocalTagFiller.requestLyricWrite(context, track, updatedLyric, selected)
+            assertTrue(queuedTagWrites().containsKey(selected.id))
+            assertFalse(queuedTagWrites().containsKey(other.id))
+            flushTagWrites(player)
+
+            assertTrue(requireNotNull(LocalTagReader.embeddedLyrics(context, selected.uri)).plain.contains("只写入选中的文件"))
+            assertArrayEquals(unchanged, otherFile.readBytes())
         }
     }
 
@@ -145,7 +180,7 @@ class LocalTagReaderTest {
             LocalMediaStore.replaceAll(listOf(song.copy(sizeBytes = 0L, modifiedAt = 0L)))
             val track = requireNotNull(player.value.current)
             LocalTagFiller.requestLyricWrite(context, track, PlayerLyric(track.uid, song.title, song.artist,
-                listOf(LyricLine(0, "旧索引仍可写入")), "local"))
+                listOf(LyricLine(0, "旧索引仍可写入")), "local"), LocalMediaStore.find(song.id))
             player.value = PlayerUiState()
             LocalTagFiller.consider(context, null)
             awaitTagJobs()
@@ -178,8 +213,10 @@ class LocalTagReaderTest {
     @Test fun legacyUnknownProviderVersionCanStillWriteAndAcquireRealMetadata() = runBlocking {
         withTagWriteFixture { file, song, player ->
             withProviderSong(file, song, player) { uri, local ->
-                LocalMediaStore.replaceAll(listOf(local.copy(sizeBytes = 0L, modifiedAt = 0L)))
-                queueLyric(player, local, "未知版本仍可写入")
+                val legacy = local.copy(sizeBytes = 0L, modifiedAt = 0L)
+                LocalMediaStore.replaceAll(listOf(legacy))
+                player.value = player.value.copy(localPlaybackFile = LocalPlaybackFile(legacy.uri, legacy))
+                queueLyric(player, legacy, "未知版本仍可写入")
 
                 flushTagWrites(player)
 
@@ -200,7 +237,7 @@ class LocalTagReaderTest {
                 val next = UiTrack("next-track", "下一首", "另一位歌手", "")
                 val nextMessage = "下一首的提示"
                 suspend fun switchTrackAndDrainWrites() {
-                    player.value = PlayerUiState(current = next, message = nextMessage)
+                    player.value = PlayerUiState(current = next, notice = PlaybackNotice(nextMessage))
                     LocalTagFiller.consider(context, next)
                     awaitTagJobs()
                     InstrumentationRegistry.getInstrumentation().waitForIdleSync()
@@ -213,7 +250,7 @@ class LocalTagReaderTest {
                 assertEquals(next, player.value.current)
                 assertEquals(nextMessage, player.value.message)
 
-                player.value = PlayerUiState(current = current)
+                player.value = PlayerUiState(current = current, localPlaybackFile = LocalPlaybackFile(local.uri, local))
                 queueLyric(player, local, "明确请求写入的歌词")
                 switchTrackAndDrainWrites()
                 assertFalse(queuedTagWrites().containsKey(local.id))
@@ -264,8 +301,8 @@ class LocalTagReaderTest {
             MeloraSettings.localAutoFillInfo.value = true
             try {
                 repeat(2) {
-                    player.value = PlayerUiState(current = track)
-                    LocalTagFiller.consider(context, track)
+                    player.value = PlayerUiState(current = track, localPlaybackFile = LocalPlaybackFile(local.uri, local))
+                    LocalTagFiller.consider(context, track, local)
                     awaitTagJobs()
                     assertFalse("没有可写的新字段", queuedTagWrites().containsKey(song.id))
                     flushTagWrites(player)
@@ -406,7 +443,7 @@ class LocalTagReaderTest {
 
     @Test fun restoredProviderTimestampDoesNotBlockANewLyricWrite() = runBlocking {
         withTagWriteFixture { file, song, player ->
-            val uri = android.net.Uri.parse("content://${InstrumentationRegistry.getInstrumentation().context.packageName}.backup-fixture/document")
+            val uri = android.net.Uri.parse("content://${InstrumentationRegistry.getInstrumentation().context.packageName}.local-tag-fixture/document")
             val resolver = context.contentResolver
             resolver.call(uri, "reset", null, null)
             try {
@@ -416,14 +453,16 @@ class LocalTagReaderTest {
                 resolver.call(uri, "setModified", previousTime.toString(), null)
                 val local = song.copy(uri = uri.toString(), sizeBytes = original.size.toLong(), modifiedAt = previousTime)
                 LocalMediaStore.replaceAll(listOf(local))
-                player.value = PlayerUiState(current = UiTrack.fromOnline(local.toOnlineSong()))
+                player.value = PlayerUiState(current = UiTrack.fromOnline(local.toOnlineSong()), localPlaybackFile = LocalPlaybackFile(local.uri, local))
                 val root = File(filesRoot, "local-tag-writes/restore-retry").apply { mkdirs() }
                 ContentTagWrite(root).use { transaction ->
                     transaction.original.writeBytes(original)
                     transaction.rewritten.writeText("interrupted replacement")
                     resolver.call(uri, "failNextWrite", null, null)
                     org.junit.Assert.assertThrows(java.io.FileNotFoundException::class.java) {
-                        transaction.overwrite(uri.toString()) { requireNotNull(resolver.openOutputStream(uri, "rwt")) }
+                        transaction.overwrite(uri.toString(), { requireNotNull(resolver.openInputStream(uri)) }) {
+                            requireNotNull(resolver.openOutputStream(uri, "rwt"))
+                        }
                     }
                 }
                 LocalTagFiller.recoverInterruptedWrites(context)
@@ -433,7 +472,7 @@ class LocalTagReaderTest {
                 assertEquals(local.sizeBytes, document.length())
                 val track = requireNotNull(player.value.current)
                 LocalTagFiller.requestLyricWrite(context, track, PlayerLyric(track.uid, song.title, song.artist,
-                    listOf(LyricLine(0, "恢复后仍可写入")), "local"))
+                    listOf(LyricLine(0, "恢复后仍可写入")), "local"), local)
                 player.value = PlayerUiState()
                 LocalTagFiller.consider(context, null)
                 awaitTagJobs()
@@ -455,12 +494,12 @@ class LocalTagReaderTest {
             declined += song.id
             try {
                 LocalMediaIoCoordinator.withWrite(context, android.net.Uri.fromFile(file)) {
-                    LocalTagFiller.consider(context, requireNotNull(player.value.current))
+                    LocalTagFiller.consider(context, requireNotNull(player.value.current), song)
                     assertFalse("已拒绝授权的自动请求不能再次进入标签读取/网络匹配", song.id in inFlight)
                 }
                 val track = requireNotNull(player.value.current)
                 LocalTagFiller.requestLyricWrite(context, track, PlayerLyric(track.uid, song.title, song.artist,
-                    listOf(LyricLine(0, "明确手动重试")), "local"))
+                    listOf(LyricLine(0, "明确手动重试")), "local"), song)
                 assertFalse(song.id in declined)
                 player.value = PlayerUiState()
                 LocalTagFiller.consider(context, null)
@@ -485,7 +524,7 @@ class LocalTagReaderTest {
             modifiedAt = file.lastModified(), folder = file.parent.orEmpty())
         LocalMediaStore.replaceAll(listOf(song))
         MeloraSettings.localAutoFillInfo.value = false
-        player.value = PlayerUiState(current = UiTrack.fromOnline(song.toOnlineSong()))
+        player.value = PlayerUiState(current = UiTrack.fromOnline(song.toOnlineSong()), localPlaybackFile = LocalPlaybackFile(song.uri, song))
         try { block(file, song, player) } finally {
             MeloraSettings.localAutoFillInfo.value = false
             val jobs = tagScope().coroutineContext[Job]!!.children.toList()
@@ -526,7 +565,7 @@ class LocalTagReaderTest {
             resolver.call(uri, "setModified", previousTime.toString(), null)
             val local = song.copy(uri = uri.toString(), sizeBytes = file.length(), modifiedAt = previousTime)
             LocalMediaStore.replaceAll(listOf(local))
-            player.value = PlayerUiState(current = UiTrack.fromOnline(local.toOnlineSong()))
+            player.value = PlayerUiState(current = UiTrack.fromOnline(local.toOnlineSong()), localPlaybackFile = LocalPlaybackFile(local.uri, local))
             block(uri, local)
         } finally { resolver.call(uri, "reset", null, null) }
     }
@@ -534,7 +573,7 @@ class LocalTagReaderTest {
     private fun queueLyric(player: MutableStateFlow<PlayerUiState>, song: LocalSong, text: String) {
         val track = requireNotNull(player.value.current)
         LocalTagFiller.requestLyricWrite(context, track, PlayerLyric(track.uid, song.title, song.artist,
-            listOf(LyricLine(0, text)), "local"))
+            listOf(LyricLine(0, text)), "local"), song)
     }
 
     private suspend fun flushTagWrites(player: MutableStateFlow<PlayerUiState>) {
@@ -566,23 +605,29 @@ class LocalTagReaderTest {
             transaction.rewritten.writeText("interrupted replacement")
             context.contentResolver.call(uri, "failNextWrite", null, null)
             org.junit.Assert.assertThrows(java.io.FileNotFoundException::class.java) {
-                transaction.overwrite(uri.toString()) { requireNotNull(context.contentResolver.openOutputStream(uri, "rwt")) }
+                val resolver = context.contentResolver
+                transaction.overwrite(uri.toString(), { requireNotNull(resolver.openInputStream(uri)) }) {
+                    requireNotNull(resolver.openOutputStream(uri, "rwt"))
+                }
             }
         }
         assertTrue(File(directory, "pending").isFile)
         return directory
     }
 
-    private fun apicBody(type: Int, description: String, color: Int): ByteArray {
+    private fun pngCover(color: Int): ByteArray {
         val bitmap = android.graphics.Bitmap.createBitmap(2, 2, android.graphics.Bitmap.Config.ARGB_8888)
         val image = ByteArrayOutputStream()
         try {
             bitmap.eraseColor(color)
             assertTrue(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, image))
         } finally { bitmap.recycle() }
-        return byteArrayOf(3) + "image/png".toByteArray(Charsets.US_ASCII) + byteArrayOf(0, type.toByte()) +
-            description.toByteArray(Charsets.UTF_8) + byteArrayOf(0) + image.toByteArray()
+        return image.toByteArray()
     }
+
+    private fun apicBody(type: Int, description: String, color: Int): ByteArray =
+        byteArrayOf(3) + "image/png".toByteArray(Charsets.US_ASCII) + byteArrayOf(0, type.toByte()) +
+            description.toByteArray(Charsets.UTF_8) + byteArrayOf(0) + pngCover(color)
 
     private fun id3Frames(bytes: ByteArray, id: String): List<ByteArray> {
         val result = mutableListOf<ByteArray>()
@@ -611,7 +656,7 @@ class LocalTagReaderTest {
     @Test
     fun interruptedProviderOverwriteRetriesStartupRecoveryWithoutLosingLyrics() {
         val provider = android.net.Uri.parse(
-            "content://${InstrumentationRegistry.getInstrumentation().context.packageName}.backup-fixture/document",
+            "content://${InstrumentationRegistry.getInstrumentation().context.packageName}.local-tag-fixture/document",
         )
         val resolver = context.contentResolver
         val root = File(filesRoot, "local-tag-writes/write-fixture").apply { mkdirs() }
@@ -628,7 +673,7 @@ class LocalTagReaderTest {
                 transaction.rewritten.writeText("replacement")
                 resolver.call(provider, "failNextWrite", null, null)
                 org.junit.Assert.assertThrows(java.io.FileNotFoundException::class.java) {
-                    transaction.overwrite(provider.toString()) {
+                    transaction.overwrite(provider.toString(), { requireNotNull(resolver.openInputStream(provider)) }) {
                         requireNotNull(resolver.openOutputStream(provider, "rwt"))
                     }
                 }
@@ -821,6 +866,25 @@ class LocalTagReaderTest {
     }
 
     @Test
+    fun coverOfAnUnindexedPlaybackFileIsReadFromItsActualUri() = runBlocking {
+        withTagWriteFixture { file, song, _ ->
+            val other = File(filesRoot, "same-song.mp3").also { file.copyTo(it) }
+            val selectedCover = pngCover(android.graphics.Color.RED)
+            val otherCover = pngCover(android.graphics.Color.BLUE)
+            DownloadMetadataWriter.write(file, ".mp3", song.title, song.artist, song.album, selectedCover, null)
+            DownloadMetadataWriter.write(other, ".mp3", song.title, song.artist, song.album, otherCover, null)
+            val indexed = song.copy(uri = Uri.fromFile(other).toString(), sizeBytes = other.length())
+            seedIndex(indexed)
+
+            val selectedUri = Uri.fromFile(file).toString()
+            val extracted = requireNotNull(LocalTagReader.bestCoverUri(context, LocalPlaybackFile(selectedUri, null)))
+            val otherExtracted = requireNotNull(LocalTagReader.bestCoverUri(context, LocalPlaybackFile(indexed.uri, indexed)))
+            assertArrayEquals(selectedCover, File(requireNotNull(Uri.parse(extracted).path)).readBytes())
+            assertArrayEquals(otherCover, File(requireNotNull(Uri.parse(otherExtracted).path)).readBytes())
+        }
+    }
+
+    @Test
     fun staleEmbeddedReadCannotCommitAfterClear() {
         val generationField = LocalTagReader::class.java.getDeclaredField("coverGeneration").apply {
             isAccessible = true
@@ -829,7 +893,6 @@ class LocalTagReaderTest {
         val commit = LocalTagReader::class.java.getDeclaredMethod(
             "commitCover",
             Context::class.java,
-            LocalSong::class.java,
             String::class.java,
             Long::class.javaPrimitiveType!!,
             ByteArray::class.java,
@@ -840,7 +903,6 @@ class LocalTagReaderTest {
         val result = commit.invoke(
             LocalTagReader,
             context,
-            testSong("stale"),
             "stale-1",
             oldGeneration,
             byteArrayOf(1, 2, 3),

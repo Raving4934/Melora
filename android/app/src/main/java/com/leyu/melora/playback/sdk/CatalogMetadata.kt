@@ -20,6 +20,7 @@ data class ArtistProfile(
     val aliases: List<String> = emptyList(),
     val songCount: Int? = null,
     val albumCount: Int? = null,
+    val id: String? = null,
 )
 
 data class AlbumProfile(
@@ -30,6 +31,7 @@ data class AlbumProfile(
     val type: String = "",
     val trackCount: Int? = null,
     val company: String = "",
+    val id: String? = null,
 )
 
 /** 公开音乐目录元数据：艺术家头像/作品量与专辑发行资料共用一次查询、一次缓存。 */
@@ -103,6 +105,7 @@ internal fun artistProfileFromSearch(body: String, name: String): ArtistProfile?
         ?: candidates.firstOrNull { sameCatalogName(it.optString("name"), name) }
     if (matched != null) {
         return ArtistProfile(
+            id = matched.optLong("id").takeIf { it > 0 }?.toString(),
             image = cleanUrl(matched.optString("picUrl")),
             aliases = stringList(matched.optJSONArray("alias") ?: matched.optJSONArray("alia")),
             songCount = matched.optInt("musicSize").takeIf { it > 0 },
@@ -126,6 +129,7 @@ internal fun albumProfileFromSearch(body: String, title: String, artist: String)
         else -> titleMatches.firstOrNull { albumArtistNames(it).any { candidate -> artistNamesOverlap(candidate, artist) } }
     } ?: return null
     return AlbumProfile(
+        id = selected.optLong("id").takeIf { it > 0 }?.toString(),
         artist = albumArtistNames(selected).joinToString("、"),
         image = cleanUrl(selected.optString("picUrl")),
         description = cleanCatalogText(

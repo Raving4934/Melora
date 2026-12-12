@@ -1,9 +1,15 @@
 package com.leyu.melora.playback
 
+import android.content.ContentValues
 import android.content.Context
 import android.content.ContextWrapper
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.os.SystemClock
+import android.provider.DocumentsContract
+import android.provider.MediaStore
+import androidx.documentfile.provider.DocumentFile
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -19,8 +25,12 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.SourceResolver
+import com.leyu.melora.playback.sdk.LxScriptPool
+import com.leyu.melora.playback.local.LOCAL_AUDIO_UNAVAILABLE_MESSAGE
 import com.leyu.melora.playback.local.LocalMediaStore
 import com.leyu.melora.playback.local.LocalSong
+import com.leyu.melora.playback.lx.LxScriptStore
+import com.google.common.util.concurrent.Futures
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -41,10 +51,33 @@ class PlaybackResourceRecoveryInstrumentedTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context get() = instrumentation.targetContext
 
+    @Test fun noticesExpireWithoutUiAndAnOlderDismissCannotClearRepeatedText() {
+        val text = "后台操作失败"
+        main {
+            PlaybackController.postMessage(context, text)
+            val first = requireNotNull(PlaybackController.state.value.notice)
+            PlaybackController.postMessage(context, text)
+            val second = PlaybackController.state.value.notice
+            assertNotSame(first, second)
+            PlaybackController.consumeMessage(first)
+            assertEquals(text, PlaybackController.state.value.message)
+            assertSame(second, PlaybackController.state.value.notice)
+        }
+        // 不创建 Activity，不订阅播放状态，旧实现会一直保留到下次打开界面。
+        await { PlaybackController.state.value.notice == null }
+    }
+
     @Test fun twoBadResourcesCanReachThirdWithoutSkippingOrLosingProgress() = withPlayer(2) { player, controller, source, uid ->
         main { controller.seekTo(0, 7_500); controller.prepare(); controller.play() }
-        await { player.playbackState == Player.STATE_READY }
+        await { controller.isPlaying }
         main {
+            publishWithoutCatalog()
+            assertNull("自动换源完成后不应补弹", PlaybackController.state.value.notice)
+            assertNull(PlaybackController.state.value.playbackFailure)
+            PlaybackController.postMessage(context, "下载失败")
+            publishWithoutCatalog()
+            assertEquals("下载失败", PlaybackController.state.value.message)
+            assertNull(PlaybackController.state.value.playbackFailure)
             assertEquals("不能把第二个坏链接当作整首歌不可用", uid, player.currentMediaItem?.mediaId)
             assertTrue(player.currentPosition >= 7_000)
             assertTrue(player.playWhenReady)
@@ -78,15 +111,18 @@ class PlaybackResourceRecoveryInstrumentedTest {
         assertEquals(1, source.failedOpens.get())
     }
 
-    @Test fun localIndexWriteFailureStopsTheRealErrorRecoveryWithoutPreparingAgain() =
-        withPlayer(1, localFailure = true) { player, controller, source, uid ->
+    @Test fun corruptHigherQualityLocalFileFallsBackToTheExistingDownloadWithoutRewritingTheIndex() =
+        withPlayer(0, includeSuccessor = false, resolveLocalFiles = true) { player, controller, source, uid ->
             val directory = File(context.cacheDir, "local-recovery-${System.nanoTime()}").apply { mkdirs() }
-            val audio = File(directory, "fixture.wav").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val audio = File(directory, "fixture.flac").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val downloaded = File(directory, "download.wav").apply { writeBytes(source.fullWav) }
+            val downloadedUri = Uri.fromFile(downloaded).toString()
             val local = LocalSong("local-recovery", Uri.fromFile(audio).toString(), "Fixture", "Fixture Artist", "Fixture",
-                20_000L, audio.length(), "audio/wav", 8_000, 128_000, 1L, 1L, folder = directory.path)
+                20_000L, audio.length(), "audio/flac", 96_000, 700_000, 1L, 1L, folder = directory.path, bitDepth = 24)
             val contextField = LocalMediaStore.javaClass.getDeclaredField("appContext").apply { isAccessible = true }
             val previousContext = contextField.get(LocalMediaStore)
             val previousSongs = LocalMediaStore.songs.value
+            val song = requireNotNull(OnlineSong.from(TrackRegistry.get(uid)?.raw))
             try {
                 contextField.set(LocalMediaStore, null)
                 LocalMediaStore.replaceAll(listOf(local))
@@ -96,24 +132,275 @@ class PlaybackResourceRecoveryInstrumentedTest {
                     override fun getFilesDir(): File = directory
                     override fun getApplicationContext(): Context = this
                 })
-                main { controller.seekTo(0, 7_500); controller.prepare(); controller.play() }
-                await {
-                    !player.playWhenReady && PlaybackController.state.value.message ==
-                        "本地索引更新失败，已停止播放，请检查存储空间后重试"
-                }
+                DownloadCenter.init(context.filesDir)
+                DownloadCenter.start(song, "fixture")
+                DownloadCenter.done(uid, "fixture", downloaded.name, downloadedUri,
+                    AudioSpecification("audio/raw", 8_000, 128_000, 16))
+                val saved = requireNotNull(DownloadCenter.saved(uid))
                 main {
-                    assertEquals(uid, player.currentMediaItem?.mediaId)
-                    assertEquals(2, player.mediaItemCount)
-                    assertNotNull(player.playerError)
-                    assertEquals("写失败不能重新打开仍匹配的坏本地资源", 1, source.failedOpens.get())
+                    MeloraSettings.autoSwitchSource.value = false
+                    controller.seekTo(0, 7_500)
+                    controller.prepare()
+                    controller.play()
                 }
+                await { player.playbackState == Player.STATE_READY }
+                main {
+                    val itemUri = requireNotNull(player.currentMediaItem?.localConfiguration?.uri)
+                    assertEquals(uid, player.currentMediaItem?.mediaId)
+                    assertEquals(1, player.mediaItemCount)
+                    assertTrue(player.currentPosition >= 7_000)
+                    assertEquals(downloadedUri, TrackRegistry.resolved(uid, itemUri)?.localUri)
+                    assertEquals(setOf(local.uri), TrackRegistry.entry(uid)?.excludedLocalUris(itemUri.toString()))
+                }
+                assertEquals(saved, DownloadCenter.saved(uid))
                 assertEquals(local, LocalMediaStore.find(local.id))
                 assertEquals("original-index", target.readText())
-                assertTrue(audio.exists())
+                assertArrayEquals(byteArrayOf(1, 2, 3), audio.readBytes())
             } finally {
+                DownloadCenter.remove(uid)
                 contextField.set(LocalMediaStore, null)
                 LocalMediaStore.replaceAll(previousSongs)
                 contextField.set(LocalMediaStore, previousContext)
+                directory.deleteRecursively()
+            }
+        }
+
+    @Test fun missingLegacyDownloadFallsBackToMatchingLocalFile() =
+        withPlayer(0, includeSuccessor = false, resolveLocalFiles = true) { player, controller, source, uid ->
+            val audio = File(context.cacheDir, "legacy-fallback-${System.nanoTime()}.wav").apply {
+                writeBytes(source.fullWav)
+            }
+            val local = LocalSong("legacy-fallback", Uri.fromFile(audio).toString(), "Fixture", "Fixture Artist", "Fixture",
+                20_000L, audio.length(), "audio/raw", 8_000, 128_000, 1L, 1L, folder = audio.parent.orEmpty(), bitDepth = 16)
+            val contextField = LocalMediaStore.javaClass.getDeclaredField("appContext").apply { isAccessible = true }
+            val previousContext = contextField.get(LocalMediaStore)
+            val previousSongs = LocalMediaStore.songs.value
+            val song = requireNotNull(OnlineSong.from(TrackRegistry.get(uid)?.raw))
+            try {
+                contextField.set(LocalMediaStore, null)
+                LocalMediaStore.replaceAll(listOf(local))
+                DownloadCenter.init(context.filesDir)
+                assertTrue(DownloadCenter.restoreRecord(uid, DownloadCenter.Record(
+                    uid, song.name, song, DownloadCenter.Status.Done, 100, "", "missing-$uid.wav", 1L,
+                )))
+                main {
+                    MeloraSettings.autoSwitchSource.value = false
+                    controller.prepare()
+                    controller.play()
+                }
+                await { player.isPlaying }
+                main {
+                    val itemUri = requireNotNull(player.currentMediaItem?.localConfiguration?.uri)
+                    assertEquals(local.uri, TrackRegistry.resolved(uid, itemUri)?.localUri)
+                    assertNull(player.playerError)
+                }
+                assertEquals(DownloadCenter.Status.Failed, DownloadCenter.saved(uid)?.status)
+                assertEquals("missing-$uid.wav", DownloadCenter.saved(uid)?.fileName)
+            } finally {
+                DownloadCenter.remove(uid)
+                LocalMediaStore.replaceAll(previousSongs)
+                contextField.set(LocalMediaStore, previousContext)
+                audio.delete()
+            }
+        }
+
+    @Test fun savedLocalSongUsesItsFileRegardlessOfEnabledSources() =
+        withPlayer(0, includeSuccessor = false, resolveLocalFiles = true) { player, controller, source, _ ->
+            val directory = File(context.cacheDir, "saved-local-${System.nanoTime()}").apply { mkdirs() }
+            val app = object : ContextWrapper(context) {
+                override fun getApplicationContext(): Context = this
+                override fun getFilesDir(): File = directory
+                override fun getSharedPreferences(name: String, mode: Int) =
+                    super.getSharedPreferences("${directory.name}-$name", mode)
+            }
+            val audio = File(directory, "saved.wav").apply { writeBytes(source.fullWav) }
+            val invalid = File(directory, "different-file.wav").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val local = LocalSong(directory.name, Uri.fromFile(audio).toString(), "Fixture", "Fixture Artist", "Fixture",
+                20_000L, audio.length(), "audio/raw", 8_000, 128_000, 1L, 1L, folder = directory.path, bitDepth = 16)
+            val saved = UiTrack.fromOnline(local.toOnlineSong())
+            val missing = UiTrack.fromOnline(local.copy(id = "${local.id}-missing",
+                uri = Uri.fromFile(File(directory, "missing.wav")).toString()).toOnlineSong())
+            val indexContext = LocalMediaStore.javaClass.getDeclaredField("appContext").apply { isAccessible = true }
+            val previousContext = indexContext.get(LocalMediaStore)
+            val previousSongs = LocalMediaStore.songs.value
+            val controllerFuture = field("controllerFuture")
+            val previousControllerFuture = controllerFuture.get(PlaybackController)
+            try {
+                indexContext.set(LocalMediaStore, null)
+                LocalMediaStore.replaceAll(listOf(local.copy(id = "${local.id}-different", uri = Uri.fromFile(invalid).toString())))
+                assertNull(LocalMediaStore.matchTrack(saved))
+                assertFalse(LxScriptPool.hasEnabledScripts(app))
+                main {
+                    controllerFuture.set(PlaybackController, Futures.immediateFuture(controller))
+                    PlaybackController.playTrack(app, saved)
+                }
+                await { player.currentMediaItem?.mediaId == saved.uid && player.isPlaying }
+                assertEquals("localmedia", TrackRegistry.resolved(saved.uid)?.resourceId)
+                val scriptDir = File(directory, LxScriptStore.DIRECTORY)
+                for (enabled in listOf(false, true)) {
+                    if (enabled) {
+                        check(scriptDir.isDirectory || scriptDir.mkdirs())
+                        File(scriptDir, "unrelated-source.js").writeText("// 本地文件校验不运行此脚本")
+                        app.getSharedPreferences(LxScriptStore.PREFS, Context.MODE_PRIVATE)
+                            .edit().putBoolean("unrelated-source.js", true).apply()
+                        LxScriptStore.invalidateDirectoryRevisions(scriptDir)
+                    }
+                    assertEquals(enabled, LxScriptPool.hasEnabledScripts(app))
+                    main {
+                        PlaybackController.consumeMessage()
+                        PlaybackController.playTrack(app, missing)
+                    }
+                    await { PlaybackController.state.value.message == LOCAL_AUDIO_UNAVAILABLE_MESSAGE }
+                    main {
+                        assertEquals(saved.uid, player.currentMediaItem?.mediaId)
+                        assertTrue(player.isPlaying)
+                    }
+                }
+            } finally {
+                main {
+                    PlaybackController.clearQueue()
+                    controllerFuture.set(PlaybackController, previousControllerFuture)
+                    TrackRegistry.forget(setOf(saved.uid))
+                }
+                LocalMediaStore.replaceAll(previousSongs)
+                indexContext.set(LocalMediaStore, previousContext)
+                LxScriptStore.invalidateDirectoryRevisions(File(directory, LxScriptStore.DIRECTORY))
+                directory.deleteRecursively()
+            }
+        }
+
+    @Test fun downloadPlaybackUsesTheSelectedFileEvenWithDifferentTaskAndSongIds() =
+        withPlayer(0, includeSuccessor = false, resolveLocalFiles = true) { player, controller, source, uid ->
+            val directory = File(context.cacheDir, "saved-download-${System.nanoTime()}").apply { mkdirs() }
+            val app = object : ContextWrapper(context) {
+                override fun getApplicationContext(): Context = this
+                override fun getFilesDir(): File = directory
+                override fun getSharedPreferences(name: String, mode: Int) =
+                    super.getSharedPreferences("${directory.name}-$name", mode)
+            }
+            val song = requireNotNull(OnlineSong.from(TrackRegistry.get(uid)?.raw))
+            val taskIds = listOf("local-${song.songmid}-a", "local-${song.songmid}-b")
+            val files = taskIds.map { File(directory, "$it.wav").apply { writeBytes(source.fullWav) } }
+            val controllerFuture = field("controllerFuture")
+            val previousControllerFuture = controllerFuture.get(PlaybackController)
+            try {
+                DownloadCenter.init(context.filesDir)
+                val downloaded = taskIds.zip(files).map { (id, file) ->
+                    check(DownloadCenter.start(song, "下载", id = id))
+                    check(DownloadCenter.done(id, "已下载", file.name, Uri.fromFile(file).toString()))
+                    checkNotNull(DownloadCenter.saved(id))
+                }
+                assertNull(DownloadCenter.saved(uid))
+                assertFalse(LxScriptPool.hasEnabledScripts(app))
+                for (record in downloaded) {
+                    main {
+                        controllerFuture.set(PlaybackController, Futures.immediateFuture(controller))
+                        PlaybackController.playDownloaded(app, record)
+                    }
+                    await {
+                        val item = player.currentMediaItem ?: return@await false
+                        player.isPlaying && TrackRegistry.resolved(uid, item.localConfiguration?.uri)?.downloadUri == record.savedUri
+                    }
+                    main {
+                        assertEquals(uid, player.currentMediaItem?.mediaId)
+                        assertEquals(1, player.mediaItemCount)
+                        assertEquals(record.savedUri, player.currentMediaItem?.downloadedAudioUri())
+                        assertTrue(PlaybackController.state.value.isCurrentDownload(record))
+                    }
+                }
+                val savedQueue = app.getSharedPreferences("melora-queue", Context.MODE_PRIVATE).getString("queue", null)
+                assertEquals(downloaded.last().savedUri,
+                    org.json.JSONArray(checkNotNull(savedQueue)).getJSONObject(0).getString("downloadUri"))
+                main { PlaybackController.playTrack(app, UiTrack.fromOnline(song)) }
+                main {
+                    assertTrue(player.isPlaying)
+                    assertEquals(downloaded.last().savedUri, player.currentMediaItem?.downloadedAudioUri())
+                }
+                check(files.first().delete())
+                main { PlaybackController.playDownloaded(app, downloaded.first()) }
+                await { PlaybackController.state.value.message == LOCAL_AUDIO_UNAVAILABLE_MESSAGE }
+                main {
+                    assertTrue(player.isPlaying)
+                    assertEquals(downloaded.last().savedUri, player.currentMediaItem?.downloadedAudioUri())
+                }
+            } finally {
+                main {
+                    PlaybackController.clearQueue()
+                    controllerFuture.set(PlaybackController, previousControllerFuture)
+                }
+                taskIds.forEach { val _ = DownloadCenter.remove(it) }
+                directory.deleteRecursively()
+            }
+        }
+
+    @Test fun downloadedSongRecoversMovedFileOnlyAfterConfirmingItsIdentity() =
+        withPlayer(0, includeSuccessor = false, resolveLocalFiles = true) { player, controller, source, uid ->
+            val directory = File(context.cacheDir, "moved-download-${System.nanoTime()}").apply { mkdirs() }
+            val app = object : ContextWrapper(context) {
+                override fun getApplicationContext(): Context = this
+                override fun getFilesDir(): File = directory
+                override fun getSharedPreferences(name: String, mode: Int) =
+                    super.getSharedPreferences("${directory.name}-$name", mode)
+            }
+            val raw = checkNotNull(TrackRegistry.get(uid)?.raw)
+            val song = OnlineSong(JSONObject(raw.toString()).put("singer", "Test Artist")
+                .put("albumName", "Fixture Album").put("interval", "00:01"))
+            val tree = DocumentsContract.buildTreeDocumentUri("${instrumentation.context.packageName}.download-fixture", "root")
+            val previousDownloadPath = MeloraSettings.downloadPath.value
+            val controllerFuture = field("controllerFuture")
+            val previousControllerFuture = controllerFuture.get(PlaybackController)
+            val taskId = "local-${song.songmid}"
+            try {
+                DownloadFixtureProvider.grantTree(instrumentation, false)
+                val folder = checkNotNull(DocumentFile.fromTreeUri(app, tree))
+                val fileName = "${directory.name}.mp3"
+                val file = checkNotNull(folder.createFile("audio/mpeg", fileName))
+                val missing = Uri.fromFile(File(directory, fileName)).toString()
+                MeloraSettings.downloadPath.value = tree.toString()
+                DownloadCenter.init(context.filesDir)
+                check(DownloadCenter.start(song, "下载", id = taskId))
+                check(DownloadCenter.done(taskId, "已下载", fileName, missing))
+                val record = checkNotNull(DownloadCenter.saved(taskId))
+                var defaultFile: Uri? = null
+                try {
+                    checkNotNull(app.contentResolver.openOutputStream(file.uri, "wt")).use { it.write(source.fullWav) }
+                    assertFalse(checkNotNull(inspectDownloadAudio(app, file.uri)).matches(song, trustedIdentity = false))
+                    main {
+                        controllerFuture.set(PlaybackController, Futures.immediateFuture(controller))
+                        PlaybackController.playDownloaded(app, record)
+                    }
+                    await { PlaybackController.state.value.message == LOCAL_AUDIO_UNAVAILABLE_MESSAGE }
+                    assertEquals(missing, DownloadCenter.saved(taskId)?.savedUri)
+                    main { assertNull(player.currentMediaItem?.downloadedAudioUri()) }
+
+                    // Android 10+ 保留自定义目录的错误同名文件，只在默认下载目录放入真文件。
+                    val matchingUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val values = ContentValues().apply {
+                            put(MediaStore.Audio.Media.DISPLAY_NAME, fileName)
+                            put(MediaStore.Audio.Media.MIME_TYPE, "audio/mpeg")
+                            put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/Melora/")
+                        }
+                        checkNotNull(app.contentResolver.insert(
+                            MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values,
+                        )).also { defaultFile = it }
+                    } else file.uri
+                    instrumentation.context.assets.open("audio/fixture-128.mp3").use { input ->
+                        checkNotNull(app.contentResolver.openOutputStream(matchingUri, "wt")).use { output -> input.copyTo(output) }
+                    }
+                    assertTrue(checkNotNull(inspectDownloadAudio(app, matchingUri)).matches(song, trustedIdentity = false))
+                    main { PlaybackController.playDownloaded(app, record) }
+                    await { player.isPlaying && player.currentMediaItem?.downloadedAudioUri() == matchingUri.toString() }
+                    assertEquals(matchingUri.toString(), DownloadCenter.saved(taskId)?.savedUri)
+                    assertNull(DownloadCenter.saved(uid))
+                } finally {
+                    main { PlaybackController.clearQueue() }
+                    defaultFile?.let { app.contentResolver.delete(it, null, null) }
+                    val _ = file.delete()
+                }
+            } finally {
+                MeloraSettings.downloadPath.value = previousDownloadPath
+                main { controllerFuture.set(PlaybackController, previousControllerFuture) }
+                val _ = DownloadCenter.remove(taskId)
                 directory.deleteRecursively()
             }
         }
@@ -159,10 +446,30 @@ class PlaybackResourceRecoveryInstrumentedTest {
             main {
                 assertEquals(uid, player.currentMediaItem?.mediaId)
                 assertEquals(1, player.mediaItemCount)
-                assertEquals("播放失败（音源无法访问），点击播放重试", PlaybackController.state.value.message)
+                assertEquals("初次加载及两个不同资源的重试", 3, source.failedOpens.get())
+                val reason = "播放失败（音源无法访问），点击播放重试"
+                assertEquals(reason, PlaybackController.state.value.message)
+                PlaybackController.consumeMessage()
+                publishWithoutCatalog()
+                assertNull(PlaybackController.state.value.notice)
+                assertEquals("关闭提示后仍需解释停播原因", reason, PlaybackController.state.value.playbackFailure)
+                controller.prepare()
+                publishWithoutCatalog()
+                assertNull("重新准备后清除停播原因", PlaybackController.state.value.playbackFailure)
             }
-            assertEquals("初次加载及两个不同资源的重试", 3, source.failedOpens.get())
         }
+
+    // 夹具只转发错误事件；在检查点手动发布真实控制器状态，隔离封面和歌词的联网预取。
+    private fun publishWithoutCatalog() {
+        val app = field("appContext")
+        val previous = app.get(PlaybackController)
+        app.set(PlaybackController, null)
+        try {
+            PlaybackController.publish()
+        } finally {
+            app.set(PlaybackController, previous)
+        }
+    }
 
     private fun withPlayer(
         failures: Int,
@@ -172,20 +479,22 @@ class PlaybackResourceRecoveryInstrumentedTest {
         repeatMode: Int = Player.REPEAT_MODE_OFF,
         preview: Boolean = false,
         catalogInterval: String = "00:00",
-        localFailure: Boolean = false,
+        resolveLocalFiles: Boolean = false,
         test: (ExoPlayer, MediaController, Resources, String) -> Unit,
     ) {
         val song = OnlineSong(JSONObject().put("source", "kw").put("songmid", "recovery-${System.nanoTime()}")
             .put("name", "Fixture").put("singer", "Fixture Artist").put("interval", catalogInterval))
         val track = UiTrack.fromOnline(song)
-        val resources = Resources(track.uid, failures, repeatResource, holdFailure, preview, localFailure)
-        val factory = ProgressiveMediaSource.Factory(DataSource.Factory { resources.newSource() })
+        val resources = Resources(track.uid, failures, repeatResource, holdFailure, preview)
+        val fixtureSource = DataSource.Factory { resources.newSource() }
+        val source = if (resolveLocalFiles) MeloraDataSourceFactory(context, fixtureSource) else fixtureSource
+        val factory = ProgressiveMediaSource.Factory(source)
             .setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy() {
                 override fun getMinimumLoadableRetryCount(dataType: Int): Int = 0
                 override fun getRetryDelayMsFor(info: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo): Long =
                     androidx.media3.common.C.TIME_UNSET
             })
-        val player = main { ExoPlayer.Builder(context).build().apply { volume = 0f } }
+        val player = main { ExoPlayer.Builder(context).setMediaSourceFactory(factory).build().apply { volume = 0f } }
         val monitor = main { AudioOutputMonitor(player, AudioOutputProbe()) }
         val session = main { MediaSession.Builder(context, player).setId("recovery-${System.nanoTime()}").build() }
         val controller = main { MediaController.Builder(context, session.token).buildAsync() }.get(5, TimeUnit.SECONDS)
@@ -213,7 +522,8 @@ class PlaybackResourceRecoveryInstrumentedTest {
                 player.repeatMode = repeatMode
                 val queue = if (includeSuccessor) listOf(track.uid, "next") else listOf(track.uid)
                 player.setMediaSources(queue.map { id ->
-                    factory.createMediaSource(MediaItem.Builder().setMediaId(id).setUri("fixture://audio/$id").build())
+                    val uri = if (resolveLocalFiles) TrackRegistry.songUri(id) else Uri.parse("fixture://audio/$id")
+                    factory.createMediaSource(MediaItem.Builder().setMediaId(id).setUri(uri).build())
                 })
             }
             await { controller.mediaItemCount == player.mediaItemCount && controller.repeatMode == repeatMode }
@@ -246,13 +556,13 @@ class PlaybackResourceRecoveryInstrumentedTest {
 
     private class Resources(
         val uid: String, val failures: Int, val repeatResource: Boolean, val holdFailure: Boolean,
-        val preview: Boolean, val localFailure: Boolean,
+        val preview: Boolean,
     ) {
         val failedOpens = AtomicInteger()
         val entered = CountDownLatch(1)
         val release = CountDownLatch(if (holdFailure) 1 else 0)
         val previewId = "lx:fixture:$uid:preview"
-        private val fullWav = wav(20)
+        val fullWav = wav(20)
         private val previewWav = wav(2)
         private fun wav(seconds: Int) = ByteBuffer.allocate(44 + 16_000 * seconds).order(ByteOrder.LITTLE_ENDIAN).apply {
             put("RIFF".toByteArray()); putInt(capacity() - 8); put("WAVEfmt ".toByteArray())
@@ -271,13 +581,11 @@ class PlaybackResourceRecoveryInstrumentedTest {
                     val attempt = failedOpens.get()
                     val resource = if (repeatResource) "same" else attempt.toString()
                     val cachedClip = preview && !SourceResolver.isRejected(previewId)
-                    val local = if (localFailure && attempt < failures) TrackRegistry.get(uid)?.let(LocalMediaStore::matchTrack) else null
                     wav = if (cachedClip) previewWav else fullWav
                     TrackRegistry.notifyResolved(uid, "320k", when {
-                        local != null -> "localmedia"
                         cachedClip -> previewId
                         else -> "lx:fixture:$resource"
-                    }, fromCompleteCache = cachedClip, localFile = local)
+                    }, fromCompleteCache = cachedClip)
                     if (attempt < failures) {
                         entered.countDown()
                         check(release.await(5, TimeUnit.SECONDS)) { "fixture wait expired" }

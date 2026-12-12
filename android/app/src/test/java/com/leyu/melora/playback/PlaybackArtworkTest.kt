@@ -18,6 +18,24 @@ class PlaybackArtworkTest {
     fun tearDown() = TrackRegistry.clear()
 
     @Test
+    fun selectedFileCoverDoesNotReplaceTheCatalogueArtworkOrLeakToAnotherCopy() {
+        val track = UiTrack("kw_1", "Same title", "Artist", "", artwork = "https://cover.example/catalogue.jpg")
+        TrackRegistry.register(track)
+        val download = "content://download/1"
+        val media = "file:///Music/same-title.flac"
+        TrackRegistry.updateLocalArtwork(track.uid, download, "file:///covers/download.img")
+        assertEquals("file:///covers/download.img", TrackRegistry.localArtwork(track.uid, download))
+        assertNull(TrackRegistry.localArtwork(track.uid, media))
+        assertNull(TrackRegistry.localArtwork(track.uid, null))
+        assertSame(track, TrackRegistry.get(track.uid))
+
+        TrackRegistry.updateLocalArtwork(track.uid, media, "file:///covers/media.img")
+        TrackRegistry.updateLocalArtwork(track.uid, download, null)
+        assertEquals("file:///covers/media.img", TrackRegistry.localArtwork(track.uid, media))
+        assertNull(TrackRegistry.localArtwork(track.uid, download))
+    }
+
+    @Test
     fun artworkResolutionWritesBackToRegisteredTrackAndKeepsOriginalUid() = runBlocking {
         val raw = JSONObject()
             .put("source", "wy")
@@ -40,6 +58,20 @@ class PlaybackArtworkTest {
         assertSame(raw, stored.raw)
         assertEquals(track.title, stored.title)
         assertEquals(track.artist, stored.artist)
+    }
+
+    @Test
+    fun lateSongArtworkCannotOverwriteTheChapterWithTheSameNumber() = runBlocking {
+        val raw = JSONObject().put("source", "kw").put("songmid", "42").put("name", "歌")
+        val music = UiTrack.fromOnline(OnlineSong(raw))
+        val chapter = UiTrack.fromOnline(OnlineSong(JSONObject(raw.toString()).put("isBookChapter", true)))
+        TrackRegistry.register(music)
+        assertEquals("https://cover.example/music.jpg", PlaybackController.resolveAndUpdateArtwork(music) {
+            TrackRegistry.register(chapter)
+            "https://cover.example/music.jpg"
+        })
+        assertSame(chapter, TrackRegistry.get(chapter.audioUid))
+        assertEquals("https://cover.example/music.jpg", TrackRegistry.get(music.audioUid)?.artwork)
     }
 
     @Test

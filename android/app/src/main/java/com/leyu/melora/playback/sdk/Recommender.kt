@@ -146,9 +146,9 @@ object Recommender {
             UserLibrary.searchHistory.value.take(3) +
                 UserLibrary.favoritePlaylists.value.filterNot(OnlinePlaylist::isBookAlbum).map { it.name }.take(3)
             ).filter(String::isNotBlank).distinct().take(5)
-        val searched = searchPlaylistsBySeeds(context, targets, seeds)
-        val fallback = if (searched.size < CARD_LIMIT) hotPlaylists(context, targets, page = 2) else emptyList()
-        return diversifyPlaylists(searched + fallback, CARD_LIMIT)
+        return fillCollectionCards(searchPlaylistsBySeeds(context, targets, seeds), books = false) {
+            hotPlaylists(context, targets, page = 2)
+        }
     }
 
     /** 搜索页听书猜你喜欢：优先找最近收听专辑的同类结果，专区目录负责冷启动。 */
@@ -157,9 +157,10 @@ object Recommender {
         val searched = recentAlbums.flatMap { seed ->
             recoverOr(emptyList()) { KwBookApi.search(seed, 1).items }
         }
-        if (searched.size >= CARD_LIMIT) return diversifyBooks(searched, CARD_LIMIT)
-        val sections = recoverOr(emptyList()) { KwBookApi.homeSections() }
-        return diversifyBooks(searched + roundRobinDistinct(sections.map { it.items }, 18) { it.id }, CARD_LIMIT)
+        return fillCollectionCards(searched, books = true) {
+            val sections = recoverOr(emptyList()) { KwBookApi.homeSections() }
+            roundRobinDistinct(sections.map { it.items.filter(OnlinePlaylist::isBookAlbum) }, CARD_LIMIT, ::collectionCardKey)
+        }
     }
 
     /** 发现页精选歌单：收藏歌单和最近歌手形成偏好，跨平台热门数据补足。 */
@@ -170,17 +171,14 @@ object Recommender {
             ).filter(String::isNotBlank).distinct().take(4)
         val key = "recommend.discover.playlists.${seedToken(seeds)}"
         return refreshShared(key, BASE_TTL_MS, refresh) {
-            val searched = discoverPlaylistsBySeeds(context, listOf("kw", "kg", "tx"), seeds, refresh)
-            val fallback = if (searched.size < CARD_LIMIT) {
-                discoverHotPlaylists(context, listOf("kw", "kg", "tx"), refresh)
-            } else {
-                emptyList()
+            val sources = listOf("kw", "kg", "tx")
+            fillCollectionCards(discoverPlaylistsBySeeds(context, sources, seeds, refresh), books = false) {
+                discoverHotPlaylists(context, sources, refresh)
             }
-            diversifyPlaylists(searched + fallback, CARD_LIMIT)
         }
     }
 
-    /** 发现页精选听书：收听偏好 + 真榜单；榜单空结果也会明确回退专区。 */
+    /** 发现页精选听书：收听偏好与榜单合并，唯一候选不足时由专区补足。 */
     suspend fun discoverAudiobooks(refresh: Boolean = false): List<OnlinePlaylist> {
         val affinitySeeds = bookAlbumSeeds().take(2)
         val key = "recommend.discover.books.${seedToken(affinitySeeds)}"
@@ -198,16 +196,12 @@ object Recommender {
                         recoverOr(emptyList()) { KwBookApi.rank("13", "27", 1).items }
                     }
                 }
-                val affinityItems = affinity.await()
-                val rankedItems = ranked.await()
-                val fallback = if (rankedItems.isEmpty() || affinityItems.size + rankedItems.size < CARD_LIMIT) {
-                    refreshShared(baseKey("book-sections"), BASE_TTL_MS, refresh) {
+                fillCollectionCards(affinity.await() + ranked.await(), books = true) {
+                    val sections = refreshShared(baseKey("book-sections"), BASE_TTL_MS, refresh) {
                         recoverOr(emptyList()) { KwBookApi.homeSections() }
-                    }.flatMap { it.items.take(3) }
-                } else {
-                    emptyList()
+                    }
+                    sections.flatMap { it.items.take(3) } + sections.flatMap { it.items.drop(3) }
                 }
-                diversifyBooks(affinityItems + rankedItems + fallback, CARD_LIMIT)
             }
         }
     }
@@ -222,7 +216,7 @@ object Recommender {
     /** 多平台实时热搜，按平台轮询交错，避免第一个平台垄断。 */
     suspend fun hotSearch(context: Context, sources: List<String>): List<String> {
         val groups = parallel(validSources(sources)) { source ->
-            readThroughCache(baseKey("search-hot", source), BASE_TTL_MS) {
+            cachedSearch(baseKey("search-hot", source)) {
                 recoverOr(emptyList()) {
                     OnlineRepository.hotSearch(context, source, background = true).take(10)
                 }
@@ -237,7 +231,7 @@ object Recommender {
             OnlineRepository.playlists(context, source, "hot", "", page, background = true).list
                 .filterNot(OnlinePlaylist::isBookAlbum)
         }
-        return roundRobinDistinct(groups, CARD_LIMIT) { "${it.source}_${it.id}" }
+        return roundRobinDistinct(groups, CARD_LIMIT, ::collectionCardKey)
     }
 
     /** 发现页精选专用热门歌单基础请求；搜索页不复用推荐域缓存。 */
@@ -251,7 +245,7 @@ object Recommender {
                 OnlineRepository.playlists(context, source, "hot", "", 1, background = true).list
             }.filterNot(OnlinePlaylist::isBookAlbum)
         }
-        return roundRobinDistinct(groups, CARD_LIMIT) { "${it.source}_${it.id}" }
+        return roundRobinDistinct(groups, CARD_LIMIT, ::collectionCardKey)
     }
 
     private suspend fun loadMusicArtistCandidates(
@@ -382,7 +376,7 @@ object Recommender {
         if (seeds.isEmpty()) return emptyList()
         val requests = seeds.mapIndexed { index, seed -> sources[index % sources.size] to seed }
         return parallel(requests) { (source, seed) ->
-            readThroughCache(baseKey("search-song", source, seed, 1, 20), BASE_TTL_MS) {
+            cachedSearch(baseKey("search-song", source, seed, 1, 20)) {
                 recoverOr(emptyList()) {
                     OnlineRepository.search(context, source, seed, 1, 20, background = true).list
                 }
@@ -399,7 +393,6 @@ object Recommender {
         val requests = seeds.mapIndexed { index, seed -> sources[index % sources.size] to seed }
         return parallel(requests) { (source, seed) ->
             OnlineRepository.songlistSearch(context, source, seed, 1, background = true).list
-                .filterNot(OnlinePlaylist::isBookAlbum)
         }.flatten()
     }
 
@@ -414,7 +407,6 @@ object Recommender {
         return parallel(requests) { (source, seed) ->
             refreshShared(baseKey("playlist-search", source, seed, 1), BASE_TTL_MS, refresh) {
                 OnlineRepository.songlistSearch(context, source, seed, 1, background = true).list
-                    .filterNot(OnlinePlaylist::isBookAlbum)
             }
         }.flatten()
     }
@@ -457,13 +449,9 @@ object Recommender {
         default
     }
 
-    /** 仅缓存已完成的结果；不使用 OnlineCache.refresh，避免取消的搜索等待者留下独立 scope 在途请求。 */
-    private suspend fun <T : Any> readThroughCache(key: String, ttlMs: Long, load: suspend () -> T): T {
-        OnlineCache.get<T>(key, ttlMs)?.let { return it }
-        val value = load()
-        if (value !is Collection<*> || value.isNotEmpty()) OnlineCache.put(key, value)
-        return value
-    }
+    /** 清空缓存时撤销在途查询。页面没有其它等待者时停止请求，避免切换搜索范围后继续拉取。 */
+    internal suspend fun <T> cachedSearch(key: String, load: suspend () -> List<T>): List<T> =
+        OnlineCache.refresh(key, BASE_TTL_MS, cancelWhenUnobserved = true, load = load)
 
     private fun validSources(sources: List<String>): List<String> =
         sources.filter { it in PlatformSource.musicIds }.distinct().ifEmpty { listOf(PlatformSource.Kuwo.id) }
@@ -558,15 +546,26 @@ object Recommender {
         }
     }
 
-    private fun diversifyPlaylists(candidates: List<OnlinePlaylist>, limit: Int): List<OnlinePlaylist> =
-        candidates.filterNot(OnlinePlaylist::isBookAlbum)
-            .distinctBy { "${it.source}_${it.id}" }
-            .take(limit)
+    internal suspend fun fillCollectionCards(
+        primary: List<OnlinePlaylist>,
+        books: Boolean,
+        loadFallback: suspend () -> List<OnlinePlaylist>,
+    ): List<OnlinePlaylist> {
+        val selected = LinkedHashMap<String, OnlinePlaylist>(CARD_LIMIT)
+        fun add(candidates: List<OnlinePlaylist>) {
+            for (item in candidates) {
+                if (item.isBookAlbum != books) continue
+                selected.putIfAbsent(collectionCardKey(item), item)
+                if (selected.size == CARD_LIMIT) return
+            }
+        }
+        add(primary)
+        if (selected.size < CARD_LIMIT) add(loadFallback())
+        return selected.values.toList()
+    }
 
-    private fun diversifyBooks(candidates: List<OnlinePlaylist>, limit: Int): List<OnlinePlaylist> =
-        candidates.filter(OnlinePlaylist::isBookAlbum)
-            .distinctBy(OnlinePlaylist::id)
-            .take(limit)
+    private fun collectionCardKey(item: OnlinePlaylist): String =
+        if (item.isBookAlbum) item.id else "${item.source}_${item.id}"
 
     private fun discoveryArtistSeeds(favoriteWeight: Int, recentWeight: Int, day: Long): List<String> {
         val affinities = buildList {

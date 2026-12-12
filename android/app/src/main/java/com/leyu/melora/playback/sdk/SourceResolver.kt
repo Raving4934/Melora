@@ -472,7 +472,11 @@ object SourceResolver {
                         JSONObject().put("type", parameter).put("musicInfo", musicInfo), timeoutMs)
                 }
             },
-            accept = { result -> scriptResolution(song, result)?.let { accept(it) } ?: CandidateVerdict.Skipped })
+            accept = { result ->
+                // 只在解析失败时区分无效链接与录音不符，正常响应只解析一次。
+                scriptResolution(song, result)?.let { accept(it) }
+                    ?: if (extractUrl(result.data) == null) CandidateVerdict.Invalid else CandidateVerdict.Skipped
+            })
     }
 
     internal fun Resolved.checkedCandidate(
@@ -498,24 +502,24 @@ object SourceResolver {
     }
 
     internal fun scriptResolution(song: OnlineSong, winner: LxScriptPool.ScriptResult): Resolved? {
-        val url = if (song.isBookChapter) {
-            extractUrl(winner.data) { matchesChapterResponse(song, it) }
-        } else winner.url
-        if (url == null) return null
-        val payload = winner.data as? JSONObject
-        val actualSource = payload?.optString("source")?.takeIf(String::isNotBlank) ?: song.source
-        val actualSong = if (song.isBookChapter) song else payload?.optJSONObject("musicInfo")?.let { raw ->
+        val response = extractScriptAudio(winner.data) { payload ->
+            if (song.isBookChapter) matchesChapterResponse(song, payload)
+            else payload.optJSONObject("musicInfo")?.optBoolean("isBookChapter") != true
+        } ?: return null
+        val info = response.payloads.firstNotNullOfOrNull { it.optJSONObject("musicInfo") }
+        val actualSource = response.source ?: song.source
+        val actualSong = if (song.isBookChapter) song else info?.let { raw ->
             OnlineSong(JSONObject(raw.toString()).put("source", actualSource))
         } ?: song.takeIf { actualSource == song.source } ?: return null
         if (actualSong.uid != song.uid && alternativeScore(song, actualSong) == null) return null
-        val reported = payload?.optString("type")?.trim()?.lowercase(Locale.ROOT)?.takeIf { qualityRank(it) >= 0 }
+        val reported = response.field("type")?.trim()?.lowercase(Locale.ROOT)?.takeIf { qualityRank(it) >= 0 }
         val quality = reported ?: winner.requestId
         val sourceQuality = MASTER_QUALITY.takeIf { winner.requestId == it && quality == it }
-        val stableId = payload?.optString("resourceId")?.takeIf { it.isNotBlank() && it.length <= 1024 }
+        val stableId = response.field("resourceId")?.takeIf { it.length <= 1024 }
         // 物理资源标识由脚本命名空间、实际曲目和档位隔离，不能跨歌曲拼接缓存。
-        val identity = stableId?.let { "${actualSong.uid}|$quality|$it" } ?: url
+        val identity = stableId?.let { "${actualSong.audioUid}|$quality|$it" } ?: response.url
         return Resolved(
-            url, quality, actualSong, actualSong.uid != song.uid, scriptResourceId(winner.scriptId, identity),
+            response.url, quality, actualSong, actualSong.uid != song.uid, scriptResourceId(winner.scriptId, identity),
             sourceQuality = sourceQuality, playbackConfirmation = winner.playbackConfirmation,
         )
     }
@@ -536,12 +540,23 @@ object SourceResolver {
     internal fun scriptResourceId(scriptId: String, url: String): String =
         "lx:$scriptId:${url.sha256Hex()}"
 
-    internal fun extractUrl(data: Any?, accepts: (JSONObject) -> Boolean = { true }): String? {
+    internal fun extractUrl(data: Any?): String? = extractScriptAudio(data) { true }?.url
+
+    private class ScriptAudio(val url: String) {
+        val payloads = mutableListOf<JSONObject>()
+        private fun JSONObject.text(key: String) = optString(key).takeUnless { isNull(key) || it.isBlank() }
+        val source: String? get() = payloads.firstNotNullOfOrNull {
+            it.text("source") ?: it.optJSONObject("musicInfo")?.text("source")
+        }
+        fun field(key: String): String? = payloads.firstNotNullOfOrNull { it.text(key) }
+    }
+
+    private fun extractScriptAudio(data: Any?, accepts: (JSONObject) -> Boolean): ScriptAudio? {
         val obj = when (data) {
             is JSONObject -> data
             is String -> {
                 val text = data.trim()
-                if (text.toHttpUrlOrNull() != null) return text
+                if (text.toHttpUrlOrNull() != null) return ScriptAudio(text)
                 if (!text.startsWith("{")) return null
                 runCatching { JSONObject(text) }.getOrNull() ?: return null
             }
@@ -550,10 +565,14 @@ object SourceResolver {
         if (!accepts(obj)) return null
         for (key in listOf("url", "surl", "musicUrl", "play_url", "urlHttps")) {
             val value = obj.optString(key).trim()
-            if (value.toHttpUrlOrNull() != null) return value
+            if (value.toHttpUrlOrNull() != null) return ScriptAudio(value).apply { payloads.add(obj) }
         }
         for (key in listOf("data", "result", "body")) {
-            extractUrl(obj.opt(key), accepts)?.let { return it }
+            // 最贴近播放链接的字段优先，保留外层响应里独有的元数据。
+            extractScriptAudio(obj.opt(key), accepts)?.let { audio ->
+                audio.payloads.add(obj)
+                return audio
+            }
         }
         return null
     }
@@ -724,7 +743,7 @@ object SourceResolver {
         artistNames(song.singer).sorted().joinToString(","),
         recordingTextKey(song.albumName),
         song.intervalSeconds.toString(),
-        versionTags(song).sorted().joinToString(","),
+        versionTags(song.name, song.albumName).joinToString(","),
     ).joinToString("|")
 
     /** 同名不等于同录音：歌手与版本必须一致；缺失时长时额外要求同专辑。 */
@@ -758,6 +777,7 @@ object SourceResolver {
         val name = recordingTextKey(song.name)
         if (name.isBlank() || recordingTextKey(candidate.name) != name) return null
         if (!sameRecordingVersion(song, candidate)) return null
+        if (!compatibleKnownAlbums(song.albumName, candidate.albumName)) return null
         val album = recordingTextKey(song.albumName)
         val albumMatch = album.isNotEmpty() && recordingTextKey(candidate.albumName) == album
         val knownDurations = song.intervalSeconds > 0 && candidate.intervalSeconds > 0
@@ -777,10 +797,17 @@ object SourceResolver {
         "(?:\\bacoustic\\b|\\bunplugged\\b|不插电)", "(?:a[ -]?cappella|清唱)",
         "(?:\\bradio[ -]?edit\\b|电台剪辑版)", "(?:\\bdemo\\b|小样)",
         "(?:\\balternate[ -]?take\\b|另一录音版本)",
+        "(?:和声版|\\(和声)",
     ).map { Regex(it, RegexOption.IGNORE_CASE) }
 
     internal fun recordingTextKey(value: String?): String = Normalizer.normalize(value.orEmpty(), Normalizer.Form.NFKC)
         .lowercase(Locale.ROOT).replace(punctuation, "")
+
+    internal fun compatibleKnownAlbums(first: String, second: String): Boolean {
+        val left = recordingTextKey(first)
+        val right = recordingTextKey(second)
+        return left.isEmpty() || right.isEmpty() || left == right
+    }
 
     internal fun splitArtists(value: String): List<String> =
         Normalizer.normalize(value, Normalizer.Form.NFKC).trim().split(artistSeparator)
@@ -792,10 +819,11 @@ object SourceResolver {
     }
 
     internal fun sameRecordingVersion(song: OnlineSong, candidate: OnlineSong): Boolean =
-        versionTags(song) == versionTags(candidate)
+        versionTags(song.name, song.albumName) == versionTags(candidate.name, candidate.albumName)
 
-    private fun versionTags(song: OnlineSong): Set<Int> = versions.indices.filterTo(mutableSetOf()) {
-        versions[it].containsMatchIn(Normalizer.normalize("${song.name} ${song.albumName}", Normalizer.Form.NFKC))
+    internal fun versionTags(title: String, album: String): List<Int> {
+        val text = Normalizer.normalize("$title $album", Normalizer.Form.NFKC)
+        return versions.indices.filter { versions[it].containsMatchIn(text) }
     }
 
     /**
@@ -833,7 +861,7 @@ object SourceResolver {
             val base = localAsOnline(context, song, background, force) ?: return null
             suspend fun fetch(target: OnlineSong): OnlineLyric? = attempt {
                 // 仅缓存该平台成功完成的查询。网络失败或其它平台的失败不会封锁整首歌。
-                OnlineCache.refresh("${LYRIC_LOOKUP_PREFIX}${target.uid}", 30 * 60_000L, force = force, cancelWhenUnobserved = true) {
+                OnlineCache.refresh("${LYRIC_LOOKUP_PREFIX}${target.audioUid}", 30 * 60_000L, force = force, cancelWhenUnobserved = true) {
                     OnlineRepository.lyric(context, target.source, target, background)
                 }
             }?.takeIf { it.hasLyrics }

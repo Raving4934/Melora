@@ -102,6 +102,49 @@ class SourceResolverPolicyTest {
     }
 
     @Test
+    fun wrappedScriptResultsValidateTheActualRecordingAndKeepItsMetadata() {
+        val requested = song("wy")
+        val matched = song("kw")
+        val unrelated = song("kw", singer = "Someone Else")
+        fun payload(url: String, actual: OnlineSong) = JSONObject().put("url", url)
+            .put("musicInfo", actual.raw).put("type", "flac").put("resourceId", "same-file")
+        fun resolve(data: Any) =
+            SourceResolver.scriptResolution(requested, LxScriptPool.ScriptResult("flac24bit", "fixture", data))
+
+        val original = payload("https://example.test/audio?token=one", matched).put("source", "kw")
+        val expected = requireNotNull(resolve(original))
+        val updated = payload("https://example.test/audio?token=two", matched)
+        for (data in listOf(
+            JSONObject().put("data", updated),
+            JSONObject().put("source", requested.source).put("data", updated),
+            JSONObject().put("source", "kw").put("result", JSONObject().put("body", updated.toString())).toString(),
+            updated.toString(),
+        )) {
+            val actual = requireNotNull(resolve(data))
+            assertEquals(matched.uid, actual.song.uid)
+            assertEquals("flac", actual.quality)
+            assertEquals(expected.resourceId, actual.resourceId)
+            assertTrue(actual.switched)
+        }
+
+        val wrong = payload("https://example.test/another-recording", unrelated).put("source", "kw")
+        assertNull(resolve(JSONObject().put("data", wrong)))
+        assertNull(resolve(JSONObject().put("body", wrong.toString()).toString()))
+    }
+
+    @Test
+    fun sameNumberChapterAndSongCannotShareTheScriptsStableResourceKey() {
+        val music = song("kw")
+        val chapter = OnlineSong(JSONObject(music.raw.toString()).put("isBookChapter", true))
+        fun resource(track: OnlineSong, url: String) = requireNotNull(SourceResolver.scriptResolution(track,
+            LxScriptPool.ScriptResult("128k", "fixture", JSONObject().put("url", url)
+                .put("resourceId", track.songmid)))).resourceId
+        val chapterId = resource(chapter, "https://example.test/chapter?token=one")
+        assertEquals(chapterId, resource(chapter, "https://example.test/chapter?token=two"))
+        assertNotEquals(chapterId, resource(music, "https://example.test/music"))
+    }
+
+    @Test
     fun legacyUrlOnlyScriptIsStillSupportedWithoutInventingActualPlatform() {
         val original = song("wy")
         val result = SourceResolver.scriptResolution(original, LxScriptPool.ScriptResult("320k", "old.js", "https://example.com/a.mp3"))!!
@@ -128,6 +171,16 @@ class SourceResolverPolicyTest {
             assertNull(resolve(wrong))
             assertNull(resolve(JSONObject().put("data", wrong)))
             assertNull(resolve(JSONObject().put("body", wrong.toString()).toString()))
+        }
+    }
+
+    @Test
+    fun musicRejectsAnExplicitChapterEvenIfTheProviderIdMatches() {
+        val song = OnlineSong(JSONObject().put("source", "kw").put("songmid", "526"))
+        val chapter = JSONObject().put("url", "https://example.test/chapter")
+            .put("musicInfo", JSONObject(song.raw.toString()).put("isBookChapter", true))
+        for (response in listOf(chapter, JSONObject().put("data", chapter), chapter.toString())) {
+            assertNull(SourceResolver.scriptResolution(song, LxScriptPool.ScriptResult("128k", "fixture", response)))
         }
     }
 

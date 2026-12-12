@@ -98,9 +98,9 @@ fun QueuePageContent(
     val rowKeys = remember(state.queue) {
         val occurrences = mutableMapOf<String, Int>()
         state.queue.map { track ->
-            val occurrence = occurrences.getOrDefault(track.uid, 0)
-            occurrences[track.uid] = occurrence + 1
-            "${track.uid}:$occurrence"
+            val occurrence = occurrences.getOrDefault(track.audioUid, 0)
+            occurrences[track.audioUid] = occurrence + 1
+            "${track.audioUid}:$occurrence"
         }
     }
     val currentRowKey = rowKeys.getOrNull(state.currentIndex)
@@ -155,7 +155,7 @@ fun QueuePageContent(
             ) {
                 AnimatedContent(
                     targetState = current,
-                    contentKey = { it.uid },
+                    contentKey = { it.audioUid },
                     transitionSpec = {
                         (fadeIn(if (motionEnabled) tween(180) else snap()) togetherWith
                             fadeOut(if (motionEnabled) tween(120) else snap())).using(null)

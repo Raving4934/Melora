@@ -48,8 +48,8 @@ internal fun encodeBackupEntries(
     }
     validateBackupPayload(selected)
 
-    // 用户库四个文件共用结构限额，所有文件共用未压缩字节限额。
-    val libraryBudget = BackupJsonStructureBudget()
+    // 已合并的用户库遵循同一结构限额，所有文件共用未压缩字节限额。
+    val libraryBudget = BackupJsonStructureBudget(MATERIALIZED_LIBRARY_STRUCTURE_TOKENS)
     var remaining = MAX_BACKUP_BYTES - MANIFEST_LIMIT
     return values.entries.associate { (section, value) ->
         checkCancelled()
@@ -105,6 +105,7 @@ internal fun decodeBackup(bytes: ByteString, checkCancelled: () -> Unit = {}): P
 
         val root = JSONObject()
         val librarySections = linkedSetOf<BackupSection>()
+        val libraryBudget = BackupJsonStructureBudget(MATERIALIZED_LIBRARY_STRUCTURE_TOKENS)
         val seen = hashSetOf<String>()
         var remaining = MAX_BACKUP_BYTES - MANIFEST_LIMIT
         while (true) {
@@ -118,13 +119,15 @@ internal fun decodeBackup(bytes: ByteString, checkCancelled: () -> Unit = {}): P
             remaining -= bytes.size
             val section = if (legacy) null else archiveSections.getValue(name)
             val key = section?.rootKey ?: legacyArchiveSections.getValue(name)
+            val librarySection = section?.libraryKeys?.isNotEmpty() == true
+            val budget = if (librarySection) libraryBudget else BackupJsonStructureBudget()
             val text = bytes.asInputStream().use { it.readBackupText(checkCancelled = checkCancelled) }
-            val parsed = if (key == "scripts") backupArray(text) else backupObject(text)
+            val parsed = if (key == "scripts") backupArray(text, budget) else backupObject(text, budget)
             if (section == null) {
                 root.put(key, parsed)
             } else {
                 section.putValue(root, parsed)
-                if (section.libraryKeys.isNotEmpty()) librarySections.add(section)
+                if (librarySection) librarySections.add(section)
             }
         }
         require(seen == expected) { "备份缺少清单中的数据文件" }

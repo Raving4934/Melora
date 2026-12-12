@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
+import android.database.Cursor
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -22,6 +23,13 @@ internal const val INTERNAL_MEDIA_VOLUME = "internal"
 
 internal enum class LocalFilePresence { Present, Missing, Unknown }
 
+internal const val LOCAL_AUDIO_UNAVAILABLE_MESSAGE = "本地文件不存在或目录权限已失效"
+
+/** 在 IO 线程验证已保存文件地址能实际读到内容，支持系统媒体库、SAF 和文件 URI。 */
+internal fun canReadLocalAudio(context: Context, uri: Uri): Boolean = runCatching {
+    context.contentResolver.openInputStream(uri)?.use { it.read() >= 0 } == true
+}.getOrDefault(false)
+
 internal val sharedAudioReadPermission: String
     get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) Manifest.permission.READ_MEDIA_AUDIO
         else Manifest.permission.READ_EXTERNAL_STORAGE
@@ -34,6 +42,11 @@ private fun String?.isReadableMediaVolumeState(): Boolean =
 
 internal fun StorageManager?.hasReadableMediaFolder(path: String): Boolean =
     runCatching { this?.getStorageVolume(File(path))?.state.isReadableMediaVolumeState() }.getOrDefault(false)
+
+/** 加载中或带错误的游标可能缺行，不能据此确认文件已删除。 */
+internal fun Cursor.hasCompleteMediaResults(): Boolean = extras.let {
+    !it.getBoolean(DocumentsContract.EXTRA_LOADING) && !it.containsKey(DocumentsContract.EXTRA_ERROR)
+}
 
 /** 仅在IO线程查单个队列文件，不扫描媒体库；读租约避免标签写入的临时替换被当成删除。 */
 internal fun localFilePresence(context: Context, value: String, folderHint: String? = null): LocalFilePresence = try {
@@ -69,6 +82,10 @@ private fun filePresence(context: Context, file: File): LocalFilePresence {
 
 private fun contentPresence(context: Context, uri: Uri, folderHint: String?): LocalFilePresence {
     val resolver = context.contentResolver
+    fun containsEntry(address: Uri, projection: Array<String>): Boolean? =
+        resolver.query(address, projection, null, null, null)?.use {
+            if (it.hasCompleteMediaResults()) it.moveToFirst() else null
+        }
     if (uri.authority == MediaStore.AUTHORITY) {
         if (!context.canReadSharedAudio()) return LocalFilePresence.Unknown
         val volume = uri.pathSegments.firstOrNull() ?: return LocalFilePresence.Unknown
@@ -84,7 +101,7 @@ private fun contentPresence(context: Context, uri: Uri, folderHint: String?): Lo
             context.getSystemService(StorageManager::class.java).hasReadableMediaFolder(path)
         } == true
         val readableBefore = originalVolumeAvailable()
-        val found = resolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { it.moveToFirst() }
+        val found = containsEntry(uri, arrayOf(MediaStore.MediaColumns._ID))
         return when {
             found == true -> LocalFilePresence.Present
             found == false && readableBefore && context.canReadSharedAudio() && viewAvailable() && originalVolumeAvailable() ->
@@ -104,9 +121,10 @@ private fun contentPresence(context: Context, uri: Uri, folderHint: String?): Lo
     }
     val root = DocumentsContract.buildDocumentUriUsingTree(uri, rootId)
     val projection = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-    val rootAvailable = resolver.query(root, projection, null, null, null)?.use { it.moveToFirst() } == true
-    if (!rootAvailable) return LocalFilePresence.Unknown
-    return resolver.query(uri, projection, null, null, null)?.use {
-        if (it.moveToFirst()) LocalFilePresence.Present else LocalFilePresence.Missing
-    } ?: LocalFilePresence.Unknown
+    if (containsEntry(root, projection) != true) return LocalFilePresence.Unknown
+    return when (containsEntry(uri, projection)) {
+        true -> LocalFilePresence.Present
+        false -> LocalFilePresence.Missing
+        null -> LocalFilePresence.Unknown
+    }
 }

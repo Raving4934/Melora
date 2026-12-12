@@ -58,7 +58,8 @@ internal object RecordSyncMerge {
         return document(shared, JSONArray(sharedBooks)).also(::validate)
     }
 
-    fun parse(text: String): JSONObject = validateRemote(backupObject(text))
+    fun parse(text: String, budget: BackupJsonStructureBudget = BackupJsonStructureBudget()): JSONObject =
+        validateRemote(backupObject(text, budget))
 
     fun validateRemote(root: JSONObject): JSONObject {
         validate(root)
@@ -212,7 +213,8 @@ internal object RecordSyncMerge {
             return remaining.takeIf { timeKey != null && it.optLong(timeKey) > before.optLong(timeKey) }
         }
         return when {
-            !based && !sameVersion(field, left, right) -> choices.row(field, id, null, left, right)
+            (!based || field == "favorites" || field == "recents") && !sameVersion(field, left, right) ->
+                choices.row(field, id, original, left, right)
             based && field == "playlists" -> mergePlaylist(original, left, right, choices)
             based && field == "books" -> mergeBook(id, original, left, right, choices)
             field == "books" -> newer(left, right, "updatedAt")
@@ -259,7 +261,17 @@ internal object RecordSyncMerge {
         val originalSongs = original?.entries(PLAYLIST_SONGS).orEmpty()
         val songs = mergeRows(
             originalSongs, leftSongs, rightSongs, identify = { rowKey(PLAYLIST_SONGS, it) },
-        ) { _, _, ours, theirs -> if (ours == null) null else theirs }
+        ) { uid, before, ours, theirs ->
+            // 同步协议按平台编号定位，歌曲和章节不能按普通元数据变化静默覆盖。
+            val localKind = (ours ?: before)?.optBoolean("isBookChapter")
+            val remoteKind = (theirs ?: before)?.optBoolean("isBookChapter")
+            if (uid !in excluded && localKind != remoteKind) {
+                choices.pick(
+                    "playlists", id, "media:$uid", "歌单 · $title", ours, theirs,
+                    fingerprint = { it?.let { song -> OnlineSong(song).audioUid } },
+                ) { it?.let(::audioLabel) ?: "移除歌曲" }.also { if (it == null) added.remove(uid) }
+            } else if (ours == null) null else theirs
+        }
         val retained = (leftSongs + rightSongs).filter { rowKey(PLAYLIST_SONGS, it) in added }
         val ordered = mergePlaylistOrder(
             id, title, originalSongs, leftSongs, rightSongs,
@@ -403,14 +415,39 @@ internal object RecordSyncMerge {
         val currentById = current.filterNot(::isLocal).associateBy { rowKey(field, it) }
         val online = shared.map { row ->
             currentById[rowKey(field, row)]?.takeIf { contentEquals(portable(it, field), row) } ?: row
-        }.iterator()
+        }
+        if (field == PLAYLIST_SONGS) return restoreLocalPlaylistSongs(current, online)
+        val remaining = online.iterator()
         val result = buildList {
             for (row in current) {
-                if (isLocal(row)) add(row) else if (online.hasNext()) add(online.next())
+                if (isLocal(row)) add(row) else if (remaining.hasNext()) add(remaining.next())
             }
-            online.forEachRemaining { add(it) }
+            remaining.forEachRemaining { add(it) }
         }
         return historyFields[field]?.let { result.sortedByDescending(it::time) } ?: result
+    }
+
+    private fun restoreLocalPlaylistSongs(current: List<JSONObject>, shared: List<JSONObject>): List<JSONObject> {
+        if (current.none(::isLocal)) return shared
+        val slots = shared.withIndex().associate { (index, row) -> rowKey(PLAYLIST_SONGS, row) to index }
+        // 本地歌曲靠到右边最近的存留歌曲。尾部歌曲靠到左边最近的存留歌曲之后。
+        var next = current.asReversed().firstNotNullOfOrNull { slots[rowKey(PLAYLIST_SONGS, it)] }
+            ?.plus(1) ?: shared.size
+        val local = buildList {
+            for (row in current.asReversed()) {
+                if (isLocal(row)) add(next to row)
+                else slots[rowKey(PLAYLIST_SONGS, row)]?.let { next = it }
+            }
+        }
+        var cursor = 0
+        return buildList(shared.size + local.size) {
+            for ((slot, row) in local.asReversed()) {
+                // 远端重排序时同样保留本地歌曲之间的次序。
+                while (cursor < slot) add(shared[cursor++])
+                add(row)
+            }
+            while (cursor < shared.size) add(shared[cursor++])
+        }
     }
 
     private fun mergeRows(
@@ -462,6 +499,7 @@ internal object RecordSyncMerge {
     }
 
     private fun sameVersion(field: String, left: JSONObject, right: JSONObject) = when (field) {
+        "favorites", "recents" -> OnlineSong(left).isBookChapter == OnlineSong(right).isBookChapter
         "playlists" -> playlistEdits(left) == playlistEdits(right)
         "books" -> sameBookPoint(left, right)
         else -> true
@@ -470,7 +508,7 @@ internal object RecordSyncMerge {
     private fun playlistEdits(row: JSONObject): List<Any?> = listOf(
         row.getString("name"),
         row.optJSONObject(IMPORT_SOURCE)?.getString("value"),
-        row.entries(PLAYLIST_SONGS).map { rowKey(PLAYLIST_SONGS, it) },
+        row.entries(PLAYLIST_SONGS).map { OnlineSong(it).audioUid },
         row.optJSONArray(IMPORT_EXCLUSIONS)?.stringSet().orEmpty().sorted(),
         row.optJSONArray(LOCAL_ADDITIONS)?.stringSet().orEmpty().sorted(),
     )
@@ -501,6 +539,7 @@ internal object RecordSyncMerge {
             } else rowName(present, id)
             fun fingerprint(value: JSONObject?): Any? = value?.let {
                 when (field) {
+                    "favorites", "recents" -> OnlineSong(it).audioUid
                     "playlists" -> playlistEdits(it)
                     "books" -> JSONArray().put(bookChapter(it)).put(it.getBoolean("completed")).put(bookPosition(it))
                     else -> rowKey(field, it)
@@ -517,6 +556,7 @@ internal object RecordSyncMerge {
                 when {
                     value == null -> "删除记录"
                     labels != null -> if (value === left) labels.first else labels.second
+                    field == "favorites" || field == "recents" -> audioLabel(value)
                     field == "playlists" -> playlistLabel(value)
                     field == "books" -> bookLabel(value)
                     else -> "保留记录"
@@ -559,6 +599,11 @@ internal object RecordSyncMerge {
         }
     }
 
+    private fun audioLabel(row: JSONObject): String {
+        val song = OnlineSong(row)
+        return (if (song.isBookChapter) "章节" else "歌曲") + " · " + rowName(row, song.uid)
+    }
+
     private fun playlistLabel(row: JSONObject): String =
         "${row.getString("name")} · ${row.getJSONArray(PLAYLIST_SONGS).length()} 首"
 
@@ -575,7 +620,7 @@ internal object RecordSyncMerge {
         val leftSongs = left.entries(PLAYLIST_SONGS)
         val rightSongs = right.entries(PLAYLIST_SONGS)
         val difference = leftSongs.indices.firstOrNull {
-            rowKey(PLAYLIST_SONGS, leftSongs[it]) != rowKey(PLAYLIST_SONGS, rightSongs[it])
+            OnlineSong(leftSongs[it]).audioUid != OnlineSong(rightSongs[it]).audioUid
         }
         if (difference != null) {
             val leftSong = leftSongs[difference]
@@ -583,6 +628,9 @@ internal object RecordSyncMerge {
             val leftName = rowName(leftSong, rowKey(PLAYLIST_SONGS, leftSong))
             val rightName = rowName(rightSong, rowKey(PLAYLIST_SONGS, rightSong))
             val start = "$ours · 第 ${difference + 1} 首"
+            if (OnlineSong(leftSong).isBookChapter != OnlineSong(rightSong).isBookChapter) {
+                return "$start ${audioLabel(leftSong)}" to "$start ${audioLabel(rightSong)}"
+            }
             return if (leftName != rightName) "$start $leftName" to "$start $rightName"
             else "$start $leftName (${rowKey(PLAYLIST_SONGS, leftSong)})" to "$start $rightName (${rowKey(PLAYLIST_SONGS, rightSong)})"
         }

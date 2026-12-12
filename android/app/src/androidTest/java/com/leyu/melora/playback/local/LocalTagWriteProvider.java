@@ -30,7 +30,7 @@ public final class LocalTagWriteProvider extends ContentProvider {
         if (mode.contains("w")) writesOpened++;
         if (mode.contains("w") && writesToFail > 0) {
             writesToFail--;
-            try (FileOutputStream out = new FileOutputStream(file())) { out.write(new byte[] {1, 2, 3}); }
+            try { new FileOutputStream(file()).close(); }
             catch (IOException error) { throw new FileNotFoundException(error.toString()); }
             throw new FileNotFoundException("Injected local tag write failure");
         }

@@ -8,6 +8,7 @@ import android.database.MatrixCursor;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.CancellationSignal;
+import android.provider.DocumentsContract;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -24,6 +25,7 @@ public final class MediaStoreScanProvider extends ContentProvider {
     public long nonMusicTrackId = -1;
     public boolean rejectBitrateColumn;
     public int bitrate;
+    public boolean loading;
 
     public MediaStoreScanProvider(ContentProvider documents) { this.documents = documents; }
 
@@ -69,6 +71,11 @@ public final class MediaStoreScanProvider extends ContentProvider {
                 }
                 row.add(value);
             }
+        }
+        if (loading) {
+            Bundle status = new Bundle();
+            status.putBoolean(DocumentsContract.EXTRA_LOADING, true);
+            cursor.setExtras(status);
         }
         return cursor;
     }

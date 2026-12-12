@@ -18,11 +18,13 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
+import com.leyu.melora.playback.BackupManager
 import com.leyu.melora.playback.BackupStateLock
 import com.leyu.melora.playback.DeletedLocalFiles
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.UserLibrary
+import com.leyu.melora.releaseAudioCacheFixture
 import com.leyu.melora.ui.local.LocalDeletionAttempt
 import com.leyu.melora.ui.local.LocalDeletionOperations
 import com.leyu.melora.ui.local.LocalDeletionStep
@@ -38,6 +40,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import okio.ByteString.Companion.encodeUtf8
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -129,6 +132,33 @@ class LocalMediaScannerInstrumentedTest {
         assertMediaReferences(setOf(primary.id, offline.id))
     }
 
+    @Test
+    fun restoringTheShortAudioFilterRefreshesTheSavedIndex() = runBlocking {
+        saveField(MeloraSettings, "initialized").setBoolean(MeloraSettings, false)
+        saveField(MeloraSettings, "prefs")
+        MeloraSettings.init(context)
+        MeloraSettings.updateLocalExcludeShort(false)
+        val long = mediaSong(1)
+        val short = mediaSong(2)
+        context.useMediaStore(listOf(1L, 2L), long.folder)
+        context.mediaProvider.shortTrackId = 2L
+        val initial = LocalMediaScanner.scan(context)
+        assertEquals(2, initial.count)
+        assertPersistedSongs(setOf(long.id, short.id))
+
+        try {
+            val _ = BackupManager.restore(context, """{"settings":{"localExcludeShort":true}}""".encodeUtf8())
+            assertTrue(MeloraSettings.localExcludeShort.value)
+            withTimeout(10_000L) {
+                LocalMediaStore.songs.first { songs -> songs.map { it.id } == listOf(long.id) }
+            }
+            assertPersistedSongs(setOf(long.id))
+        } finally {
+            withTimeout(10_000L) { LocalMediaScanTasks.state.first { !it.running } }
+            releaseAudioCacheFixture()
+        }
+    }
+
     @SdkSuppress(minSdkVersion = 30)
     @Test
     fun mediaStoreRejectingBitrateColumnStillScans() = runBlocking {
@@ -202,6 +232,42 @@ class LocalMediaScannerInstrumentedTest {
         context.mediaProvider.onQuery = Runnable { context.mediaPermissionGranted = false }
         assertEquals(LocalFilePresence.Unknown, localFilePresence(context, primary.uri, primary.folder))
         assertFalse(context.mediaPermissionGranted)
+    }
+
+    @Test
+    fun loadingMediaCursorKeepsIndexAndReferencesUntilCompleteResultsConfirmDeletion() = runBlocking {
+        val first = mediaSong(1)
+        val second = mediaSong(2)
+        seed(listOf(first, second))
+        UserLibrary.markPlayed(first.toOnlineSong())
+        UserLibrary.markPlayed(second.toOnlineSong())
+        context.useMediaStore(listOf(1L), first.folder)
+        context.mediaProvider.loading = true
+
+        assertEquals(LocalFilePresence.Unknown, localFilePresence(context, second.uri, second.folder))
+        assertEquals(LocalMediaScanner.ScanResult(2, 1), LocalMediaScanner.scan(context))
+        assertMediaReferences(setOf(first.id, second.id))
+
+        context.mediaProvider.loading = false
+        assertEquals(LocalFilePresence.Missing, localFilePresence(context, second.uri, second.folder))
+        assertEquals(LocalMediaScanner.ScanResult(1, 0), LocalMediaScanner.scan(context))
+        assertMediaReferences(setOf(first.id))
+    }
+
+    @Test
+    fun safSongProbeDistinguishesLoadingAndErrorFromConfirmedMissing() {
+        val uri = documentUri("loading", "loading/song")
+        provider.setChildren("loading", emptyList(), false)
+        provider.emptyDocumentId = "loading/song"
+        provider.documentLoading = true
+        assertEquals(LocalFilePresence.Unknown, localFilePresence(context, uri))
+
+        provider.documentLoading = false
+        provider.documentError = "正在重新连接网盘"
+        assertEquals(LocalFilePresence.Unknown, localFilePresence(context, uri))
+
+        provider.documentError = null
+        assertEquals(LocalFilePresence.Missing, localFilePresence(context, uri))
     }
 
     @Test

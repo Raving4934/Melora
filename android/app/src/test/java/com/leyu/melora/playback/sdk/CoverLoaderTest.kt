@@ -20,9 +20,26 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
+import org.json.JSONObject
 import org.junit.Test
 
 class CoverLoaderTest {
+    @Test fun missingChapterArtworkDoesNotInheritSongArtworkWithTheSameNumber() = runBlocking {
+        val music = OnlineSong(JSONObject().put("source", "kw").put("songmid", "shared-artwork"))
+        val chapter = OnlineSong(JSONObject(music.raw.toString()).put("isBookChapter", true))
+        val cache = CoverLoader.javaClass.getDeclaredField("resolved").apply { isAccessible = true }
+            .get(CoverLoader) as CoverAddressCache
+        try {
+            cache.put(music.audioUid, "music-cover")
+            assertNull(CoverLoader.cachedUrl(chapter))
+            cache.put(chapter.audioUid, "chapter-cover")
+            assertEquals("chapter-cover", CoverLoader.observe(chapter).first())
+            assertEquals("music-cover", CoverLoader.cachedUrl(music))
+        } finally {
+            CoverLoader.clear()
+        }
+    }
+
     @Test
     fun boundedCacheEvictsOldInactiveEntries() {
         val cache = CoverAddressCache(maxEntries = 3, valueTtlMs = 1_000, nowMs = { 0L })

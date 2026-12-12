@@ -157,12 +157,8 @@ private fun WebDavConnectionEditor(
                 runCatchingCancellable {
                     when (next) {
                         ConnectionAction.Test -> {
-                            val cleanupNotice = WebDavBackup.test(submitted)
-                            feedback = ConnectionFeedback(
-                                submitted,
-                                listOfNotNull("测试通过，可使用网络备份和多设备同步。", cleanupNotice)
-                                    .joinToString("\n"),
-                            )
+                            val result = WebDavBackup.testStorage(submitted)
+                            feedback = ConnectionFeedback(submitted, result.message, result.failed)
                         }
                         ConnectionAction.Save -> {
                             val saved = WebDavSync.saveConfig(context, submitted)

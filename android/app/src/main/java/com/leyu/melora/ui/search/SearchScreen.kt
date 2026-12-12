@@ -95,7 +95,8 @@ fun SearchScreen(
     var recommendPlaylists by remember(playlistRecommendKey) {
         mutableStateOf(OnlineCache.peek<List<OnlinePlaylist>>(playlistRecommendKey).orEmpty())
     }
-    var recommendBooks by remember { mutableStateOf(OnlineCache.peek<List<OnlinePlaylist>>("searchRecommend.books").orEmpty()) }
+    val bookRecommendKey = "searchRecommend.books"
+    var recommendBooks by remember { mutableStateOf(OnlineCache.peek<List<OnlinePlaylist>>(bookRecommendKey).orEmpty()) }
     var hotPlaylists by remember(hotPlaylistKey) {
         mutableStateOf(OnlineCache.peek<List<OnlinePlaylist>>(hotPlaylistKey).orEmpty())
     }
@@ -143,93 +144,58 @@ fun SearchScreen(
             hotLoading = false
             return@LaunchedEffect
         }
-        val ttl = 15 * 60 * 1000L
-        if (OnlineCache.get<List<String>>(hotKey, ttl) != null) {
+        hotLoading = hotWords.isEmpty()
+        try {
+            runCatchingCancellable {
+                Recommender.cachedSearch(hotKey) {
+                    if (category == SearchCategory.Audiobook) audiobookScenarioWords()
+                    else Recommender.hotSearch(context, recommendationSources)
+                }
+            }.onSuccess { hotWords = it }
+        } finally {
             hotLoading = false
-            return@LaunchedEffect
         }
-        if (hotWords.isEmpty()) hotLoading = true
-        runCatchingCancellable {
-            when (category) {
-                SearchCategory.Audiobook -> audiobookScenarioWords()
-                else -> Recommender.hotSearch(context, recommendationSources)
-            }
-        }.onSuccess {
-            hotWords = it
-            if (it.isNotEmpty()) OnlineCache.put(hotKey, it)
-        }
-        hotLoading = false
     }
 
     LaunchedEffect(category, songRecommendKey, searching) {
         if (searching || category != SearchCategory.Song) return@LaunchedEffect
-        val ttl = 15 * 60 * 1000L
-        OnlineCache.get<List<OnlineSong>>(songRecommendKey, ttl)?.let {
-            recommendSongs = it
-            recommendLoading = false
-            return@LaunchedEffect
-        }
         recommendLoading = recommendSongs.isEmpty()
-        runCatchingCancellable { Recommender.searchSongs(context, recommendationSources) }
-            .onSuccess {
-                if (it.isNotEmpty()) {
-                    recommendSongs = it
-                    OnlineCache.put(songRecommendKey, it)
-                }
-            }
-        recommendLoading = false
+        try {
+            runCatchingCancellable {
+                Recommender.cachedSearch(songRecommendKey) { Recommender.searchSongs(context, recommendationSources) }
+            }.onSuccess { if (it.isNotEmpty()) recommendSongs = it }
+        } finally {
+            recommendLoading = false
+        }
     }
 
     // 歌单分类猜你喜欢：搜索意图模型，与发现页精选歌单独立。
     LaunchedEffect(category, playlistRecommendKey, searching) {
         if (searching || category != SearchCategory.Playlist) return@LaunchedEffect
-        val ttl = 15 * 60 * 1000L
-        OnlineCache.get<List<OnlinePlaylist>>(playlistRecommendKey, ttl)?.let {
-            recommendPlaylists = it
-            return@LaunchedEffect
-        }
-        runCatchingCancellable { Recommender.searchPlaylists(context, recommendationSources) }
-            .onSuccess {
-                if (it.isNotEmpty()) {
-                    recommendPlaylists = it
-                    OnlineCache.put(playlistRecommendKey, it)
-                }
-            }
+        runCatchingCancellable {
+            Recommender.cachedSearch(playlistRecommendKey) { Recommender.searchPlaylists(context, recommendationSources) }
+        }.onSuccess { if (it.isNotEmpty()) recommendPlaylists = it }
     }
 
     // 听书分类猜你喜欢：最近收听专辑相似项，专区目录负责冷启动。
     LaunchedEffect(category, searching) {
         if (searching || category != SearchCategory.Audiobook) return@LaunchedEffect
-        val key = "searchRecommend.books"
-        val ttl = 15 * 60 * 1000L
-        OnlineCache.get<List<OnlinePlaylist>>(key, ttl)?.let {
-            recommendBooks = it
-            return@LaunchedEffect
-        }
-        runCatchingCancellable { Recommender.searchAudiobooks() }
-            .onSuccess {
-                if (it.isNotEmpty()) {
-                    recommendBooks = it
-                    OnlineCache.put(key, it)
-                }
-            }
+        runCatchingCancellable {
+            Recommender.cachedSearch(bookRecommendKey) { Recommender.searchAudiobooks() }
+        }.onSuccess { if (it.isNotEmpty()) recommendBooks = it }
     }
 
-    // 歌单分类空闲态：拉平台真实热门歌单，替代"热词换标题"的伪热门
-    LaunchedEffect(category, selectedPlatform.id, searching) {
+    // 歌单分类空闲态：拉平台真实热门歌单。
+    LaunchedEffect(category, hotPlaylistKey, searching) {
         if (searching || category != SearchCategory.Playlist) return@LaunchedEffect
-        OnlineCache.get<List<OnlinePlaylist>>(hotPlaylistKey, 15 * 60 * 1000L)?.let {
-            hotPlaylists = it
+        hotPlaylistsLoading = hotPlaylists.isEmpty()
+        try {
+            runCatchingCancellable {
+                Recommender.cachedSearch(hotPlaylistKey) { Recommender.hotPlaylists(context, recommendationSources) }
+            }.onSuccess { hotPlaylists = it }
+        } finally {
             hotPlaylistsLoading = false
-            return@LaunchedEffect
         }
-        hotPlaylistsLoading = true
-        runCatchingCancellable { Recommender.hotPlaylists(context, recommendationSources) }
-            .onSuccess {
-                hotPlaylists = it
-                if (it.isNotEmpty()) OnlineCache.put(hotPlaylistKey, it)
-            }
-        hotPlaylistsLoading = false
     }
 
     // 与输入、分类和来源绑定，切换后马上移除旧联想。

@@ -81,9 +81,6 @@ object LocalMediaStore {
 
     internal fun discardIndexEntry(id: String) = mutate { songs -> songs.filterNot { it.id == id } }
 
-    /** 异步错误恢复只移除当时选中的文件版本，不能误删扫描刚发布的替换文件。 */
-    internal fun discardIndexEntry(expected: LocalSong) = mutate { songs -> songs.filterNot(expected::sameFileVersion) }
-
     internal fun removeDeleted(files: DeletedLocalFiles) = synchronized(lock) {
         commitLocked(_songs.value.filterNot { it.id in files.ids || it.uri in files.uris }, files)
     }
@@ -281,9 +278,17 @@ object LocalMediaStore {
     fun findByUri(uri: String): LocalSong? = byUri[uri]
         ?: byId[idForUri(uri)]?.takeIf { it.id.startsWith("ms_") }
 
-    fun match(title: String, artist: String): LocalSong? {
+    private fun versionedCandidates(title: String, album: String, excludedUris: Set<String>): List<IndexedSong> {
+        val candidates = byTitle[LocalSong.titleKeyOf(title)] ?: return emptyList()
+        val version = SourceResolver.versionTags(title, album)
+        return candidates.filter { (song, _) ->
+            song.uri !in excludedUris && SourceResolver.versionTags(song.title, song.album) == version
+        }
+    }
+
+    fun match(title: String, artist: String, album: String = ""): LocalSong? {
         val artistKey = LocalSong.artistKeyOf(artist)
-        return byTitle[LocalSong.titleKeyOf(title)].orEmpty().asSequence()
+        return versionedCandidates(title, album, emptySet()).asSequence()
             .filter { it.artistKey == artistKey }
             .map(IndexedSong::song)
             .maxWithOrNull(localPreferenceComparator)
@@ -297,11 +302,10 @@ object LocalMediaStore {
         compareAudioSpecifications(local.audioSpecification, downloaded) > 0
 
     /** 网络曲目 → 本地文件：标题/歌手候选还需通过时长校验，避免 Live/Remix 被归一化后误播。 */
-    fun matchSong(song: OnlineSong): LocalSong? {
+    fun matchSong(song: OnlineSong, excludedUris: Set<String> = emptySet()): LocalSong? {
         if (song.source == LocalSong.SOURCE) return byId[song.songmid]
         if (song.isBookChapter) return null
-        val candidates = byTitle[LocalSong.titleKeyOf(song.name)].orEmpty()
-            .filter { SourceResolver.sameRecordingVersion(song, it.song.toOnlineSong()) }
+        val candidates = versionedCandidates(song.name, song.albumName, excludedUris)
         if (candidates.isEmpty()) return null
         val durationMs = song.intervalSeconds.takeIf { it > 0 }?.times(1_000L)
         val artistKey = LocalSong.artistKeyOf(song.singer)
@@ -310,7 +314,10 @@ object LocalMediaStore {
         bestCandidate(exactArtist, durationMs)?.let { return it }
         if (durationMs == null) return null
         return bestCandidate(
-            candidates.filter { (it.artistKey.isBlank() || artistKey.isBlank()) && it.song.durationMs > 0 }
+            candidates.filter {
+                (it.artistKey.isBlank() || artistKey.isBlank()) &&
+                    SourceResolver.compatibleKnownAlbums(song.albumName, it.song.album)
+            }
                 .map(IndexedSong::song),
             durationMs,
             allowUnknownDuration = false,
@@ -342,8 +349,8 @@ object LocalMediaStore {
 
     fun matchTrack(track: UiTrack): LocalSong? {
         if (track.source == LocalSong.SOURCE) return byId[track.uid.removePrefix("${LocalSong.SOURCE}_")]
-        val raw = track.raw ?: return match(track.title, track.artist)
-        return OnlineSong.from(raw)?.let(::matchSong)
+        val raw = track.raw ?: return match(track.title, track.artist, track.album)
+        return OnlineSong.from(raw)?.let { matchSong(it) }
     }
 
     private fun mutate(transform: (List<LocalSong>) -> List<LocalSong>) = synchronized(lock) {

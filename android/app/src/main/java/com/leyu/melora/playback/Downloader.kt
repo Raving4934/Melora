@@ -12,10 +12,12 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.DocumentsContract
+import android.util.Log
 import com.leyu.melora.playback.local.LocalMediaStore
 import com.leyu.melora.playback.local.LocalMediaIoCoordinator
 import com.leyu.melora.playback.local.LocalSong
 import com.leyu.melora.playback.local.LocalTagReader
+import com.leyu.melora.playback.local.canReadLocalAudio
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -162,31 +164,42 @@ object Downloader {
         DownloadNotifications.cancel(context, uid.hashCode())
     }
 
-    /** 彻底删除：取消任务，并在物理文件删除成功后移除记录。删除失败时保留记录便于重试。 */
-    suspend fun deletePermanently(context: Context, record: DownloadCenter.Record): Result<String> {
-        val reserved = synchronized(taskLock) { deletingTasks.add(record.id) }
+    /** 删除以用户点击时的记录决定是撤销任务还是删除已保存的文件。 */
+    suspend fun delete(context: Context, record: DownloadCenter.Record): Result<String> {
+        val id = record.id
+        val reserved = synchronized(taskLock) { deletingTasks.add(id) }
         if (!reserved) return Result.failure(IllegalStateException(DELETE_IN_PROGRESS_MESSAGE))
         try {
-            val cancelled = cancel(record.id)
-            DownloadNotifications.cancel(context, record.id.hashCode())
-            // 无旧文件快照时读取取消同步后的最终地址；已有快照仍绑定原URI。
-            val target = if (record.hasSavedResource) record
-                else DownloadCenter.records.value.firstOrNull { it.id == record.id } ?: record
-            val result = if (target.hasSavedResource && (target.fileName != null || target.savedUri != null)) {
-                deleteSaved(context.applicationContext, target)
-            } else {
-                Result.success(if (cancelled || record.status == DownloadCenter.Status.Paused) "下载任务已删除" else "下载记录已删除")
-            }
-            return result.mapCatching { message ->
-                check(DownloadCenter.removeDeletedResource(target)) { "下载记录保存失败，请检查存储后重试" }
-                message
-            }.onFailure {
-                if (cancelled || record.status == DownloadCenter.Status.Paused) {
-                    DownloadCenter.paused(record.id, "删除失败，任务已暂停")
+            synchronized(recordLock(id)) {
+                val current = DownloadCenter.records.value.firstOrNull { it.id == id }
+                if (!record.status.isTerminal) {
+                    if (current == null) return Result.success("下载任务已删除")
+                    if (current.status.isTerminal) return Result.success(
+                        if (current.hasSavedResource) "下载任务已结束，本地文件仍保留" else "下载任务已结束",
+                    )
+                    val previous = synchronized(taskLock) { tasks[id]?.previousRecord }
+                    // 与完成提交共用锁。先保存保留结果，再取消传输和清理临时文件。
+                    check(DownloadCenter.cancelTask(id, previous)) { "下载记录保存失败，请检查存储后重试" }
+                    cancel(id)
+                    DownloadNotifications.cancel(context, id.hashCode())
+                    return Result.success(if (current.hasSavedResource) "下载任务已删除，旧文件仍保留" else "下载任务已删除")
                 }
+                check(current?.status?.isTerminal != false) { "下载任务正在进行，请先删除该任务" }
+                cancel(id)
+                DownloadNotifications.cancel(context, id.hashCode())
             }
+            val result = if (record.hasSavedResource) deleteSaved(context.applicationContext, record)
+                else Result.success("下载记录已删除")
+            return result.mapCatching { message ->
+                check(DownloadCenter.removeDeletedResource(record)) { "下载记录保存失败，请检查存储后重试" }
+                message
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            return Result.failure(failure)
         } finally {
-            synchronized(taskLock) { deletingTasks.remove(record.id) }
+            synchronized(taskLock) { deletingTasks.remove(id) }
         }
     }
 
@@ -195,7 +208,7 @@ object Downloader {
         runCatching {
             check(synchronized(taskLock) { id !in deletingTasks }) { DELETE_IN_PROGRESS_MESSAGE }
             val record = checkNotNull(DownloadCenter.records.value.firstOrNull { it.id == id }) { "下载记录已不存在" }
-            check(record.status != DownloadCenter.Status.Downloading && record.status != DownloadCenter.Status.Paused) {
+            check(record.status.isTerminal) {
                 "任务尚未结束，请先暂停或删除任务"
             }
             check(DownloadCenter.remove(id)) { "移除记录失败，请检查存储后重试" }
@@ -205,7 +218,7 @@ object Downloader {
     }
 
     /**
-     * 立即提交批量下载；只按 uid 去重，返回的是提交请求数，不承诺实际网络传输数。
+     * 立即提交批量下载；按下载任务去重，返回的是提交请求数，不承诺实际网络传输数。
      * 任务始终挂在应用级 taskScope 上，不受多选底栏或页面协程生命周期影响。
      */
     fun enqueue(context: Context, songs: List<OnlineSong>): Int {
@@ -218,7 +231,7 @@ object Downloader {
         context: Context,
         song: OnlineSong,
         upgradeFrom: LocalSong? = null,
-        taskId: String = song.uid,
+        taskId: String = song.audioUid,
         reportConflict: Boolean = upgradeFrom != null,
     ): Deferred<Result<String>> {
         val appContext = context.applicationContext
@@ -378,25 +391,47 @@ object Downloader {
         }
         fun register(verified: VerifiedTarget) {
             val (target, audio) = verified
-            LocalMediaStore.registerDownloaded(song, target.uri.toString(), audio.spec, audio.durationMs,
-                target.size, target.name, target.modifiedAt)
-        }
-        fun finish(verified: VerifiedTarget, detail: String): String {
-            // 同一令牌边界先提交记录，再注册本地索引与通知；持久化失败不得报告成功。
-            if (!updateCurrent(recordId, token) {
-                    check(DownloadCenter.done(
-                        recordId, detail, verified.target.name, verified.target.uri.toString(),
-                        audioSpec = verified.audio.spec, sourceQuality = verified.sourceQuality,
-                    )) {
-                        "无法保存下载完成记录，请检查可用存储后重试"
-                    }
-                    register(verified)
-                    DownloadNotifications.done(context, notificationId, verified.target.name)
-                }
-            ) {
-                throw CancellationException("下载任务已结束")
+            try {
+                LocalMediaStore.registerDownloaded(song, target.uri.toString(), audio.spec, audio.durationMs,
+                    target.size, target.name, target.modifiedAt)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Log.w("Downloader", "已保存音频，本地索引更新失败", failure)
             }
-            return "$detail：${verified.target.name}"
+        }
+        suspend fun finish(verified: VerifiedTarget, detail: String, createdFile: Boolean = false): String {
+            val target = verified.target
+            var rollbackUri = target.uri.takeIf { createdFile }
+            try {
+                if (!updateCurrent(recordId, token) {
+                        check(DownloadCenter.done(
+                            recordId, detail, target.name, target.uri.toString(),
+                            audioSpec = verified.audio.spec, sourceQuality = verified.sourceQuality,
+                        )) {
+                            "无法保存下载完成记录，请检查可用存储后重试"
+                        }
+                        // 持久化成功即移交文件所有权，清除记录不会再使它进入回滚。
+                        rollbackUri = null
+                        register(verified)
+                        DownloadNotifications.done(context, notificationId, target.name)
+                    }
+                ) {
+                    throw CancellationException("下载任务已结束")
+                }
+            } catch (failure: Exception) {
+                rollbackUri?.let { uri ->
+                    runCatching {
+                        withContext(NonCancellable) {
+                            LocalMediaIoCoordinator.withWrite(context, uri, allowOpenReaders = true) {
+                                check(deleteUri(context, uri)) { "无法清理未完成的下载文件" }
+                            }
+                        }
+                    }.exceptionOrNull()?.let(failure::addSuppressed)
+                }
+                throw failure
+            }
+            return "$detail：${target.name}"
         }
         // 目标目录内只查当前命名规则的候选，不把其它目录已有文件当作本次导出完成。
         val initial = downloadTargets(context, request.path, baseName).mapNotNull(::inspect)
@@ -471,19 +506,19 @@ object Downloader {
                 ?: "（实际音质尚未识别）"
             if (DownloadMetadataWriter.supports(extension)) {
                 val fallback = if (shouldLookupDownloadMetadata(input.completeCacheHit, song)) {
-                    recoverableOrNull { SourceResolver.matchOnline(context, song) }
+                    recoverableOrNull { SourceResolver.matchOnline(context, song, background = true) }
                 } else null
                 val cover = if (request.embedCover) recoverableOrNull { fetchCover(context, recordId, song) } else null
                 val lyric = if (request.embedLyric) recoverableOrNull {
                     val lyricSong = if (input.sourceIdentity == song.uid) song else {
                         recoverableOrNull {
-                            SourceResolver.findAlternatives(context, song)
+                            SourceResolver.findAlternatives(context, song, background = true)
                                 .firstOrNull { it.uid == input.sourceIdentity }
                         }
                     }
                     val exactLyrics = lyricSong?.let { matchedSong ->
                         recoverableOrNull {
-                            OnlineRepository.lyric(context, matchedSong.source, matchedSong)
+                            OnlineRepository.lyric(context, matchedSong.source, matchedSong, background = true)
                         }?.takeIf { it.hasLyrics }
                     }
                     exactLyrics?.let { matched ->
@@ -512,6 +547,7 @@ object Downloader {
                 val displayName = generateSequence(0) { it + 1 }.map { downloadVariantName(baseName, extension, audio.spec, it) }
                     .first { it !in names }
                 ensureCurrent(recordId, token)
+                val size = temp.length()
                 val uri = temp.inputStream().use { stream ->
                     when {
                         request.path.startsWith("content://") -> saveToTree(context, request.path, displayName, stream)
@@ -519,22 +555,9 @@ object Downloader {
                         else -> saveToPublicDir(displayName, stream)
                     }
                 }
-                try {
-                    ensureCurrent(recordId, token)
-                    val saved = VerifiedTarget(Target(displayName, uri, temp.length(), 0L), audio, input.sourceQuality)
-                    val label = if (input.completeCacheHit) "已从缓存导出" else "已下载"
-                    finish(saved, "$label$note")
-                } catch (failure: Exception) {
-                    // 仅回滚本次新建且尚未记账的文件；已记账后索引/通知失败不能留下坏地址。
-                    if (DownloadCenter.saved(recordId)?.savedUri != uri.toString()) runCatching {
-                        withContext(NonCancellable) {
-                            LocalMediaIoCoordinator.withWrite(context, uri, allowOpenReaders = true) {
-                                check(deleteUri(context, uri)) { "无法清理未完成的下载文件" }
-                            }
-                        }
-                    }.exceptionOrNull()?.let(failure::addSuppressed)
-                    throw failure
-                }
+                val saved = VerifiedTarget(Target(displayName, uri, size, 0L), audio, input.sourceQuality)
+                val label = if (input.completeCacheHit) "已从缓存导出" else "已下载"
+                finish(saved, "$label$note", createdFile = true)
             }
         } finally {
             val _ = runCatching { temp.delete() }
@@ -719,21 +742,14 @@ object Downloader {
     /** 真实下载文件优先于缓存/网络；旧记录只在定位成功后补齐URI。必须在IO线程调用。 */
     internal fun downloadedUri(context: Context, record: DownloadCenter.Record): Uri? {
         val saved = record.savedUri?.toUri()
-        if (saved != null && isReadable(context, saved)) return saved
+        if (saved != null && canReadLocalAudio(context, saved)) return saved
 
-        // URI 可能因用户改目录而失效，仍先按历史文件名寻找；两者都不存在才确认资源已失效。
-        val name = record.fileName
+        // 目录变更或暂时失权时保留旧记录。只有身份匹配的成品才能回填地址。
         val path = MeloraSettings.downloadPath.value
-        val found = name?.let {
-            findSavedUri(context, it, path)
-                ?: if (path.startsWith("content://")) findSavedUri(context, it, "") else null
-        }
-        // 找不到不等于资源已删除：SAF 授权暂失或外置存储未挂载时必须保留旧地址，等待恢复后重试。
-        if (found == null) return null
-        val identity = record.song ?: return null
-        val measured = inspectDownloadAudio(context, found) ?: return null
-        // 旧地址失效后，同名不再足以证明是原歌曲；绝不把另一首文件接到旧记录上。
-        if (!measured.matches(identity, trustedIdentity = false)) return null
+        // SAF 中可读的同名文件也可能是另一首，仍需检查默认目录。
+        val (found, measured) = locateSavedAudio(context, record, path)
+            ?: (if (path.startsWith("content://")) locateSavedAudio(context, record, "") else null)
+            ?: return null
         DownloadCenter.rememberSavedResource(record, found.toString(), measured.spec)
         return found
     }
@@ -792,12 +808,8 @@ object Downloader {
         runCatching {
             DownloadTargetLocks.withLock("song:${record.id}") {
                 // 绑定用户点选的文件快照，不能在升级完成后误删同ID刚保存的新文件。
-                val uri = record.savedUri?.toUri() ?: record.fileName?.let { name ->
-                    findSavedUri(context, name)?.takeIf { candidate ->
-                        val identity = record.song ?: return@takeIf false
-                        inspectDownloadAudio(context, candidate)?.matches(identity, trustedIdentity = false) == true
-                    }
-                } ?: error("无法确认待删除的本地文件，原文件未修改")
+                val uri = record.savedUri?.toUri() ?: locateSavedAudio(context, record, MeloraSettings.downloadPath.value)?.first
+                    ?: error("无法确认待删除的本地文件，原文件未修改")
                 val deleted = LocalMediaIoCoordinator.withWrite(context, uri, allowOpenReaders = true) {
                     deleteUri(context, uri)
                 }
@@ -828,18 +840,20 @@ object Downloader {
         return raw.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().take(80).ifBlank { "未知歌曲" }
     }
 
-    /** 查找已发布且可读取的真实文件；与播放、去重和旧记录迁移共用。 */
-    internal fun findSavedUri(
-        context: Context,
-        displayName: String,
-        customPath: String = MeloraSettings.downloadPath.value,
-    ): Uri? {
+    /** 核对每个候选后再停下，目录里同名的不相关文件不应挡住正确地址。 */
+    private fun locateSavedAudio(
+        context: Context, record: DownloadCenter.Record, customPath: String,
+    ): Pair<Uri, DownloadAudio>? {
+        val displayName = record.fileName ?: return null
+        val song = record.song ?: return null
+        fun verify(uri: Uri) = inspectDownloadAudio(context, uri)
+            ?.takeIf { it.matches(song, trustedIdentity = false) }?.let { uri to it }
         if (displayName.isBlank() || displayName != File(displayName).name) return null
         return runCatching {
             when {
                 customPath.startsWith("content://") -> {
                     val target = DocumentFile.fromTreeUri(context, customPath.toUri())?.findFile(displayName)
-                    target?.takeIf { it.isFile }?.uri?.takeIf { isReadable(context, it) }
+                    target?.takeIf { it.isFile }?.uri?.let(::verify)
                 }
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
                     val collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
@@ -850,25 +864,21 @@ object Downloader {
                         arrayOf(displayName, "${Environment.DIRECTORY_MUSIC}/Melora/"),
                         null,
                     )?.use { cursor ->
-                        var found: Uri? = null
+                        var found: Pair<Uri, DownloadAudio>? = null
                         while (found == null && cursor.moveToNext()) {
                             val uri = ContentUris.withAppendedId(collection, cursor.getLong(0))
-                            if (isReadable(context, uri)) found = uri
+                            found = verify(uri)
                         }
                         found
                     }
                 }
                 else -> {
                     val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "Melora")
-                    File(dir, displayName).takeIf(::isNonEmptyRegularFile)?.let(Uri::fromFile)
+                    File(dir, displayName).takeIf(::isNonEmptyRegularFile)?.let(Uri::fromFile)?.let(::verify)
                 }
             }
         }.getOrNull()
     }
-
-    private fun isReadable(context: Context, uri: Uri): Boolean = runCatching {
-        context.contentResolver.openInputStream(uri)?.use { it.read() >= 0 } == true
-    }.getOrDefault(false)
 
     private suspend fun fetchCover(context: Context, recordId: String, song: OnlineSong): ByteArray? {
         val url = CoverLoader.resolve(context, song) ?: return null
@@ -1014,18 +1024,24 @@ private object DownloadNotifications {
     }
 
     fun done(context: Context, id: Int, displayName: String) {
-        ensureChannel(context)
-        notify(
-            context,
-            id,
-            NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                .setContentTitle("下载完成")
-                .setContentText(displayName)
-                .setAutoCancel(true)
-                .setProgress(0, 0, false)
-                .build(),
-        )
+        try {
+            ensureChannel(context)
+            notify(
+                context,
+                id,
+                NotificationCompat.Builder(context, CHANNEL_ID)
+                    .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                    .setContentTitle("下载完成")
+                    .setContentText(displayName)
+                    .setAutoCancel(true)
+                    .setProgress(0, 0, false)
+                    .build(),
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            Log.w("Downloader", "无法显示下载完成通知", failure)
+        }
     }
 
     fun failed(context: Context, id: Int, message: String) {
@@ -1315,9 +1331,8 @@ private val DOWNLOAD_FILE_EXTENSIONS = setOf(
     ".mp3",
 )
 
-/** 批量入口只按 OnlineSong.uid 去重；同 uid 的请求仍走 Downloader 的 singleflight。 */
 internal fun distinctDownloadSongs(songs: List<OnlineSong>): List<OnlineSong> =
-    songs.distinctBy(OnlineSong::uid)
+    songs.distinctBy(OnlineSong::audioUid)
 
 /** 仅接受当前命名规则生成的单文件名，避免历史记录的其它命名格式误判。 */
 internal fun matchesCurrentDownloadFileName(fileName: String?, baseName: String): Boolean {

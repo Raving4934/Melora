@@ -58,6 +58,7 @@ import com.leyu.melora.playback.BackupDestination
 import com.leyu.melora.playback.BackupFileId
 import com.leyu.melora.playback.BackupOrigin
 import com.leyu.melora.playback.WebDavBackup
+import com.leyu.melora.playback.WebDavBackupList
 import com.leyu.melora.playback.WebDavConfig
 import com.leyu.melora.ui.common.MeloraBottomSheet
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
@@ -73,7 +74,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
-private class NetworkBackupListing(val config: WebDavConfig, val entries: List<BackupFileId>) {
+private class NetworkBackupListing(val config: WebDavConfig, private val files: WebDavBackupList) {
+    val entries get() = files.entries
+    val warning get() = files.warning
     private val origins = mutableStateMapOf<String, Result<BackupOrigin?>>()
 
     fun deviceLabel(entry: BackupFileId): String {
@@ -206,12 +209,15 @@ internal fun BackupDestinationSheet(
                 fontWeight = FontWeight.SemiBold,
             )
             when {
-                listing != null && listing.entries.isNotEmpty() -> NetworkBackupOptions(listing, canChoose) { entry ->
-                    closeThen { chooseNetworkBackup(listing.config, entry) }
+                listing != null && listing.entries.isNotEmpty() -> {
+                    NetworkBackupOptions(listing, canChoose) { entry ->
+                        closeThen { chooseNetworkBackup(listing.config, entry) }
+                    }
+                    listing.warning?.let { Text(it, color = SettingsTextSub, fontSize = 12.sp) }
                 }
                 result != null -> NetworkRestoreNotice(
                     message = result.fold(
-                        onSuccess = { "该目录还没有备份" },
+                        onSuccess = { listOfNotNull("当前目录没有可恢复的备份", it.warning).joinToString(" · ") },
                         onFailure = { it.localizedMessage ?: "无法读取网络备份，请重试。" },
                     ),
                     canRetry = canChoose && !reading,

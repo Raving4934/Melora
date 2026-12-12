@@ -10,6 +10,9 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.json.JSONObject
 
+// 歌曲和章节可能共用平台编号。下载与音源文件身份按类型隔离，目录 UID 保持不变。
+internal fun audioUid(uid: String, chapter: Boolean) = if (chapter) "book:$uid" else uid
+
 /** 在线歌曲：包装 musicSdk 归一化后的 old-format JSON（与音源脚本互通）。 */
 data class OnlineSong(val raw: JSONObject) {
     val source: String get() = raw.optString("source")
@@ -23,6 +26,7 @@ data class OnlineSong(val raw: JSONObject) {
     val img: String? get() = raw.optString("img").takeIf { it.isNotBlank() && it != "null" }
     val isBookChapter: Boolean get() = raw.optBoolean("isBookChapter")
     val uid: String get() = "${source}_$songmid"
+    internal val audioUid: String get() = audioUid(uid, isBookChapter)
 
     val qualitys: List<String>
         get() {

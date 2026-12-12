@@ -8,7 +8,9 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
@@ -32,7 +34,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.rememberScrollState
@@ -67,6 +68,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -95,6 +97,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -117,14 +120,14 @@ internal fun rememberLyricPosition(
     visible: Boolean,
     eInkTimeline: LyricTimeline? = null,
 ): State<Long> {
-    val trackUid = remember(playback) { derivedStateOf { playback.value.current?.uid } }.value
+    val trackUid = remember(playback) { derivedStateOf { playback.value.current?.audioUid } }.value
     val position = remember(trackUid) {
         mutableLongStateOf(lyricPositionAt(playback.value, SystemClock.elapsedRealtime()))
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(playback, trackUid, visible, eInkTimeline, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            val samples = snapshotFlow { playback.value.takeIf { it.current?.uid == trackUid } }
+            val samples = snapshotFlow { playback.value.takeIf { it.current?.audioUid == trackUid } }
             if (visible && eInkTimeline != null) {
                 // Seek 和句界变化都能立即唤醒墨水屏路径，无需逐帧时钟。
                 samples.collectLatest { sample ->
@@ -138,12 +141,12 @@ internal fun rememberLyricPosition(
                 return@repeatOnLifecycle
             }
             if (visible) launch {
-                snapshotFlow { playback.value.let { it.current?.uid == trackUid && it.positionAdvancing } }
+                snapshotFlow { playback.value.let { it.current?.audioUid == trackUid && it.positionAdvancing } }
                     .collectLatest { advancing ->
                         if (!advancing) return@collectLatest
                         while (isActive) withFrameNanos {
                             val sample = playback.value
-                            if (sample.current?.uid == trackUid) {
+                            if (sample.current?.audioUid == trackUid) {
                                 position.longValue = lyricPositionAt(sample, SystemClock.elapsedRealtime())
                             }
                         }
@@ -185,6 +188,46 @@ internal fun eInkLyricRefreshDelay(timeline: LyricTimeline, state: PlayerUiState
     val elapsedMs = (nowMs - state.positionSampleRealtimeMs).coerceAtLeast(0L)
     val sampledMs = state.positionMs + (elapsedMs * state.speed).toLong()
     return ceil((next - sampledMs) / state.speed.toDouble()).toLong().coerceAtLeast(1L)
+}
+
+/** 只移动超出视口的距离。遮罩跟随两侧被裁掉的宽度，句首和句尾停住时保持清晰。 */
+@Composable
+private fun Modifier.scrollLyricOnce(): Modifier {
+    val overflow = remember { mutableIntStateOf(0) }
+    val content = Modifier.layout { measurable, constraints ->
+        // 只放开最大宽度，保留短句的整行对齐和无障碍边界。
+        val text = measurable.measure(constraints.copy(maxWidth = Constraints.Infinity))
+        val width = minOf(text.width, constraints.maxWidth)
+        overflow.intValue = if (width > 0) text.width - width else 0
+        layout(width, text.height) { text.placeRelative(0, 0) }
+    }
+    val distance = overflow.intValue
+    if (distance == 0) return clipToBounds().then(content)
+
+    val speed = with(LocalDensity.current) { 32.dp.toPx() }
+    val offset = remember(distance) { Animatable(0f) }
+    LaunchedEffect(offset, speed) {
+        val duration = (distance * 1000f / speed).roundToInt().coerceAtLeast(1)
+        offset.animateTo(distance.toFloat(), tween(duration, delayMillis = 1000, easing = LinearEasing))
+    }
+    return graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+        .drawWithCache {
+            val edge = minOf(14.dp.toPx(), size.width / 4f)
+            val left = Brush.horizontalGradient(listOf(Color.Transparent, Color.Black), 0f, edge)
+            val right = Brush.horizontalGradient(listOf(Color.Black, Color.Transparent), size.width - edge, size.width)
+            onDrawWithContent {
+                val shift = if (layoutDirection == LayoutDirection.Rtl) offset.value else -offset.value
+                translate(left = shift) { this@onDrawWithContent.drawContent() }
+                val hiddenLeft = if (layoutDirection == LayoutDirection.Rtl) distance + shift else -shift
+                val hiddenRight = distance - hiddenLeft
+                if (hiddenLeft > 0f) translate(left = minOf(0f, hiddenLeft - edge)) {
+                    drawRect(left, blendMode = BlendMode.DstIn)
+                }
+                if (hiddenRight > 0f) translate(left = maxOf(0f, edge - hiddenRight)) {
+                    drawRect(right, blendMode = BlendMode.DstIn)
+                }
+            }
+        }.then(content)
 }
 
 /** 文字仍由 Text 提供测量及无障碍语义；逐词高亮仅重绘，不每帧布局/重组。 */
@@ -230,8 +273,7 @@ internal fun TimedLyricText(
         maxLines = maxLines,
         overflow = if (marquee && !eInk) TextOverflow.Clip else TextOverflow.Ellipsis,
         onTextLayout = { if (!eInk || centerFraction != null) layout = it },
-        modifier = modifier.then(alignment).then(if (marquee && !eInk) Modifier.basicMarquee(iterations = Int.MAX_VALUE,
-            initialDelayMillis = 1000, repeatDelayMillis = 1200, velocity = 32.dp) else Modifier)
+        modifier = modifier.then(alignment).then(if (marquee && !eInk) Modifier.scrollLyricOnce() else Modifier)
             .then(if (eInk) Modifier else Modifier.drawWithContent {
                 val currentLayout = layout
                 if (wordLiftActive && currentLayout != null) {

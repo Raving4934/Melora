@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 @androidx.annotation.OptIn(UnstableApi::class)
 internal class PlaybackSleepTimer(
     private val scope: CoroutineScope,
+    private val onStopRequested: () -> Unit = {},
     private val nowMs: () -> Long = SystemClock::elapsedRealtime,
 ) {
     private val mutableRemaining = MutableStateFlow<Int?>(null)
@@ -32,7 +33,10 @@ internal class PlaybackSleepTimer(
     private val listener = object : Player.Listener {
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             // 包括真正播到曲尾及用户主动暂停；等待态不能遗留到下一次播放。
-            if (waitingForEnd && !playWhenReady) cancel()
+            if (waitingForEnd && !playWhenReady) {
+                onStopRequested()
+                cancel()
+            }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -70,6 +74,7 @@ internal class PlaybackSleepTimer(
                 delay(minOf(left, 1_000L))
             }
             timer = null
+            onStopRequested()
             val current = player
             if (this@PlaybackSleepTimer.extendToFinishTrack && current != null && current.playWhenReady &&
                 current.mediaItemCount > 0 &&
@@ -101,6 +106,7 @@ internal class PlaybackSleepTimer(
 
     private fun finish() {
         val current = player
+        if (waitingForEnd) onStopRequested()
         cancel()
         current?.pause()
     }

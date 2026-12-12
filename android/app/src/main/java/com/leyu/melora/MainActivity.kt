@@ -288,19 +288,28 @@ class MainActivity : ComponentActivity() {
             })
             .setMessage(message)
             .setCancelable(false)
-            .setPositiveButton("重试恢复") { _, _ ->
-                if (!app.continueStartup()) showStartupRecovery(requireNotNull(app.restoreFailure))
-            }
-            .setNeutralButton("保留并继续") { _, _ ->
-                try {
-                    BackupRestoreTransaction.retain(this)
-                    if (!app.continueStartup()) showStartupRecovery(requireNotNull(app.restoreFailure))
-                } catch (failure: Exception) {
-                    showStartupRecovery(failure)
-                }
-            }
+            .setPositiveButton("重试恢复", null)
+            .setNeutralButton("保留并继续", null)
             .setNegativeButton("退出") { _, _ -> finish() }
             .show().apply {
+                val retry = getButton(AlertDialog.BUTTON_POSITIVE)
+                val retain = getButton(AlertDialog.BUTTON_NEUTRAL)
+                fun recover(keepCurrent: Boolean) {
+                    retry.isEnabled = false
+                    retain.isEnabled = false
+                    setMessage(if (keepCurrent) "正在保留恢复快照…" else "正在恢复应用数据…")
+                    lifecycleScope.launch {
+                        try {
+                            app.retryStartup(keepCurrent)
+                        } finally {
+                            retry.isEnabled = true
+                            retain.isEnabled = true
+                            setMessage(message)
+                        }
+                    }
+                }
+                retry.setOnClickListener { recover(keepCurrent = false) }
+                retain.setOnClickListener { recover(keepCurrent = true) }
                 findViewById<TextView>(android.R.id.message)?.apply {
                     textSize = 15f
                     setLineSpacing(3 * density, 1f)

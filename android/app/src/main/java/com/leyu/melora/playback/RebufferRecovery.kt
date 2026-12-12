@@ -105,11 +105,17 @@ internal class RebufferRecovery {
 
 /** 同曲错误恢复只尝试不同的失败资源；时间窗口仅限制再次发起，不中断已经正常出声的歌曲。 */
 internal class PlaybackErrorRecovery {
-    private val attempted = mutableSetOf<String>()
+    private val localFailures = mutableSetOf<String>()
+    private val networkFailures = mutableSetOf<String>()
     private var startedAtMs: Long? = null
     private var outputRestarted = false
 
-    fun reset() { attempted.clear(); startedAtMs = null; outputRestarted = false }
+    fun reset() {
+        localFailures.clear()
+        networkFailures.clear()
+        startedAtMs = null
+        outputRestarted = false
+    }
 
     /** 首次无输出先重建同一资源，不能凭缺少输出就认定磁盘缓存损坏。 */
     fun allowOutputRestart(): Boolean = if (outputRestarted) false else {
@@ -117,10 +123,16 @@ internal class PlaybackErrorRecovery {
         true
     }
 
-    fun allowRetry(resourceId: String, nowMs: Long, autoSwitch: Boolean): Boolean {
+    fun allowLocalRetry(uri: String, nowMs: Long): Boolean =
+        withinWindow(nowMs) && localFailures.size < 2 && localFailures.add(uri)
+
+    fun allowNetworkRetry(resourceId: String, nowMs: Long, autoSwitch: Boolean): Boolean =
+        withinWindow(nowMs) && networkFailures.size < (if (autoSwitch) 2 else 1) &&
+            networkFailures.add(resourceId)
+
+    private fun withinWindow(nowMs: Long): Boolean {
         val started = startedAtMs ?: nowMs.also { startedAtMs = it }
-        return nowMs - started in 0L..30_000L && attempted.size < (if (autoSwitch) 2 else 1) &&
-            attempted.add(resourceId)
+        return nowMs - started in 0L..30_000L
     }
 }
 

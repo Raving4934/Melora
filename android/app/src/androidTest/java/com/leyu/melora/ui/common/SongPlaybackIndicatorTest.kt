@@ -28,6 +28,8 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.leyu.melora.playback.PlaybackController
+import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.local.LocalSong
 import com.leyu.melora.playback.sdk.OnlineSong
@@ -37,6 +39,7 @@ import com.leyu.melora.ui.local.LocalSongRow
 import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.MeloraTheme
 import kotlin.math.abs
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -47,6 +50,32 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class SongPlaybackIndicatorTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test
+    @Suppress("UNCHECKED_CAST")
+    fun currentIndicatorChangesWhenOnlyTheChapterFlagChanges() {
+        val state = PlaybackController.javaClass.getDeclaredField("_state").apply { isAccessible = true }
+            .get(PlaybackController) as MutableStateFlow<PlayerUiState>
+        val initial = state.value
+        val song = OnlineSong(JSONObject().put("source", "kw").put("songmid", "42"))
+        val chapter = OnlineSong(JSONObject(song.raw.toString()).put("isBookChapter", true))
+        try {
+            state.value = initial.copy(current = UiTrack.fromOnline(song))
+            compose.setContent {
+                SongListStateProvider {
+                    if (isCurrentListSong(song)) Box(Modifier.testTag("song"))
+                    if (isCurrentListSong(chapter)) Box(Modifier.testTag("chapter"))
+                }
+            }
+            compose.onNodeWithTag("song").assertExists()
+            compose.onNodeWithTag("chapter").assertDoesNotExist()
+            state.value = initial.copy(current = UiTrack.fromOnline(chapter))
+            compose.waitUntil(5_000) { compose.onAllNodes(hasTestTag("chapter")).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("song").assertDoesNotExist()
+        } finally {
+            state.value = initial
+        }
+    }
 
     @Test
     fun indicatorFollowsTheClickedSongAndPausesWithoutMovingItsTitle() {

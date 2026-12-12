@@ -26,6 +26,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collect
@@ -95,9 +96,14 @@ class DownloadTransferInstrumentedTest {
         context.root.deleteRecursively()
     }
 
-    @Test fun recordCommitFailureRollsBackOnlyNewFileAndCanRetry() = assertPublicationFailure(indexFailure = false)
+    @Test fun recordCommitFailureRollsBackOnlyNewFileAndCanRetry() =
+        assertPublicationAfterWriteFailure(indexFailure = false)
 
-    @Test fun indexFailureAfterRecordCommitPreservesPublishedResource() = assertPublicationFailure(indexFailure = true)
+    @Test fun indexFailureAfterRecordCommitPreservesPublishedResource() =
+        assertPublicationAfterWriteFailure(indexFailure = true)
+
+    @Test fun clearingCompletedRecordsDuringIndexFailureKeepsPublishedResource() =
+        assertPublicationAfterWriteFailure(indexFailure = true, clearCompletedRecords = true)
 
     @Test fun masterDownloadRequestsItsOwnTierDespiteAnExistingHiResFile() = runBlocking<Unit> {
         requireValidatedNetworkForRetry()
@@ -197,7 +203,10 @@ class DownloadTransferInstrumentedTest {
         }
     }
 
-    private fun assertPublicationFailure(indexFailure: Boolean) = runBlocking<Unit> {
+    private fun assertPublicationAfterWriteFailure(
+        indexFailure: Boolean,
+        clearCompletedRecords: Boolean = false,
+    ) = runBlocking<Unit> {
         val headersSent = CountDownLatch(1)
         val resumeBody = CountDownLatch(1)
         val blocker = File(context.filesDir, if (indexFailure) "local_media.json.tmp" else "downloads.json.tmp")
@@ -208,30 +217,47 @@ class DownloadTransferInstrumentedTest {
             installSources(server, Source("commit", "/commit"))
             val song = song("transfer-commit-$indexFailure")
             val task = async(Dispatchers.IO) { download(song) }
+            val clearedUri = AtomicReference<String>()
             try {
                 assertTrue("download did not open response", headersSent.await(8, TimeUnit.SECONDS))
                 assertTrue(blocker.mkdir()) // 模拟原子写入不可用，不触及用户文件或填满设备磁盘。
                 File(blocker, "keep").writeText("fault fixture")
+                if (clearCompletedRecords) context.onFilesDirRead = {
+                    val done = DownloadCenter.saved(song.uid)?.takeIf { it.status == DownloadCenter.Status.Done }
+                    if (done != null && clearedUri.compareAndSet(null, requireNotNull(done.savedUri))) {
+                        assertTrue(DownloadCenter.clearFinished())
+                    }
+                }
                 resumeBody.countDown()
                 val result = withTimeout(20_000) { task.await() }
-                assertTrue("持久化失败不能返回下载成功", result.isFailure)
-                assertEquals(DownloadCenter.Status.Failed, DownloadCenter.records.value.first { it.id == song.uid }.status)
                 if (indexFailure) {
-                    val saved = requireNotNull(DownloadCenter.saved(song.uid))
+                    assertTrue("已保存的音频不因索引失败而改报失败", result.isSuccess)
+                    val uri = if (clearCompletedRecords) {
+                        assertTrue(DownloadCenter.records.value.none { it.id == song.uid })
+                        requireNotNull(clearedUri.get())
+                    } else {
+                        val saved = requireNotNull(DownloadCenter.saved(song.uid))
+                        assertEquals(DownloadCenter.Status.Done, saved.status)
+                        requireNotNull(saved.savedUri)
+                    }
                     assertEquals(1, listFiles().size)
-                    assertNotNull(inspectDownloadAudio(context, Uri.parse(requireNotNull(saved.savedUri))))
+                    assertNotNull(inspectDownloadAudio(context, Uri.parse(uri)))
                 } else {
+                    assertTrue("完成记录未落盘时下载不能返回成功", result.isFailure)
+                    assertEquals(DownloadCenter.Status.Failed, DownloadCenter.records.value.first { it.id == song.uid }.status)
                     assertEquals("未提交的新文件必须回滚", emptyList<String>(), listFiles())
                     assertEquals(null, DownloadCenter.saved(song.uid))
-                    assertTrue(LocalMediaStore.songs.value.isEmpty())
                 }
+                assertTrue(LocalMediaStore.songs.value.isEmpty())
                 assertTemporaryFilesClean()
+                if (clearCompletedRecords) return@use
                 assertTrue(blocker.deleteRecursively())
                 MeloraSettings.downloadSkipSameName.value = true
                 val _ = withTimeout(20_000) { download(song) }.getOrThrow()
                 assertEquals(DownloadCenter.Status.Done, DownloadCenter.records.value.first { it.id == song.uid }.status)
                 assertEquals("失败重试不得留下重复文件", 1, listFiles().size)
             } finally {
+                context.onFilesDirRead = null
                 blocker.deleteRecursively()
                 resumeBody.countDown()
                 withTimeout(8_000) { task.join() }
@@ -670,8 +696,12 @@ class DownloadTransferInstrumentedTest {
 
     private class TransferFixtureContext(base: Context) : ContextWrapper(base) {
         val root = File(base.cacheDir, "isolated-download-transfer-tests")
+        @Volatile var onFilesDirRead: (() -> Unit)? = null
         override fun getApplicationContext(): Context = this
-        override fun getFilesDir(): File = File(root, "files").apply { mkdirs() }
+        override fun getFilesDir(): File = File(root, "files").apply {
+            mkdirs()
+            onFilesDirRead?.invoke()
+        }
         override fun getCacheDir(): File = File(root, "cache").apply { mkdirs() }
         override fun getDatabasePath(name: String): File = File(root, "databases/$name").apply { parentFile?.mkdirs() }
         override fun openOrCreateDatabase(name: String, mode: Int, factory: android.database.sqlite.SQLiteDatabase.CursorFactory?) =

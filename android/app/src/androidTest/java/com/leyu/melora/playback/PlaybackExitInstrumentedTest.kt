@@ -83,7 +83,7 @@ class PlaybackExitInstrumentedTest {
             }
             TrackRegistry.registerAll(tracks)
             controller().setMediaItems(tracks.map {
-                MediaItem.Builder().setMediaId(it.uid).setUri(Uri.fromFile(audio)).build()
+                MediaItem.Builder().setMediaId(it.audioUid).setUri(Uri.fromFile(audio)).build()
             }, 1, 12_000)
             controller().prepare()
         }
@@ -221,8 +221,8 @@ class PlaybackExitInstrumentedTest {
                 .put("localUri", audioUri.toString()).put("interval", 60).put("isBookChapter", true))
         }
         val musicUid = "local_exit_selected"
-        val first = chapters.first().uid
-        val second = chapters.last().uid
+        val first = chapters.first().audioUid
+        val second = chapters.last().audioUid
 
         fun atSpeed(uid: String, speed: Float): Boolean {
             val player = controllerOrNull() ?: return false
@@ -241,7 +241,7 @@ class PlaybackExitInstrumentedTest {
                 player.shuffleModeEnabled = false
                 val music = requireNotNull(player.currentMediaItem)
                 player.setMediaItems(listOf(music) + chapters.map {
-                    MediaItem.Builder().setMediaId(it.uid).setUri(audioUri).build()
+                    MediaItem.Builder().setMediaId(it.audioUid).setUri(audioUri).build()
                 }, 0, 0L)
                 player.prepare()
             }
@@ -278,7 +278,7 @@ class PlaybackExitInstrumentedTest {
             exitFromNotification()
             main {
                 // 清掉测试章节的内存分类，重建时必须从持久化队列重新读取 isBookChapter。
-                TrackRegistry.register(chapters.last().copy(raw = null))
+                TrackRegistry.register(chapters.last().copy(uid = second, raw = null))
                 PlaybackController.init(context)
             }
             await { PlaybackService.isRunning && atSpeed(second, bookSpeed) && !controller().playWhenReady }

@@ -7,17 +7,19 @@ import com.leyu.melora.playback.SourceAlias
 import com.leyu.melora.playback.lx.LxScriptEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.async
-import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -42,21 +44,12 @@ object MusicSdkEngine {
         fun isCooling(nowNanos: Long): Boolean = retryAtNanos - nowNanos > 0
     }
 
-    private class Task(
-        val action: String,
-        val source: String,
-        val params: JSONObject,
-        val timeoutMs: Long,
-    ) {
-        val result = CompletableDeferred<JSONObject>()
-    }
-
     private class Slot(val index: Int) {
         val dispatcher = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "melora-sdk-$index")
         }.asCoroutineDispatcher()
-        val high = Channel<Task>(Channel.UNLIMITED)
-        val low = Channel<Task>(Channel.UNLIMITED)
+        val high = Channel<SdkSlotTask<JSONObject>>(Channel.UNLIMITED)
+        val low = Channel<SdkSlotTask<JSONObject>>(Channel.UNLIMITED)
 
         @Volatile var engine: LxScriptEngine? = null
         @Volatile var loadFailure: LoadFailure? = null
@@ -101,13 +94,14 @@ object MusicSdkEngine {
         } else {
             ensureStarted(context)
         }
+        val app = checkNotNull(appContext)
         val snapshot = JSONObject(params.toString())
         return withTimeoutOrNull(timeoutMs + 10_000) {
             val attempted = BooleanArray(slots.size)
             var lastFailure: LoadFailure? = null
             repeat(slots.size) {
                 val now = System.nanoTime()
-                val index = loadBalancer.reserve { index ->
+                val index = loadBalancer.reserve(background) { index ->
                     !attempted[index] && slots[index].loadFailure?.isCooling(now) != true
                 }
                 if (index < 0) {
@@ -116,10 +110,18 @@ object MusicSdkEngine {
                 }
                 attempted[index] = true
                 val slot = slots[index]
-                val task = Task(action, source, snapshot, timeoutMs)
+                val task = SdkSlotTask(background) {
+                    val startedAt = System.nanoTime()
+                    try {
+                        ensureEngine(app, slot).sdkCall(action, source, snapshot, timeoutMs)
+                    } finally {
+                        val cost = (System.nanoTime() - startedAt) / 1_000_000L
+                        if (cost > 1_500) Log.d(TAG, "$action/$source 耗时 ${cost}ms")
+                    }
+                }
                 // 成功入队后只由 worker 归还计数，调用方取消时只取消结果。
                 if (!(if (background) slot.low else slot.high).trySend(task).isSuccess) {
-                    loadBalancer.release(index)
+                    loadBalancer.release(index, background)
                     error("目录队列已关闭")
                 }
                 try {
@@ -141,38 +143,14 @@ object MusicSdkEngine {
             appContext = context.applicationContext
             sdkCode = loadedCode
         }
-        val app = appContext ?: return@withLock
         slots.forEach { slot ->
             if (slot.worker != null) return@forEach
             slot.worker = CoroutineScope(slot.dispatcher).launch {
-                while (isActive) {
-                    val task = receivePriority(slot.high, slot.low)
-                    try {
-                        if (task.result.isActive) runTask(app, slot, task)
-                    } finally {
-                        loadBalancer.release(slot.index)
-                    }
+                runSdkSlot(slot.high, slot.low, { loadBalancer.setBackgroundBlockingForeground(slot.index, it) }) { background ->
+                    loadBalancer.release(slot.index, background)
                 }
             }
         }
-    }
-
-    private suspend fun runTask(context: Context, slot: Slot, task: Task) = supervisorScope {
-        val startedAt = System.currentTimeMillis()
-        val invocation = async(start = CoroutineStart.LAZY) {
-            ensureEngine(context, slot).sdkCall(task.action, task.source, task.params, task.timeoutMs)
-        }
-        // 结果同时承担排队/运行态的取消信号；只中止本次调用，保留slot与QuickJS实例。
-        val cancellation = task.result.invokeOnCompletion { if (task.result.isCancelled) invocation.cancel() }
-        try {
-            task.result.complete(invocation.await())
-        } catch (error: Throwable) {
-            task.result.completeExceptionally(error)
-        } finally {
-            cancellation.dispose()
-        }
-        val cost = System.currentTimeMillis() - startedAt
-        if (cost > 1_500) Log.d(TAG, "${task.action}/${task.source} 耗时 ${cost}ms")
     }
 
     private fun ensureEngine(context: Context, slot: Slot): LxScriptEngine {
@@ -196,36 +174,145 @@ object MusicSdkEngine {
     }
 }
 
-internal suspend fun <T> receivePriority(high: Channel<T>, low: Channel<T>): T {
-    high.tryReceive().getOrNull()?.let { return it }
-    val (picked, fromHigh) = select<Pair<T, Boolean>> {
-        high.onReceive { it to true }
-        low.onReceive { it to false }
+private const val SDK_FOREGROUND_BURST = 4
+
+internal class SdkSlotTask<T>(val background: Boolean, val invoke: suspend () -> T) {
+    val result = CompletableDeferred<T>()
+    var canYield = background
+}
+
+internal suspend fun <T> receivePriority(high: Channel<T>, low: Channel<T>): T = select {
+    high.onReceive { it }
+    low.onReceive { it }
+}
+
+internal suspend fun <T> runSdkSlot(
+    high: Channel<SdkSlotTask<T>>,
+    low: Channel<SdkSlotTask<T>>,
+    setBackgroundBlockingForeground: (Boolean) -> Unit,
+    onFinished: (background: Boolean) -> Unit,
+) {
+    var foregroundBurst = 0
+    var yielded: SdkSlotTask<T>? = null
+    var nextForeground: SdkSlotTask<T>? = null
+    val discardCancelledForeground = { onFinished(false) }
+    try {
+        while (currentCoroutineContext().isActive) {
+            val ready = nextForeground ?: if (foregroundBurst >= SDK_FOREGROUND_BURST) {
+                yielded ?: low.tryReceive().getOrNull() ?: high.tryReceive().getOrNull()
+            } else {
+                high.tryReceive().getOrNull() ?: yielded ?: low.tryReceive().getOrNull()
+            }
+            val task = ready ?: run {
+                // 一轮突发结束后，下一条新到的后台请求仍可为交互让路。
+                foregroundBurst = 0
+                setBackgroundBlockingForeground(false)
+                receivePriority(high, low)
+            }
+            nextForeground = null
+            if (task === yielded) yielded = null
+            try {
+                if (!task.result.isActive) continue
+                val interruptible = high.takeIf { task.canYield && foregroundBurst < SDK_FOREGROUND_BURST }
+                setBackgroundBlockingForeground(task.background && interruptible == null)
+                nextForeground = runSdkTask(task, interruptible, discardCancelledForeground)
+                if (nextForeground != null && task.result.isActive) {
+                    // 内置目录只读。让路一次，重试时保持原排队位置并完成同一个调用结果。
+                    task.canYield = false
+                    yielded = task
+                } else {
+                    foregroundBurst = if (task.background) 0 else (foregroundBurst + 1).coerceAtMost(SDK_FOREGROUND_BURST)
+                }
+            } finally {
+                if (task !== yielded) onFinished(task.background)
+            }
+        }
+    } finally {
+        for (task in listOfNotNull(yielded, nextForeground)) {
+            task.result.cancel()
+            onFinished(task.background)
+        }
     }
-    if (fromHigh) return picked
-    return high.tryReceive().getOrNull()?.also { low.send(picked) } ?: picked
+}
+
+private suspend fun <T> runSdkTask(
+    task: SdkSlotTask<T>,
+    foreground: Channel<SdkSlotTask<T>>?,
+    discardCancelled: () -> Unit,
+): SdkSlotTask<T>? = supervisorScope {
+    val invocation = async(start = CoroutineStart.LAZY) { task.invoke() }
+    val cancellation = task.result.invokeOnCompletion { if (task.result.isCancelled) invocation.cancel() }
+    try {
+        if (foreground != null) {
+            val _ = invocation.start()
+            while (!invocation.isCompleted) {
+                val next = select<SdkSlotTask<T>?> {
+                    invocation.onJoin { null }
+                    foreground.onReceive { it }
+                } ?: break
+                if (!next.result.isActive) {
+                    discardCancelled()
+                    continue
+                }
+                try {
+                    invocation.cancelAndJoin()
+                } catch (cancelled: CancellationException) {
+                    next.result.cancel(cancelled)
+                    discardCancelled()
+                    throw cancelled
+                }
+                return@supervisorScope next
+            }
+        }
+        task.result.complete(invocation.await())
+        null
+    } catch (error: Throwable) {
+        task.result.completeExceptionally(error)
+        null
+    } finally {
+        cancellation.dispose()
+    }
 }
 
 internal class SlotLoadBalancer(size: Int) {
     private val pending = IntArray(size.also { require(it > 0) { "size must be positive" } })
+    private val foreground = IntArray(size)
+    private val backgroundBlockingForeground = BooleanArray(size)
 
     @Synchronized
-    fun reserve(isAvailable: (Int) -> Boolean = { true }): Int {
+    fun reserve(background: Boolean = true, isAvailable: (Int) -> Boolean = { true }): Int {
         var index = -1
+        var bestCost = Int.MAX_VALUE
         for (candidate in pending.indices) {
-            if (isAvailable(candidate) && (index < 0 || pending[candidate] < pending[index])) {
+            if (!isAvailable(candidate)) continue
+            // 前台只排在已有前台任务与正在运行且不能让路的后台任务之后。
+            val cost = if (background) pending[candidate] else foreground[candidate] +
+                (if (backgroundBlockingForeground[candidate]) 1 else 0)
+            if (index < 0 || cost < bestCost || (cost == bestCost && pending[candidate] < pending[index])) {
                 index = candidate
+                bestCost = cost
             }
         }
-        if (index < 0) return index
-        pending[index]++
+        if (index >= 0) {
+            pending[index]++
+            if (!background) foreground[index]++
+        }
         return index
     }
 
     @Synchronized
-    fun release(index: Int) {
+    fun setBackgroundBlockingForeground(index: Int, blocked: Boolean) {
+        backgroundBlockingForeground[index] = blocked
+    }
+
+    @Synchronized
+    fun release(index: Int, background: Boolean = true) {
         require(index in pending.indices) { "slot index out of range" }
-        check(pending[index] > 0) { "slot has no pending task" }
+        if (background) check(pending[index] > foreground[index]) { "slot has no pending background task" }
+        else {
+            check(foreground[index] > 0) { "slot has no pending foreground task" }
+            foreground[index]--
+        }
         pending[index]--
     }
 
@@ -235,6 +322,7 @@ internal class SlotLoadBalancer(size: Int) {
 
 private val sdkActionNames = mapOf(
     "search" to "搜索",
+    "collectionSongs" to "曲目目录",
     "songlistSearch" to "歌单搜索",
     "hotSearch" to "热搜",
     "boards" to "排行榜",

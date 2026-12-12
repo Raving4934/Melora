@@ -704,6 +704,40 @@ class LyricsRendererInstrumentedTest {
     }
 
     @Test
+    fun singleLineFadeOnlyMasksClippedEdges() {
+        // 实心字块让边缘亮度只反映遮罩，不依赖某个汉字的笔画位置。
+        val line = LyricLine(0L, "█".repeat(20))
+        val playing = mutableStateOf(false)
+        val position = mutableLongStateOf(0L)
+        composeRule.setContent {
+            Box(Modifier.size(112.dp, 32.dp).background(Color.Black).testTag(HIGHLIGHT_TAG)) {
+                TimedLyricText(line, position, true, Color.White, TextStyle(fontSize = 16.sp),
+                    Modifier.fillMaxWidth(), maxLines = 1, marquee = playing.value)
+            }
+        }
+        composeRule.mainClock.autoAdvance = false
+        try {
+            playing.value = true
+            fun checkEdges(ms: Long, leftClear: Boolean, rightClear: Boolean) {
+                composeRule.mainClock.advanceTimeBy(ms)
+                val image = composeRule.onNodeWithTag(HIGHLIGHT_TAG).captureToImage().asAndroidBitmap()
+                fun brightness(xs: IntRange) = xs.maxOf { x ->
+                    (0 until image.height).maxOf { y -> android.graphics.Color.red(image.getPixel(x, y)) }
+                }
+                val band = image.width / 28
+                assertTrue(brightness(image.width / 3..image.width * 2 / 3) > 200)
+                assertEquals("左侧亮度", leftClear, brightness(0 until band) > 150)
+                assertEquals("右侧亮度", rightClear, brightness(image.width - band until image.width) > 150)
+            }
+            checkEdges(150, leftClear = true, rightClear = false)
+            checkEdges(2_000, leftClear = false, rightClear = false)
+            checkEdges(10_000, leftClear = false, rightClear = true)
+        } finally {
+            composeRule.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
     fun timedWordHighlightChangesCapturedPixelsWhenPositionAdvances() {
         val line = LyricLine(
             startMs = 0L,

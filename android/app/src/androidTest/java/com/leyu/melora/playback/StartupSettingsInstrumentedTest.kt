@@ -301,7 +301,17 @@ class StartupSettingsInstrumentedTest {
 
     @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q)
     @Test
-    fun diagnosticLogWritesAndAppendsWhenMediaStoreRejectsPublicationRenames() = withDiagnosticLogOff {
+    fun diagnosticLogWritesAndAppendsWhenMediaStoreRejectsPublicationRenames() =
+        verifyDiagnosticAppend(removeFirstEntry = false)
+
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q)
+    @Test
+    fun newlyCreatedLogSurvivesMediaScannerRemovingItsRowWhileOpen() =
+        verifyDiagnosticAppend(removeFirstEntry = true)
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
+    private fun verifyDiagnosticAppend(removeFirstEntry: Boolean) = withDiagnosticLogOff {
+        var removed = false
         val downloads = context.contentResolver
         val provider = object : ContentProvider() {
             override fun onCreate() = true
@@ -312,7 +322,10 @@ class StartupSettingsInstrumentedTest {
             override fun insert(uri: Uri, values: ContentValues?) = downloads.insert(uri, values)
             override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) =
                 downloads.delete(uri, selection, selectionArgs)
-            override fun openFile(uri: Uri, mode: String) = checkNotNull(downloads.openFileDescriptor(uri, mode))
+            override fun openFile(uri: Uri, mode: String) = checkNotNull(downloads.openFileDescriptor(uri, mode)).also {
+                // 文件句柄仍可写，但扫描器已撤销下载目录中的记录。
+                if (removeFirstEntry && !removed) removed = downloads.delete(uri, null, null) == 1
+            }
             override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int {
                 if (values?.getAsInteger(MediaStore.MediaColumns.IS_PENDING) == 0) {
                     throw SQLiteConstraintException("UNIQUE constraint failed: files._data")
@@ -329,6 +342,7 @@ class StartupSettingsInstrumentedTest {
 
         MeloraSettings.updateDiagnosticLog(diagnostics, true)
         awaitDiagnosticFlushes()
+        assertEquals(removeFirstEntry, removed)
         val initial = checkNotNull(readDiagnosticLog(StartupLogger.STARTUP_FILE))
         assertTrue(initial.contains("诊断日志"))
         StartupLogger.step(diagnostics, "下一条启动记录")

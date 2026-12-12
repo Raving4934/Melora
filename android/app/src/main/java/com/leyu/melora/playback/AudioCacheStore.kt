@@ -510,6 +510,12 @@ object AudioCacheStore {
 private fun ContentMetadata.string(key: String): String? =
     get(key, "")?.takeIf { it.isNotBlank() }
 
+/** 未记录类型的旧缓存沿用原 UID 规则，损坏的元数据不用于听书。 */
+private fun ContentMetadata.matchesRecordingKind(chapter: Boolean): Boolean {
+    val recording = string(META_RECORDING) ?: return true
+    return runCatching { JSONObject(recording).optBoolean("isBookChapter", chapter) }.getOrDefault(false) == chapter
+}
+
 /** 索引与音频共用 Media3 元数据存储；无额外数据库、音频副本或跨来源分片合并。 */
 internal class AudioCacheIndex(val cache: Cache) {
     private var indexedKeys: Set<String> = emptySet()
@@ -531,11 +537,21 @@ internal class AudioCacheIndex(val cache: Cache) {
     @Synchronized
     fun register(uid: String, preferredQuality: String, resolved: SourceResolver.Resolved): AudioCacheResource {
         val quality = SourceResolver.observedQuality(resolved.resourceId) ?: resolved.quality
+        val chapter = resolved.song.isBookChapter
+        val keys = cache.keys
         // 实测规格可能修正源的错标，但同一文件的物理 key 不变。
-        val key = cache.keys.firstOrNull { key ->
+        val verifiedKey = keys.firstOrNull { key ->
             key.startsWith("melora://audio/$uid?") && audioResourceId(key) == resolved.resourceId &&
-                cache.getContentMetadata(key).string(META_VERIFIED_QUALITY) == quality
-        } ?: audioResourceKey(uid, quality, resolved.song.uid, resolved.resourceId)
+                cache.getContentMetadata(key).let { metadata ->
+                    metadata.string(META_VERIFIED_QUALITY) == quality && metadata.matchesRecordingKind(chapter)
+                }
+        }
+        val key = verifiedKey ?: run {
+            val original = audioResourceKey(uid, quality, resolved.song.uid, resolved.resourceId)
+            val scoped = "$original&book=$chapter"
+            // 同号、同 URL 的两种内容不可共享片段。分流后即使原 key 被淘汰也继续用当前 key。
+            if (scoped in keys || !cache.getContentMetadata(original).matchesRecordingKind(chapter)) scoped else original
+        }
         val sourceQuality = SourceResolver.verifiedSourceQuality(
             quality, resolved.sourceQuality ?: cache.getContentMetadata(key).string(META_SOURCE_QUALITY),
         )
@@ -584,12 +600,9 @@ internal class AudioCacheIndex(val cache: Cache) {
             val id = audioResourceId(key)
             if (id in excludedResources || SourceResolver.isRejected(id)) return null
             val source = metadata.string(META_SOURCE_IDENTITY) ?: return null
-            if (song.isBookChapter) {
-                if (source != song.uid) return null
-                val recording = metadata.string(META_RECORDING)
-                if (recording != null && !runCatching { JSONObject(recording).optBoolean("isBookChapter", true) }
-                        .getOrDefault(false)) return null
-            }
+            if (song.isBookChapter && source != song.uid) return null
+            // 同平台的歌曲与章节可能共用编号。旧缓存无类型标记时保持原有命中规则。
+            if (!crossSource && !metadata.matchesRecordingKind(song.isBookChapter)) return null
             if (crossSource && id == null) return null
             val verified = restoreVerifiedQuality(id, metadata)
             // 不把源声明的“无损/320k”扩散给其它曲目；须有解码器或文件探测的实测证据。

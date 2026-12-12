@@ -705,15 +705,12 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
 
 @Composable
 private fun PlaybackMessage(playback: State<PlayerUiState>, modifier: Modifier) {
-    val message by remember(playback) { derivedStateOf { playback.value.message } }
+    val notice = remember(playback) { derivedStateOf { playback.value.notice } }.value
+    val message = notice?.visibleText
     val eInk = MeloraAppearance.isEInk
     var displayedMessage by remember { mutableStateOf("") }
     androidx.compose.runtime.LaunchedEffect(message) {
-        if (message != null) {
-            if (!message.isNullOrBlank()) displayedMessage = message.orEmpty()
-            kotlinx.coroutines.delay(2_400)
-            if (PlaybackController.state.value.message == message) PlaybackController.consumeMessage()
-        }
+        if (message != null) displayedMessage = message
     }
     AnimatedVisibility(
         visible = !message.isNullOrBlank(),
@@ -723,7 +720,7 @@ private fun PlaybackMessage(playback: State<PlayerUiState>, modifier: Modifier) 
             else fadeOut(tween(160)) + slideOutVertically(tween(180)) { it / 2 },
         modifier = modifier,
     ) {
-        val text = message?.takeIf(String::isNotBlank) ?: displayedMessage
+        val text = message ?: displayedMessage
         if (text.isNotBlank()) {
             val isDark = MeloraAppearance.isDark
             val isError = text.contains("失败") || text.contains("不可用") || text.contains("错误") || text.contains("无法")
@@ -762,7 +759,7 @@ private fun PlaybackMessage(playback: State<PlayerUiState>, modifier: Modifier) 
                 modifier = Modifier.clickable(
                     indication = null,
                     interactionSource = remember { MutableInteractionSource() },
-                ) { PlaybackController.consumeMessage() },
+                ) { PlaybackController.consumeMessage(notice) },
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),

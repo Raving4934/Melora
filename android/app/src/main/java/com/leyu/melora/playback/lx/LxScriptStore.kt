@@ -1,8 +1,10 @@
 package com.leyu.melora.playback.lx
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.core.content.edit
 import com.leyu.melora.playback.writeTextAtomically
+import com.leyu.melora.playback.BackupRestoreTransaction
 import com.leyu.melora.playback.BackupStateLock
 import com.leyu.melora.playback.BackupScript
 import com.leyu.melora.playback.MAX_SCRIPT_BYTES
@@ -22,6 +24,7 @@ data class LxScript(
 )
 
 class LxScriptStore(context: Context) {
+    private val transactionContext = context.applicationContext
     private val dir = File(context.filesDir, DIRECTORY).absoluteFile
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -110,25 +113,51 @@ class LxScriptStore(context: Context) {
 
     fun import(name: String, code: String, originUrl: String? = null, expectedRevision: Long? = null): LxScript =
         BackupStateLock.write {
-            validateImportedScriptCode(code)
-            val normalizedOriginUrl = originUrl?.let { LxSourceUrlPolicy.validate(it).toString() }
-            val file = File(dir, backupScriptId(name))
-            if (expectedRevision != null) requireUpdateBase(file.name, normalizedOriginUrl, expectedRevision)
-            val currentCode = file.takeIf { it.isFile }?.readText()
-            // 旧导出缺少来源字段。同名且内容完全相同时，沿用该文件已有的链接。
-            val savedOrigin = normalizedOriginUrl ?: prefs.getString(originKey(file.name), null).takeIf { currentCode == code }
-            if (currentCode != code) {
-                check(dir.isDirectory || dir.mkdirs()) { "无法创建音源目录" }
-                enabledSnapshots.remove(dir)
-                writeTextAtomically(file, code)
-                contentChanged(file, code)
-            }
-            prefs.edit {
-                if (!prefs.contains(file.name)) putBoolean(file.name, false)
-                if (savedOrigin == null) remove(originKey(file.name)) else putString(originKey(file.name), savedOrigin)
-            }
+            val editor = prefs.edit()
+            val file = writeImport(LxSourcePayload(name, code, originUrl), editor, expectedRevision)
+            editor.apply()
             script(file)
         }
+
+    internal fun importAll(entries: List<LxSourcePayload>, checkCancelled: () -> Unit): List<LxScript> {
+        checkCancelled()
+        entries.singleOrNull()?.let { return listOf(import(it.fileName, it.code, it.originUrl)) }
+        return BackupRestoreTransaction.run(transactionContext, checkCancelled, setOf(BackupRestoreTransaction.Store.SOURCES)) {
+            val editor = prefs.edit()
+            val files = entries.map { entry ->
+                checkCancelled()
+                writeImport(entry, editor)
+            }
+            checkCancelled()
+            check(editor.commit()) { "无法保存音源配置" }
+            files.map { script(it) }
+        }
+    }
+
+    private fun writeImport(
+        entry: LxSourcePayload,
+        editor: SharedPreferences.Editor,
+        expectedRevision: Long? = null,
+    ): File {
+        val code = validateImportedScriptCode(entry.code)
+        val originUrl = entry.originUrl?.let { LxSourceUrlPolicy.validate(it).toString() }
+        val file = File(dir, backupScriptId(entry.fileName))
+        if (expectedRevision != null) requireUpdateBase(file.name, originUrl, expectedRevision)
+        val currentCode = file.takeIf { it.isFile }?.readText()
+        // 旧导出缺少来源字段。同名且内容完全相同时，沿用该文件已有的链接。
+        val savedOrigin = originUrl ?: prefs.getString(originKey(file.name), null).takeIf { currentCode == code }
+        if (currentCode != code) {
+            check(dir.isDirectory || dir.mkdirs()) { "无法创建音源目录" }
+            enabledSnapshots.remove(dir)
+            writeTextAtomically(file, code)
+            contentChanged(file, code)
+        }
+        with(editor) {
+            if (!prefs.contains(file.name)) putBoolean(file.name, false)
+            if (savedOrigin == null) remove(originKey(file.name)) else putString(originKey(file.name), savedOrigin)
+        }
+        return file
+    }
 
     private fun script(file: File, code: String? = null): LxScript {
         val id = file.name

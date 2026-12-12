@@ -7,8 +7,11 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import com.leyu.melora.playback.PlaybackNotice.Kind
 import com.leyu.melora.playback.local.LocalSong
 import com.leyu.melora.playback.local.LocalFilePresence
+import com.leyu.melora.playback.local.LOCAL_AUDIO_UNAVAILABLE_MESSAGE
+import com.leyu.melora.playback.local.canReadLocalAudio
 import com.leyu.melora.playback.local.localFilePresence
 import android.os.SystemClock
 import android.util.Log
@@ -116,26 +119,26 @@ object PlaybackController {
      * 在途请求由 artworkJob 合并；每次解析的限流、singleflight、重试和脚本兜底由 CoverLoader 负责。
      */
     fun ensureCurrentArtwork() {
-        val track = _state.value.current
-        if (artworkUid != track?.uid) {
+        val snapshot = _state.value
+        val track = snapshot.current
+        val local = snapshot.localPlaybackFile
+        val source = track?.let { it.audioUid to local?.uri }
+        if (artworkSource != source) {
             artworkJob?.cancel()
             artworkJob = null
-            artworkUid = track?.uid
+            artworkSource = source
         }
-        if (track == null || !track.isOnline) return
+        if (track == null || (!track.isOnline && local == null)) return
         val context = appContext ?: return
         if (artworkJob?.isActive == true) return
 
         artworkJob = scope.launch {
-            // 本地文件内嵌封面优先；即使在线条目已带平台封面，也应展示实际播放文件的封面。
-            val localCover = withContext(Dispatchers.IO) {
-                LocalMediaStore.matchTrack(track)?.let { LocalTagReader.bestCoverUri(context, it) }
+            if (local != null) {
+                val localCover = withContext(Dispatchers.IO) { LocalTagReader.bestCoverUri(context, local) }
+                TrackRegistry.updateLocalArtwork(track.audioUid, local.uri, localCover)
+                if (localCover != null) return@launch
             }
-            if (localCover != null) {
-                TrackRegistry.updateArtwork(track.uid, localCover)
-                return@launch
-            }
-            if (track.artwork?.let(LocalTagReader::isUsableCoverUri) == true) return@launch
+            if (TrackRegistry.get(track.audioUid)?.artwork?.let(LocalTagReader::isUsableCoverUri) == true) return@launch
             recoverableOrNull {
                 resolveAndUpdateArtwork(track) { song -> CoverLoader.resolve(context, song) }
             }
@@ -146,10 +149,11 @@ object PlaybackController {
     private var lyricPrefetchJob: Job? = null
     private var lyricPrefetchUid: String? = null
     private var artworkJob: Job? = null
-    private var artworkUid: String? = null
+    private var artworkSource: Pair<String, String?>? = null
     private val errorRecovery = PlaybackErrorRecovery()
     // 最近一次已加载详情/歌词的曲目，publish 时据此检测曲目变化
     private var detailUid: String? = null
+    private var detailLocalUri: String? = null
     private var consecutiveErrors = 0
     // 队列持久化指纹：避免同一队列反复写盘
     private data class SavedQueueSelection(
@@ -159,7 +163,7 @@ object PlaybackController {
     )
     private var lastSavedQueue: SavedQueueSelection? = null
     private val pendingNextTracks = mutableMapOf<String, Int>()
-    internal val sleepTimer = PlaybackSleepTimer(scope)
+    internal val sleepTimer = PlaybackSleepTimer(scope, onStopRequested = ::cancelPendingPlayback)
     private var collectionSource: CollectionQueueSource? = null
     // 当前队列来源标识（卡片播放按钮据此显示播放/暂停）
     private var currentQueueId: String? = null
@@ -187,7 +191,7 @@ object PlaybackController {
         if (!registryListenersAttached) {
             TrackRegistry.onResolved { scope.launch { runPlaybackMaintenance("发布音源解析结果") { publish() } } }
             TrackRegistry.onArtwork { uid, _ -> scope.launch {
-                if (_state.value.queue.any { it.uid == uid }) {
+                if (_state.value.queue.any { it.audioUid == uid }) {
                     runPlaybackMaintenance("发布播放封面") { publish(refreshOrder = false) }
                 }
             } }
@@ -224,7 +228,7 @@ object PlaybackController {
                     reportPlaybackFailure(if (connected) "恢复播放状态" else "连接播放服务", error)
                     if (controllerFuture === future) {
                         releaseController()
-                        _state.value = _state.value.copy(message =
+                        showMessage(
                             if (connected) "恢复播放状态失败，请重试" else "播放服务连接失败，请重试",
                         )
                     }
@@ -242,7 +246,7 @@ object PlaybackController {
             playRecents = { playQueue(context, UserLibrary.recents.value.map(UiTrack::fromOnline)) },
         )
         if (result == QueueRestoreResult.Unavailable) {
-            _state.value = _state.value.copy(message = "上次播放队列无法读取，请重新选择歌曲")
+            showMessage("上次播放队列无法读取，请重新选择歌曲")
         }
     }
 
@@ -251,7 +255,7 @@ object PlaybackController {
             player, scope, TrackRegistry::get, ::buildItem,
             { album, page -> OnlineRepository.bookChapters(checkNotNull(appContext), album.source, album.id, page) },
             changed = { saveQueue(force = true); publish() },
-            reportError = { _state.value = _state.value.copy(message = it) },
+            reportError = { showMessage(it) },
         )
         var positionDiscontinuity = false
         var observedWindow = player.currentPlaybackWindow()
@@ -290,7 +294,10 @@ object PlaybackController {
                 override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
                     if (controller !== player || !player.isConnected) return
                     positionDiscontinuity = true
-                    if (reason == Player.DISCONTINUITY_REASON_SEEK) interruptRecovery()
+                    if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                        bookQueue?.cancelAdvance()
+                        interruptRecovery()
+                    }
                 }
 
                 override fun onEvents(eventsPlayer: Player, events: Player.Events) {
@@ -362,8 +369,9 @@ object PlaybackController {
 
     /** onEvents位于Media3状态批处理之后，避免切歌回调中把上一首格式写到新资源。 */
     private fun confirmAudioQuality(player: Player) {
-        val uid = player.currentMediaItem?.mediaId ?: return
-        val resolution = TrackRegistry.resolved(uid)
+        val item = player.currentMediaItem ?: return
+        val uid = item.mediaId
+        val resolution = TrackRegistry.resolved(uid, item.localConfiguration?.uri)
         val audioSpec = readAudioSpec(player)
         val resourceId = resolution?.resourceId
         if (resourceId in TrackRegistry.LOCAL_RESOURCE_IDS && audioSpec != null) {
@@ -371,7 +379,7 @@ object PlaybackController {
             resolution?.localFile?.let { LocalMediaStore.recordAudioSpecification(it, audioSpec) }
             resolution?.downloadUri?.let { uri ->
                 // 旧下载记录按本次真正打开的URI补齐，下载换新文件后旧音轨不能回写到新记录。
-                DownloadCenter.saved(uid)?.takeIf { it.savedUri == uri }?.let { saved ->
+                DownloadCenter.savedFile(uid, uri)?.let { saved ->
                     scope.launch(Dispatchers.IO) { DownloadCenter.rememberSavedResource(saved, uri, audioSpec) }
                 }
             }
@@ -433,10 +441,13 @@ object PlaybackController {
         val player = controller?.takeIf { it.isConnected } ?: return
         val previous = _state.value
         val reuseQueue = previous.ready && previous.queue.size == player.mediaItemCount && (!refreshQueue ||
-            previous.queue.indices.all { i -> TrackRegistry.get(player.getMediaItemAt(i).mediaId) === previous.queue[i] })
+            previous.queue.indices.all { index ->
+                val track = TrackRegistry.get(player.getMediaItemAt(index))
+                track === previous.queue[index] || (track?.downloadUri != null && track == previous.queue[index])
+            })
         val queue = if (reuseQueue) previous.queue else (0 until player.mediaItemCount).map { index ->
             val item = player.getMediaItemAt(index)
-            TrackRegistry.get(item.mediaId) ?: UiTrack(
+            TrackRegistry.get(item) ?: UiTrack(
                 uid = item.mediaId,
                 title = item.mediaMetadata.title?.toString().orEmpty(),
                 artist = item.mediaMetadata.artist?.toString().orEmpty(),
@@ -446,7 +457,16 @@ object PlaybackController {
         val index = player.currentMediaItemIndex
         val hasItems = player.mediaItemCount > 0
         val currentTrack = queue.getOrNull(index)
-        val resolution = currentTrack?.uid?.let(TrackRegistry::resolved)
+        val itemUri = player.currentMediaItem?.localConfiguration?.uri
+        val resolution = currentTrack?.let { TrackRegistry.resolved(it.audioUid, itemUri) }
+        val localPlaybackFile = currentTrack?.let { track ->
+            val uri = resolution?.localUri ?: track.explicitLocalResourceUri()
+            uri?.let { LocalPlaybackFile(it, resolution?.localFile ?: LocalMediaStore.findByUri(it)) }
+        }
+        val presentedTrack = currentTrack?.let { track ->
+            TrackRegistry.localArtwork(track.audioUid, localPlaybackFile?.uri)
+                ?.takeIf { it != track.artwork }?.let { track.copy(artwork = it) } ?: track
+        }
         val selectedSpec = readAudioSpec(player)
         val fileSpec = when {
             selectedSpec == null || resolution?.resourceId !in TrackRegistry.LOCAL_RESOURCE_IDS ||
@@ -455,21 +475,29 @@ object PlaybackController {
                 val opened = resolution.localFile
                 LocalMediaStore.findByUri(opened.uri)?.takeIf(opened::sameFileVersion)?.audioSpecification
             }
-            resolution?.downloadUri != null -> DownloadCenter.saved(currentTrack.uid)
-                ?.takeIf { it.savedUri == resolution.downloadUri }?.audioSpec
+            resolution?.downloadUri != null -> DownloadCenter.savedFile(currentTrack.audioUid, resolution.downloadUri)?.audioSpec
             else -> null
         }
         val audioSpec = selectedSpec?.withKnownFileFields(fileSpec)
         val isPlayingIntent = player.playWhenReady &&
             (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING)
+        val sameTrack = currentTrack != null && previous.current?.audioUid == currentTrack.audioUid
+        val failed = sameTrack && player.playerError != null && !player.playWhenReady
+        val recovering = sameTrack && player.playWhenReady && !player.isPlaying && player.playbackState != Player.STATE_ENDED
         _state.value = previous.samplePosition(
             positionMs = player.currentPosition.coerceAtLeast(0),
             nowMs = SystemClock.elapsedRealtime(),
             advancing = player.isPlaying,
-            reset = resetPosition || previous.current?.uid != currentTrack?.uid || previous.currentIndex != index,
+            reset = resetPosition || previous.current?.audioUid != currentTrack?.audioUid || previous.currentIndex != index,
         ).copy(
             ready = true,
-            current = currentTrack,
+            current = presentedTrack,
+            playbackFailure = previous.playbackFailure.takeIf { failed },
+            notice = when (previous.notice?.kind) {
+                Kind.Recovery -> previous.notice.takeIf { recovering }
+                Kind.Failure -> previous.notice.takeIf { failed }
+                else -> previous.notice
+            },
             queue = queue,
             queueOrder = if (refreshOrder || !reuseQueue) player.playbackQueueOrder() else previous.queueOrder,
             currentIndex = if (index in queue.indices) index else -1,
@@ -477,7 +505,7 @@ object PlaybackController {
             buffering = hasItems && player.playbackState == Player.STATE_BUFFERING,
             // 在线曲目缓冲中且尚未拿到解析结果 = 正在解析音源
             resolving = currentTrack?.isOnline == true &&
-                resolution == null && DownloadCenter.saved(currentTrack.uid) == null &&
+                resolution == null && DownloadCenter.saved(currentTrack.audioUid) == null &&
                 player.playbackState == Player.STATE_BUFFERING,
             durationMs = player.duration.takeIf { it > 0 } ?: 0,
             mode = player.playMode(),
@@ -488,27 +516,30 @@ object PlaybackController {
             fromCompleteCache = resolution?.fromCompleteCache == true,
             audioSpec = audioSpec,
             queueId = currentQueueId.takeIf { hasItems },
+            localPlaybackFile = localPlaybackFile,
         )
         if (currentTrack == null) {
             clearCurrentTrackLyrics()
+            ensureCurrentArtwork()
             return
         }
-        if (currentTrack.uid != detailUid) {
-            detailUid = currentTrack.uid
+        if (currentTrack.audioUid != detailUid || localPlaybackFile?.uri != detailLocalUri) {
+            detailUid = currentTrack.audioUid
+            detailLocalUri = localPlaybackFile?.uri
             ensureCurrentArtwork()
-            appContext?.let { LocalTagFiller.consider(it, currentTrack) }
+            appContext?.let { LocalTagFiller.consider(it, currentTrack, localPlaybackFile?.song) }
             _lyric.value = null
-            refreshLyrics(currentTrack.uid)
+            refreshLyrics(currentTrack.audioUid)
         }
         // 自然连播使用引擎实序，且尊重单曲循环。队列编辑或播放模式变化也会更新后继。
         val next = player.currentTimeline.getNextWindowIndex(index, player.repeatMode, player.shuffleModeEnabled)
-        prefetchLyrics(queue.getOrNull(next)?.takeUnless { it.uid == currentTrack.uid })
+        prefetchLyrics(queue.getOrNull(next)?.takeUnless { it.audioUid == currentTrack.audioUid })
     }
 
     private fun refreshPosition() {
         val player = controller ?: return
         val snapshot = _state.value
-        if (!snapshot.ready || snapshot.current?.uid != player.currentMediaItem?.mediaId ||
+        if (!snapshot.ready || snapshot.current?.audioUid != player.currentMediaItem?.mediaId ||
             snapshot.currentIndex != player.currentMediaItemIndex) return
         val position = player.currentPosition.coerceAtLeast(0)
         val duration = player.duration.takeIf { it > 0 } ?: snapshot.durationMs
@@ -529,8 +560,9 @@ object PlaybackController {
     }
 
     private fun observeRebuffering(player: Player) {
-        val uid = player.currentMediaItem?.mediaId
-        val resolution = uid?.let(TrackRegistry::resolved)
+        val currentItem = player.currentMediaItem
+        val uid = currentItem?.mediaId
+        val resolution = currentItem?.let { TrackRegistry.resolved(it.mediaId, it.localConfiguration?.uri) }
         val networkResource = resolution?.fromCompleteCache != true &&
             resolution?.resourceId?.let { it.startsWith("lx:") } == true
         val wantsPlayback = player.playWhenReady && player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
@@ -568,14 +600,14 @@ object PlaybackController {
                             SourceResolver.selectForRebuffer(song, preference, alternative, resolverGeneration)
                         }) {
                             completed = true
-                            _state.value = _state.value.copy(message = "当前音源较慢，已尝试同音质备用资源")
+                            showMessage("当前音源较慢，已尝试同音质备用资源", Kind.Recovery)
                         }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {
                         if (generation == recoveryGeneration) {
                             completed = true
-                            _state.value = _state.value.copy(message = "当前音源较慢，可继续缓存或手动降低音质")
+                            showMessage("当前音源较慢，可继续缓存或手动降低音质", Kind.Recovery)
                         }
                     } finally {
                         // 接管自身的seek也会触发中断回调，成功仍计次；旧取消任务不能覆盖新任务的状态。
@@ -594,7 +626,7 @@ object PlaybackController {
         val track = item?.mediaId?.let(TrackRegistry::get)
         val song = OnlineSong.from(track?.raw)
         val shouldRecord = recentPlaybackTracker.update(
-            uid = track?.uid.takeIf { song != null },
+            uid = track?.audioUid.takeIf { song != null },
             isPlaying = player.isPlaying,
             isBookChapter = song?.isBookChapter == true,
             nowMs = SystemClock.elapsedRealtime(),
@@ -602,7 +634,7 @@ object PlaybackController {
         if (shouldRecord && song != null && track != null) {
             UserLibrary.enqueueWrite { UserLibrary.markPlayed(song) }
             if (!song.isBookChapter) {
-                val resource = TrackRegistry.cacheResourceFor(track.uid, item.localConfiguration?.uri)
+                val resource = TrackRegistry.cacheResourceFor(track.audioUid, item.localConfiguration?.uri)
                 val context = appContext
                 if (context != null && resource != null) AudioCacheStore.prefetchCurrent(context, resource)
             }
@@ -611,13 +643,16 @@ object PlaybackController {
 
     /** 来源选择只刷新歌词，不重启音频、清空当前歌词或改播放进度。 */
     fun refreshLyrics(uid: String) {
-        val track = _state.value.current?.takeIf { it.uid == uid } ?: return
+        val state = _state.value
+        val track = state.current?.takeIf { it.audioUid == uid } ?: return
+        val localFile = state.localPlaybackFile
         val context = appContext ?: return
         lyricJob?.cancel()
         lyricJob = scope.launch {
             recoverableOrNull {
-                LyricRepository.observe(context, track).collect { value ->
-                    if (_state.value.current?.uid == uid) _lyric.value = value
+                LyricRepository.observe(context, track, localFile).collect { value ->
+                    val current = _state.value
+                    if (current.current?.audioUid == uid && current.localPlaybackFile?.uri == localFile?.uri) _lyric.value = value
                 }
             }
         }
@@ -628,13 +663,14 @@ object PlaybackController {
         lyricJob?.cancel()
         lyricJob = null
         detailUid = null
+        detailLocalUri = null
         _lyric.value = null
         prefetchLyrics(null)
     }
 
     private fun prefetchLyrics(track: UiTrack?) {
-        if (lyricPrefetchUid == track?.uid) return
-        lyricPrefetchUid = track?.uid
+        if (lyricPrefetchUid == track?.audioUid) return
+        lyricPrefetchUid = track?.audioUid
         lyricPrefetchJob?.cancel()
         val context = appContext
         lyricPrefetchJob = if (context != null && track != null) {
@@ -642,14 +678,29 @@ object PlaybackController {
         } else null
     }
 
-    /** 统一的封面 metadata 回写入口；解析策略由调用方提供，使用 track.uid 保留原始曲目身份。 */
+    /** 统一的封面 metadata 回写入口；解析策略由调用方提供，使用 track.audioUid 保留原始曲目身份。 */
     internal suspend fun resolveAndUpdateArtwork(
         track: UiTrack,
         resolve: suspend (OnlineSong) -> String?,
     ): String? {
         val song = OnlineSong.from(track.raw) ?: return null
-        return resolve(song)?.also { url ->
-            TrackRegistry.updateArtwork(track.uid, url)
+        val url = resolve(song) ?: return null
+        val current = TrackRegistry.get(track.audioUid) ?: return null
+        if (current.artwork != track.artwork) return null
+        TrackRegistry.updateArtwork(track.audioUid, url)
+        return url
+    }
+
+    internal fun publishFilledArtwork(uid: String, file: LocalSong, cover: String) {
+        if (uid == file.localUid()) {
+            TrackRegistry.updateArtwork(uid, cover)
+            return
+        }
+        scope.launch {
+            val snapshot = _state.value
+            if (snapshot.current?.audioUid == uid && snapshot.localPlaybackFile?.uri == file.uri) {
+                TrackRegistry.updateLocalArtwork(uid, file.uri, cover)
+            }
         }
     }
 
@@ -660,84 +711,81 @@ object PlaybackController {
 
     private fun handlePlayerError(error: PlaybackException) {
         val player = controller ?: return
-        val expectedUid = player.currentMediaItem?.mediaId ?: return
+        val item = player.currentMediaItem ?: return
+        val expectedUid = item.mediaId
+        val itemUri = item.localConfiguration?.uri
+        val resolution = TrackRegistry.resolved(expectedUid, itemUri)
         val stall = error.cause as? AudioOutputProbe.Failure
         if (stall != null && (stall.uid != expectedUid || stall.itemIndex != player.currentMediaItemIndex ||
                 player.playbackState != Player.STATE_IDLE || player.playerError?.timestampMs != error.timestampMs)) return
         val preview = error.cause as? AudioOutputMonitor.PreviewFailure
         if (preview != null && (preview.uid != expectedUid || preview.itemIndex != player.currentMediaItemIndex ||
-                TrackRegistry.resolved(expectedUid)?.resourceId != preview.resourceId ||
+                resolution?.resourceId != preview.resourceId ||
                 player.playbackState != Player.STATE_IDLE || player.playerError?.timestampMs != error.timestampMs)) return
         val resumeAt = stall?.takeIf { it.recoveryGeneration == recoveryGeneration }?.resumePositionMs
         interruptRecovery()
         val generation = recoveryGeneration
+        val expectedIndex = player.currentMediaItemIndex
+        fun isCurrent(): Boolean =
+            controller === player && generation == recoveryGeneration &&
+                player.currentMediaItemIndex == expectedIndex && player.currentMediaItem?.let {
+                    it.mediaId == expectedUid && it.localConfiguration?.uri == itemUri
+                } == true
         fun stop(message: String) {
             player.pause()
-            _state.value = _state.value.copy(message = message)
+            showMessage(message, Kind.Failure)
         }
         fun prepare(message: String) {
-            _state.value = _state.value.copy(message = message)
+            showMessage(message, Kind.Recovery)
             if (resumeAt != null && player.isCurrentMediaItemSeekable && resumeAt < player.currentPosition) {
                 player.seekTo(resumeAt)
             }
             player.prepare()
         }
         scope.launch {
-            val failedTrack = TrackRegistry.get(expectedUid)
-            val uri = failedTrack?.let(::localResourceUri)
+            val failedTrack = TrackRegistry.get(item)
+            val fixedDownload = failedTrack?.downloadUri != null
+            val uri = failedTrack?.let { resolution?.localUri ?: it.explicitLocalResourceUri() }
             val context = appContext
             if (uri != null && context != null) {
-                val presence = withContext(Dispatchers.IO) { localFilePresence(context, uri, failedTrack.raw?.optString("localFolder")) }
+                val folder = resolution?.localFile?.folder ?: failedTrack.raw?.optString("localFolder")
+                val presence = withContext(Dispatchers.IO) { localFilePresence(context, uri, folder) }
+                if (!isCurrent()) return@launch
                 if (presence == LocalFilePresence.Missing) {
                     val ids = if (failedTrack.source == LocalSong.SOURCE) setOf(failedTrack.uid.removePrefix("${LocalSong.SOURCE}_")) else emptySet()
                     onLocalFilesDeleted(context, ids, setOf(uri)).join()
                     return@launch
                 }
-                if (presence == LocalFilePresence.Unknown && (!failedTrack.isOnline || failedTrack.source == LocalSong.SOURCE)) {
-                    if (player.currentMediaItem?.mediaId == expectedUid && generation == recoveryGeneration) {
-                        stop("本地文件暂时无法访问，请检查文件或目录权限")
-                    }
+                if (presence == LocalFilePresence.Unknown && (fixedDownload || !failedTrack.isOnline || failedTrack.source == LocalSong.SOURCE)) {
+                    stop("本地文件暂时无法访问，请检查文件或目录权限")
                     return@launch
                 }
             }
-            if (controller !== player || player.currentMediaItem?.mediaId != expectedUid || generation != recoveryGeneration) return@launch
+            if (!isCurrent()) return@launch
             // 已暂停时仍可能收到在途读取的错误；不能因重试/跳曲覆盖用户刚发出的暂停。
             if (!player.playWhenReady) {
-                _state.value = _state.value.copy(message = "加载失败，点击播放重试")
+                showMessage("加载失败，点击播放重试", Kind.Failure)
                 return@launch
             }
             if (error.errorCode == ERROR_CODE_AUDIO_OUTPUT_STALLED && errorRecovery.allowOutputRestart()) {
                 return@launch prepare("音频输出中断，正在恢复播放…")
             }
-            val track = failedTrack ?: _state.value.current?.takeIf { it.uid == expectedUid } ?: return@launch
-            val resolution = TrackRegistry.resolved(track.uid)
+            val track = failedTrack ?: _state.value.current?.takeIf { it.audioUid == expectedUid } ?: return@launch
             val resourceId = resolution?.resourceId
-            val failedResource = if (!track.isOnline || resourceId in TrackRegistry.LOCAL_RESOURCE_IDS) {
-                // 旧本地索引可回退到网络；纯本地曲目仍留在原位置。
-                val staleLocal = resolution?.localFile ?: LocalMediaStore.matchTrack(track)
-                if (!track.isOnline || track.source == LocalSong.SOURCE || staleLocal == null ||
-                    DownloadCenter.saved(track.uid) != null
-                ) {
-                    return@launch stop(if (staleLocal != null) "本地文件无法播放，请检查文件是否仍然存在" else "本地文件无法播放，请检查文件和下载目录权限")
-                }
-                if (!discardFailedLocalMatch(
-                        staleLocal,
-                        isCurrent = {
-                            controller === player && player.currentMediaItem?.mediaId == expectedUid &&
-                                generation == recoveryGeneration && player.playWhenReady
-                        },
-                        onPersistenceFailure = { failure ->
-                            reportPlaybackFailure("清理失效的本地播放索引", failure)
-                            stop("本地索引更新失败，已停止播放，请检查存储空间后重试")
-                        },
-                    )) return@launch
-                TrackRegistry.clearResolved(track.uid)
-                "local:${track.uid}"
-            } else resourceId?.also(SourceResolver::rejectResource)
-            if (failedResource != null && errorRecovery.allowRetry(
+            if (fixedDownload || !track.isOnline || track.source == LocalSong.SOURCE || resourceId in TrackRegistry.LOCAL_RESOURCE_IDS) {
+                val entry = TrackRegistry.entry(track.audioUid)
+                if (fixedDownload || !track.isOnline || track.source == LocalSong.SOURCE || uri == null || itemUri == null || entry == null ||
+                    !errorRecovery.allowLocalRetry(uri, SystemClock.elapsedRealtime())
+                ) return@launch stop("本地文件无法播放，请检查文件和下载目录权限")
+                entry.rejectLocalUri(itemUri.toString(), uri)
+                TrackRegistry.clearResolved(track.audioUid, entry)
+                return@launch prepare("本地文件无法播放，正在尝试其它可用资源…")
+            }
+            val failedResource = resourceId?.also(SourceResolver::rejectResource)
+            if (failedResource != null && errorRecovery.allowNetworkRetry(
                     failedResource, SystemClock.elapsedRealtime(), MeloraSettings.autoSwitchSource.value,
                 )) {
-                TrackRegistry.clearResolved(track.uid)
+                TrackRegistry.clearResolved(track.audioUid)
                 return@launch prepare(if (error.errorCode == ERROR_CODE_AUDIO_PREVIEW) "当前音源只有试听片段，正在尝试其它可用资源…"
                     else "播放链接失效，正在尝试其它可用资源…")
             }
@@ -758,7 +806,7 @@ object PlaybackController {
             val failure = "播放失败（$reason）"
             val stopAfterFailure = { stop("$failure，点击播放重试") }
             if (advanceToNext(player, stopAfterFailure)) {
-                _state.value = _state.value.copy(message = "$failure，已尝试跳过")
+                showMessage("$failure，已尝试跳过", Kind.Recovery)
             } else stopAfterFailure()
         }
     }
@@ -784,12 +832,20 @@ object PlaybackController {
             }
             .build()
         // 队列只保存歌曲身份；真实打开时统一读取当前网络/偏好，不把旧音质冻结在队列里。
-        val uri = if (track.isOnline) TrackRegistry.songUri(track.uid) else track.uid.toUri()
+        val uri = if (track.isOnline) TrackRegistry.songUri(track.audioUid, track.downloadUri) else track.audioUid.toUri()
         return MediaItem.Builder()
-            .setMediaId(track.uid)
+            .setMediaId(track.audioUid)
             .setUri(uri)
             .setMediaMetadata(metadata)
             .build()
+    }
+
+    private fun Player.switchSelectedFile(index: Int, track: UiTrack) {
+        val chosenFile = track.downloadUri ?: return
+        if (getMediaItemAt(index).downloadedAudioUri() == chosenFile) return
+        val position = currentPosition.takeIf { index == currentMediaItemIndex && playbackState != Player.STATE_ENDED }
+        replaceMediaItem(index, buildItem(track))
+        if (position != null) seekTo(index, position)
     }
 
     private fun playQueueNow(
@@ -812,14 +868,14 @@ object PlaybackController {
         errorRecovery.reset()
         consecutiveErrors = 0
         currentQueueId = queueId
-        if (queueId != null) collectionSource = CollectionQueueSource(sourceUids ?: tracks.map(UiTrack::uid))
-        _state.value = _state.value.copy(pendingQueueId = null, message = null)
+        if (queueId != null) collectionSource = CollectionQueueSource(sourceUids ?: tracks.map(UiTrack::audioUid))
+        _state.value = _state.value.copy(pendingQueueId = null, notice = null)
         TrackRegistry.registerAll(tracks)
         val items = tracks.map(::buildItem)
         prefetchTrack(tracks[index])
         if (startPositionMs == 0L) {
             // 相同章节重建队列前先归零，避免离场事件把旧位置写回刚清除的断点。
-            if (player.currentMediaItem?.mediaId == tracks[index].uid) player.seekTo(0L)
+            if (player.currentMediaItem?.mediaId == tracks[index].audioUid) player.seekTo(0L)
             OnlineSong.from(tracks[index].raw)?.takeIf { it.isBookChapter }?.let { song ->
                 appContext?.let { BookListeningProgress.restart(it, song) }
             }
@@ -838,7 +894,7 @@ object PlaybackController {
     /** 单曲/整队列共享预热入口，保留本地优先与解析 single-flight。 */
     private fun prefetchTrack(track: UiTrack) {
         urlPrefetchJob?.cancel()
-        urlPrefetchUid = track.uid
+        urlPrefetchUid = track.audioUid
         val context = appContext ?: return
         if (!needsNetworkPrefetch(track)) return
         urlPrefetchJob = scope.launch(Dispatchers.IO) {
@@ -878,7 +934,7 @@ object PlaybackController {
         if (_state.value.pendingQueueId == queueId) return
         // 目录未返回前只登记意图，不启动服务或恢复旧队列自动播放。
         cancelPendingPlayback()
-        _state.value = _state.value.copy(pendingQueueId = queueId, message = null)
+        _state.value = _state.value.copy(pendingQueueId = queueId, notice = null)
         // 先登记任务身份，再启动，避免同步缓存完成或旧请求取消回调抢占新请求。
         queueLoadJob = scope.launch(start = CoroutineStart.LAZY) {
             try {
@@ -895,7 +951,7 @@ object PlaybackController {
                 throw cancelled
             } catch (error: Exception) {
                 if (queueLoadJob === coroutineContext[Job]) {
-                    _state.value = _state.value.copy(message = error.message ?: "播放失败")
+                    showMessage(error.message ?: "播放失败")
                 }
             } finally {
                 if (queueLoadJob === coroutineContext[Job]) {
@@ -922,8 +978,11 @@ object PlaybackController {
     private fun playBookChapterNow(track: UiTrack, book: BookAlbumRef, restart: Boolean = false) {
         val player = controller
         if (player != null && bookQueue?.album == book) {
-            val index = (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == track.uid }
+            val index = (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == track.audioUid }
             if (index != null) {
+                bookQueue?.cancelAdvance()
+                TrackRegistry.register(track)
+                player.switchSelectedFile(index, track)
                 if (player.playerError != null) { errorRecovery.reset(); consecutiveErrors = 0 }
                 if (restart) {
                     OnlineSong.from(track.raw)?.let { song -> appContext?.let { BookListeningProgress.restart(it, song) } }
@@ -939,8 +998,9 @@ object PlaybackController {
             }
         }
         val cached = OnlineCache.peek<KwBookApi.BookChapters>(book.detailCacheKey)?.items.orEmpty()
-        val index = cached.indexOfFirst { it.uid == track.uid }
-        val tracks = if (index >= 0) cached.map(UiTrack::fromOnline) else listOf(track)
+        val index = cached.indexOfFirst { it.audioUid == track.audioUid }
+        val tracks = if (index >= 0) cached.mapIndexed { i, song -> if (i == index) track else UiTrack.fromOnline(song) }
+            else listOf(track)
         playQueueNow(tracks, index.coerceAtLeast(0), book.queueId, if (restart) 0L else null)
     }
 
@@ -953,30 +1013,48 @@ object PlaybackController {
             return
         }
         val active = controller?.takeIf { it.isConnected }
-        val current = active?.currentMediaItem?.mediaId?.let(TrackRegistry::get)
+        val current = active?.currentMediaItem?.let(TrackRegistry::get)
         val currentSong = OnlineSong.from(current?.raw)?.takeIf { it.bookAlbumRef() == book }
-        if (active != null && currentSong != null && active.playbackState != Player.STATE_ENDED) {
-            playTrack(context, checkNotNull(current))
+        if (active != null && currentSong != null) {
+            if (!active.resumeIfCompleted(context, currentSong)) playTrack(context, checkNotNull(current))
             return
         }
-        if (active != null && currentSong != null && bookQueue?.album == book && active.hasNextMediaItem()) {
-            // 结束后才补回的下一章已经在队列中，不再依赖网络重复查目录。
-            cancelPendingPlayback()
-            next()
-            saveQueue(force = true)
+        requestBookResume(context, book, song, ended = false)
+    }
+
+    /** 冷启动装载的已完播章处于 IDLE，和自然播完一样优先接队列中的下一集。 */
+    private fun Player.resumeIfCompleted(context: Context, chapter: OnlineSong): Boolean {
+        val book = chapter.bookAlbumRef() ?: return false
+        if (playbackState != Player.STATE_ENDED) {
+            if (playbackState != Player.STATE_IDLE || playWhenReady || playerError != null || currentPosition != 0L ||
+                bookQueue?.album != book || !MeloraSettings.rememberProgress.value) return false
+            val point = BookListeningProgress.readQueuePoint(context, book)
+            if (point?.completed != true || point.song.audioUid != chapter.audioUid) return false
+        }
+        continueAfterChapter(context, book, chapter)
+        return true
+    }
+
+    private fun Player.continueAfterChapter(context: Context, book: BookAlbumRef, chapter: OnlineSong) {
+        if (bookQueue?.album == book && hasNextMediaItem()) {
+            // 刚装载的控制器可能尚未收到下一集命令，顺序队列直接定位已知下标。
+            jumpTo(currentMediaItemIndex + 1)
             publish()
-            return
+        } else {
+            requestBookResume(context, book, chapter, ended = true)
         }
-        val activeChapterEnded = currentSong != null && active?.playbackState == Player.STATE_ENDED
+    }
+
+    private fun requestBookResume(context: Context, book: BookAlbumRef, song: OnlineSong, ended: Boolean) {
         // 断点和后续目录都可取消，恢复期间保留当前音频。
         appContext = context.applicationContext
         cancelPendingPlayback()
-        _state.value = _state.value.copy(pendingQueueId = book.queueId, message = null)
+        _state.value = _state.value.copy(pendingQueueId = book.queueId, notice = null)
         queueLoadJob = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                val saved = withContext(Dispatchers.IO) { BookListeningProgress.read(context, song) }
-                val chapter = currentSong ?: saved.song
-                val completed = activeChapterEnded || (saved.completed && saved.song.uid == chapter.uid)
+                val saved = if (ended) null else withContext(Dispatchers.IO) { BookListeningProgress.read(context, song) }
+                val chapter = saved?.song ?: song
+                val completed = ended || saved?.completed == true
                 val following = if (completed) withContext(Dispatchers.IO) {
                     followingBookChapters(chapter) { album, page ->
                         OnlineRepository.bookChapters(context, album.source, album.id, page)
@@ -1045,7 +1123,7 @@ object PlaybackController {
         sourceMayGrow: Boolean = true,
         trackAt: (Int) -> UiTrack,
     ) {
-        if (sourceUids.getOrNull(startIndex) != selected.uid) return
+        if (sourceUids.getOrNull(startIndex) != selected.audioUid) return
         if (OnlineSong.from(selected.raw)?.isBookChapter == true) {
             playTrack(context, selected)
             return
@@ -1095,8 +1173,9 @@ object PlaybackController {
             TrackRegistry.registerAll(additions)
             player.addMediaItems(insertion.index, additions.map(::buildItem))
         }
-        _state.value = _state.value.copy(pendingQueueId = null, message = null)
+        _state.value = _state.value.copy(pendingQueueId = null, notice = null)
         TrackRegistry.register(selected)
+        player.switchSelectedFile(update.targetIndex, selected)
         if (player.playerError != null) { errorRecovery.reset(); consecutiveErrors = 0 }
         if (player.currentMediaItemIndex != update.targetIndex || player.playbackState == Player.STATE_IDLE) prefetchTrack(selected)
         if (player.currentMediaItemIndex != update.targetIndex || player.playbackState == Player.STATE_ENDED) {
@@ -1105,7 +1184,7 @@ object PlaybackController {
         player.prepareAndPlay()
         val sourceChanged = update.source !== source || update.insertions.isNotEmpty()
         val saved = lastSavedQueue
-        if (!sourceChanged && saved?.index == update.targetIndex && saved.uid == selected.uid) {
+        if (!sourceChanged && saved?.index == update.targetIndex && saved.uid == selected.audioUid) {
             checkpointQueuePosition(player)
         } else {
             saveQueue(force = sourceChanged)
@@ -1115,50 +1194,70 @@ object PlaybackController {
     }
 
     /** 无源只拦截新网络解析；离线资源先检查，失败时不改队列、不打断当前音乐。 */
-    private fun requestPlayback(context: Context, track: UiTrack, container: UserLibrary.PlayContainer?, play: () -> Unit) {
+    private fun requestPlayback(
+        context: Context, track: UiTrack, container: UserLibrary.PlayContainer?,
+        download: DownloadCenter.Record? = null, play: (UiTrack) -> Unit,
+    ) {
         // 新点歌立即撤销旧目录请求；不能等离线缓存检查结束后才取消，导致旧结果抢播。
         cancelPendingPlayback()
-        if (controller?.currentMediaItem?.mediaId == track.uid ||
+        val localUri = track.explicitLocalResourceUri()?.toUri()
+        val localTrack = localUri != null || track.source == LocalSong.SOURCE || download != null
+        if (!localTrack && (controller?.currentMediaItem?.mediaId == track.audioUid ||
             com.leyu.melora.playback.sdk.LxScriptPool.hasEnabledScripts(context) ||
-            LocalMediaStore.matchTrack(track) != null || DownloadCenter.saved(track.uid) != null) {
+            LocalMediaStore.matchTrack(track) != null || DownloadCenter.saved(track.audioUid) != null)) {
             beginPlayback(context, container)
-            play()
+            play(track)
             return
         }
         playbackPreflight = scope.launch {
-            val cached = withContext(Dispatchers.IO) {
-                OnlineSong.from(track.raw)?.let { song ->
-                    AudioCacheStore.cachedPlaybackResource(context, song, NetworkState.playQuality(context))
-                } != null
-            }
-            if (!cached && !com.leyu.melora.playback.sdk.LxScriptPool.hasEnabledScripts(context)) {
-                postMessage(context, SourceResolver.NO_SOURCE_MESSAGE)
-                return@launch
+            val available = withContext(Dispatchers.IO) {
+                when {
+                    download != null -> Downloader.downloadedUri(context, download)
+                        ?.let { track.copy(downloadUri = it.toString()) }
+                    localTrack -> track.takeIf { localUri != null && canReadLocalAudio(context, localUri) }
+                    else -> OnlineSong.from(track.raw)?.let { song ->
+                        AudioCacheStore.cachedPlaybackResource(context, song, NetworkState.playQuality(context))
+                    }?.let { track }
+                }
             }
             playbackPreflight = null
+            if (available == null && (localTrack || !com.leyu.melora.playback.sdk.LxScriptPool.hasEnabledScripts(context))) {
+                postMessage(context, if (localTrack) LOCAL_AUDIO_UNAVAILABLE_MESSAGE else SourceResolver.NO_SOURCE_MESSAGE)
+                return@launch
+            }
             beginPlayback(context, container)
-            play()
+            play(available ?: track)
         }
     }
 
     private fun beginPlayback(context: Context, container: UserLibrary.PlayContainer?) {
         appContext = context.applicationContext
         cancelPendingPlayback()
-        _state.value = _state.value.copy(message = null)
+        consumeMessage()
         if (container != null) UserLibrary.enqueueWrite { UserLibrary.markContainerPlayed(container) }
         if (controllerFuture == null) connect(context, allowAutoPlay = false)
     }
 
     /** 单曲与听书章节入口（搜索结果、榜单卡片预览、零散单曲及听书章节）：保留现有队列，已有曲目直接跳转，否则在当前曲目后插入一首；听书章节进入目录续播。 */
-    fun playTrack(context: Context, track: UiTrack, container: UserLibrary.PlayContainer? = null) {
+    fun playTrack(
+        context: Context, track: UiTrack, container: UserLibrary.PlayContainer? = null,
+        download: DownloadCenter.Record? = null,
+    ) {
         val book = OnlineSong.from(track.raw)?.bookAlbumRef()
         val origin = container ?: book?.let {
             UserLibrary.PlayContainer("book", it.playlistId, track.album.ifBlank { track.title }, track.artwork,
                 it.source, it.queueId, artist = track.artist)
         }
-        requestPlayback(context, track, origin) {
-            if (book != null) playBookChapterNow(track, book) else playTrackNow(track)
+        requestPlayback(context, track, origin, download = download) { selected ->
+            if (book != null) playBookChapterNow(selected, book) else playTrackNow(selected)
         }
+    }
+
+    internal fun playDownloaded(context: Context, record: DownloadCenter.Record) {
+        if (_state.value.isCurrentDownload(record)) return toggle()
+        val song = record.song ?: return
+        if (!record.hasSavedResource) return postMessage(context, LOCAL_AUDIO_UNAVAILABLE_MESSAGE)
+        playTrack(context, UiTrack.fromOnline(song), download = record)
     }
 
     private fun playTrackNow(track: UiTrack) {
@@ -1171,17 +1270,17 @@ object PlaybackController {
         // 冷启动直接点歌曲也保留上次队列，但不能先触发旧歌自动播放/解析。
         restoreQueue(player, autoPlay = false)
         bookQueue?.stop()
-        val target = singleTrackQueueTarget(player.mediaItemCount, player.currentMediaItemIndex, track.uid) {
+        val target = singleTrackQueueTarget(player.mediaItemCount, player.currentMediaItemIndex, track.audioUid) {
             player.getMediaItemAt(it).mediaId
         }
         TrackRegistry.register(track)
-        val changingTrack = player.currentMediaItem?.mediaId != track.uid
+        val changingTrack = player.currentMediaItem?.mediaId != track.audioUid
         if (player.playerError != null) { errorRecovery.reset(); consecutiveErrors = 0 }
         if (changingTrack || player.playbackState == Player.STATE_IDLE) prefetchTrack(track)
         if (target.insert) {
             currentQueueId = null
             player.addMediaItem(target.index, buildItem(track))
-        }
+        } else player.switchSelectedFile(target.index, track)
         if (player.currentMediaItemIndex != target.index || player.playbackState == Player.STATE_ENDED) {
             player.seekToDefaultPosition(target.index)
         }
@@ -1195,26 +1294,26 @@ object PlaybackController {
     fun addToQueue(context: Context, tracks: List<UiTrack>) {
         appContext = context.applicationContext
         if (tracks.isEmpty()) {
-            _state.value = _state.value.copy(message = "没有可加入的歌曲")
+            showMessage("没有可加入的歌曲")
             return
         }
         val player = controller
         if (player == null) {
-            _state.value = _state.value.copy(message = "播放服务尚未就绪，请稍后重试")
+            showMessage("播放服务尚未就绪，请稍后重试")
             return
         }
         restoreQueue(player, autoPlay = false)
         val queued = (0 until player.mediaItemCount).mapTo(hashSetOf()) { player.getMediaItemAt(it).mediaId }
-        val additions = tracks.filter { queued.add(it.uid) }
+        val additions = tracks.filter { queued.add(it.audioUid) }
         if (additions.isEmpty()) {
-            _state.value = _state.value.copy(message = "歌曲已在播放队列中")
+            showMessage("歌曲已在播放队列中")
             return
         }
         bookQueue?.stop()
         TrackRegistry.registerAll(additions)
         player.addMediaItems(additions.map(::buildItem))
         saveQueue(force = true)
-        _state.value = _state.value.copy(message = "已加入播放队列 ${additions.size} 首")
+        showMessage("已加入播放队列 ${additions.size} 首")
         publish()
     }
 
@@ -1222,26 +1321,26 @@ object PlaybackController {
         appContext = context.applicationContext
         val player = controller
         if (player == null || !player.isSessionCommandAvailable(PlaybackSessionCallback.QueueNext)) {
-            _state.value = _state.value.copy(message = "播放服务尚未就绪，请稍后重试")
+            showMessage("播放服务尚未就绪，请稍后重试")
             return
         }
-        if (TrackRegistry.get(track.uid) == null) TrackRegistry.register(track)
-        pendingNextTracks[track.uid] = (pendingNextTracks[track.uid] ?: 0) + 1
+        if (TrackRegistry.get(track.audioUid) == null) TrackRegistry.register(track)
+        pendingNextTracks[track.audioUid] = (pendingNextTracks[track.audioUid] ?: 0) + 1
         val result = try {
             player.sendCustomCommand(
                 PlaybackSessionCallback.QueueNext,
-                Bundle().apply { putString(PlaybackSessionCallback.TRACK_UID, track.uid) },
+                Bundle().apply { putString(PlaybackSessionCallback.TRACK_UID, track.audioUid) },
             )
         } catch (failure: Exception) {
-            finishQueueNext(track.uid)
+            finishQueueNext(track.audioUid)
             throw failure
         }
         result.addListener({
             scope.launch {
-                finishQueueNext(track.uid)
+                finishQueueNext(track.audioUid)
                 if (controller !== player) return@launch
                 val response = runCatching { result.get() }.getOrNull()
-                _state.value = _state.value.copy(message =
+                showMessage(
                     if (response?.resultCode == SessionResult.RESULT_SUCCESS) {
                         response.extras.getString(PlaybackSessionCallback.MESSAGE)
                     } else "设置下一首失败，请重试",
@@ -1315,8 +1414,8 @@ object PlaybackController {
             queuePrefs()?.let { pruneSavedLocalQueue(it, deleted) }
             lastSavedQueue = null
             val player = controller ?: return@launch
-            val current = player.currentMediaItem?.mediaId?.let(TrackRegistry::get)
-            val restartOnline = current != null && current.source != LocalSong.SOURCE &&
+            val current = player.currentMediaItem?.let(TrackRegistry::get)
+            val restartOnline = current != null && current.downloadUri == null && current.source != LocalSong.SOURCE &&
                 localResourceUri(current) in deleted.uris
             if (current?.let(deleted::matches) == true || restartOnline) interruptRecovery()
             editingQueue = true
@@ -1332,7 +1431,7 @@ object PlaybackController {
                 if (player.mediaItemCount == 0) {
                     currentQueueId = null
                     _lyric.value = null
-                } else if (restartOnline && player.currentMediaItem?.mediaId == current.uid) {
+                } else if (restartOnline && player.currentMediaItem?.mediaId == current.audioUid) {
                     val position = player.currentPosition.coerceAtLeast(0L)
                     val index = player.currentMediaItemIndex
                     player.stop()
@@ -1356,7 +1455,7 @@ object PlaybackController {
                 delay(250)
                 val player = controller
                 val tracks = if (player != null && player.mediaItemCount > 0) {
-                    (0 until player.mediaItemCount).mapNotNull { TrackRegistry.get(player.getMediaItemAt(it).mediaId) }
+                    (0 until player.mediaItemCount).mapNotNull { TrackRegistry.get(player.getMediaItemAt(it)) }
                 } else {
                     val prefs = context.getSharedPreferences(PREFS_QUEUE, Context.MODE_PRIVATE)
                     val array = savedQueueArray(prefs.all[KEY_QUEUE]) ?: JSONArray()
@@ -1368,7 +1467,7 @@ object PlaybackController {
                     resources.distinctBy { it.second }.filter { (owner, uri) ->
                         kotlinx.coroutines.currentCoroutineContext().ensureActive()
                         val folder = owner.raw?.optString("localFolder")?.takeIf(String::isNotBlank)
-                            ?: TrackRegistry.resolved(owner.uid)?.localFile?.folder
+                            ?: TrackRegistry.resolved(owner.audioUid)?.localFile?.folder
                         localFilePresence(context.applicationContext, uri, folder) == LocalFilePresence.Missing
                     }.mapTo(hashSetOf()) { it.second }
                 }
@@ -1381,12 +1480,8 @@ object PlaybackController {
         }.also { localQueueCheck = it }
     }
 
-    private fun localResourceUri(track: UiTrack): String? = when {
-        track.source == LocalSong.SOURCE -> LocalMediaStore.matchTrack(track)?.uri
-            ?: track.raw?.optString("localUri")?.takeIf(String::isNotBlank)
-        !track.isOnline && (track.uid.startsWith("file:") || track.uid.startsWith("content:")) -> track.uid
-        else -> TrackRegistry.resolved(track.uid)?.let { it.localFile?.uri ?: it.downloadUri }
-    }
+    private fun localResourceUri(track: UiTrack): String? =
+        track.downloadUri ?: TrackRegistry.resolved(track.audioUid)?.localUri ?: track.explicitLocalResourceUri()
 
     fun removeFromQueue(index: Int) {
         controller?.let { player ->
@@ -1400,6 +1495,9 @@ object PlaybackController {
 
     /** 各播放入口都可接管冷启动恢复出的未准备队列，不依赖是否曾按过播放键。 */
     private fun Player.prepareAndPlay() {
+        if (playerError != null) currentMediaItem?.let { item ->
+            item.localConfiguration?.uri?.let { TrackRegistry.entry(item.mediaId)?.resetLocalFailures(it.toString()) }
+        }
         if (playbackState == Player.STATE_IDLE) prepare()
         play()
     }
@@ -1408,16 +1506,13 @@ object PlaybackController {
         interruptRecovery()
         val player = controller ?: return
         // ENDED仍可能保留playWhenReady=true；继续收听必须查下一章，而不是误执行pause。
-        if (player.playbackState == Player.STATE_ENDED) {
-            val chapter = player.currentMediaItem?.mediaId?.let(TrackRegistry::get)?.raw
-                ?.let(OnlineSong::from)?.takeIf { it.bookAlbumRef() != null }
+        if (player.playbackState == Player.STATE_ENDED || player.playbackState == Player.STATE_IDLE) {
+            val chapter = OnlineSong.from(player.currentMediaItem?.let(TrackRegistry::get)?.raw)
             val context = appContext
-            if (chapter != null && context != null) {
-                resumeBook(context, chapter)
-                return
-            }
+            if (chapter != null && context != null && player.resumeIfCompleted(context, chapter)) return
         }
         // 缓冲/解析/音频焦点暂时受限时isPlaying为false，但用户仍能暂停等待播放。
+        cancelPendingPlayback()
         if (player.playWhenReady) {
             player.pause()
         } else {
@@ -1429,7 +1524,9 @@ object PlaybackController {
 
     fun next() {
         interruptRecovery()
-        controller?.takeIf { it.mediaItemCount > 0 }?.let { advanceToNext(it) }
+        val player = controller?.takeIf { it.mediaItemCount > 0 } ?: return
+        cancelPendingPlayback()
+        advanceToNext(player)
     }
 
     private fun advanceToNext(player: Player, onUnavailable: (() -> Unit)? = null): Boolean {
@@ -1448,6 +1545,8 @@ object PlaybackController {
         interruptRecovery()
         val player = controller ?: return
         if (player.mediaItemCount == 0) return
+        cancelPendingPlayback()
+        bookQueue?.cancelAdvance()
         if (player.currentPosition > 3_000) {
             player.seekTo(0)
         } else {
@@ -1459,6 +1558,8 @@ object PlaybackController {
     fun seekTo(positionMs: Long, play: Boolean = false) {
         interruptRecovery()
         val player = controller ?: return
+        if (play) cancelPendingPlayback()
+        bookQueue?.cancelAdvance()
         player.seekTo(positionMs)
         // 播放出错后仍可能保留播放意图，但处于 IDLE 时仅定位不会重新准备。
         if (play && (player.playbackState == Player.STATE_IDLE || !player.playWhenReady)) {
@@ -1471,6 +1572,8 @@ object PlaybackController {
         interruptRecovery()
         val player = controller ?: return
         if (index !in 0 until player.mediaItemCount) return
+        cancelPendingPlayback()
+        bookQueue?.cancelAdvance()
         player.seekToDefaultPosition(index)
         saveQueue(force = true)
         player.prepareAndPlay()
@@ -1491,7 +1594,7 @@ object PlaybackController {
     fun cycleMode() {
         val player = controller ?: return
         if (bookQueue?.album != null) {
-            _state.value = _state.value.copy(message = "听书按章节顺序播放")
+            showMessage("听书按章节顺序播放")
             return
         }
         MeloraSettings.updateMusicPlayMode(player.playMode().next())
@@ -1505,7 +1608,7 @@ object PlaybackController {
         publish()
     }
 
-    private fun cancelPendingPlayback() {
+    internal fun cancelPendingPlayback() {
         startupPlayback.cancelAutoPlay()
         playbackPreflight?.cancel()
         playbackPreflight = null
@@ -1591,8 +1694,27 @@ object PlaybackController {
         else previousController?.release()
     }
 
-    fun consumeMessage() {
-        if (_state.value.message != null) _state.value = _state.value.copy(message = null)
+    /** 提示寿命由发送端管理，不依赖 Activity 是否正在收集播放状态。 */
+    private fun showMessage(text: String?, kind: Kind = Kind.General) {
+        if (text.isNullOrBlank()) return consumeMessage()
+        val notice = PlaybackNotice(text, kind)
+        val previous = _state.value
+        _state.value = previous.copy(
+            notice = notice,
+            playbackFailure = when (kind) {
+                Kind.Failure -> text
+                Kind.Recovery -> null
+                Kind.General -> previous.playbackFailure
+            },
+        )
+        scope.launch {
+            delay(notice.remainingMs)
+            consumeMessage(notice)
+        }
+    }
+
+    fun consumeMessage(expected: PlaybackNotice? = _state.value.notice) {
+        if (expected != null && _state.value.notice === expected) _state.value = _state.value.copy(notice = null)
     }
 
     /** 睡眠定时：倒计时结束后暂停播放；可选等待当前曲目播完。 */
@@ -1606,7 +1728,7 @@ object PlaybackController {
 
     /** 供下载/歌单等外围操作向全局提示通道投递消息。 */
     fun postMessage(context: Context?, text: String) {
-        scope.launch { _state.value = _state.value.copy(message = text) }
+        scope.launch { showMessage(text) }
     }
 
     private const val PREFS_QUEUE = "melora-queue"
@@ -1640,6 +1762,7 @@ object PlaybackController {
     }
 
     private fun trackToJson(track: UiTrack): JSONObject = JSONObject().apply {
+        // 快照保留原始目录编号，恢复时从 raw 的章节标记重建播放编号。
         put("uid", track.uid)
         put("title", track.title)
         put("artist", track.artist)
@@ -1647,18 +1770,27 @@ object PlaybackController {
         put("source", track.source)
         put("artwork", track.artwork)
         put("raw", track.raw)
+        put("downloadUri", track.downloadUri)
     }
 
     private fun trackFromJson(obj: JSONObject): UiTrack? {
         val uid = obj.optString("uid").takeIf { it.isNotBlank() } ?: return null
+        val source = obj.optString("source")
+        val raw = obj.optJSONObject("raw")
+        val artwork = obj.optString("artwork").takeIf { it.isNotBlank() }
+        // 旧队列可能把某份本地副本的封面写进在线曲目，恢复时只能从目录取默认封面。
+        val restoredArtwork = if (raw != null && source != LocalSong.SOURCE &&
+            (artwork?.startsWith("file:") == true || artwork?.startsWith("content:") == true)
+        ) OnlineSong(raw).img else artwork
         return UiTrack(
             uid = uid,
             title = obj.optString("title"),
             artist = obj.optString("artist"),
             album = obj.optString("album"),
-            source = obj.optString("source"),
-            artwork = obj.optString("artwork").takeIf { it.isNotBlank() },
-            raw = obj.optJSONObject("raw"),
+            source = source,
+            artwork = restoredArtwork,
+            raw = raw,
+            downloadUri = obj.optString("downloadUri").takeIf { it.startsWith("file:") || it.startsWith("content:") },
         )
     }
 
@@ -1682,8 +1814,11 @@ object PlaybackController {
             checkpointQueuePosition(player)
             return
         }
-        val all = publishedQueue?.takeIf { it.size == count && it.all { track -> TrackRegistry.get(track.uid) === track } }
-            ?: (0 until count).mapNotNull { i -> TrackRegistry.get(player.getMediaItemAt(i).mediaId) }
+        val all = publishedQueue?.takeIf { it.size == count && it.indices.all { index ->
+            val track = it[index]
+            val current = TrackRegistry.get(player.getMediaItemAt(index))
+            current === track || (current?.downloadUri != null && current == track)
+        } } ?: (0 until count).mapNotNull { i -> TrackRegistry.get(player.getMediaItemAt(i)) }
         if (all.size != count) return
         val fingerprint = owner + playbackQueueFingerprint(all, index)
         val position = player.currentPosition.coerceAtLeast(0L)
@@ -1702,9 +1837,9 @@ object PlaybackController {
         all.subList(window.first, window.second).forEach { array.put(trackToJson(it)) }
         // 只保存用户从来源曲目中移除的部分。冷恢复后，200 首落盘窗口以外的曲目仍可从页面补回。
         val known = collectionSource?.knownUids.orEmpty()
-        val removed = if (known.size == all.size && all.indices.all { known[it] == all[it].uid }) {
+        val removed = if (known.size == all.size && all.indices.all { known[it] == all[it].audioUid }) {
             emptyList()
-        } else missingCollectionUids(known, all.asSequence().map(UiTrack::uid))
+        } else missingCollectionUids(known, all.asSequence().map(UiTrack::audioUid))
         // 用户可编辑正在播放的队列。固定推荐额外保存源列表顺序，用来区分重进同批和点播新批。
         val recommendationSource = collectionSource
             ?.takeIf { queueId != null && queueId in recommendationQueueIds && it.hasOriginalOrder }
@@ -1721,7 +1856,7 @@ object PlaybackController {
             putString("bookId", bookId)
             putString("queueId", queueId)
         }
-        lastSavedQueue = SavedQueueSelection(fingerprint, all[index].uid, index, checkpointId, owner, publishedQueue?.takeIf { it === all })
+        lastSavedQueue = SavedQueueSelection(fingerprint, all[index].audioUid, index, checkpointId, owner, publishedQueue?.takeIf { it === all })
     }
 
     /** 服务定时只更新现有快照的位置；曲目/索引不一致时等待结构保存，绝不把B的断点写给A。 */
@@ -1766,16 +1901,27 @@ object PlaybackController {
         if (entries.isEmpty()) return QueueRestoreResult.Unavailable
         val storedIndex = values[KEY_QUEUE_INDEX]
         val savedIndex = storedIndex as? Int ?: 0
-        val index = entries.indexOfFirst { it.first >= savedIndex }.takeIf { it >= 0 } ?: entries.lastIndex
-        val sameSelection = entries[index].first == savedIndex && (storedIndex == null || storedIndex is Int)
-        val tracks = entries.map { it.second }
-        TrackRegistry.registerAll(tracks)
+        val queueIndex = entries.indexOfFirst { it.first >= savedIndex }.takeIf { it >= 0 } ?: entries.lastIndex
+        val sameSelection = entries[queueIndex].first == savedIndex && (storedIndex == null || storedIndex is Int)
+        val savedTracks = entries.map { it.second }
         val savedQueueId = values["queueId"] as? String
         val savedBookId = values["bookId"] as? String
-        val book = OnlineSong.from(tracks[index].raw)?.bookAlbumRef()?.takeIf { album ->
+        val book = OnlineSong.from(savedTracks[queueIndex].raw)?.bookAlbumRef()?.takeIf { album ->
             album.id == savedBookId && (savedQueueId == null || savedQueueId == album.queueId) &&
-                tracks.all { OnlineSong.from(it.raw)?.bookAlbumRef() == album }
+                savedTracks.all { OnlineSong.from(it.raw)?.bookAlbumRef() == album }
         }
+        // 无效条目过滤后按原位置映射（不能按uid去重）；替代曲目不继承失效条目的断点。
+        val useSavedPosition = sameSelection && MeloraSettings.rememberProgress.value
+        val queuePosition = savedQueuePosition(values, queuePositionPrefs()?.all.orEmpty()).takeIf { useSavedPosition } ?: C.TIME_UNSET
+        // 先对齐整书断点，再装载媒体项。即便保持暂停，装载旧章也会触发服务重写章节指针。
+        val point = if (book != null && useSavedPosition) appContext?.let { BookListeningProgress.readQueuePoint(it, book) } else null
+        val target = point?.song?.takeUnless { it.audioUid == savedTracks[queueIndex].audioUid }
+        val targetIndex = target?.let { song -> savedTracks.indexOfFirst { it.audioUid == song.audioUid } } ?: queueIndex
+        // 断点在落盘窗口外时，从目标章节重新接集，不能把旧窗口拼在它后面。
+        val tracks = if (target != null && targetIndex < 0) listOf(UiTrack.fromOnline(target)) else savedTracks
+        val index = targetIndex.coerceAtLeast(0)
+        val position = point?.positionMs ?: queuePosition
+        TrackRegistry.registerAll(tracks)
         currentQueueId = savedQueueId ?: book?.queueId
         if (currentQueueId != null) {
             // 旧听书快照缺少来源，只补这个字段，保留原队列、索引和断点。
@@ -1786,21 +1932,15 @@ object PlaybackController {
             collectionSource = if (recommendationSource != null) {
                 CollectionQueueSource(recommendationSource)
             } else {
-                val windowUids = tracks.map(UiTrack::uid)
+                val windowUids = tracks.map(UiTrack::audioUid)
                 val removed = savedQueueArray(values[KEY_REMOVED_SOURCE_UIDS])
                 val known = if (removed == null) windowUids else windowUids +
                     (0 until removed.length()).mapNotNull { removed.opt(it) as? String }
                 CollectionQueueSource(windowUids, known, hasOriginalOrder = false)
             }
         }
-        // 无效条目过滤后按原位置映射（不能按uid去重）；替代曲目不继承失效条目的断点。
-        val useSavedPosition = sameSelection && MeloraSettings.rememberProgress.value
-        val position = savedQueuePosition(values, queuePositionPrefs()?.all.orEmpty()).takeIf { useSavedPosition } ?: C.TIME_UNSET
         player.setMediaItems(tracks.map(::buildItem), index, position)
         if (book != null) bookQueue?.start(book, player)
-        if (autoPlay) {
-            player.prepareAndPlay()
-        }
         // 设定媒体项时可能同步触发队列保存。此处沿用最新快照的身份，避免检查点仍引用旧快照。
         val stored = prefs.all
         val existingCheckpointId = stored[KEY_QUEUE_CHECKPOINT] as? String
@@ -1814,11 +1954,19 @@ object PlaybackController {
             }
         }
         lastSavedQueue = SavedQueueSelection(
-            "${bookQueue?.album?.id}:${currentQueueId}:" + playbackQueueFingerprint(tracks, index), tracks[index].uid, index, checkpointId,
+            "${bookQueue?.album?.id}:${currentQueueId}:" + playbackQueueFingerprint(tracks, index), tracks[index].audioUid, index, checkpointId,
         )
         // 同步修复磁盘坐标，后续检查点和再次冷启动必须继续指向同一项。
-        if (entries.size != array.length() || !sameSelection) saveQueue(force = true, player = player)
+        if (entries.size != array.length() || !sameSelection || target != null || position != queuePosition) {
+            saveQueue(force = true, player = player)
+        }
         Log.d(TAG, "已恢复上次播放队列：${tracks.size} 首，当前第 ${index + 1} 首")
+        if (autoPlay) {
+            val context = appContext
+            if (point?.completed == true && book != null && context != null) {
+                player.continueAfterChapter(context, book, point.song)
+            } else player.prepareAndPlay()
+        }
         return QueueRestoreResult.Restored
     }
 
@@ -1891,14 +2039,18 @@ internal class RecentPlaybackTracker(
 
 internal fun needsNetworkPrefetch(track: UiTrack): Boolean =
     track.isOnline &&
+        track.downloadUri == null &&
         track.source != com.leyu.melora.playback.local.LocalSong.SOURCE &&
-        DownloadCenter.saved(track.uid) == null &&
+        DownloadCenter.saved(track.audioUid) == null &&
         LocalMediaStore.matchTrack(track) == null
 
 internal fun playbackQueueFingerprint(tracks: List<UiTrack>, index: Int): String =
     buildString {
         append(index)
-        tracks.forEach { track -> append('\u001f').append(track.uid) }
+        tracks.forEach { track ->
+            append('\u001f').append(track.audioUid)
+            track.downloadUri?.let { append('\u001e').append(it) }
+        }
     }
 
 /** 只使用当前歌曲的歌词；切歌时旧歌词尚未清空也不能写入新歌曲。 */

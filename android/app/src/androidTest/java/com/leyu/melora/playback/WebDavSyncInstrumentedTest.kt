@@ -16,6 +16,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 import kotlinx.coroutines.runBlocking
+import okio.ByteString.Companion.encodeUtf8
 import okio.buffer
 import okio.source
 import org.json.JSONArray
@@ -180,6 +181,36 @@ class WebDavSyncInstrumentedTest {
         }
     }
 
+    @Test
+    fun restoringHistoryReportsThatSyncedClearCanStillRemoveIt() = runBlocking<Unit> {
+        withSyncFixture { context ->
+            LoopbackDav().use { dav ->
+                WebDavSync.saveConfig(context, dav.config)
+                val oldHistory = JSONObject().put("recents", JSONArray().put(
+                    JSONObject().put("source", "kw").put("songmid", "before-clear").put("name", "清空前")
+                        .put("playedAt", 100L),
+                ))
+                val backup = JSONObject().put("library", oldHistory).toString().encodeUtf8()
+                UserLibrary.replaceFromBackup(oldHistory.toString())
+                WebDavSync.setEnabled(context, true)
+                assertTrue(WebDavSync.status.value, WebDavSync.syncNow(context))
+                UserLibrary.clearRecents()
+                assertTrue(WebDavSync.status.value, WebDavSync.syncNow(context))
+
+                val restored = BackupManager.restore(context, backup)
+                assertTrue(restored, restored.contains("最近播放已写入本机"))
+                assertTrue(restored, restored.contains("可能在下次同步时被移除"))
+                assertEquals("kw_before-clear", UserLibrary.recents.value.single().uid)
+                assertTrue(WebDavSync.status.value, WebDavSync.syncNow(context))
+                assertTrue(UserLibrary.recents.value.isEmpty())
+
+                WebDavSync.setEnabled(context, false)
+                assertEquals("已恢复最近播放。", BackupManager.restore(context, backup))
+                assertEquals("kw_before-clear", UserLibrary.recents.value.single().uid)
+            }
+        }
+    }
+
     private fun library(id: String) = JSONObject().put("favorites", JSONArray().put(
         JSONObject().put("source", "kw").put("songmid", id).put("name", id),
     ))
@@ -219,6 +250,7 @@ class WebDavSyncInstrumentedTest {
         var rejectedCommitsRemaining = 0
         val syncPrefs get() = getSharedPreferences("webdav-sync", Context.MODE_PRIVATE)
         override fun getApplicationContext(): Context = this
+        override fun getFilesDir() = root
         override fun getNoBackupFilesDir() = root
         override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
             val prefs = super.getSharedPreferences("${root.name}.$name".also(preferenceNames::add), mode)

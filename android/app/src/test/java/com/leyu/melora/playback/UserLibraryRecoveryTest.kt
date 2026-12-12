@@ -10,6 +10,79 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UserLibraryRecoveryTest {
+    @Test fun invalidPrimaryCollectionsDoNotHideOrReplaceTheLastHealthyBackup() = isolated { storage ->
+        val saved = library("recovered").toString(2)
+        storage.primary.writeText("""{"favorites":"damaged","searchHistory":["unrelated"]}""")
+        storage.backup.writeText(saved)
+
+        UserLibrary.reloadAfterRestore()
+
+        assertLibraryContains("recovered")
+        UserLibrary.addSearchKeyword("first save after recovery")
+        assertEquals(saved, storage.backup.readText())
+        UserLibrary.reloadAfterRestore()
+        assertLibraryContains("recovered")
+    }
+
+    @Test fun invalidPlaylistTrackListRecoversTheCompletePriorPlaylist() = isolated { storage ->
+        storage.primary.writeText(library("partial").apply {
+            getJSONArray("playlists").getJSONObject(0).put("songs", JSONObject())
+        }.toString())
+        storage.backup.writeText(library("recovered").toString())
+
+        UserLibrary.reloadAfterRestore()
+
+        assertLibraryContains("recovered")
+    }
+
+    @Test fun malformedRowsDoNotDisplaceTheLastHealthyBackup() = isolated { storage ->
+        val saved = library("recovered").toString(2)
+        val malformed = listOf(
+            library("partial").put("favorites", JSONArray().put(false)),
+            library("partial").apply { getJSONArray("favorites").getJSONObject(0).remove("songmid") },
+            library("partial").apply { getJSONArray("playlists").getJSONObject(0).getJSONArray("songs").put(false) },
+        )
+        for (root in malformed) {
+            storage.primary.writeText(root.toString())
+            storage.backup.writeText(saved)
+
+            UserLibrary.reloadAfterRestore()
+
+            assertLibraryContains("recovered")
+            UserLibrary.addSearchKeyword("after recovery")
+            assertEquals(saved, storage.backup.readText())
+        }
+    }
+
+    @Test fun olderLocalRowsWithMissingOptionalFieldsStillWinOverAnOlderBackup() = isolated { storage ->
+        val local = JSONObject().put("source", "local").put("songmid", 42).put("name", "")
+        val root = JSONObject().put("favorites", JSONArray().put(local))
+            .put("recents", JSONArray().put(local))
+            .put("playlists", JSONArray().put(JSONObject().put("id", "legacy").put("name", "旧歌单")
+                .put("songs", JSONArray().put(local)))
+                .put(JSONObject().put("id", "unlinked").put("name", "旧来源歌单")
+                    .put("songs", JSONArray().put(local)).put("importSource", "失效的旧来源")))
+        storage.primary.writeText(root.toString())
+        storage.backup.writeText(library("stale").toString())
+
+        UserLibrary.reloadAfterRestore()
+
+        assertEquals("local_42", UserLibrary.favorites.value.single().uid)
+        assertEquals("local_42", UserLibrary.recents.value.single().uid)
+        assertEquals(listOf("旧歌单", "旧来源歌单"), UserLibrary.playlists.value.map { it.name })
+        assertTrue(UserLibrary.playlists.value.all { it.songs.single().uid == "local_42" && it.importSource == null })
+    }
+
+    @Test fun invalidCollectionWithoutAHealthyBackupKeepsOtherReadablePrimaryData() = isolated { storage ->
+        storage.primary.writeText(library("salvaged").put("recents", false).toString())
+        storage.backup.writeText("""{"playlists":false}""")
+
+        UserLibrary.reloadAfterRestore()
+
+        assertLibraryContains("salvaged")
+        assertEquals(listOf("existing search"), UserLibrary.searchHistory.value)
+    }
+
     @Test fun corruptPrimaryLoadsBackupWithoutRequiringARepairWrite() = isolated { storage ->
         val saved = library("recovered").toString(2)
         storage.primary.writeText("{broken primary")

@@ -762,11 +762,11 @@ internal fun LocalBatchActionsBar(
     }
 }
 
-/** 当前播放曲目对应的本地歌曲 id（网络曲目命中本地文件时同样高亮）。 */
+/** 只高亮播放器选中的那份文件，换源到同曲另一份文件时也要更新。 */
 @Composable
 internal fun rememberPlayingLocalId(songs: List<LocalSong>): String? {
-    val track by remember {
-        PlaybackController.state.map { it.current }.distinctUntilChanged { a, b -> a?.uid == b?.uid }
+    val uri by remember {
+        PlaybackController.state.map { it.localPlaybackFile?.uri }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = null)
-    return remember(track?.uid, songs) { track?.let { LocalMediaStore.matchTrack(it)?.id } }
+    return remember(uri, songs) { uri?.let { LocalMediaStore.findByUri(it)?.id } }
 }

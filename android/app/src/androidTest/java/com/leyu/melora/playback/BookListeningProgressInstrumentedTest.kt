@@ -119,6 +119,27 @@ class BookListeningProgressInstrumentedTest {
     }
 
     @Test
+    fun upgradeMarksOnlyUnownedPositionsWithMatchingBookPointersOnce() {
+        val legacy = chapter("kw", "old", "old_book")
+        val shared = chapter("kw", "shared", "mixed_book")
+        BookListeningProgress.persist(prefs, legacy, 14_000, 90_000, false)
+        BookListeningProgress.persist(prefs, shared, 18_000, 90_000, false)
+        prefs.edit().remove("kind:${legacy.uid}").putLong("kind:${shared.uid}", 1L)
+            .putLong("chapter:${shared.uid}", 30_000L).putLong("kw_unknown", 42_000L)
+            .putString("book:2:kw:other", JSONObject().put("uid", "kw_unknown")
+                .put("raw", chapter("kw", "unknown", "unrelated").raw).toString()).commit()
+
+        BookListeningProgress.migrateLegacyChapters(context)
+        val upgraded = prefs.all
+        assertEquals(2L, upgraded["kind:${legacy.uid}"])
+        assertEquals(1L, upgraded["kind:${shared.uid}"])
+        assertEquals(30_000L, BookListeningProgress.readChapter(context, shared).positionMs)
+        assertFalse(upgraded.containsKey("kind:kw_unknown"))
+        BookListeningProgress.migrateLegacyChapters(context)
+        assertEquals(upgraded, prefs.all)
+    }
+
+    @Test
     fun legacyUidBookmarkWithoutBookPointerUsesFallbackSong() {
         val legacy = chapter("kw", "legacy-no-book-pointer", "legacy-book")
         prefs.edit()

@@ -38,12 +38,13 @@ object UserLibrary {
         val locallyAddedUids: Set<String> = emptySet(),
     )
 
-    /** 收藏的音乐专辑（聚合页实体）：无平台专辑 id，按 名称+歌手+平台 作为唯一键。 */
+    /** 专辑 ID 仅用于重开曲目目录，收藏键沿用平台、名称与歌手，兼容旧记录。 */
     data class FavoriteAlbum(
         val name: String,
         val artist: String,
         val source: String,
         val img: String?,
+        val albumId: String? = null,
     ) {
         val key: String get() = "${source}_${name}_${artist}"
     }
@@ -67,6 +68,7 @@ object UserLibrary {
         val queueId: String,
         val updatedAt: Long,
         val artist: String = "",
+        val albumId: String? = null,
     ) {
         /** 容器 ID 按来源命名空间隔离；长度前缀避免分隔符出现在字段值时产生碰撞。 */
         val key: String get() = "${kind.length}:$kind:${source.length}:$source:$id"
@@ -81,6 +83,7 @@ object UserLibrary {
         val source: String,
         val queueId: String,
         val artist: String = "",
+        val albumId: String? = null,
     )
 
     internal const val MAX_RECENTS = 100
@@ -181,11 +184,12 @@ object UserLibrary {
 
     internal fun replaceFromSync(root: JSONObject) = BackupStateLock.write { replaceRoot(root, sync = false) }
 
-    internal fun restoreBackupSections(json: String, fields: Set<String>) = BackupStateLock.write {
+    /** 返回这次恢复是否写入了可参与记录同步的最近播放。 */
+    internal fun restoreBackupSections(json: String, fields: Set<String>): Boolean = BackupStateLock.write {
         val incoming = JSONObject(json)
         // 只覆盖备份中确实存在的类别；缺失的类别保留本机现状，不能静默清空。
         val present = fields.filterTo(hashSetOf(), incoming::has)
-        if (present.isEmpty()) return@write
+        if (present.isEmpty()) return@write false
         val merged = buildRoot()
         for (field in present) {
             merged.put(field, incoming.get(field))
@@ -193,6 +197,8 @@ object UserLibrary {
         // 清空时间点与 recents 同属“最近播放”，备份未写时应显式归零而不是继承本机旧值。
         if ("recents" in present && !incoming.has("historyClearedAt")) merged.remove("historyClearedAt")
         replaceRoot(merged)
+        ("recents" in present && recordedRecents.any { it.source != LocalSong.SOURCE }) ||
+            ("recentContainers" in present && recordedContainers.any { it.source != LocalSong.SOURCE })
     }
 
     private fun replaceRoot(root: JSONObject, sync: Boolean = true) {
@@ -205,18 +211,20 @@ object UserLibrary {
     }
 
     private fun readRoot(): JSONObject {
-        hasReadablePrimary = false
-        val primary = runCatching { if (file.isFile) JSONObject(file.readText()) else null }.getOrNull()
-        if (primary != null) {
-            hasReadablePrimary = true
-            return primary
-        }
+        val primary = readLibraryFile(file)
+        hasReadablePrimary = primary?.hasReadableLibraryCollections() == true
+        if (hasReadablePrimary) return requireNotNull(primary)
         if (file.isFile) {
             val _ = runCatching { file.copyTo(File(file.parentFile, "${file.name}.corrupt-${System.currentTimeMillis()}")) }
         }
-        // 主文件丢失也可能留下完整备份；读取恢复不要求当前磁盘可写。
-        return runCatching { JSONObject(File(file.parentFile, "${file.name}.bak").readText()) }.getOrDefault(JSONObject())
+        val backup = readLibraryFile(File(file.parentFile, "${file.name}.bak"))
+        // 优先恢复完整快照。没有健康备份时仍用现有解析器保留可读取的条目。
+        return backup?.takeIf { it.hasReadableLibraryCollections() } ?: primary ?: backup ?: JSONObject()
     }
+
+    private fun readLibraryFile(snapshot: File): JSONObject? = runCatching {
+        if (snapshot.isFile) JSONObject(snapshot.readText()) else null
+    }.getOrNull()
 
     private fun persistRoot(root: JSONObject) {
         // 只有校验成功的主文件才能滚动到备份。回退读取后的首次保存保留健康 .bak。
@@ -242,6 +250,7 @@ object UserLibrary {
                     artist = node.optString("artist"),
                     source = node.optString("source"),
                     img = node.optString("img").takeIf { it.isNotBlank() && it != "null" },
+                    albumId = node.optString("albumId").takeIf { it.isNotBlank() && it != "null" },
                 )
             }
         }.orEmpty().distinctBy(FavoriteAlbum::key)
@@ -270,6 +279,7 @@ object UserLibrary {
                     queueId = node.optString("queueId"),
                     updatedAt = node.optLong("updatedAt"),
                     artist = node.optString("artist"),
+                    albumId = node.optString("albumId").takeIf { it.isNotBlank() && it != "null" },
                 )
             }
         }.orEmpty().distinctBy { it.key }
@@ -298,7 +308,7 @@ object UserLibrary {
         include("favoriteAlbums") {
             JSONArray(snapshot.favoriteAlbums.map { album ->
                 JSONObject().put("name", album.name).put("artist", album.artist)
-                    .put("source", album.source).put("img", album.img.orEmpty())
+                    .put("source", album.source).put("img", album.img.orEmpty()).put("albumId", album.albumId)
             })
         }
         include("favoriteArtists") {
@@ -310,7 +320,7 @@ object UserLibrary {
             JSONArray(snapshot.recentContainers.map { container ->
                 JSONObject().put("kind", container.kind).put("id", container.id).put("name", container.name)
                     .put("img", container.img.orEmpty()).put("source", container.source).put("queueId", container.queueId)
-                    .put("updatedAt", container.updatedAt).put("artist", container.artist)
+                    .put("updatedAt", container.updatedAt).put("artist", container.artist).put("albumId", container.albumId)
             })
         }
         include("playlists") { JSONArray(snapshot.playlists.map(UserPlaylist::toJson)) }
@@ -451,6 +461,7 @@ object UserLibrary {
             queueId = container.queueId,
             updatedAt = playbackTimestamp(),
             artist = container.artist,
+            albumId = container.albumId,
         )
         recentContainers = (listOf(entry) + recentContainers.filterNot { it.key == entry.key })
             .retainHistory(MAX_RECENT_CONTAINERS, RecentContainer::source)

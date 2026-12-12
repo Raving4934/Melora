@@ -1,5 +1,9 @@
 package com.leyu.melora.playback
 
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
+import okio.Buffer
+import okio.ByteString.Companion.decodeBase64
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -8,6 +12,11 @@ internal typealias RecordClock = Map<String, Long>
 internal data class RecordKey(val field: String, val id: String)
 internal data class RecordStamp(val device: String, val sequence: Long)
 internal class IncompleteRecordReplica : IllegalArgumentException("设备记录上传未完成")
+
+private const val PACKED_ANCESTOR_SONGS = "meloraRecordAncestorSongs"
+private const val RECORD_VERSION = 2L
+private const val COMPACT_ANCESTOR_VERSION = 3L
+private const val COMPRESSED_RECORD_VERSION = 4L
 
 internal data class RecordEdit(
     val clock: RecordClock,
@@ -22,18 +31,41 @@ internal data class RecordReplica(
     val device: String, val sequence: Long = 0, val clearedAt: Long = 0,
     val edits: Map<RecordKey, RecordEdit> = emptyMap(),
     val historyFloor: Map<String, Long> = emptyMap(),
+    val legacyPackedAncestors: Boolean = false,
 ) {
-    fun encode(): String = boundedBackupJson(JSONObject().put("version", 2).put("device", device)
-        .put("sequence", sequence).put("clearedAt", clearedAt).put("historyFloor", JSONObject(historyFloor))
-        .put("edits", JSONArray().apply {
-            for ((key, edit) in edits) put(JSONArray().put(key.field).put(key.id).put(JSONObject(edit.clock))
-                .put(JSONObject(edit.ancestor)).put(edit.before ?: JSONObject.NULL).put(edit.value ?: JSONObject.NULL)
+    fun encode(): String {
+        for (version in RECORD_VERSION..COMPACT_ANCESTOR_VERSION) {
+            try {
+                return encode(version)
+            } catch (_: BackupJsonLimit) {
+                // 容量足够时沿用旧客户端可读的格式。
+            }
+        }
+        return encode(COMPRESSED_RECORD_VERSION)
+    }
+
+    private fun encode(version: Long): String {
+        val rows = JSONArray()
+        for ((key, edit) in edits) {
+            val before = edit.before?.let {
+                if (version != RECORD_VERSION && key.field == "playlists") {
+                    compactPlaylistAncestor(it, edit.value, quoteSongs = version == COMPACT_ANCESTOR_VERSION)
+                } else it
+            }
+            rows.put(JSONArray().put(key.field).put(key.id).put(JSONObject(edit.clock))
+                .put(JSONObject(edit.ancestor)).put(before ?: JSONObject.NULL).put(edit.value ?: JSONObject.NULL)
                 .put(edit.decision).put(edit.rewind?.let { JSONArray().put(it.device).put(it.sequence) } ?: JSONObject.NULL)
                 .put(edit.deletedPlaybackTime))
-        }))
+        }
+        val payload = if (version == COMPRESSED_RECORD_VERSION) compressEdits(rows) else rows
+        return boundedBackupJson(JSONObject().put("version", version).put("device", device)
+            .put("sequence", sequence).put("clearedAt", clearedAt).put("historyFloor", JSONObject(historyFloor))
+            .put("edits", payload))
+    }
 
     companion object {
         val actor = Regex("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+        // 各内容版本沿用同一同步文件名。旧客户端看到新版内容会停在版本检查处，不能忽略分支并继续写入。
         val filename = Regex("""melora-records-v2-(${actor.pattern})-([1-9][0-9]{0,18})-([0-9a-f]{64})\.json""")
         fun decode(name: String, text: String): RecordReplica {
             val (device, sequence, digest) = requireNotNull(filename.matchEntire(name)).destructured
@@ -42,7 +74,9 @@ internal data class RecordReplica(
                 throw IllegalArgumentException("同步文件内容与文件名校验值不一致，请重试")
             }
             val json = backupObject(text)
-            require(json.getInt("version") == 2 && json.getString("device") == device &&
+            val version = json.strictLong("version")
+            require(version in RECORD_VERSION..COMPRESSED_RECORD_VERSION) { "设备记录版本不受支持，请升级乐屿后再同步" }
+            require(json.getString("device") == device &&
                 json.strictLong("sequence") == sequence.toLong()) { "设备记录版本不匹配" }
             val cleared = json.strictLong("clearedAt")
             require(cleared in 0..MAX_LIBRARY_TIMESTAMP)
@@ -51,10 +85,13 @@ internal data class RecordReplica(
                 require(field in historyFields)
                 floors.strictLong(field).also { require(it in 1..MAX_LIBRARY_TIMESTAMP) }
             }
-            val rows = json.getJSONArray("edits")
+            val rows = if (version == COMPRESSED_RECORD_VERSION) decompressEdits(json.getString("edits"))
+                else json.getJSONArray("edits")
             val edits = linkedMapOf<RecordKey, RecordEdit>()
             val original = mutableMapOf<RecordKey, JSONObject>()
             val latest = mutableMapOf<RecordKey, JSONObject>()
+            val legacyBudget = BackupJsonStructureBudget()
+            var legacyPacked = false
             repeat(rows.length()) { i ->
                 val row = rows.getJSONArray(i)
                 require(row.length() == 9 && row.get(6) is Boolean)
@@ -67,8 +104,21 @@ internal data class RecordReplica(
                 fun value(index: Int) = if (row.isNull(index)) null else row.getJSONObject(index).also {
                     require(RecordSyncMerge.rowKey(key.field, it) == key.id) { "同步记录编号不匹配" }
                 }
-                val before = value(4)
                 val after = value(5)
+                val before = value(4)?.let { prior ->
+                    when {
+                        key.field != "playlists" -> prior
+                        version == RECORD_VERSION -> readLegacyPlaylistAncestor(prior, legacyBudget).also {
+                            if (it !== prior) legacyPacked = true
+                        }
+                        else -> {
+                            val references = if (version == COMPACT_ANCESTOR_VERSION) {
+                                backupArray(prior.get("songs") as? String ?: error("歌单祖先格式无效"))
+                            } else prior.getJSONArray("songs")
+                            expandPlaylistAncestor(prior, after, references)
+                        }
+                    }
+                }
                 before?.let { original[key] = it }
                 after?.let { latest[key] = it }
                 val rewind = if (row.isNull(7)) null else row.getJSONArray(7).let { stamp ->
@@ -87,9 +137,76 @@ internal data class RecordReplica(
             // 验证所有候选（含未选中的祖先），使无效的数据永远无法投票或删除本机记录。
             RecordSyncMerge.validateRemote(recordDocument(original))
             RecordSyncMerge.validateRemote(recordDocument(latest))
-            return RecordReplica(device, sequence.toLong(), cleared, edits, historyFloor)
+            return RecordReplica(device, sequence.toLong(), cleared, edits, historyFloor, legacyPacked)
         }
     }
+}
+
+/** 保留简单 JSON 外层供旧客户端识别版本。内部编辑列表与本机合并视图使用同一结构限额。 */
+private fun compressEdits(rows: JSONArray): String {
+    val bytes = boundedBackupJsonBytes(rows, MAX_BACKUP_BYTES, BackupJsonStructureBudget(MATERIALIZED_LIBRARY_STRUCTURE_TOKENS))
+    val buffer = Buffer()
+    GZIPOutputStream(buffer.outputStream()).use { bytes.write(it) }
+    return buffer.readByteString().base64()
+}
+
+private fun decompressEdits(payload: String): JSONArray {
+    val bytes = requireNotNull(payload.decodeBase64()) { "设备记录压缩内容无效" }
+    val text = GZIPInputStream(Buffer().write(bytes).inputStream()).use { it.readBackupText() }
+    return backupArray(text, BackupJsonStructureBudget(MATERIALIZED_LIBRARY_STRUCTURE_TOKENS))
+}
+
+/** 相同歌曲引用本次完整列表的下标。只写下被删除或变化的旧数据，保留原始曲序。 */
+private fun compactPlaylistAncestor(row: JSONObject, after: JSONObject?, quoteSongs: Boolean): JSONObject {
+    val current = after?.getJSONArray("songs") ?: JSONArray()
+    val byId = (0 until current.length()).associateBy { index ->
+        RecordSyncMerge.rowKey("songs", current.getJSONObject(index))
+    }
+    val original = row.getJSONArray("songs")
+    val compact = JSONArray()
+    repeat(original.length()) { index ->
+        val song = original.getJSONObject(index)
+        val reference = byId[RecordSyncMerge.rowKey("songs", song)]
+            ?.takeIf { RecordSyncMerge.contentEquals(song, current.getJSONObject(it)) }
+        compact.put(reference ?: song)
+    }
+    return row.copyWithPlaylistSongs(if (quoteSongs) boundedBackupJson(compact) else compact)
+}
+
+private fun expandPlaylistAncestor(row: JSONObject, after: JSONObject?, values: JSONArray): JSONObject {
+    val current = after?.getJSONArray("songs")
+    val original = JSONArray()
+    repeat(values.length()) { index ->
+        val entry = values.get(index)
+        val song = when (entry) {
+            is JSONObject -> entry
+            is Int -> requireNotNull(current?.optJSONObject(entry)) { "歌单祖先曲目编号无效" }
+            else -> error("歌单祖先格式无效")
+        }
+        original.put(song)
+    }
+    return row.copyWithPlaylistSongs(original)
+}
+
+private fun readLegacyPlaylistAncestor(row: JSONObject, budget: BackupJsonStructureBudget): JSONObject {
+    val references = row.getJSONArray("songs")
+    val details = references.optJSONObject(0)?.opt(PACKED_ANCESTOR_SONGS) ?: return row
+    require(details is String) { "歌单祖先格式无效" }
+    val songs = backupArray(details, budget)
+    require(songs.length() == references.length()) { "歌单祖先曲目不一致" }
+    repeat(references.length()) { index ->
+        val reference = references.getJSONObject(index)
+        val song = songs.getJSONObject(index)
+        require(reference.length() == (if (index == 0) 3 else 2) &&
+            song.get("source") == reference.get("source") && song.get("songmid") == reference.get("songmid")) {
+            "歌单祖先曲目不一致"
+        }
+    }
+    return row.copyWithPlaylistSongs(songs)
+}
+
+private fun JSONObject.copyWithPlaylistSongs(songs: Any) = JSONObject().apply {
+    for (key in this@copyWithPlaylistSongs.keys()) put(key, if (key == "songs") songs else this@copyWithPlaylistSongs.get(key))
 }
 
 private fun Any.strictLong(): Long {
@@ -193,7 +310,10 @@ internal class RecordHeads(replicas: Collection<RecordReplica>) {
     }
 
     /** 对比上次真正呈现给用户的状态，只记录本机有变化的行。 */
-    fun edit(own: RecordReplica, baseline: JSONObject, current: JSONObject): RecordReplica {
+    fun edit(
+        own: RecordReplica, baseline: JSONObject, current: JSONObject,
+        alreadySeen: Map<RecordKey, RecordClock> = emptyMap(),
+    ): RecordReplica {
         val old = recordRows(baseline)
         val fresh = recordRows(current)
         val rows = LinkedHashMap(own.edits)
@@ -222,7 +342,14 @@ internal class RecordHeads(replicas: Collection<RecordReplica>) {
             val unresolved = heads.size > 1 && review(key, heads, emptyMap()).conflicts.isNotEmpty()
             // 本机没有活动候选时，沿用其中一个现存分支的祖先；只推进这个分支，其余继续等待选择。
             val branch = if (unresolved) heads.firstOrNull { it.clock == previous?.clock } ?: heads.first() else previous
-            val context = if (unresolved) requireNotNull(branch).clock else heads.joined()
+            val context = if (unresolved) requireNotNull(branch).clock else {
+                val joined = heads.joined()
+                val seen = alreadySeen[key]
+                if (seen == null) joined else buildMap {
+                    putAll(joined)
+                    for ((actor, version) in seen) put(actor, maxOf(version, get(actor) ?: 0))
+                }
+            }
             val sameBranch = branch != null && branch.clock == context
             val ancestor = if (sameBranch) branch.ancestor else context
             val before = if (sameBranch) branch.before else oldValue

@@ -153,6 +153,7 @@ import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.UserLibrary
+import com.leyu.melora.playback.isCurrentDownload
 import com.leyu.melora.playback.sdk.BoardItem
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
@@ -250,7 +251,7 @@ fun MyLibraryScreen(
     var detail by remember { mutableStateOf<LibraryDetail?>(null) }
     var moreSong by remember { mutableStateOf<OnlineSong?>(null) }
     val playRecentChapter: (OnlineSong) -> Unit = { song ->
-        val alreadyPlayingChapter = PlaybackController.state.value.current?.uid == song.uid
+        val alreadyPlayingChapter = PlaybackController.state.value.current?.audioUid == song.audioUid
         PlaybackController.playTrack(context, UiTrack.fromOnline(song))
         if (alreadyPlayingChapter) onOpenPlayer()
     }
@@ -267,6 +268,19 @@ fun MyLibraryScreen(
     var playlistToUpdate by remember { mutableStateOf<UserLibrary.UserPlaylist?>(null) }
     var playlistToDelete by remember { mutableStateOf<UserLibrary.UserPlaylist?>(null) }
 
+    fun openAlbum(name: String, artist: String, source: String, img: String?, albumId: String?) {
+        detail = LibraryDetail.Collection(SongsCollection(
+            title = name,
+            subtitle = "专辑 · 收录歌曲",
+            keyword = name,
+            source = source.ifBlank { "kw" },
+            albumName = name,
+            artistName = artist.takeIf { it.isNotBlank() },
+            artwork = img,
+            albumId = albumId,
+        ))
+    }
+
     val openContainer: (UserLibrary.RecentContainer) -> Unit = { container ->
         when (container.kind) {
             "board" -> {
@@ -278,15 +292,7 @@ fun MyLibraryScreen(
                 ), container.source)
             }
             "daily", "guess", "new" -> detail = LibraryDetail.Container(container)
-            "album" -> detail = LibraryDetail.Collection(SongsCollection(
-                title = container.name,
-                subtitle = "专辑 · 收录歌曲",
-                keyword = container.name,
-                source = container.source.ifBlank { "kw" },
-                albumName = container.name,
-                artistName = container.artist.takeIf { it.isNotBlank() },
-                artwork = container.img,
-            ))
+            "album" -> openAlbum(container.name, container.artist, container.source, container.img, container.albumId)
             "artist" -> detail = LibraryDetail.Collection(SongsCollection(
                 title = container.name,
                 subtitle = "歌手 · 全部歌曲",
@@ -417,17 +423,7 @@ fun MyLibraryScreen(
                     onTabChange = { favoritesTab = it },
                     onBack = { page = null },
                     onOpenPlaylist = { detail = LibraryDetail.Playlist(it) },
-                    onOpenAlbum = { album ->
-                        detail = LibraryDetail.Collection(SongsCollection(
-                            title = album.name,
-                            subtitle = "专辑 · 收录歌曲",
-                            keyword = album.name,
-                            source = album.source.ifBlank { "kw" },
-                            albumName = album.name,
-                            artistName = album.artist.takeIf { it.isNotBlank() },
-                            artwork = album.img,
-                        ))
-                    },
+                    onOpenAlbum = { openAlbum(it.name, it.artist, it.source, it.img, it.albumId) },
                     onOpenArtist = { artist ->
                         detail = LibraryDetail.Collection(SongsCollection(
                             title = artist.name, subtitle = "歌手 · 全部歌曲", keyword = artist.name,
@@ -1215,7 +1211,7 @@ internal fun FavoritesPage(
                             Modifier.fillMaxSize().padding(top = LocalChromeTopInset.current),
                         )
                     } else {
-                        val sourceUids = remember(singleSongs) { singleSongs.map(OnlineSong::uid) }
+                        val sourceUids = remember(singleSongs) { singleSongs.map(OnlineSong::audioUid) }
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
@@ -1558,7 +1554,7 @@ private fun BookProgramRow(
         img = cover ?: song.img,
         fallback = Icons.Outlined.Headphones,
         onClick = onClick,
-        titlePrefix = { SongPlaybackPrefix(isCurrentListSong(song.uid)) },
+        titlePrefix = { SongPlaybackPrefix(isCurrentListSong(song)) },
         trailing = {
             IconButton(onClick = onMore, modifier = Modifier.size(34.dp)) {
                 Icon(Icons.Outlined.MoreVert, contentDescription = "更多", tint = TextMuted, modifier = Modifier.size(18.dp))
@@ -1635,7 +1631,7 @@ private fun DownloadsPage(onBack: () -> Unit) {
                     SwipeToRevealDeleteCard(
                         onDelete = {
                             scope.launch(Dispatchers.IO) {
-                                Downloader.deletePermanently(context, record)
+                                Downloader.delete(context, record)
                                     .onSuccess { PlaybackController.postMessage(context, it) }
                                     .onFailure { PlaybackController.postMessage(context, it.message ?: "删除失败") }
                             }
@@ -1659,11 +1655,7 @@ private fun DownloadsPage(onBack: () -> Unit) {
             record = record,
             onDismiss = { actionRecordId = null },
             onPlay = {
-                if (PlaybackController.state.value.current?.uid == record.id) {
-                    PlaybackController.toggle()
-                } else record.song?.let { song ->
-                    PlaybackController.playTrack(context, UiTrack.fromOnline(song))
-                }
+                PlaybackController.playDownloaded(context, record)
                 actionRecordId = null
             },
             onPause = {
@@ -1678,9 +1670,9 @@ private fun DownloadsPage(onBack: () -> Unit) {
                 retry(record)
                 actionRecordId = null
             },
-            onDeleteFile = {
+            onDelete = {
                 scope.launch(Dispatchers.IO) {
-                    Downloader.deletePermanently(context, record)
+                    Downloader.delete(context, record)
                         .onSuccess { PlaybackController.postMessage(context, it) }
                         .onFailure { PlaybackController.postMessage(context, it.message ?: "删除失败") }
                 }
@@ -2000,7 +1992,7 @@ private fun DownloadRecordSheet(
     onPause: () -> Unit,
     onResume: () -> Unit,
     onRetry: () -> Unit,
-    onDeleteFile: () -> Unit,
+    onDelete: () -> Unit,
     onRemoveRecord: () -> Unit,
     onAddToPlaylist: () -> Unit,
 ) {
@@ -2011,12 +2003,12 @@ private fun DownloadRecordSheet(
     val song = record.song
     val isFavorite = song != null && song.uid in favoriteUids
     fun recordPlayback(state: PlayerUiState): Pair<Boolean, Boolean> {
-        val current = state.current?.uid == record.id
+        val current = state.isCurrentDownload(record)
         return current to (current && state.playing)
     }
     val playback = PlaybackController.state
-    val initial = remember(record.id) { recordPlayback(playback.value) }
-    val updates = remember(record.id) { playback.map(::recordPlayback).distinctUntilChanged() }
+    val initial = remember(record.savedUri) { recordPlayback(playback.value) }
+    val updates = remember(record.savedUri) { playback.map(::recordPlayback).distinctUntilChanged() }
     val (isCurrent, isPlaying) = updates.collectAsStateWithLifecycle(initial).value
     val selectedDownloadQuality by MeloraSettings.downloadQuality.collectAsStateWithLifecycle()
 
@@ -2102,7 +2094,7 @@ private fun DownloadRecordSheet(
                             subtitle = "停止传输并清理未完成任务",
                             destructive = true,
                         ) {
-                            closeSheet(onDeleteFile)
+                            closeSheet(onDelete)
                         }
                     }
                     DownloadCenter.Status.Paused -> {
@@ -2121,7 +2113,7 @@ private fun DownloadRecordSheet(
                             subtitle = "清理暂停的下载任务",
                             destructive = true,
                         ) {
-                            closeSheet(onDeleteFile)
+                            closeSheet(onDelete)
                         }
                     }
                     DownloadCenter.Status.Done -> {
@@ -2130,7 +2122,7 @@ private fun DownloadRecordSheet(
                                 icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                 tint = BrandBlue,
                                 label = if (isPlaying) "暂停播放" else if (isCurrent) "继续播放" else "立即播放",
-                                subtitle = if (isPlaying) "暂停当前歌曲" else if (isCurrent) "从当前位置继续播放" else "开始播放该歌曲",
+                                subtitle = if (isPlaying) "暂停当前歌曲" else if (isCurrent) "从当前位置继续播放" else "播放这份下载文件",
                             ) { closeSheet(onPlay) }
                         }
                         if (song != null && !com.leyu.melora.playback.downloadQualityMatches(record.audioSpec, selectedDownloadQuality)) {
@@ -2148,7 +2140,7 @@ private fun DownloadRecordSheet(
                                 label = "删除本地文件",
                                 subtitle = "删除真实音频文件并同步清理下载记录",
                                 destructive = true,
-                            ) { closeSheet(onDeleteFile) }
+                            ) { closeSheet(onDelete) }
                         }
                         SheetAction(
                             icon = Icons.Outlined.RemoveCircleOutline,
@@ -2173,7 +2165,7 @@ private fun DownloadRecordSheet(
                                 label = "删除本地文件",
                                 subtitle = "删除仍保留的真实音频文件并清理记录",
                                 destructive = true,
-                            ) { closeSheet(onDeleteFile) }
+                            ) { closeSheet(onDelete) }
                         }
                         SheetAction(
                             icon = Icons.Outlined.RemoveCircleOutline,
@@ -2716,7 +2708,7 @@ private fun UserPlaylistDetail(
     val playlists by UserLibrary.playlists.collectAsStateWithLifecycle()
     val current = playlists.firstOrNull { it.id == playlist.id } ?: playlist
     val songs = current.songs
-    val sourceUids = remember(songs) { songs.map(OnlineSong::uid) }
+    val sourceUids = remember(songs) { songs.map(OnlineSong::audioUid) }
     val listState = key(current.id) { rememberLazyListState() }
     val scrollToTop = rememberFastScrollToTop(listState)
     var moreSong by remember { mutableStateOf<OnlineSong?>(null) }

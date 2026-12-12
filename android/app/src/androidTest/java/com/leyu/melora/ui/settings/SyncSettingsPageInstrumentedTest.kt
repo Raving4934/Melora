@@ -317,10 +317,31 @@ class SyncSettingsPageInstrumentedTest {
         save.assertIsNotEnabled()
         searchHistory.performScrollTo().assertIsOn().performClick().assertIsOff()
         save.assertIsEnabled().performClick()
-        compose.waitUntil(5_000) { BackupSchedule.settings.value.backupIgnored.isEmpty() }
+        compose.waitUntil(5_000) { BackupSchedule.settings.value.backupIgnored == emptySet<BackupSection>() }
         assertEquals(setOf(BackupSection.RECENT_PLAYS), BackupSchedule.settings.value.restoreIgnored)
         entry("备份时跳过").assertIsDisplayed()
         entry("恢复时跳过", ignoredCount = 1).assertIsDisplayed()
+    }
+
+    @Test
+    fun brokenRestoreSelectionDoesNotHideBackupRulesAndCanBeSavedEmpty() = withSettingsFixture { fixture ->
+        val prefs = fixture.getSharedPreferences("melora-backup-schedule", Context.MODE_PRIVATE)
+        prefs.edit().putString("restoreIgnored", "invalid")
+            .putStringSet("backupIgnored", setOf("SEARCH_HISTORY")).commit()
+        val dispose = openPage(fixture)
+        try {
+            compose.onNode(hasScrollAction()).performScrollToNode(hasText("备份时跳过"))
+            compose.onNode(hasText("备份时跳过") and hasClickAction()).assert(hasText("已跳过 1 类"))
+            compose.onNode(hasScrollAction()).performScrollToNode(hasText("恢复时跳过"))
+            compose.onNode(hasText("恢复时跳过") and hasClickAction()).assert(hasText("请重新设置")).performClick()
+            compose.onNode(hasText("保存") and hasClickAction() and hasAnyAncestor(isDialog()))
+                .performScrollTo().assertIsEnabled().performClick()
+            compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
+            assertEquals(emptySet<String>(), prefs.all["restoreIgnored"])
+            assertEquals(setOf("SEARCH_HISTORY"), prefs.all["backupIgnored"])
+        } finally {
+            dispose()
+        }
     }
 
     @Test

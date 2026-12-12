@@ -17,6 +17,20 @@ class TrackRegistryTest {
     fun tearDown() = TrackRegistry.clear()
 
     @Test
+    fun mixedQueueRetainsBothKindsOfMediaWithTheSamePlatformId() {
+        val music = UiTrack.fromOnline(onlineSong("kw", "42", "歌曲", null))
+        val chapter = UiTrack.fromOnline(OnlineSong(JSONObject(music.raw.toString())
+            .put("isBookChapter", true).put("name", "章节")))
+        TrackRegistry.registerAll(listOf(music, chapter))
+        TrackRegistry.notifyResolved(chapter.audioUid, "128k", "lx:chapter")
+        assertSame(music, TrackRegistry.get(music.audioUid))
+        assertSame(chapter, TrackRegistry.get(chapter.audioUid))
+        assertNull(TrackRegistry.resolved(music.audioUid))
+        assertEquals("lx:chapter", TrackRegistry.resolved(chapter.audioUid)?.resourceId)
+        assertEquals(1, singleTrackQueueTarget(2, 0, chapter.audioUid) { listOf(music, chapter)[it].audioUid }.index)
+    }
+
+    @Test
     fun resolvedNotificationKeepsOriginalSongIdentityForConsumers() {
         val original = onlineSong("wy", "original", "Original", "https://cover/original.jpg")
         TrackRegistry.register(UiTrack.fromOnline(original))

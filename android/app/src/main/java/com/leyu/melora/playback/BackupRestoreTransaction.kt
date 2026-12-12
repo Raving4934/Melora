@@ -1,11 +1,12 @@
 package com.leyu.melora.playback
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
 import com.leyu.melora.playback.lx.LxScriptStore
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.write
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,17 +15,64 @@ import kotlinx.coroutines.flow.asStateFlow
 /** 设置、用户库与源文件的短暂持久化临界区；常规更新和恢复共用，不跨挂起点持锁。 */
 internal object BackupStateLock {
     val monitor = Any()
+    private val playbackAccess = ReentrantReadWriteLock()
+    private val deferredPlayback = linkedMapOf<Pair<SharedPreferences, String>, () -> Unit>()
 
-    /** 未完成的回滚必须先解决，再读取候选状态和接受下一次保存。 */
+    /** 未完成的回滚只由应用的恢复入口重试。 */
     inline fun <T> write(block: () -> T): T = synchronized(monitor) {
         BackupRestoreTransaction.ensureWritable()
         block()
     }
+
+    inline fun <T> playback(block: () -> T): T? =
+        withPlaybackAccess {
+            synchronized(monitor) {
+                val pending = synchronized(deferredPlayback) {
+                    if (deferredPlayback.isEmpty()) emptyList()
+                    else deferredPlayback.values.toList().also { deferredPlayback.clear() }
+                }
+                pending.forEach { runPlaybackMaintenance("补写播放断点", it) }
+                block()
+            }
+        }
+
+    private inline fun <T> withPlaybackAccess(block: () -> T): T? {
+        val read = playbackAccess.readLock()
+        if (!read.tryLock()) return null
+        try {
+            if (playbackAccess.isWriteLocked || BackupRestoreTransaction.failure.value != null) return null
+            return block()
+        } finally {
+            read.unlock()
+        }
+    }
+
+    /** 跨文件提交期间，播放回调可以跳过定时采样并延期关键事件。 */
+    inline fun <T> withPlaybackDeferred(block: () -> T): T {
+        val outermost = !playbackAccess.isWriteLockedByCurrentThread
+        try {
+            return playbackAccess.write { synchronized(monitor, block) }
+        } finally {
+            if (outermost) flushDeferredPlayback()
+        }
+    }
+
+    fun deferPlayback(prefs: SharedPreferences, uid: String, write: () -> Unit) {
+        synchronized(deferredPlayback) {
+            val key = prefs to uid
+            deferredPlayback.remove(key)
+            deferredPlayback[key] = write
+        }
+        flushDeferredPlayback()
+    }
+
+    // 与写锁释放方同时尝试，覆盖回调入队前提交刚好结束的情况。
+    private fun flushDeferredPlayback() {
+        if (synchronized(deferredPlayback) { deferredPlayback.isNotEmpty() }) playback { Unit }
+    }
 }
 
 /** 可恢复提交：先落盘原始快照，异常回滚；进程中断由启动屏障先回滚，再初始化播放器。 */
-// 仅保存 applicationContext，绝不持有 Activity；未完成恢复期间必须强引用，恢复/保留成功即清空。
-@SuppressLint("StaticFieldLeak")
 internal object BackupRestoreTransaction {
     enum class Store(val preferences: String? = null) {
         SETTINGS(MeloraSettings.PREFS),
@@ -33,20 +81,20 @@ internal object BackupRestoreTransaction {
         SOURCES(LxScriptStore.PREFS),
     }
 
-    private var pendingRecovery: Context? = null
     private val _failure = MutableStateFlow<Exception?>(null)
     val failure = _failure.asStateFlow()
 
     internal fun ensureWritable() {
         check(Thread.holdsLock(BackupStateLock.monitor))
-        pendingRecovery?.let(::recover)
+        check(_failure.value == null) { "请先完成上一次备份恢复" }
     }
 
     private fun directory(context: Context) = File(context.filesDir, "backup-restore")
+    fun hasJournal(context: Context): Boolean = directory(context).exists()
     private val libraryFiles = listOf("user-library.json", "user-library.json.bak", "user-library.json.tmp")
     private val allStores = Store.entries.toSet()
 
-    fun recover(context: Context) = synchronized(BackupStateLock.monitor) {
+    fun recover(context: Context) = BackupStateLock.withPlaybackDeferred {
         try {
             val journal = directory(context)
             if (journal.exists()) {
@@ -61,11 +109,9 @@ internal object BackupRestoreTransaction {
                 ?.forEach {
                     val _ = runCatching { it.deleteRecursively() }
                 }
-            pendingRecovery = null
             _failure.value = null
         } catch (error: Exception) {
             // 在释放共用写锁之前关闸，运行中导入失败与冷启动恢复使用同一状态。
-            pendingRecovery = context.applicationContext
             _failure.value = error
             throw error
         }
@@ -76,7 +122,7 @@ internal object BackupRestoreTransaction {
         context: Context,
         stores: Set<Store> = allStores,
         checkCancelled: () -> Unit = {},
-    ) {
+    ) = BackupStateLock.withPlaybackDeferred {
         recover(context)
         require(stores.isNotEmpty())
         val journal = directory(context)
@@ -104,9 +150,12 @@ internal object BackupRestoreTransaction {
         context: Context,
         checkCancelled: () -> Unit,
         stores: Set<Store> = allStores,
+        onCommitted: () -> Unit = {},
         write: () -> T,
-    ): T = synchronized(BackupStateLock.monitor) {
-        try {
+    ): T = BackupStateLock.withPlaybackDeferred {
+        ensureWritable()
+        checkCancelled()
+        val result = try {
             prepare(context, stores, checkCancelled)
             checkCancelled()
             val result = write()
@@ -125,10 +174,12 @@ internal object BackupRestoreTransaction {
             }
             throw failure
         }
+        onCommitted()
+        result
     }
 
     /** 先确认当前偏好落盘，再原子改名保留现场；失败仍由原日志保护。 */
-    fun retain(context: Context): File = synchronized(BackupStateLock.monitor) {
+    fun retain(context: Context): File = BackupStateLock.withPlaybackDeferred {
         try {
             val journal = directory(context)
             check(journal.isDirectory) { "无法保留恢复快照，请释放存储空间后重试" }
@@ -142,11 +193,9 @@ internal object BackupRestoreTransaction {
             val retained = File(context.filesDir, "backup-restore-retained-${UUID.randomUUID()}")
             check(journal.renameTo(retained)) { "无法保留恢复快照，请释放存储空间后重试" }
             BookListeningProgress.onBackupCommitted()
-            pendingRecovery = null
             _failure.value = null
             retained
         } catch (error: Exception) {
-            pendingRecovery = context.applicationContext
             _failure.value = error
             throw error
         }

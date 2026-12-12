@@ -22,7 +22,6 @@ import java.text.DateFormat
 import java.util.Date
 
 internal object WebDavSync {
-    private const val RECORDS_FOLDER = "records"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val changes = Channel<Unit>(Channel.CONFLATED)
     private val operations = Mutex()
@@ -90,7 +89,7 @@ internal object WebDavSync {
         operations.withLock {
             val key = if (value) {
                 val config = requireNotNull(WebDavConfigStore.load(context)) { "请先保存 WebDAV 配置" }
-                WebDavBackup.test(config, childFolder = RECORDS_FOLDER)
+                WebDavBackup.test(config, childFolder = WebDavDataFolder.Records.path)
                 config.scopeKey
             } else null
             WebDavConfigStore.setEnabledScope(context, key)
@@ -149,7 +148,7 @@ internal object WebDavSync {
     }
 
     private suspend fun synchronize(context: Context, config: WebDavConfig, choices: Map<String, Boolean>) {
-        val client = WebDavClient(config, childFolder = RECORDS_FOLDER)
+        val client = WebDavClient(config, childFolder = WebDavDataFolder.Records.path)
         client.ensureFolder()
         // 手动同步包含已提交但尚未落盘的页面操作。
         UserLibrary.enqueueWrite { }.await()
@@ -174,15 +173,16 @@ internal object WebDavSync {
         return Capture(raw.library, RecordSyncMerge.project(raw.library, raw.books), raw.libraryRevision, raw.booksRevision)
     }
 
-    private fun applyAgreement(context: Context, sent: JSONObject, agreed: JSONObject,
+    internal fun applyAgreement(context: Context, sent: JSONObject, agreed: JSONObject,
                                prepare: () -> Unit, commit: () -> Unit): Boolean {
         val current = capture(context)
         if (!RecordSyncMerge.contentEquals(current.portable, sent)) return false
         val library = RecordSyncMerge.applyLibrary(current.library, agreed)
         val libraryChanged = !RecordSyncMerge.contentEquals(current.library, library)
-        return BackupStateLock.write {
+        return BackupStateLock.withPlaybackDeferred {
+            BackupRestoreTransaction.ensureWritable()
             if (UserLibrary.revisions.value != current.libraryRevision ||
-                BookListeningProgress.updates.value != current.booksRevision) return@write false
+                BookListeningProgress.updates.value != current.booksRevision) return@withPlaybackDeferred false
             prepare()
             if (libraryChanged) UserLibrary.replaceFromSync(library)
             BookListeningProgress.applySync(context, sent.getJSONArray("books"), agreed.getJSONArray("books"))

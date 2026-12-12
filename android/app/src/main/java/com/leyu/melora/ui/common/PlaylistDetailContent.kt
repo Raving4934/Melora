@@ -200,7 +200,7 @@ fun PlaylistDetailContent(
                 if (isBook) bookCatalog.items else songSnapshot?.list.orEmpty()
             }
             val sourceUids = remember(songs, isBook) {
-                if (isBook) emptyList() else songs.map(OnlineSong::uid)
+                if (isBook) emptyList() else songs.map(OnlineSong::audioUid)
             }
             val displaySongs = if (isBook && bookDescending) songs.asReversed() else songs
             val bookTotal = bookSnapshot?.total?.takeIf { isBook && it > 0 }
@@ -231,12 +231,12 @@ fun PlaylistDetailContent(
             val currentTrack by remember {
                 PlaybackController.state.map { it.current }
                     .distinctUntilChanged { old, new ->
-                        old?.uid == new?.uid && old?.source == new?.source &&
+                        old?.audioUid == new?.audioUid && old?.source == new?.source &&
                             old?.raw?.optString("albumId") == new?.raw?.optString("albumId")
                     }
             }.collectAsStateWithLifecycle(initialValue = initialTrack)
             val currentBookSong = remember(
-                currentTrack?.uid,
+                currentTrack?.audioUid,
                 currentTrack?.source,
                 currentTrack?.raw?.optString("albumId"),
                 playlist.source,

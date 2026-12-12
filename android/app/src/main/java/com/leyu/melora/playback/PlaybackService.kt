@@ -48,6 +48,7 @@ import kotlinx.coroutines.launch
 @androidx.annotation.OptIn(UnstableApi::class, androidx.media3.common.util.ExperimentalApi::class)
 class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
+    private var sessionCreated = false
     private var playbackProgress: PlaybackProgress? = null
     private var audioOutputMonitor: AudioOutputMonitor? = null
     private var registeredQueue = emptySet<String>()
@@ -61,7 +62,13 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        if ((application as? com.leyu.melora.MeloraApplication)?.restoreFailure != null) return
+        initializeSession()
+    }
+
+    private fun initializeSession() {
+        if (sessionCreated) return
+        if ((application as? com.leyu.melora.MeloraApplication)?.playbackStartupBlocked == true) return
+        sessionCreated = true
         // 旧版通知默认只读 title；与新版系统媒体卡片的 displayTitle 优先规则保持一致。
         // SystemUI 会异步清理媒体通知；新会话不能复用旧通知键，否则迟到的清理可能 Stop 新播放器。
         // 同一服务实例始终使用同一个ID，元数据、播放状态和曲目更新仍原位刷新。
@@ -165,7 +172,7 @@ class PlaybackService : MediaSessionService() {
         TrackRegistry.onArtwork(artworkListener)
         serviceScope.launch {
             combine(
-                PlaybackController.state.map { it.queue to it.currentIndex }.distinctUntilChanged(),
+                PlaybackController.state.map { Triple(it.queue, it.currentIndex, it.current?.artwork) }.distinctUntilChanged(),
                 PlaybackController.lyric,
                 MeloraSettings.notificationLyrics,
                 combine(MeloraSettings.bluetoothLyrics, bluetoothOutput) { enabled, routed ->
@@ -247,10 +254,14 @@ class PlaybackService : MediaSessionService() {
         if ((application as? com.leyu.melora.MeloraApplication)?.finishBlockedServiceStart(this, startId) == true) {
             return START_NOT_STICKY
         }
+        initializeSession()
         return super.onStartCommand(intent, flags, startId)
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
+        initializeSession()
+        return mediaSession
+    }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         playbackProgress?.checkpoint()
@@ -312,6 +323,21 @@ internal class PlaybackSessionCallback(
     private val onFavorite: () -> ListenableFuture<SessionResult>,
     private val onExit: () -> Unit,
 ) : MediaSession.Callback {
+    override fun onPlayerInteractionFinished(
+        session: MediaSession,
+        controller: MediaSession.ControllerInfo,
+        playerCommands: Player.Commands,
+    ) {
+        // 系统通知本身也可能与应用同 UID。应用自己的命令已在控制入口撤销旧请求。
+        if ((controller.uid != android.os.Process.myUid() || session.isMediaNotificationController(controller)) &&
+            playerCommands.containsAny(
+                Player.COMMAND_PLAY_PAUSE, Player.COMMAND_STOP, Player.COMMAND_SEEK_TO_MEDIA_ITEM,
+                Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+            )
+        ) PlaybackController.cancelPendingPlayback()
+    }
+
     override fun onConnect(
         session: MediaSession,
         controller: MediaSession.ControllerInfo,
@@ -370,13 +396,31 @@ internal class PlaybackSessionCallback(
 
 /** 切歌和自动接集时，根据实际播放条目选择倍速。 */
 internal fun Player.followPlaybackSpeedSettings(scope: CoroutineScope) = scope.launch(Dispatchers.Main.immediate) {
+    class PendingSpeed(val speed: Float)
+    val pending = mutableMapOf<Boolean, PendingSpeed>()
     fun isBook() = OnlineSong.from(currentMediaItem?.mediaId?.let(TrackRegistry::get)?.raw)?.isBookChapter == true
-    fun savedSpeed(book: Boolean) =
+    fun preferredSpeed(book: Boolean) = pending[book]?.speed ?:
         if (book) MeloraSettings.bookPlaybackSpeed.value else MeloraSettings.musicPlaybackSpeed.value
 
     fun applySavedSpeed() {
-        val desired = pitchCorrectedPlaybackParameters(savedSpeed(isBook()))
+        val desired = pitchCorrectedPlaybackParameters(preferredSpeed(isBook()))
         if (playbackParameters != desired) playbackParameters = desired
+    }
+
+    fun rememberSpeed(book: Boolean, speed: Float) {
+        val change = PendingSpeed(speed)
+        pending[book] = change
+        // 与备份和用户库写入共用顺序。切轨仍可立即读到各类别待保存的最新倍速。
+        val saved = UserLibrary.enqueueWrite {
+            runPlaybackMaintenance("保存播放倍速") { MeloraSettings.updatePlaybackSpeed(book, speed) }
+        }
+        launch {
+            saved.await()
+            if (pending[book] === change) {
+                pending.remove(book)
+                applySavedSpeed()
+            }
+        }
     }
 
     val listener = object : Player.Listener {
@@ -386,7 +430,7 @@ internal fun Player.followPlaybackSpeedSettings(scope: CoroutineScope) = scope.l
             if (parameters != playbackParameters) return
             val book = isBook()
             val speed = normalizePlaybackSpeed(parameters.speed)
-            if (speed != savedSpeed(book)) MeloraSettings.updatePlaybackSpeed(book, speed)
+            if (speed != preferredSpeed(book)) rememberSpeed(book, speed)
             if (parameters.pitch != 1f || parameters.speed != speed) applySavedSpeed()
         }
     }
@@ -434,7 +478,7 @@ internal fun syncNotificationMetadata(
         val track = TrackRegistry.get(item.mediaId) ?: continue
         val current = index == currentIndex
         val lyricLine = if (current) {
-            notificationLyricLine(lyricsEnabled || bluetoothLyricsActive, item.mediaId, positionMs, lyric)
+            notificationLyricLine(lyricsEnabled || bluetoothLyricsActive, track.audioUid, positionMs, lyric)
         } else null
         val bluetoothTitle = lyricLine.takeIf { bluetoothLyricsActive }
         val title = bluetoothTitle ?: track.title
@@ -444,7 +488,8 @@ internal fun syncNotificationMetadata(
             else -> null
         }
         val artist = if (lyricsEnabled) lyricLine ?: track.artist else track.artist
-        val artwork = playableArtworkUri(track.artwork, coverEnabled)
+        val localUri = if (current) TrackRegistry.resolved(track.audioUid, item.localConfiguration?.uri)?.localUri else null
+        val artwork = playableArtworkUri(TrackRegistry.localArtwork(track.audioUid, localUri) ?: track.artwork, coverEnabled)
         val metadata = item.mediaMetadata
         if (metadata.title?.toString() == title &&
             metadata.displayTitle?.toString() == displayTitle &&

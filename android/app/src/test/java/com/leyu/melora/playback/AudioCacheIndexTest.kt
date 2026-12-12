@@ -5,6 +5,7 @@ import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.datasource.cache.DefaultContentMetadata
+import com.leyu.melora.playback.sdk.LxScriptPool
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.SourceResolver
 import java.lang.reflect.Proxy
@@ -12,6 +13,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -332,6 +334,55 @@ class AudioCacheIndexTest {
         for (online in listOf(true, false)) assertNull(index.find(chapter, "320k", online))
         val own = registerComplete(index, cache, chapter, resourceId = "chapter-url")
         assertSameResource(own, index.find(chapter, "320k", online = false))
+    }
+
+    @Test
+    fun musicNeverUsesChapterBytesEvenWhenTheLastAliasSharesItsUid() {
+        val cache = CacheFixture()
+        val index = AudioCacheIndex(cache.cache)
+        val music = song("kw", "75452057")
+        val chapter = song("kw", "75452057", isBookChapter = true)
+        registerComplete(index, cache, chapter, resourceId = "chapter")
+        for (online in listOf(true, false)) assertNull(index.find(music, "320k", online))
+        val studio = registerComplete(index, cache, music, resourceId = "studio")
+        val book = registerComplete(index, cache, chapter, resourceId = "chapter")
+        for (online in listOf(true, false)) {
+            assertSameResource(studio, index.find(music, "320k", online))
+            assertSameResource(book, index.find(chapter, "320k", online))
+        }
+    }
+
+    @Test
+    fun sameScriptUrlNeverReusesAnotherContentTypesPhysicalCacheKey() {
+        val music = song("kw", "same-number")
+        val chapter = song("kw", "same-number", isBookChapter = true)
+        val response = LxScriptPool.ScriptResult("320k", "fixture", "https://audio.example/current.mp3")
+        for ((first, second) in listOf(music to chapter, chapter to music)) {
+            SourceResolver.clearCache()
+            val cache = CacheFixture()
+            val index = AudioCacheIndex(cache.cache)
+            fun register(track: OnlineSong) = index.register(track.uid, "320k",
+                requireNotNull(SourceResolver.scriptResolution(track, response)))
+            val old = register(first)
+            cache.complete(old.key, 100L, 0L to 100L)
+            index.recordObservedQuality(resourceId(old), "320k")
+
+            val added = register(second)
+            assertEquals(resourceId(old), resourceId(added))
+            assertNotEquals(old.key, added.key)
+            assertNull(index.find(second, "320k", online = false))
+            assertSameResource(old, index.find(first, "320k", online = false))
+
+            cache.complete(added.key, 200L, 0L to 200L)
+            assertSameResource(added, register(second))
+            assertSameResource(added, index.find(second, "320k", online = false))
+            assertSameResource(old, register(first))
+            cache.evict(old.key)
+            assertSameResource(added, register(second))
+            index.recordObservedQuality(resourceId(added), "192k")
+            assertSameResource(added, register(second))
+            assertEquals(1, cache.physicalKeyCount())
+        }
     }
 
     @Test

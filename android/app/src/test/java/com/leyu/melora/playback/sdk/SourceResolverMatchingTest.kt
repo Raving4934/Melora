@@ -249,6 +249,7 @@ class SourceResolverMatchingTest {
 
         assertEquals(12, SourceResolver.localMetadataScore(local, exact))
         assertNull(SourceResolver.localMetadataScore(local, wrongDuration))
+        assertNull(SourceResolver.localMetadataScore(local.copyRaw(album = "另一张专辑"), exact))
     }
 
     @Test

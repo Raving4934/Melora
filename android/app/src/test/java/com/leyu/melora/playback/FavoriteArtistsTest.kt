@@ -100,6 +100,26 @@ class FavoriteArtistsTest {
     }
 
     @Test
+    fun albumDirectorySurvivesHistoryBackupAndSyncWithoutChangingLegacyKeys() = withIsolatedLibrary { file ->
+        val album = UserLibrary.FavoriteAlbum("范特西", "周杰伦", "tx", null, "000I5jJB3blWeN")
+        val played = UserLibrary.PlayContainer(
+            "album", "album_tx_范特西", album.name, null, album.source, "album.${album.key}", album.artist, album.albumId,
+        )
+        UserLibrary.toggleFavoriteAlbum(album)
+        UserLibrary.markContainerPlayed(played)
+        val snapshot = file.readText()
+        UserLibrary.replaceFromBackup("{}")
+        UserLibrary.replaceFromBackup(snapshot)
+        assertEquals(album, UserLibrary.favoriteAlbums.value.single())
+        assertEquals(album.albumId, UserLibrary.recentContainers.value.single().albumId)
+        UserLibrary.replaceFromSync(JSONObject(UserLibrary.exportSnapshot()))
+        assertEquals(album, UserLibrary.favoriteAlbums.value.single())
+        assertEquals(album.albumId, UserLibrary.recentContainers.value.single().albumId)
+        UserLibrary.toggleFavoriteAlbum(album.copy(albumId = null))
+        assertTrue(UserLibrary.favoriteAlbums.value.isEmpty())
+    }
+
+    @Test
     fun missingArtistFieldKeepsLegacyAlbumsPlaylistsAndHistory() = withIsolatedLibrary {
         val legacy = JSONObject()
             .put("favoriteAlbums", JSONArray().put(
@@ -122,6 +142,7 @@ class FavoriteArtistsTest {
         assertTrue(UserLibrary.favoriteArtists.value.isEmpty())
         assertEquals(listOf("旧专辑"), UserLibrary.favoriteAlbums.value.map { it.name })
         assertNull(UserLibrary.favoriteAlbums.value.single().img)
+        assertNull(UserLibrary.favoriteAlbums.value.single().albumId)
         assertEquals(listOf("旧收藏歌单"), UserLibrary.favoritePlaylists.value.map { it.name })
         assertEquals(listOf("旧自建歌单"), UserLibrary.playlists.value.map { it.name })
         assertEquals(listOf("旧搜索词"), UserLibrary.searchHistory.value)

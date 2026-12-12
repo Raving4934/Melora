@@ -329,7 +329,7 @@ internal fun FullPlayerPageContent(
     var showAudioEffects by remember { mutableStateOf(false) }
     var showCoverPicker by remember { mutableStateOf(false) }
     var showLyricsSource by remember { mutableStateOf(false) }
-    LaunchedEffect(track?.uid, isVisible, isCollapsed) { showLyricsSource = false }
+    LaunchedEffect(track?.audioUid, isVisible, isCollapsed) { showLyricsSource = false }
     LaunchedEffect(isVisible, isCollapsed) { if (!isVisible || isCollapsed) showCoverPicker = false }
     // 音乐聚合页保留旧详情；听书专辑统一进入公共目录页。
     var openedDetail by remember(isCollapsed) { mutableStateOf<FullPlayerDetailTarget?>(null) }
@@ -675,6 +675,7 @@ internal fun FullPlayerPageContent(
                                     albumName = album,
                                     artistName = track?.artist?.takeIf { it.isNotBlank() },
                                     bookAlbumId = bookAlbumId,
+                                    albumId = track?.musicAlbumId(),
                                     preferBook = isBookChapter,
                                     artwork = track?.artwork,
                                     description = raw?.optString("description").orEmpty(),
@@ -1006,7 +1007,8 @@ internal fun FullPlayerPageContent(
     }
 
     if (showLyricsSource && track != null) {
-        key(track.uid) { LyricsSourceSheet(track, onDismiss = { showLyricsSource = false }) }
+        val localFile = state.localPlaybackFile
+        key(track.audioUid, localFile?.uri) { LyricsSourceSheet(track, localFile, onDismiss = { showLyricsSource = false }) }
     }
 
     // 1. 定时与倍速设置底部抽屉
@@ -1252,6 +1254,7 @@ data class SongsCollection(
     val artwork: String? = null,
     val description: String = "",
     val playCountLabel: String = "",
+    val albumId: String? = null,
 ) {
     val isBookAuthor: Boolean get() = preferBook && albumName == null && bookAlbumId == null
 }
@@ -1309,8 +1312,8 @@ internal fun artistCollection(track: UiTrack?, artist: String): SongsCollection 
 }
 
 /**
- * 专辑/歌手全部歌曲页：单平台搜索 + 过滤，按页懒加载。
- * 打开只请求第 1 页；滚动接近底部才补下一页；过滤后整页无匹配时最多再补 2 页，避免请求风暴。
+ * 专辑/歌手全部歌曲页：优先按来源目录翻页，无目录身份时使用同源搜索。
+ * 搜索专辑时先展示命中的曲目，再探查下一批；歌手和真实目录按原始游标续页。
  */
 @OptIn(ExperimentalHazeApi::class)
 @Composable
@@ -1351,7 +1354,6 @@ internal fun SongsCollectionPage(
 
     var songs by remember(collection) { mutableStateOf<List<OnlineSong>>(emptyList()) }
     var nextPage by remember(collection) { mutableStateOf<Int?>(1) }
-    val hasMore = nextPage != null
     var loading by remember(collection) { mutableStateOf(true) }
     var loadingMore by remember(collection) { mutableStateOf(false) }
     var loadMoreFailed by remember(collection) { mutableStateOf(false) }
@@ -1359,37 +1361,34 @@ internal fun SongsCollectionPage(
     var moreSong by remember { mutableStateOf<OnlineSong?>(null) }
 
     val firstSong = songs.firstOrNull()
-    LaunchedEffect(collection, isArtist, artistName) {
-        if (isArtist) {
-            artistProfile = CatalogMetadata.artist(artistName)
-            if (artwork.isNullOrBlank()) artwork = artistProfile?.image
+    val useNeteaseCatalog = collection.source == "wy" && !collection.preferBook
+    var catalogId by remember(collection) { mutableStateOf(collection.albumCatalogId()) }
+
+    suspend fun loadProfile(): String? {
+        val album = collection.albumName
+        return if (album == null) {
+            val profile = CatalogMetadata.artist(artistName)
+            artistProfile = profile
+            if (artwork.isNullOrBlank()) artwork = profile?.image
+            profile?.id
+        } else {
+            val profile = CatalogMetadata.album(album, collection.artistName)
+            albumProfile = profile
+            if (artwork.isNullOrBlank()) artwork = profile?.image
+            profile?.id
         }
     }
-    LaunchedEffect(collection, isArtist, collection.albumName, artistName) {
-        val album = collection.albumName
-        if (!isArtist && !album.isNullOrBlank()) {
-            albumProfile = CatalogMetadata.album(album, artistName)
-            if (artwork.isNullOrBlank()) artwork = albumProfile?.image
-        }
+
+    LaunchedEffect(collection) {
+        // 已有专辑 ID 时，曲目无需等待封面和发行资料。
+        if (!useNeteaseCatalog || catalogId != null) loadProfile()
     }
     LaunchedEffect(collection, firstSong?.uid) {
         if (!isArtist && artwork.isNullOrBlank() && firstSong != null) artwork = CoverLoader.resolve(context, firstSong)
     }
 
-    val artistParts = remember(collection.artistName) {
-        collection.artistName
-            ?.split('、', '/', ',', '，', '&')
-            ?.map { it.trim() }
-            ?.filter { it.isNotEmpty() }
-            .orEmpty()
-    }
-
-    fun matches(song: OnlineSong): Boolean {
-        val album = collection.albumName
-        if (album != null && !song.albumName.contains(album, ignoreCase = true)) return false
-        if (artistParts.isNotEmpty() && artistParts.none { song.singer.contains(it, ignoreCase = true) }) return false
-        return true
-    }
+    val search = remember(collection) { CollectionSearch(collection) }
+    val hasMore = nextPage != null && (isArtist || catalogId != null || !loadingMore)
 
     // 播放来源容器：音乐专辑/歌手，登记到「我的 → 最近播放」并可回跳。
     fun playContainer(snapshot: List<OnlineSong>): UserLibrary.PlayContainer? {
@@ -1404,6 +1403,7 @@ internal fun SongsCollectionPage(
                 source = collection.source,
                 queueId = "album.$albumKey",
                 artist = collection.artistName.orEmpty(),
+                albumId = catalogId,
             )
             collection.artistName != null -> UserLibrary.PlayContainer(
                 kind = "artist",
@@ -1435,17 +1435,25 @@ internal fun SongsCollectionPage(
         try {
             error = null
             runCatchingCancellable {
-                collectMatchingSongPage(targetPage, ::matches) { page ->
-                    OnlineRepository.search(context, collection.source, collection.keyword, page)
+                // 旧收藏通常只有名称。首屏解析一次身份，后续页沿用同一目录或搜索。
+                if (useNeteaseCatalog && targetPage == 1 && catalogId == null) catalogId = loadProfile()
+                val id = catalogId
+                if (id != null) {
+                    val result = collectMatchingSongPage(targetPage, { true }, songs) { page ->
+                        OnlineRepository.collectionSongs(context, collection.source, id, !isArtist, page)
+                    }
+                    songs = songs + result.songs
+                    nextPage = result.nextPage
+                } else {
+                    nextPage = search.load(targetPage, songs, onResult = { result ->
+                        songs = result.songs
+                        nextPage = result.nextPage
+                        loading = songs.isEmpty()
+                    }) { page -> OnlineRepository.search(context, collection.source, collection.keyword, page) }
                 }
+            }.onFailure {
+                if (songs.isEmpty()) error = it.message ?: "加载失败" else loadMoreFailed = true
             }
-                .onSuccess { (list, next) ->
-                    songs = if (targetPage > 1) (songs + list).distinctBy { it.uid } else list.distinctBy { it.uid }
-                    nextPage = next
-                }
-                .onFailure {
-                    if (songs.isEmpty()) error = it.message ?: "加载失败" else loadMoreFailed = true
-                }
         } finally {
             loading = false
             loadingMore = false
@@ -1476,7 +1484,9 @@ internal fun SongsCollectionPage(
         }
         albumKey != null -> {
             {
-                val album = UserLibrary.FavoriteAlbum(collection.albumName, collection.artistName.orEmpty(), collection.source, artwork)
+                val album = UserLibrary.FavoriteAlbum(
+                    collection.albumName, collection.artistName.orEmpty(), collection.source, artwork, catalogId,
+                )
                 submitLibraryWrite { UserLibrary.toggleFavoriteAlbum(album) }
             }
         }
@@ -1568,7 +1578,7 @@ internal fun SongsCollectionPage(
         ) {
             val topInset = LocalChromeTopInset.current
             val snapshot = songs
-            val sourceUids = remember(snapshot) { snapshot.map(OnlineSong::uid) }
+            val sourceUids = remember(snapshot) { snapshot.map(OnlineSong::audioUid) }
             fun LazyListScope.collectionTrackItems() {
                 when {
                     loading -> item(key = "loading") { SkeletonSongList(modifier = bodyHazeModifier, rows = 7, rowSpacing = 2.dp) }

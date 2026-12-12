@@ -198,12 +198,24 @@ internal object StartupLogger {
     }
 
     private inline fun withLog(context: Context, name: String, action: (ParcelFileDescriptor) -> Unit) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val resolver = context.contentResolver
-            val existing = findDownload(context, name)
-            // 诊断文本会持续公开追加。直接分配最终路径，避免发布 pending 行时
-            // MediaProvider 先重命名文件、再因路径唯一性冲突而回滚数据库。
-            val uri = existing ?: checkNotNull(resolver.insert(downloads(), ContentValues().apply {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            val file = legacyFile(name)
+            file.parentFile?.mkdirs()
+            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_READ_WRITE)
+                .use(action)
+            return
+        }
+
+        val resolver = context.contentResolver
+        val existing = findDownload(context, name)
+        if (existing != null) {
+            checkNotNull(resolver.openFileDescriptor(existing, "rw")).use(action)
+            return
+        }
+        // 直接分配最终路径，避免发布 pending 行重命名引发路径冲突。扫描器可能在首次打开
+        // 时移除尚未落地的文件记录，已打开的句柄仍能写入；仅确认记录消失后重建一次。
+        repeat(2) {
+            val uri = checkNotNull(resolver.insert(downloads(), ContentValues().apply {
                 put(MediaStore.MediaColumns.RELATIVE_PATH, "$DOWNLOAD_FOLDER/")
                 put(MediaStore.MediaColumns.DISPLAY_NAME, name)
                 put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
@@ -211,17 +223,12 @@ internal object StartupLogger {
             try {
                 checkNotNull(resolver.openFileDescriptor(uri, "rw")).use(action)
             } catch (error: Exception) {
-                if (existing == null) {
-                    runCatching { resolver.delete(uri, null, null) }.exceptionOrNull()?.let(error::addSuppressed)
-                }
+                runCatching { resolver.delete(uri, null, null) }.exceptionOrNull()?.let(error::addSuppressed)
                 throw error
             }
-        } else {
-            val file = legacyFile(name)
-            file.parentFile?.mkdirs()
-            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_READ_WRITE)
-                .use(action)
+            if (findDownload(context, name) != null) return
         }
+        error("诊断日志创建后未在下载目录中找到")
     }
 
     private fun delete(context: Context, name: String) {
@@ -242,14 +249,14 @@ internal object StartupLogger {
         // 如果同名文件已由其他应用占用，MediaStore 会为当前应用的文件加编号。
         val suffixedName = "${name.substringBeforeLast('.')} ([0-9]*).txt"
         val collection = downloads()
-        return context.contentResolver.query(
+        return checkNotNull(context.contentResolver.query(
             collection,
             arrayOf(MediaStore.MediaColumns._ID),
             "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.OWNER_PACKAGE_NAME} = ? " +
                 "AND ($displayName = ? OR $displayName GLOB ?)",
             arrayOf("$DOWNLOAD_FOLDER/", context.packageName, name, suffixedName),
             "${MediaStore.MediaColumns._ID} ASC",
-        )?.use { cursor -> if (cursor.moveToFirst()) ContentUris.withAppendedId(collection, cursor.getLong(0)) else null }
+        )).use { cursor -> if (cursor.moveToFirst()) ContentUris.withAppendedId(collection, cursor.getLong(0)) else null }
     }
 
     @Suppress("DEPRECATION")

@@ -173,7 +173,7 @@ fun OnlineSongsPage(
             )
             else -> {
                 val snapshot = songs
-                val sourceUids = remember(snapshot) { snapshot.map(OnlineSong::uid) }
+                val sourceUids = remember(snapshot) { snapshot.map(OnlineSong::audioUid) }
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),

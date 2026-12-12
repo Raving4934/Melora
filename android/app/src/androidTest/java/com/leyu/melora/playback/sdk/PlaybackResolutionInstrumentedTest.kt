@@ -220,9 +220,9 @@ class PlaybackResolutionInstrumentedTest {
         val factory = MeloraDataSourceFactory(context, DefaultHttpDataSource.Factory())
         withPlaybackSettings(allowSwitch = false) {
             withPreparedHealthPlayer(chapter, factory) { first ->
-                val originalResource = checkNotNull(TrackRegistry.resolved(chapter.uid)?.resourceId)
+                val originalResource = checkNotNull(TrackRegistry.resolved(chapter.audioUid)?.resourceId)
                 assertEquals("${media.url}/verified-duplicate-occurrence-1.flac",
-                    TrackRegistry.cacheResourceFor(chapter.uid, first.uri)?.sourceUrl)
+                    TrackRegistry.cacheResourceFor(chapter.audioUid, first.uri)?.sourceUrl)
                 withContext(Dispatchers.Main) { first.player.play() }
                 repeat(3) { recordPlaybackHealthFailure(it + 1) }
                 assertTrue(prefersHealthBackup())
@@ -230,12 +230,12 @@ class PlaybackResolutionInstrumentedTest {
 
                 withPreparedHealthPlayer(chapter, factory) { second ->
                     assertNotEquals(first.uri, second.uri)
-                    val preloadedResource = checkNotNull(TrackRegistry.resolved(chapter.uid)?.resourceId)
+                    val preloadedResource = checkNotNull(TrackRegistry.resolved(chapter.audioUid)?.resourceId)
                     assertNotEquals("预读要更新同 UID 的解析快照", originalResource, preloadedResource)
-                    assertNull("首项不能为同 UID 的预读项补齐缓存", TrackRegistry.cacheResourceFor(chapter.uid, first.uri))
+                    assertNull("首项不能为同 UID 的预读项补齐缓存", TrackRegistry.cacheResourceFor(chapter.audioUid, first.uri))
                     assertEquals("${media.url}/verified-duplicate-occurrence-2.flac",
-                        TrackRegistry.cacheResourceFor(chapter.uid, second.uri)?.sourceUrl)
-                    assertNull(TrackRegistry.cacheResourceFor(chapter.uid, null))
+                        TrackRegistry.cacheResourceFor(chapter.audioUid, second.uri)?.sourceUrl)
+                    assertNull(TrackRegistry.cacheResourceFor(chapter.audioUid, null))
                     assertTrue("两项都应已打开独立的媒体地址",
                         listOf("GET /verified-duplicate-occurrence-1.flac", "GET /verified-duplicate-occurrence-2.flac")
                             .all { it in media.requests })
@@ -874,13 +874,13 @@ class PlaybackResolutionInstrumentedTest {
         assertNull("factory fixture must start with an uninitialized AudioCacheStore cache", cacheField.get(AudioCacheStore))
         TrackRegistry.register(UiTrack.fromOnline(target))
         TrackRegistry.register(UiTrack.fromOnline(untouched))
-        TrackRegistry.notifyResolved(target.uid, "320k", "fixture:old-cache", "320k", "fixture", fromCompleteCache = true)
-        TrackRegistry.notifyResolved(untouched.uid, "128k", "fixture:untouched", "128k", "fixture", fromCompleteCache = true)
-        val untouchedResolution = checkNotNull(TrackRegistry.resolved(untouched.uid))
+        TrackRegistry.notifyResolved(target.audioUid, "320k", "fixture:old-cache", "320k", "fixture", fromCompleteCache = true)
+        TrackRegistry.notifyResolved(untouched.audioUid, "128k", "fixture:untouched", "128k", "fixture", fromCompleteCache = true)
+        val untouchedResolution = checkNotNull(TrackRegistry.resolved(untouched.audioUid))
         val targetEvents = CopyOnWriteArrayList<TrackRegistry.Resolution?>()
         val targetCleared = CompletableDeferred<Unit>()
         val listener: (String) -> Unit = { uid ->
-            if (uid == target.uid) {
+            if (uid == target.audioUid) {
                 val resolution = TrackRegistry.resolved(uid)
                 targetEvents += resolution
                 if (resolution == null) targetCleared.complete(Unit)
@@ -890,19 +890,19 @@ class PlaybackResolutionInstrumentedTest {
         val dataSource = MeloraDataSourceFactory(context,
             DataSource.Factory { ByteArrayDataSource("fixture stream".toByteArray()) }).createDataSource()
         val opening = async(Dispatchers.IO) {
-            dataSource.open(DataSpec(TrackRegistry.songUri(target.uid)))
+            dataSource.open(DataSpec(TrackRegistry.songUri(target.audioUid)))
         }
         try {
             withTimeout(1_000) { targetCleared.await() }
             delay(100)
             assertTrue("慢源解析仍在进行", opening.isActive)
-            assertNull("缓存未命中后应先撤销旧来源", TrackRegistry.resolved(target.uid))
+            assertNull("缓存未命中后应先撤销旧来源", TrackRegistry.resolved(target.audioUid))
             assertSame("清理目标 UID 不得影响其它 UID 的预加载来源", untouchedResolution,
-                TrackRegistry.resolved(untouched.uid))
+                TrackRegistry.resolved(untouched.audioUid))
 
             val openedLength = withTimeout(8_000) { opening.await() }
             assertTrue(openedLength > 0)
-            val resolved = checkNotNull(TrackRegistry.resolved(target.uid))
+            val resolved = checkNotNull(TrackRegistry.resolved(target.audioUid))
             assertFalse(resolved.fromCompleteCache)
             assertTrue(resolved.resourceId.orEmpty().startsWith("lx:$scriptId:"))
             assertEquals(listOf(null, resolved), targetEvents.toList())
@@ -910,8 +910,8 @@ class PlaybackResolutionInstrumentedTest {
             opening.cancelAndJoin()
             dataSource.close()
             TrackRegistry.removeResolvedListener(listener)
-            TrackRegistry.clearResolved(target.uid)
-            TrackRegistry.clearResolved(untouched.uid)
+            TrackRegistry.clearResolved(target.audioUid)
+            TrackRegistry.clearResolved(untouched.audioUid)
             TrackRegistry.clear()
             store.remove(scriptId)
             LxScriptPool.reload(context)
@@ -1031,7 +1031,7 @@ class PlaybackResolutionInstrumentedTest {
         song: OnlineSong,
         onPrepared: suspend (TrackRegistry.Resolution) -> Unit,
     ) = withPreparedHealthPlayer(song, AudioCacheStore.playbackDataSourceFactory(context)) { fixture ->
-        onPrepared(checkNotNull(TrackRegistry.resolved(song.uid)))
+        onPrepared(checkNotNull(TrackRegistry.resolved(song.audioUid)))
         fixture.observeAudioOutput()
     }
 
@@ -1040,7 +1040,7 @@ class PlaybackResolutionInstrumentedTest {
         dataSource: DataSource.Factory,
         test: suspend (HealthPlayer) -> Unit,
     ) {
-        val uri = TrackRegistry.songUri(song.uid)
+        val uri = TrackRegistry.songUri(song.audioUid)
         val renderers = PlaybackRenderersFactory(context, PcmEffectsAudioProcessor())
         val fixture = withContext(Dispatchers.Main) {
             val player = ExoPlayer.Builder(context, renderers)
@@ -1053,7 +1053,7 @@ class PlaybackResolutionInstrumentedTest {
             TrackRegistry.register(UiTrack.fromOnline(song))
             withContext(Dispatchers.Main) {
                 val player = fixture.player
-                player.setMediaItem(MediaItem.Builder().setMediaId(song.uid).setUri(uri).build())
+                player.setMediaItem(MediaItem.Builder().setMediaId(song.audioUid).setUri(uri).build())
                 player.prepare()
                 withTimeout(7_000L) {
                     while (player.playbackState != Player.STATE_READY) {
@@ -1069,7 +1069,7 @@ class PlaybackResolutionInstrumentedTest {
                 fixture.monitor.close()
                 fixture.player.release()
             }
-            TrackRegistry.clearResolved(song.uid)
+            TrackRegistry.clearResolved(song.audioUid)
         }
     }
 

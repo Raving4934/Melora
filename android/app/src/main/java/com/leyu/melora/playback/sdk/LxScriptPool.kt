@@ -80,7 +80,6 @@ object LxScriptPool {
         val data: Any,
         val elapsedMs: Long = 0L,
     ) {
-        val url = SourceResolver.extractUrl(data)
         internal var playbackConfirmation: PlaybackConfirmation? = null
     }
 
@@ -589,10 +588,8 @@ object LxScriptPool {
                                     currentCoroutineContext().ensureActive()
                                     val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
                                     val result = ScriptResult(spec.requestId, entry.script.id, data, elapsedMs)
-                                    val verdict = if (result.url == null) CandidateVerdict.Invalid else {
-                                        result.playbackConfirmation = health.pendingPlaybackConfirmation()
-                                        accept(result)
-                                    }
+                                    result.playbackConfirmation = health.pendingPlaybackConfirmation()
+                                    val verdict = accept(result)
                                     currentCoroutineContext().ensureActive()
                                     when (verdict) {
                                         is CandidateVerdict.Accepted -> {

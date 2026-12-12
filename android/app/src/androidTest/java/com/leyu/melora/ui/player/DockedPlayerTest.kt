@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
@@ -14,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
@@ -29,6 +31,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -38,6 +41,7 @@ import com.leyu.melora.playback.LyricLine
 import com.leyu.melora.playback.LyricWord
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlaybackController
+import com.leyu.melora.playback.PlaybackNotice
 import com.leyu.melora.playback.PlayerLyric
 import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.playback.ThemeMode
@@ -47,6 +51,7 @@ import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.common.LocalGlassBackdrop
 import com.leyu.melora.ui.common.LocalSongListState
 import com.leyu.melora.ui.common.SongListState
+import com.leyu.melora.ui.common.SongListStateProvider
 import com.leyu.melora.ui.theme.MeloraTheme
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
@@ -63,6 +68,70 @@ import org.junit.runner.RunWith
 @SdkSuppress(minSdkVersion = 33)
 class DockedPlayerTest {
     @get:Rule val compose = createComposeRule()
+
+    @Suppress("UNCHECKED_CAST")
+    private val lyricFlow = PlaybackController.javaClass.getDeclaredField("_lyric").let {
+        it.isAccessible = true
+        it.get(PlaybackController) as MutableStateFlow<PlayerLyric?>
+    }
+
+    @Test
+    fun miniBarsScrollOnlyOverflowingLyricsAndRestartEvenForIdenticalLines() {
+        val track = UiTrack("marquee", "测试歌曲", "测试歌手", "专辑")
+        val playback = mutableStateOf(PlayerUiState(ready = true, current = track))
+        val long = "从山顶看见灯火沿着远方的河流一直延伸到城市的尽头"
+        // 两个采样点都显示 0:00，截图变化只能来自歌词。
+        val lines = listOf(LyricLine(0, long), LyricLine(600, long), LyricLine(20_000, "短句"))
+        val previous = lyricFlow.value
+        val width = mutableStateOf(720.dp)
+        val ink = MeloraSettings.eInkMode.value
+        try {
+            lyricFlow.value = PlayerLyric(track.uid, track.title, track.artist, lines, "test")
+            compose.setContent {
+                CompositionLocalProvider(LocalDensity provides Density(1f)) {
+                    MeloraTheme {
+                        SongListStateProvider {
+                            Box(Modifier.width(width.value)) { ContinuousPlayerSheet(playback) }
+                        }
+                    }
+                }
+            }
+            val area = compose.onNodeWithTag("player-mini-track")
+            compose.awaitStable(area)
+            compose.mainClock.autoAdvance = false
+            fun frame(afterMs: Long) = run {
+                compose.mainClock.advanceTimeBy(afterMs)
+                area.captureToImage().asAndroidBitmap()
+            }
+            fun assertStill() = assertTrue(frame(150).sameAs(frame(1_800)))
+            for (barWidth in listOf(720.dp, 390.dp)) {
+                width.value = barWidth
+                playback.value = playback.value.copy(positionMs = 0, playing = true)
+                val start = frame(150)
+                compose.onNode(hasText(long) and hasAnyAncestor(hasTestTag("player-mini-bar")), useUnmergedTree = true).assertIsDisplayed()
+                val bounds = area.getUnclippedBoundsInRoot()
+                val moving = frame(1_800)
+                assertTrue("$barWidth 长句应在底栏范围内滚动", !start.sameAs(moving))
+                val end = frame(6_000)
+                assertTrue("$barWidth 应在句尾停住，不再拼接句首",
+                    !end.sameAs(start) && !end.sameAs(moving) && end.sameAs(frame(4_000)))
+                assertEquals(bounds, area.getUnclippedBoundsInRoot())
+                playback.value = playback.value.copy(positionMs = 650)
+                assertTrue("$barWidth 相同歌词换句也应回到开头", start.sameAs(frame(150)))
+                playback.value = playback.value.copy(positionMs = 20_000)
+                assertStill()
+                playback.value = playback.value.copy(positionMs = 0, playing = false)
+                assertStill()
+            }
+            playback.value = playback.value.copy(playing = true)
+            MeloraSettings.eInkMode.value = true
+            assertStill()
+        } finally {
+            compose.mainClock.autoAdvance = true
+            MeloraSettings.eInkMode.value = ink
+            lyricFlow.value = previous
+        }
+    }
 
     @Test
     fun standardBarRemainsOpaqueAndKeepsLyricsWithComponentBlur() {
@@ -162,11 +231,6 @@ class DockedPlayerTest {
     }
 
     private fun verifyTimedLyrics(track: UiTrack, playback: MutableState<PlayerUiState>) {
-        @Suppress("UNCHECKED_CAST")
-        val lyricFlow = PlaybackController.javaClass.getDeclaredField("_lyric").let {
-            it.isAccessible = true
-            it.get(PlaybackController) as MutableStateFlow<PlayerLyric?>
-        }
         val originalLyric = lyricFlow.value
         val originalPlayback = playback.value
         val line = LyricLine(50_000L, "逐字高亮测试", endMs = 52_000L,
@@ -181,6 +245,10 @@ class DockedPlayerTest {
             )
             compose.awaitStable(lyric)
             val bounds = lyric.getUnclippedBoundsInRoot()
+            compose.runOnIdle {
+                playback.value = playback.value.copy(notice = PlaybackNotice("下载失败，自动换源下载不可用"))
+            }
+            lyric.assertIsDisplayed()
             val before = lyric.captureToImage().toPixelMap()
             compose.runOnIdle {
                 playback.value = originalPlayback.samplePosition(51_400L, SystemClock.elapsedRealtime(), advancing = false)

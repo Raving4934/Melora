@@ -1,11 +1,15 @@
 package com.leyu.melora.playback
 
+import android.os.SystemClock
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import com.leyu.melora.playback.local.LocalMediaStore
+import com.leyu.melora.playback.local.LocalSong
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.SourceResolver
+import com.leyu.melora.playback.sdk.audioUid
 import java.util.Locale
 import org.json.JSONObject
 
@@ -60,8 +64,12 @@ data class UiTrack(
     val source: String = "",
     val artwork: String? = null,
     val raw: JSONObject? = null,
+    internal val downloadUri: String? = null,
 ) {
     val isOnline: Boolean get() = raw != null
+    internal val isBookChapter = raw?.optBoolean("isBookChapter") == true
+    /** Media3 与播放缓存使用此编号。uid 保留给目录及旧队列快照。 */
+    internal val audioUid = audioUid(uid, isBookChapter && OnlineSong.from(raw)?.uid == uid)
 
     companion object {
         fun fromOnline(song: OnlineSong): UiTrack = UiTrack(
@@ -81,12 +89,36 @@ data class UiTrack(
     }
 }
 
+/** 本地点播、队列检查和数据源都以原曲目保存的文件身份为准。 */
+internal fun UiTrack.explicitLocalResourceUri(
+    indexed: LocalSong? = if (source == LocalSong.SOURCE) LocalMediaStore.matchTrack(this) else null,
+): String? = when {
+    downloadUri != null -> downloadUri
+    source == LocalSong.SOURCE -> indexed?.uri ?: raw?.optString("localUri")
+    !isOnline -> uid
+    else -> null
+}?.takeIf { it.startsWith("file:") || it.startsWith("content:") }
+
 /** Media3/Coil 可直接读取的封面地址；本地 file/content 与网络封面走同一元数据链路。 */
 internal fun playableArtworkUri(value: String?, enabled: Boolean = true): String? = value
     ?.takeIf { enabled }
     ?.takeIf { artwork -> artwork.substringBefore(':', missingDelimiterValue = "").lowercase() in ARTWORK_SCHEMES }
 
 private val ARTWORK_SCHEMES = setOf("http", "https", "file", "content")
+
+data class LocalPlaybackFile(val uri: String, val song: LocalSong?)
+
+internal fun PlayerUiState.isCurrentDownload(record: DownloadCenter.Record): Boolean =
+    record.savedUri != null && localPlaybackFile?.uri == record.savedUri
+
+/** 同文案连续出现也属于两次投递。有效期包含界面在后台和设备休眠的时间。 */
+class PlaybackNotice(private val text: String, val kind: Kind = Kind.General) {
+    enum class Kind { General, Recovery, Failure }
+
+    private val expiresAtMs = SystemClock.elapsedRealtime() + 2_400L
+    val remainingMs: Long get() = expiresAtMs - SystemClock.elapsedRealtime()
+    val visibleText: String? get() = text.takeIf { remainingMs > 0 }
+}
 
 data class PlayerUiState(
     val ready: Boolean = false,
@@ -104,7 +136,9 @@ data class PlayerUiState(
     val mode: PlayMode = PlayMode.List,
     val speed: Float = 1.0f,
     val resolving: Boolean = false,
-    val message: String? = null,
+    val notice: PlaybackNotice? = null,
+    /** 当前曲目最终停播的原因，独立于可关闭、可过期的提示。 */
+    val playbackFailure: String? = null,
     val quality: String? = null,
     val resolvedPlatform: String? = null,
     // 实际播放来源（resourceId）：lx:<scriptId>:<hash>（脚本）或内置
@@ -118,7 +152,10 @@ data class PlayerUiState(
     val pendingQueueId: String? = null,
     /** 连续采样校正时的显示下界；实际positionMs和保存断点始终保留播放器原值。 */
     val lyricPositionFloorMs: Long = 0,
-)
+    val localPlaybackFile: LocalPlaybackFile? = null,
+) {
+    val message: String? get() = notice?.visibleText
+}
 
 /** 全屏歌词外观；由设置中心持久化，mini与桌面悬浮歌词保持各自字号。 */
 data class LyricsUiConfig(

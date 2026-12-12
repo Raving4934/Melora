@@ -18,10 +18,16 @@ class WebDavSyncLedgerTest {
         var truncate = false
         var writes = 0
         var listing: List<String>? = null
+        var listFailure: IOException? = null
+        var readFailure: IOException? = null
         var unavailable: String? = null
         var deleteForbidden = false
-        override suspend fun listNames() = listing ?: files.keys.toList().reversed()
+        override suspend fun listNames(): List<String> {
+            listFailure?.let { throw it }
+            return listing ?: files.keys.toList().reversed()
+        }
         override suspend fun read(name: String): String? {
+            readFailure?.let { throw it }
             if (name == unavailable) throw IOException("server unavailable")
             return files[name]
         }
@@ -54,6 +60,96 @@ class WebDavSyncLedgerTest {
         }
     }
     private fun device(n: Int) = Device(temporary.newFolder(), n)
+
+    @Test fun sameNumberFavoriteConflictConvergesAndDoesNotRepeat() = runBlocking {
+        val server = Server()
+        val music = device(1)
+        val chapter = device(2)
+        music.data = songs("42")
+        chapter.data = songs("42").apply {
+            getJSONObject("library").getJSONArray("favorites").getJSONObject(0).put("isBookChapter", true)
+        }
+        music.sync(server)
+        chapter.sync(server)
+        music.sync(server)
+        val choice = chapter.conflicts.single()
+        assertEquals(choice.key, music.conflicts.single().key)
+        chapter.sync(server, mapOf(choice.key to choice.localLabel.contains("章节")))
+        music.sync(server)
+        assertTrue(music.conflicts.isEmpty() && chapter.conflicts.isEmpty())
+        assertTrue(music.data.getJSONObject("library").getJSONArray("favorites").getJSONObject(0).getBoolean("isBookChapter"))
+        val writes = server.writes
+        chapter.sync(server)
+        music.sync(server)
+        assertEquals(writes, server.writes)
+    }
+
+    @Test fun recordsFolderWorksWithoutRootPermissionAndLaterImportsOldDeviceRecords() = runBlocking {
+        val root = Server()
+        val records = Server()
+        val oldDevice = device(1).apply { data = songs("old-root") }
+        oldDevice.sync(root)
+        val forbidden = WebDavException("旧目录无权限", 403)
+        root.listFailure = forbidden
+        root.readFailure = forbidden
+        val phone = device(2).apply { data = songs("phone") }
+        phone.sync(records, legacy = root)
+        assertEquals(setOf("phone"), ids(phone.data))
+        phone.data = songs("phone", "updated")
+        phone.sync(records, legacy = root)
+        assertEquals(setOf("phone", "updated"), ids(phone.data))
+        assertEquals(1, records.files.size)
+
+        root.listFailure = null
+        root.readFailure = null
+        phone.sync(records, legacy = root)
+        assertEquals(setOf("phone", "updated", "old-root"), ids(phone.data))
+        assertEquals(2, records.files.size)
+    }
+
+    @Test fun grantingRootPermissionLaterImportsV1OnceWithoutReintroducingDeletedRecords() = runBlocking {
+        val root = Server().apply {
+            files["melora-records-v1.json"] = songs("older", "deleted").toString()
+        }
+        val records = Server()
+        val forbidden = WebDavException("旧目录无权限", 403)
+        root.listFailure = forbidden
+        root.readFailure = forbidden
+        val phone = device(1).apply { data = songs("phone", "deleted") }
+        phone.sync(records, legacy = root)
+        phone.data = songs("edited-offline", "phone")
+        phone.sync(records, legacy = root)
+        assertEquals(setOf("edited-offline", "phone"), ids(phone.data))
+
+        // 旧版可能已经在首次拒绝后创建了没有迁移标记的 checkout。
+        val checkout = File(phone.folder, "checkout.json")
+        checkout.writeText(JSONObject(checkout.readText()).apply { remove("legacyChecked") }.toString())
+        val restarted = Device(phone.folder, 1).apply { data = phone.data }
+        root.listFailure = null
+        root.readFailure = null
+        restarted.sync(records, legacy = root)
+        val expected = setOf("edited-offline", "phone", "older")
+        assertEquals(expected, ids(restarted.data))
+        assertTrue(restarted.conflicts.isEmpty())
+        val tablet = device(2)
+        tablet.sync(records, legacy = root)
+        assertEquals(expected, ids(tablet.data))
+
+        val writes = records.writes
+        root.files["melora-records-v1.json"] = songs("later-recreated").toString()
+        restarted.sync(records, legacy = root)
+        tablet.sync(records, legacy = root)
+        assertEquals(expected, ids(tablet.data))
+        assertEquals(writes, records.writes)
+    }
+
+    @Test fun rootNetworkErrorsStillFailSyncRatherThanAppearingToLoseRemoteRecords() = runBlocking {
+        val root = Server().apply { listFailure = WebDavException("网络失败", 503) }
+        val records = Server()
+        val failure = runCatching { device(1).sync(records, legacy = root) }.exceptionOrNull()
+        assertEquals(503, (failure as? WebDavException)?.status)
+        assertTrue(records.files.isEmpty())
+    }
 
     @Test fun recordDirectoryMigrationKeepsTheCheckoutAndImportsLateOldClientUpdates() = runBlocking {
         val root = Server().apply { deleteForbidden = true }
@@ -112,6 +208,114 @@ class WebDavSyncLedgerTest {
         phone.data = songs("tablet", "new", "newer")
         phone.sync(records)
         assertEquals("Clean up in the same successful sync", 2, records.files.size)
+    }
+
+    @Test fun upgradesOwnLegacyPackedAncestorWithoutAnotherLocalEdit() = runBlocking {
+        val records = Server()
+        val phone = device(1)
+        val creator = device(2)
+        creator.data = playlist("原名", "one", "two")
+        creator.sync(records)
+        phone.sync(records)
+        phone.data = playlist("改名", "one", "two")
+        phone.sync(records)
+        val head = records.files.keys.single { it.contains(phone.id) }
+        val old = backupObject(records.files.remove(head)!!)
+        val ancestor = old.getJSONArray("edits").getJSONArray(0).getJSONObject(4)
+        val original = ancestor.getJSONArray("songs")
+        val sparse = JSONArray((0 until original.length()).map { index ->
+            val song = original.getJSONObject(index)
+            JSONObject().put("source", song.get("source")).put("songmid", song.get("songmid"))
+        })
+        sparse.getJSONObject(0).put("meloraRecordAncestorSongs", original.toString())
+        ancestor.put("songs", sparse)
+        val body = old.toString()
+        val legacy = "melora-records-v2-${phone.id}-1-${body.sha256Hex()}.json"
+        records.files[legacy] = body
+        val checkout = File(phone.folder, "checkout.json")
+        checkout.writeText(checkout.readText().replace(head, legacy))
+        assertTrue(RecordReplica.decode(legacy, body).legacyPackedAncestors)
+
+        phone.sync(records)
+        val (updatedName, updatedBody) = records.files.entries.single { it.key.contains(phone.id) }
+        val updated = RecordReplica.decode(updatedName, updatedBody)
+        assertEquals(2L, updated.sequence)
+        assertFalse(updated.legacyPackedAncestors)
+        assertTrue(RecordSyncMerge.contentEquals(
+            original, updated.edits.getValue(RecordKey("playlists", "list")).before?.getJSONArray("songs"),
+        ))
+        val seen = device(3)
+        seen.sync(records)
+        assertEquals("改名", seen.data.playlist().getString("name"))
+        assertEquals(setOf("one", "two"), tracks(seen.data))
+    }
+
+    @Test fun combinedLargePlaylistsConvergeAcrossInterruptedLocalApply() = runBlocking {
+        val server = Server()
+        val phone = device(1)
+        val tablet = device(2)
+        phone.sync(server)
+        tablet.sync(server)
+        fun largePlaylist(id: String) = RecordSyncMerge.project(
+            JSONObject().put("playlists", JSONArray().put(
+                JSONObject().put("id", id).put("name", id).put("songs", JSONArray(largePlaylistSongs(id))),
+            )),
+            JSONArray(),
+        )
+        phone.data = largePlaylist("phone")
+        tablet.data = largePlaylist("tablet")
+        phone.sync(server)
+        tablet.interruptApply = true
+        assertEquals("process killed", runCatching { tablet.sync(server) }.exceptionOrNull()?.message)
+        assertEquals(1, server.files.size)
+        assertEquals(2, tablet.data.getJSONObject("library").getJSONArray("playlists").length())
+        assertThrows(BackupJsonStructureLimit::class.java) { backupObject(tablet.data.toString()) }
+
+        val restarted = Device(tablet.folder, 2).apply { data = tablet.data }
+        restarted.sync(server)
+        phone.sync(server)
+        assertTrue(RecordSyncMerge.contentEquals(phone.data, restarted.data))
+        val lists = restarted.data.getJSONObject("library").getJSONArray("playlists")
+        assertEquals(setOf("phone", "tablet"), List(lists.length()) { lists.getJSONObject(it).getString("id") }.toSet())
+        repeat(lists.length()) { assertEquals(4_000, lists.getJSONObject(it).getJSONArray("songs").length()) }
+        assertEquals(2, server.files.size)
+        assertTrue(server.files.all { (name, text) -> RecordReplica.decode(name, text).edits.size == 1 })
+        val sections = setOf(BackupSection.PLAYLISTS)
+        val persisted = RecordSyncMerge.applyLibrary(JSONObject(), restarted.data)
+        val entries = encodeBackupEntries(JSONObject().put("library", persisted), sections)
+        val archive = encodeBackupArchive(BackupOrigin("测试手机", "0.3.0"), 1796000000000L, entries)
+        val backup = decodeBackup(archive)
+        assertEquals(sections, backup.availableSections)
+        assertTrue(RecordSyncMerge.contentEquals(lists, JSONObject(requireNotNull(backup.library)).getJSONArray("playlists")))
+        // 在同一设备编辑两份大歌单后，须完整发布自己改过的两行。回包丢失后仍复用已暂存的版本。
+        val renamed = (0 until lists.length()).map(lists::getJSONObject).single { it.getString("id") == "phone" }
+        renamed.put("name", "平板重命名后的歌单")
+        server.loseReply = true
+        assertEquals("response lost", runCatching { restarted.sync(server) }.exceptionOrNull()?.message)
+        val published = server.files.entries.single { (_, text) -> backupObject(text).getInt("version") == 4 }
+        val (name, body) = published.key to published.value
+        val replica = RecordReplica.decode(name, body)
+        assertEquals(setOf(RecordKey("playlists", "phone"), RecordKey("playlists", "tablet")), replica.edits.keys)
+        assertTrue(RecordSyncMerge.contentEquals(renamed, replica.edits.getValue(RecordKey("playlists", "phone")).value))
+        assertEquals("phone", replica.edits.getValue(RecordKey("playlists", "phone")).before?.getString("name"))
+        assertEquals(body, replica.encode())
+
+        val resumed = Device(restarted.folder, 2).apply { data = restarted.data }
+        resumed.sync(server)
+        assertEquals(body, server.files.getValue(name))
+        phone.sync(server)
+        assertTrue(RecordSyncMerge.contentEquals(phone.data, resumed.data))
+        val favorites = resumed.data.getJSONObject("library")
+        favorites.put("favorites", JSONArray().put(song("随后收藏")))
+        resumed.sync(server)
+        phone.sync(server)
+        assertEquals(setOf("随后收藏"), ids(phone.data))
+        assertTrue(RecordSyncMerge.contentEquals(phone.data, resumed.data))
+        assertTrue(resumed.conflicts.isEmpty() && phone.conflicts.isEmpty())
+
+        val writes = server.writes
+        resumed.sync(server)
+        assertEquals(writes, server.writes)
     }
 
     @Test fun lostResponseUndoAndAnotherDeviceSurviveRestart() = runBlocking {
@@ -178,6 +382,78 @@ class WebDavSyncLedgerTest {
         assertEquals(ids(tablet.data), ids(newcomer.data))
     }
 
+    @Test fun newerRemoteHeadRecoversAPrunedReplicaAlongsideOfflineEditsAndRemovals() = runBlocking {
+        val server = Server()
+        val phone = device(1).apply { data = songs("same", "local-remove", "remote-remove") }
+        val tablet = device(2)
+        phone.sync(server)
+        tablet.sync(server)
+        val old = server.files.keys.single()
+        phone.data = songs("same", "local-remove", "remote-add")
+        phone.sync(server)
+        assertFalse(old in server.files)
+        File(tablet.folder, "replicas/$old").writeText("{}")
+        tablet.data = songs("same", "remote-remove", "local-add")
+        tablet.sync(server)
+        phone.sync(server)
+        val expected = setOf("same", "local-add", "remote-add")
+        assertEquals(expected, ids(phone.data))
+        assertEquals(expected, ids(tablet.data))
+        val deleting = server.files.entries.single { (name) -> name.contains(tablet.id) }
+        val replica = RecordReplica.decode(deleting.key, deleting.value)
+        assertNull(replica.edits.getValue(RecordKey("favorites", "wy_local-remove")).value)
+        assertTrue(phone.conflicts.isEmpty())
+        assertTrue(tablet.conflicts.isEmpty())
+    }
+
+    @Test fun reconstructingAPrunedReplicaDoesNotMarkANewerRenameAsAlreadySeen() = runBlocking {
+        val server = Server()
+        val phone = device(1).apply { data = playlist("原名", "一") }
+        val tablet = device(2)
+        phone.sync(server)
+        tablet.sync(server)
+        val old = server.files.keys.single()
+        phone.data = playlist("手机名", "一", "二")
+        phone.sync(server)
+        assertFalse(old in server.files)
+        File(tablet.folder, "replicas/$old").writeText("{}")
+
+        tablet.data = playlist("平板名", "一", "三")
+        tablet.sync(server)
+        phone.sync(server)
+        assertEquals(setOf("一", "二", "三"), tracks(tablet.data))
+        val conflict = tablet.conflicts.single()
+        assertEquals("手机名", conflict.localLabel)
+        assertEquals("平板名", conflict.remoteLabel)
+        assertEquals(conflict.key, phone.conflicts.single().key)
+        tablet.sync(server, mapOf(conflict.key to false))
+        phone.sync(server)
+        assertEquals("平板名", phone.data.playlist().getString("name"))
+        assertTrue(tablet.conflicts.isEmpty())
+        assertTrue(phone.conflicts.isEmpty())
+    }
+
+    @Test fun losingTheLocalOutboxDoesNotGuessFromAnUnrelatedRemoteVersion() = runBlocking {
+        val server = Server()
+        val phone = device(1).apply { data = songs("base") }
+        phone.sync(server)
+        val own = server.files.keys.single()
+        val old = RecordReplica.decode(own, server.files.getValue(own))
+        val later = RecordHeads(listOf(old)).edit(old, songs("base"), songs("remote-fork"))
+        val payload = later.encode()
+        server.files.remove(own)
+        server.files["melora-records-v2-${phone.id}-${later.sequence}-${payload.sha256Hex()}.json"] = payload
+        File(phone.folder, "replicas/$own").writeText("{}")
+        val checkout = File(phone.folder, "checkout.json")
+        val sealedBaseline = checkout.readText()
+        phone.data = songs("offline-edit")
+
+        val error = runCatching { phone.sync(server) }.exceptionOrNull()
+        assertEquals("无法读回本机设备记录，请重试", error?.message)
+        assertEquals(setOf("offline-edit"), ids(phone.data))
+        assertEquals(sealedBaseline, checkout.readText())
+    }
+
     @Test fun missingListedHeadFallsBackButUnreadableOrInvalidCompleteHeadFails() = runBlocking {
         val server = Server()
         val phone = device(1)
@@ -187,7 +463,7 @@ class WebDavSyncLedgerTest {
         tablet.sync(server)
 
         val previous = server.files.keys.single()
-        val incompatible = JSONObject(server.files.getValue(previous)).put("sequence", 2).put("version", 3).toString()
+        val incompatible = JSONObject(server.files.getValue(previous)).put("sequence", 2).put("version", 5).toString()
         val next = "melora-records-v2-${phone.id}-2-${incompatible.sha256Hex()}.json"
         server.listing = listOf(next)
         tablet.sync(server)
@@ -395,6 +671,29 @@ class WebDavSyncLedgerTest {
         b.sync(server)
         a.sync(server)
         assertEquals(setOf("a", "b", "new"), ids(a.data))
+    }
+
+    @Test fun alteredCheckoutViewCannotBringBackAnOfflineDeletion() = runBlocking {
+        val server = Server()
+        val phone = device(1).apply { data = songs("deleted") }
+        phone.sync(server)
+        val published = server.files.toMap()
+        val checkout = JSONObject(File(phone.folder, "checkout.json").readText())
+        val baseline = File(phone.folder, "replicas/${checkout.getString("view")}")
+        val original = baseline.readText()
+
+        phone.data = songs()
+        baseline.writeText(phone.data.toString())
+        val failure = runCatching { phone.sync(server) }.exceptionOrNull()
+        assertEquals("本机同步基线已损坏，无法安全合并", failure?.message)
+        assertTrue(ids(phone.data).isEmpty())
+        assertEquals(published, server.files)
+
+        baseline.writeText(original)
+        phone.sync(server)
+        val tablet = device(2)
+        tablet.sync(server)
+        assertTrue(ids(tablet.data).isEmpty())
     }
 
     companion object {

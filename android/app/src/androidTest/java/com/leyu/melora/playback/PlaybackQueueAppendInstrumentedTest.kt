@@ -953,7 +953,7 @@ class PlaybackQueueAppendInstrumentedTest {
                 TrackRegistry.register(track("b").copy(raw = song.raw))
                 field("bookQueue").set(PlaybackController, null)
                 field("currentQueueId").set(PlaybackController, BookAlbumRef("kw", albumId).queueId)
-                state.value = state.value.copy(message = null, pendingQueueId = null)
+                state.value = state.value.copy(notice = null, pendingQueueId = null)
                 controller.repeatMode = Player.REPEAT_MODE_OFF
                 controller.seekTo(1, 59_900L)
                 controller.play()
@@ -1316,6 +1316,63 @@ class PlaybackQueueAppendInstrumentedTest {
         }
     }
 
+    @Test fun coldBookQueueResumesSyncedChapterWithoutOverwritingItWhilePaused() =
+        restoreSyncedChapter(2, 35_000L)
+
+    @Test fun coldBookQueueResumesSyncedChapterBeyondTheSavedWindow() =
+        restoreSyncedChapter(251, 42_000L, source = "tx")
+
+    @Test fun coldBookQueueHonorsSyncedRewindToZero() =
+        restoreSyncedChapter(1, 0L)
+
+    @Test fun coldBookQueueKeepsCheckpointWhenLegacyPointerHasNoPosition() =
+        restoreSyncedChapter(1, null)
+
+    private fun restoreSyncedChapter(number: Int, position: Long?, source: String = "kw") = withPlayer(empty = true) { player, controller ->
+        val album = BookAlbumRef(source, "queue-sync")
+        val chapters = (1..8).map { bookChapter(album.id, it, source) }
+        val target = bookChapter(album.id, number, source)
+        val expected = position ?: 17_000L
+        val store = testContext.getSharedPreferences(BookListeningProgress.PREFS, 0)
+        val previous = store.all
+        val remember = MeloraSettings.rememberProgress.value
+        var progress: PlaybackProgress? = null
+        try {
+            MeloraSettings.rememberProgress.value = true
+            store.edit().clear().commit()
+            writeQueueSnapshot(chapters, 0, 17_000L)
+            prefs.edit().putString("bookId", album.id).putString("queueId", album.queueId).commit()
+            if (position == null) {
+                BookListeningProgress.select(store, OnlineSong.from(target.raw)!!)
+            } else {
+                val remote = JSONArray().put(JSONObject().put("song", target.raw).put("positionMs", position)
+                    .put("durationMs", 90_000L).put("completed", false).put("updatedAt", 10_000L))
+                BookListeningProgress.applySync(testContext, JSONArray(), remote)
+            }
+            progress = main { PlaybackProgress(player, store, isEnabled = { true }) }
+            restoreQueue(controller, autoPlay = false)
+            await { player.mediaItemCount > 0 }
+            instrumentation.waitForIdleSync()
+            val point = BookListeningProgress.read(testContext, OnlineSong.from(chapters.first().raw)!!)
+            assertEquals(target.uid, point.song.uid)
+            if (position != null) assertEquals(position, point.positionMs)
+            main {
+                assertFalse(player.playWhenReady)
+                assertEquals(target.audioUid, player.currentMediaItem?.mediaId)
+                assertEquals(expected, player.currentPosition)
+                if (number <= chapters.size) assertEquals(chapters.map(UiTrack::audioUid), uids(player))
+            }
+            assertEquals(expected, readSavedPosition())
+            val saved = JSONArray(prefs.getString("queue", null)!!)
+            assertEquals(target.uid, saved.getJSONObject(prefs.getInt("index", -1)).getString("uid"))
+            assertEquals(album.queueId, prefs.getString("queueId", null))
+        } finally {
+            main { progress?.close() }
+            store.replaceValues(previous, clear = true)
+            MeloraSettings.rememberProgress.value = remember
+        }
+    }
+
     @Test fun restoreLegacyBookSnapshotPersistsSourceAndContinuesAfterReconnect() =
         restoreBookSnapshotAndReconnect("kw", savedQueueId = false)
 
@@ -1362,7 +1419,7 @@ class PlaybackQueueAppendInstrumentedTest {
                 }.get(5, TimeUnit.SECONDS)
                 try {
                     val book = main {
-                        assertEquals(chapters.map(UiTrack::uid), uids(reconnected))
+                        assertEquals(chapters.map(UiTrack::audioUid), uids(reconnected))
                         field("controller").set(PlaybackController, reconnected)
                         installBookQueue(reconnected, scope) { requestedAlbum, page ->
                             assertEquals(album, requestedAlbum)
@@ -1378,10 +1435,10 @@ class PlaybackQueueAppendInstrumentedTest {
                         assertEquals(Player.REPEAT_MODE_OFF, reconnected.repeatMode)
                         reconnected.seekTo(chapters.lastIndex, 0L)
                     }
-                    await { reconnected.currentMediaItem?.mediaId == chapters.last().uid }
+                    await { reconnected.currentMediaItem?.mediaId == chapters.last().audioUid }
                     main { book.check() }
                     await { player.mediaItemCount == chapters.size + following.size }
-                    main { assertEquals(following.first().uid, player.getMediaItemAt(player.nextMediaItemIndex).mediaId) }
+                    main { assertEquals(following.first().audioUid, player.getMediaItemAt(player.nextMediaItemIndex).mediaId) }
                     assertEquals(1, requests.get())
                 } finally {
                     main { reconnected.release() }
@@ -1390,6 +1447,25 @@ class PlaybackQueueAppendInstrumentedTest {
                 main {
                     scope.cancel()
                     MeloraSettings.rememberProgress.value = rememberProgress
+                }
+            }
+        }
+
+    @Test fun restoreMixedQueueKeepsSongAndChapterWithSameCatalogId() =
+        withPlayer(empty = true) { player, controller ->
+            val chapter = bookChapter("mixed", 42)
+            val music = UiTrack.fromOnline(OnlineSong(JSONObject(chapter.raw.toString())
+                .put("isBookChapter", false).put("name", "同号歌曲")))
+            val tracks = listOf(music, chapter)
+            assertEquals(music.uid, chapter.uid)
+            writeQueueSnapshot(tracks, index = 1, positionMs = null)
+            restoreQueue(controller, autoPlay = false)
+            await { uids(player) == tracks.map(UiTrack::audioUid) && player.currentMediaItemIndex == 1 }
+            main {
+                tracks.forEachIndexed { index, track ->
+                    val item = player.getMediaItemAt(index)
+                    assertEquals(track.title, TrackRegistry.get(item)?.title)
+                    assertEquals(track.audioUid, item.localConfiguration?.uri?.lastPathSegment)
                 }
             }
         }
@@ -1411,7 +1487,7 @@ class PlaybackQueueAppendInstrumentedTest {
                     prefs.edit().putString("bookId", albumId).putString("queueId", source).commit()
                     val book = main { installBookQueue(controller, scope) }
                     restoreQueue(controller, autoPlay = false)
-                    await { uids(player) == tracks.map(UiTrack::uid) }
+                    await { uids(player) == tracks.map(UiTrack::audioUid) }
                     main {
                         assertNull(book.album)
                         assertEquals(source, field("currentQueueId").get(PlaybackController))
@@ -1708,6 +1784,85 @@ class PlaybackQueueAppendInstrumentedTest {
         }
     }
 
+    private enum class ManualControl { Pause, Resume, Next, Previous, QueueRow, Lyrics, SleepTimer }
+
+    @Test fun manualPlaybackControlsCancelWaitingPlaybackAndKeepTheDirectoryCache() =
+        withPlayer { player, controller ->
+            val noSources = withoutSources()
+            val audio = main { requireNotNull(player.currentMediaItem?.localConfiguration?.uri) }
+            val songs = List(2) { index ->
+                OnlineSong(JSONObject().put("source", "kw").put("songmid", "manual-queue-$index"))
+            }
+            val original = songs.map(OnlineSong::uid)
+            val items = original.map { MediaItem.Builder().setMediaId(it).setUri(audio).build() }
+            TrackRegistry.registerAll(original.map(::track))
+            try {
+                main { field("controllerFuture").set(PlaybackController, Futures.immediateFuture(controller)) }
+                for (action in ManualControl.entries) {
+                    val key = "queue-test.waiting-for-manual-action.$action"
+                    val started = CompletableDeferred<Unit>()
+                    val response = CompletableDeferred<List<OnlineSong>>()
+                    val initialIndex = if (action == ManualControl.Previous) 1 else 0
+                    val initiallyPlaying = action !in setOf(ManualControl.Resume, ManualControl.Previous, ManualControl.Lyrics)
+                    val selected = when (action) {
+                        ManualControl.Next, ManualControl.QueueRow -> songs.last()
+                        else -> songs.first()
+                    }
+                    OnlineCache.clear(key)
+                    try {
+                        main {
+                            controller.setMediaItems(items, initialIndex, 0L)
+                            controller.prepare()
+                            controller.playWhenReady = initiallyPlaying
+                        }
+                        await {
+                            player.currentMediaItem?.mediaId == original[initialIndex] &&
+                                player.playbackState == Player.STATE_READY && player.playWhenReady == initiallyPlaying
+                        }
+                        main {
+                            PlaybackController.requestQueue(noSources, key, key, { it: List<OnlineSong> -> it }) {
+                                started.complete(Unit)
+                                response.await()
+                            }
+                        }
+                        await { started.isCompleted }
+                        main {
+                            val pending = field("queueLoadJob").get(PlaybackController) as Job
+                            when (action) {
+                                ManualControl.Pause, ManualControl.Resume -> PlaybackController.toggle()
+                                ManualControl.Next -> PlaybackController.next()
+                                ManualControl.Previous -> PlaybackController.previous()
+                                ManualControl.QueueRow -> PlaybackController.jumpTo(1)
+                                ManualControl.Lyrics -> PlaybackController.seekTo(3_000, play = true)
+                                ManualControl.SleepTimer -> {
+                                    PlaybackController.sleepTimer.attach(player)
+                                    PlaybackController.sleepTimer.start(0, extendToFinishTrack = false)
+                                }
+                            }
+                            assertTrue("$action 应撤销未完成的目录点播", pending.isCancelled)
+                            assertNull("$action 应清除等待状态", PlaybackController.state.value.pendingQueueId)
+                        }
+                        response.complete(listOf(selected))
+                        await {
+                            OnlineCache.peek<List<OnlineSong>>(key)?.singleOrNull()?.uid == selected.uid &&
+                                player.currentMediaItem?.mediaId == selected.uid &&
+                                player.playWhenReady == (action != ManualControl.Pause && action != ManualControl.SleepTimer)
+                        }
+                        main {
+                            assertEquals(original, uids(player))
+                            assertNull(PlaybackController.state.value.message)
+                        }
+                    } finally {
+                        if (action == ManualControl.SleepTimer) main { PlaybackController.sleepTimer.attach(null) }
+                        response.cancel()
+                        OnlineCache.clear(key)
+                    }
+                }
+            } finally {
+                TrackRegistry.forget(original)
+            }
+        }
+
     @Test fun coldDirectoryDoesNotStartServiceAndClearCancelsWaiting() = withPlayer(empty = true) { _, _ ->
         val key = "queue-test.cold-start"
         val started = CompletableDeferred<Unit>()
@@ -1791,7 +1946,7 @@ class PlaybackQueueAppendInstrumentedTest {
         load: suspend (BookAlbumRef, Int) -> KwBookApi.BookChapters = { _, _ -> error("本场景无需载入后续目录") },
     ): BookPlaybackQueue = BookPlaybackQueue(
         controller, scope, TrackRegistry::get,
-        { MediaItem.Builder().setMediaId(it.uid).setUri(TrackRegistry.songUri(it.uid)).build() },
+        { MediaItem.Builder().setMediaId(it.audioUid).setUri(TrackRegistry.songUri(it.audioUid)).build() },
         load, {}, { error(it) },
     ).also { field("bookQueue").set(PlaybackController, it) }
 

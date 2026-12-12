@@ -7,7 +7,9 @@ import android.net.Uri
 import androidx.core.net.toUri
 import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.playback.EmbeddedLyrics
+import com.leyu.melora.playback.LocalPlaybackFile
 import com.leyu.melora.playback.readId3Prefix
+import com.leyu.melora.playback.sha256Hex
 import com.leyu.melora.playback.skipId3Bytes
 import android.os.Build
 import java.io.ByteArrayInputStream
@@ -163,24 +165,34 @@ object LocalTagReader {
 
         // 读取媒体可能较慢，不能阻塞清理与其它缓存提交。
         val bytes = embeddedPicture(context, song.uri) ?: return null
-        return commitCover(context, song, key, generation, bytes)
+        return commitCover(context, key, generation, bytes)
     }
 
     private fun commitCover(
         context: Context,
-        song: LocalSong,
         key: String,
         generation: Long,
         bytes: ByteArray,
     ): String? = coverLock.withLock {
         if (generation != coverGeneration) return@withLock null
-        writeCoverLocked(context, song, key, bytes, removePreviousVersions = false)
+        writeCoverLocked(context, key, bytes)
     }
 
 
     /** 索引封面、已缓存内嵌封面和文件内嵌封面的统一入口；失效的 file:// 不会继续占位。 */
     fun bestCoverUri(context: Context, song: LocalSong): String? =
         song.coverUri?.takeIf(::isUsableCoverUri) ?: coverUri(context, song)
+
+    internal fun bestCoverUri(context: Context, file: LocalPlaybackFile): String? {
+        file.song?.takeIf { it.uri == file.uri }?.let { song ->
+            return coverUri(context, song) ?: song.coverUri?.takeIf(::isUsableCoverUri)
+        }
+        // 下载可能已有实际播放 URI，但尚未入本地索引。仍从打开的音频读取。
+        val generation = coverLock.withLock { coverGeneration }
+        val bytes = embeddedPicture(context, file.uri) ?: return null
+        val key = "playback-${file.uri.sha256Hex()}-${bytes.contentHashCode().toUInt().toString(16)}"
+        return commitCover(context, key, generation, bytes)
+    }
 
     internal fun isUsableCoverUri(value: String): Boolean {
         if (value.isBlank()) return false
@@ -192,7 +204,7 @@ object LocalTagReader {
         if (bytes.isEmpty()) return null
         val key = coverCacheKey(song)
         return coverLock.withLock {
-            writeCoverLocked(context, song, key, bytes, removePreviousVersions = true)
+            writeCoverLocked(context, key, bytes, previousVersionPrefix = "${safeId(song.id)}-")
         }
     }
 
@@ -227,10 +239,9 @@ object LocalTagReader {
 
     private fun writeCoverLocked(
         context: Context,
-        song: LocalSong,
         key: String,
         bytes: ByteArray,
-        removePreviousVersions: Boolean,
+        previousVersionPrefix: String? = null,
     ): String? = runCatching {
         val dir = coverDir(context)
         if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) {
@@ -241,9 +252,8 @@ object LocalTagReader {
             ?: DiskCoverIndex(dir).also { diskCovers = it }
         val cached = writeCacheFile(File(dir, "$key.img"), bytes)
         index.put(cached, bytes.size.toLong(), cached.lastModified())
-        if (removePreviousVersions) {
-            val prefix = "${safeId(song.id)}-"
-            index.entries.keys.filter { it != cached && it.name.startsWith(prefix) }
+        if (previousVersionPrefix != null) {
+            index.entries.keys.filter { it != cached && it.name.startsWith(previousVersionPrefix) }
                 .forEach { removeCoverLocked(index, it) }
         }
         val uri = Uri.fromFile(cached).toString()

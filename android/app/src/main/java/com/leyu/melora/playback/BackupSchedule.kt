@@ -113,9 +113,11 @@ internal object BackupSchedule {
         require(forRestore || ignored.size < BackupSection.entries.size) { "请至少保留一项备份内容" }
         val prefs = preferences(context)
         val key = if (forRestore) RESTORE_IGNORED else BACKUP_IGNORED
-        if (prefs.ignoredSections(key) != ignored) {
+        val names = ignored.mapTo(hashSetOf(), BackupSection::name)
+        // 显式保存允许替换类型损坏的旧值，无需先成功解析旧选择。
+        if ((prefs.all[key] ?: emptySet<String>()) != names) {
             prefs.commitOrRestore(SAVE_ERROR) {
-                putStringSet(key, ignored.mapTo(hashSetOf(), BackupSection::name))
+                putStringSet(key, names)
                 // 旧快照属于旧配置，不能在改变忽略项后继续发送。
                 if (!forRestore) remove(PENDING)
             }
@@ -125,18 +127,19 @@ internal object BackupSchedule {
     }
 
     internal suspend fun restoreIgnored(context: Context): Set<BackupSection> = locked {
-        preferences(context).ignoredSections(RESTORE_IGNORED)
+        checkNotNull(preferences(context).ignoredSections(RESTORE_IGNORED)) { "请重新设置「恢复时跳过」" }
     }
 
     suspend fun backupNow(context: Context, destination: BackupDestination): String = locked {
         require(destination != BackupDestination.OFF) { "请选择备份位置" }
         val prefs = preferences(context)
         val settings = prefs.readSettings()
+        val ignored = settings.requiredBackupSelection()
         val remote = if (destination.network) attempt { loadWebDav(context) } else null
         val targets = destinations.filter { destination.includes(it) }
         val scopes = targetScopes(targets, settings, remote)
         val snapshot = if (scopes.values.any(String::isNotEmpty)) {
-            BackupManager.snapshot(context, BackupSection.entries.toSet() - settings.backupIgnored)
+            BackupManager.snapshot(context, BackupSection.entries.toSet() - ignored)
         } else null
         writeDestinations(context, scopes.keys, settings, remote, snapshot) { target ->
             prefs.recordSuccess(target, scopes.getValue(target), checkNotNull(snapshot).id)
@@ -146,10 +149,11 @@ internal object BackupSchedule {
     /** 在持久化下一次任务后结束当前任务。失败由系统退避重试，两处备份各自记录进度。 */
     suspend fun runAutomatic(context: Context, jobId: Int): Boolean = locked {
         val prefs = preferences(context)
-        val settings = prefs.readSettings()
-        val mode = settings.automatic
-        if (mode == BackupDestination.OFF) return@locked false
         try {
+            val settings = prefs.readSettings()
+            val mode = settings.automatic
+            if (mode == BackupDestination.OFF) return@locked false
+            val ignored = settings.requiredBackupSelection()
             val now = System.currentTimeMillis()
             val remote = if (mode.network) attempt { loadWebDav(context) } else null
             val scopes = targetScopes(destinations.filter { mode.includes(it) }, settings, remote)
@@ -159,7 +163,7 @@ internal object BackupSchedule {
                     val bound = if (remote?.isFailure == true) saved.scopes - BackupDestination.NETWORK else saved.scopes
                     snapshotFile(context).isFile && backupDelay(saved.id.createdAt, now) > 0L &&
                         scopes.entries.containsAll(bound.entries)
-                } ?: prepare(context, prefs, due, settings.backupIgnored)
+                } ?: prepare(context, prefs, due, ignored)
                 // 复用本次快照，独立核对每个当前到期的目的地。手动备份也满足该目的地周期。
                 val remaining = due.filterNot { (target, scope) ->
                     prefs.lastSuccessScope(target) == scope &&
@@ -306,9 +310,14 @@ internal object BackupSchedule {
         restoreIgnored = ignoredSections(RESTORE_IGNORED),
     )
 
-    private fun SharedPreferences.ignoredSections(key: String): Set<BackupSection> {
-        val names = getStringSet(key, emptySet()).orEmpty()
+    private fun BackupPreferences.requiredBackupSelection() =
+        checkNotNull(backupIgnored) { "请重新设置「备份时跳过」" }
+
+    private fun SharedPreferences.ignoredSections(key: String): Set<BackupSection>? {
+        val names = all[key] ?: return emptySet()
+        if (names !is Set<*>) return null
         return BackupSection.entries.filterTo(hashSetOf()) { it.name in names }
+            .takeUnless { key == BACKUP_IGNORED && it.size == BackupSection.entries.size }
     }
 
     private fun SharedPreferences.delayFor(target: BackupDestination, scope: String, now: Long): Long =

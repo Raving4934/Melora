@@ -348,7 +348,11 @@ internal fun SyncSettingsSubPage(onBack: () -> Unit) {
                     SettingsDivider()
                     SettingsEntryItem(
                         title = mode.title,
-                        status = if (ignored.isEmpty()) null else "已跳过 ${ignored.size} 类",
+                        status = when {
+                            ignored == null -> "请重新设置"
+                            ignored.isEmpty() -> null
+                            else -> "已跳过 ${ignored.size} 类"
+                        },
                         enabled = preferencesAvailable && FeedbackArea.BACKUPS !in busyAreas,
                     ) {
                         preferenceNotice = ""
@@ -422,12 +426,12 @@ internal fun SyncSettingsSubPage(onBack: () -> Unit) {
 @Composable
 private fun BackupIgnoreSheet(
     mode: BackupIgnoreMode,
-    initialIgnored: Set<BackupSection>,
+    initialIgnored: Set<BackupSection>?,
     onDismiss: () -> Unit,
     onSave: suspend (Set<BackupSection>) -> Unit,
 ) {
     var ignored by rememberSaveable(mode, initialIgnored, stateSaver = BackupSectionSelectionSaver) {
-        mutableStateOf(initialIgnored)
+        mutableStateOf(initialIgnored.orEmpty())
     }
     var saving by remember { mutableStateOf(false) }
     var saved by remember { mutableStateOf(false) }

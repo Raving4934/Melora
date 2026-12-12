@@ -20,14 +20,20 @@ internal interface RecordFiles {
 /** prepare 和 commit 均在同一次本机记录写锁内执行；本机已变更时整个操作返回 false。 */
 internal typealias ApplyRecords = (JSONObject, JSONObject, prepare: () -> Unit, commit: () -> Unit) -> Boolean
 
-private data class Checkout(val view: String, val files: Map<String, String>, val choices: Map<String, Boolean>) {
-    fun json(): JSONObject = JSONObject().put("view", view).put("files", JSONObject(files)).put("choices", JSONObject(choices))
+private data class Checkout(
+    val view: String,
+    val files: Map<String, String>,
+    val choices: Map<String, Boolean>,
+    val legacyChecked: Boolean,
+) {
+    fun json(): JSONObject = JSONObject().put("view", view).put("files", JSONObject(files))
+        .put("choices", JSONObject(choices)).put("legacyChecked", legacyChecked)
     companion object {
         fun read(root: JSONObject): Checkout {
             val files = root.getJSONObject("files")
             val choices = root.getJSONObject("choices")
             return Checkout(root.getString("view"), files.keys().asSequence().associateWith(files::getString),
-                choices.keys().asSequence().associateWith(choices::getBoolean))
+                choices.keys().asSequence().associateWith(choices::getBoolean), root.optBoolean("legacyChecked"))
         }
     }
 }
@@ -48,9 +54,14 @@ internal class WebDavSyncLedger(private val directory: File) {
         if (!cached(name).isFile) writeTextAtomically(cached(name), text)
     }
     private fun cachedText(name: String): String = cached(name).inputStream().use { it.readBackupText() }
-    private fun view(name: String) = RecordSyncMerge.parse(cachedText(name))
+    private fun view(name: String): JSONObject {
+        val text = cachedText(name)
+        check(name == "view-${text.sha256Hex()}") { "本机同步基线已损坏，无法安全合并" }
+        return RecordSyncMerge.parse(text, BackupJsonStructureBudget(MATERIALIZED_LIBRARY_STRUCTURE_TOKENS))
+    }
     private fun snapshot(records: JSONObject): String {
-        val text = boundedBackupJson(records)
+        val text = boundedBackupJsonBytes(records, MAX_BACKUP_BYTES,
+            BackupJsonStructureBudget(MATERIALIZED_LIBRARY_STRUCTURE_TOKENS)).utf8()
         return "view-${text.sha256Hex()}".also { store(it, text) }
     }
     private fun stage(replica: RecordReplica): String {
@@ -137,25 +148,24 @@ internal class WebDavSyncLedger(private val directory: File) {
     }
 
     private suspend fun migrate(
-        device: String, heads: Map<String, String>, remote: RecordFiles, legacy: RecordFiles,
+        device: String, heads: Map<String, String>, remote: RecordFiles, legacy: RecordFiles?,
         records: MutableMap<String, RecordReplica?>,
         capture: () -> JSONObject, apply: ApplyRecords, choices: Map<String, Boolean>,
     ): List<RecordConflict> {
         // v1 已把 agreed 移到 base.json 表示本地事务完成，即使旧 journal 还没清理。
         val oldTransaction = if (File(directory, "pending/agreed").isFile) File(directory, "pending/id").readText() else null
-        val oldDocument = if (heads.isEmpty() || oldTransaction != null) legacy.read(LEGACY_FILE)?.let(::backupObject) else null
+        val seeds = heads.filterKeys { it.startsWith(LEGACY_PREFIX) }.toMutableMap()
+        val v1 = when {
+            oldTransaction != null -> legacySnapshot(legacy ?: remote, required = true)
+            heads.isEmpty() -> legacySnapshot(legacy ?: remote, required = legacy == null)
+            else -> LegacySnapshot(checked = legacy == null || seeds.isNotEmpty())
+        }
+        val oldDocument = v1.document
         val receipt = oldDocument?.optJSONObject("writeReceipts")?.optString(device)
         oldDocument?.remove("writeReceipts")
-        val seeds = heads.filterKeys { it.startsWith(LEGACY_PREFIX) }.toMutableMap()
         if (oldDocument != null && heads.isEmpty()) {
-            val doc = RecordSyncMerge.validateRemote(oldDocument)
-            val digest = boundedBackupJson(doc).sha256Hex()
-            val actor = LEGACY_PREFIX + digest.take(4) + "-" + digest.substring(4, 16)
-            val origin = RecordHeads(emptyList()).edit(RecordReplica(actor), recordDocument(), doc).copy(sequence = 1L)
-            val name = stage(origin)
-            publish(name, remote)
+            val (actor, name) = publishLegacySeed(oldDocument, remote, records)
             seeds[actor] = name
-            records[name] = origin
         }
         val seeded = RecordHeads(seeds.values.map { requireNotNull(records.getValue(it)) }).view(RecordReplica(device), emptyMap()).records
         val sent = capture()
@@ -168,9 +178,31 @@ internal class WebDavSyncLedger(private val directory: File) {
             return agreed.conflicts
         }
         // 本地基线先指向旧云端种子。迁移后的净本机修改在下一步发布，离线重启也不会丢。
-        applyView(sent, agreed.records, Checkout(snapshot(seeded), seeds, emptyMap()), apply)
+        applyView(sent, agreed.records, Checkout(snapshot(seeded), seeds, emptyMap(), v1.checked), apply)
         File(directory, "migration-choices").delete()
         return emptyList()
+    }
+
+    private data class LegacySnapshot(val checked: Boolean, val document: JSONObject? = null)
+
+    private suspend fun legacySnapshot(source: RecordFiles, required: Boolean): LegacySnapshot = try {
+        LegacySnapshot(checked = true, document = source.read(LEGACY_FILE)?.let(::backupObject))
+    } catch (error: WebDavException) {
+        if (required || error.status != 403) throw error
+        LegacySnapshot(checked = false)
+    }
+
+    private suspend fun publishLegacySeed(
+        document: JSONObject, remote: RecordFiles, records: MutableMap<String, RecordReplica?>,
+    ): Pair<String, String> {
+        val doc = RecordSyncMerge.validateRemote(document)
+        val digest = boundedBackupJson(doc).sha256Hex()
+        val actor = LEGACY_PREFIX + digest.take(4) + "-" + digest.substring(4, 16)
+        val origin = RecordHeads(emptyList()).edit(RecordReplica(actor), recordDocument(), doc).copy(sequence = 1L)
+        val name = stage(origin)
+        publish(name, remote)
+        records[name] = origin
+        return actor to name
     }
 
     suspend fun sync(device: String, remote: RecordFiles, capture: () -> JSONObject, apply: ApplyRecords,
@@ -180,7 +212,8 @@ internal class WebDavSyncLedger(private val directory: File) {
         if (interrupted.isNotEmpty()) return interrupted
         val listed = remote.listNames()
         val childNames = listed.toHashSet()
-        val rootNames = legacy?.listNames().orEmpty().filter(RecordReplica.filename::matches).toSet()
+        val rootNames = legacy?.let { optionalLegacyAccess { it.listNames() } }
+            .orEmpty().filter(RecordReplica.filename::matches).toSet()
         val candidates = listed + rootNames
         val legacyCopies = (rootNames - childNames).toMutableSet()
         val records = mutableMapOf<String, RecordReplica?>()
@@ -195,15 +228,28 @@ internal class WebDavSyncLedger(private val directory: File) {
         val saved = json(CHECKOUT)
         val initialHeads = if (saved == null) latest(candidates, device, ::load) else null
         if (initialHeads != null) {
-            val conflicts = migrate(device, initialHeads, remote, legacy ?: remote, records,
+            val conflicts = migrate(device, initialHeads, remote, legacy, records,
                 capture, apply, json("migration-choices").decisions() + choices)
             if (conflicts.isNotEmpty()) return conflicts
         }
         var state = Checkout.read(saved ?: requireNotNull(json(CHECKOUT)))
-        val prior = state.files.values.map { name -> requireNotNull(load(name)) { "无法读回设备记录，请重试" } }
+        val available = state.files.mapValues { (_, name) -> load(name) }
+        check(device !in available || available[device] != null) { "无法读回本机设备记录，请重试" }
+        val needsRecovery = available.values.any { it == null }
+        val replacements = if (needsRecovery) {
+            latest((initialHeads?.values ?: candidates) + state.files.values, device, ::load)
+        } else emptyMap()
+        val alreadySeen = mutableMapOf<RecordKey, MutableMap<String, Long>>()
+        val prior = available.map { (actor, replica) ->
+            replica ?: recoverPriorHead(state.files.getValue(actor), replacements[actor]?.let(records::get), alreadySeen)
+        }
         val local = capture()
         val mine = state.files[device]?.let(records::get) ?: RecordReplica(device)
-        val edited = RecordHeads(prior).edit(mine, view(state.view), local)
+        val updated = RecordHeads(prior).edit(mine, view(state.view), local, alreadySeen)
+        val edited = if (updated === mine && mine.legacyPackedAncestors) {
+            // 即使本机没有新修改，也重发旧的简化祖先，避免旧客户端继续误判并发变更。
+            mine.copy(sequence = Math.addExact(mine.sequence, 1L), legacyPackedAncestors = false)
+        } else updated
         if (edited !== mine) {
             val file = stage(edited)
             records[file] = edited
@@ -212,6 +258,23 @@ internal class WebDavSyncLedger(private val directory: File) {
         }
         var files = latest((initialHeads?.values ?: candidates) + state.files.values, device, ::load)
         check(files[device] == state.files[device]) { "本机同步版本已变更，请检查设备标识" }
+        var legacyChecked = state.legacyChecked || files.keys.any { it.startsWith(LEGACY_PREFIX) }
+        if (!legacyChecked && initialHeads == null && legacy != null) {
+            val v1 = legacySnapshot(legacy, required = false)
+            legacyChecked = v1.checked
+            v1.document?.let { document ->
+                document.remove("writeReceipts")
+                RecordSyncMerge.validateRemote(document)
+                // v1 无因果版本。已进入 v2 的行及删除标记优先，补入未见过的旧记录。
+                val known = files.values.flatMapTo(hashSetOf()) { requireNotNull(records.getValue(it)).edits.keys }
+                val missing = recordRows(document).filterKeys { it !in known }
+                val cleared = document.getJSONObject("library").optLong("historyClearedAt")
+                if (missing.isNotEmpty() || cleared > 0L) {
+                    val seed = publishLegacySeed(recordDocument(missing, cleared), remote, records)
+                    files = files + seed
+                }
+            }
+        }
         val merged = RecordHeads(files.values.map { requireNotNull(records.getValue(it)) }).view(edited, state.choices + choices)
         val ownFile = if (merged.decided !== edited) stage(merged.decided) else files[device]
         if (ownFile != null) files = files + (device to ownFile)
@@ -219,7 +282,7 @@ internal class WebDavSyncLedger(private val directory: File) {
         for (name in files.values) {
             if (name != ownFile && name in legacyCopies) publish(name, remote)
         }
-        val target = Checkout(snapshot(merged.records), files, merged.pending)
+        val target = Checkout(snapshot(merged.records), files, merged.pending, legacyChecked)
         if (target != state || !RecordSyncMerge.contentEquals(local, merged.records)) {
             applyView(local, merged.records, target, apply)
         }
@@ -235,6 +298,32 @@ internal class WebDavSyncLedger(private val directory: File) {
         val keep = files.values.toSet() + target.view
         cache.listFiles()?.filter { it.name !in keep }?.forEach { it.delete() }
         return merged.conflicts
+    }
+
+    private fun recoverPriorHead(
+        previousName: String,
+        successor: RecordReplica?,
+        alreadySeen: MutableMap<RecordKey, MutableMap<String, Long>>,
+    ): RecordReplica {
+        val (actor, revision) = requireNotNull(RecordReplica.filename.matchEntire(previousName)).destructured
+        val sequence = revision.toLong()
+        check(successor != null && successor.device == actor && successor.sequence > sequence) { "无法读回设备记录，请重试" }
+        // 旧远端副本被清理后，最新版仍包含未改动的行与删除标记。已改动的行只继承旧版本
+        // 的已读范围，让本机离线变更与真正更新的远端版本继续按并发修改合并。
+        val unchanged = successor.edits.filter { (key, edit) ->
+            val seen = edit.clock.getValue(actor) <= sequence
+            if (!seen) alreadySeen.getOrPut(key) { mutableMapOf() }[actor] = sequence
+            seen
+        }
+        return successor.copy(sequence = sequence, clearedAt = 0L, edits = unchanged, historyFloor = emptyMap())
+    }
+
+    /** 部分 WebDAV 账号只获准访问 records 子目录，旧入口仍在可读时参与迁移。 */
+    private inline fun <T> optionalLegacyAccess(block: () -> T): T? = try {
+        block()
+    } catch (error: WebDavException) {
+        if (error.status != 403) throw error
+        null
     }
 
     private suspend fun pruneOldVersions(

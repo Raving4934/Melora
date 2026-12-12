@@ -294,6 +294,7 @@ object LocalMediaScanner {
             query(context, uri, projection)
         }
         cursor.use {
+                check(it.hasCompleteMediaResults()) { "系统媒体库未完整读取" }
                 val idIndex = it.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
                 val titleIndex = it.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
                 val artistIndex = it.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
@@ -389,10 +390,8 @@ object LocalMediaScanner {
             val children = DocumentsContract.buildChildDocumentsUriUsingTree(root.uri, directoryId)
             // DocumentFile.listFiles会吞查询异常并返回空数组；直接查询才能区别“空目录”和“扫描失败”。
             query(context, children, projection).use {
-                val status = it.extras
                 // 任一目录返回部分结果或错误时，整棵树保留扫描前的索引。
-                check(!status.getBoolean(DocumentsContract.EXTRA_LOADING) &&
-                    !status.containsKey(DocumentsContract.EXTRA_ERROR)) { "自定义目录未完整读取" }
+                check(it.hasCompleteMediaResults()) { "自定义目录未完整读取" }
                 while (it.moveToNext()) {
                     currentCoroutineContext().ensureActive()
                     val id = it.getString(0) ?: error("目录条目缺少ID")

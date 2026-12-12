@@ -2,6 +2,7 @@ package com.leyu.melora.playback
 
 import android.content.Context
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
@@ -9,9 +10,47 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
+internal enum class WebDavDataFolder(val path: String, val label: String) {
+    Backups("backups", "网络备份"),
+    Records("records", "记录同步"),
+}
+
+internal data class WebDavConnectionTest(val message: String, val failed: Boolean)
+internal data class WebDavBackupList(val entries: List<BackupFileId>, val warning: String?)
+
 internal object WebDavBackup {
     private const val PROBE_LIMIT = 1024
+    private const val LEGACY_ACCESS_WARNING = "旧备份目录无读取权限"
     private val previewLock = Mutex()
+
+    suspend fun testStorage(config: WebDavConfig): WebDavConnectionTest {
+        // 表单错误属于整份配置，只有通过校验后才分别报告两个目录的读写结果。
+        val target = try {
+            config.validated()
+        } catch (error: IllegalArgumentException) {
+            return WebDavConnectionTest(error.message ?: "请检查 WebDAV 配置", failed = true)
+        }
+        val results = WebDavDataFolder.entries.associateWith { folder ->
+            try {
+                val cleanupWarning = test(target, folder.path)
+                val legacyWarning = LEGACY_ACCESS_WARNING.takeIf {
+                    folder == WebDavDataFolder.Backups && legacyNames(target) == null
+                }
+                Result.success(listOfNotNull(cleanupWarning, legacyWarning))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Result.failure(error)
+            }
+        }
+        val message = results.entries.joinToString("\n") { (folder, result) ->
+            result.fold(
+                onSuccess = { warnings -> (listOf("${folder.label}可用") + warnings).joinToString(" · ") },
+                onFailure = { error -> "${folder.label}失败 · ${error.localizedMessage ?: "请重试"}" },
+            )
+        }
+        return WebDavConnectionTest(message, results.values.any { it.isFailure })
+    }
 
     /** 返回清理提示。写入、回读或列举失败会抛出对应的错误。 */
     suspend fun test(config: WebDavConfig, childFolder: String? = null): String? {
@@ -44,12 +83,19 @@ internal object WebDavBackup {
         return cleanupWarning
     }
 
-    suspend fun list(config: WebDavConfig): List<BackupFileId> {
-        val archives = WebDavClient(config, "backups").availableNames()
+    suspend fun list(config: WebDavConfig): WebDavBackupList {
+        val archives = WebDavClient(config, WebDavDataFolder.Backups.path).availableNames()
             .mapNotNull(BackupFileId::parseNetworkName).filterNot { it.legacy }
-        val legacy = WebDavClient(config).availableNames()
-            .mapNotNull(BackupFileId::parseNetworkName).filter { it.legacy }
-        return (archives + legacy).sortedByDescending(BackupFileId::createdAt)
+        val legacy = legacyNames(config)
+        val entries = archives + legacy.orEmpty().mapNotNull(BackupFileId::parseNetworkName).filter { it.legacy }
+        return WebDavBackupList(entries.sortedByDescending(BackupFileId::createdAt), LEGACY_ACCESS_WARNING.takeIf { legacy == null })
+    }
+
+    private suspend fun legacyNames(config: WebDavConfig): List<String>? = try {
+        WebDavClient(config).availableNames()
+    } catch (error: WebDavException) {
+        if (error.status != 403) throw error
+        null
     }
 
     private suspend fun WebDavClient.availableNames(): List<String> = try {
@@ -60,7 +106,7 @@ internal object WebDavBackup {
     }
 
     private fun client(config: WebDavConfig, id: BackupFileId) =
-        WebDavClient(config, if (id.legacy) null else "backups")
+        WebDavClient(config, if (id.legacy) null else WebDavDataFolder.Backups.path)
 
     suspend fun readOrigin(config: WebDavConfig, entry: BackupFileId): BackupOrigin? {
         val client = client(config, entry)

@@ -37,8 +37,9 @@ internal data class BackupPreferences(
     val directoryName: String? = null,
     val automatic: BackupDestination = BackupDestination.OFF,
     val keepLatest: Boolean = false,
-    val backupIgnored: Set<BackupSection> = emptySet(),
-    val restoreIgnored: Set<BackupSection> = emptySet(),
+    // null 只表示这一项已损坏。空集合表示用户明确选择全部包含。
+    val backupIgnored: Set<BackupSection>? = emptySet(),
+    val restoreIgnored: Set<BackupSection>? = emptySet(),
 )
 
 internal data class BackupFileId(
