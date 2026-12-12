@@ -4,26 +4,32 @@ import { formatPlayTime, sizeFormate } from '../../index'
 import { formatSingerName } from '../utils'
 // https://github.com/Binaryify/NeteaseCloudMusicApi/blob/master/module/song_detail.js
 
-export const formatTrackDetails = (songs, privileges, { playlistOffset = null } = {}) => {
+export const formatTrackDetails = (songs, privileges = null, { playlistOffset = null } = {}) => {
   const fromPlaylist = playlistOffset !== null
   const offset = playlistOffset ?? 0
   const privilegeById = new Map()
-  for (const privilege of privileges) {
+  for (const privilege of privileges ?? []) {
     if (privilege && !privilegeById.has(privilege.id)) privilegeById.set(privilege.id, privilege)
   }
 
   const list = []
   for (const [index, item] of songs.entries()) {
+    if (!item) continue
+    const cloud = item.pc
+    const name = (cloud ? cloud.sn : item.name) ?? ''
+    if (privileges === null && (!/^[1-9][0-9]*$/.test(item.id) || typeof name !== 'string' || !name.trim())) continue
+
     // 保留同一位置的条目优先级，顺序错位时从整份响应按 ID 匹配。
-    const alignedPrivilege = privileges[offset + index]
+    const alignedPrivilege = privileges?.[offset + index]
     const privilege = alignedPrivilege?.id === item.id ? alignedPrivilege : privilegeById.get(item.id)
-    if (!privilege) continue
+    if (privileges !== null && !privilege) continue
+    const quality = privilege ?? item.privilege
 
     const types = []
-    if (privilege.maxBrLevel === 'hires') {
+    if (quality?.maxBrLevel === 'hires') {
       types.push({ type: 'flac24bit', size: item.hr ? sizeFormate(item.hr.size) : null })
     }
-    switch (privilege.maxbr) {
+    switch (quality?.maxbr) {
       case 999000:
         types.push({ type: 'flac', size: !fromPlaylist && item.sq ? sizeFormate(item.sq.size) : null })
       case 320000:
@@ -34,18 +40,17 @@ export const formatTrackDetails = (songs, privileges, { playlistOffset = null } 
     }
     const _types = {}
     for (const { type, size } of types) _types[type] = { size }
-    const cloud = item.pc
     let singer
     if (cloud) singer = cloud.ar ?? ''
     else if (fromPlaylist) singer = formatSingerName(item.ar)
-    else singer = item.ar?.map(artist => artist.name).join('、') ?? ''
+    else singer = Array.isArray(item.ar) ? item.ar.map(artist => artist?.name).join('、') : ''
     list.push({
       singer,
-      name: cloud ? cloud.sn ?? '' : item.name ?? '',
+      name,
       albumName: cloud ? cloud.alb ?? '' : item.al?.name,
       albumId: item.al?.id,
       source: 'wy',
-      interval: formatPlayTime(item.dt / 1000),
+      interval: formatPlayTime((item.dt || 0) / 1000),
       songmid: item.id,
       img: cloud ? item.al?.picUrl ?? '' : item.al?.picUrl,
       lrc: null,

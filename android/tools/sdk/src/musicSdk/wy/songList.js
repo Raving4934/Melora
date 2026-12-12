@@ -148,22 +148,26 @@ export default {
   // 获取列表数据
   getList(sortId, tagId, page, tryNum = 0) {
     if (tryNum > 2) return Promise.reject(new Error('try max num'))
+    const offset = this.limit_list * (page - 1)
     const request = httpFetch('https://music.163.com/weapi/playlist/list', {
       method: 'post',
       form: weapi({
         cat: tagId || '全部', // 全部,华语,欧美,日语,韩语,粤语,小语种,流行,摇滚,民谣,电子,舞曲,说唱,轻音乐,爵士,乡村,R&B/Soul,古典,民族,英伦,金属,朋克,蓝调,雷鬼,世界音乐,拉丁,另类/独立,New Age,古风,后摇,Bossa Nova,清晨,夜晚,学习,工作,午休,下午茶,地铁,驾车,运动,旅行,散步,酒吧,怀旧,清新,浪漫,性感,伤感,治愈,放松,孤独,感动,兴奋,快乐,安静,思念,影视原声,ACG,儿童,校园,游戏,70后,80后,90后,网络歌曲,KTV,经典,翻唱,吉他,钢琴,器乐,榜单,00后
         order: sortId, // hot,new
         limit: this.limit_list,
-        offset: this.limit_list * (page - 1),
+        offset,
         total: true,
       }),
     })
     return request.then(({ body }) => {
-      // console.log(body)
       if (body.code !== this.successCode) return this.getList(sortId, tagId, page, ++tryNum)
+      const total = Number(body.total)
+      // 目录缩短后，越界偏移会返回其他歌单。仅接收当前分类范围内的条目。
+      const rows = body.playlists
+      const remaining = Number.isSafeInteger(total) && total > 0 ? Math.max(0, total - offset) : rows.length
       return {
-        list: this.filterList(body.playlists),
-        total: parseInt(body.total),
+        list: this.filterList(remaining < rows.length ? rows.slice(0, remaining) : rows),
+        total,
         page,
         limit: this.limit_list,
         source: 'wy',
@@ -172,10 +176,10 @@ export default {
   },
   filterList(rawData) {
     // console.log(rawData)
-    return rawData.map(item => ({
+    return rawData.map(item => !item?.id ? null : ({
       play_count: formatPlayCount(item.playCount),
       id: String(item.id),
-      author: item.creator.nickname,
+      author: item.creator?.nickname,
       name: item.name,
       time: item.createTime ? dateFormat(item.createTime, 'Y-M-D') : '',
       img: item.coverImgUrl,

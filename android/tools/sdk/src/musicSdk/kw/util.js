@@ -1,6 +1,7 @@
 // import BackgroundTimer from 'react-native-background-timer'
 import { toMD5 } from '../utils'
 import { aesEncryptSync, aesDecryptSync, AES_MODE } from '@/utils/nativeModules/crypto'
+import { decodeName, formatPlayTime } from '../../index'
 export { default as decodeLyric } from './decodeLyric'
 
 // const kw_token = {
@@ -35,6 +36,50 @@ export const objStr2JSON = str => {
 
 
 export const formatSinger = rawData => rawData.replace(/&/g, '、')
+
+const qualityTypes = { 4000: 'flac24bit', 2000: 'flac', 320: '320k', 128: '128k' }
+const albumFormats = { MP3128: '128k', MP3H: '320k', ALFLAC: 'flac', HIRFLAC: 'flac24bit' }
+const qualityInfo = /level:\w+,bitrate:(\d+),format:\w+,size:([\w.]+)/
+const textField = value => typeof value === 'string' ? decodeName(value) : ''
+
+// 音质字段可缺省。歌曲身份或标题无效时仅跳过当前行，分页和原始成员由调用方保留。
+export function catalogSong({ id, name, artist, album, albumId, duration, img = null, musicInfo, formats }) {
+  const title = textField(name)
+  if ((!Number.isFinite(id) && (typeof id !== 'string' || !id.trim())) || !title.trim()) return null
+  const types = []
+  const _types = {}
+  for (const value of typeof musicInfo === 'string' ? musicInfo.split(';') : []) {
+    const match = value.match(qualityInfo)
+    const type = match && qualityTypes[match[1]]
+    if (!type || _types[type]) continue
+    const size = match[2].toUpperCase()
+    types.push({ type, size })
+    _types[type] = { size }
+  }
+  if (typeof formats === 'string') {
+    for (const format of formats.split('|')) {
+      const type = albumFormats[format]
+      if (!type || _types[type]) continue
+      types.push({ type, size: null })
+      _types[type] = { size: null }
+    }
+  }
+  return {
+    songmid: id,
+    name: title,
+    singer: formatSinger(textField(artist)),
+    albumName: textField(album),
+    albumId: Number.isFinite(albumId) ? albumId : textField(albumId),
+    source: 'kw',
+    interval: formatPlayTime(parseInt(duration, 10)),
+    img,
+    lrc: null,
+    otherSource: null,
+    types,
+    _types,
+    typeUrl: {},
+  }
+}
 
 export const matchToken = headers => {
   try {

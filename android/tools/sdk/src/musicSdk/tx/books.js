@@ -1,6 +1,6 @@
 import { decodeName } from '../../index'
 import leaderboard from './leaderboard'
-import { musicuRequest } from './utils'
+import { catalogSong, musicuRequest } from './utils'
 
 const albumCover = id => `https://y.gtimg.cn/music/photo_new/T002R500x500M000${id}.jpg`
 
@@ -19,14 +19,14 @@ export async function getBookBoard(bangId, page, limit) {
   const list = []
   for (const row of board.song) {
     const id = row?.albumMid
-    if (row?.recType !== 2 || !id || !row.title?.trim() || seen.has(id)) continue
+    if (row?.recType !== 2 || typeof id !== 'string' || !id.trim() || typeof row.title !== 'string' || !row.title.trim() || seen.has(id)) continue
     seen.add(id)
     list.push({
       source: 'tx',
       id,
       kind: 'book',
       name: decodeName(row.title),
-      author: decodeName(row.singerName ?? ''),
+      author: typeof row.singerName === 'string' ? decodeName(row.singerName) : '',
       img: row.cover || albumCover(id),
       rank: row.rank,
     })
@@ -35,7 +35,7 @@ export async function getBookBoard(bangId, page, limit) {
   return { list, total: board.totalNum, hasMore: offset + board.song.length < board.totalNum }
 }
 
-export async function getBookChapters(id, page, limit) {
+export async function getAlbumSongs(id, page, limit, book = false) {
   const begin = (page - 1) * limit
   const response = await musicuRequest('album', 'music.musichallAlbum.AlbumSongList', 'GetAlbumSongList', {
     albumMid: id,
@@ -48,37 +48,34 @@ export async function getBookChapters(id, page, limit) {
       album?.albumMid !== id || album.curBegin !== begin || !Array.isArray(album.songList) ||
       !Number.isInteger(album.totalNum) || album.totalNum < 0 ||
       album.songList.length !== Math.min(limit, Math.max(0, album.totalNum - begin))) {
-    throw new Error('QQ 音乐章节目录读取失败，请重试')
+    throw new Error(book ? 'QQ 音乐章节目录读取失败，请重试' : 'QQ 音乐专辑目录读取失败，请重试')
   }
   const rawCount = album.songList.length
   const total = album.totalNum
   const hasMore = begin + rawCount < total
   const seen = new Set()
-  const chapterRows = []
+  const list = []
   for (const [index, row] of album.songList.entries()) {
-    const song = row?.songInfo
-    if (!song?.mid || !song.title?.trim() || seen.has(song.mid)) continue
-    seen.add(song.mid)
-    chapterRows.push({ song, ordinal: begin + index + 1 })
+    const song = catalogSong(row?.songInfo, id)
+    if (!song || seen.has(song.songmid)) continue
+    seen.add(song.songmid)
+    if (book) Object.assign(song, {
+      isBookChapter: true,
+      bookOrdinal: begin + index + 1,
+      bookTotal: total,
+      bookPage: page,
+      bookPageEnd: false,
+      bookHasMore: hasMore,
+    })
+    list.push(song)
   }
-  if (rawCount && !chapterRows.length) throw new Error('QQ 音乐本页章节数据无效，请重试')
-  const cover = albumCover(id)
-  const list = leaderboard.filterData(chapterRows.map(row => row.song)).map((song, index) => ({
-    ...song,
-    albumId: id,
-    albumMid: id,
-    img: cover,
-    isBookChapter: true,
-    bookOrdinal: chapterRows[index].ordinal,
-    bookTotal: total,
-    bookPage: page,
-    bookPageEnd: index === chapterRows.length - 1,
-    bookHasMore: hasMore,
-  }))
+  if (!book) return { list, total, hasMore, rawCount, allPage: Math.ceil(total / limit) }
+  if (rawCount && !list.length) throw new Error('QQ 音乐本页章节数据无效，请重试')
+  if (list.length) list[list.length - 1].bookPageEnd = true
   return {
     list, total, hasMore, rawCount,
     allPage: Math.ceil(total / limit),
     playlistName: list[0]?.albumName ?? null,
-    playlistCover: cover,
+    playlistCover: albumCover(id),
   }
 }

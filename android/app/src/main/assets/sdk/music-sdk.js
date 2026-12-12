@@ -6248,7 +6248,7 @@
     if (Array.isArray(singers)) {
       const singer = [];
       singers.forEach((item) => {
-        let name = item[nameKey];
+        const name = item?.[nameKey];
         if (!name) return;
         singer.push(name);
       });
@@ -8983,6 +8983,47 @@
     return JSON.parse(str.replace(/('(?=(,\s*')))|('(?=:))|((?<=([:,]\s*))')|((?<={)')|('(?=}))/g, '"'));
   };
   var formatSinger = (rawData) => rawData.replace(/&/g, "、");
+  var qualityTypes = { 4e3: "flac24bit", 2e3: "flac", 320: "320k", 128: "128k" };
+  var albumFormats = { MP3128: "128k", MP3H: "320k", ALFLAC: "flac", HIRFLAC: "flac24bit" };
+  var qualityInfo = /level:\w+,bitrate:(\d+),format:\w+,size:([\w.]+)/;
+  var textField = (value) => typeof value === "string" ? decodeName(value) : "";
+  function catalogSong({ id, name, artist, album, albumId, duration, img = null, musicInfo, formats }) {
+    const title = textField(name);
+    if (!Number.isFinite(id) && (typeof id !== "string" || !id.trim()) || !title.trim()) return null;
+    const types = [];
+    const _types = {};
+    for (const value of typeof musicInfo === "string" ? musicInfo.split(";") : []) {
+      const match = value.match(qualityInfo);
+      const type = match && qualityTypes[match[1]];
+      if (!type || _types[type]) continue;
+      const size = match[2].toUpperCase();
+      types.push({ type, size });
+      _types[type] = { size };
+    }
+    if (typeof formats === "string") {
+      for (const format of formats.split("|")) {
+        const type = albumFormats[format];
+        if (!type || _types[type]) continue;
+        types.push({ type, size: null });
+        _types[type] = { size: null };
+      }
+    }
+    return {
+      songmid: id,
+      name: title,
+      singer: formatSinger(textField(artist)),
+      albumName: textField(album),
+      albumId: Number.isFinite(albumId) ? albumId : textField(albumId),
+      source: "kw",
+      interval: formatPlayTime(parseInt(duration, 10)),
+      img,
+      lrc: null,
+      otherSource: null,
+      types,
+      _types,
+      typeUrl: {}
+    };
+  }
   var lrcTools = {
     rxps: {
       wordLine: /^(\[\d{1,2}:.*\d{1,4}\])\s*(\S+(?:\s+\S+)*)?\s*/,
@@ -9096,222 +9137,75 @@ ${lrcs}`;
     }
   };
 
+  // src/musicSdk/kw/album.js
+  async function getAlbumSongs(id, page, limit, retryNum = 0) {
+    if (!/^[1-9]\d*$/.test(id)) throw new Error("酷我专辑编号无效");
+    const url = `http://search.kuwo.cn/r.s?pn=${page - 1}&rn=${limit}&stype=albuminfo&albumid=${id}&show_copyright_off=0&encoding=utf&vipver=MUSIC_9.1.0`;
+    const { statusCode, body } = await httpFetch(url);
+    const data = statusCode === 200 && typeof body === "string" ? objStr2JSON(body) : body;
+    const rows = data?.musiclist;
+    const total = Number(data?.songnum);
+    if (statusCode !== 200 || String(data?.albumid) !== String(id) || !Array.isArray(rows) || !Number.isSafeInteger(total) || total < 0 || !rows.length && (page - 1) * limit < total) {
+      if (retryNum < 2) return getAlbumSongs(id, page, limit, retryNum + 1);
+      throw new Error("酷我专辑曲目加载失败，请稍后重试");
+    }
+    const img = data.hts_img || data.img;
+    const list = rows.map((item) => catalogSong({
+      id: item?.id,
+      name: item?.name,
+      artist: item?.artist,
+      album: data.name,
+      albumId: data.albumid,
+      duration: item?.duration,
+      musicInfo: item?.N_MINFO || item?.MINFO,
+      formats: item?.formats,
+      img: img || item?.pic
+    })).filter(Boolean);
+    return {
+      list,
+      page,
+      limit,
+      total,
+      source: "kw",
+      rawCount: rows.length,
+      allPage: Math.ceil(total / limit),
+      memberIds: rows.map((item) => item?.id ?? null),
+      info: {
+        name: decodeName(data.name || ""),
+        img,
+        desc: decodeName(data.info || ""),
+        author: decodeName(data.artist || "")
+      }
+    };
+  }
+
   // src/musicSdk/kw/musicSearch.js
   var musicSearch_default = {
-    regExps: {
-      mInfo: /level:(\w+),bitrate:(\d+),format:(\w+),size:([\w.]+)/
-    },
     limit: 30,
-    total: 0,
-    page: 0,
-    allPage: 1,
-    // cancelFn: null,
     musicSearch(str, page, limit) {
-      const musicSearchRequestObj = httpFetch(`http://search.kuwo.cn/r.s?client=kt&all=${encodeURIComponent(str)}&pn=${page - 1}&rn=${limit}&uid=794762570&ver=kwplayer_ar_9.2.2.1&vipver=1&show_copyright_off=1&newver=1&ft=music&cluster=0&strategy=2012&encoding=utf8&rformat=json&vermerge=1&mobi=1&issubtitle=1`);
-      return musicSearchRequestObj;
+      return httpFetch(`http://search.kuwo.cn/r.s?client=kt&all=${encodeURIComponent(str)}&pn=${page - 1}&rn=${limit}&uid=794762570&ver=kwplayer_ar_9.2.2.1&vipver=1&show_copyright_off=1&newver=1&ft=music&cluster=0&strategy=2012&encoding=utf8&rformat=json&vermerge=1&mobi=1&issubtitle=1`);
     },
-    // getImg(songId) {
-    // },
-    // getLrc(songId) {
-    // },
-    handleResult(rawData) {
-      const result = [];
-      if (!rawData) return result;
-      for (let i = 0; i < rawData.length; i++) {
-        const info = rawData[i];
-        let songId = info.MUSICRID.replace("MUSIC_", "");
-        if (!info.N_MINFO) {
-          console.log("N_MINFO is undefined");
-          return null;
-        }
-        const types = [];
-        const _types = {};
-        let infoArr = info.N_MINFO.split(";");
-        for (let info2 of infoArr) {
-          info2 = info2.match(this.regExps.mInfo);
-          if (info2) {
-            switch (info2[2]) {
-              case "4000":
-                types.push({ type: "flac24bit", size: info2[4] });
-                _types.flac24bit = {
-                  size: info2[4].toLocaleUpperCase()
-                };
-                break;
-              case "2000":
-                types.push({ type: "flac", size: info2[4] });
-                _types.flac = {
-                  size: info2[4].toLocaleUpperCase()
-                };
-                break;
-              case "320":
-                types.push({ type: "320k", size: info2[4] });
-                _types["320k"] = {
-                  size: info2[4].toLocaleUpperCase()
-                };
-                break;
-              case "128":
-                types.push({ type: "128k", size: info2[4] });
-                _types["128k"] = {
-                  size: info2[4].toLocaleUpperCase()
-                };
-                break;
-            }
-          }
-        }
-        types.reverse();
-        let interval = parseInt(info.DURATION);
-        result.push({
-          name: decodeName(info.SONGNAME),
-          singer: formatSinger(decodeName(info.ARTIST)),
-          source: "kw",
-          // img = (info.album.name === '' || info.album.name === '空')
-          //   ? `http://player.kuwo.cn/webmusic/sj/dtflagdate?flag=6&rid=MUSIC_160911.jpg`
-          //   : `https://y.gtimg.cn/music/photo_new/T002R500x500M000${info.album.mid}.jpg`
-          songmid: songId,
-          albumId: decodeName(info.ALBUMID || ""),
-          interval: Number.isNaN(interval) ? 0 : formatPlayTime(interval),
-          albumName: info.ALBUM ? decodeName(info.ALBUM) : "",
-          lrc: null,
-          img: null,
-          otherSource: null,
-          types,
-          _types,
-          typeUrl: {}
-        });
-      }
-      return result;
-    },
-    search(str, page = 1, limit, retryNum = 0) {
+    search(str, page = 1, limit = this.limit, retryNum = 0) {
       if (retryNum > 2) return Promise.reject(new Error("try max num"));
-      if (limit == null) limit = this.limit;
-      return this.musicSearch(str, page, limit).then(({ body: result }) => {
-        if (!result || result.TOTAL !== "0" && result.SHOW === "0") return this.search(str, page, limit, ++retryNum);
-        let list = this.handleResult(result.abslist);
-        if (list == null) return this.search(str, page, limit, ++retryNum);
-        this.total = parseInt(result.TOTAL);
-        this.page = page;
-        this.allPage = Math.ceil(this.total / limit);
-        return Promise.resolve({
-          list,
-          allPage: this.allPage,
-          total: this.total,
-          limit,
-          source: "kw"
-        });
+      return this.musicSearch(str, page, limit).then(({ body: result, statusCode }) => {
+        const total = parseInt(result?.TOTAL, 10);
+        const rows = result?.abslist;
+        if (statusCode !== 200 || !Number.isFinite(total) || total > 0 && (!Array.isArray(rows) || Number(result.SHOW) === 0 && rows.length === 0)) {
+          return this.search(str, page, limit, retryNum + 1);
+        }
+        const rawList = Array.isArray(rows) ? rows : [];
+        const list = rawList.map((item) => catalogSong({
+          id: typeof item?.MUSICRID === "string" ? item.MUSICRID.replace(/^MUSIC_/, "") : item?.MUSICRID,
+          name: item?.SONGNAME,
+          artist: item?.ARTIST,
+          album: item?.ALBUM,
+          albumId: item?.ALBUMID,
+          duration: item?.DURATION,
+          musicInfo: item?.N_MINFO
+        })).filter(Boolean);
+        return { list, rawCount: rawList.length, total, allPage: Math.ceil(total / limit), limit, source: "kw" };
       });
     }
-  };
-
-  // src/musicSdk/kw/album.js
-  var album_default = {
-    limit_list: 36,
-    limit_song: 1e3,
-    filterListDetail(rawList, albumName, albumId) {
-      return rawList.map((item, inedx) => {
-        let formats = item.formats.split("|");
-        let types = [];
-        let _types = {};
-        if (formats.includes("MP3128")) {
-          types.push({ type: "128k", size: null });
-          _types["128k"] = {
-            size: null
-          };
-        }
-        if (formats.includes("MP3H")) {
-          types.push({ type: "320k", size: null });
-          _types["320k"] = {
-            size: null
-          };
-        }
-        if (formats.includes("ALFLAC")) {
-          types.push({ type: "flac", size: null });
-          _types.flac = {
-            size: null
-          };
-        }
-        if (formats.includes("HIRFLAC")) {
-          types.push({ type: "flac24bit", size: null });
-          _types.flac24bit = {
-            size: null
-          };
-        }
-        return {
-          singer: formatSinger(decodeName(item.artist)),
-          name: decodeName(item.name),
-          albumName,
-          albumId,
-          songmid: item.id,
-          source: "kw",
-          interval: null,
-          img: item.pic,
-          lrc: null,
-          otherSource: null,
-          types,
-          _types,
-          typeUrl: {}
-        };
-      });
-    },
-    /**
-     * 格式化播放数量
-     * @param {*} num
-     */
-    formatPlayCount(num) {
-      if (num > 1e8) return parseInt(num / 1e7) / 10 + "亿";
-      if (num > 1e4) return parseInt(num / 1e3) / 10 + "万";
-      return num;
-    },
-    getAlbumListDetail(id, page, retryNum = 0) {
-      if (retryNum > 2) return Promise.reject(new Error("try max num"));
-      const requestObj_listDetail = httpFetch(`http://search.kuwo.cn/r.s?pn=${page - 1}&rn=${this.limit_song}&stype=albuminfo&albumid=${id}&show_copyright_off=0&encoding=utf&vipver=MUSIC_9.1.0`);
-      return requestObj_listDetail.then(({ statusCode, body }) => {
-        if (statusCode !== 200) return this.getAlbumListDetail(id, page, ++retryNum);
-        body = objStr2JSON(body);
-        if (!body.musiclist) return this.getAlbumListDetail(id, page, ++retryNum);
-        body.name = decodeName(body.name);
-        return {
-          list: this.filterListDetail(body.musiclist, body.name, body.albumid),
-          page,
-          limit: this.limit_song,
-          total: parseInt(body.songnum),
-          source: "kw",
-          info: {
-            name: body.name,
-            img: body.img || body.hts_img,
-            desc: decodeName(body.info),
-            author: decodeName(body.artist)
-            // play_count: this.formatPlayCount(body.playnum),
-          }
-        };
-      });
-    }
-    // getAlbumListDetail(id, page, retryNum = 0) {
-    //   if (retryNum > 2) return Promise.reject(new Error('try max num'))
-    //   return tokenRequest(`http://www.kuwo.cn/api/www/album/albumInfo?albumId=${id}&pn=${page}&rn=${this.limit_song}&httpsStatus=1`).then((resp) => {
-    //     return resp.then(({ statusCode, body }) => {
-    //       console.log(body)
-    //       return Promise.reject(new Error('failed'))
-    //       // if (statusCode !== 200) return this.getAlbumListDetail(id, page, ++retryNum)
-    //       // const data = body.data
-    //       // console.log(data)
-    //       // if (!data.musicList) return this.getAlbumListDetail(id, page, ++retryNum)
-    //       // return {
-    //       //   list: this.filterListDetail(data.musiclist),
-    //       //   page,
-    //       //   limit: this.limit_song,
-    //       //   total: data.total,
-    //       //   source: 'kw',
-    //       //   info: {
-    //       //     name: data.album,
-    //       //     img: data.pic,
-    //       //     desc: data.albuminfo,
-    //       //     author: data.artist,
-    //       //     play_count: this.formatPlayCount(data.playCnt),
-    //       //   },
-    //       // }
-    //     })
-    //   })
-    // },
   };
 
   // src/musicSdk/kw/songList.js
@@ -9332,7 +9226,6 @@ ${lrcs}`;
       }
     ],
     regExps: {
-      mInfo: /level:(\w+),bitrate:(\d+),format:(\w+),size:([\w.]+)/,
       // http://www.kuwo.cn/playlist_detail/2886046289
       // https://m.kuwo.cn/h5app/playlist/2736267853?t=qqfriend
       listDetailLink: /^.+\/playlist(?:_detail)?\/(\d+)\/?(?:\?.*|&.*$|#.*$|$)/
@@ -9416,7 +9309,7 @@ ${lrcs}`;
           return this.getList(sortId, tagId, page, ++tryNum);
         }
         return {
-          list: this.filterList2(body),
+          list: this.filterList(body.flatMap((group) => Array.isArray(group?.list) ? group.list.filter((item) => ["songlist", "list", "album"].includes(item?.type)) : [])),
           total: 1e3,
           page,
           limit: 1e3,
@@ -9435,7 +9328,7 @@ ${lrcs}`;
       return num;
     },
     filterList(rawData) {
-      return rawData.map((item) => ({
+      return rawData.map((item) => !item?.id || !item.digest ? null : {
         play_count: this.formatPlayCount(item.listencnt),
         play_num: parseInt(item.listencnt) || 0,
         fav_num: parseInt(item.favorcnt) || 0,
@@ -9448,31 +9341,7 @@ ${lrcs}`;
         grade: item.favorcnt / 10,
         desc: item.desc,
         source: "kw"
-      }));
-    },
-    filterList2(rawData) {
-      const list = [];
-      const allowedTypes = ["songlist", "list", "album"];
-      rawData.forEach((item) => {
-        item.list.forEach((item2) => {
-          if (!allowedTypes.includes(item2.type)) return;
-          list.push({
-            play_count: item2.play_count && this.formatPlayCount(item2.listencnt),
-            play_num: parseInt(item2.listencnt) || 0,
-            fav_num: parseInt(item2.favorcnt) || 0,
-            id: `digest-${item2.digest}__${item2.id}`,
-            author: item2.uname,
-            name: item2.name,
-            total: item2.total,
-            // time: item.publish_time,
-            img: item2.img,
-            grade: item2.favorcnt && item2.favorcnt / 10,
-            desc: item2.desc,
-            source: "kw"
-          });
-        });
       });
-      return list;
     },
     getListDetailDigest8(id, page, tryNum = 0) {
       if (tryNum > 2) return Promise.reject(new Error("try max num"));
@@ -9691,7 +9560,7 @@ ${lrcs}`;
           case "8":
             break;
           case "13":
-            return album_default.getAlbumListDetail(id, page, retryNum);
+            return getAlbumSongs(id, page, this.limit_song, retryNum);
           case "5":
           default:
             return this.getListDetailDigest5(id, page, retryNum);
@@ -9700,58 +9569,15 @@ ${lrcs}`;
       return this.getListDetailDigest8(id, page, retryNum);
     },
     filterListDetail(rawData) {
-      return rawData.map((item) => {
-        let infoArr = item.N_MINFO.split(";");
-        let types = [];
-        let _types = {};
-        for (let info of infoArr) {
-          info = info.match(this.regExps.mInfo);
-          if (info) {
-            switch (info[2]) {
-              case "4000":
-                types.push({ type: "flac24bit", size: info[4] });
-                _types.flac24bit = {
-                  size: info[4].toLocaleUpperCase()
-                };
-                break;
-              case "2000":
-                types.push({ type: "flac", size: info[4] });
-                _types.flac = {
-                  size: info[4].toLocaleUpperCase()
-                };
-                break;
-              case "320":
-                types.push({ type: "320k", size: info[4] });
-                _types["320k"] = {
-                  size: info[4].toLocaleUpperCase()
-                };
-                break;
-              case "128":
-                types.push({ type: "128k", size: info[4] });
-                _types["128k"] = {
-                  size: info[4].toLocaleUpperCase()
-                };
-                break;
-            }
-          }
-        }
-        types.reverse();
-        return {
-          singer: formatSinger(decodeName(item.artist)),
-          name: decodeName(item.name),
-          albumName: decodeName(item.album),
-          albumId: item.albumid,
-          songmid: item.id,
-          source: "kw",
-          interval: formatPlayTime(parseInt(item.duration)),
-          img: null,
-          lrc: null,
-          otherSource: null,
-          types,
-          _types,
-          typeUrl: {}
-        };
-      });
+      return rawData.map((item) => catalogSong({
+        id: item?.id,
+        name: item?.name,
+        artist: item?.artist,
+        album: item?.album,
+        albumId: item?.albumid,
+        duration: item?.duration,
+        musicInfo: item?.N_MINFO
+      })).filter(Boolean);
     },
     getTags() {
       return Promise.all([this.getTag(), this.getHotTag()]).then(([tags, hotTag]) => ({ tags, hotTag, source: "kw" }));
@@ -9791,26 +9617,6 @@ ${lrcs}`;
 
   // src/musicSdk/kw/leaderboard.js
   var boardList = [{ id: "kw__93", name: "飙升榜", bangid: "93" }, { id: "kw__17", name: "新歌榜", bangid: "17" }, { id: "kw__16", name: "热歌榜", bangid: "16" }, { id: "kw__158", name: "抖音热歌榜", bangid: "158" }, { id: "kw__292", name: "铃声榜", bangid: "292" }, { id: "kw__284", name: "热评榜", bangid: "284" }, { id: "kw__290", name: "ACG新歌榜", bangid: "290" }, { id: "kw__286", name: "台湾KKBOX榜", bangid: "286" }, { id: "kw__279", name: "冬日暖心榜", bangid: "279" }, { id: "kw__281", name: "巴士随身听榜", bangid: "281" }, { id: "kw__255", name: "KTV点唱榜", bangid: "255" }, { id: "kw__280", name: "家务进行曲榜", bangid: "280" }, { id: "kw__282", name: "熬夜修仙榜", bangid: "282" }, { id: "kw__283", name: "枕边轻音乐榜", bangid: "283" }, { id: "kw__278", name: "古风音乐榜", bangid: "278" }, { id: "kw__264", name: "Vlog音乐榜", bangid: "264" }, { id: "kw__242", name: "电音榜", bangid: "242" }, { id: "kw__187", name: "流行趋势榜", bangid: "187" }, { id: "kw__204", name: "现场音乐榜", bangid: "204" }, { id: "kw__186", name: "ACG神曲榜", bangid: "186" }, { id: "kw__185", name: "最强翻唱榜", bangid: "185" }, { id: "kw__26", name: "经典怀旧榜", bangid: "26" }, { id: "kw__104", name: "华语榜", bangid: "104" }, { id: "kw__182", name: "粤语榜", bangid: "182" }, { id: "kw__22", name: "欧美榜", bangid: "22" }, { id: "kw__184", name: "韩语榜", bangid: "184" }, { id: "kw__183", name: "日语榜", bangid: "183" }, { id: "kw__145", name: "会员畅听榜", bangid: "145" }, { id: "kw__153", name: "网红新歌榜", bangid: "153" }, { id: "kw__64", name: "影视金曲榜", bangid: "64" }, { id: "kw__176", name: "DJ嗨歌榜", bangid: "176" }, { id: "kw__106", name: "真声音", bangid: "106" }, { id: "kw__12", name: "Billboard榜", bangid: "12" }, { id: "kw__49", name: "iTunes音乐榜", bangid: "49" }, { id: "kw__180", name: "beatport电音榜", bangid: "180" }, { id: "kw__13", name: "英国UK榜", bangid: "13" }, { id: "kw__164", name: "百大DJ榜", bangid: "164" }, { id: "kw__246", name: "YouTube音乐排行榜", bangid: "246" }, { id: "kw__265", name: "韩国Genie榜", bangid: "265" }, { id: "kw__14", name: "韩国M-net榜", bangid: "14" }, { id: "kw__8", name: "香港电台榜", bangid: "8" }, { id: "kw__15", name: "日本公信榜", bangid: "15" }, { id: "kw__151", name: "腾讯音乐人原创榜", bangid: "151" }];
-  var sortQualityArray = (array) => {
-    const qualityMap = {
-      flac24bit: 4,
-      flac: 3,
-      "320k": 2,
-      "128k": 1
-    };
-    const rawQualityArray = [];
-    const newQualityArray = [];
-    array.forEach((item, index) => {
-      const type = qualityMap[item.type];
-      if (!type) return;
-      rawQualityArray.push({ type, index });
-    });
-    rawQualityArray.sort((a, b) => a.type - b.type);
-    rawQualityArray.forEach((item) => {
-      newQualityArray.push(array[item.index]);
-    });
-    return newQualityArray;
-  };
   var leaderboard_default = {
     list: [
       {
@@ -9870,9 +9676,6 @@ ${lrcs}`;
       }
     ],
     // getUrl: (p, l, id) => `http://kbangserver.kuwo.cn/ksong.s?from=pc&fmt=json&pn=${p - 1}&rn=${l}&type=bang&data=content&id=${id}&show_copyright_off=0&pcmp4=1&isbang=1`,
-    regExps: {
-      mInfo: /level:(\w+),bitrate:(\d+),format:(\w+),size:([\w.]+)/
-    },
     limit: 100,
     getBoardsData() {
       const request = httpFetch("http://qukudata.kuwo.cn/q.k?op=query&cont=tree&node=2&pn=0&rn=1000&fmt=json&level=2");
@@ -9883,53 +9686,16 @@ ${lrcs}`;
       return requestDataObj;
     },
     filterData(rawList) {
-      return rawList.map((item) => {
-        let types = [];
-        const _types = {};
-        const qualitys = /* @__PURE__ */ new Set();
-        item.n_minfo.split(";").forEach((i) => {
-          const info = i.match(this.regExps.mInfo);
-          if (!info) return;
-          const quality = info[2];
-          const size = info[4].toLocaleUpperCase();
-          if (qualitys.has(quality)) return;
-          qualitys.add(quality);
-          switch (quality) {
-            case "4000":
-              types.push({ type: "flac24bit", size });
-              _types.flac24bit = { size };
-              break;
-            case "2000":
-              types.push({ type: "flac", size });
-              _types.flac = { size };
-              break;
-            case "320":
-              types.push({ type: "320k", size });
-              _types["320k"] = { size };
-              break;
-            case "128":
-              types.push({ type: "128k", size });
-              _types["128k"] = { size };
-              break;
-          }
-        });
-        types = sortQualityArray(types);
-        return {
-          singer: formatSinger(decodeName(item.artist)),
-          name: decodeName(item.name),
-          albumName: decodeName(item.album),
-          albumId: item.albumId,
-          songmid: item.id,
-          source: "kw",
-          interval: formatPlayTime(parseInt(item.duration)),
-          img: item.pic,
-          lrc: null,
-          otherSource: null,
-          types,
-          _types,
-          typeUrl: {}
-        };
-      });
+      return rawList.map((item) => catalogSong({
+        id: item?.id,
+        name: item?.name,
+        artist: item?.artist,
+        album: item?.album,
+        albumId: item?.albumId,
+        duration: item?.duration,
+        img: item?.pic,
+        musicInfo: item?.n_minfo
+      })).filter(Boolean);
     },
     filterBoardsData(rawList) {
       let list = [];
@@ -9985,12 +9751,14 @@ ${lrcs}`;
       return request.then(({ statusCode, body }) => {
         const rawData = wbdCrypto.decodeData(body);
         const data = rawData.data;
-        if (statusCode !== 200 || rawData.code != 200 || !data.musiclist) return this.getList(id, page, pageSize, retryNum);
+        if (statusCode !== 200 || rawData.code != 200 || !Array.isArray(data?.musiclist)) return this.getList(id, page, pageSize, retryNum);
         const total = parseInt(data.total);
-        const list = this.filterData(data.musiclist);
+        const rows = limit ? data.musiclist.slice(0, pageSize) : data.musiclist;
+        const list = this.filterData(rows);
         return {
           total,
-          list: limit ? list.slice(0, pageSize) : list,
+          list,
+          rawCount: rows.length,
           limit: pageSize,
           page,
           source: "kw"
@@ -11764,13 +11532,48 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
       body: data
     });
   };
+  function catalogSong2(item, directoryMid) {
+    if (typeof item?.mid !== "string" || !item.mid.trim() || typeof item.title !== "string" || !item.title.trim()) return null;
+    const types = [];
+    const _types = {};
+    const file = item.file;
+    for (const [type, bytes] of [
+      ["128k", file?.size_128mp3],
+      ["320k", file?.size_320mp3],
+      ["flac", file?.size_flac],
+      ["flac24bit", file?.size_hires]
+    ]) {
+      if (!(bytes > 0)) continue;
+      const size = sizeFormate(bytes);
+      types.push({ type, size });
+      _types[type] = { size };
+    }
+    const albumId = directoryMid || item.album?.mid || "";
+    const singerMid = Array.isArray(item.singer) && item.singer.find((s) => s?.mid)?.mid;
+    const img = albumId && albumId !== "空" ? `https://y.gtimg.cn/music/photo_new/T002R500x500M000${albumId}.jpg` : singerMid ? `https://y.gtimg.cn/music/photo_new/T001R500x500M000${singerMid}.jpg` : "";
+    return {
+      singer: formatSingerName(item.singer),
+      name: item.title,
+      albumName: item.album?.name ?? "",
+      albumId,
+      albumMid: albumId,
+      source: "tx",
+      interval: formatPlayTime(item.interval > 0 ? item.interval : 0),
+      songId: item.id,
+      songmid: item.mid,
+      strMediaMid: file?.media_mid,
+      img,
+      lrc: null,
+      otherSource: null,
+      types,
+      _types,
+      typeUrl: {}
+    };
+  }
 
   // src/musicSdk/tx/musicSearch.js
   var musicSearch_default3 = {
     limit: 50,
-    total: 0,
-    page: 0,
-    allPage: 1,
     successCode: 0,
     musicSearch(str, page, limit, retryNum = 0) {
       if (retryNum > 5) return Promise.reject(new Error("搜索失败"));
@@ -11822,83 +11625,19 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
       for (let i = 0; i < 32; i++) guid += Math.floor(Math.random() * 16).toString(16);
       return guid.toUpperCase() + String(Math.floor(Math.random() * 1e5)).padStart(5, "0");
     },
-    handleResult(rawList) {
-      if (!rawList || !Array.isArray(rawList)) return [];
-      const list = [];
-      rawList.forEach((item) => {
-        if (!item.file?.media_mid) return;
-        let types = [];
-        let _types = {};
-        const file = item.file;
-        if (file.size_128mp3 != 0) {
-          let size = sizeFormate(file.size_128mp3);
-          types.push({ type: "128k", size });
-          _types["128k"] = {
-            size
-          };
-        }
-        if (file.size_320mp3 !== 0) {
-          let size = sizeFormate(file.size_320mp3);
-          types.push({ type: "320k", size });
-          _types["320k"] = {
-            size
-          };
-        }
-        if (file.size_flac !== 0) {
-          let size = sizeFormate(file.size_flac);
-          types.push({ type: "flac", size });
-          _types.flac = {
-            size
-          };
-        }
-        if (file.size_hires !== 0) {
-          let size = sizeFormate(file.size_hires);
-          types.push({ type: "flac24bit", size });
-          _types.flac24bit = {
-            size
-          };
-        }
-        let albumId = "";
-        let albumName = "";
-        if (item.album) {
-          albumName = item.album.name;
-          albumId = item.album.mid;
-        }
-        list.push({
-          singer: formatSingerName(item.singer, "name"),
-          // name: item.name + (item.title_extra ?? ''),
-          name: item.title,
-          albumName,
-          albumId,
-          source: "tx",
-          interval: item.interval ? formatPlayTime(item.interval) : null,
-          songId: item.id,
-          albumMid: item.album?.mid ?? "",
-          strMediaMid: item.file.media_mid,
-          songmid: item.mid,
-          img: albumId === "" || albumId === "空" ? item.singer?.length ? `https://y.gtimg.cn/music/photo_new/T001R500x500M000${item.singer[0].mid}.jpg` : "" : `https://y.gtimg.cn/music/photo_new/T002R500x500M000${albumId}.jpg`,
-          types,
-          _types,
-          typeUrl: {}
-        });
-      });
-      return list;
-    },
-    search(str, page = 1, limit) {
-      if (limit == null) limit = this.limit;
-      return this.musicSearch(str, page, limit).then(({ body, meta }) => {
-        let list = this.handleResult(body.song.list);
-        this.total = meta.sum;
-        this.page = page;
-        this.allPage = Math.ceil(this.total / limit);
-        return Promise.resolve({
-          list,
-          allPage: this.allPage,
-          limit,
-          total: this.total,
-          source: "tx"
-        });
-      });
+    async search(str, page = 1, limit = this.limit) {
+      const { body, meta } = await this.musicSearch(str, page, limit);
+      const rows = body.song.list;
+      if (!Array.isArray(rows)) throw new Error("QQ 音乐搜索结果无效");
+      const list = rows.filter((item) => item?.file?.media_mid).map((item) => catalogSong2(item)).filter(Boolean);
+      return {
+        list,
+        rawCount: rows.length,
+        allPage: Math.ceil(meta.sum / limit),
+        limit,
+        total: meta.sum,
+        source: "tx"
+      };
     }
   };
 
@@ -12011,47 +11750,30 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
       );
       return request.then(({ body }) => {
         if (body.code !== this.successCode) return this.getList(sortId, tagId, page, ++tryNum);
-        return tagId ? this.filterList2(body.playlist.data, page) : this.filterList(body.playlist.data, page);
+        const data = body.playlist.data;
+        const rows = tagId ? data.content.v_item : data.v_playlist;
+        return {
+          list: rows.map((row) => {
+            const item = tagId ? row?.basic : row;
+            if (!item?.tid) return null;
+            return {
+              play_count: formatPlayCount(item.access_num ?? item.play_cnt ?? 0),
+              id: String(item.tid),
+              author: item.creator_info?.nick ?? item.creator?.nick,
+              name: item.title,
+              time: item.modify_time ? dateFormat(item.modify_time * 1e3, "Y-M-D") : "",
+              img: item.cover_url_medium || item.cover?.medium_url || item.cover?.default_url,
+              total: item.song_ids?.length,
+              desc: decodeName(typeof item.desc === "string" ? item.desc : "").replace(/<br>/g, "\n"),
+              source: "tx"
+            };
+          }),
+          total: tagId ? data.content.total_cnt : data.total,
+          page,
+          limit: this.limit_list,
+          source: "tx"
+        };
       });
-    },
-    filterList(data, page) {
-      return {
-        list: data.v_playlist.map((item) => ({
-          play_count: formatPlayCount(item.access_num),
-          id: String(item.tid),
-          author: item.creator_info.nick,
-          name: item.title,
-          time: item.modify_time ? dateFormat(item.modify_time * 1e3, "Y-M-D") : "",
-          img: item.cover_url_medium,
-          // grade: item.favorcnt / 10,
-          total: item.song_ids?.length,
-          desc: decodeName(item.desc).replace(/<br>/g, "\n"),
-          source: "tx"
-        })),
-        total: data.total,
-        page,
-        limit: this.limit_list,
-        source: "tx"
-      };
-    },
-    filterList2({ content }, page) {
-      return {
-        list: content.v_item.map(({ basic }) => ({
-          play_count: formatPlayCount(basic.play_cnt),
-          id: String(basic.tid),
-          author: basic.creator.nick,
-          name: basic.title,
-          // time: basic.publish_time,
-          img: basic.cover.medium_url || basic.cover.default_url,
-          // grade: basic.favorcnt / 10,
-          desc: decodeName(basic.desc).replace(/<br>/g, "\n"),
-          source: "tx"
-        })),
-        total: content.total_cnt,
-        page,
-        limit: this.limit_list,
-        source: "tx"
-      };
     },
     async handleParseId(link, retryNum = 0) {
       if (retryNum > 2) return Promise.reject(new Error("link try max num"));
@@ -12135,7 +11857,7 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
       const rawList = Array.isArray(result.songlist) ? result.songlist : [];
       const total = Number(result.total_song_num) || 0;
       return {
-        list: this.filterListDetail(rawList),
+        list: rawList.map((item) => catalogSong2(item)).filter(Boolean),
         memberIds: rawList.map((item) => item?.mid ?? null),
         rawCount: rawList.length,
         page,
@@ -12172,7 +11894,7 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
       const total = Number(cdlist.songnum ?? cdlist.total_song_num);
       if (!Number.isInteger(total) || total !== rawList.length) return this.getListDetail2(id, page);
       return {
-        list: this.filterListDetail(rawList),
+        list: rawList.map((item) => catalogSong2(item)).filter(Boolean),
         memberIds: rawList.map((item) => item?.mid ?? null),
         rawCount: rawList.length,
         page: 1,
@@ -12188,58 +11910,6 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
           play_count: formatPlayCount(cdlist.visitnum)
         }
       };
-    },
-    filterListDetail(rawList) {
-      return rawList.map((item) => {
-        let types = [];
-        let _types = {};
-        if (item.file.size_128mp3 !== 0) {
-          let size = sizeFormate(item.file.size_128mp3);
-          types.push({ type: "128k", size });
-          _types["128k"] = {
-            size
-          };
-        }
-        if (item.file.size_320mp3 !== 0) {
-          let size = sizeFormate(item.file.size_320mp3);
-          types.push({ type: "320k", size });
-          _types["320k"] = {
-            size
-          };
-        }
-        if (item.file.size_flac !== 0) {
-          let size = sizeFormate(item.file.size_flac);
-          types.push({ type: "flac", size });
-          _types.flac = {
-            size
-          };
-        }
-        if (item.file.size_hires !== 0) {
-          let size = sizeFormate(item.file.size_hires);
-          types.push({ type: "flac24bit", size });
-          _types.flac24bit = {
-            size
-          };
-        }
-        return {
-          singer: formatSingerName(item.singer, "name"),
-          name: item.title,
-          albumName: item.album.name,
-          albumId: item.album.mid,
-          source: "tx",
-          interval: formatPlayTime(item.interval),
-          songId: item.id,
-          albumMid: item.album.mid,
-          strMediaMid: item.file.media_mid,
-          songmid: item.mid,
-          img: item.album.name === "" || item.album.name === "空" ? item.singer?.length ? `https://y.gtimg.cn/music/photo_new/T001R500x500M000${item.singer[0].mid}.jpg` : "" : `https://y.gtimg.cn/music/photo_new/T002R500x500M000${item.album.mid}.jpg`,
-          lrc: null,
-          otherSource: null,
-          types,
-          _types,
-          typeUrl: {}
-        };
-      });
     },
     getTags() {
       return Promise.all([this.getTag(), this.getHotTag()]).then(([tags, hotTag]) => ({ tags, hotTag, source: "tx" }));
@@ -12259,10 +11929,11 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
         if (body.code != 0) return this.search(text, page, limit, ++retryNum);
         return {
           list: body.data.list.map((item) => {
+            if (!item?.dissid) return null;
             return {
               play_count: formatPlayCount(item.listennum),
               id: String(item.dissid),
-              author: decodeName(item.creator.name),
+              author: decodeName(item.creator?.name),
               name: decodeName(item.dissname),
               time: dateFormat(item.createtime, "Y-M-D"),
               img: item.imgurl,
@@ -12363,44 +12034,6 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
       const requestDataObj = httpFetch(url);
       return requestDataObj;
     },
-    filterData(rawList) {
-      return rawList.map((item) => {
-        const types = [];
-        const _types = {};
-        const file = item.file;
-        for (const [type, bytes] of [
-          ["128k", file?.size_128mp3],
-          ["320k", file?.size_320mp3],
-          ["flac", file?.size_flac],
-          ["flac24bit", file?.size_hires]
-        ]) {
-          if (!(bytes > 0)) continue;
-          const size = sizeFormate(bytes);
-          types.push({ type, size });
-          _types[type] = { size };
-        }
-        const albumName = item.album?.name ?? "";
-        const albumId = item.album?.mid ?? "";
-        return {
-          singer: formatSingerName(item.singer, "name"),
-          name: item.title,
-          albumName,
-          albumId,
-          source: "tx",
-          interval: formatPlayTime(item.interval),
-          songId: item.id,
-          albumMid: albumId,
-          strMediaMid: file?.media_mid,
-          songmid: item.mid,
-          img: albumName === "" || albumName === "空" ? item.singer?.length ? `https://y.gtimg.cn/music/photo_new/T001R500x500M000${item.singer[0].mid}.jpg` : "" : `https://y.gtimg.cn/music/photo_new/T002R500x500M000${albumId}.jpg`,
-          lrc: null,
-          otherSource: null,
-          types,
-          _types,
-          typeUrl: {}
-        };
-      });
-    },
     getPeriods(bangid) {
       return this.getData(this.periodUrl).then(({ body: html }) => {
         let result = html.match(this.regExps.periodList);
@@ -12467,10 +12100,12 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
       return p.then((period) => {
         return this.listDetailRequest(bangid, period, pageSize).then((resp) => {
           if (resp.body.code !== 0) return this.getList(bangid, page, pageSize, retryNum);
-          const list = this.filterData(resp.body.toplist.data.songInfoList);
+          const rows = resp.body.toplist.data.songInfoList;
+          const pageRows = limit ? rows.slice(0, pageSize) : rows;
           return {
-            total: resp.body.toplist.data.songInfoList.length,
-            list: limit ? list.slice(0, pageSize) : list,
+            total: rows.length,
+            rawCount: pageRows.length,
+            list: pageRows.map((item) => catalogSong2(item)).filter(Boolean),
             limit: pageSize,
             page: 1,
             source: "tx"
@@ -12498,14 +12133,14 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
     const list = [];
     for (const row of board.song) {
       const id = row?.albumMid;
-      if (row?.recType !== 2 || !id || !row.title?.trim() || seen.has(id)) continue;
+      if (row?.recType !== 2 || typeof id !== "string" || !id.trim() || typeof row.title !== "string" || !row.title.trim() || seen.has(id)) continue;
       seen.add(id);
       list.push({
         source: "tx",
         id,
         kind: "book",
         name: decodeName(row.title),
-        author: decodeName(row.singerName ?? ""),
+        author: typeof row.singerName === "string" ? decodeName(row.singerName) : "",
         img: row.cover || albumCover(id),
         rank: row.rank
       });
@@ -12513,7 +12148,7 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
     if (board.song.length && !list.length) throw new Error("QQ 音乐本页作品数据无效，请重试");
     return { list, total: board.totalNum, hasMore: offset + board.song.length < board.totalNum };
   }
-  async function getBookChapters(id, page, limit) {
+  async function getAlbumSongs2(id, page, limit, book = false) {
     const begin = (page - 1) * limit;
     const response = await musicuRequest("album", "music.musichallAlbum.AlbumSongList", "GetAlbumSongList", {
       albumMid: id,
@@ -12523,33 +12158,30 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
     });
     const album = response.body?.album?.data;
     if (response.statusCode !== 200 || response.body?.code !== 0 || response.body.album?.code !== 0 || album?.albumMid !== id || album.curBegin !== begin || !Array.isArray(album.songList) || !Number.isInteger(album.totalNum) || album.totalNum < 0 || album.songList.length !== Math.min(limit, Math.max(0, album.totalNum - begin))) {
-      throw new Error("QQ 音乐章节目录读取失败，请重试");
+      throw new Error(book ? "QQ 音乐章节目录读取失败，请重试" : "QQ 音乐专辑目录读取失败，请重试");
     }
     const rawCount = album.songList.length;
     const total = album.totalNum;
     const hasMore = begin + rawCount < total;
     const seen = /* @__PURE__ */ new Set();
-    const chapterRows = [];
+    const list = [];
     for (const [index, row] of album.songList.entries()) {
-      const song = row?.songInfo;
-      if (!song?.mid || !song.title?.trim() || seen.has(song.mid)) continue;
-      seen.add(song.mid);
-      chapterRows.push({ song, ordinal: begin + index + 1 });
+      const song = catalogSong2(row?.songInfo, id);
+      if (!song || seen.has(song.songmid)) continue;
+      seen.add(song.songmid);
+      if (book) Object.assign(song, {
+        isBookChapter: true,
+        bookOrdinal: begin + index + 1,
+        bookTotal: total,
+        bookPage: page,
+        bookPageEnd: false,
+        bookHasMore: hasMore
+      });
+      list.push(song);
     }
-    if (rawCount && !chapterRows.length) throw new Error("QQ 音乐本页章节数据无效，请重试");
-    const cover = albumCover(id);
-    const list = leaderboard_default3.filterData(chapterRows.map((row) => row.song)).map((song, index) => ({
-      ...song,
-      albumId: id,
-      albumMid: id,
-      img: cover,
-      isBookChapter: true,
-      bookOrdinal: chapterRows[index].ordinal,
-      bookTotal: total,
-      bookPage: page,
-      bookPageEnd: index === chapterRows.length - 1,
-      bookHasMore: hasMore
-    }));
+    if (!book) return { list, total, hasMore, rawCount, allPage: Math.ceil(total / limit) };
+    if (rawCount && !list.length) throw new Error("QQ 音乐本页章节数据无效，请重试");
+    if (list.length) list[list.length - 1].bookPageEnd = true;
     return {
       list,
       total,
@@ -12557,7 +12189,7 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
       rawCount,
       allPage: Math.ceil(total / limit),
       playlistName: list[0]?.albumName ?? null,
-      playlistCover: cover
+      playlistCover: albumCover(id)
     };
   }
 
@@ -13748,135 +13380,29 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
     };
   };
 
-  // src/musicSdk/wy/utils/index.js
-  var eapiRequest = (url, data) => {
-    return httpFetch("http://interface.music.163.com/eapi/batch", {
-      method: "post",
-      headers: {
-        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/60.0.3112.90 Safari/537.36",
-        origin: "https://music.163.com"
-        // cookie: 'os=pc; deviceId=A9C064BB4584D038B1565B58CB05F95290998EE8B025AA2D07AE; osver=Microsoft-Windows-10-Home-China-build-19043-64bit; appver=2.5.2.197409; channel=netease; MUSIC_A=37a11f2eb9de9930cad479b2ad495b0e4c982367fb6f909d9a3f18f876c6b49faddb3081250c4980dd7e19d4bd9bf384e004602712cf2b2b8efaafaab164268a00b47359f85f22705cc95cb6180f3aee40f5be1ebf3148d888aa2d90636647d0c3061cd18d77b7a0; __csrf=05b50d54082694f945d7de75c210ef94; mode=Z7M-KP5(7)GZ; NMTID=00OZLp2VVgq9QdwokUgq3XNfOddQyIAAAF_6i8eJg; ntes_kaola_ad=1',
-      },
-      form: eapi(url, data)
-    });
-  };
-
-  // src/musicSdk/wy/musicSearch.js
-  var musicSearch_default4 = {
-    limit: 30,
-    total: 0,
-    page: 0,
-    allPage: 1,
-    musicSearch(str, page, limit) {
-      const searchRequest = eapiRequest("/api/search/song/list/page", {
-        keyword: str,
-        needCorrect: "1",
-        channel: "typing",
-        offset: limit * (page - 1),
-        scene: "normal",
-        total: page == 1,
-        limit
-      });
-      return searchRequest.then(({ body }) => body);
-    },
-    getSinger(singers) {
-      let arr = [];
-      singers.forEach((singer) => {
-        arr.push(singer.name);
-      });
-      return arr.join("、");
-    },
-    handleResult(rawList) {
-      if (!rawList) return [];
-      return rawList.map((item) => {
-        item = item.baseInfo.simpleSongData;
-        const types = [];
-        const _types = {};
-        let size;
-        if (item.privilege.maxBrLevel == "hires") {
-          size = item.hr ? sizeFormate(item.hr.size) : null;
-          types.push({ type: "flac24bit", size });
-          _types.flac24bit = {
-            size
-          };
-        }
-        switch (item.privilege.maxbr) {
-          case 999e3:
-            size = item.sq ? sizeFormate(item.sq.size) : null;
-            types.push({ type: "flac", size });
-            _types.flac = {
-              size
-            };
-          case 32e4:
-            size = item.h ? sizeFormate(item.h.size) : null;
-            types.push({ type: "320k", size });
-            _types["320k"] = {
-              size
-            };
-          case 192e3:
-          case 128e3:
-            size = item.l ? sizeFormate(item.l.size) : null;
-            types.push({ type: "128k", size });
-            _types["128k"] = {
-              size
-            };
-        }
-        types.reverse();
-        return {
-          singer: this.getSinger(item.ar),
-          name: item.name,
-          albumName: item.al.name,
-          albumId: item.al.id,
-          source: "wy",
-          interval: formatPlayTime(item.dt / 1e3),
-          songmid: item.id,
-          img: item.al.picUrl,
-          lrc: null,
-          types,
-          _types,
-          typeUrl: {}
-        };
-      });
-    },
-    search(str, page = 1, limit, retryNum = 0) {
-      if (++retryNum > 3) return Promise.reject(new Error("try max num"));
-      if (limit == null) limit = this.limit;
-      return this.musicSearch(str, page, limit).then((result) => {
-        if (!result || result.code !== 200) return this.search(str, page, limit, retryNum);
-        let list = this.handleResult(result.data.resources || []);
-        if (list == null) return this.search(str, page, limit, retryNum);
-        this.total = result.data.totalCount || 0;
-        this.page = page;
-        this.allPage = Math.ceil(this.total / this.limit);
-        return {
-          list,
-          allPage: this.allPage,
-          limit: this.limit,
-          total: this.total,
-          source: "wy"
-        };
-      });
-    }
-  };
-
   // src/musicSdk/wy/musicDetail.js
-  var formatTrackDetails = (songs, privileges, { playlistOffset = null } = {}) => {
+  var formatTrackDetails = (songs, privileges = null, { playlistOffset = null } = {}) => {
     const fromPlaylist = playlistOffset !== null;
     const offset = playlistOffset ?? 0;
     const privilegeById = /* @__PURE__ */ new Map();
-    for (const privilege of privileges) {
+    for (const privilege of privileges ?? []) {
       if (privilege && !privilegeById.has(privilege.id)) privilegeById.set(privilege.id, privilege);
     }
     const list = [];
     for (const [index, item] of songs.entries()) {
-      const alignedPrivilege = privileges[offset + index];
+      if (!item) continue;
+      const cloud = item.pc;
+      const name = (cloud ? cloud.sn : item.name) ?? "";
+      if (privileges === null && (!/^[1-9][0-9]*$/.test(item.id) || typeof name !== "string" || !name.trim())) continue;
+      const alignedPrivilege = privileges?.[offset + index];
       const privilege = alignedPrivilege?.id === item.id ? alignedPrivilege : privilegeById.get(item.id);
-      if (!privilege) continue;
+      if (privileges !== null && !privilege) continue;
+      const quality = privilege ?? item.privilege;
       const types = [];
-      if (privilege.maxBrLevel === "hires") {
+      if (quality?.maxBrLevel === "hires") {
         types.push({ type: "flac24bit", size: item.hr ? sizeFormate(item.hr.size) : null });
       }
-      switch (privilege.maxbr) {
+      switch (quality?.maxbr) {
         case 999e3:
           types.push({ type: "flac", size: !fromPlaylist && item.sq ? sizeFormate(item.sq.size) : null });
         case 32e4:
@@ -13887,18 +13413,17 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
       }
       const _types = {};
       for (const { type, size } of types) _types[type] = { size };
-      const cloud = item.pc;
       let singer;
       if (cloud) singer = cloud.ar ?? "";
       else if (fromPlaylist) singer = formatSingerName(item.ar);
-      else singer = item.ar?.map((artist) => artist.name).join("、") ?? "";
+      else singer = Array.isArray(item.ar) ? item.ar.map((artist) => artist?.name).join("、") : "";
       list.push({
         singer,
-        name: cloud ? cloud.sn ?? "" : item.name ?? "",
+        name,
         albumName: cloud ? cloud.alb ?? "" : item.al?.name,
         albumId: item.al?.id,
         source: "wy",
-        interval: formatPlayTime(item.dt / 1e3),
+        interval: formatPlayTime((item.dt || 0) / 1e3),
         songmid: item.id,
         img: cloud ? item.al?.picUrl ?? "" : item.al?.picUrl,
         lrc: null,
@@ -13929,6 +13454,87 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
       const privileges = Array.isArray(body.privileges) ? body.privileges : [];
       return { source: "wy", list: formatTrackDetails(songs, privileges), rawCount: songs.length };
     }
+  };
+
+  // src/musicSdk/wy/catalog.js
+  var origin = "https://music.163.com";
+  async function requestCatalog(path, query, error) {
+    const search2 = Object.entries(query).map(([key, value]) => `${key}=${encodeURIComponent(value)}`).join("&");
+    const { statusCode, body } = await httpFetch(`${origin}${path}${search2 ? `?${search2}` : ""}`, {
+      headers: { Referer: `${origin}/` }
+    });
+    if (statusCode !== 200 || body?.code !== 200) throw new Error(error);
+    return body;
+  }
+  function pageOffset(page, limit) {
+    const offset = (page - 1) * limit;
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(page) || !Number.isInteger(limit) || limit < 1) {
+      throw new Error("网易云曲目分页参数无效");
+    }
+    return offset;
+  }
+  function songPage(rows, total, page, limit, more = page * limit < total) {
+    const countedPages = Math.ceil(total / limit);
+    return {
+      list: formatTrackDetails(rows),
+      rawCount: rows.length,
+      total,
+      allPage: more ? Math.max(page + 1, countedPages) : Math.min(page, countedPages),
+      hasMore: more,
+      limit,
+      page,
+      source: "wy"
+    };
+  }
+  async function search(text, page, limit) {
+    const offset = pageOffset(page, limit);
+    const error = "网易云搜索暂时无法加载，请稍后重试";
+    const { result } = await requestCatalog("/api/cloudsearch/pc", { s: text, type: 1, offset, limit, total: true }, error);
+    const total = result?.songCount;
+    if (!Number.isSafeInteger(total) || total < 0) throw new Error(error);
+    if (offset >= total) return songPage([], total, page, limit);
+    if (!Array.isArray(result.songs) || !result.songs.length) throw new Error(error);
+    return songPage(result.songs.slice(0, Math.min(limit, total - offset)), total, page, limit);
+  }
+  async function collectionSongs(kind, id, page, limit) {
+    if (!/^[1-9][0-9]*$/.test(id)) throw new Error("网易云曲目目录编号无效");
+    const offset = pageOffset(page, limit);
+    switch (kind) {
+      case "album": {
+        const error = "网易云专辑曲目加载失败，请稍后重试";
+        const album = await requestCatalog(`/api/v1/album/${id}`, {}, error);
+        if (String(album.album?.id) !== String(id) || !Array.isArray(album.songs)) throw new Error(error);
+        return songPage(album.songs.slice(offset, offset + limit), album.songs.length, page, limit);
+      }
+      case "artist": {
+        const error = "网易云歌手曲目加载失败，请稍后重试";
+        const { songs, total, more } = await requestCatalog("/api/v1/artist/songs", {
+          id,
+          private_cloud: true,
+          work_type: 1,
+          order: "hot",
+          offset,
+          limit
+        }, error);
+        if (!Array.isArray(songs) || !Number.isSafeInteger(total) || total < 0 || typeof more !== "boolean" || more && !songs.length) throw new Error(error);
+        return songPage(songs, total, page, limit, more);
+      }
+      default:
+        throw new Error("不支持的网易云曲目目录");
+    }
+  }
+
+  // src/musicSdk/wy/utils/index.js
+  var eapiRequest = (url, data) => {
+    return httpFetch("http://interface.music.163.com/eapi/batch", {
+      method: "post",
+      headers: {
+        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/60.0.3112.90 Safari/537.36",
+        origin: "https://music.163.com"
+        // cookie: 'os=pc; deviceId=A9C064BB4584D038B1565B58CB05F95290998EE8B025AA2D07AE; osver=Microsoft-Windows-10-Home-China-build-19043-64bit; appver=2.5.2.197409; channel=netease; MUSIC_A=37a11f2eb9de9930cad479b2ad495b0e4c982367fb6f909d9a3f18f876c6b49faddb3081250c4980dd7e19d4bd9bf384e004602712cf2b2b8efaafaab164268a00b47359f85f22705cc95cb6180f3aee40f5be1ebf3148d888aa2d90636647d0c3061cd18d77b7a0; __csrf=05b50d54082694f945d7de75c210ef94; mode=Z7M-KP5(7)GZ; NMTID=00OZLp2VVgq9QdwokUgq3XNfOddQyIAAAF_6i8eJg; ntes_kaola_ad=1',
+      },
+      form: eapi(url, data)
+    });
   };
 
   // src/musicSdk/wy/songList.js
@@ -14058,6 +13664,7 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
     // 获取列表数据
     getList(sortId, tagId, page, tryNum = 0) {
       if (tryNum > 2) return Promise.reject(new Error("try max num"));
+      const offset = this.limit_list * (page - 1);
       const request = httpFetch("https://music.163.com/weapi/playlist/list", {
         method: "post",
         form: weapi({
@@ -14066,15 +13673,18 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
           order: sortId,
           // hot,new
           limit: this.limit_list,
-          offset: this.limit_list * (page - 1),
+          offset,
           total: true
         })
       });
       return request.then(({ body }) => {
         if (body.code !== this.successCode) return this.getList(sortId, tagId, page, ++tryNum);
+        const total = Number(body.total);
+        const rows = body.playlists;
+        const remaining = Number.isSafeInteger(total) && total > 0 ? Math.max(0, total - offset) : rows.length;
         return {
-          list: this.filterList(body.playlists),
-          total: parseInt(body.total),
+          list: this.filterList(remaining < rows.length ? rows.slice(0, remaining) : rows),
+          total,
           page,
           limit: this.limit_list,
           source: "wy"
@@ -14082,10 +13692,10 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
       });
     },
     filterList(rawData) {
-      return rawData.map((item) => ({
+      return rawData.map((item) => !item?.id ? null : {
         play_count: formatPlayCount(item.playCount),
         id: String(item.id),
-        author: item.creator.nickname,
+        author: item.creator?.nickname,
         name: item.name,
         time: item.createTime ? dateFormat(item.createTime, "Y-M-D") : "",
         img: item.coverImgUrl,
@@ -14093,7 +13703,7 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
         total: item.trackCount,
         desc: item.description,
         source: "wy"
-      }));
+      });
     },
     // 获取标签
     getTag(tryNum = 0) {
@@ -14819,7 +14429,7 @@ ${result.lyric}`;
     const sign = toMD5(`${str}${signatureMd5}yyapp2d16148780a1dcc7408e06336b98cfd50${deviceId}${time}`);
     return { sign, deviceId };
   };
-  var musicSearch_default5 = {
+  var musicSearch_default4 = {
     limit: 20,
     total: 0,
     page: 0,
@@ -15545,7 +15155,7 @@ ${result.lyric}`;
   var tipSearch_default5 = {
     // 咪咕官方 suggest 接口已下线（v3 站点 301），以轻量搜索结果作为联想词兜底。
     async search(str) {
-      return musicSearch_default5.search(str, 1, 6).then(({ list }) => (list || []).map((item) => `${item.name} - ${item.singer}`));
+      return musicSearch_default4.search(str, 1, 6).then(({ list }) => (list || []).map((item) => `${item.name} - ${item.singer}`));
     }
   };
 
@@ -15726,8 +15336,8 @@ ${result.lyric}`;
     kw: { search: musicSearch_default, songList: songList_default, leaderboard: leaderboard_default, hotSearch: hotSearch_default, tipSearch: tipSearch_default, lyric: lyric_default, pic: pic_default },
     kg: { search: musicSearch_default2, songList: songList_default2, leaderboard: leaderboard_default2, hotSearch: hotSearch_default2, tipSearch: tipSearch_default2, lyric: lyric_default2, pic: pic_default2 },
     tx: { search: musicSearch_default3, songList: songList_default3, leaderboard: leaderboard_default3, hotSearch: hotSearch_default3, tipSearch: tipSearch_default3, lyric: lyric_default3 },
-    wy: { search: musicSearch_default4, songList: songList_default4, leaderboard: leaderboard_default4, hotSearch: hotSearch_default4, tipSearch: tipSearch_default4, lyric: wyLyricAdapter(lyric_default4), musicInfo: musicInfo_default2 },
-    mg: { search: musicSearch_default5, songList: songList_default5, leaderboard: leaderboard_default5, hotSearch: hotSearch_default5, tipSearch: tipSearch_default5, lyric: lyric_default5, pic: pic_default3 }
+    wy: { search: { search }, songList: songList_default4, leaderboard: leaderboard_default4, hotSearch: hotSearch_default4, tipSearch: tipSearch_default4, lyric: wyLyricAdapter(lyric_default4), musicInfo: musicInfo_default2 },
+    mg: { search: musicSearch_default4, songList: songList_default5, leaderboard: leaderboard_default5, hotSearch: hotSearch_default5, tipSearch: tipSearch_default5, lyric: lyric_default5, pic: pic_default3 }
   };
   function wyLyricAdapter(fn) {
     return { getLyric: (songInfo) => fn(songInfo.songmid ?? songInfo.songId) };
@@ -15759,22 +15369,28 @@ ${result.lyric}`;
     if (source === "tx" && song.albumMid) return `https://y.gtimg.cn/music/photo_new/T002R500x500M000${song.albumMid}.jpg`;
     return null;
   };
-  var normalizePlaylists = (list, source) => (Array.isArray(list) ? list : []).map((raw) => {
-    const out = {};
-    for (const key in raw) {
-      const value = raw[key];
-      if (typeof value === "function" || value === void 0) continue;
-      out[key] = value;
+  var normalizePlaylists = (rows, source) => {
+    const list = [];
+    if (!Array.isArray(rows)) return { list };
+    for (const raw of rows) {
+      if (raw?.id == null || !String(raw.id).trim() || typeof raw.name !== "string" || !raw.name.trim()) continue;
+      const out = {};
+      for (const key in raw) {
+        const value = raw[key];
+        if (typeof value === "function" || value === void 0) continue;
+        out[key] = value;
+      }
+      out.source = out.source || source;
+      out.id = String(out.id ?? "");
+      out.name = decodeEscapes(out.name ?? "");
+      out.img = out.img ?? null;
+      out.play_count = out.play_count ?? out.playCount ?? "";
+      out.total = out.total ?? 0;
+      out.author = decodeEscapes(out.author ?? out.uname ?? "");
+      list.push(out);
     }
-    out.source = out.source || source;
-    out.id = String(out.id ?? "");
-    out.name = decodeEscapes(out.name ?? "");
-    out.img = out.img ?? null;
-    out.play_count = out.play_count ?? out.playCount ?? "";
-    out.total = out.total ?? 0;
-    out.author = decodeEscapes(out.author ?? out.uname ?? "");
-    return out;
-  });
+    return rows.length === list.length ? { list } : { list, rawCount: rows.length };
+  };
   var lyricsOf = (raw) => {
     if (!raw || typeof raw !== "object") return { lyric: typeof raw === "string" ? raw : "", tlyric: "", rlyric: "", lxlyric: "" };
     return {
@@ -15791,10 +15407,12 @@ ${result.lyric}`;
     switch (action) {
       case "search": {
         const result = await platform.search.search(params.text, params.page || 1, params.limit || 30);
+        const list = normalizeSongs(result.list, source);
         return {
           kind: "songs",
           source,
-          list: normalizeSongs(result.list, source),
+          list,
+          rawCount: result.rawCount ?? list.length,
           total: result.total ?? 0,
           allPage: result.allPage ?? 1,
           limit: result.limit ?? 30,
@@ -15807,7 +15425,7 @@ ${result.lyric}`;
         return {
           kind: "playlists",
           source,
-          list: normalizePlaylists(result.list, source),
+          ...normalizePlaylists(result.list, source),
           total: result.total ?? 0,
           page: params.page || 1
         };
@@ -15835,10 +15453,12 @@ ${result.lyric}`;
       }
       case "boardSongs": {
         const result = await platform.leaderboard.getList(params.bangId, params.page || 1, params.limit);
+        const list = normalizeSongs(result.list, source);
         return {
           kind: "songs",
           source,
-          list: normalizeSongs(result.list, source),
+          list,
+          rawCount: result.rawCount ?? list.length,
           total: result.total ?? 0,
           allPage: result.allPage ?? 0,
           limit: result.limit ?? 30,
@@ -15850,13 +15470,24 @@ ${result.lyric}`;
         const page = params.page || 1;
         const limit = params.limit || 30;
         const result = await getBookBoard(params.bangId, page, limit);
-        return { ...result, kind: "playlists", source, page, limit, list: normalizePlaylists(result.list, source) };
+        return { ...result, kind: "playlists", source, page, limit, ...normalizePlaylists(result.list, source) };
       }
-      case "bookChapters": {
-        if (source !== "tx") throw new Error("此平台不支持此章节目录");
-        const page = params.page || 1;
-        const limit = params.limit || 100;
-        const result = await getBookChapters(params.id, page, limit);
+      case "bookChapters":
+      case "collectionSongs": {
+        const book = action === "bookChapters";
+        const page = params.page ?? 1;
+        const limit = params.limit ?? (book ? 100 : 30);
+        let result;
+        if (book) {
+          if (source !== "tx") throw new Error("此平台不支持此章节目录");
+          result = await getAlbumSongs2(params.id, page, limit, true);
+        } else if (source === "wy") {
+          result = await collectionSongs(params.kind, params.id, page, limit);
+        } else if (params.kind === "album" && source === "kw") {
+          result = await getAlbumSongs(params.id, page, limit);
+        } else if (params.kind === "album" && source === "tx") {
+          result = await getAlbumSongs2(params.id, page, limit);
+        } else throw new Error("此平台不支持此曲目目录");
         return { ...result, kind: "songs", source, page, limit, list: normalizeSongs(result.list, source) };
       }
       case "playlistTags": {
@@ -15878,7 +15509,7 @@ ${result.lyric}`;
         return {
           kind: "playlists",
           source,
-          list: normalizePlaylists(result.list, source),
+          ...normalizePlaylists(result.list, source),
           total: result.total ?? 0,
           limit: result.limit ?? 0,
           hasMore: result.hasMore,

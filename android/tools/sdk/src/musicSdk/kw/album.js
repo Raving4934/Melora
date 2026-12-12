@@ -1,131 +1,39 @@
 import { httpFetch } from '../../request'
 import { decodeName } from '../../index'
-import { formatSinger, objStr2JSON } from './util'
+import { catalogSong, objStr2JSON } from './util'
 
-// let requestObj_list
-export default {
-  limit_list: 36,
-  limit_song: 1000,
-  filterListDetail(rawList, albumName, albumId) {
-    // console.log(rawList)
-    // console.log(rawList.length, rawList2.length)
-    return rawList.map((item, inedx) => {
-      let formats = item.formats.split('|')
-      let types = []
-      let _types = {}
-      if (formats.includes('MP3128')) {
-        types.push({ type: '128k', size: null })
-        _types['128k'] = {
-          size: null,
-        }
-      }
-      // if (formats.includes('MP3192')) {
-      //   types.push({ type: '192k', size: null })
-      //   _types['192k'] = {
-      //     size: null,
-      //   }
-      // }
-      if (formats.includes('MP3H')) {
-        types.push({ type: '320k', size: null })
-        _types['320k'] = {
-          size: null,
-        }
-      }
-      // if (formats.includes('AL')) {
-      //   types.push({ type: 'ape', size: null })
-      //   _types.ape = {
-      //     size: null,
-      //   }
-      // }
-      if (formats.includes('ALFLAC')) {
-        types.push({ type: 'flac', size: null })
-        _types.flac = {
-          size: null,
-        }
-      }
-      if (formats.includes('HIRFLAC')) {
-        types.push({ type: 'flac24bit', size: null })
-        _types.flac24bit = {
-          size: null,
-        }
-      }
-      // types.reverse()
-      return {
-        singer: formatSinger(decodeName(item.artist)),
-        name: decodeName(item.name),
-        albumName,
-        albumId,
-        songmid: item.id,
-        source: 'kw',
-        interval: null,
-        img: item.pic,
-        lrc: null,
-        otherSource: null,
-        types,
-        _types,
-        typeUrl: {},
-      }
-    })
-  },
-  /**
-   * 格式化播放数量
-   * @param {*} num
-   */
-  formatPlayCount(num) {
-    if (num > 100000000) return parseInt(num / 10000000) / 10 + '亿'
-    if (num > 10000) return parseInt(num / 1000) / 10 + '万'
-    return num
-  },
-  getAlbumListDetail(id, page, retryNum = 0) {
-    if (retryNum > 2) return Promise.reject(new Error('try max num'))
-    const requestObj_listDetail = httpFetch(`http://search.kuwo.cn/r.s?pn=${page - 1}&rn=${this.limit_song}&stype=albuminfo&albumid=${id}&show_copyright_off=0&encoding=utf&vipver=MUSIC_9.1.0`)
-    return requestObj_listDetail.then(({ statusCode, body }) => {
-      if (statusCode !== 200) return this.getAlbumListDetail(id, page, ++retryNum)
-      body = objStr2JSON(body)
-      // console.log(body)
-      if (!body.musiclist) return this.getAlbumListDetail(id, page, ++retryNum)
-      body.name = decodeName(body.name)
-      return {
-        list: this.filterListDetail(body.musiclist, body.name, body.albumid),
-        page,
-        limit: this.limit_song,
-        total: parseInt(body.songnum),
-        source: 'kw',
-        info: {
-          name: body.name,
-          img: body.img || body.hts_img,
-          desc: decodeName(body.info),
-          author: decodeName(body.artist),
-          // play_count: this.formatPlayCount(body.playnum),
-        },
-      }
-    })
-  },
-  // getAlbumListDetail(id, page, retryNum = 0) {
-  //   if (retryNum > 2) return Promise.reject(new Error('try max num'))
-  //   return tokenRequest(`http://www.kuwo.cn/api/www/album/albumInfo?albumId=${id}&pn=${page}&rn=${this.limit_song}&httpsStatus=1`).then((resp) => {
-  //     return resp.then(({ statusCode, body }) => {
-  //       console.log(body)
-  //       return Promise.reject(new Error('failed'))
-  //       // if (statusCode !== 200) return this.getAlbumListDetail(id, page, ++retryNum)
-  //       // const data = body.data
-  //       // console.log(data)
-  //       // if (!data.musicList) return this.getAlbumListDetail(id, page, ++retryNum)
-  //       // return {
-  //       //   list: this.filterListDetail(data.musiclist),
-  //       //   page,
-  //       //   limit: this.limit_song,
-  //       //   total: data.total,
-  //       //   source: 'kw',
-  //       //   info: {
-  //       //     name: data.album,
-  //       //     img: data.pic,
-  //       //     desc: data.albuminfo,
-  //       //     author: data.artist,
-  //       //     play_count: this.formatPlayCount(data.playCnt),
-  //       //   },
-  //       // }
-  //     })
-  //   })
-  // },
+// 专辑页和 digest-13 歌单共用真实曲序。坏行保留在原始计数中，避免提前结束分页。
+export async function getAlbumSongs(id, page, limit, retryNum = 0) {
+  if (!/^[1-9]\d*$/.test(id)) throw new Error('酷我专辑编号无效')
+  const url = `http://search.kuwo.cn/r.s?pn=${page - 1}&rn=${limit}&stype=albuminfo&albumid=${id}&show_copyright_off=0&encoding=utf&vipver=MUSIC_9.1.0`
+  const { statusCode, body } = await httpFetch(url)
+  const data = statusCode === 200 && typeof body === 'string' ? objStr2JSON(body) : body
+  const rows = data?.musiclist
+  const total = Number(data?.songnum)
+  if (statusCode !== 200 || String(data?.albumid) !== String(id) || !Array.isArray(rows) ||
+      !Number.isSafeInteger(total) || total < 0 || (!rows.length && (page - 1) * limit < total)) {
+    if (retryNum < 2) return getAlbumSongs(id, page, limit, retryNum + 1)
+    throw new Error('酷我专辑曲目加载失败，请稍后重试')
+  }
+  const img = data.hts_img || data.img
+  const list = rows.map(item => catalogSong({
+    id: item?.id,
+    name: item?.name,
+    artist: item?.artist,
+    album: data.name,
+    albumId: data.albumid,
+    duration: item?.duration,
+    musicInfo: item?.N_MINFO || item?.MINFO,
+    formats: item?.formats,
+    img: img || item?.pic,
+  })).filter(Boolean)
+  return {
+    list, page, limit, total, source: 'kw',
+    rawCount: rows.length, allPage: Math.ceil(total / limit),
+    memberIds: rows.map(item => item?.id ?? null),
+    info: {
+      name: decodeName(data.name || ''), img,
+      desc: decodeName(data.info || ''), author: decodeName(data.artist || ''),
+    },
+  }
 }

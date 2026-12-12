@@ -235,3 +235,29 @@ test('boardSongs entry forwards optional limit while preserving the default call
   assert.match(entry, /getList\(params\.bangId, params\.page \|\| 1, params\.limit\)/)
   assert.match(entry, /limit: result\.limit \?\? 30/)
 })
+
+test('Kuwo board paging retains well-formed tracks after missing metadata and null rows', async () => {
+  const kw = (await loadLeaderboard('kw')).default
+  const pages = [
+    [null, { ...kwSongs(1)[0], n_minfo: undefined }],
+    [{ id: '2', n_minfo: 0 }, null],
+    [{ ...kwSongs(1)[0], id: '4', n_minfo: 'level:flac,bitrate:2000,format:flac,size:18.2m' }],
+  ]
+  resetHttp(payload => {
+    const request = JSON.parse(Buffer.from(
+      aes('decrypt', 'aes-128-ecb', 'cFcnPcf6Kb85RC1y3V6M5A==', '', new URL(payload.url).searchParams.get('data')),
+      'base64',
+    ).toString('utf8'))
+    assert.equal(request.rn, 2)
+    return { raw: encryptedKuwoResponse({ code: 200, data: { total: 5, musiclist: pages[request.pn] } }) }
+  })
+  for (const [index, expected] of [['0'], [], ['4']].entries()) {
+    const result = await kw.getList('93', index + 1, 2)
+    assert.deepEqual(result.list.map(item => String(item.songmid)), expected)
+    assert.equal(result.rawCount, pages[index].length)
+    assert.equal(result.total, 5)
+    assert.equal(result.page, index + 1)
+    if (index === 2) assert.deepEqual(result.list[0]._types, { flac: { size: '18.2M' } })
+  }
+  assert.equal(globalThis.__leaderboardRequests.length, 3)
+})

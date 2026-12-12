@@ -105,3 +105,36 @@ test('Migu recommendation keeps its existing catalog route and pagination', asyn
   assert.equal(data.list[0].id, 'mg-list')
   assert.equal(data.page, 3)
 })
+
+for (const [source, tagId, fixture] of [
+  ['tx', '', { code: 0, playlist: { code: 0, data: { total: 80, v_playlist: [
+    null, { title: '缺编号' }, { tid: 1, title: '歌单' },
+  ] } } }],
+  ['tx', '71', { code: 0, playlist: { code: 0, data: { content: { total_cnt: 80, v_item: [
+    {}, { basic: { title: '缺编号' } }, { basic: { tid: 1, title: '歌单' } },
+  ] } } } }],
+  ['wy', '', { code: 200, total: 80, playlists: [null, { name: '缺编号' }, { id: 1, name: '歌单' }] }],
+  ['kw', '', { code: 200, data: { total: 80, pn: 2, rn: 36, data: [
+    null, { digest: 8, name: '缺编号' }, { digest: 8, id: 1, name: '歌单' },
+  ] } }],
+]) {
+  test(`${source} 歌单广场 ${tagId} 跳过缺身份行，缺作者仍可展示，原始行计数独立`, async () => {
+    const { data } = await sdkWithFixture({ action: 'playlists', source, params: { tagId, page: 2 } }, () => fixture)
+    assert.deepEqual(data.list.map(row => row.id), [source === 'kw' ? 'digest-8__1' : '1'])
+    assert.equal(data.rawCount, 3)
+    assert.equal(data.total, 80)
+    assert.equal(data.list[0].author, '')
+  })
+}
+
+test('网易云分类缩短后越界返回的整页推荐不混入原分类', async () => {
+  const playlists = Array.from({ length: 30 }, (_, i) => ({ id: 1 + i, name: '歌单' }))
+  for (const [page, count] of [[1, 30], [2, 30], [17, 20], [18, 0]]) {
+    const { requests, data } = await sdkWithFixture({
+      action: 'playlists', source: 'wy', params: { sortId: 'hot', tagId: '非洲', page },
+    }, () => ({ code: 200, total: 500, playlists, more: true }))
+    assert.equal(requests.length, 1)
+    assert.equal(data.list.length, count)
+    assert.equal(data.total, 500)
+  }
+})

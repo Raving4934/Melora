@@ -1,7 +1,7 @@
 import { httpFetch } from '../../request'
 import { formatPlayTime, decodeName } from '../../index'
-import { formatSinger, objStr2JSON } from './util'
-import album from './album'
+import { catalogSong, objStr2JSON } from './util'
+import { getAlbumSongs } from './album'
 
 export default {
   limit_list: 36,
@@ -20,7 +20,6 @@ export default {
     },
   ],
   regExps: {
-    mInfo: /level:(\w+),bitrate:(\d+),format:(\w+),size:([\w.]+)/,
     // http://www.kuwo.cn/playlist_detail/2886046289
     // https://m.kuwo.cn/h5app/playlist/2736267853?t=qqfriend
     listDetailLink: /^.+\/playlist(?:_detail)?\/(\d+)\/?(?:\?.*|&.*$|#.*$|$)/,
@@ -107,7 +106,9 @@ export default {
         return this.getList(sortId, tagId, page, ++tryNum)
       }
       return {
-        list: this.filterList2(body),
+        list: this.filterList(body.flatMap(group => Array.isArray(group?.list)
+          ? group.list.filter(item => ['songlist', 'list', 'album'].includes(item?.type))
+          : [])),
         total: 1000,
         page,
         limit: 1000,
@@ -128,7 +129,7 @@ export default {
     return num
   },
   filterList(rawData) {
-    return rawData.map(item => ({
+    return rawData.map(item => !item?.id || !item.digest ? null : ({
       play_count: this.formatPlayCount(item.listencnt),
       play_num: parseInt(item.listencnt) || 0,
       fav_num: parseInt(item.favorcnt) || 0,
@@ -143,33 +144,6 @@ export default {
       source: 'kw',
     }))
   },
-  filterList2(rawData) {
-    // console.log(rawData)
-    const list = []
-    const allowedTypes = ['songlist', 'list', 'album']
-    // digest: 5 = list, 8 = songlist, 13 = album, 4 = artist
-    rawData.forEach(item => {
-      item.list.forEach(item => {
-        if (!allowedTypes.includes(item.type)) return
-        list.push({
-          play_count: item.play_count && this.formatPlayCount(item.listencnt),
-          play_num: parseInt(item.listencnt) || 0,
-          fav_num: parseInt(item.favorcnt) || 0,
-          id: `digest-${item.digest}__${item.id}`,
-          author: item.uname,
-          name: item.name,
-          total: item.total,
-          // time: item.publish_time,
-          img: item.img,
-          grade: item.favorcnt && item.favorcnt / 10,
-          desc: item.desc,
-          source: 'kw',
-        })
-      })
-    })
-    return list
-  },
-
   getListDetailDigest8(id, page, tryNum = 0) {
     if (tryNum > 2) return Promise.reject(new Error('try max num'))
 
@@ -404,7 +378,7 @@ export default {
       switch (digest) {
         case '8':
           break
-        case '13': return album.getAlbumListDetail(id, page, retryNum)
+        case '13': return getAlbumSongs(id, page, this.limit_song, retryNum)
         case '5':
         default: return this.getListDetailDigest5(id, page, retryNum)
       }
@@ -412,60 +386,15 @@ export default {
     return this.getListDetailDigest8(id, page, retryNum)
   },
   filterListDetail(rawData) {
-    // console.log(rawData)
-    return rawData.map(item => {
-      let infoArr = item.N_MINFO.split(';')
-      let types = []
-      let _types = {}
-      for (let info of infoArr) {
-        info = info.match(this.regExps.mInfo)
-        if (info) {
-          switch (info[2]) {
-            case '4000':
-              types.push({ type: 'flac24bit', size: info[4] })
-              _types.flac24bit = {
-                size: info[4].toLocaleUpperCase(),
-              }
-              break
-            case '2000':
-              types.push({ type: 'flac', size: info[4] })
-              _types.flac = {
-                size: info[4].toLocaleUpperCase(),
-              }
-              break
-            case '320':
-              types.push({ type: '320k', size: info[4] })
-              _types['320k'] = {
-                size: info[4].toLocaleUpperCase(),
-              }
-              break
-            case '128':
-              types.push({ type: '128k', size: info[4] })
-              _types['128k'] = {
-                size: info[4].toLocaleUpperCase(),
-              }
-              break
-          }
-        }
-      }
-      types.reverse()
-
-      return {
-        singer: formatSinger(decodeName(item.artist)),
-        name: decodeName(item.name),
-        albumName: decodeName(item.album),
-        albumId: item.albumid,
-        songmid: item.id,
-        source: 'kw',
-        interval: formatPlayTime(parseInt(item.duration)),
-        img: null,
-        lrc: null,
-        otherSource: null,
-        types,
-        _types,
-        typeUrl: {},
-      }
-    })
+    return rawData.map(item => catalogSong({
+      id: item?.id,
+      name: item?.name,
+      artist: item?.artist,
+      album: item?.album,
+      albumId: item?.albumid,
+      duration: item?.duration,
+      musicInfo: item?.N_MINFO,
+    })).filter(Boolean)
   },
   getTags() {
     return Promise.all([this.getTag(), this.getHotTag()]).then(([tags, hotTag]) => ({ tags, hotTag, source: 'kw' }))

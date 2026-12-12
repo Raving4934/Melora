@@ -108,3 +108,65 @@ test('QQ 章节区分正常末页和错误游标', async () => {
   const { error } = await chapters({ page: 2 }, () => fixture(0), { expectError: true })
   assert.match(error, /章节目录读取失败/)
 })
+
+test('QQ 音乐专辑按目录偏移分页，不附加听书标记', async () => {
+  const tracks = [{ songInfo: { mid: 'a', title: '第一首', album: { mid: albumId } } },
+    {}, { songInfo: { mid: 'b', title: '第二首', album: { mid: albumId } } }]
+  for (const page of [1, 2, 3]) {
+    const begin = (page - 1) * 2
+    const songList = tracks.slice(begin, begin + 2)
+    const { data } = await sdkWithFixture(
+      { action: 'collectionSongs', source: 'tx', params: { kind: 'album', id: albumId, page, limit: 2 } },
+      (_, request) => {
+        assert.deepEqual(post(request).album.param, { albumMid: albumId, begin, num: 2, order: 2 })
+        return { code: 0, album: { code: 0, data: { albumMid: albumId, curBegin: begin, totalNum: 3, songList } } }
+      },
+    )
+    assert.equal(data.rawCount, songList.length)
+    assert.equal(data.hasMore, page === 1)
+    assert.deepEqual(data.list.map(s => s.songmid), songList.flatMap(s => s.songInfo?.mid ?? []))
+    for (const song of data.list) {
+      assert.equal(song.isBookChapter, undefined)
+      assert.equal(song.bookOrdinal, undefined)
+    }
+  }
+})
+
+test('QQ 目录跳过坏标题和空行，缺失歌手和音质时仍保留原始曲序', async () => {
+  const songList = [null, { songInfo: { mid: 'b', title: 42 } },
+    { songInfo: { mid: 'b', title: '可读', singer: [null, { name: '演播' }] } }]
+  const fixture = () => ({ code: 0, album: { code: 0, data: {
+    albumMid: albumId, curBegin: 0, totalNum: 4, songList,
+  } } })
+  for (const action of ['bookChapters', 'collectionSongs']) {
+    const { data } = await sdkWithFixture(
+      { action, source: 'tx', params: { id: albumId, kind: 'album', limit: 3 } }, fixture)
+    assert.equal(data.rawCount, 3)
+    assert.equal(data.hasMore, true)
+    assert.equal(data.list.length, 1)
+    const [row] = data.list
+    assert.equal(row.albumMid, albumId)
+    assert.equal(row.singer, '演播')
+    assert.equal(row.bookOrdinal, action === 'bookChapters' ? 3 : undefined)
+    assert.equal(row.interval, '00:00')
+    assert.deepEqual(row.types, [])
+  }
+})
+
+test('QQ 搜索过滤不可用曲目后按原始行数推进，歌单保留独立成员证据', async () => {
+  const list = [null, { mid: 'blocked' },
+    { mid: 'ok', title: '正常', singer: [null], file: { media_mid: 'media', size_flac: 1000 } }]
+  const search = await sdkWithFixture(
+    { action: 'search', source: 'tx', params: { text: '正常', page: 2, limit: 3 } },
+    () => ({ code: 0, req: { code: 0, data: { meta: { sum: 7 }, body: { song: { list } } } } }))
+  const playlist = await sdkWithFixture(
+    { action: 'playlistSongs', source: 'tx', params: { id: '42' } },
+    () => ({ code: 0, subcode: 0, cdlist: [{ songnum: 3, songlist: list }] }))
+  for (const { data } of [search, playlist]) {
+    assert.deepEqual(data.list.map(song => song.songmid), ['ok'])
+    assert.deepEqual(data.list[0].types.map(t => t.type), ['flac'])
+    assert.equal(data.rawCount, 3)
+  }
+  assert.equal(search.data.allPage, 3)
+  assert.deepEqual(playlist.data.memberIds, [null, 'blocked', 'ok'])
+})

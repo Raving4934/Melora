@@ -2,6 +2,7 @@
 // 统一协议：__meloraInvoke(payloadJson) 发起调用，__meloraTake() 轮询取回 JSON 结果。
 import './bootstrap'
 
+import { getAlbumSongs as kwAlbumSongs } from './src/musicSdk/kw/album'
 import kwMusicSearch from './src/musicSdk/kw/musicSearch'
 import kwSongList from './src/musicSdk/kw/songList'
 import kwLeaderboard from './src/musicSdk/kw/leaderboard'
@@ -21,12 +22,12 @@ import kgPic from './src/musicSdk/kg/pic'
 import txMusicSearch from './src/musicSdk/tx/musicSearch'
 import txSongList from './src/musicSdk/tx/songList'
 import txLeaderboard from './src/musicSdk/tx/leaderboard'
-import { getBookBoard, getBookChapters } from './src/musicSdk/tx/books'
+import { getBookBoard, getAlbumSongs as txAlbumSongs } from './src/musicSdk/tx/books'
 import txHotSearch from './src/musicSdk/tx/hotSearch'
 import txTipSearch from './src/musicSdk/tx/tipSearch'
 import txLyric from './src/musicSdk/tx/lyric'
 
-import wyMusicSearch from './src/musicSdk/wy/musicSearch'
+import { search as wyMusicSearch, collectionSongs as wyCollectionSongs } from './src/musicSdk/wy/catalog'
 import wySongList from './src/musicSdk/wy/songList'
 import wyLeaderboard from './src/musicSdk/wy/leaderboard'
 import wyHotSearch from './src/musicSdk/wy/hotSearch'
@@ -46,7 +47,7 @@ const PLATFORMS = {
   kw: { search: kwMusicSearch, songList: kwSongList, leaderboard: kwLeaderboard, hotSearch: kwHotSearch, tipSearch: kwTipSearch, lyric: kwLyric, pic: kwPic },
   kg: { search: kgMusicSearch, songList: kgSongList, leaderboard: kgLeaderboard, hotSearch: kgHotSearch, tipSearch: kgTipSearch, lyric: kgLyric, pic: kgPic },
   tx: { search: txMusicSearch, songList: txSongList, leaderboard: txLeaderboard, hotSearch: txHotSearch, tipSearch: txTipSearch, lyric: txLyric },
-  wy: { search: wyMusicSearch, songList: wySongList, leaderboard: wyLeaderboard, hotSearch: wyHotSearch, tipSearch: wyTipSearch, lyric: wyLyricAdapter(wyLyric), musicInfo: wyMusicInfo },
+  wy: { search: { search: wyMusicSearch }, songList: wySongList, leaderboard: wyLeaderboard, hotSearch: wyHotSearch, tipSearch: wyTipSearch, lyric: wyLyricAdapter(wyLyric), musicInfo: wyMusicInfo },
   mg: { search: mgMusicSearch, songList: mgSongList, leaderboard: mgLeaderboard, hotSearch: mgHotSearch, tipSearch: mgTipSearch, lyric: mgLyric, pic: mgPic },
 }
 
@@ -93,22 +94,29 @@ const coverFallback = (source, song) => {
   return null
 }
 
-const normalizePlaylists = (list, source) => (Array.isArray(list) ? list : []).map((raw) => {
-  const out = {}
-  for (const key in raw) {
-    const value = raw[key]
-    if (typeof value === 'function' || value === undefined) continue
-    out[key] = value
+const normalizePlaylists = (rows, source) => {
+  const list = []
+  if (!Array.isArray(rows)) return { list }
+  for (const raw of rows) {
+    if (raw?.id == null || !String(raw.id).trim() || typeof raw.name !== 'string' || !raw.name.trim()) continue
+    const out = {}
+    for (const key in raw) {
+      const value = raw[key]
+      if (typeof value === 'function' || value === undefined) continue
+      out[key] = value
+    }
+    out.source = out.source || source
+    out.id = String(out.id ?? '')
+    out.name = decodeEscapes(out.name ?? '')
+    out.img = out.img ?? null
+    out.play_count = out.play_count ?? out.playCount ?? ''
+    out.total = out.total ?? 0
+    out.author = decodeEscapes(out.author ?? out.uname ?? '')
+    list.push(out)
   }
-  out.source = out.source || source
-  out.id = String(out.id ?? '')
-  out.name = decodeEscapes(out.name ?? '')
-  out.img = out.img ?? null
-  out.play_count = out.play_count ?? out.playCount ?? ''
-  out.total = out.total ?? 0
-  out.author = decodeEscapes(out.author ?? out.uname ?? '')
-  return out
-})
+  // 只有显示数量不再等于原始行数时，才需要单独传递游标计数。
+  return rows.length === list.length ? { list } : { list, rawCount: rows.length }
+}
 
 
 const lyricsOf = (raw) => {
@@ -129,10 +137,12 @@ async function dispatch(action, source, params = {}) {
   switch (action) {
     case 'search': {
       const result = await platform.search.search(params.text, params.page || 1, params.limit || 30)
+      const list = normalizeSongs(result.list, source)
       return {
         kind: 'songs',
         source,
-        list: normalizeSongs(result.list, source),
+        list,
+        rawCount: result.rawCount ?? list.length,
         total: result.total ?? 0,
         allPage: result.allPage ?? 1,
         limit: result.limit ?? 30,
@@ -145,7 +155,7 @@ async function dispatch(action, source, params = {}) {
       return {
         kind: 'playlists',
         source,
-        list: normalizePlaylists(result.list, source),
+        ...normalizePlaylists(result.list, source),
         total: result.total ?? 0,
         page: params.page || 1,
       }
@@ -173,10 +183,12 @@ async function dispatch(action, source, params = {}) {
     }
     case 'boardSongs': {
       const result = await platform.leaderboard.getList(params.bangId, params.page || 1, params.limit)
+      const list = normalizeSongs(result.list, source)
       return {
         kind: 'songs',
         source,
-        list: normalizeSongs(result.list, source),
+        list,
+        rawCount: result.rawCount ?? list.length,
         total: result.total ?? 0,
         allPage: result.allPage ?? 0,
         limit: result.limit ?? 30,
@@ -188,13 +200,24 @@ async function dispatch(action, source, params = {}) {
       const page = params.page || 1
       const limit = params.limit || 30
       const result = await getBookBoard(params.bangId, page, limit)
-      return { ...result, kind: 'playlists', source, page, limit, list: normalizePlaylists(result.list, source) }
+      return { ...result, kind: 'playlists', source, page, limit, ...normalizePlaylists(result.list, source) }
     }
-    case 'bookChapters': {
-      if (source !== 'tx') throw new Error('此平台不支持此章节目录')
-      const page = params.page || 1
-      const limit = params.limit || 100
-      const result = await getBookChapters(params.id, page, limit)
+    case 'bookChapters':
+    case 'collectionSongs': {
+      const book = action === 'bookChapters'
+      const page = params.page ?? 1
+      const limit = params.limit ?? (book ? 100 : 30)
+      let result
+      if (book) {
+        if (source !== 'tx') throw new Error('此平台不支持此章节目录')
+        result = await txAlbumSongs(params.id, page, limit, true)
+      } else if (source === 'wy') {
+        result = await wyCollectionSongs(params.kind, params.id, page, limit)
+      } else if (params.kind === 'album' && source === 'kw') {
+        result = await kwAlbumSongs(params.id, page, limit)
+      } else if (params.kind === 'album' && source === 'tx') {
+        result = await txAlbumSongs(params.id, page, limit)
+      } else throw new Error('此平台不支持此曲目目录')
       return { ...result, kind: 'songs', source, page, limit, list: normalizeSongs(result.list, source) }
     }
     case 'playlistTags': {
@@ -216,7 +239,7 @@ async function dispatch(action, source, params = {}) {
       return {
         kind: 'playlists',
         source,
-        list: normalizePlaylists(result.list, source),
+        ...normalizePlaylists(result.list, source),
         total: result.total ?? 0,
         limit: result.limit ?? 0,
         hasMore: result.hasMore,

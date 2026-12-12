@@ -1,6 +1,7 @@
 import { httpFetch } from '../../request'
-import { decodeName, formatPlayTime, sizeFormate, dateFormat, formatPlayCount } from '../../index'
-import { formatSingerName, parseMusicUrl } from '../utils'
+import { decodeName, dateFormat, formatPlayCount } from '../../index'
+import { catalogSong } from './utils'
+import { parseMusicUrl } from '../utils'
 
 const queryId = query => /(?:^|&)id=(\d+)(?:&|$)/.exec(query)?.[1] || null
 
@@ -115,49 +116,30 @@ export default {
     // console.log(this.getListUrl(sortId, tagId, page))
     return request.then(({ body }) => {
       if (body.code !== this.successCode) return this.getList(sortId, tagId, page, ++tryNum)
-      return tagId ? this.filterList2(body.playlist.data, page) : this.filterList(body.playlist.data, page)
+      const data = body.playlist.data
+      const rows = tagId ? data.content.v_item : data.v_playlist
+      return {
+        list: rows.map(row => {
+          const item = tagId ? row?.basic : row
+          if (!item?.tid) return null
+          return {
+            play_count: formatPlayCount(item.access_num ?? item.play_cnt ?? 0),
+            id: String(item.tid),
+            author: item.creator_info?.nick ?? item.creator?.nick,
+            name: item.title,
+            time: item.modify_time ? dateFormat(item.modify_time * 1000, 'Y-M-D') : '',
+            img: item.cover_url_medium || item.cover?.medium_url || item.cover?.default_url,
+            total: item.song_ids?.length,
+            desc: decodeName(typeof item.desc === 'string' ? item.desc : '').replace(/<br>/g, '\n'),
+            source: 'tx',
+          }
+        }),
+        total: tagId ? data.content.total_cnt : data.total,
+        page,
+        limit: this.limit_list,
+        source: 'tx',
+      }
     })
-  },
-
-  filterList(data, page) {
-    return {
-      list: data.v_playlist.map(item => ({
-        play_count: formatPlayCount(item.access_num),
-        id: String(item.tid),
-        author: item.creator_info.nick,
-        name: item.title,
-        time: item.modify_time ? dateFormat(item.modify_time * 1000, 'Y-M-D') : '',
-        img: item.cover_url_medium,
-        // grade: item.favorcnt / 10,
-        total: item.song_ids?.length,
-        desc: decodeName(item.desc).replace(/<br>/g, '\n'),
-        source: 'tx',
-      })),
-      total: data.total,
-      page,
-      limit: this.limit_list,
-      source: 'tx',
-    }
-  },
-  filterList2({ content }, page) {
-    // console.log(content.v_item)
-    return {
-      list: content.v_item.map(({ basic }) => ({
-        play_count: formatPlayCount(basic.play_cnt),
-        id: String(basic.tid),
-        author: basic.creator.nick,
-        name: basic.title,
-        // time: basic.publish_time,
-        img: basic.cover.medium_url || basic.cover.default_url,
-        // grade: basic.favorcnt / 10,
-        desc: decodeName(basic.desc).replace(/<br>/g, '\n'),
-        source: 'tx',
-      })),
-      total: content.total_cnt,
-      page,
-      limit: this.limit_list,
-      source: 'tx',
-    }
   },
 
   async handleParseId(link, retryNum = 0) {
@@ -247,7 +229,7 @@ export default {
     const rawList = Array.isArray(result.songlist) ? result.songlist : []
     const total = Number(result.total_song_num) || 0
     return {
-      list: this.filterListDetail(rawList),
+      list: rawList.map(item => catalogSong(item)).filter(Boolean),
       memberIds: rawList.map(item => item?.mid ?? null),
       rawCount: rawList.length,
       page,
@@ -288,7 +270,7 @@ export default {
     // 旧接口只在显式总数与整份返回列表相等时使用；截断或无总数时统一走可分页接口。
     if (!Number.isInteger(total) || total !== rawList.length) return this.getListDetail2(id, page)
     return {
-      list: this.filterListDetail(rawList),
+      list: rawList.map(item => catalogSong(item)).filter(Boolean),
       memberIds: rawList.map(item => item?.mid ?? null),
       rawCount: rawList.length,
       page: 1,
@@ -304,62 +286,6 @@ export default {
         play_count: formatPlayCount(cdlist.visitnum),
       },
     }
-  },
-  filterListDetail(rawList) {
-    // console.log(rawList)
-    return rawList.map(item => {
-      let types = []
-      let _types = {}
-      if (item.file.size_128mp3 !== 0) {
-        let size = sizeFormate(item.file.size_128mp3)
-        types.push({ type: '128k', size })
-        _types['128k'] = {
-          size,
-        }
-      }
-      if (item.file.size_320mp3 !== 0) {
-        let size = sizeFormate(item.file.size_320mp3)
-        types.push({ type: '320k', size })
-        _types['320k'] = {
-          size,
-        }
-      }
-      if (item.file.size_flac !== 0) {
-        let size = sizeFormate(item.file.size_flac)
-        types.push({ type: 'flac', size })
-        _types.flac = {
-          size,
-        }
-      }
-      if (item.file.size_hires !== 0) {
-        let size = sizeFormate(item.file.size_hires)
-        types.push({ type: 'flac24bit', size })
-        _types.flac24bit = {
-          size,
-        }
-      }
-      // types.reverse()
-      return {
-        singer: formatSingerName(item.singer, 'name'),
-        name: item.title,
-        albumName: item.album.name,
-        albumId: item.album.mid,
-        source: 'tx',
-        interval: formatPlayTime(item.interval),
-        songId: item.id,
-        albumMid: item.album.mid,
-        strMediaMid: item.file.media_mid,
-        songmid: item.mid,
-        img: (item.album.name === '' || item.album.name === '空')
-          ? item.singer?.length ? `https://y.gtimg.cn/music/photo_new/T001R500x500M000${item.singer[0].mid}.jpg` : ''
-          : `https://y.gtimg.cn/music/photo_new/T002R500x500M000${item.album.mid}.jpg`,
-        lrc: null,
-        otherSource: null,
-        types,
-        _types,
-        typeUrl: {},
-      }
-    })
   },
   getTags() {
     return Promise.all([this.getTag(), this.getHotTag()]).then(([tags, hotTag]) => ({ tags, hotTag, source: 'tx' }))
@@ -384,10 +310,11 @@ export default {
         // console.log(body.data.list)
         return {
           list: body.data.list.map(item => {
+            if (!item?.dissid) return null
             return {
               play_count: formatPlayCount(item.listennum),
               id: String(item.dissid),
-              author: decodeName(item.creator.name),
+              author: decodeName(item.creator?.name),
               name: decodeName(item.dissname),
               time: dateFormat(item.createtime, 'Y-M-D'),
               img: item.imgurl,

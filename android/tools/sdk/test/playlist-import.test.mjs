@@ -49,7 +49,6 @@ test('QQ page four is pagination, not retry count; offset and declared total are
     return { code: 0, req_1: { code: 0, data: { total_song_num: 450,
       dirinfo: { title: 'fixture' }, songlist: [{ id: 301 }] } } }
   })
-  api.filterListDetail = list => list
   const page = await api.getListDetail('42', 4)
   assert.equal(requests[0].song_begin, 300)
   assert.equal(requests[0].song_num, 100)
@@ -65,7 +64,6 @@ test('QQ truncated legacy response switches to its paginated API instead of clai
     if (request.method === 'GET') return { code: 0, subcode: 0, cdlist: [{ songnum: 500, songlist: [{ id: 1 }] }] }
     return { code: 0, req_1: { code: 0, data: { total_song_num: 500, songlist: [{ id: 1 }], dirinfo: {} } } }
   })
-  api.filterListDetail = list => list
   const page = await api.getListDetail('42', 1)
   assert.equal(calls, 2)
   assert.equal(page.total, 500)
@@ -474,12 +472,12 @@ test('Kugou legacy share paths keep raw audio identities when details are unavai
 })
 
 test('QQ membership uses song mid on both detail routes and preserves repeated or unknown members', async () => {
-  const rawList = [{ mid: 'second' }, { id: 42 }, { mid: 'first' }, { mid: 'second' }]
+  const rawList = [{ mid: 'second', title: '可用曲目' }, { id: 42 }, { mid: 'first' }, { mid: 'second' }]
   const api = await platform('tx', request => request.method === 'GET'
     ? { code: 0, subcode: 0, cdlist: [{ songnum: 4, songlist: rawList }] }
     : { code: 0, req_1: { code: 0, data: { total_song_num: 4, songlist: rawList } } })
-  api.filterListDetail = () => [{ songmid: 'second' }]
   for (const page of [await api.getListDetail('42'), await api.getListDetail2('42', 2)]) {
+    assert.deepEqual(page.list.map(song => song.songmid), ['second'])
     assert.deepEqual(page.memberIds, ['second', null, 'first', 'second'])
     assert.equal(page.rawCount, 4)
   }
