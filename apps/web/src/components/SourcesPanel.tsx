@@ -11,6 +11,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { api, idPath, invalidate, send, useAPI } from '../lib/api'
+import { currentDataSignal } from '../lib/data-identity'
 import type { LXSource, SourcesState } from '../lib/source-types'
 export type { LXSource, SourcesState } from '../lib/source-types'
 import { errorMessage } from '../lib/format'
@@ -25,9 +26,10 @@ const platformNames: Record<string, string> = {
   mg: '米咕',
   local: '自定义',
 }
-async function refreshSources() {
+async function refreshSources(owner: AbortSignal) {
+  owner.throwIfAborted()
   await Promise.all([invalidate('/sources'), invalidate('/providers')])
-  void invalidate('/')
+  if (!owner.aborted) void invalidate('/')
 }
 export function SourcesPanel() {
   const query = useAPI<SourcesState>('/sources')
@@ -39,6 +41,7 @@ export function SourcesPanel() {
   >({})
   const perform = async (source: LXSource, action: 'select' | 'check' | 'delete' | 'export') => {
     if (busy) return
+    const owner = currentDataSignal()
     setBusy(source.id)
     setFailures((previous) => {
       const next = { ...previous }
@@ -46,17 +49,18 @@ export function SourcesPanel() {
       return next
     })
     try {
-      if (action === 'select') await send('/sources/active', 'PUT', { id: source.id })
+      if (action === 'select') await send('/sources/active', 'PUT', { id: source.id }, owner)
       if (action === 'check') {
-        const result = await send<LXSource>(`/sources/${idPath(source.id)}/check`, 'POST')
+        const result = await send<LXSource>(`/sources/${idPath(source.id)}/check`, 'POST', undefined, owner)
         if (result.status !== 'ready') {
-          await refreshSources()
+          await refreshSources(owner)
           throw new Error(result.error || '初始化未通过')
         }
       }
       if (action === 'export') {
         const result = await api<{ filename: string; content: string }>(
           `/sources/${idPath(source.id)}/export`,
+          { signal: owner },
         )
         if (typeof result.content !== 'string' || !result.content || typeof result.filename !== 'string')
           throw new Error('导出内容无效，请重新尝试')
@@ -77,15 +81,21 @@ export function SourcesPanel() {
         return
       }
       if (action === 'delete') {
-        const result = await send<{ warning?: string }>(`/sources/${idPath(source.id)}`, 'DELETE')
+        const result = await send<{ warning?: string }>(
+          `/sources/${idPath(source.id)}`,
+          'DELETE',
+          undefined,
+          owner,
+        )
         if (result.warning) notify(result.warning, 'info')
         setDeleting(null)
       }
-      await refreshSources()
+      await refreshSources(owner)
     } catch (error) {
+      if (owner.aborted) return
       setFailures((previous) => ({ ...previous, [source.id]: { message: errorMessage(error), action } }))
     } finally {
-      setBusy('')
+      if (!owner.aborted) setBusy('')
     }
   }
   const queryError = query.error || query.backgroundError
@@ -314,18 +324,20 @@ function ImportSource({ onClose }: { onClose: () => void }) {
         return
       }
     }
+    const owner = currentDataSignal()
     setPending(true)
     setError('')
     try {
-      const source =
-        mode === 'file'
-          ? await importLocalSource(file!)
-          : await api<LXSource>('/sources/import-url', {
-              method: 'POST',
-              body: JSON.stringify({ url: sourceURL }),
-              signal: AbortSignal.timeout(20_000),
-            })
-      await refreshSources()
+      const body = mode === 'file' ? new FormData() : JSON.stringify({ url: sourceURL })
+      if (body instanceof FormData) body.append('file', file!)
+      const source = await api<LXSource>(mode === 'file' ? '/sources/import' : '/sources/import-url', {
+        method: 'POST',
+        body,
+        signal: owner,
+        timeoutMs: 20_000,
+      })
+      await refreshSources(owner)
+      if (owner.aborted) return
       notify(
         source.status === 'ready'
           ? `已导入 ${source.name}`
@@ -334,9 +346,9 @@ function ImportSource({ onClose }: { onClose: () => void }) {
       )
       onClose()
     } catch (cause) {
-      setError(errorMessage(cause))
+      if (!owner.aborted) setError(errorMessage(cause))
     } finally {
-      setPending(false)
+      if (!owner.aborted) setPending(false)
     }
   }
 
@@ -470,16 +482,6 @@ function ImportSource({ onClose }: { onClose: () => void }) {
       </form>
     </Modal>
   )
-}
-
-async function importLocalSource(file: File): Promise<LXSource> {
-  const form = new FormData()
-  form.append('file', file)
-  return api<LXSource>('/sources/import', {
-    method: 'POST',
-    body: form,
-    signal: AbortSignal.timeout(20_000),
-  })
 }
 
 function isHTTPSourceURL(raw: string) {

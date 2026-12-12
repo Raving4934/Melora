@@ -150,7 +150,12 @@ describe('TrackList 性能与行为契约', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '取消收藏 第一首' }))
     await waitFor(() =>
-      expect(mocks.send).toHaveBeenCalledWith('/library/favorites/tracks/demo%3Afirst', 'DELETE'),
+      expect(mocks.send).toHaveBeenCalledWith(
+        '/library/favorites/tracks/demo%3Afirst',
+        'DELETE',
+        undefined,
+        expect.any(AbortSignal),
+      ),
     )
     expect(mocks.invalidate).toHaveBeenCalledWith('/library/favorites/tracks')
 

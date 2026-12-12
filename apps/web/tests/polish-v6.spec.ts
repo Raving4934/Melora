@@ -292,6 +292,7 @@ async function installMock(page: Page, baseURL: string | undefined, info: TestIn
           total: 120,
           page: Number(query.page || 1),
           pageSize: 24,
+          hasMore: Number(query.page || '1') < 5,
         }
         body = data
       } else if (endpoint.endsWith('/lyrics')) body = { lines: [], source: '只读封面验收夹具' }

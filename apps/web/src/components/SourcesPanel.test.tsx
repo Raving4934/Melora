@@ -1,8 +1,10 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SourcesPanel, type LXSource, type SourcesState } from './SourcesPanel'
 import { queryClient } from '../lib/api'
+import { ClientDataBoundary } from './ClientDataBoundary'
+import { useUI } from '../stores/ui'
 
 const source: LXSource = {
   id: '0123456789abcdef01234567',
@@ -114,4 +116,40 @@ describe('SourcesPanel 在线 LX 音源导入', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('公网 HTTP/HTTPS')
     expect(fetcher.mock.calls.some(([input]) => String(input).endsWith('/sources/import-url'))).toBe(false)
   })
+})
+
+it.each(['本地文件', '在线链接'])('切换资料库后忽略迟到的%s导入回执', async (mode) => {
+  const page = (generation: string) => (
+    <QueryClientProvider client={queryClient}>
+      <ClientDataBoundary
+        session={{ authenticated: true, required: false, dataIdentity: { generation, resetLegacy: true } }}
+      >
+        <SourcesPanel />
+      </ClientDataBoundary>
+    </QueryClientProvider>
+  )
+  const view = render(page('a'.repeat(32)))
+  await screen.findByText('尚未导入音源')
+  fireEvent.click(screen.getByRole('button', { name: '导入 LX 音源' }))
+  if (mode === '本地文件') {
+    fireEvent.change(screen.getByLabelText('LX音源文件'), { target: { files: [new File([''], 'a.js')] } })
+  } else {
+    fireEvent.click(screen.getByRole('tab', { name: mode }))
+    fireEvent.change(screen.getByLabelText('LX音源链接'), { target: { value: expectedImportURL } })
+  }
+  let finish!: (response: Response) => void
+  fetcher.mockImplementationOnce(
+    () =>
+      new Promise<Response>((resolve) => {
+        finish = resolve
+      }),
+  )
+  fireEvent.click(screen.getByRole('button', { name: '导入并检查' }))
+  await waitFor(() => expect(finish).toBeTypeOf('function'))
+  view.rerender(page('b'.repeat(32)))
+  await screen.findByText('尚未导入音源')
+  const callsAfterSwitch = fetcher.mock.calls.length
+  await act(async () => finish(json(source, 201)))
+  expect(useUI.getState().toast).toBeNull()
+  expect(fetcher.mock.calls).toHaveLength(callsAfterSwitch)
 })

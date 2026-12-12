@@ -20,6 +20,7 @@ const limits: Record<ClientDataKey, number> = {
 let initialized = false
 let generation: string | null = null
 let legacyFallback = false
+let dataOwner = new AbortController()
 
 export function validDataIdentity(value: unknown): value is DataIdentity {
   if (!value || typeof value !== 'object') return false
@@ -84,6 +85,10 @@ export function currentDataGeneration() {
   initialize()
   return generation
 }
+/** 请求属于开始时的数据库，随后即使切回同一代际也不会恢复。 */
+export function currentDataSignal() {
+  return dataOwner.signal
+}
 export function readClientData(key: ClientDataKey) {
   const scoped = clientDataStorageKey(key)
   const raw = window.localStorage.getItem(scoped)
@@ -126,6 +131,9 @@ export function activateDataIdentity(identity: unknown): boolean {
   if (changed) {
     legacyFallback = previous === null && !identity.resetLegacy
     generation = identity.generation
+    const priorOwner = dataOwner
+    dataOwner = new AbortController()
+    priorOwner.abort()
   }
   // 存储marker不是权威：新库明确禁止旧值回退时，必须先撤销再迁移。
   if (identity.resetLegacy) legacyFallback = false

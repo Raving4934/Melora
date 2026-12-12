@@ -2,7 +2,7 @@ import { BrandMark } from './BrandMark'
 import { APP_VERSION } from '../lib/version'
 import { Suspense, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { Download, LogOut, MoreHorizontal, Search, Settings, X } from 'lucide-react'
-import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router'
+import { Link, NavLink, Outlet, useLocation, useNavigate, useNavigationType } from 'react-router'
 import { LoadingSurface, Modal, ProviderNamesProvider } from './UI'
 import { MiniPlayer } from './Player'
 import { ScrollEdgeControls } from './ScrollEdgeControls'
@@ -29,11 +29,16 @@ export function AppShell() {
   const moreRef = useRef<HTMLButtonElement>(null)
   const session = useAPI<Session>('/auth/session')
   const cloud = session.data?.deployMode === 'cloud'
-  const queryTerm = new URLSearchParams(location.search).get('q') || ''
+  const routeTerm =
+    location.pathname === '/search' ? new URLSearchParams(location.search).get('q') || '' : null
+  const previousRouteTerm = useRef<string | null>(null)
+  const ownSearchSubmit = useNavigationType() === 'PUSH' && location.state?.submittedSearch === true
   useLayoutEffect(() => {
-    // 在浏览器绘制搜索结果前同步地址栏关键词，避免延迟 effect 覆盖用户刚输入的新内容。
-    if (location.pathname === '/search') setSearch(queryTerm)
-  }, [location.pathname, queryTerm])
+    const changed = previousRouteTerm.current !== routeTerm
+    previousRouteTerm.current = routeTerm
+    // 本次提交已写入关键词，导航稍后提交时保留用户正在输入的新草稿。
+    if (changed && routeTerm !== null && !ownSearchSubmit) setSearch(routeTerm)
+  }, [routeTerm, ownSearchSubmit])
   useEffect(() => {
     if (searchOpen) mobileSearchRef.current?.focus()
     else if (searchWasOpen.current) searchTriggerRef.current?.focus({ preventScroll: true })
@@ -114,13 +119,13 @@ export function AppShell() {
     const field = event.currentTarget.elements.namedItem('q')
     const value = field instanceof HTMLInputElement ? field.value : search
     const query = value.trim()
-    setSearch(value)
+    setSearch(query)
     const params = new URLSearchParams(location.pathname === '/search' ? location.search : '')
     if (query) params.set('q', query)
     else params.delete('q')
     params.delete('page')
     setSearchOpen(false)
-    nav(`/search${params.size ? `?${params}` : ''}`)
+    nav(`/search${params.size ? `?${params}` : ''}`, { state: { submittedSearch: true } })
   }
   return (
     <div className="app-shell practical-shell">

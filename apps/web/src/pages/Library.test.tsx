@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router'
 import { queryClient } from '../lib/api'
+import { activateDataIdentity } from '../lib/data-identity'
 import type { Collection, HistoryEntry, Track } from '../lib/types'
+import { useUI } from '../stores/ui'
 import { LibraryPage } from './Library'
 
 // 只替换 jsdom 未实现的原生 dialog；页面、查询缓存和请求逻辑保持真实。
@@ -92,6 +94,7 @@ function renderLibrary(path: string) {
 beforeEach(() => {
   queryClient.clear()
   queryClient.setDefaultOptions({ queries: { retry: false, staleTime: 30_000 } })
+  useUI.setState({ toast: null })
   vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('本测试不应触发网络请求')))
   queryClient.setQueryData(['/library/summary'], {
     favoriteTracks: 0,
@@ -181,6 +184,29 @@ describe('我的音乐库', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: '确认清空' })).toBeEnabled())
     expect(queryClient.getQueryData(['/library/history/entries'])).toEqual(nextHistory)
     expect(queryClient.getQueryData(['/library/summary'])).toEqual({ history: 1 })
+  })
+
+  it('切换资料库撤销正在清空记录的请求，迟到失败不覆盖本轮提示', async () => {
+    activateDataIdentity({ generation: 'a'.repeat(32), resetLegacy: true })
+    let reject!: (error: Error) => void
+    const fetcher = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method !== 'DELETE') return Response.json([])
+      return new Promise<Response>((_resolve, fail) => {
+        reject = fail
+      })
+    })
+    vi.stubGlobal('fetch', fetcher)
+    renderLibrary('/library?tab=history')
+    fireEvent.click(screen.getByRole('button', { name: '清空记录' }))
+    fireEvent.click(screen.getByRole('button', { name: '确认清空' }))
+
+    await act(async () => {
+      activateDataIdentity({ generation: 'b'.repeat(32), resetLegacy: true })
+      reject(new Error('旧请求失败'))
+    })
+    await waitFor(() => expect(screen.getByRole('button', { name: '确认清空' })).toBeEnabled())
+    expect(fetcher.mock.calls.find(([, init]) => init?.method === 'DELETE')?.[1]?.signal?.aborted).toBe(true)
+    expect(useUI.getState().toast).toBeNull()
   })
 
   it('收藏按歌单与听书专辑分组，专辑链接进入听书页', () => {

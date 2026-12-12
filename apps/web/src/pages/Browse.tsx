@@ -1,6 +1,5 @@
 import {
   memo,
-  useCallback,
   useDeferredValue,
   useEffect,
   useLayoutEffect,
@@ -27,7 +26,16 @@ import {
   X,
 } from 'lucide-react'
 import { Link, useParams, useSearchParams } from 'react-router'
-import { APIError, api, idPath, queryClient, useAPI, useCatalogPagination } from '../lib/api'
+import {
+  APIError,
+  api,
+  catalogPage,
+  idPath,
+  MAX_CATALOG_PAGE,
+  queryClient,
+  useAPI,
+  useCatalogPagination,
+} from '../lib/api'
 import { setFavorite } from '../lib/favorites'
 import type { Collection, DiscoveryFeed, Track } from '../lib/types'
 import {
@@ -44,7 +52,7 @@ import {
   SourceName,
 } from '../components/UI'
 import { TrackList } from '../components/TrackList'
-import { player, usePlayer, usePlayingCollection } from '../stores/player'
+import { player, usePlayer } from '../stores/player'
 import { notify } from '../stores/ui'
 import { errorMessage } from '../lib/format'
 
@@ -164,32 +172,19 @@ type ChartDirectoryCardProps = {
   chart: Collection
   isCurrent: boolean
   isPlaying: boolean
-  claimPlayIntent: () => () => boolean
 }
 
 const ChartDirectoryCard = memo(function ChartDirectoryCard({
   chart,
   isCurrent,
   isPlaying,
-  claimPlayIntent,
 }: ChartDirectoryCardProps) {
-  const [loading, setLoading] = useState(false)
-  const loadingRef = useRef(false)
-  const mountedRef = useRef(true)
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-    }
-  }, [])
+  const loading = usePlayer((state) => state.pendingCollectionId === chart.id)
   const isThisPlaying = isCurrent && isPlaying
 
-  const handlePlay = async (e: MouseEvent<HTMLButtonElement>) => {
+  const handlePlay = (e: MouseEvent<HTMLButtonElement>) => {
     e.preventDefault()
     e.stopPropagation()
-
-    if (loadingRef.current) return
-    const isLatestIntent = claimPlayIntent()
 
     if (isThisPlaying) {
       player.pause()
@@ -200,27 +195,19 @@ const ChartDirectoryCard = memo(function ChartDirectoryCard({
       return
     }
 
-    loadingRef.current = true
-    setLoading(true)
-    try {
-      const data = await queryClient.fetchQuery({
-        queryKey: [`/charts/${idPath(chart.id)}`],
-        queryFn: ({ signal }) => api<Collection>(`/charts/${idPath(chart.id)}`, { signal }),
-      })
-      if (!isLatestIntent()) return
-      const tracks = data?.tracks || []
-      if (!tracks.length) {
-        notify('该榜单暂无可播放歌曲', 'error')
-        return
-      }
-      await player.playCollection(chart.id, tracks)
-      if (isLatestIntent()) notify(`开始播放：${chart.title}`, 'info')
-    } catch (err: unknown) {
-      if (isLatestIntent()) notify(`无法加载榜单歌曲：${errorMessage(err)}`, 'error')
-    } finally {
-      loadingRef.current = false
-      if (mountedRef.current) setLoading(false)
-    }
+    const path = `/charts/${idPath(chart.id)}`
+    void player.playDirectory(
+      chart.id,
+      chart.title,
+      async () => {
+        const data = await queryClient.fetchQuery({
+          queryKey: [path],
+          queryFn: ({ signal }) => api<Collection>(path, { signal }),
+        })
+        return data?.tracks || []
+      },
+      { empty: '该榜单暂无可播放歌曲', error: '无法加载榜单歌曲' },
+    )
   }
 
   return (
@@ -316,15 +303,9 @@ export function ChartsPage() {
   )
   const isPlaying = usePlayer((state) => state.playing)
   const currentTrackId = usePlayer((state) => state.track?.id ?? null)
-  const playingCollectionId = usePlayingCollection((state) => state.collectionId)
-  const playingTrackIds = usePlayingCollection((state) => state.trackIds)
+  const playingCollectionId = usePlayer((state) => state.collectionId)
+  const playingTrackIds = usePlayer((state) => state.trackIds)
   const playingTrackIdSet = useMemo(() => new Set(playingTrackIds), [playingTrackIds])
-
-  const chartPlayIntentRef = useRef(0)
-  const claimChartPlayIntent = useCallback(() => {
-    const intent = ++chartPlayIntentRef.current
-    return () => chartPlayIntentRef.current === intent
-  }, [])
 
   const busy = showcase.isFetching || catalog.isFetching
   const switching = showcase.isPlaceholderData || catalog.isPlaceholderData
@@ -592,7 +573,6 @@ export function ChartsPage() {
                         chart={chart}
                         isCurrent={isCurrent}
                         isPlaying={isCurrent && isPlaying}
-                        claimPlayIntent={claimChartPlayIntent}
                       />
                     )
                   })}
@@ -640,18 +620,20 @@ export function DiscoverPage() {
     : (result.data?.unavailableSources || []).map((sourceId) => ({ sourceId }))
   const hasWarning = !!(issues.length || result.backgroundError || result.error)
   const tracks = (result.data?.tracks || []).slice(0, 18)
+  const newTracks = result.data?.newTracks || []
   const playlists = (result.data?.playlists || []).slice(0, 12)
   const heroTrack = tracks[0]
-  const newTrack = tracks[1] || heroTrack
+  const newTrack = newTracks[0]
   const isPlaying = usePlayer((state) => state.playing)
   const currentTrack = usePlayer((state) => state.track)
   const isHeroPlaying = isPlaying && currentTrack?.id === heroTrack?.id
   const isNewTrackPlaying = isPlaying && currentTrack?.id === newTrack?.id
 
   const playerError = usePlayer((state) => state.error)
-  const playingTrackID = usePlayer((state) => state.track?.id)
-  const playbackTrack = tracks.find((track) => track.id === playingTrackID)
-  const playbackError = playbackTrack ? playerError : null
+  const hasCurrentTrack =
+    tracks.some((track) => track.id === currentTrack?.id) ||
+    newTracks.some((track) => track.id === currentTrack?.id)
+  const playbackError = hasCurrentTrack ? playerError : null
   const playbackLoading = usePlayer((state) => state.loading)
   return (
     <>
@@ -666,8 +648,8 @@ export function DiscoverPage() {
             <button
               type="button"
               className="text-button"
-              disabled={playbackLoading || !playbackTrack}
-              onClick={() => playbackTrack && player.play(playbackTrack, tracks)}
+              disabled={playbackLoading}
+              onClick={() => void player.retry()}
             >
               重试播放
             </button>
@@ -820,13 +802,13 @@ export function DiscoverPage() {
                       ? `暂停 ${newTrack?.title || '新歌速递'}`
                       : newTrack
                         ? `试听 ${newTrack.title}`
-                        : '探索新歌速递'
+                        : '暂无新歌可试听'
                   }
                   disabled={!newTrack}
                   onClick={() => {
                     if (!newTrack) return
                     if (isNewTrackPlaying) player.pause()
-                    else player.play(newTrack, tracks)
+                    else player.play(newTrack, newTracks)
                   }}
                 >
                   {newTrack ? (
@@ -860,7 +842,7 @@ export function DiscoverPage() {
 
                   <div className="hero-card-main">
                     <h3 className="hero-song-title" title={newTrack?.title || '新歌速递'}>
-                      {newTrack?.title || '最新发行精选'}
+                      {newTrack?.title || (result.isPending ? '正在读取新歌…' : '暂无新歌预览')}
                     </h3>
                     <p
                       className="hero-song-artist"
@@ -1164,8 +1146,7 @@ export function PlaylistsPage() {
   const [params, setParams] = useSearchParams()
   const source = params.get('source') || 'all'
   const category = params.get('category') || 'all'
-  const requestedPage = Number(params.get('page') || 1)
-  const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1
+  const page = catalogPage(params.get('page'))
   const categories = useAPI<{ categories: PlaylistCategory[] }>(
     `/playlist-categories?source=${encodeURIComponent(source)}`,
   )
@@ -1223,6 +1204,7 @@ export function PlaylistsPage() {
   for (const item of current || [])
     providerCounts.set(item.providerId, (providerCounts.get(item.providerId) || 0) + 1)
   const nextDisabled =
+    page >= MAX_CATALOG_PAGE ||
     playlists.isFetching ||
     playlists.isPlaceholderData ||
     !current ||

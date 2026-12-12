@@ -8,6 +8,9 @@ export function formatBytes(value: number) {
   const index = Math.min(Math.floor(Math.log(value) / Math.log(1024)), units.length - 1)
   return `${(value / 1024 ** index).toFixed(index > 0 ? 1 : 0)} ${units[index]}`
 }
+export const isHighResolutionQuality = (quality: string) =>
+  ['flac24bit', 'hires', 'flac32bit', 'master'].includes(quality)
+
 export const qualityName = (quality: string) => {
   const label = {
     standard: '自动',

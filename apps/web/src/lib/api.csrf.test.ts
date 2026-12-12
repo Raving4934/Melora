@@ -3,7 +3,8 @@ vi.mock('./base', () => ({
   appBasePath: '/app/melora',
   apiURL: (path: string) => '/app/melora/api/v1' + path,
 }))
-import { api, queryClient } from './api'
+import { api, queryClient, send } from './api'
+import { activateDataIdentity } from './data-identity'
 const response = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } })
 afterEach(() => {
@@ -79,5 +80,55 @@ describe('网关CSRF协议', () => {
       code: 'csrf_rejected',
     })
     expect(fetcher).toHaveBeenCalledTimes(3)
+  })
+  it.each([true, false])('数据库切换后不使用迟到的网关响应发起写入（已有令牌=%s）', async (hasToken) => {
+    if (hasToken) queryClient.setQueryData(['/auth/session'], { authenticated: true, csrfToken: 'old-token' })
+    let release!: (response: Response) => void
+    const pending = new Promise<Response>((resolve) => {
+      release = resolve
+    })
+    const fetcher = vi.fn(() => pending)
+    vi.stubGlobal('fetch', fetcher)
+    const owner = new AbortController()
+    const write = send('/library/playlists', 'POST', { title: '旧库歌单' }, owner.signal)
+    const cancelled = expect(write).rejects.toMatchObject({ name: 'AbortError' })
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledOnce())
+    queryClient.setQueryData(['/auth/session'], { authenticated: true, csrfToken: 'current-token' })
+    owner.abort()
+    release(
+      hasToken
+        ? response({ error: { code: 'csrf_rejected' } }, 403)
+        : response({ authenticated: true, csrfToken: 'delayed-token' }),
+    )
+    await cancelled
+    expect(fetcher).toHaveBeenCalledOnce()
+    expect(queryClient.getQueryData(['/auth/session'])).toMatchObject({ csrfToken: 'current-token' })
+  })
+  it.each([true, false])('网关取回新资料库的令牌时，旧写入停止（已有令牌=%s）', async (hasToken) => {
+    const previous = { generation: 'a'.repeat(32), resetLegacy: true }
+    const current = { generation: 'b'.repeat(32), resetLegacy: true }
+    activateDataIdentity(previous)
+    if (hasToken)
+      queryClient.setQueryData(['/auth/session'], {
+        authenticated: true,
+        csrfToken: 'old-token',
+        dataIdentity: previous,
+      })
+    const writes: (string | null)[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+        if (String(url).endsWith('/auth/session'))
+          return response({ authenticated: true, csrfToken: 'current-token', dataIdentity: current })
+        const token = new Headers(init?.headers).get('X-Melora-CSRF')
+        writes.push(token)
+        return token === 'old-token'
+          ? response({ error: { code: 'csrf_rejected' } }, 403)
+          : response({ ok: true })
+      }),
+    )
+    await expect(send('/library/history', 'DELETE')).rejects.toMatchObject({ code: 'data_identity_changed' })
+    expect(writes).toEqual(hasToken ? ['old-token'] : [])
+    expect(queryClient.getQueryData(['/auth/session'])).toMatchObject({ dataIdentity: current })
   })
 })

@@ -5,9 +5,11 @@ import { MemoryRouter } from 'react-router'
 import { queryClient } from '../lib/api'
 import type { SearchResult } from '../lib/types'
 import { SearchPage } from './Search'
+import { PlaylistsPage } from './Browse'
 
 const result: SearchResult = {
   total: 2,
+  hasMore: false,
   tracks: [],
   playlists: [],
   artists: [],
@@ -108,4 +110,61 @@ describe('搜索页有声书标签', () => {
     expect(link).toHaveAttribute('href', `/search?q=${encodeURIComponent('Mojito')}&type=track&source=kw`)
     expect(link.getAttribute('href')).not.toContain('/audiobooks/')
   })
+})
+
+it('聚合分页按平台剩余结果继续翻页，最后一页仍可返回上一页', () => {
+  const q = '测试'
+  for (const page of [1, 2, 3]) {
+    const path = `/search?q=${encodeURIComponent(q)}&type=track&source=all&page=${page}`
+    queryClient.setQueryData([path], { ...result, albums: [], total: 75, pageSize: 60, hasMore: page < 3 })
+  }
+  renderSearch(`/search?q=${encodeURIComponent(q)}`)
+
+  const next = screen.getByRole('button', { name: '下一页' })
+  fireEvent.click(next)
+  expect(screen.getByText('第 2 页')).toBeVisible()
+  expect(next).toBeEnabled()
+  fireEvent.click(next)
+  expect(screen.getByText('第 3 页')).toBeVisible()
+  expect(next).toBeDisabled()
+  fireEvent.click(screen.getByRole('button', { name: '上一页' }))
+  expect(screen.getByText('第 2 页')).toBeVisible()
+})
+
+it('即使上游仍有结果，搜索达到可请求的第 50 页就停止翻页', () => {
+  for (const page of [49, 50]) {
+    queryClient.setQueryData([`/search?q=melora&type=track&source=all&page=${page}`], {
+      ...result,
+      total: 3300,
+      hasMore: true,
+    })
+  }
+  renderSearch('/search?q=melora&page=49')
+  const next = screen.getByRole('button', { name: '下一页' })
+  expect(next).toBeEnabled()
+  fireEvent.click(next)
+  expect(screen.getByText('第 50 页')).toBeVisible()
+  expect(next).toBeDisabled()
+  expect(screen.getByRole('button', { name: '上一页' })).toBeEnabled()
+})
+
+it('歌单广场的越界地址按目录上限读取，末页仍可返回', () => {
+  queryClient.setQueryData(['/playlist-categories?source=all'], { categories: [] })
+  const listPath = '/playlists?category=all&source=all&page=50'
+  queryClient.setQueryData([listPath], [])
+  queryClient.setQueryData(['catalog-pagination', listPath], true)
+  render(
+    <MemoryRouter initialEntries={['/playlists?page=51']}>
+      <QueryClientProvider client={queryClient}>
+        <PlaylistsPage />
+      </QueryClientProvider>
+    </MemoryRouter>,
+  )
+  expect(screen.queryAllByText('第 50 页').length).toBeGreaterThan(0)
+  expect(
+    screen
+      .getAllByRole('button', { name: '下一页' })
+      .every((button) => (button as HTMLButtonElement).disabled),
+  ).toBe(true)
+  expect(screen.getAllByRole('button', { name: '上一页' })[0]).toBeEnabled()
 })

@@ -2,10 +2,12 @@ import { api, APIError, idPath } from './api'
 import {
   CLIENT_DATA_KEYS,
   currentDataGeneration,
+  currentDataSignal,
   readClientData,
   removeClientData,
   writeClientData,
 } from './data-identity'
+import { validHistoryGeneration } from './history-kind'
 
 const version = 2
 const maxItems = 32
@@ -14,6 +16,7 @@ const maxAgeMs = 30 * 24 * 60 * 60 * 1000
 type PendingPlayOutcome = {
   eventId: string
   dataGeneration: string
+  historyGeneration?: number
   trackId: string
   playedMs: number
   completed: boolean
@@ -23,9 +26,14 @@ type PendingPlayOutcome = {
 type PlayOutcomeInput = Omit<PendingPlayOutcome, 'eventId' | 'createdAt'>
 
 let authorizedGeneration: string | null = null
-let deliveryPauseDepth = 0
-let activeDelivery: AbortController | null = null
-let flushing: Promise<void> | null = null
+let deliveryPause: { owner: AbortSignal; depth: number } | undefined
+const deliveryPaused = () => deliveryPause?.owner.aborted === false
+type OutcomeDelivery = {
+  controller: AbortController
+  rescan: boolean
+  task: Promise<void>
+}
+let activeDelivery: OutcomeDelivery | null = null
 
 function validGeneration(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)
@@ -52,6 +60,7 @@ function validItem(value: unknown, generation: string): value is PendingPlayOutc
   return (
     validEventId(item.eventId) &&
     item.dataGeneration === generation &&
+    (item.historyGeneration === undefined || validHistoryGeneration(item.historyGeneration)) &&
     validIdentifier(item.trackId) &&
     typeof item.playedMs === 'number' &&
     Number.isSafeInteger(item.playedMs) &&
@@ -113,6 +122,7 @@ export function queuePlayOutcome(input: PlayOutcomeInput): PendingPlayOutcome | 
   if (
     !validGeneration(input.dataGeneration) ||
     currentDataGeneration() !== input.dataGeneration ||
+    (input.historyGeneration !== undefined && !validHistoryGeneration(input.historyGeneration)) ||
     !validIdentifier(input.trackId) ||
     !Number.isSafeInteger(playedMs) ||
     playedMs < 0 ||
@@ -122,6 +132,7 @@ export function queuePlayOutcome(input: PlayOutcomeInput): PendingPlayOutcome | 
   const item: PendingPlayOutcome = {
     eventId: createEventId(),
     dataGeneration: input.dataGeneration,
+    historyGeneration: input.historyGeneration,
     trackId: input.trackId,
     playedMs: Math.min(playedMs, 6 * 60 * 60 * 1000),
     completed: input.completed,
@@ -133,17 +144,29 @@ export function queuePlayOutcome(input: PlayOutcomeInput): PendingPlayOutcome | 
   return item
 }
 
-function removeOutcome(generation: string, eventId: string) {
-  writeQueue(
-    generation,
-    readQueue(generation).filter((item) => item.eventId !== eventId),
+// 离开页面可以早于历史写入响应。若页面仍存活，用该次写入的代际补全已暂存事件。
+export function bindQueuedOutcomeHistory(dataGeneration: string, eventId: string, historyGeneration: number) {
+  const items = readQueue(dataGeneration)
+  const item = items.find((entry) => entry.eventId === eventId)
+  if (!item || item.historyGeneration !== undefined) return
+  item.historyGeneration = historyGeneration
+  writeQueue(dataGeneration, items)
+}
+
+function removeOutcome(generation: string, sent: PendingPlayOutcome, acknowledged: boolean) {
+  const items = readQueue(generation)
+  // 旧回执只淘汰当时发送的版本，之后补齐历史代际的事件仍需投递。
+  const remaining = items.filter(
+    (item) =>
+      item.eventId !== sent.eventId || (!acknowledged && item.historyGeneration !== sent.historyGeneration),
   )
+  if (remaining.length < items.length) writeQueue(generation, remaining)
 }
 
 async function deliver(item: PendingPlayOutcome, generation: string, signal: AbortSignal) {
   if (
     signal.aborted ||
-    deliveryPauseDepth > 0 ||
+    deliveryPaused() ||
     authorizedGeneration !== generation ||
     currentDataGeneration() !== generation
   )
@@ -154,13 +177,14 @@ async function deliver(item: PendingPlayOutcome, generation: string, signal: Abo
       body: JSON.stringify({
         eventId: item.eventId,
         dataGeneration: item.dataGeneration,
+        historyGeneration: item.historyGeneration,
         playedMs: item.playedMs,
         completed: item.completed,
       }),
       signal,
     })
-    if (authorizedGeneration === generation && currentDataGeneration() === generation)
-      removeOutcome(generation, item.eventId)
+    if (!signal.aborted && authorizedGeneration === generation && currentDataGeneration() === generation)
+      removeOutcome(generation, item, true)
   } catch (error) {
     if (signal.aborted || authorizedGeneration !== generation || currentDataGeneration() !== generation)
       return
@@ -171,7 +195,7 @@ async function deliver(item: PendingPlayOutcome, generation: string, signal: Abo
         [401, 403, 429].includes(error.status) ||
         (error.status === 409 && error.code === 'history_not_ready'))
     if (error instanceof APIError && error.status >= 400 && error.status < 500 && !retryable)
-      removeOutcome(generation, item.eventId)
+      removeOutcome(generation, item, false)
   }
 }
 
@@ -179,51 +203,69 @@ export function authorizePlayOutcomeDelivery(generation: string | null) {
   const next = validGeneration(generation) && currentDataGeneration() === generation ? generation : null
   if (authorizedGeneration === next) return
   authorizedGeneration = next
-  activeDelivery?.abort()
+  activeDelivery?.controller.abort()
   activeDelivery = null
-  flushing = null
 }
 
 export function pausePlayOutcomeDelivery() {
   const generation = authorizedGeneration
-  deliveryPauseDepth++
-  activeDelivery?.abort()
+  const owner = currentDataSignal()
+  const pause = deliveryPause?.owner === owner ? deliveryPause : { owner, depth: 0 }
+  deliveryPause = pause
+  pause.depth++
+  activeDelivery?.controller.abort()
   activeDelivery = null
-  flushing = null
   let released = false
   return (discard = false) => {
     if (released) return
     released = true
-    if (discard && generation && currentDataGeneration() === generation) writeQueue(generation, [])
-    deliveryPauseDepth = Math.max(0, deliveryPauseDepth - 1)
-    if (deliveryPauseDepth === 0) void flushPendingPlayOutcomes()
+    if (deliveryPause !== pause) return
+    if (discard && !owner.aborted && generation) writeQueue(generation, [])
+    if (--pause.depth === 0) {
+      deliveryPause = undefined
+      void flushPendingPlayOutcomes()
+    }
   }
 }
 
 export function flushPendingPlayOutcomes() {
   const generation = authorizedGeneration
-  if (flushing || deliveryPauseDepth > 0 || !generation || currentDataGeneration() !== generation)
-    return flushing ?? Promise.resolve()
+  if (deliveryPaused() || !generation || currentDataGeneration() !== generation) return Promise.resolve()
+  if (activeDelivery) {
+    activeDelivery.rescan = true
+    return activeDelivery.task
+  }
   const controller = new AbortController()
-  activeDelivery = controller
-  let task: Promise<void>
-  task = (async () => {
-    for (const item of readQueue(generation)) {
-      if (
-        controller.signal.aborted ||
-        deliveryPauseDepth > 0 ||
-        authorizedGeneration !== generation ||
-        currentDataGeneration() !== generation
-      )
-        break
-      await deliver(item, generation, controller.signal)
-    }
-  })().finally(() => {
-    if (flushing === task) flushing = null
-    if (activeDelivery === controller) activeDelivery = null
-  })
-  flushing = task
-  return task
+  const delivery: OutcomeDelivery = {
+    controller,
+    rescan: false,
+    task: Promise.resolve().then(async () => {
+      try {
+        const attempted = new Map<string, number | undefined>()
+        do {
+          delivery.rescan = false
+          for (const item of readQueue(generation)) {
+            if (
+              controller.signal.aborted ||
+              deliveryPaused() ||
+              authorizedGeneration !== generation ||
+              currentDataGeneration() !== generation
+            )
+              return
+            // 补发在途的新事件和已绑定的事件，保留失败事件给下一次触发。
+            if (attempted.has(item.eventId) && attempted.get(item.eventId) === item.historyGeneration)
+              continue
+            attempted.set(item.eventId, item.historyGeneration)
+            await deliver(item, generation, controller.signal)
+          }
+        } while (delivery.rescan)
+      } finally {
+        if (activeDelivery === delivery) activeDelivery = null
+      }
+    }),
+  }
+  activeDelivery = delivery
+  return delivery.task
 }
 
 export function pendingPlayOutcomesForTest() {

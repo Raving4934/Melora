@@ -57,6 +57,7 @@ const collection = (n: number, title: string, providerId = 'wy') => ({
   trackCount: 7,
   playCount: 125000,
 })
+const previewTracks = [track(999, 'all新歌测试'), track(1000, '第二首新歌')]
 const chartCategories = ['综合', '欧美', '摇滚', '影视']
 const catalog = Array.from({ length: 164 }, (_, n) => ({
   ...collection(n, `精选测试榜${n + 1}`, providers[Math.min(4, Math.floor(n / 33))]),
@@ -86,6 +87,7 @@ async function fixture(page: Page, { playable = true } = {}) {
     details: [] as string[],
     dailyRequests: 0,
     newRequests: 0,
+    hasNewTracks: true,
     searchRequests: [] as string[],
     failDaily: false,
     failChart: false,
@@ -207,6 +209,7 @@ async function fixture(page: Page, { playable = true } = {}) {
       }
       body = {
         tracks: Array.from({ length: 18 }, (_, n) => track(800 + n, `推荐歌曲${n + 1}`, providers[n % 5])),
+        newTracks: state.hasNewTracks ? previewTracks : [],
         playlists: Array.from({ length: 12 }, (_, n) =>
           collection(900 + n, `推荐歌单${n + 1}`, providers[n % 5]),
         ),
@@ -218,7 +221,7 @@ async function fixture(page: Page, { playable = true } = {}) {
       state.newRequests++
       const area = url.searchParams.get('area') || 'all'
       body = {
-        tracks: [track(999, `${area}新歌测试`)],
+        tracks: area === 'all' ? previewTracks : [track(1001, `${area}新歌测试`)],
         areas: [
           { id: 'all', name: '全部' },
           { id: 'zh', name: '华语' },
@@ -362,6 +365,27 @@ test('164榜以4个热门榜试听、全量目录检索与平台筛选呈现', a
   await page.screenshot({ path: test.info().outputPath('charts-directory.png'), fullPage: true })
 })
 
+test('新歌试听播放独立的新歌队列，缺少新歌时只保留目录入口', async ({ page }) => {
+  const state = await fixture(page)
+  await page.goto('/discover')
+  const card = page.getByRole('article', { name: '新歌速递' })
+  await expect(card.getByRole('heading', { name: 'all新歌测试' })).toBeVisible()
+  await card.getByRole('button', { name: '试听 all新歌测试' }).click()
+  await expect(page.locator('.mini-player')).toContainText('all新歌测试')
+  await page.getByRole('button', { name: '播放队列', exact: true }).click()
+  const queue = page.getByRole('dialog', { name: '播放队列 · 2' })
+  await expect(queue).toContainText('第二首新歌')
+  await queue.getByRole('button', { name: '关闭' }).click()
+  expect(state.playInfoRequests).toEqual(['wy:999'])
+  expect(state.newRequests).toBe(0)
+
+  state.hasNewTracks = false
+  await page.getByRole('button', { name: '刷新发现推荐' }).click()
+  await expect(card.getByRole('button', { name: '暂无新歌可试听' })).toBeDisabled()
+  await expect(card.getByRole('link', { name: '进入新碟专区完整列表' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '播放推荐' })).toBeEnabled()
+})
+
 test('发现直接消费daily的18曲12歌单，失败保留内容，次级新歌按需请求', async ({ page }) => {
   const state = await fixture(page)
   await page.goto('/discover')
@@ -413,12 +437,12 @@ test('发现直接消费daily的18曲12歌单，失败保留内容，次级新�
   expect(state.sourceRequests).toBe(0)
   await sourceDialog.getByRole('button', { name: '稍后', exact: true }).click()
   await page.getByRole('link', { name: '进入新碟专区完整列表' }).click()
-  await expect(page.locator('.new-tracks-page .track-row')).toContainText('all新歌测试')
+  await expect(page.locator('.new-tracks-page .track-row').first()).toContainText('all新歌测试')
   await page
     .getByRole('group', { name: '新歌地区' })
     .getByRole('button', { name: '华语', exact: true })
     .click()
-  await expect(page.locator('.new-tracks-page .track-row')).toContainText('zh新歌测试')
+  await expect(page.locator('.new-tracks-page .track-row').first()).toContainText('zh新歌测试')
   expect(state.newRequests).toBe(2)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await page.screenshot({ path: test.info().outputPath('discovery-daily.png'), fullPage: true })

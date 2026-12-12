@@ -11,8 +11,9 @@ import {
   Settings2,
   Trash2,
 } from 'lucide-react'
-import { Link, useNavigate, useParams } from 'react-router'
+import { Link, useParams } from 'react-router'
 import { idPath, invalidate, queryClient, send, useAPI } from '../lib/api'
+import { currentDataSignal } from '../lib/data-identity'
 import type { Track, UserPlaylist } from '../lib/types'
 import { errorMessage, formatTime } from '../lib/format'
 import { Cover, EmptyState, IconButton, Modal, QueryState, SectionHeader } from '../components/UI'
@@ -20,6 +21,7 @@ import { TrackList } from '../components/TrackList'
 import {
   cacheUserPlaylist,
   PlaylistEditor,
+  usePlaylistNavigation,
   userPlaylistPath,
   userPlaylistsPath,
 } from '../components/UserPlaylists'
@@ -38,21 +40,23 @@ function PlaylistDetail({ id }: { id: string }) {
   const [deleting, setDeleting] = useState(false)
   const [removing, setRemoving] = useState<Track | null>(null)
   const [busy, setBusy] = useState(false)
-  const navigate = useNavigate()
+  const navigate = usePlaylistNavigation()
   const playlist = query.data
   const tracks = playlist?.tracks || []
   const updateTracks = async (method: string, suffix: string, body?: unknown) => {
     if (busy) return
+    const signal = currentDataSignal()
     setBusy(true)
     try {
-      const result = await send<UserPlaylist>(`${path}/tracks${suffix}`, method, body)
+      const result = await send<UserPlaylist>(`${path}/tracks${suffix}`, method, body, signal)
+      signal.throwIfAborted()
       cacheUserPlaylist(result)
       setRemoving(null)
       notify(method === 'DELETE' ? '已从歌单移除，音乐文件不受影响' : '歌曲顺序已保存', 'success')
     } catch (error) {
-      notify(errorMessage(error), 'error')
+      if (!signal.aborted) notify(errorMessage(error), 'error')
     } finally {
-      setBusy(false)
+      if (!signal.aborted) setBusy(false)
     }
   }
   const move = (index: number, direction: number) => {
@@ -64,10 +68,13 @@ function PlaylistDetail({ id }: { id: string }) {
   }
   const removePlaylist = async () => {
     if (busy) return
+    const signal = currentDataSignal()
     setBusy(true)
     try {
-      await send(path, 'DELETE')
+      await send(path, 'DELETE', undefined, signal)
+      signal.throwIfAborted()
       await queryClient.cancelQueries({ queryKey: [path] })
+      signal.throwIfAborted()
       queryClient.removeQueries({ queryKey: [path], exact: true })
       queryClient.setQueryData<UserPlaylist[]>([userPlaylistsPath], (current) =>
         current?.filter((item) => item.id !== id),
@@ -76,6 +83,7 @@ function PlaylistDetail({ id }: { id: string }) {
       navigate('/library?tab=created', { replace: true })
       notify('歌单已删除，收藏和音乐文件均保留', 'success')
     } catch (error) {
+      if (signal.aborted) return
       notify(errorMessage(error), 'error')
       setBusy(false)
     }

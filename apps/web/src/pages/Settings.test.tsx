@@ -591,3 +591,41 @@ describe('源文件导出契约', () => {
     }
   })
 })
+
+it('切换数据库后废弃旧设置队列和迟到回包，同库的新编辑仍能保存', async () => {
+  const { ClientDataBoundary } = await import('../components/ClientDataBoundary')
+  const page = (generation: string) => (
+    <QueryClientProvider client={queryClient}>
+      <ClientDataBoundary
+        session={{ authenticated: true, required: false, dataIdentity: { generation, resetLegacy: true } }}
+      >
+        <SettingsPage />
+      </ClientDataBoundary>
+    </QueryClientProvider>
+  )
+  const pending = deferred<Response>()
+  let firstSignal: AbortSignal | null | undefined
+  override = (path, init) => {
+    if (path === '/settings' && init.method === 'PATCH' && !firstSignal) {
+      firstSignal = init.signal
+      return pending.promise
+    }
+  }
+  const view = render(page('1'.repeat(32)))
+  await ready()
+  fireEvent.click(screen.getByRole('switch', { name: '内嵌元数据（ID3）与封面' }))
+  await waitFor(() => expect(patches()).toHaveLength(1))
+  fireEvent.change(screen.getByLabelText('文件命名格式'), { target: { value: 'artist-title' } })
+  view.rerender(page('2'.repeat(32)))
+  await ready()
+  expect(firstSignal?.aborted).toBe(true)
+  await act(async () => {
+    pending.resolve(json({ ...base, embedTags: true }))
+    await settle()
+  })
+  expect(patches()).toHaveLength(1)
+  expect(queryClient.getQueryData(['/settings'])).toMatchObject(base)
+  fireEvent.change(screen.getByLabelText('文件命名格式'), { target: { value: 'artist-title' } })
+  await waitFor(() => expect(settings.fileNameFormat).toBe('artist-title'))
+  expect(patches()).toHaveLength(2)
+})

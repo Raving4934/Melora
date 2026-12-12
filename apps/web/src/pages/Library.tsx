@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import type { Query } from '@tanstack/react-query'
 import { Play, Plus } from 'lucide-react'
-import { Link, useSearchParams, useNavigate } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 import { useAPI, send, invalidate, idPath, queryClient } from '../lib/api'
+import { currentDataSignal } from '../lib/data-identity'
 import type { Collection, HistoryEntry, HistoryKind, LibrarySummary, Track, UserPlaylist } from '../lib/types'
 import {
   CollectionGrid,
@@ -13,7 +14,12 @@ import {
   QueryState,
   SectionHeader,
 } from '../components/UI'
-import { PlaylistEditor, userPlaylistsPath } from '../components/UserPlaylists'
+import {
+  PlaylistEditor,
+  usePlaylistNavigation,
+  userPlaylistPath,
+  userPlaylistsPath,
+} from '../components/UserPlaylists'
 import { TrackList } from '../components/TrackList'
 import { player } from '../stores/player'
 import { notify } from '../stores/ui'
@@ -46,7 +52,7 @@ export function LibraryPage() {
   const historyPath = historyKind
     ? `/library/history/entries?kind=${historyKind}`
     : '/library/history/entries'
-  const navigate = useNavigate()
+  const navigate = usePlaylistNavigation()
   const [creating, setCreating] = useState(false)
   const summary = useAPI<LibrarySummary>('/library/summary')
   const ownPlaylists = useAPI<UserPlaylist[]>(userPlaylistsPath, tab === 'created')
@@ -85,17 +91,19 @@ export function LibraryPage() {
     const cache = queryClient.getQueryCache()
     const filter = { queryKey: [historyPath], exact: true }
     const owner = cache.find(filter)
+    const signal = currentDataSignal()
+    const isCurrent = () => !signal.aborted && cache.find(filter) === owner
     const resumeOutcomeDelivery = pausePlayOutcomeDelivery()
     let cleared = false
     try {
-      await send('/library/history', 'DELETE')
+      await send('/library/history', 'DELETE', undefined, signal)
       cleared = true
-      if (cache.find(filter) !== owner) return
+      if (!isCurrent()) return
       await Promise.all([
         queryClient.cancelQueries(historyQueries),
         queryClient.cancelQueries({ queryKey: ['/library/summary'], exact: true }),
       ])
-      if (cache.find(filter) !== owner) return
+      if (!isCurrent()) return
       player.historyCleared()
       // 删除已获确认；后续刷新失败也不能让旧记录/分类计数重新出现。
       queryClient.setQueriesData(historyQueries, [])
@@ -105,11 +113,11 @@ export function LibraryPage() {
           : current,
       )
       await Promise.all([invalidate('/library/history'), invalidate('/library/summary')])
-      if (cache.find(filter) !== owner) return
+      if (!isCurrent()) return
       setConfirm(false)
       notify('播放记录已清空，下载文件不会受影响。', 'success')
     } catch (error) {
-      notify(errorMessage(error), 'error')
+      if (isCurrent()) notify(errorMessage(error), 'error')
     } finally {
       // 成功时丢弃清空边界之前及执行期间产生的旧 outcome；失败则保留并恢复补发。
       resumeOutcomeDelivery(cleared)
@@ -252,11 +260,7 @@ export function LibraryPage() {
           ) : tab === 'created' ? (
             <div className="collection-grid user-playlist-grid">
               {(ownPlaylists.data || []).map((playlist) => (
-                <Link
-                  key={playlist.id}
-                  className="collection-item"
-                  to={`/library/playlists/${encodeURIComponent(playlist.id)}`}
-                >
+                <Link key={playlist.id} className="collection-item" to={userPlaylistPath(playlist.id)}>
                   <div className="collection-art">
                     <Cover src={playlist.coverUrl} />
                     <span className="cover-play">
@@ -295,7 +299,7 @@ export function LibraryPage() {
           onClose={() => setCreating(false)}
           onSaved={(playlist) => {
             setCreating(false)
-            navigate(`/library/playlists/${encodeURIComponent(playlist.id)}`)
+            navigate(userPlaylistPath(playlist.id))
           }}
         />
       )}

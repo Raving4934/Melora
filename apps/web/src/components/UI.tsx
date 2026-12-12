@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { createContext, useContext, useEffect, useRef, type ReactNode, type RefObject } from 'react'
 import {
   AlertCircle,
   ArrowRight,
@@ -22,12 +22,12 @@ import {
   useCatalogIssues,
   type CatalogIssueCode,
 } from '../lib/api'
-import type { Collection, Provider, Track } from '../lib/types'
-import { notify, useUI } from '../stores/ui'
+import type { Collection, Provider } from '../lib/types'
+import { useUI } from '../stores/ui'
 import { apiURL, assetURL } from '../lib/base'
-import { errorMessage, formatPlayCount } from '../lib/format'
+import { formatPlayCount } from '../lib/format'
 import { normalizeCoverURL } from '../lib/cover'
-import { player, usePlayer, usePlayingCollection } from '../stores/player'
+import { player, usePlayer } from '../stores/player'
 
 export function IconButton({
   label,
@@ -321,11 +321,11 @@ function CollectionCardItem({
   kind?: string
   unit: string
 }) {
-  const [loading, setLoading] = useState(false)
+  const loading = usePlayer((s) => s.pendingCollectionId === item.id)
   const isPlaying = usePlayer((s) => s.playing)
   const currentTrack = usePlayer((s) => s.track)
-  const playingCollectionId = usePlayingCollection((s) => s.collectionId)
-  const playingTrackIds = usePlayingCollection((s) => s.trackIds)
+  const playingCollectionId = usePlayer((s) => s.collectionId)
+  const playingTrackIds = usePlayer((s) => s.trackIds)
 
   const isCurrent =
     playingCollectionId === item.id && currentTrack !== null && playingTrackIds.includes(currentTrack.id)
@@ -335,7 +335,7 @@ function CollectionCardItem({
     ? linkFor(item)
     : `/${chart ? 'charts' : 'playlists'}/${encodeURIComponent(item.id)}`
 
-  const handlePlay = async (e: React.MouseEvent) => {
+  const handlePlay = (e: React.MouseEvent) => {
     e.preventDefault()
     e.stopPropagation()
 
@@ -348,10 +348,11 @@ function CollectionCardItem({
       return
     }
 
-    setLoading(true)
-    try {
-      let tracks = item.tracks
-      if (!tracks || !tracks.length) {
+    void player.playDirectory(
+      item.id,
+      item.title,
+      async () => {
+        if (item.tracks?.length) return item.tracks
         let apiPath = `/playlists/${idPath(item.id)}`
         if (targetLink.startsWith('/audiobooks/albums/')) {
           apiPath = `/audiobooks/albums/${idPath(item.id)}?page=1`
@@ -360,21 +361,12 @@ function CollectionCardItem({
         }
         const data = await queryClient.fetchQuery({
           queryKey: [apiPath],
-          queryFn: ({ signal }) => api<Collection & { tracks?: Track[] }>(apiPath, { signal }),
+          queryFn: ({ signal }) => api<Collection>(apiPath, { signal }),
         })
-        tracks = data?.tracks || []
-      }
-      if (!tracks.length) {
-        notify(`该${displayKind}暂无可播放内容`, 'error')
-        return
-      }
-      await player.playCollection(item.id, tracks)
-      notify(`开始播放：${item.title}`, 'info')
-    } catch (err: unknown) {
-      notify(`无法加载${displayKind}：${errorMessage(err)}`, 'error')
-    } finally {
-      setLoading(false)
-    }
+        return data?.tracks || []
+      },
+      { empty: `该${displayKind}暂无可播放内容`, error: `无法加载${displayKind}` },
+    )
   }
 
   if (onSelect && !chart) {
@@ -426,6 +418,8 @@ function CollectionCardItem({
             className={`collection-play-btn ${isThisPlaying ? 'is-playing' : ''} ${loading ? 'is-loading' : ''}`}
             aria-label={isThisPlaying ? `暂停 ${item.title}` : `播放 ${item.title}`}
             title={isThisPlaying ? '暂停' : '直接播放'}
+            disabled={loading}
+            aria-busy={loading}
             onClick={handlePlay}
           >
             {loading ? (

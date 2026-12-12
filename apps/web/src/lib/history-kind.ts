@@ -2,6 +2,10 @@ import type { HistoryKind } from './types'
 
 export const HISTORY_KIND_VALUES: HistoryKind[] = ['track', 'playlist', 'audiobook']
 
+export function validHistoryGeneration(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
 // 听书专辑使用独立命名空间；仅凭 collectionId 就能区分来源，无需请求上游。
 export function isAudiobookCollection(id: string | null | undefined): boolean {
   return typeof id === 'string' && id.startsWith('kw:book_album_')

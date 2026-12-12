@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
+import { runInNewContext } from 'node:vm'
 import { resolve } from 'node:path'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 
 const indexHTML = readFileSync(resolve(process.cwd(), 'index.html'), 'utf8')
 const mainTSX = readFileSync(resolve(process.cwd(), 'src/main.tsx'), 'utf8')
@@ -74,4 +75,68 @@ it('Service Worker 只缓存版本化应用壳并绕过 API 与媒体', () => {
   expect(source).toContain("url.pathname.includes('/api/')")
   expect(source).toContain("request.destination === 'audio'")
   expect(source).toContain("request.mode === 'navigate'")
+})
+
+// 使用已发布的 worker 脚本与真实 Response，分别控制网络和 CacheStorage。
+it.each(['navigate', 'script'])('%s 运行时缓存故障不丢弃在线响应', async (route) => {
+  const body = route === 'navigate' ? '<meta name="melora-build" content="development">新页面' : 'new-script'
+  for (const failure of ['put', 'open']) {
+    const unavailable = new DOMException('缓存不可用', 'QuotaExceededError')
+    const cache = {
+      match: async () => undefined,
+      put: vi.fn(async () => {
+        throw unavailable
+      }),
+    }
+    const caches = {
+      open: vi.fn(async () => {
+        if (failure === 'open') throw unavailable
+        return cache
+      }),
+      match: async () => {
+        if (failure === 'open') throw unavailable
+        return undefined
+      },
+    }
+    type Fetch = (event: {
+      request: unknown
+      respondWith: (reply: Promise<Response>) => void
+      waitUntil: (task: Promise<unknown>) => void
+    }) => void
+    let handler!: Fetch
+    runInNewContext(readFileSync(serviceWorkerPath, 'utf8'), {
+      self: {
+        location: { origin: 'https://melora.test' },
+        registration: { scope: 'https://melora.test/' },
+        addEventListener: (type: string, fn: Fetch) => {
+          if (type === 'fetch') handler = fn
+        },
+      },
+      URL,
+      Response,
+      caches,
+      fetch: async () => new Response(body),
+    })
+    let reply!: Promise<Response>
+    const tasks: Promise<unknown>[] = []
+    handler({
+      request: {
+        url: 'https://melora.test/item',
+        method: 'GET',
+        headers: new Headers(),
+        mode: route === 'navigate' ? 'navigate' : 'cors',
+        destination: route === 'script' ? 'script' : 'document',
+      },
+      respondWith: (value) => {
+        reply = value
+      },
+      waitUntil: (value) => {
+        tasks.push(value)
+      },
+    })
+    expect(await (await reply).text()).toBe(body)
+    await Promise.all(tasks)
+    expect(caches.open).toHaveBeenCalled()
+    if (failure === 'put') expect(cache.put).toHaveBeenCalledOnce()
+  }
 })

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Search, SearchX } from 'lucide-react'
 import { Link, useSearchParams } from 'react-router'
-import { useAPI } from '../lib/api'
+import { catalogPage, MAX_CATALOG_PAGE, useAPI } from '../lib/api'
 import type { SearchResult } from '../lib/types'
 import {
   CatalogWarnings,
@@ -24,8 +24,7 @@ export function SearchPage() {
     : 'track'
   // 有声书当前只有酷沃目录支持，固定用它，避免其它平台返回能力错误与误导性提示。
   const source = type === 'book' ? 'kw' : params.get('source') || 'all'
-  const requestedPage = Number(params.get('page') || 1)
-  const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? Math.min(50, requestedPage) : 1
+  const page = catalogPage(params.get('page'))
   const searchPath = `/search?q=${encodeURIComponent(q)}&type=${encodeURIComponent(type)}&source=${encodeURIComponent(source)}&page=${page}`
   const query = useAPI<SearchResult>(searchPath, !!q.trim())
   const [lastView, setLastView] = useState({ q, type, source, page })
@@ -166,7 +165,7 @@ export function SearchPage() {
               )}
             </QueryState>
           </div>
-          {!!query.data?.pageSize && query.data.total > query.data.pageSize && (
+          {(view.page > 1 || query.data?.hasMore) && (
             <nav className="search-pagination" aria-label="搜索分页">
               <button
                 className="button secondary small"
@@ -175,10 +174,10 @@ export function SearchPage() {
               >
                 上一页
               </button>
-              <span>第 {page} 页</span>
+              <span>第 {view.page} 页</span>
               <button
                 className="button secondary small"
-                disabled={page * query.data.pageSize >= query.data.total || page >= 50 || query.isFetching}
+                disabled={page >= MAX_CATALOG_PAGE || !query.data?.hasMore || query.isFetching}
                 onClick={() => update('page', String(page + 1))}
               >
                 下一页

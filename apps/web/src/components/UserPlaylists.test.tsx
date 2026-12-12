@@ -1,8 +1,22 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import type { ReactNode } from 'react'
+import { MemoryRouter, Route, Routes, useNavigate } from 'react-router'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { queryClient } from '../lib/api'
-import type { UserPlaylist } from '../lib/types'
-import { cacheUserPlaylist, PlaylistFields, userPlaylistPath, userPlaylistsPath } from './UserPlaylists'
+import { currentDataGeneration } from '../lib/data-identity'
+import type { Track, UserPlaylist } from '../lib/types'
+import { LibraryPage } from '../pages/Library'
+import { UserPlaylistPage } from '../pages/UserPlaylist'
+import { useUI } from '../stores/ui'
+import { ClientDataBoundary } from './ClientDataBoundary'
+import {
+  AddToPlaylistDialog,
+  cacheUserPlaylist,
+  PlaylistFields,
+  userPlaylistPath,
+  userPlaylistsPath,
+} from './UserPlaylists'
 
 const playlist = (id: string): UserPlaylist => ({
   id,
@@ -15,8 +29,10 @@ const playlist = (id: string): UserPlaylist => ({
   updatedAt: '2026-09-07T00:00:00Z',
 })
 afterEach(() => {
-  queryClient.clear()
   cleanup()
+  queryClient.clear()
+  useUI.setState({ playlistTrack: null, toast: null })
+  vi.unstubAllGlobals()
 })
 describe('自建歌单缓存与表单稳定性', () => {
   it('编辑已有歌单保持卡片原顺序，不先跳到第一位再回弹', () => {
@@ -74,5 +90,224 @@ describe('自建歌单缓存与表单稳定性', () => {
     expect(input).toBeDisabled()
     expect(input).toHaveValue('草稿')
     expect(screen.getByLabelText(/歌单简介/)).toBeDisabled()
+  })
+})
+
+describe('切换数据库时的自建歌单操作', () => {
+  const a = 'a'.repeat(32)
+  const b = 'b'.repeat(32)
+  const firstTrack: Track = {
+    id: 'kw:1',
+    providerId: 'kw',
+    title: '第一首',
+    artist: '歌手',
+    album: '',
+    duration: 20,
+    coverUrl: '',
+    qualities: [],
+    canDownload: false,
+  }
+  const secondTrack = { ...firstTrack, id: 'kw:2', title: '第二首' }
+  const existing = { ...playlist('local:shared-id'), title: '甲库歌单', tracks: [firstTrack, secondTrack] }
+  const replacement = { ...existing, title: '乙库歌单', tracks: [secondTrack] }
+  const detailPath = userPlaylistPath(existing.id)
+
+  beforeAll(() => {
+    HTMLDialogElement.prototype.showModal = function () {
+      this.setAttribute('open', '')
+    }
+    HTMLDialogElement.prototype.close = function () {
+      this.removeAttribute('open')
+    }
+  })
+
+  function page(generation: string, children: ReactNode) {
+    return (
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={[detailPath]}>
+          <ClientDataBoundary
+            session={{
+              authenticated: true,
+              required: false,
+              dataIdentity: { generation, resetLegacy: true },
+            }}
+          >
+            {children}
+          </ClientDataBoundary>
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+  }
+
+  function json(data: unknown, status = 200) {
+    return new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } })
+  }
+
+  function holdWrite() {
+    let release!: (response: Response) => void
+    const pending = new Promise<Response>((resolve) => {
+      release = resolve
+    })
+    const requests: { method: string; path: string; signal?: AbortSignal | null }[] = []
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+      const path = String(url).replace('/api/v1', '')
+      const current = currentDataGeneration() === a ? existing : replacement
+      if (init.method && init.method !== 'GET') {
+        requests.push({ method: init.method, path, signal: init.signal })
+        return requests.length === 1 ? pending : json({ error: { message: '意外写入' } }, 400)
+      }
+      return json(path === detailPath ? current : path === userPlaylistsPath ? [current] : [])
+    })
+    return { requests, resolve: (response: Response) => act(async () => release(response)) }
+  }
+
+  it.each(['创建并添加', '追加到已有歌单'])('%s的旧库响应不会修改新库或关闭新库抽屉', async (action) => {
+    const write = holdWrite()
+    const view = render(page(a, <AddToPlaylistDialog />))
+    act(() => useUI.getState().openPlaylist(firstTrack))
+    const created = { ...playlist('local:created'), title: '旧库新建歌单', tracks: [] }
+    if (action === '创建并添加') {
+      fireEvent.click(await screen.findByRole('button', { name: '新建一张歌单' }))
+      fireEvent.change(screen.getByLabelText('歌单名称'), { target: { value: created.title } })
+      fireEvent.click(screen.getByRole('button', { name: action }))
+    } else {
+      fireEvent.click(await screen.findByRole('button', { name: '加入歌单 甲库歌单' }))
+    }
+    await waitFor(() => expect(write.requests).toHaveLength(1))
+    view.rerender(page(b, <AddToPlaylistDialog />))
+    act(() => useUI.getState().openPlaylist(secondTrack))
+    await screen.findByRole('button', { name: '加入歌单 乙库歌单' })
+    await write.resolve(json(action === '创建并添加' ? created : existing))
+    expect(write.requests.map(({ method, path }) => ({ method, path }))).toEqual([
+      { method: 'POST', path: action === '创建并添加' ? userPlaylistsPath : `${detailPath}/tracks` },
+    ])
+    expect(queryClient.getQueryData([userPlaylistsPath])).toEqual([replacement])
+    expect(queryClient.getQueryData([detailPath])).toBeUndefined()
+    expect(queryClient.getQueryData([userPlaylistPath(created.id)])).toBeUndefined()
+    expect(useUI.getState()).toMatchObject({ playlistTrack: secondTrack, toast: null })
+    expect(write.requests[0]?.signal?.aborted).toBe(true)
+  })
+
+  it.each(['编辑', '删除', '排序', '移除歌曲'])('切库后丢弃迟到的%s响应', async (action) => {
+    const write = holdWrite()
+    const routes = (
+      <Routes>
+        <Route path="/library/playlists/:id" element={<UserPlaylistPage />} />
+        <Route path="/library" element={<p>返回了列表</p>} />
+      </Routes>
+    )
+    const view = render(page(a, routes))
+    await screen.findByRole('heading', { name: existing.title })
+    if (action === '编辑') {
+      fireEvent.click(screen.getByRole('button', { name: '编辑歌单' }))
+      fireEvent.change(screen.getByLabelText('歌单名称'), { target: { value: '旧库修改' } })
+      fireEvent.click(screen.getByRole('button', { name: '保存修改' }))
+    } else if (action === '删除') {
+      fireEvent.click(screen.getByRole('button', { name: '删除这张歌单' }))
+      fireEvent.click(screen.getByRole('button', { name: '确认删除' }))
+    } else {
+      fireEvent.click(screen.getByRole('button', { name: '管理歌曲' }))
+      if (action === '排序') {
+        fireEvent.click(screen.getByRole('button', { name: '下移 第一首' }))
+      } else {
+        fireEvent.click(screen.getByRole('button', { name: '从歌单移除 第一首' }))
+        fireEvent.click(screen.getByRole('button', { name: '确认移除' }))
+      }
+    }
+    await waitFor(() => expect(write.requests).toHaveLength(1))
+    view.rerender(page(b, routes))
+    await screen.findByRole('heading', { name: replacement.title })
+    await write.resolve(action === '删除' ? new Response(null, { status: 204 }) : json(existing))
+    expect(screen.getByRole('heading', { name: replacement.title })).toBeInTheDocument()
+    expect(queryClient.getQueryData([detailPath])).toEqual(replacement)
+    expect(queryClient.getQueryData([userPlaylistsPath])).toBeUndefined()
+    expect(useUI.getState().toast).toBeNull()
+    expect(write.requests[0]?.signal?.aborted).toBe(true)
+  })
+
+  function renderWithBack(initialPage: string) {
+    function Back() {
+      const navigate = useNavigate()
+      return <button onClick={() => navigate(-1)}>浏览器后退</button>
+    }
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/settings', initialPage]}>
+          <ClientDataBoundary
+            session={{
+              authenticated: true,
+              required: false,
+              dataIdentity: { generation: a, resetLegacy: true },
+            }}
+          >
+            <Back />
+            <Routes>
+              <Route path="/library/playlists/:id" element={<UserPlaylistPage />} />
+              <Route path="/settings" element={<h1>正在浏览设置</h1>} />
+              <Route path="/library" element={<LibraryPage />} />
+            </Routes>
+          </ClientDataBoundary>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+  }
+
+  it('离开资料库后创建成功更新缓存但保留当前页面', async () => {
+    const write = holdWrite()
+    renderWithBack('/library?tab=created')
+    const created = { ...playlist('local:new'), title: '旅途', tracks: [] }
+    fireEvent.click(await screen.findByRole('button', { name: '新建歌单' }))
+    fireEvent.change(screen.getByLabelText('歌单名称'), { target: { value: created.title } })
+    fireEvent.click(screen.getByRole('button', { name: '创建歌单' }))
+    await waitFor(() => expect(write.requests).toHaveLength(1))
+    fireEvent.click(screen.getByRole('button', { name: '浏览器后退' }))
+    expect(screen.getByRole('heading', { name: '正在浏览设置' })).toBeVisible()
+    await write.resolve(json(created, 201))
+    expect(screen.getByRole('heading', { name: '正在浏览设置' })).toBeVisible()
+    expect(queryClient.getQueryData([userPlaylistPath(created.id)])).toEqual(created)
+    expect(useUI.getState().toast?.message).toBe('新歌单已创建')
+  })
+
+  it('离开旧歌单后删除成功更新缓存但保留当前页面', async () => {
+    const write = holdWrite()
+    renderWithBack(detailPath)
+    await screen.findByRole('heading', { name: existing.title })
+    queryClient.setQueryData([userPlaylistsPath], [existing])
+    fireEvent.click(screen.getByRole('button', { name: '删除这张歌单' }))
+    fireEvent.click(screen.getByRole('button', { name: '确认删除' }))
+    await waitFor(() => expect(write.requests).toHaveLength(1))
+    fireEvent.click(screen.getByRole('button', { name: '浏览器后退' }))
+    expect(screen.getByRole('heading', { name: '正在浏览设置' })).toBeVisible()
+    await write.resolve(new Response(null, { status: 204 }))
+
+    expect(screen.getByRole('heading', { name: '正在浏览设置' })).toBeVisible()
+    expect(queryClient.getQueryData([detailPath])).toBeUndefined()
+    expect(queryClient.getQueryData([userPlaylistsPath])).toEqual([])
+    expect(useUI.getState().toast?.message).toBe('歌单已删除，收藏和音乐文件均保留')
+  })
+
+  it('同库创建成功但添加失败时保留新歌单，允许直接重试加歌', async () => {
+    const created = { ...playlist('local:created'), title: '测试歌单', tracks: [] }
+    const create = vi.fn(() => json(created, 201))
+    const add = vi
+      .fn()
+      .mockImplementationOnce(() => json({ error: { message: '稍后再试' } }, 503))
+      .mockImplementationOnce(() => json({ ...created, tracks: [firstTrack], trackCount: 1 }))
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+      if (init.method === 'POST') return String(url).endsWith(userPlaylistsPath) ? create() : add()
+      return json(create.mock.calls.length ? [created] : [])
+    })
+    render(page(a, <AddToPlaylistDialog />))
+    act(() => useUI.getState().openPlaylist(firstTrack))
+    fireEvent.click(await screen.findByRole('button', { name: '新建一张歌单' }))
+    fireEvent.change(screen.getByLabelText('歌单名称'), { target: { value: created.title } })
+    fireEvent.click(screen.getByRole('button', { name: '创建并添加' }))
+    const error = await screen.findByRole('alert')
+    expect(error).toHaveTextContent('歌单已创建，但歌曲未加入：稍后再试')
+    expect(queryClient.getQueryData([userPlaylistPath(created.id)])).toEqual(created)
+    fireEvent.click(await screen.findByRole('button', { name: '加入歌单 测试歌单' }))
+    await waitFor(() => expect(useUI.getState().toast?.message).toBe('已加入「测试歌单」'))
+    expect(create).toHaveBeenCalledOnce()
+    expect(add).toHaveBeenCalledTimes(2)
   })
 })

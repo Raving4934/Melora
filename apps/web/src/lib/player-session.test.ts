@@ -135,6 +135,8 @@ describe('有界缓存、旧数据和偏好校验', () => {
     expect(restored.queue).toHaveLength(PLAYER_SESSION_QUEUE_LIMIT)
     expect(restored.queue.at(-1)?.id).toBe('demo:349')
     expect(restored.track?.id).toBe('demo:349')
+    expect(restored.queue[0]?.id).toBe('demo:0')
+    expect(restored.queue.at(-2)?.id).toBe('demo:348')
     change({ queue: [track, track], track })
     expect(readPlayerSession().queue).toEqual([track])
   })
@@ -147,10 +149,17 @@ describe('有界缓存、旧数据和偏好校验', () => {
       album: '长'.repeat(512),
       coverUrl: `https://img.example.org/${'x'.repeat(980)}.jpg`,
     }))
-    change({ queue, track: queue[199] })
+    change({ queue, track: queue[150], collectionId: 'large', trackIds: queue.map((item) => item.id) })
     expect(localStorage.getItem(keys.queue)!.length * 2).toBeLessThanOrEqual(PLAYER_SESSION_MAX_BYTES)
-    expect(readPlayerSession().track?.id).toBe('demo:199')
-    expect(readPlayerSession().queue.some((item) => item.id === 'demo:199')).toBe(true)
+    const saved = readPlayerSession()
+    expect(saved.track?.id).toBe('demo:150')
+    const i = saved.queue.findIndex((item) => item.id === saved.track?.id)
+    expect(saved.queue.slice(i - 1, i + 2).map((item) => item.id)).toEqual([
+      'demo:149',
+      'demo:150',
+      'demo:151',
+    ])
+    expect(saved.trackIds).toEqual(saved.queue.map((item) => item.id))
   })
   it.each(['undefined', '{broken', 'null', '[]', '"text"', '{"version":0}', '{"version":99}'])(
     '非法/未知版本缓存安全回默认 %s',

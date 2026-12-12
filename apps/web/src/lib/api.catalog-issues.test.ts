@@ -3,7 +3,29 @@ import { api, queryClient } from './api'
 
 afterEach(() => {
   queryClient.clear()
+  vi.useRealTimers()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
+})
+it.each(['deadline', 'navigation'] as const)('目录请求同时服从超时和取消：%s', async (cause) => {
+  vi.useFakeTimers()
+  const navigation = new AbortController()
+  const fetcher = vi.fn(
+    (_url: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal!.reason), { once: true })
+      }),
+  )
+  vi.stubGlobal('fetch', fetcher)
+  const request = api('/search?q=fixture', { signal: navigation.signal })
+  const expected = request.catch((error) => error)
+  if (cause === 'deadline') await vi.advanceTimersByTimeAsync(15_000)
+  else navigation.abort()
+
+  expect(fetcher.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+  if (cause === 'deadline') expect(await expected).toMatchObject({ code: 'NETWORK_ERROR' })
+  else expect(await expected).toMatchObject({ name: 'AbortError' })
+  expect(queryClient.getQueryData(['catalog-warnings', '/search?q=fixture'])).toBeUndefined()
 })
 function respond(unavailable = 'tx', issues?: string) {
   vi.stubGlobal(

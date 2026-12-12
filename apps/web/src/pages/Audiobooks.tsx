@@ -10,7 +10,7 @@ import {
   RefreshCw,
 } from 'lucide-react'
 import { Link, useParams, useSearchParams } from 'react-router'
-import { api, idPath, queryClient, useAPI } from '../lib/api'
+import { api, catalogPage, idPath, MAX_CATALOG_PAGE, queryClient, useAPI } from '../lib/api'
 import { setFavorite } from '../lib/favorites'
 import type { BookAlbum, BookHome, BookRankResult, BookSection, Collection } from '../lib/types'
 import {
@@ -23,15 +23,13 @@ import {
   SourceName,
 } from '../components/UI'
 import { TrackList } from '../components/TrackList'
-import { player, usePlayer, usePlayingCollection } from '../stores/player'
+import { player, usePlayer } from '../stores/player'
 import { notify } from '../stores/ui'
 import { errorMessage, formatPlayCount } from '../lib/format'
 import { rankIcon } from '../lib/rank-icons'
 import './Browse.css'
 import './Audiobooks.css'
 
-// 服务端目录接口只接受 1–50 页，前端分页与页码展示必须使用同一上限。
-const MAX_CATALOG_PAGE = 50
 // 「换一批」每次把队首整体后移的卡片数；翻页箭头按可视宽度滚动。
 const BOOK_BATCH_SIZE = 3
 
@@ -56,18 +54,18 @@ function smoothScrollBehavior(): ScrollBehavior {
 }
 
 function BookCard({ item, badge }: { item: Collection; badge: string }) {
-  const [loading, setLoading] = useState(false)
+  const loading = usePlayer((s) => s.pendingCollectionId === item.id)
   const isPlaying = usePlayer((s) => s.playing)
   const currentTrack = usePlayer((s) => s.track)
-  const playingCollectionId = usePlayingCollection((s) => s.collectionId)
-  const playingTrackIds = usePlayingCollection((s) => s.trackIds)
+  const playingCollectionId = usePlayer((s) => s.collectionId)
+  const playingTrackIds = usePlayer((s) => s.trackIds)
 
   const isCurrent =
     playingCollectionId === item.id && currentTrack !== null && playingTrackIds.includes(currentTrack.id)
   const isThisPlaying = isCurrent && isPlaying
   const targetLink = `/audiobooks/albums/${idPath(item.id)}`
 
-  const handlePlay = async (e: React.MouseEvent) => {
+  const handlePlay = (e: React.MouseEvent) => {
     e.preventDefault()
     e.stopPropagation()
 
@@ -80,25 +78,19 @@ function BookCard({ item, badge }: { item: Collection; badge: string }) {
       return
     }
 
-    setLoading(true)
-    try {
-      const apiPath = `/audiobooks/albums/${idPath(item.id)}?page=1`
-      const data = await queryClient.fetchQuery({
-        queryKey: [apiPath],
-        queryFn: ({ signal }) => api<BookAlbum>(apiPath, { signal }),
-      })
-      const tracks = data?.tracks || []
-      if (!tracks.length) {
-        notify('该专辑暂无章节内容', 'error')
-        return
-      }
-      await player.playCollection(item.id, tracks)
-      notify(`开始播放：${item.title}`, 'info')
-    } catch (err: unknown) {
-      notify(`无法加载专辑：${errorMessage(err)}`, 'error')
-    } finally {
-      setLoading(false)
-    }
+    const apiPath = `/audiobooks/albums/${idPath(item.id)}?page=1`
+    void player.playDirectory(
+      item.id,
+      item.title,
+      async () => {
+        const data = await queryClient.fetchQuery({
+          queryKey: [apiPath],
+          queryFn: ({ signal }) => api<BookAlbum>(apiPath, { signal }),
+        })
+        return data?.tracks || []
+      },
+      { empty: '该专辑暂无章节内容', error: '无法加载专辑' },
+    )
   }
 
   return (
@@ -122,6 +114,8 @@ function BookCard({ item, badge }: { item: Collection; badge: string }) {
             className={`collection-play-btn ${isThisPlaying ? 'is-playing' : ''} ${loading ? 'is-loading' : ''}`}
             aria-label={isThisPlaying ? `暂停 ${item.title}` : `播放 ${item.title}`}
             title={isThisPlaying ? '暂停' : '直接播放'}
+            disabled={loading}
+            aria-busy={loading}
             onClick={handlePlay}
           >
             {loading ? (
@@ -284,8 +278,7 @@ export function BookRankPage() {
   const { tabId = '' } = useParams()
   const [params, setParams] = useSearchParams()
   const tagId = params.get('tagId') || ''
-  const requested = Number(params.get('page') || 1)
-  const page = Number.isSafeInteger(requested) && requested > 0 ? Math.min(MAX_CATALOG_PAGE, requested) : 1
+  const page = catalogPage(params.get('page'))
   const result = useAPI<BookRankResult>(
     `/audiobooks/ranks/${idPath(tabId)}?tagId=${encodeURIComponent(tagId)}&page=${page}`,
   )
@@ -439,8 +432,7 @@ export function BookRankPage() {
 export function AudiobookAlbumPage() {
   const { id = '' } = useParams()
   const [params, setParams] = useSearchParams()
-  const requested = Number(params.get('page') || 1)
-  const page = Number.isSafeInteger(requested) && requested > 0 ? Math.min(MAX_CATALOG_PAGE, requested) : 1
+  const page = catalogPage(params.get('page'))
   const result = useAPI<BookAlbum>(`/audiobooks/albums/${idPath(id)}?page=${page}`)
   // 默认 query 行为继续保留分页旧页；只有实体 ID 变化时隐藏旧 placeholder，避免专辑内容错位。
   const staleAlbumPlaceholder = result.isPlaceholderData && result.data?.id !== id

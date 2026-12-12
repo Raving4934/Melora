@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { queryClient } from './api'
+import { activateDataIdentity } from './data-identity'
 import { setFavorite } from './favorites'
 import type { Collection, Track } from './types'
 
@@ -111,4 +112,23 @@ it('会话切换后迟到的收藏响应不重建缓存或覆盖新会话', asyn
   resolve(ok())
   expect(await write).toBe(false)
   expect(queryClient.getQueryData([listPath])).toEqual([other])
+})
+
+it('切换资料库后迟到的收藏失败不再抛给新页面', async () => {
+  activateDataIdentity({ generation: 'a'.repeat(32), resetLegacy: true })
+  queryClient.setQueryData([listPath], [])
+  let resolve!: (response: Response) => void
+  const fetcher = vi.fn(
+    (_url: RequestInfo | URL, _init?: RequestInit) =>
+      new Promise<Response>((done) => {
+        resolve = done
+      }),
+  )
+  vi.stubGlobal('fetch', fetcher)
+  const write = setFavorite('playlists', collection, true)
+  activateDataIdentity({ generation: 'b'.repeat(32), resetLegacy: true })
+  resolve(Response.json({ error: { message: '旧请求失败' } }, { status: 503 }))
+  await expect(write).resolves.toBe(false)
+  expect(fetcher.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+  expect(queryClient.getQueryData([listPath])).toEqual([])
 })

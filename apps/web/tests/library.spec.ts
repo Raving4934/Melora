@@ -132,6 +132,74 @@ test('自建歌单创建、添加去重、排序、编辑、刷新持久化与�
   expect(errors).toEqual([])
 })
 
+async function holdPlaylistWrite(page: Page, path: string, method: 'POST' | 'DELETE') {
+  let saved = false
+  let release!: () => void
+  const delayedResponse = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route(`**${path}`, async (route) => {
+    if (route.request().method() !== method) return route.continue()
+    const response = await route.fetch()
+    saved = response.ok()
+    await delayedResponse
+    await route.fulfill({ response })
+  })
+  return { waitForSave: () => expect.poll(() => saved).toBe(true), release }
+}
+
+test('创建歌单期间后退到喜欢，迟到的回执保留当前分类', async ({ page }, testInfo) => {
+  const prefix = prefixFor(testInfo.project.name)
+  const title = '回归 · 延迟创建'
+  await page.goto(`${prefix}/library?tab=tracks`)
+  const created = page.getByRole('tab', { name: '自建' })
+  await created.click()
+  await expect(page).toHaveURL(/library\?tab=created$/)
+  await page.locator('.page-heading').getByRole('button', { name: '新建歌单' }).click()
+  await page.getByLabel('歌单名称', { exact: true }).fill(title)
+  const pending = await holdPlaylistWrite(page, `${prefix}/api/v1/library/playlists`, 'POST')
+  try {
+    await page.getByRole('button', { name: '创建歌单', exact: true }).click()
+    await pending.waitForSave()
+    await page.goBack()
+    await expect(page).toHaveURL(/library\?tab=tracks$/)
+  } finally {
+    pending.release()
+  }
+  await expect(page.getByText('新歌单已创建')).toBeVisible()
+  await expect(page.getByRole('tab', { name: '喜欢' })).toHaveAttribute('aria-selected', 'true')
+  await created.click()
+  await expect(page.getByRole('link', { name: new RegExp(title) })).toBeVisible()
+})
+
+test('删除歌单的迟到回执保留新打开的详情页', async ({ page, request, baseURL }, testInfo) => {
+  const prefix = prefixFor(testInfo.project.name)
+  const headers = await mutationHeaders(request, prefix, baseURL)
+  const create = async (title: string) =>
+    jsonOK<{ id: string; title: string }>(
+      await request.post(`${prefix}/api/v1/library/playlists`, { headers, data: { title } }),
+    )
+  const old = await create('回归 · 待删除歌单')
+  const current = await create('回归 · 新打开的歌单')
+  const apiPath = `${prefix}/api/v1/library/playlists/${encodeURIComponent(old.id)}`
+  const pending = await holdPlaylistWrite(page, apiPath, 'DELETE')
+  await page.goto(`${prefix}/library?tab=created`)
+  await page.getByRole('link', { name: new RegExp(old.title) }).click()
+  await page.getByRole('button', { name: '删除这张歌单' }).click()
+  try {
+    await page.getByRole('button', { name: '确认删除', exact: true }).click()
+    await pending.waitForSave()
+    await page.goBack()
+    await page.getByRole('link', { name: new RegExp(current.title) }).click()
+    await expect(page.getByRole('heading', { name: current.title })).toBeVisible()
+  } finally {
+    pending.release()
+  }
+  await expect(page.getByText('歌单已删除，收藏和音乐文件均保留')).toBeVisible()
+  await expect(page.getByRole('heading', { name: current.title })).toBeVisible()
+  expect((await request.get(apiPath)).status()).toBe(404)
+})
+
 test('歌曲弹窗新建并添加，创建失败保留输入且提交按钮不跳位', async ({ page }, testInfo) => {
   const prefix = prefixFor(testInfo.project.name)
   await page.goto(`${prefix}/`)

@@ -1,8 +1,8 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { APP_VERSION } from '../lib/version'
-import { useAPI, send, queryClient, invalidate, useCloudDeploy } from '../lib/api'
+import { useAPI, api, queryClient, invalidate, useCloudDeploy } from '../lib/api'
 import type { Settings } from '../lib/types'
-import { errorMessage, qualityName } from '../lib/format'
+import { errorMessage, isHighResolutionQuality, qualityName } from '../lib/format'
 import { PageHeader, QueryState, SectionHeader } from '../components/UI'
 import { DownloadDirectory } from '../components/DownloadDirectory'
 import { SourcesPanel, type SourcesState } from '../components/SourcesPanel'
@@ -163,20 +163,38 @@ export function createSettingsAutosave(
 type AutoSave = ReturnType<typeof createSettingsAutosave>
 const editors = new WeakMap<object, AutoSave>()
 function getEditor(initial: Settings) {
-  const cache = queryClient.getQueryCache().find({ queryKey: ['/settings'], exact: true })
-  const existing = cache && editors.get(cache)
+  const queries = queryClient.getQueryCache()
+  const filter = { queryKey: ['/settings'], exact: true }
+  const cache = queries.find(filter)!
+  const existing = editors.get(cache)
   if (existing) return existing
+  // 切页保留自动保存。只有设置缓存被移除（例如切库）才废弃这条队列。
+  const owner = new AbortController()
+  const unsubscribe = queries.subscribe((event) => {
+    if (event.type === 'removed' && event.query === cache) {
+      owner.abort()
+      unsubscribe()
+    }
+  })
   const editor = createSettingsAutosave(
     initial,
     async (patch) => {
       // 不让先前启动的GET在PATCH成功后用旧快照覆盖缓存。
-      await queryClient.cancelQueries({ queryKey: ['/settings'], exact: true })
-      const result = await send<Settings>('/settings', 'PATCH', patch)
+      owner.signal.throwIfAborted()
+      await queryClient.cancelQueries(filter)
+      owner.signal.throwIfAborted()
+      const result = await api<Settings>('/settings', {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+        signal: owner.signal,
+      })
       // 保存期间也可能由切源等操作触发GET；完成时再次取消旧读，避免迟到回滚。
-      await queryClient.cancelQueries({ queryKey: ['/settings'], exact: true })
+      owner.signal.throwIfAborted()
+      await queryClient.cancelQueries(filter)
       return result
     },
     (result) => {
+      if (owner.signal.aborted) return
       const prior = queryClient.getQueryData<Settings>(['/settings'])
       queryClient.setQueryData(['/settings'], result)
       if (prior?.autoSwitchSource !== result.autoSwitchSource) {
@@ -195,7 +213,7 @@ function getEditor(initial: Settings) {
       void invalidate('/storage/status')
     },
   )
-  if (cache) editors.set(cache, editor)
+  editors.set(cache, editor)
   return editor
 }
 
@@ -274,11 +292,7 @@ function SettingsEditor({ initial }: { initial: Settings }) {
       Object.values(source.platforms || {})
         .filter((platform) => platform.actions.includes('musicUrl'))
         .flatMap((platform) => platform.qualitys || [])
-        .flatMap((quality) =>
-          ['flac24bit', 'hires', 'flac32bit', 'master'].includes(quality)
-            ? [quality, 'flac24bit']
-            : [quality],
-        ),
+        .flatMap((quality) => (isHighResolutionQuality(quality) ? [quality, 'flac24bit'] : [quality])),
     ),
   )
   const qualities = qualityOptions.filter((id) => id === 'standard' || supported.has(id))

@@ -6,6 +6,7 @@ import {
   type ClientDataKey,
 } from './data-identity'
 import type { Track } from './types'
+import { validHistoryGeneration } from './history-kind'
 
 // 与服务器 /library/history 无关：仅保存此浏览器设备上的待播会话。
 export const PLAYER_SESSION_KEYS = {
@@ -22,6 +23,8 @@ const qualities = new Set(['standard', '128k', '320k', 'flac', 'flac24bit', 'ape
 export interface PlayerSession {
   track: Track | null
   queue: Track[]
+  collectionId: string | null
+  trackIds: string[]
   position: number
   duration: number
   volume: number
@@ -31,11 +34,14 @@ export interface PlayerSession {
   quality: string
   mode: 'list' | 'single' | 'shuffle'
   historyRecorded: boolean
+  historyGeneration?: number
 }
 function defaults(): PlayerSession {
   return {
     track: null,
     queue: [],
+    collectionId: null,
+    trackIds: [],
     position: 0,
     duration: 0,
     volume: 0.7,
@@ -143,21 +149,40 @@ export function sanitizeSessionTrack(value: unknown): Track | null {
     canDownload: value.canDownload === true,
   }
 }
-function metadata(value: { track?: unknown; queue?: unknown }) {
+function metadata(value: { track?: unknown; queue?: unknown; collectionId?: unknown; trackIds?: unknown }) {
   const track = sanitizeSessionTrack(value.track)
-  const queue = new Map<string, Track>()
-  if (Array.isArray(value.queue)) {
-    for (const item of value.queue.slice(0, PLAYER_SESSION_QUEUE_LIMIT)) {
-      const safe = sanitizeSessionTrack(item)
-      if (safe) queue.set(safe.id, safe)
-    }
+  const source: unknown[] = Array.isArray(value.queue) ? value.queue : []
+  const members =
+    identifier(value.collectionId) && Array.isArray(value.trackIds) ? new Set(value.trackIds) : null
+  const collectionId = members ? String(value.collectionId) : null
+  const current = track ? source.findIndex((item) => record(item) && item.id === track.id) : -1
+  const queue = new Map<string, { index: number; item: Track }>()
+  let length = JSON.stringify({ version, track, queue: [], collectionId, trackIds: [] }).length
+  let memberCount = 0
+  function retain(index: number, item: Track) {
+    if (queue.has(item.id)) return true
+    const member = members?.has(item.id)
+    const added =
+      JSON.stringify(item).length +
+      Number(queue.size > 0) +
+      (member ? JSON.stringify(item.id).length + Number(memberCount > 0) : 0)
+    if ((length + added) * 2 > PLAYER_SESSION_MAX_BYTES) return false
+    length += added
+    if (member) memberCount++
+    queue.set(item.id, { index, item })
+    return true
   }
-  if (track) {
-    if (!queue.has(track.id) && queue.size >= PLAYER_SESSION_QUEUE_LIMIT)
-      queue.delete([...queue.keys()].at(-1)!)
-    queue.set(track.id, track)
+  if (track) retain(current < 0 ? source.length : current, track)
+  // 两个上限使用同一顺序：优先当前、下一首、上一首，首尾相接；最终仍按原队列顺序存储。
+  for (let step = 0; step < source.length && queue.size < PLAYER_SESSION_QUEUE_LIMIT; step++) {
+    const delta = step % 2 === 0 ? -step / 2 : (step + 1) / 2
+    const index = current < 0 ? step : (current + delta + source.length) % source.length
+    const item = sanitizeSessionTrack(source[index])
+    if (item && !retain(index, item)) break
   }
-  return { track, queue: [...queue.values()] }
+  const ordered = [...queue.values()].sort((a, b) => a.index - b.index).map(({ item }) => item)
+  const trackIds = ordered.map((item) => item.id).filter((id) => members?.has(id))
+  return { track, queue: ordered, collectionId: trackIds.length ? collectionId : null, trackIds }
 }
 // 包括 window/localStorage 属性 getter 在内的全部存储访问都留在安全边界内。
 function read(key: ClientDataKey, limit: number): Record<string, unknown> | null {
@@ -214,6 +239,8 @@ export function readPlayerSession(): PlayerSession {
     : (result.track?.duration ?? 0)
   result.position = sameTrack ? number(saved.position, 0, result.duration || maxDuration, 0) : 0
   result.historyRecorded = sameTrack && saved.historyRecorded === true
+  if (result.historyRecorded && validHistoryGeneration(saved.historyGeneration))
+    result.historyGeneration = saved.historyGeneration
   return result
 }
 function playback(state: PlayerSession) {
@@ -231,6 +258,10 @@ function playback(state: PlayerSession) {
     quality: qualities.has(state.quality) ? state.quality : 'standard',
     mode: ['list', 'single', 'shuffle'].includes(state.mode) ? state.mode : 'list',
     historyRecorded: !!state.track && state.historyRecorded === true,
+    historyGeneration:
+      state.track && state.historyRecorded && validHistoryGeneration(state.historyGeneration)
+        ? state.historyGeneration
+        : undefined,
   }
 }
 /** 队列仅结构变更时序列化；timeupdate 最多每 5 秒写一份小快照。 */
@@ -245,27 +276,18 @@ export function createPlayerSessionPersistence(getState: () => PlayerSession) {
     timer = undefined
     const state = getState()
     if (queueDirty) {
-      // 按 UTF-16 字节预算保留当前曲目；逐项计长，避免极长队列反复整体序列化。
       const safe = metadata(state)
-      const lengths = safe.queue.map((track) => JSON.stringify(track).length)
-      let length =
-        JSON.stringify({ version, track: safe.track, queue: [] }).length +
-        lengths.reduce((sum, length) => sum + length, 0) +
-        Math.max(0, safe.queue.length - 1)
-      while (length * 2 > PLAYER_SESSION_MAX_BYTES && safe.queue.length) {
-        let index = safe.queue.length - 1
-        if (safe.queue[index]?.id === safe.track?.id) index--
-        if (index < 0) break
-        length -= lengths.splice(index, 1)[0]! + (safe.queue.length > 1 ? 1 : 0)
-        safe.queue.splice(index, 1)
-      }
       queueDirty = !write(PLAYER_SESSION_KEYS.queue, { version, ...safe }, PLAYER_SESSION_MAX_BYTES)
     }
     if (dirty) dirty = !write(PLAYER_SESSION_KEYS.playback, playback(state), 4096)
   }
   function sync(state: PlayerSession, previous: PlayerSession) {
     if (suspended) return
-    const changedQueue = state.queue !== previous.queue || state.track !== previous.track
+    const changedQueue =
+      state.queue !== previous.queue ||
+      state.track !== previous.track ||
+      state.collectionId !== previous.collectionId ||
+      state.trackIds !== previous.trackIds
     queueDirty ||= changedQueue
     const changedSettings =
       state.volume !== previous.volume ||
@@ -274,7 +296,8 @@ export function createPlayerSessionPersistence(getState: () => PlayerSession) {
       state.playbackRate !== previous.playbackRate ||
       state.quality !== previous.quality ||
       state.mode !== previous.mode ||
-      state.historyRecorded !== previous.historyRecorded
+      state.historyRecorded !== previous.historyRecorded ||
+      state.historyGeneration !== previous.historyGeneration
     if (changedQueue || changedSettings) {
       dirty = true
       flush()

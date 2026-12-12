@@ -99,23 +99,6 @@ self.addEventListener('message', (event) => {
   }
 })
 
-async function networkFirst(request) {
-  const cache = await caches.open(CACHE_NAME)
-  try {
-    const response = await fetch(request)
-    if (response.ok && response.status === 200) {
-      const html = await response.clone().text()
-      // waiting 期间服务器可能已经返回新页面，不覆盖旧版本的离线入口。
-      if (html.includes(`<meta name="melora-build" content="${BUILD_ID}"`)) {
-        await cache.put(request, response.clone())
-      }
-    }
-    return response
-  } catch {
-    return (await cache.match(request)) || (await cache.match(shellURL)) || Response.error()
-  }
-}
-
 self.addEventListener('fetch', (event) => {
   const { request } = event
   if (request.method !== 'GET' || request.headers.has('range')) return
@@ -123,27 +106,41 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin || !url.pathname.startsWith(scopeURL.pathname)) return
   if (url.pathname.includes('/api/') || url.pathname.endsWith('/health')) return
   if (request.destination === 'audio' || request.destination === 'video') return
+  const navigation = request.mode === 'navigate'
+  if (!navigation && !['script', 'style', 'font', 'image', 'manifest'].includes(request.destination)) return
 
-  if (request.mode === 'navigate') {
-    event.respondWith(networkFirst(request))
-    return
-  }
-
-  const cacheable = ['script', 'style', 'font', 'image', 'manifest'].includes(request.destination)
-  if (!cacheable) return
-  const refresh = fetch(request).then(async (response) => {
-    if (response.ok && response.status === 200) {
-      const cache = await caches.open(CACHE_NAME)
-      await cache.put(request, response.clone())
-    }
-    return response
-  })
-  event.respondWith(
-    (async () => {
-      const cache = await caches.open(CACHE_NAME)
-      // 当前构建优先；保留的旧缓存只补旧页面的 hash 资产，不能压住新图标/manifest。
-      return (await cache.match(request)) || (await caches.match(request)) || refresh
-    })(),
+  const network = fetch(request)
+  // 独立保存响应副本，缓存满或不可用时仍向页面交付在线响应。
+  event.waitUntil(
+    network
+      .then(async (response) => {
+        if (response.status !== 200) return
+        const copy = response.clone()
+        // 等待更新期间只保存本构建的页面，避免替换仍在使用的离线入口。
+        if (
+          navigation &&
+          !(await copy.clone().text()).includes(`<meta name="melora-build" content="${BUILD_ID}"`)
+        )
+          return
+        const cache = await caches.open(CACHE_NAME)
+        await cache.put(request, copy)
+      })
+      .catch(() => undefined),
   )
-  event.waitUntil(refresh.catch(() => undefined))
+
+  const current = { cacheName: CACHE_NAME }
+  if (navigation) {
+    event.respondWith(
+      network.catch(
+        async () =>
+          (await caches.match(request, current)) ||
+          (await caches.match(shellURL, current)) ||
+          Response.error(),
+      ),
+    )
+  } else {
+    // 当前构建优先，保留的旧缓存只补旧页面的 hash 资产。
+    const cached = caches.match(request, current).then((hit) => hit || caches.match(request))
+    event.respondWith(cached.catch(() => undefined).then((hit) => hit || network))
+  }
 })

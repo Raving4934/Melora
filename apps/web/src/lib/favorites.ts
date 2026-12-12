@@ -1,4 +1,5 @@
 import { idPath, invalidate, queryClient, send } from './api'
+import { currentDataSignal } from './data-identity'
 import type { Collection, LibrarySummary, Track } from './types'
 
 /** 写入确认后更新已知列表，后台刷新失败不能把按钮退回旧状态。 */
@@ -7,11 +8,17 @@ export async function setFavorite(kind: 'tracks' | 'playlists', item: Track | Co
   const filter = { queryKey: [path], exact: true }
   const cache = queryClient.getQueryCache()
   const owner = cache.find(filter)
-  await send(`${path}/${idPath(item.id)}`, selected ? 'POST' : 'DELETE')
-  // 登出或数据库切换会移除查询；迟到的写请求不能复活上一会话的数据。
-  if (cache.find(filter) !== owner) return false
+  const signal = currentDataSignal()
+  const isCurrent = () => !signal.aborted && cache.find(filter) === owner
+  try {
+    await send(`${path}/${idPath(item.id)}`, selected ? 'POST' : 'DELETE', undefined, signal)
+  } catch (error) {
+    if (isCurrent()) throw error
+    return false
+  }
+  if (!isCurrent()) return false
   await queryClient.cancelQueries(filter)
-  if (cache.find(filter) !== owner) return false
+  if (!isCurrent()) return false
   let count: number | undefined
   queryClient.setQueryData<(Track | Collection)[]>([path], (current) => {
     if (!current) return current
@@ -31,5 +38,5 @@ export async function setFavorite(kind: 'tracks' | 'playlists', item: Track | Co
     )
   }
   await Promise.all([invalidate(path), invalidate('/library/summary')])
-  return cache.find(filter) === owner
+  return isCurrent()
 }

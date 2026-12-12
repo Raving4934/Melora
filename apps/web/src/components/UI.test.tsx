@@ -5,7 +5,7 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import type { ReactNode } from 'react'
 import type { Collection, Track } from '../lib/types'
 import { ChartDetailPage, ChartsPage, DiscoverPage, NewTracksPage, PlaylistsPage } from '../pages/Browse'
-import { player, usePlayer, usePlayingCollection } from '../stores/player'
+import { player, usePlayer } from '../stores/player'
 import { useUI } from '../stores/ui'
 import { CollectionGrid, Cover, IconButton, PageHeader, QueryState } from './UI'
 import { SourceSetupDialog } from './SourceSetupDialog'
@@ -23,7 +23,7 @@ afterEach(() => {
   cleanup()
   for (const client of clients.splice(0)) client.clear()
   usePlayer.setState({ track: null, queue: [], error: null, loading: false, playing: false })
-  usePlayingCollection.setState({ collectionId: null, trackIds: [] })
+  usePlayer.setState({ collectionId: null, trackIds: [] })
   useUI.setState({ sourceGate: null })
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -196,7 +196,7 @@ describe('集合卡片播放状态', () => {
     const item = collection('wy:playlist-a', '测试歌单')
     const member = song('wy:member', '集合歌曲')
     const unrelated = song('wy:unrelated', '其它歌曲')
-    usePlayingCollection.setState({ collectionId: item.id, trackIds: [member.id] })
+    usePlayer.setState({ collectionId: item.id, trackIds: [member.id] })
     usePlayer.setState({ track: unrelated, queue: [unrelated], playing: true })
     browseUI(<CollectionGrid items={[item]} />)
     expect(screen.getByRole('button', { name: `播放 ${item.title}` })).toBeVisible()
@@ -268,11 +268,12 @@ describe('集合卡片播放状态', () => {
     browseUI(<ChartsPage />, '/')
     fireEvent.click(await screen.findByRole('button', { name: `播放 ${chartA.title}` }))
     fireEvent.click(screen.getByRole('button', { name: `播放 ${chartB.title}` }))
-    await waitFor(() => expect(playCollection).toHaveBeenCalledWith(chartB.id, [trackB]))
+    await waitFor(() =>
+      expect(playCollection.mock.calls.map(([id, tracks]) => [id, tracks])).toEqual([[chartB.id, [trackB]]]),
+    )
 
     await act(async () => detailA.resolve(response({ ...chartA, tracks: [trackA] })))
     await waitFor(() => expect(screen.getByRole('button', { name: `播放 ${chartA.title}` })).toBeEnabled())
-    expect(playCollection).not.toHaveBeenCalledWith(chartA.id, [trackA])
     expect(playCollection).toHaveBeenCalledTimes(1)
   })
 })

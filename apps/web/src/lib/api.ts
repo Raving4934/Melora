@@ -2,6 +2,7 @@ import { keepPreviousData, QueryCache, QueryClient, useQuery } from '@tanstack/r
 import { createContext, createElement, useContext, useSyncExternalStore, type ReactNode } from 'react'
 import { notify } from '../stores/ui'
 import { apiURL, appBasePath } from './base'
+import { currentDataGeneration, validDataIdentity } from './data-identity'
 import type { Session } from './types'
 export const queryClient = new QueryClient({
   queryCache: new QueryCache({
@@ -52,53 +53,81 @@ export class APIError extends Error {
 interface GatewaySession {
   authenticated: boolean
   csrfToken?: string
+  dataIdentity?: Session['dataIdentity']
 }
-async function gatewayCSRF(force: boolean, signal?: AbortSignal | null): Promise<string> {
+async function gatewayCSRF(force: boolean, signal: AbortSignal, generation: string | null): Promise<string> {
   let session = force ? undefined : queryClient.getQueryData<GatewaySession>(['/auth/session'])
   if (!session?.csrfToken) {
-    session = await api<GatewaySession>('/auth/session', { signal })
+    session = await request<GatewaySession>('/auth/session', {}, signal)
+    signal.throwIfAborted()
     queryClient.setQueryData(['/auth/session'], session)
   }
   if (!session.authenticated) {
     gatewaySessionLost('请使用飞牛管理员账号重新登录。')
     throw new APIError('飞牛管理员会话已失效，请重新打开应用。', 401, 'fnos_identity_required')
   }
+  if (generation && validDataIdentity(session.dataIdentity) && session.dataIdentity.generation !== generation)
+    throw new APIError('资料库已切换，请重新操作。', 409, 'data_identity_changed')
   if (!session.csrfToken)
     throw new APIError('无法取得写操作校验信息，请关闭并重新打开应用。', 403, 'csrf_unavailable')
   return session.csrfToken
 }
-export async function api<T>(path: string, init: RequestInit = {}, retryCSRF = true): Promise<T> {
+export async function api<T>(
+  path: string,
+  { signal: owner, timeoutMs = 15_000, ...init }: RequestInit & { timeoutMs?: number } = {},
+): Promise<T> {
+  owner?.throwIfAborted()
+  const controller = new AbortController()
+  const cancel = () => controller.abort(owner?.reason)
+  owner?.addEventListener('abort', cancel, { once: true })
+  const timer = setTimeout(() => controller.abort(new DOMException('请求超时', 'TimeoutError')), timeoutMs)
+  try {
+    return await request<T>(path, init, controller.signal)
+  } finally {
+    clearTimeout(timer)
+    owner?.removeEventListener('abort', cancel)
+  }
+}
+async function request<T>(
+  path: string,
+  init: RequestInit,
+  signal: AbortSignal,
+  csrfRetry?: { generation: string | null },
+): Promise<T> {
+  signal.throwIfAborted()
   const method = (init.method || 'GET').toUpperCase()
   const mutation = !['GET', 'HEAD', 'OPTIONS'].includes(method)
+  const gatewayWrite = appBasePath && mutation
+  const generation = gatewayWrite ? (csrfRetry ? csrfRetry.generation : currentDataGeneration()) : null
   const headers = new Headers(init.headers)
   if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type'))
     headers.set('Content-Type', 'application/json')
   if (method === 'GET') headers.set('X-Melora-Origin', window.location.origin)
-  if (appBasePath && mutation) headers.set('X-Melora-CSRF', await gatewayCSRF(false, init.signal))
+  if (gatewayWrite) {
+    headers.set('X-Melora-CSRF', await gatewayCSRF(false, signal, generation))
+    signal.throwIfAborted()
+  }
   let response: Response
   try {
     response = await fetch(apiURL(path), {
       credentials: 'same-origin',
       ...init,
       headers,
-      signal: init.signal ?? AbortSignal.timeout(15_000),
+      signal,
     })
   } catch (error) {
+    if (signal.aborted && signal.reason?.name !== 'TimeoutError') signal.throwIfAborted()
     if (error instanceof DOMException && error.name === 'AbortError') throw error
     throw new APIError('无法连接服务，请确认后端已启动后重试。', 0, 'NETWORK_ERROR')
   }
+  signal.throwIfAborted()
   if (!response.ok) {
     const body = await response.json().catch(() => null)
-    if (
-      appBasePath &&
-      mutation &&
-      retryCSRF &&
-      response.status === 403 &&
-      body?.error?.code === 'csrf_rejected'
-    ) {
+    signal.throwIfAborted()
+    if (gatewayWrite && !csrfRetry && response.status === 403 && body?.error?.code === 'csrf_rejected') {
       // 校验失败在写入前返回，允许更新会话后最多重发一次，不重复成功写操作。
-      await gatewayCSRF(true, init.signal)
-      return api<T>(path, init, false)
+      await gatewayCSRF(true, signal, generation)
+      return request<T>(path, init, signal, { generation })
     }
     if (
       appBasePath &&
@@ -128,6 +157,7 @@ export async function api<T>(path: string, init: RequestInit = {}, retryCSRF = t
     )
   }
   const result = (await response.json()) as T
+  signal.throwIfAborted()
   if (method === 'GET' && /^\/(charts|playlists|search)(?:[?\/]|$)/.test(path)) {
     const unavailable = [
       ...new Set(
@@ -181,8 +211,12 @@ export function useAPI<T>(path: string, enabled = true) {
     backgroundError: query.data !== undefined ? query.error : null,
   }
 }
-export function send<T>(path: string, method: string, body?: unknown) {
-  return api<T>(path, { method, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) })
+export function send<T>(path: string, method: string, body?: unknown, owner?: AbortSignal) {
+  return api<T>(path, {
+    method,
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    signal: owner,
+  })
 }
 type DeployContextValue = boolean
 const DeployContext = createContext<DeployContextValue | undefined>(undefined)
@@ -265,6 +299,13 @@ export function useCatalogWarnings(path: string) {
     initialData: [],
     staleTime: Infinity,
   }).data
+}
+
+// 服务端公开目录只接受 1–50 页。
+export const MAX_CATALOG_PAGE = 50
+export function catalogPage(value: string | null) {
+  const page = Number(value)
+  return Number.isSafeInteger(page) && page > 0 ? Math.min(MAX_CATALOG_PAGE, page) : 1
 }
 
 export function useCatalogPagination(path: string) {

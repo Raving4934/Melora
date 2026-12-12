@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import type { DownloadJob } from '../src/lib/types'
 
 // UI 合同测试：所有 API 都由当前 page 拦截，不清理或写入共享 E2E 后端数据。
@@ -99,6 +99,15 @@ async function mockDownloads(page: Page, prefix: string) {
 }
 const trigger = (page: Page) => page.getByRole('button', { name: /^清除记录，共/ })
 const dialog = (page: Page) => page.getByRole('dialog', { name: '清除下载记录', exact: true })
+async function modalButtonBox(page: Page, button: Locator) {
+  // 等弹窗自身完成进场后，以相同的坐标系比较各阶段的真实按钮位置。
+  await dialog(page).evaluate(async (node) => {
+    await Promise.all(node.getAnimations().map((animation) => animation.finished.catch(() => {})))
+  })
+  const box = await button.boundingBox()
+  expect(box).not.toBeNull()
+  return box
+}
 async function stableUI(page: Page) {
   return page.locator('.download-records-toolbar').evaluate((toolbar) => {
     const box = (node: Element) => {
@@ -217,11 +226,11 @@ test('失败不关弹窗、不移除旧行；重试发送空对象，使用服�
   await trigger(page).click()
   const confirm = dialog(page).getByRole('button', { name: '确认清除', exact: true })
   await confirm.scrollIntoViewIfNeeded()
-  const before = await confirm.boundingBox()
+  const before = await modalButtonBox(page, confirm)
   await confirm.click()
   await expect(dialog(page).getByRole('alert')).toContainText('记录清除暂时失败')
   await expect(confirm).toBeEnabled()
-  expect(await confirm.boundingBox()).toEqual(before)
+  expect(await modalButtonBox(page, confirm)).toEqual(before)
   expect(
     await page
       .getByRole('article')
@@ -260,12 +269,12 @@ test('pending 禁重入，POST及刷新等待阶段保持旧行和标签；完�
   await trigger(page).click()
   const confirm = dialog(page).getByRole('button', { name: '确认清除', exact: true })
   await confirm.scrollIntoViewIfNeeded()
-  const before = await confirm.boundingBox()
+  const before = await modalButtonBox(page, confirm)
   await confirm.click()
   const pending = dialog(page).getByRole('button', { name: '清除中…', exact: true })
   await expect(pending).toBeDisabled()
   await expect(trigger(page)).toBeDisabled()
-  expect(await pending.boundingBox()).toEqual(before)
+  expect(await modalButtonBox(page, pending)).toEqual(before)
   await pending.dispatchEvent('click')
   await page.keyboard.press('Escape')
   await expect(dialog(page)).toBeVisible()
@@ -280,7 +289,7 @@ test('pending 禁重入，POST及刷新等待阶段保持旧行和标签；完�
   await expect(page.getByRole('article')).toHaveCount(1)
   await expect(page.getByText('正在加载…', { exact: true })).toHaveCount(0)
   await expect(page.getByRole('tab', { name: /^已完成/ })).toHaveClass(/active/)
-  expect(await pending.boundingBox()).toEqual(before)
+  expect(await modalButtonBox(page, pending)).toEqual(before)
   read.release()
   fixture.getGate = undefined
   await expect(dialog(page)).toHaveCount(0)
@@ -387,13 +396,13 @@ test('P2 POST 已成功 GET 失败仅重试列表，关闭重开及重试不重�
   await trigger(page).click()
   const confirm = dialog(page).getByRole('button', { name: '确认清除', exact: true })
   await confirm.scrollIntoViewIfNeeded()
-  const box = await confirm.boundingBox()
+  const box = await modalButtonBox(page, confirm)
   fixture.failGet = true
   await confirm.click()
   await expect(dialog(page).getByRole('alert')).toContainText(/已清除 3 条下载记录.*列表刷新失败/)
   await expect(dialog(page).getByRole('alert')).toContainText('无需再次清除')
   await expect(page.getByRole('article')).toHaveCount(1)
-  expect(await dialog(page).getByRole('button', { name: '重试刷新' }).boundingBox()).toEqual(box)
+  expect(await modalButtonBox(page, dialog(page).getByRole('button', { name: '重试刷新' }))).toEqual(box)
   expect(fixture.mutations).toHaveLength(1)
   await assertGeometry(page)
   await page.screenshot({ path: info.outputPath('downloads-clear-refresh-failed.png') })
@@ -410,7 +419,7 @@ test('P2 POST 已成功 GET 失败仅重试列表，关闭重开及重试不重�
   await expect(pending).toBeDisabled()
   await pending.dispatchEvent('click')
   await expect(page.getByRole('article')).toHaveCount(1)
-  expect(await pending.boundingBox()).toEqual(box)
+  expect(await modalButtonBox(page, pending)).toEqual(box)
   read.release()
   fixture.getGate = undefined
   await expect(dialog(page)).toHaveCount(0)

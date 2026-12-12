@@ -1,13 +1,13 @@
 import { create } from 'zustand'
 import { api, APIError, idPath, invalidate, send } from '../lib/api'
 import type { PlayInfo, Settings, Track } from '../lib/types'
-import { historyKindFor } from '../lib/history-kind'
+import { historyKindFor, validHistoryGeneration } from '../lib/history-kind'
 import { notify } from './ui'
 import { errorMessage } from '../lib/format'
 import { guardOnlineOperation, handleSourceRequiredError } from '../lib/source-state'
-import { createPlayerSessionPersistence, readPlayerSession } from '../lib/player-session'
-import { currentDataGeneration } from '../lib/data-identity'
-import { flushPendingPlayOutcomes, queuePlayOutcome } from '../lib/play-outcome'
+import { createPlayerSessionPersistence, readPlayerSession, type PlayerSession } from '../lib/player-session'
+import { currentDataGeneration, currentDataSignal } from '../lib/data-identity'
+import { bindQueuedOutcomeHistory, flushPendingPlayOutcomes, queuePlayOutcome } from '../lib/play-outcome'
 
 export class MediaPolicyError extends Error {
   constructor(
@@ -70,20 +70,11 @@ const sourceRecoveryLimit = 3
 const resolveTimeout = 15_000
 const mediaTimeout = 15_000
 
-interface PlayerState {
-  track: Track | null
+interface PlayerState extends PlayerSession {
   resolvedTrack: Track | null
-  queue: Track[]
+  pendingCollectionId: string | null
   playing: boolean
   loading: boolean
-  position: number
-  duration: number
-  volume: number
-  muted: boolean
-  volumeBeforeMute: number
-  historyRecorded: boolean
-  playbackRate: number
-  quality: string
   requestedQuality: string
   resolvedQuality: string | null
   availableQualities: string[]
@@ -92,12 +83,12 @@ interface PlayerState {
   autoSwitchSource: boolean
   recovering: boolean
   error: string | null
-  mode: 'list' | 'single' | 'shuffle'
 }
 // SPA 首屏前同步读一次安全元数据；不创建 Audio、不解析、不自动播放。
 const restoredSession = readPlayerSession()
 export const usePlayer = create<PlayerState>(() => ({
   resolvedTrack: null,
+  pendingCollectionId: null,
   playing: false,
   loading: false,
   resolvedQuality: null,
@@ -111,18 +102,6 @@ export const usePlayer = create<PlayerState>(() => ({
   availableQualities: restoredSession.track ? availableQualities(restoredSession.track) : ['standard'],
 }))
 
-export const usePlayingCollection = create<{
-  collectionId: string | null
-  trackIds: string[]
-  setCollection: (id: string, tracks: Track[]) => void
-  clear: () => void
-}>((set) => ({
-  collectionId: null,
-  trackIds: [],
-  setCollection: (id, tracks) => set({ collectionId: id, trackIds: tracks.map((track) => track.id) }),
-  clear: () => set({ collectionId: null, trackIds: [] }),
-}))
-
 // 时间进度由细粒度订阅消费；一个 Audio 实例跨页面、全屏和歌词视图复用。
 let audio: HTMLAudioElement | undefined
 let requestVersion = 0
@@ -133,7 +112,8 @@ let desiredPlaying = false
 let recoveryCount = 0
 let legacyRefreshCount = 0
 let excludedSources: string[] = []
-let pendingSeek: { version: number; value: number } | undefined
+type PendingSeek = { version: number; value: number }
+let pendingSeek: PendingSeek | undefined
 let stallTimer: ReturnType<typeof setTimeout> | undefined
 let resolving = false
 let resumeWithoutResolve = false
@@ -141,17 +121,27 @@ let resumeWithoutResolve = false
 type PlayOutcomeSession = {
   trackId: string
   dataGeneration: string | null
+  owner: AbortSignal
+  historyGeneration?: number
+  queuedEventId?: string
   listenedMs: number
   clockStartedAt: number
   sent: boolean
   historyReady: Promise<boolean> | null
 }
-type PlayOptions = { preserveCollection?: boolean }
+type DirectoryIntent = { id: string; title: string }
+let directoryIntent: DirectoryIntent | undefined
+type PlayOptions = {
+  preserveCollection?: boolean
+  collectionId?: string
+  directory?: DirectoryIntent
+  automatic?: boolean
+}
 type ResolveResult = 'resolved' | 'source-required' | 'failed' | 'cancelled'
 type ResolveTransaction = {
   version: number
+  directory?: DirectoryIntent
   rollbackState: PlayerState
-  rollbackCollection: ReturnType<typeof usePlayingCollection.getState>
   previousTrack: Track | null
   commitSelection?: () => void
   element: HTMLAudioElement | undefined
@@ -159,15 +149,23 @@ type ResolveTransaction = {
   previousMediaActive: boolean
   previousDesiredPlaying: boolean
   previousOutcome: PlayOutcomeSession | null
+  switchingCurrentQuality: boolean
+  oldMediaWaiting: boolean
   oldMediaInterrupted: boolean
   committing: boolean
 }
 let activeResolveTransaction: ResolveTransaction | undefined
 
-function createPlayOutcomeSession(trackId: string, historyRecorded = false): PlayOutcomeSession {
+function createPlayOutcomeSession(
+  trackId: string,
+  historyRecorded = false,
+  historyGeneration?: number,
+): PlayOutcomeSession {
   return {
     trackId,
     dataGeneration: currentDataGeneration(),
+    owner: currentDataSignal(),
+    historyGeneration: historyRecorded ? historyGeneration : undefined,
     listenedMs: 0,
     clockStartedAt: 0,
     sent: false,
@@ -176,15 +174,21 @@ function createPlayOutcomeSession(trackId: string, historyRecorded = false): Pla
 }
 
 let playOutcomeSession = restoredSession.track
-  ? createPlayOutcomeSession(restoredSession.track.id, restoredSession.historyRecorded)
+  ? createPlayOutcomeSession(
+      restoredSession.track.id,
+      restoredSession.historyRecorded,
+      restoredSession.historyGeneration,
+    )
   : null
 const set = usePlayer.setState
 
-function ensurePlayOutcomeSession(trackId: string, historyRecorded = false) {
+function ensurePlayOutcomeSession(trackId: string, historyRecorded: boolean, historyGeneration?: number) {
   if (!playOutcomeSession || playOutcomeSession.trackId !== trackId)
-    playOutcomeSession = createPlayOutcomeSession(trackId, historyRecorded)
-  else if (historyRecorded && !playOutcomeSession.historyReady)
+    playOutcomeSession = createPlayOutcomeSession(trackId, historyRecorded, historyGeneration)
+  else if (historyRecorded && !playOutcomeSession.historyReady) {
+    playOutcomeSession.historyGeneration = historyGeneration
     playOutcomeSession.historyReady = Promise.resolve(true)
+  }
   return playOutcomeSession
 }
 function startPlayClock(session: PlayOutcomeSession) {
@@ -196,20 +200,33 @@ function stopPlayClock(session = playOutcomeSession) {
     session.clockStartedAt = 0
   }
 }
-function resetPlayOutcome(trackId: string | null, historyRecorded = false) {
-  playOutcomeSession = trackId ? createPlayOutcomeSession(trackId, historyRecorded) : null
+function resetPlayOutcome(trackId: string | null, historyRecorded = false, historyGeneration?: number) {
+  playOutcomeSession = trackId ? createPlayOutcomeSession(trackId, historyRecorded, historyGeneration) : null
 }
-function bindHistoryWrite(session: PlayOutcomeSession, request: Promise<unknown>) {
+function bindHistoryWrite(session: PlayOutcomeSession, request: Promise<{ historyGeneration?: number }>) {
   const ready = request
-    .then(() => {
-      if (playOutcomeSession === session && usePlayer.getState().track?.id === session.trackId)
-        set({ historyRecorded: true })
+    .then((response) => {
+      if (session.owner.aborted) return false
+      const generation = response?.historyGeneration
+      if (validHistoryGeneration(generation)) {
+        session.historyGeneration = generation
+        if (session.dataGeneration && session.queuedEventId)
+          bindQueuedOutcomeHistory(session.dataGeneration, session.queuedEventId, generation)
+      }
+      const history = { historyRecorded: true, historyGeneration: session.historyGeneration }
+      const transaction = activeResolveTransaction
+      if (transaction?.previousOutcome === session && !transaction.committing) {
+        transaction.rollbackState = { ...transaction.rollbackState, ...history }
+        syncCommittedSession(usePlayer.getState())
+      }
+      if (playOutcomeSession === session && usePlayer.getState().track?.id === session.trackId) set(history)
       void Promise.all([invalidate('/library/history'), invalidate('/library/summary')]).catch(() => {})
       // 页面退出时暂存的 outcome 可能先于 history 到达；记录建立后立即补发。
       void flushPendingPlayOutcomes()
       return true
     })
     .catch(() => {
+      if (session.owner.aborted) return false
       // 当前会话仍在播放时允许下一次 playing 事件重试；已结算的旧会话保持失败结果。
       if (playOutcomeSession === session && !session.sent) session.historyReady = null
       notify('正在播放，但播放记录暂未保存。')
@@ -219,9 +236,10 @@ function bindHistoryWrite(session: PlayOutcomeSession, request: Promise<unknown>
 }
 function queueOutcomeSession(session: PlayOutcomeSession, completed: boolean) {
   // 不足 1 秒且不是自然播完的上报没有信号价值，直接忽略。
-  if (!completed && session.listenedMs < 1000) return false
-  return !!queuePlayOutcome({
+  if (session.owner.aborted || (!completed && session.listenedMs < 1000)) return null
+  return queuePlayOutcome({
     dataGeneration: session.dataGeneration ?? '',
+    historyGeneration: session.historyGeneration,
     trackId: session.trackId,
     playedMs: Math.round(session.listenedMs),
     completed,
@@ -249,7 +267,7 @@ function persistOutcomeOnPageHide() {
   stopPlayClock(session)
   session.sent = true
   // pagehide 内只做同步本地写入，避免依赖 WebView 在销毁阶段完成网络请求。
-  queueOutcomeSession(session, false)
+  session.queuedEventId = queueOutcomeSession(session, false)?.eventId
 }
 
 function resumeOutcomeAfterPageShow(event: PageTransitionEvent) {
@@ -258,7 +276,7 @@ function resumeOutcomeAfterPageShow(event: PageTransitionEvent) {
   const state = usePlayer.getState()
   const trackId = state.track?.id
   if (!trackId || !playOutcomeSession?.sent) return
-  playOutcomeSession = createPlayOutcomeSession(trackId, state.historyRecorded)
+  playOutcomeSession = createPlayOutcomeSession(trackId, state.historyRecorded, state.historyGeneration)
   if (state.playing) startPlayClock(playOutcomeSession)
 }
 
@@ -405,6 +423,7 @@ function getAudio() {
     const transaction = oldMediaTransaction(element)
     if (transaction) {
       // 解析时仍在响的是旧媒体；缓冲恢复只接续旧会话，不能给待解析的新歌记历史。
+      transaction.oldMediaWaiting = false
       const session = transaction.previousOutcome
       if (session && !session.sent) startPlayClock(session)
       return
@@ -419,19 +438,19 @@ function getAudio() {
     const state = usePlayer.getState()
     const track = state.track
     if (!track) return
-    const session = ensurePlayOutcomeSession(track.id, state.historyRecorded)
+    const session = ensurePlayOutcomeSession(track.id, state.historyRecorded, state.historyGeneration)
     startPlayClock(session)
     if (!state.historyRecorded && !session.historyReady) {
-      const collection = usePlayingCollection.getState()
-      const kind = historyKindFor(collection.collectionId, collection.trackIds, track.id)
-      const contextId = kind === 'track' ? undefined : collection.collectionId
+      const kind = historyKindFor(state.collectionId, state.trackIds, track.id)
+      const contextId = kind === 'track' ? undefined : state.collectionId
       bindHistoryWrite(
         session,
-        send('/library/history', 'POST', {
-          trackId: track.id,
-          kind,
-          ...(contextId ? { contextId } : {}),
-        }),
+        send(
+          '/library/history',
+          'POST',
+          { trackId: track.id, kind, ...(contextId ? { contextId } : {}) },
+          session.owner,
+        ),
       )
     }
   })
@@ -443,13 +462,12 @@ function getAudio() {
   })
   element.addEventListener('waiting', () => {
     stopPlayClock()
-    if (activeMedia() && desiredPlaying) {
+    const transaction = oldMediaTransaction(element)
+    if (transaction) transaction.oldMediaWaiting = true
+    else if (activeMedia() && desiredPlaying) {
       set({ loading: true })
       armStallTimer()
     }
-  })
-  element.addEventListener('stalled', () => {
-    if (activeMedia() && desiredPlaying) armStallTimer()
   })
   element.addEventListener('ended', () => {
     const transaction = oldMediaTransaction(element)
@@ -466,10 +484,10 @@ function getAudio() {
     if (usePlayer.getState().mode === 'single') {
       // 单曲循环属于再次播放：重置历史标记与结局统计，重复强度才会累加。
       resetPlayOutcome(track?.id ?? null)
-      set({ historyRecorded: false })
+      set({ historyRecorded: false, historyGeneration: undefined })
       player.seek(0)
       void resumeAudio()
-    } else player.next()
+    } else player.next(1, true)
   })
   element.addEventListener('error', () => {
     const transaction = oldMediaTransaction(element)
@@ -540,14 +558,81 @@ function playbackErrorMessage(error: unknown): string {
   return `${message}（尚未取得支持当前歌曲与音质的播放地址）`
 }
 
+function restorePreviousSelection(transaction: ResolveTransaction, seek?: PendingSeek) {
+  const { rollbackState, previousMediaActive, previousURL } = transaction
+  clearStallTimer()
+  playOutcomeSession = transaction.previousOutcome
+  const previousMedia = previousMediaActive ? transaction.element : undefined
+  const restorePlaying =
+    transaction.previousDesiredPlaying &&
+    !transaction.oldMediaInterrupted &&
+    rollbackState.playing &&
+    !!previousMedia &&
+    !previousMedia.paused &&
+    !previousMedia.ended
+  desiredPlaying = restorePlaying
+  expectedURL = previousMediaActive ? previousURL : ''
+  mediaVersion = previousMediaActive ? requestVersion : 0
+  pendingSeek = previousMediaActive ? seek : undefined
+  // 只还原本次解析暂存的字段，保留队列编辑和当前媒体进度。
+  set({
+    track: rollbackState.track,
+    historyRecorded: rollbackState.historyRecorded,
+    historyGeneration: rollbackState.historyGeneration,
+    resolvedTrack: rollbackState.resolvedTrack,
+    requestedQuality: rollbackState.requestedQuality,
+    quality: rollbackState.quality,
+    resolvedQuality: rollbackState.resolvedQuality,
+    availableQualities: rollbackState.availableQualities,
+    sourceId: rollbackState.sourceId,
+    attemptedSources: rollbackState.attemptedSources,
+    error: rollbackState.error,
+    playing: restorePlaying,
+    loading: restorePlaying && transaction.oldMediaWaiting,
+    recovering: restorePlaying && rollbackState.recovering,
+    position:
+      pendingSeek?.value ??
+      (previousMedia && Number.isFinite(previousMedia.currentTime)
+        ? previousMedia.currentTime
+        : rollbackState.position),
+    duration:
+      previousMedia && Number.isFinite(previousMedia.duration) && previousMedia.duration > 0
+        ? previousMedia.duration
+        : rollbackState.duration,
+  })
+  if (restorePlaying && transaction.oldMediaWaiting) armStallTimer()
+}
+
+function changeDirectoryIntent(next?: DirectoryIntent) {
+  const previous = directoryIntent
+  if (previous === next) return
+  directoryIntent = next
+  const transaction = activeResolveTransaction
+  if (
+    previous &&
+    transaction?.directory === previous &&
+    transaction.version === requestVersion &&
+    !transaction.committing
+  ) {
+    // 目录缓存可以继续填充，已开始但尚未提交的媒体解析须立即撤销。
+    requestVersion++
+    resolving = false
+    activeController?.abort()
+    activeController = undefined
+    activeResolveTransaction = undefined
+    restorePreviousSelection(transaction)
+  }
+  if (directoryIntent === next) set({ pendingCollectionId: next?.id ?? null })
+}
+
 type ResolveOptions = {
   quality?: string
   position: number
   autoplay: boolean
   reason: 'track' | 'quality' | 'retry' | 'recover'
   sourceGuarded?: boolean
+  directory?: DirectoryIntent
   rollbackState?: PlayerState
-  rollbackCollection?: ReturnType<typeof usePlayingCollection.getState>
   commitSelection?: () => void
 }
 function requestPlayInfo(track: Track, quality: string, signal: AbortSignal, excluded: string[]) {
@@ -573,21 +658,26 @@ async function resolveTrack(track: Track, options: ResolveOptions): Promise<Reso
   const previousMediaActive = previousTransaction?.previousMediaActive ?? activeMedia()
   const previousDesiredPlaying = previousTransaction?.previousDesiredPlaying ?? desiredPlaying
   const rollbackState = previousTransaction?.rollbackState ?? options.rollbackState ?? snapshot
+  const commitSelection = options.commitSelection ?? previousTransaction?.commitSelection
+  const switchingCurrentQuality =
+    options.reason === 'quality' &&
+    previousMediaActive &&
+    !commitSelection &&
+    rollbackState.track?.id === track.id
   const version = ++requestVersion
   const transaction: ResolveTransaction = {
     version,
+    directory: options.directory,
     rollbackState,
-    rollbackCollection:
-      previousTransaction?.rollbackCollection ??
-      options.rollbackCollection ??
-      usePlayingCollection.getState(),
     previousTrack: rollbackState.track,
-    commitSelection: options.commitSelection,
+    commitSelection,
     element: audio,
     previousURL,
     previousMediaActive,
     previousDesiredPlaying,
     previousOutcome: previousTransaction?.previousOutcome ?? playOutcomeSession,
+    switchingCurrentQuality,
+    oldMediaWaiting: previousTransaction?.oldMediaWaiting ?? rollbackState.loading,
     oldMediaInterrupted: previousTransaction?.oldMediaInterrupted ?? false,
     committing: false,
   }
@@ -606,7 +696,9 @@ async function resolveTrack(track: Track, options: ResolveOptions): Promise<Reso
   resolving = true
   resumeWithoutResolve = false
   mediaVersion = 0
-  pendingSeek = { version, value: options.position }
+  // 原音频在解析期间继续播放。优先保留显式拖动或尚未应用的断点。
+  const seekBeforeResolve = switchingCurrentQuality ? pendingSeek?.value : options.position
+  pendingSeek = seekBeforeResolve === undefined ? undefined : { version, value: seekBeforeResolve }
   expectedURL = ''
   set({
     track,
@@ -616,7 +708,7 @@ async function resolveTrack(track: Track, options: ResolveOptions): Promise<Reso
     error: null,
     position: options.position,
     duration: options.reason === 'track' ? track.duration : snapshot.duration,
-    requestedQuality: options.quality ?? snapshot.quality,
+    requestedQuality: options.quality ?? 'standard',
     ...(options.reason === 'track'
       ? {
           resolvedTrack: null,
@@ -669,15 +761,21 @@ async function resolveTrack(track: Track, options: ResolveOptions): Promise<Reso
         set({ recovering: true, attemptedSources: attempted })
       }
     }
+    const position =
+      pendingSeek?.value ??
+      (switchingCurrentQuality && Number.isFinite(element.currentTime)
+        ? element.currentTime
+        : options.position)
     phase = 'media'
     transaction.committing = true
-    options.commitSelection?.()
+    pendingSeek = { version, value: position }
+    transaction.commitSelection?.()
     element.pause()
     element.src = url
     expectedURL = url
     mediaVersion = version
-    pendingSeek = { version, value: pendingSeek?.version === version ? pendingSeek.value : options.position }
     set({
+      position,
       quality,
       requestedQuality: quality,
       resolvedQuality:
@@ -706,76 +804,28 @@ async function resolveTrack(track: Track, options: ResolveOptions): Promise<Reso
         ? '播放器初始化失败，请刷新页面重试。'
         : playbackErrorMessage(error)
     if (handleSourceRequiredError(error, 'play')) {
-      clearStallTimer()
-      playOutcomeSession = transaction.previousOutcome
-      usePlayingCollection.setState(transaction.rollbackCollection)
-      const restorePlaying =
-        previousMediaActive &&
-        previousDesiredPlaying &&
-        !transaction.oldMediaInterrupted &&
-        rollbackState.playing &&
-        !!transaction.element &&
-        !transaction.element.paused &&
-        !transaction.element.ended
-      desiredPlaying = restorePlaying
-      expectedURL = previousMediaActive ? previousURL : ''
-      mediaVersion = previousMediaActive ? version : 0
-      // 旧媒体没有重新 load，不需要重新 seek；保留它当前真实进度。
-      pendingSeek = undefined
-      // 只撤销本次解析暂存的字段；队列和用户偏好从未归本事务所有。
-      const previousMedia = previousMediaActive ? transaction.element : undefined
-      set({
-        track: rollbackState.track,
-        resolvedTrack: rollbackState.resolvedTrack,
-        requestedQuality: rollbackState.requestedQuality,
-        resolvedQuality: rollbackState.resolvedQuality,
-        availableQualities: rollbackState.availableQualities,
-        sourceId: rollbackState.sourceId,
-        attemptedSources: rollbackState.attemptedSources,
-        error: rollbackState.error,
-        playing: restorePlaying,
-        loading: restorePlaying && rollbackState.loading,
-        recovering: restorePlaying && rollbackState.recovering,
-        position:
-          previousMedia && Number.isFinite(previousMedia.currentTime)
-            ? previousMedia.currentTime
-            : rollbackState.position,
-        duration:
-          previousMedia && Number.isFinite(previousMedia.duration) && previousMedia.duration > 0
-            ? previousMedia.duration
-            : rollbackState.duration,
-      })
-      // 计时只由真实 playing/waiting/pause 事件驱动；paused=false 也可能仍在缓冲。
-      if (restorePlaying) armStallTimer()
-      // 统一由源引导弹层呈现；不要清队列，也不要销毁仍可用的当前媒体。
+      restorePreviousSelection(transaction, switchingCurrentQuality ? pendingSeek : undefined)
+      if (element && element.readyState >= 1) restorePosition()
       return 'source-required'
     }
     // 切换音质失败可恢复同一首歌的旧媒体；不能把失败的新音质标成成功。
-    if (element && options.reason === 'quality' && previousURL && snapshot.track?.id === track.id) {
+    if (element && switchingCurrentQuality) {
       transaction.committing = true
-      desiredPlaying = previousDesiredPlaying && !transaction.oldMediaInterrupted
-      expectedURL = previousURL
-      mediaVersion = version
-      pendingSeek = { version, value: usePlayer.getState().position }
-      set({
-        quality: snapshot.quality,
-        requestedQuality: snapshot.quality,
-        resolvedQuality: snapshot.resolvedQuality,
-        sourceId: snapshot.sourceId,
-        attemptedSources: snapshot.attemptedSources,
-        resolvedTrack: snapshot.resolvedTrack,
-        availableQualities: snapshot.availableQualities,
-        loading: false,
-        recovering: false,
-        error: '切换音质失败，已保留原音质。',
-      })
       try {
-        element.pause()
-        element.src = previousURL
-        element.load()
-        applyAudioPreferences(element)
+        restorePreviousSelection(transaction, pendingSeek)
+        // 地址未换时直接恢复状态，避免暂停和重新加载正在响的媒体。
+        if (phase === 'media') {
+          element.pause()
+          element.src = previousURL
+          element.load()
+          applyAudioPreferences(element)
+        }
         if (element.readyState >= 1) restorePosition()
-        if (desiredPlaying) await resumeAudio(version)
+        if (phase === 'media' && previousDesiredPlaying && !transaction.oldMediaInterrupted)
+          await resumeAudio(version)
+        if (version !== requestVersion) return 'cancelled'
+        if (!usePlayer.getState().playing && !usePlayer.getState().error)
+          set({ error: '切换音质失败，已保留原音质。' })
         notify(`切换音质失败：${message}`, 'error')
       } catch {
         // 恢复旧媒体也可能被WebView拒绝，不能从错误处理分支再泄露Promise拒绝。
@@ -787,7 +837,8 @@ async function resolveTrack(track: Track, options: ResolveOptions): Promise<Reso
       discardMediaAfterFailure(element)
       failPlayback(message)
       // 普通失败保留选中失败曲目的既有行为；无源错误不提交选择。
-      options.commitSelection?.()
+      transaction.committing = true
+      transaction.commitSelection?.()
     }
     return 'failed'
   } finally {
@@ -800,6 +851,7 @@ async function resolveTrack(track: Track, options: ResolveOptions): Promise<Reso
 export const player = {
   // 显式 stop 是清空会话（现有网关拒绝入口已调用），不是关闭抽屉/切路由。
   stop() {
+    directoryIntent = undefined
     requestVersion++
     activeController?.abort()
     activeController = undefined
@@ -824,10 +876,13 @@ export const player = {
     excludedSources = []
     flushPlayOutcome(false)
     resetPlayOutcome(null)
-    usePlayingCollection.getState().clear()
     set({
+      collectionId: null,
+      pendingCollectionId: null,
+      trackIds: [],
       track: null,
       historyRecorded: false,
+      historyGeneration: undefined,
       resolvedTrack: null,
       queue: [],
       playing: false,
@@ -849,9 +904,14 @@ export const player = {
   historyCleared() {
     stopPlayClock()
     if (playOutcomeSession) playOutcomeSession.sent = true
-    const trackId = usePlayer.getState().track?.id ?? null
-    resetPlayOutcome(trackId, false)
-    set({ historyRecorded: false })
+    const history = { historyRecorded: false, historyGeneration: undefined }
+    const transaction = activeResolveTransaction
+    if (transaction && !transaction.committing) {
+      resetPlayOutcome(transaction.previousTrack?.id ?? null)
+      transaction.previousOutcome = playOutcomeSession
+      transaction.rollbackState = { ...transaction.rollbackState, ...history }
+    } else resetPlayOutcome(usePlayer.getState().track?.id ?? null)
+    set(history)
   },
   // 登录退出/账号切换请主线调用；清掉内存与磁盘，不删除服务器播放历史。
   clearSession() {
@@ -864,7 +924,7 @@ export const player = {
     sessionPersistence.withoutSaving(() => {
       player.clearSession()
       const restored = readPlayerSession()
-      resetPlayOutcome(restored.track?.id ?? null, restored.historyRecorded)
+      resetPlayOutcome(restored.track?.id ?? null, restored.historyRecorded, restored.historyGeneration)
       set({
         ...restored,
         requestedQuality: restored.quality,
@@ -878,24 +938,43 @@ export const player = {
       }
     })
   },
-  // 集合播放的统一入口：先捕获旧上下文，再提交新集合；失败时由 player.play 回滚。
-  playCollection(collectionId: string, tracks: Track[], start?: Track) {
+  async playDirectory(
+    id: string,
+    title: string,
+    load: () => Promise<Track[]>,
+    messages: { empty: string; error: string },
+  ) {
+    if (directoryIntent?.id === id) return
+    const intent = { id, title }
+    changeDirectoryIntent(intent)
+    try {
+      const tracks = await load()
+      if (directoryIntent !== intent) return
+      if (tracks.length) await player.playCollection(id, tracks, undefined, intent)
+      else notify(messages.empty, 'error')
+    } catch (error) {
+      if (directoryIntent === intent) notify(`${messages.error}：${errorMessage(error)}`, 'error')
+    } finally {
+      if (directoryIntent === intent) changeDirectoryIntent()
+    }
+  },
+  // 集合身份和队列随同一次曲目选择提交。
+  playCollection(collectionId: string, tracks: Track[], start?: Track, directory?: DirectoryIntent) {
+    if (!directory) changeDirectoryIntent()
     const track = start ?? tracks[0]
     if (!track || !tracks.length) return Promise.resolve()
     if (!guardOnlineOperation(track, 'batch')) return Promise.resolve()
-    // 让 player.play 在解析开始前捕获旧集合；历史分类会在异步解析完成前读取新上下文。
-    const pending = player.play(track, tracks, { preserveCollection: true })
-    usePlayingCollection.getState().setCollection(collectionId, tracks)
-    return pending
+    return player.play(track, tracks, directory ? { collectionId, directory } : { collectionId })
   },
   play(track: Track, queue?: Track[], options: PlayOptions = {}) {
+    const directory = options.directory
+    if (!directory && !options.automatic) changeDirectoryIntent()
+    if (directory && directoryIntent !== directory) return Promise.resolve()
     if (!guardOnlineOperation(track, 'play')) return Promise.resolve()
     const previousState = usePlayer.getState()
-    const previousCollection = usePlayingCollection.getState()
     recoveryCount = 0
     legacyRefreshCount = 0
     excludedSources = []
-    if (!options.preserveCollection) usePlayingCollection.getState().clear()
     const existing = usePlayer.getState().queue
     const nextQueue = queue?.length
       ? queue
@@ -909,14 +988,20 @@ export const player = {
       autoplay: true,
       reason: 'track',
       sourceGuarded: true,
+      directory,
       rollbackState: previousState,
-      rollbackCollection: previousCollection,
       commitSelection: () => {
         if (selectionCommitted) return
         selectionCommitted = true
         flushPlayOutcome(false)
         resetPlayOutcome(track.id)
         set((state) => ({
+          ...(options.preserveCollection
+            ? {}
+            : {
+                collectionId: options.collectionId ?? null,
+                trackIds: options.collectionId ? selectedQueue.map((item) => item.id) : [],
+              }),
           // 候选队列不提前发布；期间若用户编辑过队列，以用户的新队列为准。
           queue:
             state.queue === previousState.queue
@@ -924,18 +1009,30 @@ export const player = {
               : state.queue.some((item) => item.id === track.id)
                 ? state.queue
                 : [track, ...state.queue],
+          // 暂停取消和普通失败也会提交选曲，重试与会话恢复要沿用新曲目的音质。
+          quality: state.requestedQuality,
           historyRecorded: false,
+          historyGeneration: undefined,
         }))
       },
-    }).then(() => undefined)
+    }).then((result) => {
+      if (directory && directory === directoryIntent && result === 'resolved' && usePlayer.getState().playing)
+        notify(`开始播放：${directory.title}`, 'info')
+    })
   },
   pause() {
+    changeDirectoryIntent()
     desiredPlaying = false
     clearStallTimer()
+    const transaction =
+      resolving && activeResolveTransaction?.version === requestVersion ? activeResolveTransaction : undefined
+    const seek = pendingSeek
     if (resolving) {
-      const transaction = activeResolveTransaction
       // 主动取消仍保留已选曲目；与成功/普通失败共用一次性选择提交。
-      if (transaction?.version === requestVersion) transaction.commitSelection?.()
+      if (transaction) {
+        transaction.committing = true
+        transaction.commitSelection?.()
+      }
       requestVersion++
       activeController?.abort()
       activeController = undefined
@@ -943,10 +1040,20 @@ export const player = {
       pendingSeek = undefined
     }
     audio?.pause()
-    set({ loading: false, recovering: false, playing: false })
+    if (transaction?.switchingCurrentQuality) {
+      // 音质候选尚未接管 Audio，保留已暂停的旧媒体和拖动过的进度。
+      restorePreviousSelection(transaction, seek && { version: requestVersion, value: seek.value })
+      if (audio && audio.readyState >= 1) restorePosition()
+    } else set({ loading: false, recovering: false, playing: false })
     sessionPersistence.flush()
   },
   resume() {
+    // 媒体控件的继续播放只改变当前候选的播放意图。
+    if (resolving) {
+      desiredPlaying = true
+      return
+    }
+    changeDirectoryIntent()
     const { track, queue, position, quality } = usePlayer.getState()
     if (!track) {
       if (queue[0]) void player.play(queue[0], queue)
@@ -966,6 +1073,7 @@ export const player = {
     else player.resume()
   },
   retry() {
+    changeDirectoryIntent()
     const state = usePlayer.getState()
     if (!state.track) return
     if (resumeWithoutResolve && activeMedia()) {
@@ -983,6 +1091,7 @@ export const player = {
     })
   },
   setQuality(quality: string) {
+    changeDirectoryIntent()
     const state = usePlayer.getState()
     if (!state.track || !supportedQuality(quality) || !state.availableQualities.includes(quality)) return
     if (quality === state.quality && !state.error) return
@@ -1006,7 +1115,8 @@ export const player = {
       notify('当前浏览器不支持这个播放速度。', 'error')
     }
   },
-  next(direction = 1) {
+  next(direction = 1, automatic = false) {
+    if (!automatic) changeDirectoryIntent()
     const { track, queue, mode } = usePlayer.getState()
     if (!queue.length) return
     const current = queue.findIndex((item) => item.id === track?.id)
@@ -1014,9 +1124,11 @@ export const player = {
       mode === 'shuffle' && queue.length > 1 ? 1 + Math.floor(Math.random() * (queue.length - 1)) : direction
     void player.play(queue[(current + offset + queue.length) % queue.length]!, queue, {
       preserveCollection: true,
+      ...(automatic ? { automatic } : {}),
     })
   },
   previous() {
+    changeDirectoryIntent()
     if (usePlayer.getState().position > 3) player.seek(0)
     else player.next(-1)
   },
@@ -1024,8 +1136,8 @@ export const player = {
     if (!Number.isFinite(value)) return
     const duration = usePlayer.getState().duration
     const position = Math.max(0, Math.min(value, duration || value))
-    if (pendingSeek) {
-      pendingSeek.value = position
+    if (resolving || pendingSeek) {
+      pendingSeek = { version: requestVersion, value: position }
       set({ position })
       sessionPersistence.flush()
       return
@@ -1074,8 +1186,28 @@ export const player = {
   },
 }
 
-const sessionPersistence = createPlayerSessionPersistence(usePlayer.getState)
-const unsubscribeSession = usePlayer.subscribe(sessionPersistence.sync)
+// 播放页可以先展示候选歌曲，磁盘上的曲目、断点和历史标志必须属于同一次已提交选择。
+let committedSession: PlayerSession = usePlayer.getState()
+const sessionPersistence = createPlayerSessionPersistence(() => committedSession)
+function syncCommittedSession(state: PlayerState) {
+  const previous = committedSession
+  const tx = activeResolveTransaction
+  if (tx?.commitSelection && tx.version === requestVersion && !tx.committing) {
+    const old = tx.rollbackState
+    const media = tx.previousMediaActive ? tx.element : undefined
+    committedSession = {
+      ...state,
+      track: old.track,
+      position: media && Number.isFinite(media.currentTime) ? media.currentTime : old.position,
+      duration:
+        media && Number.isFinite(media.duration) && media.duration > 0 ? media.duration : old.duration,
+      historyRecorded: old.historyRecorded,
+      historyGeneration: old.historyGeneration,
+    }
+  } else committedSession = state
+  sessionPersistence.sync(committedSession, previous)
+}
+const unsubscribeSession = usePlayer.subscribe(syncCommittedSession)
 type OutcomeLifecycleWindow = Window & { __meloraDisposeOutcomeLifecycle?: () => void }
 const outcomeLifecycleWindow = window as OutcomeLifecycleWindow
 // 测试模块重载和 HMR 都先移除旧监听，避免一次 pagehide 重复记录多个结局。

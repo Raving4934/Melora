@@ -57,6 +57,223 @@ test.beforeEach(async ({ request }) => {
   })
   expect(settings.ok()).toBe(true)
 })
+
+async function startSlowQualitySwitch(page: Page, paused = false) {
+  type AudioProbe = { audio?: HTMLAudioElement; switchedPosition?: number }
+  await page.addInitScript(() => {
+    const probe: AudioProbe = {}
+    Object.assign(window, { __qualityProbe: probe })
+    window.Audio = new Proxy(window.Audio, {
+      construct(target, args) {
+        const audio = Reflect.construct(target, args) as HTMLAudioElement
+        probe.audio = audio
+        audio.addEventListener('seeked', () => {
+          if (audio.src.endsWith('/quality-switched.wav')) probe.switchedPosition ??= audio.currentTime
+        })
+        return audio
+      },
+    })
+  })
+  const wav = silentWav()
+  await page.route('https://upload.wikimedia.org/quality-*.wav', (route) => {
+    const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range ?? '')
+    if (!range) return route.fulfill({ contentType: 'audio/wav', body: wav })
+    const start = Number(range[1])
+    const end = range[2] ? Math.min(Number(range[2]), wav.length - 1) : wav.length - 1
+    return route.fulfill({
+      status: 206,
+      contentType: 'audio/wav',
+      headers: { 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${start}-${end}/${wav.length}` },
+      body: wav.subarray(start, end + 1),
+    })
+  })
+  let releaseSwitch!: () => void
+  const delay = new Promise<void>((resolve) => {
+    releaseSwitch = resolve
+  })
+  let requests = 0
+  await page.route('**/api/v1/tracks/*/play-info?*', async (route) => {
+    requests++
+    const url = new URL(route.request().url())
+    const switched = url.searchParams.get('quality') === 'flac'
+    if (switched) await delay
+    await route.fulfill({
+      json: {
+        direct: true,
+        trackId: decodeURIComponent(url.pathname.split('/').at(-2)!),
+        url: `https://upload.wikimedia.org/quality-${switched ? 'switched' : 'initial'}.wav`,
+        quality: 'flac',
+        mimeType: 'audio/wav',
+      },
+    })
+  })
+
+  const probe = () =>
+    page.evaluate(() => {
+      const { audio, switchedPosition } =
+        (window as Window & { __qualityProbe?: AudioProbe }).__qualityProbe ?? {}
+      return { paused: audio?.paused, position: audio?.currentTime ?? 0, src: audio?.src, switchedPosition }
+    })
+  await page.goto('/')
+  await openFirstChart(page)
+  await page.getByRole('button', { name: '播放全部', exact: true }).click()
+  await expect.poll(async () => (await probe()).paused).toBe(false)
+  await page.getByRole('button', { name: '打开全屏播放器', exact: true }).click()
+  if (paused) {
+    await page.locator('.player-transport.large').getByRole('button', { name: '暂停', exact: true }).click()
+    await expect.poll(async () => (await probe()).paused).toBe(true)
+  }
+  await page.getByRole('button', { name: '播放设置', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '播放设置' })
+  const quality = dialog.getByRole('combobox', { name: '播放音质' })
+  await quality.selectOption('flac')
+  await expect(quality).toBeDisabled()
+  return { probe, releaseSwitch, requests: () => requests, dialog, quality }
+}
+
+test('慢网切换音质后从旧音频听到的位置继续播放', async ({ page }) => {
+  const { probe, releaseSwitch } = await startSlowQualitySwitch(page)
+  const before = (await probe()).position
+  try {
+    await expect.poll(async () => (await probe()).position).toBeGreaterThan(before + 1.5)
+  } finally {
+    releaseSwitch()
+  }
+  await expect.poll(async () => (await probe()).switchedPosition).toBeGreaterThan(before + 1)
+})
+
+test('慢网取消音质切换后从原音频的实际进度恢复播放', async ({ page }) => {
+  const { probe, releaseSwitch, requests, dialog, quality } = await startSlowQualitySwitch(page)
+  const transport = page.locator('.player-transport.large')
+  const before = (await probe()).position
+  try {
+    await expect.poll(requests).toBe(2)
+    await expect.poll(async () => (await probe()).position).toBeGreaterThan(before + 1.5)
+    await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+    await transport.getByRole('button', { name: '取消加载', exact: true }).click()
+    await expect.poll(async () => (await probe()).paused).toBe(true)
+  } finally {
+    releaseSwitch()
+  }
+  const paused = await probe()
+  expect(paused.position).toBeGreaterThan(before + 1.5)
+  await page.getByRole('button', { name: '播放设置', exact: true }).click()
+  await expect(quality).toHaveValue('standard')
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+  await transport.getByRole('button', { name: '播放', exact: true }).click()
+  await expect.poll(async () => (await probe()).position).toBeGreaterThan(paused.position + 0.4)
+  expect((await probe()).src).toMatch(/\/quality-initial\.wav$/)
+  expect(requests()).toBe(2)
+})
+
+test('系统媒体继续播放保留正在解析的音质', async ({ page }) => {
+  type PlaybackControlsWindow = Window & { __resumeFromMediaSession?: () => void }
+  await page.addInitScript(() => {
+    const session = navigator.mediaSession
+    const register = session.setActionHandler.bind(session)
+    session.setActionHandler = (action, handler) => {
+      if (action === 'play') {
+        ;(window as PlaybackControlsWindow).__resumeFromMediaSession = () => handler?.({ action: 'play' })
+      }
+      register(action, handler)
+    }
+  })
+  const { probe, releaseSwitch, requests, quality } = await startSlowQualitySwitch(page, true)
+  try {
+    await expect.poll(requests).toBe(2)
+    await page.evaluate(() => (window as PlaybackControlsWindow).__resumeFromMediaSession!())
+  } finally {
+    releaseSwitch()
+  }
+  await expect.poll(async () => (await probe()).src).toMatch(/\/quality-switched\.wav$/)
+  await expect.poll(async () => (await probe()).paused).toBe(false)
+  await expect(quality).toHaveValue('flac')
+  expect(requests()).toBe(2)
+})
+
+test('选中新歌后重试解析使用新歌的音质', async ({ page }) => {
+  let defaultQuality = 'flac'
+  await page.route('**/api/v1/settings', async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({ response, json: { ...(await response.json()), defaultQuality } })
+  })
+  await page.route('https://upload.wikimedia.org/quality-retry.wav', (route) =>
+    route.fulfill({ contentType: 'audio/wav', body: silentWav() }),
+  )
+  const secondQualities: (string | null)[] = []
+  await page.route('**/api/v1/tracks/*/play-info?*', async (route) => {
+    const url = new URL(route.request().url())
+    const id = decodeURIComponent(url.pathname.split('/').at(-2)!)
+    const quality = url.searchParams.get('quality')
+    if (id !== trackId) {
+      secondQualities.push(quality)
+      if (secondQualities.length === 1 || quality !== '128k')
+        return route.fulfill({
+          status: 502,
+          json: { error: { code: 'unavailable', message: '暂时无法解析第二首歌' } },
+        })
+    }
+    await route.fulfill({
+      json: {
+        direct: true,
+        trackId: id,
+        url: 'https://upload.wikimedia.org/quality-retry.wav',
+        quality,
+        mimeType: 'audio/wav',
+      },
+    })
+  })
+  await page.goto('/')
+  await openFirstChart(page)
+  const miniPlayer = page.locator('.mini-player')
+  const pausedControl = miniPlayer.getByRole('button', { name: '暂停', exact: true })
+  await page.getByRole('button', { name: `播放 ${title}`, exact: true }).click()
+  await expect(pausedControl).toBeVisible()
+  defaultQuality = '128k'
+  await page.getByRole('button', { name: `播放 ${secondTitle}`, exact: true }).click()
+  await miniPlayer.getByRole('button', { name: '播放失败：暂时无法解析第二首歌，点击重试' }).click()
+  await expect(pausedControl).toBeVisible()
+  expect(secondQualities).toEqual(['128k', '128k'])
+})
+
+test('播放结局补发请求较慢时，切歌后产生的新结局仍会自动送达', async ({ page }) => {
+  await page.route('https://upload.wikimedia.org/**', (route) =>
+    route.fulfill({ contentType: 'audio/wav', body: silentWav() }),
+  )
+  const settled: { path: string; status: number }[] = []
+  let started = 0
+  let finishFirst!: () => void
+  const firstResponse = new Promise<void>((resolve) => {
+    finishFirst = resolve
+  })
+  await page.route('**/api/v1/library/history/*/outcome', async (route) => {
+    if (++started === 1) await firstResponse
+    const response = await route.fetch()
+    settled.push({ path: new URL(route.request().url()).pathname, status: response.status() })
+    await route.fulfill({ response })
+  })
+  await page.goto('/')
+  await openFirstChart(page)
+  const miniPlayer = page.locator('.mini-player')
+  const progress = miniPlayer.getByRole('slider', { name: '播放进度', exact: true })
+  const waitForListening = () =>
+    expect.poll(async () => Number(await progress.inputValue())).toBeGreaterThan(1.5)
+  const playRow = (name: string) => page.getByRole('button', { name: `播放 ${name}`, exact: true }).click()
+  try {
+    await playRow(title)
+    await waitForListening()
+    await playRow(secondTitle)
+    await expect.poll(() => started).toBe(1)
+    await waitForListening()
+    await playRow(title)
+    await expect(miniPlayer.getByRole('button', { name: '暂停', exact: true })).toBeVisible()
+  } finally {
+    finishFirst()
+  }
+  await expect.poll(() => settled.map((entry) => entry.status)).toEqual([200, 200])
+  expect(settled[0]?.path).not.toBe(settled[1]?.path)
+})
+
 test.describe('会话恢复', () => {
   test.use({ serviceWorkers: 'block' })
 
@@ -385,6 +602,9 @@ test('搜索歌曲/歌手/专辑/歌单与空态', async ({ page }) => {
   await search('海岸')
   await expect(page.getByText('海岸慢听', { exact: true })).toBeVisible()
   await search('NO_MATCH_24680')
+  await expect(page).toHaveURL(
+    (url) => url.searchParams.get('q') === 'NO_MATCH_24680' && url.searchParams.get('type') === 'playlist',
+  )
   await expect(page.getByText('没有找到相关内容')).toBeVisible()
 })
 test('浏览器实际播放、跨页不断播、沉浸封面歌词切换与队列', async ({ page }, testInfo) => {

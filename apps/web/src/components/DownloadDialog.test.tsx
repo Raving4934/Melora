@@ -1,6 +1,7 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router'
+import { activateDataIdentity, currentDataSignal } from '../lib/data-identity'
 import { DownloadDialog } from './DownloadDialog'
 import { useUI } from '../stores/ui'
 import type { Settings, Track } from '../lib/types'
@@ -76,13 +77,37 @@ describe('切源后的下载能力', () => {
     expect(screen.queryByRole('option', { name: '320K' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '确认保存' }))
     await waitFor(() =>
-      expect(mocks.send).toHaveBeenCalledWith('/downloads', 'POST', {
-        trackId: 'wy:123',
-        quality: '128k',
-        writeLyrics: false,
-        writeCover: false,
-        embedTags: true,
-      }),
+      expect(mocks.send).toHaveBeenCalledWith(
+        '/downloads',
+        'POST',
+        {
+          trackId: 'wy:123',
+          quality: '128k',
+          writeLyrics: false,
+          writeCover: false,
+          embedTags: true,
+        },
+        currentDataSignal(),
+      ),
+    )
+  })
+  it.each([
+    { qualities: ['128k', 'hires'], expected: 'hires' },
+    { qualities: ['128k', 'master', 'flac24bit'], expected: 'flac24bit' },
+    { qualities: ['128k', 'flac32bit'], expected: 'flac32bit' },
+  ])('默认 Hi-Res 使用音源声明的 $expected 档位', async ({ qualities, expected }) => {
+    mocks.send.mockResolvedValue({ id: 'job' })
+    show({ ...old, qualities }, false, null, { defaultQuality: 'flac24bit' })
+    const selector = screen.getByLabelText('下载音质')
+    expect(selector).toHaveValue(expected)
+    fireEvent.click(screen.getByRole('button', { name: '确认保存' }))
+    await waitFor(() =>
+      expect(mocks.send).toHaveBeenCalledWith(
+        '/downloads',
+        'POST',
+        expect.objectContaining({ quality: expected }),
+        currentDataSignal(),
+      ),
     )
   })
   it('当前源不支持或仍在刷新时不提交旧能力', () => {
@@ -123,13 +148,18 @@ it.each([true, false])('仅呈现内嵌选项，继承 embedTags=%s 但忽略旧
   expect(screen.queryByRole('button', { name: '仅内嵌，不另存文件' })).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: '确认保存' }))
   await waitFor(() =>
-    expect(mocks.send).toHaveBeenCalledWith('/downloads', 'POST', {
-      trackId: old.id,
-      quality: 'flac',
-      writeLyrics: false,
-      writeCover: false,
-      embedTags,
-    }),
+    expect(mocks.send).toHaveBeenCalledWith(
+      '/downloads',
+      'POST',
+      {
+        trackId: old.id,
+        quality: 'flac',
+        writeLyrics: false,
+        writeCover: false,
+        embedTags,
+      },
+      currentDataSignal(),
+    ),
   )
   expect(mocks.send).toHaveBeenCalledOnce()
 })
@@ -148,13 +178,18 @@ it('本任务可覆盖内嵌偏好，不修改全局设置', async () => {
   expect(mocks.send).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole('button', { name: '确认保存' }))
   await waitFor(() =>
-    expect(mocks.send).toHaveBeenCalledWith('/downloads', 'POST', {
-      trackId: old.id,
-      quality: 'flac',
-      embedTags: true,
-      writeLyrics: false,
-      writeCover: false,
-    }),
+    expect(mocks.send).toHaveBeenCalledWith(
+      '/downloads',
+      'POST',
+      {
+        trackId: old.id,
+        quality: 'flac',
+        embedTags: true,
+        writeLyrics: false,
+        writeCover: false,
+      },
+      currentDataSignal(),
+    ),
   )
   expect(mocks.send).not.toHaveBeenCalledWith('/settings', expect.anything(), expect.anything())
 })
@@ -182,6 +217,7 @@ it('创建失败后保留音质和内嵌选项，重试仍明确禁止另存文�
       '/downloads',
       'POST',
       { trackId: old.id, quality: 'flac', embedTags: false, writeLyrics: false, writeCover: false },
+      currentDataSignal(),
     ]),
   )
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
@@ -205,13 +241,45 @@ it('保存中复用内嵌开关和提交按钮，并禁用变更与重复提交'
   expect(submit).toBeDisabled()
   fireEvent.click(submit)
   expect(mocks.send).toHaveBeenCalledOnce()
-  expect(mocks.send).toHaveBeenCalledWith('/downloads', 'POST', {
-    trackId: old.id,
-    quality: 'flac',
-    embedTags: true,
-    writeLyrics: false,
-    writeCover: false,
-  })
+  expect(mocks.send).toHaveBeenCalledWith(
+    '/downloads',
+    'POST',
+    {
+      trackId: old.id,
+      quality: 'flac',
+      embedTags: true,
+      writeLyrics: false,
+      writeCover: false,
+    },
+    currentDataSignal(),
+  )
   finish({ id: 'job' })
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+})
+
+it.each(['成功', '缺少音源'])('切库后旧下载回执（%s）保留新下载框与提示', async (outcome) => {
+  activateDataIdentity({ generation: 'a'.repeat(32), resetLegacy: true })
+  const owner = currentDataSignal()
+  let finish!: () => void
+  mocks.send.mockImplementationOnce(
+    () =>
+      new Promise((resolve, reject) => {
+        finish = () =>
+          outcome === '成功'
+            ? resolve({ id: 'old-job' })
+            : reject(Object.assign(new mocks.APIError(), { code: 'lx_source_required' }))
+      }),
+  )
+  show(old)
+  fireEvent.click(screen.getByRole('button', { name: '确认保存' }))
+  const next = { ...old, id: 'wy:234', title: '新库歌曲' }
+  act(() => {
+    activateDataIdentity({ generation: 'b'.repeat(32), resetLegacy: true })
+    useUI.setState({ downloadTrack: next, toast: null, sourceGate: null })
+  })
+  await act(async () => finish())
+  expect(useUI.getState()).toMatchObject({ downloadTrack: next, toast: null, sourceGate: null })
+  expect(mocks.invalidate).not.toHaveBeenCalled()
+  expect(mocks.send.mock.calls[0]?.[3]).toBe(owner)
+  expect(owner.aborted).toBe(true)
 })

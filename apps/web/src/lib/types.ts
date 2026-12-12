@@ -138,6 +138,7 @@ export interface DownloadJob {
 export interface SearchResult {
   page?: number
   pageSize?: number
+  hasMore: boolean
   tracks: Track[]
   playlists: Collection[]
   total: number
@@ -161,6 +162,7 @@ export interface Session {
 
 export interface DiscoveryFeed {
   tracks: Track[]
+  newTracks?: Track[]
   playlists: Collection[]
   personalized: boolean
   reason: string

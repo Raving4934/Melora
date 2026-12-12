@@ -20,6 +20,7 @@ import { downloadQualityDisplay } from '../lib/download-quality'
 import type { DownloadJob, Settings } from '../lib/types'
 import { Cover, EmptyState, IconButton, Modal, PageHeader, QueryState } from '../components/UI'
 import { notify } from '../stores/ui'
+import { currentDataSignal } from '../lib/data-identity'
 import { apiURL } from '../lib/base'
 import './Downloads.css'
 const stateNames: Record<string, string> = {
@@ -111,11 +112,13 @@ export function DownloadsPage() {
     clearInFlight.current = true
     setClearing(true)
     setClearError('')
+    const owner = currentDataSignal()
     let result = clearResult
     try {
       // 一旦 POST 已成功，失败/关闭/重开后的按钮只重试读取，不能再清除后来完成的任务。
       if (!result) {
-        const response = await send<ClearRecordsResult>('/downloads/clear-records', 'POST', {})
+        const response = await send<ClearRecordsResult>('/downloads/clear-records', 'POST', {}, owner)
+        if (owner.aborted) return
         if (
           !Number.isSafeInteger(response?.cleared) ||
           response.cleared < 0 ||
@@ -128,10 +131,12 @@ export function DownloadsPage() {
       }
       // 全局 invalidate 默认吞掉后台读取错误；此处必须区分清除结果与列表同步结果。
       await queryClient.invalidateQueries({ queryKey: ['/downloads'], exact: true }, { throwOnError: true })
+      if (owner.aborted) return
       setClearOpen(false)
       setClearResult(null)
       notify(clearSummary(result), 'success')
     } catch (error) {
+      if (owner.aborted) return
       if (result) {
         setClearResult(result)
         setClearError(
@@ -306,13 +311,15 @@ function DownloadRow({ job }: { job: DownloadJob }) {
   )
   const progress = job.bytesTotal > 0 ? Math.min(100, (job.bytesDone / job.bytesTotal) * 100) : 0
   const action = async (name: string) => {
+    const owner = currentDataSignal()
     setPending(true)
     try {
-      await send(`/downloads/${idPath(job.id)}/${name}`, 'POST')
+      await send(`/downloads/${idPath(job.id)}/${name}`, 'POST', undefined, owner)
+      if (owner.aborted) return
       await invalidate('/downloads')
-      setCancel(false)
+      if (!owner.aborted) setCancel(false)
     } catch (error) {
-      notify(errorMessage(error), 'error')
+      if (!owner.aborted) notify(errorMessage(error), 'error')
     } finally {
       setPending(false)
     }

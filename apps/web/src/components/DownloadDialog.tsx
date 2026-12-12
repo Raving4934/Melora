@@ -4,7 +4,8 @@ import { Link } from 'react-router'
 import { useUI, notify } from '../stores/ui'
 import { useAPI, send, invalidate, idPath, useCloudDeploy } from '../lib/api'
 import type { Settings, Track } from '../lib/types'
-import { errorMessage, qualityName } from '../lib/format'
+import { currentDataSignal } from '../lib/data-identity'
+import { errorMessage, isHighResolutionQuality, qualityName } from '../lib/format'
 import { SOURCE_REQUIRED_MESSAGE, guardOnlineOperation, handleSourceRequiredError } from '../lib/source-state'
 import { Cover, Modal, QueryState } from './UI'
 import './DownloadDialog.css'
@@ -24,7 +25,12 @@ function DownloadForm({ track }: { track: Track }) {
   const qualities = details.data?.qualities || []
   const capabilityFailed = !!details.backgroundError
   const preferredQuality = quality ?? settings.data?.defaultQuality ?? 'standard'
-  const selectedQuality = qualities.includes(preferredQuality) ? preferredQuality : qualities[0] || 'standard'
+  const highResolution = isHighResolutionQuality(preferredQuality)
+    ? qualities.find(isHighResolutionQuality)
+    : undefined
+  const selectedQuality = qualities.includes(preferredQuality)
+    ? preferredQuality
+    : (highResolution ?? qualities[0] ?? 'standard')
   const selectedEmbedTags = embedTags ?? settings.data?.embedTags ?? true
   const close = () => {
     if (!pending) useUI.getState().openDownload(null)
@@ -36,24 +42,32 @@ function DownloadForm({ track }: { track: Track }) {
       return
     }
     if (capabilityFailed || !details.data?.canDownload || !qualities.length) return
+    const owner = currentDataSignal()
     setPending(true)
     setError('')
     try {
-      await send('/downloads', 'POST', {
-        trackId: track.id,
-        quality: selectedQuality,
-        // 新 UI 只保存音频；明确覆盖旧的独立文件偏好，不修改旧 API 或历史文件。
-        writeLyrics: false,
-        writeCover: false,
-        embedTags: selectedEmbedTags,
-      })
+      await send(
+        '/downloads',
+        'POST',
+        {
+          trackId: track.id,
+          quality: selectedQuality,
+          // 新 UI 只保存音频；明确覆盖旧的独立文件偏好，不修改旧 API 或历史文件。
+          writeLyrics: false,
+          writeCover: false,
+          embedTags: selectedEmbedTags,
+        },
+        owner,
+      )
+      if (owner.aborted) return
       void invalidate('/downloads')
       useUI.getState().openDownload(null)
       notify('已加入飞牛下载队列', 'success')
     } catch (error) {
+      if (owner.aborted) return
       setError(handleSourceRequiredError(error, 'download') ? SOURCE_REQUIRED_MESSAGE : errorMessage(error))
     } finally {
-      setPending(false)
+      if (!owner.aborted) setPending(false)
     }
   }
   return (

@@ -1,6 +1,8 @@
-import { useId, useState, type FormEvent } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
+import { useLocation, useNavigate } from 'react-router'
 import { Check, ListMusic, LoaderCircle, Plus } from 'lucide-react'
 import { idPath, invalidate, queryClient, send, useAPI } from '../lib/api'
+import { currentDataSignal } from '../lib/data-identity'
 import { errorMessage } from '../lib/format'
 import type { Track, UserPlaylist } from '../lib/types'
 import { notify, useUI } from '../stores/ui'
@@ -8,6 +10,23 @@ import { Cover, EmptyState, Modal, QueryState } from './UI'
 
 export const userPlaylistsPath = '/library/playlists'
 export const userPlaylistPath = (id: string) => `${userPlaylistsPath}/${idPath(id)}`
+
+// 服务端写入成功后照常更新缓存。只有发起操作的页面仍在前台时才自动跳转。
+export function usePlaylistNavigation() {
+  const navigate = useNavigate()
+  const location = useLocation()
+  const current = useRef<typeof location | null>(null)
+  useLayoutEffect(() => {
+    current.current = location
+    return () => {
+      current.current = null
+    }
+  }, [location])
+  return (to: string, options?: { replace: boolean }) => {
+    if (current.current === location) navigate(to, options)
+  }
+}
+
 export function cacheUserPlaylist(playlist: UserPlaylist) {
   queryClient.setQueryData([userPlaylistPath(playlist.id)], playlist)
   const { tracks: _tracks, ...summary } = playlist
@@ -84,6 +103,7 @@ export function PlaylistEditor({
   const save = async (event: FormEvent) => {
     event.preventDefault()
     if (pending || !title.trim()) return
+    const signal = currentDataSignal()
     setPending(true)
     setError('')
     try {
@@ -91,14 +111,16 @@ export function PlaylistEditor({
         playlist ? userPlaylistPath(playlist.id) : userPlaylistsPath,
         playlist ? 'PUT' : 'POST',
         { title: title.trim(), description: description.trim() },
+        signal,
       )
+      signal.throwIfAborted()
       cacheUserPlaylist(result)
       notify(playlist ? '歌单已更新' : '新歌单已创建', 'success')
       onSaved(result)
     } catch (cause) {
-      setError(errorMessage(cause))
+      if (!signal.aborted) setError(errorMessage(cause))
     } finally {
-      setPending(false)
+      if (!signal.aborted) setPending(false)
     }
   }
   return (
@@ -146,47 +168,61 @@ function AddToPlaylist({ track }: { track: Track }) {
   const [error, setError] = useState('')
   const close = () => useUI.getState().openPlaylist(null)
   const add = async (playlist: UserPlaylist) => {
+    const signal = currentDataSignal()
     setPending(playlist.id)
     setError('')
     try {
-      const result = await send<UserPlaylist>(`${userPlaylistPath(playlist.id)}/tracks`, 'POST', {
-        trackId: track.id,
-      })
+      const result = await send<UserPlaylist>(
+        `${userPlaylistPath(playlist.id)}/tracks`,
+        'POST',
+        { trackId: track.id },
+        signal,
+      )
+      signal.throwIfAborted()
       cacheUserPlaylist(result)
       notify(`已加入「${playlist.title}」`, 'success')
       close()
     } catch (cause) {
-      setError(errorMessage(cause))
+      if (!signal.aborted) setError(errorMessage(cause))
     } finally {
-      setPending('')
+      if (!signal.aborted) setPending('')
     }
   }
   const create = async (event: FormEvent) => {
     event.preventDefault()
     if (pending || !title.trim()) return
+    const signal = currentDataSignal()
     setPending('create')
     setError('')
     let created: UserPlaylist | undefined
     try {
-      created = await send<UserPlaylist>(userPlaylistsPath, 'POST', {
-        title: title.trim(),
-        description: description.trim(),
-      })
+      created = await send<UserPlaylist>(
+        userPlaylistsPath,
+        'POST',
+        { title: title.trim(), description: description.trim() },
+        signal,
+      )
+      signal.throwIfAborted()
       cacheUserPlaylist(created)
       // 两个接口分别提交。添加失败仍保留刚创建的歌单，转回列表避免再次创建同名歌单。
       setCreating(false)
-      const result = await send<UserPlaylist>(`${userPlaylistPath(created.id)}/tracks`, 'POST', {
-        trackId: track.id,
-      })
+      const result = await send<UserPlaylist>(
+        `${userPlaylistPath(created.id)}/tracks`,
+        'POST',
+        { trackId: track.id },
+        signal,
+      )
+      signal.throwIfAborted()
       cacheUserPlaylist(result)
       notify(`已创建「${created.title}」并加入歌曲`, 'success')
       close()
     } catch (cause) {
-      setError(
-        created ? `歌单已创建，但歌曲未加入：${errorMessage(cause)} 请在列表中重试。` : errorMessage(cause),
-      )
+      if (!signal.aborted)
+        setError(
+          created ? `歌单已创建，但歌曲未加入：${errorMessage(cause)} 请在列表中重试。` : errorMessage(cause),
+        )
     } finally {
-      setPending('')
+      if (!signal.aborted) setPending('')
     }
   }
   return (

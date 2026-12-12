@@ -1,12 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import {
-  availableQualities,
-  MediaPolicyError,
-  player,
-  usePlayer,
-  usePlayingCollection,
-  validatePlayInfo,
-} from './player'
+import { availableQualities, MediaPolicyError, player, usePlayer, validatePlayInfo } from './player'
 import type { PlayInfo, Provider, Track } from '../lib/types'
 import { queryClient } from '../lib/api'
 import { useUI } from './ui'
@@ -274,6 +267,74 @@ describe('无源播放保护', () => {
     expect(useUI.getState().sourceGate).toBe('play')
   })
 
+  it('跨歌单候选解析期间退出只保存已提交会话，保留期间的队列编辑和音量', async () => {
+    const second = { ...track, id: 'demo:old-second' }
+    const bonus = { ...track, id: 'demo:added' }
+    const next = { ...track, id: 'demo:new' }
+    const nextSecond = { ...track, id: 'demo:new-second' }
+    await player.playCollection('kw:book_album_old', [track, second])
+    await vi.waitFor(() => expect(usePlayer.getState().historyRecorded).toBe(true))
+    player.seek(37)
+    player.pause()
+    let finish!: (value: Response) => void
+    resolve = () =>
+      new Promise<Response>((done) => {
+        finish = done
+      })
+    const pending = player.playCollection('kw:book_album_new', [next, nextSecond])
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+    expect(usePlayer.getState().track?.id).toBe(next.id)
+    usePlayer.setState((state) => ({ queue: [...state.queue, bonus] }))
+    player.volume(0.34)
+    window.dispatchEvent(new Event('pagehide'))
+    expect(readPlayerSession()).toMatchObject({
+      track: { id: track.id },
+      queue: [track, second, bonus],
+      trackIds: [track.id, second.id],
+      collectionId: 'kw:book_album_old',
+      position: 37,
+      historyRecorded: true,
+      volume: 0.34,
+    })
+    finish(json({ ...info, trackId: next.id }))
+    await pending
+    expect(readPlayerSession()).toMatchObject({
+      track: { id: next.id },
+      collectionId: 'kw:book_album_new',
+      position: 0,
+    })
+  })
+
+  it.each([true, false])('切换歌单尚未解析时再选音质，成功或失败都按同一选择提交 %s', async (success) => {
+    await player.playCollection('old-list', [track])
+    const next = { ...track, id: 'demo:next' }
+    const end = { ...track, id: 'demo:last' }
+    let release!: (value: Response) => void
+    resolve = () =>
+      new Promise<Response>((done) => {
+        release = done
+      })
+    const pending = player.playCollection('new-list', [next, end])
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+    resolve = () =>
+      success
+        ? { ...info, quality: 'flac', trackId: next.id }
+        : json({ error: { code: 'media_unavailable', message: '不可用' } }, 502)
+    await player.setQuality('flac')
+    expect(readPlayerSession()).toMatchObject({
+      track: { id: next.id },
+      collectionId: 'new-list',
+      trackIds: [next.id, end.id],
+    })
+    if (!success) {
+      expect(usePlayer.getState().playing).toBe(false)
+      expect(currentAudio!.src).toBe('')
+    }
+    release(json({ ...info, trackId: next.id }))
+    await pending
+    expect(readPlayerSession().collectionId).toBe('new-list')
+  })
+
   it.each([2, 3])('%i 次重叠切歌后无源回滚到已提交歌曲和集合，保留队列编辑与真实媒体', async (count) => {
     const remaining = { ...track, id: 'demo:remaining' }
     const added = { ...track, id: 'demo:added' }
@@ -317,7 +378,7 @@ describe('无源播放保护', () => {
       volume: 0.34,
       historyRecorded: true,
     })
-    expect(usePlayingCollection.getState()).toMatchObject({
+    expect(usePlayer.getState()).toMatchObject({
       collectionId: 'original-list',
       trackIds: [track.id, remaining.id],
     })
@@ -332,7 +393,7 @@ describe('无源播放保护', () => {
     await Promise.all(pending)
     expect(usePlayer.getState().track).toBe(track)
     expect(usePlayer.getState().queue).toBe(editedQueue)
-    expect(usePlayingCollection.getState().collectionId).toBe('original-list')
+    expect(usePlayer.getState().collectionId).toBe('original-list')
     expect(currentAudio!.src).toBe(previousURL)
   })
 
@@ -458,7 +519,7 @@ describe('无源播放保护', () => {
         availableQualities: original.availableQualities,
       })
       expect(usePlayer.getState().queue).toBe(editedQueue)
-      expect(usePlayingCollection.getState().collectionId).toBe('original-list')
+      expect(usePlayer.getState().collectionId).toBe('original-list')
       expect(currentAudio).toMatchObject({
         src: previousURL,
         paused: false,
@@ -783,6 +844,43 @@ describe('默认音质、倍速与音质重解析', () => {
     expect(playedRequests()[0].url.searchParams.get('quality')).toBe('flac')
     expect(usePlayer.getState().resolvedQuality).toBe('flac')
   })
+  it.each(['retry', 'resume'] as const)('新曲目的 %s 使用自己的请求音质与断点', async (action) => {
+    settings.defaultQuality = 'flac'
+    await player.play(track)
+    const next = { ...track, id: 'demo:next', qualities: ['standard', '128k'] }
+    settings.defaultQuality = '128k'
+    let complete!: (value: Response) => void
+    resolve = () =>
+      new Promise((done) => {
+        complete = done
+      })
+    const selecting = player.play(next)
+    await vi.waitFor(() => expect(playedRequests()).toHaveLength(2))
+    expect(playedRequests()[1]!.url.searchParams.get('quality')).toBe('128k')
+    player.seek(17)
+    if (action === 'resume') player.pause()
+    complete(json({ error: { code: 'unavailable', message: '暂时不可用' } }, 502))
+    await selecting
+
+    expect(usePlayer.getState()).toMatchObject({
+      track: next,
+      playing: false,
+      requestedQuality: '128k',
+      resolvedQuality: null,
+    })
+    expect(usePlayer.getState().quality).toBe('128k')
+    if (action === 'resume') expect(readPlayerSession()).toMatchObject({ track: next, quality: '128k' })
+    resolve = (url) =>
+      url.searchParams.get('quality') === '128k'
+        ? { ...info, trackId: next.id, quality: '128k' }
+        : json({ error: { code: 'unsupported_quality', message: '音质不支持' } }, 422)
+    await player[action]()
+    await vi.waitFor(() => expect(playedRequests()).toHaveLength(3))
+    expect(playedRequests()[2]!.url.searchParams.get('quality')).toBe('128k')
+    await vi.waitFor(() =>
+      expect(usePlayer.getState()).toMatchObject({ playing: true, quality: '128k', position: 17 }),
+    )
+  })
   it('倍速立即写入同一个Audio，重新加载媒体仍保留倍速', async () => {
     await player.play(track)
     const element = currentAudio!
@@ -818,6 +916,144 @@ describe('默认音质、倍速与音质重解析', () => {
     expect(currentAudio!.currentTime).toBe(24)
     expect(usePlayer.getState().playing).toBe(true)
   })
+  it('暂停时切换音质，系统继续播放沿用在途解析和指定进度', async () => {
+    await player.play(track)
+    player.pause()
+    player.seek(23)
+    let finish!: (value: PlayInfo) => void
+    resolve = () =>
+      new Promise((done) => {
+        finish = done
+      })
+    const switching = player.setQuality('flac')
+    await vi.waitFor(() => expect(playedRequests()).toHaveLength(2))
+    const request = playedRequests()[1]!
+    const finishSwitch = finish
+
+    player.resume()
+    await new Promise((done) => setTimeout(done, 0))
+    expect(request.init?.signal?.aborted).toBe(false)
+    expect(playedRequests()).toHaveLength(2)
+    finishSwitch({ ...info, url: 'https://media.example.org/flac.ogg', quality: 'flac' })
+    await switching
+
+    expect(currentAudio).toMatchObject({ src: 'https://media.example.org/flac.ogg', currentTime: 23 })
+    expect(usePlayer.getState()).toMatchObject({ quality: 'flac', playing: true, position: 23 })
+  })
+  it.each([undefined, 70])('取消正在解析的音质后从旧媒体的进度恢复播放（拖动=%s）', async (seek) => {
+    await player.play(track)
+    player.seek(24)
+    const element = currentAudio!
+    const loads = element.load.mock.calls.length
+    let release!: (response: Response) => void
+    resolve = () =>
+      new Promise<Response>((done) => {
+        release = done
+      })
+    const switching = player.setQuality('flac')
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+
+    element.currentTime = 32
+    element.dispatchEvent(new Event('timeupdate'))
+    if (seek !== undefined) player.seek(seek)
+    player.toggle()
+    release(json({ ...info, url: 'https://media.example.org/one.flac', quality: 'flac' }))
+    await switching
+
+    const position = seek ?? 32
+    expect(usePlayer.getState()).toMatchObject({
+      position,
+      playing: false,
+      loading: false,
+      quality: 'standard',
+      requestedQuality: 'standard',
+    })
+    expect(element).toMatchObject({ src: info.url, currentTime: position, paused: true })
+    player.toggle()
+    await vi.waitFor(() => expect(usePlayer.getState().playing).toBe(true))
+    expect(playedRequests()).toHaveLength(2)
+    expect(element.load).toHaveBeenCalledTimes(loads)
+  })
+  it.each([false, true])('音质失败回滚后，仅旧媒体仍在缓冲时允许自动换源（缓冲=%s）', async (waiting) => {
+    vi.useFakeTimers()
+    await player.play(track)
+    let release!: (response: Response) => void
+    resolve = () =>
+      new Promise<Response>((done) => {
+        release = done
+      })
+    const switching = player.setQuality('flac')
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+    const element = currentAudio!
+    if (waiting) element.dispatchEvent(new Event('waiting'))
+    release(json({ error: { code: 'lx_resolve_failed', message: '解析失败' } }, 502))
+    await switching
+    const attempts = playedRequests().length
+    resolve = () => ({ ...info, url: 'https://media.example.org/new.ogg', sourceId: 'source-b' })
+    if (!waiting) {
+      element.currentTime = 12
+      element.dispatchEvent(new Event('timeupdate'))
+    }
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(playedRequests()).toHaveLength(attempts + (waiting ? 1 : 0))
+    expect(element.src).toBe(waiting ? 'https://media.example.org/new.ogg' : info.url)
+  })
+  it.each(['success', 'failure'] as const)(
+    '音质解析 %s 使用旧媒体在等待期间继续推进的进度',
+    async (result) => {
+      await player.play(track)
+      player.seek(24)
+      const element = currentAudio!
+      const loaded = element.load.mock.calls.length
+      const played = element.play.mock.calls.length
+      const paused = element.pause.mock.calls.length
+      let release!: (response: Response) => void
+      resolve = () =>
+        new Promise<Response>((done) => {
+          release = done
+        })
+      const switching = player.setQuality('flac')
+      await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+
+      element.currentTime = 32
+      element.dispatchEvent(new Event('timeupdate'))
+      release(
+        result === 'success'
+          ? json({ ...info, url: 'https://media.example.org/one.flac', quality: 'flac' })
+          : json({ error: { code: 'lx_resolve_failed', message: '解析失败' } }, 502),
+      )
+      await switching
+      expect(element.currentTime).toBe(32)
+      expect(usePlayer.getState()).toMatchObject({ position: 32, playing: true })
+      if (result === 'failure') {
+        expect(element.src).toBe(info.url)
+        expect(element.pause).toHaveBeenCalledTimes(paused)
+        expect(element.load).toHaveBeenCalledTimes(loaded)
+        expect(element.play).toHaveBeenCalledTimes(played)
+      }
+    },
+  )
+
+  it('切换音质期间主动拖动进度后，后续同曲音质选择沿用该位置', async () => {
+    await player.play(track)
+    player.seek(24)
+    const releases = new Map<string, (response: Response) => void>()
+    resolve = (url) =>
+      new Promise<Response>((done) => {
+        releases.set(url.searchParams.get('quality')!, done)
+      })
+    const first = player.setQuality('flac')
+    await vi.waitFor(() => expect(releases.has('flac')).toBe(true))
+    player.seek(70)
+    const second = player.setQuality('320k')
+    await vi.waitFor(() => expect(releases.has('320k')).toBe(true))
+    currentAudio!.currentTime = 31
+    releases.get('320k')!(json({ ...info, quality: '320k' }))
+    releases.get('flac')!(json({ ...info, quality: 'flac' }))
+    await Promise.all([first, second])
+    expect(currentAudio!.currentTime).toBe(70)
+    expect(usePlayer.getState()).toMatchObject({ position: 70, resolvedQuality: '320k', playing: true })
+  })
   it('音质请求失败恢复原媒体与暂停状态，不标为切换成功', async () => {
     await player.play(track)
     player.seek(19)
@@ -829,6 +1065,28 @@ describe('默认音质、倍速与音质重解析', () => {
     expect(currentAudio!.paused).toBe(true)
     expect(usePlayer.getState().quality).toBe('standard')
     expect(usePlayer.getState().error).toContain('保留原音质')
+  })
+
+  it('新音质播放器初始化失败后，旧媒体从用户指定的位置继续播放', async () => {
+    await player.play(track)
+    const element = currentAudio!
+    player.seek(24)
+    const originalURL = element.src
+    let release!: (response: Response) => void
+    resolve = () =>
+      new Promise<Response>((done) => {
+        release = done
+      })
+    element.load.mockImplementationOnce(() => {
+      throw new Error('媒体无法打开')
+    })
+    const pending = player.setQuality('flac')
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+    player.seek(70)
+    release(json({ ...info, url: 'https://media.example.org/one.flac', quality: 'flac' }))
+    await pending
+    expect(usePlayer.getState()).toMatchObject({ position: 70, playing: true, resolvedQuality: '128k' })
+    expect(element).toMatchObject({ src: originalURL, currentTime: 70, paused: false })
   })
   it.each(['pause', 'end'] as const)(
     '音质解析期间旧媒体 %s 后，解析失败恢复原音质但不重新播放',
@@ -873,6 +1131,150 @@ describe('默认音质、倍速与音质重解析', () => {
 })
 
 describe('异步竞态与有界换源', () => {
+  const directoryMessages = { empty: '目录为空', error: '目录加载失败' }
+
+  it('系统继续播放不会撤销已经开始解析的目录点播', async () => {
+    await player.play(track)
+    const episode = { ...track, id: 'demo:pending-episode' }
+    let finish!: (value: PlayInfo) => void
+    resolve = () =>
+      new Promise((done) => {
+        finish = done
+      })
+    const pending = player.playDirectory('book', '听书', async () => [episode], directoryMessages)
+    await vi.waitFor(() => expect(playedRequests()).toHaveLength(2))
+    const request = playedRequests()[1]!
+
+    player.resume()
+    expect(request.init?.signal?.aborted).toBe(false)
+    finish({ ...info, trackId: episode.id, url: 'https://media.example.org/episode.ogg' })
+    await pending
+
+    expect(playedRequests()).toHaveLength(2)
+    expect(usePlayer.getState()).toMatchObject({ track: episode, collectionId: 'book', playing: true })
+  })
+
+  it.each(['play', 'pause', 'stop'] as const)('%s 作废仍在等待的目录点播', async (action) => {
+    await player.play(track)
+    useUI.setState({ toast: null })
+    const episode = { ...track, id: 'demo:late-episode' }
+    const manualTrack = { ...track, id: 'demo:manual-track' }
+    let finish!: (value: Track[]) => void
+    const pending = player.playDirectory(
+      'book-old',
+      '迟到的书',
+      () =>
+        new Promise((done) => {
+          finish = done
+        }),
+      directoryMessages,
+    )
+    expect(usePlayer.getState().pendingCollectionId).toBe('book-old')
+
+    if (action === 'play') await player.play(manualTrack)
+    else player[action]()
+    finish([episode])
+    await pending
+
+    const state = usePlayer.getState()
+    expect(state.pendingCollectionId).toBeNull()
+    expect(state.track?.id ?? null).toBe(
+      action === 'stop' ? null : action === 'play' ? manualTrack.id : track.id,
+    )
+    expect(state.playing).toBe(action === 'play')
+    expect(playedRequests().some(({ url }) => decodeURIComponent(url.pathname).includes(episode.id))).toBe(
+      false,
+    )
+    expect(useUI.getState().toast).toBeNull()
+  })
+
+  it('榜单点播接管正在解析的听书，期间保留已播放曲目和进度', async () => {
+    await player.play(track)
+    player.seek(21)
+    useUI.setState({ toast: null })
+    const episode = { ...track, id: 'demo:episode' }
+    const chartTrack = { ...track, id: 'demo:chart-track' }
+    let finishEpisode!: (result: PlayInfo) => void
+    const pendingEpisode = new Promise<PlayInfo>((done) => {
+      finishEpisode = done
+    })
+    resolve = (url) => {
+      const id = decodeURIComponent(url.pathname.split('/').at(-2)!)
+      return id === episode.id ? pendingEpisode : { ...info, trackId: id }
+    }
+    const book = player.playDirectory('book', '听书', async () => [episode], directoryMessages)
+    await vi.waitFor(() => expect(playedRequests()).toHaveLength(2))
+    expect(usePlayer.getState().track?.id).toBe(episode.id)
+    let finishChart!: (value: Track[]) => void
+    const chart = player.playDirectory(
+      'chart',
+      '榜单',
+      () =>
+        new Promise((done) => {
+          finishChart = done
+        }),
+      directoryMessages,
+    )
+    expect(playedRequests()[1]?.init?.signal?.aborted).toBe(true)
+    expect(usePlayer.getState()).toMatchObject({ track, position: 21, playing: true })
+
+    finishEpisode({ ...info, trackId: episode.id })
+    await book
+    expect(usePlayer.getState()).toMatchObject({ track, position: 21, pendingCollectionId: 'chart' })
+    expect(useUI.getState().toast).toBeNull()
+    finishChart([chartTrack])
+    await chart
+    expect(usePlayer.getState()).toMatchObject({
+      track: chartTrack,
+      collectionId: 'chart',
+      pendingCollectionId: null,
+    })
+    expect(useUI.getState().toast?.message).toBe('开始播放：榜单')
+  })
+
+  it('过期的目录读取失败不覆盖最新点播提示', async () => {
+    let rejectEarlier!: (error: Error) => void
+    const earlier = player.playDirectory(
+      'earlier',
+      '旧榜单',
+      () =>
+        new Promise((_, reject) => {
+          rejectEarlier = reject
+        }),
+      directoryMessages,
+    )
+    await player.playDirectory('latest', '新专辑', async () => [track], directoryMessages)
+    rejectEarlier(new Error('旧请求失败'))
+    await earlier
+    expect(useUI.getState().toast?.message).toBe('开始播放：新专辑')
+  })
+
+  it('当前队列自动接播时继续等待用户点选的目录', async () => {
+    const next = { ...track, id: 'demo:queue-next' }
+    const episode = { ...track, id: 'demo:book-chapter' }
+    await player.play(track, [track, next])
+    let finish!: (value: Track[]) => void
+    const book = player.playDirectory(
+      'book',
+      '听书',
+      () =>
+        new Promise((done) => {
+          finish = done
+        }),
+      directoryMessages,
+    )
+    currentAudio!.end()
+    await vi.waitFor(() => expect(usePlayer.getState()).toMatchObject({ track: next, playing: true }))
+    expect(usePlayer.getState().pendingCollectionId).toBe('book')
+    finish([episode])
+    await book
+    expect(usePlayer.getState()).toMatchObject({
+      track: episode,
+      collectionId: 'book',
+      pendingCollectionId: null,
+    })
+  })
+
   it('后返回的旧歌曲请求不能覆盖最新歌曲', async () => {
     let finish!: (value: PlayInfo) => void
     const delayed = new Promise<PlayInfo>((done) => {
@@ -920,6 +1322,20 @@ describe('异步竞态与有界换源', () => {
     expect(currentAudio!.currentTime).toBe(32)
     expect(usePlayer.getState().track?.id).toBe(track.id)
     expect(usePlayer.getState().queue).toEqual([track])
+  })
+  it('媒体下载停滞但仍在播放时保持当前音源', async () => {
+    vi.useFakeTimers()
+    await player.play(track)
+    const element = currentAudio!
+    resolve = () => ({ ...info, url: 'https://media.example.org/new.ogg', sourceId: 'source-b' })
+    element.dispatchEvent(new Event('stalled'))
+    element.currentTime = 12
+    element.dispatchEvent(new Event('timeupdate'))
+    await vi.advanceTimersByTimeAsync(15_000)
+
+    expect(playedRequests()).toHaveLength(1)
+    expect(element.src).toBe(info.url)
+    expect(usePlayer.getState()).toMatchObject({ playing: true, position: 12 })
   })
   it('暂停时自动换源保留进度、倍速与队列，metadata前不归零', async () => {
     resolve = (url) => ({
@@ -1205,10 +1621,12 @@ describe('v7 解析诊断与Promise拒绝边界', () => {
 
 it('切换音质失败后恢复旧Audio再次抛出undefined也不会漏出拒绝', async () => {
   await player.play(track)
-  resolve = () => json({ error: { code: 'lx_resolve_failed', message: '解析失败' } }, 502)
   currentAudio!.load.mockClear()
   const playCalls = currentAudio!.play.mock.calls.length
-  // 新解析之前已不再 load 空地址；第一次 load 就是解析失败后的旧媒体恢复。
+  // 新地址已经通过解析，对新资源与恢复的旧资源都注入媒体初始化失败。
+  currentAudio!.load.mockImplementationOnce(() => {
+    throw undefined
+  })
   currentAudio!.load.mockImplementationOnce(() => {
     throw undefined
   })
@@ -1222,14 +1640,47 @@ it('切换音质失败后恢复旧Audio再次抛出undefined也不会漏出拒�
   })
   expect(usePlayer.getState().error).toContain('播放器无法恢复媒体')
   expect(currentAudio).toMatchObject({ src: '', paused: true })
-  // 一次恢复失败，一次无地址清理；不能重新调用 play 让旧媒体继续发声。
-  expect(currentAudio!.load).toHaveBeenCalledTimes(2)
+  // 两次初始化失败后清理媒体，不能继续调用 play。
+  expect(currentAudio!.load).toHaveBeenCalledTimes(3)
   expect(currentAudio!.play).toHaveBeenCalledTimes(playCalls)
   const requestCount = playedRequests().length
   currentAudio!.dispatchEvent(new Event('playing'))
   currentAudio!.fail()
   expect(usePlayer.getState().playing).toBe(false)
   expect(playedRequests()).toHaveLength(requestCount)
+})
+
+it('页面离开时若历史写入仍在途，补发使用那次写入实际返回的代际', async () => {
+  const now = vi.spyOn(Date, 'now').mockReturnValue(10_000)
+  const fetchFixture = vi.mocked(fetch).getMockImplementation()!
+  let acknowledgeHistory!: (response: Response) => void
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
+    const response = await fetchFixture(input, init)
+    if (String(input).endsWith('/library/history') && init?.method === 'POST')
+      return new Promise<Response>((resolve) => {
+        acknowledgeHistory = resolve
+      })
+    return response
+  })
+  try {
+    await player.play(track)
+    await vi.waitFor(() => expect(typeof acknowledgeHistory).toBe('function'))
+    now.mockReturnValue(12_000)
+    window.dispatchEvent(new Event('pagehide'))
+    expect(pendingPlayOutcomesForTest()).toHaveLength(1)
+    expect(pendingPlayOutcomesForTest()[0]?.historyGeneration).toBeUndefined()
+    acknowledgeHistory(json({ ok: true, historyGeneration: 9 }))
+    await vi.waitFor(() => {
+      const outcome = requests.find(({ url }) => url.pathname.endsWith('/outcome'))
+      expect(outcome).toBeDefined()
+      expect(JSON.parse(String(outcome?.init?.body))).toMatchObject({
+        historyGeneration: 9,
+        playedMs: 2_000,
+      })
+    })
+  } finally {
+    now.mockRestore()
+  }
 })
 
 it('pagehide 同步持久化播放结局并在下次可用时补发', async () => {
@@ -1544,6 +1995,29 @@ it('旧解析请求迟到不能在新数据库建立后重新播放旧曲目', a
   }
 })
 
+it('旧库播放记录迟到失败时不打扰新库', async () => {
+  const fetchFixture = vi.mocked(fetch).getMockImplementation()!
+  let complete!: (value: Response) => void
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
+    const response = await fetchFixture(input, init)
+    if (String(input).endsWith('/library/history') && init?.method === 'POST')
+      return new Promise<Response>((done) => {
+        complete = done
+      })
+    return response
+  })
+  await player.play(track)
+  await vi.waitFor(() => expect(complete).toBeTypeOf('function'))
+  const historyWrite = requests.find(({ url }) => url.pathname.endsWith('/history'))
+  activateDataIdentity({ generation: 'b'.repeat(32), resetLegacy: true })
+  player.restoreDataSession()
+  useUI.setState({ toast: null })
+  complete(json({ error: { message: '旧库写入失败' } }, 503))
+  await new Promise((done) => setTimeout(done, 0))
+  expect(historyWrite?.init?.signal?.aborted).toBe(true)
+  expect(useUI.getState().toast).toBeNull()
+})
+
 it('播放结局等待对应历史写入成功后再上报', async () => {
   let releaseHistory!: () => void
   let historySaved = false
@@ -1625,12 +2099,17 @@ it('历史请求迟到时不会把旧代际 outcome 写入新数据库', async (
   expect(pendingPlayOutcomesForTest()).toHaveLength(0)
 })
 
-it('恢复的暂停会话重新播放后仍会上报结局', async () => {
+it('恢复暂停会话时沿用本次播放确认的历史代际', async () => {
+  const fetchFixture = vi.mocked(fetch).getMockImplementation()!
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
+    const response = await fetchFixture(input, init)
+    if (String(input).endsWith('/library/history') && init?.method === 'POST')
+      return json({ ok: true, historyGeneration: 7 })
+    return response
+  })
   await player.play(track)
   await vi.waitFor(() =>
-    expect(
-      requests.some(({ url, init }) => url.pathname.endsWith('/history') && init?.method === 'POST'),
-    ).toBe(true),
+    expect(readPlayerSession()).toMatchObject({ historyRecorded: true, historyGeneration: 7 }),
   )
   player.pause()
   const originalAudio = currentAudio
@@ -1647,6 +2126,8 @@ it('恢复的暂停会话重新播放后仍会上报结局', async () => {
     await vi.waitFor(() =>
       expect(requests.filter(({ url }) => url.pathname.endsWith('/outcome'))).toHaveLength(1),
     )
+    const outcome = requests.find(({ url }) => url.pathname.endsWith('/outcome'))!
+    expect(JSON.parse(String(outcome.init?.body)).historyGeneration).toBe(7)
     expect(
       requests.filter(({ url, init }) => url.pathname.endsWith('/history') && init?.method === 'POST'),
     ).toHaveLength(0)
@@ -1668,5 +2149,40 @@ it('普通单曲播放会清除旧集合上下文，即使曲目 ID 相同', asy
   )
   const historyRequest = requests.find(({ url }) => url.pathname.endsWith('/history'))!
   expect(JSON.parse(String(historyRequest.init?.body))).toEqual({ trackId: track.id, kind: 'track' })
-  expect(usePlayingCollection.getState()).toMatchObject({ collectionId: null, trackIds: [] })
+  expect(usePlayer.getState()).toMatchObject({ collectionId: null, trackIds: [] })
+})
+
+it.each([
+  ['kw:book_album_9', 'audiobook'],
+  ['wy:playlist_1', 'playlist'],
+])('队列恢复后仅集合成员继承 %s 的历史分类', async (collectionId, kind) => {
+  const next = { ...track, id: 'demo:second' }
+  const inserted = { ...track, id: 'demo:extra' }
+  const history = () =>
+    requests
+      .filter(({ url }) => url.pathname.endsWith('/history'))
+      .map(({ init }) => JSON.parse(String(init?.body)))
+  await player.playCollection(collectionId, [track, next])
+  await vi.waitFor(() => expect(history()[0]).toMatchObject({ kind, contextId: collectionId }))
+  usePlayer.setState({ queue: [track, next, inserted] })
+  player.pause()
+  player.restoreDataSession()
+  player.next()
+  await vi.waitFor(() =>
+    expect(history().at(-1)).toEqual({ trackId: next.id, kind, contextId: collectionId }),
+  )
+  player.next()
+  await vi.waitFor(() => expect(history().at(-1)).toEqual({ trackId: inserted.id, kind: 'track' }))
+})
+
+it('300 首歌单在第 250 首刷新后，点击下一首继续第 251 首', async () => {
+  const tracks = Array.from({ length: 300 }, (_, i) => ({ ...track, id: `demo:t${i + 1}` }))
+  await player.playCollection('local-playlist', tracks, tracks[249])
+  await vi.waitFor(() => expect(usePlayer.getState().playing).toBe(true))
+  player.pause()
+  expect(readPlayerSession().queue).toHaveLength(200)
+  player.restoreDataSession()
+  expect(usePlayer.getState().track?.id).toBe('demo:t250')
+  player.next()
+  await vi.waitFor(() => expect(usePlayer.getState().track?.id).toBe('demo:t251'))
 })

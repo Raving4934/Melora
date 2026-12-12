@@ -1,10 +1,10 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router'
 import { queryClient } from '../lib/api'
 import type { BookAlbum, BookHome, BookRankResult } from '../lib/types'
-import { player, usePlayingCollection } from '../stores/player'
+import { player, usePlayer } from '../stores/player'
 import { AudioBooksPage, AudiobookAlbumPage, BookRankPage } from './Audiobooks'
 
 const home: BookHome = {
@@ -185,9 +185,56 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   queryClient.clear()
-  usePlayingCollection.setState({ collectionId: null, trackIds: [] })
+  usePlayer.setState({ collectionId: null, trackIds: [] })
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+})
+
+describe('听书卡片点播', () => {
+  it.each([
+    { page: '首页书架', items: home.channels[0]!.sections[0]!.items, render: renderHome },
+    { page: '有声子榜', items: rankResult.items, render: renderRank },
+  ])('$page 中同一本书只提交一次，迟到的书只补缓存', async (view) => {
+    const older = view.items[0]!
+    const latest = view.items[1]!
+    const earlierPath = `/audiobooks/albums/${encodeURIComponent(older.id)}?page=1`
+    const book = (id: string) => ({
+      ...album,
+      id,
+      tracks: [{ ...album.tracks![0]!, id: `${id}-chapter` }],
+    })
+    const toResponse = (id: string) =>
+      new Response(JSON.stringify(book(id)), { headers: { 'Content-Type': 'application/json' } })
+    let finishEarlier!: (response: Response) => void
+    const waitingEarlier = new Promise<Response>((done) => {
+      finishEarlier = done
+    })
+    const fetcher = vi.fn((input: RequestInfo | URL) => {
+      const path = decodeURIComponent(String(input))
+      if (path.includes(older.id)) return waitingEarlier
+      if (path.includes(latest.id)) return Promise.resolve(toResponse(latest.id))
+      return Promise.reject(new Error('意外请求'))
+    })
+    vi.stubGlobal('fetch', fetcher)
+    const playCollection = vi.spyOn(player, 'playCollection').mockResolvedValue()
+    queryClient.setQueryData(['/audiobooks/home'], home)
+    queryClient.setQueryData([rankPath('')], rankResult)
+
+    view.render()
+    const firstButton = screen.getByRole('button', { name: `播放 ${older.title}` })
+    fireEvent.click(firstButton)
+    expect(firstButton).toBeDisabled()
+    fireEvent.click(firstButton)
+    fireEvent.click(screen.getByRole('button', { name: `播放 ${latest.title}` }))
+    await waitFor(() => expect(playCollection.mock.calls.map(([id]) => id)).toEqual([latest.id]))
+
+    await act(async () => finishEarlier(toResponse(older.id)))
+    await waitFor(() => expect(queryClient.getQueryData([earlierPath])).toEqual(book(older.id)))
+    expect(playCollection).toHaveBeenCalledTimes(1)
+    expect(
+      fetcher.mock.calls.filter(([url]) => decodeURIComponent(String(url)).includes(older.id)),
+    ).toHaveLength(1)
+  })
 })
 
 describe('听书首页', () => {
@@ -337,7 +384,7 @@ describe('听书专辑页', () => {
     expect(screen.getByRole('button', { name: '收藏专辑' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /播放本页/ }))
     expect(player.play).toHaveBeenCalledWith(album.tracks?.[0], album.tracks, {
-      preserveCollection: true,
+      collectionId: album.id,
     })
 
     queryClient.setQueryData([`${albumPath}?page=2`], {

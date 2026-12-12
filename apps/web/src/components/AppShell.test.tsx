@@ -1,6 +1,6 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClientProvider } from '@tanstack/react-query'
-import { useState } from 'react'
+import { Suspense, useState } from 'react'
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { AppShell } from './AppShell'
@@ -116,6 +116,59 @@ it('搜索提交保留来源与类型、去掉旧分页，关闭弹窗只导航�
   expect(screen.queryByRole('dialog', { name: '搜索' })).not.toBeInTheDocument()
   const destination = new URL(screen.getByTestId('location').textContent!, 'https://fixture.invalid')
   expect(Object.fromEntries(destination.searchParams)).toEqual({ q: '夜航', source: 'kw', type: 'album' })
+})
+
+it('上一条搜索导航延后提交时保留新草稿，浏览器后退仍同步关键词', async () => {
+  let ready = false
+  let release!: () => void
+  const pending = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  function DelayedShell() {
+    const location = useLocation()
+    if (new URLSearchParams(location.search).get('q') === '海岸' && !ready) throw pending
+    return <AppShell />
+  }
+  function Result() {
+    const nav = useNavigate()
+    return (
+      <>
+        <Location />
+        <button onClick={() => nav(-1)}>返回上次搜索</button>
+      </>
+    )
+  }
+  render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={['/search?q=Joplin&type=playlist']}>
+        <Suspense fallback={<p>切换搜索</p>}>
+          <Routes>
+            <Route element={<DelayedShell />}>
+              <Route path="/search" element={<Result />} />
+            </Route>
+          </Routes>
+        </Suspense>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+  const form = screen.getByRole('search', { name: '全局搜索' })
+  const input = within(form).getByRole('textbox', { name: '搜索关键词' })
+  fireEvent.change(input, { target: { value: '海岸' } })
+  fireEvent.submit(form)
+  expect(screen.getByTestId('location')).toHaveTextContent('/search?q=Joplin&type=playlist')
+  fireEvent.change(input, { target: { value: 'NO_MATCH_24680' } })
+
+  await act(async () => {
+    ready = true
+    release()
+  })
+  expect(screen.getByTestId('location')).toHaveTextContent('/search?q=%E6%B5%B7%E5%B2%B8&type=playlist')
+  expect(input).toHaveValue('NO_MATCH_24680')
+  fireEvent.submit(form)
+  expect(screen.getByTestId('location')).toHaveTextContent('/search?q=NO_MATCH_24680&type=playlist')
+  fireEvent.change(input, { target: { value: '未提交' } })
+  fireEvent.click(screen.getByRole('button', { name: '返回上次搜索' }))
+  expect(input).toHaveValue('海岸')
 })
 
 it('导航意图提前加载对应页面代码', () => {
