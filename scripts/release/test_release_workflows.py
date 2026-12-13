@@ -1001,6 +1001,10 @@ class DeviceWorkflowTest(unittest.TestCase):
         self.assertIn("projectProperties['melora.upgradeBaseline'] == 'true'", mirror)
         baseline, runner = mirror.split("} else {")
         self.assertIn("includeGroup('io.coil-kt.coil3')", baseline)
+        compose = re.search(r"includeGroupByRegex\('([^']+)'\)", baseline).group(1)
+        for group in ("animation", "foundation", "runtime", "ui"):
+            self.assertIsNotNone(re.fullmatch(compose, f"org.jetbrains.compose.{group}"))
+        self.assertIsNone(re.fullmatch(compose, "androidx.compose.ui"))
         self.assertNotIn("io.coil-kt.coil3", runner)
         self.assertIn("onlyForConfigurations('unified-test-platform-gradle-work-action')", runner)
         self.assertIn("includeGroup('org.junit.platform')", runner)

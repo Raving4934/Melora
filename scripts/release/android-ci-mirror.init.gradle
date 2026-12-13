@@ -9,8 +9,7 @@ gradle.settingsEvaluated { settings ->
             if (upgrade) {
                 // 历史版本的 Coil 依赖树不在当前版本的缓存中。
                 includeGroup('io.coil-kt.coil3')
-                includeGroup('org.jetbrains.compose.animation')
-                includeGroup('org.jetbrains.compose.foundation')
+                includeGroupByRegex('org[.]jetbrains[.]compose[.].+')
                 includeModule('com.google.accompanist', 'accompanist-drawablepainter')
             } else {
                 onlyForConfigurations('unified-test-platform-gradle-work-action')
