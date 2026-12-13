@@ -706,20 +706,19 @@ class LyricsRendererInstrumentedTest {
     @Test
     fun singleLineFadeOnlyMasksClippedEdges() {
         // 实心字块让边缘亮度只反映遮罩，不依赖某个汉字的笔画位置。
-        val line = LyricLine(0L, "█".repeat(20))
-        val playing = mutableStateOf(false)
+        val line = LyricLine(0L, "█".repeat(20), endMs = 4000L)
         val position = mutableLongStateOf(0L)
         composeRule.setContent {
             Box(Modifier.size(112.dp, 32.dp).background(Color.Black).testTag(HIGHLIGHT_TAG)) {
                 TimedLyricText(line, position, true, Color.White, TextStyle(fontSize = 16.sp),
-                    Modifier.fillMaxWidth(), maxLines = 1, marquee = playing.value)
+                    Modifier.fillMaxWidth(), maxLines = 1, scrollEndMs = line.endMs)
             }
         }
         composeRule.mainClock.autoAdvance = false
         try {
-            playing.value = true
             fun checkEdges(ms: Long, leftClear: Boolean, rightClear: Boolean) {
-                composeRule.mainClock.advanceTimeBy(ms)
+                position.longValue = ms
+                composeRule.mainClock.advanceTimeBy(100)
                 val image = composeRule.onNodeWithTag(HIGHLIGHT_TAG).captureToImage().asAndroidBitmap()
                 fun brightness(xs: IntRange) = xs.maxOf { x ->
                     (0 until image.height).maxOf { y -> android.graphics.Color.red(image.getPixel(x, y)) }
@@ -731,9 +730,33 @@ class LyricsRendererInstrumentedTest {
             }
             checkEdges(150, leftClear = true, rightClear = false)
             checkEdges(2_000, leftClear = false, rightClear = false)
-            checkEdges(10_000, leftClear = false, rightClear = true)
+            checkEdges(3_900, leftClear = false, rightClear = true)
+            checkEdges(0, leftClear = true, rightClear = false)
         } finally {
             composeRule.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
+    fun singleLineKeepsTheSungWordInViewAcrossUnevenWordDurations() {
+        val text = "█".repeat(12)
+        val line = LyricLine(0, text + text, endMs = 6_000,
+            words = listOf(LyricWord(text, 0, 1_200), LyricWord(text, 1_200, 6_000)))
+        val position = mutableLongStateOf(0L)
+        composeRule.setContent {
+            Box(Modifier.size(112.dp, 32.dp).background(Color.Black).testTag(HIGHLIGHT_TAG)) {
+                TimedLyricText(line, position, true, Color.White, TextStyle(fontSize = 16.sp),
+                    Modifier.fillMaxWidth(), maxLines = 1, scrollEndMs = line.endMs)
+            }
+        }
+        for (ms in listOf(1_500L, 3_200L, 1_500L)) {
+            composeRule.runOnIdle { position.longValue = ms }
+            val bitmap = composeRule.onNodeWithTag(HIGHLIGHT_TAG).captureToImage().asAndroidBitmap()
+            fun brightness(x: Int) = (0 until bitmap.height).maxOf { y ->
+                android.graphics.Color.red(bitmap.getPixel(x, y))
+            }
+            assertTrue("已唱的部分应在视口内 $ms", brightness(bitmap.width / 3) > 200)
+            assertTrue("未唱的部分应可预读 $ms", brightness(bitmap.width * 3 / 4) in 50..160)
         }
     }
 

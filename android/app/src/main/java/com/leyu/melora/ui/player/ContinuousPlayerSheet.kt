@@ -519,20 +519,25 @@ internal fun ContinuousPlayerSheet(
                         val lyricFrame = lyricFrameState.value
                         val currentLine = lyricLines.getOrNull(lyricFrame.focusIndex)
                         if (playbackStatus == null && currentLine != null) {
-                            // 等宽歌词切句时也要从句首开始滚动。
-                            key(track.audioUid, lyricFrame.focusIndex, currentLine.text) {
-                                TimedLyricText(
-                                    line = currentLine,
-                                    position = lyricPosition,
-                                    active = lyricFrame.focusIndex in lyricFrame.activeIndices,
-                                    color = miniColors.onSurfaceVariant,
-                                    style = LocalTextStyle.current.copy(fontSize = 12.sp),
-                                    modifier = subtitleModifier,
-                                    maxLines = 1,
-                                    inactiveAlpha = 1f,
-                                    marquee = showMini && state.playing && playerMotionEnabled,
-                                )
-                            }
+                            val nextStart = nextLeadStart(lyricLines, lyricFrame.focusIndex)
+                            val follow = showMini && playerMotionEnabled
+                            val transition = if (follow && state.positionAdvancing) Modifier.graphicsLayer {
+                                // 与播放共用时钟。换句只短暂减淡，不叠字，也不改变底栏尺寸。
+                                val now = lyricPosition.value
+                                val edge = minOf(now - currentLine.startMs, (nextStart ?: Long.MAX_VALUE) - now)
+                                alpha = 0.55f + 0.45f * (edge / 90f).coerceIn(0f, 1f)
+                            } else Modifier
+                            TimedLyricText(
+                                line = currentLine,
+                                position = lyricPosition,
+                                active = lyricFrame.focusIndex in lyricFrame.activeIndices,
+                                color = miniColors.onSurfaceVariant,
+                                style = LocalTextStyle.current.copy(fontSize = 12.sp),
+                                modifier = subtitleModifier.testTag("player-mini-lyric").then(transition),
+                                maxLines = 1,
+                                inactiveAlpha = 1f,
+                                scrollEndMs = if (follow) currentLine.scrollEndMs(nextStart, state.durationMs) else null,
+                            )
                         } else {
                             Text(
                                 text = playbackStatus ?: if (lyricLines.isEmpty()) "暂无歌词" else "♪",

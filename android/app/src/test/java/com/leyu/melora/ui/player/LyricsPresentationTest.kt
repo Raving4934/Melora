@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.player
 
+import androidx.compose.ui.geometry.Rect
 import com.leyu.melora.playback.LyricFrame
 import com.leyu.melora.playback.LyricLine
 import com.leyu.melora.playback.LyricTimeline
@@ -11,6 +12,60 @@ import org.junit.Test
 
 class LyricsPresentationTest {
     private val lines = (0..6).map { LyricLine(it * 1000L, "歌词$it") }
+
+    @Test
+    fun singleLineScrollUsesTheNextLeadAndStopsBeforeTheLineChanges() {
+        val line = LyricLine(1_000, "这是一句普通歌词")
+        val lyrics = listOf(line, line.copy(text = "同一时刻"), LyricLine(1_500, "和声", isBackground = true),
+            LyricLine(5_000, "下一句"))
+        val next = nextLeadStart(lyrics, 0)
+        assertEquals(5_000L, next)
+        assertEquals(5_000L, line.scrollEndMs(next))
+        assertEquals(5_000L, line.copy(endMs = 7_000).scrollEndMs(next))
+        assertEquals(3_000L, line.copy(endMs = 3_000).scrollEndMs(next))
+        assertEquals(6_000L, line.scrollEndMs(null))
+        assertEquals(6_000L, line.scrollEndMs(30_000))
+        assertEquals(2_500L, line.scrollEndMs(null, durationMs = 2_500))
+        val scroll = LyricScroll(line, line.scrollEndMs(next), emptyList())
+        fun at(ms: Long) = scroll.offset(ms, viewport = 160f, distance = 120f)
+        assertEquals(0f, at(1_300), 0f)
+        assertEquals(120f, at(4_700), 0f)
+        assertEquals(at(4_700), at(9_000), 0f)
+        assertTrue(at(1_340) - at(1_320) < at(3_020) - at(3_000))
+        assertTrue(at(4_600) - at(4_580) < at(3_020) - at(3_000))
+        assertEquals(0f, scroll.offset(3_000, 160f, 0f), 0f)
+    }
+
+    @Test
+    fun timedScrollFollowsMeasuredAdvancesAndIsIndependentOfPreviousFrames() {
+        val words = listOf(LyricWord("A", 0, 500), LyricWord("B", 500, 3_000), LyricWord("C", 3_500, 4_000))
+        val line = LyricLine(0, "ABC", words = words)
+        val runs = words.zip(listOf(120f, 60f, 120f)) { word, width ->
+            word to listOf(GlyphRun(Rect(0f, 0f, width, 20f), false))
+        }
+        val scroll = LyricScroll(line, line.scrollEndMs(null), runs)
+        fun at(ms: Long) = scroll.offset(ms, 100f, 200f)
+        val middle = at(1_750)
+        assertEquals(94f, middle, 0.01f) // 120 + 60 / 2 - 56
+        assertEquals(at(3_160), at(3_330), 0.01f)
+        var last = 0f
+        for (ms in 0L..4_000L step 8) {
+            val x = at(ms)
+            assertTrue("移动方向或速度异常 $ms: $last → $x", x in last..minOf(200f, last + 2f))
+            last = x
+        }
+        assertEquals(200f, last, 0f)
+        assertEquals(middle, at(1_750), 0f)
+        assertEquals(0f, at(0), 0f)
+        // 提前切句时，逐词时间超过了实际显示窗口，仍应能读到句尾。
+        assertEquals(200f, LyricScroll(line, 2_000, runs).offset(1_900, 100f, 200f), 0f)
+
+        // 极短首尾词不能把句外时间算入平滑窗口。
+        val quick = listOf(words.first().copy(endMs = 40), words[1], words.last().copy(startMs = 3_960))
+        val fast = LyricScroll(line.copy(words = quick), 4_000, quick.zip(runs.map { it.second }))
+        assertEquals(0f, fast.offset(1, 60f, 240f), 0f)
+        assertEquals(240f, fast.offset(3_999, 60f, 240f), 0f)
+    }
 
     @Test
     fun delayedLyricsFromPreviousTrackNeverEnterTheCurrentPages() {

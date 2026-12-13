@@ -8,9 +8,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
@@ -190,9 +188,77 @@ internal fun eInkLyricRefreshDelay(timeline: LyricTimeline, state: PlayerUiState
     return ceil((next - sampledMs) / state.speed.toDouble()).toLong().coerceAtLeast(1L)
 }
 
-/** 只移动超出视口的距离。遮罩跟随两侧被裁掉的宽度，句首和句尾停住时保持清晰。 */
+/** 底栏只跟随主唱。和声、同时间戳的译文不能提前截断当前句。 */
+internal fun nextLeadStart(lines: List<LyricLine>, index: Int): Long? {
+    for (i in index + 1..lines.lastIndex) {
+        if (!lines[i].isBackground && lines[i].startMs > lines[index].startMs) return lines[i].startMs
+    }
+    return null
+}
+
+internal fun LyricLine.scrollEndMs(nextStart: Long?, durationMs: Long = 0): Long {
+    val boundary = minOf(nextStart ?: Long.MAX_VALUE, durationMs.takeIf { it > startMs } ?: Long.MAX_VALUE)
+    val timedEnd = endMs?.takeIf { it > startMs } ?: words.lastOrNull()?.endMs?.takeIf { it > startMs }
+    if (timedEnd != null) return minOf(timedEnd, boundary)
+    // 普通 LRC 的长间奏和末句没有演唱结束时间，沿用间奏判断的阅读窗口。
+    return if (boundary - startMs >= PLAIN_LRC_INTERLUDE_MIN_SPAN_MS) startMs + PLAIN_LRC_INTERLUDE_LEAD_MS
+        else boundary
+}
+
+/** 匀速段两端各平滑一小段，等价于对线性进度做对称时间平均，拖动时无需历史状态。 */
+private fun smoothRange(x: Float, length: Float, radius: Float): Float {
+    if (x <= -radius) return 0f
+    if (x >= length + radius) return length
+    fun ramp(v: Float) = when {
+        v <= -radius -> 0f
+        v >= radius -> v
+        else -> (v + radius) * (v + radius) / (4f * radius)
+    }
+    return ramp(x) - ramp(x - length)
+}
+
+/** 逐词进度按实测字宽累加，避免每个字都重新起步。时序缺失或与换句重叠时改按整句走。 */
+internal class LyricScroll(
+    private val line: LyricLine,
+    private val endMs: Long,
+    runs: List<Pair<LyricWord, List<GlyphRun>>>,
+) {
+    private val widths = if (runs.isNotEmpty() && runs.size == line.words.size &&
+        line.words.all { it.endMs > it.startMs && it.endMs <= endMs } &&
+        line.words.sumOf { it.text.length } == line.text.length
+    ) FloatArray(runs.size) { i -> runs[i].second.sumOf { it.bounds.width.toDouble() }.toFloat() } else null
+
+    fun offset(timeMs: Long, viewport: Float, distance: Float): Float {
+        if (distance <= 0f || timeMs <= line.startMs) return 0f
+        if (timeMs >= endMs) return distance
+        val span = (endMs - line.startMs).toFloat()
+        if (widths == null) {
+            val head = minOf(320f, span * 0.10f)
+            val tail = minOf(400f, span * 0.12f)
+            val ease = minOf(140f, span * 0.08f)
+            val travel = span - head - tail - 2 * ease
+            return distance * (smoothRange((timeMs - line.startMs) - head - ease, travel, ease) / travel)
+        }
+        var sung = 0f
+        // 平滑窗口不能跨到句外，否则很短的首词或尾词会让画面在句界跳一下。
+        val radius = minOf(120L, timeMs - line.startMs, endMs - timeMs).toFloat()
+        for (i in widths.indices) {
+            val word = line.words[i]
+            val duration = (word.endMs - word.startMs).toFloat()
+            sung += widths[i] * (smoothRange((timeMs - word.startMs).toFloat(), duration, radius) / duration)
+        }
+        // 唱到的字略偏视口右侧，留出后续几个字供预读。只滚一次，末尾停住。
+        return smoothRange(sung - viewport * 0.56f, distance, viewport * 0.16f)
+    }
+}
+
 @Composable
-private fun Modifier.scrollLyricOnce(): Modifier {
+private fun Modifier.followLyric(
+    line: LyricLine,
+    endMs: Long,
+    position: State<Long>,
+    runs: List<Pair<LyricWord, List<GlyphRun>>>,
+): Modifier {
     val overflow = remember { mutableIntStateOf(0) }
     val content = Modifier.layout { measurable, constraints ->
         // 只放开最大宽度，保留短句的整行对齐和无障碍边界。
@@ -201,33 +267,30 @@ private fun Modifier.scrollLyricOnce(): Modifier {
         overflow.intValue = if (width > 0) text.width - width else 0
         layout(width, text.height) { text.placeRelative(0, 0) }
     }
-    val distance = overflow.intValue
-    if (distance == 0) return clipToBounds().then(content)
-
-    val speed = with(LocalDensity.current) { 32.dp.toPx() }
-    val offset = remember(distance) { Animatable(0f) }
-    LaunchedEffect(offset, speed) {
-        val duration = (distance * 1000f / speed).roundToInt().coerceAtLeast(1)
-        offset.animateTo(distance.toFloat(), tween(duration, delayMillis = 1000, easing = LinearEasing))
-    }
-    return graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-        .drawWithCache {
-            val edge = minOf(14.dp.toPx(), size.width / 4f)
-            val left = Brush.horizontalGradient(listOf(Color.Transparent, Color.Black), 0f, edge)
-            val right = Brush.horizontalGradient(listOf(Color.Black, Color.Transparent), size.width - edge, size.width)
-            onDrawWithContent {
-                val shift = if (layoutDirection == LayoutDirection.Rtl) offset.value else -offset.value
-                translate(left = shift) { this@onDrawWithContent.drawContent() }
-                val hiddenLeft = if (layoutDirection == LayoutDirection.Rtl) distance + shift else -shift
-                val hiddenRight = distance - hiddenLeft
-                if (hiddenLeft > 0f) translate(left = minOf(0f, hiddenLeft - edge)) {
-                    drawRect(left, blendMode = BlendMode.DstIn)
-                }
-                if (hiddenRight > 0f) translate(left = maxOf(0f, edge - hiddenRight)) {
-                    drawRect(right, blendMode = BlendMode.DstIn)
-                }
+    return graphicsLayer {
+        clip = true
+        compositingStrategy = if (overflow.intValue > 0) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+    }.drawWithCache {
+        val distance = overflow.intValue.toFloat()
+        if (distance == 0f) return@drawWithCache onDrawWithContent { drawContent() }
+        val scroll = LyricScroll(line, endMs, runs)
+        val edge = minOf(14.dp.toPx(), size.width / 4f)
+        val left = Brush.horizontalGradient(listOf(Color.Transparent, Color.Black), 0f, edge)
+        val right = Brush.horizontalGradient(listOf(Color.Black, Color.Transparent), size.width - edge, size.width)
+        onDrawWithContent {
+            val offset = scroll.offset(position.value, size.width, distance)
+            val shift = if (layoutDirection == LayoutDirection.Rtl) offset else -offset
+            translate(left = shift) { this@onDrawWithContent.drawContent() }
+            val hiddenLeft = if (layoutDirection == LayoutDirection.Rtl) distance + shift else -shift
+            val hiddenRight = distance - hiddenLeft
+            if (hiddenLeft > 0f) translate(left = minOf(0f, hiddenLeft - edge)) {
+                drawRect(left, blendMode = BlendMode.DstIn)
             }
-        }.then(content)
+            if (hiddenRight > 0f) translate(left = maxOf(0f, edge - hiddenRight)) {
+                drawRect(right, blendMode = BlendMode.DstIn)
+            }
+        }
+    }.then(content)
 }
 
 /** 文字仍由 Text 提供测量及无障碍语义；逐词高亮仅重绘，不每帧布局/重组。 */
@@ -242,7 +305,7 @@ internal fun TimedLyricText(
     maxLines: Int = Int.MAX_VALUE,
     mutedColor: Color? = null,
     inactiveAlpha: Float = 0.36f,
-    marquee: Boolean = false,
+    scrollEndMs: Long? = null,
     centerFraction: State<Float>? = null,
     liftEnabled: Boolean = false,
 ) {
@@ -252,7 +315,7 @@ internal fun TimedLyricText(
     val wordLiftActive = liftEnabled && active && runs.isNotEmpty() &&
         line.words.sumOf { it.text.length } == line.text.length
     val alignment = if (centerFraction != null) Modifier.drawWithContent {
-        // 在marquee外侧按视口宽度移动字形；不改变整行点击区域和无障碍边界。
+        // 在滚动视口外侧按视口宽度移动字形；不改变整行点击区域和无障碍边界。
         val text = layout
         val shift = if (text != null && text.lineCount > 0) {
             val left = text.getLineLeft(0)
@@ -271,9 +334,10 @@ internal fun TimedLyricText(
             else -> color.copy(alpha = if (active) 0.4f else inactiveAlpha)
         },
         maxLines = maxLines,
-        overflow = if (marquee && !eInk) TextOverflow.Clip else TextOverflow.Ellipsis,
+        overflow = if (scrollEndMs != null && !eInk) TextOverflow.Clip else TextOverflow.Ellipsis,
         onTextLayout = { if (!eInk || centerFraction != null) layout = it },
-        modifier = modifier.then(alignment).then(if (marquee && !eInk) Modifier.scrollLyricOnce() else Modifier)
+        modifier = modifier.then(alignment)
+            .then(if (scrollEndMs != null && !eInk) Modifier.followLyric(line, scrollEndMs, position, runs) else Modifier)
             .then(if (eInk) Modifier else Modifier.drawWithContent {
                 val currentLayout = layout
                 if (wordLiftActive && currentLayout != null) {
@@ -837,7 +901,9 @@ internal fun LyricsViewport(
                                 TimedLyricText(line, position, emphasized, ink, style,
                                     modifier = if (mini) Modifier.fillMaxWidth().height(with(density) { miniLineHeight.toDp() }) else Modifier.fillMaxWidth(),
                                     maxLines = if (mini) 1 else Int.MAX_VALUE,
-                                    mutedColor = if (mini) null else muted, marquee = mini && active && animate,
+                                    mutedColor = if (mini) null else muted,
+                                    scrollEndMs = if (mini && emphasized && animate)
+                                        line.scrollEndMs(nextLeadStart(lines, index)) else null,
                                     centerFraction = if (mini) centerFraction else null,
                                     inactiveAlpha = if (distance == 1) 0.47f else 0.27f,
                                     liftEnabled = !mini && animate && config.isWordLiftEnabled)

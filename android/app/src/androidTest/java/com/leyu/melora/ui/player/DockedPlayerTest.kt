@@ -3,10 +3,12 @@ package com.leyu.melora.ui.player
 import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
@@ -24,6 +26,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -52,6 +55,7 @@ import com.leyu.melora.ui.common.LocalGlassBackdrop
 import com.leyu.melora.ui.common.LocalSongListState
 import com.leyu.melora.ui.common.SongListState
 import com.leyu.melora.ui.common.SongListStateProvider
+import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.MeloraTheme
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
@@ -76,60 +80,89 @@ class DockedPlayerTest {
     }
 
     @Test
-    fun miniBarsScrollOnlyOverflowingLyricsAndRestartEvenForIdenticalLines() {
-        val track = UiTrack("marquee", "测试歌曲", "测试歌手", "专辑")
+    fun miniBarsFollowLongLyricsThroughPauseSeekAndLineChanges() {
+        val track = UiTrack("lyric-scroll", "测试歌曲", "测试歌手", "专辑")
         val playback = mutableStateOf(PlayerUiState(ready = true, current = track))
         val long = "从山顶看见灯火沿着远方的河流一直延伸到城市的尽头"
-        // 两个采样点都显示 0:00，截图变化只能来自歌词。
-        val lines = listOf(LyricLine(0, long), LyricLine(600, long), LyricLine(20_000, "短句"))
+        val lines = listOf(LyricLine(0, long), LyricLine(6_000, long), LyricLine(12_000, "短句"))
         val previous = lyricFlow.value
         val width = mutableStateOf(720.dp)
         val ink = MeloraSettings.eInkMode.value
+        val wasDark = MeloraAppearance.isDark
+        val wasInk = MeloraAppearance.isEInk
         try {
+            MeloraSettings.eInkMode.value = false
             lyricFlow.value = PlayerLyric(track.uid, track.title, track.artist, lines, "test")
             compose.setContent {
-                CompositionLocalProvider(LocalDensity provides Density(1f)) {
-                    MeloraTheme {
-                        SongListStateProvider {
-                            Box(Modifier.width(width.value)) { ContinuousPlayerSheet(playback) }
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    // 在较小的测试设备上缩放夹具，确保大屏分支也实际接收到 720dp。
+                    val fixtureDensity = with(LocalDensity.current) {
+                        Density(minOf(1f, maxWidth.toPx() / 720f, maxHeight.toPx() / 540f))
+                    }
+                    CompositionLocalProvider(LocalDensity provides fixtureDensity) {
+                        MeloraTheme {
+                            SongListStateProvider {
+                                Box(Modifier.width(width.value)) { ContinuousPlayerSheet(playback) }
+                            }
                         }
                     }
                 }
             }
-            val area = compose.onNodeWithTag("player-mini-track")
+            val area = compose.onNodeWithTag("player-mini-lyric", useUnmergedTree = true)
             compose.awaitStable(area)
             compose.mainClock.autoAdvance = false
-            fun frame(afterMs: Long) = run {
-                compose.mainClock.advanceTimeBy(afterMs)
+            fun frame(waitMs: Long = 160L) = run {
+                compose.mainClock.advanceTimeBy(waitMs)
                 area.captureToImage().asAndroidBitmap()
             }
-            fun assertStill() = assertTrue(frame(150).sameAs(frame(1_800)))
+            fun at(positionMs: Long, playing: Boolean = true) = run {
+                compose.runOnIdle {
+                    // 把内容进度交给测试，Compose 时钟只推进布局和绘制。
+                    playback.value = playback.value.copy(playing = playing)
+                        .samplePosition(positionMs, SystemClock.elapsedRealtime(), advancing = false, reset = true)
+                }
+                frame()
+            }
+            val previousButton = compose.onNode(
+                hasContentDescription("上一首") and hasAnyAncestor(hasTestTag("player-mini-bar")),
+                useUnmergedTree = true,
+            )
             for (barWidth in listOf(720.dp, 390.dp)) {
-                width.value = barWidth
-                playback.value = playback.value.copy(positionMs = 0, playing = true)
-                val start = frame(150)
+                compose.runOnIdle { width.value = barWidth }
+                val start = at(250)
+                if (barWidth == 720.dp) previousButton.assertIsDisplayed() else previousButton.assertDoesNotExist()
                 compose.onNode(hasText(long) and hasAnyAncestor(hasTestTag("player-mini-bar")), useUnmergedTree = true).assertIsDisplayed()
                 val bounds = area.getUnclippedBoundsInRoot()
-                val moving = frame(1_800)
-                assertTrue("$barWidth 长句应在底栏范围内滚动", !start.sameAs(moving))
-                val end = frame(6_000)
-                assertTrue("$barWidth 应在句尾停住，不再拼接句首",
-                    !end.sameAs(start) && !end.sameAs(moving) && end.sameAs(frame(4_000)))
+                assertTrue("$barWidth 固定播放进度时保持句首", start.sameAs(frame(1_800)))
+
+                val middle = at(2_300)
+                assertTrue("$barWidth 同一句歌词应随播放进度移动", !start.sameAs(middle))
+                val paused = at(2_300, playing = false)
+                assertTrue("$barWidth 暂停时保持当前文字", middle.sameAs(paused) && paused.sameAs(frame(1_800)))
+                assertTrue("$barWidth 续播时保持当前文字", middle.sameAs(at(2_300)))
+
+                assertTrue("$barWidth 向前拖动应显示后续文字", !middle.sameAs(at(3_700)))
+                assertTrue("$barWidth 往回拖到同一断点应恢复同一画面", middle.sameAs(at(2_300)))
+
+                val end = at(5_800)
+                assertTrue("$barWidth 句尾应在换句前可见",
+                    !end.sameAs(start) && !end.sameAs(middle) && end.sameAs(at(5_980)))
                 assertEquals(bounds, area.getUnclippedBoundsInRoot())
-                playback.value = playback.value.copy(positionMs = 650)
-                assertTrue("$barWidth 相同歌词换句也应回到开头", start.sameAs(frame(150)))
-                playback.value = playback.value.copy(positionMs = 20_000)
-                assertStill()
-                playback.value = playback.value.copy(positionMs = 0, playing = false)
-                assertStill()
+
+                assertTrue("$barWidth 相同歌词换句也应显示句首", start.sameAs(at(6_250)))
+                val shortLine = at(12_250)
+                compose.onNode(hasText("短句") and hasAnyAncestor(hasTestTag("player-mini-bar")), useUnmergedTree = true).assertIsDisplayed()
+                assertTrue("$barWidth 短句应静止", shortLine.sameAs(at(15_000)))
             }
-            playback.value = playback.value.copy(playing = true)
-            MeloraSettings.eInkMode.value = true
-            assertStill()
+            compose.runOnIdle { MeloraSettings.eInkMode.value = true }
+            val inkLine = at(250)
+            assertTrue("墨水屏的长句应静止", inkLine.sameAs(at(4_000)))
         } finally {
             compose.mainClock.autoAdvance = true
             MeloraSettings.eInkMode.value = ink
             lyricFlow.value = previous
+            compose.waitForIdle()
+            MeloraAppearance.update(wasDark, wasInk)
         }
     }
 
@@ -159,7 +192,8 @@ class DockedPlayerTest {
                         back = rememberPlayerSheetBackState()
                         val navigation = WindowInsets.navigationBars.getBottom(LocalDensity.current)
                         SideEffect { navigationBarHeightPx = navigation }
-                        Box(Modifier.fillMaxSize().testTag("docked-player-host")) {
+                        // 本用例断言手机底栏高度与时钟，平板上也要提供手机宽度。
+                        Box(Modifier.widthIn(max = 480.dp).fillMaxSize().testTag("docked-player-host")) {
                             Canvas(Modifier.fillMaxSize().hazeSource(source)) {
                                 val half = Size(size.width / 2f, size.height)
                                 drawRect(warm, size = half)
