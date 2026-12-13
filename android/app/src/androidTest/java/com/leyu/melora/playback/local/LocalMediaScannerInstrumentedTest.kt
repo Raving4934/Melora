@@ -18,7 +18,9 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
+import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.playback.BackupManager
+import com.leyu.melora.playback.BackupRestoreTransaction
 import com.leyu.melora.playback.BackupStateLock
 import com.leyu.melora.playback.DeletedLocalFiles
 import com.leyu.melora.playback.MeloraSettings
@@ -112,6 +114,33 @@ class LocalMediaScannerInstrumentedTest {
             field(PlaybackController, "controller").set(PlaybackController, previousController)
         }
         if (::context.isInitialized) context.cleanup()
+    }
+
+    @Test
+    fun playbackEnrichmentWaitsForLibraryRecoveryWithoutLosingTheIndex() = runBlocking<Unit> {
+        val local = song("healthy", "pending")
+        seed(listOf(local))
+        BackupRestoreTransaction.prepare(context, setOf(BackupRestoreTransaction.Store.LIBRARY))
+        val ready = File(context.filesDir, "backup-restore/ready")
+        val marker = ready.readText()
+        ready.writeText("broken")
+        try {
+            assertTrue(runCatching { BackupManager.recoverInterruptedRestore(context) }.isFailure)
+            assertTrue(runCatching { UserLibrary.createPlaylist("blocked") }.isFailure)
+            val oldLibrary = UserLibrary.exportSnapshot()
+            LocalMediaStore.updateMetadata(local, local.copy(title = "补全后"))
+            val job = LocalMediaStore.recordAudioSpecification(local, AudioSpecification("audio/mpeg", 48_000, 192_000))
+            job.join()
+            assertFalse(job.isCancelled)
+            assertEquals(48_000, LocalMediaStore.find(local.id)?.sampleRate)
+            assertEquals(oldLibrary, UserLibrary.exportSnapshot())
+        } finally {
+            ready.writeText(marker)
+            BackupManager.recoverInterruptedRestore(context)
+        }
+        assertEquals("补全后", UserLibrary.favorites.value.single().name)
+        UserLibrary.reloadAfterRestore()
+        assertEquals("补全后", UserLibrary.playlists.value.single().songs.single().name)
     }
 
     @Test

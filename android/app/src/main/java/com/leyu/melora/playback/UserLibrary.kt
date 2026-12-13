@@ -356,8 +356,10 @@ object UserLibrary {
     }
 
     /** 后台播放记录不抢占恢复入口，也不能把半恢复内存重新写回磁盘。 */
-    private inline fun record(change: Snapshot.() -> Unit) = synchronized(lock) {
-        if (BackupRestoreTransaction.failure.value == null) mutate(change = change)
+    private inline fun record(change: Snapshot.() -> Boolean) {
+        synchronized(lock) {
+            if (BackupRestoreTransaction.failure.value == null) mutate(shouldPersist = { it }, change = change)
+        }
     }
 
     fun isFavorite(uid: String): Boolean = uid in favoriteUids.value
@@ -377,6 +379,7 @@ object UserLibrary {
     fun markPlayed(song: OnlineSong) = record {
         val recent = OnlineSong(JSONObject(song.raw.toString()).put("playedAt", playbackTimestamp()))
         recents = (listOf(recent) + recents.filterNot { it.uid == song.uid }).retainHistory(MAX_RECENTS, OnlineSong::source)
+        true
     }
 
     /** 移除“最近播放”中指定的章节记录。 */
@@ -400,7 +403,7 @@ object UserLibrary {
         deleted: DeletedLocalFiles? = null,
     ) {
         if (!::file.isInitialized) return
-        mutate(shouldPersist = { it }) {
+        record {
             fun refreshed(list: List<OnlineSong>) = list.mapNotNull { song ->
                 if (song.source != LocalSong.SOURCE) return@mapNotNull song
                 val id = song.songmid
@@ -415,7 +418,7 @@ object UserLibrary {
             val updatedRecents = refreshed(recents)
             val updatedPlaylists = playlists.map { it.copy(songs = refreshed(it.songs)) }
             if (updatedFavorites == favorites && updatedRecents == recents && updatedPlaylists == playlists) {
-                return@mutate false
+                return@record false
             }
             favorites = updatedFavorites
             recents = updatedRecents
@@ -460,7 +463,7 @@ object UserLibrary {
 
     /** 记录最近播放的容器（歌单/专辑/榜单/听书专辑/推荐），按容器去重后置顶。 */
     fun markContainerPlayed(container: PlayContainer) = record {
-        if (container.id.isBlank() || container.name.isBlank()) return@record
+        if (container.id.isBlank() || container.name.isBlank()) return@record false
         val entry = RecentContainer(
             kind = container.kind,
             id = container.id,
@@ -474,14 +477,16 @@ object UserLibrary {
         )
         recentContainers = (listOf(entry) + recentContainers.filterNot { it.key == entry.key })
             .retainHistory(MAX_RECENT_CONTAINERS, RecentContainer::source)
+        true
     }
 
     /** 容器封面缺失/不满意时补齐（不改变排序）。 */
     fun updateContainerCover(key: String, img: String) = record {
-        if (img.isBlank()) return@record
-        recentContainers = recentContainers.map {
-            if (it.key == key && it.img != img) it.copy(img = img) else it
-        }
+        if (img.isBlank()) return@record false
+        val index = recentContainers.indexOfFirst { it.key == key && it.img != img }
+        if (index < 0) return@record false
+        recentContainers = recentContainers.toMutableList().apply { this[index] = this[index].copy(img = img) }
+        true
     }
 
     fun isFavoritePlaylist(id: String): Boolean = favoritePlaylists.value.any { "${it.source}_${it.id}" == id }

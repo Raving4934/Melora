@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import com.leyu.melora.playback.local.LocalMediaScanTasks
+import com.leyu.melora.playback.local.LocalMediaStore
 import com.leyu.melora.playback.lx.LxScriptStore
 import com.leyu.melora.playback.sdk.LxScriptPool
 import com.leyu.melora.playback.sdk.SourceResolver
@@ -175,8 +176,11 @@ object BackupManager {
 
     /** Application初始化任何存储/播放模块之前调用，清理已提交日志或回滚中断事务。 */
     internal fun recoverInterruptedRestore(context: Context, keepCurrent: Boolean = false) {
+        val retrying = BackupRestoreTransaction.failure.value != null
         if (keepCurrent) BackupRestoreTransaction.retain(context)
         BackupRestoreTransaction.recover(context)
+        // 回滚期间本地索引仍能补全。释放恢复锁后按最新索引协调引用，保持索引锁在用户库锁之前。
+        if (retrying) runPlaybackMaintenance("恢复本地歌曲资料") { LocalMediaStore.refreshLibrary() }
         hasExportRecovery.value = retainedExports(context).isNotEmpty()
     }
 
