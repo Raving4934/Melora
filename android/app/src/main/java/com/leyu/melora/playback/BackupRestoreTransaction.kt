@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.leyu.melora.playback.lx.LxScriptStore
 import java.io.File
+import java.io.InputStreamReader
 import java.util.UUID
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.write
@@ -232,7 +233,10 @@ internal object BackupRestoreTransaction {
     }
 
     private fun decodePreferences(journal: File, stores: Set<Store>, legacy: Boolean): Map<String, Map<String, Any>> {
-        val preferences = JSONObject(File(journal, "preferences.json").inputStream().use { it.readBackupText() })
+        // 私有事务日志包含全部原始偏好及类型，可以超过导入备份的大小上限。
+        val preferences = InputStreamReader(
+            File(journal, "preferences.json").inputStream(), Charsets.UTF_8.newDecoder(),
+        ).use { JSONObject(it.readText()) }
         // 旧版未完成的恢复日志只有设置和音源偏好。
         val names = stores.mapNotNull(Store::preferences)
         val required = if (legacy) names - BookListeningProgress.PREFS else names

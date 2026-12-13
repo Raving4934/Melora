@@ -42,6 +42,10 @@ internal class FakePreferences(initialValues: Map<String, Any?> = emptyMap()) {
                     values[args!![0] as String] = args[1] as String?
                     editor
                 }
+                "clear" -> {
+                    values.clear()
+                    editor
+                }
                 "remove" -> {
                     values.remove(args!![0] as String)
                     editor
