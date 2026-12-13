@@ -957,6 +957,9 @@ class DeviceWorkflowTest(unittest.TestCase):
         self.assertIn("working-directory: upgrade-baseline/android", baseline_build)
         self.assertIn("-Pmelora.debugAbi=x86_64", baseline_build)
         self.assertIn(":app:assembleDebug", baseline_build)
+        self.assertIn('--init-script "$GITHUB_WORKSPACE/scripts/release/android-ci-mirror.init.gradle"', baseline_build)
+        self.assertIn("-Pmelora.upgradeBaseline=true", baseline_build)
+        self.assertNotIn("-x ", baseline_build)
         seed = step(self.workflow, "在上一正式版上准备暂停队列")
         self.assertIn('install upgrade-baseline/android/app/build/outputs/apk/debug/app-debug.apk', seed)
         self.assertIn("upgrade-tools/scripts/release/verify_android_cold_start.py --seed-upgrade", seed)
@@ -991,6 +994,20 @@ class DeviceWorkflowTest(unittest.TestCase):
         self.assertIn('-Pandroid.testInstrumentationRunnerArguments.numShards="$TEST_SHARD_COUNT"', connected)
         self.assertIn('-Pandroid.testInstrumentationRunnerArguments.shardIndex="$TEST_SHARD_INDEX"', connected)
 
+    def test_ci_mirror_scopes_baseline_and_runner_dependencies_separately(self) -> None:
+        mirror = (ROOT / "scripts/release/android-ci-mirror.init.gradle").read_text()
+        self.assertIn("https://maven-central.storage-download.googleapis.com/maven2/", mirror)
+        self.assertIn("repositories.addFirst(mirror)", mirror)
+        self.assertIn("projectProperties['melora.upgradeBaseline'] == 'true'", mirror)
+        baseline, runner = mirror.split("} else {")
+        self.assertIn("includeGroup('io.coil-kt.coil3')", baseline)
+        self.assertNotIn("io.coil-kt.coil3", runner)
+        self.assertIn("onlyForConfigurations('unified-test-platform-gradle-work-action')", runner)
+        self.assertIn("includeGroup('org.junit.platform')", runner)
+        for module in ("org.junit:junit-bom", "org.opentest4j:opentest4j", "org.apiguardian:apiguardian-api"):
+            group, artifact = module.split(":")
+            self.assertIn(f"includeModule('{group}', '{artifact}')", runner)
+
     def test_device_test_retry_is_limited_to_early_maven_rate_limits_and_adb_transport_loss(self) -> None:
         script = shell_script(step(self.workflow, "执行完整 Android 设备回归"))
         rate_limit = dedent("""\
@@ -1003,10 +1020,14 @@ class DeviceWorkflowTest(unittest.TestCase):
             """)
         success = (0, "Running tests on devices: melora-ci(AVD) - 15\nBUILD SUCCESSFUL\n", True)
         limited = (7, rate_limit, False)
+        opentest = rate_limit.replace("org.junit.platform:junit-platform-engine:1.13.3", "org.opentest4j:opentest4j:1.3.0").replace(
+            "org/junit/platform/junit-platform-engine/1.13.3/junit-platform-engine-1.13.3.pom",
+            "org/opentest4j/opentest4j/1.3.0/opentest4j-1.3.0.pom")
         interrupted = (11, DEVICE_TRANSPORT_LOSS, DEVICE_INTERRUPTED_REPORT)
         for name, attempts, expected_exit, expected_waits in (
             ("success", [success], 0, []),
             ("recovery", [limited, success], 0, ["10"]),
+            ("transitive dependency", [(7, opentest, False), success], 0, ["10"]),
             ("exhausted", [limited, limited, (23, rate_limit, False)], 23, ["10", "20"]),
             ("already started", [(11, "Running tests on devices: melora-ci(AVD) - 15\n" + rate_limit, False)], 11, []),
             ("reports exist", [(12, rate_limit, True)], 12, []),
@@ -1086,18 +1107,10 @@ class DeviceWorkflowTest(unittest.TestCase):
                 self.assertIn("-Pandroid.testInstrumentationRunnerArguments.numShards=3", calls[0])
                 self.assertIn("-Pandroid.testInstrumentationRunnerArguments.shardIndex=2", calls[0])
                 self.assertNotIn("--init-script", calls[0])
-                mirror_script = root.parent / "utp-central-mirror.init.gradle"
                 if expected_waits:
-                    mirror_contents = mirror_script.read_text()
-                    self.assertIn("https://maven-central.storage-download.googleapis.com/maven2/", mirror_contents)
-                    self.assertIn("onlyForConfigurations('unified-test-platform-gradle-work-action')", mirror_contents)
-                    self.assertIn("includeGroup('org.junit.platform')", mirror_contents)
-                    self.assertIn("includeModule('org.junit', 'junit-bom')", mirror_contents)
-                    self.assertIn("repositories.addFirst(mirror)", mirror_contents)
-                    retry = [*calls[0][:-1], "--init-script", str(mirror_script), calls[0][-1]]
+                    retry = [*calls[0][:-1], "--init-script", "../scripts/release/android-ci-mirror.init.gradle", calls[0][-1]]
                     self.assertEqual(calls[1:], [retry] * (len(attempts) - 1))
                 else:
-                    self.assertFalse(mirror_script.exists())
                     self.assertEqual(calls, [calls[0]] * len(attempts))
                 waits = root / "sleep-calls.log"
                 self.assertEqual(waits.read_text().splitlines() if waits.exists() else [], expected_waits)

@@ -1,0 +1,26 @@
+// 仅供 CI 的升级基线构建及 UTP 限流重试使用。保留原仓库、版本和许可证校验。
+def upgrade = gradle.startParameter.projectProperties['melora.upgradeBaseline'] == 'true'
+gradle.settingsEvaluated { settings ->
+    def repositories = settings.dependencyResolutionManagement.repositories
+    def mirror = repositories.maven {
+        name = 'AndroidCiCentralMirror'
+        url = 'https://maven-central.storage-download.googleapis.com/maven2/'
+        content {
+            if (upgrade) {
+                // 历史版本的 Coil 依赖树不在当前版本的缓存中。
+                includeGroup('io.coil-kt.coil3')
+                includeGroup('org.jetbrains.compose.animation')
+                includeGroup('org.jetbrains.compose.foundation')
+                includeModule('com.google.accompanist', 'accompanist-drawablepainter')
+            } else {
+                onlyForConfigurations('unified-test-platform-gradle-work-action')
+                includeGroup('org.junit.platform')
+                includeModule('org.junit', 'junit-bom')
+                includeModule('org.opentest4j', 'opentest4j')
+                includeModule('org.apiguardian', 'apiguardian-api')
+            }
+        }
+    }
+    repositories.remove(mirror)
+    repositories.addFirst(mirror)
+}

@@ -369,6 +369,7 @@ jobs:
           set -euo pipefail
           # 与当前 x86_64 Debug APK 共用同一 runner 的默认调试密钥。
           ./gradlew --no-daemon --build-cache --max-workers=1 \
+            --init-script "$GITHUB_WORKSPACE/scripts/release/android-ci-mirror.init.gradle" -Pmelora.upgradeBaseline=true \
             -Dorg.gradle.jvmargs="$CI_GRADLE_JVM_ARGS" -Pmelora.debugAbi=x86_64 \
             :app:assembleDebug 2>&1 | tee "$DEVICE_LOG_DIR/upgrade-baseline-build.log"
       - name: 启动并校验独立模拟器
@@ -520,26 +521,7 @@ jobs:
               ' "$attempt_log"; then
               exit "${run_status[0]}"
             fi
-            if (( maven_attempt == 1 )); then
-              mirror_script="$DEVICE_LOG_DIR/utp-central-mirror.init.gradle"
-              cat > "$mirror_script" <<'GRADLE'
-          gradle.settingsEvaluated { settings ->
-              def repositories = settings.dependencyResolutionManagement.repositories
-              def mirror = repositories.maven {
-                  name = 'UtpMavenCentralMirror'
-                  url = 'https://maven-central.storage-download.googleapis.com/maven2/'
-                  content {
-                      onlyForConfigurations('unified-test-platform-gradle-work-action')
-                      includeGroup('org.junit.platform')
-                      includeModule('org.junit', 'junit-bom')
-                  }
-              }
-              repositories.remove(mirror)
-              repositories.addFirst(mirror)
-          }
-          GRADLE
-              maven_args=(--init-script "$mirror_script")
-            fi
+            maven_args=(--init-script ../scripts/release/android-ci-mirror.init.gradle)
             delay=$((maven_attempt * 10))
             echo "::warning::Maven Central rate-limited Android test-runner dependencies (attempt $maven_attempt/3), retrying with the JUnit mirror in $delay seconds."
             sleep "$delay"
