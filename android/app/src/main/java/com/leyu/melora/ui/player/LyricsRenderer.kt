@@ -264,8 +264,15 @@ private fun Modifier.followLyric(
         // 只放开最大宽度，保留短句的整行对齐和无障碍边界。
         val text = measurable.measure(constraints.copy(maxWidth = Constraints.Infinity))
         val width = minOf(text.width, constraints.maxWidth)
-        overflow.intValue = if (width > 0) text.width - width else 0
-        layout(width, text.height) { text.placeRelative(0, 0) }
+        val distance = if (width > 0) text.width - width else 0
+        overflow.intValue = distance
+        layout(width, text.height) {
+            // 先把字形画在固定像素上，再整体平移，避免慢速滚动时每个字分别取整。
+            // 异常长的单行继续按视口绘制，避免申请超宽 GPU 纹理。
+            if (distance > 0 && text.width <= 4096) {
+                text.placeRelativeWithLayer(0, 0) { compositingStrategy = CompositingStrategy.Offscreen }
+            } else text.placeRelative(0, 0)
+        }
     }
     return graphicsLayer {
         clip = true

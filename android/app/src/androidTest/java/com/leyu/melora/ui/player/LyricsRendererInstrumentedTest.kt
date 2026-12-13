@@ -29,6 +29,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import java.util.concurrent.atomic.AtomicInteger
 import androidx.compose.runtime.State
@@ -735,6 +736,39 @@ class LyricsRendererInstrumentedTest {
         } finally {
             composeRule.mainClock.autoAdvance = true
         }
+    }
+
+    @Test
+    fun miniLyricGlyphsMoveTogetherAtFractionalPixelOffsets() {
+        // 311 dpi 下 12sp 字号是 23.325px。跟踪等距竖线的亮度重心，能区分整行移动和每字单独取整。
+        val line = LyricLine(0L, "丨".repeat(24), endMs = 4_000L)
+        val position = mutableLongStateOf(2_000L)
+        composeRule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(311f / 160f)) {
+                Box(Modifier.size(128.dp, 32.dp).background(Color.Black).testTag(HIGHLIGHT_TAG)) {
+                    TimedLyricText(line, position, true, Color.White, TextStyle(fontSize = 12.sp, letterSpacing = 0.25.sp),
+                        Modifier.fillMaxWidth(), maxLines = 1, scrollEndMs = line.endMs)
+                }
+            }
+        }
+        val samples = (0..6).map { step ->
+            composeRule.runOnIdle { position.longValue = 2_000L + step * 2L }
+            val bitmap = composeRule.onNodeWithTag(HIGHLIGHT_TAG).captureToImage().asAndroidBitmap()
+            List(6) { glyph ->
+                val center = bitmap.width / 2 + ((glyph - 2.5f) * 23.325f).toInt()
+                var weight = 0L
+                var moment = 0L
+                for (x in center - 9..center + 9) for (y in 0 until bitmap.height) {
+                    val ink = android.graphics.Color.red(bitmap.getPixel(x, y))
+                    weight += ink
+                    moment += x * ink
+                }
+                assertTrue("字形应可见", weight > 0)
+                moment.toFloat() / weight
+            }
+        }
+        val moves = samples.zipWithNext { a, b -> a.zip(b) { x, y -> x - y } }
+        assertTrue("每帧整行应同步左移约 0.2px，实测 $moves", moves.flatten().all { it in 0.04f..0.39f })
     }
 
     @Test
