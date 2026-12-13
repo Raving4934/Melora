@@ -182,6 +182,55 @@ class WebDavSyncInstrumentedTest {
     }
 
     @Test
+    fun damagedLibraryCannotPublishDeletesAfterOfflineWritesAndRestart() = runBlocking<Unit> {
+        withSyncFixture { context ->
+            LoopbackDav().use { dav ->
+                val config = WebDavSync.saveConfig(context, dav.config)
+                val remote = WebDavClient(config, childFolder = "records")
+                val tablet = WebDavSyncLedger(File(context.noBackupFilesDir, "tablet"))
+                val id = UUID.randomUUID().toString()
+                var data = recordDocument()
+                suspend fun syncBoth() {
+                    assertTrue(WebDavSync.status.value, WebDavSync.syncNow(context))
+                    assertTrue(WebDavSync.conflicts.value.isEmpty())
+                    tablet.sync(id, remote, { data }, { _, next, prepare, commit ->
+                        prepare()
+                        data = next
+                        commit()
+                        true
+                    })
+                }
+                UserLibrary.replaceFromBackup("{}")
+                val library = library("saved").put("playlists", JSONArray().put(
+                    JSONObject().put("id", "list").put("name", "我的歌单").put("songs", JSONArray()),
+                ))
+                UserLibrary.replaceFromBackup(library.toString())
+                WebDavConfigStore.setEnabledScope(context, config.scopeKey)
+                syncBoth()
+                val expected = data
+                assertEquals(1, expected.getJSONObject("library").getJSONArray("playlists").length())
+                for (damageBackup in listOf(false, true)) {
+                    File(context.filesDir, "user-library.json").writeText("{broken")
+                    if (damageBackup) File(context.filesDir, "user-library.json.bak").writeText("{broken")
+                    UserLibrary.reloadAfterRestore()
+                    assertTrue(UserLibrary.favorites.value.isEmpty())
+                    UserLibrary.addSearchKeyword("offline-$damageBackup")
+                    UserLibrary.reloadAfterRestore()
+                    syncBoth()
+                    assertTrue(data.toString(), RecordSyncMerge.contentEquals(expected, data))
+                    assertEquals(setOf("kw_saved"), UserLibrary.favoriteUids.value)
+                    assertEquals("offline-$damageBackup", UserLibrary.searchHistory.value.first())
+                }
+                // 正常重启后的主动删除必须仍然同步。
+                UserLibrary.reloadAfterRestore()
+                UserLibrary.setFavorites(UserLibrary.favorites.value, false)
+                syncBoth()
+                assertEquals(0, data.getJSONObject("library").getJSONArray("favorites").length())
+            }
+        }
+    }
+
+    @Test
     fun restoringHistoryReportsThatSyncedClearCanStillRemoveIt() = runBlocking<Unit> {
         withSyncFixture { context ->
             LoopbackDav().use { dav ->

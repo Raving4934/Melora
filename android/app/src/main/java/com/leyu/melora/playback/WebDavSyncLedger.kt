@@ -25,20 +25,21 @@ private data class Checkout(
     val files: Map<String, String>,
     val choices: Map<String, Boolean>,
     val legacyChecked: Boolean,
+    val recoveryId: String?,
 ) {
     fun json(): JSONObject = JSONObject().put("view", view).put("files", JSONObject(files))
-        .put("choices", JSONObject(choices)).put("legacyChecked", legacyChecked)
+        .put("choices", JSONObject(choices)).put("legacyChecked", legacyChecked).put("recoveryId", recoveryId)
     companion object {
         fun read(root: JSONObject): Checkout {
             val files = root.getJSONObject("files")
             val choices = root.getJSONObject("choices")
             return Checkout(root.getString("view"), files.keys().asSequence().associateWith(files::getString),
-                choices.keys().asSequence().associateWith(choices::getBoolean), root.optBoolean("legacyChecked"))
+                choices.keys().asSequence().associateWith(choices::getBoolean), root.optBoolean("legacyChecked"), root.opt("recoveryId") as? String)
         }
     }
 }
 
-internal class WebDavSyncLedger(private val directory: File) {
+internal class WebDavSyncLedger(private val directory: File, private val recoveryId: String? = null) {
     private val cache = File(directory, "replicas")
     init { check(cache.isDirectory || cache.mkdirs()) { "无法创建同步目录" } }
 
@@ -172,13 +173,14 @@ internal class WebDavSyncLedger(private val directory: File) {
         val base = if (oldTransaction != null && (oldTransaction.isEmpty() || oldTransaction == receipt))
             json("pending/sent") else json("base.json")
         base?.let(RecordSyncMerge::validateRemote)
-        val agreed = RecordSyncMerge.review(base, sent, if (seeds.isEmpty()) null else seeded) { choices[it.key] }
+        val agreed = RecordSyncMerge.review(base.takeIf { recoveryId == null }, sent,
+            if (seeds.isEmpty()) null else seeded) { choices[it.key] }
         if (agreed.conflicts.isNotEmpty()) {
             save("migration-choices", JSONObject(choices))
             return agreed.conflicts
         }
         // 本地基线先指向旧云端种子。迁移后的净本机修改在下一步发布，离线重启也不会丢。
-        applyView(sent, agreed.records, Checkout(snapshot(seeded), seeds, emptyMap(), v1.checked), apply)
+        applyView(sent, agreed.records, Checkout(snapshot(seeded), seeds, emptyMap(), v1.checked, recoveryId), apply)
         File(directory, "migration-choices").delete()
         return emptyList()
     }
@@ -243,9 +245,20 @@ internal class WebDavSyncLedger(private val directory: File) {
         val prior = available.map { (actor, replica) ->
             replica ?: recoverPriorHead(state.files.getValue(actor), replacements[actor]?.let(records::get), alreadySeen)
         }
-        val local = capture()
+        val baseline = view(state.view)
+        var local = capture()
+        if (recoveryId != null && recoveryId != state.recoveryId) {
+            // 回退库缺失的行不代表用户删除。先用该目录上次的视图补齐，断点在独立偏好中，不随库回退。
+            val saved = RecordSyncMerge.document(baseline.getJSONObject("library"), local.getJSONArray("books"))
+            val repair = RecordSyncMerge.review(null, local, saved) { choices[it.key] }
+            if (repair.conflicts.isNotEmpty()) return repair.conflicts
+            state = state.copy(recoveryId = recoveryId)
+            // 沿用原基线，确保回退后离线新增的条目仍会被下面的 edit 发布。
+            applyView(local, repair.records, state, apply)
+            local = repair.records
+        }
         val mine = state.files[device]?.let(records::get) ?: RecordReplica(device)
-        val updated = RecordHeads(prior).edit(mine, view(state.view), local, alreadySeen)
+        val updated = RecordHeads(prior).edit(mine, baseline, local, alreadySeen)
         val edited = if (updated === mine && mine.legacyPackedAncestors) {
             // 即使本机没有新修改，也重发旧的简化祖先，避免旧客户端继续误判并发变更。
             mine.copy(sequence = Math.addExact(mine.sequence, 1L), legacyPackedAncestors = false)
@@ -282,7 +295,7 @@ internal class WebDavSyncLedger(private val directory: File) {
         for (name in files.values) {
             if (name != ownFile && name in legacyCopies) publish(name, remote)
         }
-        val target = Checkout(snapshot(merged.records), files, merged.pending, legacyChecked)
+        val target = Checkout(snapshot(merged.records), files, merged.pending, legacyChecked, recoveryId)
         if (target != state || !RecordSyncMerge.contentEquals(local, merged.records)) {
             applyView(local, merged.records, target, apply)
         }

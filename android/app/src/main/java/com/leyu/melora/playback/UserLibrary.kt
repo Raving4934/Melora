@@ -90,6 +90,10 @@ object UserLibrary {
     internal const val MAX_RECENT_CONTAINERS = 30
     private lateinit var file: File
     private var hasReadablePrimary = false
+    // 只随本机库落盘。离线编辑及重启后，各同步目录仍须独立核对这次回退。
+    private const val RECOVERY_ID = "_libraryRecoveryId"
+    @Volatile internal var recoveryId: String? = null
+        private set
     private val lock = BackupStateLock.monitor
     private val writes = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val mutableRevisions = MutableStateFlow(0L)
@@ -213,7 +217,11 @@ object UserLibrary {
     private fun readRoot(): JSONObject {
         val primary = readLibraryFile(file)
         hasReadablePrimary = primary?.hasReadableLibraryCollections() == true
-        if (hasReadablePrimary) return requireNotNull(primary)
+        if (hasReadablePrimary) {
+            recoveryId = requireNotNull(primary).opt(RECOVERY_ID) as? String
+            return primary
+        }
+        recoveryId = UUID.randomUUID().toString()
         if (file.isFile) {
             val _ = runCatching { file.copyTo(File(file.parentFile, "${file.name}.corrupt-${System.currentTimeMillis()}")) }
         }
@@ -229,6 +237,7 @@ object UserLibrary {
     private fun persistRoot(root: JSONObject) {
         // 只有校验成功的主文件才能滚动到备份。回退读取后的首次保存保留健康 .bak。
         // 原子替换失败不改变主文件：保留原可信状态，让重试仍能修复失败的备份复制。
+        root.put(RECOVERY_ID, recoveryId)
         writeTextAtomically(file, root.toString(), keepBackup = hasReadablePrimary, requireAtomicMove = true)
         hasReadablePrimary = true
     }

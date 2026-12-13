@@ -46,9 +46,10 @@ class WebDavSyncLedgerTest {
         val id = "00000000-0000-4000-8000-${n.toString().padStart(12, '0')}"
         var data = songs()
         var interruptApply = false
+        var recoveryId: String? = null
         var conflicts = emptyList<RecordConflict>()
         suspend fun sync(server: Server, choices: Map<String, Boolean> = emptyMap(), legacy: Server? = null) {
-            conflicts = WebDavSyncLedger(folder).sync(id, server, { data }, { expected, next, prepare, commit ->
+            conflicts = WebDavSyncLedger(folder, recoveryId).sync(id, server, { data }, { expected, next, prepare, commit ->
                 if (!RecordSyncMerge.contentEquals(data, expected)) false else {
                     prepare()
                     data = next
@@ -60,6 +61,44 @@ class WebDavSyncLedgerTest {
         }
     }
     private fun device(n: Int) = Device(temporary.newFolder(), n)
+
+    @Test fun libraryFallbackKeepsOfflineEditsAcrossInterruptedRepairAndAllowsLaterDeletes() = runBlocking {
+        val server = Server()
+        val phone = device(1).apply { data = songs("saved") }
+        val tablet = device(2)
+        phone.sync(server)
+        tablet.sync(server)
+        phone.recoveryId = "recovered"
+        phone.data = songs("offline")
+        phone.interruptApply = true
+        assertEquals("process killed", runCatching { phone.sync(server) }.exceptionOrNull()?.message)
+        phone.interruptApply = false
+        phone.sync(server)
+        tablet.sync(server)
+        assertEquals(setOf("offline", "saved"), ids(tablet.data))
+        phone.data = songs("offline")
+        phone.sync(server)
+        tablet.sync(server)
+        assertEquals(setOf("offline"), ids(tablet.data))
+    }
+
+    @Test fun incompletePlaylistAfterFallbackRequiresAChoiceBeforeRemovingMembers() = runBlocking {
+        val server = Server()
+        val phone = device(1).apply { data = playlist("list", "1", "2") }
+        val tablet = device(2)
+        phone.sync(server)
+        val writes = server.writes
+        phone.recoveryId = "recovered"
+        phone.data = playlist("list", "1")
+        phone.sync(server)
+        assertEquals(writes, server.writes)
+        val conflict = phone.conflicts.single()
+        phone.sync(server, mapOf(conflict.key to false))
+        tablet.sync(server)
+        assertTrue(phone.conflicts.isEmpty())
+        assertEquals(setOf("1", "2"), tracks(phone.data))
+        assertEquals(tracks(phone.data), tracks(tablet.data))
+    }
 
     @Test fun sameNumberFavoriteConflictConvergesAndDoesNotRepeat() = runBlocking {
         val server = Server()
