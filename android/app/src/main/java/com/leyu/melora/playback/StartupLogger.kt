@@ -16,6 +16,7 @@ import androidx.annotation.RequiresApi
 import com.leyu.melora.BuildConfig
 import com.leyu.melora.playback.lx.LxScriptStore
 import java.io.File
+import java.io.FileNotFoundException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -207,25 +208,29 @@ internal object StartupLogger {
         }
 
         val resolver = context.contentResolver
-        val existing = findDownload(context, name)
-        if (existing != null) {
-            checkNotNull(resolver.openFileDescriptor(existing, "rw")).use(action)
-            return
-        }
-        // 直接分配最终路径，避免发布 pending 行重命名引发路径冲突。扫描器可能在首次打开
-        // 时移除尚未落地的文件记录，已打开的句柄仍能写入；仅确认记录消失后重建一次。
-        repeat(2) {
-            val uri = checkNotNull(resolver.insert(downloads(), ContentValues().apply {
+        // 直接分配最终路径，避免发布 pending 行重命名引发路径冲突。
+        repeat(2) { attempt ->
+            val existing = findDownload(context, name)
+            val uri = existing ?: checkNotNull(resolver.insert(downloads(), ContentValues().apply {
                 put(MediaStore.MediaColumns.RELATIVE_PATH, "$DOWNLOAD_FOLDER/")
                 put(MediaStore.MediaColumns.DISPLAY_NAME, name)
                 put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
             }))
+            var opened = false
             try {
-                checkNotNull(resolver.openFileDescriptor(uri, "rw")).use(action)
+                checkNotNull(resolver.openFileDescriptor(uri, "rw")).use {
+                    opened = true
+                    action(it)
+                }
             } catch (error: Exception) {
-                runCatching { resolver.delete(uri, null, null) }.exceptionOrNull()?.let(error::addSuppressed)
-                throw error
+                if (existing == null) {
+                    runCatching { resolver.delete(uri, null, null) }.exceptionOrNull()?.let(error::addSuppressed)
+                }
+                // 扫描器可能在查询和打开之间删除条目。只重试尚未开始追加的失败。
+                if (opened || error !is FileNotFoundException || attempt > 0) throw error
+                return@repeat
             }
+            // 句柄打开后也可能失去下载记录，确认记录消失时重新查询并写入一次。
             if (findDownload(context, name) != null) return
         }
         error("诊断日志创建后未在下载目录中找到")

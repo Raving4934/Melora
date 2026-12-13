@@ -12,6 +12,7 @@ import android.database.Cursor
 import android.database.sqlite.SQLiteConstraintException
 import android.net.Uri
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.MediaStore
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -19,6 +20,7 @@ import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.startup.StartupPage
 import com.leyu.melora.startup.resolveStartupTab
+import java.io.FileNotFoundException
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
@@ -252,7 +254,8 @@ class StartupSettingsInstrumentedTest {
         MeloraSettings.updateDiagnosticLog(context, true)
         StartupLogger.step(context, "用户操作")
         assertTrue(MeloraSettings.diagnosticLog.value)
-        awaitDiagnosticState { readDiagnosticLog(StartupLogger.STARTUP_FILE)?.contains("用户操作") == true }
+        awaitDiagnosticFlushes()
+        assertTrue(checkNotNull(readDiagnosticLog(StartupLogger.STARTUP_FILE)).contains("用户操作"))
         assertTrue(context.settingsPrefs.getBoolean(MeloraSettings.KEY_DIAGNOSTIC_LOG, false))
 
         MeloraSettings.updateDiagnosticLog(context, false)
@@ -302,16 +305,28 @@ class StartupSettingsInstrumentedTest {
     @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q)
     @Test
     fun diagnosticLogWritesAndAppendsWhenMediaStoreRejectsPublicationRenames() =
-        verifyDiagnosticAppend(removeFirstEntry = false)
+        verifyDiagnosticAppend()
 
     @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q)
     @Test
     fun newlyCreatedLogSurvivesMediaScannerRemovingItsRowWhileOpen() =
-        verifyDiagnosticAppend(removeFirstEntry = true)
+        verifyDiagnosticAppend(DiagnosticOpenRace.REMOVE_AFTER_OPEN)
+
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q)
+    @Test
+    fun newlyCreatedLogSurvivesMediaScannerRemovingItsRowBeforeOpen() =
+        verifyDiagnosticAppend(DiagnosticOpenRace.REMOVE_BEFORE_OPEN)
+
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q)
+    @Test
+    fun existingDiagnosticLogKeepsHistoryAfterTransientOpenFailure() =
+        verifyDiagnosticAppend(DiagnosticOpenRace.FAIL_EXISTING_OPEN)
+
+    private enum class DiagnosticOpenRace { REMOVE_BEFORE_OPEN, REMOVE_AFTER_OPEN, FAIL_EXISTING_OPEN }
 
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
-    private fun verifyDiagnosticAppend(removeFirstEntry: Boolean) = withDiagnosticLogOff {
-        var removed = false
+    private fun verifyDiagnosticAppend(race: DiagnosticOpenRace? = null) = withDiagnosticLogOff {
+        var pendingRace = race?.takeUnless { it == DiagnosticOpenRace.FAIL_EXISTING_OPEN }
         val downloads = context.contentResolver
         val provider = object : ContentProvider() {
             override fun onCreate() = true
@@ -322,9 +337,20 @@ class StartupSettingsInstrumentedTest {
             override fun insert(uri: Uri, values: ContentValues?) = downloads.insert(uri, values)
             override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) =
                 downloads.delete(uri, selection, selectionArgs)
-            override fun openFile(uri: Uri, mode: String) = checkNotNull(downloads.openFileDescriptor(uri, mode)).also {
-                // 文件句柄仍可写，但扫描器已撤销下载目录中的记录。
-                if (removeFirstEntry && !removed) removed = downloads.delete(uri, null, null) == 1
+            override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+                val interruption = pendingRace
+                pendingRace = null
+                if (interruption == DiagnosticOpenRace.REMOVE_BEFORE_OPEN) {
+                    downloads.delete(uri, null, null)
+                    throw FileNotFoundException("模拟打开之前媒体扫描移除下载记录")
+                }
+                if (interruption == DiagnosticOpenRace.FAIL_EXISTING_OPEN) {
+                    throw FileNotFoundException("模拟已存在日志暂时无法打开")
+                }
+                return checkNotNull(downloads.openFileDescriptor(uri, mode)).also {
+                    // 文件句柄仍可写，但扫描器已撤销下载目录中的记录。
+                    if (interruption == DiagnosticOpenRace.REMOVE_AFTER_OPEN) downloads.delete(uri, null, null)
+                }
             }
             override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int {
                 if (values?.getAsInteger(MediaStore.MediaColumns.IS_PENDING) == 0) {
@@ -342,11 +368,13 @@ class StartupSettingsInstrumentedTest {
 
         MeloraSettings.updateDiagnosticLog(diagnostics, true)
         awaitDiagnosticFlushes()
-        assertEquals(removeFirstEntry, removed)
+        assertNull(pendingRace)
         val initial = checkNotNull(readDiagnosticLog(StartupLogger.STARTUP_FILE))
         assertTrue(initial.contains("诊断日志"))
+        pendingRace = race?.takeIf { it == DiagnosticOpenRace.FAIL_EXISTING_OPEN }
         StartupLogger.step(diagnostics, "下一条启动记录")
         awaitDiagnosticFlushes()
+        assertNull(pendingRace)
         val log = checkNotNull(readDiagnosticLog(StartupLogger.STARTUP_FILE))
         assertTrue(log.startsWith(initial))
         assertEquals(1, log.lineSequence().count { it == "→ 下一条启动记录" })
