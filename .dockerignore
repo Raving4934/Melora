@@ -7,6 +7,10 @@ apps/web/dist
 dist
 data
 .superpowers
+.codex-attachments
+**/test-results
+**/playwright-report
+**/coverage
 packaging/out
 deploy
 *.log

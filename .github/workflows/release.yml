@@ -186,7 +186,7 @@ jobs:
             --version "${{ needs.verify.outputs.version }}" \
             --section 'Web / NAS、FPK 与 Docker' \
             --output artifacts/RELEASE_NOTES.md
-      - uses: softprops/action-gh-release@v3.0.5
+      - uses: softprops/action-gh-release@v3.0.6
         with:
           name: Melora Web / FPK / Docker v${{ needs.verify.outputs.version }}
           files: |-
