@@ -55,8 +55,9 @@ export function SettingsChoice({
       document.addEventListener('click', outside)
       return () => document.removeEventListener('click', outside)
     }
+    let anchor: DOMRect
     function place() {
-      const bounds = button.getBoundingClientRect()
+      const bounds = (anchor = button.getBoundingClientRect())
       const below = window.innerHeight - bounds.bottom - 14
       const above = bounds.top - 14
       const width = Math.min(
@@ -77,14 +78,20 @@ export function SettingsChoice({
           ),
         ) + 'px'
     }
+    function scrolled(event: Event) {
+      if (panel.contains(event.target as Node)) return
+      const bounds = button.getBoundingClientRect()
+      // 移动浏览器可能在点击之后才发出滚入视口的 scroll。菜单按当前坐标展开时继续保留。
+      if (bounds.left !== anchor.left || bounds.top !== anchor.top) setCursor(null)
+    }
     place()
     window.addEventListener('resize', place)
     document.addEventListener('pointerdown', outside, true)
-    document.addEventListener('scroll', outside, true)
+    document.addEventListener('scroll', scrolled, true)
     return () => {
       window.removeEventListener('resize', place)
       document.removeEventListener('pointerdown', outside, true)
-      document.removeEventListener('scroll', outside, true)
+      document.removeEventListener('scroll', scrolled, true)
     }
   }, [open, options, inline])
   useLayoutEffect(() => {
