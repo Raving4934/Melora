@@ -1,4 +1,6 @@
-import { createContext, useContext, useEffect, useRef, type ReactNode, type RefObject } from 'react'
+import { useWidePlayer } from './useWidePlayer'
+import './Modal.css'
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import {
   AlertCircle,
   ArrowRight,
@@ -487,44 +489,117 @@ export function CollectionGrid({
     </div>
   )
 }
+const compactModalQuery = '(width < 800px)'
+
 export function Modal({
   title,
   children,
   onClose,
   className = '',
   initialFocus,
+  playerTheme = false,
+  mobileSheet = false,
 }: {
+  playerTheme?: boolean
+  mobileSheet?: boolean
   title: string
   children: ReactNode
   onClose: () => void
   className?: string
   initialFocus?: RefObject<HTMLElement | null>
 }) {
+  const wide = useWidePlayer(playerTheme)
+  const useMobileSheet = mobileSheet && !playerTheme
+  const [compact, setCompact] = useState(
+    () => useMobileSheet && !!window.matchMedia?.(compactModalQuery).matches,
+  )
+  useEffect(() => {
+    if (!useMobileSheet) return
+    const media = window.matchMedia?.(compactModalQuery)
+    const update = () => setCompact(!!media?.matches)
+    update()
+    media?.addEventListener?.('change', update)
+    return () => media?.removeEventListener?.('change', update)
+  }, [useMobileSheet])
+  const sheet = playerTheme ? !wide : useMobileSheet && compact
   const ref = useRef<HTMLDialogElement>(null)
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
   useEffect(() => {
     const dialog = ref.current
-    dialog?.showModal()
+    if (!dialog) return
+    const opener = document.activeElement
+    dialog.showModal()
     // 在原生dialog进入top layer后聚焦；StrictMode重放也不让关闭按钮夺走输入焦点。
     initialFocus?.current?.focus({ preventScroll: true })
     const close = (event: Event) => {
       event.preventDefault()
       onCloseRef.current()
     }
-    dialog?.addEventListener('cancel', close)
+    dialog.addEventListener('cancel', close)
+    // 只在抽屉标题区响应下拉，正文、输入框和列表继续原生滚动。
+    const inSettings = !!dialog.closest('.settings-v5')
+    const handle =
+      playerTheme || mobileSheet || inSettings ? dialog.querySelector<HTMLElement>('.modal-heading') : null
+    const draggable = () =>
+      dialog.hasAttribute('data-sheet') ||
+      (inSettings && !playerTheme && !!window.matchMedia?.('(max-width: 640px)').matches)
+    let gesture: { id: number; y: number } | undefined
+    const startDrag = (event: PointerEvent) => {
+      if (
+        !handle ||
+        gesture ||
+        !draggable() ||
+        !event.isPrimary ||
+        event.button !== 0 ||
+        (event.target as Element).closest('button')
+      )
+        return
+      gesture = { id: event.pointerId, y: event.clientY }
+      if (event.isTrusted) handle.setPointerCapture?.(event.pointerId)
+    }
+    const drag = (event: PointerEvent) => {
+      if (!gesture || gesture.id !== event.pointerId) return
+      dialog.style.translate = draggable() ? '0px ' + Math.max(0, event.clientY - gesture.y) + 'px' : ''
+    }
+    const finishDrag = (event: PointerEvent) => {
+      if (!gesture || gesture.id !== event.pointerId) return
+      const dismiss = event.type === 'pointerup' && event.clientY - gesture.y > 64 && draggable()
+      gesture = undefined
+      dialog.style.removeProperty('translate')
+      if (dismiss) onCloseRef.current()
+    }
+    handle?.addEventListener('pointerdown', startDrag)
+    handle?.addEventListener('pointermove', drag)
+    handle?.addEventListener('pointerup', finishDrag)
+    handle?.addEventListener('pointercancel', finishDrag)
+    handle?.addEventListener('lostpointercapture', finishDrag)
     const previous = document.body.style.overflow
     document.body.style.overflow = 'hidden'
     return () => {
-      dialog?.removeEventListener('cancel', close)
-      dialog?.close()
+      handle?.removeEventListener('pointerdown', startDrag)
+      handle?.removeEventListener('pointermove', drag)
+      handle?.removeEventListener('pointerup', finishDrag)
+      handle?.removeEventListener('pointercancel', finishDrag)
+      handle?.removeEventListener('lostpointercapture', finishDrag)
+      dialog.removeEventListener('cancel', close)
+      dialog.style.removeProperty('translate')
+      dialog.close()
       document.body.style.overflow = previous
+      if (
+        mobileSheet &&
+        opener instanceof HTMLElement &&
+        opener.isConnected &&
+        (document.activeElement === document.body || dialog.contains(document.activeElement))
+      )
+        opener.focus({ preventScroll: true })
     }
-  }, [initialFocus])
+  }, [initialFocus, mobileSheet, playerTheme])
   return (
     <dialog
       ref={ref}
-      className={`modal ${className}`}
+      data-sheet={sheet ? '' : undefined}
+      className={`modal ${playerTheme ? 'player-dialog' : ''} ${className}`.trim()}
       aria-label={title}
       onClick={(event) => {
         if (event.target === event.currentTarget) {

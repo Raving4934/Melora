@@ -1,0 +1,81 @@
+.sync-backup {
+  min-width: 0;
+}
+
+.sync-backup > p,
+.sync-backup-dialog > p {
+  margin: 0 0 12px;
+  color: var(--text-secondary);
+  font-size: var(--font-meta, 13px);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.sync-backup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sync-backup-actions .button,
+.sync-backup-dialog .button {
+  min-height: 44px;
+}
+
+.sync-backup > .sync-backup-status {
+  min-block-size: 3.1em;
+  margin: 10px 0 0;
+}
+
+.sync-backup .sync-backup-status[role='alert'],
+.sync-backup-report {
+  color: var(--text-primary);
+}
+
+.sync-backup-counts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  background: var(--surface-subtle);
+  border-radius: 12px;
+  gap: 0 14px;
+}
+
+.sync-backup-counts > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  padding-block: 6px;
+  overflow-wrap: anywhere;
+}
+
+.sync-backup-counts dt {
+  color: var(--text-secondary);
+  font-size: var(--font-meta, 13px);
+}
+
+.sync-backup-counts dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.sync-backup-report {
+  margin-block: 12px;
+  font-size: var(--font-meta, 13px);
+  overflow-wrap: anywhere;
+}
+
+.sync-backup-report p,
+.sync-backup-report ul {
+  margin-block: 4px;
+}
+
+.sync-backup-dialog .modal-actions {
+  flex-wrap: wrap;
+}
+
+.sync-backup-dialog .modal-actions .button.primary {
+  min-inline-size: 108px;
+}

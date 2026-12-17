@@ -1,0 +1,122 @@
+.source-library-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 59px;
+  padding: 8px 18px;
+  border-block-start: 1px solid var(--settings-border, var(--line));
+}
+.source-library-heading h3 {
+  min-width: 0;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+.source-library-heading h3 span {
+  margin-inline-start: 4px;
+  color: var(--text-secondary);
+  font-size: var(--font-meta);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+.settings-source-modal .modal-description {
+  border-color: var(--line);
+  background: var(--surface-subtle);
+}
+.settings-source-modal form .source-import-modes button {
+  min-height: 44px;
+}
+.settings-source-modal .source-file-input strong,
+.settings-source-modal .source-file-input:hover strong {
+  color: var(--text-primary);
+}
+.settings-source-modal .source-file-input span {
+  color: var(--text-secondary);
+  background: var(--surface-subtle);
+}
+.settings-source-modal .source-file-icon-plate {
+  background: var(--settings-surface, var(--page));
+}
+.settings-source-modal .source-file-input {
+  border-color: var(--settings-border, var(--line));
+  background: var(--surface-subtle);
+}
+.settings-source-modal .source-file-input:hover,
+.settings-source-modal .source-file-input:focus-within {
+  border-color: var(--blue);
+  background: var(--blue-soft);
+}
+.settings-source-modal .source-transfer-issues {
+  margin: 4px 0 0;
+  padding: 8px 12px;
+  color: var(--text-secondary);
+  background: var(--surface-subtle);
+  border-radius: 10px;
+  list-style: none;
+  font-size: var(--font-meta);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.source-transfer-issues li + li {
+  margin-block-start: 6px;
+}
+.source-export-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  margin-block-start: 8px;
+  font-size: var(--font-meta);
+  color: var(--text-secondary);
+}
+.settings-source-modal .source-export-header button {
+  min-height: 44px;
+}
+.source-export-choices {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.source-export-choice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 8px 12px;
+  color: var(--text-primary);
+  font-size: var(--font-body);
+  line-height: 1.5;
+  cursor: pointer;
+}
+.source-export-choice + .source-export-choice {
+  border-block-start: 1px solid var(--line);
+}
+.source-export-choice span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.settings-source-modal .source-export-choice input[type='checkbox'] {
+  flex: 0 0 auto;
+  width: 17px;
+  height: 17px;
+  min-height: 0;
+  margin: 0;
+  accent-color: var(--blue);
+}
+.source-transfer-actions {
+  flex-wrap: wrap;
+}
+.settings-source-modal .source-transfer-actions .button {
+  min-height: 44px;
+}
+.settings-source-modal .source-transfer-actions .button.secondary {
+  inline-size: 88px;
+  padding-inline: 10px;
+}
+@container (max-width: 580px) {
+  .source-library-heading {
+    padding-inline: 14px;
+  }
+}

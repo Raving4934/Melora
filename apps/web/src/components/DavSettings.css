@@ -1,0 +1,133 @@
+.settings-v5 .settings-section.dav-card {
+  padding: 0 18px;
+}
+.dav-heading,
+.dav-toolbar,
+.dav-config,
+.dav-sync {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.dav-heading {
+  min-height: 86px;
+  gap: 12px;
+}
+.dav-heading h2 {
+  font-size: 17px;
+  font-weight: 650;
+}
+.dav-heading > div:nth-child(2),
+.dav-status {
+  flex: 1;
+  min-width: 0;
+}
+.dav-heading p,
+.dav-status,
+.dav-modal form p {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.dav-cloud {
+  display: grid;
+  place-items: center;
+  height: 44px;
+  width: 44px;
+  border-radius: 14px;
+  color: var(--blue);
+  background: var(--blue-soft);
+}
+.dav-card .settings-item {
+  border-block: 1px solid var(--line);
+  padding: 16px 0;
+}
+.dav-config,
+.dav-sync {
+  white-space: nowrap;
+  min-height: 44px;
+  gap: 6px;
+  border-radius: 24px;
+  font-size: 13px;
+  color: var(--blue);
+  padding-inline: 12px;
+  font-weight: 550;
+}
+.dav-config {
+  background: var(--blue-soft);
+}
+.dav-sync:hover:not(:disabled),
+.dav-config:hover:not(:disabled) {
+  background: var(--surface-subtle);
+}
+.dav-toolbar {
+  min-height: 66px;
+}
+.dav-status small {
+  display: block;
+  font-size: 12px;
+}
+.dav-status[data-error='true'] {
+  color: var(--danger);
+}
+.dav-modal form {
+  display: grid;
+  gap: 12px;
+}
+.dav-modal form label {
+  font-size: 13px;
+  font-weight: 550;
+  display: grid;
+  gap: 5px;
+}
+.dav-modal form input {
+  background: var(--surface-subtle);
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  font-weight: 400;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  padding: 0 12px;
+  color: var(--text-primary);
+}
+.dav-modal .dav-status {
+  min-height: 20px;
+}
+.dav-modal .modal-actions {
+  margin: 0;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.dav-modal .modal-actions .icon-button {
+  margin-right: auto;
+  color: var(--danger);
+}
+.dav-modal .modal-actions button {
+  padding-inline: 12px;
+}
+@container (max-width:480px) {
+  .settings-v5 .settings-section.dav-card {
+    padding-inline: 14px;
+  }
+  .dav-cloud {
+    display: none;
+  }
+  .dav-heading h2 {
+    font-size: 15px;
+  }
+  .dav-heading {
+    gap: 6px;
+  }
+  .dav-config,
+  .dav-sync {
+    padding-inline: 9px;
+    font-size: 12px;
+  }
+}
+@media (max-width: 580px) {
+  .settings-v5 .dav-modal form input {
+    font-size: 16px;
+  }
+}

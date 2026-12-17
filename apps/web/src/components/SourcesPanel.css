@@ -1,0 +1,189 @@
+.settings-item-control.source-naming-control {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto;
+  column-gap: 12px;
+}
+
+.source-naming-options {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  padding-inline: 3px;
+  border-radius: 24px;
+  background: var(--surface-subtle);
+}
+
+.source-naming-options label {
+  position: relative;
+  display: grid;
+  min-inline-size: 48px;
+  min-block-size: 44px;
+  padding: 3px 0;
+  cursor: pointer;
+}
+
+.settings-v5 .source-naming-options input[type='radio'] {
+  min-height: 0;
+}
+
+.source-naming-options label span {
+  display: grid;
+  place-items: center;
+  border-radius: 20px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.source-naming-options input:checked + span {
+  color: var(--blue);
+  background: var(--tablet-card, var(--page));
+  box-shadow: 0 0 0 1px var(--line);
+}
+
+.source-naming-options input:focus-visible + span {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+
+@media (forced-colors: active) {
+  .source-naming-options input:checked + span {
+    forced-color-adjust: none;
+    color: HighlightText;
+    background: Highlight;
+  }
+  .source-naming-options input:focus-visible + span {
+    outline: 2px solid ButtonText;
+    outline-offset: 1px;
+  }
+}
+
+.source-update-detail {
+  display: grid;
+  gap: 9px;
+  margin-block: 0 22px;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.source-update-detail span {
+  color: var(--blue);
+  font-variant-numeric: tabular-nums;
+}
+.source-update-detail p {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.source-update-detail p.source-url-warning {
+  color: var(--danger);
+}
+
+.settings-v5 dialog.lx-action-sheet .modal-heading {
+  margin-bottom: 0;
+  min-height: 52px;
+  padding-top: 10px;
+}
+.settings-v5 dialog.lx-action-sheet .modal-heading h2 {
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.settings-v5 dialog.lx-action-sheet .modal-heading .icon-button {
+  position: relative;
+  background: transparent;
+  isolation: isolate;
+  color: var(--text-secondary);
+}
+.lx-action-sheet .modal-heading .icon-button::before {
+  content: '';
+  position: absolute;
+  inset: 7px;
+  z-index: -1;
+  border-radius: 50%;
+  background: var(--surface-subtle);
+}
+.lx-sheet-meta {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.lx-sheet-meta:empty {
+  display: none;
+}
+.lx-sheet-actions {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 4px;
+  row-gap: 16px;
+  margin-top: 20px;
+}
+.settings-v5 .lx-command {
+  display: flex;
+  flex: 1 1 0;
+  text-wrap: balance;
+  text-align: center;
+  min-width: 0;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0;
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.45;
+  font-weight: 500;
+}
+.lx-command span {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  background: var(--surface-subtle);
+  border-radius: 50%;
+  color: var(--text-secondary);
+}
+.lx-command svg {
+  width: 21px;
+  height: 21px;
+  stroke-width: 1.9;
+}
+.lx-command.is-select span {
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+.lx-command.is-select[aria-current='true'] {
+  opacity: 1;
+  color: var(--blue);
+}
+.settings-v5 .lx-command.is-delete {
+  flex: 0 0 100%;
+  flex-direction: row;
+  min-height: 50px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+  font-size: 14px;
+  color: var(--danger);
+}
+.lx-command.is-delete span {
+  width: auto;
+  height: auto;
+  background: none;
+  color: inherit;
+}
+.lx-command.is-delete svg {
+  width: 17px;
+  height: 17px;
+}
+@media (hover: hover) {
+  .lx-command:not(.is-delete):hover:not(:disabled) span {
+    background: var(--blue-soft);
+    color: var(--blue);
+  }
+  .lx-command.is-delete:hover {
+    text-decoration: underline;
+    text-underline-offset: 4px;
+  }
+}
+.lx-command:active:not(:disabled) span {
+  transform: scale(0.94);
+}

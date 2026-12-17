@@ -1,0 +1,72 @@
+/* 原生 dialog 保留遮罩与焦点约束，标题、正文和底部按钮在短窗口中整体滚动。 */
+dialog.modal[data-sheet] {
+  --sheet-pad: clamp(18px, 5vw, 28px);
+  position: fixed;
+  inset: auto 0 var(--sheet-viewport-bottom, 0px);
+  width: min(100%, 32rem);
+  max-width: 100%;
+  max-height: calc(var(--sheet-viewport-height, 100vh) - max(12px, var(--safe-area-top, 0px)));
+  margin: 0 auto;
+  padding: 0 max(var(--sheet-pad), var(--safe-area-right, 0px)) max(18px, var(--safe-area-bottom, 0px))
+    max(var(--sheet-pad), var(--safe-area-left, 0px));
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  overflow-wrap: anywhere;
+  border-radius: 24px 24px 0 0;
+  border-bottom: 0;
+}
+@supports (height: 100dvh) {
+  dialog.modal[data-sheet] {
+    max-height: calc(var(--sheet-viewport-height, 100dvh) - max(12px, var(--safe-area-top, 0px)));
+  }
+}
+dialog.modal[data-sheet][open] {
+  animation: modal-sheet-in 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes modal-sheet-in {
+  from {
+    transform: translateY(100%);
+  }
+}
+dialog.modal[data-sheet] > .modal-heading {
+  position: relative;
+  min-block-size: 68px;
+  padding-block-start: 12px;
+  margin: 0 0 8px;
+  touch-action: none;
+  user-select: none;
+}
+dialog.modal[data-sheet] > .modal-heading::before {
+  content: '';
+  position: absolute;
+  top: 9px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: currentColor;
+  opacity: 0.25;
+}
+dialog.modal[data-sheet] > .modal-heading > .icon-button {
+  min-width: 44px;
+  min-height: 44px;
+  margin-inline-end: -8px;
+}
+dialog.modal[data-sheet]:not(.player-dialog)::backdrop {
+  background: rgb(15 23 42 / 38%);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+@media (max-height: 360px) {
+  dialog.modal[data-sheet] > .modal-heading {
+    min-block-size: 54px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  dialog.modal:is([data-sheet], .player-dialog)[open],
+  dialog.modal:is([data-sheet], .player-dialog)::backdrop {
+    animation: none;
+  }
+}
