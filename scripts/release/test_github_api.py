@@ -54,9 +54,11 @@ def _http_error(
 
 class HttpErrorDiagnosticsTest(unittest.TestCase):
     def request_error(self, error: urllib.error.HTTPError, token: str = "synthetic-token") -> GitHubApiError:
-        api = GitHubApi(token, opener=Mock(side_effect=error))
+        opener = Mock(side_effect=error)
+        api = GitHubApi(token, opener=opener)
         with self.assertRaises(GitHubApiError) as raised:
             api.post("/repos/owner/Melora/releases", {"tag_name": "v1"})
+        self.assertFalse(opener.call_args.args[0].has_header("User-agent"))
         return raised.exception
 
     def test_error_responses_are_closed_including_not_found(self) -> None:

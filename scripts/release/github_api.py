@@ -178,7 +178,6 @@ class GitHubApi:
         headers = {
             "Accept": accept,
             "Authorization": f"Bearer {self._token}",
-            "User-Agent": "Melora-Android-Release/1",
             "X-GitHub-Api-Version": "2022-11-28",
         }
         if content_type:
