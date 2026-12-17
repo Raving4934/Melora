@@ -315,6 +315,44 @@ test('榜单按平台读取目录，只有三个主榜预取详情，筛选曲�
   await page.screenshot({ path: test.info().outputPath('charts-directory.png'), fullPage: true })
 })
 
+for (const { source, total, offsets } of [
+  { source: 'kw', total: 300, offsets: [0, 120, 240] },
+  { source: 'kg', total: 500, offsets: [0, 100, 200, 300, 400] },
+]) {
+  test(`${names[source]}榜单从首页预览续读至第 ${total} 首，榜尾可筛选`, async ({ page }) => {
+    await fixture(page)
+    const board = catalog.find((item) => item.providerId === source)!
+    const reads: number[] = []
+    await page.route(`**/api/v1/charts/${encodeURIComponent(board.id)}**`, async (route) => {
+      const offset = Number(new URL(route.request().url()).searchParams.get('offset'))
+      reads.push(offset)
+      const end = Math.min(total, offset + offsets[1])
+      await route.fulfill({
+        json: {
+          ...board,
+          trackCount: total,
+          nextOffset: end < total ? end : undefined,
+          tracks: Array.from({ length: end - offset }, (_, i) =>
+            track(offset + i + 1, `排名第${offset + i + 1}首`, source),
+          ),
+        },
+      })
+    })
+    await page.goto('/?source=' + source)
+    const preview = page.getByRole('article', { name: board.title, exact: true })
+    await expect(preview.getByRole('button', { name: '播放 排名第1首', exact: true })).toBeVisible()
+    expect(reads).toEqual([0])
+    await preview.getByRole('link', { name: '打开榜单 ' + board.title, exact: true }).click()
+    await expect(page.locator('.detail-hero')).toContainText(total + ' 首歌曲')
+    await expect(page.locator('.track-row')).toHaveCount(total)
+    expect(reads).toEqual(offsets)
+    const last = `排名第${total}首`
+    await page.getByRole('searchbox', { name: '筛选歌曲' }).fill(last)
+    await expect(page.locator('.track-row')).toHaveCount(1)
+    await expect(page.locator('.track-row')).toContainText(last)
+  })
+}
+
 test('新歌入口只在进入后加载，播放使用独立队列，空地区保留新歌目录', async ({ page }) => {
   const state = await fixture(page)
   await page.goto('/discover')
