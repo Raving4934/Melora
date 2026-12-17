@@ -204,6 +204,7 @@ private fun MainPageHeader(
     onTitleClick: () -> Unit,
     navigationIcon: @Composable () -> Unit,
     onSearch: () -> Unit = {},
+    titleContent: (@Composable () -> Unit)? = null,
 ) {
     var platformPickerOpen by remember(tab) { mutableStateOf(false) }
     // 顶栏：普通态（侧栏 + 标题 + 平台）⇄ 平台选择态（取消 + 五个平台下划线）
@@ -247,7 +248,7 @@ private fun MainPageHeader(
                         .titleScrollToTop(onTitleClick),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    Text(
+                    if (titleContent != null) titleContent() else Text(
                         tabs[tab].label,
                         fontWeight = FontWeight.Medium,
                         fontSize = 19.sp,
@@ -586,7 +587,9 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                                     onCategoryChange = { searchCategory = it },
                                     navigationIcon = menuIcon,
                                 )
-                                1 -> LeaderboardScreen(primaryHeader = primaryHeader, scrollToTopRequest = primaryScrollToTopRequest)
+                                1 -> LeaderboardScreen(scrollToTopRequest = primaryScrollToTopRequest) { title ->
+                                    MainPageHeader(1, { primaryScrollToTopRequest++ }, menuIcon, titleContent = title)
+                                }
                                 2 -> {
                                     var catalog by rememberSaveable(
                                         stateSaver = enumNameSaver<DiscoverCatalog?>(DiscoverCatalog.entries),
@@ -611,7 +614,9 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                                             }
                                             when (destination) {
                                                 DiscoverCatalog.Playlists -> PlaylistsScreen(primaryHeader = header, scrollToTopRequest = scrollRequest)
-                                                DiscoverCatalog.Leaderboards -> LeaderboardScreen(primaryHeader = header, scrollToTopRequest = scrollRequest)
+                                                DiscoverCatalog.Leaderboards -> LeaderboardScreen(scrollToTopRequest = scrollRequest) { title ->
+                                                    MainPageHeader(destination.tab, { scrollRequest++ }, backIcon, titleContent = title)
+                                                }
                                                 DiscoverCatalog.Audiobooks -> AudiobooksScreen(
                                                     scrollToTopRequest = scrollRequest,
                                                     primaryHeader = { onSearch ->

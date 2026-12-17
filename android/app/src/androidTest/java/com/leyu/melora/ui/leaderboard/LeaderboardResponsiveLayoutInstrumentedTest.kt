@@ -33,7 +33,6 @@ import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.SongPage
 import com.leyu.melora.ui.awaitStable
-import com.leyu.melora.ui.common.SkeletonLeaderboard
 import com.leyu.melora.ui.common.SongListStateProvider
 import com.leyu.melora.ui.theme.MeloraTheme
 import org.json.JSONObject
@@ -79,9 +78,12 @@ class LeaderboardResponsiveLayoutInstrumentedTest {
     @Test fun featuredRowsFollowTheirContentPaneAcrossResize() {
         show()
         assertFeaturedColumns(1)
-        compose.runOnIdle { paneWidth.value = 720.dp }
-        assertFeaturedColumns(2)
-        compose.runOnIdle { paneWidth.value = 1280.dp; sidebarWidth.value = 208.dp }
+        compose.runOnIdle {
+            paneWidth.value = 800.dp
+            sidebarWidth.value = 208.dp
+        }
+        assertFeaturedColumns(3)
+        compose.runOnIdle { paneWidth.value = 1280.dp }
         assertFeaturedColumns(3)
 
         val genres = (3..10).map { index ->
@@ -90,30 +92,32 @@ class LeaderboardResponsiveLayoutInstrumentedTest {
         genres.take(7).forEach { assertEquals(genres.first().top, it.top, 1f) }
         assertTrue("第八张垂类卡应换行，前七张不能受旧六列上限影响", genres[7].top >= genres.first().bottom)
 
-        compose.runOnIdle { paneWidth.value = 392.dp; sidebarWidth.value = 0.dp }
+        compose.runOnIdle {
+            paneWidth.value = 392.dp
+            sidebarWidth.value = 0.dp
+        }
         assertFeaturedColumns(1)
+        compose.onNodeWithTag("leaderboard-official-header").assertIsDisplayed()
     }
 
-    @Test fun scrolledThirdFeaturedBoardStaysAnchoredWhenTwoColumnsBecomeThree() {
-        paneWidth.value = 720.dp
+    @Test fun scrolledFeaturedGridStaysAnchoredAsItsCardsExpand() {
+        paneWidth.value = 800.dp
+        sidebarWidth.value = 208.dp
         // 缩短视口并增加垂类榜单，保证变列前后都能滚动，避免列表过短自动回顶掩盖问题。
         show(paneHeight = 1200.dp, boardItems = (0..59).map(::board))
-        assertThirdFeaturedBoardStaysAnchored(itemIndex = 2) {
-            paneWidth.value = 1280.dp
-            sidebarWidth.value = 208.dp
-        }
+        assertThirdFeaturedBoardStaysAnchored(itemIndex = 0) { paneWidth.value = 1280.dp }
     }
 
     @Test fun scrolledThirdFeaturedBoardStaysAnchoredBetweenPhoneAndTablet() {
         show(paneHeight = 1200.dp, boardItems = (0..59).map(::board))
-        assertThirdFeaturedBoardStaysAnchored(itemIndex = 3) { paneWidth.value = 720.dp }
-        assertThirdFeaturedBoardStaysAnchored(itemIndex = 2) { paneWidth.value = 392.dp }
+        assertThirdFeaturedBoardStaysAnchored(itemIndex = 3) { paneWidth.value = 592.dp }
+        assertThirdFeaturedBoardStaysAnchored { paneWidth.value = 392.dp }
     }
 
     @Test fun skeletonAndLoadedCardsHaveTheSameGeometryWithSystemFontScaling() {
         show()
         for (scale in listOf(1f, 1.6f)) {
-            for ((width, sidebar) in listOf(392 to 0, 720 to 0, 1280 to 208)) {
+            for ((width, sidebar) in listOf(392 to 0, 800 to 208, 1280 to 208)) {
                 compose.runOnIdle {
                     paneWidth.value = width.dp
                     sidebarWidth.value = sidebar.dp
@@ -121,12 +125,13 @@ class LeaderboardResponsiveLayoutInstrumentedTest {
                     skeleton.value = false
                 }
                 compose.waitForIdle()
-                val header = compose.onNodeWithTag("leaderboard-official-header")
-                    .layoutBoundsInRootPx()
+                val grid = leaderboardFeaturedLayout((width - sidebar - 32).toFloat(), scale).isGrid
+                val start = if (grid) "leaderboard-featured-${boards.first().bangid}" else "leaderboard-official-header"
+                val header = compose.onNodeWithTag(start, useUnmergedTree = true).layoutBoundsInRootPx()
                 val firstGenre = genreCard(3).layoutBoundsInRootPx()
                 assertEquals("测量对象必须是完整方卡，不能是标题或被视口裁切后的可见区域",
                     firstGenre.width, firstGenre.height, 1f)
-                // 整行边界已包含 4dp 顶部留白，不能用垂直居中的 Text 顶沿推算整行起点。
+                // 宽屏标题在固定顶栏，列表与骨架都从首张卡片开始。
                 val loadedHeightPx = firstGenre.bottom - header.top
                 compose.runOnIdle { skeleton.value = true }
                 compose.waitForIdle()
@@ -165,7 +170,7 @@ class LeaderboardResponsiveLayoutInstrumentedTest {
                             if (skeleton.value) {
                                 BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
                                     SkeletonLeaderboard(
-                                        featuredColumns = leaderboardFeaturedColumnCount(maxWidth.value),
+                                        featuredLayout = leaderboardFeaturedLayout(maxWidth.value, LocalDensity.current.fontScale),
                                         genreColumns = leaderboardGenreColumnCount(maxWidth.value),
                                         modifier = Modifier.onSizeChanged { skeletonHeightPx = it.height },
                                     )
@@ -182,7 +187,7 @@ class LeaderboardResponsiveLayoutInstrumentedTest {
         boards.take(3).forEachIndexed { boardIndex, board ->
             val songs = if (empty) emptyList() else (0..2).map { songIndex ->
                 OnlineSong(JSONObject().put("source", "kw").put("songmid", "${board.bangid}-$songIndex")
-                    .put("name", songTitle(boardIndex, songIndex)).put("singer", "很长的歌手名".repeat(10)))
+                    .put("img", "file:///fixture-$songIndex.jpg").put("name", songTitle(boardIndex, songIndex)).put("singer", "很长的歌手名".repeat(10)))
             }
             val page = SongPage(songs, total = songs.size, page = 1, allPage = 1)
             OnlineCache.put("boardSongsPage.kw.${board.bangid}", page)
@@ -190,10 +195,10 @@ class LeaderboardResponsiveLayoutInstrumentedTest {
         }
     }
 
-    private fun assertThirdFeaturedBoardStaysAnchored(itemIndex: Int, resize: () -> Unit) {
+    private fun assertThirdFeaturedBoardStaysAnchored(itemIndex: Int? = null, resize: () -> Unit) {
         val list = compose.onNode(hasScrollToIndexAction())
-        val preview = compose.onNodeWithText(songTitle(2, 0), useUnmergedTree = true)
-        list.performScrollToIndex(itemIndex)
+        val preview = compose.onNodeWithTag("leaderboard-featured-${boards[2].bangid}", useUnmergedTree = true)
+        if (itemIndex != null) list.performScrollToIndex(itemIndex)
         compose.awaitStable(preview)
         val before = preview.assertIsDisplayed().layoutBoundsInRootPx()
         val listWidth = list.layoutBoundsInRootPx().width

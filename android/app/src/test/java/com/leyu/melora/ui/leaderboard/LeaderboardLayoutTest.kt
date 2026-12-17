@@ -6,22 +6,29 @@ import org.junit.Test
 class LeaderboardLayoutTest {
     @Test
     fun phoneAndNarrowPaneKeepFeaturedBoardsInOneColumn() {
-        listOf(-40f, 0f, 288f, 328f, 430f, 624f, 655f).forEach { width ->
-            assertEquals(1, leaderboardFeaturedColumnCount(width))
+        listOf(-40f, 0f, 288f, 328f, 430f, 539f).forEach { width ->
+            assertEquals(FeaturedBoardLayout.List, leaderboardFeaturedLayout(width))
         }
     }
 
     @Test
-    fun featuredColumnThresholdReservesFullCardsAndAllGaps() {
-        assertEquals(2, leaderboardFeaturedColumnCount(656f))
-        assertEquals(2, leaderboardFeaturedColumnCount(991f))
-        assertEquals(3, leaderboardFeaturedColumnCount(992f))
+    fun portraitTabletFitsThreeCompactCardsWithRoomForBothGaps() {
+        assertEquals(FeaturedBoardLayout.CompactGrid, leaderboardFeaturedLayout(540f))
+        assertEquals(FeaturedBoardLayout.CompactGrid, leaderboardFeaturedLayout((800 - 208 - 32).toFloat()))
+        assertEquals(FeaturedBoardLayout.CompactGrid, leaderboardFeaturedLayout(767f))
+        assertEquals(FeaturedBoardLayout.Grid, leaderboardFeaturedLayout(768f))
     }
 
     @Test
     fun adjustedLargeContentFitsAllThreeFeaturedBoards() {
-        assertEquals(3, leaderboardFeaturedColumnCount((1_280 - 208 - 32).toFloat()))
-        assertEquals(3, leaderboardFeaturedColumnCount(3_072f))
+        assertEquals(FeaturedBoardLayout.Grid, leaderboardFeaturedLayout((1_280 - 208 - 32).toFloat()))
+        assertEquals(FeaturedBoardLayout.Grid, leaderboardFeaturedLayout(3_072f))
+    }
+
+    @Test
+    fun accessibilityFontScaleReservesSpaceBeforeUsingTheGrid() {
+        assertEquals(FeaturedBoardLayout.List, leaderboardFeaturedLayout(560f, fontScale = 1.6f))
+        assertEquals(FeaturedBoardLayout.Grid, leaderboardFeaturedLayout(1_040f, fontScale = 1.6f))
     }
 
     @Test
