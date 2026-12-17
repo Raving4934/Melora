@@ -1,0 +1,399 @@
+.about-settings {
+  --sky: #99c9ff;
+  --haze: #fff1dc;
+  --mist: #c8cce9;
+  --hill: #a6b7e1;
+  --ridge: #7c9ed4;
+  --coast: #527bbb;
+  --near: #305698;
+  --water: #b6dbfb;
+  --deep: #78ace6;
+  --shore: #eaf3ff;
+  --about-ink: #162d53;
+  --about-secondary: #486286;
+  --about-pad: clamp(16px, 2.55cqw, 28px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+:root[data-theme='dark'] .about-settings {
+  --sky: #172a58;
+  --haze: #a4a5cd;
+  --mist: #767ead;
+  --hill: #525e91;
+  --ridge: #364a7b;
+  --coast: #273c67;
+  --near: #111f3e;
+  --water: #708dbd;
+  --deep: #345281;
+  --shore: #203052;
+  --about-ink: #f2f7ff;
+  --about-secondary: #bacce8;
+}
+.about-identity {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  overflow: hidden;
+  isolation: isolate;
+  min-height: clamp(192px, 24cqw, 258px);
+  padding: 26px clamp(24px, 4.5cqw, 60px);
+  gap: 24px;
+  border-radius: var(--settings-radius);
+  color: var(--about-ink);
+  background: var(--shore);
+}
+.about-landscape,
+.about-identity::after {
+  position: absolute;
+  pointer-events: none;
+  inset: 0 0 0 auto;
+  width: 100%;
+  height: 100%;
+  z-index: -1;
+}
+.about-landscape {
+  width: max(72%, 530px);
+}
+.about-identity::after {
+  content: '';
+  background: linear-gradient(90deg, var(--shore) 31%, transparent 65%);
+}
+.about-brand,
+.about-actions,
+.settings-v5 .about-actions button,
+.about-panels h3 {
+  display: flex;
+  align-items: center;
+}
+.about-brand {
+  gap: 14px;
+}
+.about-brand h2 {
+  font-size: clamp(23px, 3.1cqw, 32px);
+  font-weight: 720;
+  line-height: 1.25;
+  letter-spacing: -0.03em;
+}
+.about-brand h2 span {
+  font-size: 0.9em;
+  font-weight: 580;
+  letter-spacing: -0.035em;
+}
+.about-brand p {
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  margin-top: 5px;
+  color: var(--about-secondary);
+}
+.about-actions {
+  gap: 20px;
+}
+.settings-v5 .about-actions button {
+  min-height: 44px;
+  gap: 7px;
+  padding: 0 18px;
+  color: #fff;
+  background: #3567e8;
+  border-radius: 24px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.about-actions .about-external {
+  color: var(--about-secondary);
+  margin: 0;
+  font-size: 13px;
+}
+.about-panels {
+  display: grid;
+  grid-template-columns: minmax(0, 1.24fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.about-resources {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+.about-panels section {
+  background: var(--settings-surface);
+  border-radius: var(--settings-radius);
+  padding: 6px var(--about-pad) 10px;
+}
+.about-panels h3 {
+  font-size: 16px;
+  font-weight: 650;
+  min-height: 48px;
+  gap: 8px;
+}
+.about-panels h3 svg,
+.about-row > svg:first-child {
+  color: var(--blue);
+}
+.about-settings .about-row {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  min-height: 65px;
+  width: 100%;
+  text-align: left;
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 1.5;
+  font-weight: 550;
+  padding: 8px 0;
+}
+.about-row + .about-row,
+.about-faq details + details {
+  border-block-start: 1px solid var(--line);
+}
+.about-row svg {
+  flex: none;
+}
+.about-row svg:last-child {
+  margin-left: auto;
+  color: var(--text-tertiary);
+}
+.about-row small {
+  display: block;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  font-weight: 400;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+@media (hover: hover) {
+  .about-settings .about-row:hover,
+  .about-faq summary:hover,
+  .about-actions .about-external:hover {
+    color: var(--blue);
+  }
+  .settings-v5 .about-actions button:hover {
+    background: #2754cf;
+  }
+}
+@container (max-width:665px) {
+  .about-panels {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .about-resources {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .about-identity {
+    gap: 16px;
+    padding: 20px;
+    min-height: 178px;
+  }
+  .about-brand {
+    gap: 10px;
+  }
+  .about-brand > svg {
+    width: 46px;
+    height: 46px;
+  }
+  .about-landscape {
+    width: max(88%, 472px);
+  }
+  .about-identity::after {
+    background: linear-gradient(90deg, var(--shore) 180px, transparent 65%);
+  }
+}
+@container (max-width:530px) {
+  .about-resources {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .about-landscape {
+    width: 420px;
+    right: -62px;
+  }
+  .about-identity::after {
+    background: linear-gradient(90deg, var(--shore) 183px, transparent 72%);
+  }
+  .about-actions {
+    gap: 14px;
+  }
+  .settings-v5 .about-actions button {
+    font-size: 13px;
+    padding: 0 14px;
+  }
+}
+@container (max-width:390px) {
+  .about-landscape {
+    width: 405px;
+    right: -74px;
+  }
+  .about-identity {
+    padding: 18px;
+    min-height: 170px;
+  }
+  .about-identity::after {
+    background: linear-gradient(90deg, var(--shore) 161px, transparent max(242px, 72%));
+  }
+  .about-brand h2 {
+    font-size: 21px;
+  }
+  .about-brand p {
+    font-size: 12px;
+  }
+}
+@container (max-width:330px) {
+  .about-identity {
+    padding: 14px;
+  }
+  .about-brand {
+    gap: 8px;
+  }
+  .about-brand h2 {
+    font-size: 19px;
+  }
+  .about-brand > svg {
+    width: 38px;
+    height: 38px;
+  }
+  .about-actions {
+    gap: 10px;
+  }
+  .about-actions .about-external {
+    font-size: 12px;
+    gap: 2px;
+  }
+  .about-landscape {
+    right: -87px;
+  }
+  .about-identity::after {
+    background: linear-gradient(90deg, var(--shore) 148px, transparent 231px);
+  }
+}
+/* 矮窗给常见问题和协议留出空间，答案展开后仍由页面统一滚动。 */
+@media (max-height: 820px) {
+  @container (min-width: 666px) {
+    .about-identity {
+      --banner-height: clamp(164px, 100dvh - 540px, 245px);
+      --art-width: min(72%, var(--banner-height) * 3);
+      min-height: var(--banner-height);
+      padding-block: 18px;
+      gap: 16px;
+    }
+    .about-landscape {
+      width: var(--art-width);
+    }
+    .about-identity::after {
+      background: linear-gradient(
+        90deg,
+        var(--shore) calc(100% - var(--art-width) + 8px),
+        transparent calc(100% - var(--art-width) * 0.48)
+      );
+    }
+    .about-panels h3 {
+      min-height: 40px;
+    }
+    .about-faq details summary {
+      min-height: 46px;
+    }
+    .about-settings .about-resources .about-row {
+      min-height: 52px;
+      padding-block: 5px;
+    }
+  }
+}
+.about-settings :is(summary, .about-row, .about-external):focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+  border-radius: 7px;
+}
+.settings-v5 .about-dialog {
+  width: min(520px, calc(100% - 32px));
+  color: var(--text-primary);
+}
+.about-dialog h3,
+.about-faq summary {
+  font-size: 14px;
+  line-height: 1.55;
+  font-weight: 600;
+}
+.about-dialog section + section {
+  margin-top: 18px;
+}
+.about-dialog p,
+.about-faq details p {
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 1.75;
+  margin-top: 5px;
+}
+.about-faq summary {
+  font-weight: 500;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 56px;
+  gap: 14px;
+  padding: 10px 0;
+  list-style: none;
+}
+.about-faq summary::-webkit-details-marker {
+  display: none;
+}
+.about-faq summary svg {
+  color: var(--text-tertiary);
+  flex: none;
+}
+.about-faq details[open] summary {
+  color: var(--blue);
+}
+.about-faq details[open] summary svg {
+  transform: rotate(180deg);
+}
+.about-faq details p {
+  margin: 0 0 14px;
+}
+.about-external {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  gap: 5px;
+  font-size: 14px;
+  font-weight: 550;
+  color: var(--blue);
+  margin-top: 12px;
+}
+.about-release-status {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  min-height: 146px;
+  text-align: center;
+}
+.about-release-status svg {
+  color: var(--blue);
+  margin-bottom: 14px;
+}
+.about-release-status strong {
+  font-size: 17px;
+  font-weight: 650;
+}
+.about-release-actions {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 16px;
+  min-height: 48px;
+}
+.about-release-actions a {
+  margin: 0;
+}
+@media (forced-colors: active) {
+  .about-landscape,
+  .about-identity::after {
+    display: none;
+  }
+  .about-actions button,
+  .about-row,
+  .settings-v5 .lx-command {
+    border: 1px solid ButtonText;
+  }
+}
