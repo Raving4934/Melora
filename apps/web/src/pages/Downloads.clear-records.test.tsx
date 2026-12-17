@@ -132,6 +132,10 @@ it('初次加载禁用；数据抵达后复用同一个入口，终态数跨标�
   const read = deferred<Response>()
   getReply = () => read.promise
   mount(false)
+  const panel = screen.getByRole('tabpanel')
+  expect(panel.querySelector('.query-skeleton')).toHaveAttribute('aria-hidden', 'true')
+  expect(panel.querySelectorAll('.download-list .download-row')).toHaveLength(4)
+  expect(panel.querySelector('.download-row .download-progress')).toBeInTheDocument()
   const button = trigger()
   expect(button).toBeDisabled()
   expect(button).toHaveAccessibleName('清除记录，共 0 条')
@@ -139,6 +143,7 @@ it('初次加载禁用；数据抵达后复用同一个入口，终态数跨标�
   await waitFor(() => expect(button).toBeEnabled())
   expect(trigger()).toBe(button)
   expect(button).toHaveAccessibleName('清除记录，共 3 条')
+  await waitFor(() => expect(panel.querySelector('.query-skeleton')).toBeNull())
   for (const name of [/^已完成/, /^失败与取消/, /^进行中/]) {
     fireEvent.click(screen.getByRole('tab', { name }))
     expect(trigger()).toHaveAccessibleName('清除记录，共 3 条')

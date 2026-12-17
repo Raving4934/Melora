@@ -1,11 +1,12 @@
+import { DrawerMenu } from '../components/DrawerMenu'
 import { useEffect, useRef, useState } from 'react'
-import { Link, useSearchParams } from 'react-router'
+import { useSearchParams } from 'react-router'
 import {
   AlertTriangle,
   Check,
   ChevronDown,
   Copy,
-  Download,
+  Trash2,
   FolderOpen,
   ListX,
   LoaderCircle,
@@ -18,10 +19,12 @@ import { useAPI, send, idPath, invalidate, queryClient } from '../lib/api'
 import { errorMessage, formatBytes } from '../lib/format'
 import { downloadQualityDisplay } from '../lib/download-quality'
 import type { DownloadJob, Settings } from '../lib/types'
-import { Cover, EmptyState, IconButton, Modal, PageHeader, QueryState } from '../components/UI'
+import { Cover, IconButton, Modal, PageHeader, QueryState } from '../components/UI'
 import { notify } from '../stores/ui'
 import { currentDataSignal } from '../lib/data-identity'
 import { apiURL } from '../lib/base'
+import { ChromeBackdrop } from '../components/ChromeBackdrop'
+import { DownloadEmpty } from './DownloadEmpty'
 import './Downloads.css'
 const stateNames: Record<string, string> = {
   queued: '排队中',
@@ -50,16 +53,26 @@ const active = new Set([
 type ClearRecordsResult = { cleared: number; remaining: number }
 const clearSummary = (result: ClearRecordsResult) =>
   `已清除 ${result.cleared} 条下载记录，剩余 ${result.remaining} 条任务。文件未删除。`
-const downloadTabs = new Set(['active', 'completed', 'failed'])
+const downloadTabs = [
+  ['active', '进行中'],
+  ['completed', '已完成'],
+  ['failed', '失败与取消'],
+] as const
+type DownloadTab = (typeof downloadTabs)[number][0]
 
 export function DownloadsPage() {
   const [params, setParams] = useSearchParams()
   const requestedTab = params.get('tab') || 'active'
-  const tab = downloadTabs.has(requestedTab) ? requestedTab : 'active'
+  const tab = downloadTabs.find(([id]) => id === requestedTab)?.[0] ?? 'active'
+  const selectTab = (value: DownloadTab) => {
+    setParams({ tab: value })
+    document.getElementById('downloads-tab-' + value)?.focus({ preventScroll: true })
+    document.getElementById('main-content')?.scrollTo(0, 0)
+  }
   useEffect(() => {
     if (requestedTab !== tab) setParams({ tab }, { replace: true })
   }, [requestedTab, setParams, tab])
-  const [live, setLive] = useState(false)
+  const [live, setLive] = useState<boolean | null>(null)
   const [clearOpen, setClearOpen] = useState(false)
   const [clearing, setClearing] = useState(false)
   const [clearError, setClearError] = useState('')
@@ -160,88 +173,86 @@ export function DownloadsPage() {
     ) || []
   return (
     <div className="downloads-page">
-      <PageHeader title="下载任务">
-        <span className={`live-status ${live ? 'connected' : ''}`}>
-          <i />
-          {live ? '实时更新' : '正在连接 · 自动重试'}
-        </span>
-      </PageHeader>
-      <div className="tab-bar downloads-tabs" role="tablist" aria-label="下载任务分类">
-        {[
-          ['active', '进行中'],
-          ['completed', '已完成'],
-          ['failed', '失败与取消'],
-        ].map(([value, label]) => (
-          <button
-            key={value}
-            id={`downloads-tab-${value}`}
-            type="button"
-            role="tab"
-            aria-selected={tab === value}
-            aria-controls="downloads-panel"
-            className={tab === value ? 'active' : ''}
-            onClick={() => setParams({ tab: value! })}
-          >
-            {label}
-            <span className="tab-count">{counts[value as keyof typeof counts]}</span>
-          </button>
-        ))}
-      </div>
-      <div className="download-list-heading download-records-toolbar">
-        <span>{tab === 'active' ? `同时下载 ${settings.data?.concurrency || 1} 个任务` : '下载记录'}</span>
-        <button
-          type="button"
-          className="button secondary download-clear-trigger"
-          aria-label={clearResult ? '刷新记录列表（清除已成功）' : `清除记录，共 ${clearableCount} 条`}
-          disabled={clearDisabled}
-          onClick={() => {
-            if (!clearResult) setClearError('')
-            setClearOpen(true)
-          }}
-        >
-          {clearResult ? <RefreshCw size={16} aria-hidden="true" /> : <ListX size={16} aria-hidden="true" />}
-          <span>{clearResult ? '刷新记录' : '清除记录'}</span>
-          <span
-            className="download-clear-count"
-            title={clearResult ? '上次列表的终态数量，等待刷新确认' : `${clearableCount} 条可清除记录`}
-            aria-hidden="true"
-          >
-            {clearableCount}
+      <PageHeader title="下载任务" />
+      <header className="downloads-overview chrome-strip">
+        <DrawerMenu />
+        <div className="tab-bar downloads-tabs" role="tablist" aria-label="下载任务分类">
+          {downloadTabs.map(([value, label], index) => (
+            <button
+              key={value}
+              type="button"
+              id={'downloads-tab-' + value}
+              role="tab"
+              aria-selected={tab === value}
+              aria-controls="downloads-panel"
+              className={tab === value ? 'active' : ''}
+              tabIndex={tab === value ? 0 : -1}
+              onClick={() => selectTab(value)}
+              onKeyDown={(event) => {
+                const length = downloadTabs.length
+                const at = (
+                  {
+                    ArrowLeft: (index + length - 1) % length,
+                    ArrowRight: (index + 1) % length,
+                    Home: 0,
+                    End: length - 1,
+                  } as Record<string, number>
+                )[event.key]
+                if (at === undefined) return
+                event.preventDefault()
+                selectTab(downloadTabs[at]![0])
+              }}
+            >
+              {label}
+              <span className="tab-count">{counts[value]}</span>
+            </button>
+          ))}
+        </div>
+        <div className="download-records-toolbar">
+          <span className={`live-status ${live ? 'connected' : ''}`} role="status">
+            <i aria-hidden="true" />
+            <span>{live === null ? '正在连接' : live ? '实时更新' : '正在重连'}</span>
           </span>
-        </button>
-      </div>
+          <span className="download-limit">
+            {settings.data && `最多同时下载 ${settings.data.concurrency} 首`}
+          </span>
+          <button
+            type="button"
+            className="download-clear-trigger"
+            aria-label={clearResult ? '刷新记录列表（清除已成功）' : `清除记录，共 ${clearableCount} 条`}
+            aria-description={clearResult ? '上次列表的终态数量，等待刷新确认' : undefined}
+            data-tooltip={clearResult ? '刷新记录列表' : `清除记录（${clearableCount} 条）`}
+            disabled={clearDisabled}
+            onClick={() => {
+              if (!clearResult) setClearError('')
+              setClearOpen(true)
+            }}
+          >
+            {clearResult ? (
+              <RefreshCw size={17} aria-hidden="true" />
+            ) : (
+              <Trash2 size={17} aria-hidden="true" />
+            )}
+            <span>{clearResult ? '刷新记录' : '清除记录'}</span>
+          </button>
+        </div>
+        <ChromeBackdrop />
+      </header>
       <div
         id="downloads-panel"
         role="tabpanel"
+        tabIndex={0}
         aria-labelledby={`downloads-tab-${tab}`}
         aria-busy={jobs.isFetching}
       >
-        <QueryState pending={jobs.isPending} error={jobs.error} retry={jobs.refetch}>
+        <QueryState
+          pending={jobs.isPending}
+          error={jobs.error}
+          retry={jobs.refetch}
+          fallback={<DownloadListSkeleton active={tab === 'active'} />}
+        >
           {!visible.length ? (
-            <EmptyState
-              title={
-                tab === 'completed'
-                  ? '暂无已完成任务'
-                  : tab === 'failed'
-                    ? '暂无失败任务'
-                    : '暂时没有进行中的任务'
-              }
-              description={
-                tab === 'active'
-                  ? '在歌曲旁点击下载，选择音质，保存到已授权的飞牛目录。'
-                  : tab === 'completed'
-                    ? '成功保存的音乐会显示在这里。'
-                    : '失败或取消的任务会保留在这里，方便查看原因。'
-              }
-              icon={<Download size={28} />}
-              action={
-                tab === 'active' && (
-                  <Link className="button secondary" to="/">
-                    浏览音乐
-                  </Link>
-                )
-              }
-            />
+            <DownloadEmpty tab={tab} />
           ) : (
             <div className="download-list">
               {visible.map((job) => (
@@ -301,6 +312,41 @@ export function DownloadsPage() {
     </div>
   )
 }
+function DownloadListSkeleton({ active }: { active: boolean }) {
+  return (
+    <div className="download-list">
+      {Array.from({ length: 4 }, (_, index) => (
+        <div className="download-row download-skeleton-row" key={index}>
+          <span className="cover skeleton-block" />
+          <div className="download-detail">
+            <strong className="skeleton-block" />
+            <span className="skeleton-block" />
+          </div>
+          <div className="download-quality">
+            <span className="skeleton-block" />
+            <span className="skeleton-block" />
+          </div>
+          <div className="download-transfer">
+            <div className="download-meta">
+              <span className="skeleton-block" />
+            </div>
+            {active && (
+              <div className="download-progress">
+                <div />
+                <span className="skeleton-block" />
+              </div>
+            )}
+          </div>
+          <div className="download-actions">
+            {active && <span className="skeleton-block" />}
+            <span className="skeleton-block" />
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 function DownloadRow({ job }: { job: DownloadJob }) {
   const [pending, setPending] = useState(false)
   const [cancel, setCancel] = useState(false)
@@ -325,21 +371,42 @@ function DownloadRow({ job }: { job: DownloadJob }) {
     }
   }
   return (
-    <article className="download-row">
+    <article className="download-row" data-state={job.state} aria-label={job.track.title}>
       <Cover src={job.track.coverUrl} />
-      <div className="download-detail">
-        <div className="download-title">
-          <strong title={job.track.title}>{job.track.title}</strong>
-          {/* 文件格式始终占同一槽位，识别结果到达时不挤动标题或增加行高。 */}
-          <span className="download-quality" title={quality.description}>
-            <span className="download-requested-quality">{quality.requestedLabel}</span>
-            <span className="download-file-format">{quality.fileLabel}</span>
+      <button
+        type="button"
+        className="download-detail"
+        onClick={() => setPathDialog(true)}
+        aria-label={'查看任务信息 ' + job.track.title}
+        aria-haspopup="dialog"
+      >
+        <strong>{job.track.title}</strong>
+        <span>{[job.track.artist, job.track.album].filter(Boolean).join(' · ')}</span>
+      </button>
+      <div
+        className="download-quality"
+        role="group"
+        aria-label="下载音质与文件格式"
+        aria-description={quality.description}
+        data-tooltip={quality.description}
+      >
+        <span className="download-requested-quality">{quality.requestedLabel}</span>
+        <span className="download-file-format">{quality.fileLabel}</span>
+      </div>
+      <div className="download-transfer">
+        <div className="download-meta">
+          <span className="download-state">
+            {job.state === 'completed' && <Check size={14} aria-hidden="true" />}
+            {stateNames[job.state] || job.state}
+          </span>
+          <span className="download-bytes">
+            {formatBytes(job.bytesDone)}
+            {job.bytesTotal > 0 && ` / ${formatBytes(job.bytesTotal)}`}
+          </span>
+          <span className="download-speed" aria-hidden={job.state !== 'downloading'}>
+            {formatBytes(job.speed)}/s
           </span>
         </div>
-        <p>
-          {job.track.artist} · {job.track.album}
-        </p>
-        <code title={job.targetPath}>{job.targetPath || '等待分配保存路径'}</code>
         {active.has(job.state) || job.state === 'paused' ? (
           <div className="download-progress">
             <div
@@ -347,47 +414,27 @@ function DownloadRow({ job }: { job: DownloadJob }) {
               aria-label={`${job.track.title} 下载进度`}
               aria-valuemin={0}
               aria-valuemax={100}
-              aria-valuenow={Math.round(progress)}
+              aria-valuenow={job.bytesTotal > 0 ? Math.round(progress) : undefined}
+              aria-valuetext={job.bytesTotal > 0 ? undefined : '大小未知'}
             >
               <span style={{ transform: `scaleX(${progress / 100})` }} />
             </div>
-            <span>{job.bytesTotal ? `${progress.toFixed(1)}%` : '大小未知'}</span>
+            <span>{job.bytesTotal > 0 ? `${progress.toFixed(1)}%` : '大小未知'}</span>
           </div>
         ) : null}
-        {job.error && <p className="inline-error">{job.error}</p>}
-        {job.warning && job.state !== 'completed' && (
-          <p className="download-warning">
-            <AlertTriangle size={13} />
-            {job.warning}
-          </p>
+        {(job.lyricsPath || job.coverPath || job.tagsWritten) && (
+          <div className="download-extras">
+            {job.lyricsPath && <span>歌词</span>}
+            {job.coverPath && <span>封面</span>}
+            {job.tagsWritten && <span>已写入标签</span>}
+          </div>
         )}
-        <div className="download-meta">
-          <span
-            className={`download-state ${job.state === 'completed' ? 'success-text' : job.state === 'failed' ? 'danger-text' : ''}`}
-          >
-            {job.state === 'completed' && <Check size={12} />}
-            {stateNames[job.state] || job.state}
-          </span>
-          <span
-            className="download-bytes"
-            title={`${formatBytes(job.bytesDone)}${job.bytesTotal > 0 ? ` / ${formatBytes(job.bytesTotal)}` : ''}`}
-          >
-            {formatBytes(job.bytesDone)}
-            {job.bytesTotal > 0 && ` / ${formatBytes(job.bytesTotal)}`}
-          </span>
-          <span className="download-speed" aria-hidden={job.state !== 'downloading'}>
-            {formatBytes(job.speed)}/s
-          </span>
-          {job.lyricsPath && <span className="success-text">歌词</span>}
-          {job.coverPath && <span className="success-text">封面</span>}
-          {job.tagsWritten && <span className="success-text">已写入标签</span>}
-        </div>
-        {job.warning && job.state === 'completed' && <DownloadNotes warning={job.warning} />}
       </div>
       <div className="download-actions">
         {canPause && (
           <IconButton
             label={`暂停 ${job.track.title}`}
+            data-tooltip="暂停下载"
             disabled={pending}
             onClick={() => {
               void action('pause')
@@ -402,6 +449,7 @@ function DownloadRow({ job }: { job: DownloadJob }) {
         {job.state === 'paused' && (
           <IconButton
             label={`继续 ${job.track.title}`}
+            data-tooltip="继续下载"
             disabled={pending}
             onClick={() => {
               void action('resume')
@@ -413,6 +461,7 @@ function DownloadRow({ job }: { job: DownloadJob }) {
         {job.state === 'failed' && (
           <IconButton
             label={`重试 ${job.track.title}`}
+            data-tooltip="重试下载"
             disabled={pending}
             onClick={() => {
               void action('retry')
@@ -422,16 +471,35 @@ function DownloadRow({ job }: { job: DownloadJob }) {
           </IconButton>
         )}
         {(active.has(job.state) || job.state === 'paused') && (
-          <IconButton label={`取消 ${job.track.title}`} disabled={pending} onClick={() => setCancel(true)}>
+          <IconButton
+            label={`取消 ${job.track.title}`}
+            data-tooltip="取消下载"
+            disabled={pending}
+            onClick={() => setCancel(true)}
+          >
             <X size={17} />
           </IconButton>
         )}
         {job.state === 'completed' && (
-          <IconButton label={`查看 ${job.track.title} 保存位置`} onClick={() => setPathDialog(true)}>
+          <IconButton
+            label={`查看 ${job.track.title} 保存位置`}
+            data-tooltip="保存位置"
+            onClick={() => setPathDialog(true)}
+          >
             <FolderOpen size={17} />
           </IconButton>
         )}
       </div>
+      {job.error && <p className="inline-error">{job.error}</p>}
+      {job.warning &&
+        (job.state === 'completed' ? (
+          <DownloadNotes warning={job.warning} />
+        ) : (
+          <p className="download-warning">
+            <AlertTriangle size={14} aria-hidden="true" />
+            {job.warning}
+          </p>
+        ))}
       {cancel && (
         <Modal title="取消这首歌的下载？" onClose={() => !pending && setCancel(false)}>
           <p className="modal-description">将停止下载并移除此任务的临时文件，不会删除已经保存的其他音乐。</p>
@@ -452,11 +520,23 @@ function DownloadRow({ job }: { job: DownloadJob }) {
         </Modal>
       )}
       {pathDialog && (
-        <Modal title="音乐保存位置" onClose={() => setPathDialog(false)}>
-          <p className="modal-description">
-            在飞牛文件管理器中打开下方路径。浏览器不能直接打开 NAS 的本地目录。
+        <Modal
+          className="download-info-modal"
+          title={job.state === 'completed' ? '音乐保存位置' : '下载任务信息'}
+          onClose={() => setPathDialog(false)}
+        >
+          <div className="download-info-song">
+            <Cover src={job.track.coverUrl} />
+            <div>
+              <strong>{job.track.title}</strong>
+              <p>{job.track.artist}</p>
+            </div>
+          </div>
+          <p className="download-info-meta">
+            {stateNames[job.state] || job.state} · {quality.requestedLabel} · {quality.fileLabel}
           </p>
-          <code className="path-display">{job.targetPath}</code>
+          <p className="download-info-label">{job.state === 'completed' ? '音频文件' : '目标路径'}</p>
+          <code className="path-display">{job.targetPath || '等待分配保存路径'}</code>
           {(
             [
               ['歌词文件', job.lyricsPath],
@@ -465,15 +545,16 @@ function DownloadRow({ job }: { job: DownloadJob }) {
           ).map(([label, path]) =>
             path ? (
               <div key={label}>
-                <p className="modal-description">{label}</p>
+                <p className="download-info-label">{label}</p>
                 <code className="path-display">{path}</code>
               </div>
             ) : null,
           )}
-          {job.tagsWritten && <p className="modal-description success-text">音频内嵌标签已写入</p>}
+          {job.tagsWritten && <p className="download-info-label success-text">音频内嵌标签已写入</p>}
           {job.warning && <DownloadNotes warning={job.warning} />}
           <button
             className="button secondary"
+            disabled={!job.targetPath}
             onClick={async () => {
               try {
                 await navigator.clipboard.writeText(job.targetPath)

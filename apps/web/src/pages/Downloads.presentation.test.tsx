@@ -92,7 +92,7 @@ describe('v18 下载完成信息收敛', () => {
     expect(row.getByText('请求 无损·FLAC')).toBeVisible()
     expect(row.getByText('文件 FLAC')).toBeVisible()
     expect(row.getByText('文件 FLAC').parentElement).toHaveAttribute(
-      'title',
+      'data-tooltip',
       expect.stringContaining('不代表实测码率、位深或无损来源'),
     )
     expect(row.getByText('已完成')).toBeVisible()

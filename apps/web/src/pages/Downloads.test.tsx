@@ -82,10 +82,10 @@ describe('下载页请求音质与文件格式', () => {
     fireEvent.click(row.getByText('下载详情'))
     expect(row.getByText('歌词：素材不可用')).toBeVisible()
     expect(row.getByText('2.0 MB / 2.0 MB')).toBeVisible()
-    expect(row.getByText('文件 MP3').parentElement).toHaveAttribute(
-      'title',
-      expect.stringContaining('请求的 FLAC 与文件 MP3 不一致'),
-    )
+    const quality = row.getByRole('group', { name: '下载音质与文件格式' })
+    expect(quality).toHaveAttribute('data-tooltip', expect.stringContaining('请求的 FLAC 与文件 MP3 不一致'))
+    expect(quality).toHaveAccessibleDescription(/请求的 FLAC 与文件 MP3 不一致/)
+    expect(quality).not.toHaveAttribute('title')
     expect(queryClient.getQueryData<DownloadJob[]>(['/downloads'])?.[0]?.quality).toBe('flac')
     expect(fetch).not.toHaveBeenCalled()
   })
@@ -113,7 +113,7 @@ describe('下载页请求音质与文件格式', () => {
     const file = row.getByText(`文件 ${extension}`)
     expect(file).toBeVisible()
     expect(file.parentElement).toHaveAttribute(
-      'title',
+      'data-tooltip',
       expect.stringContaining('不代表实测码率、位深或无损来源'),
     )
   })
@@ -207,5 +207,42 @@ describe('下载页请求音质与文件格式', () => {
     expect(screen.getByText('请求 无损·FLAC')).toBeVisible()
     expect(screen.getByText('文件 未识别')).toBeVisible()
     expect(screen.queryByText('文件 MP3')).toBeNull()
+  })
+})
+
+describe('下载任务导航和进度', () => {
+  it('方向键和首尾键切换分类，焦点与可见面板一致', () => {
+    show(job)
+    const active = screen.getByRole('tab', { name: /^进行中/ })
+    const completed = screen.getByRole('tab', { name: /^已完成/ })
+    const failed = screen.getByRole('tab', { name: /^失败与取消/ })
+    for (const [from, key, to] of [
+      [active, 'ArrowRight', completed],
+      [completed, 'End', failed],
+      [failed, 'ArrowRight', active],
+      [active, 'ArrowLeft', failed],
+      [failed, 'Home', active],
+    ] as const) {
+      fireEvent.keyDown(from, { key })
+      expect(to).toHaveFocus()
+      expect(to).toHaveAttribute('aria-selected', 'true')
+      expect(screen.getByRole('tabpanel')).toHaveAttribute('aria-labelledby', to.id)
+      expect(screen.getAllByRole('tab').filter((button) => button.tabIndex === 0)).toEqual([to])
+    }
+    expect(screen.getByRole('link', { name: '浏览音乐' })).toHaveAttribute('href', '/discover')
+  })
+  it('总长度未知时不误报为零进度，快照更新后复用进度条和操作区域', async () => {
+    show({ ...job, state: 'downloading', bytesTotal: 0 })
+    const bar = screen.getByRole('progressbar')
+    expect(bar).not.toHaveAttribute('aria-valuenow')
+    expect(bar).toHaveAttribute('aria-valuetext', '大小未知')
+    const cancel = screen.getByRole('button', { name: '取消 ' + job.track.title })
+    expect(cancel).toHaveAttribute('data-tooltip', '取消下载')
+    act(() =>
+      DownloadEvents.instances[0]!.emit([{ ...job, state: 'downloading', bytesTotal: 4 * 1024 * 1024 }]),
+    )
+    await waitFor(() => expect(bar).toHaveAttribute('aria-valuenow', '50'))
+    expect(screen.getByRole('progressbar')).toBe(bar)
+    expect(screen.getByRole('button', { name: '取消 ' + job.track.title })).toBe(cancel)
   })
 })
