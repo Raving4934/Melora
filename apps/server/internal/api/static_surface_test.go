@@ -77,7 +77,7 @@ func TestV11StaticSurfaceColdHTMLAndRouteIsolation(t *testing.T) {
 		t.Run(map[bool]string{true: "gateway", false: "standalone"}[gateway], func(t *testing.T) {
 			s := v11SurfaceServer(t, gateway, v11SurfaceIndex)
 			// now-playing 放首位：第一次无 JS 请求即携带暗色提示；之后普通页面不受污染。
-			routes := []string{"/audiobooks", "/audiobooks/ranks/vip", "/audiobooks/albums/book_album_123", "/now-playing", "/", "/discover", "/discover/daily", "/discover/new-tracks", "/charts", "/playlists", "/library", "/search", "/downloads", "/settings", "/player", "/index.html", "/playlists/demo:coast", "/playlist/now-playing", "/charts/now-playing", "/library/playlists/now-playing", "/now-playing"}
+			routes := []string{"/audiobooks", "/audiobooks/ranks/vip", "/audiobooks/albums/book_album_123", "/now-playing", "/", "/discover", "/discover/daily", "/discover/new-tracks", "/charts", "/playlists", "/local-music", "/library", "/search", "/downloads", "/settings", "/player", "/index.html", "/playlists/demo:coast", "/playlist/now-playing", "/charts/now-playing", "/library/playlists/now-playing", "/now-playing"}
 			for _, route := range routes {
 				t.Run(route, func(t *testing.T) {
 					w := v11SurfaceRequest(s, http.MethodGet, route, nil)

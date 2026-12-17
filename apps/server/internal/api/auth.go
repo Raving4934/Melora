@@ -188,6 +188,8 @@ func (s *sessions) allowLogin(r *http.Request) bool {
 func (s *Server) addSessionCapabilities(ctx context.Context, response map[string]any) {
 	response["dataIdentity"] = s.store.DataIdentity()
 	response["clientState"] = true
+	music, _ := s.musicSnapshot()
+	response["localMusicEnabled"] = music.Enabled
 	canDownloadOnServer := s.serverDownloadsAvailable()
 	response["serverDownloads"] = canDownloadOnServer
 	response["downloadMode"] = "browser"

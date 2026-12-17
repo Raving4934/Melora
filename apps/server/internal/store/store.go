@@ -99,6 +99,8 @@ func (s *Store) migrate(ctx context.Context) error {
 	}
 	_, err = tx.ExecContext(ctx, `
  CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS local_music_edits (file_key TEXT PRIMARY KEY, track_id TEXT NOT NULL UNIQUE);
+ CREATE TABLE IF NOT EXISTS local_music_settings (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS client_state (
     id INTEGER PRIMARY KEY CHECK(id=1), preferences TEXT NOT NULL DEFAULT '{}',
     queue_key TEXT NOT NULL DEFAULT '', queue TEXT, playback TEXT
@@ -149,6 +151,28 @@ func (s *Store) migrate(ctx context.Context) error {
 }
 
 func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) LocalMusicSettings(ctx context.Context, initial model.LocalMusicSettings) (model.LocalMusicSettings, error) {
+	var data string
+	err := s.db.QueryRowContext(ctx, "SELECT payload FROM local_music_settings WHERE id=1").Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return initial, nil
+	}
+	var saved model.LocalMusicSettings
+	if err == nil {
+		err = json.Unmarshal([]byte(data), &saved)
+	}
+	return saved, err
+}
+
+func (s *Store) SaveLocalMusicSettings(ctx context.Context, settings model.LocalMusicSettings) error {
+	data, err := json.Marshal(settings)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, "INSERT INTO local_music_settings(id,payload) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", string(data))
+	return err
+}
+
 func (s *Store) Settings(ctx context.Context) (model.Settings, error) {
 	var data string
 	settings := DefaultSettings()

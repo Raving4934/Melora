@@ -31,9 +31,30 @@ func (s *Server) favoriteTracks(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, tracks)
 }
+
+// 本地曲目只能通过管理员当前授权的曲库加入收藏、历史和歌单。
+func (s *Server) libraryTrack(w http.ResponseWriter, r *http.Request, id string) (model.Track, bool) {
+	if !strings.HasPrefix(id, "local:") {
+		return s.knownTrack(w, id, r.Context())
+	}
+	_, library := s.musicSnapshot()
+	if library == nil {
+		missing(w)
+		return model.Track{}, false
+	}
+	track, _, file, err := library.Open(r.Context(), id)
+	if err != nil {
+		localMusicFailure(w, err)
+		return model.Track{}, false
+	}
+	file.Close()
+	return track.Track, true
+}
+
 func (s *Server) favoriteTrack(w http.ResponseWriter, r *http.Request) {
-	if s.live != nil && r.Method == "DELETE" {
-		if err := s.store.FavoriteTrack(r.Context(), model.Track{ID: r.PathValue("id")}, false); err != nil {
+	id := r.PathValue("id")
+	if r.Method == http.MethodDelete && (s.live != nil || strings.HasPrefix(id, "local:")) {
+		if err := s.store.FavoriteTrack(r.Context(), model.Track{ID: id}, false); err != nil {
 			s.dbError(w, err)
 			return
 		}
@@ -41,7 +62,7 @@ func (s *Server) favoriteTrack(w http.ResponseWriter, r *http.Request) {
 		ok(w)
 		return
 	}
-	track, exists := s.knownTrack(w, r.PathValue("id"), r.Context())
+	track, exists := s.libraryTrack(w, r, id)
 	if !exists {
 		return
 	}
@@ -190,7 +211,7 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 			s.dbError(w, err)
 			return
 		}
-		track, exists := s.knownTrack(w, body.TrackID, r.Context())
+		track, exists := s.libraryTrack(w, r, body.TrackID)
 		if !exists {
 			return
 		}

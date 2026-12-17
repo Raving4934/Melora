@@ -234,7 +234,7 @@ func validPlaylistTrackID(id string) bool {
 	}) == -1
 }
 
-// track 必须由 API 的 knownTrack 取得；store 不接受 HTTP 客户端对象。
+// track 必须由 API 解析；store 不接受 HTTP 客户端对象。
 func (s *Store) AddUserPlaylistTrack(ctx context.Context, id string, track model.Track) (model.UserPlaylist, error) {
 	if !validPlaylistTrackID(track.ID) {
 		return model.UserPlaylist{}, ErrInvalidUserPlaylistTrack

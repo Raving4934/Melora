@@ -87,7 +87,7 @@ func (s *Server) userPlaylistTracks(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// 只持久化服务端已知对象；decode 拒绝客户端夹带 Track 元数据。
-		track, exists := s.knownTrack(w, body.TrackID, r.Context())
+		track, exists := s.libraryTrack(w, r, body.TrackID)
 		if !exists {
 			return
 		}

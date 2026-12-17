@@ -66,8 +66,8 @@ func TestDataIdentityLocalSessionCachedAndReadOnly(t *testing.T) {
 	first := request(s, http.MethodGet, "/api/v1/auth/session", nil, nil)
 	generation := requireSessionIdentity(t, first, true)
 	body := identityResponse(t, first)
-	if len(body) != 8 || string(body["required"]) != "false" || string(body["downloadMode"]) != `"browser"` ||
-		string(body["serverDownloads"]) != "true" || string(body["clientState"]) != "true" {
+	if len(body) != 9 || string(body["required"]) != "false" || string(body["downloadMode"]) != `"browser"` ||
+		string(body["serverDownloads"]) != "true" || string(body["clientState"]) != "true" || string(body["localMusicEnabled"]) != "false" {
 		t.Fatalf("local auth response fields changed: %s", first.Body.String())
 	}
 	spoofed := strings.Repeat("f", 32)
@@ -118,8 +118,8 @@ func TestDataIdentityTokenSessionAuthBoundaries(t *testing.T) {
 	cookie := cookies[0]
 	first := request(s, http.MethodGet, "/api/v1/auth/session", nil, cookie)
 	generation := requireSessionIdentity(t, first, true)
-	if body := identityResponse(t, first); len(body) != 8 || string(body["required"]) != "true" || string(body["downloadMode"]) != `"browser"` ||
-		string(body["serverDownloads"]) != "true" || string(body["clientState"]) != "true" {
+	if body := identityResponse(t, first); len(body) != 9 || string(body["required"]) != "true" || string(body["downloadMode"]) != `"browser"` ||
+		string(body["serverDownloads"]) != "true" || string(body["clientState"]) != "true" || string(body["localMusicEnabled"]) != "false" {
 		t.Fatalf("token GET contract changed: %s", first.Body.String())
 	}
 	deniedHost := httptest.NewRequest(http.MethodGet, "http://attacker.example/api/v1/auth/session", nil)
@@ -154,9 +154,9 @@ func TestDataIdentityGatewayAdminAndDeniedSessions(t *testing.T) {
 	first := gatewayRequest(s, http.MethodGet, "/app/melora/api/v1/auth/session", "true", "", true)
 	generation := requireSessionIdentity(t, first, true)
 	body := identityResponse(t, first)
-	if len(body) != 9 || string(body["required"]) != "false" || string(body["authMode"]) != `"fnos"` || string(body["username"]) != `"fnOS Admin"` ||
+	if len(body) != 10 || string(body["required"]) != "false" || string(body["authMode"]) != `"fnos"` || string(body["username"]) != `"fnOS Admin"` ||
 		len(body["csrfToken"]) <= 2 || string(body["downloadMode"]) != `"browser"` ||
-		string(body["serverDownloads"]) != "true" || string(body["clientState"]) != "true" {
+		string(body["serverDownloads"]) != "true" || string(body["clientState"]) != "true" || string(body["localMusicEnabled"]) != "false" {
 		t.Fatalf("gateway response fields changed: %s", first.Body.String())
 	}
 	for _, test := range []struct {

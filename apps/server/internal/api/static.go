@@ -13,7 +13,7 @@ import (
 
 func spaRoute(p string) bool {
 	switch p {
-	case "/", "/audiobooks", "/discover", "/charts", "/playlists", "/library", "/search", "/downloads", "/settings", "/player", "/now-playing":
+	case "/", "/audiobooks", "/discover", "/charts", "/playlists", "/local-music", "/library", "/search", "/downloads", "/settings", "/player", "/now-playing":
 		return true
 	}
 	parts := strings.Split(strings.Trim(p, "/"), "/")
@@ -108,7 +108,11 @@ func (s *Server) static(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// SPA 路由只允许明确列出的客户端页面；缺失 JS/图片/API 永不回退 index。
-	w.Header().Set("Content-Type", mime.TypeByExtension(path.Ext(name)))
+	contentType := mime.TypeByExtension(path.Ext(name))
+	if path.Ext(name) == ".webmanifest" {
+		contentType = "application/manifest+json"
+	}
+	w.Header().Set("Content-Type", contentType)
 	if name == "index.html" {
 		w.Header().Set("Cache-Control", "no-store")
 	} else if strings.HasPrefix(name, "assets/") {

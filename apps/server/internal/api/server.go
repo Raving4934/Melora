@@ -17,6 +17,7 @@ import (
 	"melora/internal/catalog"
 	"melora/internal/config"
 	"melora/internal/download"
+	"melora/internal/localmusic"
 	"melora/internal/lxsource"
 	"melora/internal/model"
 	"melora/internal/netguard"
@@ -72,6 +73,9 @@ type Server struct {
 	store                  *store.Store
 	demo                   provider.Provider
 	downloads              Downloads
+	musicMu                sync.Mutex
+	musicSettings          model.LocalMusicSettings
+	localMusic             *localmusic.Library
 	covers                 *catalog.CoverStore
 	mux                    *http.ServeMux
 	auth                   *sessions
@@ -116,6 +120,12 @@ func New(cfg config.Config, db *store.Store, demo provider.Provider, downloads D
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
+	if err := s.loadLocalMusic(); err != nil {
+		if s.webRoot != nil {
+			_ = s.webRoot.Close()
+		}
+		return nil, fmt.Errorf("本地音乐设置: %w", err)
+	}
 	s.eventSlots = make(chan struct{}, 32)
 	s.browserSlots = make(chan struct{}, 3)
 	s.openAudio = download.OpenBrowserAudio
@@ -128,6 +138,9 @@ func (s *Server) Close() {
 	s.closeOnce.Do(func() {
 		close(s.done)
 		s.covers.Close()
+		s.musicMu.Lock()
+		s.replaceMusicLibrary(nil)
+		s.musicMu.Unlock()
 		if s.webRoot != nil {
 			_ = s.webRoot.Close()
 		}
@@ -137,6 +150,9 @@ func (s *Server) routes() {
 	s.registerSourceRoutes()
 	s.registerDiscoveryRoutes()
 	s.registerAudiobookRoutes()
+	s.registerLocalMusicRoutes()
+	s.mux.HandleFunc(localMusicPath+"/{id}/metadata", method(s.localMetadata, http.MethodGet, http.MethodPatch))
+	s.mux.HandleFunc(localMusicPath+"/{id}/cover/{version}", method(s.localMusicCover, http.MethodGet))
 	s.registerUserPlaylistRoutes()
 	s.mux.HandleFunc("/health", method(s.health, "GET", "HEAD"))
 	s.mux.HandleFunc("/api/v1/health", method(s.health, "GET", "HEAD"))
@@ -235,11 +251,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	stream := r.URL.Path == "/api/v1/downloads/events" ||
-		(r.URL.Path == browserDownloadPath && r.Method == http.MethodPost)
+		(r.URL.Path == browserDownloadPath && r.Method == http.MethodPost) || localMusicStream(r)
+	editing := r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, localMusicPath+"/") && strings.HasSuffix(r.URL.Path, "/metadata")
 	davRelay := r.URL.Path == "/api/v1/dav/relay" && r.Method == http.MethodPost
 	requestTimeout, writeTimeout := 15*time.Second, responseWriteTimeout
 	if davRelay {
 		requestTimeout, writeTimeout = 60*time.Second, 65*time.Second
+	} else if editing || (r.Method == http.MethodGet && r.URL.Path == localMusicPath) {
+		// 首次建立索引或手动刷新要遍历挂载目录，给机械硬盘和网络挂载留出时间。
+		requestTimeout, writeTimeout = 2*time.Minute, 125*time.Second
 	}
 	if !stream {
 		controller := http.NewResponseController(w)
@@ -271,6 +291,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	limit := maxBodyBytes
 	if r.Method == http.MethodPost && r.URL.Path == "/api/v1/sources/import" {
 		limit = lxsource.MaxScriptBytes + (32 << 10) // 文件加 multipart 边界。
+	} else if editing {
+		limit = 8 << 20 // 4 MiB 封面转 base64，加上歌词及 JSON 转义。
 	} else if davRelay {
 		limit = 2*davFileLimit + (32 << 10) // 同步文件在 JSON 信封中还需转义。
 	} else if r.URL.Path == "/api/v1/client-state" && r.Method == http.MethodPatch {
