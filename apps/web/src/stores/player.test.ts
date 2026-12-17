@@ -7,6 +7,7 @@ import { useUI } from './ui'
 import { listenSessionEdits, PLAYER_SESSION_KEYS, readPlayerSession } from '../lib/player-session'
 import { activateDataIdentity, readClientData, writeClientData } from '../lib/data-identity'
 import { setPreference } from '../lib/preferences'
+import { setAudioTransport } from '../lib/audio-transport'
 import { downloadLocalMusic } from '../lib/local-music'
 import {
   readBookChapterPoint,
@@ -188,6 +189,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   player.stop()
+  setAudioTransport('auto')
   setPreference('autoPlay', false)
   setPreference('rememberProgress', true)
   setPreference('clearPlayed', false)
@@ -829,21 +831,31 @@ describe('无源播放保护', () => {
 })
 
 describe('play-info 共享后端合同', () => {
-  it.each(['phone', 'lan'])('%s 使用后端确认的同曲音频流，保留实际规格，拖动不重新解析', async (mode) => {
+  const streamId = 'ABCD2345EFGH6789JKLM'
+  const relay = window.location.origin + '/api/v1/tracks/wy%3Aonline-one/stream?ref=' + streamId
+  const live = { ...info, trackId: liveTrack.id, streamId, sourceId: 'source-a' }
+  it.each(['phone', 'lan', 'desktop'])('%s 自动模式先直连，同曲中转保留进度、规格和历史', async (mode) => {
     if (mode === 'phone') vi.stubGlobal('navigator', { maxTouchPoints: 5 })
-    vi.stubGlobal('isSecureContext', mode === 'phone')
-    const streamId = 'ABCD2345EFGH6789JKLM'
+    vi.stubGlobal('isSecureContext', mode !== 'lan')
+    settings.autoSwitchSource = false
     const audioSpec = { codec: 'flac', sampleRate: 48000, bitDepth: 16 }
-    resolve = () => ({ ...info, trackId: liveTrack.id, streamId, audioSpec, quality: 'flac' })
+    resolve = () => ({ ...live, audioSpec, quality: 'flac' })
     await player.play(liveTrack)
     expect(playedRequests()[0].url.searchParams.get('stream')).toBe('1')
-    expect(currentAudio!.src).toBe(
-      window.location.origin + '/api/v1/tracks/wy%3Aonline-one/stream?ref=' + streamId,
-    )
-    expect(usePlayer.getState()).toMatchObject({ playing: true, audioSpec: { ...audioSpec, codec: 'FLAC' } })
+    expect(currentAudio!.src).toBe(info.url)
+    player.setRate(1.5)
     player.seek(27)
-    expect(currentAudio!.currentTime).toBe(27)
+    currentAudio!.fail(2)
+    await vi.waitFor(() => expect(usePlayer.getState().playing).toBe(true))
+    expect(currentAudio).toMatchObject({ src: relay, currentTime: 27, playbackRate: 1.5 })
+    expect(usePlayer.getState()).toMatchObject({
+      sourceId: 'source-a',
+      audioSpec: { ...audioSpec, codec: 'FLAC' },
+    })
     expect(playedRequests()).toHaveLength(1)
+    expect(
+      requests.filter((r) => r.url.pathname.endsWith('/history') && r.init?.method === 'POST'),
+    ).toHaveLength(1)
   })
   it.each([undefined, '../../download?x=1'])(
     '旧后端或无效的音频引用仍使用经过校验的外部地址 %s',
@@ -854,12 +866,83 @@ describe('play-info 共享后端合同', () => {
       expect(currentAudio!.src).toBe(info.url)
     },
   )
-  it('桌面安全环境及演示曲目不请求音频中转', async () => {
-    vi.stubGlobal('isSecureContext', true)
+  it('设备直连不申请也不使用意外返回的中转引用，演示曲目同样不申请', async () => {
+    setAudioTransport('direct')
+    resolve = () => live
     await player.play(liveTrack)
-    vi.stubGlobal('isSecureContext', false)
+    expect(currentAudio!.src).toBe(info.url)
+    setAudioTransport('relay')
+    resolve = () => info
     await player.play(track)
     expect(playedRequests().map(({ url }) => url.searchParams.has('stream'))).toEqual([false, false])
+  })
+  it('指定服务器中转时不直连，旧后端不提供有效引用时明确提示', async () => {
+    setAudioTransport('relay')
+    resolve = () => live
+    await player.play(liveTrack)
+    expect(currentAudio!.src).toBe(relay)
+    expect(playedRequests()[0].url.searchParams.get('stream')).toBe('1')
+    resolve = () => ({ ...live, streamId: '../bad' })
+    await player.retry()
+    expect(usePlayer.getState().error).toContain('服务器中转')
+    expect(currentAudio!.src).toBe('')
+  })
+  it('直连启动挂起时改走中转，之后中转也失败才排除原音源', async () => {
+    vi.useFakeTimers()
+    player.setRate(1)
+    currentAudio!.play.mockImplementationOnce(() => new Promise<void>(() => {}))
+    resolve = () => live
+    const first = player.play(liveTrack)
+    await vi.advanceTimersByTimeAsync(3400)
+    expect(currentAudio!.src).toBe(live.url)
+    await vi.advanceTimersByTimeAsync(100)
+    await first
+    expect(currentAudio!.src).toBe(relay)
+    expect(playedRequests()).toHaveLength(1)
+    resolve = () => ({ ...live, sourceId: 'source-b', url: 'https://other.example.org/song' })
+    currentAudio!.fail(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(playedRequests()).toHaveLength(2)
+    expect(playedRequests()[1].url.searchParams.get('excludeSources')).toBe(live.sourceId)
+    expect(currentAudio!.src).toBe('https://other.example.org/song')
+  })
+  it('浏览器拒绝自动播放时留在直连，手动重试不走中转', async () => {
+    player.setRate(1)
+    currentAudio!.play.mockRejectedValueOnce(new DOMException('blocked', 'NotAllowedError'))
+    resolve = () => live
+    await player.play(liveTrack)
+    expect(usePlayer.getState().error).toContain('自动播放')
+    await player.retry()
+    expect(currentAudio).toMatchObject({ src: live.url, paused: false })
+    expect(playedRequests()).toHaveLength(1)
+  })
+  it('已过期的备用引用不能接管直连，正常换源', async () => {
+    resolve = () => ({ ...live, expiresAt: new Date(Date.now() - 1000).toISOString() })
+    await player.play(liveTrack)
+    resolve = () => ({ ...live, sourceId: 'source-b', url: 'https://other.example.org/audio' })
+    currentAudio!.fail(2)
+    await vi.waitFor(() => expect(usePlayer.getState().sourceId).toBe('source-b'))
+    expect(playedRequests()).toHaveLength(2)
+    expect(currentAudio!.src).toBe('https://other.example.org/audio')
+  })
+  it('直连成功后刷新不会把备用引用变成中转播放，也不会保存签名地址', async () => {
+    resolve = () => ({ ...live, url: live.url + '?token=PRIVATE' })
+    await player.play(liveTrack)
+    window.dispatchEvent(new PageTransitionEvent('pagehide'))
+    expect(JSON.stringify(sessionStorage)).not.toMatch(/PRIVATE|media\.example\.org|ABCD2345EFGH6789JKLM/)
+    sessionStorage.clear()
+  })
+  it('听书直连在元数据前失败，切到中转后仍定位用户指定的章节进度', async () => {
+    const chapter = { ...liveTrack, id: 'kw:112233', providerId: 'kw', bookAlbumId: '5678' }
+    resolve = () => ({ ...live, trackId: chapter.id })
+    player.setRate(1)
+    currentAudio!.play.mockRejectedValueOnce(new DOMException('network', 'NotSupportedError'))
+    currentAudio!.autoMetadata = false
+    await player.play(chapter, [chapter], { position: 36 })
+    expect(currentAudio!.src).toContain('/kw%3A112233/stream?ref=' + streamId)
+    currentAudio!.metadata()
+    expect(currentAudio!.currentTime).toBe(36)
+    expect(playedRequests()).toHaveLength(1)
   })
   it('直接请求原 play-info 路由，不先探测 play 别名', async () => {
     await player.play(track)
@@ -3709,6 +3792,9 @@ describe('当前标签刷新续播', () => {
     sessionStorage.clear()
     vi.resetModules()
     app = await import('./player')
+    // 在自动模式中模拟直连失败后已切到中转的会话。
+    app.player.setRate(1)
+    currentAudio!.play.mockRejectedValueOnce(new DOMException('network', 'NotSupportedError'))
     settings.defaultQuality = 'flac'
     resolve = () => ({
       ...info,
@@ -3803,6 +3889,17 @@ describe('当前标签刷新续播', () => {
     expect(params.has('excludeSources')).toBe(false)
     expect(currentAudio).toMatchObject({ currentTime: 28.85, src: info.url })
     expect(historyRequests()).toHaveLength(1)
+  })
+  it('选择设备直连后刷新不再复用此前的中转引用', async () => {
+    setAudioTransport('direct')
+    await navigate()
+    await app.player.startupPlayback()
+    expect(playedRequests()).toHaveLength(2)
+    expect(playedRequests()[1].url.searchParams.has('stream')).toBe(false)
+    expect(currentAudio).toMatchObject({
+      currentTime: 28.85,
+      src: 'https://media.example.org/music?token=PRIVATE',
+    })
   })
   it('自动播放受限不换源，点击播放直接使用该流', async () => {
     await navigate()

@@ -8,6 +8,12 @@ import { BasicSettings, PreferenceSwitch } from './BasicSettings'
 import { ChromeBackdrop } from '../components/ChromeBackdrop'
 import { Link, useLocation } from 'react-router'
 import { SettingsChoice } from '../components/SettingsChoice'
+import {
+  audioTransportOptions,
+  getAudioTransport,
+  setAudioTransport,
+  subscribeAudioTransport,
+} from '../lib/audio-transport'
 import { QualityBadge } from '../components/QualityBadge'
 import { catalogQualityBadge } from '../lib/quality-badge'
 import { setPreference, usePreference } from '../lib/preferences'
@@ -326,15 +332,15 @@ export function SettingsPage({ canLogout = false }: { canLogout?: boolean } = {}
       fallback={
         group === 'lx-source-settings' ? (
           <PreferenceSkeleton kinds={['switch']} />
+        ) : group === 'playback-settings' ? (
+          <PreferenceSkeleton kinds={['select', 'switch', 'switch', 'switch', 'switch']} />
         ) : (
-          <SettingsCard download={group === 'download-settings'}>
+          <SettingsCard download>
             <PreferenceSkeleton
               kinds={
-                group === 'download-settings'
-                  ? downloadMode === 'server'
-                    ? ['select', 'directory', 'select', 'select', 'switch']
-                    : ['select', 'select']
-                  : ['select', 'switch', 'switch', 'switch', 'switch']
+                downloadMode === 'server'
+                  ? ['select', 'directory', 'select', 'select', 'switch']
+                  : ['select', 'select']
               }
             />
           </SettingsCard>
@@ -355,6 +361,11 @@ export function SettingsPage({ canLogout = false }: { canLogout?: boolean } = {}
           <AboutSettings />
         ) : group === 'lx-source-settings' ? (
           <SourcesPanel>{controls}</SourcesPanel>
+        ) : group === 'playback-settings' ? (
+          <SettingsCard download={false}>
+            <AudioTransportSetting />
+            {controls}
+          </SettingsCard>
         ) : group === 'local-music-settings' ? (
           <LocalMusicSettings />
         ) : group === 'sync-settings' ? (
@@ -387,6 +398,30 @@ function SettingsCard({ download, children }: { download: boolean; children: Rea
       <SectionHeader title={download ? '下载设置' : '播放设置'} />
       <div className="settings-card-body">{children}</div>
     </section>
+  )
+}
+
+function AudioTransportSetting() {
+  const mode = useSyncExternalStore(subscribeAudioTransport, getAudioTransport)
+  return (
+    <div className="settings-item">
+      <div className="settings-item-control">
+        <label htmlFor="audio-transport">音频传输方式</label>
+        <p id="audio-transport-description">
+          自动模式优先直连，失败时尝试中转。当前浏览器下次加载在线歌曲或听书时生效。
+        </p>
+        <SettingsChoice
+          id="audio-transport"
+          label="音频传输方式"
+          feedback="audio-transport-description"
+          options={audioTransportOptions}
+          value={mode}
+          onChange={(value) => {
+            if (!setAudioTransport(value)) notify('无法保存音频传输方式，当前标签页仍会使用此选择', 'error')
+          }}
+        />
+      </div>
+    </div>
   )
 }
 
@@ -520,7 +555,7 @@ function SettingsEditor({ initial, group }: { initial: Settings; group: Settings
   if (group === 'lx-source-settings') return toggle('autoSwitchSource', '自动换源', '播放失败时尝试其他音源')
   if (group === 'playback-settings')
     return (
-      <SettingsCard download={false}>
+      <>
         <div className="settings-item">
           <div className="settings-item-control">
             <strong>在线播放音质</strong>
@@ -559,7 +594,7 @@ function SettingsEditor({ initial, group }: { initial: Settings; group: Settings
           title="模拟逐字歌词"
           detail="开启逐字歌词后，估算普通歌词的高亮进度，优先使用真实逐字时间"
         />
-      </SettingsCard>
+      </>
     )
   return (
     <SettingsCard download>

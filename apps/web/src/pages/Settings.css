@@ -440,6 +440,7 @@
   padding: 15px 0 19px;
 }
 .settings-item + .settings-item,
+.settings-item ~ .query-skeleton > .settings-item:first-child,
 .settings-item + .download-directory,
 .download-directory + .settings-item {
   border-top: 1px solid var(--settings-border);

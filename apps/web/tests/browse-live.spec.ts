@@ -66,7 +66,10 @@ function silentWav() {
   buffer.writeUInt32LE(length, 40)
   return buffer
 }
-async function fixture(page: Page, { playable = true } = {}) {
+async function fixture(
+  page: Page,
+  { playable = true, streamId }: { playable?: boolean; streamId?: string } = {},
+) {
   const state = {
     details: [] as string[],
     dailyRequests: 0,
@@ -240,6 +243,7 @@ async function fixture(page: Page, { playable = true } = {}) {
         quality: '128k',
         sourceId: 'browse-fixture',
         attemptedSources: ['browse-fixture'],
+        streamId: url.searchParams.get('stream') === '1' ? streamId : undefined,
       } satisfies PlayInfo
     } else if (path.startsWith('/tracks/') && path.endsWith('/lyrics')) {
       body = { lines: [], source: 'browse-fixture' }
@@ -317,6 +321,61 @@ test('榜单按平台读取目录，只有三个主榜预取详情，筛选曲�
   await expect(directory.getByRole('link')).toHaveCount(30)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await page.screenshot({ path: test.info().outputPath('charts-directory.png'), fullPage: true })
+})
+
+for (const mode of ['设备直连', '服务器中转'] as const) {
+  test(`音频传输方式选择${mode}后重新打开页面遵守所选路径`, async ({ page }, testInfo) => {
+    const state = await fixture(page, { streamId: 'BROWSEPLAYBACK2026' })
+    let relayed = false
+    await page.route('**/api/v1/tracks/*/stream?*', (route) => {
+      relayed = true
+      return route.fulfill({ contentType: 'audio/wav', body: silentWav() })
+    })
+    await page.goto('/settings#playback-settings')
+    const choice = page.getByRole('combobox', { name: '音频传输方式' })
+    await expect(choice).toHaveText('自动（推荐）')
+    await choice.click()
+    await page.getByRole('option', { name: mode }).click()
+    await expect(choice).toHaveText(mode)
+    await expect(page.getByRole('switch', { name: '模拟逐字歌词' })).toBeAttached()
+    await page.screenshot({ path: testInfo.outputPath('transport.png'), scale: 'css' })
+    await page.goto('/?source=tx')
+    const board = page.getByRole('article', { name: '精选测试榜34', exact: true })
+    await board.getByRole('button', { name: '播放 精选测试榜34歌曲1', exact: true }).click()
+    const progress = page.getByRole('slider', { name: '播放进度', exact: true })
+    await expect.poll(async () => Number(await progress.inputValue())).toBeGreaterThan(0)
+    expect(state.playInfoRequests).toEqual(['tx:330'])
+    expect(state.mediaRequests > 0).toBe(mode === '设备直连')
+    expect(relayed).toBe(mode === '服务器中转')
+  })
+}
+
+test('自动传输直连失败后复用原音源中转并继续播放', async ({ page }) => {
+  const streamId = 'BROWSEPLAYBACK2026'
+  const state = await fixture(page, { streamId })
+  const mediaRequests: string[] = []
+  await page.route(mediaURL, (route) => {
+    mediaRequests.push(route.request().url())
+    return route.abort()
+  })
+  await page.route('**/api/v1/tracks/*/stream?*', (route) => {
+    mediaRequests.push(route.request().url())
+    return route.fulfill({ contentType: 'audio/wav', body: silentWav() })
+  })
+  await page.goto('/?source=tx')
+  const board = page.getByRole('article', { name: '精选测试榜34', exact: true })
+  await board.getByRole('button', { name: '播放 精选测试榜34歌曲1', exact: true }).click()
+
+  const mini = page.getByRole('contentinfo', { name: '音乐播放器' })
+  await expect(mini).toContainText('精选测试榜34歌曲1')
+  await expect(mini.getByRole('button', { name: '暂停', exact: true })).toBeVisible()
+  const progress = mini.getByRole('slider', { name: '播放进度', exact: true })
+  await expect.poll(async () => Number(await progress.inputValue())).toBeGreaterThan(1)
+  expect(state.playInfoRequests).toEqual(['tx:330'])
+  expect([...new Set(mediaRequests)]).toEqual([
+    mediaURL,
+    new URL('/api/v1/tracks/tx%3A330/stream?ref=' + streamId, page.url()).href,
+  ])
 })
 
 for (const { source, total, offsets } of [

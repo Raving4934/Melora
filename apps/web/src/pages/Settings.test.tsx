@@ -1,5 +1,6 @@
 import { MemoryRouter } from 'react-router'
 import { getPreferences } from '../lib/preferences'
+import { AUDIO_TRANSPORT_STORAGE_KEY, getAudioTransport, setAudioTransport } from '../lib/audio-transport'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { QueryClientProvider } from '@tanstack/react-query'
@@ -154,6 +155,8 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  setAudioTransport('auto')
+  localStorage.removeItem(AUDIO_TRANSPORT_STORAGE_KEY)
   queryClient.clear()
   vi.unstubAllGlobals()
 })
@@ -193,13 +196,15 @@ describe('v5 Settings 字段自动保存界面', () => {
     override = (path) => (path === '/settings' ? initialRead.promise : undefined)
     show(false, 'playback')
     const playback = screen.getByRole('link', { name: '播放设置' })
+    const transport = screen.getByRole('combobox', { name: '音频传输方式' })
     const target = document.getElementById('playback-settings')
     expect(playback).toHaveAttribute('href', '/settings#playback-settings')
-    expect(target?.closest('.query-skeleton')).toHaveAttribute('aria-hidden', 'true')
-    expect(target?.querySelectorAll('.settings-item')).toHaveLength(5)
+    expect(target?.querySelector('.query-skeleton')).toHaveAttribute('aria-hidden', 'true')
+    expect(target?.querySelectorAll('.settings-item')).toHaveLength(6)
     await act(async () => initialRead.resolve(json(settings)))
     const quality = await screen.findByLabelText('在线播放音质')
     expect(screen.getByRole('link', { name: '播放设置' })).toBe(playback)
+    expect(screen.getByRole('combobox', { name: '音频传输方式' })).toBe(transport)
 
     const refresh = deferred<Response>()
     override = (path) => (path === '/settings' ? refresh.promise : undefined)
@@ -210,6 +215,46 @@ describe('v5 Settings 字段自动保存界面', () => {
     expect(screen.getByLabelText('在线播放音质')).toBe(quality)
     expect(document.querySelector('.settings-content .query-skeleton')).toBeNull()
     await act(async () => refresh.resolve(json(settings)))
+  })
+
+  it('音频传输方式默认自动，独立于服务端设置保存，重开时同步读取', async () => {
+    localStorage.setItem(AUDIO_TRANSPORT_STORAGE_KEY, 'invalid')
+    override = (path) => (path === '/settings' ? json({}, 503) : undefined)
+    const view = show(false, 'playback')
+    const control = screen.getByRole('combobox', { name: '音频传输方式' })
+    expect(control).toHaveTextContent('自动（推荐）')
+    expect(control).toHaveAccessibleDescription(/当前浏览器下次加载在线歌曲或听书时生效/)
+    await screen.findByText('加载失败')
+    choose('音频传输方式', '设备直连')
+    expect(getAudioTransport()).toBe('direct')
+    expect(localStorage.getItem(AUDIO_TRANSPORT_STORAGE_KEY)).toBe('direct')
+    fireEvent.keyDown(control, { key: 'End' })
+    fireEvent.keyDown(control, { key: 'Enter' })
+    expect(getAudioTransport()).toBe('relay')
+    expect(patches()).toHaveLength(0)
+    view.unmount()
+    show(false, 'playback')
+    expect(screen.getByRole('combobox', { name: '音频传输方式' })).toHaveTextContent('服务器中转')
+  })
+
+  it('音频传输方式随其它标签页更新，存储不可写时仍可在当前标签页使用', () => {
+    show(false, 'playback')
+    const control = screen.getByRole('combobox', { name: '音频传输方式' })
+    localStorage.setItem(AUDIO_TRANSPORT_STORAGE_KEY, 'relay')
+    fireEvent(window, new StorageEvent('storage', { key: AUDIO_TRANSPORT_STORAGE_KEY }))
+    expect(control).toHaveTextContent('服务器中转')
+
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError')
+    })
+    try {
+      choose('音频传输方式', '设备直连')
+      expect(control).toHaveTextContent('设备直连')
+      expect(getAudioTransport()).toBe('direct')
+      expect(localStorage.getItem(AUDIO_TRANSPORT_STORAGE_KEY)).toBe('relay')
+    } finally {
+      write.mockRestore()
+    }
   })
 
   it('设置分类直达现有配置分组', async () => {

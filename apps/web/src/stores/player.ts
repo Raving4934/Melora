@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { apiURL } from '../lib/base'
+import { getAudioTransport, type AudioTransport } from '../lib/audio-transport'
 import { api, APIError, idPath, invalidate, queryClient, send } from '../lib/api'
 import type { AudioSpec, HistoryEntry, PlayInfo, Settings, Track } from '../lib/types'
 import type { SourcesState } from '../lib/source-types'
@@ -221,8 +222,9 @@ let activeController: AbortController | undefined
 let audioSpecController: AbortController | undefined
 let localPlaybackDiagnosis: AbortController | undefined
 let expectedURL = ''
-let streamRef: StreamRef | undefined
-let resumingStream = false
+// standby 只持有同次解析的备用引用，直连成功时不请求本站音频，也不把备用引用写入续播记录。
+type MediaStreamRef = StreamRef & { mode: 'standby' | 'relay' | 'reload' }
+let streamRef: MediaStreamRef | undefined
 let desiredPlaying = false
 let recoveryCount = 0
 let legacyRefreshCount = 0
@@ -421,15 +423,17 @@ function persistOutcomeOnPageHide(event: PageTransitionEvent) {
       committedSession,
       playing,
       position,
-      streamRef && {
-        ...streamRef,
-        tier: state.mediaRequestQuality ?? state.quality,
-        sourceId: state.sourceId ?? undefined,
-        resolvedQuality: state.resolvedQuality ?? undefined,
-        resolvedTrack: state.resolvedTrack ?? undefined,
-        audioSpec: state.audioSpec ?? undefined,
-        autoSwitchSource: state.autoSwitchSource,
-      },
+      streamRef && streamRef.mode !== 'standby'
+        ? {
+            ...streamRef,
+            tier: state.mediaRequestQuality ?? state.quality,
+            sourceId: state.sourceId ?? undefined,
+            resolvedQuality: state.resolvedQuality ?? undefined,
+            resolvedTrack: state.resolvedTrack ?? undefined,
+            audioSpec: state.audioSpec ?? undefined,
+            autoSwitchSource: state.autoSwitchSource,
+          }
+        : undefined,
     )
   }
   const session = playOutcomeSession
@@ -568,6 +572,7 @@ function discardMediaAfterFailure(element: HTMLAudioElement | undefined) {
   checkpointBookProgress()
   desiredPlaying = false
   expectedURL = ''
+  streamRef = undefined
   mediaVersion = 0
   cancelAudioSpec()
   set({ audioSpec: null, resolvedQuality: null })
@@ -594,9 +599,13 @@ function armStallTimer() {
   const done = new Promise<void>((resolve) => {
     finish = resolve
   })
+  const standby = streamRef?.mode === 'standby'
+  const wait = streamRef?.mode === 'reload' ? 2500 : standby ? 3500 : startupWait
   const delay = startupDeadline
-    ? Math.min(resumingStream ? 2500 : startupWait, startupDeadline - performance.now())
-    : bufferingWait
+    ? Math.min(wait, startupDeadline - performance.now())
+    : standby
+      ? startupWait
+      : bufferingWait
   const timer = setTimeout(
     () => {
       clearStallTimer()
@@ -716,7 +725,7 @@ function getAudio() {
     }
     if (localPlaybackDiagnosis && element.error) return
     cancelLocalPlaybackDiagnosis()
-    resumingStream = false
+    if (streamRef?.mode === 'reload') streamRef.mode = 'relay'
     startupDeadline = 0
     clearStallTimer()
     set({ playing: true, loading: false, recovering: false, error: null })
@@ -920,12 +929,20 @@ async function diagnoseLocalPlayback(failure: MediaFormatFailure) {
     failPlayback(message)
 }
 
+function loadMedia(element: HTMLAudioElement, url: string, ref: MediaStreamRef | undefined) {
+  element.src = url
+  element.load()
+  applyAudioPreferences(element)
+  expectedURL = url
+  streamRef = ref
+  mediaVersion = requestVersion
+}
+
 function recoverMedia(mediaFormatFailure?: MediaFormatFailure) {
   const state = usePlayer.getState()
   if (!state.track || resolving) return
-  if (resumingStream) {
+  if (streamRef?.mode === 'reload') {
     // 临时引用过期不代表原音源或格式失效，按原请求档重新解析一次。
-    resumingStream = false
     streamRef = undefined
     if (desiredPlaying)
       void resolveTrack(state.track, {
@@ -942,6 +959,35 @@ function recoverMedia(mediaFormatFailure?: MediaFormatFailure) {
     if (mediaFormatFailure) void diagnoseLocalPlayback(mediaFormatFailure)
     else failPlayback('无法读取本地歌曲，请检查挂载目录或刷新列表。')
     return
+  }
+  // 直连和中转使用同一条已验证地址。每次解析仅切换一次，不消耗换源次数或重新提交播放历史。
+  if (
+    streamRef?.mode === 'standby' &&
+    audio &&
+    activeMedia() &&
+    desiredPlaying &&
+    streamRef.expires > Date.now() &&
+    (!startupDeadline || performance.now() < startupDeadline)
+  ) {
+    const ref = streamRef
+    const position =
+      pendingSeek?.value ??
+      (Number.isFinite(audio.currentTime) && audio.currentTime > 0 ? audio.currentTime : state.position)
+    clearStallTimer()
+    stopPlayClock()
+    mediaVersion = 0
+    pendingSeek = { version: requestVersion, value: position, explicit: pendingSeek?.explicit }
+    try {
+      audio.pause()
+      loadMedia(audio, streamURL(state.track.id, ref.id), { ...ref, mode: 'relay' })
+      set({ position, playing: false, loading: true })
+      if (audio.readyState >= 1) restorePosition()
+      void resumeAudio()
+      return
+    } catch {
+      // WebView 同步拒绝切换媒体时，继续原有换源/降档流程。
+      streamRef = undefined
+    }
   }
   if (recoveryCount >= sourceRecoveryLimit || (startupDeadline && performance.now() >= startupDeadline)) {
     failPlayback('已尝试可用音源，仍无法播放。请重试或检查音源设置。')
@@ -1071,6 +1117,7 @@ const tierTimedOut = new Error('音源解析超时，请重试或切换音源。
 
 async function requestPlayInfo(
   track: Track,
+  transport: AudioTransport,
   quality: string,
   signal: AbortSignal,
   excluded: string[],
@@ -1078,9 +1125,7 @@ async function requestPlayInfo(
   afterMaster = false,
 ) {
   const query = new URLSearchParams({ quality })
-  // 手机或局域网 HTTP 页面通过本站读取后端选中的原流，避免客户端与服务器解析到不同的 CDN。
-  if (!isDemoTrack(track) && (navigator.maxTouchPoints > 0 || window.isSecureContext === false))
-    query.set('stream', '1')
+  if (transport !== 'direct') query.set('stream', '1')
   if (!track.bookAlbumId && !isDemoTrack(track) && playbackRank(quality) >= 2) {
     // 给响应返回和提交预留余量，避免超时先于后端返回已验证的保底地址。
     query.set('tierMs', String(Math.max(1, Math.floor((timeoutMs ?? playbackQualityTimeout) - 250))))
@@ -1180,6 +1225,7 @@ function streamURL(trackId: string, ref: string) {
 
 async function onlinePlayback(
   track: Track,
+  transport: AudioTransport,
   options: ResolveOptions,
   snapshot: PlayerState,
   controller: AbortController,
@@ -1187,7 +1233,7 @@ async function onlinePlayback(
   playbackDeadline: number,
 ) {
   const stream = options.stream
-  if (stream && !isDemoTrack(track)) {
+  if (stream && transport !== 'direct') {
     // 只从已校验的歌曲 ID 和短期引用构造本站路径，不接受缓存中的任意 URL。
     const url = streamURL(track.id, stream.id)
     const info: PlayInfo = {
@@ -1302,6 +1348,7 @@ async function onlinePlayback(
     try {
       info = await requestPlayInfo(
         track,
+        transport,
         tier,
         controller.signal,
         excluded,
@@ -1360,7 +1407,11 @@ async function onlinePlayback(
     // HTTPS 页面不能播放 HTTP。只在混合内容错误时排除已返回的源。
     try {
       url = validatePlayInfo(info, track.id)
-      if (validStreamId(info.streamId)) url = streamURL(track.id, info.streamId)
+      if (transport === 'relay') {
+        if (!validStreamId(info.streamId))
+          throw new Error('未取得服务器中转地址，请检查服务端版本或切换音频传输方式。')
+        url = streamURL(track.id, info.streamId)
+      }
       const rank = playbackRank(info.verifiedTier)
       if ((!rank && !best) || rank >= playbackRank(tier))
         return { info, url, tier, failedSources, preferred, declared }
@@ -1493,10 +1544,11 @@ async function resolveTrack(track: Track, options: ResolveOptions): Promise<Reso
     element = getAudio()
     // 保留当前媒体直到新地址通过校验；无源/后端保底失败时可无缝回到原播放。
     phase = 'resolve'
+    const transport = track.providerId === 'local' || isDemoTrack(track) ? 'direct' : getAudioTransport()
     const selected =
       track.providerId === 'local'
         ? await localPlayback(track, controller.signal)
-        : await onlinePlayback(track, options, snapshot, controller, version, playbackDeadline)
+        : await onlinePlayback(track, transport, options, snapshot, controller, version, playbackDeadline)
     if (!selected || version !== requestVersion) return 'cancelled'
     controller.signal.throwIfAborted()
     const { info, url, tier, failedSources, preferred, declared } = selected
@@ -1517,19 +1569,18 @@ async function resolveTrack(track: Track, options: ResolveOptions): Promise<Reso
     // 服务端为“自动”选中的请求档仅供换源/降档使用，播放音质仍由独立的实际字段判定。
     const mediaTier =
       tier === 'standard' && !isDemoTrack(track) && isPlaybackQuality(info.quality) ? info.quality : tier
-    element.src = url
-    expectedURL = url
     // 与服务端的一小时引用寿命一致。连续刷新不能延长同一引用的有效期。
-    streamRef = validStreamId(info.streamId)
-      ? {
-          id: info.streamId,
-          expires:
-            options.stream?.expires ??
-            Math.min(Date.now() + 3600000, Date.parse(info.expiresAt ?? '') || Infinity),
-        }
-      : undefined
-    resumingStream = !!(streamRef && options.stream)
-    mediaVersion = version
+    const ref: MediaStreamRef | undefined =
+      transport !== 'direct' && validStreamId(info.streamId)
+        ? {
+            id: info.streamId,
+            mode: options.stream ? 'reload' : transport === 'auto' ? 'standby' : 'relay',
+            expires:
+              options.stream?.expires ??
+              Math.min(Date.now() + 3600000, Date.parse(info.expiresAt ?? '') || Infinity),
+          }
+        : undefined
+    loadMedia(element, url, ref)
     set({
       position,
       quality: preferred,
@@ -1542,8 +1593,6 @@ async function resolveTrack(track: Track, options: ResolveOptions): Promise<Reso
       attemptedSources: sourceIDs([...failedSources, ...completedSources(info)]),
       availableQualities: availableQualities(track, info),
     })
-    element.load()
-    applyAudioPreferences(element)
     updateMediaSession(track)
     resolving = false
     if (!measured) void readAudioSpec(track, info.audioSpecId, version)
@@ -1813,7 +1862,6 @@ function continueBookWindow(state: PlayerState, chapter: Track, automatic: boole
 function resetPlayback(session?: Partial<PlayerSession>) {
   reload = undefined
   streamRef = undefined
-  resumingStream = false
   startupDeadline = 0
   startupRecents?.abort()
   directoryIntent?.controller.abort()
