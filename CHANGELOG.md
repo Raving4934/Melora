@@ -2,6 +2,66 @@
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-17
+
+### 安卓客户端
+
+【播放与歌词】
+
+- 普通歌词也能逐字高亮。在播放设置中打开「模拟逐字歌词」，乐屿会根据每句时长和文字估算进度。此功能默认关闭，已保存的选择会保留。原有逐字歌词仍按实际时间显示，只有具备真实逐字时间时才能开启微浮起。
+- 播放信息页去掉了卡片底板，专辑、歌手、实测音质、播放源和歌词来源一目了然。切歌时封面与文字的位置更稳定。
+
+【平板与宽屏】
+
+- 平板竖屏时侧栏自动收起，底部保留宽屏播放条。横屏打开详情时，页面在内容区内切换。
+- 空间充足时，歌曲操作直接显示在列表右侧，三张官方榜卡片并排展示。宽屏播放器的歌词与信息标签在右栏居中，收起按钮移至右上角。
+
+【榜单与音质】
+
+- 修复部分榜单滑到底后仍需手动加载的问题。遇到整页歌曲不可用时，会继续查找后续曲目。
+- 改进酷狗歌单与榜单的音质标记，减少有高音质版本却未显示徽标的情况。
+
+### 提交追溯
+
+Android 版本号为 0.3.2，versionCode 为 32。完整提交区间见 [android-v0.3.1 至 android-v0.3.2][Android 0.3.2]。
+
+- 模拟逐字与开关默认值。[`e79e223`](https://github.com/Raving4934/Melora/commit/e79e223353df5f773ac942a79526d5d4a236b757)、[`70b0a3d`](https://github.com/Raving4934/Melora/commit/70b0a3d24552f03ab6dd54542ef33c480cd1fa45)、[`640fce9`](https://github.com/Raving4934/Melora/commit/640fce96c596b509825b9ed65316b2566a0a5b06)
+- 播放信息和宽屏播放器。[`eee8fd8`](https://github.com/Raving4934/Melora/commit/eee8fd89a28a475250bba2d5addfa8a0626e7277)、[`f2d3f39`](https://github.com/Raving4934/Melora/commit/f2d3f39e27dc477e5a4ae436c90823879f777c3d)、[`bf164bd`](https://github.com/Raving4934/Melora/commit/bf164bd305b9d627bf225c6f8693dc62ec219925)、[`e669978`](https://github.com/Raving4934/Melora/commit/e66997873701c1913c2c3a26f614da903600bbee)
+- 平板导航、歌曲操作和官方榜。[`32e8da1`](https://github.com/Raving4934/Melora/commit/32e8da1464edcb3e6f9683aa5d0161a49e8fd9cb)、[`8855ea0`](https://github.com/Raving4934/Melora/commit/8855ea0244f62b5517f9151322dbfefe2399e1ff)、[`823f80c`](https://github.com/Raving4934/Melora/commit/823f80c1d4e0494b94af6102844e1017d9ff3c9f)、[`bd4ece5`](https://github.com/Raving4934/Melora/commit/bd4ece581049a60b229a5604cb7c57f067417176)
+- 榜单续载、音质、请求标识及依赖。[`3919c6c`](https://github.com/Raving4934/Melora/commit/3919c6c7e3b8a09240b6c73ca3eafbb1aa3e3003)、[`f3d7b3a`](https://github.com/Raving4934/Melora/commit/f3d7b3aeba7d97ab8e72b71c210b696d986e3f0d)、[`33e52fd`](https://github.com/Raving4934/Melora/commit/33e52fda4f814a1474c6d6384e0f8da749fa0c65)、[`84846ac`](https://github.com/Raving4934/Melora/commit/84846ac079e9b061920f24c4dbb9e65c5ce4f664)
+
+## [Web 0.1.5] - 2026-12-17
+
+### Web / NAS、FPK 与 Docker
+
+【跨端同步与备份】
+
+- 在设置中配置 WebDAV 并开启「同步我的记录」后，服务器会与安卓合并收藏、歌单、最近播放和听书断点。关闭网页后仍会同步，也可以手动点「立即同步」。音频文件不参与同步，网页上的删除操作不会删除安卓记录。
+- 升级后请用原浏览器打开一次乐屿，提交只保存在浏览器里的记录。以前仅在浏览器删除的收藏或歌单，首次合并时可能从云端恢复。
+- 支持导入安卓备份、导出网页记录，也可将两边记录合并后导出。向安卓恢复前请先保留原备份。
+
+【本地音乐与播放】
+
+- 可按文件夹管理本地曲库，按字母定位歌曲，筛选短音频，匹配歌词，并在有写入权限时编辑 MP3、FLAC 和 M4A 的标签与封面。
+- 播放器支持查看音频参数、调整歌词和封面样式。换源时优先匹配所选音质，刷新后可恢复播放队列和进度。
+- 搜索会记住手选平台，聚合结果标明歌曲来源。新增热搜、听书分类和选集入口，修复部分歌单和榜单翻页时漏歌的问题。
+- 默认下载到浏览器。为乐屿配置可写的服务器目录后，也可以让服务器执行下载任务。
+
+【安装与升级】
+
+- 飞牛安装包为 `melora-0.1.5-linux-amd64.fpk` 和 `melora-0.1.5-linux-arm64.fpk`，附 SHA-256 校验文件。在应用设置的「可访问文件」中授权音乐目录，仍有权限的旧曲库目录会自动迁移。
+- Docker 镜像为 `ghcr.io/raving4934/melora:0.1.5`，支持 `linux/amd64` 和 `linux/arm64`。升级时请保留数据卷，已固定 `MELORA_IMAGE_TAG` 的部署需同步更新该值。
+
+### 提交追溯（Web / NAS）
+
+完整提交区间见 [v0.1.4 至 v0.1.5][Web 0.1.5]。
+
+- WebDAV、备份和收听记录。[`b242e22`](https://github.com/Raving4934/Melora/commit/b242e2296ba5e9491941fa54fb09426722549209)、[`13578a5`](https://github.com/Raving4934/Melora/commit/13578a5b227e7afa367fefdb32c7628c527bbe48)、[`74fad78`](https://github.com/Raving4934/Melora/commit/74fad78381da6ce0794d7838a2734425d3ed2d9e)、[`4bea561`](https://github.com/Raving4934/Melora/commit/4bea56102fd874da54ff589eba1caa3a7711aa4e)、[`5f5e6f7`](https://github.com/Raving4934/Melora/commit/5f5e6f70b27d09d1633e8d80f9e9783d98f60fec)
+- 曲库、标签和下载。[`79b0d2e`](https://github.com/Raving4934/Melora/commit/79b0d2e2b6eabbfa0ea08cf636bd62e9b87a393e)、[`0265963`](https://github.com/Raving4934/Melora/commit/02659631092f447e6c900e0df4d7163d03e30c4c)、[`94fc1fa`](https://github.com/Raving4934/Melora/commit/94fc1faf4756f5458407a8074ac5dc5ba87d0e8e)、[`cd8da59`](https://github.com/Raving4934/Melora/commit/cd8da59260dab773a005177cb14e62342f09685e)、[`382085e`](https://github.com/Raving4934/Melora/commit/382085e38a67ca94a33ec71d332e889e9c0e5df1)、[`936ff50`](https://github.com/Raving4934/Melora/commit/936ff5032f5f74b482c6084378f27a7a7433b59d)
+- 播放器、音质、歌词与音源。[`e1a48f2`](https://github.com/Raving4934/Melora/commit/e1a48f209ee4099d03cdd39cb512ae8c5b39c3c7)、[`45ad194`](https://github.com/Raving4934/Melora/commit/45ad19405ccc5fcc9b7bc6c889326abeaed5778d)、[`f18a1cb`](https://github.com/Raving4934/Melora/commit/f18a1cb3001144553502e81a29e8582e3d1dee14)、[`2e3e434`](https://github.com/Raving4934/Melora/commit/2e3e4341ce91758cfd0a50447d1f4f1ef42235cf)、[`833b0c8`](https://github.com/Raving4934/Melora/commit/833b0c8efe5eccdc48875d39953b8d52b5aa240f)、[`47ab37b`](https://github.com/Raving4934/Melora/commit/47ab37b850ae37d0548cf8758bd188a1fef29c3e)
+- 搜索、目录、导航与榜单。[`8169827`](https://github.com/Raving4934/Melora/commit/81698271a747e7470173ac313e7be716278952a0)、[`322f1a5`](https://github.com/Raving4934/Melora/commit/322f1a5dfb0977f1939158ce5056d80fb32bd5be)、[`1abdd53`](https://github.com/Raving4934/Melora/commit/1abdd539ac8549b68c614c44a0126bf4d6d64f57)、[`7bd7c57`](https://github.com/Raving4934/Melora/commit/7bd7c57c497d7047116256e6eda2c592b7e9047e)、[`5d9f368`](https://github.com/Raving4934/Melora/commit/5d9f3683c65dc976409b77236f3fa8aff3bbf56c)、[`4953026`](https://github.com/Raving4934/Melora/commit/49530267e953fff091fa8fb52a07e76734778f9f)、[`4ae4c45`](https://github.com/Raving4934/Melora/commit/4ae4c4553bb8d338fbef6e08ccc7d8d7f8151322)
+- 飞牛授权和 Docker 部署。[`391f560`](https://github.com/Raving4934/Melora/commit/391f5608d72598e93f8aa7ce656e7bece7816983)、[`51ce105`](https://github.com/Raving4934/Melora/commit/51ce105e2c7db9910da9c4c4c379e71b0722fb1e)、[`c6fe23c`](https://github.com/Raving4934/Melora/commit/c6fe23c5a8069c1ed508d4b7c3156cc2bc80c2d1)、[`604d4f3`](https://github.com/Raving4934/Melora/commit/604d4f3aeb330cc082937ed6efcbec2d3ceeda12)
+
 ## [0.3.1] - 2026-12-13
 
 ### 安卓客户端
@@ -873,7 +933,9 @@ Android 版本号为 0.2.4，versionCode 为 24。完整 Android 提交区间见
 
 **Docker 镜像：** `ghcr.io/raving4934/melora:0.1.0`（支持 `linux/amd64`、`linux/arm64`）。
 
-[Unreleased]: https://github.com/Raving4934/Melora/compare/android-v0.3.1...HEAD
+[Unreleased]: https://github.com/Raving4934/Melora/compare/android-v0.3.2...HEAD
+[0.3.2]: https://github.com/Raving4934/Melora/compare/android-v0.3.1...android-v0.3.2
+[Android 0.3.2]: https://github.com/Raving4934/Melora/compare/android-v0.3.1...android-v0.3.2
 [0.3.1]: https://github.com/Raving4934/Melora/compare/android-v0.3.0...android-v0.3.1
 [Android 0.3.1]: https://github.com/Raving4934/Melora/compare/android-v0.3.0...android-v0.3.1
 [0.3.0]: https://github.com/Raving4934/Melora/compare/android-v0.2.9...android-v0.3.0
@@ -896,8 +958,9 @@ Android 版本号为 0.2.4，versionCode 为 24。完整 Android 提交区间见
 [Android 0.2.0]: https://github.com/Raving4934/Melora/compare/android-v0.1.10...android-v0.2.0
 [0.1.10]: https://github.com/Raving4934/Melora/compare/android-v0.1.9...android-v0.1.10
 [Android 0.1.10]: https://github.com/Raving4934/Melora/compare/android-v0.1.9...android-v0.1.10
-[Android Unreleased]: https://github.com/Raving4934/Melora/compare/android-v0.3.1...HEAD
-[Web Unreleased]: https://github.com/Raving4934/Melora/compare/v0.1.4...HEAD
+[Android Unreleased]: https://github.com/Raving4934/Melora/compare/android-v0.3.2...HEAD
+[Web Unreleased]: https://github.com/Raving4934/Melora/compare/v0.1.5...HEAD
+[Web 0.1.5]: https://github.com/Raving4934/Melora/compare/v0.1.4...v0.1.5
 [Web 0.1.4]: https://github.com/Raving4934/Melora/compare/v0.1.3...v0.1.4
 [Web 0.1.3]: https://github.com/Raving4934/Melora/compare/v0.1.2...v0.1.3
 [Web 0.1.2]: https://github.com/Raving4934/Melora/compare/v0.1.1...v0.1.2

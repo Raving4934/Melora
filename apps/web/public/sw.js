@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'melora-shell-v0.1.4'
+const CACHE_VERSION = 'melora-shell-v0.1.5'
 // 构建后填入完整静态资产清单，包含 HTML 没有直接引用的懒加载路由。
 const BUILD_ID = 'development'
 const PRECACHE_ASSETS = []

@@ -6,8 +6,8 @@
 
 Self-hosted music streaming service & standalone Android local music player
 
-[![Android](https://img.shields.io/badge/Android-v0.3.1-3567e8?style=flat-square)](https://github.com/Raving4934/Melora/releases/tag/android-v0.3.1)
-[![Web / NAS](https://img.shields.io/badge/Web%20%2F%20NAS-v0.1.4-3567e8?style=flat-square)](https://github.com/Raving4934/Melora/releases/tag/v0.1.4)
+[![Android](https://img.shields.io/badge/Android-v0.3.2-3567e8?style=flat-square)](https://github.com/Raving4934/Melora/releases/tag/android-v0.3.2)
+[![Web / NAS](https://img.shields.io/badge/Web%20%2F%20NAS-v0.1.5-3567e8?style=flat-square)](https://github.com/Raving4934/Melora/releases/tag/v0.1.5)
 [![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/Raving4934/Melora/releases)
 [![Platform](https://img.shields.io/badge/Platform-Android%20%7C%20Web%20%7C%20Docker%20%7C%20fnOS-blue?style=flat-square)](packaging/fpk)
 [![Architecture](https://img.shields.io/badge/Design-Neutral%20Architecture-059669?style=flat-square)](DISCLAIMER.md)
@@ -96,8 +96,8 @@ Self-hosted music streaming service & standalone Android local music player
 4. **Demo Mode**:
    - Demo mode must be explicitly enabled via `MELORA_DEMO_MODE=1`. An empty source list does not silently activate demo mode.
 5. **Release Channels & Upgrade Notes**:
-   - Android and Web/NAS maintain separate release tags. The current Android baseline is `android-v0.3.1`; the Web/NAS baseline is `v0.1.4`.
-   - The Android production signing key is preserved, and `versionCode` is set to `30`. Install the new APK over an existing installation without clearing data or uninstalling.
+   - Android and Web/NAS maintain separate release tags. The current Android baseline is `android-v0.3.2`; the Web/NAS baseline is `v0.1.5`.
+   - The Android production signing key is preserved, and `versionCode` is set to `32`. Install the new APK over an existing installation without clearing data or uninstalling.
 
 ---
 
@@ -105,7 +105,7 @@ Self-hosted music streaming service & standalone Android local music player
 
 ### 📱 Android Client
 
-1. **Download & Install**: Grab `melora-android-v0.3.1-arm64-v8a.apk` from [GitHub Releases](https://github.com/Raving4934/Melora/releases) and install it on your device.
+1. **Download & Install**: Grab `melora-android-v0.3.2-arm64-v8a.apk` from [GitHub Releases](https://github.com/Raving4934/Melora/releases) and install it on your device.
 2. **Play Local Music**: Open the app, navigate to "Local Music", grant storage permissions or tap "Scan Media Library" to start playing offline.
 3. **Import Source Extensions**: If online capabilities are needed, import a compatible `.js` script in **Settings → Custom sources**.
 
@@ -116,8 +116,8 @@ Self-hosted music streaming service & standalone Android local music player
 #### Option A: fnOS (飞牛私有云) Package (Recommended)
 
 1. Download the architecture-specific package from [GitHub Releases](https://github.com/Raving4934/Melora/releases):
-   - x86-64 devices: `melora-0.1.4-linux-amd64.fpk`
-   - ARM64 devices: `melora-0.1.4-linux-arm64.fpk`
+   - x86-64 devices: `melora-0.1.5-linux-amd64.fpk`
+   - ARM64 devices: `melora-0.1.5-linux-arm64.fpk`
 2. Open the fnOS desktop, go to **App Center** → **Manual Install**, and upload the `.fpk` file.
 3. Open **App Settings → Accessible Files** in fnOS and grant Melora access to a music folder. Read access supports browsing, playback, and downloading copies. Deleting songs from the NAS requires write access. Restart Melora from App Center if a newly authorized folder does not appear yet.
 4. In Melora, open **Settings → Local Music**, enable Local Music, and select an authorized folder. You can filter audio under 60 seconds or under 1 MiB independently. Turning Local Music off hides its sidebar entry and keeps the files. An existing folder selection carries over on upgrade if Melora still has access.
@@ -148,6 +148,8 @@ To provide a library for **Local Music**, enable `MELORA_MUSIC_ROOT: /music` and
 ### Sync records with Android over WebDAV
 
 In **Settings → Sync and Backup → WebDAV Sync**, enter the same WebDAV root URL, account, and subfolder as on Android. The default subfolder is `Melora`. Save the connection and turn on **Sync my records**. Melora adds `records/` to the subfolder automatically.
+
+For fnOS and network deployments, use a public HTTPS WebDAV endpoint reachable from the server. Private IP addresses are supported only when the standalone server listens on loopback and you connect locally. The connection test checks read access to the root. Sync also needs permission to create and write to `records/` in the selected subfolder.
 
 While the server is running, it syncs favorites, playlists, recent plays, and audiobook positions even with the browser closed. It checks at startup, when enabled, about every two minutes while idle, and about 15 seconds after local changes. **Sync now** also works with background sync off. Deleting an item on the web leaves Android records intact. Audio files stay on their devices.
 
