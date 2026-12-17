@@ -216,19 +216,23 @@ class PhoneLandscapePlayerInstrumentedTest {
         tab(2).assertIsSelected()
         tab(0).assertIsDisplayed()
         tab(1).assertDoesNotExist()
-        val (lyricsTab, infoTab) = compose.boundsInSameFrame(tab(2), tab(0))
+        val (lyricsTab, infoTab, reader) = compose.boundsInSameFrame(tab(2), tab(0), compose.onNodeWithTag("player-pages"))
         val (cover, lyrics, controls) = compose.boundsInSameFrame(
             compose.onNodeWithTag("player-artwork"),
             compose.onNodeWithTag("player-full-lyrics"),
             compose.onNodeWithTag("player-compact-controls"),
         )
         assertTrue(lyricsTab.right <= infoTab.left)
+        assertEquals("标签组应居中于右栏", reader.center.x, (lyricsTab.center.x + infoTab.center.x) / 2, 1f)
+        assertEquals("歌词与标签应共用中轴", reader.center.x, lyrics.center.x, 1f)
         assertTrue("封面与控制区应常驻左侧，歌词位于右侧", controls.right <= lyrics.left && cover.right < lyrics.left)
-        assertTrue("歌词应位于切换胶囊下方", lyrics.top >= lyricsTab.bottom)
+        assertTrue("歌词应位于标签下方", lyrics.top >= lyricsTab.bottom)
         val before = leftControlBounds()
         capture("cover")
 
         selectTab(0)
+        capture("info-tap")
+        assertEquals(listOf(lyricsTab, infoTab), compose.boundsInSameFrame(tab(2), tab(0)))
         compose.onNodeWithText("音频信息").assertIsDisplayed()
         compose.onNodeWithText("24-bit · 192 kHz · FLAC · 4,812 kbps").performScrollTo().assertIsDisplayed()
         assertEquals(before, leftControlBounds())
@@ -236,6 +240,7 @@ class PhoneLandscapePlayerInstrumentedTest {
         compose.onNodeWithTag("player-pages").performTouchInput { swipeLeft(durationMillis = 420L) }
         compose.awaitStable("player-page-0")
         tab(0).assertIsSelected()
+        capture("info")
         compose.onNodeWithTag("player-pages").performTouchInput { swipeRight(durationMillis = 420L) }
         compose.awaitStable("player-full-lyrics")
         tab(2).assertIsSelected()

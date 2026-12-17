@@ -463,7 +463,7 @@ internal fun FullPlayerPageContent(
                 .testTag("immersive-title-watermark"),
         )
         val pagePadding = when {
-            compactLandscapeNormal -> PaddingValues(start = 12.dp, end = 24.dp)
+            compactLandscapeNormal -> PaddingValues(horizontal = 18.dp)
             compactLandscape -> PaddingValues(horizontal = 16.dp)
             expandedLayout -> PaddingValues(horizontal = 20.dp)
             else -> playerPaneContentPadding(twoPanes = false, controls = false)
@@ -911,7 +911,7 @@ internal fun FullPlayerPageContent(
                         PlayerReadingTabs(
                             pages = pages,
                             selectedPage = currentPage,
-                            modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = 1f - immersion.value }.padding(horizontal = 20.dp, vertical = 8.dp),
+                            modifier = Modifier.graphicsLayer { alpha = 1f - immersion.value }.padding(vertical = 8.dp),
                             tabTagPrefix = "player-page-tab-",
                             compact = false,
                             onSelect = ::selectReadingTab,
@@ -950,12 +950,11 @@ internal fun FullPlayerPageContent(
                         Modifier.fillMaxSize()
                             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.End + WindowInsetsSides.Bottom))
                             .padding(top = 12.dp, bottom = 8.dp),
-                        horizontalAlignment = Alignment.Start,
                     ) {
                         PlayerReadingTabs(
                             pages = pages,
                             selectedPage = currentPage,
-                            modifier = Modifier.padding(start = 12.dp, top = 2.dp, bottom = 4.dp),
+                            modifier = Modifier.padding(top = 2.dp, bottom = 4.dp),
                             tabTagPrefix = "player-compact-tab-",
                             compact = true,
                             onSelect = ::selectReadingTab,
@@ -1812,8 +1811,8 @@ private fun PlayerReadingTabs(
     val ink = FullPlayerTextPrimary
     val haptics = LocalHapticFeedback.current
     Row(
-        modifier = modifier.selectableGroup(),
-        horizontalArrangement = if (compact) Arrangement.spacedBy(20.dp) else Arrangement.spacedBy(28.dp, Alignment.CenterHorizontally),
+        modifier = modifier.fillMaxWidth().selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 28.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         pages.forEachIndexed { index, page ->
@@ -1821,7 +1820,9 @@ private fun PlayerReadingTabs(
             val title = when (page) { 0 -> "信息"; 1 -> "封面"; else -> "歌词" }
             Column(
                 Modifier
-                    .then(if (compact) Modifier.height(28.dp) else Modifier.widthIn(min = 56.dp).height(48.dp))
+                    .widthIn(min = if (compact) 48.dp else 56.dp)
+                    .heightIn(min = if (compact) 28.dp else 48.dp)
+                    .clip(RoundedCornerShape(10.dp))
                     .testTag("$tabTagPrefix$page")
                     .selectable(selected = active, role = Role.Tab) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)

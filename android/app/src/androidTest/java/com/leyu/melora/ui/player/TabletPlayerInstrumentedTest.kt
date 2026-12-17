@@ -105,12 +105,15 @@ class TabletPlayerInstrumentedTest {
         compose.onNodeWithTag("player-page-tab-1").assertDoesNotExist()
         compose.onNodeWithText("封面与歌词").assertDoesNotExist()
         compose.onNodeWithTag("player-page-tab-2").assertIsSelected()
-        val lyrics = compose.onNodeWithTag("player-page-tab-2").fetchSemanticsNode().boundsInRoot
-        val info = compose.onNodeWithTag("player-page-tab-0").fetchSemanticsNode().boundsInRoot
+        val lyricsTab = compose.onNodeWithTag("player-page-tab-2")
+        val infoTab = compose.onNodeWithTag("player-page-tab-0")
+        val (lyrics, info, reader) = compose.boundsInSameFrame(lyricsTab, infoTab, compose.onNodeWithTag("player-reading-pane"))
         assertTrue(lyrics.right <= info.left)
+        assertEquals("标签组应居中于右栏", reader.center.x, (lyrics.center.x + info.center.x) / 2, 1f)
         compose.onNodeWithTag("player-pages").performTouchInput { swipeLeft() }
         compose.waitForIdle()
         compose.onNodeWithTag("player-page-tab-0").assertIsSelected()
+        assertEquals(listOf(lyrics, info), compose.boundsInSameFrame(lyricsTab, infoTab))
         compose.runOnIdle { viewport.value = DpSize(390.dp, 700.dp) }
         compose.waitForIdle()
         compose.onNodeWithTag("player-page-0").assertIsDisplayed()
