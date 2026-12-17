@@ -417,7 +417,7 @@ internal fun rememberPlayerArtwork(
 }
 
 @Composable
-private fun PlayerArtwork.Draw(modifier: Modifier, style: PlayerCoverStyle) {
+internal fun PlayerArtwork.Draw(modifier: Modifier, style: PlayerCoverStyle) {
     val context = LocalContext.current
     Box(modifier, contentAlignment = Alignment.Center) {
         val base = displayed

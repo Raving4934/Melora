@@ -491,7 +491,9 @@ internal fun FullPlayerPageContent(
                         .graphicsLayer { alpha = topTitleAlpha }
                         .then(if (posterMode && awayFromCover < 0.5f) Modifier.clearAndSetSemantics {} else Modifier),
                     transitionSpec = {
-                        playerHeadingTransition(eInk)
+                        if (currentPage == 0 && !immersive && !eInk) {
+                            (fadeIn(tween(140, delayMillis = 60)) togetherWith fadeOut(tween(90))).using(null)
+                        } else playerHeadingTransition(eInk)
                     },
                     label = "playerHeading",
                 ) { headingTrack ->
@@ -655,6 +657,7 @@ internal fun FullPlayerPageContent(
                 ) {
                     when (pageIndex) {
                         0 -> AudioInfoPage(
+                            artwork = playerArtwork,
                             immersive = immersive,
                             compact = compactLandscapeNormal,
                             twoPanes = twoPanes,
@@ -1067,6 +1070,7 @@ private fun showSystemOutputSwitcher(context: Context) {
 
 @Composable
 internal fun AudioInfoPage(
+    artwork: PlayerArtwork,
     immersive: Boolean,
     track: UiTrack?,
     audioSpec: AudioSpecification?,
@@ -1099,7 +1103,7 @@ internal fun AudioInfoPage(
                 verticalArrangement = Arrangement.Center,
             ) {
                 CompositionLocalProvider(LocalViewConfiguration provides viewConfiguration) {
-                    TrackCredits(track, onOpenAlbum, onOpenArtist, compact)
+                    TrackCredits(track, artwork, onOpenAlbum, onOpenArtist, compact)
                     AudioInfoSection(platformName, audioSpec, source, lyricLabel, inlineHint, compact)
                 }
             }

@@ -78,16 +78,25 @@ class PlayerCollectionGestureTest {
 
     @Test fun creditsPrecedeMetadataAndSourceFollowsTheReadingPane() {
         cacheArtist()
+        val sample = mutableStateOf(0)
         val wide = mutableStateOf(false)
         val largeText = mutableStateOf(false)
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(2f, if (largeText.value) 1.6f else 1f)) {
                 PlayerAppearanceProvider(dark = wide.value, eInk = largeText.value) {
-                    Box(Modifier.size(if (largeText.value) 300.dp else 360.dp, if (largeText.value) 220.dp else 440.dp)) {
+                    Box(Modifier.size(if (largeText.value) 300.dp else 360.dp, if (largeText.value) 220.dp else 480.dp)) {
+                        val resolving = sample.value == 1
+                        val title = if (sample.value == 0) album else "电视剧《难哄》影视原声带·只喜欢你 Love Moments"
                         AudioInfoPage(
-                            immersive = false, track = UiTrack("info", "测试曲目", artist, album, source = "kw"),
-                            audioSpec = AudioSpecification("audio/flac", 48_000, -1, bitDepth = 16),
-                            source = PlaybackSourceInfo("乐清风", "已启用自动换源"), lyricSource = "本地文件",
+                            artwork = testPlayerArtwork(), immersive = false,
+                            track = UiTrack("info-${sample.value}", "测试曲目", artist, title, source = "kw"),
+                            audioSpec = when (sample.value) {
+                                0 -> AudioSpecification("audio/flac", 48_000, -1, bitDepth = 16)
+                                1 -> null
+                                else -> AudioSpecification("audio/flac", 192_000, 4_812_000, bitDepth = 24)
+                            },
+                            source = if (resolving) PlaybackSourceInfo("正在解析…") else PlaybackSourceInfo("乐清风", "已启用自动换源"),
+                            lyricSource = if (resolving) null else "本地文件",
                             onOpenAlbum = {}, onOpenArtist = null, compact = false, twoPanes = wide.value,
                         )
                     }
@@ -102,12 +111,37 @@ class PlayerCollectionGestureTest {
         assertTrue(record.bottom < singer.top && singer.bottom < audio.top)
         compose.onNodeWithContentDescription("查看歌手歌曲").assertDoesNotExist()
         compose.onNodeWithText("16-bit · 48 kHz · FLAC").assertIsDisplayed()
+        fun anchors() = compose.boundsInSameFrame(
+            compose.onNodeWithContentDescription("查看专辑歌曲"),
+            compose.onNodeWithText("主创艺术家"), compose.onNodeWithText("音频信息"),
+            compose.onNodeWithText("歌曲来源"), compose.onNodeWithText("播放音质"),
+            compose.onNodeWithText("播放源"), compose.onNodeWithText("歌词来源"),
+        )
+        val initial = anchors()
+        compose.runOnIdle { sample.value = 1 }
+        compose.onNodeWithText("正在解析…").assertIsDisplayed()
+        assertEquals(initial, anchors())
+        compose.runOnIdle { sample.value = 2 }
+        compose.onNodeWithText("24-bit · 192 kHz · FLAC · 4,812 kbps").assertIsDisplayed()
+        assertEquals(initial, anchors())
         compose.runOnIdle { wide.value = true }
         compose.awaitStable(compose.onNodeWithText("乐清风 · 已启用自动换源"))
-        compose.runOnIdle { largeText.value = true }
+        val inline = anchors()
+        compose.runOnIdle { sample.value = 1 }
+        assertEquals(inline, anchors())
+        compose.runOnIdle {
+            sample.value = 2
+            largeText.value = true
+        }
         compose.onNodeWithText("本地文件").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("歌词来源").assertIsDisplayed()
         compose.onNodeWithText("乐清风\n已启用自动换源").assertIsDisplayed()
+        fun bottomRows() = compose.boundsInSameFrame(compose.onNodeWithText("歌词来源"), compose.onNodeWithText("播放源"))
+        val scrolled = bottomRows()
+        compose.runOnIdle { sample.value = 1 }
+        assertEquals(scrolled, bottomRows())
+        compose.runOnIdle { sample.value = 2 }
+        assertEquals(scrolled, bottomRows())
     }
 
     private fun cacheArtist() {
