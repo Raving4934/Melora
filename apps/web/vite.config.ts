@@ -1,4 +1,3 @@
-import { registerSourceUpdates } from './source-update-middleware.ts'
 import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 import { registerPlaylistSort } from './playlist-sort.ts'
@@ -13,11 +12,6 @@ const rootPackage = JSON.parse(
 export default defineConfig({
   plugins: [
     react(),
-    {
-      name: 'melora-source-updates',
-      configureServer: registerSourceUpdates,
-      configurePreviewServer: registerSourceUpdates,
-    },
     {
       name: 'melora-book-library',
       configureServer: registerBookLibrary,

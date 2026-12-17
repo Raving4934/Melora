@@ -31,6 +31,7 @@ import (
 
 const MaxScriptBytes = 512 << 10
 const maxSources = 20
+const scriptBOM = "\xef\xbb\xbf"
 
 var (
 	ErrMissing       = errors.New("音源不存在")
@@ -167,6 +168,18 @@ func (m *Manager) List() State {
 	}
 	return out
 }
+
+// Lookup 读取单个源的登记信息，无需加载脚本文件。
+func (m *Manager) Lookup(id string) (Source, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	i := m.find(id)
+	if i < 0 {
+		return Source{}, false
+	}
+	return clone(m.state.Items[i]), true
+}
+
 func (m *Manager) find(id string) int {
 	for i, s := range m.state.Items {
 		if s.ID == id {
@@ -207,8 +220,7 @@ func (m *Manager) readCode(source Source) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256(data)
-	if hex.EncodeToString(sum[:]) != source.SHA256 {
+	if scriptDigest(data) != source.SHA256 {
 		return "", ErrStorage
 	}
 	return string(data), nil
@@ -253,16 +265,31 @@ func cleanText(text string, max int) string {
 	}
 	return text
 }
-func header(code, key string, max int) string {
-	if len(code) > 8192 {
-		code = code[:8192]
-	}
-	re := regexp.MustCompile(`(?m)^\s*\*?\s*@` + key + `[ \t]+([^\r\n]*)`)
-	parts := re.FindStringSubmatch(code)
+
+var (
+	nameHeader        = regexp.MustCompile(`(?m)^\s*\*?\s*@name[ \t]+([^\r\n]*)`)
+	authorHeader      = regexp.MustCompile(`(?m)^\s*\*?\s*@author[ \t]+([^\r\n]*)`)
+	versionHeader     = regexp.MustCompile(`(?m)^\s*\*?\s*@version[ \t]+([^\r\n]*)`)
+	descriptionHeader = regexp.MustCompile(`(?m)^\s*\*?\s*@description[ \t]+([^\r\n]*)`)
+)
+
+func header(code []byte, pattern *regexp.Regexp, max int) string {
+	parts := pattern.FindSubmatch(code[:min(len(code), 8192)])
 	if len(parts) < 2 {
 		return ""
 	}
-	return cleanText(parts[1], max)
+	return cleanText(string(parts[1]), max)
+}
+
+func scriptDigest(code []byte) string {
+	sum := sha256.Sum256(code)
+	return hex.EncodeToString(sum[:])
+}
+
+// UpdateMetadata 与导入使用同一方式计算脚本的校验值和版本。
+func UpdateMetadata(data []byte) (digest, version string) {
+	code := bytes.TrimPrefix(data, []byte(scriptBOM))
+	return scriptDigest(code), header(code, versionHeader, 40)
 }
 func validateHosts(hosts []string) ([]string, error) {
 	if len(hosts) > 10 {
@@ -297,22 +324,54 @@ func validateHosts(hosts []string) ([]string, error) {
 	return result, nil
 }
 func (m *Manager) Import(ctx context.Context, filename string, data []byte, hosts []string) (Source, bool, error) {
-	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
-	if len(data) == 0 || len(data) > MaxScriptBytes || !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 || !strings.EqualFold(filepath.Ext(filename), ".js") {
+	return m.importScript(ctx, filename, data, hosts, "")
+}
+
+// Update 导入已经获用户确认的版本，保留原源及其文件。只有原源仍是当前选择时才切换。
+func (m *Manager) Update(ctx context.Context, previousID string, data []byte) (Source, bool, error) {
+	if !validID(previousID) {
+		return Source{}, false, ErrMissing
+	}
+	return m.importScript(ctx, "", data, nil, previousID)
+}
+
+func (m *Manager) importScript(ctx context.Context, filename string, data []byte, hosts []string, previousID string) (Source, bool, error) {
+	data = bytes.TrimPrefix(data, []byte(scriptBOM))
+	if len(data) == 0 || len(data) > MaxScriptBytes || !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 ||
+		(previousID == "" && !strings.EqualFold(filepath.Ext(filename), ".js")) {
 		return Source{}, false, ErrInvalidScript
 	}
-	allowed, err := validateHosts(hosts)
-	if err != nil {
-		return Source{}, false, err
+	if previousID == "" {
+		allowed, err := validateHosts(hosts)
+		if err != nil {
+			return Source{}, false, err
+		}
+		hosts = allowed
 	}
-	sum := sha256.Sum256(data)
-	hash := hex.EncodeToString(sum[:])
+	hash := scriptDigest(data)
 	id := hash[:24]
 	m.mu.Lock()
-	if i := m.find(id); i >= 0 {
-		s := clone(m.state.Items[i])
+	if err := ctx.Err(); err != nil {
 		m.mu.Unlock()
-		return s, false, nil
+		return Source{}, false, err
+	}
+	if previousID != "" {
+		i := m.find(previousID)
+		if i < 0 {
+			m.mu.Unlock()
+			return Source{}, false, ErrMissing
+		}
+		previous := m.state.Items[i]
+		filename, hosts = importableFilename(previous), slices.Clone(previous.AllowHTTPHosts)
+	}
+	if i := m.find(id); i >= 0 {
+		source := clone(m.state.Items[i])
+		var err error
+		if previousID != "" && previousID == m.state.ActiveID && previousID != id && source.Status == "ready" {
+			err = m.selectLocked(id)
+		}
+		m.mu.Unlock()
+		return source, false, err
 	}
 	if len(m.state.Items) >= maxSources {
 		m.mu.Unlock()
@@ -339,7 +398,12 @@ func (m *Manager) Import(ctx context.Context, filename string, data []byte, host
 			return Source{}, false, ErrStorage
 		}
 	}
-	source := Source{ID: id, SHA256: hash, Filename: cleanText(filepath.Base(filename), 160), Name: header(string(data), "name", 80), Author: header(string(data), "author", 80), Version: header(string(data), "version", 40), Description: header(string(data), "description", 240), Status: "checking", AllowHTTPHosts: allowed, Platforms: map[string]lxruntime.Source{}, ImportedAt: time.Now().UTC().Format(time.RFC3339)}
+	source := Source{
+		ID: id, SHA256: hash, Filename: cleanText(filepath.Base(filename), 160),
+		Name: header(data, nameHeader, 80), Author: header(data, authorHeader, 80),
+		Version: header(data, versionHeader, 40), Description: header(data, descriptionHeader, 240),
+		Status: "checking", AllowHTTPHosts: hosts, Platforms: map[string]lxruntime.Source{}, ImportedAt: time.Now().UTC().Format(time.RFC3339),
+	}
 	if source.Name == "" {
 		source.Name = source.Filename
 	}
@@ -349,10 +413,13 @@ func (m *Manager) Import(ctx context.Context, filename string, data []byte, host
 		m.mu.Unlock()
 		return Source{}, false, err
 	}
-	selectOnSuccess := m.state.ActiveID == ""
+	var selectFrom *string
+	if m.state.ActiveID == previousID {
+		selectFrom = &previousID
+	}
 	m.checking[id] = true
 	m.mu.Unlock()
-	source, err = m.inspect(ctx, clone(source), selectOnSuccess)
+	source, err = m.inspect(ctx, clone(source), selectFrom)
 	return source, true, err
 }
 func (m *Manager) Check(ctx context.Context, id string) (Source, error) {
@@ -370,10 +437,10 @@ func (m *Manager) Check(ctx context.Context, id string) (Source, error) {
 	source := clone(m.state.Items[i])
 	m.checking[id] = true
 	m.mu.Unlock()
-	return m.inspect(ctx, source, false)
+	return m.inspect(ctx, source, nil)
 }
 
-func (m *Manager) inspect(ctx context.Context, source Source, selectOnSuccess bool) (Source, error) {
+func (m *Manager) inspect(ctx context.Context, source Source, selectFrom *string) (Source, error) {
 	id := source.ID
 	code, err := m.readCode(source)
 	var descriptor lxruntime.Descriptor
@@ -409,7 +476,7 @@ func (m *Manager) inspect(ctx context.Context, source Source, selectOnSuccess bo
 	}
 	before, active := m.state.Items[i], m.state.ActiveID
 	m.state.Items[i] = source
-	if selectOnSuccess && source.Status == "ready" && m.state.ActiveID == "" {
+	if selectFrom != nil && source.Status == "ready" && m.state.ActiveID == *selectFrom {
 		m.state.ActiveID = id
 	}
 	if err = m.save(); err != nil {
@@ -461,6 +528,10 @@ func (m *Manager) Configure(id string, hosts []string) (Source, error) {
 func (m *Manager) Select(id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.selectLocked(id)
+}
+
+func (m *Manager) selectLocked(id string) error {
 	if id != "" {
 		i := m.find(id)
 		if i < 0 {
@@ -493,7 +564,11 @@ func (m *Manager) Export(id string) (filename string, code string, err error) {
 	if err != nil {
 		return "", "", ErrStorage // 不向调用方返回文件路径、底层错误或部分代码。
 	}
-	filename = cleanText(filepath.Base(strings.ReplaceAll(source.Filename, "\\", "/")), 160)
+	return importableFilename(source), code, nil
+}
+
+func importableFilename(source Source) string {
+	filename := cleanText(filepath.Base(strings.ReplaceAll(source.Filename, "\\", "/")), 160)
 	if filename == "" || filename == "." || filename == ".." || filename == "/" {
 		filename = source.ID + ".js"
 	}
@@ -502,7 +577,7 @@ func (m *Manager) Export(id string) (filename string, code string, err error) {
 	if !strings.EqualFold(filepath.Ext(filename), ".js") {
 		filename = cleanText(filename, 157) + ".js"
 	}
-	return filename, code, nil
+	return filename
 }
 
 func (m *Manager) Delete(id string) (string, error) {

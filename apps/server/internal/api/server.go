@@ -71,6 +71,7 @@ type Server struct {
 	live                   *provider.Live
 	sources                *lxsource.Manager
 	fetchSourceURL         func(context.Context, string) (netguard.PublicFetchResult, error)
+	sourceUpdates          sourceUpdateChecks
 	cfg                    config.Config
 	store                  *store.Store
 	demo                   provider.Provider

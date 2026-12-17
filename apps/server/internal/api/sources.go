@@ -16,6 +16,8 @@ func (s *Server) registerSourceRoutes() {
 	s.mux.HandleFunc("/api/v1/sources/active", method(s.sourceActive, "PUT"))
 	s.mux.HandleFunc("/api/v1/sources/{id}", method(s.sourceByID, "PATCH", "DELETE"))
 	s.mux.HandleFunc("/api/v1/sources/{id}/check", method(s.sourceCheck, "POST"))
+	s.mux.HandleFunc("/api/v1/sources/{id}/check-update", method(s.sourceCheckUpdate, "POST"))
+	s.mux.HandleFunc("/api/v1/sources/{id}/apply-update", method(s.sourceApplyUpdate, "POST"))
 	s.mux.HandleFunc("/api/v1/sources/{id}/export", method(s.sourceExport, "GET"))
 }
 func (s *Server) sourceAvailable(w http.ResponseWriter) bool {
@@ -117,9 +119,15 @@ func (s *Server) importSource(w http.ResponseWriter, r *http.Request, filename s
 		s.sourceError(w, err)
 		return
 	}
-	status := http.StatusOK
 	if created {
 		s.invalidateRecommendations()
+	}
+	writeSourceImport(w, source, created)
+}
+
+func writeSourceImport(w http.ResponseWriter, source lxsource.Source, created bool) {
+	status := http.StatusOK
+	if created {
 		status = http.StatusCreated
 	}
 	writeJSON(w, status, source)
@@ -181,7 +189,7 @@ func (s *Server) sourceByID(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, source)
 }
 
-// 仅此已鉴权、由用户主动触发的接口返回原脚本；列表和日志不含代码。
+// 仅已鉴权、由用户主动触发的导出接口返回原脚本，列表与更新检查不含代码。
 func (s *Server) sourceExport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !s.sourceAvailable(w) {

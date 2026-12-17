@@ -259,6 +259,86 @@ func TestConcurrentIdenticalImportsDeduplicate(t *testing.T) {
 	}
 }
 
+func TestSourceUpdateRespectsConcurrentSelection(t *testing.T) {
+	manager, runner, dir := newManager(t)
+	previous := importSource(t, manager, "// old source", "allow.example.test")
+	other := importSource(t, manager, "// selected elsewhere")
+	const newCode = "/*\n * @version 2.0\n */\nvoid 0;"
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	result := make(chan sourceResult, 1)
+	finished := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	runner.setInspect(func(ctx context.Context, _ string, _ lxruntime.Options) (lxruntime.Descriptor, error) {
+		close(entered)
+		select {
+		case <-release:
+			return readyDescriptor(), nil
+		case <-ctx.Done():
+			return lxruntime.Descriptor{}, ctx.Err()
+		}
+	})
+	t.Cleanup(func() {
+		unblock()
+		awaitSignal(t, finished, "source update cleanup")
+	})
+	go func() {
+		defer close(finished)
+		source, created, err := manager.Update(t.Context(), previous.ID, []byte(newCode))
+		result <- sourceResult{source: source, created: created, err: err}
+	}()
+	awaitSignal(t, entered, "source update inspection")
+	if active, _ := manager.Active(); active.ID != previous.ID {
+		t.Fatal("update changed current selection before the new source was ready")
+	}
+	if err := manager.Select(other.ID); err != nil {
+		t.Fatal(err)
+	}
+	unblock()
+	got := awaitSource(t, result)
+	if got.err != nil || !got.created || got.source.Status != "ready" ||
+		!reflect.DeepEqual(got.source.AllowHTTPHosts, previous.AllowHTTPHosts) {
+		t.Fatalf("confirmed update failed: %+v", got)
+	}
+	if active, _ := manager.Active(); active.ID != other.ID {
+		t.Fatal("update overwrote a concurrent selection")
+	}
+	if original, ok := manager.Lookup(previous.ID); !ok || !reflect.DeepEqual(previous, original) {
+		t.Fatal("updated source changed the existing entry")
+	}
+	if err := manager.Select(previous.ID); err != nil {
+		t.Fatal(err)
+	}
+	runner.setInspect(nil)
+	before, _ := runner.calls()
+	existing, created, err := manager.Update(t.Context(), previous.ID, []byte(newCode))
+	if err != nil || created || existing.ID != got.source.ID {
+		t.Fatalf("duplicate update failed to reuse the ready source: %+v %v", existing, err)
+	}
+	if after, _ := runner.calls(); len(before) != len(after) {
+		t.Fatal("ready update was inspected twice")
+	}
+	if active, _ := newManagerAt(t, dir, runner).Active(); active.ID != existing.ID {
+		t.Fatal("selection of the ready update was not persisted")
+	}
+}
+
+func TestFailedSourceUpdatePreservesCurrentSource(t *testing.T) {
+	manager, runner, dir := newManager(t)
+	previous := importSource(t, manager, "// deployed source")
+	runner.setInspect(func(context.Context, string, lxruntime.Options) (lxruntime.Descriptor, error) {
+		return lxruntime.Descriptor{}, lxruntime.ErrScript
+	})
+	failed, created, err := manager.Update(t.Context(), previous.ID, []byte("// broken remote update"))
+	if err != nil || !created || failed.Status != "error" {
+		t.Fatalf("rejected update did not report its initialization status: %+v %v", failed, err)
+	}
+	if reopened, _ := newManagerAt(t, dir, runner).Active(); !reflect.DeepEqual(previous, reopened) {
+		t.Fatal("failed update replaced the current source")
+	}
+}
+
 func TestConcurrentSnapshotsDoNotAliasMutableState(t *testing.T) {
 	manager, _, dir := newManager(t)
 	source := importSource(t, manager, "// snapshot races", "original.example.test")

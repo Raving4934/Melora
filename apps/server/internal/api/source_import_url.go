@@ -18,38 +18,57 @@ func (s *Server) sourceImportURL(w http.ResponseWriter, r *http.Request) {
 	if !s.sourceAvailable(w) {
 		return
 	}
+	result, ok := s.fetchOnlineSource(w, r)
+	if ok {
+		s.importSource(w, r, onlineSourceFilename(result), result.Body, nil)
+	}
+}
+
+func (s *Server) fetchOnlineSource(w http.ResponseWriter, r *http.Request) (netguard.PublicFetchResult, bool) {
 	var body struct {
 		URL string `json:"url"`
 	}
 	if !decode(w, r, &body) {
-		return
+		return netguard.PublicFetchResult{}, false
 	}
 	raw := strings.TrimSpace(body.URL)
 	if raw == "" || len(raw) > 8192 {
 		fail(w, http.StatusBadRequest, "invalid_source_url", "请输入不含凭据或片段的公网 HTTP/HTTPS 音源链接")
-		return
+		return netguard.PublicFetchResult{}, false
 	}
+	if !s.sourceUpdates.startFetch() {
+		fail(w, http.StatusTooManyRequests, "source_update_busy", "正在读取的在线音源过多，请稍后重试")
+		return netguard.PublicFetchResult{}, false
+	}
+	defer s.sourceUpdates.endFetch()
 	fetch := s.fetchSourceURL
 	if fetch == nil {
 		fetch = netguard.FetchPublic
 	}
 	result, err := fetch(r.Context(), raw)
+	if requestEnded(w, r) {
+		return netguard.PublicFetchResult{}, false
+	}
 	if err != nil {
-		s.sourceURLFetchError(w, err)
-		return
+		sourceURLFetchError(w, err)
+		return netguard.PublicFetchResult{}, false
+	}
+	if len(result.Body) > netguard.PublicFetchMaxBytes {
+		sourceURLFetchError(w, netguard.ErrLimit)
+		return netguard.PublicFetchResult{}, false
 	}
 	if result.StatusCode < http.StatusOK || result.StatusCode >= http.StatusMultipleChoices {
 		fail(w, http.StatusUnprocessableEntity, "source_url_fetch_failed", "无法读取在线音源，请检查链接是否可访问")
-		return
+		return netguard.PublicFetchResult{}, false
 	}
 	if err := validateOnlineSourceBody(result); err != nil {
 		fail(w, http.StatusBadRequest, "invalid_source_url_content", err.Error())
-		return
+		return netguard.PublicFetchResult{}, false
 	}
-	s.importSource(w, r, onlineSourceFilename(result), result.Body, nil)
+	return result, true
 }
 
-func (s *Server) sourceURLFetchError(w http.ResponseWriter, err error) {
+func sourceURLFetchError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, netguard.ErrLimit):
 		fail(w, http.StatusRequestEntityTooLarge, "source_too_large", "在线音源最大 512 KiB")
@@ -61,7 +80,7 @@ func (s *Server) sourceURLFetchError(w http.ResponseWriter, err error) {
 }
 
 func validateOnlineSourceBody(result netguard.PublicFetchResult) error {
-	body := bytes.TrimPrefix(result.Body, []byte{0xef, 0xbb, 0xbf})
+	body := bytes.TrimSpace(bytes.TrimPrefix(result.Body, []byte{0xef, 0xbb, 0xbf}))
 	if len(body) == 0 {
 		return errors.New("在线音源内容为空")
 	}
@@ -76,9 +95,9 @@ func validateOnlineSourceBody(result netguard.PublicFetchResult) error {
 }
 
 func looksLikeHTML(body []byte) bool {
-	trimmed := bytes.ToLower(bytes.TrimSpace(body))
-	for _, prefix := range [][]byte{[]byte("<!doctype html"), []byte("<html"), []byte("<head"), []byte("<body")} {
-		if bytes.HasPrefix(trimmed, prefix) {
+	prefix := strings.ToLower(string(body[:min(len(body), len("<!doctype"))]))
+	for _, tag := range []string{"<!doctype", "<html", "<head", "<body"} {
+		if strings.HasPrefix(prefix, tag) {
 			return true
 		}
 	}

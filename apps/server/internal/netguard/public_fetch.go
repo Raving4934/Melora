@@ -52,13 +52,11 @@ func (b *Broker) fetchPublic(ctx context.Context, raw string, maxBytes int) (Pub
 	request.Header.Set("Accept", "application/javascript, text/javascript, */*;q=0.8")
 	request.Header.Set("Accept-Encoding", "identity")
 
-	// 通用 Broker 允许元数据请求按旧合同在 HTTPS/HTTP 间跳转；在线导入则必须
-	// 保持初始 HTTPS 的安全级别，HTTP 初始地址才允许继续 HTTP 或升级 HTTPS。
+	// 在线音源可从 HTTP 升级到 HTTPS。一旦使用 HTTPS，后续跳转不能再降级。
 	client := *b.client
 	baseRedirect := client.CheckRedirect
-	initialScheme := u.Scheme
 	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
-		if initialScheme == "https" && next.URL.Scheme == "http" {
+		if via[len(via)-1].URL.Scheme == "https" && next.URL.Scheme != "https" {
 			return ErrPolicy
 		}
 		if baseRedirect != nil {
@@ -71,7 +69,7 @@ func (b *Broker) fetchPublic(ctx context.Context, raw string, maxBytes int) (Pub
 		switch {
 		case errors.Is(err, ErrLimit):
 			return PublicFetchResult{}, ErrLimit
-		case errors.Is(err, ErrPolicy):
+		case errors.Is(err, ErrPolicy), errors.Is(err, errUnsafeURL):
 			return PublicFetchResult{}, ErrPolicy
 		default:
 			return PublicFetchResult{}, ErrRequest

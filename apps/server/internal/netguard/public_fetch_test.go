@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/netip"
 	"strings"
 	"testing"
 )
@@ -61,6 +62,7 @@ func TestPublicFetchRejectsUnsafeURLsBeforeTransport(t *testing.T) {
 		"http://127.0.0.1/source.js",
 		"http://169.254.169.254/latest/meta-data/",
 		"http://metadata.google.internal/source.js",
+		"https://metadata.example.com:8080/source.js",
 	} {
 		t.Run(raw, func(t *testing.T) {
 			if _, err := b.fetchPublic(context.Background(), raw, PublicFetchMaxBytes); !errors.Is(err, ErrPolicy) {
@@ -73,11 +75,25 @@ func TestPublicFetchRejectsUnsafeURLsBeforeTransport(t *testing.T) {
 	}
 }
 
-func TestPublicFetchRedirectsNeverDowngradeInitialHTTPS(t *testing.T) {
+func TestPublicFetchRejectsMixedDNSBeforeTransport(t *testing.T) {
+	lookup := func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("10.80.0.10")}, nil
+	}
+	b := v10Broker(t, Options{AllowPublicHTTP: true}, lookup, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		t.Error("mixed DNS records reached the transport")
+		return response(r, http.StatusOK, []byte("unexpected")), nil
+	}))
+	if _, err := b.fetchPublic(t.Context(), "https://metadata.example.com/source.js", PublicFetchMaxBytes); !errors.Is(err, ErrPolicy) {
+		t.Fatalf("mixed DNS error = %v", err)
+	}
+}
+
+func TestPublicFetchRedirectsNeverDowngradeHTTPS(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		start     string
 		next      string
+		last      string
 		wantErr   error
 		wantFinal string
 		wantCalls int
@@ -86,14 +102,19 @@ func TestPublicFetchRedirectsNeverDowngradeInitialHTTPS(t *testing.T) {
 		{name: "https-to-https", start: "https://metadata.example.com/start", next: "https://metadata.example.com/next", wantFinal: "https://metadata.example.com/next", wantCalls: 2},
 		{name: "http-to-http", start: "http://metadata.example.com/start", next: "http://metadata.example.com/next", wantFinal: "http://metadata.example.com/next", wantCalls: 2},
 		{name: "http-to-https", start: "http://metadata.example.com/start", next: "https://metadata.example.com/next", wantFinal: "https://metadata.example.com/next", wantCalls: 2},
+		{name: "http-upgrade-downgrade", start: "http://metadata.example.com/start", next: "https://metadata.example.com/next", last: "http://metadata.example.com/last", wantErr: ErrPolicy, wantCalls: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
 			b := v10Broker(t, Options{AllowPublicHTTP: true}, publicLookup, roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				calls++
-				if calls == 1 {
+				if calls == 1 || (calls == 2 && tc.last != "") {
 					resp := response(r, http.StatusFound, nil)
-					resp.Header.Set("Location", tc.next)
+					target := tc.next
+					if calls == 2 {
+						target = tc.last
+					}
+					resp.Header.Set("Location", target)
 					return resp, nil
 				}
 				return response(r, http.StatusOK, []byte("redirected")), nil

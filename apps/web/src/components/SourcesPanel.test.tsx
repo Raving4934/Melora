@@ -20,6 +20,7 @@ const source: LXSource = {
   allowHTTPHosts: [],
   platforms: {},
 }
+const updatedSource = { ...source, id: 'b'.repeat(24), version: '1.1.0', name: '已更新测试源' }
 let state: SourcesState
 let fetcher: ReturnType<typeof vi.fn>
 let expectedImportURL = 'https://cdn.example.test/source.js'
@@ -68,6 +69,12 @@ beforeEach(() => {
         token: 'a'.repeat(48),
         digest: 'b'.repeat(64),
       })
+    if (path === '/sources/' + source.id + '/apply-update') {
+      expect(init.method).toBe('POST')
+      expect(JSON.parse(String(init.body))).toEqual({ token: 'a'.repeat(48) })
+      state = { ...state, items: [source, updatedSource], activeSourceId: updatedSource.id }
+      return json(updatedSource, 201)
+    }
     if (path === '/sources/import-url') {
       const body = JSON.parse(String(init.body)) as { url: string }
       expect(body.url).toBe(expectedImportURL)
@@ -82,6 +89,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   forgetSourceUpdateURL(source.id)
+  forgetSourceUpdateURL(updatedSource.id)
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   setPreference('sourceAliases', false)
@@ -116,7 +124,7 @@ describe('SourcesPanel 在线 LX 音源导入', () => {
     ).toBe(true)
   })
 
-  it('网链源在更多操作中独立检查更新，显示两端版本，取消不安装', async () => {
+  it.each(['取消', '确认更新'])('网链源在更多操作中检查并显示版本，支持%s', async (action) => {
     renderPanel()
     fireEvent.click(await screen.findByRole('button', { name: '导入 LX 音源' }))
     fireEvent.click(screen.getByRole('tab', { name: '在线链接' }))
@@ -133,11 +141,16 @@ describe('SourcesPanel 在线 LX 音源导入', () => {
     const update = await screen.findByRole('dialog', { name: '发现音源更新' })
     expect(update).toHaveTextContent('1.0.0 → 1.1.0')
     expect(update).toHaveTextContent('cdn.example.test')
-    fireEvent.click(within(update).getByRole('button', { name: '取消' }))
-    expect(screen.queryByRole('dialog')).toBeNull()
-    expect(fetcher.mock.calls.some(([input]) => /\/(import|read-update|check)$/.test(String(input)))).toBe(
-      false,
+    fireEvent.click(within(update).getByRole('button', { name: action }))
+    if (action === '确认更新') {
+      expect(await screen.findByText(updatedSource.name)).toBeVisible()
+      expect(state.activeSourceId).toBe(updatedSource.id)
+    }
+    expect(screen.queryByRole('dialog', { name: '发现音源更新' })).toBeNull()
+    const writes = fetcher.mock.calls.filter(([input]) =>
+      /\/(import|apply-update|check)$/.test(String(input)),
     )
+    expect(writes).toHaveLength(action === '确认更新' ? 1 : 0)
   })
   it('本地源保留切换、检查、导出与删除，不显示网络更新操作', async () => {
     state.items = [source]

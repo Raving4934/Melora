@@ -22,8 +22,7 @@ const previous: LXSource = {
   platforms: {},
   allowHTTPHosts: ['public.example.org'],
 }
-const active = { activeSourceId: oldID, items: [previous] }
-const updated: LXSource = { ...previous, allowHTTPHosts: [], id: nextID, version: 'v2' }
+const updated: LXSource = { ...previous, id: nextID, version: 'v2' }
 const summary = { currentVersion: 'v1', remoteVersion: 'v2', digest: nextDigest, token }
 let generation = 0
 const owner = () => new AbortController().signal
@@ -85,35 +84,24 @@ it('带查询参数的链接仅留内存，重新检查仍使用完整链接', a
   )
 })
 
-it.each(['ready', 'error'] as const)('确认后导入 %s 新版，只有新版就绪才切换当前音源', async (status) => {
+it.each(['ready', 'error'] as const)('确认时只提交一次更新请求，按 %s 状态更新原始链接', async (status) => {
   await linked()
   vi.mocked(api).mockResolvedValueOnce(summary)
   const checked = await checkSourceUpdate(oldID, owner())
-  vi.mocked(api)
-    .mockResolvedValueOnce(active)
-    .mockResolvedValueOnce({ content: '// v2', digest: nextDigest })
-    .mockResolvedValueOnce({ ...updated, status })
+  vi.mocked(api).mockResolvedValueOnce({ ...updated, status })
   if (status === 'ready') {
-    vi.mocked(api).mockResolvedValueOnce(active).mockResolvedValueOnce({ activeSourceId: nextID })
     await expect(applySourceUpdate(oldID, checked!, owner())).resolves.toEqual(updated)
-    expect(api).toHaveBeenLastCalledWith(
-      '/sources/active',
-      expect.objectContaining({
-        method: 'PUT',
-        body: JSON.stringify({ id: nextID }),
-      }),
-    )
     expect(sourceUpdateURL(nextID)).toBe('https://sources.example.org')
     expect(sourceUpdateURL(oldID)).toBeUndefined()
   } else {
     await expect(applySourceUpdate(oldID, checked!, owner())).rejects.toThrow('原音源已保留')
-    expect(vi.mocked(api).mock.calls.every(([path]) => path !== '/sources/active')).toBe(true)
     expect(sourceUpdateURL(oldID)).toBe('https://sources.example.org')
   }
-  const data = vi.mocked(api).mock.calls.find(([path]) => path === '/sources/import')?.[1]?.body as FormData
-  expect(data.get('file')).toMatchObject({ name: previous.filename })
-  expect(data.has('allowHTTPHosts')).toBe(false)
-  expect(vi.mocked(api).mock.calls.every(([, init]) => init?.method !== 'DELETE')).toBe(true)
+  expect(api).toHaveBeenCalledTimes(3)
+  expect(api).toHaveBeenLastCalledWith(
+    '/sources/' + oldID + '/apply-update',
+    expect.objectContaining({ method: 'POST', body: JSON.stringify({ token }) }),
+  )
 })
 
 it('切换资料库后隐藏旧链接并丢弃已有确认', async () => {

@@ -1,6 +1,6 @@
 import { api, idPath } from './api'
 import { currentDataGeneration, currentDataSignal } from './data-identity'
-import type { LXSource, SourcesState } from './source-types'
+import type { LXSource } from './source-types'
 
 export interface SourceUpdate {
   readonly currentVersion: string
@@ -178,23 +178,9 @@ export async function applySourceUpdate(
   applying.add(update)
   const path = '/sources/' + idPath(sourceId)
   try {
-    const before = await api<SourcesState>('/sources', { signal: owner })
-    requireOwner(owner, pending.dataOwner)
-    const previous = before.items.find((source) => source.id === sourceId)
-    if (!previous) throw new Error('原音源已移除，请重新检查更新')
-    const candidate = await api<{ content: string; digest: string }>(path + '/read-update', {
+    const installed = await api<LXSource>(path + '/apply-update', {
       method: 'POST',
       body: JSON.stringify({ token: pending.token }),
-      signal: owner,
-    })
-    requireOwner(owner, pending.dataOwner)
-    if (candidate?.digest !== pending.digest || typeof candidate.content !== 'string')
-      throw new Error('更新脚本已变化，请重新检查更新')
-    const upload = new FormData()
-    upload.append('file', new File([candidate.content], previous.filename, { type: 'text/javascript' }))
-    const installed = await api<LXSource>('/sources/import', {
-      method: 'POST',
-      body: upload,
       signal: owner,
       timeoutMs: 20_000,
     })
@@ -202,16 +188,6 @@ export async function applySourceUpdate(
     if (installed?.id !== pending.digest.slice(0, 24))
       throw new Error('服务器返回的音源校验不匹配，请重新检查')
     if (installed.status !== 'ready') throw new Error('新版脚本未通过初始化，原音源已保留')
-    const after = await api<SourcesState>('/sources', { signal: owner })
-    requireOwner(owner, pending.dataOwner)
-    if (after.activeSourceId === sourceId) {
-      await api('/sources/active', {
-        method: 'PUT',
-        body: JSON.stringify({ id: installed.id }),
-        signal: owner,
-      })
-      requireOwner(owner, pending.dataOwner)
-    }
     pendingUpdates.delete(update)
     // 链接若被另一页面更新，保留它的选择，仍能从新版音源继续检查当前链接。
     if (readLinks(linkKey()).get(sourceId) === pending.url) rememberLink(installed.id, pending.url, sourceId)
