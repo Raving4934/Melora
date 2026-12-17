@@ -5,6 +5,7 @@ import com.leyu.melora.ui.common.PlayAllPill
 import com.leyu.melora.ui.common.ChromeScaffold
 import com.leyu.melora.ui.common.DetailPageHost
 import com.leyu.melora.ui.common.chromeContentPadding
+import com.leyu.melora.ui.common.LoadMoreOnScroll
 import com.leyu.melora.ui.common.LocalChromeTopInset
 import com.leyu.melora.ui.common.FastScrollToTopEffect
 import com.leyu.melora.ui.common.rememberFastScrollToTop
@@ -56,7 +57,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,6 +86,7 @@ import com.leyu.melora.playback.sdk.OnlineRepository
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.PlaylistPage
 import com.leyu.melora.playback.sdk.SongPage
+import com.leyu.melora.playback.sdk.loadUntilPlayable
 import com.leyu.melora.ui.audiobook.BookCatalogContent
 import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.common.BrandBlue
@@ -110,7 +111,6 @@ import com.leyu.melora.ui.common.sourceAliasDisplay
 import com.leyu.melora.ui.common.toUiTracks
 import com.leyu.melora.ui.common.runCatchingCancellable
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
 
 private const val BOARD_SONGS_TTL_MS = 15 * 60 * 1000L
 private const val BOARD_PREVIEW_LIMIT = 3
@@ -123,13 +123,15 @@ private class LeaderboardRequest(val kind: LeaderboardLoad)
 private data class BoardSelection(val platform: PlatformSource, val board: BoardItem)
 
 /** 详情与播放只使用完整第一页快照，预览使用独立的三首快照，避免内容边界互相污染。 */
-private suspend fun loadBoardFirstPage(context: Context, platform: String, boardId: String) =
-    OnlineCache.refresh<SongPage>(
+private suspend fun loadBoardPage(context: Context, platform: String, boardId: String, page: Int): SongPage {
+    if (page > 1) return OnlineRepository.boardSongs(context, platform, boardId, page)
+    return OnlineCache.refresh<SongPage>(
         boardPageCacheKey(platform, boardId),
         BOARD_SONGS_TTL_MS,
     ) {
         OnlineRepository.boardSongs(context, platform, boardId, 1)
     }
+}
 
 private suspend fun loadBoardPreview(context: Context, platform: String, boardId: String): SongPage {
     OnlineCache.get<SongPage>(boardPageCacheKey(platform, boardId), BOARD_SONGS_TTL_MS)
@@ -577,59 +579,47 @@ internal fun BoardDetailContent(
     platform: PlatformSource,
     board: BoardItem,
     onBack: () -> Unit,
-) {
-    if (board.isBookChart(platform.id)) {
-        BoardBookDetailContent(platform, board, onBack)
-        return
-    }
+    loadPage: suspend (Context, String, String, Int) -> SongPage = ::loadBoardPage,
+): Unit = if (board.isBookChart(platform.id)) {
+    BoardBookDetailContent(platform, board, onBack)
+} else key(platform.id, board.bangid) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val boardKey = "${platform.id}:${board.bangid}"
     val queueId = "board.${platform.id}.${board.bangid}"
-    val listState = key(boardKey) { rememberLazyListState() }
+    val listState = rememberLazyListState()
     val scrollToTop = rememberFastScrollToTop(listState)
-    // 系统返回键先退出榜单详情回到榜单列表，而不是退出应用
     BackHandler(onBack = onBack)
-    val detailCacheKey = boardPageCacheKey(platform.id, board.bangid)
-    // 详情只读取完整第一页快照；预览快照不参与详情分页。
-    val cachedPage = remember(boardKey) { OnlineCache.peek<SongPage>(detailCacheKey) }
-    var songs by remember(boardKey) { mutableStateOf(cachedPage?.list.orEmpty()) }
-    var loading by remember(boardKey) { mutableStateOf(songs.isEmpty()) }
-    var error by remember(boardKey) { mutableStateOf<String?>(null) }
-    var page by remember(boardKey) { mutableIntStateOf(1) }
-    var receivedCount by remember(boardKey) { mutableIntStateOf(cachedPage?.receivedCount ?: 0) }
-    var hasMore by remember(boardKey) { mutableStateOf(cachedPage?.hasMore() ?: false) }
-    var loadingMore by remember(boardKey) { mutableStateOf(false) }
+    var page by remember { mutableStateOf(OnlineCache.peek<SongPage>(boardPageCacheKey(platform.id, board.bangid))) }
+    var request by remember { mutableStateOf<Int?>(1) }
+    var error by remember { mutableStateOf<String?>(null) }
     var moreSong by remember { mutableStateOf<OnlineSong?>(null) }
     val favoriteUids by UserLibrary.favoriteUids.collectAsStateWithLifecycle()
 
-    suspend fun load(targetPage: Int, append: Boolean) {
-        if (loadingMore) return
-        if (append) loadingMore = true
-        if (!append && songs.isEmpty()) loading = true
+    LaunchedEffect(request) {
+        val target = request ?: return@LaunchedEffect
+        val previous = page.takeIf { target > 1 }
         error = null
+        suspend fun fetch(number: Int) = loadPage(context, platform.id, board.bangid, number)
         try {
             runCatchingCancellable {
-                if (append) OnlineRepository.boardSongs(context, platform.id, board.bangid, targetPage)
-                else loadBoardFirstPage(context, platform.id, board.bangid)
-            }.onSuccess { result ->
-                val before = songs.size
-                songs = if (append) (songs + result.list).distinctBy { it.uid } else result.list
-                // 部分平台不回传 page（解析默认为 1），推进以实际请求页为准。
-                receivedCount = if (append) receivedCount + result.rawCount else result.receivedCount
-                hasMore = result.copy(page = targetPage).hasMore(receivedCount) && (!append || songs.size > before)
-                page = targetPage
-            }.onFailure {
-                if (songs.isEmpty()) error = it.message ?: "榜单歌曲加载失败"
-                else if (append) PlaybackController.postMessage(context, it.message ?: "加载更多失败")
+                val result = fetch(target)
+                val merged = previous?.append(result, target) ?: result.forRequestedPage(target)
+                merged.loadUntilPlayable(previous?.list?.size ?: 0, ::fetch)
+            }.onSuccess { page = it }.onFailure {
+                if (page?.list.isNullOrEmpty()) error = it.message ?: "榜单歌曲加载失败"
+                else if (previous != null) PlaybackController.postMessage(context, it.message ?: "加载更多失败")
             }
         } finally {
-            loading = false
-            loadingMore = false
+            request = null
         }
     }
 
-    LaunchedEffect(boardKey) { load(1, append = false) }
+    val songs = page?.list.orEmpty()
+    val hasMore = page?.hasMore() == true
+    val footerKey = "board-more:${page?.page}:${songs.size}"
+    fun loadMore() {
+        val latest = page ?: return
+        if (request == null && latest.hasMore()) request = latest.page + 1
+    }
 
     ChromeScaffold(expectedTopBarHeight = 64.dp, topBar = {
         BoardDetailHeader(board.name, onBack, scrollToTop) {
@@ -660,10 +650,14 @@ internal fun BoardDetailContent(
     }) {
 
         when {
-            loading -> SkeletonSongList(modifier = Modifier.fillMaxSize().padding(top = LocalChromeTopInset.current))
-            error != null -> ErrorState(error!!, onRetry = { scope.launch { load(1, false) } }, modifier = Modifier.fillMaxSize().padding(top = LocalChromeTopInset.current))
+            request != null && songs.isEmpty() -> SkeletonSongList(modifier = Modifier.fillMaxSize().padding(top = LocalChromeTopInset.current))
+            error != null -> ErrorState(error!!, onRetry = { request = 1 }, modifier = Modifier.fillMaxSize().padding(top = LocalChromeTopInset.current))
             songs.isEmpty() -> EmptyState("榜单暂无歌曲", Modifier.fillMaxSize().padding(top = LocalChromeTopInset.current))
             else -> {
+                LoadMoreOnScroll(
+                    listState, enabled = hasMore, loading = request != null, contentCount = songs.size,
+                    footerKey = footerKey, fillViewport = true, onLoadMore = ::loadMore,
+                )
                 val snapshot = songs
                 val sourceUids = remember(snapshot) { snapshot.map(OnlineSong::audioUid) }
                 LazyColumn(
@@ -699,15 +693,15 @@ internal fun BoardDetailContent(
                         )
                     }
                     if (hasMore) {
-                        item {
+                        item(footerKey) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable(enabled = !loadingMore) { scope.launch { load(page + 1, true) } }
+                                    .clickable(enabled = request == null, onClick = ::loadMore)
                                     .padding(vertical = 16.dp),
                                 horizontalArrangement = Arrangement.Center,
                             ) {
-                                Text(if (loadingMore) "加载中…" else "加载更多", fontSize = 13.sp, color = BrandBlue)
+                                Text(if (request != null) "加载中…" else "加载更多", fontSize = 13.sp, color = BrandBlue)
                             }
                         }
                     }

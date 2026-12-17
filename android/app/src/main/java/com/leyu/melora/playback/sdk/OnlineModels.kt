@@ -266,11 +266,14 @@ data class SongPage(
     }
 }
 
-/** 首屏没有可滚动行时跨过全过滤页；未知总数的异常响应也不能无界读取。 */
-internal suspend fun SongPage.loadUntilPlayable(fetch: suspend (Int) -> SongPage): SongPage {
+/** 首屏或续页没有新增可播放歌曲时跨过全过滤页；未知总数的异常响应也不能无界读取。 */
+internal suspend fun SongPage.loadUntilPlayable(
+    shownCount: Int = 0,
+    fetch: suspend (Int) -> SongPage,
+): SongPage {
     var snapshot = this
     var skipped = 0
-    while (snapshot.list.isEmpty() && snapshot.hasMore()) {
+    while (snapshot.list.size == shownCount && snapshot.hasMore()) {
         currentCoroutineContext().ensureActive()
         check(skipped++ < 500) { "目录连续返回不可用条目，请重试" }
         val nextPage = snapshot.page + 1
