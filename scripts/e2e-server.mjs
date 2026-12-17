@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import http from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -7,9 +8,9 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const version = spawnSync('node', [path.join(root, 'scripts/project-version.mjs')], { encoding: 'utf8' })
 if (version.status !== 0) process.exit(version.status || 1)
 const versionLdflag = `-X melora/internal/version.Value=${version.stdout.trim()}`
-const tmp = path.join(root, 'test-results')
-mkdirSync(tmp, { recursive: true })
-const dir = mkdtempSync(path.join(tmp, 'e2e-'))
+// 独立临时根避免深层仓库路径超过 Unix socket 长度，退出后只清理本次夹具。
+const dir = mkdtempSync(path.join(realpathSync(tmpdir()), 'melora-e2e-'))
+process.once('exit', () => rmSync(dir, { recursive: true, force: true }))
 const music = path.join(dir, 'music')
 mkdirSync(music, { mode: 0o700 })
 const secondMusic = path.join(dir, 'second-music')

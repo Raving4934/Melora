@@ -97,6 +97,8 @@ export default defineConfig({
     command: 'npm run build && node ../../scripts/e2e-server.mjs',
     url: 'http://127.0.0.1:3782/__test/health',
     reuseExistingServer: false,
+    // 让测试服务关闭网关、回收子进程并清理本次的临时曲库。
+    gracefulShutdown: { signal: 'SIGTERM', timeout: 10_000 },
     // 冷缓存 runner 需在启动窗口内完成 tsc + vite + 压缩 + Go 编译，放宽到 5 分钟。
     timeout: 300_000,
   },
