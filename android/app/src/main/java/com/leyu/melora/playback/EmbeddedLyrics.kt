@@ -69,6 +69,7 @@ data class EmbeddedLyrics(val plain: String = "", val ttml: String = "") {
                 romanization = line.romanization?.let(::normalizeText)?.trim()?.takeIf(String::isNotEmpty),
                 endMs = line.endMs ?: words.maxOfOrNull { it.endMs },
                 words = words,
+                simulatedWords = emptyList(),
             )
         }
 

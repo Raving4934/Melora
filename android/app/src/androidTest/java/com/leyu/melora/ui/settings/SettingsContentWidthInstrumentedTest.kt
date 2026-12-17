@@ -19,8 +19,11 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -40,6 +43,7 @@ import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.boundsInSameFrame
 import com.leyu.melora.ui.theme.MeloraTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -147,6 +151,28 @@ class SettingsContentWidthInstrumentedTest {
         compose.onNodeWithContentDescription("返回").performClick()
         compose.waitForIdle()
         assertGeometry(SettingsSubPage.None)
+    }
+
+    @Test
+    fun playbackSettingsTogglesSimulatedWordLyricsOnANarrowWindow() {
+        val previous = MeloraSettings.simulateWordLyrics.value
+        try {
+            MeloraSettings.updateSimulateWordLyrics(true)
+            widthDp.value = 320
+            showSettings(fontScale = 1.5f)
+            compose.onNodeWithText("播放设置").performClick()
+
+            val toggle = hasContentDescription("模拟逐字歌词")
+            compose.onNode(hasScrollAction()).performScrollToNode(toggle)
+            val row = compose.onNode(toggle)
+            row.assertIsDisplayed().assertIsOn().performClick()
+            row.assertIsOff()
+            assertFalse(MeloraSettings.simulateWordLyrics.value)
+            row.performClick().assertIsOn()
+            assertTrue(MeloraSettings.simulateWordLyrics.value)
+        } finally {
+            MeloraSettings.updateSimulateWordLyrics(previous)
+        }
     }
 
     @Test

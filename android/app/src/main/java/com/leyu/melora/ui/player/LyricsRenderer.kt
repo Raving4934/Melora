@@ -1,6 +1,8 @@
 package com.leyu.melora.ui.player
 
 import com.leyu.melora.playback.LyricsUiConfig
+import com.leyu.melora.playback.PLAIN_LRC_INTERLUDE_LEAD_MS
+import com.leyu.melora.playback.PLAIN_LRC_INTERLUDE_MIN_SPAN_MS
 
 import android.os.Build
 import android.os.SystemClock
@@ -198,7 +200,8 @@ internal fun nextLeadStart(lines: List<LyricLine>, index: Int): Long? {
 
 internal fun LyricLine.scrollEndMs(nextStart: Long?, durationMs: Long = 0): Long {
     val boundary = minOf(nextStart ?: Long.MAX_VALUE, durationMs.takeIf { it > startMs } ?: Long.MAX_VALUE)
-    val timedEnd = endMs?.takeIf { it > startMs } ?: words.lastOrNull()?.endMs?.takeIf { it > startMs }
+    val timedEnd = simulatedWords.lastOrNull()?.endMs
+        ?: endMs?.takeIf { it > startMs } ?: words.lastOrNull()?.endMs?.takeIf { it > startMs }
     if (timedEnd != null) return minOf(timedEnd, boundary)
     // 普通 LRC 的长间奏和末句没有演唱结束时间，沿用间奏判断的阅读窗口。
     return if (boundary - startMs >= PLAIN_LRC_INTERLUDE_MIN_SPAN_MS) startMs + PLAIN_LRC_INTERLUDE_LEAD_MS
@@ -223,9 +226,10 @@ internal class LyricScroll(
     private val endMs: Long,
     runs: List<Pair<LyricWord, List<GlyphRun>>>,
 ) {
-    private val widths = if (runs.isNotEmpty() && runs.size == line.words.size &&
-        line.words.all { it.endMs > it.startMs && it.endMs <= endMs } &&
-        line.words.sumOf { it.text.length } == line.text.length
+    private val words = line.displayWords
+    private val widths = if (runs.isNotEmpty() && runs.size == words.size &&
+        words.all { it.endMs > it.startMs && it.endMs <= endMs } &&
+        words.sumOf { it.text.length } == line.text.length
     ) FloatArray(runs.size) { i -> runs[i].second.sumOf { it.bounds.width.toDouble() }.toFloat() } else null
 
     fun offset(timeMs: Long, viewport: Float, distance: Float): Float {
@@ -243,7 +247,7 @@ internal class LyricScroll(
         // 平滑窗口不能跨到句外，否则很短的首词或尾词会让画面在句界跳一下。
         val radius = minOf(120L, timeMs - line.startMs, endMs - timeMs).toFloat()
         for (i in widths.indices) {
-            val word = line.words[i]
+            val word = words[i]
             val duration = (word.endMs - word.startMs).toFloat()
             sung += widths[i] * (smoothRange((timeMs - word.startMs).toFloat(), duration, radius) / duration)
         }
@@ -319,7 +323,7 @@ internal fun TimedLyricText(
     val eInk = MeloraAppearance.isEInk
     var layout by remember(line.text, style) { mutableStateOf<TextLayoutResult?>(null) }
     val runs = remember(eInk, line, layout) { if (eInk) emptyList() else layout?.let { wordRuns(line, it) }.orEmpty() }
-    val wordLiftActive = liftEnabled && active && runs.isNotEmpty() &&
+    val wordLiftActive = liftEnabled && active && line.words.isNotEmpty() && runs.isNotEmpty() &&
         line.words.sumOf { it.text.length } == line.text.length
     val alignment = if (centerFraction != null) Modifier.drawWithContent {
         // 在滚动视口外侧按视口宽度移动字形；不改变整行点击区域和无障碍边界。
@@ -336,7 +340,7 @@ internal fun TimedLyricText(
         style = style,
         color = when {
             eInk -> if (active) color else color.copy(alpha = EInkContextAlpha)
-            active && line.words.isEmpty() -> color
+            active && line.displayWords.isEmpty() -> color
             mutedColor != null -> mutedColor
             else -> color.copy(alpha = if (active) 0.4f else inactiveAlpha)
         },
@@ -454,7 +458,7 @@ internal data class GlyphRun(val bounds: Rect, val rtl: Boolean)
 /** 按布局中的视觉行及方向合并字形框，保持换行、连字和 RTL 方向；仅布局变化时计算。 */
 internal fun wordRuns(line: LyricLine, layout: TextLayoutResult): List<Pair<LyricWord, List<GlyphRun>>> {
     var offset = 0
-    return line.words.map { word ->
+    return line.displayWords.map { word ->
         val start = offset
         offset += word.text.length
         val segments = mutableListOf<GlyphRun>()
@@ -484,8 +488,6 @@ private const val IMMERSIVE_LYRICS_LINE_HEIGHT_MULTIPLIER = 1.22f
 private const val IMMERSIVE_LYRICS_SPACING_MULTIPLIER = 0.44f
 internal const val ORDINARY_LYRICS_FOCUS_FRACTION = 0.38f
 private const val INTERLUDE_MIN_DURATION_MS = 4_000L
-private const val PLAIN_LRC_INTERLUDE_MIN_SPAN_MS = 10_000L
-private const val PLAIN_LRC_INTERLUDE_LEAD_MS = 5_000L
 private const val EInkContextAlpha = 0.66f
 
 internal data class LyricInterlude(

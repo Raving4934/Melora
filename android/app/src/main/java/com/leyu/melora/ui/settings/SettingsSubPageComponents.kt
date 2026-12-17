@@ -427,6 +427,7 @@ internal fun PlaybackSettingsSubPage(onBack: () -> Unit) {
     val rememberProgress by MeloraSettings.rememberProgress.collectAsStateWithLifecycle()
     val autoClearPlayed by MeloraSettings.autoClearPlayed.collectAsStateWithLifecycle()
     val pauseOnOtherAudio by MeloraSettings.pauseOnOtherAudio.collectAsStateWithLifecycle()
+    val simulateWordLyrics by MeloraSettings.simulateWordLyrics.collectAsStateWithLifecycle()
     val showLockscreenCover by MeloraSettings.showNotificationCover.collectAsStateWithLifecycle()
     val notificationLyrics by MeloraSettings.notificationLyrics.collectAsStateWithLifecycle()
     val bluetoothLyrics by MeloraSettings.bluetoothLyrics.collectAsStateWithLifecycle()
@@ -455,6 +456,11 @@ internal fun PlaybackSettingsSubPage(onBack: () -> Unit) {
 
                 SwitchItem("其他应用发声时自动暂停", "音频焦点冲突时主动避让暂停", pauseOnOtherAudio) {
                     MeloraSettings.updatePauseOnOtherAudio(it)
+                }
+                SettingsDivider(Modifier.padding(horizontal = 14.dp))
+
+                SwitchItem("模拟逐字歌词", "普通歌词按句长和文本估算高亮进度，优先使用原有逐字时间", simulateWordLyrics) {
+                    MeloraSettings.updateSimulateWordLyrics(it)
                 }
             }
         }

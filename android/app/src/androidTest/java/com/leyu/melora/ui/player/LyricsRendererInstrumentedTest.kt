@@ -69,6 +69,8 @@ import com.leyu.melora.playback.LyricAlignment
 import com.leyu.melora.playback.LyricLine
 import com.leyu.melora.playback.LyricWord
 import com.leyu.melora.playback.lyricWordProgress
+import com.leyu.melora.playback.PlayerLyric
+import com.leyu.melora.playback.withSimulatedWords
 import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.playback.UiTrack
 import kotlin.math.abs
@@ -406,6 +408,25 @@ class LyricsRendererInstrumentedTest {
         composeRule.waitForIdle()
         assertEquals(viewportBounds().center.x, textBounds("主唱").center.x, 0.5f)
         assertEquals(viewportBounds().center.x, textBounds("对唱").center.x, 0.5f)
+    }
+
+    @Test
+    fun ordinaryLineFillsProgressivelyAndSeekRestoresItsOriginalPixels() {
+        val line = LyricLine(0, "微风吹过，花开满山")
+        val lines = PlayerLyric("a", "", "", listOf(line), "fixture").withSimulatedWords(4_000).lines
+        val now = mutableLongStateOf(0L)
+        setViewport(lines, now, height = 180.dp, motionEnabled = false)
+        fun snapshot(time: Long): Bitmap {
+            composeRule.runOnIdle { now.longValue = time }
+            val image = composeRule.onNodeWithText(line.text).captureToImage()
+            if (time == 1_900L) saveProof("simulated", image)
+            return image.asAndroidBitmap()
+        }
+        val first = snapshot(0)
+        val middle = snapshot(1_900)
+        val last = snapshot(3_990)
+        assertTrue(!first.sameAs(middle) && !middle.sameAs(last))
+        assertTrue(middle.sameAs(snapshot(1_900)))
     }
 
     @Test

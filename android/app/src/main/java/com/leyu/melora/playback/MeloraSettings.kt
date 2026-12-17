@@ -112,6 +112,7 @@ object MeloraSettings {
     val rememberProgress = MutableStateFlow(true)
     val autoClearPlayed = MutableStateFlow(false)
     val pauseOnOtherAudio = MutableStateFlow(true)
+    internal val simulateWordLyrics = MutableStateFlow(true)
     val playerThemeMode = MutableStateFlow(ThemeMode.Auto)
     val keepScreenAwake = MutableStateFlow(false)
     val miniLyricsEnabled = MutableStateFlow(true)
@@ -199,6 +200,7 @@ object MeloraSettings {
         rememberProgress.value = boolean(KEY_REMEMBER_PROGRESS, true)
         autoClearPlayed.value = boolean(KEY_AUTO_CLEAR_PLAYED, false)
         pauseOnOtherAudio.value = boolean(KEY_PAUSE_OTHER_AUDIO, true)
+        simulateWordLyrics.value = boolean(KEY_SIMULATE_WORD_LYRICS, true)
         playerThemeMode.value = ThemeMode.restore(
             string(KEY_PLAYER_THEME_MODE, null),
             legacyFollowSystem = null,
@@ -307,6 +309,10 @@ object MeloraSettings {
     fun updateRememberProgress(value: Boolean) = update { rememberProgress.value = value; persist { putBoolean(KEY_REMEMBER_PROGRESS, value) } }
     fun updateAutoClearPlayed(value: Boolean) = update { autoClearPlayed.value = value; persist { putBoolean(KEY_AUTO_CLEAR_PLAYED, value) } }
     fun updatePauseOnOtherAudio(value: Boolean) = update { pauseOnOtherAudio.value = value; persist { putBoolean(KEY_PAUSE_OTHER_AUDIO, value) } }
+    internal fun updateSimulateWordLyrics(value: Boolean) = update {
+        simulateWordLyrics.value = value
+        persist { putBoolean(KEY_SIMULATE_WORD_LYRICS, value) }
+    }
     fun updatePlayerThemeMode(value: ThemeMode) = update { playerThemeMode.value = value; persist { putString(KEY_PLAYER_THEME_MODE, value.storageValue) } }
     fun updateKeepScreenAwake(value: Boolean) = update { keepScreenAwake.value = value; persist { putBoolean(KEY_KEEP_SCREEN_AWAKE, value) } }
     fun updateMiniLyricsEnabled(value: Boolean) = update { miniLyricsEnabled.value = value; persist { putBoolean(KEY_MINI_LYRICS_ENABLED, value) } }
@@ -457,6 +463,7 @@ object MeloraSettings {
     internal const val KEY_REMEMBER_PROGRESS = "playback.rememberProgress"
     internal const val KEY_AUTO_CLEAR_PLAYED = "playback.autoClearPlayed"
     internal const val KEY_PAUSE_OTHER_AUDIO = "playback.pauseOnOtherAudio"
+    internal const val KEY_SIMULATE_WORD_LYRICS = "playback.simulateWordLyrics"
     internal const val KEY_PLAYER_LYRICS = "player.lyrics"
     internal const val KEY_PLAYER_THEME_MODE = "player.themeMode"
     internal const val KEY_KEEP_SCREEN_AWAKE = "player.keepScreenAwake"

@@ -52,6 +52,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -653,10 +654,12 @@ object PlaybackController {
         lyricJob?.cancel()
         lyricJob = scope.launch {
             recoverableOrNull {
-                LyricRepository.observe(context, track, localFile).collect { value ->
-                    val current = _state.value
-                    if (current.current?.audioUid == uid && current.localPlaybackFile?.uri == localFile?.uri) _lyric.value = value
-                }
+                LyricRepository.observe(context, track, localFile)
+                    .forPlayback(track, _state.map { it.durationMs })
+                    .collect { value ->
+                        val current = _state.value
+                        if (current.current?.audioUid == uid && current.localPlaybackFile?.uri == localFile?.uri) _lyric.value = value
+                    }
             }
         }
     }

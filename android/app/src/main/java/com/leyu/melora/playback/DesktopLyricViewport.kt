@@ -106,7 +106,7 @@ internal class DesktopLyricViewport(context: Context) : ViewGroup(context) {
             val translationStart = line?.takeIf { lineLimit > 1 && !it.translation.isNullOrBlank() }
                 ?.let { if (it.text.isBlank()) 0 else it.text.length + 1 }
             row.setLyricContent(text, translationStart?.let { it until text.length },
-                if (eInk) emptyList() else line?.words.orEmpty(), color)
+                if (eInk) emptyList() else line?.displayWords.orEmpty(), color)
             row.renderPosition(positionMs)
         }
         contentDescription = lines.getOrNull(currentIndex)?.let { desktopLyricRowText(it, lineLimit) } ?: fallback
@@ -118,7 +118,7 @@ internal class DesktopLyricViewport(context: Context) : ViewGroup(context) {
         if (eInk) return null
         var next: Long? = null
         for (index in rows.keys) {
-            val words = lines.getOrNull(index)?.words ?: continue
+            val words = lines.getOrNull(index)?.displayWords ?: continue
             for (word in words) {
                 if (word.endMs > word.startMs && positionMs >= word.startMs && positionMs < word.endMs) {
                     return positionMs

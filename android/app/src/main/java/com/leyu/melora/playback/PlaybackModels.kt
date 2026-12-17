@@ -242,7 +242,11 @@ data class LyricLine(
     val romanization: String? = null,
     val alignment: LyricAlignment = LyricAlignment.Start,
     val isBackground: Boolean = false,
-)
+    // 仅在播放展示时生成。解析、匹配、缓存和标签始终只认 words。
+    internal val simulatedWords: List<LyricWord> = emptyList(),
+) {
+    internal val displayWords: List<LyricWord> get() = words.ifEmpty { simulatedWords }
+}
 
 data class PlayerLyric(
     val uid: String,

@@ -167,6 +167,21 @@ class DesktopLyricViewTest {
     }
 
     @Test
+    fun simulatedTimingDrivesDesktopRefreshAndStopsDuringPauses() = onMain {
+        val viewport = DesktopLyricViewport(testContext())
+        val lines = PlayerLyric("a", "", "", listOf(LyricLine(0, "等你，回来")), "fixture")
+            .withSimulatedWords(4_000).lines
+        val words = lines.first().displayWords
+        viewport.configure(24f, 1, Gravity.CENTER, Color.WHITE)
+        viewport.submit(lines, 0, "", animate = false)
+        layoutViewport(viewport)
+        assertEquals(100L, viewport.nextWordChangeAt(100))
+        assertEquals(words[2].startMs, viewport.nextWordChangeAt(words[1].endMs))
+        assertEquals(null, viewport.nextWordChangeAt(4_000))
+        assertTrue(changedPixels(drawViewportAt(viewport, 0), drawViewportAt(viewport, 3_500)) > 20)
+    }
+
+    @Test
     fun eInkChangesOnlyAtSentenceBoundariesAndRestoresWordTiming() = onMain {
         val viewport = DesktopLyricViewport(testContext())
         val lines = listOf(
