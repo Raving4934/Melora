@@ -311,7 +311,7 @@ private val apkHttpClient by lazy {
 
 internal suspend fun downloadUpdateApk(url: String, target: File, onProgress: (Long, Long?) -> Unit) {
     val coroutine = currentCoroutineContext()
-    val request = Request.Builder().url(url).header("User-Agent", "Melora-App/${BuildConfig.VERSION_NAME}").build()
+    val request = Request.Builder().url(url).build()
     apkHttpClient.newCall(request).readResponse { response ->
         var complete = false
         try {

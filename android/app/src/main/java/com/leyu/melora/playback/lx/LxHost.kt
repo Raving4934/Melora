@@ -267,7 +267,11 @@ class LxHost internal constructor(
         val builder = Request.Builder().url(url)
         payload.optJSONObject("headers")?.let { headers ->
             headers.keys().forEach { key ->
-                headers.optString(key).takeIf { it.isNotEmpty() }?.let { builder.header(key, it) }
+                val value = headers.optString(key)
+                if (key.equals("User-Agent", ignoreCase = true) && value.contains("Melora", ignoreCase = true)) {
+                    return@forEach
+                }
+                if (value.isNotEmpty()) builder.header(key, value)
             }
         }
         val bodyBase64 = payload.optString("body", "")

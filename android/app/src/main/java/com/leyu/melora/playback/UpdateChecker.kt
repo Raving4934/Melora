@@ -99,7 +99,6 @@ object UpdateChecker {
 
                     val request = Request.Builder()
                         .url(releasePageUrl(page))
-                        .header("User-Agent", "Melora-App/$currentVersion")
                         .header("Accept", "application/vnd.github+json")
                         .build()
                     val call = client.newCall(request)

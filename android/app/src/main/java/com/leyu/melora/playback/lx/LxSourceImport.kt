@@ -108,7 +108,6 @@ internal class LxSourceDownloader(
             val request = Request.Builder()
                 .url(current)
                 .header("Accept", "application/javascript, text/javascript, application/json, text/plain;q=0.9, */*;q=0.1")
-                .header("User-Agent", "Melora-Android")
                 .build()
             val code = client.newCall(request).readResponse { response ->
                 if (response.code in 300..399) {
