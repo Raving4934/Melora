@@ -12,6 +12,7 @@ export type AmbientCanvasProps = {
   cover?: string
   trackKey?: string
   playing: boolean
+  onTintChange?: (color: string) => void
 }
 
 const fadeDuration = 450
@@ -56,12 +57,21 @@ function mixPalette(from: CoverPalette, to: CoverPalette, opacity: number): Cove
 }
 
 /** 独立装饰画布：不订阅播放进度；没有 JS 逐帧动画，不影响页面或 iframe 尺寸。 */
-export const AmbientCanvas = memo(function AmbientCanvas({ cover, trackKey, playing }: AmbientCanvasProps) {
+export const AmbientCanvas = memo(function AmbientCanvas({
+  cover,
+  trackKey,
+  playing,
+  onTintChange,
+}: AmbientCanvasProps) {
   const [palette, setPalette] = useState(() => getCachedCoverPalette(cover) ?? DEFAULT_COVER_PALETTE)
   const [visible, setVisible] = useState(() => document.visibilityState !== 'hidden')
   const [reduced, setReduced] = useState(() => window.matchMedia?.(motionQuery).matches ?? false)
   const [scene, setScene] = useState<Scene>(() => ({ from: palette, to: palette, fading: false }))
   const incoming = useRef<HTMLDivElement>(null)
+
+  useLayoutEffect(() => {
+    onTintChange?.(palette.primary)
+  }, [onTintChange, palette.primary])
 
   useEffect(() => {
     const updateVisibility = () => setVisible(document.visibilityState !== 'hidden')

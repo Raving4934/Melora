@@ -192,6 +192,7 @@ test('舞台换句时侧翼不跳位，预告换行或消失不挤动主句', as
     { time: 39, text: '短句' },
     { time: 43, text: '最后一句' },
     { time: 47, text: '音乐统筹 Production Coordination：甲' },
+    { time: 47.5, text: '营销策划 Marketing Promotion：乙' },
     { time: 48, text: 'OP：测试发行' },
     { time: 49, text: '【未经著作权人许可不得翻唱】' },
   ]
@@ -210,9 +211,22 @@ test('舞台换句时侧翼不跳位，预告换行或消失不挤动主句', as
   const current = stage.locator('.stage-current')
   const next = stage.locator('.stage-next')
   await expect(current).toHaveText(lines[4].text)
+  await expect(stage.locator('.stage-echo-left .stage-wing:first-child > span')).toHaveText(lyrics[3].text)
+  await expect(stage.locator('.stage-echo-right .stage-wing:first-child > span')).toHaveText(lyrics[5].text)
+  await expect(stage.locator('.stage-echo-right .stage-wing:first-child > small')).toHaveText(lyrics[6].text)
+  const clock = stage.locator('.player-time')
+  await expect(clock).toHaveCSS('opacity', '0.5')
   const top = (await current.boundingBox())!.y
   await next.click()
   await expect(current).toHaveText(lyrics[5].text)
+  await expect(stage.locator('.stage-echo-right .stage-wing:last-child')).toBeHidden()
+  const controls = page.locator('.immersion-capsule')
+  await expect(controls).toHaveCSS('opacity', '1')
+  await expect(clock).toHaveCSS('opacity', '0')
+  const color = await page
+    .locator('.ambient-canvas')
+    .evaluate((el) => el.style.getPropertyValue('--ambient-primary'))
+  await expect(controls).toHaveCSS('--player-tint', color)
   await next.click()
   await expect(current).toHaveText('短句')
   const positions = await stage.evaluate((el) => {
@@ -237,6 +251,14 @@ test('舞台换句时侧翼不跳位，预告换行或消失不挤动主句', as
   await expect(next).toHaveCount(0)
   await expect(stage).not.toContainText('OP')
   expect((await current.boundingBox())!.y).toBeCloseTo(top)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(stage.locator('.stage-echo-left .stage-wing:first-child')).toHaveCSS(
+    'transition-property',
+    'none',
+  )
+  await expect(clock).toHaveCSS('opacity', '0.5')
+  await page.emulateMedia({ forcedColors: 'active' })
+  await expect(stage.locator('.stage-echo-left')).toBeHidden()
 })
 
 test('模拟逐字歌词从播放设置即时应用到底栏和全屏，逐行模式可关闭高亮', async ({ page, request }, info) => {

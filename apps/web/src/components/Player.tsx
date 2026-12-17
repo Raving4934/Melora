@@ -695,14 +695,25 @@ function StageLyrics({
   const next = verses[index + 1]
   // 署名只从舞台展示中略去，不能把上一句的光点进度拖到尾奏结束。
   const boundary = lines[activeLyric(lines, line.time) + 1]
+  // 只保留紧邻的上一帧供 CSS 淡出。拖动跨句时旧节点直接卸载。
+  const frames = index > 0 ? [index, index - 1] : [index]
   return (
     <section className="lyric-stage" aria-label="舞台歌词">
       <span className="stage-heading">{[title, artist].filter(Boolean).join(' · ')}</span>
-      <span className="stage-echo" aria-hidden="true">
-        {verses[index - 1]?.text}
+      <span className="stage-echo stage-echo-left" aria-hidden="true">
+        {frames.map((i) => (
+          <span className="stage-wing" key={i}>
+            <span>{verses[i - 1]?.text}</span>
+          </span>
+        ))}
       </span>
-      <span className="stage-echo" aria-hidden="true">
-        {next?.text}
+      <span className="stage-echo stage-echo-right" aria-hidden="true">
+        {frames.map((i) => (
+          <span className="stage-wing" key={i}>
+            <span>{verses[i + 1]?.text}</span>
+            <small>{verses[i + 2]?.text}</small>
+          </span>
+        ))}
       </span>
       <div className="stage-verse" key={line.time}>
         <button type="button" className="stage-current" onClick={() => player.seek(line.time)}>
@@ -952,6 +963,7 @@ export function NowPlaying() {
     ? `当前播放 ${qualityName(visibleQuality)}`
     : `首选${qualityOptionLabel(quality)}，暂未识别音质`
   const atmosphereCover = normalizeCoverURL(track?.coverUrl)
+  const [playerTint, setPlayerTint] = useState<string>()
   const toggleLyrics = () => select('lyrics')
   const [options, setOptions] = useState<'audio' | 'source' | null>(null)
   const centered = usePreference('lyricsCentered')
@@ -1044,12 +1056,18 @@ export function NowPlaying() {
       }}
       data-embedded={window.self !== window.top}
       data-lyric-font={lyricFont.size}
-      style={{ '--player-lyric-scale': lyricFontScale(lyricFont.size) } as CSSProperties}
+      style={
+        {
+          '--player-lyric-scale': lyricFontScale(lyricFont.size),
+          '--player-tint': playerTint,
+        } as CSSProperties
+      }
     >
       <AmbientCanvas
         cover={atmosphereCover ? assetURL(atmosphereCover) : undefined}
         trackKey={track?.id}
         playing={playing}
+        onTintChange={setPlayerTint}
       />
       <header className="player-immersive-header">
         <IconButton

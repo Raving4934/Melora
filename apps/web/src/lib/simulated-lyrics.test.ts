@@ -91,6 +91,7 @@ it('舞台只略过明确署名，提示、短句和相似开头仍保留', () =
     '音乐监制Music Director: 甲',
     '词 Lyrics by A',
     '音乐统筹 Production Coordination：甲',
+    '营销策划 Marketing Promotion：乙',
     '【未经著作权人许可不得翻唱】',
   ]) {
     expect(lyricMetadata(text, false, '', '')).toBe('credit')

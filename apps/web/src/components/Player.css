@@ -1815,10 +1815,17 @@ footer.player-mini.mini-player {
   align-items: center;
   padding: 3px 6px;
   gap: 0;
+  color: var(--player-ink);
   background: var(--player-glass);
-  backdrop-filter: blur(22px);
+  background: color-mix(in srgb, var(--player-glass) 72%, var(--player-tint, var(--player-glass)));
+  backdrop-filter: blur(22px) saturate(1.15);
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 15%),
+    0 4px 16px rgb(0 0 0 / 8%);
   border-radius: 100px;
-  transition: opacity 190ms;
+  transition:
+    opacity 190ms,
+    background-color 450ms ease-out;
 }
 .immersion-capsule .player-transport {
   gap: 0;
@@ -1840,6 +1847,34 @@ footer.player-mini.mini-player {
 .player-immersive[data-controls='false'] .immersion-capsule:not(:has(:focus-visible)) {
   opacity: 0;
   pointer-events: none;
+}
+/* 控制条与时间共用底部位置，键盘聚焦时也要让出空间。 */
+.player-immersive:is([data-controls='true'], :has(.immersion-capsule :focus-visible))
+  .lyric-stage
+  .player-time {
+  opacity: 0;
+  transition-delay: 0s;
+}
+.player-immersive[data-immersed='true'][data-view='lyrics'][data-wide='true']::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: -1;
+  background:
+    var(--stage-light), linear-gradient(var(--stage-shade), transparent 28% 72%, var(--stage-shade));
+}
+.player-immersive {
+  --stage-light: radial-gradient(ellipse, rgb(255 255 255 / 6%), transparent 72%);
+  --stage-shade: rgb(0 0 0 / 32%);
+  --stage-echo-ink: 0.2;
+  --stage-echo-tail: 0.11;
+}
+:root[data-player-theme='light'] .player-immersive {
+  --stage-light: radial-gradient(ellipse, rgb(255 255 255 / 16%), transparent 72%);
+  --stage-shade: color-mix(in srgb, var(--player-tint, var(--player-ink)) 6%, transparent);
+  --stage-echo-ink: 0.145;
+  --stage-echo-tail: 0.08;
 }
 .lyric-stage {
   position: relative;
@@ -1868,6 +1903,7 @@ footer.player-mini.mini-player {
 .lyric-stage .player-time {
   top: auto;
   bottom: 4%;
+  transition: opacity 140ms 170ms;
 }
 .stage-verse {
   width: 82%;
@@ -1923,33 +1959,88 @@ footer.player-mini.mini-player {
   font-style: italic;
   opacity: 0.53;
 }
+/* 两侧固定裁切，文字向舞台中心淡出。短句切换时不改变两行的高度。 */
 .stage-echo {
   position: absolute;
-  top: 40%;
-  right: 78%;
-  left: 0;
-  display: flex;
-  justify-content: flex-end;
+  top: 50%;
+  translate: 0 -50%;
   overflow: hidden;
-  mask-image: linear-gradient(to right, transparent, black 40%);
-  font-family: Georgia, 'Noto Serif CJK SC', serif;
-  font-size: 10vw;
-  line-height: 1;
-  opacity: 0.075;
-  white-space: nowrap;
-  filter: blur(3px);
   pointer-events: none;
+  user-select: none;
   z-index: -1;
+  font-family: Georgia, 'Noto Serif CJK SC', serif;
+  line-height: 1.14;
+  white-space: nowrap;
+  mask-image: linear-gradient(var(--wing-direction), transparent, black 12% 50%, transparent);
 }
-.stage-echo + .stage-echo {
-  left: 74%;
+.stage-echo-left {
+  --wing-direction: to right;
+  left: 0;
+  width: 29%;
+  font-size: clamp(52px, min(10vw, 22dvh), 108px);
+  font-style: italic;
+}
+.stage-echo-right {
+  --wing-direction: to left;
   right: 0;
-  top: 31%;
-  justify-content: flex-start;
-  mask-image: linear-gradient(to left, transparent, black 40%);
+  width: 30%;
+  font-size: clamp(54px, min(10.6vw, 23dvh), 114px);
+}
+.stage-wing {
+  display: block;
+}
+.stage-wing + .stage-wing {
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+  opacity: 0;
+}
+.stage-wing > * {
+  display: flex;
+  overflow: hidden;
+  height: 1.14em;
+  opacity: var(--stage-echo-ink);
+  filter: blur(1.5px);
+}
+.stage-echo-left .stage-wing > span {
+  justify-content: flex-end;
+  padding-right: 10px;
+}
+.stage-echo-right .stage-wing > span {
+  padding-left: 12px;
+  font-weight: 500;
+}
+.stage-echo-right small {
+  padding-left: 32px;
+  font-size: 0.64em;
+  font-style: italic;
+  opacity: var(--stage-echo-tail);
+  filter: blur(2.6px);
+  margin-top: -0.15em;
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .stage-wing {
+    transition:
+      opacity 500ms,
+      transform 620ms cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  .stage-wing + .stage-wing {
+    transform: translateX(-12%);
+    transition:
+      opacity 400ms,
+      transform 480ms ease-out,
+      visibility 480ms;
+  }
+  @starting-style {
+    .stage-wing:first-child {
+      opacity: 0;
+      transform: translateX(12%);
+    }
+  }
 }
 @media (forced-colors: active) {
-  .stage-echo {
+  .stage-echo,
+  .player-immersive[data-immersed='true'][data-view='lyrics'][data-wide='true']::before {
     display: none;
   }
   .player-immersive .player-lyric-line {
