@@ -28,7 +28,7 @@ func leAppend(out *bytes.Buffer, value []byte) {
 	_ = binary.Write(out, binary.LittleEndian, uint32(len(value)))
 	out.Write(value)
 }
-func flacComment(old []byte, t Tags) ([]byte, error) {
+func flacComment(old []byte, t tagUpdate) ([]byte, error) {
 	vendor := []byte("Melora")
 	existing := [][]byte{}
 	if old != nil {
@@ -54,13 +54,21 @@ func flacComment(old []byte, t Tags) ([]byte, error) {
 			return nil, ErrInvalid
 		}
 	}
-	updates := []string{"TITLE=" + t.Title}
-	replace := map[string]bool{"TITLE": true}
-	for _, f := range []struct{ key, value string }{{"ARTIST", t.Artist}, {"ALBUM", t.Album}, {"LYRICS", t.Lyrics}} {
-		if f.value != "" {
-			updates = append(updates, f.key+"="+f.value)
+	var updates []string
+	replace := map[string]bool{}
+	for _, f := range []struct {
+		key   string
+		value *string
+	}{{"TITLE", t.Title}, {"ARTIST", t.Artist}, {"ALBUM", t.Album}, {"LYRICS", t.Lyrics}, {"DATE", t.yearText()}} {
+		if f.value != nil {
 			replace[f.key] = true
+			if *f.value != "" {
+				updates = append(updates, f.key+"="+*f.value)
+			}
 		}
+	}
+	if t.Year != nil {
+		replace["YEAR"] = true
 	}
 	fields := [][]byte{}
 	for _, entry := range existing {
@@ -68,12 +76,18 @@ func flacComment(old []byte, t Tags) ([]byte, error) {
 		if !ok {
 			return nil, ErrInvalid
 		}
-		if !replace[strings.ToUpper(key)] {
+		if t.manual {
+			key = strings.TrimSpace(key)
+		}
+		if !replace[strings.ToUpper(key)] && !(t.manual && t.Lyrics != nil && lyricTagName(key)) {
 			fields = append(fields, entry)
 		}
 	}
 	for _, v := range updates {
 		fields = append(fields, []byte(v))
+	}
+	if len(fields) > 65536 {
+		return nil, ErrLimit
 	}
 	var out bytes.Buffer
 	leAppend(&out, vendor)
@@ -86,15 +100,12 @@ func flacComment(old []byte, t Tags) ([]byte, error) {
 	}
 	return out.Bytes(), nil
 }
-func flacPicture(t Tags) ([]byte, error) {
-	mime, c, err := ValidateCover(t.Cover, t.CoverMIME)
-	if err != nil {
-		return nil, err
-	}
+func flacPicture(t tagUpdate) []byte {
+	mime, c, image := t.coverMIME, t.coverConfig, *t.Cover
 	depth, colors := uint32(24), uint32(0)
 	if mime == "image/png" {
 		channels := uint32(1)
-		switch t.Cover[25] {
+		switch image[25] {
 		case 2:
 			channels = 3
 		case 4:
@@ -102,7 +113,7 @@ func flacPicture(t Tags) ([]byte, error) {
 		case 6:
 			channels = 4
 		}
-		depth = uint32(t.Cover[24]) * channels
+		depth = uint32(image[24]) * channels
 		if palette, ok := c.ColorModel.(color.Palette); ok {
 			colors = uint32(len(palette))
 		}
@@ -114,20 +125,20 @@ func flacPicture(t Tags) ([]byte, error) {
 		_ = binary.Write(&out, binary.BigEndian, v)
 	}
 	out.WriteString(mime)
-	for _, v := range []uint32{0, uint32(c.Width), uint32(c.Height), depth, colors, uint32(len(t.Cover))} {
+	for _, v := range []uint32{0, uint32(c.Width), uint32(c.Height), depth, colors, uint32(len(image))} {
 		_ = binary.Write(&out, binary.BigEndian, v)
 	}
-	out.Write(t.Cover)
-	return out.Bytes(), nil
+	out.Write(image)
+	return out.Bytes()
 }
-func writeFLAC(out *output, src io.ReaderAt, size int64, t Tags) error {
+func writeFLAC(out *output, src io.ReaderAt, size int64, t tagUpdate) error {
 	marker, err := readAt(src, 0, 4)
 	if err != nil || string(marker) != "fLaC" {
 		return ErrInvalid
 	}
 	offset := int64(4)
 	blocks := []flacBlock{}
-	var comment []byte
+	commentIndex := -1
 	metadataSize := 0
 	for i := 0; ; i++ {
 		if i >= 4096 {
@@ -153,16 +164,21 @@ func writeFLAC(out *output, src io.ReaderAt, size int64, t Tags) error {
 		offset += int64(n) + 4
 		switch kind {
 		case 4:
-			if comment != nil {
+			if commentIndex >= 0 {
 				return ErrInvalid
 			}
-			comment = data
-		case 1: // 丢弃非音频 padding，为新标签腾出空间；其余非目标元数据保持原样。
+			commentIndex = len(blocks)
+			blocks = append(blocks, flacBlock{kind, data})
+		case 1: // 下载时丢弃 padding，手动编辑保留它。
+			if t.manual {
+				blocks = append(blocks, flacBlock{kind, data})
+			}
 		case 6:
 			if len(data) < 4 {
 				return ErrInvalid
 			}
-			if len(t.Cover) == 0 || binary.BigEndian.Uint32(data) != 3 {
+			// 无封面操作时完整保留块。包括部分历史文件里的 0xffffffff 类型。
+			if t.Cover == nil || (!t.manual && binary.BigEndian.Uint32(data) != 3) {
 				blocks = append(blocks, flacBlock{kind, data})
 			}
 		default:
@@ -176,17 +192,23 @@ func writeFLAC(out *output, src io.ReaderAt, size int64, t Tags) error {
 	if err != nil || frame[0] != 255 || frame[1]&252 != 248 {
 		return ErrInvalid
 	}
-	comments, err := flacComment(comment, t)
-	if err != nil {
-		return err
-	}
-	blocks = append(blocks, flacBlock{4, comments})
-	if len(t.Cover) > 0 {
-		picture, err := flacPicture(t)
+	if t.Title != nil || t.Artist != nil || t.Album != nil || t.Year != nil || t.Lyrics != nil {
+		var original []byte
+		if commentIndex >= 0 {
+			original = blocks[commentIndex].data
+		}
+		comments, err := flacComment(original, t)
 		if err != nil {
 			return err
 		}
-		blocks = append(blocks, flacBlock{6, picture})
+		if commentIndex >= 0 {
+			blocks[commentIndex].data = comments
+		} else {
+			blocks = append(blocks, flacBlock{4, comments})
+		}
+	}
+	if t.Cover != nil && len(*t.Cover) != 0 {
+		blocks = append(blocks, flacBlock{6, flacPicture(t)})
 	}
 	total := 0
 	for _, b := range blocks {

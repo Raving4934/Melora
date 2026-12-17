@@ -12,6 +12,9 @@ type mp4Box struct {
 }
 
 func mp4Header(src io.ReaderAt, start, end int64) (mp4Box, error) {
+	if start < 0 || end < start || end-start < 8 {
+		return mp4Box{}, ErrInvalid
+	}
 	b, err := readAt(src, start, 8)
 	if err != nil {
 		return mp4Box{}, err
@@ -19,6 +22,9 @@ func mp4Header(src io.ReaderAt, start, end int64) (mp4Box, error) {
 	size := int64(binary.BigEndian.Uint32(b))
 	head := int64(8)
 	if size == 1 {
+		if end-start < 16 {
+			return mp4Box{}, ErrInvalid
+		}
 		extra, err := readAt(src, start+8, 8)
 		if err != nil {
 			return mp4Box{}, err
@@ -32,7 +38,7 @@ func mp4Header(src io.ReaderAt, start, end int64) (mp4Box, error) {
 	} else if size == 0 {
 		size = end - start
 	}
-	if size < head || start+size > end {
+	if size < head || size > end-start {
 		return mp4Box{}, ErrInvalid
 	}
 	return mp4Box{string(b[4:8]), start, size, head}, nil
@@ -71,38 +77,64 @@ func mp4Tag(kind string, data []byte, typ uint32) []byte {
 	copy(value[8:], data)
 	return mp4Atom(kind, mp4Atom("data", value))
 }
-func mp4ILST(old []byte, t Tags) ([]byte, error) {
+func mp4ILST(old []byte, t tagUpdate) ([]byte, error) {
 	updates := []byte{}
 	replace := map[string]bool{}
-	for _, entry := range []struct{ key, value string }{{"\xa9nam", t.Title}, {"\xa9ART", t.Artist}, {"\xa9alb", t.Album}, {"\xa9lyr", t.Lyrics}} {
-		if entry.value != "" {
-			updates = append(updates, mp4Tag(entry.key, []byte(entry.value), 1)...)
+	for _, entry := range []struct {
+		key   string
+		value *string
+	}{{"\xa9nam", t.Title}, {"\xa9ART", t.Artist}, {"\xa9alb", t.Album}, {"\xa9lyr", t.Lyrics}, {"\xa9day", t.yearText()}} {
+		if entry.value != nil {
 			replace[entry.key] = true
+			if *entry.value != "" {
+				updates = append(updates, mp4Tag(entry.key, []byte(*entry.value), 1)...)
+			}
 		}
 	}
-	if len(t.Cover) > 0 {
-		typ := uint32(13)
-		if t.CoverMIME == "image/png" {
-			typ = 14
-		}
-		updates = append(updates, mp4Tag("covr", t.Cover, typ)...)
+	if t.Cover != nil {
 		replace["covr"] = true
+		if len(*t.Cover) != 0 {
+			typ := uint32(13)
+			if t.coverMIME == "image/png" {
+				typ = 14
+			}
+			updates = append(updates, mp4Tag("covr", *t.Cover, typ)...)
+		}
 	}
 	boxes, err := mp4Boxes(old)
 	if err != nil {
 		return nil, err
 	}
 	for _, b := range boxes {
-		if !replace[b.kind] {
-			updates = append(updates, old[b.start:b.start+b.size]...)
+		if replace[b.kind] {
+			continue
 		}
+		if t.manual && t.Lyrics != nil && b.kind == "----" && mp4NamedLyrics(old[b.start+b.head:b.start+b.size]) {
+			continue
+		}
+		updates = append(updates, old[b.start:b.start+b.size]...)
 	}
 	if len(updates) > MaxMetadataBytes {
 		return nil, ErrLimit
 	}
 	return mp4Atom("ilst", updates), nil
 }
-func mp4Meta(old []byte, t Tags) ([]byte, error) {
+
+func mp4NamedLyrics(data []byte) bool {
+	boxes, err := mp4Boxes(data)
+	if err != nil {
+		return false
+	}
+	for _, b := range boxes {
+		// iTunes 自定义标签的 name box 含四字节 FullBox 头。
+		if b.kind == "name" && b.size-b.head > 4 {
+			return lyricTagName(string(data[b.start+b.head+4 : b.start+b.size]))
+		}
+	}
+	return false
+}
+
+func mp4Meta(old []byte, t tagUpdate) ([]byte, error) {
 	var boxes []mp4Box
 	var err error
 	if old != nil {
@@ -151,7 +183,7 @@ func mp4Meta(old []byte, t Tags) ([]byte, error) {
 	payload = append(payload, encoded...)
 	return mp4Atom("meta", payload), nil
 }
-func mp4UDTA(old []byte, t Tags) ([]byte, error) {
+func mp4UDTA(old []byte, t tagUpdate) ([]byte, error) {
 	boxes, err := mp4Boxes(old)
 	if err != nil {
 		return nil, err
@@ -182,7 +214,7 @@ func mp4UDTA(old []byte, t Tags) ([]byte, error) {
 	}
 	return mp4Atom("udta", payload), nil
 }
-func mp4Moov(old []byte, t Tags) ([]byte, error) {
+func mp4Moov(old []byte, t tagUpdate) ([]byte, error) {
 	boxes, err := mp4Boxes(old)
 	if err != nil {
 		return nil, err
@@ -297,7 +329,7 @@ func mp4Offsets(data []byte, delta, start, end int64, depth int, hasAudio *bool)
 	}
 	return tables, nil
 }
-func writeM4A(out *output, src io.ReaderAt, size int64, t Tags) error {
+func writeM4A(out *output, src io.ReaderAt, size int64, t tagUpdate) error {
 	var boxes []mp4Box
 	var moov, mdat *mp4Box
 	hasFTYP := false
