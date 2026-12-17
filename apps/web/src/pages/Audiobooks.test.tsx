@@ -625,6 +625,53 @@ describe('听书专辑页', () => {
     expect(player.play).not.toHaveBeenCalled()
   })
 
+  it('长书集号先核对预计页，用户可继续查找其他卷的同号章节', async () => {
+    const book = { ...album, total: 400 }
+    queryClient.setQueryData([`${albumPath}?page=1`], book)
+    const requests: number[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const page = Number(new URL(String(input), location.href).searchParams.get('page'))
+        if (!page) return Response.json([])
+        requests.push(page)
+        const title = page === 2 ? '上卷 第350集' : page === 4 ? '下卷 第350集' : '第201集'
+        return Response.json({ ...book, page, tracks: [{ ...album.tracks![0], id: 'kw:' + page, title }] })
+      }),
+    )
+    renderAlbum()
+    fireEvent.click(screen.getByRole('button', { name: '选集' }))
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: '350' } })
+    fireEvent.click(screen.getByRole('button', { name: '搜索章节' }))
+    expect(await screen.findByText('下卷 第350集')).toBeVisible()
+    expect(requests).toEqual([4])
+    fireEvent.click(screen.getByRole('button', { name: '搜索全书' }))
+    expect(await screen.findByText('找到 2 集', {}, { timeout: 3000 })).toBeVisible()
+    expect(requests).toEqual([4, 2, 3])
+    fireEvent.click(screen.getByRole('button', { name: /上卷 第350集/ }))
+    expect(await screen.findByRole('button', { name: '播放 上卷 第350集' })).toHaveFocus()
+    expect(player.play).not.toHaveBeenCalled()
+  })
+
+  it('长书预计页被片头错开时回到全书匹配，不按行号跳转', async () => {
+    const titles = ['片头', '第一集', '第二集', '第三集']
+    titles.forEach((title, index) => {
+      queryClient.setQueryData([`${albumPath}?page=${index + 1}`], {
+        ...album,
+        total: titles.length,
+        pageSize: 1,
+        page: index + 1,
+        tracks: [{ ...album.tracks![0], id: 'kw:' + (index + 1), title }],
+      })
+    })
+    renderAlbum()
+    fireEvent.click(screen.getByRole('button', { name: '选集' }))
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: '3' } })
+    fireEvent.click(screen.getByRole('button', { name: '搜索章节' }))
+    expect(await screen.findByRole('button', { name: '播放 第三集' })).toHaveFocus()
+    expect(screen.getByText('共 4 集 · 第 4 / 4 页')).toBeVisible()
+  })
+
   it('章节目录定位当前章节，章节行显示实时收听进度', async () => {
     const first = album.tracks![0]!
     const second = { ...first, id: 'kw:193883469', title: '第002集' }

@@ -50,6 +50,7 @@ export function EpisodePicker({
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<Match[]>([])
   const [scanned, setScanned] = useState(0)
+  const [partial, setPartial] = useState(false)
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
   const [limit, setLimit] = useState(50)
@@ -59,36 +60,57 @@ export function EpisodePicker({
     request.current?.abort()
     setResults([])
     setScanned(0)
+    setPartial(false)
     setError('')
     setPending(false)
     setLimit(50)
   }
-  async function run() {
-    reset()
+  async function run(fullSearch = false) {
+    if (!fullSearch) reset()
+    else setPartial(false)
     const text = query.trim().normalize('NFKC').toLowerCase()
     if (!text) return
     const controller = new AbortController()
     request.current = controller
     const { signal } = controller
     setPending(true)
-    const numeric = /^\d+$/.test(text)
+    const number = /^\d+$/.test(text) ? Number(text) : undefined
     const found = new Map<string, Match>()
+    function collect(page: BookAlbum) {
+      setScanned(page.page)
+      for (const track of page.tracks ?? []) {
+        const matches =
+          number !== undefined
+            ? episodeNumber(track.title) === number
+            : track.title.normalize('NFKC').toLowerCase().includes(text)
+        if (matches && !found.has(track.id)) found.set(track.id, { page: page.page, track })
+      }
+      if (!fullSearch) setResults([...found.values()])
+    }
     try {
-      await loadBookEpisodes(album, signal, (page) => {
-        setScanned(page.page)
-        for (const track of page.tracks || []) {
-          if (
-            numeric
-              ? episodeNumber(track.title) === Number(text)
-              : track.title.normalize('NFKC').toLowerCase().includes(text)
-          ) {
-            if (!found.has(track.id)) found.set(track.id, { page: page.page, track })
-          }
+      // 长书先核对预计页的实际标题。分卷可能重号，局部命中由用户选择，不自动跳转。
+      const hint = Math.ceil((number ?? 0) / album.pageSize)
+      if (!fullSearch && pages > 3 && hint >= 1 && hint <= pages) {
+        await loadBookEpisodes(
+          album,
+          signal,
+          (page) => {
+            collect(page)
+            return true
+          },
+          hint,
+        )
+        signal.throwIfAborted()
+        if (found.size) {
+          setPartial(true)
+          return
         }
-        setResults([...found.values()])
-      })
+      }
+      await loadBookEpisodes(album, signal, collect)
+      signal.throwIfAborted()
+      if (fullSearch) setResults([...found.values()])
       const first = found.values().next().value
-      if (numeric && found.size === 1 && first) choose(first.page, first.track.id)
+      if (number !== undefined && found.size === 1 && first) choose(first.page, first.track.id)
     } catch (e) {
       if (!signal.aborted) setError(errorMessage(e))
     } finally {
@@ -96,6 +118,13 @@ export function EpisodePicker({
     }
   }
   const ranges = Array.from({ length: pages }, (_, i) => (descending ? pages - i : i + 1))
+  function status() {
+    if (pending) return scanned ? `正在检索第 ${scanned} / ${pages} 页` : '正在检索目录'
+    if (error) return error
+    if (partial) return `第 ${scanned} 页找到 ${results.length} 集`
+    if (!scanned) return `目录分段 · 共 ${album.total || album.tracks?.length || 0} 集`
+    return results.length ? `找到 ${results.length} 集` : '未找到匹配章节'
+  }
   return (
     <Modal className="detail-modal" title="选集" onClose={close}>
       <form
@@ -120,14 +149,7 @@ export function EpisodePicker({
         </IconButton>
       </form>
       <div className="episode-heading" role="status">
-        {pending
-          ? `正在检索第 ${scanned} / ${pages} 页`
-          : error ||
-            (scanned
-              ? results.length
-                ? `找到 ${results.length} 集`
-                : '未找到匹配章节'
-              : `目录分段 · 共 ${album.total || album.tracks?.length || 0} 集`)}
+        {status()}
       </div>
       {!scanned && (
         <div className="episode-ranges">
@@ -153,6 +175,11 @@ export function EpisodePicker({
       {results.length > limit && (
         <button className="detail-tool" onClick={() => setLimit(limit + 50)}>
           更多结果
+        </button>
+      )}
+      {partial && (
+        <button className="detail-tool" onClick={() => void run(true)}>
+          搜索全书
         </button>
       )}
     </Modal>
