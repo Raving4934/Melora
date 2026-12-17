@@ -1,12 +1,16 @@
 import { useSyncExternalStore } from 'react'
-import { currentDataSignal, currentDataGeneration } from './data-identity'
-import { APIError, queryClient } from './api'
-import { davClient, davTransport } from './dav-client'
+import { APIError, invalidate } from './api'
+import { exportRecentContainers } from './android-sync'
+import type { AndroidRecent } from './android-sync-format'
+import { subscribeBookProgress } from './android-sync-progress'
+import { subscribeBackupRecords } from './android-sync-records'
+import { currentDataGeneration, currentDataSignal } from './data-identity'
 import { normalizeDav, type DavConfig } from './dav-address'
-import { getSharedDav, updateSharedDav, type SharedDavConfig, type SharedDavView } from './dav-settings'
-import { loadDavProfile, saveDavProfile, type DavDevice } from './dav-storage'
-import { exportAndroidBackup, importAndroidBackup, previewAndroidImport } from './android-sync'
-import { syncDavRecords } from './dav-protocol'
+import { browserDavRecords } from './dav-records'
+import { davAPI, type SharedDavView } from './dav-settings'
+import { readLegacyDav } from './dav-storage'
+import { librarySources } from './library-sources'
+import { subscribeSavedMusic } from './saved-music'
 
 interface Status {
   configured: boolean
@@ -20,269 +24,289 @@ interface Status {
   folder?: string
   hasPassword?: boolean
 }
+
 const empty: Status = { configured: false, enabled: false, busy: false, message: '', problem: false }
 let status = empty
 const listeners = new Set<() => void>()
 function publish(next: Status) {
   status = next
-  listeners.forEach((fn) => fn())
+  for (const listener of listeners) listener()
 }
-interface DavSnapshot {
-  shared: SharedDavView
-  device: DavDevice | null
+
+function view({ config, status: report }: SharedDavView): Status {
+  const { busy, message, problem, lastSync } = report ?? empty
+  return { ...empty, ...config, configured: !!config, busy, message, problem, lastSync }
 }
-function view({ shared, device }: DavSnapshot): Status {
-  if (!shared.config) return empty
-  return {
-    ...empty,
-    ...shared.config,
-    configured: true,
-    lastSync: device?.lastSync,
-  }
-}
+
 const subscribe = (fn: () => void) => {
   listeners.add(fn)
-  return () => {
-    listeners.delete(fn)
-  }
+  return () => listeners.delete(fn)
 }
 export const useDavStatus = () => useSyncExternalStore(subscribe, () => status)
-const scopeKey = (generation: string) => 'melora:dav:' + generation
-const failText = (error: unknown) =>
-  error instanceof APIError || (error instanceof Error && error.name === 'Error')
-    ? error.message
-    : '同步失败，请检查连接和浏览器的存储权限'
+const connectionKey = ({ server, account, folder }: Omit<DavConfig, 'password'>) =>
+  JSON.stringify([server, account, folder])
 
-function connectionKey({ server, account, folder }: { server: string; account: string; folder: string }) {
-  return JSON.stringify([server, account, folder])
+type Operation = 'test' | 'save' | 'enable' | 'disable' | 'clear' | 'manual'
+type Runtime = {
+  action: (operation: Operation, form?: DavConfig) => Promise<boolean>
+  stop: () => void
 }
-function bindDevice(config: SharedDavConfig | null, device: DavDevice | null): DavDevice | null {
-  if (!config) return null
-  const connection = connectionKey(config)
-  return device?.connection === connection ? device : { connection, deviceId: crypto.randomUUID() }
+let runtime: Runtime | undefined
+
+export function davAction(operation: Operation, form?: DavConfig) {
+  if (runtime) return runtime.action(operation, form)
+  publish({ ...empty, problem: true, message: '资料库尚未就绪，请刷新后重试' })
+  return Promise.resolve(false)
 }
 
-async function loadSnapshot(generation: string, scope: string, signal: AbortSignal): Promise<DavSnapshot> {
-  let shared = await getSharedDav(generation, signal)
-  const local = await loadDavProfile(scope)
-  signal.throwIfAborted()
-  let device = local && 'connection' in local ? local : null
-  if (local && 'config' in local) {
-    const config = normalizeDav(local.config)
-    const { deviceId, baseline, lastSync } = local
-    device = { deviceId, baseline, lastSync, connection: connectionKey(config) }
-    // 已清空也有 revision，旧浏览器不会重新写回已删除的连接。
-    if (!shared.revision) {
-      try {
-        shared = await updateSharedDav(generation, '', signal, {
-          config: { ...config, enabled: local.enabled },
-        })
-      } catch (error) {
-        if (!(error instanceof APIError && error.code === 'dav_config_changed')) throw error
-        shared = await getSharedDav(generation, signal)
-      }
+export function startDav(generation: string | null = currentDataGeneration()) {
+  if (!generation || generation !== currentDataGeneration()) return
+  runtime?.stop()
+
+  const controller = new AbortController()
+  const { signal } = controller
+  const owner = currentDataSignal()
+  const identity = generation
+  const API = davAPI(identity, signal)
+  const records = browserDavRecords()
+  let configuration: SharedDavView | undefined
+  let readVersion: string | undefined
+  let read = false
+  let sourceVersion: string | undefined
+  let recentSources: AndroidRecent[] = []
+  let sending: Promise<void> | undefined
+  let migrated = false
+  let actionPending = false
+  let refreshing = false
+  let importing = false
+  let poll: number | undefined
+  let pendingUpload: number | undefined
+  let tail = Promise.resolve()
+
+  function enqueue<T>(run: () => Promise<T>) {
+    const task = tail.then(() => {
+      signal.throwIfAborted()
+      return run()
+    })
+    tail = task.then(
+      () => {},
+      () => {},
+    )
+    return task
+  }
+
+  function apply(action: () => void) {
+    signal.throwIfAborted()
+    importing = true
+    try {
+      action()
+    } finally {
+      importing = false
     }
   }
-  const next = bindDevice(shared.config, device)
-  signal.throwIfAborted()
-  if (next !== local) await saveDavProfile(scope, next)
-  signal.throwIfAborted()
-  return { shared, device: next }
-}
 
-async function syncProfile(
-  generation: string,
-  shared: SharedDavConfig,
-  revision: string,
-  profile: DavDevice,
-  signal: AbortSignal,
-) {
-  const config = { ...shared, password: '' }
-  const dav = davClient(config, signal, davTransport(generation, revision))
-  await dav.ensure()
-  const local = await exportAndroidBackup(signal)
-  const result = await syncDavRecords({
-    files: dav.files,
-    legacy: dav.legacy,
-    deviceId: profile.deviceId,
-    baseline: profile.baseline,
-    local,
-    signal,
-  })
-  signal.throwIfAborted()
-  let skipped = 0
-  if (result.needsImport) {
-    const payload = await previewAndroidImport(new Blob([JSON.stringify(result.backup)]))
+  async function storeRecords(current: SharedDavView, keepalive = false) {
+    if (sending) await sending
     signal.throwIfAborted()
-    const report = await importAndroidBackup(payload, signal)
-    if (report.errors.length) throw new Error('部分记录未合并 · ' + report.errors[0])
-    skipped = payload.skipped
+    const pending = records.push(recentSources, current.config ? connectionKey(current.config) : undefined)
+    if (!pending) return
+    const request = API.merge(current.revision, pending.body, keepalive).then((response) => {
+      apply(() => pending.accept(response))
+    })
+    sending = request
+    try {
+      await request
+    } finally {
+      if (sending === request) sending = undefined
+    }
   }
-  signal.throwIfAborted()
-  return {
-    next: { ...profile, baseline: result.baseline, lastSync: Date.now() },
-    message:
-      [
-        result.conflicts ? '保留 ' + result.conflicts + ' 项冲突记录' : '',
-        skipped ? '跳过 ' + skipped + ' 项不支持的记录' : '',
-      ]
-        .filter(Boolean)
-        .join(' · ') || (result.changed || result.needsImport ? '同步完成' : '已是最新'),
-    problem: !!(result.conflicts || skipped),
-  }
-}
 
-let session: AbortController | undefined
-let active: AbortController | undefined
-let failures = 0
-let channel: BroadcastChannel | undefined
-type Operation = 'test' | 'save' | 'enable' | 'disable' | 'clear' | 'manual' | 'auto'
-export async function davAction(action: Operation, form?: DavConfig) {
-  const generation = currentDataGeneration()
-  if (!session || session.signal.aborted || !generation || !crypto.subtle || !navigator.locks) {
-    publish({ ...empty, problem: true, message: '请在本机浏览器中打开设置以使用 WebDAV' })
-    return false
+  async function exchange(current: SharedDavView, upload: boolean) {
+    const version = current.status?.dataVersion ?? ''
+    if (!read || readVersion !== version) {
+      const response = await API.records()
+      apply(() => records.pull(response, current.config ? connectionKey(current.config) : undefined))
+      read = true
+      readVersion = version
+      recentSources = []
+      sourceVersion = undefined
+      void invalidate('/library')
+      void invalidate('/recommendations')
+    }
+    if (!upload) return
+    if (sourceVersion !== version) {
+      const known = librarySources().collections
+      // 仅补充浏览器有标题的集合，歌曲播放历史由服务端直接读取。
+      if (known.size)
+        recentSources = exportRecentContainers(await API.history(), known)
+          .sort((a, b) => b.updatedAt - a.updatedAt)
+          .slice(0, 30)
+      sourceVersion = version
+    }
+    await storeRecords(current)
   }
-  if (active) return false
-  const task = new AbortController()
-  const signal = task.signal
-  active = task
-  const owner = session.signal
-  const abort = () => task.abort()
-  owner.addEventListener('abort', abort, { once: true })
-  const scope = scopeKey(generation)
-  let observed = status
-  if (action !== 'auto' || status.enabled)
+
+  async function config() {
+    let current = await API.config()
+    signal.throwIfAborted()
+    if (!migrated) {
+      const legacy = await readLegacyDav(identity).catch(() => undefined)
+      signal.throwIfAborted()
+      if (legacy?.config && !current.revision) {
+        // 先转入本浏览器的记录，避免启用后服务端读取到缺失的快照。
+        if (legacy.enabled) await exchange(current, true)
+        try {
+          current = await API.update(current.revision, {
+            config: { ...normalizeDav(legacy.config), enabled: !!legacy.enabled },
+          })
+        } catch (error) {
+          if (!(error instanceof APIError && error.code === 'dav_config_changed')) throw error
+          current = await API.config()
+        }
+      }
+      signal.throwIfAborted()
+      if (legacy && (!legacy.config || current.revision)) {
+        if (legacy.favorites?.length && current.config) {
+          const currentConnection = connectionKey(current.config)
+          const legacyConnection = legacy.config
+            ? connectionKey(normalizeDav(legacy.config))
+            : legacy.connection
+          if (currentConnection === legacyConnection)
+            records.rememberFavorites(currentConnection, legacy.favorites)
+        }
+        await legacy.finish().catch(() => undefined)
+      }
+      migrated = true
+    }
+    configuration = current
+    return current
+  }
+
+  function failure(error: unknown) {
+    if (!signal.aborted)
+      publish({
+        ...(configuration ? view(configuration) : empty),
+        busy: false,
+        problem: true,
+        message: error instanceof Error ? error.message : '同步失败，请检查 WebDAV 连接',
+      })
+  }
+
+  function schedule() {
+    window.clearTimeout(poll)
+    if (signal.aborted || document.hidden) return
+    poll = window.setTimeout(refresh, configuration?.status?.busy ? 1500 : 60_000)
+  }
+
+  function refresh() {
+    if (signal.aborted || actionPending || refreshing || document.hidden || !navigator.onLine) return
+    refreshing = true
+    void enqueue(async () => {
+      const current = await config()
+      if (current.config) await exchange(current, current.config.enabled)
+      if (!signal.aborted && !actionPending) publish(view(current))
+    })
+      .catch(failure)
+      .finally(() => {
+        refreshing = false
+        schedule()
+      })
+  }
+
+  function upload() {
+    window.clearTimeout(pendingUpload)
+    if (importing || !configuration?.config?.enabled || signal.aborted) return
+    pendingUpload = window.setTimeout(() => {
+      if (signal.aborted || !navigator.onLine) return
+      void enqueue(async () => {
+        if (configuration?.config?.enabled) await exchange(configuration, true)
+      }).catch(failure)
+    }, 1000)
+  }
+
+  async function action(operation: Operation, form?: DavConfig) {
+    if (actionPending || signal.aborted) return false
+    actionPending = true
     publish({
       ...status,
       busy: true,
       problem: false,
-      message: action === 'test' ? '正在测试连接…' : action === 'save' ? '正在验证并保存…' : '正在同步…',
+      message:
+        operation === 'test' ? '正在测试连接…' : operation === 'save' ? '正在验证并保存…' : '正在同步…',
     })
-  try {
-    // 同一浏览器多个标签共用设备 ID，锁内重读配置和基线，避免并发生成相同序列。
-    return await navigator.locks.request(scope, { signal }, async () => {
-      let { shared, device } = await loadSnapshot(generation, scope, signal)
-      observed = view({ shared, device })
-      let message = ''
-      let problem = false
-      if (form) {
-        const data = normalizeDav(form)
-        await davClient(data, signal, davTransport(generation, shared.revision, true)).test()
-        signal.throwIfAborted()
-        if (action === 'test') {
-          publish({ ...view({ shared, device }), message: '连接成功，服务器目录可读' })
-          return true
-        }
-        const enabled = !!shared.config?.enabled && connectionKey(shared.config) === connectionKey(data)
-        shared = await updateSharedDav(generation, shared.revision, signal, { config: { ...data, enabled } })
-        device = bindDevice(shared.config, device)
-        observed = view({ shared, device })
-        signal.throwIfAborted()
-        await saveDavProfile(scope, device)
-        message = '连接已保存'
-      } else if (action === 'clear') {
-        shared = await updateSharedDav(generation, shared.revision, signal)
-        device = null
-        observed = view({ shared, device })
-        signal.throwIfAborted()
-        await saveDavProfile(scope, null)
-      } else if (action === 'auto' && !shared.config?.enabled) {
-        publish(view({ shared, device }))
-        return true
-      } else if (!shared.config || !device) {
-        throw new Error('请先配置 WebDAV')
-      } else if (action === 'enable' || action === 'disable') {
-        shared = await updateSharedDav(generation, shared.revision, signal, { enabled: action === 'enable' })
-      } else {
-        const result = await syncProfile(generation, shared.config, shared.revision, device, signal)
-        device = result.next
-        message = result.message
-        problem = result.problem
-        signal.throwIfAborted()
-        await saveDavProfile(scope, device)
-      }
-      signal.throwIfAborted()
-      failures = 0
-      channel?.postMessage('changed')
-      publish({ ...view({ shared, device }), message, problem })
-      return true
-    })
-  } catch (error) {
-    if (!signal.aborted) {
-      failures++
-      publish({ ...observed, busy: false, problem: true, message: failText(error) })
-    }
-    return false
-  } finally {
-    owner.removeEventListener('abort', abort)
-    if (active === task) active = undefined
-    if (action === 'enable' && status.enabled && !signal.aborted) void davAction('auto')
-  }
-}
-
-export function startDav() {
-  const generation = currentDataGeneration()
-  if (!generation || !window.indexedDB || !crypto.subtle || !navigator.locks) return
-  const scope = scopeKey(generation)
-  const lifecycle = new AbortController()
-  session = lifecycle
-  const { signal } = lifecycle
-  const owner = currentDataSignal()
-  let last = 0
-  let timer: number | undefined
-  const refresh = async () => {
     try {
-      const snapshot = await navigator.locks.request(scope, { signal }, () =>
-        loadSnapshot(generation, scope, signal),
-      )
-      if (!signal.aborted && !active) publish(view(snapshot))
+      return await enqueue(async () => {
+        let current = await config()
+        let message = ''
+        if (form && (operation === 'test' || operation === 'save')) {
+          const data = normalizeDav(form)
+          await API.test(current.revision, data)
+          if (operation === 'save') {
+            const enabled = !!current.config?.enabled && connectionKey(current.config) === connectionKey(data)
+            current = await API.update(current.revision, { config: { ...data, enabled } })
+            message = '连接已保存'
+          } else {
+            message = '连接成功，服务器目录可读'
+          }
+        } else if (operation === 'clear') {
+          current = await API.update(current.revision)
+        } else if (!current.config) {
+          throw new Error('请先配置 WebDAV')
+        } else {
+          if (operation === 'enable' || operation === 'manual') await exchange(current, true)
+          current =
+            operation === 'manual'
+              ? await API.sync(current.revision)
+              : await API.update(current.revision, { enabled: operation === 'enable' })
+        }
+        signal.throwIfAborted()
+        configuration = current
+        publish({ ...view(current), ...(message ? { message, problem: false } : {}) })
+        return true
+      })
     } catch (error) {
-      if (!signal.aborted) publish({ ...status, problem: true, message: failText(error) })
+      failure(error)
+      return false
+    } finally {
+      actionPending = false
+      schedule()
     }
   }
-  const run = () => {
-    if (signal.aborted || active || document.hidden || !navigator.onLine) return
-    const minimum = failures ? Math.min(900000, 30000 * 2 ** (failures - 1)) : 15000
-    if (Date.now() - last < minimum) return
-    last = Date.now()
-    void davAction('auto')
+
+  function flushBeforeHiding() {
+    window.clearTimeout(pendingUpload)
+    const current = configuration
+    if (!current?.config?.enabled || signal.aborted || !navigator.onLine || sending || !read) return
+    void storeRecords(current, true).catch(failure)
   }
-  const stop = () => {
-    if (signal.aborted) return
-    lifecycle.abort()
-    if (session === lifecycle) {
-      active = undefined
-      session = undefined
-      channel?.close()
-      channel = undefined
-      failures = 0
+
+  const stops = [
+    subscribeSavedMusic((removed) => {
+      if (removed) records.remove(removed)
+      upload()
+    }),
+    subscribeBookProgress(upload),
+    subscribeBackupRecords(upload),
+  ]
+
+  function stop() {
+    controller.abort()
+    window.clearTimeout(poll)
+    window.clearTimeout(pendingUpload)
+    for (const unsubscribe of stops) unsubscribe()
+    if (runtime?.stop === stop) {
+      runtime = undefined
       publish(empty)
     }
-    window.clearTimeout(timer)
-    window.clearInterval(poll)
-    unsubscribe()
   }
-  const poll = window.setInterval(run, 120000)
-  const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
-    if (
-      event.type !== 'updated' ||
-      event.action.type !== 'invalidate' ||
-      !String(event.query.queryKey[0]).startsWith('/library') ||
-      active ||
-      !status.enabled
-    )
-      return
-    window.clearTimeout(timer)
-    timer = window.setTimeout(run, 15000)
+
+  owner.addEventListener('abort', stop, { once: true, signal })
+  window.addEventListener('online', refresh, { signal })
+  document.addEventListener('visibilitychange', () => (document.hidden ? flushBeforeHiding() : refresh()), {
+    signal,
   })
-  if (typeof BroadcastChannel !== 'undefined') {
-    channel = new BroadcastChannel(scope)
-    channel.onmessage = () => void refresh()
-  }
-  owner.addEventListener('abort', stop, { signal, once: true })
-  window.addEventListener('online', run, { signal })
-  document.addEventListener('visibilitychange', run, { signal })
-  run()
+  window.addEventListener('pagehide', flushBeforeHiding, { signal })
+  runtime = { action, stop }
+  refresh()
   return stop
 }

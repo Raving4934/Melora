@@ -60,7 +60,7 @@ func cover(ctx context.Context, raw string) ([]byte, error) {
 	if !ok {
 		return nil, errCoverPolicy
 	}
-	options := netguard.Options{AllowedRedirectHostSuffixes: catalog.CoverImageHosts()}
+	options := netguard.Options{AllowedRedirectHostSuffixes: netguard.CoverImageHosts()}
 	if httpHost != "" {
 		// 仅允许 CoverDownloadTarget 已确认的固定 CDN 主机使用 HTTP；
 		// 不开启 AllowPublicHTTP，避免把任意公网 HTTP 误放进封面请求。

@@ -132,6 +132,9 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if _, err = tx.ExecContext(ctx, davSchema); err != nil {
+		return err
+	}
 	if err = ensureHistoryColumns(ctx, tx); err != nil {
 		return err
 	}
@@ -511,6 +514,9 @@ func (s *Store) ClearHistory(ctx context.Context) error {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM play_history"); err != nil {
+		return err
+	}
+	if err := clearDAVHistory(ctx, tx); err != nil {
 		return err
 	}
 	return tx.Commit()

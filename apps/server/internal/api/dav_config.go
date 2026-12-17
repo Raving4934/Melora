@@ -15,7 +15,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"unicode/utf8"
 
 	"melora/internal/config"
@@ -28,10 +27,7 @@ const (
 	davKeyFile          = ".webdav-key"
 )
 
-var (
-	davConfigMu  sync.Mutex
-	errDavConfig = errors.New("WebDAV 配置不可用")
-)
+var errDavConfig = errors.New("WebDAV 配置不可用")
 
 type davPublic struct {
 	Server      string `json:"server"`
@@ -56,6 +52,7 @@ type davStored struct {
 }
 
 type davView struct {
+	Status   davStatus  `json:"status"`
 	Revision string     `json:"revision"`
 	Config   *davPublic `json:"config"`
 }
@@ -83,22 +80,25 @@ func (s *Server) davConfig(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && !decode(w, r, &input) {
 		return
 	}
-	davConfigMu.Lock()
-	defer davConfigMu.Unlock()
-	stored, saved, err := readDavConfig(s.cfg.DataDir, generation)
-	if err != nil {
+	d := &s.dav
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	saved := d.config
+	if d.configErr != nil {
 		internalError(w)
 		return
 	}
 	if r.Method != http.MethodGet {
-		if stored.Revision != input.Revision {
+		if d.revision != input.Revision {
 			davRevisionConflict(w)
 			return
 		}
 		if r.Method == http.MethodPut {
 			switch {
 			case input.Enabled != nil && input.Config == nil && saved != nil:
-				saved.Enabled = *input.Enabled
+				next := *saved
+				next.Enabled = *input.Enabled
+				saved = &next
 			case input.Config == nil || input.Enabled != nil:
 				fail(w, http.StatusBadRequest, "invalid_dav_config", "请填写完整的 WebDAV 连接")
 				return
@@ -114,31 +114,41 @@ func (s *Server) davConfig(w http.ResponseWriter, r *http.Request) {
 		} else {
 			saved = nil
 		}
-		stored, err = writeDavConfig(s.cfg.DataDir, generation, saved)
+		stored, err := writeDavConfig(s.cfg.DataDir, generation, saved)
 		if err != nil {
 			internalError(w)
 			return
 		}
+		s.configureDAV(stored.Revision, saved)
 	}
-	view := davView{Revision: stored.Revision}
+	writeJSON(w, http.StatusOK, d.view())
+}
+
+func (d *davWorker) view() davView {
+	saved := d.config
+	view := davView{Revision: d.revision, Status: d.status}
 	if saved != nil {
 		view.Config = &davPublic{
 			Server: saved.Server, Account: saved.Account, Folder: saved.Folder,
 			Enabled: saved.Enabled, HasPassword: saved.Password != "",
 		}
 	}
-	writeJSON(w, http.StatusOK, view)
+	return view
 }
 
 func davRevisionConflict(w http.ResponseWriter) {
 	fail(w, http.StatusConflict, "dav_config_changed", "WebDAV 连接已更新，请刷新后重试")
 }
 
-func (s *Server) localDav(r *http.Request) bool {
+func (s *Server) localDavServer() bool {
 	bind, _, _ := net.SplitHostPort(s.cfg.Addr)
+	return !s.gatewayMode() && config.IsLoopbackHost(bind)
+}
+
+func (s *Server) localDav(r *http.Request) bool {
 	peer := remoteIP(r)
 	client := s.auth.clientIP(r)
-	return !s.gatewayMode() && config.IsLoopbackHost(bind) && config.IsLoopbackHost(requestHostname(r.Host)) &&
+	return s.localDavServer() && config.IsLoopbackHost(requestHostname(r.Host)) &&
 		peer != nil && peer.IsLoopback() && client != nil && client.IsLoopback()
 }
 

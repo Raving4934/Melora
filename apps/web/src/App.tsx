@@ -377,6 +377,6 @@ function Login({ method }: { method: 'token' | 'password' }) {
 }
 
 function DavRuntime({ generation }: { generation?: string }) {
-  useEffect(startDav, [generation])
+  useEffect(() => (generation ? startDav(generation) : undefined), [generation])
   return null
 }

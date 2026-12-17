@@ -63,6 +63,7 @@ type Downloads interface {
 }
 
 type Server struct {
+	dav                    davWorker
 	audioRefs              audioSpecRefs
 	playbackStreams        *playbackStreams
 	browserSlots           chan struct{}
@@ -136,11 +137,13 @@ func New(cfg config.Config, db *store.Store, demo provider.Provider, downloads D
 	s.recommendationSlots = make(chan struct{}, 2)
 	s.covers = catalog.NewCoverStore()
 	s.routes()
+	s.startDAV()
 	return s, nil
 }
 func (s *Server) Close() {
 	s.closeOnce.Do(func() {
 		close(s.done)
+		s.dav.stop()
 		s.covers.Close()
 		s.playbackStreams.closeIdle()
 		s.musicMu.Lock()
@@ -189,7 +192,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/v1/library/history/entries", method(s.historyEntries, "GET"))
 	s.mux.HandleFunc("/api/v1/library/history/{id}/outcome", method(s.historyOutcome, "POST"))
 	s.mux.HandleFunc("/api/v1/dav/config", method(s.davConfig, "GET", "PUT", "DELETE"))
-	s.mux.HandleFunc("/api/v1/dav/relay", method(s.davRelay, "POST"))
+	s.mux.HandleFunc("/api/v1/dav/test", method(s.davTest, "POST"))
+	s.mux.HandleFunc("/api/v1/dav/sync", method(s.davSync, "POST"))
+	s.mux.HandleFunc("/api/v1/dav/records", method(s.davRecords, "GET", "POST"))
 	s.mux.HandleFunc("/api/v1/client-state", method(s.clientState, "GET", "PATCH"))
 	s.mux.HandleFunc("/api/v1/settings", method(s.settings, "GET", "PUT", "PATCH"))
 	s.mux.HandleFunc("/api/v1/storage/status", method(s.storageStatus, "GET"))
@@ -260,10 +265,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	stream := r.URL.Path == "/api/v1/downloads/events" ||
 		(r.URL.Path == browserDownloadPath && r.Method == http.MethodPost) || localMusicStream(r) || onlineMusicStream(r)
 	editing := r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, localMusicPath+"/") && strings.HasSuffix(r.URL.Path, "/metadata")
-	davRelay := r.URL.Path == "/api/v1/dav/relay" && r.Method == http.MethodPost
+	davTest := r.URL.Path == "/api/v1/dav/test" && r.Method == http.MethodPost
 	requestTimeout, writeTimeout := 15*time.Second, responseWriteTimeout
-	if davRelay {
-		requestTimeout, writeTimeout = 60*time.Second, 65*time.Second
+	if davTest {
+		requestTimeout, writeTimeout = 30*time.Second, 35*time.Second
 	} else if editing || (r.Method == http.MethodGet && r.URL.Path == localMusicPath) {
 		// 首次建立索引或手动刷新要遍历挂载目录，给机械硬盘和网络挂载留出时间。
 		requestTimeout, writeTimeout = 2*time.Minute, 125*time.Second
@@ -300,8 +305,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		limit = lxsource.MaxScriptBytes + (32 << 10) // 文件加 multipart 边界。
 	} else if editing {
 		limit = 8 << 20 // 4 MiB 封面转 base64，加上歌词及 JSON 转义。
-	} else if davRelay {
-		limit = 2*davFileLimit + (32 << 10) // 同步文件在 JSON 信封中还需转义。
+	} else if r.URL.Path == "/api/v1/dav/records" && r.Method == http.MethodPost {
+		limit = davFileLimit
 	} else if r.URL.Path == "/api/v1/client-state" && r.Method == http.MethodPatch {
 		limit = 1 << 20
 	}

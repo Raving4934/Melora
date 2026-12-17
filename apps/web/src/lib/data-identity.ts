@@ -12,6 +12,7 @@ export const CLIENT_DATA_KEYS = {
   librarySources: 'melora:library-sources:v1',
   androidBackupRecords: 'melora:android-backup-records:v1',
   bookProgress: 'melora:book-progress:v1',
+  davMirror: 'melora:dav-mirror:v1',
 } as const
 export type ClientDataKey = (typeof CLIENT_DATA_KEYS)[keyof typeof CLIENT_DATA_KEYS]
 export const DATA_IDENTITY_KEY = 'melora:client-data-identity:v1'
@@ -24,6 +25,7 @@ const limits: Record<ClientDataKey, number> = {
   [CLIENT_DATA_KEYS.librarySources]: 512 * 1024,
   [CLIENT_DATA_KEYS.androidBackupRecords]: 2 * 1024 * 1024,
   [CLIENT_DATA_KEYS.bookProgress]: 2 * 1024 * 1024,
+  [CLIENT_DATA_KEYS.davMirror]: 1024 * 1024,
 }
 let initialized = false
 let generation: string | null = null

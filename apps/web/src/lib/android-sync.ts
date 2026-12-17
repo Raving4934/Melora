@@ -8,6 +8,7 @@ import {
   parseAndroidBackup,
   toAndroidPlaylist,
   toAndroidPlaylistId,
+  toAndroidSavedMusic,
   toAndroidTrack,
   toWebBookId,
   toWebPlaylistId,
@@ -15,11 +16,13 @@ import {
   toWebTrack,
   type AndroidBackup,
   type AndroidRecent,
-  type AndroidSong,
 } from './android-sync-format'
 import { exportBookProgress, mergeBookProgress, unpackBookProgress } from './android-sync-progress'
 import {
   historyMillis,
+  latest,
+  containerIdentity,
+  mergeBackupRecords,
   importedRecentCollection,
   mergeRecentEntries,
   readBackupRecords,
@@ -85,23 +88,6 @@ export async function previewAndroidImport(file: Pick<Blob, 'size' | 'arrayBuffe
 export type AndroidImportPreview = Awaited<ReturnType<typeof previewAndroidImport>>
 export type AndroidImportResult = { added: number; errors: string[]; stopped: boolean }
 
-function latest<T>(old: T[], incoming: T[], key: (row: T) => string, time: (row: T) => number) {
-  const rows = new Map(old.map((item) => [key(item), item]))
-  let added = 0
-  for (const item of incoming) {
-    const id = key(item)
-    const previous = rows.get(id)
-    if (!previous || time(previous) < time(item)) {
-      rows.set(id, item)
-      added++
-    }
-  }
-  return { rows: [...rows.values()], added }
-}
-
-const songIdentity = (row: AndroidSong) => JSON.stringify([toWebTrack(row)?.id, !!row.isBookChapter])
-const containerIdentity = (row: AndroidRecent) => JSON.stringify([row.source, row.kind, row.id])
-
 export async function importAndroidBackup(
   preview: AndroidImportPreview,
   signal = currentDataSignal(),
@@ -127,28 +113,18 @@ export async function importAndroidBackup(
         result.stopped = true
     }
   }
-  const current = readBackupRecords()
-  const recents = latest(current.recents, preview.recents, songIdentity, (item) => item.playedAt || 0)
-  const containers = latest(
-    current.recentContainers,
-    preview.recentContainers,
-    containerIdentity,
-    (item) => item.updatedAt,
-  )
   const detailsOnly = [
     ...preview.tracks.map((item) => item.song),
     ...preview.recents,
     ...preview.own.flatMap((item) => item.songs),
   ].filter((item) => (item.source === 'kg' || item.source === 'mg') && toWebTrack(item))
-  const originals = latest(current.originals, detailsOnly, songIdentity, () => 0)
-  if (recents.added || containers.added || originals.added)
+  if (preview.recents.length || preview.recentContainers.length || detailsOnly.length)
     await attempt('最近播放', () => {
-      saveBackupRecords({
-        recents: recents.rows,
-        recentContainers: containers.rows,
-        originals: originals.rows,
+      result.added += mergeBackupRecords({
+        recents: preview.recents,
+        recentContainers: preview.recentContainers,
+        originals: detailsOnly,
       })
-      result.added += recents.added + containers.added
     })
   await attempt('听书断点', () => {
     result.added += mergeBookProgress(preview.checkpoints)
@@ -279,6 +255,41 @@ function webRecentCollection(
   }
 }
 
+export function exportAndroidSavedMusic() {
+  const fields = readSavedMusic()
+  return {
+    favoriteAlbums: fields.filter((row) => row.kind === 'album').map(toAndroidSavedMusic),
+    favoriteArtists: fields.filter((row) => row.kind === 'artist').map(toAndroidSavedMusic),
+  }
+}
+
+export function exportRecentContainers(
+  history: HistoryEntry[],
+  sources = librarySources().collections,
+  playlists: UserPlaylist[] = [],
+  playlistLinks = readBackupRecords().playlistLinks,
+) {
+  return history.flatMap((entry) => {
+    const id = entry.contextId
+    if (!id) return []
+    const collection = sources.get(id)
+    const cached = collection || playlists.find((item) => item.id === id)
+    const title =
+      cached?.title ||
+      (entry.kind === 'audiobook' || id.startsWith('album:') ? entry.track.album : '') ||
+      (id.startsWith('artist:') ? entry.track.artist : '')
+    const item = webRecentCollection(
+      entry,
+      title,
+      cached?.coverUrl || entry.track.coverUrl,
+      collection?.chart,
+    )
+    if (item?.source === 'local')
+      item.id = Object.keys(playlistLinks).find((key) => playlistLinks[key] === id) || id
+    return item ?? []
+  })
+}
+
 export async function exportAndroidBackup(signal = currentDataSignal()): Promise<AndroidBackup> {
   const [tracks, collections, history, playlistHeaders] = await Promise.all([
     api<Track[]>(favoriteTracks, { signal }),
@@ -300,53 +311,23 @@ export async function exportAndroidBackup(signal = currentDataSignal()): Promise
     const song = original.get(track.id)
     return toAndroidTrack(track, album || sources.chapters.get(track.id), song)
   }
-  const fields = readSavedMusic()
   const favorites = tracks.flatMap((track) => androidTrack(track) ?? [])
   const recents = mergeRecentEntries(history, stored.recents).flatMap((entry) => {
     const song = androidTrack(entry.track, entry.kind === 'audiobook' ? entry.contextId : undefined)
     return song ? [{ ...song, playedAt: historyMillis(entry.playedAt) }] : []
   })
-  const newerContainers = history.flatMap((entry) => {
-    const id = entry.contextId
-    if (!id) return []
-    const collection = sources.collections.get(id)
-    const cached = collection || playlists.find((item) => item.id === id)
-    const title =
-      cached?.title ||
-      (entry.kind === 'audiobook' || id.startsWith('album:') ? entry.track.album : '') ||
-      (id.startsWith('artist:') ? entry.track.artist : '')
-    const item = webRecentCollection(
-      entry,
-      title,
-      cached?.coverUrl || entry.track.coverUrl,
-      collection?.chart,
-    )
-    if (item?.source === 'local')
-      item.id = Object.keys(stored.playlistLinks).find((key) => stored.playlistLinks[key] === id) || id
-    return item ?? []
-  })
+  const newerContainers = exportRecentContainers(
+    history,
+    sources.collections,
+    playlists,
+    stored.playlistLinks,
+  )
   return {
     version: 1,
     library: {
       favorites,
       favoritePlaylists: collections.flatMap((item) => toAndroidPlaylist(item) ?? []),
-      favoriteAlbums: fields
-        .filter((row) => row.kind === 'album')
-        .map((row) => ({
-          name: row.title,
-          artist: row.artist || '',
-          source: row.source,
-          img: row.coverUrl || '',
-          albumId: row.id.startsWith(row.source + ':album_') ? row.id.split(':album_')[1] : undefined,
-        })),
-      favoriteArtists: fields
-        .filter((row) => row.kind === 'artist')
-        .map((row) => ({
-          name: row.title,
-          artist: '',
-          source: row.source,
-          img: row.coverUrl || '',
-        })),
+      ...exportAndroidSavedMusic(),
       recents,
       recentContainers: latest(
         stored.recentContainers,

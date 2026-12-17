@@ -60,6 +60,46 @@ export function saveBackupRecords(update: Partial<BackupRecords>) {
   for (const listener of listeners) listener()
 }
 
+export function latest<T>(old: T[], incoming: T[], key: (row: T) => string, time: (row: T) => number) {
+  const rows = new Map(old.map((item) => [key(item), item]))
+  let added = 0
+  for (const item of incoming) {
+    const id = key(item)
+    const previous = rows.get(id)
+    if (!previous || time(previous) < time(item)) {
+      rows.set(id, item)
+      added++
+    }
+  }
+  return { rows: [...rows.values()], added }
+}
+
+export const songIdentity = (row: AndroidSong) => JSON.stringify([toWebTrack(row)?.id, !!row.isBookChapter])
+export const containerIdentity = (row: AndroidRecent) => JSON.stringify([row.source, row.kind, row.id])
+
+export function mergeBackupRecords(update: Partial<BackupRecords>) {
+  const current = readBackupRecords()
+  const recents = latest(current.recents, update.recents ?? [], songIdentity, (item) => item.playedAt || 0)
+  const containers = latest(
+    current.recentContainers,
+    update.recentContainers ?? [],
+    containerIdentity,
+    (item) => item.updatedAt,
+  )
+  const originals = latest(current.originals, update.originals ?? [], songIdentity, () => 0)
+  const links = Object.entries(update.playlistLinks ?? {}).filter(
+    ([id]) => !Object.hasOwn(current.playlistLinks, id),
+  )
+  if (recents.added || containers.added || originals.added || links.length)
+    saveBackupRecords({
+      recents: recents.rows,
+      recentContainers: containers.rows,
+      originals: originals.rows,
+      playlistLinks: { ...current.playlistLinks, ...Object.fromEntries(links) },
+    })
+  return recents.added + containers.added
+}
+
 export function clearBackupHistory() {
   const current = getSnapshot()
   if (current.recents.length || current.recentContainers.length)
@@ -74,7 +114,7 @@ function getSnapshot() {
   }
 }
 
-function subscribe(listener: () => void) {
+export function subscribeBackupRecords(listener: () => void) {
   listeners.add(listener)
   const storage = (event: StorageEvent) => {
     if (event.key === null || event.key === clientDataStorageKey(storageKey)) listener()
@@ -95,7 +135,7 @@ function subscribe(listener: () => void) {
 }
 
 export function useBackupRecords() {
-  return useSyncExternalStore(subscribe, getSnapshot, () => empty)
+  return useSyncExternalStore(subscribeBackupRecords, getSnapshot, () => empty)
 }
 
 // 服务端写入 UnixNano，安卓写入 Unix 毫秒，展示排序使用统一的毫秒值。

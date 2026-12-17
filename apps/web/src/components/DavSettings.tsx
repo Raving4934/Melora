@@ -51,9 +51,7 @@ export function DavSettings() {
       <div className="settings-item">
         <div className="settings-item-control">
           <strong id="dav-auto-label">同步我的记录</strong>
-          <p id="dav-auto-help">
-            打开乐屿、回到前台及使用期间，自动合并收藏、歌单、最近播放和听书断点。删除仅影响本端。
-          </p>
+          <p id="dav-auto-help">服务器会在后台合并收藏、歌单、最近播放和听书断点。网页删除只影响乐屿 Web。</p>
           <button
             type="button"
             className="switch"

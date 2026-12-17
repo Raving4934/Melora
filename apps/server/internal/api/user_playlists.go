@@ -40,6 +40,7 @@ func (s *Server) userPlaylists(w http.ResponseWriter, r *http.Request) {
 		s.userPlaylistError(w, err)
 		return
 	}
+	s.libraryChanged()
 	writeJSON(w, http.StatusCreated, s.enrichUserPlaylist(playlist))
 }
 
@@ -63,12 +64,14 @@ func (s *Server) userPlaylist(w http.ResponseWriter, r *http.Request) {
 			s.userPlaylistError(w, err)
 			return
 		}
+		s.libraryChanged()
 		writeJSON(w, http.StatusOK, s.enrichUserPlaylist(playlist))
 	case http.MethodDelete:
 		if err := s.store.DeleteUserPlaylist(r.Context(), id); err != nil {
 			s.userPlaylistError(w, err)
 			return
 		}
+		s.libraryChanged()
 		ok(w)
 	}
 }
@@ -96,6 +99,7 @@ func (s *Server) userPlaylistTracks(w http.ResponseWriter, r *http.Request) {
 			s.userPlaylistError(w, err)
 			return
 		}
+		s.libraryChanged()
 		writeJSON(w, http.StatusOK, s.enrichUserPlaylist(playlist))
 		return
 	}
@@ -110,6 +114,7 @@ func (s *Server) userPlaylistTracks(w http.ResponseWriter, r *http.Request) {
 		s.userPlaylistError(w, err)
 		return
 	}
+	s.libraryChanged()
 	writeJSON(w, http.StatusOK, s.enrichUserPlaylist(playlist))
 }
 
@@ -120,6 +125,7 @@ func (s *Server) removeUserPlaylistTrack(w http.ResponseWriter, r *http.Request)
 		s.userPlaylistError(w, err)
 		return
 	}
+	s.libraryChanged()
 	writeJSON(w, http.StatusOK, s.enrichUserPlaylist(playlist))
 }
 

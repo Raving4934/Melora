@@ -1,4 +1,5 @@
 import { backupObject, readAndroidBackup } from './android-sync-archive'
+import type { SavedMusic } from './saved-music'
 import type { Collection, Track } from './types'
 
 export interface AndroidSong {
@@ -307,5 +308,20 @@ export function toWebSavedMusic(row: AndroidCollection, kind: 'album' | 'artist'
     trackCount: 0,
     source,
     kind,
+  }
+}
+
+export function toAndroidSavedMusic(item: SavedMusic): AndroidCollection {
+  const separator = ':' + item.kind + '_'
+  const boundary = item.id.indexOf(separator)
+  // 不支持的平台在网页按全平台搜索，沿用入库记录中的来源以匹配同一个收藏。
+  const source = item.source === 'all' && boundary > 0 ? item.id.slice(0, boundary) : item.source
+  const prefix = source + separator
+  return {
+    name: item.title,
+    source,
+    artist: item.kind === 'album' ? item.artist || '' : '',
+    img: artwork(item.coverUrl),
+    albumId: item.kind === 'album' && item.id.startsWith(prefix) ? item.id.slice(prefix.length) : undefined,
   }
 }

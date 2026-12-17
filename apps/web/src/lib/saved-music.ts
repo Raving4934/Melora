@@ -20,7 +20,8 @@ export type SavedMusic = {
 
 const storageKey = CLIENT_DATA_KEYS.savedMusic
 const empty: SavedMusic[] = []
-const listeners = new Set<() => void>()
+type SavedMusicListener = (removed?: SavedMusic) => void
+const listeners = new Set<SavedMusicListener>()
 let cachedRaw: string | null = null
 let cachedItems = empty
 
@@ -65,7 +66,7 @@ function getSnapshot() {
   }
 }
 
-function subscribe(listener: () => void) {
+export function subscribeSavedMusic(listener: SavedMusicListener) {
   let owner = currentDataSignal()
   const onIdentityChange = () => {
     owner = currentDataSignal()
@@ -88,7 +89,7 @@ function subscribe(listener: () => void) {
 }
 
 export function useSavedMusic(): SavedMusic[] {
-  return useSyncExternalStore(subscribe, getSnapshot, () => empty)
+  return useSyncExternalStore(subscribeSavedMusic, getSnapshot, () => empty)
 }
 
 export function readSavedMusic() {
@@ -123,7 +124,7 @@ export function toggleSavedMusic(item: SavedMusic): void {
     const rest = current.filter(({ id, kind }) => id !== item.id || kind !== item.kind)
     const removing = rest.length !== current.length
     if (writeClientData(storageKey, JSON.stringify(removing ? rest : [item, ...rest]))) {
-      listeners.forEach((listener) => listener())
+      listeners.forEach((listener) => listener(removing ? item : undefined))
       notify(removing ? '已取消收藏' : '已添加到我的收藏', 'success')
       return
     }

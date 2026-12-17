@@ -68,7 +68,7 @@ function save(checkpoints: BookCheckpoint[]) {
   return true
 }
 
-function subscribe(listener: () => void) {
+export function subscribeBookProgress(listener: () => void) {
   listeners.add(listener)
   const storage = (event: StorageEvent) => {
     if (event.key === null || event.key === clientDataStorageKey(storageKey)) listener()
@@ -90,7 +90,7 @@ function subscribe(listener: () => void) {
 
 export function useBookResumePoint(contextId?: string, useLatest = false) {
   return useSyncExternalStore(
-    subscribe,
+    subscribeBookProgress,
     () => (contextId || useLatest ? readBookResumePoint(contextId) : undefined),
     () => undefined,
   )
@@ -231,11 +231,62 @@ export function mergeBookProgress(incoming: BookCheckpoint[]) {
   return added
 }
 
-export function exportBookProgress(): AndroidProgress {
-  const result: AndroidProgress = {}
+export interface AndroidBookProgress {
+  song: AndroidSong
+  positionMs: number
+  durationMs: number
+  completed: boolean
+  updatedAt: number
+}
+
+function* androidBookProgress(): Generator<AndroidBookProgress> {
   for (const point of readCheckpoints()) {
     const song = toAndroidTrack(point.track, point.contextId)
     if (!song?.albumId) continue
+    yield {
+      song,
+      positionMs: point.completed ? 0 : Math.round(point.position * 1000),
+      durationMs: Math.round(point.duration * 1000),
+      completed: point.completed,
+      updatedAt: point.updatedAt,
+    }
+  }
+}
+
+export function exportBookRecords() {
+  const books = new Set<string>()
+  return [...androidBookProgress()].filter(({ song }) => {
+    if (!song.albumId || books.has(song.albumId)) return false
+    books.add(song.albumId)
+    return true
+  })
+}
+
+export function mergeBookRecords(rows: AndroidBookProgress[]) {
+  return mergeBookProgress(
+    rows.flatMap((row) => {
+      const song = parseAndroidSong(row.song)
+      const track = toWebTrack(song)
+      const contextId = toWebBookId(song.source, song.albumId)
+      if (!track || !contextId || !song.isBookChapter) return []
+      const duration = Math.min(86_400, backupTime(row.durationMs) / 1000 || track.duration)
+      const position = row.completed ? 0 : Math.min(backupTime(row.positionMs) / 1000, duration || 86_400)
+      return {
+        track,
+        contextId,
+        position,
+        duration,
+        completed: row.completed === true,
+        updatedAt: backupTime(row.updatedAt),
+      }
+    }),
+  )
+}
+
+export function exportBookProgress(): AndroidProgress {
+  const result: AndroidProgress = {}
+  for (const point of androidBookProgress()) {
+    const song = point.song
     const uid = song.source + '_' + song.songmid
     const bookKey = 'book:2:kw:' + song.albumId
     if (!Object.hasOwn(result, bookKey)) {
@@ -244,8 +295,8 @@ export function exportBookProgress(): AndroidProgress {
     }
     if (Object.hasOwn(result, uid)) continue
     result['kind:' + uid] = 2
-    result['duration:' + uid] = Math.round(point.duration * 1000)
-    result[uid] = Math.round(point.position * 1000)
+    result['duration:' + uid] = point.durationMs
+    result[uid] = point.positionMs
     if (point.completed) result['completed:' + uid] = true
   }
   return result

@@ -233,7 +233,7 @@ describe('v5 Settings 字段自动保存界面', () => {
       if (id === 'sync-settings') {
         const dav = screen.getByRole('region', { name: 'WebDAV 同步' })
         expect(within(dav).getByRole('switch', { name: '同步我的记录' })).toHaveAccessibleDescription(
-          /自动合并/,
+          /在后台合并/,
         )
       }
       expect(

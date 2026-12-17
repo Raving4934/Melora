@@ -16,6 +16,7 @@ import (
 
 	"melora/internal/catalog"
 	"melora/internal/model"
+	"melora/internal/netguard"
 )
 
 // sourceMediaResult is the optional object form of a musicUrl result.
@@ -128,7 +129,7 @@ func parseSourceMediaResult(raw json.RawMessage, candidate resolveCandidate, act
 			result.Track.Duration = duration
 		}
 		image := mediaInfoText(musicInfo, "img", "pic", "coverUrl")
-		if target, valid := catalog.CoverTarget(catalog.NormalizeCoverURL(image)); valid {
+		if target, valid := netguard.CoverTarget(catalog.NormalizeCoverURL(image)); valid {
 			result.Track.CoverURL = target
 		}
 	}

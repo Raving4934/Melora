@@ -1,8 +1,5 @@
 export type DavConfig = { server: string; folder: string; account: string; password: string }
 export const defaultFolder = 'Melora'
-export const recordName =
-  /^melora-records-v2-([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})-([1-9]\d{0,18})-([a-f0-9]{64})\.json$/
-export const oldRecord = 'melora-records-v1.json'
 export function normalizeDav(config: DavConfig): DavConfig {
   const server = config.server.trim()
   const account = config.account.trim()
@@ -41,15 +38,4 @@ export function normalizeDav(config: DavConfig): DavConfig {
     throw new Error('子文件夹只能填写一级目录名')
   url.pathname = url.pathname.replace(/\/+$/, '') + '/'
   return { server: url.href, folder, account, password }
-}
-export function davRoot(config: DavConfig) {
-  return config.server + encodeURIComponent(config.folder) + '/'
-}
-export type DavRequest = {
-  config: DavConfig
-  location: 'base' | 'folder' | 'records'
-  method: 'PROPFIND' | 'GET' | 'PUT' | 'MKCOL'
-  name?: string
-  body?: string
-  depth?: 0 | 1
 }

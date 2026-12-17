@@ -58,6 +58,7 @@ func (s *Server) favoriteTrack(w http.ResponseWriter, r *http.Request) {
 			s.dbError(w, err)
 			return
 		}
+		s.libraryChanged()
 		s.invalidateRecommendations()
 		ok(w)
 		return
@@ -70,6 +71,7 @@ func (s *Server) favoriteTrack(w http.ResponseWriter, r *http.Request) {
 		s.dbError(w, err)
 		return
 	}
+	s.libraryChanged()
 	s.invalidateRecommendations()
 	ok(w)
 }
@@ -87,6 +89,7 @@ func (s *Server) favoritePlaylist(w http.ResponseWriter, r *http.Request) {
 			s.dbError(w, err)
 			return
 		}
+		s.libraryChanged()
 		s.invalidateRecommendations()
 		ok(w)
 		return
@@ -113,6 +116,7 @@ func (s *Server) favoritePlaylist(w http.ResponseWriter, r *http.Request) {
 			s.dbError(w, err)
 			return
 		}
+		s.libraryChanged()
 		s.invalidateRecommendations()
 		ok(w)
 		return
@@ -126,6 +130,7 @@ func (s *Server) favoritePlaylist(w http.ResponseWriter, r *http.Request) {
 		s.dbError(w, err)
 		return
 	}
+	s.libraryChanged()
 	s.invalidateRecommendations()
 	ok(w)
 }
@@ -223,13 +228,18 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 			s.dbError(w, err)
 			return
 		}
+		s.libraryChanged()
 		s.invalidateRecommendations()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "historyGeneration": generation})
 	case "DELETE":
-		if err := s.store.ClearHistory(r.Context()); err != nil {
+		s.dav.mu.Lock()
+		err := s.store.ClearHistory(r.Context())
+		s.dav.mu.Unlock()
+		if err != nil {
 			s.dbError(w, err)
 			return
 		}
+		s.libraryChanged()
 		s.invalidateRecommendations()
 		ok(w)
 	}
@@ -293,6 +303,7 @@ func (s *Server) historyOutcome(w http.ResponseWriter, r *http.Request) {
 		s.dbError(w, err)
 		return
 	}
+	s.libraryChanged()
 	s.invalidateRecommendations()
 	ok(w)
 }
