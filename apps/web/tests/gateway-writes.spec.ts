@@ -1,17 +1,37 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import {
+  expectSourceSelectionDisabled,
   fixtureOrigin,
   freshSettings,
   importSource,
   jsonOK,
   mutationHeaders,
   removeSourceUI,
+  sourceCommand,
   sourceRow,
   sources,
 } from './settings-v5-e2e.helpers'
 const prefix = '/app/melora'
 const namespace = '网关上传回归源'
+const fileNames = { 'title-artist': '歌名 - 歌手', 'artist-title': '歌手 - 歌名', title: '仅歌名' }
 let activeBefore = ''
+
+async function useExpiredSession(page: Page) {
+  // 已有同步偏好的会话不会在页面加载时自动写入，过期令牌留给目标操作。
+  await page.route('**/api/v1/client-state', (route) =>
+    route.request().method() === 'GET'
+      ? route.fulfill({ json: { preferences: { autoPlay: false } } })
+      : route.continue(),
+  )
+  let replaced = false
+  await page.route('**/api/v1/auth/session', async (route) => {
+    const response = await route.fetch()
+    if (!replaced) {
+      replaced = true
+      await route.fulfill({ response, json: { ...(await response.json()), csrfToken: 'expired-token' } })
+    } else await route.fulfill({ response })
+  })
+}
 
 test.beforeEach(async ({ request, baseURL }) => {
   fixtureOrigin(baseURL, ['3782'])
@@ -56,7 +76,7 @@ test('代理改写Host并剥离Fetch-Metadata，紧凑音源表格仍能真实�
 lx.on(lx.EVENT_NAMES.request,()=>Promise.resolve('https://example.com/test.mp3'));
 lx.send(lx.EVENT_NAMES.inited,{sources:{wy:{name:'网抑云',type:'music',actions:['musicUrl'],qualitys:['128k']}}});
 /*${'x'.repeat(100 * 1024)}*/`
-  await page.goto(prefix + '/settings')
+  await page.goto(prefix + '/settings#lx-source-settings')
   const headers = await mutationHeaders(request, prefix, baseURL)
   const { source, row, response: uploaded } = await importSource(page, name, script, 'gateway-test.js')
   const sent = uploaded.request()
@@ -64,7 +84,7 @@ lx.send(lx.EVENT_NAMES.inited,{sources:{wy:{name:'网抑云',type:'music',action
   expect(sent.headers()['x-melora-csrf']).toBeTruthy()
   expect(sent.headers()['content-type']).toContain('multipart/form-data; boundary=')
   expect(Buffer.byteLength(script)).toBeGreaterThan(64 * 1024)
-  await expect(row.getByText('已初始化（正常）', { exact: true })).toBeVisible()
+  await expect(row.locator('.lx-status-pill span:visible')).toHaveText(/^(已初始化（正常）|正常|使用中)$/)
   const actual = await sources(request, prefix)
   expect(actual.items.find((entry) => entry.id === source.id)).toMatchObject({
     name,
@@ -81,34 +101,45 @@ lx.send(lx.EVENT_NAMES.inited,{sources:{wy:{name:'网抑云',type:'music',action
   })
   expect(member.status()).toBe(403)
   expect((await sources(request, prefix)).items.some((entry) => entry.id === source.id)).toBe(true)
-  if (actual.activeSourceId !== source.id) {
-    const choosing = page.waitForResponse(
-      (response) =>
-        response.url().endsWith('/api/v1/sources/active') && response.request().method() === 'PUT',
-    )
-    await row.getByRole('button', { name: '设为当前', exact: true }).click()
-    const selected = await choosing
-    expect(selected.request().headers()['x-melora-csrf']).toBeTruthy()
-    expect(await jsonOK(selected)).toMatchObject({ activeSourceId: source.id })
+  if (actual.activeSourceId === source.id) {
+    await jsonOK(await request.put(`${prefix}/api/v1/sources/active`, { headers, data: { id: '' } }))
+    await page.reload()
   }
-  await expect(row.getByRole('button', { name: '使用中', exact: true })).toBeDisabled()
+  await expect(row).toHaveAttribute('data-current', 'false')
+  const choosing = page.waitForResponse(
+    (response) => response.url().endsWith('/api/v1/sources/active') && response.request().method() === 'PUT',
+  )
+  await (await sourceCommand(page, name, '设为当前')).click()
+  const selected = await choosing
+  expect(selected.request().headers()['x-melora-csrf']).toBeTruthy()
+  expect(await jsonOK(selected)).toMatchObject({ activeSourceId: source.id })
+  await expect(row).toHaveAttribute('data-current', 'true')
+  await expectSourceSelectionDisabled(page, name, '使用中')
   const checking = page.waitForResponse(
     (response) =>
       response.url().endsWith(`/api/v1/sources/${encodeURIComponent(source.id)}/check`) &&
       response.request().method() === 'POST',
   )
-  await row.getByRole('button', { name: `检查音源 ${name}`, exact: true }).click()
+  await (await sourceCommand(page, name, '检查音源', `检查音源 ${name}`)).click()
   const checked = await checking
   expect(checked.request().headers()['x-melora-csrf']).toBeTruthy()
   expect(await jsonOK(checked)).toMatchObject({ id: source.id, status: 'ready' })
-  await expect(row.getByRole('button', { name: `检查音源 ${name}`, exact: true })).toBeEnabled()
+  await expect(await sourceCommand(page, name, '检查音源', `检查音源 ${name}`)).toBeEnabled()
   await page.reload()
-  await expect(row.getByText('已初始化（正常）', { exact: true })).toBeVisible()
-  await expect(row.getByRole('button', { name: '使用中', exact: true })).toBeDisabled()
-  await freshSettings(browser, baseURL, prefix, async (fresh) => {
-    await expect(sourceRow(fresh, name).getByText('已初始化（正常）', { exact: true })).toBeVisible()
-    await expect(sourceRow(fresh, name).getByRole('button', { name: '使用中', exact: true })).toBeDisabled()
-  })
+  await expect(row.locator('.lx-status-pill span:visible')).toHaveText(/^(已初始化（正常）|使用中)$/)
+  await expectSourceSelectionDisabled(page, name, '使用中')
+  await freshSettings(
+    browser,
+    baseURL,
+    prefix,
+    async (fresh) => {
+      await expect(sourceRow(fresh, name).locator('.lx-status-pill span:visible')).toHaveText(
+        /^(已初始化（正常）|使用中)$/,
+      )
+      await expectSourceSelectionDisabled(fresh, name, '使用中')
+    },
+    '#lx-source-settings',
+  )
   await page.screenshot({ path: test.info().outputPath('gateway-source-import.png'), fullPage: true })
   await removeSourceUI(page, name, source.id)
   expect((await sources(request, prefix)).items.some((entry) => entry.id === source.id)).toBe(false)
@@ -119,16 +150,9 @@ test('旧CSRF令牌仅安全刷新重试一次，新建歌单仍是一次真实2
   request,
   baseURL,
 }, info) => {
-  let replaced = false
-  await page.route('**/api/v1/auth/session', async (route) => {
-    const response = await route.fetch()
-    if (!replaced) {
-      replaced = true
-      await route.fulfill({ response, json: { ...(await response.json()), csrfToken: 'expired-token' } })
-    } else await route.fulfill({ response })
-  })
-  await page.goto(prefix + '/library')
-  await page.locator('.page-heading').getByRole('button', { name: '新建歌单', exact: true }).click()
+  await useExpiredSession(page)
+  await page.goto(prefix + '/library?tab=created')
+  await page.locator('.list-toolbar').getByRole('button', { name: '新建歌单', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '新建歌单', exact: true })
   const name = `回归 · 令牌刷新 · ${info.project.name}`
   await dialog.getByLabel('歌单名称', { exact: true }).fill(name)
@@ -179,18 +203,13 @@ test('设置自动PATCH携带CSRF，旧令牌仅403→200一次重试，越权�
   baseURL,
 }) => {
   const headers = await mutationHeaders(request, prefix, baseURL)
-  const initial = await jsonOK<{ fileNameFormat: string; writeMetadata: boolean; showDirect: boolean }>(
-    await request.get(`${prefix}/api/v1/settings`),
-  )
+  const initial = await jsonOK<{
+    fileNameFormat: keyof typeof fileNames
+    writeMetadata: boolean
+    showDirect: boolean
+  }>(await request.get(`${prefix}/api/v1/settings`))
   const next = initial.fileNameFormat === 'title' ? 'artist-title' : 'title'
-  let replaced = false
-  await page.route('**/api/v1/auth/session', async (route) => {
-    const response = await route.fetch()
-    if (!replaced) {
-      replaced = true
-      await route.fulfill({ response, json: { ...(await response.json()), csrfToken: 'expired-token' } })
-    } else await route.fulfill({ response })
-  })
+  await useExpiredSession(page)
   const statuses: number[] = []
   const patches: unknown[] = []
   page.on('response', (response) => {
@@ -201,16 +220,17 @@ test('设置自动PATCH携带CSRF，旧令牌仅403→200一次重试，越权�
     }
   })
   try {
-    await page.goto(prefix + '/settings')
-    const select = page.getByLabel('文件命名格式', { exact: true })
-    await expect(select).toHaveValue(initial.fileNameFormat)
+    await page.goto(prefix + '/settings#download-settings')
+    const select = page.getByRole('combobox', { name: '文件命名格式', exact: true })
+    await expect(select).toHaveText(fileNames[initial.fileNameFormat])
     const saved = page.waitForResponse(
       (response) =>
         response.url().endsWith('/api/v1/settings') &&
         response.request().method() === 'PATCH' &&
         response.status() === 200,
     )
-    await select.selectOption(next)
+    await select.click()
+    await page.getByRole('option', { name: fileNames[next], exact: true }).click()
     expect(await jsonOK(await saved)).toMatchObject({
       fileNameFormat: next,
       writeMetadata: false,
@@ -238,10 +258,18 @@ test('设置自动PATCH携带CSRF，旧令牌仅403→200一次重试，越权�
       fileNameFormat: next,
     })
     await page.reload()
-    await expect(select).toHaveValue(next)
-    await freshSettings(browser, baseURL, prefix, async (fresh) => {
-      await expect(fresh.getByLabel('文件命名格式', { exact: true })).toHaveValue(next)
-    })
+    await expect(select).toHaveText(fileNames[next])
+    await freshSettings(
+      browser,
+      baseURL,
+      prefix,
+      async (fresh) => {
+        await expect(fresh.getByRole('combobox', { name: '文件命名格式', exact: true })).toHaveText(
+          fileNames[next],
+        )
+      },
+      '#download-settings',
+    )
   } finally {
     await jsonOK(
       await request.patch(`${prefix}/api/v1/settings`, {

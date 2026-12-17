@@ -20,15 +20,15 @@ async function gatewayHeaders(request: APIRequestContext, baseURL: string | unde
 
 async function openFirstChart(app: Page | FrameLocator) {
   await expect(app.getByRole('heading', { name: '排行榜', exact: true })).toBeVisible()
-  await expect(app.locator('.chart-panel .track-row').first()).toBeVisible()
-  const card = app.locator('.chart-panel-link').first()
+  await expect(app.locator('.board-peak .board-song[type=button]').first()).toBeVisible()
+  const card = app.locator('.board-peak-head a').first()
   await expect(card).toHaveAttribute('href', /^\/app\/melora\/charts\/[^/]+$/)
   const href = (await card.getAttribute('href'))!
-  const title = (await card.locator('h2').textContent())!
+  const title = (await card.getByRole('heading').textContent())!
   await card.click()
   await expect(app.getByRole('heading', { name: title, exact: true })).toBeVisible()
   await expect(app.locator('.track-row')).toHaveCount(2)
-  await expect(app.getByRole('link', { name: '返回排行榜', exact: true })).toHaveCount(0)
+  await expect(app.locator('.detail-byline a')).toHaveAttribute('href', /^\/app\/melora\/?(\?.*)?$/)
   return href
 }
 
@@ -77,7 +77,7 @@ test.describe('网关会话恢复', () => {
     await expect(page.getByLabel('用户名')).toHaveCount(0)
 
     releaseSession()
-    await expect(page.getByRole('heading', { name: '我的音乐', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '最近播放', exact: true })).toBeVisible()
     await expect(page.locator('.app-boot-shell')).toHaveCount(0)
     await expect(page.locator('.login-page')).toHaveCount(0)
   })
@@ -95,29 +95,32 @@ test('飞牛同源 iframe 内打开，所有资源和导航保留网关前缀', 
   await page.goto('/__test/desktop')
   const app = page.frameLocator('iframe[title="乐屿 · Melora"]')
   await expect(app.getByRole('heading', { name: '排行榜', exact: true })).toBeVisible()
-  await expect(app.locator('.chart-panel .track-row').first()).toBeVisible()
-  await expect(app.locator('.chart-panel-link').first()).toBeVisible()
+  await expect(app.locator('.board-peak .board-song[type=button]').first()).toBeVisible()
+  await expect(app.locator('.board-peak-head a').first()).toBeVisible()
   await expect(app.locator('html')).toHaveAttribute('data-host', 'fnos')
   await expect(app.locator('.app-shell')).toHaveCSS('margin-top', '0px')
   await expect(app.locator('.app-shell')).toHaveCSS('border-top-width', '0px')
-  expect(await app.locator('.chart-panel-link img').first().getAttribute('src')).toContain(
+  expect(await app.locator('.board-peak-head a img').first().getAttribute('src')).toContain(
     '/app/melora/covers/',
   )
   const chartPath = await openFirstChart(app)
   expect(page.frames().some((frame) => frame.url() === `${origin}${chartPath}`)).toBe(true)
-  await app
-    .getByRole('navigation', { name: '主导航' })
-    .getByRole('link', { name: '排行榜', exact: true })
-    .click()
+  await app.locator('.detail-byline a').click()
   await expect(app.getByRole('heading', { name: '排行榜', exact: true })).toBeVisible()
-  await expect(app.locator('.chart-panel .track-row').first()).toBeVisible()
-  for (const name of ['发现', '歌单', '我的音乐', '排行榜']) {
+  await expect(app.locator('.board-peak .board-song[type=button]').first()).toBeVisible()
+  for (const name of ['发现', '歌单', '我的列表', '排行榜']) {
+    const menu = app.getByRole('button', { name: '打开侧栏' })
+    if (await menu.isVisible()) await menu.click()
     await app.getByRole('navigation', { name: '主导航' }).getByRole('link', { name, exact: true }).click()
     await expect(app.getByRole('heading', { name, exact: true, level: 1 })).toBeVisible()
     if (name === '发现') {
-      await expect(app.locator('.daily-tracks .track-row')).toHaveCount(2)
-      await expect(app.locator('.daily-playlists .collection-item').first()).toBeVisible()
-      await expect(app.getByRole('link', { name: '进入新碟专区完整列表' })).toBeVisible()
+      await expect(app.getByRole('link', { name: '查看每日推荐完整清单 1 首' })).toBeVisible()
+      await expect(app.getByRole('link', { name: '查看猜你喜欢完整清单 1 首' })).toBeVisible()
+      await expect(app.locator('.discover-page .collection-item').first()).toBeVisible()
+      await expect(app.getByRole('link', { name: '新歌推荐' })).toHaveAttribute(
+        'href',
+        '/app/melora/discover/new-tracks',
+      )
       expect(localRequests.some((path) => path.endsWith('/api/v1/discovery/new-tracks'))).toBe(false)
     }
     await expect(app.locator('.query-pending:visible')).toHaveCount(0)
@@ -179,13 +182,15 @@ test('网关深层页面刷新、收藏与 SSE 可用，不要求独立令牌', 
       }),
   )
   expect(JSON.parse(event)).toEqual([])
-  await page.getByRole('button', { name: '更多', exact: true }).click()
-  await page.getByRole('menuitem', { name: '设置', exact: true }).click()
+  const menu = page.getByRole('button', { name: '打开侧栏' })
+  if (await menu.isVisible()) await menu.click()
+  await page.getByRole('link', { name: '设置', exact: true }).click()
   await expect(page).toHaveURL(/\/app\/melora\/settings$/)
   await expect(page.getByRole('heading', { name: '设置', exact: true })).toBeVisible()
   await expect(page.getByText('访问令牌', { exact: true })).toHaveCount(0)
+  await page.getByRole('link', { name: '自定义源', exact: true }).click()
   const sources = page.getByRole('region', { name: 'LX音源管理', exact: true })
-  await expect(sources.getByRole('heading', { name: 'LX 音源配置', exact: true })).toBeVisible()
+  await expect(sources.getByRole('heading', { name: '自定义源管理', exact: true })).toBeVisible()
   await expect(sources.getByText('尚未导入音源', { exact: true })).toBeVisible()
   await expect(sources.getByRole('button', { name: '导入 LX 音源', exact: true })).toBeVisible()
 })
@@ -231,12 +236,32 @@ test('管理员会话丢失后清空旧页面，不继续显示受保护内容',
   await page.goto('/app/melora/')
   const chartPath = await openFirstChart(page)
   await expect(page).toHaveURL((url) => url.pathname === chartPath)
-  await page.setExtraHTTPHeaders({ 'x-fixture-user': 'member' })
-  await page
-    .locator('.track-row')
-    .first()
-    .getByRole('button', { name: `收藏 ${firstTitle}`, exact: true })
-    .click()
+  const row = page.locator('.track-row').first()
+  const favoriteName = `收藏 ${firstTitle}`
+  let favorite = row.getByRole('button', { name: favoriteName, exact: true })
+  if (!(await favorite.isVisible())) {
+    await row.getByRole('button', { name: `更多操作 ${firstTitle}`, exact: true }).click()
+    favorite = page.getByRole('dialog', { name: '歌曲操作', exact: true }).getByRole('button', {
+      name: favoriteName,
+      exact: true,
+    })
+  }
+  await expect(favorite).toBeEnabled()
+  // 让身份恰好在收藏写入时失效，避免抽屉动画期间的后台读取先触发拒绝。
+  const isFavoriteWrite = (url: string, method: string) =>
+    method === 'POST' && url.includes('/library/favorites/tracks/')
+  let expired = false
+  await page.route('**/app/melora/api/v1/**', (route) => {
+    const request = route.request()
+    expired ||= isFavoriteWrite(request.url(), request.method())
+    if (!expired) return route.continue()
+    return route.continue({ headers: { ...request.headers(), 'x-fixture-user': 'member' } })
+  })
+  const rejected = page.waitForResponse((response) =>
+    isFavoriteWrite(response.url(), response.request().method()),
+  )
+  await favorite.click()
+  expect((await rejected).status()).toBe(403)
   await expect(page.getByRole('heading', { name: '需要飞牛管理员身份' })).toBeVisible()
   await expect(page.locator('.track-row')).toHaveCount(0)
   await expect(page.locator('.mini-player')).toHaveCount(0)
@@ -254,7 +279,7 @@ send(EVENT_NAMES.inited, { sources: { wy: { name: '回归测试接口', type: 'm
 /* ${'x'.repeat(80 * 1024)} */`
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(error.message))
-  await page.goto(`${prefix}/settings`)
+  await page.goto(`${prefix}/settings#lx-source-settings`)
   await page.getByRole('button', { name: '导入 LX 音源', exact: true }).click()
   await page.getByLabel('LX音源文件').setInputFiles({
     name: 'gateway-csrf-fixture.js',
@@ -272,21 +297,33 @@ send(EVENT_NAMES.inited, { sources: { wy: { name: '回归测试接口', type: 'm
   expect(await imported.request().headerValue('x-melora-csrf')).toBeTruthy()
   expect(await imported.request().headerValue('origin')).toBe(new URL(baseURL!).origin)
   const row = page.locator('.lx-source-row').filter({ hasText: sourceName })
-  await expect(row.getByText('已初始化（正常）', { exact: true })).toBeVisible({ timeout: 15_000 })
+  const status = row.locator('.lx-status-pill span:visible')
+  const ready = /^(已初始化（正常）|使用中|正常)$/
+  const command = async (action: '检查音源' | '删除音源') => {
+    const more = row.getByRole('button', { name: `更多操作 ${sourceName}`, exact: true })
+    if (!(await more.isVisible()))
+      return row.getByRole('button', { name: `${action} ${sourceName}`, exact: true })
+    await more.click()
+    return page.getByRole('dialog', { name: sourceName, exact: true }).getByRole('button', {
+      name: action,
+      exact: true,
+    })
+  }
+  await expect(status).toHaveText(ready, { timeout: 15_000 })
   await page.reload()
-  await expect(row.getByText('已初始化（正常）', { exact: true })).toBeVisible()
+  await expect(status).toHaveText(ready)
   const checked = page.waitForResponse(
     (response) =>
       response.request().method() === 'POST' &&
       new URL(response.url()).pathname.startsWith(`${prefix}/api/v1/sources/`) &&
       new URL(response.url()).pathname.endsWith('/check'),
   )
-  await row.getByRole('button', { name: `检查音源 ${sourceName}`, exact: true }).click()
-  expect((await checked).ok()).toBe(true)
-  await expect(row.getByRole('button', { name: `检查音源 ${sourceName}`, exact: true })).toBeEnabled({
-    timeout: 15_000,
-  })
-  await row.getByRole('button', { name: `删除音源 ${sourceName}`, exact: true }).click()
+  await (await command('检查音源')).click()
+  const rechecked = await checked
+  expect(rechecked.ok()).toBe(true)
+  expect(await rechecked.request().headerValue('x-melora-csrf')).toBeTruthy()
+  await expect(status).toHaveText(ready, { timeout: 15_000 })
+  await (await command('删除音源')).click()
   const deleted = page.waitForResponse(
     (response) =>
       response.request().method() === 'DELETE' &&

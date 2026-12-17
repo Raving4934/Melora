@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test'
-const prefixFor = (project: string) => (project.startsWith('fnos-') ? '/app/melora' : '')
+import type { PlaybackSnapshot, QueueSnapshot } from '../src/lib/player-session'
+import { prefixFor } from './settings-v5-e2e.helpers'
+
 const queueKey = 'melora:player-session:v1:queue'
 const playbackKey = 'melora:player-session:v1:playback'
 const lyricKey = 'melora:lyric-font:v1'
@@ -26,7 +28,11 @@ for (const resetLegacy of [true, false]) {
     const errors: string[] = []
     page.on('pageerror', (e) => errors.push(e.message))
     const mediaCalls: string[] = []
-    // 单独测试身份契约，普通API仍由本轮真实Go入口提供；不修改后端数据库。
+    page.on('request', (request) => {
+      const path = new URL(request.url()).pathname
+      if (/\/api\/v1\/tracks\/[^/]+\/(?:play-info|play|stream)$/.test(path)) mediaCalls.push(path)
+    })
+    // 认证来自真实 Go 服务，模拟代际的同步快照各自独立。
     await page.route('**/api/v1/auth/session', async (route) => {
       const response = await route.fetch()
       const session = await response.json()
@@ -43,9 +49,27 @@ for (const resetLegacy of [true, false]) {
         },
       })
     })
-    await page.route('**/api/v1/tracks/**/resolve', (route) => {
-      mediaCalls.push(route.request().url())
-      return route.abort()
+    type SavedQueue = { queueKey: string; queue: QueueSnapshot; playback: PlaybackSnapshot }
+    const queues = new Map<string, SavedQueue>()
+    const migrations: string[] = []
+    await page.route('**/api/v1/client-state', (route) => {
+      const request = route.request()
+      if (request.method() === 'GET') {
+        return route.fulfill({
+          json: { preferences: { autoPlay: false, rememberProgress: true }, ...queues.get(current) },
+        })
+      }
+      expect(request.method()).toBe('PATCH')
+      const { generation, seed, queueKey, queue, playback } = request.postDataJSON() as SavedQueue & {
+        generation: string
+        seed: boolean
+      }
+      expect(generation).toBe(current)
+      expect(seed).toBe(true)
+      expect(queueKey).toMatch(/^[a-f0-9]{32}$/)
+      migrations.push(generation)
+      if (!queues.has(generation)) queues.set(generation, { queueKey, queue, playback })
+      return route.fulfill({ status: 204 })
     })
     await page.addInitScript(
       ({ queueKey, playbackKey, lyricKey, track }) => {
@@ -71,7 +95,9 @@ for (const resetLegacy of [true, false]) {
       { queueKey, playbackKey, lyricKey, track },
     )
     await page.goto(`${prefix}/now-playing`)
-    await expect(page.locator('.player-immersive')).toBeVisible()
+    const player = page.locator('.player-immersive')
+    await expect(player).toBeVisible()
+    await expect(player).toHaveAttribute('data-lyric-font', resetLegacy ? 'standard' : 'large')
     if (resetLegacy) await expect(page.getByText(track.title, { exact: true })).toHaveCount(0)
     else await expect(page.getByRole('heading', { name: track.title, exact: true })).toBeVisible()
     const snapshot = () =>
@@ -92,13 +118,23 @@ for (const resetLegacy of [true, false]) {
     expect(first.other).toBe('untouched')
     expect(first.queue?.includes(track.title) || false).toBe(!resetLegacy)
     expect(first.lyric).toBe(resetLegacy ? null : 'large')
+    if (resetLegacy) expect(first.playback).toBeNull()
+    else {
+      expect(JSON.parse(first.playback!)).toMatchObject({ trackId: track.id, position: 35, volume: 0.4 })
+      await expect
+        .poll(() => queues.get(generation))
+        .toMatchObject({
+          queue: { track: { id: track.id }, queue: [{ id: track.id }] },
+          playback: { trackId: track.id, position: 35, playbackRate: 1.5 },
+        })
+    }
     await page.reload()
-    await expect(page.locator('.player-immersive')).toBeVisible()
+    await expect(player).toBeVisible()
     expect(await snapshot()).toEqual(first)
     // 模拟旧标签页在新库建立后仍写旧代际；新页不得重新读取它。
     current = nextGeneration
     await page.reload()
-    await expect(page.locator('.player-immersive')).toBeVisible()
+    await expect(player).toBeVisible()
     await expect(page.getByText(track.title, { exact: true })).toHaveCount(0)
     await page.evaluate(
       ({ queueKey, generation, track }) => {
@@ -109,11 +145,13 @@ for (const resetLegacy of [true, false]) {
       { queueKey, generation, track },
     )
     await page.reload()
-    await expect(page.locator('.player-immersive')).toBeVisible()
+    await expect(player).toBeVisible()
+    await expect(player).toHaveAttribute('data-lyric-font', 'standard')
     await expect(page.getByText(track.title, { exact: true })).toHaveCount(0)
     expect(
       await page.evaluate((key) => JSON.parse(localStorage.getItem(key) || '{}').generation, markerKey),
     ).toBe(nextGeneration)
+    expect(migrations).toEqual(resetLegacy ? [] : [generation])
     expect(errors).toEqual([])
     expect(mediaCalls).toEqual([])
   })

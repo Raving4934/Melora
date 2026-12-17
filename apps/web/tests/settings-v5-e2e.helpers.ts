@@ -54,6 +54,22 @@ export function sourceRow(page: Page, name: string) {
     .getByRole('row')
     .filter({ has: page.getByText(name, { exact: true }) })
 }
+export async function sourceCommand(page: Page, name: string, command: string, direct = command) {
+  const row = sourceRow(page, name)
+  const more = row.getByRole('button', { name: `更多操作 ${name}`, exact: true })
+  if (!(await more.isVisible())) return row.getByRole('button', { name: direct, exact: true })
+  await more.click()
+  return page.getByRole('dialog', { name, exact: true }).getByRole('button', { name: command, exact: true })
+}
+export async function expectSourceSelectionDisabled(
+  page: Page,
+  name: string,
+  command: '使用中' | '设为当前',
+) {
+  await expect(await sourceCommand(page, name, command)).toBeDisabled()
+  const menu = page.getByRole('dialog', { name, exact: true })
+  if (await menu.isVisible()) await menu.getByRole('button', { name: '关闭', exact: true }).click()
+}
 export async function importSource(page: Page, name: string, script: string, filename = 'source.js') {
   await page.getByRole('button', { name: '导入 LX 音源', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '导入 LX 音源', exact: true })
@@ -72,9 +88,7 @@ export async function importSource(page: Page, name: string, script: string, fil
   return { source, response, row: sourceRow(page, name) }
 }
 export async function removeSourceUI(page: Page, name: string, id: string) {
-  await sourceRow(page, name)
-    .getByRole('button', { name: `删除音源 ${name}`, exact: true })
-    .click()
+  await (await sourceCommand(page, name, '删除音源', `删除音源 ${name}`)).click()
   const dialog = page.getByRole('dialog', { name: '删除 LX 音源？', exact: true })
   const pending = page.waitForResponse(
     (response) =>
@@ -90,11 +104,12 @@ export async function freshSettings(
   baseURL: string | undefined,
   prefix: string,
   check: (page: Page) => Promise<void>,
+  hash = '',
 ) {
   const context = await browser.newContext({ baseURL: fixtureOrigin(baseURL) })
   try {
     const fresh = await context.newPage()
-    await fresh.goto(`${prefix}/settings`)
+    await fresh.goto(`${prefix}/settings${hash}`)
     await check(fresh)
   } finally {
     await context.close()
