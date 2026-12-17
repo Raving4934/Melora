@@ -305,21 +305,21 @@ class BackupRoundTripTest {
         val prefs = context.getSharedPreferences(MeloraSettings.PREFS, Context.MODE_PRIVATE)
         val key = MeloraSettings.KEY_SIMULATE_WORD_LYRICS
         assertFalse(prefs.contains(key))
-        assertTrue(MeloraSettings.simulateWordLyrics.value)
-
-        MeloraSettings.updateSimulateWordLyrics(false)
-        assertFalse(prefs.getBoolean(key, true))
-        MeloraSettings.reloadAfterRestore()
         assertFalse(MeloraSettings.simulateWordLyrics.value)
+
+        MeloraSettings.updateSimulateWordLyrics(true)
+        assertTrue(prefs.getBoolean(key, false))
+        MeloraSettings.reloadAfterRestore()
+        assertTrue(MeloraSettings.simulateWordLyrics.value)
         val backup = BackupManager.snapshot(context)
 
         BackupManager.restore(context, """{"settings":{"showExitButton":false}}""".encodeUtf8())
-        assertFalse(MeloraSettings.simulateWordLyrics.value)
-        MeloraSettings.updateSimulateWordLyrics(true)
+        assertTrue(MeloraSettings.simulateWordLyrics.value)
+        MeloraSettings.updateSimulateWordLyrics(false)
 
         BackupManager.restore(context, backup.bytes)
-        assertFalse(prefs.getBoolean(key, true))
-        assertFalse(MeloraSettings.simulateWordLyrics.value)
+        assertTrue(prefs.getBoolean(key, false))
+        assertTrue(MeloraSettings.simulateWordLyrics.value)
     }
 
     @Test

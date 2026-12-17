@@ -112,7 +112,7 @@ object MeloraSettings {
     val rememberProgress = MutableStateFlow(true)
     val autoClearPlayed = MutableStateFlow(false)
     val pauseOnOtherAudio = MutableStateFlow(true)
-    internal val simulateWordLyrics = MutableStateFlow(true)
+    internal val simulateWordLyrics = MutableStateFlow(false)
     val playerThemeMode = MutableStateFlow(ThemeMode.Auto)
     val keepScreenAwake = MutableStateFlow(false)
     val miniLyricsEnabled = MutableStateFlow(true)
@@ -200,7 +200,7 @@ object MeloraSettings {
         rememberProgress.value = boolean(KEY_REMEMBER_PROGRESS, true)
         autoClearPlayed.value = boolean(KEY_AUTO_CLEAR_PLAYED, false)
         pauseOnOtherAudio.value = boolean(KEY_PAUSE_OTHER_AUDIO, true)
-        simulateWordLyrics.value = boolean(KEY_SIMULATE_WORD_LYRICS, true)
+        simulateWordLyrics.value = boolean(KEY_SIMULATE_WORD_LYRICS, false)
         playerThemeMode.value = ThemeMode.restore(
             string(KEY_PLAYER_THEME_MODE, null),
             legacyFollowSystem = null,

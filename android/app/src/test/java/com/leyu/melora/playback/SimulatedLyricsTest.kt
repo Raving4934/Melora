@@ -14,6 +14,12 @@ import org.junit.Test
 class SimulatedLyricsTest {
     private fun song(vararg lines: LyricLine) = PlayerLyric("a", "标题", "歌手", lines.toList(), "fixture")
 
+    @Test fun plainLyricsStayUntimedByDefault() = runBlocking {
+        assertFalse(MeloraSettings.simulateWordLyrics.value)
+        val plain = song(LyricLine(0, "普通歌词"))
+        assertSame(plain, flowOf(plain).forPlayback(UiTrack("a", "", "", ""), flowOf(3_000L)).first())
+    }
+
     @Test fun mixedScriptsKeepOriginalOffsetsAndPunctuationPauses() {
         val text = "“我爱你，don't stop 🎵 𠮷野家！”"
         val line = song(LyricLine(1_000, text)).withSimulatedWords(5_000).lines.single()
