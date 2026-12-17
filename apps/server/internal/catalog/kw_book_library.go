@@ -3,7 +3,6 @@ package catalog
 import (
 	"context"
 	"encoding/json"
-	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -50,12 +49,8 @@ func (k *KW) kwLibraryRead(ctx context.Context, path string, params url.Values) 
 	if err != nil {
 		return nil, err
 	}
-	if code, _ := kwCount(response, "code"); code == http.StatusTooManyRequests {
-		// 酷沃也会通过 HTTP 200 的业务码限流，后续其它书库页服从同一目录主机冷却。
-		if client, ok := k.http.(*guardedClient); ok {
-			client.limits.block(kwBookLibraryHost, catalogDefaultCooldown)
-		}
-		return nil, &RateLimitError{RetryAfter: catalogDefaultCooldown, Upstream: true}
+	if err := k.kwBodyLimit(response, kwBookLibraryHost); err != nil {
+		return nil, err
 	}
 	if err := kwStatus(response, "code"); err != nil {
 		return nil, err

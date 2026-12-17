@@ -15,7 +15,7 @@ import (
 var catalogHostList = []string{
 	"music.163.com",
 	"u.y.qq.com", "c.y.qq.com",
-	"search.kuwo.cn", "qukudata.kuwo.cn", "kbangserver.kuwo.cn", "wapi.kuwo.cn", "nplserver.kuwo.cn", "m.kuwo.cn", "mobileinterfaces.kuwo.cn", "mlyric.kuwo.cn", kwBookLibraryHost,
+	"search.kuwo.cn", "qukudata.kuwo.cn", "kbangserver.kuwo.cn", "wapi.kuwo.cn", kwChartHost, "nplserver.kuwo.cn", "m.kuwo.cn", "mobileinterfaces.kuwo.cn", "mlyric.kuwo.cn", kwBookLibraryHost,
 	"mobiles.kugou.com", "m.kugou.com", "songsearch.kugou.com", "lyrics.kugou.com",
 	"app.c.nf.migu.cn", "c.musicapp.migu.cn", "d.musicapp.migu.cn",
 	"hotword.kuwo.cn", "gateway.kugou.com", "jadeite.migu.cn",
@@ -97,18 +97,18 @@ func (c *guardedClient) Do(request *http.Request) (*http.Response, error) {
 	upstream := netguard.Request{URL: request.URL.String(), Method: request.Method, Headers: headers, Body: body}
 	ctx := request.Context()
 	host := request.URL.Host
-	// 音乐榜单和歌单与章节共用 wapi。为听书留一个请求额度，音乐任务仅在本地短等补充。
+	// 榜单目录和歌单与章节共用 wapi。为听书留一个请求额度，音乐任务仅在本地短等补充。
 	// 真正的上游冷却仍作用于整个主机，缓存命中不消耗额度。
 	reserve := 0
 	var wait time.Duration
-	if ctx.Value(continuationKey{}) == true {
+	if ctx.Value(continuationKey{}) == true || host == kwChartHost {
 		wait = catalogTokenWait
 	}
 	if host == "wapi.kuwo.cn" {
 		switch {
 		case request.URL.Path == "/api/www/album/albumInfo":
 			wait = catalogTokenWait
-		case strings.HasPrefix(request.URL.Path, "/api/pc/"), request.URL.Path == "/api/www/bang/bang/musicList":
+		case strings.HasPrefix(request.URL.Path, "/api/pc/"):
 			reserve, wait = 1, 2*catalogTokenWait
 		}
 	}

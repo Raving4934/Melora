@@ -62,8 +62,8 @@ func TestKWCatalogQualitiesAcrossSongLists(t *testing.T) {
 			return kwTestResponse(map[string]any{"total": 4, "pn": 0, "abslist": rows})
 		case "/api/pc/bang/list":
 			return kwTestResponse(map[string]any{"name": "排行榜", "child": []any{}})
-		case "/api/www/bang/bang/musicList":
-			return kwTestResponse(map[string]any{"code": 200, "data": map[string]any{"num": 4, "musicList": rows}})
+		case kwChartPath:
+			return kwTestChartResponse(map[string]any{"code": 200, "data": map[string]any{"total": 4, "musiclist": rows}})
 		case "/pl.svc":
 			return kwTestResponse(map[string]any{"result": "ok", "id": 123, "title": "歌单", "total": 4, "musiclist": rows})
 		default:

@@ -403,7 +403,7 @@ func (r *Registry) Chart(ctx context.Context, id string, offset int) (model.Coll
 func (r *Registry) ChartPreview(ctx context.Context, id string) (model.Collection, error) {
 	return r.collection(ctx, id, 0, func(adapter Adapter, ctx context.Context, id string, offset int) (model.Collection, error) {
 		if kw, ok := adapter.(*KW); ok {
-			return kw.chart(ctx, id, offset, 1)
+			return kw.chart(ctx, id, offset, kwChartOffsetStep)
 		}
 		return adapter.Chart(ctx, id, offset)
 	})

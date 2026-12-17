@@ -23,10 +23,11 @@ import (
 // 协议字段依据KW公开响应及 LX 上游字段约定独立实现，不依赖搜索缓存。
 // 所有 I/O 经 catalogRequest 和注入的 HTTPDoer；构造器没有隐式请求。
 type KW struct {
-	http      HTTPDoer
-	metadata  metadataMemory
-	books     *sharedCache[string, bool]
-	bookPages *kwBookPages
+	http       HTTPDoer
+	metadata   metadataMemory
+	books      *sharedCache[string, bool]
+	bookPages  *kwBookPages
+	chartPages *sharedCache[kwChartPageKey, kwChartPage]
 }
 
 var _ Adapter = (*KW)(nil)
@@ -41,6 +42,8 @@ func NewKW(client HTTPDoer) *KW {
 			return 0
 		}),
 		bookPages: newKWBookPages(time.Now),
+		// 签名随时间变化，按榜单 ID 与页码合并请求，只缓存校验后的目录页。
+		chartPages: newSharedCache[kwChartPageKey](time.Now, catalogCacheTTL, catalogCacheMaxEntries, catalogCacheMaxBytes, func(p kwChartPage) int { return p.size }),
 	}
 }
 
@@ -195,6 +198,18 @@ func kwStatus(object kwObject, key string) error {
 	}
 	return nil
 }
+
+// HTTP 200 内的业务限流也按实际请求主机冷却，榜单和书库互不影响。
+func (k *KW) kwBodyLimit(response kwObject, host string) error {
+	if code, _ := kwCount(response, "code"); code != http.StatusTooManyRequests {
+		return nil
+	}
+	if client, ok := k.http.(*guardedClient); ok {
+		client.limits.block(host, catalogDefaultCooldown)
+	}
+	return &RateLimitError{RetryAfter: catalogDefaultCooldown, Upstream: true}
+}
+
 func (k *KW) kwGet(ctx context.Context, host, path string, params url.Values) (kwObject, error) {
 	headers := http.Header{"Accept": []string{"application/json"}, "Referer": []string{"https://www.kuwo.cn/"}}
 	if host == kwBookLibraryHost {
@@ -547,114 +562,87 @@ func (k *KW) Charts(ctx context.Context) ([]model.Collection, error) {
 }
 
 // kwChartMeta 读取单个榜单的名称、分组与简介；目录缺失时详情仍可降级展示。
-func (k *KW) kwChartMeta(ctx context.Context, rid string) (kwChartNode, bool) {
+func (k *KW) kwChartMeta(ctx context.Context, rid string) kwChartNode {
 	response, err := k.kwGet(ctx, "wapi.kuwo.cn", "/api/pc/bang/list", nil)
 	if err != nil || kwCheckError(response) != nil {
-		return kwChartNode{}, false
+		return kwChartNode{}
 	}
 	found := kwChartNode{}
-	ok := false
 	kwChartWalk(response, func(node kwChartNode) bool {
 		if node.ID == rid {
 			found = node
-			ok = true
 			return false
 		}
 		return true
 	})
-	return found, ok
+	return found
 }
-
-const (
-	// 公开榜单接口实测 rn>=50 返回 code=-1。每批读取四个完整页。
-	kwChartPageSize   = 30
-	kwChartBatchPages = 4
-)
 
 func (k *KW) Chart(ctx context.Context, raw string, offset int) (model.Collection, error) {
-	return k.chart(ctx, raw, offset, kwChartBatchPages)
+	return k.chart(ctx, raw, offset, kwChartBatchSize)
 }
 
-func (k *KW) chart(ctx context.Context, raw string, offset, pages int) (model.Collection, error) {
+func (k *KW) chart(ctx context.Context, raw string, offset, limit int) (model.Collection, error) {
 	rid, err := kwParseID(raw, "chart_")
 	if err != nil {
 		return model.Collection{}, err
 	}
-	if offset < 0 || offset%kwChartPageSize != 0 {
+	if offset < 0 || offset%kwChartOffsetStep != 0 {
 		return model.Collection{}, ErrInput
 	}
-	meta, hasMeta := k.kwChartMeta(ctx, rid)
-	tracks := []model.Track{}
-	seen := map[string]bool{}
-	cover := ""
-	total, next := 0, offset
-	for i := 0; i < pages; i++ {
-		page := next/kwChartPageSize + 1
-		response, err := k.kwGet(ctx, "wapi.kuwo.cn", "/api/www/bang/bang/musicList", url.Values{"bangId": {rid}, "pn": {strconv.Itoa(page)}, "rn": {strconv.Itoa(kwChartPageSize)}, "httpsStatus": {"1"}})
+
+	// 上游从第 0 页起，每页 100 条。Web 游标仍按原始位置推进，屏蔽和去重不改变下一批的起点。
+	var first kwChartPage
+	rows := make([]kwObject, 0, limit)
+	next := offset
+	for len(rows) < limit && (next == offset || next < first.total) {
+		key := kwChartPageKey{rid, next / kwChartPageSize}
+		page, err := k.chartPages.load(ctx, key, func(ctx context.Context) (kwChartPage, error) {
+			return k.readChartPage(ctx, key)
+		})
 		if err != nil {
 			return model.Collection{}, err
 		}
-		if err = kwCheckError(response); err != nil {
-			return model.Collection{}, err
-		}
-		if err = kwStatus(response, "code"); err != nil {
-			return model.Collection{}, err
-		}
-		data, err := kwChild(response, "data")
-		if err != nil {
-			return model.Collection{}, err
-		}
-		pageTotal, ok := kwCount(data, "num")
-		if !ok || i != 0 && pageTotal != total ||
-			!kwPageMatches(data, page, "pn") || !kwPageMatches(data, kwChartPageSize, "rn") {
-			return model.Collection{}, kwErrUnavailable
-		}
-		total = pageTotal
-		rows, err := kwObjects(data, "musicList")
-		if err != nil {
-			return model.Collection{}, err
-		}
-		if len(rows) != min(kwChartPageSize, max(0, total-next)) {
-			return model.Collection{}, kwErrUnavailable
-		}
-		if cover == "" {
-			cover = kwImage(kwText(data, "img"))
-		}
-		next += len(rows)
-		pageTracks, err := k.cachedTracks(kwVisibleCollectionRows(rows), kwChartPageSize, "")
-		if err != nil {
-			return model.Collection{}, err
-		}
-		for _, track := range pageTracks {
-			if !seen[track.ID] {
-				seen[track.ID] = true
-				tracks = append(tracks, track)
+		if next == offset {
+			first = page
+			if next >= first.total {
+				break
 			}
+		} else if page.total != first.total {
+			return model.Collection{}, kwErrUnavailable
 		}
-		if next >= total {
-			break
-		}
+		start := next % kwChartPageSize
+		count := min(len(page.rows)-start, limit-len(rows))
+		rows = append(rows, page.rows[start:start+count]...)
+		next += count
 	}
-	if next >= total {
+	if next >= first.total {
 		next = 0
 	}
-	title, category, description := "排行榜", "排行榜", ""
-	if hasMeta {
-		if meta.Name != "" {
-			title = meta.Name
-		}
-		if meta.Category != "" {
-			category = meta.Category
-		}
-		description = meta.Intro
+	tracks, err := k.cachedTracks(kwVisibleCollectionRows(rows), limit, "")
+	if err != nil {
+		return model.Collection{}, err
 	}
-	if cover == "" && hasMeta {
+
+	meta := k.kwChartMeta(ctx, rid)
+	title := meta.Name
+	if title == "" {
+		title = first.title
+	}
+	if title == "" {
+		title = "排行榜"
+	}
+	if meta.Category == "" {
+		meta.Category = "排行榜"
+	}
+	cover := first.cover
+	if cover == "" {
 		cover = meta.CoverURL
 	}
 	if cover == "" && len(tracks) > 0 {
 		cover = tracks[0].CoverURL
 	}
-	return model.Collection{ID: raw, ProviderID: "kw", Title: title, Description: description, CoverURL: cover, TrackCount: total, NextOffset: next, Category: category, Tracks: tracks}, nil
+	return model.Collection{ID: raw, ProviderID: "kw", Title: title, Description: meta.Intro, CoverURL: cover, TrackCount: first.total, NextOffset: next, Category: meta.Category, Tracks: tracks}, nil
 }
 
 func kwVisibleCollectionRows(rows []kwObject) []kwObject {

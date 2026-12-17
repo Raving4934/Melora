@@ -55,7 +55,7 @@ func kwTestClient(t *testing.T, respond func(*http.Request) *http.Response) *KW 
 			t.Errorf("unexpected request method/scheme %s %s", r.Method, r.URL.Scheme)
 		}
 		switch r.URL.Host {
-		case "search.kuwo.cn", "qukudata.kuwo.cn", "kbangserver.kuwo.cn", "wapi.kuwo.cn", "nplserver.kuwo.cn", "m.kuwo.cn", "mobileinterfaces.kuwo.cn", "mlyric.kuwo.cn":
+		case "search.kuwo.cn", "qukudata.kuwo.cn", "kbangserver.kuwo.cn", "wapi.kuwo.cn", "wbd.kuwo.cn", "nplserver.kuwo.cn", "m.kuwo.cn", "mobileinterfaces.kuwo.cn", "mlyric.kuwo.cn":
 		default:
 			t.Errorf("unapproved host %s", r.URL.Host)
 		}
@@ -316,7 +316,7 @@ func TestKWCrossResourceIDsRejectedBeforeNetwork(t *testing.T) {
 	}
 }
 func TestKWChartsUseSourceIDNotTreeNodeID(t *testing.T) {
-	const total = 200
+	const total = 296
 	var pages []int
 	respond := func(value any) netguard.Response {
 		body, err := json.Marshal(value)
@@ -329,11 +329,11 @@ func TestKWChartsUseSourceIDNotTreeNodeID(t *testing.T) {
 	}
 	broker := &stubBroker{respond: func(request netguard.Request) netguard.Response {
 		u, err := url.Parse(request.URL)
-		if err != nil || u.Host != "wapi.kuwo.cn" {
+		if err != nil {
 			t.Errorf("wrong chart host: %s", request.URL)
 			return netguard.Response{StatusCode: 400}
 		}
-		if u.Path == "/api/pc/bang/list" {
+		if u.Host == "wapi.kuwo.cn" && u.Path == "/api/pc/bang/list" {
 			return respond(map[string]any{"name": "排行榜", "child": []any{
 				map[string]any{"name": "官方", "child": []any{
 					map[string]any{"id": "80358", "name": "真实飙升榜", "source": "2", "sourceid": "93", "info": "300", "intro": "真实榜单说明", "pic": "http://img3.kwcdn.kuwo.cn/star/upload/8/8/1543919795640_.png"},
@@ -342,26 +342,33 @@ func TestKWChartsUseSourceIDNotTreeNodeID(t *testing.T) {
 				}},
 			}})
 		}
-		if u.Path != "/api/www/bang/bang/musicList" || u.Query().Get("bangId") != "93" || u.Query().Get("rn") != "30" {
-			t.Errorf("wrong chart request: %s", u)
+		params, err := kwChartDecode([]byte(u.Query().Get("data")))
+		var input struct {
+			ID     string
+			Pn, Rn int
+		}
+		if err != nil || u.Host != "wbd.kuwo.cn" || u.Path != "/api/bd/bang/bang_info" || json.Unmarshal(params, &input) != nil || input.ID != "93" || input.Rn != 100 {
+			t.Error("wrong wbd chart request")
 			return netguard.Response{StatusCode: 400}
 		}
-		page, _ := strconv.Atoi(u.Query().Get("pn"))
+		page := input.Pn
 		pages = append(pages, page)
 		items := []any{}
-		for i := 0; i < min(30, total-(page-1)*30); i++ {
-			song := kwTestSong(strconv.Itoa(page*1000 + i))
+		for i := 0; i < min(100, total-page*100); i++ {
+			song := kwTestSong(strconv.Itoa(1000 + page*100 + i))
 			song["duration"] = "5"
 			song["song_duration"] = "235"
-			if page == 1 && i == 0 {
+			if page == 0 && i == 0 {
 				song["online"] = 0
 			}
-			if page == 2 && i == 0 {
+			if page == 1 && i == 0 {
 				song["id"] = "1001"
 			}
 			items = append(items, song)
 		}
-		return respond(map[string]any{"code": 200, "data": map[string]any{"img": "https://img1.kuwo.cn/star/upload/2/2/1543919658018_.png", "num": total, "pn": page, "rn": 30, "pub": "2026-09-11", "musicList": items}})
+		response := respond(map[string]any{"code": 200, "data": map[string]any{"pic": "https://img1.kuwo.cn/star/upload/2/2/1543919658018_.png", "total": total, "musiclist": items}})
+		response.Body = []byte(url.QueryEscape(kwChartEncode(response.Body)))
+		return response
 	}}
 	clock := newFakeClock()
 	client := NewKW(&guardedClient{broker: broker, limits: newHostLimiter(clock.now), cache: newResponseCache(clock.now)})
@@ -379,7 +386,7 @@ func TestKWChartsUseSourceIDNotTreeNodeID(t *testing.T) {
 	}
 	if preview.Title != "真实飙升榜" || len(preview.Tracks) != 29 || preview.TrackCount != total ||
 		preview.Tracks[0].ID != "kw:1001" || preview.NextOffset != 30 ||
-		!slices.Equal(pages, []int{1}) || broker.count() != 2 {
+		!slices.Equal(pages, []int{0}) || broker.count() != 2 {
 		t.Fatalf("wrong preview size/count/pages: %d/%d, %v", len(preview.Tracks), preview.TrackCount, pages)
 	}
 	chart, err := client.Chart(t.Context(), charts[0].ID, 0)
@@ -394,13 +401,17 @@ func TestKWChartsUseSourceIDNotTreeNodeID(t *testing.T) {
 		t.Fatalf("chart cover not taken from music list response: %q", chart.CoverURL)
 	}
 	kwRequireNoAuthorization(t, chart.Tracks[0])
-	tail, err := client.Chart(t.Context(), charts[0].ID, chart.NextOffset)
-	if err != nil || len(tail.Tracks) != 80 || tail.TrackCount != total || tail.NextOffset != 0 ||
-		tail.Tracks[0].ID != "kw:5000" || tail.Tracks[len(tail.Tracks)-1].ID != "kw:7019" {
+	middle, err := client.Chart(t.Context(), charts[0].ID, chart.NextOffset)
+	if err != nil || len(middle.Tracks) != 120 || middle.NextOffset != 240 || middle.Tracks[0].ID != "kw:1120" || middle.Tracks[119].ID != "kw:1239" {
+		t.Fatalf("invalid second batch: %d tracks, offset %d, err %v", len(middle.Tracks), middle.NextOffset, err)
+	}
+	tail, err := client.Chart(t.Context(), charts[0].ID, middle.NextOffset)
+	if err != nil || len(tail.Tracks) != 56 || tail.TrackCount != total || tail.NextOffset != 0 ||
+		tail.Tracks[0].ID != "kw:1240" || tail.Tracks[len(tail.Tracks)-1].ID != "kw:1295" {
 		t.Fatalf("wrong final chart batch: track count=%d, total=%d, offset=%d, err=%v", len(tail.Tracks), tail.TrackCount, tail.NextOffset, err)
 	}
 	// 详情复用预览的上游首批，继续读取第二页至末页。
-	if !slices.Equal(pages, []int{1, 2, 3, 4, 5, 6, 7}) || broker.count() != 8 {
+	if !slices.Equal(pages, []int{0, 1, 2}) || broker.count() != 4 {
 		t.Fatalf("wrong upstream chart pages %v", pages)
 	}
 }
@@ -629,7 +640,12 @@ func TestKWDenialsNeverBecomeEmptySuccess(t *testing.T) {
 	} {
 		for _, op := range operations {
 			t.Run(op.name, func(t *testing.T) {
-				k := kwTestClient(t, func(*http.Request) *http.Response { return kwTestResponse(body) })
+				k := kwTestClient(t, func(r *http.Request) *http.Response {
+					if r.URL.Host == kwChartHost {
+						return kwTestChartResponse(body)
+					}
+					return kwTestResponse(body)
+				})
 				err := op.run(k)
 				if !errors.Is(err, ErrUnavailable) {
 					t.Fatalf("denial became success/wrong error: %v", err)
@@ -666,7 +682,7 @@ func TestKWMalformedOrContradictoryListsFail(t *testing.T) {
 		t.Fatal("declared nonempty playlist became empty success")
 	}
 	k = kwTestClient(t, func(*http.Request) *http.Response {
-		return kwTestResponse(map[string]any{"name": "不是空榜单", "num": "300", "musiclist": []any{}})
+		return kwTestChartResponse(map[string]any{"code": 200, "data": map[string]any{"name": "不是空榜单", "total": "300", "musiclist": []any{}}})
 	})
 	if _, err := k.Chart(t.Context(), "kw:chart_93", 0); !errors.Is(err, ErrUnavailable) {
 		t.Fatal("declared nonempty chart became empty success")

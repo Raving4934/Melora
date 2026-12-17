@@ -507,7 +507,7 @@ func TestCollectionContinuationWaitsOnlyForLocalToken(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		client, broker := tokenStarvedAlbumClient(t, time.Now)
 		start := time.Now()
-		r := catalogTestRequest(t, "https://wapi.kuwo.cn/api/www/bang/bang/musicList?pn=2")
+		r := catalogTestRequest(t, "https://wapi.kuwo.cn/api/pc/bang/list")
 		r = r.WithContext(context.WithValue(r.Context(), continuationKey{}, true))
 		resp, err := client.Do(r)
 		checkMergeSuccess(t, mergeTestResult{resp, err}, r)
@@ -521,7 +521,7 @@ func TestMusicBurstLeavesOneSlotForChapters(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		broker := &stubBroker{respond: func(netguard.Request) netguard.Response { return mergeTestResponse() }}
 		client := &guardedClient{broker: broker, limits: newHostLimiter(time.Now), cache: newResponseCache(time.Now)}
-		const charts = "https://wapi.kuwo.cn/api/www/bang/bang/musicList?pn="
+		const charts = "https://wapi.kuwo.cn/api/pc/bang/list?pn="
 		for page := 1; page < int(catalogHostBurst); page++ {
 			r := catalogTestRequest(t, fmt.Sprintf("%s%d", charts, page))
 			res, err := client.Do(r)
@@ -544,7 +544,7 @@ func TestMusicBurstLeavesOneSlotForChapters(t *testing.T) {
 	})
 }
 
-func TestChartCooldownStopsUncachedChapterButKeepsCachedChapter(t *testing.T) {
+func TestChartDirectoryCooldownStopsUncachedChapterButKeepsCachedChapter(t *testing.T) {
 	clock := newFakeClock()
 	broker := &stubBroker{respond: func(req netguard.Request) netguard.Response {
 		if strings.Contains(req.URL, "/bang/") {
@@ -556,7 +556,7 @@ func TestChartCooldownStopsUncachedChapterButKeepsCachedChapter(t *testing.T) {
 	album := catalogTestRequest(t, rateLimitedAlbumURL)
 	res, err := client.Do(album)
 	checkMergeSuccess(t, mergeTestResult{res, err}, album)
-	res, err = client.Do(catalogTestRequest(t, "https://wapi.kuwo.cn/api/www/bang/bang/musicList?pn=1"))
+	res, err = client.Do(catalogTestRequest(t, "https://wapi.kuwo.cn/api/pc/bang/list"))
 	if err != nil || res.StatusCode != 429 {
 		t.Fatalf("chart limit missing: %v", err)
 	}
@@ -568,5 +568,35 @@ func TestChartCooldownStopsUncachedChapterButKeepsCachedChapter(t *testing.T) {
 	var limit *RateLimitError
 	if !errors.As(err, &limit) || !limit.Upstream || limit.RetryAfter != 50*time.Second || broker.count() != 2 {
 		t.Fatalf("unexpected chapter request in cooldown: %v, calls=%d", err, broker.count())
+	}
+}
+
+func TestKWChartTrackCooldownDoesNotBlockChapters(t *testing.T) {
+	for _, response := range []netguard.Response{
+		{StatusCode: http.StatusTooManyRequests},
+		{StatusCode: http.StatusOK, Body: []byte(kwChartEncode([]byte(`{"code":429}`)))},
+	} {
+		clock := newFakeClock()
+		broker := &stubBroker{respond: func(req netguard.Request) netguard.Response {
+			if strings.HasPrefix(req.URL, "https://wbd.kuwo.cn/") {
+				return response
+			}
+			return mergeTestResponse()
+		}}
+		client := &guardedClient{broker: broker, limits: newHostLimiter(clock.now), cache: newResponseCache(clock.now)}
+		kw := NewKW(client)
+		for _, id := range []string{"kw:chart_93", "kw:chart_16"} {
+			_, err := kw.Chart(t.Context(), id, 0)
+			var limit *RateLimitError
+			if !errors.As(err, &limit) || !limit.Upstream || limit.RetryAfter != catalogDefaultCooldown {
+				t.Fatalf("lost WBD cooldown: %v", err)
+			}
+		}
+		album := catalogTestRequest(t, rateLimitedAlbumURL)
+		res, err := client.Do(album)
+		checkMergeSuccess(t, mergeTestResult{res, err}, album)
+		if broker.count() != 2 {
+			t.Fatalf("expected one chart request and one chapter request, got %d", broker.count())
+		}
 	}
 }
