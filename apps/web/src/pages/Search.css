@@ -112,3 +112,11 @@
     gap: 6px;
   }
 }
+
+.search-title-source {
+  display: flex;
+  align-items: center;
+}
+.search-title-source .track-kind-badge {
+  flex: none;
+}

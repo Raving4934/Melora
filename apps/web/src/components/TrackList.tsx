@@ -7,7 +7,7 @@ import { guardOnlineOperation } from '../lib/source-state'
 import type { Track } from '../lib/types'
 import { player, usePlayer } from '../stores/player'
 import { notify, useUI } from '../stores/ui'
-import { Cover, IconButton, Modal } from './UI'
+import { Cover, IconButton, Modal, SourceName } from './UI'
 
 const favoritesPath = '/library/favorites/tracks'
 
@@ -125,6 +125,7 @@ const TrackRow = memo(function TrackRow({
   favoritesPending,
   actions,
   badge,
+  showPlatform,
   collectionId,
   onOpenActions,
   cloud,
@@ -136,6 +137,7 @@ const TrackRow = memo(function TrackRow({
   favoritesPending: boolean
   actions?: (track: Track, index: number) => ReactNode
   badge?: ReactNode
+  showPlatform: boolean
   collectionId?: string
   onOpenActions: (track: Track) => void
   cloud: boolean
@@ -188,7 +190,16 @@ const TrackRow = memo(function TrackRow({
       <button className="track-main" onClick={togglePlayback} title={`${track.title} — ${track.artist}`}>
         <Cover src={track.coverUrl} />
         <span>
-          <strong>{track.title}</strong>
+          {showPlatform ? (
+            <span className="search-title-source">
+              <strong>{track.title}</strong>
+              <span className="track-kind-badge">
+                <SourceName id={track.providerId} />
+              </span>
+            </span>
+          ) : (
+            <strong>{track.title}</strong>
+          )}
           <small>
             {track.artist}
             {badge ? <span className="track-kind-badge">{badge}</span> : null}
@@ -229,11 +240,13 @@ export function TrackList({
   actions,
   collectionId,
   badgeFor,
+  showPlatform = false,
 }: {
   tracks: Track[]
   compact?: boolean
   actions?: (track: Track, index: number) => ReactNode
   collectionId?: string
+  showPlatform?: boolean
   badgeFor?: (track: Track, index: number) => ReactNode
 }) {
   const [actionTrack, setActionTrack] = useState<Track | null>(null)
@@ -263,6 +276,7 @@ export function TrackList({
             liked={favoriteIds.has(track.id)}
             favoritesPending={favorites.isPending}
             actions={actions}
+            showPlatform={showPlatform}
             badge={badgeFor?.(track, index)}
             collectionId={collectionId}
             onOpenActions={openActions}

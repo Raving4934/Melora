@@ -48,6 +48,7 @@ beforeEach(() => {
   queryClient.setQueryData(['/library/favorites/tracks'], [])
 })
 afterEach(() => {
+  localStorage.removeItem('melora:search-platform:v1')
   cleanup()
   queryClient.clear()
   vi.restoreAllMocks()
@@ -167,4 +168,40 @@ it('歌单广场的越界地址按目录上限读取，末页仍可返回', () =
       .every((button) => (button as HTMLButtonElement).disabled),
   ).toBe(true)
   expect(screen.getAllByRole('button', { name: '上一页' })[0]).toBeEnabled()
+})
+
+it('再次打开搜索使用上次平台，显式聚合时显示每首歌的真实来源', () => {
+  localStorage.setItem('melora:search-platform:v1', 'tx')
+  queryClient.setQueryData(
+    ['/providers'],
+    [
+      { id: 'tx', name: 'QQ音乐', enabled: true },
+      { id: 'wy', name: '网易云音乐', enabled: true },
+    ],
+  )
+  const song = {
+    id: 'tx:1',
+    providerId: 'tx',
+    title: '单平台歌曲',
+    artist: '甲',
+    album: '测试',
+    coverUrl: '',
+    duration: 100,
+    qualities: [],
+    canDownload: false,
+  }
+  queryClient.setQueryData(['/search?q=t&type=track&source=tx&page=1'], { ...result, tracks: [song] })
+  queryClient.setQueryData(['/search?q=t&type=track&source=all&page=1'], {
+    ...result,
+    tracks: [song, { ...song, title: '第二首', providerId: 'wy', id: 'wy:2' }],
+  })
+  queryClient.setQueryData(['/library/favorites/tracks'], [])
+  const view = renderSearch('/search?q=t')
+  expect(screen.getByText(song.title)).toBeVisible()
+  expect(screen.queryByText('第二首')).toBeNull()
+  view.unmount()
+  renderSearch('/search?q=t&source=all')
+  expect(screen.getByText(song.title).closest('.track-row')).toHaveTextContent('QQ音乐')
+  expect(screen.getByText('第二首').closest('.track-row')).toHaveTextContent('网易云音乐')
+  expect(localStorage.getItem('melora:search-platform:v1')).toBe('tx')
 })

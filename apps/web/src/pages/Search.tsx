@@ -12,6 +12,7 @@ import {
   QueryState,
   SourceFilter,
 } from '../components/UI'
+import { rememberSearchPlatform, useSearchPlatform } from '../lib/search-platform'
 import { TrackList } from '../components/TrackList'
 import './Browse.css'
 import './Search.css'
@@ -23,7 +24,7 @@ export function SearchPage() {
     ? requestedType
     : 'track'
   // 有声书当前只有酷沃目录支持，固定用它，避免其它平台返回能力错误与误导性提示。
-  const source = type === 'book' ? 'kw' : params.get('source') || 'all'
+  const source = useSearchPlatform(params)
   const page = catalogPage(params.get('page'))
   const searchPath = `/search?q=${encodeURIComponent(q)}&type=${encodeURIComponent(type)}&source=${encodeURIComponent(source)}&page=${page}`
   const query = useAPI<SearchResult>(searchPath, !!q.trim())
@@ -81,7 +82,13 @@ export function SearchPage() {
         <p className="muted search-platform-bar">有声书结果来自酷沃</p>
       ) : (
         <div className="browse-platform-filter search-platform-bar">
-          <SourceFilter value={source} onChange={(value) => update('source', value)} />
+          <SourceFilter
+            value={source}
+            onChange={(value) => {
+              rememberSearchPlatform(value)
+              update('source', value)
+            }}
+          />
         </div>
       )}
       {q.trim() && <CatalogWarnings path={searchPath} retry={query.refetch} busy={query.isFetching} />}
@@ -161,7 +168,7 @@ export function SearchPage() {
                   ))}
                 </div>
               ) : (
-                <TrackList tracks={query.data?.tracks || []} />
+                <TrackList tracks={query.data?.tracks || []} showPlatform={view.source === 'all'} />
               )}
             </QueryState>
           </div>
