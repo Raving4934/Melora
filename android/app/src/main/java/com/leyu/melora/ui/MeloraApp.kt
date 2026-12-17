@@ -107,6 +107,7 @@ import com.leyu.melora.startup.StartupPage
 import com.leyu.melora.ui.common.PageBackHandler
 import com.leyu.melora.ui.common.enumNameSaver
 import com.leyu.melora.ui.common.LocalPageActive
+import com.leyu.melora.ui.common.LocalPaneNavigation
 import com.leyu.melora.ui.common.LocalResetRootBack
 import com.leyu.melora.ui.common.PlatformChoice
 import com.leyu.melora.ui.common.PlatformUnderlineRow
@@ -529,6 +530,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
         // --- 2. 主页面；仅横向大窗口常驻导航，切换布局时保留同一内容树 ---
         CompositionLocalProvider(
             LocalPageActive provides (!drawerOpen && !playerOwnsBack),
+            LocalPaneNavigation provides isPersistentDrawer,
             LocalChromeStartBleed provides chromeStartBleed,
         ) {
             ChromeScaffold(

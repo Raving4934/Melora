@@ -8,14 +8,33 @@ import org.junit.Test
 class PageNavigationTest {
     @Test
     fun directionSpecificMotionStaysMonotonicWithoutOvershoot() {
-        assertEquals(280, pageMotionSpec(entering = true).durationMillis)
-        assertEquals(300, pageMotionSpec(entering = false).durationMillis)
-        for (entering in listOf(true, false)) {
-            val positions = (0..100).map { pageMotionSpec(entering).easing.transform(it / 100f) }
+        for (inPane in listOf(true, false)) {
+            val enter = pageMotionSpec(entering = true, inPane = inPane)
+            val exit = pageMotionSpec(entering = false, inPane = inPane)
+            assertEquals(if (inPane) 220 else 280, enter.durationMillis)
+            assertEquals(if (inPane) 180 else 300, exit.durationMillis)
+            for (spec in listOf(enter, exit)) {
+                val positions = (0..100).map { spec.easing.transform(it / 100f) }
+                assertEquals(0f, positions.first(), 0f)
+                assertEquals(1f, positions.last(), 0f)
+                assertTrue(positions.all { it in 0f..1f })
+                assertTrue(positions.zipWithNext().all { (a, b) -> b >= a })
+            }
+        }
+    }
+
+    @Test
+    fun panePagesFadeInSequenceWithoutOverlappingText() {
+        for (detail in listOf(false, true)) {
+            val positions = (0..100).map { panePageAlpha(if (detail) it / 100f else 1f - it / 100f, detail) }
             assertEquals(0f, positions.first(), 0f)
             assertEquals(1f, positions.last(), 0f)
             assertTrue(positions.all { it in 0f..1f })
             assertTrue(positions.zipWithNext().all { (a, b) -> b >= a })
+        }
+        for (step in 0..100) {
+            val progress = step / 100f
+            assertEquals(0f, panePageAlpha(progress, false) * panePageAlpha(progress, true), 0f)
         }
     }
 

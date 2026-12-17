@@ -1,5 +1,9 @@
 package com.leyu.melora.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -7,10 +11,12 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.WindowInfo
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.unit.Density
@@ -27,6 +33,9 @@ import com.leyu.melora.playback.sdk.OnlineSong
 import kotlinx.coroutines.flow.MutableStateFlow
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.ThemeMode
+import com.leyu.melora.ui.common.DetailPageHost
+import com.leyu.melora.ui.common.LocalChromeStartBleed
+import com.leyu.melora.ui.common.LocalPaneNavigation
 import com.leyu.melora.ui.common.SongListStateProvider
 import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.MeloraTheme
@@ -255,6 +264,54 @@ class AdaptiveNavigationInstrumentedTest {
         compose.onNodeWithTag("main-navigation-exit").assertIsDisplayed()
         compose.runOnIdle { MeloraSettings.showExitButton.value = false }
         compose.onNodeWithTag("main-navigation-exit").assertDoesNotExist()
+    }
+
+    @Test fun paneTransitionKeepsBaseStillAndReversesInsideThePane() {
+        val target = mutableStateOf<String?>(null)
+        compose.setContent {
+            CompositionLocalProvider(
+                LocalPaneNavigation provides true,
+                LocalChromeStartBleed provides 8.dp,
+                LocalDensity provides Density(1f),
+            ) {
+                Box(Modifier.size(280.dp, 80.dp).background(Color.Green).testTag("fixture")) {
+                    Box(Modifier.padding(start = 40.dp).fillMaxSize().background(Color.Black)) {
+                        DetailPageHost(target.value, detail = {
+                            Box(Modifier.fillMaxSize().background(Color.Blue).testTag("detail"))
+                        }) {
+                            Box(Modifier.size(12.dp, 80.dp).background(Color.Red).testTag("base"))
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        compose.mainClock.autoAdvance = false
+        try {
+            fun sampleFrames(count: Int) {
+                repeat(count) {
+                    compose.mainClock.advanceTimeByFrame()
+                    val pixels = compose.onNodeWithTag("fixture").captureToImage().toPixelMap()
+                    assertTrue("侧栏留白不能被推页覆盖", pixels[38, 40].green > 0.95f)
+                    assertEquals("底页原地淡出", pixels[40, 40].red, pixels[51, 40].red, 0.02f)
+                    assertTrue("详情位移不得超过 24dp", pixels[279, 40].blue - pixels[64, 40].blue < 0.02f)
+                }
+            }
+            target.value = "first"
+            sampleFrames(7)
+            target.value = null
+            sampleFrames(3)
+            target.value = "second"
+            compose.mainClock.advanceTimeBy(500)
+            compose.onNodeWithTag("detail").assertIsDisplayed()
+            target.value = null
+            sampleFrames(8)
+            compose.mainClock.advanceTimeBy(500)
+            compose.onNodeWithTag("detail").assertDoesNotExist()
+            compose.onNodeWithTag("base").assertIsDisplayed()
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
     }
 
     @Test fun eInkNavigationItemsUseNeutralColorsInBothDrawerLayouts() {

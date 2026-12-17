@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.common
 
+import android.animation.ValueAnimator
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -36,15 +37,28 @@ import kotlin.math.roundToInt
 
 /** 离场页与不可见底页保留列表位置，但不能争抢返回或点击。 */
 internal val LocalPageActive = compositionLocalOf { true }
+/** 仅常驻侧栏旁的内容区使用短转场，独立的全屏播放层仍可整页推入。 */
+internal val LocalPaneNavigation = compositionLocalOf { false }
 /** 页面接管返回或发生导航时，废弃根页面的旧退出确认。 */
 internal val LocalResetRootBack = compositionLocalOf<() -> Unit> { {} }
 private val PageEnterEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 private val PageReturnEasing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
 
-internal fun pageMotionSpec(entering: Boolean) = tween<Float>(
-    durationMillis = if (entering) 280 else 300,
-    easing = if (entering) PageEnterEasing else PageReturnEasing,
+internal fun pageMotionSpec(entering: Boolean, inPane: Boolean) = tween<Float>(
+    durationMillis = when {
+        inPane -> if (entering) 220 else 180
+        entering -> 280
+        else -> 300
+    },
+    easing = if (entering || inPane) PageEnterEasing else PageReturnEasing,
 )
+
+/** 两页在同一进度点交接，避免字影重叠。反向操作沿原轨迹返回。 */
+internal fun panePageAlpha(progress: Float, detail: Boolean): Float {
+    val handoff = 0.4f
+    return (if (detail) (progress - handoff) / (1f - handoff) else 1f - progress / handoff)
+        .coerceIn(0f, 1f)
+}
 
 /** 两页共享整数像素位移；页边始终相接，避免各自取整产生细缝或重叠。 */
 internal fun pageTranslationX(progress: Float, width: Float, detail: Boolean): Float =
@@ -71,7 +85,7 @@ private fun Modifier.pageInput(active: Boolean): Modifier = if (active) this els
         }
     }
 
-/** 相邻两页在同一平面移动；只保留底页和退出中的详情，不另建分页导航或第二套动画。 */
+/** 底页和详情共用一个进度，返回结束前保留详情。 */
 @Composable
 internal fun <T : Any> DetailPageHost(
     target: T?,
@@ -81,6 +95,8 @@ internal fun <T : Any> DetailPageHost(
     content: @Composable () -> Unit,
 ) {
     val parentActive = LocalPageActive.current
+    val inPane = LocalPaneNavigation.current
+    val eInk = MeloraAppearance.isEInk
     val startBleed = LocalChromeStartBleed.current
     val viewportShape = remember(startBleed) {
         object : Shape {
@@ -96,15 +112,32 @@ internal fun <T : Any> DetailPageHost(
         }
     }
     val viewportOutsets = remember(startBleed) { LayerOutsets(horizontal = startBleed, vertical = 0.dp) }
-    val progress = remember { Animatable(if (target == null) 0f else 1f) }
+    val progress = remember(inPane) { Animatable(if (target == null) 0f else 1f) }
     var retained by remember { mutableStateOf(target) }
     // 同一key的详情数据更新不重启转场，退出时仍使用最后展示的那份数据。
     SideEffect { if (target != null) retained = target }
-    LaunchedEffect(target != null) {
+    LaunchedEffect(target != null, progress, eInk) {
         val destination = if (target == null) 0f else 1f
-        if (progress.value != destination) progress.animateTo(destination, pageMotionSpec(entering = target != null))
+        if (progress.value != destination) {
+            if (eInk || !ValueAnimator.areAnimatorsEnabled()) progress.snapTo(destination)
+            else progress.animateTo(destination, pageMotionSpec(entering = target != null, inPane = inPane))
+        }
         // 中途重新进入会取消这次退出，不能提前清掉仍在画面上的详情。
         if (target == null) retained = null
+    }
+    fun Modifier.pageLayer(detail: Boolean) = fillMaxSize().graphicsLayer {
+        val fraction = progress.value
+        if (inPane) {
+            alpha = panePageAlpha(fraction, detail)
+            translationX = if (detail) 24.dp.toPx() * (1f - alpha) else 0f
+        } else {
+            translationX = pageTranslationX(fraction, size.width, detail)
+            alpha = if (translationX <= -size.width || translationX >= size.width) 0f else 1f
+        }
+        // 转场时裁在内容区内，停稳后允许标题栏的模糊材质延伸到留白。
+        shape = if (fraction == 0f || fraction == 1f) viewportShape else RectangleShape
+        clip = true
+        outsets = viewportOutsets
     }
     val visible = target ?: retained
     Box(modifier.fillMaxSize().graphicsLayer {
@@ -114,27 +147,14 @@ internal fun <T : Any> DetailPageHost(
     }) {
         val baseActive = parentActive && target == null
         CompositionLocalProvider(LocalPageActive provides baseActive) {
-            Box(Modifier.fillMaxSize().graphicsLayer {
-                translationX = pageTranslationX(progress.value, size.width, detail = false)
-                // 完全移出视口才停绘；可见阶段不做透明度动画，也不重绘隐藏页的模糊材质。
-                alpha = if (translationX <= -size.width) 0f else 1f
-                // 转场沿用原矩形裁切，停稳才允许材质伸入侧栏留白；页面仍严格相接。
-                shape = if (progress.value == 0f || progress.value == 1f) viewportShape else RectangleShape
-                clip = true
-                outsets = viewportOutsets
-            }.pageInput(baseActive)) { content() }
+            Box(Modifier.pageLayer(detail = false).pageInput(baseActive)) { content() }
         }
         if (visible != null) key(contentKey(visible)) {
             val active = parentActive && target != null
             CompositionLocalProvider(LocalPageActive provides active) {
-                Box(Modifier.fillMaxSize().graphicsLayer {
-                    translationX = pageTranslationX(progress.value, size.width, detail = true)
-                    alpha = if (translationX >= size.width) 0f else 1f
-                    // 转场沿用原矩形裁切，停稳才允许材质伸入侧栏留白；页面仍严格相接。
-                    shape = if (progress.value == 0f || progress.value == 1f) viewportShape else RectangleShape
-                    clip = true
-                    outsets = viewportOutsets
-                }.background(MeloraAppearance.canvas).pageInput(active)) { detail(visible) }
+                Box(Modifier.pageLayer(detail = true).background(MeloraAppearance.canvas).pageInput(active)) {
+                    detail(visible)
+                }
             }
         }
     }
