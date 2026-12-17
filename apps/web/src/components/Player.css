@@ -1843,7 +1843,9 @@ footer.player-mini.mini-player {
 }
 .lyric-stage {
   position: relative;
+  isolation: isolate;
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
   height: 100%;
   overflow: hidden;
@@ -1857,19 +1859,25 @@ footer.player-mini.mini-player {
   letter-spacing: 0.14em;
   opacity: 0.5;
 }
+.stage-heading {
+  max-width: 96%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .lyric-stage .player-time {
   top: auto;
   bottom: 4%;
 }
 .stage-verse {
   width: 82%;
-  max-height: 76%;
+  height: 76%;
   overflow: auto;
   scrollbar-width: none;
   display: grid;
-  gap: 6vh;
+  /* 主句独立居中，预告换行或消失不移动主句。 */
+  grid-template: minmax(0, 0.88fr) auto minmax(0, 1.12fr) / minmax(0, 1fr);
   font-family: Georgia, 'Noto Serif CJK SC', serif;
-  animation: stage-enter 360ms ease-out;
 }
 .stage-current,
 .stage-next {
@@ -1902,10 +1910,15 @@ footer.player-mini.mini-player {
   }
 }
 .stage-current {
+  grid-row: 2;
   font-size: calc(clamp(28px, min(4vw, 9dvh), 72px) * var(--player-lyric-scale));
   font-weight: 700;
 }
 .stage-next {
+  grid-row: 3;
+  align-self: start;
+  margin-top: 4dvh;
+  min-height: 44px;
   font-size: clamp(18px, 2vw, 36px);
   font-style: italic;
   opacity: 0.53;
@@ -1914,6 +1927,12 @@ footer.player-mini.mini-player {
   position: absolute;
   top: 40%;
   right: 78%;
+  left: 0;
+  display: flex;
+  justify-content: flex-end;
+  overflow: hidden;
+  mask-image: linear-gradient(to right, transparent, black 40%);
+  font-family: Georgia, 'Noto Serif CJK SC', serif;
   font-size: 10vw;
   line-height: 1;
   opacity: 0.075;
@@ -1924,8 +1943,10 @@ footer.player-mini.mini-player {
 }
 .stage-echo + .stage-echo {
   left: 74%;
-  right: auto;
+  right: 0;
   top: 31%;
+  justify-content: flex-start;
+  mask-image: linear-gradient(to left, transparent, black 40%);
 }
 @media (forced-colors: active) {
   .stage-echo {
@@ -1956,10 +1977,14 @@ body:has(.now-playing-page.player-immersive) {
   }
 }
 
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .stage-verse {
+    animation: stage-enter 160ms ease-out;
+  }
+}
 @keyframes stage-enter {
   from {
-    opacity: 0;
-    transform: translateY(0.8rem) scale(0.95);
+    opacity: 0.8;
   }
 }
 

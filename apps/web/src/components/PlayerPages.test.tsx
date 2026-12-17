@@ -348,6 +348,51 @@ it('宽屏默认歌词选中且封面保持原节点，封面入口进入舞台�
   expect(document.querySelector('.player-immersive')).toHaveAttribute('data-view', 'lyrics')
 })
 
+it.each([false, true])('舞台略过片头和尾奏署名，保留原始光点边界与完整歌词，模拟=%s', (simulate) => {
+  viewport(1024, 720)
+  setPreference('simulateWordLyrics', simulate)
+  queryClient.setQueryData([`/tracks/${idPath(track.id)}/lyrics`], {
+    ...lyrics,
+    lines: [
+      { time: 0, text: '海边的信 - 测试歌手' },
+      { time: 0.3, text: '词 Lyrics：甲' },
+      { time: 2, text: 'Music never stops' },
+      { time: 12, text: '末句' },
+      { time: 16, text: '音乐监制Music Director：乙' },
+      { time: 20, text: 'OP：丙' },
+    ],
+  })
+  mount()
+  fireEvent.click(coverImage())
+  fireEvent.click(screen.getByRole('button', { name: '进入沉浸模式' }))
+  fireEvent.keyDown(document, { key: 'ArrowRight' })
+  const stage = screen.getByRole('region', { name: '舞台歌词' })
+  expect(stage).not.toHaveTextContent(/音乐监制|OP|词 Lyrics/)
+  expect(within(stage).getByRole('button', { name: '末句' })).toBeInTheDocument()
+  const dots = stage.querySelectorAll<HTMLElement>('.stage-progress i')
+  expect(Number(dots[14].style.opacity)).toBeGreaterThan(Number(dots[0].style.opacity))
+  act(() => usePlayer.setState({ position: 0.4 }))
+  expect(within(stage).getByRole('button', { name: 'Music never stops' })).toBeInTheDocument()
+  expect(stage).not.toHaveTextContent(/词 Lyrics/)
+  fireEvent.keyDown(document, { key: 'Escape' })
+  expect(screen.getByRole('button', { name: 'OP：丙' })).toBeInTheDocument()
+})
+
+it('舞台不把听书字幕中的职务或人名当作歌曲署名', () => {
+  viewport(1024, 720)
+  usePlayer.setState({ track: { ...track, bookAlbumId: '123' } })
+  queryClient.setQueryData([`/tracks/${idPath(track.id)}/lyrics`], {
+    ...lyrics,
+    lines: [lyrics.lines[0], { time: 12, text: '制作人：请进' }],
+  })
+  mount()
+  fireEvent.click(coverImage())
+  fireEvent.click(screen.getByRole('button', { name: '进入沉浸模式' }))
+  fireEvent.keyDown(document, { key: 'ArrowRight' })
+  const stage = screen.getByRole('region', { name: '舞台歌词' })
+  expect(within(stage).getByRole('button', { name: '制作人：请进' })).toBeInTheDocument()
+})
+
 it('混合歌词仅在真实词段微浮起，进入舞台模式仍可模拟高亮', () => {
   viewport(1024, 720)
   setPreference('simulateWordLyrics', true)

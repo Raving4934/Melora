@@ -50,7 +50,7 @@ import { MiniLyric } from './MiniLyric'
 import { PlayerInfo } from './PlayerInfo'
 import { usePlayerPages } from './usePlayerPages'
 import { alignedWords, TimedLyricText } from './TimedLyricText'
-import { simulateWordTimings } from '../lib/simulated-lyrics'
+import { lyricMetadata, simulateWordTimings } from '../lib/simulated-lyrics'
 import './Player.css'
 
 const TimeReadout = memo(function TimeReadout() {
@@ -673,23 +673,40 @@ function StageProgress({ line, next }: { line: LyricLine; next?: LyricLine }) {
   )
 }
 
-function StageLyrics({ lines, title }: { lines: LyricLine[]; title: string }) {
-  const active = usePlayer((s) => activeLyric(lines, s.position))
+function StageLyrics({
+  lines,
+  title,
+  artist,
+  subtitle,
+}: {
+  lines: LyricLine[]
+  title: string
+  artist: string
+  subtitle: boolean
+}) {
+  const verses = useMemo(() => {
+    if (subtitle) return lines
+    const body = lines.filter((line, i) => lyricMetadata(line.text, i === 0, title, artist) !== 'credit')
+    return body.length ? body : lines
+  }, [lines, title, artist, subtitle])
+  const active = usePlayer((s) => activeLyric(verses, s.position))
   const index = Math.max(0, active)
-  const line = lines[index]
-  const next = lines[index + 1]
+  const line = verses[index]
+  const next = verses[index + 1]
+  // 署名只从舞台展示中略去，不能把上一句的光点进度拖到尾奏结束。
+  const boundary = lines[activeLyric(lines, line.time) + 1]
   return (
     <section className="lyric-stage" aria-label="舞台歌词">
-      <span className="stage-heading">{title}</span>
+      <span className="stage-heading">{[title, artist].filter(Boolean).join(' · ')}</span>
+      <span className="stage-echo" aria-hidden="true">
+        {verses[index - 1]?.text}
+      </span>
+      <span className="stage-echo" aria-hidden="true">
+        {next?.text}
+      </span>
       <div className="stage-verse" key={line.time}>
-        <span className="stage-echo" aria-hidden="true">
-          {lines[index - 1]?.text}
-        </span>
-        <span className="stage-echo" aria-hidden="true">
-          {next?.text}
-        </span>
         <button type="button" className="stage-current" onClick={() => player.seek(line.time)}>
-          <StageProgress line={line} next={next} />
+          <StageProgress line={line} next={boundary} />
           <TimedLyricText line={line} active={active >= 0} />
         </button>
         {next && (
@@ -1152,7 +1169,7 @@ export function NowPlaying() {
                   </div>
                 </section>
               ) : immersive && fullLyrics && wide && lines.length ? (
-                <StageLyrics lines={lines} title={[track.title, track.artist].filter(Boolean).join(' · ')} />
+                <StageLyrics lines={lines} title={track.title} artist={track.artist} subtitle={!!bookId} />
               ) : (
                 <LyricsPanel
                   subtitle={!!bookId}

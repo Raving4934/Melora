@@ -7,11 +7,30 @@ const ideographic = /\p{Ideographic}/u
 const characterByCharacter = /[\p{Ideographic}\u3040-\u30ff\uac00-\ud7a3]/u
 const letterOrDigit = /[\p{L}\p{Nd}]/u
 const continuesWord = /['’\p{Mn}]/u
-const creditLines = [
-  /^(?:纯音乐|純音樂|此歌曲为纯音乐|暂无歌词|暫無歌詞|版权|版權|未经|未經|本歌曲|instrumental\b|[©℗])/iu,
-  /^(?:作[词詞曲]|[词詞曲]|[编編]曲|演唱|原唱|歌手|歌名|制作人?|混音|录音|母带|和声|监制|配唱|吉他|贝斯|钢琴|鼓|(?:联合)?出品(?:人|厂牌|方|公司)?|发行(?:人|方|公司)?|词曲|统筹|策划|发行统筹)(?:\s*[:：/／]|\s+)/u,
-  /^(?:lyrics?|music|written|produced|arranged|composed|producer|composer|OP(?:\s*[/／]\s*SP)?|SP)(?:\s+by\b|\s*[:：])/iu,
-]
+const nonSinging =
+  /^(?:纯音乐|純音樂|此歌曲为纯音乐|暂无歌词|暫無歌詞|版权|版權|未经|未經|本歌曲|instrumental\b)/iu
+const creditRole =
+  /^(?:作[词詞曲]|词曲|[词詞曲]|[编編]曲|演唱|原唱|歌手|歌名|(?:音乐|项目|制作|宣传|企划)?(?:监制|统筹|策划)|制作人?|混音师?|录音师?|母带|和声|配唱|吉他|贝斯|钢琴|鼓|(?:联合)?出品(?:人|厂牌|方|公司)?|发行统筹|发行(?:人|方|公司)?)/u
+const englishCredit =
+  /^(?:lyrics?|music|written|produced|arranged|composed|producer|composer|OP(?:\s*[/／]\s*SP)?|SP)(?:\s+by\b|\s*[:：])/iu
+const rightsNotice =
+  /^(?:[©℗]|版[权權](?:所有|声明|聲明|提供|[:：])|未[经經](?:著作[权權]|版[权權]|授[权權]|[许許]可)|本歌曲(?:版[权權]|由))/u
+
+export function lyricMetadata(text: string, first: boolean, title: string, artist: string) {
+  const trimmed = text.trim()
+  if (first && title && artist && [title + ' - ' + artist, artist + ' - ' + title].includes(trimmed))
+    return 'credit'
+  const credit = trimmed.replace(/^[【\[(（]\s*/u, '')
+  if (englishCredit.test(credit) || rightsNotice.test(credit)) return 'credit'
+  if (nonSinging.test(credit)) return 'notice'
+  const role = creditRole.exec(credit)?.[0]
+  if (!role) return
+  const suffix = credit.slice(role.length)
+  // 支持“词 Lyrics：…”和“音乐监制Music Director：…”。仅空格分隔时仍跳过模拟，但保留可能是正文的短句。
+  if (/^\s*(?:[a-z][a-z ]{0,39})?[:：/／]/iu.test(suffix) || englishCredit.test(suffix.trimStart()))
+    return 'credit'
+  if (/^\s/u.test(suffix)) return 'notice'
+}
 
 // 与安卓的文本切分一致，保留原文中的标点、空格和补充字符。
 function splitBeats(text: string) {
@@ -71,11 +90,7 @@ export function simulateWordTimings(
     if (line.words?.length || spans[i] < 0.16 || line.text.length > 512 || /[\r\n]/u.test(line.text)) {
       return []
     }
-    const text = line.text.trim()
-    if (i === 0 && title && artist && [title + ' - ' + artist, artist + ' - ' + title].includes(text))
-      return []
-    const credit = text.replace(/^[【\[(（]\s*/u, '')
-    if (creditLines.some((pattern) => pattern.test(credit))) return []
+    if (lyricMetadata(line.text, i === 0, title, artist)) return []
     return splitBeats(line.text)
   })
   const weights = rows.map((row) => row.reduce((total, beat) => total + beat.weight + beat.pause, 0))

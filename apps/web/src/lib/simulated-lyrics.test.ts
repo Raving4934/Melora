@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { simulateWordTimings } from './simulated-lyrics'
+import { lyricMetadata, simulateWordTimings } from './simulated-lyrics'
 import type { LyricLine } from './types'
 
 it('保留中英文、补充字符、空格和标点，按字词分配进度', () => {
@@ -83,6 +83,28 @@ it('跳过署名、纯音乐提示、无可读词的行和合并的多行文本'
   expect(
     simulateWordTimings([{ time: 0, text: 'Music never stops' }], 4, '', '')[0].simulatedWords,
   ).toHaveLength(3)
+})
+
+it('舞台只略过明确署名，提示、短句和相似开头仍保留', () => {
+  for (const text of [
+    '【OP/SP：发行方】',
+    '音乐监制Music Director: 甲',
+    '词 Lyrics by A',
+    '音乐统筹 Production Coordination：甲',
+    '【未经著作权人许可不得翻唱】',
+  ]) {
+    expect(lyricMetadata(text, false, '', '')).toBe('credit')
+  }
+  for (const text of [
+    '纯音乐，请欣赏',
+    '鼓 起勇气',
+    '未经你同意',
+    'Music never stops',
+    'OPen',
+    '海边的信 - 测试歌手',
+  ]) {
+    expect(lyricMetadata(text, false, '海边的信', '测试歌手')).not.toBe('credit')
+  }
 })
 
 it('用邻近短句的节奏限制较长句间的高亮持续时间', () => {

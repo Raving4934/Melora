@@ -19,7 +19,13 @@ const lines = Array.from({ length: 24 }, (_, index) => ({
 }))
 
 // 页面和身份来自实际 Go。固定测试曲目，避免前一个场景的共享快照改写测试起点。
-async function scene(page: Page, request: APIRequestContext, project: string, playerTheme = 'dark') {
+async function scene(
+  page: Page,
+  request: APIRequestContext,
+  project: string,
+  playerTheme = 'dark',
+  lyrics = lines,
+) {
   const prefix = project.startsWith('fnos-') ? '/app/melora' : ''
   const response = await request.get(`${prefix}/api/v1/auth/session`)
   expect(response.ok()).toBe(true)
@@ -59,10 +65,10 @@ async function scene(page: Page, request: APIRequestContext, project: string, pl
         })
       : route.continue(),
   )
-  await page.route('**/api/v1/tracks/*/lyrics', (route) => route.fulfill({ json: { lines } }))
+  await page.route('**/api/v1/tracks/*/lyrics', (route) => route.fulfill({ json: { lines: lyrics } }))
   await page.goto(`${prefix}/now-playing`)
   await expect(page.locator('.player-deck-meta h1')).toHaveText(track.title)
-  await expect(page.locator('.player-lyric-line.current')).toHaveText(lines[4]!.text)
+  await expect(page.locator('.player-lyric-line.current')).toHaveText(lyrics[4]!.text)
 }
 
 async function openCompactLyrics(page: Page) {
@@ -177,6 +183,60 @@ test('宽屏收起播放器固定在右上角，标题与左栏对齐且不遮�
   await collapse.focus()
   await page.keyboard.press('Enter')
   await expect(root).toBeHidden()
+})
+
+test('舞台换句时侧翼不跳位，预告换行或消失不挤动主句', async ({ page, request }, info) => {
+  const lyrics = [
+    ...lines.slice(0, 5),
+    { time: 35, text: '长句换行也不挤动主句'.repeat(7) },
+    { time: 39, text: '短句' },
+    { time: 43, text: '最后一句' },
+    { time: 47, text: '音乐统筹 Production Coordination：甲' },
+    { time: 48, text: 'OP：测试发行' },
+    { time: 49, text: '【未经著作权人许可不得翻唱】' },
+  ]
+  await page.setViewportSize({ width: 1024, height: 720 })
+  await scene(
+    page,
+    request,
+    info.project.name,
+    info.project.name.startsWith('fnos-') ? 'light' : 'dark',
+    lyrics,
+  )
+  await page.getByRole('button', { name: '选择封面类型', exact: true }).click()
+  await page.getByRole('button', { name: '进入沉浸模式' }).click()
+  await page.keyboard.press('ArrowRight')
+  const stage = page.getByRole('region', { name: '舞台歌词' })
+  const current = stage.locator('.stage-current')
+  const next = stage.locator('.stage-next')
+  await expect(current).toHaveText(lines[4].text)
+  const top = (await current.boundingBox())!.y
+  await next.click()
+  await expect(current).toHaveText(lyrics[5].text)
+  await next.click()
+  await expect(current).toHaveText('短句')
+  const positions = await stage.evaluate((el) => {
+    const verse = el.querySelector('.stage-verse')!
+    const echo = el.querySelectorAll('.stage-echo')[1]
+    const sample = () => {
+      const { x, y } = echo.getBoundingClientRect()
+      return { x, y, opacity: Number(getComputedStyle(verse).opacity) }
+    }
+    const animations = verse.getAnimations()
+    for (const animation of animations) animation.currentTime = 0
+    const start = sample()
+    for (const animation of animations) animation.finish()
+    return [start, sample()]
+  })
+  expect(positions[0].opacity).toBeGreaterThanOrEqual(0.75)
+  expect(positions[0].x).toBeCloseTo(positions[1].x)
+  expect(positions[0].y).toBeCloseTo(positions[1].y)
+  expect((await current.boundingBox())!.y).toBeCloseTo(top)
+  await next.click()
+  await expect(current).toHaveText('最后一句')
+  await expect(next).toHaveCount(0)
+  await expect(stage).not.toContainText('OP')
+  expect((await current.boundingBox())!.y).toBeCloseTo(top)
 })
 
 test('模拟逐字歌词从播放设置即时应用到底栏和全屏，逐行模式可关闭高亮', async ({ page, request }, info) => {
