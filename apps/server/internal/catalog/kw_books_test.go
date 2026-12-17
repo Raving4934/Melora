@@ -666,7 +666,7 @@ func TestKWBookPageFallbackOnlyForSameLimitedPage(t *testing.T) {
 	var failure error
 	fetch := func(context.Context) ([]string, error) { calls++; return []string{"chapter"}, failure }
 	read := func(key string) ([]string, error) {
-		return cachedBookPage(t.Context(), &cache, key, 15*time.Minute, fetch)
+		return cachedBookPage(t.Context(), cache, key, 15*time.Minute, fetch)
 	}
 	first, err := read("album/1/1")
 	if err != nil {

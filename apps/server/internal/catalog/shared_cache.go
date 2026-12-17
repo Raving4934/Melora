@@ -93,14 +93,22 @@ func newSharedCache[K comparable, V any](now func() time.Time, ttl time.Duration
 }
 
 func (c *sharedCache[K, V]) load(ctx context.Context, key K, fetch func(context.Context) (V, error)) (V, error) {
+	return c.loadIfFresh(ctx, key, nil, func(ctx context.Context, _ V) (V, error) {
+		return fetch(ctx)
+	})
+}
+
+// fresh 控制何时刷新仍保留的值，fetch 可在上游限流时使用该键的旧值。
+func (c *sharedCache[K, V]) loadIfFresh(ctx context.Context, key K, fresh func(V) bool, fetch func(context.Context, V) (V, error)) (V, error) {
 	var zero V
 	if err := ctx.Err(); err != nil {
 		return zero, err
 	}
 	c.mu.Lock()
-	if response, ok := c.values.get(key); ok {
+	saved, ok := c.values.get(key)
+	if ok && (fresh == nil || fresh(saved)) {
 		c.mu.Unlock()
-		return response, nil
+		return saved, nil
 	}
 	flight := c.flights[key]
 	if flight == nil {
@@ -108,7 +116,9 @@ func (c *sharedCache[K, V]) load(ctx context.Context, key K, fetch func(context.
 		upstream, cancel := context.WithCancel(context.Background())
 		flight = &cacheFlight[V]{done: make(chan struct{}), cancel: cancel}
 		c.flights[key] = flight
-		go c.complete(upstream, key, flight, fetch)
+		go c.complete(upstream, key, flight, func(ctx context.Context) (V, error) {
+			return fetch(ctx, saved)
+		})
 	}
 	flight.waiters++
 	c.mu.Unlock()

@@ -31,7 +31,7 @@ function readPreference() {
 }
 
 function supportsSorting(source: string, category: string) {
-  return source === 'kg' || (source === 'kw' && category === 'all')
+  return source === 'kw' && category === 'all'
 }
 
 function categoryGroups(tags: Tag[]) {

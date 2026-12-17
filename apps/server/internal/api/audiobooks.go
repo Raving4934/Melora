@@ -7,11 +7,14 @@ import (
 	"melora/internal/model"
 )
 
-// 听书目录当前由KW目录适配器提供；API 只暴露只读发现、排行榜与章节分页。
+// 酷沃听书目录提供只读发现、排行榜、分类书库和章节分页。
 func (s *Server) registerAudiobookRoutes() {
 	s.mux.HandleFunc("/api/v1/audiobooks/home", method(s.audiobookHome, "GET"))
 	s.mux.HandleFunc("/api/v1/audiobooks/ranks/{tabId}", method(s.audiobookRank, "GET"))
 	s.mux.HandleFunc("/api/v1/audiobooks/albums/{id}", method(s.audiobookAlbum, "GET"))
+	s.mux.HandleFunc("/api/v1/audiobooks/library/categories", method(s.audiobookLibraryCategories, "GET"))
+	s.mux.HandleFunc("/api/v1/audiobooks/library/sorts", method(s.audiobookLibrarySorts, "GET"))
+	s.mux.HandleFunc("/api/v1/audiobooks/library", method(s.audiobookLibrary, "GET"))
 }
 func (s *Server) audiobookHome(w http.ResponseWriter, r *http.Request) {
 	if s.live == nil {
@@ -71,4 +74,43 @@ func (s *Server) audiobookAlbum(w http.ResponseWriter, r *http.Request) {
 	}
 	album.Collection = s.live.EnrichCollection(album.Collection)
 	writeJSON(w, 200, album)
+}
+
+func (s *Server) audiobookLibraryCategories(w http.ResponseWriter, r *http.Request) {
+	if s.live == nil {
+		s.liveError(w, catalog.ErrUnsupported)
+		return
+	}
+	items, err := s.live.Catalog.BookLibraryCategories(r.Context())
+	s.writeCatalog(w, map[string][]catalog.BookRankTag{"items": items}, err)
+}
+
+func (s *Server) audiobookLibrarySorts(w http.ResponseWriter, r *http.Request) {
+	if s.live == nil {
+		s.liveError(w, catalog.ErrUnsupported)
+		return
+	}
+	items, err := s.live.Catalog.BookLibrarySorts(r.Context(), r.URL.Query().Get("classifyId"))
+	s.writeCatalog(w, map[string][]catalog.BookRankTag{"items": items}, err)
+}
+
+func (s *Server) audiobookLibrary(w http.ResponseWriter, r *http.Request) {
+	if s.live == nil {
+		s.liveError(w, catalog.ErrUnsupported)
+		return
+	}
+	page := catalogPage(w, r)
+	if page == 0 {
+		return
+	}
+	query := r.URL.Query()
+	result, err := s.live.Catalog.BookLibraryAlbums(r.Context(), query.Get("classifyId"), query.Get("sortId"), page)
+	if err != nil {
+		s.liveError(w, err)
+		return
+	}
+	for i := range result.Items {
+		result.Items[i] = s.live.EnrichCollection(result.Items[i])
+	}
+	writeJSON(w, 200, result)
 }

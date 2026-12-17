@@ -26,7 +26,7 @@ type KW struct {
 	http      HTTPDoer
 	metadata  metadataMemory
 	books     *sharedCache[string, bool]
-	bookPages kwBookPages
+	bookPages *kwBookPages
 }
 
 var _ Adapter = (*KW)(nil)
@@ -197,6 +197,10 @@ func kwStatus(object kwObject, key string) error {
 }
 func (k *KW) kwGet(ctx context.Context, host, path string, params url.Values) (kwObject, error) {
 	headers := http.Header{"Accept": []string{"application/json"}, "Referer": []string{"https://www.kuwo.cn/"}}
+	if host == kwBookLibraryHost {
+		// 书库只缓存通过业务校验的分页，避免短时缓存错误码或被截断的响应。
+		headers.Set("Cache-Control", "no-store")
+	}
 	body, err := catalogRequest(ctx, k.http, http.MethodGet, "https://"+host+path+"?"+params.Encode(), headers, nil)
 	if err != nil {
 		return nil, catalogIssueError(err)
@@ -331,7 +335,9 @@ func kwPlaylistCard(row kwObject, category string) (model.Collection, bool) {
 	}
 	count, _ := kwCount(row, "songnum", "total", "num")
 	return model.Collection{ID: "kw:playlist_" + rid, ProviderID: "kw", Title: name,
-		Description: kwClean(kwText(row, "intro", "info", "desc"), 1000), CoverURL: kwImage(kwText(row, "hts_pic", "img", "pic")), TrackCount: count, PlayCount: rawPlayCount(row, "playnum", "playcnt", "playcount"), Category: category}, true
+		Artist: kwClean(kwText(row, "uname"), 200), Description: kwClean(kwText(row, "intro", "info", "desc"), 1000),
+		CoverURL: kwImage(kwText(row, "hts_pic", "img", "pic")), TrackCount: count,
+		PlayCount: rawPlayCount(row, "listencnt", "playnum", "playcnt", "playcount"), Category: category}, true
 }
 func kwPlaylistCards(rows []kwObject, category string, limit int) ([]model.Collection, error) {
 	out := []model.Collection{}
@@ -670,6 +676,10 @@ func (k *KW) trackCollection(response kwObject, raw, category, nameKey, countKey
 }
 
 func (k *KW) Playlists(ctx context.Context, category string, page int) ([]model.Collection, bool, error) {
+	return k.playlists(ctx, category, page, "")
+}
+
+func (k *KW) playlists(ctx context.Context, category string, page int, order string) ([]model.Collection, bool, error) {
 	if !kwPageValid(page) {
 		return nil, false, ErrInput
 	}
@@ -677,9 +687,12 @@ func (k *KW) Playlists(ctx context.Context, category string, page int) ([]model.
 	path := "/api/pc/classify/playlist/getRcmPlayList"
 	if category == "" || category == "all" {
 		category = "all"
-		params.Set("order", "hot")
+		if order == "" {
+			order = "hot"
+		}
+		params.Set("order", order)
 	} else {
-		if strings.HasPrefix(category, "kw:zone_") {
+		if order != "" || strings.HasPrefix(category, "kw:zone_") {
 			return nil, false, ErrUnsupported
 		}
 		rid, err := kwParseID(category, "category_")
@@ -714,11 +727,12 @@ func (k *KW) Playlists(ctx context.Context, category string, page int) ([]model.
 	if !ok || !kwListConsistent(total, (page-1)*kwPlaylistPageSize, len(rows)) {
 		return nil, false, kwErrUnavailable
 	}
-	if !kwPageMatches(data, page, "pn") {
+	if !kwPageMatches(data, page, "pn") || !kwPageMatches(data, kwPlaylistPageSize, "rn") {
 		return nil, false, kwErrUnavailable
 	}
-	items, err := kwPlaylistCards(rows, category, kwPlaylistPageSize)
-	return items, page*kwPlaylistPageSize < total, err
+	// 上游可能多给几项。先按原始游标截取，再过滤无效项，避免把下页条目塞进当前页。
+	items, err := kwPlaylistCards(rows[:min(len(rows), kwPlaylistPageSize)], category, kwPlaylistPageSize)
+	return items, page < kwMaxPage && page*kwPlaylistPageSize < total, err
 }
 func (k *KW) Playlist(ctx context.Context, raw string) (model.Collection, error) {
 	rid, err := kwParseID(raw, "playlist_")

@@ -14,7 +14,7 @@ import (
 var catalogHostList = []string{
 	"music.163.com",
 	"u.y.qq.com", "c.y.qq.com",
-	"search.kuwo.cn", "qukudata.kuwo.cn", "kbangserver.kuwo.cn", "wapi.kuwo.cn", "nplserver.kuwo.cn", "m.kuwo.cn", "mobileinterfaces.kuwo.cn", "mlyric.kuwo.cn",
+	"search.kuwo.cn", "qukudata.kuwo.cn", "kbangserver.kuwo.cn", "wapi.kuwo.cn", "nplserver.kuwo.cn", "m.kuwo.cn", "mobileinterfaces.kuwo.cn", "mlyric.kuwo.cn", kwBookLibraryHost,
 	"mobiles.kugou.com", "m.kugou.com", "songsearch.kugou.com", "lyrics.kugou.com",
 	"app.c.nf.migu.cn", "c.musicapp.migu.cn", "d.musicapp.migu.cn",
 	"hotword.kuwo.cn", "gateway.kugou.com", "jadeite.migu.cn",

@@ -22,6 +22,8 @@ const (
 	kwBookSectionLimit   = 30
 	kwBookTagLimit       = 32
 	kwBookVerifyPageSize = 50
+	kwBookPageTTL        = 15 * time.Minute
+	kwBookOptionsTTL     = 24 * time.Hour
 )
 
 // KW听书当前只保留小说专区；评书与儿童专区不再展示。
@@ -105,7 +107,7 @@ func (k *KW) BookHome(ctx context.Context) (BookHome, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			sections, err := cachedBookPage(ctx, &k.bookPages, "gallery/"+channel.ID, 15*time.Minute, func(ctx context.Context) ([]BookSection, error) {
+			sections, err := cachedBookPage(ctx, k.bookPages, "gallery/"+channel.ID, kwBookPageTTL, func(ctx context.Context) ([]BookSection, error) {
 				return k.bookChannelSections(ctx, channel.ID)
 			})
 			channelErrors[i] = err
@@ -209,7 +211,7 @@ func kwBookCover(row kwObject, keys ...string) string {
 
 // BookRanks 读取听书排行榜分类与子榜；只保留固定白名单，顺序稳定。
 func (k *KW) BookRanks(ctx context.Context) ([]BookRankTab, error) {
-	return cachedBookPage(ctx, &k.bookPages, "tabs", 24*time.Hour, k.readBookRanks)
+	return cachedBookPage(ctx, k.bookPages, "tabs", kwBookOptionsTTL, k.readBookRanks)
 }
 
 func (k *KW) readBookRanks(ctx context.Context) ([]BookRankTab, error) {
@@ -341,7 +343,7 @@ func (k *KW) BookRank(ctx context.Context, tabID, tagID string, page int) (BookR
 			return out, ErrNotFound
 		}
 	}
-	return cachedBookPage(ctx, &k.bookPages, "rank/"+tab+"/"+tag+"/"+strconv.Itoa(page), 15*time.Minute, func(ctx context.Context) (BookRankResult, error) {
+	return cachedBookPage(ctx, k.bookPages, "rank/"+tab+"/"+tag+"/"+strconv.Itoa(page), kwBookPageTTL, func(ctx context.Context) (BookRankResult, error) {
 		return k.readBookRank(ctx, *meta, tag, page)
 	})
 }
@@ -437,7 +439,7 @@ func (k *KW) BookAlbum(ctx context.Context, raw string, page int) (BookAlbum, er
 	if page < 1 || page > kwMaxPage {
 		return out, ErrInput
 	}
-	return cachedBookPage(ctx, &k.bookPages, "album/"+rid+"/"+strconv.Itoa(page), 15*time.Minute, func(ctx context.Context) (BookAlbum, error) {
+	return cachedBookPage(ctx, k.bookPages, "album/"+rid+"/"+strconv.Itoa(page), kwBookPageTTL, func(ctx context.Context) (BookAlbum, error) {
 		return k.readBookAlbum(ctx, raw, rid, page)
 	})
 }
@@ -562,38 +564,31 @@ type kwBookSnapshot struct {
 	freshUntil time.Time
 	data       []byte
 }
-type kwBookPages struct {
-	mu      sync.Mutex
-	entries *boundedLRU[string, kwBookSnapshot]
+type kwBookPages = sharedCache[string, kwBookSnapshot]
+
+func newKWBookPages(now func() time.Time) *kwBookPages {
+	return newSharedCache[string](now, 48*time.Hour, 128, 8<<20, func(v kwBookSnapshot) int { return len(v.data) })
 }
 
-func newKWBookPages(now func() time.Time) kwBookPages {
-	return kwBookPages{entries: newBoundedLRU[string, kwBookSnapshot](now, 48*time.Hour, 128, 8<<20)}
-}
 func cachedBookPage[T any](ctx context.Context, c *kwBookPages, key string, ttl time.Duration, fetch func(context.Context) (T, error)) (T, error) {
-	var result T
-	if err := ctx.Err(); err != nil {
-		return result, err
-	}
-	c.mu.Lock()
-	saved, ok := c.entries.get(key)
-	c.mu.Unlock()
-	if ok && c.entries.now().Before(saved.freshUntil) {
-		err := json.Unmarshal(saved.data, &result)
-		return result, err
-	}
-	value, err := fetch(ctx)
-	if err != nil {
-		if _, limited := CatalogRateLimit(err); limited && ok && ctx.Err() == nil && c.entries.now().Before(saved.freshUntil.Add(24*time.Hour)) {
-			err = json.Unmarshal(saved.data, &result)
-			return result, err
+	now := c.values.now
+	snapshot, err := c.loadIfFresh(ctx, key, func(v kwBookSnapshot) bool {
+		return now().Before(v.freshUntil)
+	}, func(ctx context.Context, saved kwBookSnapshot) (kwBookSnapshot, error) {
+		value, err := fetch(ctx)
+		if err != nil {
+			if _, limited := CatalogRateLimit(err); limited && now().Before(saved.freshUntil.Add(kwBookOptionsTTL)) {
+				// 返回旧值且保留错误，让缓存知道这次读取没有续期。
+				return saved, err
+			}
+			return kwBookSnapshot{}, err
 		}
-		return value, err
+		data, err := json.Marshal(value)
+		return kwBookSnapshot{freshUntil: now().Add(ttl), data: data}, err
+	})
+	var result T
+	if len(snapshot.data) == 0 {
+		return result, err
 	}
-	if data, e := json.Marshal(value); e == nil && ctx.Err() == nil {
-		c.mu.Lock()
-		c.entries.put(key, kwBookSnapshot{c.entries.now().Add(ttl), data}, len(data))
-		c.mu.Unlock()
-	}
-	return value, nil
+	return result, json.Unmarshal(snapshot.data, &result)
 }

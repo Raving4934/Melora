@@ -265,12 +265,12 @@ func TestRegistryPlaylistUsesRetainedQQPageAndCursorWhenRefreshFails(t *testing.
 		return txTestResponse(map[string]any{"code": 0, "req": map[string]any{"code": 2001}}), nil
 	}))
 	r := NewRegistry(map[string]Adapter{"tx": q})
-	first, more, err := r.PlaylistsFor(t.Context(), "tx", "all", 1)
+	first, more, err := r.PlaylistsFor(t.Context(), "tx", "all", 1, "")
 	if err != nil || len(first) != 1 || !more {
 		t.Fatalf("first page lost raw cursor: %v more=%v err=%v", first, more, err)
 	}
 	expireTXFresh(q)
-	again, more, err := r.PlaylistsFor(t.Context(), "tx", "all", 1)
+	again, more, err := r.PlaylistsFor(t.Context(), "tx", "all", 1, "")
 	failed, partial := IsPartial(err)
 	if len(again) != 1 || again[0].ID != first[0].ID || !more || !partial || len(failed) != 1 || failed[0] != "tx" {
 		t.Fatalf("retained page or failure detail lost: %v more=%v err=%v", again, more, err)

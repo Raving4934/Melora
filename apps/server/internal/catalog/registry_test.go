@@ -136,7 +136,7 @@ func TestRegistrySourceAndIdentityBoundaries(t *testing.T) {
 	if err != nil || categories[0].ID != "tx-tag" {
 		t.Fatal(categories, err)
 	}
-	if _, _, err = r.PlaylistsFor(t.Context(), "all", "WY分类", 1); !errors.Is(err, ErrInput) {
+	if _, _, err = r.PlaylistsFor(t.Context(), "all", "WY分类", 1, ""); !errors.Is(err, ErrInput) {
 		t.Fatal("foreign category forwarded", err)
 	}
 	if _, err = r.SearchFor(t.Context(), "all", "query", "invalid", 1); !errors.Is(err, ErrInput) {

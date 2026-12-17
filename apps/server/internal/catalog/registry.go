@@ -148,8 +148,19 @@ func (r *Registry) ChartsFor(ctx context.Context, source string) ([]model.Collec
 	parts, err := fanout(ctx, r, source, func(ctx context.Context, a Adapter) ([]model.Collection, error) { return a.Charts(ctx) }, nil)
 	return combine(parts), err
 }
-func (r *Registry) PlaylistsFor(ctx context.Context, source, category string, page int) ([]model.Collection, bool, error) {
+func (r *Registry) PlaylistsFor(ctx context.Context, source, category string, page int, order string) ([]model.Collection, bool, error) {
 	if page < 1 || page > 50 || len(category) > 256 || !utf8.ValidString(category) {
+		return nil, false, ErrInput
+	}
+	switch order {
+	case "":
+	case "hot", "new":
+		kw, ok := r.adapters[source].(*KW)
+		if !ok {
+			return nil, false, ErrUnsupported
+		}
+		return kw.playlists(ctx, category, page, order)
+	default:
 		return nil, false, ErrInput
 	}
 	// 分类 ID 属于具体平台。全部平台仅聚合全部歌单，并统一该分类的名字。
@@ -319,6 +330,27 @@ func (r *Registry) BookRank(ctx context.Context, tabID, tagID string, page int) 
 	}
 	return books.BookRank(ctx, tabID, tagID, page)
 }
+
+func (r *Registry) BookLibraryCategories(ctx context.Context) ([]BookRankTag, error) {
+	if books, ok := r.adapters["kw"].(bookLibraryAdapter); ok {
+		return books.BookLibraryCategories(ctx)
+	}
+	return nil, ErrUnsupported
+}
+
+func (r *Registry) BookLibrarySorts(ctx context.Context, category string) ([]BookRankTag, error) {
+	if books, ok := r.adapters["kw"].(bookLibraryAdapter); ok {
+		return books.BookLibrarySorts(ctx, category)
+	}
+	return nil, ErrUnsupported
+}
+
+func (r *Registry) BookLibraryAlbums(ctx context.Context, category, order string, page int) (BookLibraryPage, error) {
+	if books, ok := r.adapters["kw"].(bookLibraryAdapter); ok {
+		return books.BookLibraryAlbums(ctx, category, order, page)
+	}
+	return BookLibraryPage{}, ErrUnsupported
+}
 func (r *Registry) Track(ctx context.Context, id string) (model.Track, error) {
 	a, e := r.byID(id)
 	if e != nil {
@@ -393,7 +425,7 @@ func (r *Registry) Charts(ctx context.Context) ([]model.Collection, error) {
 	return r.ChartsFor(ctx, "wy")
 }
 func (r *Registry) Playlists(ctx context.Context, category string, page int) ([]model.Collection, bool, error) {
-	return r.PlaylistsFor(ctx, "wy", category, page)
+	return r.PlaylistsFor(ctx, "wy", category, page, "")
 }
 func (r *Registry) Search(ctx context.Context, query, kind string, page int) (SearchResult, error) {
 	return r.SearchFor(ctx, "wy", query, kind, page)

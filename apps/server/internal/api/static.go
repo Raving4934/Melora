@@ -13,7 +13,7 @@ import (
 
 func spaRoute(p string) bool {
 	switch p {
-	case "/", "/audiobooks", "/discover", "/charts", "/playlists", "/local-music", "/library", "/search", "/downloads", "/settings", "/player", "/now-playing":
+	case "/", "/audiobooks", "/audiobooks/library", "/discover", "/charts", "/playlists", "/local-music", "/library", "/search", "/downloads", "/settings", "/player", "/now-playing":
 		return true
 	}
 	parts := strings.Split(strings.Trim(p, "/"), "/")
