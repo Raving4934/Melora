@@ -46,7 +46,8 @@ func validPreferences(prefs map[string]any) bool {
 			options = []string{"/", "/search", "/discover", "/playlists", "/audiobooks", "/local-music", "/library"}
 		case "lyricFont":
 			options = []string{"small", "standard", "large", "extra-large"}
-		case "lyricsCentered", "lyricsBold", "lyricsBlur", "lyricsLift", "wordLyrics", "preferMaster", "sourceAliases", "showCovers", "autoPlay", "rememberProgress", "clearPlayed":
+		case "lyricsCentered", "lyricsBold", "lyricsBlur", "lyricsLift", "wordLyrics", "simulateWordLyrics",
+			"preferMaster", "sourceAliases", "showCovers", "autoPlay", "rememberProgress", "clearPlayed":
 			if _, ok := raw.(bool); !ok {
 				return false
 			}

@@ -57,6 +57,15 @@ it('本地歌曲可设为首页并从持久化偏好恢复', () => {
   window.dispatchEvent(new StorageEvent('storage'))
   expect(startupURL(new URL('http://localhost/'))).toBe('/local-music')
 })
+it('模拟逐字歌词旧配置默认关闭，保存为布尔值后可恢复', () => {
+  expect(getPreferences().simulateWordLyrics).toBe(false)
+  setPreference('simulateWordLyrics', true)
+  window.dispatchEvent(new StorageEvent('storage'))
+  expect(getPreferences().simulateWordLyrics).toBe(true)
+  localStorage.setItem('melora:preferences:v1', JSON.stringify({ simulateWordLyrics: 'true' }))
+  window.dispatchEvent(new StorageEvent('storage'))
+  expect(getPreferences().simulateWordLyrics).toBe(false)
+})
 it('持久化不可用时仅在内存生效，并报告保存失败', () => {
   vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
     throw new Error('storage unavailable')

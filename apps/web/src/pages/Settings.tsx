@@ -334,7 +334,7 @@ export function SettingsPage({ canLogout = false }: { canLogout?: boolean } = {}
                   ? downloadMode === 'server'
                     ? ['select', 'directory', 'select', 'select', 'switch']
                     : ['select', 'select']
-                  : ['select', 'switch', 'switch', 'switch']
+                  : ['select', 'switch', 'switch', 'switch', 'switch']
               }
             />
           </SettingsCard>
@@ -553,6 +553,11 @@ function SettingsEditor({ initial, group }: { initial: Settings; group: Settings
           field="clearPlayed"
           title="自动清空已播放列表"
           detail="自动切到下一首时，从待播队列移除已播歌曲"
+        />
+        <PreferenceSwitch
+          field="simulateWordLyrics"
+          title="模拟逐字歌词"
+          detail="开启逐字歌词后，估算普通歌词的高亮进度，优先使用真实逐字时间"
         />
       </SettingsCard>
     )

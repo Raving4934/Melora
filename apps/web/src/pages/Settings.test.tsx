@@ -196,7 +196,7 @@ describe('v5 Settings 字段自动保存界面', () => {
     const target = document.getElementById('playback-settings')
     expect(playback).toHaveAttribute('href', '/settings#playback-settings')
     expect(target?.closest('.query-skeleton')).toHaveAttribute('aria-hidden', 'true')
-    expect(target?.querySelectorAll('.settings-item')).toHaveLength(4)
+    expect(target?.querySelectorAll('.settings-item')).toHaveLength(5)
     await act(async () => initialRead.resolve(json(settings)))
     const quality = await screen.findByLabelText('在线播放音质')
     expect(screen.getByRole('link', { name: '播放设置' })).toBe(playback)
@@ -935,7 +935,8 @@ it('基本设置和播放偏好即时生效，切换不写入服务端配置', a
     fireEvent.click(screen.getByRole('switch', { name: '显示单曲封面' }))
     fireEvent.click(screen.getByRole('link', { name: '播放设置' }))
     await screen.findByLabelText('在线播放音质')
-    for (const name of ['启动后自动播放', '记住播放进度', '自动清空已播放列表'])
+    expect(screen.getByRole('switch', { name: '模拟逐字歌词' })).not.toBeChecked()
+    for (const name of ['启动后自动播放', '记住播放进度', '自动清空已播放列表', '模拟逐字歌词'])
       fireEvent.click(screen.getByRole('switch', { name }))
     expect(getPreferences()).toMatchObject({
       theme: 'dark',
@@ -947,6 +948,7 @@ it('基本设置和播放偏好即时生效，切换不写入服务端配置', a
       autoPlay: true,
       rememberProgress: false,
       clearPlayed: true,
+      simulateWordLyrics: true,
     })
     expect(patches()).toHaveLength(0)
     view.unmount()

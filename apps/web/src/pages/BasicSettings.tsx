@@ -14,7 +14,7 @@ export function PreferenceSwitch({
   title,
   detail,
 }: {
-  field: 'showCovers' | 'autoPlay' | 'rememberProgress' | 'clearPlayed'
+  field: 'showCovers' | 'autoPlay' | 'rememberProgress' | 'clearPlayed' | 'simulateWordLyrics'
   title: string
   detail?: string
 }) {

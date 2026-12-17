@@ -20,10 +20,11 @@ func TestClientStatePersistAndMerge(t *testing.T) {
 		assertStatus(t, request(s, "PATCH", path, input, nil), status)
 	}
 	patch(map[string]any{"preferences": map[string]any{"theme": "dark", "lyricsBold": true}}, 204)
+	patch(map[string]any{"preferences": map[string]any{"simulateWordLyrics": true}}, 204)
 	patch(map[string]any{"preferences": map[string]any{"lyricFont": "large", "theme": "light"}, "seed": true}, 204)
 	patch(map[string]any{"preferences": map[string]any{"coverStyle": "vinyl", "sourceAliases": true, "preferMaster": true}}, 204)
 	patch(map[string]any{"generation": "invalid", "preferences": map[string]any{"theme": "light"}}, 409)
-	for _, prefs := range []map[string]any{{"autoPlay": "true"}, {"startup": "https://invalid"}, {"secret": "no"}, {"lyricFont": "12"}} {
+	for _, prefs := range []map[string]any{{"autoPlay": "true"}, {"startup": "https://invalid"}, {"secret": "no"}, {"lyricFont": "12"}, {"simulateWordLyrics": "true"}} {
 		patch(map[string]any{"preferences": prefs}, 400)
 	}
 	track := s.demo.Tracks()[0]
@@ -51,6 +52,9 @@ func TestClientStatePersistAndMerge(t *testing.T) {
 	}
 	if result.Preferences["theme"] != "dark" || result.Preferences["lyricFont"] != "large" || result.Preferences["coverStyle"] != "vinyl" || result.Preferences["lyricsBold"] != true || result.Preferences["preferMaster"] != true || result.Preferences["sourceAliases"] != true || result.QueueKey != key || result.Playback.Position != 37 || len(result.Queue.Queue) != 2 {
 		t.Fatal(w.Body.String())
+	}
+	if result.Preferences["simulateWordLyrics"] != true {
+		t.Fatal("missing simulated word lyrics preference")
 	}
 	reopened, err := store.Open(filepath.Join(s.cfg.DataDir, "melora.db"))
 	if err != nil {

@@ -26,6 +26,7 @@ type SwitchKey =
   | 'lyricsBlur'
   | 'lyricsLift'
   | 'wordLyrics'
+  | 'simulateWordLyrics'
   | 'preferMaster'
   | 'sourceAliases'
   | 'showCovers'
@@ -47,6 +48,7 @@ const defaults: Preferences = {
   lyricsBlur: false,
   lyricsLift: true,
   wordLyrics: true,
+  simulateWordLyrics: false,
   preferMaster: false,
   sourceAliases: false,
   showCovers: true,

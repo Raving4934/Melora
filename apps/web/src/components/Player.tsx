@@ -49,7 +49,8 @@ import { useMiniTrackGesture } from './useMiniTrackGesture'
 import { MiniLyric } from './MiniLyric'
 import { PlayerInfo } from './PlayerInfo'
 import { usePlayerPages } from './usePlayerPages'
-import { TimedLyricText } from './TimedLyricText'
+import { alignedWords, TimedLyricText } from './TimedLyricText'
+import { simulateWordTimings } from '../lib/simulated-lyrics'
 import './Player.css'
 
 const TimeReadout = memo(function TimeReadout() {
@@ -345,7 +346,8 @@ function PlayerDialog({
         ) : (
           <>
             <p className="player-lyric-origin">
-              {lyric.source || '暂无歌词来源'} · {lyric.hasWords ? '逐字歌词' : '逐行歌词'}
+              {lyric.source || '暂无歌词来源'} ·{' '}
+              {lyric.hasWords ? '逐字歌词' : lyric.simulated ? '模拟逐字' : '逐行歌词'}
             </p>
             <div className="player-setting-row">
               <strong>歌词显示</strong>
@@ -437,6 +439,8 @@ function useTrackLyrics(dialogId = '') {
   const local = track?.providerId === 'local'
   const lyricId = usePlayer((state) => (state.track ? state.resolvedTrack?.id || state.track.id : ''))
   const wordLyrics = usePreference('wordLyrics')
+  const simulate = usePreference('simulateWordLyrics') && wordLyrics && !bookId
+  const duration = usePlayer((s) => (simulate ? s.duration || s.track?.duration || 0 : 0))
   const localSong = useLocalSong(track, wordLyrics, dialogId)
   const path = `/tracks/${idPath(lyricId || '_')}/lyrics`
   const matchPath = path + '?match=words'
@@ -448,7 +452,9 @@ function useTrackLyrics(dialogId = '') {
     wordLyrics &&
     !match.isPlaceholderData &&
     Array.isArray(match.data?.lines) &&
-    match.data.lines.some((line) => line?.words?.length)
+    match.data.lines.some(
+      (line) => line?.words?.length && typeof line.text === 'string' && alignedWords(line),
+    )
   // 听书切集不自动查歌词，只有主动查看字幕时读取本集的同步文本。
   const original = useAPI<Lyrics>(path, !!lyricId && !matched && !bookId && !local)
   const lyrics = local ? localSong.lyrics : matched ? match : original
@@ -456,11 +462,13 @@ function useTrackLyrics(dialogId = '') {
     if (matched) queryClient.setQueryData([matchPath], null)
     else void match.refetch()
   }
-  const lines = useMemo(() => {
+  const title = localSong.track?.title ?? ''
+  const artist = localSong.track?.artist ?? ''
+  const lines = useMemo<LyricLine[]>(() => {
     const received = lyrics.data?.lines
     // TypeScript不校验响应的运行时结构；坏歌词只能影响歌词区，不能卸载整个播放器。
     if (lyrics.isPlaceholderData || !Array.isArray(received)) return []
-    return received
+    const original = received
       .filter(
         (line) =>
           line !== null &&
@@ -472,8 +480,13 @@ function useTrackLyrics(dialogId = '') {
       )
       .slice(0, 3000)
       .sort((a, b) => a.time - b.time)
-      .map((line) => (wordLyrics ? line : { time: line.time, text: line.text }))
-  }, [lyrics.data, lyrics.isPlaceholderData, wordLyrics])
+      .map((line) => ({
+        time: line.time,
+        text: line.text,
+        words: wordLyrics && line.words?.length ? alignedWords(line) : undefined,
+      }))
+    return simulate ? simulateWordTimings(original, duration, title, artist) : original
+  }, [lyrics.data, lyrics.isPlaceholderData, wordLyrics, simulate, duration, title, artist])
   const source = useLyricSourceName(lyrics.isPlaceholderData ? undefined : lyrics.data?.source)
   return {
     track: localSong.track,
@@ -487,7 +500,8 @@ function useTrackLyrics(dialogId = '') {
     matched,
     changeMatch,
     source: localSong.source || source,
-    hasWords: lines.some((line) => 'words' in line && !!line.words?.length),
+    hasWords: lines.some((line) => !!line.words?.length),
+    simulated: lines.some((line) => !!line.simulatedWords?.length),
   }
 }
 
@@ -634,7 +648,10 @@ function CoverProgress({ round }: { round: boolean }) {
 const arc = Array.from({ length: 15 }, (_, i) => (i + 0.5) / 15)
 function StageProgress({ line, next }: { line: LyricLine; next?: LyricLine }) {
   const progress = usePlayer(({ position, duration }) => {
-    const end = line.words?.at?.(-1)?.end ?? next?.time ?? (duration > line.time ? duration : line.time + 4)
+    const end =
+      (line.words ?? line.simulatedWords)?.at(-1)?.end ??
+      next?.time ??
+      (duration > line.time ? duration : line.time + 4)
     return Math.min(1, Math.max(0, (position - line.time) / Math.max(0.001, end - line.time)))
   })
   return (
@@ -1001,7 +1018,7 @@ export function NowPlaying() {
       data-centered={centered}
       data-bold={bold}
       data-blur={blur}
-      data-lift={lift}
+      data-lift={lift && lyric.hasWords}
       data-wide={wide}
       data-title={track?.title}
       data-queue={queue}
@@ -1152,7 +1169,10 @@ export function NowPlaying() {
               )}
               {immersive && page === 'lyrics' && <ImmersiveControls onExit={toggleImmersive} wake={wake} />}
               {!bookId && !immersive && readingLyrics && (
-                <LyricTools onSource={() => (local ? setLocalSourceId(track.id) : setOptions('source'))} />
+                <LyricTools
+                  canLift={lyric.hasWords}
+                  onSource={() => (local ? setLocalSourceId(track.id) : setOptions('source'))}
+                />
               )}
             </div>
           </>

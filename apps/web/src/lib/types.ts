@@ -176,6 +176,8 @@ export interface LyricLine {
   time: number
   text: string
   words?: LyricWord[]
+  /** 仅在播放时派生，不写回原歌词，也不参与逐字匹配。 */
+  simulatedWords?: LyricWord[]
 }
 export interface Lyrics {
   plain?: string

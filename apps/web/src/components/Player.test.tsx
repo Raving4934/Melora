@@ -81,6 +81,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  setPreference('simulateWordLyrics', false)
   queryClient.clear()
   vi.useRealTimers()
   vi.restoreAllMocks()
@@ -1002,6 +1003,38 @@ it.each([
   }
 })
 
+it.each(['/', '/now-playing?view=lyrics'])('模拟逐字只更新当前行显示，不重新请求或改写原文 %s', (path) => {
+  const key = ['/tracks/fixture%3Aplayer/lyrics']
+  const original = {
+    source: '本地测试',
+    lines: [
+      { time: 10, text: '月光落下' },
+      { time: 14, text: '下一行' },
+    ],
+  }
+  queryClient.setQueryData(key, original)
+  usePlayer.setState({ position: 10.2, playbackRate: 1.5 })
+  const { container } = mount(path)
+  const parts = () => container.querySelectorAll<HTMLElement>('.timed-lyric-word')
+  expect(parts()).toHaveLength(0)
+  act(() => setPreference('simulateWordLyrics', true))
+  expect(parts()).toHaveLength(4)
+  const first = parts()[0]
+  expect(parseFloat(first.style.getPropertyValue('--timed-lyric-fill'))).toBeGreaterThan(0)
+  expect(first).not.toHaveAttribute('data-singing')
+  act(() => usePlayer.setState({ position: 13.9 }))
+  expect(parts()[0]).toBe(first)
+  expect(first.style.getPropertyValue('--timed-lyric-fill')).toBe('100%')
+  act(() => usePlayer.setState({ position: 10 }))
+  expect(first.style.getPropertyValue('--timed-lyric-fill')).toBe('0%')
+  act(() => setPreference('simulateWordLyrics', false))
+  expect(parts()).toHaveLength(0)
+  expect(queryClient.getQueryData(key)).toBe(original)
+  expect(original.lines[0]).toEqual({ time: 10, text: '月光落下' })
+  expect(lyricRequests()).toHaveLength(0)
+  expect(usePlayer.getState()).toMatchObject({ position: 10, playbackRate: 1.5, playing: false })
+})
+
 it('逐字匹配由用户发起，可切逐行或恢复原文，不改变媒体位置', async () => {
   const actual = { ...track, id: 'tx:1', providerId: 'tx' }
   usePlayer.setState({ track: actual, position: 10 })
@@ -1037,19 +1070,31 @@ it('逐字匹配由用户发起，可切逐行或恢复原文，不改变媒体�
   const current = () => view.container.querySelector('.player-lyric-line.current')
   expect(current()).toHaveTextContent('原文')
   clickButton('展开歌词设置')
+  act(() => setPreference('simulateWordLyrics', true))
+  const lift = screen.getByRole('button', { name: '逐字微浮起' })
+  expect(lift).toBeDisabled()
+  expect(lift).toHaveAttribute('aria-pressed', 'false')
+  expect(lift).toHaveAccessibleDescription('需要原始逐字时间')
   clickButton('歌词来源')
+  expect(screen.getByText(/模拟逐字/)).toBeInTheDocument()
   expect(mock.mock.calls.filter(([url]) => String(url).includes('match=words'))).toHaveLength(0)
   fireEvent.click(screen.getByRole('button', { name: '匹配逐字' }))
-  await waitFor(() => expect(current()?.querySelectorAll('.timed-lyric-word')).toHaveLength(2))
+  await waitFor(() => expect(current()).toHaveTextContent('同步'))
+  expect(current()?.querySelectorAll('.timed-lyric-word')).toHaveLength(2)
+  expect(lift).toBeEnabled()
+  expect(lift).toHaveAttribute('aria-pressed', 'true')
   expect(mock.mock.calls.filter(([url]) => String(url).includes('match=words'))).toHaveLength(1)
   const mode = screen.getByLabelText('歌词显示')
   fireEvent.click(mode)
   fireEvent.click(screen.getByRole('option', { name: '逐行' }))
   expect(current()).toHaveTextContent('原文')
+  expect(current()?.querySelector('.timed-lyric-word')).toBeNull()
   fireEvent.click(mode)
   fireEvent.click(screen.getByRole('option', { name: '逐字优先' }))
   fireEvent.click(screen.getByRole('button', { name: '恢复原歌词' }))
   await waitFor(() => expect(current()).toHaveTextContent('原文'))
+  expect(lift).toBeDisabled()
+  expect(current()?.querySelectorAll('.timed-lyric-word')).toHaveLength(2)
   expect(usePlayer.getState().position).toBe(10)
 })
 
@@ -1088,6 +1133,7 @@ it('听书底栏显示专辑，切换歌曲后再恢复歌词请求', async () =
 })
 
 it('大屏听书不展示章节列表，仅手动读取本集字幕，切集不沿用上一集内容', async () => {
+  setPreference('simulateWordLyrics', true)
   vi.stubGlobal(
     'matchMedia',
     vi.fn(() => ({ matches: true })),
@@ -1100,6 +1146,7 @@ it('大屏听书不展示章节列表，仅手动读取本集字幕，切集不�
   expect(lyricRequests()).toHaveLength(0)
   fireEvent.click(screen.getByRole('button', { name: '查看字幕' }))
   expect(await screen.findByText('第二行测试歌词')).toBeInTheDocument()
+  expect(document.querySelector('.timed-lyric-word')).toBeNull()
   act(() => usePlayer.setState({ track: chapterNext }))
   expect(screen.queryByText('第二行测试歌词')).toBeNull()
   expect(screen.getByRole('button', { name: '查看字幕' })).toBeInTheDocument()
@@ -1146,6 +1193,20 @@ const onlineMatch = {
   year: 2024,
 }
 const localPath = '/local-music/' + encodeURIComponent(localFile.id)
+it('本地普通歌词可以模拟，纯文本保持原样', async () => {
+  setPreference('simulateWordLyrics', true)
+  usePlayer.setState({ track: localFile, queue: [localFile] })
+  queryClient.setQueryData(['/local-music/settings'], { enabled: false })
+  const key = [localPath + '/lyrics']
+  queryClient.setQueryData(key, { source: '内嵌歌词', lines: [{ time: 18, text: '山风' }] })
+  const { container } = mount('/now-playing?view=lyrics')
+  expect(container.querySelectorAll('.timed-lyric-word')).toHaveLength(2)
+  queryClient.setQueryData(key, { source: '内嵌歌词', lines: [], plain: '无时间轴的歌词' })
+  expect(await screen.findByText('无时间轴的歌词')).toBeInTheDocument()
+  expect(container.querySelector('.timed-lyric-word')).toBeNull()
+  expect(lyricRequests()).toHaveLength(0)
+})
+
 it('本地文件无歌词可搜索选用某一版本，不切换音频或改写队列', async () => {
   usePlayer.setState({ track: localFile, queue: [localFile], playing: true })
   queryClient.setQueryData(['/local-music/settings'], { enabled: true, autoComplete: false })

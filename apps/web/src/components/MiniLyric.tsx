@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from 'react'
 import type { LyricLine, LyricWord } from '../lib/types'
 import { player, usePlayer } from '../stores/player'
-import { TimedLyricText } from './TimedLyricText'
+import { alignedWords, TimedLyricText } from './TimedLyricText'
 import './MiniLyric.css'
 
 function smoothTravel(time: number, span: number, radius: number) {
@@ -119,9 +119,10 @@ export function MiniLyric({
       rtl = window.getComputedStyle(text.querySelector('[dir="auto"]') || text).direction === 'rtl'
       // 幅度只取逐字渲染器已确认的文本，并在字体或容器尺寸变化时更新。
       const parts = text.querySelectorAll('.timed-lyric-word')
+      const timed = alignedWords(line)
       words =
-        Array.isArray(line.words) && parts.length === line.words.length
-          ? line.words.map((word, index) => ({
+        timed && parts.length === timed.length
+          ? timed.map((word, index) => ({
               time: word.time,
               end: word.end,
               width: parts[index].getBoundingClientRect().width,

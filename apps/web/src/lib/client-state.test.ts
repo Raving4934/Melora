@@ -34,7 +34,13 @@ const patches = () =>
 afterEach(() => {
   stop?.()
   localStorage.clear()
-  applyPreferences({ theme: 'auto', preferMaster: false, coverStyle: 'default', sourceAliases: false })
+  applyPreferences({
+    theme: 'auto',
+    preferMaster: false,
+    coverStyle: 'default',
+    sourceAliases: false,
+    simulateWordLyrics: false,
+  })
   setLyricFont('standard')
   mock.mockReset()
 })
@@ -119,6 +125,19 @@ it('连续调整本机音量保留立即保存，进度只按原节奏同步', a
     storage.dispose()
     vi.useRealTimers()
   }
+})
+it('恢复已保存的模拟逐字歌词偏好，关闭时同步布尔值', async () => {
+  activateDataIdentity({ generation, resetLegacy: true })
+  mock.mockResolvedValueOnce({ preferences: { simulateWordLyrics: true } })
+  const ready = vi.fn()
+  stop = startClientState(generation, ready)
+  await vi.waitFor(() => expect(ready).toHaveBeenCalledWith(false))
+  expect(getPreferences().simulateWordLyrics).toBe(true)
+  expect(patches()).toHaveLength(0)
+  setPreference('simulateWordLyrics', false)
+  await vi.waitFor(() =>
+    expect(patches()).toEqual([{ generation, preferences: { simulateWordLyrics: false } }]),
+  )
 })
 it('已有本机队列只在空服务器首次合并，换歌后使用新版本号，不上传媒体地址', async () => {
   const original = readPlayerSession()

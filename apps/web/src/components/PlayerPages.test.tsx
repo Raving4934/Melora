@@ -114,6 +114,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  setPreference('simulateWordLyrics', false)
   usePlayer.setState(usePlayer.getInitialState())
   useUI.setState({ playlistTracks: null })
   setPreference('startup', originalHome)
@@ -347,6 +348,31 @@ it('宽屏默认歌词选中且封面保持原节点，封面入口进入舞台�
   expect(document.querySelector('.player-immersive')).toHaveAttribute('data-view', 'lyrics')
 })
 
+it('混合歌词仅在真实词段微浮起，进入舞台模式仍可模拟高亮', () => {
+  viewport(1024, 720)
+  setPreference('simulateWordLyrics', true)
+  queryClient.setQueryData([`/tracks/${idPath(track.id)}/lyrics`], {
+    ...lyrics,
+    lines: [{ time: 0, text: '真的', words: [{ time: 0, end: 3, text: '真的' }] }, ...lyrics.lines.slice(1)],
+  })
+  usePlayer.setState({ position: 1.5 })
+  const { container } = mount()
+  fireEvent.click(screen.getByRole('button', { name: '展开歌词设置' }))
+  const button = screen.getByRole('button', { name: '逐字微浮起' })
+  expect(button).toBeEnabled()
+  expect(container.querySelector('.timed-lyric-word')).toHaveAttribute('data-singing')
+  act(() => usePlayer.setState({ position: 12.1 }))
+  expect(button).toBeEnabled()
+  expect(container.querySelectorAll('.timed-lyric-word')).toHaveLength(5)
+  expect(container.querySelector('[data-singing]')).toBeNull()
+  fireEvent.click(coverImage())
+  fireEvent.click(screen.getByRole('button', { name: '进入沉浸模式' }))
+  fireEvent.keyDown(document, { key: 'ArrowRight' })
+  const stage = screen.getByRole('region', { name: '舞台歌词' })
+  expect(stage.querySelectorAll('.timed-lyric-word')).toHaveLength(5)
+  expect(stage.querySelector('[data-singing]')).toBeNull()
+})
+
 it('横屏双栏缩回单栏时恢复封面选中，播放进度和手势保持可用', () => {
   const media = viewport(640, 360)
   mount()
@@ -385,6 +411,10 @@ it('直接打开播放器没有页内返回记录时收起到配置首页', () =
 })
 
 it('歌词工具原位切换，不重挂歌词或更改播放进度', () => {
+  queryClient.setQueryData([`/tracks/${idPath(track.id)}/lyrics`], {
+    ...lyrics,
+    lines: [{ time: 12, text: '第二行歌词', words: [{ time: 12, end: 22, text: '第二行歌词' }] }],
+  })
   const view = mount('/now-playing?view=lyrics')
   const root = view.container.querySelector('.player-immersive')
   const line = screen.getByRole('button', { name: '第二行歌词' })

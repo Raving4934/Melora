@@ -3,8 +3,8 @@ import type { LyricLine, LyricWord } from '../lib/types'
 import { player, usePlayer } from '../stores/player'
 import './TimedLyricText.css'
 
-function alignedWords(line: LyricLine) {
-  const words = line.words
+export function alignedWords(line: LyricLine) {
+  const words = line.words?.length ? line.words : line.simulatedWords
   if (!Array.isArray(words) || !words.length || words.length > 512) return undefined
   let previousTime = 0
   let offset = 0
@@ -30,7 +30,7 @@ function lyricTrackId(state: ReturnType<typeof usePlayer.getState>) {
   return state.track && (state.resolvedTrack?.id || state.track.id)
 }
 
-function TimedWords({ text, words }: { text: string; words: LyricWord[] }) {
+function TimedWords({ text, words, simulated }: { text: string; words: LyricWord[]; simulated: boolean }) {
   const content = useRef<HTMLSpanElement>(null)
 
   useLayoutEffect(() => {
@@ -72,7 +72,7 @@ function TimedWords({ text, words }: { text: string; words: LyricWord[] }) {
         if (fills[i] !== fill) {
           fills[i] = fill
           pieces[i].style.setProperty('--timed-lyric-fill', `${fill / 10}%`)
-          pieces[i].toggleAttribute('data-singing', !reduced && progress > 0 && progress < 1)
+          pieces[i].toggleAttribute('data-singing', !simulated && !reduced && progress > 0 && progress < 1)
         }
       }
 
@@ -116,7 +116,7 @@ function TimedWords({ text, words }: { text: string; words: LyricWord[] }) {
       motion?.removeEventListener?.('change', update)
       document.removeEventListener('visibilitychange', update)
     }
-  }, [words])
+  }, [words, simulated])
 
   return (
     <span dir="auto">
@@ -140,5 +140,9 @@ export const TimedLyricText = memo(function TimedLyricText({
   active: boolean
 }) {
   const words = active ? alignedWords(line) : undefined
-  return words ? <TimedWords text={line.text} words={words} /> : line.text
+  return words ? (
+    <TimedWords text={line.text} words={words} simulated={words === line.simulatedWords} />
+  ) : (
+    line.text
+  )
 })

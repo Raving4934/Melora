@@ -4,7 +4,7 @@ import { lyricFontOptions, resetLyricFont, setLyricFont, useLyricFontPreference 
 import { usePreference, setPreference } from '../lib/preferences'
 import { IconButton } from './UI'
 
-export function LyricTools({ onSource }: { onSource: () => void }) {
+export function LyricTools({ onSource, canLift }: { onSource: () => void; canLift: boolean }) {
   const [open, setOpen] = useState(false)
   const centered = usePreference('lyricsCentered')
   const bold = usePreference('lyricsBold')
@@ -75,7 +75,10 @@ export function LyricTools({ onSource }: { onSource: () => void }) {
           </IconButton>
           <IconButton
             label="逐字微浮起"
-            aria-pressed={lift}
+            disabled={!canLift}
+            aria-pressed={canLift && lift}
+            aria-description={canLift ? undefined : '需要原始逐字时间'}
+            data-tooltip={canLift ? '逐字微浮起' : '需要原始逐字时间'}
             onClick={() => setPreference('lyricsLift', !lift)}
           >
             <Blend />
