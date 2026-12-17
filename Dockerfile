@@ -27,7 +27,7 @@ COPY --from=web /src/apps/web/dist /app/web
 RUN mkdir -p /data && chown -R melora:melora /app /data
 USER melora
 WORKDIR /app
-# 容器内是明文 HTTP，TLS 由外层反向代理终止；cloud 模式不提供任何下载能力。
+# 容器内是明文 HTTP，TLS 由外层反向代理终止。
 ENV MELORA_ADDR=0.0.0.0:3780 \
     WEB_DIR=/app/web \
     MELORA_DATA_DIR=/data \
