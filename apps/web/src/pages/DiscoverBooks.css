@@ -1,0 +1,171 @@
+.discover-books {
+  --discover-book-rows: 6;
+  --discover-book-row-size: 68px;
+  --discover-book-cover-size: 44px;
+  --discover-book-action-size: 44px;
+}
+
+.discover-books-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.discover-books .discover-books-refresh {
+  inline-size: var(--discover-book-action-size);
+  block-size: var(--discover-book-action-size);
+  border-radius: var(--radius-cover);
+}
+
+.discover-book-list,
+.discover-book-message {
+  min-block-size: calc(var(--discover-book-rows) * var(--discover-book-row-size));
+  margin: 0;
+  padding-inline: 12px;
+  border-radius: var(--tile, 18px);
+  background: var(--tablet-card, white);
+}
+
+.discover-book-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: var(--discover-book-row-size);
+  align-content: start;
+  list-style: none;
+}
+
+.discover-book-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--discover-book-action-size);
+  align-items: center;
+  gap: 4px;
+  border-block-start: 1px solid transparent;
+}
+
+.discover-book-row + .discover-book-row {
+  border-block-start-color: var(--line);
+}
+
+.discover-book-link {
+  display: flex;
+  align-items: center;
+  min-inline-size: 0;
+  min-block-size: var(--discover-book-action-size);
+  gap: 12px;
+  border-radius: var(--radius-cover);
+}
+
+.discover-book-link > .cover {
+  inline-size: var(--discover-book-cover-size);
+  block-size: var(--discover-book-cover-size);
+}
+
+.discover-book-copy {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 19px 16px;
+  align-items: center;
+  gap: 2px;
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.discover-book-copy > strong,
+.discover-book-copy > small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.discover-book-copy > strong {
+  font-size: var(--font-body);
+  line-height: 19px;
+  font-weight: 550;
+  color: var(--text-primary);
+}
+
+.discover-book-copy > small {
+  font-size: var(--font-meta);
+  line-height: 16px;
+  color: var(--text-secondary);
+}
+
+.discover-book-play {
+  display: grid;
+  place-items: center;
+  inline-size: var(--discover-book-action-size);
+  block-size: var(--discover-book-action-size);
+  padding: 0;
+  border-radius: 50%;
+  color: var(--blue);
+}
+
+.discover-book-link:focus-visible,
+.discover-book-play:focus-visible {
+  outline-offset: -2px;
+}
+
+.discover-book-link:hover,
+.discover-book-play:hover:not(:disabled),
+.discover-book-play.is-playing {
+  background: var(--blue-soft);
+}
+
+.discover-book-title-skeleton {
+  inline-size: min(65%, 210px);
+  block-size: 12px;
+}
+
+.discover-book-meta-skeleton {
+  inline-size: min(40%, 112px);
+  block-size: 9px;
+}
+
+.discover-book-play-skeleton {
+  inline-size: 16px;
+  block-size: 16px;
+  border-radius: 50%;
+}
+
+.discover-book-message {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--text-secondary);
+}
+
+.discover-book-message button {
+  min-block-size: var(--discover-book-action-size);
+  padding-inline: 14px;
+  border-radius: var(--radius-cover);
+  color: var(--blue);
+}
+
+.discover-book-message button:hover:not(:disabled) {
+  background: var(--blue-soft);
+}
+
+@container page (min-width: 680px) {
+  .discover-books {
+    --discover-book-rows: 3;
+  }
+
+  .discover-book-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 20px;
+  }
+
+  .discover-book-row:nth-child(2) {
+    border-block-start-color: transparent;
+  }
+}
+
+@media (forced-colors: active) {
+  .discover-book-list,
+  .discover-book-message {
+    outline: 1px solid CanvasText;
+  }
+}
