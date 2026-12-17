@@ -205,8 +205,12 @@ async function fixture(page: Page, { playable = true } = {}) {
         ),
       })
       return
-    } else if (path.startsWith('/playlists/'))
-      body = { ...collection(100, '打开的测试歌单'), tracks: [track(1234, '歌单歌曲')] }
+    } else if (path === '/playlists/kw:100')
+      body = {
+        ...collection(100, '打开的测试歌单', 'kw'),
+        trackCount: 1,
+        tracks: [track(1234, '歌单歌曲', 'kw')],
+      }
     else if (path === '/search') {
       state.searchRequests.push(url.search)
       const source = url.searchParams.get('source') || 'all'

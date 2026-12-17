@@ -58,6 +58,8 @@ test('五个平台筛选可见且查询/榜单详情按对应ID请求', async ({
     await expect(panel.getByRole('button', { name: `播放 ${name}榜单测试`, exact: true })).toBeEnabled()
     await panel.getByRole('link', { name: `打开榜单 ${name}榜单测试` }).click()
     await expect(page).toHaveURL((url) => decodeURIComponent(url.pathname) === `/charts/${source}:chart_1`)
+    await expect(page.getByRole('heading', { name: `${name}榜单测试`, exact: true })).toBeVisible()
+    await expect(page.locator('.track-row')).toHaveCount(1)
     await expect(page.locator('.track-row')).toContainText(`${source}测试歌曲`)
   }
   expect(read).toEqual(new Set(Object.keys(platforms)))
