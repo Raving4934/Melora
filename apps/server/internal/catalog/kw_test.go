@@ -318,9 +318,23 @@ func TestKWCrossResourceIDsRejectedBeforeNetwork(t *testing.T) {
 func TestKWChartsUseSourceIDNotTreeNodeID(t *testing.T) {
 	const total = 200
 	var pages []int
-	client := kwTestClient(t, func(r *http.Request) *http.Response {
-		if r.URL.Host == "wapi.kuwo.cn" && r.URL.Path == "/api/pc/bang/list" {
-			return kwTestResponse(map[string]any{"name": "排行榜", "child": []any{
+	respond := func(value any) netguard.Response {
+		body, err := json.Marshal(value)
+		if err != nil {
+			panic(err)
+		}
+		return netguard.Response{
+			StatusCode: 200, Headers: map[string]string{"Content-Type": "application/json"}, Body: body,
+		}
+	}
+	broker := &stubBroker{respond: func(request netguard.Request) netguard.Response {
+		u, err := url.Parse(request.URL)
+		if err != nil || u.Host != "wapi.kuwo.cn" {
+			t.Errorf("wrong chart host: %s", request.URL)
+			return netguard.Response{StatusCode: 400}
+		}
+		if u.Path == "/api/pc/bang/list" {
+			return respond(map[string]any{"name": "排行榜", "child": []any{
 				map[string]any{"name": "官方", "child": []any{
 					map[string]any{"id": "80358", "name": "真实飙升榜", "source": "2", "sourceid": "93", "info": "300", "intro": "真实榜单说明", "pic": "http://img3.kwcdn.kuwo.cn/star/upload/8/8/1543919795640_.png"},
 					map[string]any{"id": "80359", "name": "重复", "source": "2", "sourceid": "93"},
@@ -328,20 +342,29 @@ func TestKWChartsUseSourceIDNotTreeNodeID(t *testing.T) {
 				}},
 			}})
 		}
-		if r.URL.Host != "wapi.kuwo.cn" || r.URL.Path != "/api/www/bang/bang/musicList" || r.URL.Query().Get("bangId") != "93" || r.URL.Query().Get("rn") != "30" {
-			t.Fatal("wrong chart request")
+		if u.Path != "/api/www/bang/bang/musicList" || u.Query().Get("bangId") != "93" || u.Query().Get("rn") != "30" {
+			t.Errorf("wrong chart request: %s", u)
+			return netguard.Response{StatusCode: 400}
 		}
-		page, _ := strconv.Atoi(r.URL.Query().Get("pn"))
+		page, _ := strconv.Atoi(u.Query().Get("pn"))
 		pages = append(pages, page)
 		items := []any{}
 		for i := 0; i < min(30, total-(page-1)*30); i++ {
 			song := kwTestSong(strconv.Itoa(page*1000 + i))
 			song["duration"] = "5"
 			song["song_duration"] = "235"
+			if page == 1 && i == 0 {
+				song["online"] = 0
+			}
+			if page == 2 && i == 0 {
+				song["id"] = "1001"
+			}
 			items = append(items, song)
 		}
-		return kwTestResponse(map[string]any{"code": 200, "data": map[string]any{"img": "https://img1.kuwo.cn/star/upload/2/2/1543919658018_.png", "num": total, "pn": page, "rn": 30, "pub": "2026-09-11", "musicList": items}})
-	})
+		return respond(map[string]any{"code": 200, "data": map[string]any{"img": "https://img1.kuwo.cn/star/upload/2/2/1543919658018_.png", "num": total, "pn": page, "rn": 30, "pub": "2026-09-11", "musicList": items}})
+	}}
+	clock := newFakeClock()
+	client := NewKW(&guardedClient{broker: broker, limits: newHostLimiter(clock.now), cache: newResponseCache(clock.now)})
 	charts, err := client.Charts(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -349,11 +372,21 @@ func TestKWChartsUseSourceIDNotTreeNodeID(t *testing.T) {
 	if len(charts) != 1 || charts[0].ID != "kw:chart_93" || charts[0].Category != "官方" || charts[0].CoverURL != "https://img3.kuwo.cn/star/upload/8/8/1543919795640_.png" || charts[0].TrackCount != 300 {
 		t.Fatalf("wrong board IDs %+v", charts)
 	}
+	registry := NewRegistry(map[string]Adapter{"kw": client})
+	preview, err := registry.ChartPreview(t.Context(), charts[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preview.Title != "真实飙升榜" || len(preview.Tracks) != 29 || preview.TrackCount != total ||
+		preview.Tracks[0].ID != "kw:1001" || preview.NextOffset != 30 ||
+		!slices.Equal(pages, []int{1}) || broker.count() != 2 {
+		t.Fatalf("wrong preview size/count/pages: %d/%d, %v", len(preview.Tracks), preview.TrackCount, pages)
+	}
 	chart, err := client.Chart(t.Context(), charts[0].ID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if chart.Title != "真实飙升榜" || chart.TrackCount != total || len(chart.Tracks) != 120 ||
+	if chart.Title != "真实飙升榜" || chart.TrackCount != total || len(chart.Tracks) != 118 || chart.Tracks[0].ID != preview.Tracks[0].ID ||
 		chart.NextOffset != 120 || chart.Tracks[0].Duration != 235 || chart.Description != "真实榜单说明" {
 		t.Fatalf("wrong chart count/duration %+v", chart)
 	}
@@ -366,7 +399,8 @@ func TestKWChartsUseSourceIDNotTreeNodeID(t *testing.T) {
 		tail.Tracks[0].ID != "kw:5000" || tail.Tracks[len(tail.Tracks)-1].ID != "kw:7019" {
 		t.Fatalf("wrong final chart batch: track count=%d, total=%d, offset=%d, err=%v", len(tail.Tracks), tail.TrackCount, tail.NextOffset, err)
 	}
-	if !slices.Equal(pages, []int{1, 2, 3, 4, 5, 6, 7}) {
+	// 详情复用预览的上游首批，继续读取第二页至末页。
+	if !slices.Equal(pages, []int{1, 2, 3, 4, 5, 6, 7}) || broker.count() != 8 {
 		t.Fatalf("wrong upstream chart pages %v", pages)
 	}
 }

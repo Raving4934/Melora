@@ -326,10 +326,21 @@ for (const { source, total, offsets } of [
   test(`${names[source]}榜单从首页预览续读至第 ${total} 首，榜尾可筛选`, async ({ page }) => {
     await fixture(page)
     const board = catalog.find((item) => item.providerId === source)!
-    const reads: number[] = []
+    const reads: string[] = []
     await page.route(`**/api/v1/charts/${encodeURIComponent(board.id)}**`, async (route) => {
-      const offset = Number(new URL(route.request().url()).searchParams.get('offset'))
-      reads.push(offset)
+      const params = new URL(route.request().url()).searchParams
+      const offset = Number(params.get('offset'))
+      if (params.get('preview') === '1') {
+        reads.push('preview')
+        return route.fulfill({
+          json: {
+            ...board,
+            trackCount: total,
+            tracks: Array.from({ length: 5 }, (_, i) => track(i + 1, `排名第${i + 1}首`, source)),
+          },
+        })
+      }
+      reads.push(String(offset))
       const end = Math.min(total, offset + offsets[1])
       await route.fulfill({
         json: {
@@ -345,11 +356,11 @@ for (const { source, total, offsets } of [
     await page.goto('/?source=' + source)
     const preview = page.getByRole('article', { name: board.title, exact: true })
     await expect(preview.getByRole('button', { name: '播放 排名第1首', exact: true })).toBeVisible()
-    expect(reads).toEqual([0])
+    expect(reads).toEqual([source === 'kw' ? 'preview' : '0'])
     await preview.getByRole('link', { name: '打开榜单 ' + board.title, exact: true }).click()
     await expect(page.locator('.detail-hero')).toContainText(total + ' 首歌曲')
     await expect(page.locator('.track-row')).toHaveCount(total)
-    expect(reads).toEqual(offsets)
+    expect(reads).toEqual([...(source === 'kw' ? ['preview'] : []), ...offsets.map(String)])
     const last = `排名第${total}首`
     await page.getByRole('searchbox', { name: '筛选歌曲' }).fill(last)
     await expect(page.locator('.track-row')).toHaveCount(1)

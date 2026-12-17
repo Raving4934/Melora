@@ -72,9 +72,9 @@ function BoardTile({ board }: { board: Collection }) {
 }
 
 function FeaturedBoard({ board }: { board: Collection }) {
-  // 各主榜独立读取和重试，预览、播放及详情复用同一份曲目缓存。
   const path = '/charts/' + idPath(board.id)
-  const detail = useAPI<Collection>(path)
+  // 酷我首页只读取预览，进入详情或播放整榜时再按游标加载曲目。
+  const detail = useAPI<Collection>(board.providerId === 'kw' ? path + '?preview=1' : path)
   const songs = detail.data?.tracks?.slice(0, previewCount) || []
   const covers = [...new Set(songs.map((song) => song.coverUrl).filter(Boolean))]
   if (!covers.length && !detail.isPending && board.coverUrl) covers.push(board.coverUrl)
@@ -106,7 +106,9 @@ function FeaturedBoard({ board }: { board: Collection }) {
               榜单数据暂不可用，点击重试
             </button>
           ) : (
-            <span>榜单暂无歌曲</span>
+            <span>
+              {board.providerId === 'kw' && detail.data?.trackCount ? '暂无可预览歌曲' : '榜单暂无歌曲'}
+            </span>
           )}
         </QueryState>
       </div>

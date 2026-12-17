@@ -13,6 +13,7 @@ import (
 const (
 	chartShowcaseBatchSize = 4
 	chartShowcasePreview   = 3
+	chartDetailPreview     = 5
 )
 
 type chartShowcaseResponse struct {
@@ -107,7 +108,7 @@ func (s *Server) chartShowcase(w http.ResponseWriter, r *http.Request) {
 			var detail model.Collection
 			var detailErr error
 			if s.live != nil {
-				detail, detailErr = s.live.Catalog.Chart(r.Context(), visible[index].ID, 0)
+				detail, detailErr = s.live.Catalog.ChartPreview(r.Context(), visible[index].ID)
 			} else {
 				var exists bool
 				detail, exists = s.demo.Chart(visible[index].ID)
@@ -120,10 +121,7 @@ func (s *Server) chartShowcase(w http.ResponseWriter, r *http.Request) {
 				visible[index].Tracks = []model.Track{}
 				return
 			}
-			detail.NextOffset = 0 // 预览不携带被裁剪批次的游标。
-			if len(detail.Tracks) > chartShowcasePreview {
-				detail.Tracks = detail.Tracks[:chartShowcasePreview]
-			}
+			detail = limitChartPreview(detail, chartShowcasePreview)
 			if s.live != nil {
 				detail = s.live.EnrichCollection(detail)
 			}
@@ -146,6 +144,12 @@ func (s *Server) chartShowcase(w http.ResponseWriter, r *http.Request) {
 		Batches:        batches,
 	}
 	s.writeCatalog(w, response, err)
+}
+
+func limitChartPreview(detail model.Collection, count int) model.Collection {
+	detail.NextOffset = 0 // 预览不携带被裁剪批次的游标。
+	detail.Tracks = detail.Tracks[:min(len(detail.Tracks), count)]
+	return detail
 }
 
 // A private sentinel keeps best-effort demo failures out of the HTTP contract.

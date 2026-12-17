@@ -572,6 +572,10 @@ const (
 )
 
 func (k *KW) Chart(ctx context.Context, raw string, offset int) (model.Collection, error) {
+	return k.chart(ctx, raw, offset, kwChartBatchPages)
+}
+
+func (k *KW) chart(ctx context.Context, raw string, offset, pages int) (model.Collection, error) {
 	rid, err := kwParseID(raw, "chart_")
 	if err != nil {
 		return model.Collection{}, err
@@ -584,7 +588,7 @@ func (k *KW) Chart(ctx context.Context, raw string, offset int) (model.Collectio
 	seen := map[string]bool{}
 	cover := ""
 	total, next := 0, offset
-	for i := 0; i < kwChartBatchPages; i++ {
+	for i := 0; i < pages; i++ {
 		page := next/kwChartPageSize + 1
 		response, err := k.kwGet(ctx, "wapi.kuwo.cn", "/api/www/bang/bang/musicList", url.Values{"bangId": {rid}, "pn": {strconv.Itoa(page)}, "rn": {strconv.Itoa(kwChartPageSize)}, "httpsStatus": {"1"}})
 		if err != nil {

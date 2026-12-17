@@ -74,4 +74,15 @@ func TestCollectionPreviewsDoNotPersistPageOffsets(t *testing.T) {
 	if err := json.Unmarshal(preview.Body.Bytes(), &result); err != nil || len(result.Items) != 1 || result.Items[0].NextOffset != 0 || len(result.Items[0].Tracks) != 1 {
 		t.Fatalf("preview: %+v, %v", result, err)
 	}
+	const chart = "/api/v1/charts/kg:chart_1"
+	preview = request(s, http.MethodGet, chart+"?preview=1", nil, nil)
+	assertStatus(t, preview, http.StatusOK)
+	var single model.Collection
+	if err := json.Unmarshal(preview.Body.Bytes(), &single); err != nil || single.TrackCount != 300 || single.NextOffset != 0 ||
+		len(single.Tracks) != 1 || single.Tracks[0].ID != "kg:first" {
+		t.Fatalf("single preview: %+v, %v", single, err)
+	}
+	for _, query := range []string{"?preview=", "?preview=1&offset=100", "?preview=1&preview=1"} {
+		assertStatus(t, request(s, http.MethodGet, chart+query, nil, nil), http.StatusBadRequest)
+	}
 }

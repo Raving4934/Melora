@@ -82,8 +82,23 @@ func (s *Server) playlistCategories(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"categories": categories})
 }
 func (s *Server) chartDetail(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	preview := query.Has("preview")
+	if preview && (len(query["preview"]) != 1 || query.Get("preview") != "1" || query.Has("offset")) {
+		fail(w, http.StatusBadRequest, "invalid_chart_preview", "榜单预览参数无效")
+		return
+	}
 	if s.live != nil {
-		s.liveCollection(w, r, s.live.Catalog.Chart)
+		if !preview {
+			s.liveCollection(w, r, s.live.Catalog.Chart)
+			return
+		}
+		item, err := s.live.Catalog.ChartPreview(r.Context(), r.PathValue("id"))
+		if err != nil {
+			s.liveError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, s.live.EnrichCollection(limitChartPreview(item, chartDetailPreview)))
 		return
 	}
 	item, ok := s.demo.Chart(r.PathValue("id"))
@@ -93,6 +108,9 @@ func (s *Server) chartDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.activeProvider(w, r) {
 		return
+	}
+	if preview {
+		item = limitChartPreview(item, chartDetailPreview)
 	}
 	writeJSON(w, 200, item)
 }

@@ -400,6 +400,15 @@ func (r *Registry) Chart(ctx context.Context, id string, offset int) (model.Coll
 	return r.collection(ctx, id, offset, Adapter.Chart)
 }
 
+func (r *Registry) ChartPreview(ctx context.Context, id string) (model.Collection, error) {
+	return r.collection(ctx, id, 0, func(adapter Adapter, ctx context.Context, id string, offset int) (model.Collection, error) {
+		if kw, ok := adapter.(*KW); ok {
+			return kw.chart(ctx, id, offset, 1)
+		}
+		return adapter.Chart(ctx, id, offset)
+	})
+}
+
 func (r *Registry) collection(ctx context.Context, id string, offset int, read func(Adapter, context.Context, string, int) (model.Collection, error)) (model.Collection, error) {
 	a, err := r.byID(id)
 	if err != nil {
