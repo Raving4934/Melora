@@ -119,6 +119,9 @@ Self-hosted music streaming service & standalone Android local music player
    - x86-64 devices: `melora-0.1.4-linux-amd64.fpk`
    - ARM64 devices: `melora-0.1.4-linux-arm64.fpk`
 2. Open the fnOS desktop, go to **App Center** → **Manual Install**, and upload the `.fpk` file.
+3. Open **App Settings → Accessible Files** in fnOS and grant Melora access to a music folder. Read access supports browsing, playback, and downloading copies. Deleting songs from the NAS requires write access. Restart Melora from App Center if a newly authorized folder does not appear yet.
+4. In Melora, open **Settings → Local Music**, enable Local Music, and select an authorized folder. You can filter audio under 60 seconds or under 1 MiB independently. Turning Local Music off hides its sidebar entry and keeps the files. An existing folder selection carries over on upgrade if Melora still has access.
+5. For server downloads, grant Melora write access to a download folder in fnOS, then select it in Melora under **Settings → Downloads**.
 
 #### Option B: Docker Compose
 
@@ -137,6 +140,10 @@ docker compose up -d
 ```
 
 The service listens on `127.0.0.1:3780` by default. Setting up an HTTPS reverse proxy (e.g. Nginx, Caddy, NPM) is recommended for production use.
+
+Downloads use the browser by default. To enable server downloads on a supported image version, create a dedicated host directory writable by the container user (UID `10001`). Enable the `/srv/melora-downloads:/downloads` mount and `MELORA_DOWNLOAD_ROOT: /downloads` in `docker-compose.yml`. Run `docker compose up -d` again, then choose **Server downloads** and select the directory in Melora settings.
+
+To provide a library for **Local Music**, enable `MELORA_MUSIC_ROOT: /music` and the separate `/music` bind mount in `docker-compose.yml`. Replace the example `/srv/melora-music` source with an existing host directory that UID `10001` can read. Run `docker compose up -d`, then manage the folder and filters under **Settings → Local Music**. The read-only (`ro`) mount supports browsing, playback, and downloading copies to the browser. To allow deletion of files from the host music folder, use read-write (`rw`) by setting `read_only: false` and grant UID `10001` write access to the containing directories.
 
 ---
 
