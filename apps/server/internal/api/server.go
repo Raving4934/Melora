@@ -63,6 +63,8 @@ type Downloads interface {
 }
 
 type Server struct {
+	audioRefs              audioSpecRefs
+	playbackStreams        *playbackStreams
 	browserSlots           chan struct{}
 	openAudio              browserAudioOpener
 	csrfSecret             [32]byte
@@ -129,6 +131,7 @@ func New(cfg config.Config, db *store.Store, demo provider.Provider, downloads D
 	s.eventSlots = make(chan struct{}, 32)
 	s.browserSlots = make(chan struct{}, 3)
 	s.openAudio = download.OpenBrowserAudio
+	s.playbackStreams = newPlaybackStreams()
 	s.recommendationSlots = make(chan struct{}, 2)
 	s.covers = catalog.NewCoverStore()
 	s.routes()
@@ -138,6 +141,7 @@ func (s *Server) Close() {
 	s.closeOnce.Do(func() {
 		close(s.done)
 		s.covers.Close()
+		s.playbackStreams.closeIdle()
 		s.musicMu.Lock()
 		s.replaceMusicLibrary(nil)
 		s.musicMu.Unlock()
@@ -172,6 +176,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/v1/tracks/{id}", method(s.track, "GET"))
 	s.mux.HandleFunc("/api/v1/tracks/{id}/play-info", method(s.playInfo, "GET"))
 	s.mux.HandleFunc("/api/v1/tracks/{id}/play", method(s.playInfo, "GET"))
+	s.mux.HandleFunc("/api/v1/tracks/{id}/audio-spec", method(s.audioSpec, "GET"))
+	s.mux.HandleFunc("/api/v1/tracks/{id}/stream", method(s.playbackStream, "GET", "HEAD"))
 	s.mux.HandleFunc("/api/v1/tracks/{id}/lyrics", method(s.lyrics, "GET"))
 	s.mux.HandleFunc("/api/v1/library/summary", method(s.librarySummary, "GET"))
 	s.mux.HandleFunc("/api/v1/library/favorites/tracks", method(s.favoriteTracks, "GET"))
@@ -251,7 +257,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	stream := r.URL.Path == "/api/v1/downloads/events" ||
-		(r.URL.Path == browserDownloadPath && r.Method == http.MethodPost) || localMusicStream(r)
+		(r.URL.Path == browserDownloadPath && r.Method == http.MethodPost) || localMusicStream(r) || onlineMusicStream(r)
 	editing := r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, localMusicPath+"/") && strings.HasSuffix(r.URL.Path, "/metadata")
 	davRelay := r.URL.Path == "/api/v1/dav/relay" && r.Method == http.MethodPost
 	requestTimeout, writeTimeout := 15*time.Second, responseWriteTimeout

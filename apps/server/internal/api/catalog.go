@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"melora/internal/catalog"
@@ -222,11 +223,22 @@ func (s *Server) track(w http.ResponseWriter, r *http.Request) {
 	}
 }
 func (s *Server) playInfo(w http.ResponseWriter, r *http.Request) {
+	started := time.Now()
 	// 只在此 handler 提供诊断；目录失败之前不能虚构设置值或解析尝试。
 	if s.live != nil {
 		w.Header().Set("X-Melora-Resolve-Stage", "catalog")
 		w.Header().Set("X-Melora-Resolve-Attempts", "0")
 		w.Header().Del("X-Melora-Auto-Switch")
+	}
+	query := r.URL.Query()
+	tierBudget, valid := playbackTierBudget(query["tierMs"])
+	if !valid {
+		fail(w, 400, "invalid_resolve_options", "音质尝试时间必须为 1 到 14000 毫秒")
+		return
+	}
+	var tierDeadline time.Time
+	if tierBudget > 0 {
+		tierDeadline = started.Add(tierBudget)
 	}
 	var settings model.Settings
 	var err error
@@ -250,7 +262,7 @@ func (s *Server) playInfo(w http.ResponseWriter, r *http.Request) {
 	if !ok || !s.activeProvider(w, r) {
 		return
 	}
-	quality := r.URL.Query().Get("quality")
+	quality := query.Get("quality")
 	if s.live == nil {
 		settings, err = s.store.Settings(r.Context())
 		if err != nil {
@@ -265,14 +277,18 @@ func (s *Server) playInfo(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Melora-Auto-Switch", strconv.FormatBool(settings.AutoSwitchSource))
 		w.Header().Set("X-Melora-Resolve-Stage", "resolve")
 		excluded := []string{}
-		if value := r.URL.Query().Get("excludeSources"); value != "" {
+		if value := query.Get("excludeSources"); value != "" {
 			if len(value) > 1024 {
 				fail(w, 400, "invalid_resolve_options", "已尝试音源列表过长")
 				return
 			}
 			excluded = strings.Split(value, ",")
 		}
-		info, err := s.live.PlayInfoWithOptions(r.Context(), track, quality, provider.ResolveOptions{AutoSwitch: settings.AutoSwitchSource, ExcludeSources: excluded, PageScheme: s.playbackPageScheme(r)})
+		opts := provider.ResolveOptions{
+			AutoSwitch: settings.AutoSwitchSource, ExcludeSources: excluded, PageScheme: s.playbackPageScheme(r),
+		}
+		configurePlaybackTier(&opts, track, quality, query.Get("afterMaster") == "1", tierDeadline)
+		info, err := s.live.PlayInfoWithOptions(r.Context(), track, quality, opts)
 		// 记录实际尝试过的去重音源数，不是同一脚本跨平台的总调用次数。
 		w.Header().Set("X-Melora-Resolve-Attempts", strconv.Itoa(len(info.AttemptedSources)))
 		if len(info.AttemptedSources) == 0 && (errors.Is(err, catalog.ErrUnavailable) || errors.Is(err, catalog.ErrNotFound) || errors.Is(err, catalog.ErrInput) || errors.Is(err, catalog.ErrUnsupported)) {
@@ -282,7 +298,11 @@ func (s *Server) playInfo(w http.ResponseWriter, r *http.Request) {
 			s.liveError(w, err)
 			return
 		}
-		writeJSON(w, 200, info)
+		response := s.audioRefs.playbackResponse(info)
+		if query.Get("stream") == "1" {
+			response.StreamID = s.playbackStreams.issue(info)
+		}
+		writeJSON(w, 200, response)
 		return
 	}
 	info, err := s.demo.PlayInfo(track.ID, quality)
@@ -292,6 +312,36 @@ func (s *Server) playInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, info)
 }
+
+func playbackTierBudget(values []string) (time.Duration, bool) {
+	if len(values) == 0 {
+		return 0, true
+	}
+	if len(values) != 1 || strings.ContainsFunc(values[0], func(r rune) bool { return r < '0' || r > '9' }) {
+		return 0, false
+	}
+	ms, err := strconv.Atoi(values[0])
+	if err != nil || ms < 1 || ms > 14000 {
+		return 0, false
+	}
+	return time.Duration(ms) * time.Millisecond, true
+}
+
+func configurePlaybackTier(opts *provider.ResolveOptions, track model.Track, quality string, afterMaster bool, deadline time.Time) {
+	if track.BookAlbumID != "" {
+		return
+	}
+	opts.AfterMaster = afterMaster && quality == "flac24bit"
+	if deadline.IsZero() {
+		return
+	}
+	switch quality {
+	case "master", "flac24bit", "flac", "wav", "ape", "320k":
+		opts.TierBudget = max(time.Millisecond, time.Until(deadline))
+		opts.ProbeAudio = probeAudio
+	}
+}
+
 func (s *Server) lyrics(w http.ResponseWriter, r *http.Request) {
 	track, ok := s.knownTrack(w, r.PathValue("id"), r.Context())
 	if !ok {
