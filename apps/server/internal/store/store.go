@@ -99,6 +99,11 @@ func (s *Store) migrate(ctx context.Context) error {
 	}
 	_, err = tx.ExecContext(ctx, `
  CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS client_state (
+    id INTEGER PRIMARY KEY CHECK(id=1), preferences TEXT NOT NULL DEFAULT '{}',
+    queue_key TEXT NOT NULL DEFAULT '', queue TEXT, playback TEXT
+ );
+ INSERT OR IGNORE INTO client_state(id) VALUES(1);
  CREATE TABLE IF NOT EXISTS providers (id TEXT PRIMARY KEY, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)));
  CREATE TABLE IF NOT EXISTS favorite_tracks (id TEXT PRIMARY KEY, payload TEXT NOT NULL, added_at INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS favorite_playlists (id TEXT PRIMARY KEY, payload TEXT NOT NULL, added_at INTEGER NOT NULL);

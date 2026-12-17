@@ -53,7 +53,7 @@ func decode(w http.ResponseWriter, r *http.Request, value any) bool {
 func badJSON(w http.ResponseWriter, err error) {
 	var max *http.MaxBytesError
 	if errors.As(err, &max) {
-		fail(w, 413, "body_too_large", "请求体不得超过 64 KiB")
+		fail(w, 413, "body_too_large", "请求体超过该接口的大小限制")
 		return
 	}
 	fail(w, 400, "invalid_json", "JSON 无效、含未知字段或包含多个值")

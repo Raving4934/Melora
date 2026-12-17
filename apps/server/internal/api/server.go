@@ -159,6 +159,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/v1/library/history", method(s.history, "GET", "POST", "DELETE"))
 	s.mux.HandleFunc("/api/v1/library/history/entries", method(s.historyEntries, "GET"))
 	s.mux.HandleFunc("/api/v1/library/history/{id}/outcome", method(s.historyOutcome, "POST"))
+	s.mux.HandleFunc("/api/v1/dav/config", method(s.davConfig, "GET", "PUT", "DELETE"))
+	s.mux.HandleFunc("/api/v1/dav/relay", method(s.davRelay, "POST"))
+	s.mux.HandleFunc("/api/v1/client-state", method(s.clientState, "GET", "PATCH"))
 	s.mux.HandleFunc("/api/v1/settings", method(s.settings, "GET", "PUT", "PATCH"))
 	s.mux.HandleFunc("/api/v1/storage/status", method(s.storageStatus, "GET"))
 	s.mux.HandleFunc("/api/v1/storage/directories", method(s.storageDirectories, "GET"))
@@ -182,6 +185,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() {
 		if recovered := recover(); recovered != nil {
+			if recovered == http.ErrAbortHandler {
+				panic(http.ErrAbortHandler)
+			}
 			attributes := []any{"method", r.Method, "path", r.URL.Path, "stack", string(debug.Stack())}
 			switch value := recovered.(type) {
 			case error:
@@ -221,9 +227,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			r.URL.RawPath = strings.TrimPrefix(r.URL.RawPath, s.cfg.BasePath)
 		}
 	}
-	if r.URL.Path != "/api/v1/downloads/events" {
+	stream := r.URL.Path == "/api/v1/downloads/events"
+	davRelay := r.URL.Path == "/api/v1/dav/relay" && r.Method == http.MethodPost
+	requestTimeout, writeTimeout := 15*time.Second, responseWriteTimeout
+	if davRelay {
+		requestTimeout, writeTimeout = 60*time.Second, 65*time.Second
+	}
+	if !stream {
 		controller := http.NewResponseController(w)
-		if err := controller.SetWriteDeadline(time.Now().Add(responseWriteTimeout)); err == nil {
+		if err := controller.SetWriteDeadline(time.Now().Add(writeTimeout)); err == nil {
 			defer func() { _ = controller.SetWriteDeadline(time.Time{}) }()
 		}
 	}
@@ -250,7 +262,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	limit := maxBodyBytes
 	if r.Method == http.MethodPost && r.URL.Path == "/api/v1/sources/import" {
-		limit = lxsource.MaxScriptBytes + (32 << 10) // 文件加 multipart 边界；其它 API 仍限制 64 KiB。
+		limit = lxsource.MaxScriptBytes + (32 << 10) // 文件加 multipart 边界。
+	} else if davRelay {
+		limit = 2*davFileLimit + (32 << 10) // 同步文件在 JSON 信封中还需转义。
+	} else if r.URL.Path == "/api/v1/client-state" && r.Method == http.MethodPatch {
+		limit = 1 << 20
 	}
 	if r.ContentLength > limit {
 		fail(w, 413, "body_too_large", "请求体超过该接口的大小限制")
@@ -261,8 +277,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 401, "authentication_required", "请先登录后再试")
 		return
 	}
-	if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/v1/downloads/events" {
-		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	if strings.HasPrefix(r.URL.Path, "/api/") && !stream {
+		ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
 		defer cancel()
 		r = r.WithContext(ctx)
 	}
