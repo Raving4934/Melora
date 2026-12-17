@@ -22,19 +22,14 @@ func (s *Server) providers(w http.ResponseWriter, r *http.Request) {
 			s.dbError(w, err)
 			return
 		}
-		writeJSON(w, 200, s.live.Infos(s.cfg.HasDownloadAuthorization() && settings.DownloadRoot != "" && s.downloads != nil, settings.AutoSwitchSource))
+		writeJSON(w, 200, s.live.Infos(true, settings.AutoSwitchSource))
 		return
 	}
 	enabled, ok := s.enabled(w, r)
 	if !ok {
 		return
 	}
-	settings, err := s.store.Settings(r.Context())
-	if err != nil {
-		s.dbError(w, err)
-		return
-	}
-	writeJSON(w, 200, []provider.Info{s.demo.Info(enabled, s.cfg.HasDownloadAuthorization() && settings.DownloadRoot != "" && s.downloads != nil)})
+	writeJSON(w, 200, []provider.Info{s.demo.Info(enabled, true)})
 }
 func (s *Server) updateProvider(w http.ResponseWriter, r *http.Request) {
 	if s.live != nil {
@@ -59,12 +54,7 @@ func (s *Server) updateProvider(w http.ResponseWriter, r *http.Request) {
 		s.dbError(w, err)
 		return
 	}
-	settings, err := s.store.Settings(r.Context())
-	if err != nil {
-		s.dbError(w, err)
-		return
-	}
-	writeJSON(w, 200, s.demo.Info(*body.Enabled, s.cfg.HasDownloadAuthorization() && settings.DownloadRoot != "" && s.downloads != nil))
+	writeJSON(w, 200, s.demo.Info(*body.Enabled, true))
 }
 func (s *Server) providerHealth(w http.ResponseWriter, r *http.Request) {
 	if s.live != nil {

@@ -16,15 +16,18 @@ import (
 const (
 	// DeployModeNAS 保留飞牛网关/服务端下载的默认部署形态。
 	DeployModeNAS = "nas"
-	// DeployModeCloud 面向公网服务器：仅在线播放，不提供任何下载能力。
+	// DeployModeCloud 面向公网服务器，要求配置应用认证。
 	DeployModeCloud = "cloud"
 )
 
 type Config struct {
 	downloadGrants        []downloadGrant
+	musicGrants           []directoryReference
+	privateDirs           []string
 	Addr                  string
 	DataDir               string
 	WebDir                string
+	MusicRoot             string
 	DownloadRoot          string
 	DownloadRoots         []string
 	DownloadAuthorization string
@@ -42,6 +45,7 @@ type Config struct {
 func Load() (Config, error) { return FromEnv(os.Getenv) }
 func FromEnv(getenv func(string) string) (Config, error) {
 	c := Config{Addr: getenv("MELORA_ADDR"), DataDir: getenv("MELORA_DATA_DIR"), WebDir: getenv("WEB_DIR"), DownloadRoot: getenv("MELORA_DOWNLOAD_ROOT"), AuthToken: getenv("MELORA_AUTH_TOKEN")}
+	c.MusicRoot = getenv("MELORA_MUSIC_ROOT")
 	allowInsecureHTTP, err := explicitBoolean(getenv("MELORA_ALLOW_INSECURE_HTTP"))
 	if err != nil {
 		return c, fmt.Errorf("MELORA_ALLOW_INSECURE_HTTP: %w", err)
@@ -79,6 +83,14 @@ func FromEnv(getenv func(string) string) (Config, error) {
 	if c.WebDir, err = filepath.Abs(c.WebDir); err != nil {
 		return c, err
 	}
+	if c.GatewayAuth != "fnos-admin" {
+		if err = c.validateMusicRoot(); err != nil {
+			return c, err
+		}
+		if c.MusicRoot != "" {
+			c.MusicRoot = filepath.Clean(c.MusicRoot)
+		}
+	}
 	if c.AdminUser == "" {
 		c.AdminUser = "admin"
 	}
@@ -98,9 +110,6 @@ func FromEnv(getenv func(string) string) (Config, error) {
 		return c, errors.New("cloud 部署必须配置 MELORA_ADMIN_PASSWORD 或 MELORA_AUTH_TOKEN")
 	}
 	if c.DownloadRoot != "" {
-		if c.DeployMode == DeployModeCloud {
-			return c, errors.New("cloud 部署不提供服务端下载目录，请取消 MELORA_DOWNLOAD_ROOT")
-		}
 		if !filepath.IsAbs(c.DownloadRoot) {
 			return c, errors.New("MELORA_DOWNLOAD_ROOT 必须是已存在的绝对目录")
 		}
@@ -124,7 +133,21 @@ func FromEnv(getenv func(string) string) (Config, error) {
 	if err = c.ValidateGateway(); err != nil {
 		return c, err
 	}
+	if c.GatewayAuth == "fnos-admin" {
+		for _, key := range []string{"TRIM_APPDEST", "TRIM_PKGETC", "TRIM_PKGVAR"} {
+			if dir := getenv(key); validDirectoryInput(dir) {
+				if physical, resolveErr := storage.CanonicalDirectoryPath(dir); resolveErr == nil {
+					c.privateDirs = append(c.privateDirs, physical)
+				}
+			}
+		}
+	}
 	c.loadDownloadAuthorization(getenv)
+	c.musicGrants = c.makeMusicGrants()
+	if c.GatewayAuth == "fnos-admin" && c.MusicRoot != "" {
+		// 旧向导目录只用作迁移默认值。已撤权或失效的目录不能阻止服务启动。
+		c.MusicRoot, _ = c.ValidateMusicPath(c.MusicRoot)
+	}
 	return c, nil
 }
 func IsLoopbackHost(host string) bool {
@@ -215,7 +238,7 @@ func ValidateDownloadPath(authorized, path string) (string, error) {
 	if authorized == "" {
 		return "", errDownloadNotAuthorized
 	}
-	if !validDownloadInput(path) || !validDownloadInput(authorized) {
+	if !validDirectoryInput(path) || !validDirectoryInput(authorized) {
 		return "", storage.ErrDirectoryInvalid
 	}
 	authorized, path = filepath.Clean(authorized), filepath.Clean(path)
@@ -245,6 +268,11 @@ func ValidateDownloadPath(authorized, path string) (string, error) {
 
 // ValidateRuntimePaths 在目录创建后再次检查真实目录边界，静态资源绝不能包含私有数据。
 func (c Config) ValidateRuntimePaths() error {
+	if c.GatewayAuth != "fnos-admin" {
+		if err := c.validateMusicRoot(); err != nil {
+			return err
+		}
+	}
 	if err := NoSymlinks(c.DataDir); err != nil {
 		return fmt.Errorf("数据目录: %w", err)
 	}
@@ -259,6 +287,23 @@ func (c Config) ValidateRuntimePaths() error {
 	// fnOS 中 DownloadRoot 只是收窄上限；私有边界按最终 canonical 交集检查，不能误判宽上限。
 	if overlaps(c.WebDir, c.DataDir) || (c.GatewayAuth != "fnos-admin" && c.DownloadRoot != "" && overlaps(c.WebDir, c.DownloadRoot)) {
 		return errors.New("静态目录与私有目录重叠")
+	}
+	return nil
+}
+
+func (c Config) validateMusicRoot() error {
+	if c.MusicRoot == "" {
+		return nil
+	}
+	if !filepath.IsAbs(c.MusicRoot) || filepath.Clean(c.MusicRoot) == string(filepath.Separator) {
+		return errors.New("MELORA_MUSIC_ROOT 必须为已存在的绝对音乐目录")
+	}
+	if overlaps(c.MusicRoot, c.DataDir) || overlaps(c.MusicRoot, c.WebDir) ||
+		c.SocketPath != "" && Within(c.MusicRoot, c.SocketPath) {
+		return errors.New("MELORA_MUSIC_ROOT 不得与应用静态目录、私有目录或 Socket 重叠")
+	}
+	if err := NoSymlinks(c.MusicRoot); err != nil {
+		return fmt.Errorf("MELORA_MUSIC_ROOT: %w", err)
 	}
 	return nil
 }
@@ -282,7 +327,7 @@ func (c Config) ValidateGateway() error {
 	if err := NoSymlinks(filepath.Dir(c.SocketPath)); err != nil {
 		return fmt.Errorf("Unix Socket 父目录校验失败: %w", err)
 	}
-	// 下载区域是否包含 Socket 由 safeDownloadCanonical 针对授权交集判断。
+	// 下载区域是否包含 Socket 由 safeUserDirectory 针对授权交集判断。
 	if Within(c.WebDir, c.SocketPath) || Within(c.DataDir, c.SocketPath) {
 		return errors.New("Unix Socket 必须位于独立应用目录，不得位于 Web 或数据库目录")
 	}

@@ -1,4 +1,4 @@
-// Melora 提供小型音乐元数据 API 和独立 NAS 下载 Worker，不提供音频代理。
+// Melora 提供音乐元数据 API、浏览器下载和管理员授权的服务器下载。
 package main
 
 import (
@@ -94,10 +94,10 @@ func run(logger *slog.Logger) error {
 	}
 	demo := provider.NewDemo()
 	// 保存的展示alias在校验后转换为受信任物理目录，再交给严格FD下载器。
-	// 撤权只停用下载，不删除旧任务和音乐文件。cloud 模式完全不碰下载状态。
+	// 未授权的 cloud 部署跳过任务初始化，保留旧任务和音乐文件。
 	var downloads api.Downloads
 	var manager *download.Manager
-	if cfg.DeployMode != config.DeployModeCloud {
+	if cfg.AllowsDownloadTasks() {
 		if settings.DownloadRoot != "" {
 			canonical, validationErr := cfg.ValidateDownloadPath(settings.DownloadRoot)
 			if validationErr != nil {

@@ -16,6 +16,7 @@ import (
 
 	"melora/internal/catalog"
 	"melora/internal/config"
+	"melora/internal/download"
 	"melora/internal/lxsource"
 	"melora/internal/model"
 	"melora/internal/netguard"
@@ -24,6 +25,7 @@ import (
 	"melora/internal/version"
 )
 
+const browserDownloadPath = "/api/v1/browser-download"
 const responseWriteTimeout = 30 * time.Second
 
 type responseState struct {
@@ -60,6 +62,8 @@ type Downloads interface {
 }
 
 type Server struct {
+	browserSlots           chan struct{}
+	openAudio              browserAudioOpener
 	csrfSecret             [32]byte
 	live                   *provider.Live
 	sources                *lxsource.Manager
@@ -113,6 +117,8 @@ func New(cfg config.Config, db *store.Store, demo provider.Provider, downloads D
 		return nil, err
 	}
 	s.eventSlots = make(chan struct{}, 32)
+	s.browserSlots = make(chan struct{}, 3)
+	s.openAudio = download.OpenBrowserAudio
 	s.recommendationSlots = make(chan struct{}, 2)
 	s.covers = catalog.NewCoverStore()
 	s.routes()
@@ -166,6 +172,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/v1/storage/status", method(s.storageStatus, "GET"))
 	s.mux.HandleFunc("/api/v1/storage/directories", method(s.storageDirectories, "GET"))
 	s.mux.HandleFunc("/api/v1/storage/validate", method(s.validateStorage, "POST"))
+	s.mux.HandleFunc(browserDownloadPath, method(s.browserDownload, "POST"))
 	s.mux.HandleFunc("/api/v1/downloads/clear-records", method(s.clearDownloadRecords, "POST"))
 	s.mux.HandleFunc("/api/v1/downloads", method(s.downloadListCreate, "GET", "POST"))
 	s.mux.HandleFunc("/api/v1/downloads/{id}", method(s.downloadByID, "GET"))
@@ -227,7 +234,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			r.URL.RawPath = strings.TrimPrefix(r.URL.RawPath, s.cfg.BasePath)
 		}
 	}
-	stream := r.URL.Path == "/api/v1/downloads/events"
+	stream := r.URL.Path == "/api/v1/downloads/events" ||
+		(r.URL.Path == browserDownloadPath && r.Method == http.MethodPost)
 	davRelay := r.URL.Path == "/api/v1/dav/relay" && r.Method == http.MethodPost
 	requestTimeout, writeTimeout := 15*time.Second, responseWriteTimeout
 	if davRelay {

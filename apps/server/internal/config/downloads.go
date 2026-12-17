@@ -23,7 +23,7 @@ func (c *Config) loadDownloadAuthorization(getenv func(string) string) {
 			if len(c.DownloadRoots) >= 64 {
 				break
 			}
-			if !validDownloadInput(raw) {
+			if !validDirectoryInput(raw) {
 				continue
 			}
 			c.DownloadRoots = append(c.DownloadRoots, filepath.Clean(raw))
@@ -50,7 +50,12 @@ func (c Config) AuthorizedDownloadRoots() []string {
 	}
 	return out
 }
-func (c Config) HasDownloadAuthorization() bool { return len(c.AuthorizedDownloadRoots()) > 0 }
+func (c Config) HasDownloadAuthorization() bool { return c.DownloadAuthorizationError() == nil }
+
+// AllowsDownloadTasks 保留 NAS 旧任务管理。公网部署启用任务前须取得目录授权。
+func (c Config) AllowsDownloadTasks() bool {
+	return c.DeployMode != DeployModeCloud || c.HasDownloadAuthorization()
+}
 
 // DownloadAuthorizationError 保留已声明根的具体故障，区分根缺失/无权限与从未授权。
 func (c Config) DownloadAuthorizationError() error {
@@ -71,17 +76,11 @@ func (c Config) DownloadAuthorizationError() error {
 	return errDownloadNotAuthorized
 }
 
-type DownloadDirectory struct {
-	Path          string
-	CanonicalPath string
-	Root          string
-}
-
 // OpenDownloadDirectoryInfo 先以已授权的展示/物理前缀匹配，再在固定授权FD中解析内层链接。
 // fnOS 的另一显示 alias 只做元数据解析；canonical 命中既有授权后仍从该根 FD 打开，不产生新授权。
-func (c Config) OpenDownloadDirectoryInfo(path string) (*os.Root, DownloadDirectory, error) {
-	if !validDownloadInput(path) {
-		return nil, DownloadDirectory{}, storage.ErrDirectoryInvalid
+func (c Config) OpenDownloadDirectoryInfo(path string) (*os.Root, DirectoryInfo, error) {
+	if !validDirectoryInput(path) {
+		return nil, DirectoryInfo{}, storage.ErrDirectoryInvalid
 	}
 	path = filepath.Clean(path)
 	var first error
@@ -106,10 +105,10 @@ func (c Config) OpenDownloadDirectoryInfo(path string) (*os.Root, DownloadDirect
 			}
 			continue
 		}
-		return selected, DownloadDirectory{Path: path, CanonicalPath: canonical, Root: displayRoot}, nil
+		return selected, DirectoryInfo{Path: path, CanonicalPath: canonical, Root: displayRoot}, nil
 	}
 	if first != nil {
-		return nil, DownloadDirectory{}, first
+		return nil, DirectoryInfo{}, first
 	}
 	if c.DownloadAuthorization == "fnos" && len(grants) > 0 {
 		selected, directory, aliasErr := c.openAlternateDownloadAlias(path, grants)
@@ -117,17 +116,17 @@ func (c Config) OpenDownloadDirectoryInfo(path string) (*os.Root, DownloadDirect
 			return selected, directory, nil
 		}
 		if !errors.Is(aliasErr, storage.ErrDirectoryOutside) {
-			return nil, DownloadDirectory{}, aliasErr
+			return nil, DirectoryInfo{}, aliasErr
 		}
 	}
 	if len(grants) == 0 {
-		return nil, DownloadDirectory{}, errDownloadNotAuthorized
+		return nil, DirectoryInfo{}, errDownloadNotAuthorized
 	}
 	// 授权根或管理员限制整体失效时报告该可信配置的真实故障，不能把旧物理路径泛化为越界。
 	if err := c.DownloadAuthorizationError(); err != nil {
-		return nil, DownloadDirectory{}, err
+		return nil, DirectoryInfo{}, err
 	}
-	return nil, DownloadDirectory{}, storage.ErrDirectoryOutside
+	return nil, DirectoryInfo{}, storage.ErrDirectoryOutside
 }
 
 // 旧调用契约保留：第二返回值是与输入同一展示域的授权根，用于浏览面包屑，不是 worker 路径。
@@ -198,7 +197,7 @@ func (c Config) DisplayDownloadPath(canonical string) string {
 // fnOS 授权变量可能采用物理路径，用户输入却是系统的另一显示路径。
 // 只解析该输入的链接元数据；不对未授权 canonical 路径 OpenRoot/探测空间/读写文件。
 // 未授权路径的 ENOENT/EACCES 不向客户端泄露；已匹配授权域的错误由上方准确报告。
-func (c Config) openAlternateDownloadAlias(path string, grants []downloadGrant) (*os.Root, DownloadDirectory, error) {
+func (c Config) openAlternateDownloadAlias(path string, grants []downloadGrant) (*os.Root, DirectoryInfo, error) {
 	bounded := false
 	for _, grant := range grants {
 		if grant.problem == nil && grant.canonical != "" {
@@ -207,11 +206,11 @@ func (c Config) openAlternateDownloadAlias(path string, grants []downloadGrant) 
 		}
 	}
 	if !bounded {
-		return nil, DownloadDirectory{}, storage.ErrDirectoryOutside
+		return nil, DirectoryInfo{}, storage.ErrDirectoryOutside
 	}
 	canonical, err := storage.CanonicalDirectoryPath(path)
 	if err != nil || canonical == path {
-		return nil, DownloadDirectory{}, storage.ErrDirectoryOutside
+		return nil, DirectoryInfo{}, storage.ErrDirectoryOutside
 	}
 	for _, grant := range grants {
 		if grant.problem != nil || grant.canonical == "" || !Within(grant.canonical, canonical) {
@@ -219,34 +218,20 @@ func (c Config) openAlternateDownloadAlias(path string, grants []downloadGrant) 
 		}
 		root, err := grant.open()
 		if err != nil {
-			return nil, DownloadDirectory{}, err
+			return nil, DirectoryInfo{}, err
 		}
 		rel, _ := filepath.Rel(grant.canonical, canonical)
 		selected, actualCanonical, err := storage.OpenContainedDirectory(root, grant.canonical, rel, grant.displayRoots())
 		root.Close()
 		if err != nil {
-			return nil, DownloadDirectory{}, err
+			return nil, DirectoryInfo{}, err
 		}
-		actual, statErr := selected.Stat(".")
-		expected, pathErr := os.Stat(path)
-		if statErr != nil || pathErr != nil || !os.SameFile(actual, expected) {
+		displayRoot, err := verifyDirectoryAlias(path, grant.canonical, selected)
+		if err != nil {
 			selected.Close()
-			return nil, DownloadDirectory{}, storage.ErrDirectoryChanged
+			return nil, DirectoryInfo{}, err
 		}
-		// 面包屑只退到仍映射在同一授权范围的显示祖先，不跳到未授权的用户根目录。
-		displayRoot := path
-		for i := 0; i < 64; i++ {
-			parent := filepath.Dir(displayRoot)
-			if parent == displayRoot {
-				break
-			}
-			resolved, err := storage.CanonicalDirectoryPath(parent)
-			if err != nil || !Within(grant.canonical, resolved) {
-				break
-			}
-			displayRoot = parent
-		}
-		return selected, DownloadDirectory{Path: path, CanonicalPath: actualCanonical, Root: displayRoot}, nil
+		return selected, DirectoryInfo{Path: path, CanonicalPath: actualCanonical, Root: displayRoot}, nil
 	}
-	return nil, DownloadDirectory{}, storage.ErrDirectoryOutside
+	return nil, DirectoryInfo{}, storage.ErrDirectoryOutside
 }

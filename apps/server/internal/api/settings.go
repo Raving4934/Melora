@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 
-	"melora/internal/config"
 	"melora/internal/download"
 	"melora/internal/model"
 	"melora/internal/storage"
@@ -20,6 +19,7 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == "GET" {
+		current.DownloadMode = s.activeDownloadMode(current)
 		writeJSON(w, 200, current)
 		return
 	}
@@ -32,15 +32,15 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "invalid_settings", "请提供要修改的设置")
 		return
 	}
-	allowed := map[string]bool{"downloadRoot": true, "concurrency": true, "writeLyrics": true, "writeCover": true, "embedTags": true, "fileNameFormat": true, "defaultQuality": true, "autoSwitchSource": true, "writeMetadata": true, "showDirect": true}
-	downloadOnly := map[string]bool{"downloadRoot": true, "concurrency": true, "writeLyrics": true, "writeCover": true, "embedTags": true, "fileNameFormat": true, "writeMetadata": true, "showDirect": true}
+	allowed := map[string]bool{"downloadMode": true, "downloadRoot": true, "concurrency": true, "writeLyrics": true, "writeCover": true, "embedTags": true, "fileNameFormat": true, "defaultQuality": true, "autoSwitchSource": true, "writeMetadata": true, "showDirect": true}
+	serverOnly := map[string]bool{"downloadRoot": true, "concurrency": true, "writeLyrics": true, "writeCover": true, "embedTags": true, "writeMetadata": true, "showDirect": true}
 	for key, value := range patch {
 		if !allowed[key] || string(value) == "null" {
 			fail(w, 400, "invalid_settings", "设置项或值无效")
 			return
 		}
-		if s.cfg.DeployMode == config.DeployModeCloud && downloadOnly[key] {
-			fail(w, 404, "downloads_disabled", "当前部署不提供下载功能")
+		if !s.cfg.AllowsDownloadTasks() && serverOnly[key] {
+			fail(w, 404, "downloads_disabled", "当前部署不提供服务器下载功能")
 			return
 		}
 	}
@@ -48,6 +48,19 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 	if json.Unmarshal(raw, &next) != nil {
 		fail(w, 400, "invalid_settings", "设置值类型无效")
 		return
+	}
+	if _, supplied := patch["downloadMode"]; supplied {
+		switch next.DownloadMode {
+		case "browser":
+		case "server":
+			if !s.serverDownloadsAvailable() {
+				fail(w, 403, "downloads_disabled", "服务器未授权下载目录")
+				return
+			}
+		default:
+			fail(w, 400, "invalid_download_mode", "请选择浏览器下载或服务器下载")
+			return
+		}
 	}
 	// 旧客户端仍可发送已退役字段，但新任务不再生成JSON或显示网络路径提示。
 	next.WriteMetadata = false
@@ -103,6 +116,7 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 			s.invalidateRecommendations()
 		}
 	}
+	next.DownloadMode = s.activeDownloadMode(next)
 	writeJSON(w, 200, next)
 }
 func validateSettings(w http.ResponseWriter, settings model.Settings) bool {

@@ -66,7 +66,8 @@ func TestDataIdentityLocalSessionCachedAndReadOnly(t *testing.T) {
 	first := request(s, http.MethodGet, "/api/v1/auth/session", nil, nil)
 	generation := requireSessionIdentity(t, first, true)
 	body := identityResponse(t, first)
-	if len(body) != 5 || string(body["required"]) != "false" {
+	if len(body) != 8 || string(body["required"]) != "false" || string(body["downloadMode"]) != `"browser"` ||
+		string(body["serverDownloads"]) != "true" || string(body["clientState"]) != "true" {
 		t.Fatalf("local auth response fields changed: %s", first.Body.String())
 	}
 	spoofed := strings.Repeat("f", 32)
@@ -77,7 +78,7 @@ func TestDataIdentityLocalSessionCachedAndReadOnly(t *testing.T) {
 	if got := requireSessionIdentity(t, w, true); got != generation {
 		t.Fatal("client-supplied generation changed identity")
 	}
-	// 关闭临时 DB 后仍可轮询，证明会话读取的是已提交的不可变缓存。
+	// 关闭临时 DB 后仍可读取 dataIdentity，证明它来自已提交的内存快照。
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +118,8 @@ func TestDataIdentityTokenSessionAuthBoundaries(t *testing.T) {
 	cookie := cookies[0]
 	first := request(s, http.MethodGet, "/api/v1/auth/session", nil, cookie)
 	generation := requireSessionIdentity(t, first, true)
-	if body := identityResponse(t, first); len(body) != 5 || string(body["required"]) != "true" {
+	if body := identityResponse(t, first); len(body) != 8 || string(body["required"]) != "true" || string(body["downloadMode"]) != `"browser"` ||
+		string(body["serverDownloads"]) != "true" || string(body["clientState"]) != "true" {
 		t.Fatalf("token GET contract changed: %s", first.Body.String())
 	}
 	deniedHost := httptest.NewRequest(http.MethodGet, "http://attacker.example/api/v1/auth/session", nil)
@@ -152,7 +154,9 @@ func TestDataIdentityGatewayAdminAndDeniedSessions(t *testing.T) {
 	first := gatewayRequest(s, http.MethodGet, "/app/melora/api/v1/auth/session", "true", "", true)
 	generation := requireSessionIdentity(t, first, true)
 	body := identityResponse(t, first)
-	if len(body) != 6 || string(body["required"]) != "false" || string(body["authMode"]) != `"fnos"` || string(body["username"]) != `"fnOS Admin"` || len(body["csrfToken"]) <= 2 {
+	if len(body) != 9 || string(body["required"]) != "false" || string(body["authMode"]) != `"fnos"` || string(body["username"]) != `"fnOS Admin"` ||
+		len(body["csrfToken"]) <= 2 || string(body["downloadMode"]) != `"browser"` ||
+		string(body["serverDownloads"]) != "true" || string(body["clientState"]) != "true" {
 		t.Fatalf("gateway response fields changed: %s", first.Body.String())
 	}
 	for _, test := range []struct {

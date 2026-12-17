@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -184,6 +185,19 @@ func (s *sessions) allowLogin(r *http.Request) bool {
 	s.global.tokens--
 	return true
 }
+func (s *Server) addSessionCapabilities(ctx context.Context, response map[string]any) {
+	response["dataIdentity"] = s.store.DataIdentity()
+	response["clientState"] = true
+	canDownloadOnServer := s.serverDownloadsAvailable()
+	response["serverDownloads"] = canDownloadOnServer
+	response["downloadMode"] = "browser"
+	if canDownloadOnServer {
+		if settings, err := s.store.Settings(ctx); err == nil {
+			response["downloadMode"] = s.activeDownloadMode(settings)
+		}
+	}
+}
+
 func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 	if s.gatewayMode() {
 		if r.Method != "GET" {
@@ -191,13 +205,14 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		user, valid := s.gatewayIdentity(r)
+		authenticated := valid && user.Admin
 		csrf := ""
-		if origin, ok := s.csrfClientOrigin(r); ok && valid && user.Admin {
+		if origin, ok := s.csrfClientOrigin(r); ok && authenticated {
 			csrf = s.csrfToken(user.UID, origin, time.Now().Add(csrfLifetime))
 		}
-		response := map[string]any{"authenticated": valid && user.Admin, "required": false, "authMode": "fnos", "username": user.Username, "csrfToken": csrf}
-		if valid && user.Admin {
-			response["dataIdentity"] = s.store.DataIdentity()
+		response := map[string]any{"authenticated": authenticated, "required": false, "authMode": "fnos", "username": user.Username, "csrfToken": csrf}
+		if authenticated {
+			s.addSessionCapabilities(r.Context(), response)
 		}
 		writeJSON(w, 200, response)
 		return
@@ -212,7 +227,7 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 			"deployMode":    s.cfg.DeployMode,
 		}
 		if authenticated {
-			response["dataIdentity"] = s.store.DataIdentity()
+			s.addSessionCapabilities(r.Context(), response)
 		}
 		writeJSON(w, 200, response)
 	case http.MethodPost:

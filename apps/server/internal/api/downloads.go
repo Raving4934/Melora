@@ -7,16 +7,34 @@ import (
 	"net/http"
 	"time"
 
-	"melora/internal/config"
 	"melora/internal/model"
 )
 
-// cloud 部署仅提供在线播放：不落盘、不排队，任务 API 直接拒绝。
+func (s *Server) serverDownloadsAvailable() bool {
+	return s.downloads != nil && s.cfg.HasDownloadAuthorization()
+}
+
+func (s *Server) activeDownloadMode(settings model.Settings) string {
+	if settings.DownloadMode == "browser" || !s.serverDownloadsAvailable() {
+		return "browser"
+	}
+	if settings.DownloadMode == "server" {
+		return "server"
+	}
+	if settings.DownloadMode == "" && settings.DownloadRoot != "" {
+		if _, err := s.cfg.DownloadRootFor(settings.DownloadRoot); err == nil {
+			return "server"
+		}
+	}
+	return "browser"
+}
+
+// 未授权的 cloud 部署可使用浏览器下载，服务器任务和目录 API 直接拒绝。
 func (s *Server) serverDownloadsDisabled(w http.ResponseWriter) bool {
-	if s.cfg.DeployMode != config.DeployModeCloud {
+	if s.cfg.AllowsDownloadTasks() {
 		return false
 	}
-	fail(w, 404, "downloads_disabled", "当前部署不提供下载功能")
+	fail(w, 404, "downloads_disabled", "服务器未授权下载目录")
 	return true
 }
 

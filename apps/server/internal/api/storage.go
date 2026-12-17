@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"melora/internal/config"
 	"melora/internal/storage"
 )
 
@@ -93,6 +94,11 @@ func (s *Server) storageDirectories(w http.ResponseWriter, r *http.Request) {
 		fail(w, status, code, cause.Error())
 		return
 	}
+	listDirectories(w, r, roots, s.cfg.OpenDownloadDirectoryInfo, selectableStorageDirectory)
+}
+
+func listDirectories(w http.ResponseWriter, r *http.Request, roots []string,
+	openDirectory func(string) (*os.Root, config.DirectoryInfo, error), selectable func(*os.Root) error) {
 	result := directoryListing{Roots: roots, Directories: []storageDirectory{}}
 	selected := r.URL.Query().Get("path")
 	if selected == "" {
@@ -102,9 +108,11 @@ func (s *Server) storageDirectories(w http.ResponseWriter, r *http.Request) {
 			if requestEnded(w, r) {
 				return
 			}
-			root, directory, err := s.cfg.OpenDownloadDirectoryInfo(path)
+			root, directory, err := openDirectory(path)
 			if err == nil {
-				err = selectableStorageDirectory(root)
+				if selectable != nil {
+					err = selectable(root)
+				}
 				root.Close()
 			}
 			if err != nil {
@@ -124,7 +132,7 @@ func (s *Server) storageDirectories(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, result)
 		return
 	}
-	scoped, directory, err := s.cfg.OpenDownloadDirectoryInfo(selected)
+	scoped, directory, err := openDirectory(selected)
 	if err != nil {
 		status, code := storageFailure(err)
 		fail(w, status, code, err.Error())
@@ -168,11 +176,14 @@ func (s *Server) storageDirectories(w http.ResponseWriter, r *http.Request) {
 			if requestEnded(w, r) {
 				return
 			}
-			candidate, child, openErr := s.cfg.OpenDownloadDirectoryInfo(filepath.Join(selected, name))
+			candidate, child, openErr := openDirectory(filepath.Join(selected, name))
 			if openErr != nil {
 				continue
 			}
-			selectErr := selectableStorageDirectory(candidate)
+			var selectErr error
+			if selectable != nil {
+				selectErr = selectable(candidate)
+			}
 			candidate.Close()
 			if selectErr != nil {
 				continue

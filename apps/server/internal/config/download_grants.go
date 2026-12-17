@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"melora/internal/storage"
 )
@@ -15,80 +14,12 @@ var (
 	errDownloadPrivate       = errors.New("该目录属于应用私有区域，请选择独立的音乐目录")
 )
 
-// reference 只由进程授权环境构造。alias 初次解析的物理对象被记录，运行期不能重定向扩权。
-type downloadReference struct {
-	path       string
-	canonical  string
-	identity   os.FileInfo
-	allowAlias bool
-	problem    error
-}
-
 type downloadGrant struct {
-	source    downloadReference
-	limit     *downloadReference
+	source    directoryReference
+	limit     *directoryReference
 	canonical string
 	identity  os.FileInfo
 	problem   error
-}
-
-func captureDownloadReference(path string, allowAlias bool) downloadReference {
-	ref := downloadReference{path: filepath.Clean(path), allowAlias: allowAlias}
-	root, canonical, err := openDownloadReferencePath(ref.path, allowAlias)
-	if err != nil {
-		ref.problem = err
-		return ref
-	}
-	defer root.Close()
-	ref.canonical = canonical
-	ref.identity, ref.problem = root.Stat(".")
-	ref.problem = storage.DirectoryError(ref.problem)
-	return ref
-}
-
-func openDownloadReferencePath(path string, alias bool) (*os.Root, string, error) {
-	if alias {
-		return storage.OpenAuthorizedDirectory(path)
-	}
-	root, err := storage.OpenDirectory(path)
-	return root, filepath.Clean(path), err
-}
-
-func (ref downloadReference) open() (*os.Root, error) {
-	var root *os.Root
-	var canonical string
-	var err error
-	if ref.allowAlias && ref.canonical != "" {
-		root, canonical, err = storage.ReopenAuthorizedDirectory(ref.path, ref.canonical)
-	} else {
-		root, canonical, err = openDownloadReferencePath(ref.path, ref.allowAlias)
-	}
-	if err != nil {
-		return nil, err
-	}
-	actual, err := root.Stat(".")
-	if err != nil {
-		root.Close()
-		return nil, storage.DirectoryError(err)
-	}
-	// 启动时无法建立物理授权对象的根，恢复后也需受控重启刷新，而非首次请求暗中扩权。
-	if ref.problem != nil || canonical != ref.canonical || !os.SameFile(ref.identity, actual) {
-		root.Close()
-		return nil, storage.ErrDirectoryChanged
-	}
-	return root, nil
-}
-
-func (c Config) safeDownloadCanonical(root string) bool {
-	if root == "" || root == string(filepath.Separator) || !filepath.IsAbs(root) {
-		return false
-	}
-	for _, private := range []string{c.DataDir, c.WebDir} {
-		if private != "" && overlaps(root, private) {
-			return false
-		}
-	}
-	return c.SocketPath == "" || !Within(root, c.SocketPath)
 }
 
 func (c Config) makeDownloadGrants() []downloadGrant {
@@ -97,9 +28,9 @@ func (c Config) makeDownloadGrants() []downloadGrant {
 	if !fnos && len(paths) == 0 && c.DownloadRoot != "" {
 		paths = []string{c.DownloadRoot}
 	}
-	var limit *downloadReference
+	var limit *directoryReference
 	if fnos && c.DownloadRoot != "" {
-		ref := captureDownloadReference(c.DownloadRoot, true)
+		ref := captureDirectoryReference(c.DownloadRoot, true)
 		limit = &ref
 	}
 	out := []downloadGrant{}
@@ -107,7 +38,7 @@ func (c Config) makeDownloadGrants() []downloadGrant {
 		if len(out) >= 64 {
 			break
 		}
-		grant := downloadGrant{source: captureDownloadReference(path, fnos), limit: limit}
+		grant := downloadGrant{source: captureDirectoryReference(path, fnos), limit: limit}
 		if grant.source.problem != nil {
 			grant.problem = grant.source.problem
 		} else if limit != nil && limit.problem != nil {
@@ -121,7 +52,7 @@ func (c Config) makeDownloadGrants() []downloadGrant {
 					grant.problem = errDownloadRestricted
 				}
 			}
-			if !c.safeDownloadCanonical(grant.canonical) {
+			if !c.safeUserDirectory(grant.canonical) {
 				grant.problem = errDownloadPrivate
 			}
 		}
@@ -180,7 +111,7 @@ func (g downloadGrant) displayRoots() []string {
 		return nil
 	}
 	out := []string{}
-	refs := []downloadReference{g.source}
+	refs := []directoryReference{g.source}
 	if g.limit != nil {
 		refs = append(refs, *g.limit)
 	}
@@ -206,8 +137,4 @@ func (g downloadGrant) match(path string) (displayRoot, relative string, ok bool
 		return g.source.path, "", true
 	}
 	return "", "", false
-}
-
-func validDownloadInput(path string) bool {
-	return path != "" && filepath.IsAbs(path) && len(path) <= 4096 && !strings.ContainsAny(path, "\x00\r\n")
 }

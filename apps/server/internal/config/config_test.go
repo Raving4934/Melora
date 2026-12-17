@@ -105,10 +105,10 @@ func TestTrustedProxiesParsing(t *testing.T) {
 	}
 }
 
-func TestCloudDeployModeRequiresCredentialsAndRejectsDownloadRoot(t *testing.T) {
+func TestCloudDeployModeRequiresCredentialsAndAuthorizesExplicitDownloadRoot(t *testing.T) {
 	root := t.TempDir()
-	data, web := filepath.Join(root, "data"), filepath.Join(root, "web")
-	for _, dir := range []string{data, web} {
+	data, web, music := filepath.Join(root, "data"), filepath.Join(root, "web"), filepath.Join(root, "music")
+	for _, dir := range []string{data, web, music} {
 		if err := os.Mkdir(dir, 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -132,15 +132,26 @@ func TestCloudDeployModeRequiresCredentialsAndRejectsDownloadRoot(t *testing.T) 
 	if cfg.DeployMode != DeployModeCloud || cfg.AdminUser != "admin" {
 		t.Fatalf("cloud defaults wrong: %+v", cfg)
 	}
+	if cfg.AllowsDownloadTasks() || cfg.HasDownloadAuthorization() {
+		t.Fatal("cloud enabled server downloads without an authorized root")
+	}
 	env["MELORA_ADMIN_USER"] = "owner"
 	env["MELORA_ADMIN_PASSWORD"] = "short"
 	if _, err := load(); err == nil {
 		t.Fatal("weak admin password accepted")
 	}
 	env["MELORA_ADMIN_PASSWORD"] = "strong-password"
+	env["MELORA_DOWNLOAD_ROOT"] = music
+	cfg, err = load()
+	if err != nil {
+		t.Fatalf("cloud rejected the explicit download root: %v", err)
+	}
+	if !cfg.AllowsDownloadTasks() || !cfg.HasDownloadAuthorization() || cfg.DownloadAuthorization != "environment" {
+		t.Fatal("cloud download root did not authorize server tasks")
+	}
 	env["MELORA_DOWNLOAD_ROOT"] = data
 	if _, err := load(); err == nil {
-		t.Fatal("cloud deploy accepted a server download root")
+		t.Fatal("cloud deploy accepted private data as a server download root")
 	}
 }
 
