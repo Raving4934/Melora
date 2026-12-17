@@ -1,7 +1,7 @@
 import { BrandMark } from './BrandMark'
 import { DrawerContext } from './DrawerMenu'
 import { useDrawerSwipe } from './useDrawerSwipe'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
+import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
 import {
   ChartNoAxesColumn,
   Compass,
@@ -14,7 +14,7 @@ import {
   Settings,
 } from 'lucide-react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router'
-import { ProviderNamesProvider } from './UI'
+import { LoadingSurface, ProviderNamesProvider } from './UI'
 import { MiniPlayer } from './Player'
 import { ScrollEdgeControls } from './ScrollEdgeControls'
 import { useServerDownloads } from '../lib/api'
@@ -243,7 +243,9 @@ export function AppShell({ localMusicEnabled = true }: { localMusicEnabled?: boo
           <div className="content-inner">
             <DrawerContext.Provider value={compact ? { open, show: () => changeDrawer(true) } : null}>
               <ProviderNamesProvider>
-                <Outlet />
+                <Suspense fallback={<LoadingSurface label="正在加载页面…" />}>
+                  <Outlet />
+                </Suspense>
               </ProviderNamesProvider>
             </DrawerContext.Provider>
           </div>

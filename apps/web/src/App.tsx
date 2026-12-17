@@ -25,27 +25,38 @@ import { SourceStateBootstrap } from './lib/source-state'
 import type { Session } from './lib/types'
 import { errorMessage } from './lib/format'
 import './styles.css'
-import {
-  ChartDetailPage,
-  DiscoverPage,
-  RecommendationPage,
-  NewTracksPage,
-  PlaylistDetailPage,
-} from './pages/Browse'
-import { MillionPlaylistsPage } from './pages/MillionPlaylists'
-import { PlaylistsPage } from './pages/Playlists'
 import { ChartsPage } from './pages/Leaderboard'
-import { SearchPage } from './pages/Search'
-import { AudioBooksPage, BookLibraryPage, BookRankPage, AudiobookAlbumPage } from './pages/Audiobooks'
-import { LocalMusicPage } from './pages/LocalMusic'
-import { LibraryPage } from './pages/Library'
-import { UserPlaylistPage } from './pages/UserPlaylist'
-import { DownloadsPage } from './pages/Downloads'
-import { SettingsPage } from './pages/Settings'
-import { AddToPlaylistDialog } from './components/UserPlaylists'
 import { player } from './stores/player'
 import { useUI } from './stores/ui'
 import './login.css'
+
+// 首页和常驻播放器同步可用，其余页面只在第一次进入时加载。
+const browse = () => import('./pages/Browse')
+const books = () => import('./pages/Audiobooks')
+const ChartDetailPage = lazy(() => browse().then((m) => ({ default: m.ChartDetailPage })))
+const DiscoverPage = lazy(() => browse().then((m) => ({ default: m.DiscoverPage })))
+const RecommendationPage = lazy(() => browse().then((m) => ({ default: m.RecommendationPage })))
+const NewTracksPage = lazy(() => browse().then((m) => ({ default: m.NewTracksPage })))
+const PlaylistDetailPage = lazy(() => browse().then((m) => ({ default: m.PlaylistDetailPage })))
+const AudioBooksPage = lazy(() => books().then((m) => ({ default: m.AudioBooksPage })))
+const BookLibraryPage = lazy(() => books().then((m) => ({ default: m.BookLibraryPage })))
+const BookRankPage = lazy(() => books().then((m) => ({ default: m.BookRankPage })))
+const AudiobookAlbumPage = lazy(() => books().then((m) => ({ default: m.AudiobookAlbumPage })))
+const MillionPlaylistsPage = lazy(() =>
+  import('./pages/MillionPlaylists').then((m) => ({ default: m.MillionPlaylistsPage })),
+)
+const PlaylistsPage = lazy(() => import('./pages/Playlists').then((m) => ({ default: m.PlaylistsPage })))
+const SearchPage = lazy(() => import('./pages/Search').then((m) => ({ default: m.SearchPage })))
+const LocalMusicPage = lazy(() => import('./pages/LocalMusic').then((m) => ({ default: m.LocalMusicPage })))
+const LibraryPage = lazy(() => import('./pages/Library').then((m) => ({ default: m.LibraryPage })))
+const UserPlaylistPage = lazy(() =>
+  import('./pages/UserPlaylist').then((m) => ({ default: m.UserPlaylistPage })),
+)
+const DownloadsPage = lazy(() => import('./pages/Downloads').then((m) => ({ default: m.DownloadsPage })))
+const SettingsPage = lazy(() => import('./pages/Settings').then((m) => ({ default: m.SettingsPage })))
+const AddToPlaylistDialog = lazy(() =>
+  import('./components/UserPlaylists').then((m) => ({ default: m.AddToPlaylistDialog })),
+)
 const DownloadDialog = lazy(() =>
   import('./components/DownloadDialog').then((m) => ({ default: m.DownloadDialog })),
 )
@@ -124,6 +135,8 @@ export default function App() {
   const loginMethod = session.data?.loginMethod === 'password' ? 'password' : 'token'
   const localMusicEnabled = session.data?.localMusicEnabled !== false
   const downloadMode = sessionDownloadMode(session.data)
+  const downloading = useUI((state) => !!state.downloadTracks)
+  const addingToPlaylist = useUI((state) => !!state.playlistTracks)
   const immersiveRoute = isImmersivePath(location.pathname)
   useEffect(() => {
     if (accessDenied) {
@@ -227,8 +240,10 @@ export default function App() {
                 </StartupRoute>
 
                 <Suspense fallback={null}>
-                  {downloadMode !== 'disabled' && <DownloadDialog playerTheme={immersiveRoute} />}
-                  <AddToPlaylistDialog />
+                  {downloading && downloadMode !== 'disabled' && (
+                    <DownloadDialog playerTheme={immersiveRoute} />
+                  )}
+                  {addingToPlaylist && <AddToPlaylistDialog />}
                 </Suspense>
                 <SourceSetupDialog />
               </ClientDataBoundary>
