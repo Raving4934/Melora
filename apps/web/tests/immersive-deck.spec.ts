@@ -223,6 +223,9 @@ test('舞台换句时侧翼不跳位，预告换行或消失不挤动主句', as
   const controls = page.locator('.immersion-capsule')
   await expect(controls).toHaveCSS('opacity', '1')
   await expect(clock).toHaveCSS('opacity', '0')
+  await expect(controls).toHaveCSS('backdrop-filter', /blur\(/)
+  await expect(controls).toHaveCSS('filter', 'none')
+  await controls.screenshot({ path: info.outputPath('immersive-controls.png') })
   const color = await page
     .locator('.ambient-canvas')
     .evaluate((el) => el.style.getPropertyValue('--ambient-primary'))
@@ -259,6 +262,8 @@ test('舞台换句时侧翼不跳位，预告换行或消失不挤动主句', as
   await expect(clock).toHaveCSS('opacity', '0.5')
   await page.emulateMedia({ forcedColors: 'active' })
   await expect(stage.locator('.stage-echo-left')).toBeHidden()
+  await expect(controls).toHaveCSS('backdrop-filter', 'none')
+  await expect(controls).toHaveCSS('background-image', 'none')
 })
 
 test('模拟逐字歌词从播放设置即时应用到底栏和全屏，逐行模式可关闭高亮', async ({ page, request }, info) => {
