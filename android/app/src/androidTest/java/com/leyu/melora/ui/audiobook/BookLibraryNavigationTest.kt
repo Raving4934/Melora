@@ -74,16 +74,19 @@ class BookLibraryNavigationTest {
 
     @Test fun wideCatalogAlignsFiveColumnsAcrossThePane() = checkShortcutLayout(1040)
 
-    @Test fun portraitTabletAlignsThreeColumnsAcrossThePane() = checkShortcutLayout(560)
+    @Test fun narrowTabletAlignsThreeShortcutColumns() = checkShortcutLayout(560)
+
+    @Test fun portraitTabletAlignsThreeColumnsAcrossThePane() = checkShortcutLayout(800 - 32)
 
     private fun checkShortcutLayout(widthDp: Int) {
         val wide = widthDp == 1040
+        val tablet = widthDp == 560 || widthDp == 768
         var libraryOpened = false
         var expectedHeightPx = 0f
         compose.setContent {
             val width = widthDp.dp
             val window = LocalWindowInfo.current.containerSize
-            val density = Density(if (widthDp == 560) minOf(window.width, window.height) / 800f else window.width / width.value)
+            val density = Density(if (tablet) minOf(window.width, window.height) / 800f else window.width / width.value)
             CompositionLocalProvider(LocalDensity provides density) {
                 MeloraTheme {
                     expectedHeightPx = with(density) { (if (wide) 144.dp else 190.dp).toPx() }
@@ -113,7 +116,7 @@ class BookLibraryNavigationTest {
             }
             assertEquals(recent.bottom, vip.bottom, 1f)
         } else {
-            if (widthDp == 560) {
+            if (tablet) {
                 assertEquals(recent.width, vip.width, 2f)
                 assertEquals(vip.left - recent.right, reputation.left - vip.right, 2f)
                 assertEquals(compose.onNodeWithTag("book-pane").fetchSemanticsNode().boundsInRoot.right, reputation.right, 2f)

@@ -12,11 +12,11 @@ class LeaderboardLayoutTest {
     }
 
     @Test
-    fun portraitTabletFitsThreeCompactCardsWithRoomForBothGaps() {
+    fun portraitTabletFitsFullSizeBoardsAndNarrowerPanesUseCompactCards() {
         assertEquals(FeaturedBoardLayout.CompactGrid, leaderboardFeaturedLayout(540f))
         assertEquals(FeaturedBoardLayout.CompactGrid, leaderboardFeaturedLayout((800 - 208 - 32).toFloat()))
         assertEquals(FeaturedBoardLayout.CompactGrid, leaderboardFeaturedLayout(767f))
-        assertEquals(FeaturedBoardLayout.Grid, leaderboardFeaturedLayout(768f))
+        assertEquals(FeaturedBoardLayout.Grid, leaderboardFeaturedLayout((800 - 32).toFloat()))
     }
 
     @Test

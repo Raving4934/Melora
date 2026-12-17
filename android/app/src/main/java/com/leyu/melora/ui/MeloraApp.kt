@@ -133,6 +133,7 @@ import com.leyu.melora.ui.common.chromeHeaderColor
 import com.leyu.melora.ui.player.ContinuousPlayerSheet
 import com.leyu.melora.ui.player.DesktopMiniPlayerHeight
 import com.leyu.melora.ui.player.MiniPlayerContentHeight
+import com.leyu.melora.ui.player.playerUsesDesktopMiniBar
 import com.leyu.melora.ui.player.PlayerSheetAnchor
 import com.leyu.melora.ui.player.rememberPlayerSheetBackState
 import com.leyu.melora.ui.theme.SystemBarsAppearance
@@ -154,7 +155,7 @@ private val TextGray: Color get() = MeloraAppearance.textSub
 private val DrawerCardColor: Color get() = if (MeloraAppearance.isDark) MeloraAppearance.card else Color.White
 
 internal fun shouldUsePersistentDrawer(windowWidth: Dp, windowHeight: Dp): Boolean =
-    windowWidth >= 600.dp && windowHeight >= 480.dp
+    windowWidth > windowHeight && windowWidth >= 600.dp && windowHeight >= 480.dp
 
 @Composable
 private fun DrawerSurface(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
@@ -364,7 +365,9 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
         if (fraction != null) drawerOffset.snapTo(fraction * drawerWidthPx)
     }
     // 位移每帧改变；交互域只在开/关边界改变，不能带动整个导航树逐帧重组。
-    val drawerOpen by remember { derivedStateOf { drawerOffset.value > 0.5f } }
+    val drawerOpen by remember(isPersistentDrawer) {
+        derivedStateOf { !isPersistentDrawer && drawerOffset.value > 0.5f }
+    }
     // 临界阻尼：侧栏推页不来回弹（0.85 会过冲，表现为页面左右"皮筋"）
     val drawerSpring = spring<Float>(dampingRatio = 1f, stiffness = Spring.StiffnessMedium)
     var pendingDrawerTab by remember { mutableStateOf<Int?>(null) }
@@ -393,7 +396,10 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
     val playerNavigationInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val playerSheetBackState = if (hasActivePlayback) rememberPlayerSheetBackState() else null
     val playerOwnsBack = playerSheetBackState?.ownsBack == true
-    val miniBarHeight = if (isPersistentDrawer) DesktopMiniPlayerHeight else MiniPlayerContentHeight
+    // 平板竖屏只收起导航，底栏占位仍与播放器的实际布局一致。
+    val miniBarHeight = if (playerUsesDesktopMiniBar(windowWidth.value, windowHeight.value)) {
+        DesktopMiniPlayerHeight
+    } else MiniPlayerContentHeight
 
     // 记住停留页面：下次启动回到上次的 Tab（搜索/发现/歌单…）
     androidx.compose.runtime.LaunchedEffect(currentTab) {
@@ -402,7 +408,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
     }
 
     // 侧栏打开时的系统返回拦截
-    if (drawerOpen && !isPersistentDrawer) {
+    if (drawerOpen) {
         PageBackHandler(enabled = !playerOwnsBack) { closeDrawer() }
     }
 
@@ -520,7 +526,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
             }
         }
 
-        // --- 2. 主页面；窄窗口沿用抽屉推页，宽窗口在同一内容树旁显示常驻导航 ---
+        // --- 2. 主页面；仅横向大窗口常驻导航，切换布局时保留同一内容树 ---
         CompositionLocalProvider(
             LocalPageActive provides (!drawerOpen && !playerOwnsBack),
             LocalChromeStartBleed provides chromeStartBleed,
@@ -664,7 +670,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
         }
 
         // --- 3. 抽屉展开时覆盖在主页面上的点击遮罩 ---
-        if (drawerOpen && !isPersistentDrawer) {
+        if (drawerOpen) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()

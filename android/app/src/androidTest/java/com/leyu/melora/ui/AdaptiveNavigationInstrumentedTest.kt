@@ -1,14 +1,22 @@
 package com.leyu.melora.ui
 
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.leyu.melora.playback.PlaybackController
@@ -34,7 +42,9 @@ import org.json.JSONObject
 @RunWith(AndroidJUnit4::class)
 class AdaptiveNavigationInstrumentedTest {
     @get:Rule val compose = createComposeRule()
-    private val compactWindow = mutableStateOf(false)
+    private val landscape = DpSize(1280.dp, 800.dp)
+    private val portrait = DpSize(800.dp, 1280.dp)
+    private val viewport = mutableStateOf(landscape)
     private val previousAutoPlay = MeloraSettings.autoPlayOnStart.value
     private val previousExit = MeloraSettings.showExitButton.value
 
@@ -43,19 +53,26 @@ class AdaptiveNavigationInstrumentedTest {
         MeloraSettings.showExitButton.value = previousExit
     }
 
-    private fun showApp() {
-        MeloraSettings.autoPlayOnStart.value = false
-        compose.setContent {
-            val original = LocalDensity.current
-            val size = LocalWindowInfo.current.containerSize
-            // 根据真实像素构造宽/窄dp窗口，固定3倍密度在2560px平板上仍有853dp，根本没有进入窄屏。
-            val density = if (compactWindow.value) size.width / 390f
-                else minOf(size.width / 1000f, size.height / 700f)
-            CompositionLocalProvider(LocalDensity provides Density(density.coerceAtLeast(0.1f), original.fontScale)) {
-                MeloraTheme { SongListStateProvider { MeloraApp(initialTab = 5) } }
+    // 同一测试宿主里真实改变窗口比例和内容约束，不依赖设备当前的横竖方向。
+    @Composable
+    private fun NavigationHost() {
+        val host = LocalWindowInfo.current
+        val size = viewport.value
+        val density = Density(minOf(host.containerSize.width, host.containerSize.height) / 1280f, 1f)
+        val window = remember(host, size, density) {
+            object : WindowInfo by host {
+                override val containerSize = with(density) { IntSize(size.width.roundToPx(), size.height.roundToPx()) }
             }
         }
-        compose.waitForIdle()
+        CompositionLocalProvider(LocalWindowInfo provides window, LocalDensity provides density) {
+            MeloraTheme { SongListStateProvider { MeloraApp(Modifier.size(size), initialTab = 5) } }
+        }
+    }
+
+    private fun showApp() {
+        MeloraSettings.autoPlayOnStart.value = false
+        compose.setContent { NavigationHost() }
+        compose.awaitStable("main-navigation-content")
     }
 
     @Test fun startupUiDoesNotSelectRecentsBeforeTheControllerRestores() {
@@ -127,17 +144,24 @@ class AdaptiveNavigationInstrumentedTest {
             MeloraSettings.autoPlayOnStart.value = false
             MeloraSettings.showDesktopLyrics.value = false
             compose.setContent {
-                if (visible.value) {
-                    val original = LocalDensity.current
-                    CompositionLocalProvider(LocalDensity provides Density(1f, original.fontScale)) {
-                        MeloraTheme { SongListStateProvider { MeloraApp(initialTab = 5) } }
-                    }
-                }
+                if (visible.value) NavigationHost()
             }
             compose.awaitStable("main-navigation-content")
             compose.onNodeWithText("乐屿 · Melora").assertIsDisplayed()
             compose.onNodeWithText("沉浸式音乐与听书体验").assertIsDisplayed()
             compose.onNodeWithTag("main-navigation-item-5").assertIsSelected()
+
+            compose.runOnIdle { viewport.value = portrait }
+            compose.awaitStable(compose.onNodeWithContentDescription("打开侧栏"))
+            val content = compose.onNodeWithTag("main-navigation-content")
+            val bar = compose.onNodeWithTag("player-mini-bar", useUnmergedTree = true)
+            compose.awaitStable(bar)
+            val (body, player) = compose.boundsInSameFrame(content, bar)
+            assertEquals("竖屏收起侧栏后应给大屏播放条留足空间", player.top, body.bottom, 1f)
+            assertEquals("内容应与全宽底栏对齐", player.width, body.width, 1f)
+            compose.runOnIdle { viewport.value = landscape }
+            compose.awaitStable("main-navigation-drawer")
+            assertSame(track, playback.value.current)
 
             repeat(2) {
                 val mini = compose.onAllNodesWithText(track.title, substring = true).onLast()
@@ -193,8 +217,18 @@ class AdaptiveNavigationInstrumentedTest {
         compose.awaitStable(settingsContent)
         settings.assertIsSelected()
 
-        // 相同物理窗口中的dp空间缩小，验证按当前可用空间重排，而非固定tablet布尔值。
-        compose.runOnIdle { compactWindow.value = true }
+        // 平板竖屏释放侧栏，侧滑与返回仍作用于抽屉。
+        compose.runOnIdle { viewport.value = portrait }
+        compose.awaitStable(openDrawer)
+        drawer.assertDoesNotExist()
+        compose.onNodeWithTag("main-navigation-content").performTouchInput { swipeRight() }
+        compose.awaitStable(brand)
+        settings.assertIsSelected()
+        Espresso.pressBack()
+        compose.waitUntil(5_000) { !brand.isDisplayed() }
+        compose.awaitStable(settingsContent)
+
+        compose.runOnIdle { viewport.value = DpSize(390.dp, 780.dp) }
         compose.awaitStable(openDrawer)
         drawer.assertDoesNotExist()
         openDrawer.assertIsDisplayed()
@@ -207,7 +241,7 @@ class AdaptiveNavigationInstrumentedTest {
         compose.waitUntil(5_000) { !brand.isDisplayed() }
         compose.awaitStable(settingsContent)
 
-        compose.runOnIdle { compactWindow.value = false }
+        compose.runOnIdle { viewport.value = landscape }
         awaitExpandedDrawer()
         settings.performScrollTo()
         compose.awaitStable(settings)
@@ -257,14 +291,14 @@ class AdaptiveNavigationInstrumentedTest {
             assertTrue("常驻侧栏中未选中项应为灰阶", highestColorDifference(search) < 0.02f)
             assertTrue("常驻侧栏中选中项应为灰阶", highestColorDifference(local) < 0.02f)
 
-            compose.runOnIdle { compactWindow.value = true }
+            compose.runOnIdle { viewport.value = portrait }
             val openDrawer = compose.onNodeWithContentDescription("打开侧栏")
             compose.awaitStable(openDrawer)
             openDrawer.performClick()
             compose.awaitStable(compose.onNodeWithText("乐屿 · Melora"))
             local.assertIsSelected()
-            assertTrue("窄屏侧栏中未选中项应为灰阶", highestColorDifference(search) < 0.02f)
-            assertTrue("窄屏侧栏中选中项应为灰阶", highestColorDifference(local) < 0.02f)
+            assertTrue("竖屏侧栏中未选中项应为灰阶", highestColorDifference(search) < 0.02f)
+            assertTrue("竖屏侧栏中选中项应为灰阶", highestColorDifference(local) < 0.02f)
 
             compose.runOnIdle { MeloraSettings.eInkMode.value = false }
             compose.waitUntil(5_000) { !MeloraAppearance.isEInk }
