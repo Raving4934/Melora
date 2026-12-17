@@ -89,6 +89,7 @@ fun QueuePageContent(
     onSelect: (Int) -> Unit = PlaybackController::jumpTo,
     onRemove: (Int) -> Unit = PlaybackController::removeFromQueue,
     besideTransport: Boolean = false,
+    expanded: Boolean = false,
 ) {
     val current = state.current
     var showClearConfirm by remember { mutableStateOf(false) }
@@ -126,7 +127,7 @@ fun QueuePageContent(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .then(if (besideTransport) Modifier else Modifier.statusBarsPadding())
+            .then(if (besideTransport || expanded) Modifier else Modifier.statusBarsPadding())
             .padding(horizontal = horizontalPadding),
     ) {
         // 顶部返回提示
@@ -137,12 +138,14 @@ fun QueuePageContent(
             textAlign = TextAlign.Center,
             modifier = Modifier
                 .fillMaxWidth()
+                // 宽屏外层已经避开状态栏，右上角另有独立的收起播放页按钮。
+                .padding(horizontal = if (expanded) QueueActionSize else 0.dp)
                 .clickable(
                     indication = null,
                     interactionSource = remember { MutableInteractionSource() },
                     onClick = onClose,
                 )
-                .padding(vertical = 12.dp),
+                .padding(vertical = if (expanded) 24.dp else 12.dp),
         )
 
         // 当前播放曲目卡片

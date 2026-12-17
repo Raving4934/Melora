@@ -20,6 +20,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
@@ -477,9 +478,6 @@ internal fun FullPlayerPageContent(
                     .padding(top = if (compactLandscape) 0.dp else 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (expandedLayout) IconButton(onClick = onCollapse, modifier = Modifier.testTag("player-collapse")) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, "收起播放页", tint = FullPlayerTextMuted)
-                }
                 // 只有换曲才滚动标题；进度、循环模式、封面回填不重启动效。
                 val topTitleAlpha = if (posterMode) awayFromCover else 1f
                 AnimatedContent(
@@ -873,6 +871,7 @@ internal fun FullPlayerPageContent(
                                         else -> Modifier
                                     },
                                     besideTransport = compactLandscape,
+                                    expanded = expandedNormal,
                                 )
                             }
                         }
@@ -906,17 +905,27 @@ internal fun FullPlayerPageContent(
                         Column(Modifier.fillMaxWidth().graphicsLayer { alpha = 1f - immersion.value }.testTag("player-transport")) { transport() }
                     }
                 }
-                playerAndQueue(Modifier.weight(1f - ExpandedPlayerArtworkWeight).fillMaxHeight().nestedScroll(readingScroll).testTag("player-reading-pane")) {
-                    Column(Modifier.fillMaxSize()) {
-                        PlayerReadingTabs(
-                            pages = pages,
-                            selectedPage = currentPage,
-                            modifier = Modifier.graphicsLayer { alpha = 1f - immersion.value }.padding(vertical = 8.dp),
-                            tabTagPrefix = "player-page-tab-",
-                            compact = false,
-                            onSelect = ::selectReadingTab,
-                        )
-                        pane(Modifier.fillMaxWidth().weight(1f))
+                Box(Modifier.weight(1f - ExpandedPlayerArtworkWeight).fillMaxHeight().testTag("player-reading-pane")) {
+                    playerAndQueue(Modifier.fillMaxSize().nestedScroll(readingScroll)) {
+                        Column(Modifier.fillMaxSize()) {
+                            PlayerReadingTabs(
+                                pages = pages,
+                                selectedPage = currentPage,
+                                modifier = Modifier.graphicsLayer { alpha = 1f - immersion.value }.padding(vertical = 8.dp),
+                                tabTagPrefix = "player-page-tab-",
+                                compact = false,
+                                onSelect = ::selectReadingTab,
+                            )
+                            pane(Modifier.fillMaxWidth().weight(1f))
+                        }
+                    }
+                    // 固定在翻页区外，切换歌词、信息或队列时都不挤占标题或移动标签。
+                    IconButton(
+                        onClick = onCollapse,
+                        modifier = Modifier.align(Alignment.TopEnd).padding(top = 8.dp)
+                            .size(48.dp).graphicsLayer { alpha = 1f - immersion.value }.testTag("player-collapse"),
+                    ) {
+                        Icon(Icons.Rounded.KeyboardArrowDown, "收起播放页", tint = FullPlayerTextMuted)
                     }
                 }
             }

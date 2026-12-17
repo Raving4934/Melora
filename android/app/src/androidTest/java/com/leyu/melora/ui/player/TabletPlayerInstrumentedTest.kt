@@ -42,8 +42,9 @@ class TabletPlayerInstrumentedTest {
     private val fontScale = mutableStateOf(1f)
     private val position = mutableLongStateOf(45_000)
     private var collapsed = false
+    private var queueClosed = false
 
-    private fun showPlayer() {
+    private fun showPlayer(queueOpen: Boolean = false) {
         compose.setContent {
             // 固定测试密度，使1000dp视口真实放入手机物理窗口，而不是被size约束压成窄屏。
             CompositionLocalProvider(LocalDensity provides Density(1f, fontScale.value)) {
@@ -57,7 +58,8 @@ class TabletPlayerInstrumentedTest {
                             immersive = immersive.value, onImmersiveChange = { immersive.value = it },
                             lyricPosition = position, motionEnabled = false,
                             lyricFrame = rememberLyricFrame(lines, position), lyricLines = lines,
-                            onOpenQueue = {}, onCloseQueue = {}, queuePagerState = rememberPagerState { 2 },
+                            onOpenQueue = {}, onCloseQueue = { queueClosed = true },
+                            queuePagerState = rememberPagerState(initialPage = if (queueOpen) 1 else 0) { 2 },
                             onArtworkPositioned = {}, artworkAlpha = { 1f },
                             playerArtwork = testPlayerArtwork(),
                             coverStyle = PlayerCoverStyle.Default, artworkRotation = { 0f },
@@ -81,7 +83,31 @@ class TabletPlayerInstrumentedTest {
         val reader = compose.onNodeWithTag("player-reading-pane").fetchSemanticsNode().boundsInRoot
         assertTrue(cover.right < reader.left)
         compose.onNodeWithTag("player-full-lyrics").assertIsDisplayed()
-        compose.onNodeWithTag("player-collapse").performClick()
+        val collapse = compose.onNodeWithTag("player-collapse")
+        collapse.assertContentDescriptionEquals("收起播放页").assertHasClickAction()
+        val (button, info, heading, title) = compose.boundsInSameFrame(
+            collapse, compose.onNodeWithTag("player-page-tab-0"), compose.onNodeWithTag("player-heading"),
+            compose.onNodeWithText("夜航", substring = true),
+        )
+        assertEquals(heading.left, title.left, 1f)
+        assertEquals(reader.right, button.right, 1f)
+        assertEquals(info.center.y, button.center.y, 1f)
+        assertTrue(info.right < button.left && button.width >= 48f && button.height >= 48f)
+        collapse.performTouchInput { click() }
+        assertTrue(collapsed)
+    }
+
+    @Test fun expandedQueueKeepsSeparateQueueAndPlayerCollapseTargets() {
+        showPlayer(queueOpen = true)
+        val collapse = compose.onNodeWithTag("player-collapse")
+        val closeQueue = compose.onNodeWithText("收起播放队列")
+        compose.awaitStable(closeQueue)
+        val (button, queue) = compose.boundsInSameFrame(collapse, closeQueue)
+        assertTrue(queue.right <= button.left)
+        closeQueue.performTouchInput { click() }
+        assertTrue(queueClosed)
+        assertFalse(collapsed)
+        collapse.performTouchInput { click() }
         assertTrue(collapsed)
     }
 
@@ -93,6 +119,7 @@ class TabletPlayerInstrumentedTest {
         compose.runOnIdle { viewport.value = DpSize(390.dp, 700.dp) }
         compose.waitForIdle()
         compose.onNodeWithTag("player-expanded-layout").assertDoesNotExist()
+        compose.onNodeWithTag("player-collapse").assertDoesNotExist()
         compose.onNodeWithTag("player-page-2").assertIsDisplayed()
         compose.runOnIdle { viewport.value = DpSize(1000.dp, 700.dp) }
         compose.waitForIdle()
