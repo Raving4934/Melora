@@ -1,13 +1,61 @@
 import { create } from 'zustand'
-import { api, APIError, idPath, invalidate, send } from '../lib/api'
-import type { PlayInfo, Settings, Track } from '../lib/types'
-import { historyKindFor, validHistoryGeneration } from '../lib/history-kind'
+import { apiURL } from '../lib/base'
+import { api, APIError, idPath, invalidate, queryClient, send } from '../lib/api'
+import type { AudioSpec, HistoryEntry, PlayInfo, Settings, Track } from '../lib/types'
+import type { SourcesState } from '../lib/source-types'
+import {
+  declaredLosslessFormats,
+  declaredPlaybackLevels,
+  isPlaybackQuality,
+  losslessPlaybackFormats,
+  masterCandidates,
+  measuredPlaybackAudio,
+  playbackQualityGroup,
+  playbackQualityLevels,
+  playbackRank,
+  qualityTierBudget,
+  resolvedPlaybackQuality,
+  tierUnavailable,
+} from '../lib/play-quality'
+import { historyKindFor, isAudiobookCollection, validHistoryGeneration } from '../lib/history-kind'
 import { notify } from './ui'
 import { errorMessage } from '../lib/format'
-import { guardOnlineOperation, handleSourceRequiredError } from '../lib/source-state'
-import { createPlayerSessionPersistence, readPlayerSession, type PlayerSession } from '../lib/player-session'
+import {
+  guardOnlineOperation,
+  handleSourceRequiredError,
+  isDemoTrack,
+  SOURCES_QUERY_KEY,
+} from '../lib/source-state'
+import {
+  createPlayerSessionPersistence,
+  PLAYER_SESSION_PROGRESS_INTERVAL,
+  PLAYER_SESSION_QUEUE_LIMIT,
+  readPlayerSession,
+  sanitizeSessionTrack,
+  trackBookAlbumId,
+  type PlayerSession,
+} from '../lib/player-session'
+import {
+  saveReload,
+  takeReload,
+  validStreamId,
+  type ReloadStream,
+  type StreamRef,
+} from '../lib/player-reload'
 import { currentDataGeneration, currentDataSignal } from '../lib/data-identity'
 import { bindQueuedOutcomeHistory, flushPendingPlayOutcomes, queuePlayOutcome } from '../lib/play-outcome'
+import { prepareRecentSource } from '../lib/library-sources'
+import { getPreferences } from '../lib/preferences'
+import {
+  bookCheckpointCompleted,
+  readBookChapterPoint,
+  readBookResumePoint,
+  readSyncedBookProgress,
+  recordSyncedBookProgress,
+  selectSyncedBookChapter,
+} from '../lib/android-sync-progress'
+import { mergeRecentEntries, readBackupRecords } from '../lib/android-sync-records'
+import { fetchBookPage, loadBookEpisodes } from '../lib/book-episodes'
 
 export class MediaPolicyError extends Error {
   constructor(
@@ -65,10 +113,12 @@ export function validatePlayInfo(info: PlayInfo, trackId: string, origin = windo
   return url.href
 }
 export const playbackRates = [0.5, 0.75, 1, 1.25, 1.5, 2] as const
-const knownQualities = new Set(['standard', '128k', '320k', 'flac', 'flac24bit', 'ape', 'wav'])
 const sourceRecoveryLimit = 3
 const resolveTimeout = 15_000
-const mediaTimeout = 15_000
+const playbackQualityTimeout = 14_000
+const startupBudget = 24_000
+const startupWait = 6_000
+const bufferingWait = 15_000
 
 interface PlayerState extends PlayerSession {
   resolvedTrack: Track | null
@@ -77,6 +127,8 @@ interface PlayerState extends PlayerSession {
   loading: boolean
   requestedQuality: string
   resolvedQuality: string | null
+  audioSpec: AudioSpec | null
+  mediaRequestQuality: string | null
   availableQualities: string[]
   sourceId: string | null
   attemptedSources: string[]
@@ -84,14 +136,73 @@ interface PlayerState extends PlayerSession {
   recovering: boolean
   error: string | null
 }
-// SPA 首屏前同步读一次安全元数据；不创建 Audio、不解析、不自动播放。
-const restoredSession = readPlayerSession()
+function chapterContextId(track: Track, collectionId?: string | null) {
+  if (collectionId && isAudiobookCollection(collectionId)) return collectionId
+  const bookAlbumId = trackBookAlbumId(track)
+  if (bookAlbumId) return 'kw:book_album_' + bookAlbumId
+}
+function queueBookId(
+  track: Track,
+  { collectionId, trackIds }: Pick<PlayerSession, 'collectionId' | 'trackIds'>,
+) {
+  return isAudiobookCollection(collectionId) && trackIds.includes(track.id) ? collectionId : undefined
+}
+export function currentBookId(state: PlayerState) {
+  const { track } = state
+  return track ? chapterContextId(track, queueBookId(track, state)) : undefined
+}
+function chapterPosition(track: Track, collectionId?: string | null) {
+  if (!getPreferences().rememberProgress) return
+  const contextId = chapterContextId(track, collectionId)
+  if (contextId) return readSyncedBookProgress(track.id, contextId)
+}
+let unavailableQueueGeneration: string | null | undefined
+function readRestoredSession() {
+  const session = readPlayerSession(() => {
+    unavailableQueueGeneration = currentDataGeneration()
+  })
+  const saved = session.track
+  const contextId = saved && queueBookId(saved, session)
+  const point =
+    contextId && session.bookQueue && getPreferences().rememberProgress && readBookResumePoint(contextId)
+  if (point && point.track.id !== saved?.id) {
+    const queued = session.queue.find((item) => item.id === point.track.id)
+    const target = queued ?? sanitizeSessionTrack(point.track)
+    if (target) {
+      session.track = target
+      session.position = 0
+      session.duration = target.duration
+      session.historyRecorded = false
+      session.historyGeneration = undefined
+      if (!queued) {
+        session.queue = [target]
+        session.trackIds = [target.id]
+        session.bookQueue = 'window'
+      }
+    }
+  }
+  const track = session.track
+  if (track) {
+    const position = chapterPosition(track, queueBookId(track, session))
+    if (position !== undefined) session.position = Math.min(position, session.duration || position)
+  }
+  return session
+}
+// React 热更新可以在上层组件生效，旧依赖未必收到 dispose。先交还媒体并保存进度，再读快照。
+type OutcomeLifecycleWindow = Window & { __meloraDisposeOutcomeLifecycle?: () => void }
+const outcomeLifecycleWindow = window as OutcomeLifecycleWindow
+outcomeLifecycleWindow.__meloraDisposeOutcomeLifecycle?.()
+// 首屏同步读取安全元数据。媒体启动在鉴权和数据代际绑定之后。
+const restoredSession = readRestoredSession()
+let reload = takeReload(restoredSession)
 export const usePlayer = create<PlayerState>(() => ({
   resolvedTrack: null,
   pendingCollectionId: null,
   playing: false,
   loading: false,
   resolvedQuality: null,
+  audioSpec: null,
+  mediaRequestQuality: null,
   sourceId: null,
   attemptedSources: [],
   autoSwitchSource: false,
@@ -107,14 +218,18 @@ let audio: HTMLAudioElement | undefined
 let requestVersion = 0
 let mediaVersion = 0
 let activeController: AbortController | undefined
+let audioSpecController: AbortController | undefined
+let localPlaybackDiagnosis: AbortController | undefined
 let expectedURL = ''
+let streamRef: StreamRef | undefined
+let resumingStream = false
 let desiredPlaying = false
 let recoveryCount = 0
 let legacyRefreshCount = 0
-let excludedSources: string[] = []
-type PendingSeek = { version: number; value: number }
+type PendingSeek = { version: number; value: number; explicit?: boolean }
 let pendingSeek: PendingSeek | undefined
-let stallTimer: ReturnType<typeof setTimeout> | undefined
+let startupDeadline = 0
+let stall: { timer: ReturnType<typeof setTimeout>; done: Promise<void>; finish: () => void } | undefined
 let resolving = false
 let resumeWithoutResolve = false
 // 每次显式播放拥有独立结局会话；旧请求即使迟到，也不能写进下一首歌。
@@ -128,14 +243,30 @@ type PlayOutcomeSession = {
   clockStartedAt: number
   sent: boolean
   historyReady: Promise<boolean> | null
+  bookCheckpoint?: { position: number; duration: number; completed: boolean; time: number }
 }
-type DirectoryIntent = { id: string; title: string }
+type BookMode = 'resume' | 'restart'
+type DirectoryIntent = {
+  id: string
+  title: string
+  controller: AbortController
+  startId?: string
+  bookMode?: BookMode
+  bookWindow?: boolean
+  continuation?: boolean
+}
+type DirectoryMessages = { empty: string; error: string }
 let directoryIntent: DirectoryIntent | undefined
+let startupHandled = false
+let startupRecents: AbortController | undefined
 type PlayOptions = {
   preserveCollection?: boolean
   collectionId?: string
   directory?: DirectoryIntent
   automatic?: boolean
+  position?: number
+  restart?: boolean
+  bookQueue?: PlayerSession['bookQueue']
 }
 type ResolveResult = 'resolved' | 'source-required' | 'failed' | 'cancelled'
 type ResolveTransaction = {
@@ -203,7 +334,11 @@ function stopPlayClock(session = playOutcomeSession) {
 function resetPlayOutcome(trackId: string | null, historyRecorded = false, historyGeneration?: number) {
   playOutcomeSession = trackId ? createPlayOutcomeSession(trackId, historyRecorded, historyGeneration) : null
 }
-function bindHistoryWrite(session: PlayOutcomeSession, request: Promise<{ historyGeneration?: number }>) {
+function bindHistoryWrite(
+  session: PlayOutcomeSession,
+  request: Promise<{ historyGeneration?: number }>,
+  saveSource?: () => void,
+) {
   const ready = request
     .then((response) => {
       if (session.owner.aborted) return false
@@ -220,6 +355,7 @@ function bindHistoryWrite(session: PlayOutcomeSession, request: Promise<{ histor
         syncCommittedSession(usePlayer.getState())
       }
       if (playOutcomeSession === session && usePlayer.getState().track?.id === session.trackId) set(history)
+      saveSource?.()
       void Promise.all([invalidate('/library/history'), invalidate('/library/summary')]).catch(() => {})
       // 页面退出时暂存的 outcome 可能先于 history 到达；记录建立后立即补发。
       void flushPendingPlayOutcomes()
@@ -261,7 +397,38 @@ function flushPlayOutcome(completed: boolean, session = playOutcomeSession) {
     })
 }
 
-function persistOutcomeOnPageHide() {
+function persistOutcomeOnPageHide(event: PageTransitionEvent) {
+  checkpointBookProgress()
+  if (!event.persisted) {
+    // 切歌解析中，页面标题可能已经变化，仍以实际出声的已提交曲目为准。
+    const old = audio && oldMediaTransaction(audio)
+    const state = old?.rollbackState ?? usePlayer.getState()
+    const media = old || activeMedia() ? audio : undefined
+    const playing =
+      !!media &&
+      !media.paused &&
+      !media.ended &&
+      !media.error &&
+      (old ? old.previousDesiredPlaying : desiredPlaying)
+    const position =
+      media && (old || !pendingSeek) && Number.isFinite(media.currentTime)
+        ? media.currentTime
+        : committedSession.position
+    saveReload(
+      committedSession,
+      playing,
+      position,
+      streamRef && {
+        ...streamRef,
+        tier: state.mediaRequestQuality ?? state.quality,
+        sourceId: state.sourceId ?? undefined,
+        resolvedQuality: state.resolvedQuality ?? undefined,
+        resolvedTrack: state.resolvedTrack ?? undefined,
+        audioSpec: state.audioSpec ?? undefined,
+        autoSwitchSource: state.autoSwitchSource,
+      },
+    )
+  }
   const session = playOutcomeSession
   if (!session || session.sent) return
   stopPlayClock(session)
@@ -280,15 +447,19 @@ function resumeOutcomeAfterPageShow(event: PageTransitionEvent) {
   if (state.playing) startPlayClock(playOutcomeSession)
 }
 
-function supportedQuality(value: unknown): value is string {
-  return typeof value === 'string' && knownQualities.has(value)
-}
 export function availableQualities(track: Track, info?: PlayInfo): string[] {
-  // resolvedTrack 是本次实际选中的同曲，不把上一音源的音质菜单混入新音源。
+  // 换平台后仍从原曲发起解析，保留原平台的母带入口，避免降档后无法重试。
   const declared = info?.resolvedTrack?.qualities ?? track.qualities ?? []
-  return [...new Set(['standard', ...declared, ...(info?.quality ? [info.quality] : [])])].filter(
-    supportedQuality,
-  )
+  const retryMaster =
+    info?.resolvedTrack &&
+    info.resolvedTrack.providerId !== track.providerId &&
+    track.qualities?.includes('master')
+  const options = [
+    'standard',
+    ...declared.map((q) => (q === 'hires' || q === 'flac32bit' ? 'flac24bit' : q)),
+    ...(retryMaster ? ['master'] : []),
+  ].filter(isPlaybackQuality)
+  return [...new Set(options.map(playbackQualityGroup))]
 }
 function sourceIDs(values: unknown): string[] {
   if (!Array.isArray(values)) return []
@@ -299,11 +470,17 @@ function sourceIDs(values: unknown): string[] {
           typeof id === 'string' && id.length > 0 && id.length <= 200 && !/[\s,\x00-\x1f]/.test(id),
       ),
     ),
-  ].slice(0, 16)
+  ].slice(0, 20)
+}
+function completedSources(info: PlayInfo) {
+  const pending = new Set(sourceIDs(info.pendingSources))
+  return sourceIDs(info.attemptedSources).filter((source) => source === info.sourceId || !pending.has(source))
 }
 function clearStallTimer() {
-  if (stallTimer !== undefined) clearTimeout(stallTimer)
-  stallTimer = undefined
+  if (!stall) return
+  clearTimeout(stall.timer)
+  stall.finish()
+  stall = undefined
 }
 function activeMedia() {
   return !!audio && !!expectedURL && mediaVersion === requestVersion && audio.src === expectedURL
@@ -321,6 +498,33 @@ function oldMediaTransaction(element: HTMLAudioElement) {
     return undefined
   return transaction
 }
+function checkpointBookProgress(reason: 'tick' | 'seek' | 'ended' | 'checkpoint' = 'checkpoint') {
+  if (!audio?.readyState || !getPreferences().rememberProgress) return
+  const transaction = oldMediaTransaction(audio)
+  if (!transaction && (!activeMedia() || pendingSeek)) return
+  const session = transaction ? transaction.previousOutcome : playOutcomeSession
+  const state = transaction?.rollbackState ?? usePlayer.getState()
+  const { track } = state
+  if (!track || !session || session.owner.aborted || session.trackId !== track.id) return
+  const contextId = chapterContextId(track, queueBookId(track, state))
+  if (!contextId) return
+  const completed = reason === 'ended'
+  const position = audio.currentTime
+  const duration = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : state.duration
+  const previous = session.bookCheckpoint
+  // 选中或缓冲时媒体可能仍在 0 秒。只有明确拖回开头才能用 0 覆盖断点。
+  if (!Number.isFinite(position) || ((!position || audio.ended) && reason !== 'seek' && !completed)) return
+  const time = Date.now()
+  if (
+    reason === 'tick' &&
+    time - (previous?.time ?? session.clockStartedAt) < PLAYER_SESSION_PROGRESS_INTERVAL
+  )
+    return
+  if (previous?.position === position && previous.duration === duration && previous.completed === completed)
+    return
+  recordSyncedBookProgress(track, contextId, position, duration, completed)
+  session.bookCheckpoint = { position, duration, completed, time }
+}
 // 解析尚未提交时，队列仍属于原当前曲目；移除/清空不能把待解析曲目当成已选中。
 function currentQueueTrack(state: PlayerState) {
   const transaction = activeResolveTransaction
@@ -328,18 +532,35 @@ function currentQueueTrack(state: PlayerState) {
     ? transaction.previousTrack
     : state.track
 }
+function unqueuedTracks(queue: Track[], tracks: Track[]) {
+  const queued = new Set(queue.map((item) => item.id))
+  return tracks.filter((item) => {
+    if (queued.has(item.id)) return false
+    queued.add(item.id)
+    return true
+  })
+}
+function placeAfterCurrent(queue: Track[], track: Track, currentId?: string) {
+  const next = queue.findIndex((item) => item.id === currentId) + 1
+  return [...queue.slice(0, next), track, ...queue.slice(next)]
+}
 function failPlayback(message: string) {
+  startupDeadline = 0
   clearStallTimer()
   desiredPlaying = false
   resolving = false
+  updateMediaSession(usePlayer.getState().track)
   set({ loading: false, recovering: false, playing: false, error: message })
   notify(message, 'error')
 }
 // 异常收尾必须同时撤销媒体所有权和实际音频，不能只把 store 标成暂停。
 function discardMediaAfterFailure(element: HTMLAudioElement | undefined) {
+  checkpointBookProgress()
   desiredPlaying = false
   expectedURL = ''
   mediaVersion = 0
+  cancelAudioSpec()
+  set({ audioSpec: null, resolvedQuality: null })
   pendingSeek = undefined
   stopPlayClock()
   if (!element) return
@@ -356,42 +577,79 @@ function discardMediaAfterFailure(element: HTMLAudioElement | undefined) {
   }
 }
 function armStallTimer() {
-  clearStallTimer()
+  // 同一段缓冲的重复 waiting 不能不断延长等待。暂停、切歌或真正起播时释放悬挂的 play()。
+  if (stall) return stall
   const version = requestVersion
-  stallTimer = setTimeout(() => {
-    if (version === requestVersion && desiredPlaying && activeMedia()) recoverMedia()
-  }, mediaTimeout)
+  let finish!: () => void
+  const done = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  const delay = startupDeadline
+    ? Math.min(resumingStream ? 2500 : startupWait, startupDeadline - performance.now())
+    : bufferingWait
+  const timer = setTimeout(
+    () => {
+      clearStallTimer()
+      if (version === requestVersion && desiredPlaying && activeMedia()) recoverMedia()
+    },
+    Math.max(0, delay),
+  )
+  stall = { timer, done, finish }
+  return stall
 }
 function restorePosition() {
   if (!audio || !pendingSeek || pendingSeek.version !== requestVersion || !activeMedia()) return
-  const position = pendingSeek.value
+  const { value: position, explicit } = pendingSeek
   const duration =
     Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : usePlayer.getState().duration
   try {
     audio.currentTime = Math.max(0, Math.min(position, duration || position))
     pendingSeek = undefined
     set({ position: audio.currentTime, ...(duration > 0 ? { duration } : {}) })
+    if (explicit) checkpointBookProgress('seek')
   } catch {
     // 个别浏览器在 metadata 之后、canplay 之前仍不可 seek；下一次 canplay 再应用。
   }
 }
-function updateMediaSession(track: Track) {
-  if (!('mediaSession' in navigator) || typeof MediaMetadata === 'undefined') return
+let mediaSessionTrack: Track | null = null
+const mediaActions: Partial<Record<MediaSessionAction, MediaSessionActionHandler>> = {
+  play: () => player.resume(),
+  pause: () => player.pause(),
+  previoustrack: () => player.previous(),
+  nexttrack: () => player.next(),
+  seekto: ({ seekTime }) => {
+    if (typeof seekTime === 'number') player.seek(seekTime)
+  },
+}
+function updateMediaSession(track: Track | null, playing = false) {
+  const session = navigator.mediaSession
+  if (!session) return
   try {
-    navigator.mediaSession.metadata = new MediaMetadata({
-      title: track.title,
-      artist: track.artist,
-      album: track.album,
-    })
-    navigator.mediaSession.setActionHandler('play', () => player.resume())
-    navigator.mediaSession.setActionHandler('pause', () => player.pause())
-    navigator.mediaSession.setActionHandler('previoustrack', () => player.previous())
-    navigator.mediaSession.setActionHandler('nexttrack', () => player.next())
-    navigator.mediaSession.setActionHandler('seekto', (event) => {
-      if (typeof event.seekTime === 'number') player.seek(event.seekTime)
-    })
+    session.playbackState = !track ? 'none' : playing ? 'playing' : 'paused'
   } catch {
-    // WebView 不支持某个 Media Session action 时，不影响基本播放。
+    // 有些 WebView 只能设置曲目信息。
+  }
+  if (track === mediaSessionTrack) return
+  const hadTrack = !!mediaSessionTrack
+  mediaSessionTrack = track
+  try {
+    session.metadata =
+      track &&
+      new MediaMetadata({
+        title: track.title,
+        artist: track.artist,
+        album: track.album,
+      })
+  } catch {
+    // 不支持 MediaMetadata 时仍保留系统播放键。
+  }
+  if (hadTrack === !!track) return
+  for (const action of Object.keys(mediaActions) as MediaSessionAction[]) {
+    try {
+      session.setActionHandler(action, track ? mediaActions[action]! : null)
+    } catch {
+      // 单个动作不受支持时，继续注册其它动作。
+    }
   }
 }
 function applyAudioPreferences(element: HTMLAudioElement) {
@@ -407,8 +665,20 @@ function getAudio() {
   element.preload = 'metadata'
   applyAudioPreferences(element)
   element.addEventListener('timeupdate', () => {
-    if (activeMedia() && !pendingSeek && Number.isFinite(element.currentTime))
+    if (activeMedia() && !pendingSeek && Number.isFinite(element.currentTime)) {
+      const state = usePlayer.getState()
+      // 部分手机从后台恢复或跳转后只上报了进度，按正在前进的真实媒体校正按钮。
+      if (
+        desiredPlaying &&
+        !element.seeking &&
+        (!state.playing || state.loading) &&
+        element.currentTime > state.position &&
+        element.readyState >= 2
+      )
+        playing()
       set({ position: element.currentTime })
+      checkpointBookProgress('tick')
+    }
   })
   element.addEventListener('durationchange', () => {
     if (activeMedia() && Number.isFinite(element.duration) && element.duration > 0)
@@ -419,7 +689,8 @@ function getAudio() {
     restorePosition()
     if (activeMedia() && !desiredPlaying) set({ loading: false, recovering: false })
   })
-  element.addEventListener('playing', () => {
+  function playing() {
+    if (element.paused || element.ended) return
     const transaction = oldMediaTransaction(element)
     if (transaction) {
       // 解析时仍在响的是旧媒体；缓冲恢复只接续旧会话，不能给待解析的新歌记历史。
@@ -433,16 +704,24 @@ function getAudio() {
       element.pause()
       return
     }
+    if (localPlaybackDiagnosis && element.error) return
+    cancelLocalPlaybackDiagnosis()
+    resumingStream = false
+    startupDeadline = 0
     clearStallTimer()
     set({ playing: true, loading: false, recovering: false, error: null })
     const state = usePlayer.getState()
     const track = state.track
+    updateMediaSession(track, true)
     if (!track) return
     const session = ensurePlayOutcomeSession(track.id, state.historyRecorded, state.historyGeneration)
     startPlayClock(session)
+    const book = chapterContextId(track, queueBookId(track, state))
+    if (book && getPreferences().rememberProgress) selectSyncedBookChapter(track, book)
     if (!state.historyRecorded && !session.historyReady) {
       const kind = historyKindFor(state.collectionId, state.trackIds, track.id)
       const contextId = kind === 'track' ? undefined : state.collectionId
+      const directoryTitle = directoryIntent?.id === contextId ? directoryIntent?.title : undefined
       bindHistoryWrite(
         session,
         send(
@@ -451,26 +730,39 @@ function getAudio() {
           { trackId: track.id, kind, ...(contextId ? { contextId } : {}) },
           session.owner,
         ),
+        contextId ? prepareRecentSource(contextId, track, directoryTitle) : undefined,
       )
     }
-  })
+  }
+  element.addEventListener('playing', playing)
   element.addEventListener('pause', () => {
+    // 切换 src 时上一首的 pause 可能在下一首已播放后才送达。
+    if (!element.paused) return
     const transaction = oldMediaTransaction(element)
     if (transaction) transaction.oldMediaInterrupted = true
+    checkpointBookProgress()
     stopPlayClock()
-    if (activeMedia()) set({ playing: false })
+    if (activeMedia() && !element.ended && !element.error) {
+      desiredPlaying = false
+      cancelLocalPlaybackDiagnosis()
+      startupDeadline = 0
+      clearStallTimer()
+      set({ playing: false, loading: false, recovering: false })
+      updateMediaSession(usePlayer.getState().track)
+    }
   })
   element.addEventListener('waiting', () => {
     stopPlayClock()
     const transaction = oldMediaTransaction(element)
     if (transaction) transaction.oldMediaWaiting = true
-    else if (activeMedia() && desiredPlaying) {
+    else if (activeMedia() && desiredPlaying && !localPlaybackDiagnosis) {
       set({ loading: true })
       armStallTimer()
     }
   })
   element.addEventListener('ended', () => {
     const transaction = oldMediaTransaction(element)
+    checkpointBookProgress('ended')
     if (transaction) {
       transaction.oldMediaInterrupted = true
       clearStallTimer()
@@ -478,10 +770,11 @@ function getAudio() {
       return
     }
     if (!activeMedia()) return
+    updateMediaSession(usePlayer.getState().track)
     clearStallTimer()
-    const track = usePlayer.getState().track
+    const { track, mode, bookQueue } = usePlayer.getState()
     flushPlayOutcome(true)
-    if (usePlayer.getState().mode === 'single') {
+    if (mode === 'single' && !bookQueue) {
       // 单曲循环属于再次播放：重置历史标记与结局统计，重复强度才会累加。
       resetPlayOutcome(track?.id ?? null)
       set({ historyRecorded: false, historyGeneration: undefined })
@@ -496,48 +789,159 @@ function getAudio() {
       stopPlayClock()
       return
     }
-    if (!activeMedia() || resolving || element.error?.code === 1) return
-    recoverMedia()
+    const code = element.error?.code
+    if (!activeMedia() || resolving || !code || code === 1) return
+    recoverMedia(code === 3 ? 'decode' : code === 4 ? 'format' : undefined)
   })
   return element
 }
 async function resumeAudio(version = requestVersion) {
+  cancelLocalPlaybackDiagnosis()
   desiredPlaying = true
+  if (!startupDeadline) startupDeadline = performance.now() + startupBudget
+  if (!usePlayer.getState().playing) set({ loading: true, error: null })
+  const wait = armStallTimer()
   try {
-    await getAudio().play()
-    if (version === requestVersion && desiredPlaying && activeMedia()) {
+    await Promise.race([getAudio().play(), wait.done])
+    if (stall === wait && version === requestVersion && desiredPlaying && activeMedia()) {
+      startupDeadline = 0
       clearStallTimer()
       set({ playing: true, loading: false, recovering: false })
+      updateMediaSession(usePlayer.getState().track, true)
     }
   } catch (error) {
-    if (version !== requestVersion || !desiredPlaying) return
+    if (stall !== wait || version !== requestVersion || !desiredPlaying) return
     if (error instanceof DOMException && error.name === 'AbortError') return
     if (error instanceof DOMException && error.name === 'NotAllowedError') {
       failPlayback('浏览器暂停了自动播放，请点击播放继续。')
       resumeWithoutResolve = true
-    } else if (!resolving) recoverMedia()
+    } else if (!resolving)
+      recoverMedia(error instanceof DOMException && error.name === 'NotSupportedError' ? 'format' : undefined)
   }
 }
-function recoverMedia() {
+
+function cancelLocalPlaybackDiagnosis() {
+  const controller = localPlaybackDiagnosis
+  localPlaybackDiagnosis = undefined
+  controller?.abort()
+}
+
+const audioProbeLimit = 64
+type MediaFormatFailure = 'decode' | 'format'
+async function localAudioFailure(response: Response, failure: MediaFormatFailure): Promise<string> {
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+  try {
+    switch (response.status) {
+      case 401:
+        return '登录已失效，请重新登录后播放本地歌曲。'
+      case 403:
+        return '无法访问这首本地歌曲，请检查目录访问权限。'
+      case 404:
+        return '找不到本地音频文件，请刷新本地音乐列表。'
+      case 416:
+        return '本地音频的文件范围已失效，请刷新本地音乐列表。'
+    }
+    if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400))
+      return '本地音频请求被重定向，请重新打开乐屿后重试。'
+    if (!response.ok) return `本地音频暂时无法读取（HTTP ${response.status}），请重试。`
+    if (!response.headers.get('content-type')?.toLowerCase().startsWith('audio/'))
+      return '本地音频服务返回了非音频内容，请刷新后重试。'
+    const rangeError = '本地音频服务返回的文件范围异常，请刷新后重试。'
+    let rangeSize: number | undefined
+    if (response.status === 206) {
+      const range = /^bytes 0-(\d+)\/(\d+|\*)$/i.exec(response.headers.get('content-range') ?? '')
+      if (!range) return rangeError
+      rangeSize = Number(range[1]) + 1
+      if (rangeSize > audioProbeLimit || (range[2] !== '*' && Number(range[2]) < rangeSize)) return rangeError
+    }
+    if (!response.body) return '本地音频服务返回了空文件，请刷新本地音乐列表。'
+
+    reader = response.body.getReader()
+    const prefix = new Uint8Array(audioProbeLimit)
+    let size = 0
+    while (size < prefix.length) {
+      const { done, value } = await reader.read()
+      if (done) break
+      const part = value.subarray(0, prefix.length - size)
+      prefix.set(part, size)
+      size += part.length
+    }
+    if (!size) return '本地音频服务返回了空文件，请刷新本地音乐列表。'
+    if (rangeSize !== undefined && size !== rangeSize) return rangeError
+    const firstCharacter = new TextDecoder().decode(prefix.subarray(0, size)).trimStart()[0]
+    if (firstCharacter === '<' || firstCharacter === '{' || firstCharacter === '[')
+      return '本地音频服务返回了非音频内容，请刷新后重试。'
+    return failure === 'decode' ? '浏览器未能解码本地音频。' : '浏览器未能播放此本地音频文件。'
+  } finally {
+    void (reader ?? response.body)?.cancel().catch(() => undefined)
+  }
+}
+
+async function diagnoseLocalPlayback(failure: MediaFormatFailure) {
+  if (localPlaybackDiagnosis || !activeMedia()) return
+  const controller = new AbortController()
+  localPlaybackDiagnosis = controller
+  const version = requestVersion
+  const url = expectedURL
+  const timeout = setTimeout(() => controller.abort(), 4000)
+  startupDeadline = 0
+  clearStallTimer()
+  stopPlayClock()
+  set({ playing: false, loading: true, recovering: false })
+  let message: string
+  try {
+    const response = await fetch(url, {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      redirect: 'manual',
+      headers: { Range: `bytes=0-${audioProbeLimit - 1}` },
+      signal: controller.signal,
+    })
+    message = await localAudioFailure(response, failure)
+  } catch {
+    message = '暂时无法读取本地音频，请重试。'
+  } finally {
+    clearTimeout(timeout)
+  }
+  if (localPlaybackDiagnosis !== controller) return
+  localPlaybackDiagnosis = undefined
+  if (desiredPlaying && version === requestVersion && expectedURL === url && activeMedia())
+    failPlayback(message)
+}
+
+function recoverMedia(mediaFormatFailure?: MediaFormatFailure) {
   const state = usePlayer.getState()
   if (!state.track || resolving) return
-  if (recoveryCount >= sourceRecoveryLimit) {
+  if (resumingStream) {
+    // 临时引用过期不代表原音源或格式失效，按原请求档重新解析一次。
+    resumingStream = false
+    streamRef = undefined
+    if (desiredPlaying)
+      void resolveTrack(state.track, {
+        quality: state.quality,
+        position: state.position,
+        autoplay: true,
+        reason: 'retry',
+      })
+    else discardMediaAfterFailure(audio)
+    return
+  }
+  if (state.track.providerId === 'local') {
+    if (!desiredPlaying || localPlaybackDiagnosis) return
+    if (mediaFormatFailure) void diagnoseLocalPlayback(mediaFormatFailure)
+    else failPlayback('无法读取本地歌曲，请检查挂载目录或刷新列表。')
+    return
+  }
+  if (recoveryCount >= sourceRecoveryLimit || (startupDeadline && performance.now() >= startupDeadline)) {
     failPlayback('已尝试可用音源，仍无法播放。请重试或检查音源设置。')
     return
   }
-  const knownSources = sourceIDs([...state.attemptedSources, state.sourceId])
-  if ((!state.autoSwitchSource || !knownSources.length) && legacyRefreshCount >= 1) {
-    failPlayback('媒体暂不可用或不支持此格式。请重试或检查音源设置。')
-    return
-  }
-  recoveryCount++
-  if (!state.autoSwitchSource || !knownSources.length) legacyRefreshCount++
-  if (state.autoSwitchSource) excludedSources = sourceIDs([...excludedSources, ...knownSources])
   void resolveTrack(state.track, {
     quality: state.quality,
     position: state.position,
     autoplay: desiredPlaying,
     reason: 'recover',
+    mediaFormatFailed: !!mediaFormatFailure,
   })
 }
 
@@ -560,7 +964,9 @@ function playbackErrorMessage(error: unknown): string {
 
 function restorePreviousSelection(transaction: ResolveTransaction, seek?: PendingSeek) {
   const { rollbackState, previousMediaActive, previousURL } = transaction
+  startupDeadline = 0
   clearStallTimer()
+  cancelAudioSpec()
   playOutcomeSession = transaction.previousOutcome
   const previousMedia = previousMediaActive ? transaction.element : undefined
   const restorePlaying =
@@ -583,6 +989,8 @@ function restorePreviousSelection(transaction: ResolveTransaction, seek?: Pendin
     requestedQuality: rollbackState.requestedQuality,
     quality: rollbackState.quality,
     resolvedQuality: rollbackState.resolvedQuality,
+    audioSpec: rollbackState.audioSpec,
+    mediaRequestQuality: rollbackState.mediaRequestQuality,
     availableQualities: rollbackState.availableQualities,
     sourceId: rollbackState.sourceId,
     attemptedSources: rollbackState.attemptedSources,
@@ -604,9 +1012,11 @@ function restorePreviousSelection(transaction: ResolveTransaction, seek?: Pendin
 }
 
 function changeDirectoryIntent(next?: DirectoryIntent) {
+  cancelStartupPlayback()
   const previous = directoryIntent
   if (previous === next) return
   directoryIntent = next
+  previous?.controller.abort()
   const transaction = activeResolveTransaction
   if (
     previous &&
@@ -624,29 +1034,358 @@ function changeDirectoryIntent(next?: DirectoryIntent) {
   }
   if (directoryIntent === next) set({ pendingCollectionId: next?.id ?? null })
 }
+function cancelStartupPlayback() {
+  startupHandled = true
+  startupRecents?.abort()
+}
 
 type ResolveOptions = {
+  stream?: ReloadStream
   quality?: string
   position: number
   autoplay: boolean
   reason: 'track' | 'quality' | 'retry' | 'recover'
+  mediaFormatFailed?: boolean
   sourceGuarded?: boolean
   directory?: DirectoryIntent
   rollbackState?: PlayerState
   commitSelection?: () => void
+  explicitPosition?: boolean
 }
-function requestPlayInfo(track: Track, quality: string, signal: AbortSignal, excluded: string[]) {
+const tierTimedOut = new Error('音源解析超时，请重试或切换音源。')
+
+async function requestPlayInfo(
+  track: Track,
+  quality: string,
+  signal: AbortSignal,
+  excluded: string[],
+  timeoutMs?: number,
+  afterMaster = false,
+) {
   const query = new URLSearchParams({ quality })
+  // 手机或局域网 HTTP 页面通过本站读取后端选中的原流，避免客户端与服务器解析到不同的 CDN。
+  if (!isDemoTrack(track) && (navigator.maxTouchPoints > 0 || window.isSecureContext === false))
+    query.set('stream', '1')
+  if (!track.bookAlbumId && !isDemoTrack(track) && playbackRank(quality) >= 2) {
+    // 给响应返回和提交预留余量，避免超时先于后端返回已验证的保底地址。
+    query.set('tierMs', String(Math.max(1, Math.floor((timeoutMs ?? playbackQualityTimeout) - 250))))
+    if (afterMaster && quality === 'flac24bit') query.set('afterMaster', '1')
+  }
   if (excluded.length) query.set('excludeSources', excluded.join(','))
   // 原 play-info handler 已承接音质与换源参数，不探测别名或吞掉真实解析错误。
-  return api<PlayInfo>(`/tracks/${idPath(track.id)}/play-info?${query}`, {
-    signal,
-    headers: { 'X-Melora-Origin': window.location.origin },
+  const request = (owner: AbortSignal) =>
+    api<PlayInfo>(`/tracks/${idPath(track.id)}/play-info?${query}`, {
+      signal: owner,
+    })
+  if (timeoutMs === undefined) return request(signal)
+  signal.throwIfAborted()
+  if (timeoutMs <= 0) throw tierTimedOut
+  const tier = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let abort!: () => void
+  const boundary = new Promise<never>((_, reject) => {
+    abort = () => {
+      reject(signal.reason)
+      tier.abort(signal.reason)
+    }
+    signal.addEventListener('abort', abort, { once: true })
+    timer = setTimeout(() => {
+      reject(tierTimedOut)
+      tier.abort(tierTimedOut)
+    }, timeoutMs)
   })
+  try {
+    return await Promise.race([boundary, request(tier.signal)])
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', abort)
+  }
+}
+
+function cancelAudioSpec() {
+  audioSpecController?.abort()
+  audioSpecController = undefined
+}
+
+async function readAudioSpec(track: Track, id: PlayInfo['audioSpecId'], version: number) {
+  if (typeof id !== 'string' || !id || id.length > 256 || version !== requestVersion || !activeMedia()) return
+  const controller = new AbortController()
+  audioSpecController = controller
+  try {
+    const { audioSpec } =
+      (await api<{ audioSpec?: AudioSpec }>(
+        `/tracks/${idPath(track.id)}/audio-spec?ref=${encodeURIComponent(id)}`,
+        { signal: controller.signal, timeoutMs: 4_000 },
+      )) ?? {}
+    if (controller.signal.aborted || version !== requestVersion || !activeMedia()) return
+    const measured = measuredPlaybackAudio(audioSpec, usePlayer.getState().resolvedQuality)
+    if (measured) set(measured)
+  } catch {
+    // 规格探测可选，网络或格式不支持时保留音源明确上报的档位。
+  } finally {
+    if (audioSpecController === controller) audioSpecController = undefined
+  }
+}
+
+function cachedPlaybackSourceState() {
+  const cached = queryClient.getQueryState<SourcesState>(SOURCES_QUERY_KEY)
+  if (
+    Array.isArray(cached?.data?.items) &&
+    !cached.isInvalidated &&
+    Date.now() - cached.dataUpdatedAt < 30_000
+  )
+    return cached.data
+}
+async function playbackSourceState(signal: AbortSignal, timeoutMs = 2_500) {
+  const snapshot = await api<SourcesState>('/sources', { signal, timeoutMs }).catch(() => undefined)
+  if (Array.isArray(snapshot?.items)) return snapshot
+}
+
+async function localPlayback(track: Track, signal: AbortSignal) {
+  if (!/^local:[0-9a-f]{64}$/.test(track.id)) throw new Error('本地歌曲标识无效。')
+  const path = '/local-music/' + idPath(track.id)
+  const item = await api<Track & { audioSpec?: AudioSpec }>(path, { signal })
+  if (item.id !== track.id || item.providerId !== 'local') throw new Error('本地歌曲已经变更，请刷新列表。')
+  // 同源媒体只允许由可信路由和已核实的文件 ID 构造，不接受外部音源返回的同源地址。
+  const url = new URL(apiURL(path + '/audio'), window.location.origin).href
+  const info: PlayInfo = { trackId: track.id, url, mimeType: '', direct: true, audioSpec: item.audioSpec }
+  return {
+    info,
+    url,
+    tier: 'standard',
+    preferred: 'standard',
+    failedSources: [] as string[],
+    declared: undefined,
+  }
+}
+
+function streamURL(trackId: string, ref: string) {
+  return new URL(apiURL(`/tracks/${idPath(trackId)}/stream?ref=${ref}`), window.location.origin).href
+}
+
+async function onlinePlayback(
+  track: Track,
+  options: ResolveOptions,
+  snapshot: PlayerState,
+  controller: AbortController,
+  version: number,
+  playbackDeadline: number,
+) {
+  const stream = options.stream
+  if (stream && !isDemoTrack(track)) {
+    // 只从已校验的歌曲 ID 和短期引用构造本站路径，不接受缓存中的任意 URL。
+    const url = streamURL(track.id, stream.id)
+    const info: PlayInfo = {
+      trackId: track.id,
+      direct: true,
+      url,
+      mimeType: '',
+      streamId: stream.id,
+      quality: stream.resolvedQuality,
+      qualityReported: true,
+      audioSpec: stream.audioSpec,
+      sourceId: stream.sourceId,
+      resolvedTrack: stream.resolvedTrack,
+    }
+    set({ autoSwitchSource: stream.autoSwitchSource })
+    return {
+      info,
+      url,
+      tier: stream.tier,
+      failedSources: [] as string[],
+      preferred: snapshot.quality,
+      declared: undefined,
+    }
+  }
+  const settingsRequest = api<Pick<Settings, 'defaultQuality' | 'autoSwitchSource'>>('/settings', {
+    signal: controller.signal,
+  })
+  const startingQuality = options.quality ?? (getPreferences().preferMaster ? 'master' : undefined)
+  const expectedTier =
+    options.reason === 'recover' ? (snapshot.mediaRequestQuality ?? startingQuality) : startingQuality
+  // 母带别名需核对真实声明。与最新设置一起读取，减少起播前串行往返。
+  const sourceRequest =
+    expectedTier === 'master' && !options.mediaFormatFailed && !cachedPlaybackSourceState()
+      ? playbackSourceState(controller.signal)
+      : undefined
+  const settings = await settingsRequest
+  if (version !== requestVersion) return
+  const preferred =
+    options.quality ??
+    (getPreferences().preferMaster
+      ? 'master'
+      : isPlaybackQuality(settings.defaultQuality)
+        ? settings.defaultQuality
+        : 'standard')
+  const autoSwitchSource = settings.autoSwitchSource === true
+  set({ requestedQuality: preferred, autoSwitchSource })
+
+  const currentTier = options.reason === 'recover' ? (snapshot.mediaRequestQuality ?? preferred) : preferred
+  let declared = cachedPlaybackSourceState()
+  let checkedLossless = false
+  if (currentTier === 'master' && !declared && !options.mediaFormatFailed) {
+    declared = await (sourceRequest ?? playbackSourceState(controller.signal))
+    checkedLossless = true
+  }
+  if (version !== requestVersion) return
+  controller.signal.throwIfAborted()
+  const formats = declared
+    ? declaredLosslessFormats(declared, track, autoSwitchSource)
+    : (track.qualities ?? [])
+  const availableFormats = options.reason === 'recover' ? [...formats, currentTier] : formats
+  const ladder =
+    options.reason !== 'quality' || (currentTier === 'master' && !isDemoTrack(track) && !track.bookAlbumId)
+  let levels = ladder
+    ? playbackQualityLevels(currentTier, availableFormats)
+    : playbackQualityGroup(currentTier) === 'flac'
+      ? losslessPlaybackFormats(currentTier, availableFormats)
+      : [currentTier]
+  if (ladder && declared && !track.bookAlbumId && !isDemoTrack(track)) {
+    levels = declaredPlaybackLevels(levels, declared, track, autoSwitchSource)
+  }
+  const master =
+    levels.includes('master') && declared ? masterCandidates(declared, track, autoSwitchSource) : null
+  if (ladder && master?.available === false && levels.length > 1)
+    levels = levels.filter((tier) => tier !== 'master')
+  const canLowerFormat = options.mediaFormatFailed && levels.some((tier) => tier !== currentTier)
+  // 浏览器明确报告格式不能解码时，允许原音源以更低档位重新解析。
+  if (canLowerFormat) levels = levels.filter((tier) => tier !== currentTier)
+  let failedSources: string[] = []
+  if (options.reason === 'recover') {
+    const failed = sourceIDs([...snapshot.attemptedSources, snapshot.sourceId])
+    if (autoSwitchSource && !canLowerFormat && levels[0] === currentTier) failedSources = failed
+    if (!canLowerFormat && (!autoSwitchSource || failed.length === 0)) {
+      if (legacyRefreshCount >= 1) throw new Error('媒体暂不可用或不支持此格式。请重试或检查音源设置。')
+      legacyRefreshCount++
+    }
+    recoveryCount++
+  }
+  // 手选母带可退到仍有提升的 Hi-Res / 无损，但不为一次升级把正在播放的媒体换成更低档。
+  const previousRank = options.reason === 'quality' ? playbackRank(snapshot.resolvedQuality) : 0
+  if (options.reason === 'quality' && currentTier === 'master') {
+    levels = levels.filter((q) => q === 'master' || playbackRank(q) > Math.max(previousRank, 2))
+    if (!levels.length) throw new Error('没有更高音质的可用音源。')
+  }
+  const splitTiers = ladder && levels.length > 1
+  // 演示服务只接受 standard。先保留现有请求，遇到明确拒绝才切回演示格式。
+  let level = 0
+  let firstPlayableTier = true
+  let budgetTier: string | undefined
+  let tierDeadline = 0
+  let best: { info: PlayInfo; url: string; tier: string; failedSources: string[]; rank: number } | undefined
+  let info: PlayInfo
+  let url: string
+  for (;;) {
+    const tier = levels[level]!
+    if (best && best.rank >= playbackRank(tier)) break
+    const excluded = sourceIDs([...failedSources, ...(tier === 'master' ? (master?.excluded ?? []) : [])])
+    if (splitTiers && budgetTier !== tier) {
+      const now = performance.now()
+      tierDeadline = now + qualityTierBudget(playbackDeadline - now, levels.length - level, firstPlayableTier)
+      budgetTier = tier
+    }
+    try {
+      info = await requestPlayInfo(
+        track,
+        tier,
+        controller.signal,
+        excluded,
+        splitTiers ? tierDeadline - performance.now() : undefined,
+        preferred === 'master',
+      )
+    } catch (error) {
+      if (version !== requestVersion) return
+      controller.signal.throwIfAborted()
+      const locallyTimedOut = error === tierTimedOut
+      if (!locallyTimedOut && !tierUnavailable(error)) throw error
+      // 无此档且未调用脚本时，首轮等待时间留给真正能解析的档位。
+      if (
+        locallyTimedOut ||
+        !(error instanceof APIError) ||
+        (error.resolution?.attempts ?? (error.code === 'unsupported_quality' ? 0 : 1)) > 0
+      )
+        firstPlayableTier = false
+      if (isDemoTrack(track) && options.reason !== 'quality' && tier !== 'standard') {
+        levels = ['standard']
+        level = 0
+        failedSources = []
+        continue
+      }
+      // 目录缓存可能落后于音源设置。仅在已知的无损格式都失败时，补读一次源声明。
+      if (
+        !checkedLossless &&
+        !locallyTimedOut &&
+        playbackQualityGroup(tier) === 'flac' &&
+        !levels.slice(level + 1).some((next) => playbackQualityGroup(next) === 'flac')
+      ) {
+        checkedLossless = true
+        const sourceBudget = splitTiers ? Math.min(2_500, (playbackDeadline - performance.now()) / 4) : 2_500
+        if (sourceBudget > 0) declared = await playbackSourceState(controller.signal, sourceBudget)
+        if (version !== requestVersion) return
+        controller.signal.throwIfAborted()
+        if (declared) {
+          const added = declaredLosslessFormats(declared, track, autoSwitchSource).filter(
+            (format) => !levels.includes(format) && !(canLowerFormat && format === currentTier),
+          )
+          levels.splice(level + 1, 0, ...added)
+        }
+      }
+      if (level + 1 >= levels.length) {
+        if (best) break
+        throw error
+      }
+      level++
+      // 失败源可能有可用的低一档流。母带和同档失败的排除都只属于原档。
+      failedSources = []
+      continue
+    }
+    if (version !== requestVersion) return
+    if (info.sourceId && excluded.includes(info.sourceId))
+      throw new Error('音源未切换成功，请检查可用音源后重试。')
+    // HTTPS 页面不能播放 HTTP。只在混合内容错误时排除已返回的源。
+    try {
+      url = validatePlayInfo(info, track.id)
+      if (validStreamId(info.streamId)) url = streamURL(track.id, info.streamId)
+      const rank = playbackRank(info.verifiedTier)
+      if ((!rank && !best) || rank >= playbackRank(tier))
+        return { info, url, tier, failedSources, preferred, declared }
+      if (
+        !best ||
+        rank > best.rank ||
+        (rank === best.rank && (info.audioSpec?.bitrateKbps ?? 0) > (best.info.audioSpec?.bitrateKbps ?? 0))
+      ) {
+        best = { info, url, tier, failedSources, rank }
+      }
+      if (++level >= levels.length) break
+      firstPlayableTier = false
+      failedSources = []
+    } catch (error) {
+      const attempted = sourceIDs([...failedSources, ...completedSources(info), info.sourceId])
+      if (
+        !(error instanceof MediaPolicyError) ||
+        error.code !== 'mixed_content' ||
+        !autoSwitchSource ||
+        !info.sourceId ||
+        attempted.length <= failedSources.length ||
+        recoveryCount >= sourceRecoveryLimit
+      )
+        throw error
+      recoveryCount++
+      failedSources = attempted
+      set({ recovering: true, attemptedSources: attempted })
+    }
+  }
+
+  if (!best || (options.reason === 'quality' && best.rank <= Math.max(previousRank, 2)))
+    throw new Error('没有更高音质的可用音源。')
+  return { ...best, preferred, declared }
 }
 
 async function resolveTrack(track: Track, options: ResolveOptions): Promise<ResolveResult> {
-  if (!options.sourceGuarded && !guardOnlineOperation(track, 'play')) return 'source-required'
+  if (!options.sourceGuarded && !guardOnlineOperation(track, 'play')) {
+    if (options.reason === 'recover') player.pause()
+    return 'source-required'
+  }
   const snapshot = usePlayer.getState()
   // 前一次解析只发布了候选曲目，真实媒体仍属于它保存的已提交选择。
   // 连续切歌必须继承这份基线，不能把临时 track / 空 URL 当作可回滚状态。
@@ -683,11 +1422,17 @@ async function resolveTrack(track: Track, options: ResolveOptions): Promise<Reso
   }
   activeResolveTransaction = transaction
   activeController?.abort()
+  cancelAudioSpec()
+  cancelLocalPlaybackDiagnosis()
   const controller = new AbortController()
+  const now = performance.now()
+  // 自动恢复沿用本次起播预算，避免每个音源重新等待完整的解析和加载超时。
+  if (options.reason !== 'recover' || !startupDeadline) startupDeadline = now + startupBudget
+  const playbackDeadline = Math.min(startupDeadline, now + playbackQualityTimeout)
   activeController = controller
   const timeout = setTimeout(
     () => controller.abort(new DOMException('解析超时', 'TimeoutError')),
-    resolveTimeout,
+    Math.min(resolveTimeout, startupDeadline - now),
   )
   let element: HTMLAudioElement | undefined
   let phase: 'prepare' | 'resolve' | 'media' = 'prepare'
@@ -697,8 +1442,15 @@ async function resolveTrack(track: Track, options: ResolveOptions): Promise<Reso
   resumeWithoutResolve = false
   mediaVersion = 0
   // 原音频在解析期间继续播放。优先保留显式拖动或尚未应用的断点。
-  const seekBeforeResolve = switchingCurrentQuality ? pendingSeek?.value : options.position
-  pendingSeek = seekBeforeResolve === undefined ? undefined : { version, value: seekBeforeResolve }
+  pendingSeek = switchingCurrentQuality
+    ? pendingSeek && { ...pendingSeek, version }
+    : {
+        version,
+        value: options.position,
+        explicit:
+          options.explicitPosition ||
+          !!(previousTransaction?.commitSelection && !options.commitSelection && pendingSeek?.explicit),
+      }
   expectedURL = ''
   set({
     track,
@@ -713,6 +1465,8 @@ async function resolveTrack(track: Track, options: ResolveOptions): Promise<Reso
       ? {
           resolvedTrack: null,
           resolvedQuality: null,
+          audioSpec: null,
+          mediaRequestQuality: null,
           sourceId: null,
           attemptedSources: [],
           availableQualities: availableQualities(track),
@@ -723,77 +1477,66 @@ async function resolveTrack(track: Track, options: ResolveOptions): Promise<Reso
     element = getAudio()
     // 保留当前媒体直到新地址通过校验；无源/后端保底失败时可无缝回到原播放。
     phase = 'resolve'
-    const settings = await api<Pick<Settings, 'defaultQuality' | 'autoSwitchSource'>>('/settings', {
-      signal: controller.signal,
-    })
-    if (version !== requestVersion) return 'cancelled'
-    const quality =
-      options.quality ?? (supportedQuality(settings.defaultQuality) ? settings.defaultQuality : 'standard')
-    const autoSwitchSource = settings.autoSwitchSource === true
-    const excluded = autoSwitchSource ? excludedSources : []
-    set({ requestedQuality: quality, autoSwitchSource })
-    let failedSources = excluded
-    let info: PlayInfo
-    let url: string
-    // HTTPS 页面不能播放 HTTP。只在明确混合内容错误时排除已返回的源，不修改 URL。
-    for (;;) {
-      info = await requestPlayInfo(track, quality, controller.signal, failedSources)
-      if (version !== requestVersion) return 'cancelled'
-      if (info.sourceId && failedSources.includes(info.sourceId))
-        throw new Error('音源未切换成功，请检查可用音源后重试。')
-      try {
-        url = validatePlayInfo(info, track.id)
-        break
-      } catch (error) {
-        const attempted = sourceIDs([...failedSources, ...(info.attemptedSources || []), info.sourceId])
-        if (
-          !(error instanceof MediaPolicyError) ||
-          error.code !== 'mixed_content' ||
-          !autoSwitchSource ||
-          !info.sourceId ||
-          attempted.length <= failedSources.length ||
-          recoveryCount >= sourceRecoveryLimit
-        )
-          throw error
-        recoveryCount++
-        failedSources = attempted
-        excludedSources = attempted
-        set({ recovering: true, attemptedSources: attempted })
-      }
-    }
+    const selected =
+      track.providerId === 'local'
+        ? await localPlayback(track, controller.signal)
+        : await onlinePlayback(track, options, snapshot, controller, version, playbackDeadline)
+    if (!selected || version !== requestVersion) return 'cancelled'
+    controller.signal.throwIfAborted()
+    const { info, url, tier, failedSources, preferred, declared } = selected
     const position =
       pendingSeek?.value ??
       (switchingCurrentQuality && Number.isFinite(element.currentTime)
         ? element.currentTime
         : options.position)
+    checkpointBookProgress()
     phase = 'media'
     transaction.committing = true
-    pendingSeek = { version, value: position }
+    pendingSeek = { version, value: position, explicit: pendingSeek?.explicit }
     transaction.commitSelection?.()
     element.pause()
+    const reported = resolvedPlaybackQuality(info, track, declared)
+    const measured = measuredPlaybackAudio(info.audioSpec, reported)
+    const resolvedQuality = measured?.resolvedQuality ?? reported
+    // 服务端为“自动”选中的请求档仅供换源/降档使用，播放音质仍由独立的实际字段判定。
+    const mediaTier =
+      tier === 'standard' && !isDemoTrack(track) && isPlaybackQuality(info.quality) ? info.quality : tier
     element.src = url
     expectedURL = url
+    // 与服务端的一小时引用寿命一致。连续刷新不能延长同一引用的有效期。
+    streamRef = validStreamId(info.streamId)
+      ? {
+          id: info.streamId,
+          expires:
+            options.stream?.expires ??
+            Math.min(Date.now() + 3600000, Date.parse(info.expiresAt ?? '') || Infinity),
+        }
+      : undefined
+    resumingStream = !!(streamRef && options.stream)
     mediaVersion = version
     set({
       position,
-      quality,
-      requestedQuality: quality,
-      resolvedQuality:
-        typeof info.quality === 'string' && /^[a-z0-9_-]{1,32}$/i.test(info.quality) ? info.quality : null,
+      quality: preferred,
+      requestedQuality: preferred,
+      mediaRequestQuality: mediaTier,
+      resolvedQuality,
+      audioSpec: measured?.audioSpec ?? null,
       resolvedTrack: info.resolvedTrack ?? null,
       sourceId: typeof info.sourceId === 'string' ? info.sourceId : null,
-      attemptedSources: sourceIDs([...failedSources, ...(info.attemptedSources || [])]),
+      attemptedSources: sourceIDs([...failedSources, ...completedSources(info)]),
       availableQualities: availableQualities(track, info),
     })
     element.load()
     applyAudioPreferences(element)
     updateMediaSession(track)
     resolving = false
+    if (!measured) void readAudioSpec(track, info.audioSpecId, version)
     if (element.readyState >= 1) restorePosition()
-    if (desiredPlaying) {
-      armStallTimer()
-      await resumeAudio(version)
-    } else set({ playing: false, loading: false, recovering: false })
+    if (desiredPlaying) await resumeAudio(version)
+    else {
+      startupDeadline = 0
+      set({ playing: false, loading: false, recovering: false })
+    }
     return 'resolved'
   } catch (error) {
     if (version !== requestVersion) return 'cancelled'
@@ -843,18 +1586,305 @@ async function resolveTrack(track: Track, options: ResolveOptions): Promise<Reso
     return 'failed'
   } finally {
     clearTimeout(timeout)
+    controller.abort()
     if (activeController === controller) activeController = undefined
     if (activeResolveTransaction === transaction) activeResolveTransaction = undefined
   }
 }
 
+async function requestDirectory(
+  intent: DirectoryIntent,
+  load: (signal: AbortSignal) => Promise<Track[]>,
+  messages: DirectoryMessages,
+  select: (tracks: Track[]) => Promise<void>,
+) {
+  if (
+    directoryIntent?.id === intent.id &&
+    directoryIntent.startId === intent.startId &&
+    directoryIntent.bookMode === intent.bookMode &&
+    directoryIntent.continuation === intent.continuation
+  )
+    return
+  changeDirectoryIntent(intent)
+  try {
+    const tracks = await load(intent.controller.signal)
+    if (directoryIntent !== intent) return
+    if (tracks.length || intent.continuation) await select(tracks)
+    else notify(messages.empty, 'error')
+  } catch (error) {
+    if (directoryIntent === intent) notify(`${messages.error}：${errorMessage(error)}`, 'error')
+  } finally {
+    if (directoryIntent === intent) changeDirectoryIntent()
+  }
+}
+
+async function playCollectionSelection(
+  collectionId: string,
+  tracks: Track[],
+  startId?: string,
+  bookMode?: BookMode,
+  directory?: DirectoryIntent,
+) {
+  const selected = startId ? tracks.find((track) => track.id === startId) : tracks[0]
+  if (!selected) {
+    if (startId) notify('未在目录中找到所选条目，请刷新后重试。', 'error')
+    return
+  }
+  if (!guardOnlineOperation(selected, 'batch')) return
+  const state = usePlayer.getState()
+  const isBook = isAudiobookCollection(collectionId)
+  const bookQueue = isBook && directory?.bookWindow ? 'window' : undefined
+  if (
+    startId &&
+    !bookMode &&
+    state.collectionId === collectionId &&
+    (!isBook || state.bookQueue === 'full') &&
+    state.queue.some((track) => track.id === selected.id)
+  ) {
+    return player.play(selected, undefined, { preserveCollection: true, directory })
+  }
+  if (bookMode !== 'resume' || !isBook) {
+    return player.play(selected, tracks, {
+      collectionId,
+      directory,
+      bookQueue,
+      restart: bookMode === 'restart',
+    })
+  }
+
+  const current = currentQueueTrack(state)
+  const sameBook = current && chapterContextId(current, queueBookId(current, state)) === collectionId
+  const live = sameBook && activeMedia()
+  const checkpoint = getPreferences().rememberProgress
+    ? sameBook
+      ? readBookChapterPoint(current.id, collectionId)
+      : readBookResumePoint(collectionId)
+    : undefined
+  const targetId = sameBook ? current.id : (checkpoint?.track.id ?? selected.id)
+  const index = tracks.findIndex((track) => track.id === targetId)
+  if (index === -1) {
+    notify('未在目录中找到上次收听的章节，请刷新后重试。', 'error')
+    return
+  }
+  const completed = live ? audio!.ended : checkpoint && bookCheckpointCompleted(checkpoint)
+  const target = tracks[index + Number(!!completed)]
+  if (!target) {
+    if (bookQueue === 'window' && directory) {
+      const following = await loadFollowingBookEpisodes(
+        collectionId,
+        tracks[index]!.id,
+        tracks,
+        directory.controller.signal,
+      )
+      if (directoryIntent !== directory) return
+      const next = following.tracks[0]
+      if (next)
+        return player.play(next, [...tracks, ...following.tracks], {
+          collectionId,
+          directory,
+          bookQueue: following.hasMore ? 'window' : 'full',
+        })
+    }
+    notify('这本书已听完')
+    return
+  }
+  if (live && !completed) {
+    if (state.bookQueue !== 'full') {
+      const queue = unqueuedTracks([], tracks)
+      set({
+        queue,
+        collectionId,
+        trackIds: queue.map((track) => track.id),
+        bookQueue: bookQueue ?? 'full',
+        nextTrackIds: [],
+      })
+    }
+    if (!state.playing) await resumeAudio()
+    return
+  }
+  return player.play(target, tracks, {
+    collectionId,
+    directory,
+    bookQueue,
+    position: sameBook && !completed ? state.position : undefined,
+  })
+}
+
+function restoredChapterCompleted(state: PlayerState) {
+  const { track, collectionId, bookQueue, error } = state
+  if (!track || !collectionId || !bookQueue || error) return false
+  if (activeMedia()) return !!audio?.ended
+  if (!getPreferences().rememberProgress) return false
+  const point = readBookChapterPoint(track.id, collectionId)
+  return !!point && bookCheckpointCompleted(point)
+}
+
+async function loadFollowingBookEpisodes(
+  id: string,
+  chapterId: string,
+  knownTracks: Track[],
+  signal: AbortSignal,
+) {
+  const first = await fetchBookPage(id, 1, signal)
+  const known = new Set(knownTracks.map((track) => track.id))
+  let found = false
+  let hasMore = false
+  const tracks = await loadBookEpisodes(first, signal, (page) => {
+    const items = page.tracks ?? []
+    const chapterIndex = items.findIndex((track) => track.id === chapterId)
+    const start = found ? 0 : chapterIndex + 1
+    found ||= chapterIndex >= 0
+    hasMore = page.page * page.pageSize < page.total
+    return found && items.slice(start).some((track) => !known.has(track.id))
+  })
+  const index = tracks.findIndex((track) => track.id === chapterId)
+  if (index === -1) throw new Error('未找到当前章节，请重新打开目录后重试。')
+  const following = tracks.slice(index + 1).filter((track) => !known.has(track.id))
+  if (!following.length && hasMore) throw new Error('目录未返回新的章节，请重新打开目录后重试。')
+  return { tracks: following, hasMore }
+}
+
+function continueBookWindow(state: PlayerState, chapter: Track, automatic: boolean) {
+  if (!state.collectionId || directoryIntent) return
+  const intent: DirectoryIntent = {
+    id: state.collectionId,
+    title: chapter.album || chapter.title,
+    controller: new AbortController(),
+    startId: chapter.id,
+    continuation: true,
+  }
+  let hasMore = false
+  return requestDirectory(
+    intent,
+    async (signal) => {
+      const following = await loadFollowingBookEpisodes(intent.id, chapter.id, state.queue, signal)
+      hasMore = following.hasMore
+      return following.tracks
+    },
+    { empty: '这本书已听完', error: '后续章节加载失败' },
+    async (tracks) => {
+      const latest = usePlayer.getState()
+      if (
+        latest.collectionId !== intent.id ||
+        latest.bookQueue !== 'window' ||
+        currentQueueTrack(latest)?.id !== chapter.id
+      )
+        return
+      const known = new Set(latest.trackIds)
+      const additions = unqueuedTracks(
+        latest.queue,
+        tracks.filter((track) => !known.has(track.id)),
+      )
+      if (!additions.length) {
+        if (hasMore) throw new Error('目录未返回新的章节，请重新打开目录后重试。')
+        set({ bookQueue: 'full' })
+        if (!automatic) notify('这本书已听完')
+        return
+      }
+      set({
+        queue: [...latest.queue, ...additions],
+        trackIds: [...new Set([...latest.trackIds, ...additions.map((track) => track.id)])],
+        bookQueue: hasMore ? 'window' : 'full',
+      })
+      return player.play(additions[0]!, undefined, { preserveCollection: true, directory: intent, automatic })
+    },
+  )
+}
+
 export const player = {
+  // 逐字渲染按需读取已提交媒体的时钟，不为取时间创建音频或逐帧更新全局状态。
+  currentPosition() {
+    if (audio && activeMedia() && !pendingSeek && !resolving && Number.isFinite(audio.currentTime)) {
+      return audio.currentTime
+    }
+    return usePlayer.getState().position
+  },
+  get hasReloadSession() {
+    return !!reload
+  },
+  async startupPlayback() {
+    if (startupHandled) return
+    startupHandled = true
+    if (desiredPlaying || resolving || directoryIntent) return
+    const restored = usePlayer.getState()
+    const { track, queue, quality } = restored
+    // 启动只执行一次，但同一页面重复绑定同步服务时也要保留本标签页的断点。
+    const restart = reload
+    const position = getPreferences().rememberProgress ? (restart?.position ?? restored.position) : 0
+    if (restart && restored.position !== position) set({ position })
+    if (!(restart?.playing ?? getPreferences().autoPlay)) return
+    if (track) {
+      if (restoredChapterCompleted(restored)) {
+        await player.next(1, true)
+        return
+      }
+      await resolveTrack(track, {
+        quality,
+        position,
+        autoplay: true,
+        reason: 'retry',
+        stream: restart?.stream,
+      })
+      return
+    }
+    if (queue.length) {
+      await player.play(queue[0]!, queue, { automatic: true, preserveCollection: true })
+      return
+    }
+    // Android 只对确实为空的队列用最近播放兜底；损坏的快照保持暂停。
+    if (unavailableQueueGeneration === currentDataGeneration()) return
+    const controller = new AbortController()
+    const owner = currentDataSignal()
+    const abort = () => controller.abort()
+    owner.addEventListener('abort', abort, { once: true })
+    startupRecents = controller
+    // 启动补读最近播放失败时保持当前会话，用户仍可选歌。
+    const entries = await api<HistoryEntry[]>('/library/history/entries', { signal: controller.signal })
+      .catch(() => undefined)
+      .finally(() => {
+        owner.removeEventListener('abort', abort)
+        if (startupRecents === controller) startupRecents = undefined
+      })
+    if (controller.signal.aborted || owner.aborted || !getPreferences().autoPlay || !Array.isArray(entries))
+      return
+    let history = entries
+    try {
+      const { recents } = readBackupRecords()
+      if (recents.length) history = mergeRecentEntries(entries, recents)
+    } catch {
+      // 浏览器备份记录不可读时仍能使用服务端最近播放。
+    }
+    const recents = history.slice(0, PLAYER_SESSION_QUEUE_LIMIT).flatMap((entry) => {
+      const track = sanitizeSessionTrack(entry?.track)
+      return track ? [{ track, entry }] : []
+    })
+    const first = recents[0]
+    if (!first) return
+    const collectionId =
+      first.entry.kind === 'audiobook' && isAudiobookCollection(first.entry.contextId)
+        ? first.entry.contextId
+        : undefined
+    const tracks = collectionId ? [first.track] : recents.map(({ track }) => track)
+    await player.play(first.track, tracks, {
+      automatic: true,
+      collectionId,
+      bookQueue: collectionId ? 'window' : null,
+    })
+  },
   // 显式 stop 是清空会话（现有网关拒绝入口已调用），不是关闭抽屉/切路由。
   stop() {
+    reload = undefined
+    streamRef = undefined
+    resumingStream = false
+    startupDeadline = 0
+    startupRecents?.abort()
+    directoryIntent?.controller.abort()
     directoryIntent = undefined
     requestVersion++
     activeController?.abort()
     activeController = undefined
+    cancelAudioSpec()
+    cancelLocalPlaybackDiagnosis()
     clearStallTimer()
     resolving = false
     resumeWithoutResolve = false
@@ -862,6 +1892,7 @@ export const player = {
     expectedURL = ''
     mediaVersion = 0
     pendingSeek = undefined
+    updateMediaSession(null)
     try {
       if (audio) {
         audio.pause()
@@ -873,13 +1904,14 @@ export const player = {
     }
     recoveryCount = 0
     legacyRefreshCount = 0
-    excludedSources = []
     flushPlayOutcome(false)
     resetPlayOutcome(null)
     set({
       collectionId: null,
       pendingCollectionId: null,
       trackIds: [],
+      bookQueue: null,
+      nextTrackIds: [],
       track: null,
       historyRecorded: false,
       historyGeneration: undefined,
@@ -896,6 +1928,8 @@ export const player = {
       quality: 'standard',
       requestedQuality: 'standard',
       resolvedQuality: null,
+      audioSpec: null,
+      mediaRequestQuality: null,
       availableQualities: ['standard'],
     })
     sessionPersistence.clear()
@@ -923,7 +1957,7 @@ export const player = {
   restoreDataSession() {
     sessionPersistence.withoutSaving(() => {
       player.clearSession()
-      const restored = readPlayerSession()
+      const restored = readRestoredSession()
       resetPlayOutcome(restored.track?.id ?? null, restored.historyRecorded, restored.historyGeneration)
       set({
         ...restored,
@@ -932,59 +1966,72 @@ export const player = {
       })
       try {
         if (audio) applyAudioPreferences(audio)
-        if ('mediaSession' in navigator) navigator.mediaSession.metadata = null
       } catch {
         // 原生媒体界面不支持重置时，不影响新代际的内存/存储隔离。
       }
     })
   },
-  async playDirectory(
+  playDirectory(
     id: string,
     title: string,
-    load: () => Promise<Track[]>,
-    messages: { empty: string; error: string },
+    load: (signal: AbortSignal) => Promise<Track[]>,
+    messages: DirectoryMessages,
+    startId?: string,
+    bookMode?: BookMode,
+    bookWindow?: boolean | (() => boolean),
   ) {
-    if (directoryIntent?.id === id) return
-    const intent = { id, title }
-    changeDirectoryIntent(intent)
-    try {
-      const tracks = await load()
-      if (directoryIntent !== intent) return
-      if (tracks.length) await player.playCollection(id, tracks, undefined, intent)
-      else notify(messages.empty, 'error')
-    } catch (error) {
-      if (directoryIntent === intent) notify(`${messages.error}：${errorMessage(error)}`, 'error')
-    } finally {
-      if (directoryIntent === intent) changeDirectoryIntent()
-    }
+    const intent: DirectoryIntent = { id, title, controller: new AbortController(), startId, bookMode }
+    return requestDirectory(intent, load, messages, (tracks) => {
+      intent.bookWindow = typeof bookWindow === 'function' ? bookWindow() : bookWindow
+      return player.playCollection(
+        id,
+        tracks,
+        tracks.find((track) => track.id === startId),
+        bookMode,
+        intent,
+      )
+    })
   },
   // 集合身份和队列随同一次曲目选择提交。
-  playCollection(collectionId: string, tracks: Track[], start?: Track, directory?: DirectoryIntent) {
+  playCollection(
+    collectionId: string,
+    tracks: Track[],
+    start?: Track,
+    bookMode?: BookMode,
+    directory?: DirectoryIntent,
+  ) {
     if (!directory) changeDirectoryIntent()
-    const track = start ?? tracks[0]
-    if (!track || !tracks.length) return Promise.resolve()
-    if (!guardOnlineOperation(track, 'batch')) return Promise.resolve()
-    return player.play(track, tracks, directory ? { collectionId, directory } : { collectionId })
+    return playCollectionSelection(collectionId, tracks, directory?.startId ?? start?.id, bookMode, directory)
   },
-  play(track: Track, queue?: Track[], options: PlayOptions = {}) {
+  play(track: Track, queue?: Track[], options: PlayOptions = {}): Promise<void> {
     const directory = options.directory
     if (!directory && !options.automatic) changeDirectoryIntent()
     if (directory && directoryIntent !== directory) return Promise.resolve()
     if (!guardOnlineOperation(track, 'play')) return Promise.resolve()
     const previousState = usePlayer.getState()
+    const previousTrack = currentQueueTrack(previousState)
+    const requestedQueue =
+      queue?.length && !options.preserveCollection ? unqueuedTracks([], queue) : undefined
+    if (
+      !requestedQueue &&
+      !options.preserveCollection &&
+      previousTrack?.id === track.id &&
+      activeMedia() &&
+      !audio?.ended
+    )
+      return resumeAudio()
     recoveryCount = 0
     legacyRefreshCount = 0
-    excludedSources = []
-    const existing = usePlayer.getState().queue
-    const nextQueue = queue?.length
-      ? queue
-      : existing.some((item) => item.id === track.id)
-        ? existing
-        : [track]
-    const selectedQueue = [...new Map(nextQueue.map((item) => [item.id, item])).values()]
+    const chapterContext =
+      options.collectionId ?? (!requestedQueue ? queueBookId(track, previousState) : undefined)
+    const playedId =
+      options.automatic && previousTrack?.id !== track.id && getPreferences().clearPlayed
+        ? previousTrack?.id
+        : undefined
     let selectionCommitted = false
     return resolveTrack(track, {
-      position: 0,
+      position: options.restart ? 0 : (options.position ?? chapterPosition(track, chapterContext) ?? 0),
+      explicitPosition: options.restart,
       autoplay: true,
       reason: 'track',
       sourceGuarded: true,
@@ -995,34 +2042,61 @@ export const player = {
         selectionCommitted = true
         flushPlayOutcome(false)
         resetPlayOutcome(track.id)
-        set((state) => ({
-          ...(options.preserveCollection
-            ? {}
-            : {
-                collectionId: options.collectionId ?? null,
-                trackIds: options.collectionId ? selectedQueue.map((item) => item.id) : [],
-              }),
-          // 候选队列不提前发布；期间若用户编辑过队列，以用户的新队列为准。
-          queue:
-            state.queue === previousState.queue
-              ? selectedQueue
-              : state.queue.some((item) => item.id === track.id)
-                ? state.queue
-                : [track, ...state.queue],
-          // 暂停取消和普通失败也会提交选曲，重试与会话恢复要沿用新曲目的音质。
-          quality: state.requestedQuality,
-          historyRecorded: false,
-          historyGeneration: undefined,
-        }))
+        set((state) => {
+          // 解析时编辑的队列优先，成功和普通失败都只补入选中的曲目。
+          const replace = requestedQueue && state.queue === previousState.queue
+          let nextQueue = replace ? requestedQueue : state.queue
+          const alreadyQueued = nextQueue.some((item) => item.id === track.id)
+          if (!alreadyQueued)
+            nextQueue = placeAfterCurrent(nextQueue, track, requestedQueue ? undefined : previousTrack?.id)
+          const preserve = options.preserveCollection || (!requestedQueue && alreadyQueued)
+          const collectionId = options.collectionId ?? (preserve ? state.collectionId : null)
+          const trackIds =
+            requestedQueue && options.collectionId
+              ? requestedQueue.map((item) => item.id)
+              : preserve
+                ? state.trackIds
+                : []
+          const bookQueue =
+            options.bookQueue !== undefined
+              ? options.bookQueue
+              : options.collectionId && isAudiobookCollection(options.collectionId)
+                ? 'full'
+                : preserve
+                  ? state.bookQueue
+                  : null
+          const members = bookQueue && new Set(trackIds)
+          return {
+            collectionId,
+            trackIds: playedId ? trackIds.filter((id) => id !== playedId) : trackIds,
+            bookQueue: members && nextQueue.every((item) => members.has(item.id)) ? bookQueue : null,
+            queue: playedId ? nextQueue.filter((item) => item.id !== playedId) : nextQueue,
+            nextTrackIds: replace
+              ? []
+              : state.nextTrackIds.filter((id) => id !== track.id && id !== playedId),
+            // 暂停取消和普通失败也会提交选曲，重试与会话恢复要沿用新曲目的音质。
+            quality: state.requestedQuality,
+            historyRecorded: false,
+            historyGeneration: undefined,
+          }
+        })
       },
     }).then((result) => {
-      if (directory && directory === directoryIntent && result === 'resolved' && usePlayer.getState().playing)
+      if (
+        directory &&
+        !directory.continuation &&
+        directory === directoryIntent &&
+        result === 'resolved' &&
+        usePlayer.getState().playing
+      )
         notify(`开始播放：${directory.title}`, 'info')
     })
   },
   pause() {
     changeDirectoryIntent()
+    startupDeadline = 0
     desiredPlaying = false
+    cancelLocalPlaybackDiagnosis()
     clearStallTimer()
     const transaction =
       resolving && activeResolveTransaction?.version === requestVersion ? activeResolveTransaction : undefined
@@ -1045,6 +2119,7 @@ export const player = {
       restorePreviousSelection(transaction, seek && { version: requestVersion, value: seek.value })
       if (audio && audio.readyState >= 1) restorePosition()
     } else set({ loading: false, recovering: false, playing: false })
+    updateMediaSession(usePlayer.getState().track)
     sessionPersistence.flush()
   },
   resume() {
@@ -1053,11 +2128,18 @@ export const player = {
       desiredPlaying = true
       return
     }
+    let state = usePlayer.getState()
+    if (directoryIntent?.continuation && restoredChapterCompleted(state)) return
     changeDirectoryIntent()
-    const { track, queue, position, quality } = usePlayer.getState()
+    state = usePlayer.getState()
+    const { track, queue, position, quality } = state
     if (!track) {
-      if (queue[0]) void player.play(queue[0], queue)
+      if (queue[0]) void player.play(queue[0], undefined, { preserveCollection: true })
       else notify('请先选择歌曲。')
+      return
+    }
+    if (restoredChapterCompleted(state)) {
+      void player.next()
       return
     }
     if (!activeMedia()) {
@@ -1082,7 +2164,6 @@ export const player = {
     }
     recoveryCount = 0
     legacyRefreshCount = 0
-    excludedSources = []
     return resolveTrack(state.track, {
       quality: state.quality,
       position: state.position,
@@ -1093,11 +2174,17 @@ export const player = {
   setQuality(quality: string) {
     changeDirectoryIntent()
     const state = usePlayer.getState()
-    if (!state.track || !supportedQuality(quality) || !state.availableQualities.includes(quality)) return
-    if (quality === state.quality && !state.error) return
+    const option = playbackQualityGroup(quality)
+    if (!state.track || !isPlaybackQuality(quality) || !state.availableQualities.includes(option)) return
+    if (state.track.providerId === 'local') return
+    if (
+      option === playbackQualityGroup(state.quality) &&
+      !state.error &&
+      (option === 'standard' || playbackRank(state.resolvedQuality) >= playbackRank(option))
+    )
+      return
     recoveryCount = 0
     legacyRefreshCount = 0
-    excludedSources = []
     return resolveTrack(state.track, {
       quality,
       position: state.position,
@@ -1115,14 +2202,34 @@ export const player = {
       notify('当前浏览器不支持这个播放速度。', 'error')
     }
   },
-  next(direction = 1, automatic = false) {
-    if (!automatic) changeDirectoryIntent()
-    const { track, queue, mode } = usePlayer.getState()
+  next(direction = 1, automatic = false): Promise<void> | undefined {
+    if (!automatic && !(direction === 1 && directoryIntent?.continuation)) changeDirectoryIntent()
+    const state = usePlayer.getState()
+    const { queue, mode, bookQueue, nextTrackIds } = state
     if (!queue.length) return
+    const track = currentQueueTrack(state)
     const current = queue.findIndex((item) => item.id === track?.id)
+    if (bookQueue && track && direction === 1 && current + 1 >= queue.length) {
+      if (automatic) {
+        desiredPlaying = false
+        set({ playing: false, loading: false, recovering: false })
+      }
+      if (bookQueue === 'window') return continueBookWindow(state, track, automatic)
+      if (!automatic) notify('这本书已听完')
+      return
+    }
+    const upcoming =
+      !bookQueue && direction === 1 && mode === 'shuffle' && nextTrackIds.length
+        ? queue.find((item) => item.id === nextTrackIds[0])
+        : undefined
     const offset =
-      mode === 'shuffle' && queue.length > 1 ? 1 + Math.floor(Math.random() * (queue.length - 1)) : direction
-    void player.play(queue[(current + offset + queue.length) % queue.length]!, queue, {
+      !bookQueue && current >= 0 && mode === 'shuffle' && queue.length > 1
+        ? 1 + Math.floor(Math.random() * (queue.length - 1))
+        : direction
+    const index = current + offset
+    const target = upcoming ?? queue[bookQueue ? index : (index + queue.length) % queue.length]
+    if (!target) return
+    return player.play(target, undefined, {
       preserveCollection: true,
       ...(automatic ? { automatic } : {}),
     })
@@ -1134,10 +2241,12 @@ export const player = {
   },
   seek(value: number) {
     if (!Number.isFinite(value)) return
-    const duration = usePlayer.getState().duration
+    cancelStartupPlayback()
+    const state = usePlayer.getState()
+    const { track, duration } = state
     const position = Math.max(0, Math.min(value, duration || value))
     if (resolving || pendingSeek) {
-      pendingSeek = { version: requestVersion, value: position }
+      pendingSeek = { version: requestVersion, value: position, explicit: true }
       set({ position })
       sessionPersistence.flush()
       return
@@ -1146,13 +2255,17 @@ export const player = {
       try {
         audio.currentTime = position
         set({ position })
+        checkpointBookProgress('seek')
         sessionPersistence.flush()
       } catch {
         /* metadata 尚未就绪时不让组件崩溃。 */
       }
-    } else if (usePlayer.getState().track) {
+    } else if (track) {
       // 恢复后尚未解析的暂停会话也允许预选进度。
       set({ position })
+      const contextId = chapterContextId(track, queueBookId(track, state))
+      if (contextId && getPreferences().rememberProgress && !playOutcomeSession?.owner.aborted)
+        recordSyncedBookProgress(track, contextId, position, duration)
       sessionPersistence.flush()
     }
   },
@@ -1176,13 +2289,48 @@ export const player = {
     const modes: PlayerState['mode'][] = ['list', 'single', 'shuffle']
     set((state) => ({ mode: modes[(modes.indexOf(state.mode) + 1) % modes.length] }))
   },
-  remove(id: string) {
+  enqueue(tracks: Track[]) {
+    const { queue } = usePlayer.getState()
+    const additions = unqueuedTracks(queue, tracks)
+    if (additions.length) {
+      cancelStartupPlayback()
+      if (directoryIntent?.continuation) changeDirectoryIntent()
+      set({ queue: [...queue, ...additions], bookQueue: null })
+    }
+    return additions.length
+  },
+  enqueueNext(track: Track) {
     const state = usePlayer.getState()
-    if (currentQueueTrack(state)?.id !== id) set({ queue: state.queue.filter((item) => item.id !== id) })
+    const current = currentQueueTrack(state)
+    if (current?.id === track.id) return false
+    const { queue, nextTrackIds, mode } = state
+    const index = queue.findIndex((item) => item.id === track.id)
+    const currentIndex = queue.findIndex((item) => item.id === current?.id)
+    if (index === currentIndex + 1 && mode !== 'shuffle') return true
+    const remaining = queue.filter((item) => item.id !== track.id)
+    cancelStartupPlayback()
+    if (directoryIntent?.continuation) changeDirectoryIntent()
+    set({
+      queue: placeAfterCurrent(remaining, queue[index] ?? track, current?.id),
+      bookQueue: null,
+      nextTrackIds: [track.id, ...nextTrackIds.filter((id) => id !== track.id)],
+    })
+    return true
+  },
+  remove(id: string) {
+    cancelStartupPlayback()
+    const state = usePlayer.getState()
+    if (currentQueueTrack(state)?.id !== id)
+      set({
+        queue: state.queue.filter((item) => item.id !== id),
+        nextTrackIds: state.nextTrackIds.filter((item) => item !== id),
+      })
   },
   clearQueue() {
+    cancelStartupPlayback()
+    if (directoryIntent?.continuation) changeDirectoryIntent()
     const track = currentQueueTrack(usePlayer.getState())
-    set({ queue: track ? [track] : [] })
+    set({ queue: track ? [track] : [], collectionId: null, trackIds: [], bookQueue: null, nextTrackIds: [] })
   },
 }
 
@@ -1207,24 +2355,18 @@ function syncCommittedSession(state: PlayerState) {
   } else committedSession = state
   sessionPersistence.sync(committedSession, previous)
 }
-const unsubscribeSession = usePlayer.subscribe(syncCommittedSession)
-type OutcomeLifecycleWindow = Window & { __meloraDisposeOutcomeLifecycle?: () => void }
-const outcomeLifecycleWindow = window as OutcomeLifecycleWindow
-// 测试模块重载和 HMR 都先移除旧监听，避免一次 pagehide 重复记录多个结局。
-outcomeLifecycleWindow.__meloraDisposeOutcomeLifecycle?.()
+usePlayer.subscribe(syncCommittedSession)
 const disposeOutcomeLifecycle = () => {
+  if (outcomeLifecycleWindow.__meloraDisposeOutcomeLifecycle !== disposeOutcomeLifecycle) return
+  delete outcomeLifecycleWindow.__meloraDisposeOutcomeLifecycle
   window.removeEventListener('pagehide', persistOutcomeOnPageHide)
   window.removeEventListener('pageshow', resumeOutcomeAfterPageShow)
-  if (outcomeLifecycleWindow.__meloraDisposeOutcomeLifecycle === disposeOutcomeLifecycle)
-    delete outcomeLifecycleWindow.__meloraDisposeOutcomeLifecycle
+  if (import.meta.hot) {
+    sessionPersistence.dispose()
+    sessionPersistence.withoutSaving(() => player.stop())
+  }
 }
 outcomeLifecycleWindow.__meloraDisposeOutcomeLifecycle = disposeOutcomeLifecycle
 window.addEventListener('pagehide', persistOutcomeOnPageHide)
 window.addEventListener('pageshow', resumeOutcomeAfterPageShow)
-if (import.meta.hot) {
-  import.meta.hot.dispose(() => {
-    unsubscribeSession()
-    sessionPersistence.dispose()
-    disposeOutcomeLifecycle()
-  })
-}
+if (import.meta.hot) import.meta.hot.dispose(disposeOutcomeLifecycle)

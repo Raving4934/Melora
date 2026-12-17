@@ -9,6 +9,7 @@ import {
   sanitizeSessionTrack,
   type PlayerSession,
 } from './player-session'
+import { setPreference } from './preferences'
 
 const track = {
   id: 'demo:one',
@@ -46,6 +47,16 @@ afterEach(() => {
 })
 
 describe('设备会话字段白名单', () => {
+  it('恢复队列时保留真实目录档位，旧记录不会从音源能力反推徽标', () => {
+    const old = { ...track, qualities: ['master'] }
+    expect(sanitizeSessionTrack(old)?.catalogQualities).toBeUndefined()
+    expect(
+      sanitizeSessionTrack({ ...old, catalogQualities: ['flac', 'flac', 'opus192k', null, {}, 'SECRET'] }),
+    ).toMatchObject({
+      catalogQualities: ['flac', 'opus192k'],
+      qualities: ['master'],
+    })
+  })
   it('只留下 Track 白名单，不把解析 URL/凭据/PlayInfo 或运行时状态写入任何 key', () => {
     const tainted = {
       ...track,
@@ -122,6 +133,33 @@ describe('设备会话字段白名单', () => {
 })
 
 describe('有界缓存、旧数据和偏好校验', () => {
+  it('听书仅保存连续章节窗口，并区分窗口尾与真正末章', () => {
+    const tracks = Array.from({ length: 320 }, (_, i) => ({
+      ...track,
+      id: `kw:${i + 1}`,
+      providerId: 'kw',
+      bookAlbumId: '7',
+    }))
+    change({
+      track: tracks[61],
+      queue: tracks,
+      collectionId: 'kw:book_album_7',
+      trackIds: tracks.map((item) => item.id),
+      bookQueue: 'full',
+    })
+    expect(readPlayerSession()).toMatchObject({
+      track: tracks[61],
+      queue: tracks.slice(11, 211),
+      bookQueue: 'window',
+    })
+    change({ track: tracks[319] })
+    expect(readPlayerSession()).toMatchObject({
+      track: tracks[319],
+      queue: tracks.slice(-PLAYER_SESSION_QUEUE_LIMIT),
+      bookQueue: 'full',
+    })
+  })
+
   it('合法的极低静音前音量也原样保存，不擅自回到默认音量', () => {
     change({ volume: 0, muted: true, volumeBeforeMute: 0.001 })
     expect(readPlayerSession()).toMatchObject({ volume: 0, muted: true, volumeBeforeMute: 0.001 })
@@ -218,6 +256,20 @@ describe('有界缓存、旧数据和偏好校验', () => {
       volume: 0.3,
       playbackRate: 1.5,
     })
+  })
+  it('关闭记住进度后恢复时忽略旧位置，仅保存当前曲目和其它播放偏好', () => {
+    change({ track, queue: [track], duration: 90, position: 37 })
+    expect(readPlayerSession().position).toBe(37)
+    setPreference('rememberProgress', false)
+    try {
+      expect(readPlayerSession()).toMatchObject({ track, position: 0, duration: 90 })
+      change({ position: 42, volume: 0.4 })
+      expect(state.position).toBe(42)
+      expect(readPlayerSession()).toMatchObject({ track, position: 0, volume: 0.4 })
+    } finally {
+      setPreference('rememberProgress', true)
+    }
+    expect(readPlayerSession().position).toBe(0)
   })
   it('旧缓存进度越界归零、静音和静音前音量独立恢复', () => {
     seed(

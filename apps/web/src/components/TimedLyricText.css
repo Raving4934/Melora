@@ -1,0 +1,37 @@
+@supports ((background-clip: text) or (-webkit-background-clip: text)) and
+  (-webkit-text-fill-color: transparent) {
+  .timed-lyric-word {
+    --timed-lyric-edge: calc(var(--timed-lyric-fill, 0%) * 1.12);
+    background-image: linear-gradient(
+      var(--timed-lyric-direction, to right),
+      var(--timed-lyric-highlight, currentColor) calc(var(--timed-lyric-edge) - 12%),
+      var(--timed-lyric-muted, var(--player-muted, var(--text-secondary, currentColor)))
+        var(--timed-lyric-edge)
+    );
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    text-shadow: none;
+  }
+  .timed-lyric-word:dir(rtl) {
+    --timed-lyric-direction: to left;
+  }
+}
+@media (forced-colors: active) {
+  .timed-lyric-word {
+    background-image: none;
+    -webkit-text-fill-color: currentColor;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .player-immersive[data-lift='true'] .timed-lyric-word {
+    position: relative;
+    top: 0;
+    transition: top 420ms ease-out;
+  }
+  .player-immersive[data-lift='true'] .timed-lyric-word[data-singing] {
+    top: -0.055em;
+    transition-duration: 130ms;
+  }
+}

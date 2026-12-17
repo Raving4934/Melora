@@ -1,10 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { availableQualities, MediaPolicyError, player, usePlayer, validatePlayInfo } from './player'
 import type { PlayInfo, Provider, Track } from '../lib/types'
+import type { SourcesState } from '../lib/source-types'
 import { queryClient } from '../lib/api'
 import { useUI } from './ui'
 import { PLAYER_SESSION_KEYS, readPlayerSession } from '../lib/player-session'
-import { activateDataIdentity } from '../lib/data-identity'
+import { activateDataIdentity, writeClientData } from '../lib/data-identity'
+import { setPreference } from '../lib/preferences'
+import { downloadLocalMusic, removeLocalTracks } from '../lib/local-music'
+import { readSyncedBookProgress, recordSyncedBookProgress } from '../lib/android-sync-progress'
+import { saveBackupRecords } from '../lib/android-sync-records'
 import {
   authorizePlayOutcomeDelivery,
   flushPendingPlayOutcomes,
@@ -114,13 +119,19 @@ class FakeAudio extends EventTarget {
   }
 }
 let settings = { defaultQuality: 'standard', autoSwitchSource: true }
+let sources: SourcesState | undefined
 let resolve: (url: URL, init?: RequestInit) => PlayInfo | Response | Promise<PlayInfo | Response>
+let specResponse: () => Response | Promise<Response>
+let settingsResponse: () => Response | Promise<Response>
 const requests: { url: URL; init?: RequestInit }[] = []
 function json(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } })
 }
 function playedRequests() {
   return requests.filter(({ url }) => /\/(play|play-info)$/.test(url.pathname))
+}
+function specRequests() {
+  return requests.filter(({ url }) => url.pathname.endsWith('/audio-spec'))
 }
 beforeEach(() => {
   player.stop()
@@ -130,6 +141,9 @@ beforeEach(() => {
   activateDataIdentity({ generation: 'a'.repeat(32), resetLegacy: true })
   authorizePlayOutcomeDelivery('a'.repeat(32))
   settings = { defaultQuality: 'standard', autoSwitchSource: true }
+  sources = undefined
+  specResponse = () => json({})
+  settingsResponse = () => json(settings)
   resolve = (url) => ({
     ...info,
     trackId: decodeURIComponent(url.pathname.split('/').at(-2)!),
@@ -154,19 +168,25 @@ beforeEach(() => {
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), 'http://localhost')
       requests.push({ url, init })
-      if (url.pathname.endsWith('/settings')) return json(settings)
+      if (url.pathname.endsWith('/settings')) return settingsResponse()
+      if (url.pathname.endsWith('/sources')) return json(sources)
       if (url.pathname.endsWith('/play'))
         return json({ error: { code: 'wrong_route', message: '播放器只允许使用 play-info' } }, 404)
       if (url.pathname.endsWith('/play-info')) {
         const result = await resolve(url, init)
         return result instanceof Response ? result : json(result)
       }
+      if (url.pathname.endsWith('/audio-spec')) return specResponse()
       return json(url.pathname.endsWith('/history') && init?.method === 'POST' ? { ok: true } : [])
     }),
   )
 })
 afterEach(() => {
   player.stop()
+  setPreference('autoPlay', false)
+  setPreference('rememberProgress', true)
+  setPreference('clearPlayed', false)
+  setPreference('preferMaster', false)
   authorizePlayOutcomeDelivery(null)
   localStorage.clear()
   vi.unstubAllGlobals()
@@ -748,7 +768,7 @@ describe('无源播放保护', () => {
       await player.play(liveTrack)
       expect(usePlayer.getState()).toMatchObject({
         track: liveTrack,
-        queue: [liveTrack],
+        queue: [track, liveTrack],
         playing: false,
         loading: false,
         historyRecorded: false,
@@ -804,6 +824,38 @@ describe('无源播放保护', () => {
 })
 
 describe('play-info 共享后端合同', () => {
+  it.each(['phone', 'lan'])('%s 使用后端确认的同曲音频流，保留实际规格，拖动不重新解析', async (mode) => {
+    if (mode === 'phone') vi.stubGlobal('navigator', { maxTouchPoints: 5 })
+    vi.stubGlobal('isSecureContext', mode === 'phone')
+    const streamId = 'ABCD2345EFGH6789JKLM'
+    const audioSpec = { codec: 'flac', sampleRate: 48000, bitDepth: 16 }
+    resolve = () => ({ ...info, trackId: liveTrack.id, streamId, audioSpec, quality: 'flac' })
+    await player.play(liveTrack)
+    expect(playedRequests()[0].url.searchParams.get('stream')).toBe('1')
+    expect(currentAudio!.src).toBe(
+      window.location.origin + '/api/v1/tracks/wy%3Aonline-one/stream?ref=' + streamId,
+    )
+    expect(usePlayer.getState()).toMatchObject({ playing: true, audioSpec: { ...audioSpec, codec: 'FLAC' } })
+    player.seek(27)
+    expect(currentAudio!.currentTime).toBe(27)
+    expect(playedRequests()).toHaveLength(1)
+  })
+  it.each([undefined, '../../download?x=1'])(
+    '旧后端或无效的音频引用仍使用经过校验的外部地址 %s',
+    async (streamId) => {
+      vi.stubGlobal('isSecureContext', false)
+      resolve = () => ({ ...info, trackId: liveTrack.id, streamId })
+      await player.play(liveTrack)
+      expect(currentAudio!.src).toBe(info.url)
+    },
+  )
+  it('桌面安全环境及演示曲目不请求音频中转', async () => {
+    vi.stubGlobal('isSecureContext', true)
+    await player.play(liveTrack)
+    vi.stubGlobal('isSecureContext', false)
+    await player.play(track)
+    expect(playedRequests().map(({ url }) => url.searchParams.has('stream'))).toEqual([false, false])
+  })
   it('直接请求原 play-info 路由，不先探测 play 别名', async () => {
     await player.play(track)
     expect(playedRequests()).toHaveLength(1)
@@ -815,6 +867,88 @@ describe('play-info 共享后端合同', () => {
     expect(playedRequests()).toHaveLength(1)
     expect(playedRequests()[0].url.pathname).toMatch(/\/play-info$/)
     expect(usePlayer.getState()).toMatchObject({ playing: false, loading: false, error: '解析不可用' })
+  })
+})
+
+describe('当前媒体的音频规格', () => {
+  it('地址返回后立即播放，收到实测规格再更新音质', async () => {
+    const audioSpec = { codec: 'FLAC', bitDepth: 24, sampleRate: 96_000 }
+    resolve = () => ({ ...info, quality: 'master', qualityReported: false, audioSpecId: 'reference' })
+    let complete!: (result: Response) => void
+    specResponse = () =>
+      new Promise((done) => {
+        complete = done
+      })
+
+    await player.play(track)
+    expect(usePlayer.getState()).toMatchObject({ playing: true, audioSpec: null, resolvedQuality: null })
+    expect(specRequests()).toHaveLength(1)
+    expect(specRequests()[0].url.pathname).toBe('/api/v1/tracks/demo%3Aone/audio-spec')
+    expect(specRequests()[0].url.searchParams.get('ref')).toBe('reference')
+
+    complete(json({ audioSpec }))
+    await vi.waitFor(() =>
+      expect(usePlayer.getState()).toMatchObject({
+        audioSpec,
+        resolvedQuality: 'flac24bit',
+        requestedQuality: 'standard',
+        playing: true,
+      }),
+    )
+    expect(playedRequests()).toHaveLength(1)
+    expect(specRequests()).toHaveLength(1)
+  })
+
+  it('切歌取消旧规格探测，迟到结果不会覆盖当前歌曲', async () => {
+    let complete!: (result: Response) => void
+    resolve = () => ({ ...info, audioSpecId: 'old' })
+    specResponse = () =>
+      new Promise((done) => {
+        complete = done
+      })
+    await player.play(track)
+    const before = specRequests()[0].init?.signal
+    const next = { ...track, id: 'demo:next' }
+    resolve = () => ({ ...info, quality: '320k', qualityReported: true, trackId: next.id })
+    await player.play(next)
+
+    expect(before?.aborted).toBe(true)
+    complete(json({ audioSpec: { codec: 'WAV', bitDepth: 24 } }))
+    await Promise.resolve()
+    expect(usePlayer.getState()).toMatchObject({ track: next, resolvedQuality: '320k', audioSpec: null })
+    expect(specRequests()).toHaveLength(1)
+  })
+
+  it('探测失败保留已上报档位，暂停与继续均不会重试', async () => {
+    resolve = () => ({ ...info, quality: '128k', qualityReported: true, audioSpecId: 'reference' })
+    specResponse = () => json({ error: { code: 'unavailable', message: '未探测到规格' } }, 502)
+    await player.play(track)
+    player.pause()
+    player.resume()
+    await vi.waitFor(() =>
+      expect(usePlayer.getState()).toMatchObject({
+        playing: true,
+        error: null,
+        audioSpec: null,
+        resolvedQuality: '128k',
+      }),
+    )
+    expect(specRequests()).toHaveLength(1)
+  })
+
+  it('切换音质失败后保留当前实测音频规格，清空会话后清除规格', async () => {
+    const audioSpec = { codec: 'MP3', bitrateKbps: 128, sampleRate: 44_100 }
+    resolve = () => ({ ...info, audioSpecId: 'reference' })
+    specResponse = () => json({ audioSpec })
+    await player.play(track)
+    await vi.waitFor(() => expect(usePlayer.getState().audioSpec).toEqual(audioSpec))
+
+    resolve = () => json({ error: { code: 'unavailable', message: '无法切换' } }, 502)
+    await player.setQuality('flac')
+    expect(usePlayer.getState()).toMatchObject({ playing: true, audioSpec, resolvedQuality: '128k' })
+
+    player.stop()
+    expect(usePlayer.getState()).toMatchObject({ audioSpec: null, resolvedQuality: null })
   })
 })
 
@@ -1117,7 +1251,13 @@ describe('默认音质、倍速与音质重解析', () => {
       expect(currentAudio!.play).toHaveBeenCalledTimes(playCalls)
     },
   )
-  it('只列出已声明/已返回的音质，不凭平台名伪造FLAC', async () => {
+  it('菜单只列音源声明的档位，目录和单次解析结果不会扩充选项', async () => {
+    expect(
+      availableQualities(
+        { ...track, qualities: ['320k'], catalogQualities: ['master'] },
+        { ...info, quality: 'flac' },
+      ),
+    ).toEqual(['standard', '320k'])
     expect(availableQualities({ ...track, qualities: [] })).toEqual(['standard'])
     expect(availableQualities(track, { ...info, resolvedTrack: { ...track, qualities: ['128k'] } })).toEqual([
       'standard',
@@ -1497,6 +1637,64 @@ it('浏览器拒绝自动播放后点击继续复用已有URL，不再次解析�
   expect(usePlayer.getState().playing).toBe(true)
 })
 
+it('切歌后迟到的暂停不会覆盖正在播放的新歌，系统媒体键只操作当前歌曲', async () => {
+  const actions = new Map<string, MediaSessionActionHandler | null>()
+  const session = {
+    metadata: null,
+    playbackState: 'none',
+    setActionHandler(action: string, fn: MediaSessionActionHandler | null) {
+      if (action === 'previoustrack') throw new Error('unsupported')
+      actions.set(action, fn)
+    },
+  }
+  vi.stubGlobal('navigator', { mediaSession: session })
+  vi.stubGlobal(
+    'MediaMetadata',
+    class {
+      constructor(input: MediaMetadataInit) {
+        Object.assign(this, input)
+      }
+    },
+  )
+  const second = { ...track, id: 'demo:two', title: 'Two' }
+  await player.play(track, [track, second])
+  await player.next()
+  const element = currentAudio!
+  element.dispatchEvent(new Event('pause'))
+  expect(usePlayer.getState()).toMatchObject({ track: second, playing: true, loading: false })
+  expect(session).toMatchObject({ metadata: { title: second.title }, playbackState: 'playing' })
+  actions.get('seekto')!({ action: 'seekto', seekTime: 24 })
+  expect(element.currentTime).toBe(24)
+  actions.get('pause')!({ action: 'pause' })
+  element.dispatchEvent(new Event('playing'))
+  expect(element.paused).toBe(true)
+  expect(usePlayer.getState().playing).toBe(false)
+  expect(session.playbackState).toBe('paused')
+  actions.get('play')!({ action: 'play' })
+  await vi.waitFor(() => expect(session.playbackState).toBe('playing'))
+  expect(element.paused).toBe(false)
+  player.stop()
+  expect(session).toMatchObject({ metadata: null, playbackState: 'none' })
+  expect(actions.get('play')).toBeNull()
+})
+
+it('跳转后只有进度事件也能结束缓冲，真实的系统暂停会撤销恢复计时', async () => {
+  vi.useFakeTimers()
+  await player.play(track)
+  const element = currentAudio!
+  player.seek(18)
+  element.dispatchEvent(new Event('waiting'))
+  element.readyState = 3
+  element.currentTime = 18.2
+  element.dispatchEvent(new Event('timeupdate'))
+  expect(usePlayer.getState()).toMatchObject({ playing: true, loading: false, position: 18.2 })
+  element.dispatchEvent(new Event('waiting'))
+  element.pause()
+  await vi.advanceTimersByTimeAsync(16_000)
+  expect(playedRequests()).toHaveLength(1)
+  expect(usePlayer.getState()).toMatchObject({ playing: false, loading: false, recovering: false })
+})
+
 it('连续不同源媒体失败最多自动恢复三次', async () => {
   let nextSource = 0
   resolve = () => ({
@@ -1510,6 +1708,46 @@ it('连续不同源媒体失败最多自动恢复三次', async () => {
     await vi.waitFor(() => expect(usePlayer.getState().sourceId).toBe(`source-${expected}`))
   }
   currentAudio!.fail()
+  expect(usePlayer.getState().error).toContain('仍无法播放')
+  expect(playedRequests()).toHaveLength(4)
+})
+
+it('起播挂起时重复 waiting 不延长超时，换源后旧 play 不会干扰新媒体', async () => {
+  vi.useFakeTimers()
+  player.setRate(1)
+  let resume!: () => void
+  currentAudio!.play.mockImplementationOnce(
+    () =>
+      new Promise<void>((done) => {
+        resume = done
+      }),
+  )
+  const first = player.play(track)
+  await vi.advanceTimersByTimeAsync(3500)
+  currentAudio!.dispatchEvent(new Event('waiting'))
+  expect(usePlayer.getState().loading).toBe(true)
+  resolve = () => ({ ...info, sourceId: 'source-b', url: 'https://media.example.org/b.ogg' })
+  await vi.advanceTimersByTimeAsync(2500)
+  await first
+  expect(usePlayer.getState()).toMatchObject({ playing: true, loading: false, sourceId: 'source-b' })
+  player.pause()
+  resume()
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(usePlayer.getState().playing).toBe(false)
+  expect(playedRequests()).toHaveLength(2)
+})
+
+it('暂停后恢复没有发出 waiting 也会超时，连续失败在同一次起播预算内收尾', async () => {
+  vi.useFakeTimers()
+  await player.play(track)
+  player.pause()
+  let index = 0
+  resolve = () => ({ ...info, sourceId: 'next-' + ++index })
+  for (let i = 0; i < 4; i++) currentAudio!.play.mockImplementationOnce(() => new Promise<void>(() => {}))
+  player.resume()
+  expect(usePlayer.getState().loading).toBe(true)
+  await vi.advanceTimersByTimeAsync(24_000)
+  expect(usePlayer.getState()).toMatchObject({ loading: false, playing: false, recovering: false })
   expect(usePlayer.getState().error).toContain('仍无法播放')
   expect(playedRequests()).toHaveLength(4)
 })
@@ -1747,6 +1985,9 @@ describe('v10 本设备会话与真实模块重导入', () => {
         attemptedSources: [],
       })
       expect(currentAudio).toBe(previousAudio)
+      // 上层组件接收热更新时，旧模块不能继续控制后台音频。
+      expect(previousAudio).toMatchObject({ paused: true, src: '' })
+      await fresh.player.startupPlayback()
       expect(playedRequests()).toHaveLength(originalRequests)
       expect(historyCount()).toBe(originalHistory)
       // 恢复后尚无媒体，也能拖动；首个用户播放才取新地址。
@@ -2185,4 +2426,1358 @@ it('300 首歌单在第 250 首刷新后，点击下一首继续第 251 首', as
   expect(usePlayer.getState().track?.id).toBe('demo:t250')
   player.next()
   await vi.waitFor(() => expect(usePlayer.getState().track?.id).toBe('demo:t251'))
+})
+
+describe('播放设置', () => {
+  const second = { ...track, id: 'demo:two', title: 'Two' }
+  const third = { ...track, id: 'demo:three', title: 'Three' }
+  const album = 'kw:book_album_7'
+  const chapter = { ...track, providerId: 'kw', id: 'kw:1234' }
+  const nextChapter = { ...chapter, id: 'kw:1235' }
+
+  it('有已保存队列时仅尝试恢复一次，浏览器拒绝播放时仍可用同一媒体地址继续', async () => {
+    setPreference('autoPlay', true)
+    await player.play(track, [track, second])
+    player.seek(39)
+    player.pause()
+    const originalAudio = currentAudio
+    vi.resetModules()
+    const fresh = await import('./player')
+    try {
+      fresh.player.setRate(1)
+      currentAudio!.play.mockRejectedValueOnce(new DOMException('blocked', 'NotAllowedError'))
+      const count = playedRequests().length
+      await Promise.all([fresh.player.startupPlayback(), fresh.player.startupPlayback()])
+      expect(playedRequests()).toHaveLength(count + 1)
+      expect(currentAudio!.currentTime).toBe(39)
+      expect(fresh.usePlayer.getState()).toMatchObject({ playing: false, queue: [track, second] })
+      await fresh.player.retry()
+      expect(playedRequests()).toHaveLength(count + 1)
+      expect(fresh.usePlayer.getState().playing).toBe(true)
+    } finally {
+      fresh.player.stop()
+      currentAudio = originalAudio
+    }
+  })
+
+  it('启动的最近播放兜底不会盖过等待期间的主动选曲', async () => {
+    setPreference('autoPlay', true)
+    const backend = vi.mocked(fetch).getMockImplementation()!
+    let reply!: (response: Response) => void
+    vi.mocked(fetch).mockImplementation((input, init) =>
+      String(input).endsWith('/library/history/entries')
+        ? new Promise((done) => {
+            reply = done
+          })
+        : backend(input, init),
+    )
+    const originalAudio = currentAudio
+    vi.resetModules()
+    const fresh = await import('./player')
+    try {
+      const startup = fresh.player.startupPlayback()
+      await vi.waitFor(() => expect(reply).toBeTypeOf('function'))
+      await fresh.player.play(second)
+      reply(json([{ track, kind: 'track' }]))
+      await startup
+      expect(fresh.usePlayer.getState()).toMatchObject({ playing: true, track: second })
+      expect(playedRequests()).toHaveLength(1)
+    } finally {
+      fresh.player.stop()
+      currentAudio = originalAudio
+    }
+  })
+
+  it.each([false, true])('只有空队列能恢复最近播放，快照损坏=%s', async (corrupted) => {
+    setPreference('autoPlay', true)
+    if (corrupted) writeClientData(PLAYER_SESSION_KEYS.queue, '{broken')
+    const backend = vi.mocked(fetch).getMockImplementation()!
+    const recent = vi.fn(async () => json([{ track: second, kind: 'track' }]))
+    vi.mocked(fetch).mockImplementation((input, init) =>
+      String(input).endsWith('/library/history/entries') ? recent() : backend(input, init),
+    )
+    const originalAudio = currentAudio
+    vi.resetModules()
+    const fresh = await import('./player')
+    try {
+      await fresh.player.startupPlayback()
+      expect(recent).toHaveBeenCalledTimes(corrupted ? 0 : 1)
+      expect(fresh.usePlayer.getState().track).toEqual(corrupted ? null : second)
+    } finally {
+      fresh.player.stop()
+      currentAudio = originalAudio
+    }
+  })
+
+  it('空队列优先恢复比服务端更新的安卓听书记录及其章节断点', async () => {
+    setPreference('autoPlay', true)
+    recordSyncedBookProgress(chapter, album, 16, 90)
+    saveBackupRecords({
+      recents: [
+        {
+          source: 'kw',
+          songmid: '1234',
+          name: '最近的章节',
+          singer: '演播者',
+          albumName: '听书',
+          albumId: '7',
+          img: '',
+          interval: '01:30',
+          isBookChapter: true,
+          playedAt: 1_800_000_000_001,
+        },
+      ],
+    })
+    const backend = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation((input, init) =>
+      String(input).endsWith('/library/history/entries')
+        ? Promise.resolve(json([{ track, kind: 'track', playedAt: 1_800_000_000_000_000_000 }]))
+        : backend(input, init),
+    )
+    const originalAudio = currentAudio
+    vi.resetModules()
+    const fresh = await import('./player')
+    try {
+      await fresh.player.startupPlayback()
+      expect(fresh.usePlayer.getState()).toMatchObject({
+        track: { id: chapter.id },
+        collectionId: album,
+        playing: true,
+        position: 16,
+      })
+    } finally {
+      fresh.player.stop()
+      currentAudio = originalAudio
+    }
+  })
+
+  it('只从最新队列移除自然播完的歌曲，手动切歌和单曲循环保留队列', async () => {
+    setPreference('clearPlayed', true)
+    await player.playCollection('local:mix', [track, second, third])
+    await player.play(second, [track, second, third], { preserveCollection: true })
+    expect(usePlayer.getState().queue).toEqual([track, second, third])
+    let reply!: (value: PlayInfo) => void
+    resolve = () =>
+      new Promise((done) => {
+        reply = done
+      })
+    currentAudio!.end()
+    await vi.waitFor(() => expect(reply).toBeTypeOf('function'))
+    player.remove(track.id)
+    reply({ ...info, trackId: third.id })
+    await vi.waitFor(() => expect(usePlayer.getState().playing).toBe(true))
+    expect(usePlayer.getState()).toMatchObject({
+      track: third,
+      queue: [third],
+      trackIds: [track.id, third.id],
+    })
+    player.cycleMode()
+    const count = playedRequests().length
+    currentAudio!.end()
+    await vi.waitFor(() => expect(usePlayer.getState().playing).toBe(true))
+    expect(usePlayer.getState().queue).toEqual([third])
+    expect(playedRequests()).toHaveLength(count)
+  })
+
+  it('切出时保存实际章节位置，章节播完保留完成状态且专辑断点互相隔离', async () => {
+    recordSyncedBookProgress(chapter, album, 25, 90)
+    recordSyncedBookProgress(chapter, 'kw:book_album_8', 46, 90)
+    await player.playCollection(album, [chapter, nextChapter])
+    expect(currentAudio!.currentTime).toBe(25)
+    currentAudio!.currentTime = 36
+    await player.play(nextChapter, [chapter, nextChapter], { preserveCollection: true })
+    expect(readSyncedBookProgress(chapter.id, album)).toBe(36)
+    expect(readSyncedBookProgress(chapter.id, 'kw:book_album_8')).toBe(46)
+    player.seek(23)
+    expect(readSyncedBookProgress(nextChapter.id, album)).toBe(23)
+    currentAudio!.currentTime = 90
+    currentAudio!.end()
+    expect(usePlayer.getState()).toMatchObject({ track: nextChapter, playing: false })
+    expect(readSyncedBookProgress(nextChapter.id, album)).toBe(0)
+    expect(readSyncedBookProgress(chapter.id, album)).toBe(36)
+  })
+
+  it('暂停恢复的章节可以在解析媒体前将断点明确拖回开头', async () => {
+    await player.playCollection(album, [chapter])
+    player.seek(27)
+    player.pause()
+    player.restoreDataSession()
+    expect(usePlayer.getState().position).toBe(27)
+    player.seek(0)
+    expect(readSyncedBookProgress(chapter.id, album)).toBe(0)
+    expect(readPlayerSession().position).toBe(0)
+    player.restoreDataSession()
+    expect(usePlayer.getState().position).toBe(0)
+  })
+
+  it('有可信父专辑的有声章节单独播放时保留进度和原来的历史分类', async () => {
+    const direct = { ...chapter, bookAlbumId: '7' }
+    recordSyncedBookProgress(direct, album, 18, 90)
+    await player.play(direct)
+    expect(currentAudio!.currentTime).toBe(18)
+    player.seek(29)
+    player.pause()
+    expect(readSyncedBookProgress(direct.id, album)).toBe(29)
+    expect(readPlayerSession().track?.bookAlbumId).toBe('7')
+    player.restoreDataSession()
+    expect(usePlayer.getState()).toMatchObject({ track: direct, collectionId: null, position: 29 })
+    const history = requests.find(
+      ({ init, url }) => init?.method === 'POST' && url.pathname.endsWith('/history'),
+    )
+    expect(JSON.parse(String(history?.init?.body))).toEqual({ trackId: direct.id, kind: 'track' })
+  })
+
+  it('关闭记录进度后从头播放，不覆盖已保存的听书断点', async () => {
+    recordSyncedBookProgress(chapter, album, 26, 90)
+    setPreference('rememberProgress', false)
+    await player.playCollection(album, [chapter])
+    expect(currentAudio!.currentTime).toBe(0)
+    player.seek(40)
+    player.pause()
+    window.dispatchEvent(new Event('pagehide'))
+    expect(readSyncedBookProgress(chapter.id, album)).toBe(26)
+    expect(readPlayerSession()).toMatchObject({ track: chapter, position: 0 })
+  })
+})
+
+describe('安卓播放队列与听书续播', () => {
+  const first = { ...track, id: 'demo:queue-first' }
+  const second = { ...track, id: 'demo:queue-second' }
+  const third = { ...track, id: 'demo:queue-third' }
+  const extra = { ...track, id: 'demo:queue-extra' }
+  const album = 'kw:book_album_7'
+  const chapter = { ...track, providerId: 'kw', bookAlbumId: '7', id: 'kw:7001' }
+  const nextChapter = { ...chapter, id: 'kw:7002' }
+  const lastChapter = { ...chapter, id: 'kw:7003' }
+  const messages = { empty: '目录为空', error: '目录加载失败' }
+
+  function bookPages(catalog: Track[]) {
+    const initial = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (!url.pathname.includes('/audiobooks/albums/')) return initial(input, init)
+      const page = Number(url.searchParams.get('page'))
+      return json({
+        id: album,
+        page,
+        pageSize: 2,
+        total: catalog.length,
+        tracks: catalog.slice((page - 1) * 2, page * 2),
+      })
+    })
+  }
+
+  it('批量追加按输入顺序去重且保持当前音频；点播新歌插入当前之后', async () => {
+    await player.play(second, [first, second, third])
+    player.seek(21)
+    const loadCount = currentAudio!.load.mock.calls.length
+    expect(player.enqueue([third, extra, extra])).toBe(1)
+    expect(player.enqueue([extra])).toBe(0)
+    expect(usePlayer.getState()).toMatchObject({
+      track: second,
+      queue: [first, second, third, extra],
+      position: 21,
+      playing: true,
+    })
+    expect(currentAudio!.load).toHaveBeenCalledTimes(loadCount)
+
+    await player.play(track)
+    expect(usePlayer.getState().queue).toEqual([first, second, track, third, extra])
+    await player.play(first)
+    expect(usePlayer.getState()).toMatchObject({ track: first, queue: [first, second, track, third, extra] })
+    player.seek(17)
+    player.pause()
+    const requestsBeforeResume = playedRequests().length
+    await player.play(first)
+    expect(usePlayer.getState()).toMatchObject({ track: first, position: 17, playing: true })
+    expect(playedRequests()).toHaveLength(requestsBeforeResume)
+  })
+
+  it('歌单内点选已在队列的歌曲时保留队列编辑', async () => {
+    await player.playCollection('local:music', [first, second, third])
+    player.remove(third.id)
+    player.enqueue([extra])
+    await player.playCollection('local:music', [first, second, third], second)
+    expect(usePlayer.getState()).toMatchObject({
+      collectionId: 'local:music',
+      track: second,
+      queue: [first, second, extra],
+    })
+  })
+
+  it('下一首移动已有歌曲，保存随机模式下的指定后继且不重新解析当前曲目', async () => {
+    await player.play(second, [first, second, third])
+    player.cycleMode()
+    player.cycleMode()
+    const count = playedRequests().length
+    expect(player.enqueueNext(second)).toBe(false)
+    expect(player.enqueueNext(extra)).toBe(true)
+    expect(player.enqueueNext(first)).toBe(true)
+    expect(playedRequests()).toHaveLength(count)
+    expect(readPlayerSession()).toMatchObject({
+      track: second,
+      queue: [second, first, extra, third],
+      nextTrackIds: [first.id, extra.id],
+    })
+    player.pause()
+    player.restoreDataSession()
+    await player.next()
+    expect(usePlayer.getState().track).toEqual(first)
+    await player.next()
+    expect(usePlayer.getState().track).toEqual(extra)
+  })
+
+  it('同一本书快速选择不同集时取消旧目录请求，并从新选章节断点开始', async () => {
+    recordSyncedBookProgress(nextChapter, album, 19, 90)
+    let earlierSignal!: AbortSignal
+    let finishEarlier!: (value: Track[]) => void
+    const earlier = player.playDirectory(
+      album,
+      '新书',
+      (signal) => {
+        earlierSignal = signal
+        return new Promise((resolve) => {
+          finishEarlier = resolve
+        })
+      },
+      messages,
+      chapter.id,
+    )
+    const catalog = [chapter, nextChapter, lastChapter]
+    await player.playDirectory(album, '新书', async () => catalog, messages, nextChapter.id)
+    expect(earlierSignal.aborted).toBe(true)
+    finishEarlier(catalog)
+    await earlier
+    expect(usePlayer.getState()).toMatchObject({
+      track: nextChapter,
+      queue: catalog,
+      position: 19,
+      playing: true,
+    })
+    await player.playDirectory(album, '新书', async () => catalog, messages, 'kw:9999')
+    expect(useUI.getState().toast?.message).toMatch(/未在目录中找到/)
+    expect(playedRequests()).toHaveLength(1)
+  })
+
+  it('续听已完成章节进入下一集，同书实时续听保持原媒体，从头播放清除断点', async () => {
+    recordSyncedBookProgress(chapter, album, 90, 90, true)
+    const catalog = [chapter, nextChapter, lastChapter]
+    await player.playCollection(album, catalog, chapter, 'resume')
+    expect(usePlayer.getState()).toMatchObject({ track: nextChapter, position: 0 })
+    player.seek(33)
+    player.pause()
+    const count = playedRequests().length
+    await player.playCollection(album, catalog, chapter, 'resume')
+    expect(usePlayer.getState()).toMatchObject({ track: nextChapter, position: 33, playing: true })
+    expect(playedRequests()).toHaveLength(count)
+    await player.playCollection(album, catalog, nextChapter, 'restart')
+    expect(usePlayer.getState()).toMatchObject({ track: nextChapter, position: 0, playing: true })
+    expect(readSyncedBookProgress(nextChapter.id, album)).toBe(0)
+  })
+
+  it('小说按目录顺序切集，音乐单曲循环设置不影响全书，末集停在原处', async () => {
+    player.cycleMode()
+    const catalog = [chapter, nextChapter]
+    await player.playCollection(album, catalog)
+    currentAudio!.currentTime = 90
+    currentAudio!.end()
+    await vi.waitFor(() => expect(usePlayer.getState()).toMatchObject({ track: nextChapter, playing: true }))
+    currentAudio!.currentTime = 90
+    currentAudio!.end()
+    expect(usePlayer.getState()).toMatchObject({ track: nextChapter, playing: false, mode: 'single' })
+    player.resume()
+    expect(useUI.getState().toast?.message).toBe('这本书已听完')
+    expect(playedRequests()).toHaveLength(2)
+  })
+
+  it('冷恢复采用同书更新的断点，断点位于落盘窗口外时不回到旧章', async () => {
+    await player.playCollection(album, [chapter, nextChapter])
+    player.seek(16)
+    player.pause()
+    recordSyncedBookProgress(lastChapter, album, 42, 90)
+    player.restoreDataSession()
+    expect(usePlayer.getState()).toMatchObject({
+      track: lastChapter,
+      queue: [lastChapter],
+      bookQueue: 'window',
+      position: 42,
+      playing: false,
+    })
+  })
+
+  it('小说窗口在目录下一页接回后续章节，不把窗口尾章当成整本听完', async () => {
+    const catalog = [chapter, nextChapter, lastChapter]
+    bookPages(catalog)
+    let partial = false
+    await player.playDirectory(
+      album,
+      '新书',
+      async () => {
+        partial = true
+        return catalog.slice(0, 2)
+      },
+      messages,
+      nextChapter.id,
+      undefined,
+      () => partial,
+    )
+    expect(readPlayerSession()).toMatchObject({ bookQueue: 'window' })
+    player.pause()
+    player.restoreDataSession()
+    expect(usePlayer.getState().track).toEqual(nextChapter)
+    await player.next()
+    expect(usePlayer.getState()).toMatchObject({
+      track: lastChapter,
+      queue: catalog,
+      bookQueue: 'full',
+      playing: true,
+    })
+  })
+
+  it('清空待播取消已补页但仍在解析的续播，随后单曲采用自己的来源', async () => {
+    bookPages([chapter, nextChapter, lastChapter])
+    await player.playDirectory(
+      album,
+      '新书',
+      async () => [chapter, nextChapter],
+      messages,
+      nextChapter.id,
+      undefined,
+      true,
+    )
+    let finish!: (value: PlayInfo) => void
+    resolve = () =>
+      new Promise((resolve) => {
+        finish = resolve
+      })
+    const pending = player.next()
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+    expect(usePlayer.getState().track).toEqual(lastChapter)
+    const canceled = playedRequests().at(-1)?.init?.signal
+    player.clearQueue()
+    expect(canceled?.aborted).toBe(true)
+    finish({ ...info, trackId: lastChapter.id })
+    await pending
+    expect(usePlayer.getState()).toMatchObject({
+      track: nextChapter,
+      queue: [nextChapter],
+      collectionId: null,
+      trackIds: [],
+      bookQueue: null,
+    })
+
+    resolve = () => ({ ...info, trackId: extra.id })
+    await player.play(extra)
+    expect(usePlayer.getState()).toMatchObject({
+      track: extra,
+      queue: [nextChapter, extra],
+      collectionId: null,
+      trackIds: [],
+    })
+  })
+})
+
+describe('播放设置的母带优先与自动降级', () => {
+  const primary = 'a'.repeat(24)
+  const backup = 'b'.repeat(24)
+  const describeSource = (id: string, qualitys: string[]): SourcesState['items'][number] => ({
+    id,
+    name: id,
+    filename: id + '.js',
+    version: '1',
+    author: '',
+    description: '',
+    status: 'ready',
+    allowHTTPHosts: [],
+    platforms: { wy: { name: '网抑云', type: 'music', actions: ['musicUrl'], qualitys } },
+  })
+  const levels = () => playedRequests().map(({ url }) => url.searchParams.get('quality'))
+  const usable = (quality: string, sourceId = primary) => ({
+    ...info,
+    trackId: liveTrack.id,
+    quality,
+    sourceId,
+  })
+  const unsupported = () =>
+    json({ error: { code: 'unsupported_quality', message: '当前音源没有这一档' } }, 400)
+  const sourceUnavailable = () =>
+    new Response(JSON.stringify({ error: { code: 'media_unavailable', message: '没有可尝试的音源' } }), {
+      status: 502,
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Melora-Resolve-Stage': 'resolve',
+        'X-Melora-Resolve-Attempts': '0',
+      },
+    })
+
+  const measured = (tier: string, verifiedTier: string, bitDepth?: number): PlayInfo => ({
+    ...usable(tier),
+    qualityReported: false,
+    verifiedTier,
+    audioSpec: bitDepth ? { codec: 'flac', bitDepth, sampleRate: 96000 } : { codec: 'mp3', bitrateKbps: 128 },
+    url: 'https://media.example.org/' + tier,
+  })
+  it('母带脚本实际返回 128k 时继续找 Hi-Res，实测结果不再发起二次探测', async () => {
+    settings.defaultQuality = 'master'
+    sources = {
+      activeSourceId: primary,
+      items: [describeSource(primary, ['master', 'hires', 'flac', '128k'])],
+    }
+    resolve = (url) =>
+      url.searchParams.get('quality') === 'master'
+        ? measured('master', '128k')
+        : measured('flac24bit', 'flac24bit', 24)
+    await player.play(liveTrack)
+    expect(levels()).toEqual(['master', 'flac24bit'])
+    expect(Number(playedRequests()[0].url.searchParams.get('tierMs'))).toBeGreaterThan(0)
+    expect(playedRequests()[1].url.searchParams.get('afterMaster')).toBe('1')
+    expect(specRequests()).toHaveLength(0)
+    expect(currentAudio!.src).toBe('https://media.example.org/flac24bit')
+    expect(usePlayer.getState()).toMatchObject({
+      requestedQuality: 'master',
+      resolvedQuality: 'flac24bit',
+      audioSpec: { codec: 'FLAC', bitDepth: 24 },
+    })
+  })
+
+  it('母带实测无损，后续 Hi-Res 更低时直接复用无损；再次手选母带仍会重试', async () => {
+    settings.defaultQuality = 'master'
+    sources = {
+      activeSourceId: primary,
+      items: [describeSource(primary, ['master', 'hires', 'flac', '320k', '128k'])],
+    }
+    resolve = (url) =>
+      url.searchParams.get('quality') === 'master'
+        ? measured('master', 'flac', 16)
+        : measured('flac24bit', '128k')
+    await player.play({ ...liveTrack, qualities: ['master', 'hires', 'flac'] })
+    expect(levels()).toEqual(['master', 'flac24bit'])
+    expect(currentAudio!.src).toBe('https://media.example.org/master')
+    expect(usePlayer.getState().resolvedQuality).toBe('flac')
+    player.pause()
+    player.seek(20)
+    resolve = () => measured('master', 'master', 24)
+    await player.setQuality('master')
+    expect(levels()).toEqual(['master', 'flac24bit', 'master'])
+    expect(usePlayer.getState()).toMatchObject({ resolvedQuality: 'flac24bit', position: 20, playing: false })
+  })
+
+  it('跨平台退到无损时保留母带入口，未识别的次档不能覆盖已验证的结果', async () => {
+    settings.defaultQuality = 'master'
+    sources = {
+      activeSourceId: primary,
+      items: [describeSource(primary, ['master', 'hires', 'flac', '128k'])],
+    }
+    resolve = (url) =>
+      url.searchParams.get('quality') === 'master'
+        ? {
+            ...measured('master', 'flac', 16),
+            resolvedTrack: { ...liveTrack, providerId: 'kw', id: 'kw:one', qualities: ['flac'] },
+          }
+        : { ...usable('flac24bit'), qualityReported: false }
+    await player.play({ ...liveTrack, qualities: ['master', 'flac'] })
+    expect(levels()).toEqual(['master', 'flac24bit'])
+    expect(usePlayer.getState().availableQualities).toContain('master')
+    expect(usePlayer.getState().resolvedQuality).toBe('flac')
+  })
+
+  it('手选母带拿到低码率不会替换正在播放的无损文件', async () => {
+    sources = {
+      activeSourceId: primary,
+      items: [describeSource(primary, ['master', 'hires', 'flac', '320k'])],
+    }
+    settings.defaultQuality = 'flac'
+    resolve = () => measured('flac', 'flac', 16)
+    await player.play({ ...liveTrack, qualities: ['master', 'flac'] })
+    const old = currentAudio!.src
+    player.seek(19)
+    resolve = () => measured('master', '128k')
+    await player.setQuality('master')
+    expect(levels()).toEqual(['flac', 'master', 'flac24bit'])
+    expect(currentAudio!.src).toBe(old)
+    expect(usePlayer.getState()).toMatchObject({ resolvedQuality: 'flac', position: 19, playing: true })
+  })
+  it('启用母带偏好时，源能力与最新设置并发读取', async () => {
+    setPreference('preferMaster', true)
+    sources = { activeSourceId: primary, items: [describeSource(primary, ['master'])] }
+    let finishSettings!: (response: Response) => void
+    settingsResponse = () =>
+      new Promise((done) => {
+        finishSettings = done
+      })
+    resolve = () => usable('master')
+
+    const selecting = player.play(liveTrack)
+    await vi.waitFor(() => expect(requests.some(({ url }) => url.pathname.endsWith('/sources'))).toBe(true))
+    expect(playedRequests()).toHaveLength(0)
+    finishSettings(json(settings))
+    await selecting
+    expect(levels()).toEqual(['master'])
+  })
+
+  it('新鲜源声明跳过不可用档位，不依赖歌曲目录音质', async () => {
+    queryClient.setQueryData(['/sources'], {
+      activeSourceId: primary,
+      items: [describeSource(primary, ['320k', '128k'])],
+    })
+    settings.defaultQuality = 'flac24bit'
+    resolve = () => usable('320k')
+    await player.play({ ...liveTrack, qualities: ['flac24bit'], catalogQualities: ['flac24bit'] })
+    expect(levels()).toEqual(['320k'])
+    expect(usePlayer.getState()).toMatchObject({
+      playing: true,
+      requestedQuality: 'flac24bit',
+      resolvedQuality: '320k',
+    })
+  })
+
+  it('过期源声明不会限制后端现在可选的首档', async () => {
+    queryClient.setQueryData(
+      ['/sources'],
+      {
+        activeSourceId: primary,
+        items: [describeSource(primary, ['320k', '128k'])],
+      },
+      { updatedAt: Date.now() - 30_001 },
+    )
+    settings.defaultQuality = 'flac24bit'
+    resolve = () => usable('flac24bit')
+    await player.play(liveTrack)
+    expect(levels()).toEqual(['flac24bit'])
+  })
+
+  it('母带源未声明其它 Hi-Res 档时，不重复用别名解析同档', async () => {
+    setPreference('preferMaster', true)
+    sources = { activeSourceId: primary, items: [describeSource(primary, ['master', '128k'])] }
+    resolve = (url) => (url.searchParams.get('quality') === 'master' ? unsupported() : usable('128k'))
+    await player.play(liveTrack)
+    expect(levels()).toEqual(['master', '128k'])
+  })
+
+  it('首档本地预算用完时取消慢请求并降档，忽略原请求迟到的成功', async () => {
+    vi.useFakeTimers()
+    settings.defaultQuality = 'flac24bit'
+    let finishSlow!: (response: PlayInfo) => void
+    resolve = (url) =>
+      url.searchParams.get('quality') === 'flac24bit'
+        ? new Promise((done) => {
+            finishSlow = done
+          })
+        : { ...usable('flac'), url: 'https://media.example.org/low.flac' }
+
+    const selecting = player.play(liveTrack)
+    await vi.advanceTimersByTimeAsync(6_400)
+    expect(levels()).toEqual(['flac24bit'])
+    await vi.advanceTimersByTimeAsync(100)
+    await selecting
+    expect(levels()).toEqual(['flac24bit', 'flac'])
+    expect(playedRequests()[0].init?.signal?.aborted).toBe(true)
+    expect(currentAudio!.src).toBe('https://media.example.org/low.flac')
+    finishSlow(usable('flac24bit'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(usePlayer.getState()).toMatchObject({ playing: true, resolvedQuality: 'flac' })
+  })
+
+  it('不支持首选时为首个可解析档保留完整预算，不会过早降到有损', async () => {
+    vi.useFakeTimers()
+    settings.defaultQuality = 'flac24bit'
+    resolve = (url) => {
+      const tier = url.searchParams.get('quality')
+      if (tier === 'flac24bit') return unsupported()
+      if (tier === 'flac')
+        return new Promise<PlayInfo>((done) => setTimeout(() => done(usable('flac')), 4800))
+      return usable('320k')
+    }
+    const selecting = player.play(liveTrack)
+    await vi.advanceTimersByTimeAsync(4800)
+    await selecting
+    expect(levels()).toEqual(['flac24bit', 'flac'])
+    expect(usePlayer.getState()).toMatchObject({
+      playing: true,
+      requestedQuality: 'flac24bit',
+      resolvedQuality: 'flac',
+    })
+  })
+
+  it('多个档位全部卡住时，14 秒内结束，不积累未取消的请求', async () => {
+    vi.useFakeTimers()
+    settings.defaultQuality = 'flac24bit'
+    resolve = () => new Promise(() => {})
+    const selecting = player.play(liveTrack)
+    await vi.advanceTimersByTimeAsync(14_000)
+    await selecting
+    expect(levels()).toEqual(['flac24bit', 'flac', '320k', '128k'])
+    expect(playedRequests().every(({ init }) => init?.signal?.aborted)).toBe(true)
+    expect(usePlayer.getState()).toMatchObject({ loading: false, playing: false })
+    expect(usePlayer.getState().error).toContain('解析超时')
+  })
+
+  it('恢复同档耗尽音源时允许降档，下一档可重新使用旧源', async () => {
+    settings.defaultQuality = '320k'
+    resolve = (url) =>
+      url.searchParams.has('excludeSources') ? sourceUnavailable() : usable(url.searchParams.get('quality')!)
+    await player.play(liveTrack)
+    player.seek(26)
+    currentAudio!.fail(2)
+    await vi.waitFor(() =>
+      expect(usePlayer.getState()).toMatchObject({
+        resolvedQuality: '128k',
+        requestedQuality: '320k',
+        position: 26,
+        playing: true,
+      }),
+    )
+    expect(levels()).toEqual(['320k', '320k', '128k'])
+    expect(playedRequests().map(({ url }) => url.searchParams.get('excludeSources'))).toEqual([
+      null,
+      primary,
+      null,
+    ])
+  })
+
+  it('自动档按服务端选定的档位恢复，未实测前不显示为实际音质', async () => {
+    resolve = (url) => {
+      const quality = url.searchParams.get('quality')
+      if (quality === 'standard') return { ...usable('320k'), qualityReported: false }
+      return quality === '320k' ? sourceUnavailable() : usable('128k')
+    }
+    await player.play(liveTrack)
+    expect(usePlayer.getState()).toMatchObject({ requestedQuality: 'standard', resolvedQuality: null })
+    currentAudio!.fail(2)
+    await vi.waitFor(() =>
+      expect(usePlayer.getState()).toMatchObject({
+        playing: true,
+        requestedQuality: 'standard',
+        resolvedQuality: '128k',
+      }),
+    )
+    expect(levels()).toEqual(['standard', '320k', '128k'])
+  })
+
+  it('竞速取消的源可在媒体错误时重试，已确定失败的源保持排除', async () => {
+    const failed = 'c'.repeat(24)
+    resolve = () => ({
+      ...usable('128k'),
+      attemptedSources: [primary, backup, failed],
+      pendingSources: [backup],
+    })
+    await player.play(liveTrack)
+    expect(usePlayer.getState().attemptedSources).toEqual([primary, failed])
+    resolve = () => ({ ...usable('128k', backup), url: 'https://media.example.org/backup.mp3' })
+    currentAudio!.fail(2)
+    await vi.waitFor(() => expect(usePlayer.getState().sourceId).toBe(backup))
+    expect(playedRequests()[1].url.searchParams.get('excludeSources')).toBe([primary, failed].join(','))
+  })
+
+  it('手动点击 320k 时保留档位，报错后仍听原来的媒体', async () => {
+    resolve = () => usable('128k')
+    await player.play({ ...liveTrack, qualities: ['320k', '128k'] })
+    resolve = () => unsupported()
+    await player.setQuality('320k')
+    expect(levels()).toEqual(['standard', '320k'])
+    expect(usePlayer.getState()).toMatchObject({ resolvedQuality: '128k', playing: true })
+  })
+
+  it('优先请求实际声明母带的源，浏览器偏好不会覆盖服务端保存值', async () => {
+    sources = {
+      activeSourceId: primary,
+      items: [describeSource(primary, ['flac24bit', '320k']), describeSource(backup, ['master'])],
+    }
+    settings.defaultQuality = 'flac'
+    setPreference('preferMaster', true)
+    resolve = () => usable('master', backup)
+    await player.play(liveTrack)
+    expect(levels()).toEqual(['master'])
+    expect(playedRequests()[0]?.url.searchParams.get('excludeSources')).toBe(primary)
+    expect(usePlayer.getState()).toMatchObject({
+      playing: true,
+      requestedQuality: 'master',
+      resolvedQuality: 'master',
+      sourceId: backup,
+    })
+    expect(readPlayerSession().quality).toBe('master')
+    expect(settings.defaultQuality).toBe('flac')
+    expect(requests.some(({ init }) => init?.method === 'PATCH')).toBe(false)
+  })
+
+  it('脚本只返回地址时保留请求档位，不把请求的母带当成实际结果', async () => {
+    sources = { activeSourceId: primary, items: [describeSource(primary, ['master', '128k'])] }
+    setPreference('preferMaster', true)
+    resolve = () => ({ ...usable('master'), qualityReported: false })
+    await player.play({ ...liveTrack, catalogQualities: ['128k'] })
+    expect(usePlayer.getState()).toMatchObject({
+      playing: true,
+      requestedQuality: 'master',
+      resolvedQuality: null,
+    })
+  })
+
+  it('母带不可用时解除只属于母带请求的候选排除，回落到主源 Hi-Res', async () => {
+    sources = {
+      activeSourceId: primary,
+      items: [describeSource(primary, ['flac24bit']), describeSource(backup, ['master'])],
+    }
+    setPreference('preferMaster', true)
+    resolve = (url) => (url.searchParams.get('quality') === 'master' ? unsupported() : usable('flac24bit'))
+    await player.play(liveTrack)
+    expect(levels()).toEqual(['master', 'flac24bit'])
+    expect(playedRequests()[0]?.url.searchParams.get('excludeSources')).toBe(primary)
+    expect(playedRequests()[1]?.url.searchParams.has('excludeSources')).toBe(false)
+    expect(usePlayer.getState()).toMatchObject({
+      sourceId: primary,
+      requestedQuality: 'master',
+      resolvedQuality: 'flac24bit',
+    })
+  })
+
+  it('音源上报母带但当前播放平台只能提供 Hi-Res 时，使用真实档位标签', async () => {
+    const mixed = describeSource(primary, ['hires'])
+    mixed.platforms.kw = { ...mixed.platforms.wy, qualitys: ['master'] }
+    sources = { activeSourceId: primary, items: [mixed] }
+    setPreference('preferMaster', true)
+    resolve = () => usable('master')
+    await player.play(liveTrack)
+    expect(levels()).toEqual(['master'])
+    expect(usePlayer.getState()).toMatchObject({
+      playing: true,
+      requestedQuality: 'master',
+      resolvedQuality: 'hires',
+    })
+    expect(usePlayer.getState().availableQualities).not.toContain('master')
+  })
+
+  it('关闭换源时按当前脚本能力降至 Hi-Res，不将别名标成母带', async () => {
+    sources = {
+      activeSourceId: primary,
+      items: [describeSource(primary, ['hires', '320k']), describeSource(backup, ['master'])],
+    }
+    settings.autoSwitchSource = false
+    setPreference('preferMaster', true)
+    resolve = () => usable('hires')
+    await player.play(liveTrack)
+    expect(levels()).toEqual(['flac24bit'])
+    expect(playedRequests()[0]?.url.searchParams.has('excludeSources')).toBe(false)
+    expect(usePlayer.getState()).toMatchObject({
+      playing: true,
+      requestedQuality: 'master',
+      resolvedQuality: 'hires',
+      sourceId: primary,
+      autoSwitchSource: false,
+    })
+  })
+
+  it.each(['ape', 'wav'])('无损选项直接请求音源仅声明的格式 %s，并保留真实格式', async (format) => {
+    settings.defaultQuality = 'flac'
+    settings.autoSwitchSource = false
+    const singleFormat = { ...liveTrack, qualities: [format, '320k'] }
+    resolve = (url) => usable(url.searchParams.get('quality')!)
+    await player.play(singleFormat)
+    expect(levels()).toEqual([format])
+    expect(usePlayer.getState()).toMatchObject({
+      requestedQuality: 'flac',
+      resolvedQuality: format,
+      playing: true,
+    })
+    expect(usePlayer.getState().availableQualities).toEqual(['standard', 'flac', '320k'])
+    expect(requests.some(({ url }) => url.pathname.endsWith('/sources'))).toBe(false)
+  })
+
+  it.each(['ape', 'wav'])('历史首选格式 %s 仍优先解析，继续保存在队列会话', async (format) => {
+    settings.defaultQuality = format
+    resolve = (url) => usable(url.searchParams.get('quality')!)
+    await player.play({ ...liveTrack, qualities: ['flac', 'ape', 'wav'] })
+    expect(levels()).toEqual([format])
+    expect(readPlayerSession().quality).toBe(format)
+    expect(usePlayer.getState().availableQualities).toEqual(['standard', 'flac'])
+    expect(usePlayer.getState().resolvedQuality).toBe(format)
+  })
+
+  it('单曲手动切换无损时，先试其它无损格式再报错', async () => {
+    resolve = (url) => {
+      const format = url.searchParams.get('quality')!
+      return format === 'flac' ? unsupported() : usable(format)
+    }
+    await player.play({ ...liveTrack, qualities: ['flac', 'ape', 'wav', '320k'] })
+    player.seek(22)
+    await player.setQuality('flac')
+    expect(levels()).toEqual(['standard', 'flac', 'wav'])
+    expect(usePlayer.getState()).toMatchObject({
+      requestedQuality: 'flac',
+      resolvedQuality: 'wav',
+      playing: true,
+      position: 22,
+    })
+    expect(requests.some(({ url }) => url.pathname.endsWith('/sources'))).toBe(false)
+  })
+
+  it('旧目录遗漏可用无损格式时，确认失败后读取一次源能力并维持无损', async () => {
+    settings.defaultQuality = 'flac'
+    settings.autoSwitchSource = false
+    sources = {
+      activeSourceId: primary,
+      items: [describeSource(primary, ['ape']), describeSource(backup, ['wav'])],
+    }
+    resolve = (url) => (url.searchParams.get('quality') === 'flac' ? unsupported() : usable('ape'))
+    await player.play({ ...liveTrack, qualities: ['flac', '320k'] })
+    expect(levels()).toEqual(['flac', 'ape'])
+    expect(requests.filter(({ url }) => url.pathname.endsWith('/sources'))).toHaveLength(1)
+    expect(playedRequests().every(({ url }) => !url.searchParams.has('excludeSources'))).toBe(true)
+    expect(usePlayer.getState()).toMatchObject({
+      requestedQuality: 'flac',
+      resolvedQuality: 'ape',
+      playing: true,
+    })
+  })
+
+  it('依序尝试下一级，保留首选音质和队列', async () => {
+    settings.defaultQuality = 'flac24bit'
+    const other = { ...liveTrack, id: 'wy:other' }
+    resolve = (url) => {
+      const quality = url.searchParams.get('quality')
+      if (quality === 'flac24bit') return unsupported()
+      if (quality === 'flac')
+        return new Response(
+          JSON.stringify({ error: { code: 'lx_resolve_failed', message: '脚本没有可用地址' } }),
+          {
+            status: 502,
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Melora-Resolve-Stage': 'resolve',
+              'X-Melora-Resolve-Attempts': '1',
+            },
+          },
+        )
+      return usable('320k')
+    }
+    await player.play(liveTrack, [liveTrack, other])
+    expect(levels()).toEqual(['flac24bit', 'flac', '320k'])
+    expect(usePlayer.getState()).toMatchObject({
+      playing: true,
+      requestedQuality: 'flac24bit',
+      resolvedQuality: '320k',
+      queue: [liveTrack, other],
+    })
+    expect(settings.defaultQuality).toBe('flac24bit')
+  })
+
+  it.each([401, 429, 504])('遇到需要登录、限流和超时不会继续降级请求 %s', async (status) => {
+    settings.defaultQuality = 'flac24bit'
+    resolve = () => json({ error: { code: 'resolve_timeout', message: '暂时不可用' } }, status)
+    await player.play(liveTrack)
+    expect(levels()).toEqual(['flac24bit'])
+    expect(usePlayer.getState()).toMatchObject({ playing: false, loading: false })
+  })
+
+  it('浏览器不能解码已选格式时，关闭换源也能使用同源更低音质并保留进度', async () => {
+    settings.defaultQuality = 'flac24bit'
+    settings.autoSwitchSource = false
+    resolve = (url) => usable(url.searchParams.get('quality')!)
+    await player.play(liveTrack)
+    player.seek(27)
+    player.setRate(1.5)
+    currentAudio!.fail(4)
+    await vi.waitFor(() => expect(usePlayer.getState().resolvedQuality).toBe('flac'))
+    expect(levels()).toEqual(['flac24bit', 'flac'])
+    expect(playedRequests().at(-1)?.url.searchParams.has('excludeSources')).toBe(false)
+    expect(usePlayer.getState()).toMatchObject({
+      requestedQuality: 'flac24bit',
+      position: 27,
+      playbackRate: 1.5,
+    })
+  })
+
+  it.each([true, false])('媒体失败时读取最新自动换源设置 %s', async (enabled) => {
+    settings.autoSwitchSource = !enabled
+    resolve = (url) => usable('128k', url.searchParams.has('excludeSources') ? backup : primary)
+    await player.play(liveTrack)
+    settings.autoSwitchSource = enabled
+    currentAudio!.fail(2)
+    await vi.waitFor(() =>
+      expect(usePlayer.getState()).toMatchObject({
+        playing: true,
+        autoSwitchSource: enabled,
+        sourceId: enabled ? backup : primary,
+      }),
+    )
+    expect(playedRequests()).toHaveLength(2)
+    expect(playedRequests().at(-1)?.url.searchParams.get('excludeSources')).toBe(enabled ? primary : null)
+  })
+})
+
+it('本地附件下载不创建服务器任务，删除当前项时保留其余队列', async () => {
+  const local = { ...liveTrack, providerId: 'local', id: 'local:' + '2'.repeat(64), qualities: [] }
+  const clicks: string[] = []
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+    this: HTMLAnchorElement,
+  ) {
+    clicks.push(this.href)
+  })
+  try {
+    await downloadLocalMusic([local.id])
+    expect(clicks).toEqual([
+      window.location.origin + '/api/v1/local-music/' + encodeURIComponent(local.id) + '/audio?download=1',
+    ])
+    await expect(downloadLocalMusic(['local:../settings'])).rejects.toThrow()
+    expect(fetch).not.toHaveBeenCalled()
+  } finally {
+    click.mockRestore()
+  }
+  vi.mocked(fetch).mockImplementation(async () => json(local))
+  await player.play(local, [track, local, liveTrack])
+  removeLocalTracks([liveTrack.id])
+  expect(usePlayer.getState().playing).toBe(true)
+  removeLocalTracks([local.id])
+  expect(usePlayer.getState()).toMatchObject({ playing: false, track: null, queue: [track] })
+})
+
+it('本地歌曲直连授权文件并写入一次最近播放，不调用在线解析或换源', async () => {
+  const local = { ...liveTrack, providerId: 'local', id: 'local:' + '1'.repeat(64), qualities: [] }
+  queryClient.setQueryData(['/providers'], [])
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
+    if (String(input).endsWith('/library/history') && init?.method === 'POST')
+      return json({ ok: true, historyGeneration: 1 })
+    return json({ ...local, audioSpec: { codec: 'flac', bitDepth: 24, sampleRate: 96000 } })
+  })
+  await player.play(local, [local])
+  expect(usePlayer.getState()).toMatchObject({ playing: true, resolvedQuality: 'flac24bit', sourceId: null })
+  expect(currentAudio!.src).toBe(
+    window.location.origin + '/api/v1/local-music/' + encodeURIComponent(local.id) + '/audio',
+  )
+  await vi.waitFor(() => expect(usePlayer.getState().historyRecorded).toBe(true))
+  expect(fetch).toHaveBeenCalledTimes(2)
+  expect(vi.mocked(fetch).mock.calls[1]).toEqual([
+    expect.stringMatching(/\/library\/history$/),
+    expect.objectContaining({ method: 'POST', body: JSON.stringify({ trackId: local.id, kind: 'track' }) }),
+  ])
+  currentAudio!.dispatchEvent(new Event('playing'))
+  currentAudio!.fail(2)
+  expect(usePlayer.getState().error).toContain('本地歌曲')
+  expect(fetch).toHaveBeenCalledTimes(2)
+  await player.play({ ...local, id: 'local:../settings' })
+  expect(fetch).toHaveBeenCalledTimes(2)
+})
+
+describe('本地音频播放失败诊断', () => {
+  const first = { ...liveTrack, id: 'local:' + '2'.repeat(64), providerId: 'local', qualities: [] }
+  const second = { ...first, id: 'local:' + '3'.repeat(64) }
+  const received: (RequestInit | undefined)[] = []
+  let probe: () => Response | Promise<Response>
+
+  function flacResponse() {
+    const data = new Uint8Array(64)
+    data.set(new TextEncoder().encode('fLaC'))
+    return new Response(data, {
+      status: 206,
+      headers: { 'Content-Type': 'audio/flac', 'Content-Range': 'bytes 0-63/1024' },
+    })
+  }
+
+  beforeEach(() => {
+    received.length = 0
+    probe = flacResponse
+    queryClient.setQueryData(['/providers'], [])
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = String(input)
+      if (url.endsWith('/audio')) {
+        received.push(init)
+        return probe()
+      }
+      if (url.endsWith('/library/history') && init?.method === 'POST')
+        return json({ ok: true, historyGeneration: 1 })
+      if (url.includes('/local-music/'))
+        return json({
+          ...(url.endsWith(encodeURIComponent(second.id)) ? second : first),
+          audioSpec: { codec: 'flac', bitDepth: 16, sampleRate: 44100 },
+        })
+      throw new Error('unexpected diagnostic request')
+    })
+  })
+
+  it.each([
+    [401, 'application/json', '{}', '登录已失效'],
+    [403, 'application/json', '{}', '目录访问权限'],
+    [404, 'application/json', '{}', '找不到本地音频文件'],
+    [416, 'application/json', '{}', '文件范围已失效'],
+    [200, 'text/html', '<html>login</html>', '返回了非音频内容'],
+    [200, 'audio/flac', '  <html>login</html>', '返回了非音频内容'],
+    [206, 'audio/flac', 'fLaC', '返回的文件范围异常'],
+  ])('根据音频响应 %s %s 给出对应提示', async (status, contentType, body, message) => {
+    probe = () => new Response(body, { status, headers: { 'Content-Type': contentType } })
+    await player.play(first)
+    expect(received).toHaveLength(0)
+    currentAudio!.fail(4)
+    currentAudio!.fail(4)
+    await vi.waitFor(() => expect(usePlayer.getState().error).toContain(message))
+    expect(received).toEqual([expect.objectContaining({ headers: { Range: 'bytes=0-63' } })])
+    expect(usePlayer.getState()).toMatchObject({ loading: false, playing: false })
+  })
+
+  it('有实际音频响应时才报告浏览器解码失败', async () => {
+    await player.play(first)
+    currentAudio!.fail(3)
+    await vi.waitFor(() => expect(usePlayer.getState().error).toBe('浏览器未能解码本地音频。'))
+    expect(received).toHaveLength(1)
+  })
+
+  it('音频范围响应被截断时报告响应错误', async () => {
+    probe = () =>
+      new Response('fLaC', {
+        status: 206,
+        headers: { 'Content-Type': 'audio/flac', 'Content-Range': 'bytes 0-63/1024' },
+      })
+    await player.play(first)
+    currentAudio!.fail(3)
+    await vi.waitFor(() => expect(usePlayer.getState().error).toContain('返回的文件范围异常'))
+  })
+
+  it('服务忽略 Range 时仅检查文件开头并停止读取', async () => {
+    const cancel = vi.fn()
+    const data = new Uint8Array(2048)
+    data.set(new TextEncoder().encode('fLaC'))
+    probe = () =>
+      new Response(new ReadableStream({ start: (stream) => stream.enqueue(data), cancel }), {
+        headers: { 'Content-Type': 'audio/flac' },
+      })
+    await player.play(first)
+    currentAudio!.fail(3)
+    await vi.waitFor(() => expect(usePlayer.getState().error).toBe('浏览器未能解码本地音频。'))
+    expect(cancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('浏览器 play 报 NotSupportedError 后检查真实媒体响应', async () => {
+    await player.play(first)
+    player.pause()
+    currentAudio!.play.mockRejectedValueOnce(new DOMException('unsupported media', 'NotSupportedError'))
+    player.resume()
+    await vi.waitFor(() => expect(usePlayer.getState().error).toBe('浏览器未能播放此本地音频文件。'))
+    expect(received).toHaveLength(1)
+  })
+
+  it.each(['pause', 'switch'] as const)('忽略 %s 后迟到的本地音频错误', async (action) => {
+    let complete!: (result: Response) => void
+    probe = () => new Promise((resolve) => (complete = resolve))
+    await player.play(first)
+    currentAudio!.fail(3)
+    expect(received).toHaveLength(1)
+    expect(usePlayer.getState()).toMatchObject({ loading: true, error: null })
+    if (action === 'pause') {
+      player.pause()
+      currentAudio!.fail(3)
+    } else {
+      await player.play(second)
+      currentAudio!.dispatchEvent(new Event('error'))
+    }
+    expect(received[0]?.signal?.aborted).toBe(true)
+    complete(json({ error: 'expired' }, 401))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(received).toHaveLength(1)
+    expect(usePlayer.getState()).toMatchObject({
+      track: { id: action === 'switch' ? second.id : first.id },
+      playing: action === 'switch',
+      loading: false,
+      error: null,
+    })
+  })
+})
+
+describe('当前标签刷新续播', () => {
+  let oldAudio: FakeAudio | undefined
+  let app: typeof import('./player')
+  const ref = 'abcdefghij1234567890'
+  const streamPath = '/api/v1/tracks/wy%3Aonline-one/stream?ref=' + ref
+  const historyRequests = () =>
+    requests.filter(({ url, init }) => url.pathname.endsWith('/history') && init?.method === 'POST')
+  beforeEach(async () => {
+    oldAudio = currentAudio
+    sessionStorage.clear()
+    vi.resetModules()
+    app = await import('./player')
+    settings.defaultQuality = 'flac'
+    resolve = () => ({
+      ...info,
+      trackId: liveTrack.id,
+      streamId: ref,
+      url: 'https://media.example.org/music?token=PRIVATE',
+      quality: 'flac',
+      sourceId: 'source-a',
+      audioSpec: { codec: 'FLAC', bitDepth: 16, sampleRate: 44100 },
+    })
+    await app.player.play(liveTrack, [liveTrack, track])
+    await vi.waitFor(() => expect(app.usePlayer.getState().historyRecorded).toBe(true))
+    app.player.seek(28)
+    currentAudio!.currentTime = 28.85
+  })
+  afterEach(() => {
+    app.player.stop()
+    sessionStorage.clear()
+    currentAudio = oldAudio
+  })
+  async function navigate(type = 'reload', persisted = false) {
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted }))
+    vi.stubGlobal('performance', {
+      now: performance.now.bind(performance),
+      getEntriesByType: () => [{ type }],
+    })
+    vi.resetModules()
+    app = await import('./player')
+  }
+  it('关闭启动播放仍按实际时钟续播，复用后端引用，不重复出声或记历史', async () => {
+    const previous = currentAudio
+    app.player.setRate(1.25)
+    await navigate()
+    expect(previous).toMatchObject({ paused: true, src: '' })
+    expect(app.player.hasReloadSession).toBe(true)
+    expect(sessionStorage.length).toBe(0)
+    await Promise.all([app.player.startupPlayback(), app.player.startupPlayback()])
+    expect(app.player.hasReloadSession).toBe(true)
+    expect(currentAudio).toMatchObject({
+      currentTime: 28.85,
+      paused: false,
+      playbackRate: 1.25,
+      src: location.origin + streamPath,
+    })
+    expect(currentAudio!.play).toHaveBeenCalledOnce()
+    expect(app.usePlayer.getState()).toMatchObject({
+      playing: true,
+      track: liveTrack,
+      quality: 'flac',
+      resolvedQuality: 'flac',
+      sourceId: 'source-a',
+      audioSpec: { codec: 'FLAC', bitDepth: 16 },
+    })
+    expect(playedRequests()).toHaveLength(1)
+    expect(historyRequests()).toHaveLength(1)
+    window.dispatchEvent(new PageTransitionEvent('pagehide'))
+    expect(JSON.stringify(sessionStorage)).not.toMatch(/PRIVATE|media\.example\.org/)
+    expect(JSON.stringify(localStorage)).not.toContain(ref)
+  })
+  it('启动自动播放开启时，暂停后刷新仍暂停；普通重新打开遵循原设置', async () => {
+    setPreference('autoPlay', true)
+    app.player.pause()
+    await navigate()
+    await app.player.startupPlayback()
+    expect(app.usePlayer.getState()).toMatchObject({ playing: false, loading: false, position: 28.85 })
+    expect(playedRequests()).toHaveLength(1)
+    await navigate('navigate')
+    await app.player.startupPlayback()
+    expect(app.usePlayer.getState().playing).toBe(true)
+    expect(playedRequests()).toHaveLength(2)
+  })
+  it.each([
+    ['navigate', false],
+    ['back_forward', false],
+    ['reload', true],
+  ] as const)('普通导航或 BFCache 不触发刷新续播 %s/%s', async (type, persisted) => {
+    await navigate(type, persisted)
+    await app.player.startupPlayback()
+    expect(app.usePlayer.getState().playing).toBe(false)
+    expect(playedRequests()).toHaveLength(1)
+  })
+  it('临时引用失效重新解析原音质，保留原音源和进度', async () => {
+    await navigate()
+    app.player.setRate(1)
+    currentAudio!.play.mockRejectedValueOnce(new DOMException('expired', 'NotSupportedError'))
+    resolve = () => ({ ...info, trackId: liveTrack.id, sourceId: 'source-a', quality: 'flac' })
+    await app.player.startupPlayback()
+    await vi.waitFor(() => expect(app.usePlayer.getState().playing).toBe(true))
+    expect(playedRequests()).toHaveLength(2)
+    const params = playedRequests()[1].url.searchParams
+    expect(params.get('quality')).toBe('flac')
+    expect(params.has('excludeSources')).toBe(false)
+    expect(currentAudio).toMatchObject({ currentTime: 28.85, src: info.url })
+    expect(historyRequests()).toHaveLength(1)
+  })
+  it('自动播放受限不换源，点击播放直接使用该流', async () => {
+    await navigate()
+    app.player.setRate(1)
+    currentAudio!.play.mockRejectedValueOnce(new DOMException('blocked', 'NotAllowedError'))
+    await app.player.startupPlayback()
+    expect(app.usePlayer.getState()).toMatchObject({
+      playing: false,
+      loading: false,
+      error: expect.stringContaining('自动播放'),
+    })
+    await app.player.retry()
+    expect(currentAudio).toMatchObject({ currentTime: 28.85, paused: false })
+    expect(playedRequests()).toHaveLength(1)
+  })
+  it('过期引用会在加载前丢弃，直连地址重新解析且不写入刷新记录', async () => {
+    resolve = () => ({
+      ...info,
+      trackId: liveTrack.id,
+      streamId: ref,
+      expiresAt: new Date(Date.now() - 1000).toISOString(),
+    })
+    await app.player.setQuality('320k')
+    app.player.seek(13)
+    const count = playedRequests().length
+    resolve = () => ({
+      ...info,
+      trackId: liveTrack.id,
+      url: 'https://media.example.org/test?token=TEMPORARY',
+    })
+    await navigate()
+    await app.player.startupPlayback()
+    expect(playedRequests()).toHaveLength(count + 1)
+    expect(currentAudio).toMatchObject({
+      currentTime: 13,
+      paused: false,
+      src: 'https://media.example.org/test?token=TEMPORARY',
+    })
+    window.dispatchEvent(new PageTransitionEvent('pagehide'))
+    expect(JSON.stringify(sessionStorage)).not.toMatch(/TEMPORARY|media\.example\.org/)
+  })
+  it('关闭记住进度时刷新继续播放，但不留断点', async () => {
+    const { setPreference } = await import('../lib/preferences')
+    setPreference('rememberProgress', false)
+    await navigate()
+    await app.player.startupPlayback()
+    expect(currentAudio).toMatchObject({ currentTime: 0, paused: false })
+  })
+  it('连续刷新时第二次沿用原流引用，但读取最新进度', async () => {
+    await navigate()
+    await app.player.startupPlayback()
+    currentAudio!.currentTime = 31.94
+    await navigate()
+    await app.player.startupPlayback()
+    expect(currentAudio).toMatchObject({
+      currentTime: 31.94,
+      paused: false,
+      src: location.origin + streamPath,
+    })
+    expect(playedRequests()).toHaveLength(1)
+    expect(historyRequests()).toHaveLength(1)
+  })
+  it('未确认的新曲目不会接手旧曲的播放引用', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((done) => {
+      release = done
+    })
+    settingsResponse = async () => {
+      await gate
+      return json(settings)
+    }
+    const pending = app.player.play(track)
+    expect(app.usePlayer.getState().track?.id).toBe(track.id)
+    await navigate()
+    release()
+    await pending
+    await app.player.startupPlayback()
+    expect(currentAudio).toMatchObject({
+      src: location.origin + streamPath,
+      paused: false,
+      currentTime: 28.85,
+    })
+    expect(app.usePlayer.getState().track?.id).toBe(liveTrack.id)
+  })
+  it('数据代际切换清除刷新意图', async () => {
+    await navigate()
+    const { activateDataIdentity } = await import('../lib/data-identity')
+    activateDataIdentity({ generation: 'e'.repeat(32), resetLegacy: true })
+    app.player.restoreDataSession()
+    expect(app.player.hasReloadSession).toBe(false)
+    await app.player.startupPlayback()
+    expect(app.usePlayer.getState()).toMatchObject({ track: null, playing: false })
+    expect(playedRequests()).toHaveLength(1)
+  })
 })

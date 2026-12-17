@@ -1,0 +1,34 @@
+.mini-lyric-line {
+  display: inline-block;
+  width: max-content;
+  max-width: none;
+  white-space: nowrap;
+  vertical-align: baseline;
+}
+.player-mini-lyric[data-lyric-rtl] {
+  direction: rtl;
+  text-align: start;
+}
+.player-mini-lyric[data-lyric-overflow] {
+  text-overflow: clip;
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    #000 var(--mini-lyric-left, 0px),
+    #000 calc(100% - var(--mini-lyric-right, 0px)),
+    transparent
+  );
+}
+.player-mini-lyric[data-lyric-overflow] .mini-lyric-line {
+  transform: translateX(var(--mini-lyric-x, 0px));
+}
+.player-mini-lyric[data-lyric-layer] .mini-lyric-line {
+  will-change: transform;
+}
+@media (prefers-reduced-motion: reduce), (forced-colors: active), (update: slow) {
+  .player-mini-lyric .mini-lyric-line {
+    display: inline;
+    transform: none;
+    will-change: auto;
+  }
+}
