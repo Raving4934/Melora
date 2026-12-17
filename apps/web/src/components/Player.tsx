@@ -1019,10 +1019,11 @@ export function NowPlaying() {
       />
       <header className="player-immersive-header">
         <IconButton
+          className="player-collapse"
           label="收起播放器"
           onClick={() => (window.history.state?.idx > 0 ? navigate(-1) : navigate(home))}
         >
-          <ChevronDown size={26} />
+          <ChevronDown size={wide ? 22 : 26} aria-hidden="true" />
         </IconButton>
         {!poster && heading}
         {!wide && track && <FavoriteButton track={track} size={21} />}

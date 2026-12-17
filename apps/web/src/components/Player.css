@@ -1403,8 +1403,25 @@ footer.player-mini.mini-player {
   .player-art-panel .player-artwork {
     width: min(90cqw, 93cqh);
   }
+  /* 标题与进度条共用左栏，收起按钮独立靠右，不挤偏阅读栏标签。 */
   .player-immersive-header {
-    gap: 6px;
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: inherit;
+    column-gap: inherit;
+  }
+  .player-immersive-header .player-track-heading {
+    grid-area: 1 / 1;
+  }
+  .player-immersive-header .icon-button.player-collapse {
+    grid-area: 1 / 2;
+    justify-self: end;
+    z-index: 1;
+    min-width: var(--player-touch);
+    color: var(--player-muted);
+  }
+  .player-page-tabs {
+    padding-inline: var(--player-touch);
   }
   .player-track-heading h1 {
     font-size: clamp(18px, 1.8vw, 23px);
@@ -1457,8 +1474,7 @@ footer.player-mini.mini-player {
     grid-template-rows: auto minmax(64px, 1fr) auto auto;
   }
   .player-immersive-header {
-    min-height: 42px;
-    gap: 2px;
+    min-height: var(--player-touch);
   }
   .player-track-heading h1 {
     font-size: 15px;

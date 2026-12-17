@@ -40,6 +40,11 @@
 .player-queue-back svg {
   display: none;
 }
+@media (min-height: 480px) {
+  .player-queue-page[data-beside-transport='true'] .player-queue-back {
+    justify-self: center;
+  }
+}
 .queue-playing {
   grid-area: playing;
   display: flex;
@@ -303,7 +308,8 @@
     grid-template-columns: var(--queue-action-size) minmax(0, 1fr) auto minmax(0, 1fr) var(
         --queue-action-size
       );
-    grid-template-areas: 'close count title . clear';
+    /* 最后一格留给全屏播放器的收起按钮。 */
+    grid-template-areas: 'close count title clear .';
     column-gap: 0;
   }
   .player-queue-page[data-beside-transport='true'] :is(.queue-position, .queue-clear) {

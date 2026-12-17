@@ -19,7 +19,7 @@ const lines = Array.from({ length: 24 }, (_, index) => ({
 }))
 
 // 页面和身份来自实际 Go。固定测试曲目，避免前一个场景的共享快照改写测试起点。
-async function scene(page: Page, request: APIRequestContext, project: string) {
+async function scene(page: Page, request: APIRequestContext, project: string, playerTheme = 'dark') {
   const prefix = project.startsWith('fnos-') ? '/app/melora' : ''
   const response = await request.get(`${prefix}/api/v1/auth/session`)
   expect(response.ok()).toBe(true)
@@ -55,7 +55,7 @@ async function scene(page: Page, request: APIRequestContext, project: string) {
   await page.route('**/api/v1/client-state', (route) =>
     route.request().method() === 'GET'
       ? route.fulfill({
-          json: { preferences: { playerTheme: 'dark', autoPlay: false, rememberProgress: true } },
+          json: { preferences: { playerTheme, autoPlay: false, rememberProgress: true } },
         })
       : route.continue(),
   )
@@ -134,6 +134,49 @@ test('双列歌词与信息、窄屏封面滑动、队列和刷新复用一套�
   await expect(page.getByRole('button', { name: '播放队列', exact: true })).toBeInViewport()
   expect(await root.evaluate((node) => node.scrollWidth - node.clientWidth)).toBe(0)
   await page.screenshot({ path: info.outputPath('new-immersive-deck.png') })
+})
+
+test('宽屏收起播放器固定在右上角，标题与左栏对齐且不遮挡标签和队列', async ({ page, request }, info) => {
+  test.skip(!info.project.name.endsWith('desktop'), '双栏播放器')
+  await scene(page, request, info.project.name, 'light')
+  const root = page.locator('.player-immersive')
+  const collapse = root.getByRole('button', { name: '收起播放器', exact: true })
+  const box = async (selector: string) => (await root.locator(selector).boundingBox())!
+  for (const [width, height] of [
+    [1137, 867],
+    [840, 600],
+    [540, 360],
+  ] as const) {
+    await page.setViewportSize({ width, height })
+    const title = await box('.player-track-heading')
+    const controls = await box('.player-deck-controls')
+    const tabs = await box('.player-page-tabs')
+    const button = (await collapse.boundingBox())!
+    expect(title.x).toBeCloseTo(controls.x, 0)
+    expect(title.width).toBeCloseTo(controls.width, 0)
+    expect(button.x + button.width).toBeCloseTo(tabs.x + tabs.width, 0)
+    expect(button.width).toBeGreaterThanOrEqual(44)
+    expect(button.height).toBeGreaterThanOrEqual(44)
+    const lyrics = await box('.tab-lyrics')
+    const details = await box('.tab-info')
+    expect(lyrics.x + details.x + details.width).toBeCloseTo(2 * tabs.x + tabs.width, 0)
+    expect(details.x + details.width).toBeLessThanOrEqual(button.x)
+    if (width === 1137) await page.screenshot({ path: info.outputPath('player-wide-light.png') })
+    await root.getByRole('button', { name: '信息', exact: true }).click()
+    expect(await collapse.boundingBox()).toEqual(button)
+    await root.getByRole('button', { name: '播放队列', exact: true }).click()
+    const queue = root.getByRole('region', { name: '播放队列' })
+    await expect(queue).toBeVisible()
+    await collapse.click({ trial: true })
+    expect(await collapse.boundingBox()).toEqual(button)
+    const clear = await box('.queue-clear')
+    expect(clear.y >= button.y + button.height || clear.x + clear.width <= button.x).toBe(true)
+    await queue.getByRole('button', { name: '收起播放队列' }).click()
+    await root.getByRole('button', { name: '歌词', exact: true }).click()
+  }
+  await collapse.focus()
+  await page.keyboard.press('Enter')
+  await expect(root).toBeHidden()
 })
 
 test('主动滚动歌词后自动恢复跟随，点击定位时播放控制保持稳定', async ({ page, request }, info) => {
