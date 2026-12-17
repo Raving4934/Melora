@@ -27,7 +27,7 @@
   position: relative;
   min-width: 0;
 }
-.download-directory-inputs input {
+.download-directory-inputs .download-directory-field input {
   display: block;
   width: 100%;
   min-width: 0;
@@ -47,23 +47,26 @@
   outline: 3px solid rgb(37 99 235 / 12%);
   outline-offset: 0;
 }
-.download-directory-confirm {
+.download-directory-field .download-directory-confirm {
   position: absolute;
-  top: 4px;
-  right: 4px;
+  top: 0;
+  right: 0;
   display: grid;
   place-items: center;
-  width: 36px;
-  min-height: 36px;
+  width: 44px;
+  min-height: 44px;
   padding: 0;
   border-radius: 9px;
-  color: #2563eb;
+  color: var(--blue);
   background: transparent;
   opacity: 0;
   pointer-events: none;
   transition:
     opacity 140ms ease,
     background 140ms ease;
+}
+.download-directory-field .download-directory-confirm[disabled] {
+  visibility: hidden;
 }
 .download-directory-confirm[data-visible='true'] {
   opacity: 1;
@@ -72,13 +75,13 @@
 .download-directory-confirm:hover:not(:disabled) {
   background: #e5edff;
 }
-.download-directory-inputs > .button {
+.download-directory .download-directory-inputs > .button {
   min-height: 44px;
   padding-inline: 15px;
   border-color: transparent;
   border-radius: 9px;
   background: #f1f4f8;
-  color: #273247;
+  color: var(--text-secondary);
   font-size: 14px;
 }
 .download-directory-inputs > .button:hover:not(:disabled) {
@@ -119,11 +122,11 @@
   height: 30px;
   padding: 0 12px;
   border-radius: 8px;
-  background: #f1f5f9;
-  border: 1px solid #e2e8f0;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
   font-size: 12.5px;
   font-weight: 550;
-  color: #475569;
+  color: var(--text-secondary);
   cursor: pointer;
   transition:
     background-color 0.15s ease,
@@ -132,25 +135,22 @@
     opacity 0.15s ease;
 }
 .directory-browser-toolbar .text-button:hover:not(:disabled) {
-  background: #e2e8f0;
-  color: #0f172a;
-  border-color: #cbd5e1;
+  background: var(--blue-soft);
+  color: var(--blue);
+  border-color: var(--line);
 }
 .directory-browser-toolbar .text-button:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
 .directory-browser-path {
-  display: flex;
-  align-items: center;
-  gap: 8px;
   padding: 8px 12px;
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
   border-radius: 8px;
   font-family: var(--font-mono);
   font-size: 12px;
-  color: #334155;
+  color: var(--text-primary);
   margin: 0 0 10px;
   min-height: 36px;
   line-height: 1.5;
@@ -170,9 +170,9 @@
 }
 .directory-browser-status.has-error {
   padding: 8px 12px;
-  background: #fff8f5;
-  border: 1px solid #fed7aa;
-  color: #c2410c;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+  color: var(--danger);
   font-weight: 500;
 }
 .directory-browser-list {
@@ -180,9 +180,9 @@
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
-  border: 1px solid #e2e8f0;
+  border: 1px solid var(--line);
   border-radius: 12px;
-  background: #fafbfc;
+  background: var(--surface-subtle);
 }
 .directory-browser-list ul {
   list-style: none;
@@ -190,7 +190,7 @@
   margin: 0;
 }
 .directory-browser-list li + li {
-  border-top: 1px solid #f1f5f9;
+  border-top: 1px solid var(--line);
 }
 .directory-browser-list li button {
   display: flex;
@@ -206,7 +206,7 @@
   transition: background 0.15s ease;
 }
 .directory-browser-list li button:hover:not(:disabled) {
-  background: #ffffff;
+  background: var(--page);
 }
 .directory-item-icon {
   display: grid;
@@ -214,7 +214,7 @@
   width: 32px;
   height: 32px;
   border-radius: 8px;
-  background: #eff6ff;
+  background: var(--blue-soft);
   color: var(--blue);
   flex-shrink: 0;
 }
@@ -243,7 +243,7 @@
   font-family: var(--font-mono);
 }
 .directory-item-chevron {
-  color: #cbd5e1;
+  color: var(--text-tertiary);
   flex-shrink: 0;
   transition:
     transform 0.15s ease,
@@ -261,7 +261,7 @@
   padding: 24px;
   text-align: center;
   font-size: 13px;
-  color: #64748b;
+  color: var(--text-secondary);
   margin: 0;
 }
 .directory-browser-footer {
@@ -270,27 +270,27 @@
   align-items: center;
   margin-top: 14px;
   padding-top: 12px;
-  border-top: 1px solid #f1f5f9;
+  border-top: 1px solid var(--line);
 }
 .directory-browser-footer > span {
-  color: #64748b;
+  color: var(--text-secondary);
   font-size: 12.5px;
 }
 .directory-browser-footer .button {
-  height: 36px;
+  min-height: 44px;
   border-radius: 8px;
   padding: 0 16px;
   font-weight: 550;
 }
 @media (max-width: 640px) {
+  .directory-browser-toolbar .text-button {
+    min-height: 44px;
+  }
   .directory-browser-footer {
     align-items: flex-start;
     flex-direction: column;
     gap: 8px;
   }
-}
-
-@media (max-width: 640px) {
   .download-directory {
     min-height: 148px;
     padding-bottom: 24px;
@@ -301,17 +301,25 @@
   .download-directory-inputs input {
     font-size: 16px;
   }
-  .download-directory-inputs > .button {
+  .download-directory .download-directory-inputs > .button {
     width: 44px;
     padding: 0;
-    overflow: hidden;
-    color: transparent;
+    display: grid;
+    place-items: center;
     gap: 0;
   }
-  .download-directory-inputs > .button svg {
-    color: #273247;
+  .download-directory-inputs > .button span {
+    display: none;
   }
   .download-directory-feedback {
     width: 100%;
+  }
+}
+
+@media (max-height: 480px) {
+  .download-directory-modal .directory-browser-list {
+    height: auto;
+    min-height: 120px;
+    overflow: visible;
   }
 }

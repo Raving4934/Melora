@@ -1,0 +1,166 @@
+dialog.modal.local-sort-sheet {
+  padding: 12px 14px 24px;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  overflow-wrap: anywhere;
+}
+
+dialog.modal.local-sort-sheet[data-sheet] {
+  padding: 0 max(14px, var(--safe-area-right)) max(24px, var(--safe-area-bottom))
+    max(14px, var(--safe-area-left));
+}
+
+.local-sort-sheet > .modal-heading {
+  padding-inline: 6px;
+  margin-block-end: 8px;
+}
+
+.local-sort-sheet > .modal-heading h2 {
+  font-size: 1.2rem;
+  font-weight: 550;
+  letter-spacing: normal;
+}
+
+.local-sort-direction {
+  display: flex;
+  justify-self: end;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 6px 12px auto;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-subtle);
+}
+
+.local-sort-direction button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 5px 10px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  color: var(--text-secondary);
+  font-size: 0.86rem;
+  line-height: 1.35;
+}
+
+.local-sort-direction button[aria-pressed='true'] {
+  border-color: var(--line);
+  background: var(--surface-float, var(--page));
+  color: var(--text-primary);
+  font-weight: 650;
+}
+
+.local-sort-fields {
+  display: grid;
+  gap: 2px;
+}
+
+.local-sort-field {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) 18px;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-height: 52px;
+  padding: 8px 12px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  text-align: start;
+  color: var(--text-primary);
+}
+
+.local-sort-field[aria-pressed='true'] {
+  background: var(--blue-soft);
+}
+
+.local-sort-field-icon {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border-radius: 9px;
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+}
+
+.local-sort-field[aria-pressed='true'] .local-sort-field-icon {
+  background: color-mix(in srgb, var(--blue) 14%, transparent);
+}
+
+.local-sort-field[aria-pressed='true'] .local-sort-field-icon,
+.local-sort-check {
+  color: var(--blue);
+}
+
+.local-sort-field-text {
+  display: grid;
+  font-weight: 550;
+  line-height: 1.4;
+}
+
+.local-sort-field-text small {
+  margin-block-start: 1px;
+  color: var(--text-secondary);
+  font-size: 0.82rem;
+  font-weight: 400;
+}
+
+@media (hover: hover) {
+  .local-sort-field[aria-pressed='false']:hover {
+    background: var(--surface-subtle);
+  }
+}
+
+/* 与 Modal 标题和关闭按钮共用一行，较窄时方向选项自然换到下一行。 */
+@supports (grid-template-columns: subgrid) {
+  @media (min-width: 22rem) {
+    dialog.modal.local-sort-sheet[open] {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto auto;
+      align-content: start;
+      column-gap: 8px;
+    }
+
+    dialog.modal.local-sort-sheet > .modal-heading {
+      display: grid;
+      grid-area: 1 / 1 / 2 / -1;
+      grid-template-columns: subgrid;
+      align-items: center;
+      margin-block-end: 0;
+    }
+
+    .local-sort-sheet > .modal-heading .icon-button {
+      grid-column: 3;
+      flex: none;
+    }
+
+    .local-sort-direction {
+      z-index: 1;
+      grid-area: 1 / 2;
+      align-self: center;
+      margin: 0;
+    }
+
+    dialog.modal.local-sort-sheet[data-sheet] .local-sort-direction {
+      margin-block-start: 12px;
+    }
+
+    .local-sort-fields {
+      grid-column: 1 / -1;
+      margin-block-start: 12px;
+    }
+  }
+}
+
+@media (forced-colors: active) {
+  .local-sort-direction,
+  .local-sort-sheet button[aria-pressed='true'] {
+    border-color: ButtonText;
+  }
+}

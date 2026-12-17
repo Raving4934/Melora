@@ -1,0 +1,512 @@
+dialog.modal.tag-editor {
+  --tag-control: color-mix(in srgb, var(--text-primary) 4%, var(--page));
+  --tag-rule: color-mix(in srgb, var(--text-primary) 11%, transparent);
+  --tag-focus: color-mix(in srgb, var(--blue) 15%, transparent);
+  border-color: var(--tag-rule);
+  box-shadow: 0 18px 62px #0e17252b;
+  overscroll-behavior: contain;
+  overflow: hidden auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--tag-rule) transparent;
+  background: var(--page);
+  color: var(--text-primary);
+}
+dialog.modal.tag-editor:not([data-sheet]) {
+  width: min(660px, calc(100% - 40px));
+  padding: 20px 26px 22px;
+  border: 1px solid var(--tag-rule);
+  border-radius: 20px;
+}
+dialog.tag-editor:not([data-sheet]) .modal-heading {
+  margin-bottom: 12px;
+}
+.tag-editor .modal-heading h2 {
+  font-size: 1.3rem;
+}
+.tag-editor button {
+  border-radius: 10px;
+}
+.tag-editor fieldset {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  margin: 0;
+}
+.tag-message {
+  min-height: min(330px, 50dvh);
+  display: grid;
+  place-items: center;
+  color: var(--text-secondary);
+}
+.tag-grid {
+  display: grid;
+  grid-template-columns: minmax(146px, 28%) minmax(0, 1fr);
+  gap: 22px;
+  align-items: center;
+}
+.tag-art {
+  position: relative;
+}
+.tag-art > button:first-child {
+  padding: 0;
+  position: relative;
+  display: block;
+  overflow: hidden;
+  width: 100%;
+  border-radius: 14px;
+  aspect-ratio: 1;
+}
+.tag-editor .tag-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.tag-editor .tag-art .cover {
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+  background: var(--tag-control);
+}
+.tag-art > button > span:last-child {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  position: absolute;
+  inset: auto 0 0;
+  background: linear-gradient(transparent, rgba(12, 16, 21, 0.75));
+  color: white;
+  padding: 32px 3px 12px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.tag-art .tag-remove {
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: rgb(12 18 28 / 58%);
+  width: 28px;
+  height: 28px;
+  color: white;
+  position: absolute;
+  top: 8px;
+  right: 8px;
+}
+.tag-remove::before {
+  content: '';
+  position: absolute;
+  inset: -8px;
+}
+.tag-toolbar,
+.tag-toolbar > span,
+.tag-toolbar button,
+.tag-footer,
+.tag-actions,
+.tag-actions button,
+.tag-search form,
+.tag-search form button,
+.tag-results button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.tag-toolbar {
+  justify-content: space-between;
+  margin: 0 0 16px;
+  border-block: 1px solid var(--tag-rule);
+  min-height: 50px;
+}
+.tag-toolbar > span {
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.tag-toolbar svg,
+.tag-results svg {
+  flex: none;
+}
+.tag-toolbar > span > span,
+.tag-results strong,
+.tag-results small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tag-toolbar button {
+  min-height: 44px;
+  color: var(--blue);
+  font-size: 14px;
+  font-weight: 550;
+  flex: none;
+}
+.tag-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(84px, 25%);
+  gap: 12px;
+}
+.tag-fields label,
+.tag-lyrics {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+.tag-fields label:is([data-field='title'], [data-field='artist']) {
+  grid-column: 1/-1;
+}
+.tag-editor .tag-fields input,
+.tag-editor .tag-lyrics textarea,
+.tag-search form {
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 400;
+  background: var(--tag-control);
+  border-radius: 10px;
+  border: 1px solid var(--tag-rule);
+  min-height: 40px;
+  padding: 8px 12px;
+  width: 100%;
+  min-width: 0;
+}
+.tag-editor .tag-fields input:focus,
+.tag-editor .tag-lyrics textarea:focus,
+.tag-search form:focus-within {
+  border-color: var(--blue);
+  outline: 2px solid var(--tag-focus);
+  outline-offset: 0;
+}
+.tag-lyrics {
+  margin-top: 16px;
+}
+.tag-editor .tag-lyrics textarea {
+  resize: vertical;
+  line-height: 1.7;
+  height: clamp(108px, 18vh, 200px);
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--text-primary) 22%, transparent) transparent;
+}
+.tag-editor fieldset small {
+  display: block;
+  margin-top: 6px;
+  color: var(--text-secondary);
+}
+.tag-footer {
+  justify-content: space-between;
+  margin-top: 17px;
+  gap: 14px;
+}
+.tag-footer [role='status'] {
+  font-size: 13px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.tag-footer [data-warning='true'] {
+  color: var(--danger);
+}
+.tag-actions {
+  flex: none;
+  justify-content: flex-end;
+}
+.tag-actions button {
+  min-height: 42px;
+  min-width: 68px;
+  justify-content: center;
+  padding: 6px 14px;
+  background: var(--tag-control);
+  font-weight: 550;
+}
+.tag-actions button[type='submit'] {
+  color: white;
+  background: var(--blue);
+  min-width: 110px;
+}
+.tag-editor button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.tag-search form {
+  padding: 0 2px;
+  gap: 0;
+}
+.tag-search form button {
+  width: 44px;
+  height: 44px;
+  justify-content: center;
+  color: var(--text-secondary);
+}
+.tag-search form button[type='submit'] {
+  color: var(--blue);
+}
+.tag-search form input {
+  flex: 1;
+  min-width: 0;
+  font-size: 16px;
+  color: inherit;
+  background: transparent;
+  padding: 0;
+  border: none;
+  height: 42px;
+}
+.tag-editor .tag-search form input:focus {
+  outline: none;
+}
+.tag-search p {
+  font-size: 13px;
+  color: var(--text-secondary);
+  margin: 12px 0;
+}
+.tag-results {
+  height: clamp(180px, 52dvh, 455px);
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--tag-rule) transparent;
+}
+.tag-results button {
+  width: 100%;
+  text-align: left;
+  min-height: 64px;
+  padding: 8px;
+  gap: 12px;
+}
+.tag-results button:focus-visible {
+  outline-offset: -2px;
+}
+.tag-results button > span:nth-child(2) {
+  min-width: 0;
+  flex: 1;
+}
+.tag-results .cover {
+  width: 42px;
+  height: 42px;
+  border-radius: 8px;
+  flex: none;
+}
+.tag-results small,
+.tag-results time,
+.tag-results svg {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.tag-results small {
+  font-size: 12px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .tag-results button:enabled:hover,
+  .tag-search button:enabled:hover {
+    background: var(--tag-control);
+  }
+  .tag-actions button[type='submit']:enabled:hover {
+    background: var(--blue-hover);
+  }
+}
+@media (max-width: 620px) {
+  .tag-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .tag-editor .tag-fields input,
+  .tag-editor .tag-lyrics textarea {
+    font-size: 16px;
+  }
+  .tag-fields {
+    gap: 10px;
+  }
+  .tag-footer {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .tag-actions button {
+    flex: 1;
+    min-height: 44px;
+  }
+  .tag-results:not(.tag-cover-grid) button {
+    padding-inline: 0;
+    gap: 8px;
+  }
+}
+@media (max-height: 28rem) {
+  .tag-results {
+    height: auto;
+    overflow: visible;
+  }
+}
+.tag-art-actions,
+.tag-art-actions button,
+.tag-cover-tabs,
+.tag-cover-warning {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.tag-art-actions {
+  margin-top: 6px;
+}
+.tag-art-actions button,
+.tag-cover-warning button,
+.tag-cover-tabs button {
+  color: var(--blue);
+  font-size: 13px;
+  font-weight: 550;
+  flex: none;
+  min-height: 36px;
+}
+.tag-art-actions button {
+  justify-content: center;
+  padding: 0 6px;
+  min-width: 36px;
+  background: var(--tag-control);
+}
+.tag-art-actions button:first-child {
+  flex: 1;
+  background: var(--blue-soft);
+}
+.tag-cover-warning {
+  padding: 2px 10px 2px 12px;
+  background: var(--tag-control);
+  margin-top: 14px;
+  font-size: 13px;
+  border-radius: 10px;
+  color: var(--text-secondary);
+  flex-wrap: wrap;
+}
+.tag-cover-warning > span {
+  flex: 1 1 140px;
+}
+.tag-cover-tabs {
+  margin: 16px 0 0;
+  border-bottom: 1px solid var(--tag-rule);
+  gap: 22px;
+}
+.tag-cover-tabs button {
+  position: relative;
+  padding: 0 4px 6px;
+  color: var(--text-secondary);
+  font-size: 14px;
+}
+.tag-cover-tabs button[aria-pressed='true'] {
+  color: var(--blue);
+}
+.tag-cover-tabs button[aria-pressed='true']::after {
+  content: '';
+  height: 3px;
+  position: absolute;
+  inset: auto 5px -1px;
+  background: currentColor;
+  border-radius: 3px;
+}
+.tag-search p[data-warning='true'] {
+  color: var(--danger);
+}
+.tag-cover-grid {
+  grid-auto-rows: max-content;
+  display: grid;
+  align-content: start;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px 6px;
+  margin-inline: -5px;
+  padding-inline-end: 3px;
+}
+.tag-cover-grid button {
+  position: relative;
+  display: block;
+  padding: 5px;
+  min-width: 0;
+  min-height: 0;
+  text-align: start;
+  align-self: start;
+}
+.tag-cover-grid .cover {
+  display: block;
+  height: auto;
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: 11px;
+  background: var(--tag-control);
+  overflow: hidden;
+}
+.tag-cover-grid img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.tag-cover-grid strong {
+  margin-top: 8px;
+  font-size: 14px;
+  line-height: 1.5;
+  font-weight: 570;
+  color: var(--text-primary);
+}
+.tag-cover-grid small {
+  line-height: 1.6;
+}
+.tag-cover-grid button:disabled {
+  opacity: 1;
+}
+.tag-cover-overlay {
+  position: absolute;
+  inset: 5px 5px auto;
+  aspect-ratio: 1;
+  border-radius: 11px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  background: rgb(10 18 28 / 58%);
+  color: white;
+  font-size: 14px;
+}
+.tag-cover-overlay svg {
+  color: inherit;
+}
+@media (hover: hover) and (pointer: fine) {
+  .tag-art-actions button:enabled:hover,
+  .tag-cover-warning button:enabled:hover {
+    background: var(--tag-focus);
+  }
+}
+@media (max-width: 620px) {
+  .tag-art {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 18px;
+  }
+  .tag-art > button:first-child {
+    width: clamp(98px, 30vw, 128px);
+    flex: none;
+  }
+  .tag-art .tag-remove {
+    right: auto;
+    left: calc(clamp(98px, 30vw, 128px) - 36px);
+  }
+  .tag-art-actions {
+    margin: 0;
+    flex: 1;
+    max-width: 195px;
+    flex-wrap: wrap;
+  }
+  .tag-art-actions button:first-child {
+    min-width: 94px;
+  }
+  .tag-cover-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 7px 0;
+  }
+  .tag-art-actions button,
+  .tag-cover-tabs button,
+  .tag-cover-warning button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+@media (max-width: 360px) {
+  .tag-cover-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
