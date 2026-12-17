@@ -595,10 +595,12 @@ export function BookLibraryPage() {
 // 只恢复当前还在看的这一页；服务端给出的冷却时间内不发起重试。
 function ChapterCooldown({
   until,
+  title = '章节目录暂时受限',
   automatic,
   retry,
 }: {
   until: number
+  title?: string
   automatic: boolean
   retry: () => void
 }) {
@@ -627,7 +629,7 @@ function ChapterCooldown({
   }, [until, automatic, retry])
   return (
     <EmptyState
-      title="章节目录暂时受限"
+      title={title}
       icon={<Headphones size={28} />}
       description={
         seconds
@@ -658,7 +660,8 @@ export function AudiobookAlbumPage() {
     attempted.current = true
     void result.refetch()
   }, [result.refetch])
-  const limitedUntil = result.error instanceof APIError ? result.error.catalogRetryAt : undefined
+  const failure = result.error instanceof APIError ? result.error : undefined
+  const limitedUntil = failure?.catalogRetryAt
   // 默认 query 行为继续保留分页旧页；只有实体 ID 变化时隐藏旧 placeholder，避免专辑内容错位。
   const staleAlbumPlaceholder = result.isPlaceholderData && result.data?.id !== id
   const album = staleAlbumPlaceholder ? undefined : result.data
@@ -682,6 +685,7 @@ export function AudiobookAlbumPage() {
         <ChapterCooldown
           key={limitedUntil}
           until={limitedUntil}
+          title={failure?.catalogLimitTitle}
           automatic={!attempted.current}
           retry={retry}
         />

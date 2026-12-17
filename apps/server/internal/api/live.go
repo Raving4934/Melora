@@ -32,6 +32,14 @@ func (s *Server) liveError(w http.ResponseWriter, err error) {
 			seconds++
 		}
 		w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
+		var limit *catalog.RateLimitError
+		if errors.As(err, &limit) {
+			origin := "local"
+			if limit.Upstream {
+				origin = "upstream"
+			}
+			w.Header().Set("X-Melora-Catalog-Limit", origin)
+		}
 		fail(w, http.StatusTooManyRequests, "catalog_rate_limited", "目录请求频率受限，请稍后重试")
 		return
 	}

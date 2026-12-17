@@ -155,18 +155,22 @@ func TestCatalogIssuesNonPartialErrorsKeepOriginalResponse(t *testing.T) {
 
 func TestLiveErrorWritesCatalogRetryAfter(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		err   error
-		retry string
+		name   string
+		err    error
+		retry  string
+		origin string
 	}{
-		{"local refill", &catalog.RateLimitError{RetryAfter: 250 * time.Millisecond}, "1"},
-		{"upstream cooldown", &catalog.RateLimitError{RetryAfter: 7150 * time.Millisecond, Upstream: true}, "8"},
-		{"upstream immediate", &catalog.RateLimitError{Upstream: true}, "0"},
-		{"legacy reason", catalogIssuesError{"rate_limited"}, "60"},
+		{"local refill", &catalog.RateLimitError{RetryAfter: 250 * time.Millisecond}, "1", "local"},
+		{"upstream cooldown", &catalog.RateLimitError{RetryAfter: 7150 * time.Millisecond, Upstream: true}, "8", "upstream"},
+		{"upstream immediate", &catalog.RateLimitError{Upstream: true}, "0", "upstream"},
+		{"legacy reason", catalogIssuesError{"rate_limited"}, "60", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
 			(&Server{}).liveError(w, fmt.Errorf("%s: %w", catalogIssuesSecret, tc.err))
+			if got := w.Header().Get("X-Melora-Catalog-Limit"); got != tc.origin {
+				t.Fatalf("limit origin %q, want %q", got, tc.origin)
+			}
 			if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") != tc.retry {
 				t.Fatalf("got status %d and Retry-After %q, want 429 and %s", w.Code, w.Header().Get("Retry-After"), tc.retry)
 			}

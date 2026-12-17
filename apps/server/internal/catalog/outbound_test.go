@@ -72,23 +72,23 @@ func TestHostLimiterBurstRefillAndCooldown(t *testing.T) {
 	clock := newFakeClock()
 	limiter := newHostLimiter(clock.now)
 	for i := 0; i < int(catalogHostBurst); i++ {
-		if ok, limited := limiter.take("search.kuwo.cn"); !ok {
+		if limited := limiter.take("search.kuwo.cn", 0); limited != nil {
 			t.Fatalf("request %d should fit burst, limit=%+v", i, limited)
 		}
 	}
-	if ok, limited := limiter.take("search.kuwo.cn"); ok || limited == nil || limited.Upstream || limited.RetryAfter != 250*time.Millisecond {
-		t.Fatalf("burst exhausted should wait for a local token, ok=%v limit=%+v", ok, limited)
+	if limited := limiter.take("search.kuwo.cn", 0); limited == nil || limited.Upstream || limited.RetryAfter != 250*time.Millisecond {
+		t.Fatalf("burst exhausted should wait for a local token, limit=%+v", limited)
 	}
 	clock.advance(250 * time.Millisecond)
-	if ok, _ := limiter.take("search.kuwo.cn"); !ok {
+	if limiter.take("search.kuwo.cn", 0) != nil {
 		t.Fatal("token should refill after 250ms at 4/s")
 	}
 	limiter.block("search.kuwo.cn", 30*time.Second)
-	if ok, limited := limiter.take("search.kuwo.cn"); ok || limited == nil || !limited.Upstream || limited.RetryAfter != 30*time.Second {
-		t.Fatalf("upstream cooldown not enforced, ok=%v limit=%+v", ok, limited)
+	if limited := limiter.take("search.kuwo.cn", 0); limited == nil || !limited.Upstream || limited.RetryAfter != 30*time.Second {
+		t.Fatalf("upstream cooldown not enforced, limit=%+v", limited)
 	}
 	clock.advance(31 * time.Second)
-	if ok, limited := limiter.take("search.kuwo.cn"); !ok {
+	if limited := limiter.take("search.kuwo.cn", 0); limited != nil {
 		t.Fatalf("cooldown should expire, limit=%+v", limited)
 	}
 }
@@ -337,7 +337,7 @@ func tokenStarvedAlbumClient(t *testing.T, now func() time.Time) (*guardedClient
 	broker := &stubBroker{respond: func(netguard.Request) netguard.Response { return mergeTestResponse() }}
 	client := &guardedClient{broker: broker, limits: newHostLimiter(now), cache: newResponseCache(now)}
 	for range int(catalogHostBurst) {
-		if ok, limited := client.limits.take("wapi.kuwo.cn"); !ok {
+		if limited := client.limits.take("wapi.kuwo.cn", 0); limited != nil {
 			t.Fatalf("could not exhaust initial bucket: %+v", limited)
 		}
 	}
@@ -511,8 +511,62 @@ func TestCollectionContinuationWaitsOnlyForLocalToken(t *testing.T) {
 		r = r.WithContext(context.WithValue(r.Context(), continuationKey{}, true))
 		resp, err := client.Do(r)
 		checkMergeSuccess(t, mergeTestResult{resp, err}, r)
-		if time.Since(start) != catalogTokenWait || broker.count() != 1 {
+		if time.Since(start) != 2*catalogTokenWait || broker.count() != 1 {
 			t.Fatalf("wait=%v upstream calls=%d", time.Since(start), broker.count())
 		}
 	})
+}
+
+func TestMusicBurstLeavesOneSlotForChapters(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		broker := &stubBroker{respond: func(netguard.Request) netguard.Response { return mergeTestResponse() }}
+		client := &guardedClient{broker: broker, limits: newHostLimiter(time.Now), cache: newResponseCache(time.Now)}
+		const charts = "https://wapi.kuwo.cn/api/www/bang/bang/musicList?pn="
+		for page := 1; page < int(catalogHostBurst); page++ {
+			r := catalogTestRequest(t, fmt.Sprintf("%s%d", charts, page))
+			res, err := client.Do(r)
+			checkMergeSuccess(t, mergeTestResult{res, err}, r)
+		}
+		start := time.Now()
+		music := catalogTestRequest(t, charts+"12")
+		pending := beginGuardedRequest(client, music)
+		synctest.Wait()
+		album := catalogTestRequest(t, rateLimitedAlbumURL)
+		res, err := client.Do(album)
+		checkMergeSuccess(t, mergeTestResult{res, err}, album)
+		if time.Since(start) != 0 || broker.count() != int(catalogHostBurst) {
+			t.Fatal("music consumed the last chapter slot")
+		}
+		checkMergeSuccess(t, <-pending, music)
+		if time.Since(start) != 2*catalogTokenWait || broker.count() != int(catalogHostBurst)+1 {
+			t.Fatal("music did not wait for refill within the original host budget")
+		}
+	})
+}
+
+func TestChartCooldownStopsUncachedChapterButKeepsCachedChapter(t *testing.T) {
+	clock := newFakeClock()
+	broker := &stubBroker{respond: func(req netguard.Request) netguard.Response {
+		if strings.Contains(req.URL, "/bang/") {
+			return netguard.Response{StatusCode: 429}
+		}
+		return mergeTestResponse()
+	}}
+	client := &guardedClient{broker: broker, limits: newHostLimiter(clock.now), cache: newResponseCache(clock.now)}
+	album := catalogTestRequest(t, rateLimitedAlbumURL)
+	res, err := client.Do(album)
+	checkMergeSuccess(t, mergeTestResult{res, err}, album)
+	res, err = client.Do(catalogTestRequest(t, "https://wapi.kuwo.cn/api/www/bang/bang/musicList?pn=1"))
+	if err != nil || res.StatusCode != 429 {
+		t.Fatalf("chart limit missing: %v", err)
+	}
+	res.Body.Close()
+	clock.advance(10 * time.Second)
+	res, err = client.Do(album)
+	checkMergeSuccess(t, mergeTestResult{res, err}, album)
+	_, err = client.Do(catalogTestRequest(t, rateLimitedAlbumURL+"&pn=2"))
+	var limit *RateLimitError
+	if !errors.As(err, &limit) || !limit.Upstream || limit.RetryAfter != 50*time.Second || broker.count() != 2 {
+		t.Fatalf("unexpected chapter request in cooldown: %v, calls=%d", err, broker.count())
+	}
 }

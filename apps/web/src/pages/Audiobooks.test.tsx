@@ -768,6 +768,25 @@ describe('听书专辑页', () => {
   })
 })
 
+it.each([
+  ['local', '乐屿目录请求较多'],
+  ['upstream', '上游平台暂时限制目录请求'],
+  ['unknown', '章节目录暂时受限'],
+])('章节目录区分限流原因 %s 并保留倒计时', async (origin, title) => {
+  const fetcher = vi
+    .mocked(fetch)
+    .mockImplementation(async () =>
+      Response.json(
+        { error: { code: 'catalog_rate_limited', message: '目录请求频率受限' } },
+        { status: 429, headers: { 'Retry-After': '60', 'X-Melora-Catalog-Limit': origin } },
+      ),
+    )
+  renderAlbum()
+  expect(await screen.findByText(title)).toBeVisible()
+  expect(screen.getByRole('button', { name: '重新加载' })).toBeDisabled()
+  expect(fetcher).toHaveBeenCalledOnce()
+})
+
 it('章节遇到真实限流后只在冷却结束时自动恢复一次', async () => {
   const limited = () =>
     Response.json(

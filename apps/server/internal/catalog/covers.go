@@ -131,7 +131,7 @@ func (c *CoverStore) Get(ctx context.Context, raw string) ([]byte, string, error
 	}
 	image, err := c.cache.load(ctx, target, func(ctx context.Context) (coverImage, error) {
 		parsed, _ := url.Parse(target)
-		if allowed, _ := c.limits.take(parsed.Host); !allowed {
+		if c.limits.take(parsed.Host, 0) != nil {
 			return coverImage{}, ErrCoverUnavailable
 		}
 		data, mime, err := c.fetch(ctx, target)

@@ -72,8 +72,8 @@ func newHostLimiter(now func() time.Time) *hostLimiter {
 	return &hostLimiter{hosts: map[string]*hostBudget{}, now: now}
 }
 
-// take 尝试消耗一个令牌，拒绝时返回原因和预计等待时长。
-func (l *hostLimiter) take(host string) (bool, *RateLimitError) {
+// take 在同一主机的总额度内预留 reserve 个令牌。返回 nil 表示已取得一个令牌。
+func (l *hostLimiter) take(host string, reserve int) *RateLimitError {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
@@ -87,18 +87,18 @@ func (l *hostLimiter) take(host string) (bool, *RateLimitError) {
 		l.hosts[host] = budget
 	}
 	if wait := budget.blockedUntil.Sub(now); wait > 0 {
-		return false, &RateLimitError{RetryAfter: wait, Upstream: true}
+		return &RateLimitError{RetryAfter: wait, Upstream: true}
 	}
 	if elapsed := now.Sub(budget.last).Seconds(); elapsed > 0 {
 		budget.tokens = math.Min(catalogHostBurst, budget.tokens+elapsed*catalogHostRatePerSec)
 		budget.last = now
 	}
-	if budget.tokens < 1 {
-		wait := time.Duration(math.Ceil((1 - budget.tokens) / catalogHostRatePerSec * float64(time.Second)))
-		return false, &RateLimitError{RetryAfter: wait}
+	if required := float64(1 + reserve); budget.tokens < required {
+		wait := time.Duration(math.Ceil((required - budget.tokens) / catalogHostRatePerSec * float64(time.Second)))
+		return &RateLimitError{RetryAfter: wait}
 	}
 	budget.tokens--
-	return true, nil
+	return nil
 }
 
 func (l *hostLimiter) block(host string, delay time.Duration) {

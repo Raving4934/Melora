@@ -68,6 +68,7 @@ export class APIError extends Error {
     public code: string,
     public resolution?: PlaybackFailure,
     public readonly catalogRetryAt?: number,
+    public readonly catalogLimitTitle?: string,
   ) {
     super(message)
     this.name = 'APIError'
@@ -188,12 +189,16 @@ async function request<T>(
         ? body.error.message
         : `请求失败（${response.status}）`
     const code = body?.error?.code || 'REQUEST_FAILED'
+    const limit = code === 'catalog_rate_limited' ? response.headers.get('X-Melora-Catalog-Limit') : null
+    const limitTitle =
+      limit === 'local' ? '乐屿目录请求较多' : limit === 'upstream' ? '上游平台暂时限制目录请求' : undefined
     throw new APIError(
-      message,
+      limitTitle ? limitTitle + '，请稍后重试' : message,
       response.status,
       code,
       playbackFailure(path, response.headers),
       method === 'GET' && isCatalog(path) ? catalogRetryAt(response, code, message) : undefined,
+      limitTitle,
     )
   }
   if (readResponse) return readResponse(response)

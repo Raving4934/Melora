@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"melora/internal/netguard"
@@ -34,7 +35,7 @@ const catalogBrokerRequests = 1 << 24
 
 type continuationKey struct{}
 
-const catalogTokenWait = 250 * time.Millisecond
+const catalogTokenWait = time.Second / catalogHostRatePerSec
 
 // GuardedClient 使用相同公网DNS/重定向/媒体MIME/体积限制，绝不代理音频。
 // 相同的匿名 GET 共用在途请求和短时缓存。实际外发仍执行逐请求公网校验、限流及 Retry-After 冷却。
@@ -96,10 +97,23 @@ func (c *guardedClient) Do(request *http.Request) (*http.Response, error) {
 	upstream := netguard.Request{URL: request.URL.String(), Method: request.Method, Headers: headers, Body: body}
 	ctx := request.Context()
 	host := request.URL.Host
-	// 连续翻页及共用专辑接口允许短等本机令牌，不重试上游限流。
-	waitForToken := ctx.Value(continuationKey{}) == true || host == "wapi.kuwo.cn" && request.URL.Path == "/api/www/album/albumInfo"
+	// 音乐榜单和歌单与章节共用 wapi。为听书留一个请求额度，音乐任务仅在本地短等补充。
+	// 真正的上游冷却仍作用于整个主机，缓存命中不消耗额度。
+	reserve := 0
+	var wait time.Duration
+	if ctx.Value(continuationKey{}) == true {
+		wait = catalogTokenWait
+	}
+	if host == "wapi.kuwo.cn" {
+		switch {
+		case request.URL.Path == "/api/www/album/albumInfo":
+			wait = catalogTokenWait
+		case strings.HasPrefix(request.URL.Path, "/api/pc/"), request.URL.Path == "/api/www/bang/bang/musicList":
+			reserve, wait = 1, 2*catalogTokenWait
+		}
+	}
 	fetch := func(ctx context.Context) (catalogResponse, error) {
-		return c.fetch(ctx, host, upstream, waitForToken)
+		return c.fetch(ctx, host, upstream, reserve, wait)
 	}
 	var (
 		response catalogResponse
@@ -119,26 +133,23 @@ func (c *guardedClient) Do(request *http.Request) (*http.Response, error) {
 	return response.httpResponse(request), nil
 }
 
-func (c *guardedClient) fetch(ctx context.Context, host string, request netguard.Request, waitForToken bool) (catalogResponse, error) {
-	if err := ctx.Err(); err != nil {
-		return catalogResponse{}, err
-	}
-	if ok, limited := c.limits.take(host); !ok {
-		if !waitForToken || limited.Upstream || limited.RetryAfter > catalogTokenWait {
-			return catalogResponse{}, limited
-		}
-		timer := time.NewTimer(limited.RetryAfter)
-		defer timer.Stop()
-		select {
-		case <-ctx.Done():
-			return catalogResponse{}, ctx.Err()
-		case <-timer.C:
-		}
+func (c *guardedClient) fetch(ctx context.Context, host string, request netguard.Request, reserve int, wait time.Duration) (catalogResponse, error) {
+	for {
 		if err := ctx.Err(); err != nil {
 			return catalogResponse{}, err
 		}
-		if ok, limited := c.limits.take(host); !ok {
+		limited := c.limits.take(host, reserve)
+		if limited == nil {
+			break
+		}
+		if limited.Upstream || limited.RetryAfter <= 0 || limited.RetryAfter > wait {
 			return catalogResponse{}, limited
+		}
+		wait -= limited.RetryAfter
+		select {
+		case <-ctx.Done():
+			return catalogResponse{}, ctx.Err()
+		case <-time.After(limited.RetryAfter):
 		}
 	}
 	response, err := c.broker.Do(ctx, request)
