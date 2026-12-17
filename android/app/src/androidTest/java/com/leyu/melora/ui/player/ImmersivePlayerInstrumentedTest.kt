@@ -33,6 +33,8 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.captureToImage
@@ -46,6 +48,7 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpSize
@@ -71,6 +74,8 @@ import com.leyu.melora.playback.PlayerLyric
 import com.leyu.melora.playback.LyricWord
 import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.playback.UiTrack
+import com.leyu.melora.playback.withSimulatedWords
+import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.SystemBarsAppearance
 import java.io.File
 import kotlin.math.abs
@@ -803,7 +808,7 @@ class ImmersivePlayerInstrumentedTest {
         val requests = mutableListOf<Boolean>()
         compose.setContent {
             PlayerAppearanceProvider(dark = true) {
-                LyricsToolsPanel(true, LyricsUiConfig(), {}, {}, enabled.value) {
+                LyricsToolsPanel(true, emptyList(), LyricsUiConfig(), {}, {}, enabled.value) {
                     requests += it
                     enabled.value = it
                 }
@@ -819,6 +824,45 @@ class ImmersivePlayerInstrumentedTest {
         on.performClick()
         compose.onNodeWithContentDescription("开启桌面歌词").assertIsNotSelected()
         compose.runOnIdle { assertEquals(listOf(true, false), requests) }
+    }
+
+    @Test fun wordLiftFollowsRealTimingsWithoutChangingTheSavedPreference() {
+        val original = MeloraSettings.playerLyrics.value
+        val previousInk = MeloraAppearance.isEInk
+        val plain = listOf(LyricLine(0, "晨光"), LyricLine(3_000, "海风"))
+        val simulated = PlayerLyric("a", "", "", plain, "fixture").withSimulatedWords(6_000).lines
+        val mixed = listOf(simulated.first(), plain.last().copy(words = listOf(LyricWord("海风", 3_000, 6_000))))
+        val lines = mutableStateOf(simulated)
+        try {
+            MeloraAppearance.isEInk = false
+            MeloraSettings.playerLyrics.value = original.copy(isWordLiftEnabled = true)
+            showPlayer(forcePortrait = true, linesOverride = lines, motionEnabled = true)
+            compose.onNodeWithTag("player-pages").performTouchInput { swipeLeft() }
+            compose.onNodeWithContentDescription("展开歌词设置").performClick()
+            val lift = compose.onNodeWithContentDescription("逐字微浮起").performScrollTo()
+            lift.assertIsDisplayed().assertIsNotEnabled().assertIsNotSelected()
+            val before = lift.fetchSemanticsNode().boundsInRoot
+            assertEquals("需要原始逐字时间", lift.fetchSemanticsNode().config[SemanticsProperties.StateDescription])
+            lift.performTouchInput { click(center) }
+            compose.runOnIdle {
+                assertTrue(MeloraSettings.playerLyrics.value.isWordLiftEnabled)
+                lines.value = mixed
+            }
+            lift.assertIsEnabled().assertIsSelected()
+            assertEquals(before, lift.fetchSemanticsNode().boundsInRoot)
+            compose.runOnIdle { MeloraAppearance.isEInk = true }
+            lift.assertIsNotEnabled().assertIsNotSelected()
+            assertEquals("墨水屏模式下关闭", lift.fetchSemanticsNode().config[SemanticsProperties.StateDescription])
+            compose.runOnIdle { MeloraAppearance.isEInk = false }
+            lift.assertIsSelected().performClick().assertIsNotSelected()
+            compose.runOnIdle { lines.value = plain }
+            lift.assertIsNotEnabled()
+            compose.runOnIdle { lines.value = mixed }
+            lift.assertIsEnabled().assertIsNotSelected()
+        } finally {
+            MeloraAppearance.isEInk = previousInk
+            MeloraSettings.updatePlayerLyrics(original)
+        }
     }
 
     @Test fun desktopLyricShortcutReflectsSharedSettingsWithoutMovingPlayerContent() {

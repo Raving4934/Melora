@@ -304,6 +304,10 @@ private fun Modifier.followLyric(
     }.then(content)
 }
 
+/** 模拟时间只用于高亮，微浮起需要覆盖整行的原始逐字时间。 */
+internal val LyricLine.supportsWordLift: Boolean
+    get() = words.isNotEmpty() && words.sumOf { it.text.length } == text.length
+
 /** 文字仍由 Text 提供测量及无障碍语义；逐词高亮仅重绘，不每帧布局/重组。 */
 @Composable
 internal fun TimedLyricText(
@@ -323,8 +327,7 @@ internal fun TimedLyricText(
     val eInk = MeloraAppearance.isEInk
     var layout by remember(line.text, style) { mutableStateOf<TextLayoutResult?>(null) }
     val runs = remember(eInk, line, layout) { if (eInk) emptyList() else layout?.let { wordRuns(line, it) }.orEmpty() }
-    val wordLiftActive = liftEnabled && active && line.words.isNotEmpty() && runs.isNotEmpty() &&
-        line.words.sumOf { it.text.length } == line.text.length
+    val wordLiftActive = liftEnabled && active && runs.isNotEmpty() && line.supportsWordLift
     val alignment = if (centerFraction != null) Modifier.drawWithContent {
         // 在滚动视口外侧按视口宽度移动字形；不改变整行点击区域和无障碍边界。
         val text = layout

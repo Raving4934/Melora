@@ -2255,7 +2255,7 @@ private fun LyricsPage(
             )
         }
         Box(Modifier.immersionChrome(immersion).padding(toolsPadding), contentAlignment = Alignment.CenterStart) {
-            LyricsSettingsTools(config = config, onConfigChange = onConfigChange, onOpenSource = onOpenSource)
+            LyricsSettingsTools(lyrics, config, onConfigChange, onOpenSource)
         }
     }
 }
@@ -2263,6 +2263,7 @@ private fun LyricsPage(
 /** 固定高度的行内工具条；展开只占用右侧空白，不移动歌词或进度条。 */
 @Composable
 private fun LyricsSettingsTools(
+    lyrics: List<LyricLine>,
     config: LyricsUiConfig,
     onConfigChange: (LyricsUiConfig) -> Unit,
     onOpenSource: () -> Unit,
@@ -2328,7 +2329,7 @@ private fun LyricsSettingsTools(
         Spacer(Modifier.width(2.dp))
         // 外层由起点揭示；横向滚动不越界
         Box(Modifier.weight(1f).height(36.dp), contentAlignment = Alignment.CenterStart) {
-            LyricsToolsPanel(expanded, config, onConfigChange, onOpenSource, desktopLyricsEnabled, onDesktopLyricsChanged)
+            LyricsToolsPanel(expanded, lyrics, config, onConfigChange, onOpenSource, desktopLyricsEnabled, onDesktopLyricsChanged)
         }
     }
 }
@@ -2336,6 +2337,7 @@ private fun LyricsSettingsTools(
 @Composable
 internal fun LyricsToolsPanel(
     expanded: Boolean,
+    lyrics: List<LyricLine>,
     config: LyricsUiConfig,
     onConfigChange: (LyricsUiConfig) -> Unit,
     onOpenSource: () -> Unit,
@@ -2351,6 +2353,9 @@ internal fun LyricsToolsPanel(
         exit = if (eInk) ExitTransition.None
             else shrinkHorizontally(tween(180), shrinkTowards = Alignment.Start) + fadeOut(tween(120)),
     ) {
+        // 按整首判断，混合歌词换行时按钮不闪动，也不改写用户偏好。
+        val canLift = remember(lyrics) { lyrics.any { it.supportsWordLift } }
+        val liftDisabledReason = disabledEffects ?: "需要原始逐字时间".takeUnless { canLift }
         Row(
             Modifier.height(36.dp).horizontalScroll(rememberScrollState()).padding(end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -2391,7 +2396,7 @@ internal fun LyricsToolsPanel(
             }
             LyricsToolButton(
                 Icons.Rounded.Animation, "逐字微浮起", iconSize = 20.dp,
-                isSelected = !eInk && config.isWordLiftEnabled, disabledReason = disabledEffects,
+                isSelected = liftDisabledReason == null && config.isWordLiftEnabled, disabledReason = liftDisabledReason,
             ) {
                 onConfigChange(config.copy(isWordLiftEnabled = !config.isWordLiftEnabled))
             }
