@@ -13,7 +13,9 @@ const packageJSON = JSON.parse(readFileSync(resolve(process.cwd(), '../../packag
 
 it('发布可安装应用和 iOS 独立模式所需的文档元数据', () => {
   expect(indexHTML).toContain('width=device-width, initial-scale=1.0, viewport-fit=cover')
-  expect(indexHTML).toContain('<link rel="manifest" href="./manifest.webmanifest" />')
+  expect(indexHTML).toContain(
+    '<link rel="manifest" crossorigin="use-credentials" href="./manifest.webmanifest" />',
+  )
   expect(indexHTML).toContain('<meta name="apple-mobile-web-app-capable" content="yes" />')
   expect(indexHTML).toContain(
     '<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />',
