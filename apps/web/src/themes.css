@@ -1,0 +1,241 @@
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --page: #202329;
+  --surface-float: #272b33;
+  --surface-subtle: #2a2e36;
+  --text-primary: #f0f2f6;
+  --text-secondary: #b4bdcc;
+  --text-tertiary: #97a1b1;
+  --blue: #89abff;
+  --blue-hover: #a9c2ff;
+  --blue-soft: #293855;
+  --line: #333842;
+  --success: #6bdeb0;
+  --danger: #ff939d;
+  color: var(--text-primary);
+}
+:root[data-theme='dark'][data-melora-surface='page'],
+:root[data-theme='dark'] .app-shell.practical-shell {
+  --tablet-bg: #15171c;
+  --tablet-card: var(--page);
+  --nav-accent: var(--blue);
+  background: var(--tablet-bg);
+}
+:root[data-theme='dark'] .app-shell .main-nav {
+  --nav-accent: var(--blue);
+}
+:root[data-theme='dark']
+  :is(
+    .side-column .brand-group,
+    .app-shell .search-page .collection-grid,
+    .explore-grid > .explore-item,
+    .search-pill,
+    .platform-options,
+    .modal:not(.player-dialog, .player-appearance, .queue-clear-dialog),
+    .settings-source-modal .source-import-modes button.active,
+    .source-url-paste,
+    .source-url-input,
+    .scroll-edge-button,
+    .login-panel
+  ) {
+  background: var(--page);
+  color: var(--text-primary);
+  border-color: var(--line);
+}
+:root[data-theme='dark'] .side-column .main-nav a:not(.active),
+:root[data-theme='dark']
+  :is(
+    .playlist-fields label,
+    .download-directory > label,
+    .directory-browser-path,
+    .source-file-input strong,
+    .login-page h1
+  ) {
+  color: var(--text-primary);
+}
+:root[data-theme='dark']
+  :is(
+    .mini-clock,
+    .player-mini-tools .icon-button:not(.liked, [aria-expanded='true']),
+    .player-mini .player-transport .icon-button:not(.main-play),
+    .search-type-tabs button:not([aria-pressed='true']),
+    .download-directory-description,
+    .settings-v5 .lx-source-actions .icon-button
+  ) {
+  color: var(--text-secondary);
+}
+:root[data-theme='dark']
+  :is(
+    .side-column .main-nav a:hover,
+    .search-memory li button,
+    .hot-search .suggestion:is(:hover, :focus-visible),
+    .platform-trigger,
+    .search-pill .send-query:disabled,
+    .search-pill .erase-query:hover,
+    .button.secondary,
+    .settings-v5 .lx-platform-chip,
+    .source-file-input,
+    .settings-source-modal .source-url-panel,
+    .directory-browser-toolbar .text-button,
+    .directory-browser-list,
+    .download-directory-inputs input,
+    .playlist-fields textarea,
+    .playlist-fields input,
+    .login-page input,
+    .save-location,
+    .empty-icon
+  ):not(:where(.player-dialog *)) {
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  border-color: var(--line);
+}
+:root[data-theme='dark']
+  :is(
+    .icon-button:hover:not(:disabled),
+    .button.secondary:hover,
+    .directory-browser-list li button:hover:not(:disabled),
+    .track-row:hover,
+    .track-row.is-current,
+    .platform-options button[aria-pressed='true']
+  ):not(:where(.player-dialog *)) {
+  background-color: var(--blue-soft);
+  color: var(--blue);
+}
+:root[data-theme='dark'] .side-column .main-nav a.active {
+  background: var(--blue-soft);
+}
+:root[data-theme='dark'] footer.player-mini.mini-player {
+  background: rgb(32 35 41 / 96%);
+  border-top-color: var(--line);
+}
+:root[data-theme='dark'] .player-mini-progress {
+  --player-progress-color: var(--text-primary);
+  --player-progress-rail: #474b54;
+}
+:root[data-theme='dark'] .search-page {
+  --search-hover: var(--surface-subtle);
+  --search-blue: var(--blue);
+  color: var(--text-primary);
+}
+:root[data-theme='dark']
+  :is(
+    .button.primary,
+    .search-pill .send-query:enabled,
+    .settings-v5 .settings-item .switch[aria-checked='true']::before,
+    .preference-tile > svg
+  ):not(:where(.player-dialog *)) {
+  background: #416fe2;
+}
+:root[data-theme='dark']
+  :is(
+    .cover,
+    .skeleton-block,
+    .loading-rail,
+    .collection-art,
+    .settings-v5 .settings-item .switch[aria-checked='false']::before
+  ):not(:where(.player-dialog *)) {
+  background-color: #363b45;
+}
+:root[data-theme='dark'] .quality-badge {
+  color: #c3d4f7;
+}
+:root[data-theme='dark']
+  .quality-badge:is([data-quality='HR'], [data-quality='DSD'], [data-quality='MASTER']) {
+  color: #f7bf82;
+  background: #f7bf821a;
+  border-color: #f7bf8240;
+}
+:root[data-theme='dark'] .settings-v5 .lx-status-pill.is-ready {
+  color: var(--success);
+  background: #6bdeb019;
+}
+:root[data-theme='dark'] :is(.settings-v5 .lx-status-pill.is-error, .button.danger) {
+  color: var(--danger);
+  background: #ff939d19;
+}
+:root[data-theme='dark'] .settings-v5 .source-transfer-trigger:hover:not(:disabled) {
+  background: #416fe2;
+  color: white;
+}
+:root[data-theme='dark'] .settings-v5 .settings-item .switch[aria-checked='false']::before {
+  background-color: #555e6c;
+}
+:root[data-theme='dark'] .settings-logout {
+  color: var(--danger);
+}
+:root[data-theme='dark'] .track-row {
+  border-color: var(--line);
+}
+:root[data-theme='dark'] .settings-v5 select option {
+  background-color: var(--page);
+  color: var(--text-primary);
+}
+:root[data-theme='dark']
+  .modal:not(.player-dialog, .player-appearance, .queue-clear-dialog)
+  :is(input, textarea, select) {
+  background-color: var(--surface-subtle);
+  color: var(--text-primary);
+  border-color: var(--line);
+}
+:root[data-theme='dark'] .login-page {
+  background: var(--tablet-bg);
+}
+
+/* 全屏播放页可独立选择明暗，保留专辑取色。 */
+:root[data-player-theme='light'][data-melora-surface='immersive'],
+:root[data-player-theme='light'][data-melora-surface='immersive'] :is(body, #root),
+:root[data-player-theme='light'] .now-playing-page.player-immersive {
+  color-scheme: light;
+  background: #fafbfe;
+  color: #25313b;
+  --player-ink: #25313b;
+  --player-glass: rgb(249 251 254 / 76%);
+  --player-active: #1178ca;
+  --player-card: rgb(255 255 255 / 21%);
+  --player-muted: #505864;
+  --player-line: #25313b20;
+  --player-surface: #ffffff61;
+  --player-focus: #305ac3;
+  --player-lyric: #2a364b;
+}
+:root[data-player-theme='light'] .player-atmosphere {
+  opacity: 0.14;
+}
+:root[data-player-theme='light']
+  .player-immersive
+  :is(
+    .player-feedback button,
+    .player-tool-select,
+    .player-inline-action,
+    .player-lyrics-empty,
+    .player-empty h3,
+    .player-lyric-line.current,
+    .player-lyric-line:hover
+  ) {
+  color: #25313b;
+}
+:root[data-player-theme='light'] .player-inline-action {
+  border-color: #25313b30;
+}
+:root[data-player-theme='light'] .player-feedback[role='alert'] {
+  color: #a33c43;
+}
+:root[data-player-theme='light'] .player-seek {
+  --player-progress-color: #25313b;
+  --player-progress-rail: #25313b26;
+}
+:root[data-theme='dark'] .toast {
+  --notice-surface: 41 46 56;
+  border-color: #ffffff1a;
+}
+@media (forced-colors: active) {
+  .preference-options input:checked + .preference-tile {
+    outline: 2px solid Highlight;
+  }
+  .settings-v5 .settings-item .switch::before {
+    border: 1px solid ButtonText;
+  }
+  .settings-v5 .settings-item .switch > span {
+    background: ButtonText;
+  }
+}

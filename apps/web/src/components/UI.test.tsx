@@ -4,10 +4,13 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import type { ReactNode } from 'react'
 import type { Collection, Track } from '../lib/types'
-import { ChartDetailPage, ChartsPage, DiscoverPage, NewTracksPage, PlaylistsPage } from '../pages/Browse'
+import { setPreference } from '../lib/preferences'
+import { PlaylistsPage } from '../pages/Playlists'
+import { ChartsPage } from '../pages/Leaderboard'
+import { ChartDetailPage, DiscoverPage, NewTracksPage, RecommendationPage } from '../pages/Browse'
 import { player, usePlayer } from '../stores/player'
 import { useUI } from '../stores/ui'
-import { CollectionGrid, Cover, IconButton, PageHeader, QueryState } from './UI'
+import { CollectionGrid, Cover, IconButton, PageHeader, QueryState, Toast } from './UI'
 import { SourceSetupDialog } from './SourceSetupDialog'
 
 const clients: QueryClient[] = []
@@ -29,6 +32,21 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 describe('稳定基础组件', () => {
+  it.each([
+    ['info', 'status'],
+    ['success', 'status'],
+    ['error', 'alert'],
+  ] as const)('轻提示 %s 保留播报语义，图标不重复朗读', (kind, role) => {
+    useUI.setState({ toast: { id: 1, message: '播放提示', kind } })
+    try {
+      render(<Toast />)
+      const notice = screen.getByRole(role)
+      expect(notice).toHaveTextContent('播放提示')
+      expect(notice.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+    } finally {
+      useUI.setState({ toast: null })
+    }
+  })
   it('封面预留尺寸并对失效图片回退', () => {
     render(<Cover src="/missing.svg" title="封面" />)
     const image = screen.getByRole('img', { name: '封面' })
@@ -96,6 +114,33 @@ describe('稳定基础组件', () => {
     )
     fireEvent.click(screen.getByRole('button', { name: '下一首' }))
     expect(click).toHaveBeenCalledOnce()
+  })
+  it('冷加载骨架不会一闪而过，慢请求完成后不额外等待，缓存命中直接呈现', () => {
+    vi.useFakeTimers()
+    try {
+      const frame = (pending: boolean) => (
+        <QueryState pending={pending} error={null} fallback={<span>占位</span>}>
+          已就绪
+        </QueryState>
+      )
+      const view = render(frame(false))
+      expect(screen.getByText('已就绪')).toBeInTheDocument()
+      view.rerender(frame(true))
+      expect(screen.getByRole('status')).toHaveTextContent('正在加载')
+      expect(screen.getByText('占位').parentElement).toHaveAttribute('aria-hidden', 'true')
+      act(() => vi.advanceTimersByTime(20))
+      view.rerender(frame(false))
+      act(() => vi.advanceTimersByTime(279))
+      expect(screen.getByText('占位')).toBeInTheDocument()
+      act(() => vi.advanceTimersByTime(1))
+      expect(screen.getByText('已就绪')).toBeInTheDocument()
+      view.rerender(frame(true))
+      act(() => vi.advanceTimersByTime(500))
+      view.rerender(frame(false))
+      expect(screen.getByText('已就绪')).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
   })
   it('加载时提供状态，错误态支持重试，不显示伪数据', () => {
     const retry = vi.fn()
@@ -210,9 +255,6 @@ describe('集合卡片播放状态', () => {
     const detail = deferredResponse()
     let detailReads = 0
     const fetcher = browseFetch((url) => {
-      if (url.pathname === '/api/v1/charts/featured') {
-        return response({ items: [], unavailableIds: [], total: 0, batch: 1, batches: 1 })
-      }
       if (url.pathname === '/api/v1/charts') return response([chart])
       if (url.pathname === '/api/v1/charts/wy%3Achart-reentry') {
         detailReads++
@@ -254,9 +296,6 @@ describe('集合卡片播放状态', () => {
     const trackB = song('wy:track-b', '歌曲 B')
     const detailA = deferredResponse()
     browseFetch((url) => {
-      if (url.pathname === '/api/v1/charts/featured') {
-        return response({ items: [], unavailableIds: [], total: 0, batch: 1, batches: 1 })
-      }
       if (url.pathname === '/api/v1/charts') return response([chartA, chartB])
       if (url.pathname === '/api/v1/charts/wy%3Achart-slow-a') return detailA.promise
       if (url.pathname === '/api/v1/charts/wy%3Achart-fast-b')
@@ -279,45 +318,87 @@ describe('集合卡片播放状态', () => {
 })
 
 describe('目录的真实导航与查询切换', () => {
-  it('榜单搜索在输入法组词期间保留草稿，仅在选词结束后更新查询', async () => {
-    browseFetch((url) => {
-      if (url.pathname === '/api/v1/charts/featured') {
-        return response({ items: [], unavailableIds: [], total: 0, batch: 1, batches: 1 })
-      }
-      return response([])
+  it('榜单只保留单平台切换，旧链接中的筛选与聚合不再生效', async () => {
+    const fetcher = browseFetch((url) => {
+      if (url.pathname === '/api/v1/charts') return response([collection('wy:new', '真实榜单')])
+      return response({ tracks: [] })
     })
     browseUI(
       <>
         <ChartsPage />
         <LocationSearch />
       </>,
+      '/?source=all&kind=official&q=旧词',
     )
+    await screen.findByRole('link', { name: '打开榜单 真实榜单' })
+    expect(screen.queryByRole('searchbox')).toBeNull()
+    expect(screen.queryByText(/官方 \/ 综合|语种榜|风格流派|场景 \/ 特色/)).toBeNull()
+    expect(fetcher).toHaveBeenCalledWith('/api/v1/charts?source=wy', expect.anything())
+    const trigger = screen.getByRole('button', { name: '切换平台，当前网易云音乐' })
+    try {
+      act(() => {
+        setPreference('sourceAliases', true)
+      })
+      expect(screen.getByRole('button', { name: '切换平台，当前小云音乐' })).toBe(trigger)
+      expect(fetcher.mock.calls.filter(([url]) => String(url).startsWith('/api/v1/charts?'))).toHaveLength(1)
+    } finally {
+      act(() => {
+        setPreference('sourceAliases', false)
+      })
+    }
+    fireEvent.click(trigger)
+    expect(screen.queryByText('聚合')).toBeNull()
+    const selected = screen.getByRole('button', { name: '网易云音乐' })
+    expect(selected).toHaveFocus()
+    fireEvent.keyDown(selected, { key: 'Escape' })
+    expect(screen.getByRole('button', { name: '切换平台，当前网易云音乐' })).toHaveFocus()
+    fireEvent.click(screen.getByRole('button', { name: '切换平台，当前网易云音乐' }))
+    fireEvent.click(screen.getByRole('button', { name: '演示音源' }))
+    expect(screen.getByTestId('location-search')).toHaveTextContent(/^\?source=demo$/)
+    await waitFor(() => expect(fetcher).toHaveBeenCalledWith('/api/v1/charts?source=demo', expect.anything()))
+    localStorage.removeItem('melora.leaderboard.platform')
+  })
 
-    const input = screen.getByRole('searchbox', { name: '在榜单中检索' })
-    const location = screen.getByTestId('location-search')
-    fireEvent.compositionStart(input)
-    fireEvent.change(input, { target: { value: 'wo ai' } })
-    expect(input).toHaveValue('wo ai')
-    expect(new URLSearchParams(location.textContent || '').get('q')).toBeNull()
-
-    fireEvent.change(input, { target: { value: '我爱' } })
-    expect(input).toHaveValue('我爱')
-    expect(new URLSearchParams(location.textContent || '').get('q')).toBeNull()
-
-    fireEvent.compositionEnd(input, { data: '我爱' })
-    await waitFor(() => expect(new URLSearchParams(location.textContent || '').get('q')).toBe('我爱'))
-    expect(input).toHaveValue('我爱')
+  it('平台目录前三个榜独立预览三首，余下方卡不重复，播放键加载完整榜单', async () => {
+    const boards = Array.from({ length: 5 }, (_, i) => collection('wy:' + i, '测试榜' + i))
+    const tracks = Array.from({ length: 5 }, (_, i) => ({
+      ...song('wy:song' + i, '歌曲' + i),
+      coverUrl: i < 2 ? '/shared.jpg' : '/cover-' + i + '.jpg',
+    }))
+    const fetcher = browseFetch((url) => {
+      if (url.pathname === '/api/v1/charts') return response(boards)
+      const index = Number(url.pathname.slice(-1))
+      return response({ ...boards[index], tracks })
+    })
+    const play = vi.spyOn(player, 'play').mockResolvedValue()
+    const playCollection = vi.spyOn(player, 'playCollection').mockResolvedValue()
+    const { container } = browseUI(<ChartsPage />)
+    await waitFor(() => expect(container.querySelectorAll('button.board-song')).toHaveLength(9), {
+      timeout: 2000,
+    })
+    expect(container.querySelectorAll('.board-peak')).toHaveLength(3)
+    expect(container.querySelectorAll('.board-tile')).toHaveLength(2)
+    const art = container.querySelector('.board-peak-head .board-artwork')
+    expect(art).toHaveAttribute('aria-hidden', 'true')
+    expect(Array.from(art!.querySelectorAll('img'), (img) => img.getAttribute('src'))).toEqual([
+      '/shared.jpg',
+      '/cover-2.jpg',
+    ])
+    expect(screen.getAllByRole('link', { name: /打开榜单/ })).toHaveLength(5)
+    expect(screen.queryByText('歌曲3')).toBeNull()
+    fireEvent.click(screen.getAllByRole('button', { name: '播放 歌曲1' })[0])
+    expect(play).toHaveBeenCalledWith(tracks[1])
+    fireEvent.click(screen.getByRole('button', { name: '播放 测试榜0' }))
+    await waitFor(() => expect(playCollection.mock.calls[0]?.slice(0, 2)).toEqual([boards[0].id, tracks]))
+    expect(fetcher).toHaveBeenCalledTimes(4)
   })
 
   it.each(['', '/app/melora'])('榜内歌曲可直接播放，详情链接保留前缀且刷新留住列表（%s）', async (prefix) => {
-    const chart = collection('demo:chart-a', '测试榜单')
+    const chart = { ...collection('demo:chart-a', '测试榜单'), trackCount: 68, description: '榜单说明' }
     const track = song('wy:1', '榜单歌曲')
     const refreshing = deferredResponse()
     let reads = 0
     const fetcher = browseFetch((url) => {
-      if (url.pathname === '/api/v1/charts/featured') {
-        return response({ items: [{ ...chart, tracks: [track] }], total: 1, batch: 1, batches: 1 })
-      }
       if (url.pathname === '/api/v1/charts') return response([chart])
       if (url.pathname === '/api/v1/charts/demo%3Achart-a') {
         reads++
@@ -334,12 +415,16 @@ describe('目录的真实导航与查询切换', () => {
       prefix || '/',
     )
     await screen.findByText(track.title)
-    const link = view.container.querySelector<HTMLAnchorElement>('.chart-panel-link')!
+    const link = view.container.querySelector<HTMLAnchorElement>('.board-peak-head a')!
     expect(link).toHaveAttribute('href', `${prefix}/charts/demo%3Achart-a`)
-    expect(screen.getByRole('button', { name: '播放 测试榜单 前三首' })).toBeEnabled()
-    expect(view.container.querySelector('.track-row')).toHaveTextContent(track.title)
+    expect(screen.getByRole('button', { name: '播放 测试榜单' })).toBeEnabled()
+    expect(view.container.querySelector('.board-song')).toHaveTextContent(track.title)
     fireEvent.click(link)
     await screen.findByRole('heading', { name: chart.title, level: 1 })
+    expect(screen.getByText('已加载 1 首，共 68 首')).toBeVisible()
+    expect(screen.getByText('榜单说明')).toBeVisible()
+    expect(screen.getByRole('heading', { name: chart.title }).querySelector('button')).toBeNull()
+    expect(screen.queryByRole('button', { name: '查看简介' })).toBeNull()
     const row = view.container.querySelector('.track-row')!
     expect(row).toHaveTextContent(track.title)
     expect(screen.getByRole('button', { name: '播放全部' })).toBeEnabled()
@@ -373,6 +458,94 @@ describe('目录的真实导航与查询切换', () => {
     expect(fetcher.mock.calls.every(([url]) => String(url).includes('/charts/demo%3Amissing'))).toBe(true)
   })
 
+  it('发现首页的两份推荐去重，卡片与完整清单对应，播放到下一首仍能暂停和继续', async () => {
+    const daily = song('wy:1', '今日歌曲')
+    const guess = song('wy:2', '偏好歌曲')
+    const next = song('wy:3', '第二首')
+    const fresh = song('wy:4', '新发行')
+    const extra = song('wy:5', '额外推荐')
+    const feed = {
+      tracks: [daily, guess, next],
+      newTracks: [fresh, song('kw:2', ' 偏好歌曲 '), daily],
+      playlists: Array.from({ length: 9 }, (_, i) => collection('wy:p' + i, '精选' + i)),
+    }
+    browseFetch((url) => {
+      if (url.pathname !== '/api/v1/recommendations/daily') return response([])
+      return response(url.searchParams.has('batch') ? { ...feed, tracks: [daily, guess, extra] } : feed)
+    })
+    const play = vi.spyOn(player, 'playCollection').mockResolvedValue(undefined)
+    const pause = vi.spyOn(player, 'pause').mockImplementation(() => {})
+    const resume = vi.spyOn(player, 'resume').mockResolvedValue(undefined)
+    const view = browseUI(
+      <Routes>
+        <Route path="/discover" element={<DiscoverPage />} />
+        <Route path="/discover/guess" element={<RecommendationPage kind="guess" />} />
+      </Routes>,
+      '/discover',
+    )
+    const openGuess = await screen.findByRole('link', { name: '查看猜你喜欢完整清单 2 首' })
+    expect(screen.getByRole('link', { name: '查看每日推荐完整清单 2 首' })).toHaveAttribute(
+      'href',
+      '/discover/daily',
+    )
+    expect(screen.getByRole('link', { name: '百万热播' })).toHaveAttribute('href', '/discover/million')
+    expect(screen.getByRole('link', { name: '官方榜单' })).toHaveAttribute('href', '/')
+    expect(view.container.querySelector('time b')).toHaveTextContent(
+      String(new Date().getDate()).padStart(2, '0'),
+    )
+    fireEvent.click(screen.getByRole('button', { name: '播放 今日歌曲' }))
+    expect(play).toHaveBeenCalledWith('daily-recommendations', [daily, fresh])
+    fireEvent.click(screen.getByRole('button', { name: '播放 偏好歌曲' }))
+    expect(play).toHaveBeenCalledWith('guess-recommendations', [guess, next])
+    act(() => {
+      usePlayer.setState({
+        track: next,
+        trackIds: [guess.id, next.id],
+        collectionId: 'guess-recommendations',
+        playing: true,
+      })
+    })
+    fireEvent.click(screen.getByRole('button', { name: '暂停 第二首' }))
+    expect(pause).toHaveBeenCalledTimes(1)
+    act(() => {
+      usePlayer.setState({ playing: false })
+    })
+    fireEvent.click(screen.getByRole('button', { name: '播放 第二首' }))
+    expect(resume).toHaveBeenCalledTimes(1)
+    expect(await screen.findAllByRole('link', { name: /打开歌单 精选/ })).toHaveLength(6)
+    fireEvent.click(openGuess)
+    expect(screen.getByRole('heading', { name: '猜你喜欢' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: '推荐说明' })).toBeNull()
+    expect(view.container.querySelectorAll('.track-row')).toHaveLength(2)
+    fireEvent.click(screen.getByRole('button', { name: '换一批' }))
+    await screen.findByText('额外推荐')
+    expect(view.container.querySelector('.track-row')).toHaveTextContent('额外推荐')
+    expect(screen.queryByText('今日歌曲')).toBeNull()
+    fireEvent.click(screen.getByRole('link', { name: '返回发现' }))
+    expect(screen.getByRole('region', { name: '推荐精选歌单' })).toBeVisible()
+  })
+
+  it('每日推荐不再提供说明弹窗，部分失败时刷新键提示来源，重试成功后复原', async () => {
+    let reads = 0
+    browseFetch((url) =>
+      url.pathname === '/api/v1/recommendations/daily'
+        ? response({
+            tracks: [song('wy:1', '今日单曲')],
+            playlists: [],
+            unavailableSources: reads++ ? [] : ['kw'],
+          })
+        : response([]),
+    )
+    browseUI(<RecommendationPage kind="daily" />, '/discover/daily')
+    await screen.findByText('今日单曲')
+    expect(screen.queryByRole('button', { name: '推荐说明' })).toBeNull()
+    const button = screen.getByRole('button', { name: /刷新歌单.*酷我音乐/ })
+    expect(button.getAttribute('data-tooltip')).toContain('部分推荐未更新')
+    fireEvent.click(button)
+    expect(await screen.findByRole('button', { name: '刷新歌单' })).toBe(button)
+    expect(reads).toBe(2)
+  })
+
   it('次级新歌按需加载，地区切换保留旧节点并明确提示更新', async () => {
     const next = deferredResponse()
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
@@ -394,8 +567,11 @@ describe('目录的真实导航与查询切换', () => {
       '/discover',
     )
     expect(screen.getByRole('heading', { name: '发现', level: 1 })).toBeVisible()
+    await waitFor(() =>
+      expect(fetcher).toHaveBeenCalledWith('/api/v1/recommendations/daily', expect.anything()),
+    )
     expect(fetcher.mock.calls.some(([url]) => String(url).includes('/discovery/new-tracks'))).toBe(false)
-    fireEvent.click(screen.getByRole('link', { name: '进入新碟专区完整列表' }))
+    fireEvent.click(screen.getByRole('link', { name: '新歌推荐' }))
     await screen.findByText('全部地区歌曲')
     const oldRow = view.container.querySelector('.new-tracks-page .track-row')
     const filter = screen.getByRole('group', { name: '新歌地区' })
@@ -417,7 +593,6 @@ describe('目录的真实导航与查询切换', () => {
     await screen.findByText('华语地区歌曲')
     expect(within(filter).getByRole('button', { name: '华语' })).toHaveAttribute('aria-pressed', 'true')
     expect(view.container.querySelector('.collection-grid')).toBeNull()
-    expect(fetcher.mock.calls.some(([url]) => String(url).includes('/recommendations/daily'))).toBe(true)
   })
 
   it('发现推荐收到结构化无源错误时打开统一源设置入口', async () => {
@@ -448,7 +623,7 @@ describe('目录的真实导航与查询切换', () => {
     ).toBe(true)
   })
 
-  it('歌单分类弹窗去重、24项分页及音源切换是真请求，更新时保留旧页并提示', async () => {
+  it('分类去重、滚动追加和切源使用真实参数，换分类时保留已有歌单', async () => {
     const pageTwo = deferredResponse()
     const categoryPage = deferredResponse()
     const firstPage = Array.from({ length: 24 }, (_, i) => collection(`wy:list-${i}`, `第一页歌单 ${i + 1}`))
@@ -474,44 +649,50 @@ describe('目录的真实导航与查询切换', () => {
     })
     const view = browseUI(<PlaylistsPage />, '/playlists')
     await screen.findByRole('link', { name: '打开歌单 第一页歌单 24' })
-    fireEvent.click(screen.getByRole('button', { name: '选择歌单分类' }))
-    const filter = screen.getByRole('dialog', { name: '全部分类' })
-    expect(within(filter).getAllByRole('button', { name: '全部' })).toHaveLength(1)
+    const trigger = screen.getByRole('button', { name: '选择歌单分类' })
+    fireEvent.click(trigger)
+    const filter = screen.getByRole('dialog', { name: '网易云音乐歌单分类' })
+    expect(within(filter).queryByRole('group', { name: '分类平台' })).toBeNull()
+    await within(filter).findByRole('button', { name: '华语' })
+    expect(within(filter).getAllByRole('button', { name: '全部歌单' })).toHaveLength(1)
     expect(within(filter).getAllByRole('button', { name: '华语' })).toHaveLength(1)
     fireEvent.click(within(filter).getByRole('button', { name: '关闭' }))
-    const pagination = screen.getByRole('navigation', { name: '歌单分页' })
-    expect(within(pagination).getByRole('button', { name: '上一页' })).toBeDisabled()
-    fireEvent.click(
-      within(screen.getByRole('navigation', { name: '歌单底部分页' })).getByRole('button', {
-        name: '下一页',
-      }),
-    )
+    expect(trigger).toHaveFocus()
+    const first = screen.getByRole('link', { name: '打开歌单 第一页歌单 1' })
+    fireEvent.click(screen.getByRole('button', { name: '加载更多' }))
     await waitFor(() => expect(fetcher.mock.calls.some(([url]) => String(url).includes('page=2'))).toBe(true))
-    expect(screen.getByRole('link', { name: '打开歌单 第一页歌单 1' })).toBeVisible()
     expect(view.container.querySelectorAll('.collection-item')).toHaveLength(24)
-    expect(screen.getByText('正在更新筛选，暂时保留上一批歌单…')).toBeVisible()
-    expect(within(pagination).getByRole('button', { name: '下一页' })).toBeDisabled()
-    await act(async () => pageTwo.resolve(response([collection('wy:page2', '第二页歌单')])))
+    expect(view.container.querySelector('.playlist-more')).toBeDisabled()
+    await act(async () => pageTwo.resolve(response([firstPage[0], collection('wy:page2', '第二页歌单')])))
     await screen.findByRole('link', { name: '打开歌单 第二页歌单' })
-    expect(within(pagination).getByText('第 2 页')).toBeVisible()
-    expect(within(pagination).getByRole('button', { name: '下一页' })).toBeDisabled()
-    fireEvent.click(screen.getByRole('button', { name: '选择歌单分类' }))
+    expect(screen.getByRole('link', { name: '打开歌单 第一页歌单 1' })).toBe(first)
+    expect(view.container.querySelectorAll('.collection-item')).toHaveLength(25)
+    expect(screen.queryByRole('button', { name: '加载更多' })).toBeNull()
+    fireEvent.click(trigger)
     fireEvent.click(
-      within(screen.getByRole('dialog', { name: '全部分类' })).getByRole('button', { name: '华语' }),
+      within(screen.getByRole('dialog', { name: '网易云音乐歌单分类' })).getByRole('button', {
+        name: '华语',
+      }),
     )
     await waitFor(() =>
       expect(
         fetcher.mock.calls.some(([url]) => {
           const parsed = new URL(String(url), 'http://localhost')
-          return parsed.searchParams.get('category') === '华语' && parsed.searchParams.get('page') === '1'
+          return (
+            parsed.searchParams.get('source') === 'wy' &&
+            parsed.searchParams.get('category') === '华语' &&
+            parsed.searchParams.get('page') === '1'
+          )
         }),
       ).toBe(true),
     )
     expect(screen.getByRole('link', { name: '打开歌单 第二页歌单' })).toBeVisible()
-    expect(screen.queryByRole('dialog', { name: '全部分类' })).toBeNull()
+    expect(screen.queryByRole('dialog', { name: '网易云音乐歌单分类' })).toBeNull()
     await act(async () => categoryPage.resolve(response([collection('wy:zh', '华语分类歌单')])))
     await screen.findByRole('link', { name: '打开歌单 华语分类歌单' })
-    expect(within(pagination).getByText('第 1 页')).toBeVisible()
+    expect(trigger).toHaveTextContent('华语')
+    expect(screen.queryByRole('link', { name: '打开歌单 第二页歌单' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '切换平台，当前网易云音乐' }))
     fireEvent.click(screen.getByRole('button', { name: '演示音源' }))
     await screen.findByRole('link', { name: '打开歌单 切源后的歌单' })
     expect(fetcher.mock.calls.some(([url]) => String(url).includes('category=all&source=demo&page=1'))).toBe(

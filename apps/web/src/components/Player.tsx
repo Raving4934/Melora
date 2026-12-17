@@ -1,47 +1,55 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { LocalLyricSource, useLocalSong } from './LocalLyrics'
+import { SettingsChoice } from './SettingsChoice'
+import { useLyricSourceName } from '../lib/source-names'
+import { usePreference, setPreference } from '../lib/preferences'
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
   Check,
+  List,
+  Headphones,
   ChevronDown,
   Download,
-  Image as ImageIcon,
   ListMusic,
   LoaderCircle,
-  Mic2,
   Music2,
   Pause,
   Play,
   Repeat,
   Repeat1,
-  RotateCcw,
+  Search,
+  RotateCw,
   Shuffle,
   SkipBack,
   SkipForward,
-  SlidersHorizontal,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react'
-import { Link, useNavigate, useSearchParams } from 'react-router'
-import { playbackRates, player, usePlayer } from '../stores/player'
+import { Link, useNavigate } from 'react-router'
+import { currentBookId, playbackRates, player, usePlayer } from '../stores/player'
 import { useUI } from '../stores/ui'
-import { useAPI, idPath, useCloudDeploy } from '../lib/api'
+import { useAPI, idPath, useDownloadMode, queryClient } from '../lib/api'
 import { assetURL } from '../lib/base'
+import { downloadLocalMusic } from '../lib/local-music'
 import { normalizeCoverURL } from '../lib/cover'
 import { AmbientCanvas } from './AmbientCanvas'
-import {
-  lyricFontOptions,
-  lyricFontScale,
-  resetLyricFont,
-  setLyricFont,
-  useLyricFontPreference,
-  type LyricFontSize,
-} from '../lib/lyric-font'
-import { formatTime, qualityName } from '../lib/format'
+import { lyricFontScale, useLyricFontPreference, type LyricFontSize } from '../lib/lyric-font'
+import { formatTime, isHighResolutionQuality, qualityName } from '../lib/format'
+import { playbackQualityGroup } from '../lib/play-quality'
 import { guardOnlineOperation } from '../lib/source-state'
 import type { Lyrics } from '../lib/types'
 import { Cover, EmptyState, IconButton, Modal } from './UI'
 import { ScrollEdgeControls } from './ScrollEdgeControls'
 import { FavoriteButton } from './TrackList'
+import { PlayerQueue } from './PlayerQueue'
+import { LyricTools } from './LyricTools'
+import { PlayerAppearance } from './PlayerAppearance'
+import { SleepTimer } from './SleepTimer'
+import { useMiniTrackGesture } from './useMiniTrackGesture'
+import { MiniLyric } from './MiniLyric'
+import { PlayerInfo } from './PlayerInfo'
+import { usePlayerPages } from './usePlayerPages'
+import { TimedLyricText } from './TimedLyricText'
 import './Player.css'
 
 const TimeReadout = memo(function TimeReadout() {
@@ -73,14 +81,14 @@ export function PlaybackControls({ large = false }: { large?: boolean }) {
         <SkipBack size={large ? 28 : 22} fill="currentColor" />
       </IconButton>
       <IconButton
-        label={loading ? '取消加载' : playing ? '暂停' : '播放'}
+        label={playing ? '暂停' : loading ? '取消加载' : '播放'}
         className="main-play"
         onClick={() => player.toggle()}
       >
-        {loading ? (
-          <LoaderCircle className="player-spinner" size={large ? 30 : 23} />
-        ) : playing ? (
+        {playing ? (
           <Pause size={large ? 30 : 23} fill="currentColor" />
+        ) : loading ? (
+          <LoaderCircle className="player-spinner" size={large ? 30 : 23} />
         ) : (
           <Play size={large ? 30 : 23} fill="currentColor" />
         )}
@@ -108,14 +116,27 @@ function ModeButton() {
     </IconButton>
   )
 }
-export function SeekBar({ mini = false }: { mini?: boolean }) {
+export function SeekBar({ mini = false, showFeedback = false }: { mini?: boolean; showFeedback?: boolean }) {
   const position = usePlayer((state) => state.position)
   const duration = usePlayer((state) => state.duration)
+  const trackId = usePlayer((state) => state.track?.id)
+  const drag = useRef<{ pointerId: number; trackId?: string; value?: number } | null>(null)
+  const [preview, setPreview] = useState<{ trackId?: string; value: number }>()
+  function finish(pointerId?: number, commit = false) {
+    const pending = drag.current
+    if (!pending || (pointerId !== undefined && pointerId !== pending.pointerId)) return
+    drag.current = null
+    setPreview(undefined)
+    if (commit && pending.value !== undefined && pending.trackId === usePlayer.getState().track?.id)
+      player.seek(pending.value)
+  }
   const safeDuration = Number.isFinite(duration) && duration > 0 ? duration : 0
-  const safePosition = Number.isFinite(position) ? Math.max(0, Math.min(position, safeDuration)) : 0
+  const shown = preview && preview.trackId === trackId ? preview.value : position
+  const safePosition = Number.isFinite(shown) ? Math.max(0, Math.min(shown, safeDuration)) : 0
   const progress = safeDuration ? (safePosition / safeDuration) * 100 : 0
   return (
     <div className={mini ? 'player-mini-progress' : 'player-seek'}>
+      {mini && <span className="mini-clock">{formatTime(safePosition)}</span>}
       <input
         type="range"
         className="player-progress-input"
@@ -126,19 +147,36 @@ export function SeekBar({ mini = false }: { mini?: boolean }) {
         step="0.1"
         value={safePosition}
         disabled={!safeDuration}
-        onChange={(event) => player.seek(Number(event.target.value))}
+        onPointerDown={(event) => {
+          if (!event.isPrimary || event.button !== 0) return
+          drag.current = { pointerId: event.pointerId, trackId }
+          if (event.isTrusted) event.currentTarget.setPointerCapture(event.pointerId)
+        }}
+        onChange={(event) => {
+          const value = event.currentTarget.valueAsNumber
+          // 拖动只预览，松手只请求一次媒体区间。键盘及辅助功能直接提交。
+          if (!drag.current) return player.seek(value)
+          drag.current.value = value
+          setPreview({ trackId: drag.current.trackId, value })
+        }}
+        onPointerUp={(event) => finish(event.pointerId, true)}
+        onLostPointerCapture={(event) => finish(event.pointerId)}
+        onPointerCancel={(event) => finish(event.pointerId)}
+        onBlur={() => finish()}
         style={{ '--progress': `${progress}%` } as CSSProperties}
       />
+      {mini && <span className="mini-clock">{formatTime(safeDuration)}</span>}
       {!mini && (
         <div className="player-seek-times">
           <span>{formatTime(safePosition)}</span>
+          {showFeedback && <PlayerFeedback />}
           <span>{formatTime(safeDuration)}</span>
         </div>
       )}
     </div>
   )
 }
-function VolumeControl({ showRange = true }: { showRange?: boolean }) {
+function VolumeControl({ showLevel = false }: { showLevel?: boolean }) {
   const volume = usePlayer((state) => state.volume)
   const isMuted = usePlayer((state) => state.muted || state.volume === 0)
   return (
@@ -146,198 +184,407 @@ function VolumeControl({ showRange = true }: { showRange?: boolean }) {
       <IconButton label={isMuted ? '取消静音' : '静音'} onClick={() => player.toggleMute()}>
         {isMuted ? <VolumeX size={19} /> : <Volume2 size={19} />}
       </IconButton>
-      {showRange && (
-        <input
-          type="range"
-          min="0"
-          max="1"
-          step="0.01"
-          className="player-volume-input"
-          aria-label="音量"
-          value={volume}
-          style={{ '--volume-progress': `${(isMuted ? 0 : volume) * 100}%` } as CSSProperties}
-          onChange={(event) => player.volume(Number(event.target.value))}
-        />
+      <input
+        type="range"
+        min="0"
+        max="1"
+        step="0.01"
+        className="player-volume-input"
+        aria-label="音量"
+        aria-valuetext={isMuted ? '静音' : `${Math.round(volume * 100)}%`}
+        value={isMuted ? 0 : volume}
+        style={{ '--volume-progress': `${(isMuted ? 0 : volume) * 100}%` } as CSSProperties}
+        onChange={(event) => player.volume(Number(event.target.value))}
+      />
+      {showLevel && (
+        <span className="player-volume-level" aria-hidden="true">
+          {isMuted ? 0 : Math.round(volume * 100)}%
+        </span>
       )}
     </div>
   )
 }
-function LyricFontOptions() {
-  const preference = useLyricFontPreference()
+
+function MiniVolume() {
+  const muted = usePlayer((state) => state.muted || state.volume === 0)
+  const [mode, setMode] = useState<'hover' | 'pinned' | null>(null)
+  const root = useRef<HTMLDivElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const id = useId()
+  const open = mode !== null
+
+  useEffect(() => {
+    if (!open) return
+    const outside = (event: Event) => {
+      if (!root.current?.contains(event.target as Node)) setMode(null)
+    }
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      if (root.current?.contains(document.activeElement)) trigger.current?.focus()
+      setMode(null)
+    }
+    document.addEventListener('pointerdown', outside)
+    document.addEventListener('focusin', outside)
+    document.addEventListener('keydown', dismiss)
+    return () => {
+      document.removeEventListener('pointerdown', outside)
+      document.removeEventListener('focusin', outside)
+      document.removeEventListener('keydown', dismiss)
+    }
+  }, [open])
+
   return (
-    <fieldset className="player-option-group player-lyric-font-group">
-      <legend>歌词字号</legend>
-      <div className="player-lyric-font-options">
-        {lyricFontOptions.map((option) => (
-          <button
-            key={option.value}
-            type="button"
-            aria-pressed={preference.size === option.value}
-            onClick={() => setLyricFont(option.value)}
-          >
-            {option.label}
-          </button>
-        ))}
-      </div>
-      <div className="player-lyric-font-meta">
-        <span role="status">
-          {preference.persisted ? '仅调整歌词，保存在此浏览器。' : '无法保存到此浏览器，仅本次有效。'}
-        </span>
-        <button type="button" className="text-button" onClick={resetLyricFont} aria-label="恢复默认歌词字号">
-          恢复默认
-        </button>
-      </div>
-    </fieldset>
-  )
-}
-function PlaybackOptions({ onClose, immersive = false }: { onClose: () => void; immersive?: boolean }) {
-  const rate = usePlayer((state) => state.playbackRate)
-  const quality = usePlayer((state) => state.requestedQuality)
-  const qualities = usePlayer((state) => state.availableQualities)
-  const loading = usePlayer((state) => state.loading)
-  const hasTrack = usePlayer((state) => !!state.track)
-  const resolvedQuality = usePlayer((state) => state.resolvedQuality)
-  return (
-    <Modal
-      className={`player-options-modal player-dark-dialog ${immersive ? 'is-immersive' : 'is-docked'}`}
-      title="播放设置"
-      onClose={onClose}
+    <div
+      ref={root}
+      className="player-mini-volume"
+      onPointerEnter={(event) => {
+        if (event.pointerType === 'mouse' && !event.buttons && !open) setMode('hover')
+      }}
+      onPointerLeave={() => {
+        if (mode === 'hover') setMode(null)
+      }}
     >
-      <div className="player-settings-rows">
-        <label className="player-setting-row">
-          <span className="player-setting-copy">
-            <strong>播放速度</strong>
-          </span>
-          <select
-            aria-label="播放速度"
-            value={rate}
-            onChange={(event) => player.setRate(Number(event.target.value))}
-          >
-            {playbackRates.map((value) => (
-              <option key={value} value={value}>
-                {Number.isInteger(value) ? value.toFixed(1) : value}×
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="player-setting-row player-quality-field">
-          <span className="player-setting-copy">
-            <strong>播放音质</strong>
-            <small>
-              {resolvedQuality
-                ? `自动音质由当前音源协商提供，当前为 ${qualityName(resolvedQuality)}。`
-                : '自动音质由当前音源协商提供。'}
-            </small>
-          </span>
-          <select
-            aria-label="播放音质"
-            value={qualities.includes(quality) ? quality : 'standard'}
-            disabled={!hasTrack || loading}
-            onChange={(event) => void player.setQuality(event.target.value)}
-          >
-            {qualities.map((value) => (
-              <option key={value} value={value}>
-                {qualityName(value)}
-              </option>
-            ))}
-          </select>
-        </label>
-        <div className="player-setting-row player-option-volume">
-          <span className="player-setting-copy">
-            <strong>音量</strong>
-          </span>
-          <VolumeControl />
+      <button
+        ref={trigger}
+        type="button"
+        className="icon-button"
+        aria-label="调节音量"
+        aria-expanded={open}
+        aria-controls={open ? id : undefined}
+        onClick={() => setMode(mode === 'pinned' ? null : 'pinned')}
+      >
+        {muted ? <VolumeX size={19} /> : <Volume2 size={19} />}
+      </button>
+      {open && (
+        <div
+          className="player-volume-popover"
+          id={id}
+          role="group"
+          aria-label="音量控制"
+          onPointerDown={() => setMode('pinned')}
+          onFocus={() => setMode('pinned')}
+        >
+          <VolumeControl showLevel />
         </div>
-      </div>
-      <LyricFontOptions />
-    </Modal>
-  )
-}
-function PlayerFeedback() {
-  const error = usePlayer((state) => state.error)
-  const recovering = usePlayer((state) => state.recovering)
-  return (
-    <div className="player-feedback">
-      {error ? (
-        <div role="alert">
-          <span title={error}>{error}</span>
-          <button type="button" onClick={() => void player.retry()}>
-            重试
-          </button>
-        </div>
-      ) : recovering ? (
-        <span role="status">
-          <LoaderCircle className="player-spinner" size={13} />
-          正在尝试其他可用音源…
-        </span>
-      ) : null}
+      )}
     </div>
   )
 }
 
+function rateLabel(value: number) {
+  return (Number.isInteger(value) ? value.toFixed(1) : value) + '×'
+}
+
+function qualityOptionLabel(value: string) {
+  return value === 'flac' ? '无损' : qualityName(value)
+}
+
+function PlayerDialog({
+  kind,
+  onClose,
+  lyric,
+}: {
+  kind: 'audio' | 'source'
+  onClose: () => void
+  lyric: ReturnType<typeof useTrackLyrics>
+}) {
+  const wordLyrics = usePreference('wordLyrics')
+  const track = usePlayer((s) => s.track)
+  const canMatch =
+    !!track && !track.bookAlbumId && track.providerId !== 'demo' && track.providerId !== 'local'
+  const rate = usePlayer((state) => state.playbackRate)
+  const quality = usePlayer((state) => playbackQualityGroup(state.requestedQuality))
+  const qualities = usePlayer((state) => state.availableQualities)
+  const loading = usePlayer((state) => state.loading)
+  const resolvedQuality = usePlayer((state) => state.resolvedQuality)
+  return (
+    <Modal playerTheme title={kind === 'source' ? '歌词来源' : '音频选项'} onClose={onClose}>
+      <div className="player-settings-rows">
+        {kind === 'audio' ? (
+          <>
+            <div className="player-setting-row">
+              <strong>播放速度</strong>
+              <SettingsChoice
+                inline
+                id="player-rate"
+                label="播放速度"
+                value={String(rate)}
+                options={playbackRates.map((value) => ({ value: String(value), label: rateLabel(value) }))}
+                onChange={(value) => player.setRate(Number(value))}
+              />
+            </div>
+            <div className="player-setting-row">
+              <span className="player-setting-copy">
+                <strong>播放音质</strong>
+                <small id="actual-playback-quality">
+                  {resolvedQuality ? `当前播放 ${qualityName(resolvedQuality)}` : '暂未识别音质'}
+                </small>
+              </span>
+              {track?.providerId !== 'local' && (
+                <SettingsChoice
+                  inline
+                  id="player-quality"
+                  allowReselect
+                  label="播放音质"
+                  value={quality}
+                  feedback="actual-playback-quality"
+                  disabled={!track || loading}
+                  options={qualities.map((value) => ({ value, label: qualityOptionLabel(value) }))}
+                  fallback={qualityOptionLabel(quality) + '（首选）'}
+                  onChange={(value) => void player.setQuality(value)}
+                />
+              )}
+            </div>
+            <div className="player-setting-row player-option-volume">
+              <span className="player-setting-copy">
+                <strong>音量</strong>
+              </span>
+              <VolumeControl />
+            </div>
+          </>
+        ) : (
+          <>
+            <p className="player-lyric-origin">
+              {lyric.source || '暂无歌词来源'} · {lyric.hasWords ? '逐字歌词' : '逐行歌词'}
+            </p>
+            <div className="player-setting-row">
+              <strong>歌词显示</strong>
+              <SettingsChoice
+                inline
+                id="player-words"
+                label="歌词显示"
+                value={wordLyrics ? 'words' : 'lines'}
+                options={[
+                  { value: 'words', label: '逐字优先' },
+                  { value: 'lines', label: '逐行' },
+                ]}
+                onChange={(value) => setPreference('wordLyrics', value === 'words')}
+              />
+            </div>
+            {canMatch && wordLyrics && (lyric.matched || !lyric.hasWords) && (
+              <div className="player-setting-row">
+                <span className="player-setting-copy">
+                  <strong>逐字歌词</strong>
+                  <small role="status">
+                    {lyric.matched
+                      ? '已匹配 · ' + lyric.source
+                      : lyric.match.isFetching
+                        ? '正在查找同一版本…'
+                        : lyric.match.error
+                          ? '匹配失败，请稍后重试'
+                          : lyric.match.data && !lyric.match.isPlaceholderData
+                            ? '未找到同一版本的逐字歌词'
+                            : '从其他平台查找同一版本'}
+                  </small>
+                </span>
+                <button
+                  type="button"
+                  className="player-word-match"
+                  disabled={lyric.match.isFetching || lyric.lyrics.isFetching}
+                  onClick={lyric.changeMatch}
+                >
+                  {lyric.matched ? '恢复原歌词' : '匹配逐字'}
+                </button>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </Modal>
+  )
+}
+function playbackSummary(error: string) {
+  if (error.startsWith('已尝试可用音源')) return '音源不可用'
+  if (error.startsWith('浏览器暂停了自动播放')) return '自动播放已暂停'
+  if (error.startsWith('歌曲目录读取失败')) return '目录读取失败'
+  const attempts = error.match(/已尝试 \d+ 个音源/)
+  if (attempts) return attempts[0]
+  return error.length <= 14 ? error.replace(/。$/, '') : '播放失败'
+}
+
+const PlayerFeedback = memo(function PlayerFeedback() {
+  const error = usePlayer((state) => state.error)
+  const recovering = usePlayer((state) => state.recovering)
+  const repeated = useUI((state) => !!error && state.toast?.kind === 'error' && state.toast.message === error)
+  useLayoutEffect(() => {
+    // 播放栏可见时由它承接本次错误。迷你播放器和沉浸页仍使用全局通知。
+    if (repeated) useUI.setState({ toast: null })
+  }, [repeated])
+  if (!error && !recovering) return null
+  if (!error)
+    return (
+      <span className="player-feedback" role="status">
+        正在换源…
+      </span>
+    )
+  return (
+    <div className="player-feedback" role="alert">
+      <span className="sr-only">{error}</span>
+      <span aria-hidden="true" data-tooltip={error}>
+        {playbackSummary(error)}
+      </span>
+      <button type="button" aria-description={error} data-tooltip={error} onClick={() => void player.retry()}>
+        <RotateCw size={13} aria-hidden="true" />
+        重试
+      </button>
+    </div>
+  )
+})
+
+function useTrackLyrics(dialogId = '') {
+  const bookId = usePlayer(currentBookId)
+  const track = usePlayer((s) => s.track)
+  const local = track?.providerId === 'local'
+  const lyricId = usePlayer((state) => (state.track ? state.resolvedTrack?.id || state.track.id : ''))
+  const wordLyrics = usePreference('wordLyrics')
+  const localSong = useLocalSong(track, wordLyrics, dialogId)
+  const path = `/tracks/${idPath(lyricId || '_')}/lyrics`
+  const matchPath = path + '?match=words'
+  // 仅在用户主动匹配时请求。独立的曲目缓存让迷你播放器与全屏页共用选择。
+  const match = useAPI<Lyrics>(matchPath, false)
+  const matched =
+    !bookId &&
+    !local &&
+    wordLyrics &&
+    !match.isPlaceholderData &&
+    Array.isArray(match.data?.lines) &&
+    match.data.lines.some((line) => line?.words?.length)
+  // 听书切集不自动查歌词，只有主动查看字幕时读取本集的同步文本。
+  const original = useAPI<Lyrics>(path, !!lyricId && !matched && !bookId && !local)
+  const lyrics = local ? localSong.lyrics : matched ? match : original
+  const changeMatch = () => {
+    if (matched) queryClient.setQueryData([matchPath], null)
+    else void match.refetch()
+  }
+  const lines = useMemo(() => {
+    const received = lyrics.data?.lines
+    // TypeScript不校验响应的运行时结构；坏歌词只能影响歌词区，不能卸载整个播放器。
+    if (lyrics.isPlaceholderData || !Array.isArray(received)) return []
+    return received
+      .filter(
+        (line) =>
+          line !== null &&
+          typeof line === 'object' &&
+          Number.isFinite(line.time) &&
+          line.time >= 0 &&
+          typeof line.text === 'string' &&
+          line.text.trim(),
+      )
+      .slice(0, 3000)
+      .sort((a, b) => a.time - b.time)
+      .map((line) => (wordLyrics ? line : { time: line.time, text: line.text }))
+  }, [lyrics.data, lyrics.isPlaceholderData, wordLyrics])
+  const source = useLyricSourceName(lyrics.isPlaceholderData ? undefined : lyrics.data?.source)
+  return {
+    track: localSong.track,
+    localSong,
+    bookId,
+    local,
+    lyricId,
+    lyrics,
+    lines,
+    match,
+    matched,
+    changeMatch,
+    source: localSong.source || source,
+    hasWords: lines.some((line) => 'words' in line && !!line.words?.length),
+  }
+}
+
+function MiniSubtitle({ lyric }: { lyric: ReturnType<typeof useTrackLyrics> }) {
+  const { bookId, local, lyricId, lyrics, lines } = lyric
+  const album = lyric.track?.album
+  const index = usePlayer((state) => activeLyric(lines, state.position))
+  const line = lines[index]
+  return (
+    <span className="player-mini-meta" data-has-lyrics={!!lines.length}>
+      {line ? (
+        <MiniLyric
+          key={lyricId + ':' + line.time}
+          trackId={lyricId}
+          line={line}
+          nextTime={lines[index + 1]?.time}
+        />
+      ) : (
+        <span className="player-mini-lyric">
+          {local
+            ? album || '本地歌曲'
+            : bookId
+              ? album || '有声专辑'
+              : lines.length || lyrics.isPending || lyrics.isPlaceholderData
+                ? '♪'
+                : '暂无歌词'}
+        </span>
+      )}
+      <TimeReadout />
+    </span>
+  )
+}
+
 export function MiniPlayer() {
-  const track = usePlayer((state) => state.track)
+  const spinning = usePlayer((state) => state.playing && !state.loading)
+  const coverStyle = usePreference('coverStyle')
+  const lyric = useTrackLyrics()
+  const track = lyric.track
   const error = usePlayer((state) => state.error)
   const navigate = useNavigate()
-  const [options, setOptions] = useState(false)
+  const gesture = useMiniTrackGesture(track?.id, () => navigate('/now-playing'))
+  const trackCaption = track ? [track.title, track.artist].filter(Boolean).join(' · ') : '请选择歌曲'
   return (
-    <>
-      <footer className="mini-player player-mini" aria-label="音乐播放器">
-        <button
-          className="mini-track player-mini-track"
-          type="button"
-          onClick={() => navigate('/now-playing')}
-          aria-label="打开全屏播放器"
-          title={track ? `${track.title} · ${track.artist}` : '请选择歌曲'}
-        >
-          {track ? (
-            <Cover src={track.coverUrl} />
-          ) : (
-            <span className="cover player-mini-placeholder" aria-hidden="true">
-              <Music2 size={20} />
-            </span>
-          )}
-          <span className="player-mini-identity">
-            <strong>{track?.title || '未播放'}</strong>
-            <span className="player-mini-meta">
-              <span className="player-mini-artist">{track?.artist || '请选择歌曲'}</span>
-              <span className="player-mini-meta-divider" aria-hidden="true">
-                •
-              </span>
-              <TimeReadout />
-            </span>
+    <footer className="mini-player player-mini" aria-label="音乐播放器">
+      <button
+        className="mini-track player-mini-track"
+        data-cover-style={track ? coverStyle : undefined}
+        data-spinning={spinning}
+        type="button"
+        {...gesture}
+        aria-label="打开全屏播放器"
+        aria-description={trackCaption}
+      >
+        {track ? (
+          <Cover src={track.coverUrl} />
+        ) : (
+          <span className="cover player-mini-placeholder" aria-hidden="true">
+            <Music2 size={20} />
           </span>
-        </button>
-        <div className="player-mini-controls">
-          <PlaybackControls />
-        </div>
-        <div className="player-mini-tools">
-          <span className="player-mini-favorite">{track && <FavoriteButton track={track} />}</span>
-          <span className="player-mini-volume">
-            <VolumeControl />
-          </span>
-          <IconButton className="player-mini-settings" label="播放设置" onClick={() => setOptions(true)}>
-            <SlidersHorizontal size={19} />
-          </IconButton>
-          <IconButton label="播放队列" onClick={() => useUI.getState().setDrawer('queue')}>
-            <ListMusic size={21} />
-          </IconButton>
-        </div>
-        {error && (
-          <button
-            className="player-mini-error"
-            type="button"
-            title={error}
-            aria-label={`播放失败：${error}，点击重试`}
-            onClick={() => void player.retry()}
-          >
-            重试
-          </button>
         )}
-        <SeekBar mini />
-      </footer>
-      {options && <PlaybackOptions onClose={() => setOptions(false)} />}
-    </>
+        <span className="player-mini-identity">
+          <span className="player-mini-title">
+            <strong>{track?.title || '未播放'}</strong>
+            {track?.artist?.trim() && <span className="player-mini-artist"> · {track.artist}</span>}
+          </span>
+          {track ? <MiniSubtitle lyric={lyric} /> : <span className="player-mini-meta">请选择歌曲</span>}
+        </span>
+      </button>
+      <div className="player-mini-controls">
+        <PlaybackControls />
+      </div>
+      <div className="player-mini-tools">
+        <span className="player-mini-favorite">{track && <FavoriteButton track={track} />}</span>
+        <span className="wide-only mode">
+          <ModeButton />
+        </span>
+        <MiniVolume />
+        <IconButton
+          label="播放队列"
+          onClick={() => navigate('/now-playing?queue=1', { state: { fromMini: true } })}
+        >
+          <ListMusic size={21} />
+        </IconButton>
+      </div>
+      {error && (
+        <button
+          className="player-mini-error"
+          type="button"
+          data-tooltip={error}
+          aria-label={`播放失败：${error}，点击重试`}
+          onClick={() => void player.retry()}
+        >
+          重试
+        </button>
+      )}
+      <SeekBar mini />
+    </footer>
   )
 }
 
@@ -355,77 +602,93 @@ function activeLyric(lines: LyricLine[], position: number) {
   }
   return result
 }
-function CompactLyrics({
-  lines,
-  pending,
-  failed,
-  onOpen,
-}: {
-  lines: LyricLine[]
-  pending: boolean
-  failed: boolean
-  onOpen: () => void
-}) {
-  const active = usePlayer((state) => activeLyric(lines, state.position))
-  const center = Math.max(0, active)
+function CoverProgress({ round }: { round: boolean }) {
+  const fraction = usePlayer(({ duration, position }) =>
+    duration > 0 ? Math.min(1, Math.max(0, Math.floor(position) / duration)) : 0,
+  )
+  const path = round
+    ? 'M50 0 a50 50 0 1 1 0 100 a50 50 0 1 1 0 -100'
+    : 'M50 0 H92 Q100 0 100 8 V92 Q100 100 92 100 H8 Q0 100 0 92 V8 Q0 0 8 0 Z'
   return (
-    <button className="player-compact-lyrics" type="button" aria-label="显示完整歌词" onClick={onOpen}>
-      {lines.length ? (
-        [-4, -3, -2, -1, 0, 1, 2, 3, 4].map((offset) => {
-          const isCurrent = center + offset === active
-          const dist = Math.abs(offset)
-          const className = isCurrent
-            ? 'current'
-            : dist === 1
-              ? 'near'
-              : dist === 2
-                ? 'mid'
-                : dist === 3
-                  ? 'far'
-                  : 'outer'
-          return (
-            <span
-              key={offset}
-              className={className}
-              aria-hidden={center + offset < 0 || center + offset >= lines.length}
-            >
-              {lines[center + offset]?.text || '\u00a0'}
-            </span>
-          )
-        })
-      ) : (
-        <>
-          <span className="outer" aria-hidden="true">
-            &nbsp;
-          </span>
-          <span className="far" aria-hidden="true">
-            &nbsp;
-          </span>
-          <span className="mid" aria-hidden="true">
-            &nbsp;
-          </span>
-          <span className="near" aria-hidden="true">
-            &nbsp;
-          </span>
-          <span className="current">{pending ? '正在读取歌词…' : failed ? '歌词暂不可用' : '暂无歌词'}</span>
-          <span className="near" aria-hidden="true">
-            &nbsp;
-          </span>
-          <span className="mid" aria-hidden="true">
-            &nbsp;
-          </span>
-          <span className="far" aria-hidden="true">
-            &nbsp;
-          </span>
-          <span className="outer" aria-hidden="true">
-            &nbsp;
-          </span>
-        </>
-      )}
-    </button>
+    <svg
+      className="cover-progress"
+      viewBox="0 0 100 100"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth=".36"
+      aria-hidden="true"
+    >
+      <path d={path} opacity=".07" />
+      <path
+        d={path}
+
+        opacity=".65"
+        pathLength="1"
+        strokeDasharray={fraction + ' 1'}
+      />
+    </svg>
+  )
+}
+
+// 与安卓舞台歌词一致，光点按当前句的时间推进，独立于单词填色。
+const arc = Array.from({ length: 15 }, (_, i) => (i + 0.5) / 15)
+function StageProgress({ line, next }: { line: LyricLine; next?: LyricLine }) {
+  const progress = usePlayer(({ position, duration }) => {
+    const end = line.words?.at?.(-1)?.end ?? next?.time ?? (duration > line.time ? duration : line.time + 4)
+    return Math.min(1, Math.max(0, (position - line.time) / Math.max(0.001, end - line.time)))
+  })
+  return (
+    <span className="stage-progress" aria-hidden="true">
+      {arc.map((u) => {
+        const focus = Math.max(0, 1 - Math.abs(u - progress) / 0.28)
+        return (
+          <i
+            key={u}
+            style={{
+              top: 86 - 64 * Math.sin(Math.PI * u) + '%',
+              opacity: 0.05 + 0.38 * focus,
+              transform: 'scale(' + (0.45 + 0.55 * focus) + ')',
+            }}
+          />
+        )
+      })}
+    </span>
+  )
+}
+
+function StageLyrics({ lines, title }: { lines: LyricLine[]; title: string }) {
+  const active = usePlayer((s) => activeLyric(lines, s.position))
+  const index = Math.max(0, active)
+  const line = lines[index]
+  const next = lines[index + 1]
+  return (
+    <section className="lyric-stage" aria-label="舞台歌词">
+      <span className="stage-heading">{title}</span>
+      <div className="stage-verse" key={line.time}>
+        <span className="stage-echo" aria-hidden="true">
+          {lines[index - 1]?.text}
+        </span>
+        <span className="stage-echo" aria-hidden="true">
+          {next?.text}
+        </span>
+        <button type="button" className="stage-current" onClick={() => player.seek(line.time)}>
+          <StageProgress line={line} next={next} />
+          <TimedLyricText line={line} active={active >= 0} />
+        </button>
+        {next && (
+          <button type="button" className="stage-next" onClick={() => player.seek(next.time)}>
+            {next.text}
+          </button>
+        )}
+      </div>
+      <TimeReadout />
+    </section>
   )
 }
 function LyricsPanel({
+  subtitle = false,
+  onSearch,
+  plain,
   lines,
   pending,
   error,
@@ -434,6 +697,9 @@ function LyricsPanel({
   trackId,
   fontSize,
 }: {
+  subtitle?: boolean
+  onSearch?: () => void
+  plain?: string
   lines: LyricLine[]
   pending: boolean
   error: Error | null
@@ -447,14 +713,27 @@ function LyricsPanel({
   const current = useRef<HTMLButtonElement>(null)
   const [following, setFollowing] = useState(true)
   const alignImmediately = useRef(true)
+  const startY = useRef<number | null>(null)
+  const restoreTimer = useRef<number>(undefined)
+  function follow() {
+    window.clearTimeout(restoreTimer.current)
+    setFollowing(true)
+  }
+  function browse() {
+    setFollowing(false)
+    window.clearTimeout(restoreTimer.current)
+    if (startY.current === null) restoreTimer.current = window.setTimeout(follow, 3000)
+  }
+  function endTouch() {
+    startY.current = null
+    if (!following) browse()
+  }
   useLayoutEffect(() => {
     alignImmediately.current = true
-    setFollowing(true)
-  }, [trackId, fontSize])
-  useLayoutEffect(() => {
-    if (visible) alignImmediately.current = true
-    setFollowing(true)
-  }, [visible])
+    startY.current = null
+    follow()
+    return () => window.clearTimeout(restoreTimer.current)
+  }, [trackId, fontSize, visible])
   useLayoutEffect(() => {
     const container = scroll.current
     if (!container) return
@@ -498,29 +777,49 @@ function LyricsPanel({
       if (!observer) window.removeEventListener('resize', onResize)
     }
   }, [active, following, visible, lines, fontSize])
+  const label = subtitle ? '字幕' : '歌词'
+  const searchButton = onSearch && (
+    <button type="button" className="player-inline-action local-lyric-search" onClick={onSearch}>
+      <Search size={16} />
+      搜索歌词
+    </button>
+  )
   return (
-    <section className="player-lyrics-panel" aria-label="歌词" aria-busy={pending}>
+    <section className="player-lyrics-panel" aria-label={label} aria-busy={pending}>
       {error ? (
         <div className="player-lyrics-empty" role="alert">
-          <h2>歌词暂不可用</h2>
+          <h2>{label}暂不可用</h2>
           <p>{error.message}</p>
           <button type="button" className="player-inline-action" onClick={() => void retry()}>
             重新读取
           </button>
+          {searchButton}
         </div>
+      ) : plain ? (
+        <div className="player-lyrics-plain">{plain}</div>
       ) : !lines.length ? (
-        <div className="player-lyrics-empty">
-          <Music2 size={26} aria-hidden="true" />
-          <h2>{pending ? '正在读取歌词…' : '暂无歌词'}</h2>
-          {!pending && <p>音源未提供同步歌词。</p>}
+        <div className="player-lyrics-empty" role="status">
+          <h2>{pending ? '正在读取' + label + '…' : '暂无' + label}</h2>
+          {searchButton}
         </div>
       ) : (
         <>
           <div
             className="player-lyrics-scroll"
             ref={scroll}
-            onWheel={() => setFollowing(false)}
-            onTouchMove={() => setFollowing(false)}
+            onWheel={browse}
+            onScroll={following ? undefined : browse}
+            onTouchEnd={endTouch}
+            onTouchCancel={endTouch}
+            data-following={following}
+            onTouchStart={(event) => {
+              window.clearTimeout(restoreTimer.current)
+              startY.current = event.touches[0]?.clientY ?? 0
+            }}
+            onTouchMove={(event) => {
+              if (startY.current !== null && Math.abs((event.touches[0]?.clientY ?? 0) - startY.current) > 8)
+                browse()
+            }}
             onKeyDown={(event) => {
               const container = event.currentTarget
               const top = {
@@ -534,11 +833,11 @@ function LyricsPanel({
               if (top === undefined) return
               // 避免浏览器的 PageUp/PageDown 滚动动画在点击“恢复跟随”后继续覆盖定位。
               event.preventDefault()
-              setFollowing(false)
+              browse()
               container.scrollTo?.({ top, behavior: 'instant' })
             }}
             tabIndex={0}
-            aria-label="完整歌词，可点击跳转播放进度"
+            aria-label={'完整' + label + '，可点击跳转播放进度'}
           >
             {lines.map((line, index) => (
               <button
@@ -546,44 +845,85 @@ function LyricsPanel({
                 ref={index === active ? current : undefined}
                 type="button"
                 className={`player-lyric-line ${index === active ? 'current' : ''}`}
+                data-distance={Math.min(3, Math.abs(index - Math.max(0, active)))}
                 aria-current={index === active ? 'true' : undefined}
                 onClick={() => {
                   player.seek(line.time)
-                  setFollowing(true)
+                  follow()
                 }}
               >
-                {line.text}
+                <TimedLyricText line={line} active={index === active} />
               </button>
             ))}
           </div>
-          {!following && (
-            <button className="player-follow-lyrics" type="button" onClick={() => setFollowing(true)}>
-              <RotateCcw size={14} />
-              回到当前歌词
-            </button>
-          )}
         </>
       )}
     </section>
   )
 }
 
+function ImmersiveControls({ onExit, wake }: { onExit: () => void; wake: () => void }) {
+  return (
+    <div className="immersion-capsule" onPointerDown={wake}>
+      <PlaybackControls />
+      <IconButton label="退出沉浸模式" onClick={onExit}>
+        <X />
+      </IconButton>
+    </div>
+  )
+}
+
 export function NowPlaying() {
+  const coverStyle = usePreference('coverStyle')
   const lyricFont = useLyricFontPreference()
-  const cloud = useCloudDeploy()
-  const track = usePlayer((state) => state.track)
-  const resolvedTrack = usePlayer((state) => state.resolvedTrack)
+  const downloadsEnabled = useDownloadMode() !== 'disabled'
+  const [localSourceId, setLocalSourceId] = useState('')
+  const lyric = useTrackLyrics(localSourceId)
+  const track = lyric.track
+  useEffect(() => setLocalSourceId(''), [track?.id])
   const rate = usePlayer((state) => state.playbackRate)
-  const quality = usePlayer((state) => state.requestedQuality)
+  const quality = usePlayer((state) => playbackQualityGroup(state.requestedQuality))
+  const resolvedQuality = usePlayer((state) => state.resolvedQuality)
   const qualities = usePlayer((state) => state.availableQualities)
   const loading = usePlayer((state) => state.loading)
   const playing = usePlayer((state) => state.playing)
   const navigate = useNavigate()
-  const [params, setParams] = useSearchParams()
-  const fullLyrics = params.get('view') === 'lyrics'
+  const {
+    appearance,
+    setAppearance,
+    showAppearance,
+    page,
+    wide,
+    queue,
+    setQueue,
+    immersive,
+    toggleImmersive,
+    showControls,
+    wake,
+    select,
+    flip,
+    gestures,
+  } = usePlayerPages()
+  const poster = !!track && !wide && !immersive && page === 'cover'
+  const heading = (
+    <div className="player-track-heading player-deck-meta">
+      <h1>{track?.title || '未播放'}</h1>
+      <p>{track ? [track.artist, track.album].filter(Boolean).join(' · ') : '请选择歌曲'}</p>
+    </div>
+  )
+  const fullLyrics = page === 'lyrics'
+  const home = usePreference('startup')
+  const visibleQuality = loading ? null : resolvedQuality
+  const qualityTitle = visibleQuality
+    ? `当前播放 ${qualityName(visibleQuality)}`
+    : `首选${qualityOptionLabel(quality)}，暂未识别音质`
   const atmosphereCover = normalizeCoverURL(track?.coverUrl)
-  const toggleLyrics = () => setParams(fullLyrics ? {} : { view: 'lyrics' }, { replace: true })
-  const [options, setOptions] = useState(false)
+  const toggleLyrics = () => select('lyrics')
+  const [options, setOptions] = useState<'audio' | 'source' | null>(null)
+  const centered = usePreference('lyricsCentered')
+  const bold = usePreference('lyricsBold')
+  const blur = usePreference('lyricsBlur')
+  const lift = usePreference('lyricsLift')
   const [qualityMenuOpen, setQualityMenuOpen] = useState(false)
   const [rateMenuOpen, setRateMenuOpen] = useState(false)
   const qualityMenuRef = useRef<HTMLDivElement>(null)
@@ -615,30 +955,59 @@ export function NowPlaying() {
     }
   }, [qualityMenuOpen, rateMenuOpen])
 
-  const lyricId = resolvedTrack?.id || track?.id || '_'
-  const lyrics = useAPI<Lyrics>(`/tracks/${idPath(lyricId)}/lyrics`, !!track)
-  const lines = useMemo(() => {
-    const received = lyrics.data?.lines
-    // TypeScript不校验响应的运行时结构；坏歌词只能影响歌词区，不能卸载整个播放器。
-    if (lyrics.isPlaceholderData || !Array.isArray(received)) return []
-    return received
-      .filter(
-        (line) =>
-          line !== null &&
-          typeof line === 'object' &&
-          Number.isFinite(line.time) &&
-          line.time >= 0 &&
-          typeof line.text === 'string' &&
-          line.text.trim(),
+  useEffect(() => {
+    function keyboard(event: KeyboardEvent) {
+      if (
+        event.defaultPrevented ||
+        appearance ||
+        options ||
+        qualityMenuOpen ||
+        rateMenuOpen ||
+        document.querySelector('dialog[open]')
       )
-      .slice(0, 3000)
-      .sort((a, b) => a.time - b.time)
-  }, [lyrics.data, lyrics.isPlaceholderData])
+        return
+      if (event.key === 'Escape') {
+        if (queue) setQueue(false)
+        else if (immersive) toggleImmersive()
+        else if (page !== 'cover') select('cover')
+        return
+      }
+      if (
+        !track ||
+        event.altKey ||
+        event.metaKey ||
+        event.ctrlKey ||
+        (event.target as Element)?.closest?.('input,select,textarea,[contenteditable]')
+      )
+        return
+      if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+        event.preventDefault()
+        flip(event.key === 'ArrowRight')
+      }
+    }
+    document.addEventListener('keydown', keyboard)
+    return () => document.removeEventListener('keydown', keyboard)
+  })
+  const { bookId, local, lyricId, lyrics, lines } = lyric
+  const readingLyrics = !queue && (fullLyrics || ((wide || immersive) && page === 'cover'))
   return (
     <div
       ref={pageRef}
       className="now-playing-page player-immersive"
-      data-view={fullLyrics ? 'lyrics' : 'cover'}
+      data-view={page}
+      data-page={queue ? 3 : page === 'info' ? 0 : fullLyrics ? 2 : 1}
+      data-immersed={immersive}
+      data-controls={showControls}
+      data-centered={centered}
+      data-bold={bold}
+      data-blur={blur}
+      data-lift={lift}
+      data-wide={wide}
+      data-title={track?.title}
+      data-queue={queue}
+      onKeyDown={(event) => {
+        if (event.target instanceof Element && event.target.closest('.immersion-capsule')) wake()
+      }}
       data-embedded={window.self !== window.top}
       data-lyric-font={lyricFont.size}
       style={{ '--player-lyric-scale': lyricFontScale(lyricFont.size) } as CSSProperties}
@@ -651,21 +1020,20 @@ export function NowPlaying() {
       <header className="player-immersive-header">
         <IconButton
           label="收起播放器"
-          onClick={() => (window.history.state?.idx > 0 ? navigate(-1) : navigate('/'))}
+          onClick={() => (window.history.state?.idx > 0 ? navigate(-1) : navigate(home))}
         >
           <ChevronDown size={26} />
         </IconButton>
-        <div className="player-track-heading">
-          <h1 title={track?.title}>{track?.title || '未播放'}</h1>
-          <p title={track?.artist}>{track?.artist || '请选择歌曲'}</p>
-        </div>
-        <div className="player-header-actions">
-          <IconButton label="播放设置" onClick={() => setOptions(true)}>
-            <SlidersHorizontal size={22} />
-          </IconButton>
-        </div>
+        {!poster && heading}
+        {!wide && track && <FavoriteButton track={track} size={21} />}
       </header>
-      <main className={`player-stage${!track ? ' is-empty' : ''}`}>
+      <main
+        {...(track || queue ? gestures : {})}
+        aria-label="播放页面，左右滑动或使用方向键切换页面"
+        aria-keyshortcuts="ArrowLeft ArrowRight Escape"
+        className={`player-stage${!track ? ' is-empty' : ''}`}
+      >
+        {queue && <PlayerQueue besideTransport={wide} onClose={() => setQueue(false)} />}
         {!track ? (
           <section className="player-empty">
             <EmptyState
@@ -681,65 +1049,144 @@ export function NowPlaying() {
           </section>
         ) : (
           <>
+            {wide && !immersive && !queue && (
+              <nav className="player-page-tabs" aria-label="播放器页面">
+                <button
+                  type="button"
+                  className="tab-info"
+                  aria-pressed={page === 'info'}
+                  onClick={() => select('info')}
+                >
+                  信息
+                </button>
+                <button
+                  type="button"
+                  className="tab-lyrics"
+                  aria-pressed={readingLyrics}
+                  onClick={() => select('cover')}
+                >
+                  {bookId ? '字幕' : '歌词'}
+                </button>
+              </nav>
+            )}
             <section className="player-art-panel" aria-label="歌曲封面与信息">
-              <button
-                className="player-album-button"
-                type="button"
-                aria-label="点击封面显示完整歌词"
-                onClick={toggleLyrics}
-              >
-                <Cover
-                  className="player-album-cover"
-                  src={track.coverUrl}
-                  title={track.album ? `${track.album} 封面` : `${track.title} 封面`}
-                  loading="eager"
-                  fetchPriority="high"
-                />
-              </button>
-              <div className="player-deck-meta">
-                <h1 title={track.title}>{track.title}</h1>
-                <p title={track.artist}>{track.artist || '未知歌手'}</p>
+              <div className="player-artwork">
+                <button
+                  className="player-album-button"
+                  data-cover-style={coverStyle}
+                  data-spinning={playing && !loading}
+                  type="button"
+                  aria-label={
+                    immersive
+                      ? '显示播放控制'
+                      : wide
+                        ? '选择封面类型'
+                        : bookId
+                          ? '点击封面显示字幕'
+                          : '点击封面显示完整歌词'
+                  }
+                  aria-description="长按或右键选择封面类型、主题与沉浸模式"
+                  aria-haspopup={wide && !immersive ? 'dialog' : undefined}
+                  onContextMenu={(event) => {
+                    event.preventDefault()
+                    showAppearance()
+                  }}
+                  onClick={immersive ? wake : wide ? showAppearance : toggleLyrics}
+                >
+                  <Cover
+                    className="player-album-cover"
+                    src={track.coverUrl}
+                    title={track.album ? `${track.album} 封面` : `${track.title} 封面`}
+                    loading="eager"
+                    fetchPriority="high"
+                  />
+                  {immersive && <CoverProgress round={coverStyle !== 'default'} />}
+                </button>
+                {immersive && page === 'cover' && <ImmersiveControls onExit={toggleImmersive} wake={wake} />}
               </div>
-              <CompactLyrics
-                lines={lines}
-                pending={lyrics.isPending || lyrics.isPlaceholderData}
-                failed={!!lyrics.error}
-                onOpen={toggleLyrics}
-              />
+              {immersive && <TimeReadout />}
+              {poster && heading}
             </section>
-            <LyricsPanel
-              lines={lines}
-              pending={lyrics.isPending || lyrics.isPlaceholderData}
-              error={lyrics.error}
-              retry={lyrics.refetch}
-              visible={fullLyrics}
-              trackId={lyricId}
-              fontSize={lyricFont.size}
-            />
+            <div
+              className="player-reading"
+              onClick={(event) => {
+                if (
+                  immersive &&
+                  page === 'lyrics' &&
+                  !(event.target as Element).closest('a,.immersion-capsule')
+                )
+                  wake()
+              }}
+            >
+              {page === 'info' && !queue && (
+                <PlayerInfo immersive={immersive} track={track} lyricSource={lyric.source} />
+              )}
+              {bookId && !lyrics.isFetched && lyrics.fetchStatus === 'idle' ? (
+                <section className="player-lyrics-panel" aria-label="字幕">
+                  <div className="player-lyrics-empty">
+                    <button
+                      type="button"
+                      className="player-inline-action"
+                      onClick={() => void lyrics.refetch()}
+                    >
+                      查看字幕
+                    </button>
+                  </div>
+                </section>
+              ) : immersive && fullLyrics && wide && lines.length ? (
+                <StageLyrics lines={lines} title={[track.title, track.artist].filter(Boolean).join(' · ')} />
+              ) : (
+                <LyricsPanel
+                  subtitle={!!bookId}
+                  lines={lines}
+                  pending={lyrics.isPending || lyrics.isPlaceholderData}
+                  plain={lyrics.isPlaceholderData ? undefined : lyrics.data?.plain}
+                  onSearch={local ? () => setLocalSourceId(track.id) : undefined}
+                  error={lyrics.error}
+                  retry={lyrics.refetch}
+                  visible={readingLyrics}
+                  trackId={lyricId}
+                  fontSize={lyricFont.size}
+                />
+              )}
+              {immersive && page === 'lyrics' && <ImmersiveControls onExit={toggleImmersive} wake={wake} />}
+              {!bookId && !immersive && readingLyrics && (
+                <LyricTools onSource={() => (local ? setLocalSourceId(track.id) : setOptions('source'))} />
+              )}
+            </div>
           </>
         )}
         <section className="player-deck-controls" aria-label="播放控制台">
-          <PlayerFeedback />
-          <SeekBar />
+          <SeekBar showFeedback={!immersive && (!queue || wide)} />
           <div className="player-deck-transport">
-            <ModeButton />
+            {wide && <ModeButton />}
             <PlaybackControls large />
-            {track ? (
-              <FavoriteButton track={track} size={21} />
-            ) : (
-              <span className="player-control-placeholder" aria-hidden="true" />
-            )}
+            {wide &&
+              (track ? (
+                <FavoriteButton track={track} size={21} />
+              ) : (
+                <span className="player-control-placeholder" aria-hidden="true" />
+              ))}
           </div>
         </section>
       </main>
       <footer className="player-immersive-footer" aria-label="播放辅助工具">
         <div className="player-bottom-tools">
+          {!wide && (
+            <>
+              <ModeButton />
+              <SleepTimer />
+              <IconButton label="音频选项" onClick={() => setOptions('audio')}>
+                <Headphones />
+              </IconButton>
+            </>
+          )}
           <div className="player-tool-select-wrapper" ref={rateMenuRef}>
             <button
               type="button"
               className={`player-tool-select player-rate-select ${rateMenuOpen ? 'is-active' : ''}`}
-              title="播放速度"
-              aria-label={`播放倍速：${Number.isInteger(rate) ? rate.toFixed(1) : rate}×`}
+              data-tooltip="播放速度"
+              aria-label={`播放倍速：${rateLabel(rate)}`}
               onClick={() => {
                 setRateMenuOpen((open) => !open)
                 setQualityMenuOpen(false)
@@ -747,21 +1194,8 @@ export function NowPlaying() {
               aria-haspopup="menu"
               aria-expanded={rateMenuOpen}
             >
-              <span aria-hidden="true">{Number.isInteger(rate) ? rate.toFixed(1) : rate}×</span>
+              <span aria-hidden="true">{rateLabel(rate)}</span>
             </button>
-            <select
-              aria-label="播放速度"
-              value={rate}
-              className="player-tool-native-select"
-              tabIndex={-1}
-              onChange={(event) => player.setRate(Number(event.target.value))}
-            >
-              {playbackRates.map((value) => (
-                <option key={value} value={value}>
-                  {value}×
-                </option>
-              ))}
-            </select>
             {rateMenuOpen && (
               <div className="player-tool-popover" role="menu" aria-label="播放倍速">
                 <div className="player-tool-popover-header">播放倍速</div>
@@ -777,7 +1211,7 @@ export function NowPlaying() {
                         setRateMenuOpen(false)
                       }}
                     >
-                      <span>{Number.isInteger(value) ? value.toFixed(1) : value}×</span>
+                      <span>{rateLabel(value)}</span>
                       {rate === value && <Check size={15} className="popover-check" />}
                     </button>
                   ))}
@@ -789,10 +1223,10 @@ export function NowPlaying() {
             <button
               type="button"
               className={`player-tool-select player-quality-select ${qualityMenuOpen ? 'is-active' : ''}`}
-              title={`播放音质：${qualityName(quality)}`}
-              aria-label={`音质切换：${qualityName(quality)}`}
-              disabled={!track || loading}
-              data-disabled={!track || loading}
+              data-tooltip={qualityTitle}
+              aria-label={`音质切换，${qualityTitle}`}
+              disabled={!track || loading || local}
+              data-disabled={!track || loading || local}
               onClick={() => {
                 if (!track || loading) return
                 setQualityMenuOpen((open) => !open)
@@ -802,24 +1236,14 @@ export function NowPlaying() {
               aria-expanded={qualityMenuOpen}
             >
               <span aria-hidden="true">
-                {quality === 'standard' ? '自动' : quality === 'flac24bit' ? 'Hi-Res' : quality.toUpperCase()}
+                {!visibleQuality || visibleQuality === 'standard'
+                  ? '音质'
+                  : visibleQuality !== 'master' && isHighResolutionQuality(visibleQuality)
+                    ? 'Hi-Res'
+                    : visibleQuality.toUpperCase()}
               </span>
             </button>
-            <select
-              aria-label="播放音质"
-              value={qualities.includes(quality) ? quality : 'standard'}
-              disabled={!track || loading}
-              className="player-tool-native-select"
-              tabIndex={-1}
-              onChange={(event) => void player.setQuality(event.target.value)}
-            >
-              {qualities.map((value) => (
-                <option key={value} value={value}>
-                  {qualityName(value)}
-                </option>
-              ))}
-            </select>
-            {qualityMenuOpen && (
+            {!local && qualityMenuOpen && (
               <div className="player-tool-popover player-quality-popover" role="menu" aria-label="播放音质">
                 <div className="player-tool-popover-header">播放音质</div>
                 <div className="player-tool-popover-list">
@@ -834,7 +1258,7 @@ export function NowPlaying() {
                         setQualityMenuOpen(false)
                       }}
                     >
-                      <span className="popover-quality-name">{qualityName(value)}</span>
+                      <span className="popover-quality-name">{qualityOptionLabel(value)}</span>
                       {quality === value && <Check size={15} className="popover-check" />}
                     </button>
                   ))}
@@ -842,26 +1266,23 @@ export function NowPlaying() {
               </div>
             )}
           </div>
-          <IconButton
-            label={fullLyrics ? '显示封面' : '显示完整歌词'}
-            aria-pressed={fullLyrics}
-            disabled={!track}
-            onClick={toggleLyrics}
-          >
-            {fullLyrics ? <ImageIcon size={20} /> : <Mic2 size={20} />}
-          </IconButton>
+          {wide && <SleepTimer />}
           <div className="player-dock-volume">
             <VolumeControl />
           </div>
-          <IconButton label="播放队列" onClick={() => useUI.getState().setDrawer('queue')}>
-            <ListMusic size={23} />
+          <IconButton label="播放队列" aria-expanded={queue} onClick={() => setQueue(!queue)}>
+            <List size={22} />
           </IconButton>
-          {!cloud && (
+          {(local || downloadsEnabled) && (
             <IconButton
+              className="player-direct-download"
               label="下载当前歌曲"
-              disabled={!track?.canDownload}
+              data-tooltip="下载"
+              disabled={!local && !track?.canDownload}
               onClick={() => {
-                if (track && guardOnlineOperation(track, 'download')) useUI.getState().openDownload(track)
+                if (local && track) void downloadLocalMusic([track.id])
+                else if (track && guardOnlineOperation(track, 'download'))
+                  useUI.getState().openDownload(track)
               }}
             >
               <Download size={21} />
@@ -869,69 +1290,19 @@ export function NowPlaying() {
           )}
         </div>
       </footer>
-      {options && <PlaybackOptions immersive onClose={() => setOptions(false)} />}
+      {appearance && track && (
+        <PlayerAppearance
+          track={track}
+          immersive={immersive}
+          onClose={() => setAppearance(false)}
+          onToggleImmersive={toggleImmersive}
+        />
+      )}
+      {local && track && localSourceId === track.id && (
+        <LocalLyricSource track={track} song={lyric.localSong} onClose={() => setLocalSourceId('')} />
+      )}
+      {options && <PlayerDialog kind={options} lyric={lyric} onClose={() => setOptions(null)} />}
       <ScrollEdgeControls target={pageRef} className="scroll-edge-controls--immersive" />
     </div>
-  )
-}
-
-export function PlayerDrawer() {
-  const drawer = useUI((state) => state.drawer)
-  const queue = usePlayer((state) => state.queue)
-  const track = usePlayer((state) => state.track)
-  const navigate = useNavigate()
-  const close = () => useUI.getState().setDrawer(null)
-  useEffect(() => {
-    // 兼容其它旧入口，但歌词只出现在沉浸播放器，不再存在歌词侧栏。
-    if (drawer === 'lyrics') {
-      useUI.getState().setDrawer(null)
-      navigate('/now-playing?view=lyrics')
-    }
-  }, [drawer, navigate])
-  if (drawer !== 'queue') return null
-  return (
-    <Modal className="drawer player-queue" title={`播放队列 · ${queue.length}`} onClose={close}>
-      <div className="drawer-subheading">
-        <span>{queue.length} 首歌曲</span>
-        <button className="text-button" type="button" onClick={() => player.clearQueue()}>
-          清空待播
-        </button>
-      </div>
-      {!queue.length ? (
-        <EmptyState title="播放队列为空" description="播放歌曲或将歌曲加入队列。" />
-      ) : (
-        <div className="queue-list">
-          {queue.map((item) => (
-            <div className={`queue-item ${item.id === track?.id ? 'active' : ''}`} key={item.id}>
-              <button
-                type="button"
-                onClick={() => void player.play(item, queue, { preserveCollection: true })}
-              >
-                <Cover src={item.coverUrl} />
-                <span>
-                  <strong>{item.title}</strong>
-                  <small>{item.artist}</small>
-                </span>
-                {item.id === track?.id && (
-                  <span className="queue-current">
-                    <span className="queue-current-wave" aria-hidden="true">
-                      <span />
-                      <span />
-                      <span />
-                    </span>
-                    当前
-                  </span>
-                )}
-              </button>
-              {item.id !== track?.id && (
-                <IconButton label={`移出队列 ${item.title}`} onClick={() => player.remove(item.id)}>
-                  <X size={16} />
-                </IconButton>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-    </Modal>
   )
 }

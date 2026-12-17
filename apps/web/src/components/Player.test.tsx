@@ -1,9 +1,10 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { setPreference } from '../lib/preferences'
+import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { MiniPlayer, NowPlaying, PlayerDrawer } from './Player'
-import { player, usePlayer } from '../stores/player'
+import { MiniPlayer, NowPlaying } from './Player'
+import { availableQualities, player, usePlayer } from '../stores/player'
 import { useUI } from '../stores/ui'
 import { queryClient } from '../lib/api'
 import { qualityName } from '../lib/format'
@@ -30,7 +31,6 @@ function mount(path = '/now-playing') {
           <Route path="/" element={<MiniPlayer />} />
           <Route path="/now-playing" element={<NowPlaying />} />
         </Routes>
-        <PlayerDrawer />
       </MemoryRouter>
     </QueryClientProvider>,
   )
@@ -46,7 +46,7 @@ beforeEach(() => {
     position: 18,
     availableQualities: ['standard', '128k', '320k'],
   })
-  useUI.setState({ drawer: null, toast: null })
+  useUI.setState({ toast: null })
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL) => {
@@ -82,24 +82,72 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   queryClient.clear()
+  vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
 it('底栏使用共享短时间格式，没有独立大进度行和直连文案', () => {
+  queryClient.setQueryData([`/tracks/${encodeURIComponent(track.id)}/lyrics`], { lines: [] })
   const view = mount('/')
   expect(view.container.querySelector('.player-time')).toHaveTextContent('00:18/02:00')
   expect(view.container.querySelector('.player-mini-progress')).toBeTruthy()
   expect(view.container.querySelector('.player-time-divider')).toHaveTextContent('/')
   expect(view.container.querySelector('.player-mini')).toHaveClass('mini-player')
-  expect(view.container.querySelector('.player-mini-track')).toHaveClass('mini-track')
+  const openPlayer = screen.getByRole('button', { name: '打开全屏播放器' })
+  expect(openPlayer).toHaveClass('mini-track', 'player-mini-track')
+  expect(openPlayer).not.toHaveAttribute('data-tooltip')
+  expect(openPlayer).toHaveAccessibleDescription(`${track.title} · ${track.artist}`)
+  expect(openPlayer).not.toHaveAttribute('title')
   expect(view.container.querySelector('.playback-controls')).toBeNull()
   expect(view.container.querySelector('.mini-center, .mini-seek, .direct-status')).toBeNull()
   expect(screen.queryByText(/直连|音频不经过/)).not.toBeInTheDocument()
   expect(screen.queryByRole('button', { name: '歌词' })).not.toBeInTheDocument()
 })
 
+it('底栏把歌手放在歌名之后，第二行跟随播放与跳转更新歌词', async () => {
+  const view = mount('/')
+  const title = view.container.querySelector<HTMLElement>('.player-mini-title')!
+  const meta = view.container.querySelector('.player-mini-meta')
+  const heading = within(title).getByText(track.title)
+  expect(heading.nextElementSibling).toHaveTextContent(track.artist)
+  await waitFor(() => expect(meta).toHaveTextContent('第二行测试歌词'))
+  expect(meta).not.toHaveTextContent(track.artist)
+  act(() => usePlayer.setState({ position: 20 }))
+  expect(meta).toHaveTextContent('第三行测试歌词')
+  act(() => usePlayer.setState({ position: 0 }))
+  expect(meta).toHaveTextContent('第一行测试歌词')
+  expect(view.container.querySelector('.player-mini-meta')).toBe(meta)
+})
+
+it('换曲和换源时不显示上一条歌词，使用实际解析曲目的歌词', async () => {
+  const view = mount('/')
+  const meta = view.container.querySelector('.player-mini-meta')
+  await waitFor(() => expect(meta).toHaveTextContent('第二行测试歌词'))
+
+  const next = { ...track, id: 'fixture:next', title: '下一首测试曲目' }
+  const resolvedTrack = { ...next, id: 'fixture:resolved' }
+  const resolvedPath = `/tracks/${encodeURIComponent(resolvedTrack.id)}/lyrics`
+  const requests = vi.mocked(fetch)
+  requests.mockClear()
+  requests.mockImplementation(async (input) =>
+    Response.json({
+      lines: String(input).endsWith(resolvedPath) ? [{ time: 0, text: '实际音源歌词' }] : [],
+    }),
+  )
+  act(() => usePlayer.setState({ track: next, resolvedTrack, position: 0 }))
+  expect(meta).toHaveTextContent('00:00/02:00')
+  expect(meta).not.toHaveTextContent(/测试歌词/)
+  await waitFor(() => expect(meta).toHaveTextContent('实际音源歌词'))
+  expect(
+    requests.mock.calls.map(([input]) => String(input)).filter((path) => path.endsWith('/lyrics')),
+  ).toEqual([expect.stringContaining(resolvedPath)])
+})
+
 it('封面真实点击切完整歌词，时间更新不重建封面节点', async () => {
+  vi.stubGlobal('matchMedia', (q: string) =>
+    Object.assign(new EventTarget(), { matches: q.includes('max-width: 420px') }),
+  )
   const view = mount()
   const cover = screen.getByRole('button', { name: '点击封面显示完整歌词' })
   const originalImage = cover.querySelector('img')
@@ -111,17 +159,23 @@ it('封面真实点击切完整歌词，时间更新不重建封面节点', asyn
   expect(view.container.querySelector('.player-lyric-line.current')).toHaveTextContent('第三行测试歌词')
   fireEvent.click(cover)
   expect(view.container.querySelector('.player-immersive')).toHaveAttribute('data-view', 'lyrics')
-  fireEvent.click(screen.getByRole('button', { name: '显示封面' }))
+  fireEvent.keyDown(document, { key: 'ArrowLeft' })
   expect(view.container.querySelector('.player-immersive')).toHaveAttribute('data-view', 'cover')
 })
 
-it('移动预览展示多行歌词，完整歌词按钮调用真实seek', async () => {
+it('移动封面采用安卓海报模式，点击进入歌词并允许跳转', async () => {
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }))
   const seek = vi.spyOn(player, 'seek').mockImplementation(() => {})
   const view = mount()
-  await waitFor(() =>
-    expect(view.container.querySelector('.player-compact-lyrics')).toHaveTextContent('第二行测试歌词'),
+  expect(view.container.querySelector('.player-art-panel h1')).toHaveTextContent(track.title)
+  expect(view.container.querySelector('.player-art-panel p')).toHaveTextContent(
+    track.artist + ' · ' + track.album,
   )
-  expect(view.container.querySelectorAll('.player-compact-lyrics > span')).toHaveLength(9)
+  expect(
+    view.container.querySelector('.player-compact-lyrics,.player-page-tabs,.player-immersive-header h1'),
+  ).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '点击封面显示完整歌词' }))
+  await waitFor(() => expect(view.container.querySelector('.player-lyric-line.current')).toBeTruthy())
   const panel = screen.getByRole('region', { name: '歌词' })
   fireEvent.click(within(panel).getByRole('button', { name: '第三行测试歌词' }))
   expect(seek).toHaveBeenCalledWith(20)
@@ -132,17 +186,68 @@ it('倍速与音质控件复用共享标签并调用引擎，不显示未声明�
     .spyOn(player, 'setRate')
     .mockImplementation((value) => usePlayer.setState({ playbackRate: value }))
   const setQuality = vi.spyOn(player, 'setQuality').mockResolvedValue(undefined)
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }))
   mount()
-  fireEvent.click(screen.getByRole('button', { name: '播放设置' }))
-  const dialog = screen.getByRole('dialog', { name: '播放设置' })
-  fireEvent.change(within(dialog).getByRole('combobox', { name: '播放速度' }), { target: { value: '1.5' } })
+  clickButton('音频选项')
+  const dialog = screen.getByRole('dialog', { name: '音频选项' })
+  const rate = within(dialog).getByRole('combobox', { name: '播放速度' })
+  fireEvent.click(rate)
+  fireEvent.click(within(dialog).getByRole('option', { name: '1.5×' }))
   expect(setRate).toHaveBeenCalledWith(1.5)
-  expect(within(dialog).getByRole('combobox', { name: '播放速度' })).toHaveValue('1.5')
-  const select = within(dialog).getByRole('combobox', { name: '播放音质' })
-  expect(within(select).getByRole('option', { name: qualityName('320k') })).toBeInTheDocument()
-  expect(within(select).queryByRole('option', { name: /FLAC/ })).not.toBeInTheDocument()
-  fireEvent.change(select, { target: { value: '320k' } })
+  expect(rate).toHaveTextContent('1.5×')
+  fireEvent.click(within(dialog).getByRole('combobox', { name: '播放音质' }))
+  expect(within(dialog).queryByRole('option', { name: /FLAC/ })).not.toBeInTheDocument()
+  fireEvent.click(within(dialog).getByRole('option', { name: qualityName('320k') }))
   expect(setQuality).toHaveBeenCalledWith('320k')
+})
+
+it('小屏音频选项允许再次选择已降档的母带', () => {
+  const setQuality = vi.spyOn(player, 'setQuality').mockResolvedValue(undefined)
+  usePlayer.setState({
+    requestedQuality: 'master',
+    resolvedQuality: '128k',
+    availableQualities: ['standard', 'master'],
+  })
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }))
+  mount()
+  clickButton('音频选项')
+  const dialog = within(screen.getByRole('dialog', { name: '音频选项' }))
+  fireEvent.click(dialog.getByRole('combobox', { name: '播放音质' }))
+  fireEvent.click(dialog.getByRole('option', { name: qualityName('master'), selected: true }))
+  expect(setQuality).toHaveBeenCalledWith('master')
+})
+
+it('全屏和音频选项只展示一个无损选项，仍显示实际的 APE 格式', () => {
+  const losslessTrack = { ...track, qualities: ['flac', 'ape', 'wav'] }
+  usePlayer.setState({
+    track: losslessTrack,
+    requestedQuality: 'ape',
+    resolvedQuality: 'ape',
+    availableQualities: availableQualities(losslessTrack),
+  })
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }))
+  mount()
+  const button = screen.getByRole('button', { name: /音质切换.*APE/ })
+  fireEvent.click(button)
+  const menu = screen.getByRole('menu', { name: '播放音质' })
+  expect(
+    within(menu)
+      .getAllByRole('menuitem')
+      .map((item) => item.textContent),
+  ).toEqual(['自动', '无损'])
+  fireEvent.click(button)
+  clickButton('音频选项')
+  const dialog = screen.getByRole('dialog', { name: '音频选项' })
+  const select = within(dialog).getByRole('combobox', { name: '播放音质' })
+  expect(select).toHaveTextContent('无损')
+  fireEvent.click(select)
+  expect(within(dialog).getByRole('option', { selected: true })).toHaveTextContent('无损')
+  expect(
+    within(dialog)
+      .getAllByRole('option')
+      .map((item) => item.textContent),
+  ).toEqual(['自动', '无损'])
+  expect(within(dialog).getByText(/当前播放.*APE/)).toBeInTheDocument()
 })
 
 it('下载只有图标，仍打开原下载入口', () => {
@@ -150,26 +255,45 @@ it('下载只有图标，仍打开原下载入口', () => {
   const download = screen.getByRole('button', { name: '下载当前歌曲' })
   expect(download).toHaveTextContent('')
   fireEvent.click(download)
-  expect(useUI.getState().downloadTrack).toEqual(track)
+  expect(useUI.getState().downloadTracks).toEqual([track])
 })
 
-it('队列保留真实操作且没有直连提示', async () => {
+it('自动音质显示解析结果，未知时不冒充母带', () => {
+  const item = { ...track, qualities: ['128k', 'master'], catalogQualities: ['flac'] }
+  usePlayer.setState({ track: item, queue: [item], requestedQuality: 'standard', resolvedQuality: '320k' })
+  mount()
+  const button = screen.getByRole('button', { name: /音质切换.*当前播放.*320/ })
+  expect(button).toHaveTextContent('320K')
+  act(() => usePlayer.setState({ requestedQuality: 'master', resolvedQuality: null }))
+  expect(button).toHaveTextContent(/^音质$/)
+  expect(button).not.toHaveAccessibleName(/当前播放/)
+  fireEvent.click(screen.getByRole('button', { name: '播放队列' }))
+  const queue = screen.getByRole('region', { name: '播放队列' })
+  expect(within(queue).getByRole('button', { current: true })).toHaveTextContent(track.title)
+  expect(within(queue).queryByText('MASTER')).toBeNull()
+})
+
+it('底栏和全屏共用队列，收起返回底栏所在页', () => {
+  mount('/')
+  fireEvent.click(screen.getByRole('button', { name: '播放队列' }))
+  const queue = screen.getByRole('region', { name: '播放队列' })
+  expect(queue).toHaveClass('player-queue-page')
+  const current = within(queue).getByRole('button', { current: true })
+  expect(current.querySelector('.track-equalizer')).toBeTruthy()
+  fireEvent.click(within(queue).getByRole('button', { name: '收起播放队列' }))
+  expect(screen.getByRole('contentinfo', { name: '音乐播放器' })).toBeInTheDocument()
+})
+
+it('队列保留真实操作且没有直连提示', () => {
+  usePlayer.setState({ queue: [track, { ...track, id: 'next' }] })
   mount()
   fireEvent.click(screen.getByRole('button', { name: '播放队列' }))
-  const queue = screen.getByRole('dialog', { name: '播放队列 · 1' })
+  const queue = screen.getByRole('region', { name: '播放队列' })
   expect(queue).toHaveTextContent(track.title)
   expect(queue).not.toHaveTextContent(/直连/)
   fireEvent.click(within(queue).getByRole('button', { name: '清空待播' }))
+  fireEvent.click(within(queue).getByRole('button', { name: '确认清空待播' }))
   expect(usePlayer.getState().queue).toEqual([track])
-})
-
-it('旧歌词入口迁移到沉浸视图，不渲染歌词侧栏', async () => {
-  const view = mount('/')
-  act(() => useUI.getState().setDrawer('lyrics'))
-  await waitFor(() =>
-    expect(view.container.querySelector('.player-immersive')).toHaveAttribute('data-view', 'lyrics'),
-  )
-  expect(screen.queryByRole('dialog', { name: '歌词' })).not.toBeInTheDocument()
 })
 
 it('空态、媒体错误和未授权下载均有明确状态', () => {
@@ -181,7 +305,7 @@ it('空态、媒体错误和未授权下载均有明确状态', () => {
   expect(view.container.querySelector('.player-empty')).toHaveTextContent('请选择歌曲')
 })
 
-it('cloud 部署不显示下载入口', () => {
+it('旧云端会话不显示下载入口', () => {
   queryClient.setQueryData(['/auth/session'], {
     authenticated: true,
     required: false,
@@ -191,26 +315,41 @@ it('cloud 部署不显示下载入口', () => {
   expect(screen.queryByRole('button', { name: '下载当前歌曲' })).not.toBeInTheDocument()
 })
 
-it('全屏只有一个主设置入口，倍速和音质是直接选择器，不打开重复弹窗', () => {
+it('新云端会话可以在播放页下载当前曲目', () => {
+  queryClient.setQueryData(['/auth/session'], {
+    authenticated: true,
+    required: false,
+    deployMode: 'cloud',
+    downloadMode: 'browser',
+  })
+  mount()
+  fireEvent.click(screen.getByRole('button', { name: '下载当前歌曲' }))
+  expect(useUI.getState().downloadTracks).toEqual([track])
+})
+
+it('全屏移除重复的设置入口，倍速和音质是直接选择器，不打开重复弹窗', () => {
   const setRate = vi
     .spyOn(player, 'setRate')
     .mockImplementation((value) => usePlayer.setState({ playbackRate: value }))
   const setQuality = vi.spyOn(player, 'setQuality').mockResolvedValue(undefined)
   mount()
-  expect(screen.getAllByRole('button', { name: '播放设置' })).toHaveLength(1)
-  expect(screen.queryByRole('button', { name: '更多播放选项' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: '播放设置' })).toBeNull()
+  expect(screen.queryByRole('button', { name: '更多播放选项' })).toBeNull()
   expect(screen.queryByRole('button', { name: /打开设置/ })).not.toBeInTheDocument()
-  fireEvent.change(screen.getByRole('combobox', { name: '播放速度' }), { target: { value: '1.5' } })
+  const speed = screen.getByRole('button', { name: /播放倍速/ })
+  fireEvent.click(speed)
+  fireEvent.click(screen.getByRole('menuitem', { name: '1.5×' }))
   expect(setRate).toHaveBeenCalledWith(1.5)
-  expect(screen.getByRole('combobox', { name: '播放速度' })).toHaveValue('1.5')
-  const quality = screen.getByRole('combobox', { name: '播放音质' })
-  expect(within(quality).queryByRole('option', { name: /FLAC/ })).not.toBeInTheDocument()
-  fireEvent.change(quality, { target: { value: '320k' } })
+  expect(speed).toHaveTextContent('1.5×')
+  const quality = screen.getByRole('button', { name: /音质切换/ })
+  fireEvent.click(quality)
+  expect(screen.queryByRole('menuitem', { name: /FLAC/ })).toBeNull()
+  fireEvent.click(screen.getByRole('menuitem', { name: qualityName('320k') }))
   expect(setQuality).toHaveBeenCalledWith('320k')
   expect(screen.queryByRole('dialog', { name: '播放设置' })).not.toBeInTheDocument()
   act(() => usePlayer.setState({ loading: true }))
   expect(quality).toBeDisabled()
-  expect(screen.getByRole('combobox', { name: '播放速度' })).toBeEnabled()
+  expect(speed).toBeEnabled()
 })
 
 it('迷你栏的上一首、下一首、取消加载及暂停保留真实 transport 操作', () => {
@@ -229,7 +368,108 @@ it('迷你栏的上一首、下一首、取消加载及暂停保留真实 transp
   expect(toggle).toHaveBeenCalledTimes(2)
 })
 
+const swipeStart = {
+  pointerType: 'touch',
+  pointerId: 1,
+  isPrimary: true,
+  button: 0,
+  clientX: 110,
+  clientY: 65,
+}
+
+it.each(['touch', 'mouse'])('小屏曲目信息左右滑切歌，轻点仍打开全屏（%s）', (pointerType) => {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn(() => ({ matches: true })),
+  )
+  const next = vi.spyOn(player, 'next').mockImplementation(() => {})
+  const previous = vi.spyOn(player, 'previous').mockImplementation(() => {})
+  mount('/')
+  const button = screen.getByRole('button', { name: '打开全屏播放器' })
+  const start = { ...swipeStart, pointerType }
+
+  for (const clientX of [30, 190]) {
+    fireEvent.pointerDown(button, start)
+    fireEvent.pointerMove(button, { ...start, clientX, clientY: 68 })
+    fireEvent.pointerUp(button, { ...start, clientX, clientY: 68 })
+    fireEvent.click(button, { detail: 1 })
+    expect(screen.getByRole('button', { name: '打开全屏播放器' })).toBe(button)
+  }
+  expect(next).toHaveBeenCalledOnce()
+  expect(previous).toHaveBeenCalledOnce()
+
+  fireEvent.pointerDown(button, start)
+  fireEvent.pointerUp(button, start)
+  fireEvent.click(button, { detail: 1 })
+  expect(screen.getByRole('button', { name: '收起播放器' })).toBeInTheDocument()
+})
+
+it.each([
+  { name: '纵向移动', small: true, current: track, clientX: 50, clientY: 160, cancel: false },
+  { name: '微小移动', small: true, current: track, clientX: 95, clientY: 65, cancel: false },
+  { name: '取消手势', small: true, current: track, clientX: 30, clientY: 65, cancel: true },
+  { name: '空态', small: true, current: null, clientX: 30, clientY: 65, cancel: false },
+  { name: '桌面', small: false, current: track, clientX: 30, clientY: 65, cancel: false },
+])('迷你栏 $name 不切歌', ({ small, current, clientX, clientY, cancel }) => {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn(() => ({ matches: small })),
+  )
+  const next = vi.spyOn(player, 'next').mockImplementation(() => {})
+  const previous = vi.spyOn(player, 'previous').mockImplementation(() => {})
+  usePlayer.setState({ track: current })
+  mount('/')
+  const button = screen.getByRole('button', { name: '打开全屏播放器' })
+  const end = { ...swipeStart, clientX, clientY }
+  fireEvent.pointerDown(button, swipeStart)
+  fireEvent.pointerMove(button, end)
+  if (cancel) fireEvent.pointerCancel(button, end)
+  fireEvent.pointerUp(button, end)
+  expect(next).not.toHaveBeenCalled()
+  expect(previous).not.toHaveBeenCalled()
+})
+
+it.each([
+  [40, 1],
+  [180, 0],
+])('小屏左滑 40px 耗时 %i 毫秒时按速度判断切歌', (elapsed, count) => {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn(() => ({ matches: true })),
+  )
+  const next = vi.spyOn(player, 'next').mockImplementation(() => {})
+  mount('/')
+  const button = screen.getByRole('button', { name: '打开全屏播放器' })
+  const down = createEvent.pointerDown(button, swipeStart)
+  const up = createEvent.pointerUp(button, { ...swipeStart, clientX: 70 })
+  Object.defineProperty(down, 'timeStamp', { value: 1000 })
+  Object.defineProperty(up, 'timeStamp', { value: 1000 + elapsed })
+  fireEvent(button, down)
+  fireEvent.pointerMove(button, { ...swipeStart, clientX: 70 })
+  fireEvent(button, up)
+  expect(next).toHaveBeenCalledTimes(count)
+})
+
+it('小屏曲目信息聚焦时，方向键可切歌', () => {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn(() => ({ matches: true })),
+  )
+  const next = vi.spyOn(player, 'next').mockImplementation(() => {})
+  const previous = vi.spyOn(player, 'previous').mockImplementation(() => {})
+  mount('/')
+  const button = screen.getByRole('button', { name: '打开全屏播放器' })
+  act(() => button.focus())
+  fireEvent.keyDown(button, { key: 'ArrowLeft' })
+  expect(previous).toHaveBeenCalledOnce()
+  expect(next).not.toHaveBeenCalled()
+  fireEvent.keyDown(button, { key: 'ArrowRight' })
+  expect(next).toHaveBeenCalledOnce()
+  expect(button).toHaveFocus()
+})
+
 it('空态、加载和时间更新不卸载底栏、进度输入与主按钮，空态仅禁用跳曲与进度', () => {
+  queryClient.setQueryData([`/tracks/${encodeURIComponent(track.id)}/lyrics`], { lines: [] })
   usePlayer.setState({ track: null, duration: 0, position: 0 })
   const view = mount('/')
   const footer = screen.getByRole('contentinfo', { name: '音乐播放器' })
@@ -238,6 +478,7 @@ it('空态、加载和时间更新不卸载底栏、进度输入与主按钮，�
   expect(seek).toBeDisabled()
   expect(screen.getByRole('button', { name: '下一首' })).toBeDisabled()
   expect(screen.getByRole('button', { name: '上一首' })).toBeDisabled()
+  expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).endsWith('/lyrics'))).toBe(false)
   act(() => usePlayer.setState({ track, duration: 120, position: 18, loading: true }))
   expect(screen.getByRole('button', { name: '取消加载' })).toBe(main)
   expect(screen.getByRole('slider', { name: '播放进度' })).toBe(seek)
@@ -279,16 +520,80 @@ it('拖动迷你进度仅调用 seek，不切歌、不强制播放，也不重�
   expect(usePlayer.getState()).toMatchObject({ playbackRate: 1.5, playing: false })
 })
 
-it('桌面迷你栏保留单个播放设置弹窗，关闭不卸载入口', () => {
+it.each(['/', '/now-playing'])('拖动进度只预览，松手提交一次，播放中等待缓冲仍可暂停 %s', (path) => {
+  const seek = vi.spyOn(player, 'seek').mockImplementation(() => {})
+  usePlayer.setState({ playing: true })
+  mount(path)
+  const slider = screen.getByRole('slider', { name: '播放进度' })
+  const pause = screen.getByRole('button', { name: '暂停' })
+  fireEvent.pointerDown(slider, swipeStart)
+  fireEvent.input(slider, { target: { value: '39' } })
+  fireEvent.input(slider, { target: { value: '54.5' } })
+  act(() => usePlayer.setState({ position: 19, loading: true }))
+  expect(screen.getByRole('button', { name: '暂停' })).toBe(pause)
+  expect(slider).toHaveValue('54.5')
+  expect(seek).not.toHaveBeenCalled()
+  fireEvent.pointerUp(slider, swipeStart)
+  fireEvent.lostPointerCapture(slider, swipeStart)
+  expect(seek).toHaveBeenCalledExactlyOnceWith(54.5)
+})
+
+it('手势取消或中途换曲不把拖动位置带到下一首', () => {
+  const seek = vi.spyOn(player, 'seek').mockImplementation(() => {})
   mount('/')
-  const trigger = screen.getByRole('button', { name: '播放设置' })
+  const slider = screen.getByRole('slider', { name: '播放进度' })
+  fireEvent.pointerDown(slider, swipeStart)
+  fireEvent.input(slider, { target: { value: '34' } })
+  fireEvent.pointerCancel(slider, swipeStart)
+  expect(slider).toHaveValue('18')
+  fireEvent.pointerDown(slider, swipeStart)
+  fireEvent.input(slider, { target: { value: '37' } })
+  act(() => usePlayer.setState({ track: { ...track, id: 'kw:another' }, position: 0 }))
+  fireEvent.pointerUp(slider, swipeStart)
+  expect(slider).toHaveValue('0')
+  expect(seek).not.toHaveBeenCalled()
+})
+
+it('底栏点击音量按钮展开和收起，外部点击关闭且入口保持原节点', () => {
+  mount('/')
+  const trigger = screen.getByRole('button', { name: '调节音量' })
+  expect(screen.queryByRole('button', { name: '播放设置' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('slider', { name: '音量' })).not.toBeInTheDocument()
+  expect(trigger).toHaveAttribute('aria-expanded', 'false')
+
   fireEvent.click(trigger)
-  const dialog = screen.getByRole('dialog', { name: '播放设置' })
-  expect(screen.getAllByRole('dialog', { name: '播放设置' })).toHaveLength(1)
-  expect(within(dialog).getByRole('slider', { name: '音量' })).toBeEnabled()
-  fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }))
-  expect(screen.queryByRole('dialog', { name: '播放设置' })).not.toBeInTheDocument()
-  expect(screen.getByRole('button', { name: '播放设置' })).toBe(trigger)
+  const controls = screen.getByRole('group', { name: '音量控制' })
+  expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  const slider = within(controls).getByRole('slider', { name: '音量' })
+  fireEvent.pointerDown(slider)
+  expect(slider).toBeEnabled()
+  expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  fireEvent.click(trigger)
+  expect(screen.queryByRole('group', { name: '音量控制' })).not.toBeInTheDocument()
+  fireEvent.click(trigger)
+  fireEvent.pointerDown(document.body)
+  expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  expect(screen.queryByRole('group', { name: '音量控制' })).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: '调节音量' })).toBe(trigger)
+})
+
+it('鼠标可悬停展开和移出收起音量，Escape 关闭并将焦点交还给按钮', () => {
+  mount('/')
+  const trigger = screen.getByRole('button', { name: '调节音量' })
+  fireEvent.pointerEnter(trigger, { pointerType: 'touch' })
+  expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  fireEvent.pointerEnter(trigger, { pointerType: 'mouse' })
+  expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  fireEvent.pointerLeave(trigger, { pointerType: 'mouse' })
+  expect(trigger).toHaveAttribute('aria-expanded', 'false')
+
+  fireEvent.click(trigger)
+  const slider = screen.getByRole('slider', { name: '音量' })
+  act(() => slider.focus())
+  expect(slider).toHaveFocus()
+  fireEvent.keyDown(slider, { key: 'Escape' })
+  expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  expect(trigger).toHaveFocus()
 })
 
 it.each([
@@ -308,7 +613,7 @@ it.each([
   else expect(palette).not.toHaveBeenCalled()
 })
 
-it('播放设置提供有限四档歌词字号，原节点和音频参数不因调字改变', async () => {
+it('歌词工具提供有限四档歌词字号，原节点和音频参数不因调字改变', async () => {
   const seek = vi.spyOn(player, 'seek').mockImplementation(() => {})
   const setRate = vi.spyOn(player, 'setRate').mockImplementation(() => {})
   usePlayer.setState({ playbackRate: 1.5, playing: false })
@@ -316,15 +621,13 @@ it('播放设置提供有限四档歌词字号，原节点和音频参数不因�
   await waitFor(() => expect(view.container.querySelector('.player-lyric-line.current')).toBeTruthy())
   const current = view.container.querySelector('.player-lyric-line.current')
   const footer = view.container.querySelector('.player-immersive-footer')
-  fireEvent.click(screen.getByRole('button', { name: '播放设置' }))
-  const sizes = screen.getByRole('group', { name: '歌词字号' })
-  expect(
-    within(sizes)
-      .getAllByRole('button')
-      .map((button) => button.textContent),
-  ).toEqual(['小', '标准', '大', '特大', '恢复默认'])
-  fireEvent.click(within(sizes).getByRole('button', { name: '特大' }))
-  expect(within(sizes).getByRole('button', { name: '特大' })).toHaveAttribute('aria-pressed', 'true')
+  clickButton('展开歌词设置')
+  clickButton('减小字号')
+  expect(screen.getByRole('button', { name: '减小字号' })).toBeDisabled()
+  clickButton('重置字号')
+  clickButton('增大字号')
+  clickButton('增大字号')
+  expect(screen.getByRole('button', { name: '增大字号' })).toBeDisabled()
   expect(view.container.querySelector('.player-immersive')).toHaveAttribute('data-lyric-font', 'extra-large')
   expect(
     (view.container.querySelector('.player-immersive') as HTMLElement).style.getPropertyValue(
@@ -339,55 +642,51 @@ it('播放设置提供有限四档歌词字号，原节点和音频参数不因�
   expect(localStorage.getItem(LYRIC_FONT_STORAGE_KEY)).toBe('extra-large')
 })
 
+function clickButton(name: string) {
+  fireEvent.click(screen.getByRole('button', { name }))
+}
 it('关闭重开仍记住字号，恢复默认清除设备缓存', () => {
-  mount()
-  fireEvent.click(screen.getByRole('button', { name: '播放设置' }))
-  fireEvent.click(screen.getByRole('button', { name: '大' }))
-  fireEvent.click(screen.getByRole('button', { name: '关闭' }))
-  fireEvent.click(screen.getByRole('button', { name: '播放设置' }))
-  expect(screen.getByRole('button', { name: '大' })).toHaveAttribute('aria-pressed', 'true')
-  fireEvent.click(screen.getByRole('button', { name: '恢复默认歌词字号' }))
-  expect(screen.getByRole('button', { name: '标准' })).toHaveAttribute('aria-pressed', 'true')
+  mount('/now-playing?view=lyrics')
+  clickButton('展开歌词设置')
+  clickButton('增大字号')
+  clickButton('收起歌词设置')
+  clickButton('展开歌词设置')
+  expect(screen.getByRole('group', { name: '歌词工具' })).toHaveTextContent('大')
+  clickButton('重置字号')
+  expect(screen.getByRole('button', { name: '重置字号' })).toBeDisabled()
   expect(localStorage.getItem(LYRIC_FONT_STORAGE_KEY)).toBeNull()
 })
-
 it('字号改变恢复跟随当前行，不让手动暂停跟随永久卡住，点击歌词仍seek', async () => {
   const seek = vi.spyOn(player, 'seek').mockImplementation(() => {})
   const view = mount('/now-playing?view=lyrics')
   await waitFor(() => expect(view.container.querySelector('.player-lyrics-scroll')).toBeTruthy())
   fireEvent.wheel(view.container.querySelector('.player-lyrics-scroll')!)
-  expect(screen.getByRole('button', { name: '回到当前歌词' })).toBeInTheDocument()
-  fireEvent.click(screen.getByRole('button', { name: '播放设置' }))
-  fireEvent.click(screen.getByRole('button', { name: '大' }))
-  expect(screen.queryByRole('button', { name: '回到当前歌词' })).not.toBeInTheDocument()
-  fireEvent.click(screen.getByRole('button', { name: '关闭' }))
+  const lines = view.container.querySelector('.player-lyrics-scroll')
+  expect(lines).toHaveAttribute('data-following', 'false')
+  clickButton('展开歌词设置')
+  clickButton('增大字号')
+  expect(lines).toHaveAttribute('data-following', 'true')
   fireEvent.click(screen.getByRole('button', { name: '第三行测试歌词' }))
   expect(seek).toHaveBeenCalledWith(20)
 })
 
-it('空态也可以设置设备字号，进入全屏首个render直接沿用缓存', () => {
+it('空态沿用已保存的设备字号', () => {
+  setLyricFont('large')
   usePlayer.setState({ track: null, duration: 0, position: 0 })
   const view = mount('/')
-  fireEvent.click(screen.getByRole('button', { name: '播放设置' }))
-  fireEvent.click(screen.getByRole('button', { name: '大' }))
-  fireEvent.click(screen.getByRole('button', { name: '关闭' }))
-  fireEvent.click(screen.getByRole('button', { name: '打开全屏播放器' }))
+  clickButton('打开全屏播放器')
   expect(view.container.querySelector('.player-immersive')).toHaveAttribute('data-lyric-font', 'large')
   expect(view.container.querySelector('.player-empty')).toBeTruthy()
 })
-
-it('Storage写入被拒绝时字号仍可调且有明确的本次会话提示', () => {
+it('Storage写入被拒绝时字号仍可调且有本次会话提示', () => {
   vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
     throw new DOMException('blocked', 'QuotaExceededError')
   })
-  const view = mount()
-  fireEvent.click(screen.getByRole('button', { name: '播放设置' }))
-  fireEvent.click(screen.getByRole('button', { name: '特大' }))
-  expect(screen.getByRole('group', { name: '歌词字号' })).toHaveTextContent('仅本次有效')
-  expect(view.container.querySelector('.player-immersive')).toHaveAttribute('data-lyric-font', 'extra-large')
-  fireEvent.click(screen.getByRole('button', { name: '关闭' }))
-  fireEvent.click(screen.getByRole('button', { name: '播放设置' }))
-  expect(screen.getByRole('button', { name: '特大' })).toHaveAttribute('aria-pressed', 'true')
+  const view = mount('/now-playing?view=lyrics')
+  clickButton('展开歌词设置')
+  clickButton('增大字号')
+  expect(screen.getByRole('group', { name: '歌词工具' })).toHaveTextContent('仅本次有效')
+  expect(view.container.querySelector('.player-immersive')).toHaveAttribute('data-lyric-font', 'large')
 })
 
 it('预先保存的字号不需要effect二次替换；空态音符保留唯一中心容器', () => {
@@ -472,24 +771,38 @@ it('按歌词窗口高度留半屏空间，首尾行均可居中，resize 不调
 })
 
 it('键盘/触摸暂停跟随，尺寸变化不抢手动滚动，恢复跟随后重新对齐', async () => {
+  vi.stubGlobal('matchMedia', (q: string) =>
+    Object.assign(new EventTarget(), { matches: q.includes('max-width: 420px') }),
+  )
   const geometry = mockLyricGeometry()
   const view = mount('/now-playing?view=lyrics')
   await waitFor(() => expect(geometry.scrollTo).toHaveBeenCalled())
   const container = view.container.querySelector<HTMLElement>('.player-lyrics-scroll')!
+  vi.useFakeTimers()
   fireEvent.keyDown(container, { key: 'PageDown' })
-  expect(screen.getByRole('button', { name: '回到当前歌词' })).toBeInTheDocument()
+  expect(container).toHaveAttribute('data-following', 'false')
   geometry.scrollTo.mockClear()
   act(() => geometry.resize(300))
   act(() => usePlayer.setState({ position: 21 }))
   expect(geometry.scrollTo).not.toHaveBeenCalled()
-  fireEvent.click(screen.getByRole('button', { name: '回到当前歌词' }))
+  act(() => vi.advanceTimersByTime(2100))
+  fireEvent.wheel(container)
+  act(() => vi.advanceTimersByTime(2999))
+  expect(geometry.scrollTo).not.toHaveBeenCalled()
+  act(() => vi.advanceTimersByTime(1))
   expect(geometry.scrollTo).toHaveBeenCalled()
-  fireEvent.touchMove(container)
-  expect(screen.getByRole('button', { name: '回到当前歌词' })).toBeInTheDocument()
+  expect(screen.queryByText('回到当前歌词')).toBeNull()
+  fireEvent.touchStart(container, { touches: [{ clientY: 80 }] })
+  fireEvent.touchMove(container, { touches: [{ clientY: 20 }] })
+  act(() => vi.advanceTimersByTime(4000))
+  expect(container).toHaveAttribute('data-following', 'false')
+  fireEvent.touchEnd(container)
+  act(() => vi.advanceTimersByTime(3000))
+  expect(container).toHaveAttribute('data-following', 'true')
+  vi.useRealTimers()
   geometry.scrollTo.mockClear()
-  fireEvent.click(screen.getByRole('button', { name: '显示封面' }))
-  fireEvent.click(screen.getAllByRole('button', { name: '显示完整歌词' })[0])
-  expect(screen.queryByRole('button', { name: '回到当前歌词' })).not.toBeInTheDocument()
+  fireEvent.keyDown(document, { key: 'ArrowLeft' })
+  fireEvent.keyDown(document, { key: 'ArrowRight' })
   expect(geometry.scrollTo).toHaveBeenLastCalledWith(expect.objectContaining({ behavior: 'instant' }))
 })
 
@@ -517,57 +830,63 @@ it('只标记真实 iframe，不将 fnOS 路径或宿主顶栏高度当作播放
 it('静音操作委派给 store.toggleMute，不在组件内保存或恢复音量', () => {
   const toggleMute = vi.spyOn(player, 'toggleMute').mockImplementation(() => {})
   const volume = vi.spyOn(player, 'volume').mockImplementation(() => {})
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }))
   mount()
-  fireEvent.click(screen.getByRole('button', { name: '播放设置' }))
+  clickButton('音频选项')
   fireEvent.click(
-    within(screen.getByRole('dialog', { name: '播放设置' })).getByRole('button', { name: '静音' }),
+    within(screen.getByRole('dialog', { name: '音频选项' })).getByRole('button', { name: '静音' }),
   )
   expect(toggleMute).toHaveBeenCalledTimes(1)
   expect(volume).not.toHaveBeenCalled()
   act(() => usePlayer.setState({ muted: true, volume: 0, volumeBeforeMute: 0.38 }))
   fireEvent.click(
-    within(screen.getByRole('dialog', { name: '播放设置' })).getByRole('button', { name: '取消静音' }),
+    within(screen.getByRole('dialog', { name: '音频选项' })).getByRole('button', { name: '取消静音' }),
   )
   expect(toggleMute).toHaveBeenCalledTimes(2)
   expect(volume).not.toHaveBeenCalled()
 })
 
-it('从持久化静音状态进入/重开设置时，按钮沿用 store 静音标记及原音量', () => {
+it('从持久化静音状态重开底栏音量时，按钮沿用 store 静音标记及原音量', () => {
   usePlayer.setState({ volume: 0, muted: true, volumeBeforeMute: 0.38 })
-  // 模拟 Dirac 的接口合同；媒体及持久化实现由 store 测试负责。
   const toggleMute = vi.spyOn(player, 'toggleMute').mockImplementation(() => {
     const { volume, volumeBeforeMute } = usePlayer.getState()
     const next = volume > 0 ? 0 : volumeBeforeMute
     usePlayer.setState({ volume: next, muted: next === 0 })
   })
-  mount()
-  fireEvent.click(screen.getByRole('button', { name: '播放设置' }))
-  expect(
-    within(screen.getByRole('dialog', { name: '播放设置' })).getByRole('button', { name: '取消静音' }),
-  ).toBeInTheDocument()
-  fireEvent.click(screen.getByRole('button', { name: '关闭' }))
-  fireEvent.click(screen.getByRole('button', { name: '播放设置' }))
-  fireEvent.click(
-    within(screen.getByRole('dialog', { name: '播放设置' })).getByRole('button', { name: '取消静音' }),
-  )
+  const volume = vi
+    .spyOn(player, 'volume')
+    .mockImplementation((value) => usePlayer.setState({ volume: value }))
+  mount('/')
+  const trigger = screen.getByRole('button', { name: '调节音量' })
+  fireEvent.click(trigger)
+  expect(screen.getByRole('button', { name: '取消静音' })).toBeInTheDocument()
+  fireEvent.click(trigger)
+  fireEvent.click(trigger)
+  fireEvent.click(screen.getByRole('button', { name: '取消静音' }))
   expect(toggleMute).toHaveBeenCalledTimes(1)
   expect(usePlayer.getState()).toMatchObject({ volume: 0.38, muted: false, volumeBeforeMute: 0.38 })
-  expect(
-    within(screen.getByRole('dialog', { name: '播放设置' })).getByRole('slider', { name: '音量' }),
-  ).toHaveValue('0.38')
-  expect(
-    within(screen.getByRole('dialog', { name: '播放设置' })).getByRole('button', { name: '静音' }),
-  ).toBeInTheDocument()
+  const slider = screen.getByRole('slider', { name: '音量' })
+  expect(slider).toHaveValue('0.38')
+  fireEvent.change(slider, { target: { value: '0.6' } })
+  expect(volume).toHaveBeenCalledWith(0.6)
+  expect(slider).toHaveValue('0.6')
+  fireEvent.click(screen.getByRole('button', { name: '静音' }))
+  expect(toggleMute).toHaveBeenCalledTimes(2)
+  expect(screen.getByRole('button', { name: '取消静音' })).toBeInTheDocument()
 })
 
-it('普通迷你播放器使用深色播放设置', () => {
-  mount('/')
-  fireEvent.click(screen.getByRole('button', { name: '播放设置' }))
-  const dialog = screen.getByRole('dialog', { name: '播放设置' })
-  expect(dialog).toHaveClass('player-dark-dialog', 'is-docked')
+it('小屏耳机按钮使用播放器主题', () => {
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }))
+  mount()
+  clickButton('音频选项')
+  const dialog = screen.getByRole('dialog', { name: '音频选项' })
+  expect(dialog).toHaveClass('player-dialog')
 })
 
 it('双立柱只有一套左侧播放控制，底部只放辅助功能；歌词切换保持进度与控制节点', async () => {
+  vi.stubGlobal('matchMedia', (q: string) =>
+    Object.assign(new EventTarget(), { matches: q.includes('min-width:840px') }),
+  )
   const view = mount()
   const deck = screen.getByRole('region', { name: '播放控制台' })
   const seek = within(deck).getByRole('slider', { name: '播放进度' })
@@ -580,13 +899,13 @@ it('双立柱只有一套左侧播放控制，底部只放辅助功能；歌词�
   expect(dock.querySelector('.player-transport')).toBeNull()
   await waitFor(() => expect(view.container.querySelector('.player-lyric-line.current')).toBeTruthy())
   const lyric = view.container.querySelector('.player-lyric-line.current')
-  fireEvent.click(within(dock).getByRole('button', { name: '显示完整歌词' }))
-  expect(view.container.querySelector('.player-immersive')).toHaveAttribute('data-view', 'lyrics')
+  expect(within(dock).queryByRole('button', { name: '显示完整歌词' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '信息' }))
+  fireEvent.click(screen.getByRole('button', { name: '歌词' }))
   expect(within(deck).getByRole('slider', { name: '播放进度' })).toBe(seek)
   expect(deck.querySelector('.player-transport')).toBe(controls)
   expect(view.container.querySelector('.player-lyric-line.current')).toBe(lyric)
-  fireEvent.click(within(dock).getByRole('button', { name: '显示封面' }))
-  expect(view.container.querySelector('.player-immersive')).toHaveAttribute('data-view', 'cover')
+  expect(view.container.querySelector('.player-immersive')).toHaveAttribute('data-immersed', 'false')
   expect(within(deck).getByRole('slider', { name: '播放进度' })).toBe(seek)
 })
 
@@ -630,15 +949,327 @@ it('歌词混有null和非法条目时只用有效行，排序与控制保留，
   expect(usePlayer.getState().position).toBe(18)
 })
 
-it('播放设置以紧凑选择行呈现速度和音质，不再显示六块速度矩阵', () => {
+it('小屏音频选项以紧凑选择行呈现速度和音质，不再显示六块速度矩阵', () => {
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }))
   mount()
-  fireEvent.click(screen.getByRole('button', { name: '播放设置' }))
-  const dialog = screen.getByRole('dialog', { name: '播放设置' })
+  clickButton('音频选项')
+  const dialog = screen.getByRole('dialog', { name: '音频选项' })
   const speed = within(dialog).getByRole('combobox', { name: '播放速度' })
-  expect(within(speed).getAllByRole('option')).toHaveLength(6)
-  expect(within(speed).getByRole('option', { name: '1.0×' })).toBeInTheDocument()
-  expect(within(speed).getByRole('option', { name: '1.25×' })).toBeInTheDocument()
+  expect(dialog.querySelector('select')).toBeNull()
+  fireEvent.keyDown(speed, { key: 'ArrowDown' })
+  expect(within(dialog).getAllByRole('option')).toHaveLength(6)
+  expect(within(dialog).getByRole('option', { name: '1.0×', selected: true })).toBeInTheDocument()
+  fireEvent.keyDown(speed, { key: 'ArrowDown' })
+  expect(speed).toHaveAttribute(
+    'aria-activedescendant',
+    within(dialog).getByRole('option', { name: '1.25×' }).id,
+  )
+  fireEvent.keyDown(speed, { key: 'Escape' })
+  expect(speed).toHaveAttribute('aria-expanded', 'false')
   expect(dialog.querySelector('.player-rate-options')).toBeNull()
-  expect(within(dialog).getByRole('combobox', { name: '播放音质' })).toBeInTheDocument()
+  const quality = within(dialog).getByRole('combobox', { name: '播放音质' })
+  fireEvent.click(quality)
+  fireEvent.blur(quality, { relatedTarget: speed })
+  expect(quality).toHaveAttribute('aria-expanded', 'true')
+  fireEvent.click(speed)
+  expect(quality).toHaveAttribute('aria-expanded', 'false')
+  expect(speed).toHaveAttribute('aria-expanded', 'true')
+  fireEvent.keyDown(speed, { key: 'Tab' })
+  expect(speed).toHaveAttribute('aria-expanded', 'false')
   expect(within(dialog).getByRole('slider', { name: '音量' })).toBeInTheDocument()
+})
+it.each([
+  ['/', '打开全屏播放器'],
+  ['/now-playing', '选择封面类型'],
+])('%s 封面跟随播放界面设置且保留封面和按钮节点', (path, name) => {
+  mount(path)
+  const button = screen.getByRole('button', { name })
+  const image = button.querySelector('img')
+  expect(image).toBeInTheDocument()
+  for (const style of ['circle', 'vinyl', 'default'] as const) {
+    act(() => {
+      setPreference('coverStyle', style)
+    })
+    expect(button).toHaveAttribute('data-cover-style', style)
+    if (style === 'vinyl') {
+      act(() => usePlayer.setState({ playing: true, loading: false }))
+      expect(button).toHaveAttribute('data-spinning', 'true')
+      act(() => usePlayer.setState({ playing: false }))
+      expect(button).toHaveAttribute('data-spinning', 'false')
+    }
+    expect(screen.getByRole('button', { name })).toBe(button)
+    expect(button.querySelector('img')).toBe(image)
+  }
+})
+
+it('逐字匹配由用户发起，可切逐行或恢复原文，不改变媒体位置', async () => {
+  const actual = { ...track, id: 'tx:1', providerId: 'tx' }
+  usePlayer.setState({ track: actual, position: 10 })
+  const path = '/tracks/tx%3A1/lyrics'
+  const original = { source: '扣扣', lines: [{ time: 10, text: '原文' }] }
+  queryClient.setQueryData([path], original)
+  const matched = {
+    source: '网抑云',
+    lines: [
+      {
+        time: 10,
+        text: '同步',
+        words: [
+          { time: 10, end: 11, text: '同' },
+          { time: 11, end: 12, text: '步' },
+        ],
+      },
+    ],
+  }
+  const mock = vi.fn(
+    async (input: RequestInfo | URL) =>
+      new Response(
+        JSON.stringify(
+          String(input).includes('match=words') ? matched : String(input).includes('/lyrics') ? original : [],
+        ),
+        {
+          headers: { 'Content-Type': 'application/json' },
+        },
+      ),
+  )
+  vi.stubGlobal('fetch', mock)
+  const view = mount('/now-playing?view=lyrics')
+  const current = () => view.container.querySelector('.player-lyric-line.current')
+  expect(current()).toHaveTextContent('原文')
+  clickButton('展开歌词设置')
+  clickButton('歌词来源')
+  expect(mock.mock.calls.filter(([url]) => String(url).includes('match=words'))).toHaveLength(0)
+  fireEvent.click(screen.getByRole('button', { name: '匹配逐字' }))
+  await waitFor(() => expect(current()?.querySelectorAll('.timed-lyric-word')).toHaveLength(2))
+  expect(mock.mock.calls.filter(([url]) => String(url).includes('match=words'))).toHaveLength(1)
+  const mode = screen.getByLabelText('歌词显示')
+  fireEvent.click(mode)
+  fireEvent.click(screen.getByRole('option', { name: '逐行' }))
+  expect(current()).toHaveTextContent('原文')
+  fireEvent.click(mode)
+  fireEvent.click(screen.getByRole('option', { name: '逐字优先' }))
+  fireEvent.click(screen.getByRole('button', { name: '恢复原歌词' }))
+  await waitFor(() => expect(current()).toHaveTextContent('原文'))
+  expect(usePlayer.getState().position).toBe(10)
+})
+
+it('封面快捷设置复用全局偏好，沉浸信息显示唱片内页', () => {
+  const { container } = mount()
+  const album = screen.getByRole('button', { name: '选择封面类型' })
+  fireEvent.contextMenu(album)
+  fireEvent.click(screen.getByRole('button', { name: '黑胶唱片' }))
+  expect(album).toHaveAttribute('data-cover-style', 'vinyl')
+  fireEvent.contextMenu(album)
+  fireEvent.click(screen.getByRole('button', { name: '进入沉浸模式' }))
+  act(() => setPreference('coverStyle', 'default'))
+  fireEvent.keyDown(document, { key: 'ArrowLeft' })
+  expect(screen.getByText('唱片内页')).toBeInTheDocument()
+  expect(container.querySelector('.player-notes-heading')).toHaveTextContent(track.title)
+})
+
+const chapter = {
+  ...track,
+  id: 'kw:111',
+  providerId: 'kw',
+  bookAlbumId: '99',
+  title: '第三集',
+  album: '测试有声书',
+}
+const chapterNext = { ...chapter, id: 'kw:112', title: '第四集' }
+const lyricRequests = () => vi.mocked(fetch).mock.calls.filter(([input]) => String(input).includes('/lyrics'))
+
+it('听书底栏显示专辑，切换歌曲后再恢复歌词请求', async () => {
+  usePlayer.setState({ track: chapter, queue: [chapter, track] })
+  const view = mount('/')
+  expect(view.container.querySelector('.player-mini-meta')).toHaveTextContent(chapter.album)
+  expect(lyricRequests()).toHaveLength(0)
+  act(() => usePlayer.setState({ track }))
+  await waitFor(() => expect(lyricRequests()).toHaveLength(1))
+})
+
+it('大屏听书不展示章节列表，仅手动读取本集字幕，切集不沿用上一集内容', async () => {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn(() => ({ matches: true })),
+  )
+  usePlayer.setState({ track: chapter, queue: [chapter, track, chapterNext] })
+  mount()
+  expect(screen.getByRole('button', { name: '字幕' })).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.queryByRole('button', { name: '章节' })).toBeNull()
+  expect(screen.queryByText(chapterNext.title)).toBeNull()
+  expect(lyricRequests()).toHaveLength(0)
+  fireEvent.click(screen.getByRole('button', { name: '查看字幕' }))
+  expect(await screen.findByText('第二行测试歌词')).toBeInTheDocument()
+  act(() => usePlayer.setState({ track: chapterNext }))
+  expect(screen.queryByText('第二行测试歌词')).toBeNull()
+  expect(screen.getByRole('button', { name: '查看字幕' })).toBeInTheDocument()
+  expect(lyricRequests()).toHaveLength(1)
+})
+
+it('小屏恢复旧队列时按实际集合成员识别听书，混入的音乐仍可读取歌词', async () => {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn(() => ({ matches: false })),
+  )
+  const legacy = { ...chapter, bookAlbumId: undefined }
+  usePlayer.setState({
+    track: legacy,
+    queue: [legacy, track],
+    collectionId: 'kw:book_album_99',
+    trackIds: [legacy.id],
+  })
+  mount()
+  fireEvent.click(screen.getByRole('button', { name: '点击封面显示字幕' }))
+  expect(screen.getByRole('button', { name: '查看字幕' })).toBeInTheDocument()
+  expect(lyricRequests()).toHaveLength(0)
+  act(() => usePlayer.setState({ track }))
+  expect(await screen.findByText('第二行测试歌词')).toBeInTheDocument()
+  expect(lyricRequests()).toHaveLength(1)
+})
+
+const localFile = {
+  ...track,
+  providerId: 'local',
+  id: 'local:' + 'a'.repeat(64),
+  artist: '',
+  album: '',
+  coverUrl: '',
+  title: '山间回声',
+}
+const onlineMatch = {
+  ...track,
+  providerId: 'wy',
+  id: 'wy:123',
+  artist: '示例歌手',
+  title: localFile.title,
+  album: '新专辑',
+  year: 2024,
+}
+const localPath = '/local-music/' + encodeURIComponent(localFile.id)
+it('本地文件无歌词可搜索选用某一版本，不切换音频或改写队列', async () => {
+  usePlayer.setState({ track: localFile, queue: [localFile], playing: true })
+  queryClient.setQueryData(['/local-music/settings'], { enabled: true, autoComplete: false })
+  queryClient.setQueryData([localPath + '/lyrics'], { lines: [], source: '' })
+  queryClient.setQueryData(
+    ['/search?q=' + encodeURIComponent(localFile.title) + '&type=track&source=all&page=1'],
+    { tracks: [onlineMatch] },
+  )
+  queryClient.setQueryData(['/tracks/wy%3A123/lyrics'], {
+    lines: [{ time: 1, text: '手动搜索选用的歌词' }],
+    source: 'wy',
+  })
+  mount('/now-playing?view=lyrics')
+  const button = await screen.findByRole('button', { name: '搜索歌词' })
+  fireEvent.click(button)
+  expect(screen.getByRole('dialog', { name: '歌词来源' })).toBeInTheDocument()
+  clickButton('手动搜索')
+  const dialog = within(screen.getByRole('dialog', { name: '搜索歌词' }))
+  expect(dialog.getByRole('searchbox')).toHaveValue(localFile.title)
+  fireEvent.click(dialog.getByRole('button', { name: /新专辑/ }))
+  expect(await screen.findByText('手动搜索选用的歌词')).toBeInTheDocument()
+  expect(usePlayer.getState().track).toEqual(localFile)
+  expect(usePlayer.getState().queue).toEqual([localFile])
+})
+
+it('本地播放自动补全只填空缺，原有歌词优先且保留歌曲身份', async () => {
+  const original = { ...localFile, artist: '已有歌手' }
+  usePlayer.setState({ track: original, queue: [original], playing: true })
+  queryClient.setQueryData(['/local-music/settings'], { enabled: true, autoComplete: true })
+  queryClient.setQueryData([localPath + '/lyrics'], {
+    lines: [{ time: 1, text: '文件中的歌词' }],
+    source: '内嵌歌词',
+  })
+  vi.mocked(fetch).mockImplementation(async (url) =>
+    String(url).endsWith('/match') ? Response.json(onlineMatch) : Response.json([]),
+  )
+  mount('/now-playing?view=lyrics')
+  expect(await screen.findByText('文件中的歌词')).toBeInTheDocument()
+  await waitFor(() => expect(screen.getByText(/已有歌手.*新专辑/)).toBeInTheDocument())
+  expect(screen.getByText('文件中的歌词')).toBeInTheDocument()
+  expect(usePlayer.getState().track).toEqual(original)
+})
+
+const wordsLine = {
+  time: 10,
+  text: '同步',
+  words: [
+    { time: 10, end: 11, text: '同' },
+    { time: 11, end: 12, text: '步' },
+  ],
+}
+
+function localLyricsFixture(lines: { time: number; text: string }[], duration = 120) {
+  usePlayer.setState({ track: localFile, queue: [localFile], playing: true, position: 10 })
+  queryClient.setQueryData(['/local-music/settings'], { enabled: true, autoComplete: false })
+  queryClient.setQueryData([localPath + '/lyrics'], { source: lines.length ? '内嵌歌词' : '', lines })
+  queryClient.setQueryData([localPath + '/match?purpose=lyrics'], { ...onlineMatch, duration })
+  queryClient.setQueryData(['/tracks/wy%3A123/lyrics'], { source: 'wy', lines: [{ time: 10, text: '原文' }] })
+  vi.mocked(fetch).mockImplementation(async (url) =>
+    Response.json(String(url).includes('?match=words') ? { source: 'kg', lines: [wordsLine] } : []),
+  )
+  return mount('/now-playing?view=lyrics').container
+}
+
+it('关闭资料补全也能自动跨平台找逐字，且不会给在线歌曲自动套用本地选择', async () => {
+  const page = localLyricsFixture([])
+  await waitFor(() => expect(page.querySelectorAll('.timed-lyric-word')).toHaveLength(2))
+  expect(queryClient.getQueryData(['/tracks/wy%3A123/lyrics?match=words'])).toBeUndefined()
+  expect(page).not.toHaveTextContent('新专辑')
+  expect(usePlayer.getState().track).toEqual(localFile)
+  clickButton('展开歌词设置')
+  clickButton('歌词来源')
+  const dlg = within(screen.getByRole('dialog', { name: '歌词来源' }))
+  expect(dlg.getByRole('button', { name: '自动' })).toHaveAttribute('aria-pressed', 'true')
+  expect(dlg.getByRole('status')).toHaveTextContent('逐字歌词')
+  expect(dlg.getByRole('button', { name: '本地' })).toBeDisabled()
+  expect(dlg.queryByRole('searchbox')).toBeNull()
+  clickButton('手动搜索')
+  clickButton('清空搜索')
+  expect(screen.getByRole('searchbox')).toHaveValue('')
+  clickButton('返回歌词来源')
+  clickButton('匹配逐字')
+  expect(page.querySelectorAll('.timed-lyric-word')).toHaveLength(2)
+  expect(usePlayer.getState().position).toBe(10)
+})
+
+it('已有内嵌逐字时直接显示，不联网搜索歌词', async () => {
+  const page = localLyricsFixture([wordsLine])
+  expect(page.querySelectorAll('.timed-lyric-word')).toHaveLength(2)
+  expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/lyrics'))).toBe(false)
+})
+
+it('自动模式只补时间和正文同时一致的行，可切回内嵌', async () => {
+  const page = localLyricsFixture([
+    { time: 10, text: '同步' },
+    { time: 12, text: '原有结尾' },
+  ])
+  await waitFor(() => expect(page.querySelectorAll('.timed-lyric-word')).toHaveLength(2))
+  expect(page).toHaveTextContent('原有结尾')
+  clickButton('展开歌词设置')
+  clickButton('歌词来源')
+  clickButton('内嵌')
+  await waitFor(() => expect(page.querySelectorAll('.timed-lyric-word')).toHaveLength(0))
+  expect(page).toHaveTextContent('同步')
+  expect(page).toHaveTextContent('原有结尾')
+})
+
+it('同文不同时或正文不同均不覆盖，可主动选用匹配的整版逐字', async () => {
+  const page = localLyricsFixture([
+    { time: 9, text: '同步' },
+    { time: 10, text: '本地原句' },
+  ])
+  clickButton('展开歌词设置')
+  clickButton('歌词来源')
+  await waitFor(() => expect(screen.getByRole('button', { name: '匹配逐字' })).toBeEnabled())
+  expect(page.querySelectorAll('.timed-lyric-word')).toHaveLength(0)
+  expect(page).toHaveTextContent('本地原句')
+  clickButton('匹配逐字')
+  await waitFor(() => expect(page.querySelectorAll('.timed-lyric-word')).toHaveLength(2))
+  expect(page).not.toHaveTextContent('本地原句')
+})
+
+it('跨版本时长差过大不拿来自动配词', async () => {
+  const page = localLyricsFixture([], 123)
+  expect(page).toHaveTextContent('暂无歌词')
+  expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/lyrics'))).toBe(false)
 })

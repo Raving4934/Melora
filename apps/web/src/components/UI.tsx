@@ -12,7 +12,6 @@ import {
 } from 'react'
 import {
   AlertCircle,
-  ChevronDown,
   Check,
   Headphones,
   Disc3,
@@ -70,6 +69,7 @@ export function PageHeader({
   className?: string
   inline?: boolean
 }) {
+  if (!description && !children) return <h1 className="sr-only">{title}</h1>
   return (
     <header className={`page-heading ${inline ? 'page-heading-inline' : ''} ${className || ''}`.trim()}>
       <div className="page-heading-copy">
@@ -169,7 +169,6 @@ export function QueryState({
   empty = false,
   emptyTitle,
   emptyDescription,
-  pendingClassName = '',
   fallback,
 }: {
   pending: boolean
@@ -179,7 +178,6 @@ export function QueryState({
   empty?: boolean
   emptyTitle?: string
   emptyDescription?: string
-  pendingClassName?: string
   fallback?: ReactNode
 }) {
   const skeleton = useSkeleton(pending && !!fallback)
@@ -194,7 +192,7 @@ export function QueryState({
         </div>
       </>
     )
-  if (pending) return <LoadingSurface className={pendingClassName} />
+  if (pending) return <LoadingSurface />
   if (error)
     return (
       <EmptyState
@@ -217,76 +215,6 @@ export function QueryState({
     )
   if (empty) return <EmptyState title={emptyTitle} description={emptyDescription} />
   return children
-}
-export function SourceFilter({ value, onChange }: { value: string; onChange: (value: string) => void }) {
-  const { data, error, refetch, isFetching } = useAPI<Provider[]>('/providers')
-  const strip = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const element = strip.current
-    const selected = element?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')
-    if (!element || !selected || element.scrollWidth <= element.clientWidth) return
-    const left =
-      selected.getBoundingClientRect().left - element.getBoundingClientRect().left + element.scrollLeft
-    if (left < element.scrollLeft || left + selected.offsetWidth > element.scrollLeft + element.clientWidth)
-      element.scrollLeft = Math.max(0, left - 8)
-  }, [value, data])
-
-  const selectedProvider = data?.find((p) => p.id === value)
-  const currentLabel =
-    value === 'all' ? '全部平台' : selectedProvider?.isDemo ? '演示音源' : selectedProvider?.name || value
-
-  return (
-    <>
-      <div ref={strip} className="source-filter source-filter-desktop" aria-label="音乐平台筛选">
-        <button
-          type="button"
-          className={value === 'all' ? 'selected' : ''}
-          aria-pressed={value === 'all'}
-          onClick={() => onChange('all')}
-        >
-          全部平台
-        </button>
-        {data
-          ?.filter((provider) => provider.enabled)
-          .map((provider) => (
-            <button
-              type="button"
-              key={provider.id}
-              className={value === provider.id ? 'selected' : ''}
-              aria-pressed={value === provider.id}
-              onClick={() => onChange(provider.id)}
-            >
-              <span className="source-dot" />
-              {provider.isDemo ? '演示音源' : provider.name}
-            </button>
-          ))}
-      </div>
-      <div className="source-filter-mobile">
-        <div className="source-select-trigger" aria-label={`当前平台：${currentLabel}`}>
-          <span>{currentLabel}</span>
-          <ChevronDown size={14} />
-          <select aria-label="选择音乐平台" value={value} onChange={(e) => onChange(e.target.value)}>
-            <option value="all">全部平台</option>
-            {data
-              ?.filter((provider) => provider.enabled)
-              .map((provider) => (
-                <option key={provider.id} value={provider.id}>
-                  {provider.isDemo ? '演示音源' : provider.name}
-                </option>
-              ))}
-          </select>
-        </div>
-      </div>
-      {error && (
-        <div className="source-filter-error" role="alert">
-          <span>平台加载失败：{error.message}</span>
-          <button className="text-button" disabled={isFetching} onClick={() => void refetch()}>
-            重试
-          </button>
-        </div>
-      )}
-    </>
-  )
 }
 export const aggregateSourceLabel = '聚合'
 

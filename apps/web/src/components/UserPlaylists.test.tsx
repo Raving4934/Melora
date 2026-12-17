@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { queryClient } from '../lib/api'
@@ -13,6 +13,7 @@ import { ClientDataBoundary } from './ClientDataBoundary'
 import {
   AddToPlaylistDialog,
   cacheUserPlaylist,
+  PlaylistEditor,
   PlaylistFields,
   userPlaylistPath,
   userPlaylistsPath,
@@ -28,12 +29,108 @@ const playlist = (id: string): UserPlaylist => ({
   createdAt: '2026-09-07T00:00:00Z',
   updatedAt: '2026-09-07T00:00:00Z',
 })
+beforeAll(() => {
+  HTMLDialogElement.prototype.showModal = function () {
+    this.setAttribute('open', '')
+  }
+  HTMLDialogElement.prototype.close = function () {
+    this.removeAttribute('open')
+  }
+})
 afterEach(() => {
   cleanup()
   queryClient.clear()
-  useUI.setState({ playlistTrack: null, toast: null })
+  useUI.setState({ playlistTracks: null, toast: null })
   vi.unstubAllGlobals()
 })
+function compactViewport() {
+  const media = Object.assign(new EventTarget(), { matches: true })
+  vi.stubGlobal('matchMedia', () => media)
+  return media
+}
+
+describe('新建歌单抽屉', () => {
+  function openEditor() {
+    function Entry() {
+      const [open, setOpen] = useState(false)
+      return (
+        <>
+          <button onClick={() => setOpen(true)}>打开新建表单</button>
+          {open && <PlaylistEditor onClose={() => setOpen(false)} onSaved={vi.fn()} />}
+        </>
+      )
+    }
+    render(<Entry />)
+    const opener = screen.getByRole('button', { name: '打开新建表单' })
+    opener.focus()
+    fireEvent.click(opener)
+    return {
+      opener,
+      dialog: screen.getByRole<HTMLDialogElement>('dialog', { name: '新建歌单' }),
+      name: screen.getByLabelText('歌单名称'),
+    }
+  }
+
+  it('小屏显示抽屉，拉宽后保留同一表单、输入值和焦点', () => {
+    const media = compactViewport()
+    const { dialog, name } = openEditor()
+    expect(dialog).toHaveAttribute('data-sheet')
+    expect(name).toHaveFocus()
+    fireEvent.change(name, { target: { value: '雨天' } })
+
+    act(() => {
+      media.matches = false
+      media.dispatchEvent(new Event('change'))
+    })
+    expect(screen.getByRole('dialog', { name: '新建歌单' })).toBe(dialog)
+    expect(dialog).not.toHaveAttribute('data-sheet')
+    expect(name).toHaveValue('雨天')
+    expect(name).toHaveFocus()
+    expect(screen.getByRole('button', { name: '创建歌单' })).toBeEnabled()
+  })
+
+  it('输入框滑动保留表单，下拉标题收起并恢复入口焦点', () => {
+    compactViewport()
+    const { dialog, name, opener } = openEditor()
+    function swipe(target: Element) {
+      const down = { isPrimary: true, button: 0, pointerId: 1, clientY: 16 }
+      fireEvent.pointerDown(target, down)
+      fireEvent.pointerMove(target, { ...down, clientY: 110 })
+      fireEvent.pointerUp(target, { ...down, clientY: 110 })
+    }
+    swipe(name)
+    expect(dialog).toBeVisible()
+    swipe(dialog.querySelector('header')!)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(opener).toHaveFocus()
+  })
+
+  it('键盘打开后按可见视口收缩，浏览器上移时更新底部位置', () => {
+    compactViewport()
+    vi.stubGlobal('innerHeight', 740)
+    const viewport = Object.assign(new EventTarget(), { height: 740, offsetTop: 0, scale: 1 })
+    vi.stubGlobal('visualViewport', viewport)
+    const { dialog, name, opener } = openEditor()
+    fireEvent.change(name, { target: { value: '短窗歌单' } })
+    viewport.height = 220
+    viewport.dispatchEvent(new Event('resize'))
+    expect(dialog.style.getPropertyValue('--sheet-viewport-height')).toBe('220px')
+    expect(dialog.style.getPropertyValue('--sheet-viewport-bottom')).toBe('520px')
+    viewport.offsetTop = 100
+    viewport.dispatchEvent(new Event('scroll'))
+    expect(dialog.style.getPropertyValue('--sheet-viewport-bottom')).toBe('420px')
+    expect(name).toHaveValue('短窗歌单')
+    expect(screen.getByRole('button', { name: '创建歌单' })).toBeEnabled()
+    viewport.height = 740
+    viewport.offsetTop = 0
+    viewport.dispatchEvent(new Event('resize'))
+    expect(dialog.style.getPropertyValue('--sheet-viewport-height')).toBe('')
+    expect(dialog.style.getPropertyValue('--sheet-viewport-bottom')).toBe('')
+    fireEvent(dialog, new Event('cancel', { cancelable: true }))
+    expect(opener).toHaveFocus()
+  })
+})
+
 describe('自建歌单缓存与表单稳定性', () => {
   it('编辑已有歌单保持卡片原顺序，不先跳到第一位再回弹', () => {
     const first = playlist('local:first')
@@ -112,15 +209,6 @@ describe('切换数据库时的自建歌单操作', () => {
   const replacement = { ...existing, title: '乙库歌单', tracks: [secondTrack] }
   const detailPath = userPlaylistPath(existing.id)
 
-  beforeAll(() => {
-    HTMLDialogElement.prototype.showModal = function () {
-      this.setAttribute('open', '')
-    }
-    HTMLDialogElement.prototype.close = function () {
-      this.removeAttribute('open')
-    }
-  })
-
   function page(generation: string, children: ReactNode) {
     return (
       <QueryClientProvider client={queryClient}>
@@ -161,6 +249,28 @@ describe('切换数据库时的自建歌单操作', () => {
     return { requests, resolve: (response: Response) => act(async () => release(response)) }
   }
 
+  it('从添加歌单列表打开新建时复用抽屉，返回后恢复入口焦点和草稿', async () => {
+    compactViewport()
+    vi.stubGlobal('fetch', async () => json([existing]))
+    render(page(a, <AddToPlaylistDialog />))
+    act(() => useUI.getState().openPlaylist(firstTrack))
+    const dialog = screen.getByRole<HTMLDialogElement>('dialog', { name: '添加到自建歌单' })
+    expect(dialog).toHaveAttribute('data-sheet')
+    await screen.findByRole('button', { name: '加入歌单 甲库歌单' })
+    fireEvent.click(screen.getByRole('button', { name: '新建一张歌单' }))
+    expect(screen.getByRole('dialog', { name: '新建歌单' })).toBe(dialog)
+    expect(screen.getByLabelText('歌单名称')).toHaveFocus()
+    fireEvent.change(screen.getByLabelText('歌单名称'), { target: { value: '秋游' } })
+    dialog.scrollTop = 100
+    fireEvent.click(screen.getByRole('button', { name: '返回歌单列表' }))
+    expect(screen.getByRole('dialog', { name: '添加到自建歌单' })).toBe(dialog)
+    expect(screen.getByRole('button', { name: '新建一张歌单' })).toHaveFocus()
+    expect(dialog.scrollTop).toBe(0)
+    fireEvent.click(screen.getByRole('button', { name: '新建一张歌单' }))
+    expect(screen.getByLabelText('歌单名称')).toHaveValue('秋游')
+    expect(screen.getByRole('button', { name: '创建并添加' })).toBeEnabled()
+  })
+
   it.each(['创建并添加', '追加到已有歌单'])('%s的旧库响应不会修改新库或关闭新库抽屉', async (action) => {
     const write = holdWrite()
     const view = render(page(a, <AddToPlaylistDialog />))
@@ -184,7 +294,7 @@ describe('切换数据库时的自建歌单操作', () => {
     expect(queryClient.getQueryData([userPlaylistsPath])).toEqual([replacement])
     expect(queryClient.getQueryData([detailPath])).toBeUndefined()
     expect(queryClient.getQueryData([userPlaylistPath(created.id)])).toBeUndefined()
-    expect(useUI.getState()).toMatchObject({ playlistTrack: secondTrack, toast: null })
+    expect(useUI.getState()).toMatchObject({ playlistTracks: [secondTrack], toast: null })
     expect(write.requests[0]?.signal?.aborted).toBe(true)
   })
 
@@ -309,5 +419,43 @@ describe('切换数据库时的自建歌单操作', () => {
     await waitFor(() => expect(useUI.getState().toast?.message).toBe('已加入「测试歌单」'))
     expect(create).toHaveBeenCalledOnce()
     expect(add).toHaveBeenCalledTimes(2)
+  })
+
+  it('批量追加按所选顺序去重，保存部分成功并重试未加入的曲目', async () => {
+    const thirdTrack = { ...firstTrack, id: 'kw:3', title: '第三首' }
+    const selected = [secondTrack, firstTrack, secondTrack, thirdTrack]
+    let target = { ...existing, tracks: [] as Track[] }
+    let resolveFirst!: () => void
+    const pending = new Promise<void>((resolve) => (resolveFirst = resolve))
+    const requests: string[] = []
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+      if (init.method !== 'POST') return json([target])
+      expect(String(url)).toBe(`/api/v1${detailPath}/tracks`)
+      const { trackId } = JSON.parse(String(init.body))
+      requests.push(trackId)
+      if (requests.length === 1) await pending
+      if (requests.length === 2) return json({ error: { message: '目录暂不可用' } }, 503)
+      const track = selected.find((item) => item.id === trackId)!
+      const tracks = [...target.tracks, track]
+      target = { ...target, tracks, trackCount: tracks.length }
+      return json(target)
+    })
+    render(page(a, <AddToPlaylistDialog />))
+    act(() => useUI.getState().openPlaylist(selected))
+    expect(screen.getByRole('dialog')).toHaveTextContent('已选 3 项')
+    const addButton = await screen.findByRole('button', { name: '加入歌单 甲库歌单' })
+    fireEvent.click(addButton)
+    expect(addButton).toBeDisabled()
+    expect(requests).toEqual([secondTrack.id])
+    await act(async () => resolveFirst())
+
+    expect(screen.getByRole('alert')).toHaveTextContent('「甲库歌单」已收录 2/3 项。第一首：目录暂不可用')
+    expect(requests).toEqual([secondTrack.id, firstTrack.id, thirdTrack.id])
+    expect(queryClient.getQueryData([detailPath])).toEqual(target)
+    fireEvent.click(addButton)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(requests).toEqual([secondTrack.id, firstTrack.id, thirdTrack.id, firstTrack.id])
+    expect(queryClient.getQueryData([detailPath])).toEqual(target)
+    expect(useUI.getState().toast?.message).toBe('已加入「甲库歌单」 · 3 项')
   })
 })

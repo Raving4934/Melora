@@ -1,0 +1,509 @@
+.list-home,
+.list-details {
+  --list-paper: var(--tablet-card, var(--surface-float, white));
+  --list-gap: 16px;
+  min-width: 0;
+  padding-bottom: 18px;
+}
+.list-home {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--list-gap);
+}
+.list-home section {
+  min-width: 0;
+}
+.list-shortcuts {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  background: var(--list-paper);
+  padding: 8px;
+  border-radius: var(--tile, 18px);
+}
+.list-shortcuts a {
+  display: grid;
+  place-items: center;
+  padding-block: 8px;
+  border-radius: 14px;
+  color: var(--text-primary);
+}
+.list-shortcuts a > span,
+.shelf-empty > span:first-child {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  background: var(--blue-soft);
+  border-radius: 50%;
+  color: var(--blue);
+}
+.list-shortcuts a > strong {
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 20px;
+  margin-top: 5px;
+}
+.list-shortcuts small,
+.shelf-heading small,
+.list-toolbar small,
+.list-filters small {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.list-shortcuts small {
+  font-size: 11px;
+}
+.shelf-heading,
+.list-toolbar,
+.shelf-heading > div,
+.list-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.shelf-heading {
+  height: 44px;
+  margin-bottom: 4px;
+}
+.shelf-heading > div,
+.list-tools {
+  margin-left: auto;
+  gap: 2px;
+}
+.shelf-heading h2,
+.list-toolbar h1 {
+  margin: 0;
+  font-size: 17px;
+  line-height: 24px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.shelf-heading a,
+.list-toolbar > a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 44px;
+  gap: 2px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.list-home .shelf-heading .icon-button,
+.list-tools .icon-button,
+.list-toolbar > a {
+  width: 44px;
+  height: 44px;
+  color: var(--blue);
+}
+.list-toolbar > a {
+  margin-left: -10px;
+  color: var(--text-primary);
+}
+.list-tools .icon-button + button {
+  color: var(--text-secondary);
+}
+.list-shelves {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 22px;
+}
+.shelf-rows,
+.shelf-empty {
+  background: var(--list-paper);
+  border-radius: var(--tile, 18px);
+  width: 100%;
+  padding-inline: 14px;
+}
+.shelf-rows > :is(a, div),
+.shelf-empty {
+  display: flex;
+  align-items: center;
+  height: 72px;
+  gap: 12px;
+  text-align: left;
+  color: var(--text-primary);
+}
+.shelf-rows a + a {
+  border-top: 1px solid var(--line);
+}
+.shelf-rows .cover,
+.shelf-empty > span:first-child {
+  width: 44px;
+  height: 44px;
+  flex: none;
+  border-radius: var(--radius-cover, 10px);
+}
+.shelf-rows span:nth-child(2),
+.shelf-empty > span:nth-child(2) {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+.shelf-rows :is(strong, small),
+.shelf-empty :is(strong, small) {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.shelf-rows strong,
+.shelf-empty strong {
+  font-size: 14px;
+  font-weight: 550;
+  line-height: 20px;
+}
+.shelf-rows small,
+.shelf-empty small {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 17px;
+}
+.shelf-rows strong.skeleton-block {
+  height: 14px;
+  width: min(30cqw, 160px);
+}
+.shelf-rows small.skeleton-block {
+  height: 12px;
+  width: 68px;
+}
+.shelf-rows a > svg,
+.shelf-empty > svg:last-child {
+  margin-left: auto;
+  flex: none;
+  color: var(--text-secondary);
+}
+.list-toolbar {
+  min-height: 44px;
+  gap: 3px;
+}
+.list-toolbar small {
+  margin-left: 4px;
+}
+.list-filters {
+  display: flex;
+  gap: 22px;
+  margin-bottom: 0;
+}
+.list-filters button {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  height: 44px;
+  padding-inline: 6px;
+  color: var(--text-secondary);
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.list-filters small {
+  font-size: 11px;
+  min-width: 3ch;
+  font-weight: 400;
+  text-align: left;
+}
+.list-filters button[aria-selected='true'] {
+  color: var(--blue);
+  font-weight: 650;
+}
+.list-filters button[aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  bottom: 1px;
+  left: calc(50% - 9px);
+  width: 18px;
+  height: 3px;
+  border-radius: 5px;
+  background: currentColor;
+}
+.list-details .collection-grid {
+  gap: 14px;
+}
+.list-details .library-results {
+  scroll-margin-top: calc(100px + var(--page-inset-top));
+  overflow-anchor: none;
+}
+/* 收藏的操作和分类共用顶栏，切换单曲、歌单时列表起点一致。 */
+.list-header[data-favorites] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+.list-header[data-favorites] .list-toolbar {
+  grid-column: 1/-1;
+}
+.list-header[data-favorites] .list-filters small[data-empty] {
+  opacity: 0;
+}
+.favorite-tools .detail-tools {
+  position: static;
+  background: transparent;
+  padding: 0;
+  min-height: 44px;
+  gap: 6px;
+  border: none;
+}
+.favorite-tools button:focus-visible,
+.list-header[data-favorites] .list-filters button:focus-visible {
+  outline-offset: -2px;
+}
+.favorite-tools .detail-select {
+  padding-inline: 8px;
+}
+.library-play-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  padding-inline: 6px;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--blue);
+  white-space: nowrap;
+  border-radius: 22px;
+}
+.library-play-all span {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding-left: 2px;
+  border-radius: 50%;
+  color: var(--tablet-card);
+  background: var(--blue);
+}
+.library-play-all:hover:not(:disabled) {
+  color: var(--blue-hover);
+}
+.favorite-tools:has(.detail-bulk) {
+  grid-area: 1/2;
+}
+.list-header:has(.detail-bulk) .list-toolbar {
+  grid-column: 1;
+}
+.list-header:has(.detail-bulk) .list-filters {
+  grid-column: 1/-1;
+}
+.library-results .detail-list .track-row {
+  scroll-margin-top: 104px;
+}
+@container page (width > 590px) {
+  .list-header[data-favorites] .list-filters {
+    gap: 36px;
+  }
+  .list-header[data-favorites] .list-filters small {
+    position: absolute;
+    left: calc(100% - 1px);
+    top: 11px;
+    font-size: 11px;
+    font-weight: 400;
+  }
+}
+@container page (width < 660px) {
+  .favorite-tools {
+    grid-area: 1/2;
+  }
+  .list-header[data-favorites] .list-toolbar {
+    grid-column: 1;
+  }
+  .list-header[data-favorites] .list-filters {
+    grid-column: 1/-1;
+  }
+  .list-header:has(.detail-bulk) .list-toolbar {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .list-header:has(.detail-bulk) .list-toolbar > a {
+    display: none;
+  }
+  .favorite-tools:has(.detail-bulk) {
+    grid-column: 1/-1;
+  }
+}
+@container page (max-width:480px) {
+  .favorite-tools .detail-tools {
+    flex-wrap: wrap;
+    gap: 2px;
+  }
+  .favorite-tools .detail-count {
+    margin-left: 6px;
+  }
+  .library-results .detail-list[data-selecting='true'] .track-row {
+    scroll-margin-top: 156px;
+  }
+}
+@container page (max-width:320px) {
+  .favorite-tools .detail-select {
+    padding-inline: 4px;
+  }
+  .library-play-all {
+    gap: 5px;
+    padding-inline: 3px;
+    font-size: 12px;
+  }
+}
+@media (hover: hover) {
+  .list-shortcuts a:hover {
+    background: var(--surface-subtle);
+  }
+  .list-home :is(.shelf-heading a, .shelf-rows a, .shelf-empty):hover,
+  .list-filters button:hover,
+  .list-toolbar > a:hover {
+    color: var(--blue);
+  }
+}
+@container page (max-width:660px) {
+  .list-shelves {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--list-gap);
+  }
+  .list-home {
+    --list-gap: 12px;
+  }
+}
+@container page (max-width:470px) {
+  .list-shortcuts {
+    padding: 5px;
+  }
+  .list-shortcuts a > span {
+    width: 38px;
+    height: 38px;
+  }
+  .list-shortcuts a > strong {
+    font-size: 12px;
+  }
+}
+.list-header {
+  margin-bottom: 12px;
+}
+.list-header > .chrome-backdrop {
+  bottom: -10px;
+  --chrome-fade: 48px;
+}
+.list-details .library-results > section + section {
+  margin-top: 20px;
+}
+.list-details .library-results h2 {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 24px;
+  margin: 0 0 10px;
+}
+.list-details .library-results > section .track-labels {
+  display: none;
+}
+.library-rows {
+  padding: 6px 12px;
+  border-radius: var(--tile, 18px);
+  background: var(--list-paper);
+}
+.library-row,
+.library-entity {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  text-align: left;
+  color: var(--text-primary);
+}
+.library-row {
+  padding: 0 8px;
+  min-height: 64px;
+  border-radius: 12px;
+}
+.library-entity {
+  flex: 1;
+  gap: 12px;
+  min-height: 64px;
+}
+.library-entity > span:not(.cover) {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+.library-entity .cover {
+  width: 42px;
+  height: 42px;
+  flex: none;
+  border-radius: var(--radius-cover, 10px);
+}
+.library-entity .library-portrait {
+  border-radius: 50%;
+}
+.library-entity :is(strong, small) {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 14px;
+  font-weight: 550;
+  line-height: 20px;
+}
+.library-entity > span > small,
+.library-entity > svg {
+  color: var(--text-secondary);
+  font-weight: 400;
+  font-size: 12px;
+  line-height: 17px;
+}
+.library-entity strong.skeleton-block {
+  width: min(170px, 65%);
+  height: 16px;
+}
+.library-entity small.skeleton-block {
+  width: min(80px, 40%);
+  height: 12px;
+}
+.library-row .icon-button {
+  flex: none;
+}
+@media (hover: hover) {
+  .library-row:hover {
+    background: var(--surface-subtle);
+  }
+  .library-entity:hover strong {
+    color: var(--blue);
+  }
+}
+@container page (max-width: 590px) {
+  .list-filters {
+    justify-content: space-between;
+    gap: 0;
+  }
+  .list-filters button {
+    padding-inline: 0;
+    gap: 3px;
+    font-size: 13px;
+    min-width: 44px;
+  }
+  .list-filters small {
+    min-width: 3ch;
+  }
+  .library-rows {
+    padding-inline: 6px;
+  }
+  .library-row {
+    padding-inline: 6px;
+  }
+}
+@container page (max-width: 395px) {
+  .list-filters small {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+}
+@container page (max-width: 266px) {
+  .list-filters button {
+    min-width: 0;
+    flex: auto;
+  }
+}

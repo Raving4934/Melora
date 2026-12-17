@@ -1,341 +1,266 @@
 import { BrandMark } from './BrandMark'
-import { APP_VERSION } from '../lib/version'
-import { Suspense, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
-import { Download, LogOut, MoreHorizontal, Search, Settings, X } from 'lucide-react'
-import { Link, NavLink, Outlet, useLocation, useNavigate, useNavigationType } from 'react-router'
-import { LoadingSurface, Modal, ProviderNamesProvider } from './UI'
+import { DrawerContext } from './DrawerMenu'
+import { useDrawerSwipe } from './useDrawerSwipe'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
+import {
+  ChartNoAxesColumn,
+  Compass,
+  ListMusic,
+  Headphones,
+  HardDrive,
+  Heart,
+  Download,
+  Search,
+  Settings,
+} from 'lucide-react'
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router'
+import { ProviderNamesProvider } from './UI'
 import { MiniPlayer } from './Player'
 import { ScrollEdgeControls } from './ScrollEdgeControls'
-import { send, queryClient, useAPI } from '../lib/api'
-import type { Session } from '../lib/types'
-import { notify } from '../stores/ui'
-import { player } from '../stores/player'
-import { errorMessage } from '../lib/format'
+import { useServerDownloads } from '../lib/api'
+import { startupPages, usePreference } from '../lib/preferences'
 import { appURL } from '../lib/base'
-import { preloadRoute } from '../lib/route-preload'
 import '../practical-ui.css'
-import './SearchDialog.css'
-export function AppShell() {
-  const [menu, setMenu] = useState(false)
-  const [search, setSearch] = useState('')
-  const [searchOpen, setSearchOpen] = useState(false)
+import './Tablet.css'
+const navigation = [
+  ['/search', '搜索', Search],
+  ['/', '排行榜', ChartNoAxesColumn],
+  ['/discover', '发现', Compass],
+  ['/playlists', '歌单', ListMusic],
+  ['/audiobooks', '听书', Headphones],
+  ['/local-music', '本地歌曲', HardDrive],
+  ['/library', '我的列表', Heart],
+  ['/downloads', '下载任务', Download],
+  ['/settings', '设置', Settings],
+] as const
+const narrowScreen = '(width < 800px)'
+type DrawerReturnFocus = 'menu' | 'main' | 'search'
+
+function plainClick(event: MouseEvent<HTMLAnchorElement>) {
+  return event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey
+}
+
+function scrollDrawerLinkIntoView(link: HTMLElement) {
+  const list = link.parentElement
+  if (!list) return
+  // 常规屏滚动导航列表，矮屏由侧栏容器整体滚动。
+  const scrollBox = list.scrollHeight > list.clientHeight ? list : list.parentElement
+  if (!scrollBox || scrollBox.scrollHeight <= scrollBox.clientHeight) return
+  const row = link.getBoundingClientRect()
+  const viewport = scrollBox.getBoundingClientRect()
+  if (row.top < viewport.top) scrollBox.scrollTop += row.top - viewport.top
+  else if (row.bottom > viewport.bottom) scrollBox.scrollTop += row.bottom - viewport.bottom
+}
+
+export function AppShell({ localMusicEnabled = true }: { localMusicEnabled?: boolean }) {
+  const shell = useRef<HTMLDivElement>(null)
+  const [compact, setCompact] = useState(() => window.matchMedia?.(narrowScreen).matches ?? false)
   const mainRef = useRef<HTMLElement>(null)
-  const mobileSearchRef = useRef<HTMLInputElement>(null)
-  const searchTriggerRef = useRef<HTMLButtonElement>(null)
-  const searchWasOpen = useRef(false)
+  const playlistScroll = useRef({ search: '', top: 0 })
   const nav = useNavigate()
   const location = useLocation()
-  const menuRef = useRef<HTMLDivElement>(null)
-  const moreRef = useRef<HTMLButtonElement>(null)
-  const session = useAPI<Session>('/auth/session')
-  const cloud = session.data?.deployMode === 'cloud'
-  const routeTerm =
-    location.pathname === '/search' ? new URLSearchParams(location.search).get('q') || '' : null
-  const previousRouteTerm = useRef<string | null>(null)
-  const ownSearchSubmit = useNavigationType() === 'PUSH' && location.state?.submittedSearch === true
+  const serverDownloads = useServerDownloads()
+  const home = usePreference('startup')
+  const drawerEntry = location.state?.navigationDrawer === true
+  const open = compact && drawerEntry
+  const wasOpen = useRef<boolean | null>(null)
+  const returnFocus = useRef<DrawerReturnFocus>(open ? 'main' : 'menu')
+  const changeDrawer = useCallback(
+    (next: boolean, focus: DrawerReturnFocus = 'menu') => {
+      if (!compact || next === open) return
+      returnFocus.current = focus
+      // 抽屉占用一条同址历史，系统返回只关抽屉；导航到新页面时替换这一条。
+      if (next)
+        nav(
+          { pathname: location.pathname, search: location.search, hash: location.hash },
+          { state: { ...location.state, navigationDrawer: true, focusSearch: false } },
+        )
+      else nav(-1)
+    },
+    [compact, open, nav, location],
+  )
+  useDrawerSwipe(shell, compact, open, (next) => changeDrawer(next, 'main'))
   useLayoutEffect(() => {
-    const changed = previousRouteTerm.current !== routeTerm
-    previousRouteTerm.current = routeTerm
-    // 本次提交已写入关键词，导航稍后提交时保留用户正在输入的新草稿。
-    if (changed && routeTerm !== null && !ownSearchSubmit) setSearch(routeTerm)
-  }, [routeTerm, ownSearchSubmit])
-  useEffect(() => {
-    if (searchOpen) mobileSearchRef.current?.focus()
-    else if (searchWasOpen.current) searchTriggerRef.current?.focus({ preventScroll: true })
-    searchWasOpen.current = searchOpen
-  }, [searchOpen])
-  useLayoutEffect(() => {
-    mainRef.current?.scrollTo(0, 0)
-  }, [location.pathname])
-  useEffect(() => {
-    setMenu(false)
-  }, [location.pathname])
-  useEffect(() => {
-    const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection
-    if (connection?.saveData) return
-    const warmPrimaryRoutes = () => {
-      preloadRoute('/')
-      preloadRoute('/library')
-      preloadRoute('/search')
-    }
-    if ('requestIdleCallback' in window) {
-      const idle = window.requestIdleCallback(warmPrimaryRoutes, { timeout: 1800 })
-      return () => window.cancelIdleCallback(idle)
-    }
-    const timer = globalThis.setTimeout(warmPrimaryRoutes, 900)
-    return () => globalThis.clearTimeout(timer)
+    const media = window.matchMedia?.(narrowScreen)
+    if (!media) return
+    const update = () => setCompact(media.matches)
+    media.addEventListener('change', update)
+    return () => media.removeEventListener('change', update)
   }, [])
-  useEffect(() => {
-    if (!menu) return
-    const focusMenuItem = (position: 'first' | 'last' = 'first') => {
-      const items = menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]')
-      const target = position === 'last' ? items?.item((items?.length || 1) - 1) : items?.item(0)
-      target?.focus({ preventScroll: true })
-    }
-    const frame = requestAnimationFrame(() => focusMenuItem())
-    const click = (event: PointerEvent) => {
-      if (
-        !menuRef.current?.contains(event.target as Node) &&
-        !moreRef.current?.contains(event.target as Node)
+  useLayoutEffect(() => {
+    if (!compact && drawerEntry) nav(-1)
+    if (open && !wasOpen.current) {
+      const menu = shell.current?.querySelector<HTMLElement>(
+        '.main-nav a.active, .main-nav a[aria-current="page"]',
       )
-        setMenu(false)
+      const link = menu ?? shell.current?.querySelector<HTMLElement>('.main-nav a')
+      if (link) {
+        // 刷新恢复侧栏时只滚到当前项，避免首次渲染触发键盘焦点框。
+        if (wasOpen.current === false) link.focus({ preventScroll: true })
+        scrollDrawerLinkIntoView(link)
+      }
+    } else if (!open && wasOpen.current) {
+      if (compact && !document.querySelector('dialog[open]')) {
+        const main = mainRef.current
+        // 触摸收起将焦点放回正文；显式键盘导航仍回到菜单或搜索框。
+        const destination =
+          returnFocus.current === 'search'
+            ? document.getElementById('search-query')
+            : returnFocus.current === 'menu'
+              ? main?.querySelector<HTMLElement>('.drawer-menu')
+              : main
+        ;(destination || main)?.focus({ preventScroll: true })
+      }
+      returnFocus.current = 'menu'
     }
-    const keyboard = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setMenu(false)
-        moreRef.current?.focus()
+    wasOpen.current = open
+  }, [compact, drawerEntry, open, nav])
+  const playlistSearch = location.pathname === '/playlists' ? location.search : null
+  useEffect(() => {
+    function shortcut(event: KeyboardEvent) {
+      if (open && event.key === 'Escape' && !document.querySelector('dialog[open]')) {
+        event.preventDefault()
+        changeDrawer(false)
         return
       }
-      if (!menuRef.current?.contains(document.activeElement)) return
-      const items = [...menuRef.current.querySelectorAll<HTMLElement>('[role="menuitem"]')]
-      if (!items.length) return
-      const current = items.indexOf(document.activeElement as HTMLElement)
-      const destination =
-        event.key === 'Home'
-          ? 0
-          : event.key === 'End'
-            ? items.length - 1
-            : event.key === 'ArrowDown'
-              ? (current + 1) % items.length
-              : event.key === 'ArrowUp'
-                ? (current - 1 + items.length) % items.length
-                : -1
-      if (destination >= 0) {
-        event.preventDefault()
-        items[destination]?.focus()
+      if (
+        !(event.ctrlKey || event.metaKey) ||
+        event.key.toLowerCase() !== 'k' ||
+        document.querySelector('dialog[open]')
+      )
+        return
+      event.preventDefault()
+      if (location.pathname === '/search') {
+        if (open) changeDrawer(false, 'search')
+        else document.getElementById('search-query')?.focus()
+      } else nav('/search', { replace: open, state: { focusSearch: true } })
+    }
+    document.addEventListener('keydown', shortcut)
+    return () => document.removeEventListener('keydown', shortcut)
+  }, [location.pathname, nav, open, changeDrawer])
+  useLayoutEffect(() => {
+    const main = mainRef.current!
+    // 从歌单详情回到已加载的长列表时，保留原阅读位置。
+    if (playlistSearch !== null) {
+      const top = playlistScroll.current.search === playlistSearch ? playlistScroll.current.top : 0
+      main.scrollTo(0, top)
+      playlistScroll.current = { search: playlistSearch, top }
+      const save = () => {
+        playlistScroll.current.top = main.scrollTop
       }
+      main.addEventListener('scroll', save, { passive: true })
+      return () => main.removeEventListener('scroll', save)
     }
-    document.addEventListener('pointerdown', click)
-    document.addEventListener('keydown', keyboard)
-    return () => {
-      cancelAnimationFrame(frame)
-      document.removeEventListener('pointerdown', click)
-      document.removeEventListener('keydown', keyboard)
-    }
-  }, [menu])
-  const searchSubmit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    // 提交时直接读取当前表单控件，避免输入事件与 Enter 同一帧发生时使用旧 React state。
-    const field = event.currentTarget.elements.namedItem('q')
-    const value = field instanceof HTMLInputElement ? field.value : search
-    const query = value.trim()
-    setSearch(query)
-    const params = new URLSearchParams(location.pathname === '/search' ? location.search : '')
-    if (query) params.set('q', query)
-    else params.delete('q')
-    params.delete('page')
-    setSearchOpen(false)
-    nav(`/search${params.size ? `?${params}` : ''}`, { state: { submittedSearch: true } })
-  }
+    if (!location.pathname.startsWith('/playlists/')) playlistScroll.current.top = 0
+    main.scrollTo(0, 0)
+  }, [location.pathname, playlistSearch])
   return (
-    <div className="app-shell practical-shell">
-      <a className="skip-link" href={appURL(location.pathname + location.search) + '#main-content'}>
+    <div ref={shell} className="app-shell practical-shell" data-drawer-open={open}>
+      <a
+        inert={open}
+        className="skip-link"
+        href={appURL(location.pathname + location.search) + '#main-content'}
+      >
         跳到主要内容
       </a>
-      <header className="app-header">
-        <div className="brand-group">
-          <Link
-            to="/"
-            className="brand"
-            aria-label="乐屿 Melora 排行榜"
-            onPointerEnter={() => preloadRoute('/')}
-            onFocus={() => preloadRoute('/')}
-            onPointerDown={() => preloadRoute('/')}
-          >
-            <span className="brand-symbol">
-              <BrandMark size={22} />
-            </span>
-            <span>
-              乐屿<span className="brand-en">Melora</span>
-            </span>
-          </Link>
-        </div>
-        <nav className="main-nav" aria-label="主导航">
-          {[
-            ['/', '排行榜'],
-            ['/discover', '发现'],
-            ['/playlists', '歌单'],
-            ['/audiobooks', '听书'],
-            ['/library', '我的音乐'],
-          ].map(([path, name]) => (
-            <NavLink
-              key={path}
-              to={path!}
-              end={path === '/'}
-              onPointerEnter={() => preloadRoute(path!)}
-              onFocus={() => preloadRoute(path!)}
-              onPointerDown={() => preloadRoute(path!)}
-            >
-              {name}
-            </NavLink>
-          ))}
-        </nav>
-        <div className="header-tools">
-          <form className="header-search" role="search" aria-label="全局搜索" onSubmit={searchSubmit}>
-            <Search size={15} />
-            <input
-              aria-label="搜索关键词"
-              name="q"
-              maxLength={200}
-              placeholder="搜索歌曲、歌手、歌单"
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              onFocus={() => preloadRoute('/search')}
-            />
-            <button type="submit" aria-label="开始搜索">
-              ↵
-            </button>
-          </form>
-          <button
-            ref={searchTriggerRef}
-            type="button"
-            aria-label="打开搜索"
-            title="打开搜索"
-            className="icon-button mobile-search"
-            onPointerEnter={() => preloadRoute('/search')}
-            onFocus={() => preloadRoute('/search')}
-            onPointerDown={() => preloadRoute('/search')}
-            onClick={() => {
-              setMenu(false)
-              setSearchOpen(true)
-            }}
-          >
-            <Search size={19} />
-          </button>
-          <button
-            ref={moreRef}
-            type="button"
-            className="icon-button more-menu-button"
-            aria-label="更多"
-            aria-haspopup="menu"
-            aria-expanded={menu}
-            aria-controls="more-menu"
-            onPointerEnter={() => {
-              preloadRoute('/downloads')
-              preloadRoute('/settings')
-            }}
-            onFocus={() => {
-              preloadRoute('/downloads')
-              preloadRoute('/settings')
-            }}
-            onPointerDown={() => {
-              preloadRoute('/downloads')
-              preloadRoute('/settings')
-            }}
-            onClick={() => setMenu(!menu)}
-          >
-            <MoreHorizontal size={22} />
-          </button>
-        </div>
-        {menu && (
-          <div ref={menuRef} id="more-menu" className="user-menu" role="menu" aria-label="更多">
-            <div className="user-menu-heading" role="presentation">
-              <strong>更多</strong>
-            </div>
-            {!cloud && (
+      <div className="drawer-track">
+        <header
+          className="app-header"
+          id="app-navigation"
+          onClickCapture={(event) => {
+            if (open) returnFocus.current = event.detail > 0 ? 'main' : 'menu'
+          }}
+          inert={compact && !open}
+          aria-hidden={(compact && !open) || undefined}
+        >
+          <div className="side-column">
+            <div className="brand-group">
               <Link
-                role="menuitem"
-                to="/downloads"
-                onPointerEnter={() => preloadRoute('/downloads')}
-                onFocus={() => preloadRoute('/downloads')}
-                onPointerDown={() => preloadRoute('/downloads')}
-              >
-                <Download size={16} />
-                下载任务
-              </Link>
-            )}
-            <Link
-              role="menuitem"
-              to="/settings"
-              onPointerEnter={() => preloadRoute('/settings')}
-              onFocus={() => preloadRoute('/settings')}
-              onPointerDown={() => preloadRoute('/settings')}
-            >
-              <Settings size={16} />
-              设置
-            </Link>
-            {session.data?.required && (
-              <button
-                role="menuitem"
-                onClick={async () => {
-                  try {
-                    await send('/auth/session', 'DELETE')
-                    player.clearSession()
-                    queryClient.clear()
-                    window.location.reload()
-                  } catch (error) {
-                    notify(errorMessage(error), 'error')
+                to={home}
+                replace={open}
+                className="brand"
+                aria-label={`乐屿 Melora 首页，${startupPages[home]}`}
+                onClick={(event) => {
+                  if (!plainClick(event)) return
+                  // 收藏、最近等二级页与「我的列表」共用路径，点首页应退出二级页。
+                  const libraryTab = home === '/library' && new URLSearchParams(location.search).get('tab')
+                  if (location.pathname !== home || libraryTab) {
+                    if (home === '/playlists') playlistScroll.current.top = 0
+                    return
                   }
+                  event.preventDefault()
+                  if (open) changeDrawer(false, returnFocus.current)
+                  const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+                  mainRef.current?.scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' })
                 }}
               >
-                <LogOut size={16} />
-                退出登录
-              </button>
-            )}
-            <span className="menu-version" role="presentation">
-              MELORA · v{APP_VERSION}
-            </span>
+                <span className="brand-symbol">
+                  <BrandMark size={22} />
+                </span>
+                <span>
+                  乐屿<span className="brand-en">Melora</span>
+                </span>
+              </Link>
+            </div>
+            <nav className="main-nav" aria-label="主导航">
+              {navigation.map(([path, name, Icon]) =>
+                (!serverDownloads && path === '/downloads') ||
+                (!localMusicEnabled && path === '/local-music') ? null : (
+                  <NavLink
+                    key={path}
+                    to={path}
+                    replace={open}
+                    end={path === '/'}
+                    data-tooltip={name}
+                    aria-label={name}
+                    onClick={(event) => {
+                      if (!plainClick(event)) return
+                      const samePage = location.pathname === path
+                      if (samePage && path === '/search') {
+                        event.preventDefault()
+                        if (open) changeDrawer(false, 'search')
+                        else document.getElementById('search-query')?.focus()
+                      } else if (open && samePage && !location.search && !location.hash) {
+                        event.preventDefault()
+                        changeDrawer(false, returnFocus.current)
+                      }
+                    }}
+                    className={({ isActive }) =>
+                      isActive || (path === '/' && location.pathname.startsWith('/charts/')) ? 'active' : ''
+                    }
+                  >
+                    <span className="nav-symbol" aria-hidden="true">
+                      <Icon size={19} />
+                    </span>
+                    <span className="nav-name">{name}</span>
+                  </NavLink>
+                ),
+              )}
+            </nav>
           </div>
+        </header>
+        <main inert={open} ref={mainRef} id="main-content" className="main-content" tabIndex={-1}>
+          <div className="content-inner">
+            <DrawerContext.Provider value={compact ? { open, show: () => changeDrawer(true) } : null}>
+              <ProviderNamesProvider>
+                <Outlet />
+              </ProviderNamesProvider>
+            </DrawerContext.Provider>
+          </div>
+        </main>
+        {compact && (
+          <button
+            type="button"
+            className="drawer-dismiss"
+            disabled={!open}
+            aria-hidden={!open || undefined}
+            aria-label="关闭侧栏"
+            onClick={(event) => changeDrawer(false, event.detail > 0 ? 'main' : 'menu')}
+          />
         )}
-      </header>
-      <main ref={mainRef} id="main-content" className="main-content" tabIndex={-1}>
-        <div className="content-inner">
-          <Suspense fallback={<LoadingSurface label="正在打开页面…" className="page-pending" />}>
-            <ProviderNamesProvider>
-              <Outlet />
-            </ProviderNamesProvider>
-          </Suspense>
-        </div>
-      </main>
+      </div>
       <ScrollEdgeControls target={mainRef} />
       <MiniPlayer />
-      {searchOpen && (
-        <Modal
-          title="搜索"
-          className="global-search-dialog"
-          initialFocus={mobileSearchRef}
-          onClose={() => setSearchOpen(false)}
-        >
-          <form className="mobile-search-form" role="search" aria-label="全局搜索" onSubmit={searchSubmit}>
-            <label className="sr-only" htmlFor="mobile-global-search">
-              搜索关键词
-            </label>
-            <div className="mobile-search-input-shell">
-              <Search size={19} aria-hidden="true" />
-              <input
-                id="mobile-global-search"
-                ref={mobileSearchRef}
-                name="q"
-                placeholder="搜索歌曲、歌手、专辑或歌单"
-                value={search}
-                maxLength={200}
-                enterKeyHint="search"
-                autoComplete="off"
-                autoCapitalize="none"
-                autoCorrect="off"
-                onChange={(event) => setSearch(event.target.value)}
-                onFocus={() => preloadRoute('/search')}
-              />
-              <button
-                type="button"
-                className="mobile-search-clear"
-                aria-label="清除关键词"
-                disabled={!search}
-                data-visible={!!search}
-                onClick={() => {
-                  setSearch('')
-                  mobileSearchRef.current?.focus({ preventScroll: true })
-                }}
-              >
-                <X size={17} />
-              </button>
-            </div>
-            <button className="button primary" type="submit">
-              搜索
-            </button>
-          </form>
-        </Modal>
-      )}
     </div>
   )
 }

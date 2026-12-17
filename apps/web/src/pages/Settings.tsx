@@ -1,14 +1,39 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
-import { APP_VERSION } from '../lib/version'
-import { useAPI, api, queryClient, invalidate, useCloudDeploy } from '../lib/api'
-import type { Settings } from '../lib/types'
-import { errorMessage, isHighResolutionQuality, qualityName } from '../lib/format'
+import { DrawerMenu } from '../components/DrawerMenu'
+import { playbackQualityGroup } from '../lib/play-quality'
+import { DavSettings } from '../components/DavSettings'
+import { SyncBackup } from '../components/SyncBackup'
+import { useEffect, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { LogOut } from 'lucide-react'
+import { BasicSettings, PreferenceSwitch } from './BasicSettings'
+import { ChromeBackdrop } from '../components/ChromeBackdrop'
+import { Link, useLocation } from 'react-router'
+import { SettingsChoice } from '../components/SettingsChoice'
+import { QualityBadge } from '../components/QualityBadge'
+import { catalogQualityBadge } from '../lib/quality-badge'
+import { setPreference, usePreference } from '../lib/preferences'
+import { AboutSettings } from './AboutSettings'
+import { LocalMusicSettings } from './LocalMusicSettings'
+import {
+  useAPI,
+  api,
+  queryClient,
+  invalidate,
+  useDownloadMode,
+  useServerDownloads,
+  sessionDownloadMode,
+  send,
+} from '../lib/api'
+import type { DownloadMode, Session, Settings } from '../lib/types'
+import { errorMessage, qualityName } from '../lib/format'
 import { PageHeader, QueryState, SectionHeader } from '../components/UI'
 import { DownloadDirectory } from '../components/DownloadDirectory'
-import { SourcesPanel, type SourcesState } from '../components/SourcesPanel'
+import { SourcesPanel } from '../components/SourcesPanel'
+import { notify } from '../stores/ui'
+import { player } from '../stores/player'
 import './Settings.css'
 
 const fieldLabels = {
+  downloadMode: '下载方式',
   downloadRoot: '下载保存目录',
   fileNameFormat: '文件命名格式',
   concurrency: '同时下载任务数',
@@ -16,12 +41,13 @@ const fieldLabels = {
   writeCover: '封面文件',
   embedTags: '内嵌元数据与封面',
   defaultQuality: '在线播放音质',
-  autoSwitchSource: '自动容灾切换可用音源',
+  autoSwitchSource: '自动换源',
 }
 type SettingField = keyof typeof fieldLabels
 type Feedback = { state: 'dirty' | 'saving' | 'saved' | 'error'; message?: string }
 type Snapshot = { values: Settings; feedback: Partial<Record<SettingField, Feedback>> }
 const fields: SettingField[] = [
+  'downloadMode',
   'downloadRoot',
   'fileNameFormat',
   'concurrency',
@@ -42,7 +68,7 @@ const normalize = (value: Settings): Settings => ({
 export function createSettingsAutosave(
   initial: Settings,
   request: (patch: Partial<Settings>) => Promise<Settings>,
-  saved: (settings: Settings) => void = () => {},
+  saved: (settings: Settings, field: SettingField) => void = () => {},
 ) {
   let confirmed = normalize(initial)
   let snapshot: Snapshot = { values: { ...confirmed }, feedback: {} }
@@ -72,8 +98,6 @@ export function createSettingsAutosave(
         }
         active = { field, version: entry.version }
         const patch: Partial<Settings> = { [field]: entry.value }
-        if (confirmed.writeMetadata) patch.writeMetadata = false
-        if (confirmed.showDirect) patch.showDirect = false
         try {
           const result = await request(patch)
           if (
@@ -92,7 +116,7 @@ export function createSettingsAutosave(
               { ...snapshot.feedback, [field]: { state: 'saved' } },
             )
           }
-          saved(result)
+          saved(result, field)
         } catch (error) {
           uncertain.add(field)
           if (versions.get(field) === entry.version)
@@ -183,6 +207,14 @@ function getEditor(initial: Settings) {
       owner.signal.throwIfAborted()
       await queryClient.cancelQueries(filter)
       owner.signal.throwIfAborted()
+      if (
+        !patch.downloadMode &&
+        sessionDownloadMode(queryClient.getQueryData<Session>(['/auth/session'])) === 'server'
+      ) {
+        const previous = queryClient.getQueryData<Settings>(['/settings'])
+        if (previous?.writeMetadata) patch.writeMetadata = false
+        if (previous?.showDirect) patch.showDirect = false
+      }
       const result = await api<Settings>('/settings', {
         method: 'PATCH',
         body: JSON.stringify(patch),
@@ -191,12 +223,19 @@ function getEditor(initial: Settings) {
       // 保存期间也可能由切源等操作触发GET；完成时再次取消旧读，避免迟到回滚。
       owner.signal.throwIfAborted()
       await queryClient.cancelQueries(filter)
+      if (patch.downloadMode) await queryClient.cancelQueries({ queryKey: ['/auth/session'], exact: true })
+      owner.signal.throwIfAborted()
       return result
     },
-    (result) => {
+    (result, field) => {
       if (owner.signal.aborted) return
       const prior = queryClient.getQueryData<Settings>(['/settings'])
       queryClient.setQueryData(['/settings'], result)
+      if (field === 'downloadMode') {
+        queryClient.setQueryData<Session>(['/auth/session'], (session) =>
+          session ? { ...session, downloadMode: result.downloadMode } : session,
+        )
+      }
       if (prior?.autoSwitchSource !== result.autoSwitchSource) {
         for (const prefix of [
           '/tracks/',
@@ -210,31 +249,181 @@ function getEditor(initial: Settings) {
         }
       }
       void invalidate('/providers')
-      void invalidate('/storage/status')
+      if (sessionDownloadMode(queryClient.getQueryData<Session>(['/auth/session'])) === 'server')
+        void invalidate('/storage/status')
     },
   )
   editors.set(cache, editor)
   return editor
 }
 
-export function SettingsPage() {
-  const settings = useAPI<Settings>('/settings')
+const settingsGroups = [
+  ['basic-settings', '基本设置', '基本'],
+  ['lx-source-settings', '自定义源', '音源'],
+  ['playback-settings', '播放设置', '播放'],
+  ['download-settings', '下载设置', '下载'],
+  ['local-music-settings', '本地音乐', '本地'],
+  ['sync-settings', '同步与备份', '同步'],
+  ['about-settings', '关于', '关于'],
+] as const
+
+type SettingsGroup = (typeof settingsGroups)[number][0]
+function SettingsNav({ downloadsEnabled, active }: { downloadsEnabled: boolean; active: SettingsGroup }) {
+  return (
+    <nav className="settings-nav chrome-strip" aria-label="设置分类">
+      <DrawerMenu />
+      <ChromeBackdrop />
+      {settingsGroups
+        .filter(([id]) => downloadsEnabled || id !== 'download-settings')
+        .map(([id, title, short]) => (
+          <Link
+            to={'/settings#' + id}
+            key={id}
+            aria-label={title}
+            aria-current={active === id ? 'page' : undefined}
+          >
+            <span>{title}</span>
+            <span>{short}</span>
+          </Link>
+        ))}
+    </nav>
+  )
+}
+
+export function SettingsPage({ canLogout = false }: { canLogout?: boolean } = {}) {
+  const [leaving, setLeaving] = useState(false)
+  async function logout() {
+    setLeaving(true)
+    try {
+      await send('/auth/session', 'DELETE')
+      player.clearSession()
+      queryClient.clear()
+      window.location.reload()
+    } catch (error) {
+      setLeaving(false)
+      notify(errorMessage(error), 'error')
+    }
+  }
+  const downloadMode = useDownloadMode()
+  const downloadsEnabled = downloadMode !== 'disabled'
+  const { hash } = useLocation()
+  const group =
+    settingsGroups.find(
+      ([id]) => '#' + id === hash && (downloadsEnabled || id !== 'download-settings'),
+    )?.[0] ?? 'basic-settings'
+  const remote =
+    group === 'lx-source-settings' || group === 'playback-settings' || group === 'download-settings'
+  const settings = useAPI<Settings>('/settings', remote)
+  useLayoutEffect(() => {
+    const main = document.getElementById('main-content')
+    if (main) main.scrollTop = 0
+  }, [group])
+  const controls = remote && (
+    <QueryState
+      pending={settings.isPending}
+      error={settings.data ? null : settings.error}
+      retry={settings.refetch}
+      fallback={
+        group === 'lx-source-settings' ? (
+          <PreferenceSkeleton kinds={['switch']} />
+        ) : (
+          <SettingsCard download={group === 'download-settings'}>
+            <PreferenceSkeleton
+              kinds={
+                group === 'download-settings'
+                  ? downloadMode === 'server'
+                    ? ['select', 'directory', 'select', 'select', 'switch']
+                    : ['select', 'select']
+                  : ['select', 'switch', 'switch', 'switch']
+              }
+            />
+          </SettingsCard>
+        )
+      }
+    >
+      {settings.data && <SettingsEditor initial={settings.data} group={group} />}
+    </QueryState>
+  )
   return (
     <div className="settings-v5">
       <PageHeader title="设置" />
+      <SettingsNav downloadsEnabled={downloadsEnabled} active={group} />
       <div className="settings-content">
-        <SourcesPanel />
-        <QueryState
-          pending={settings.isPending}
-          error={settings.error}
-          retry={settings.refetch}
-          pendingClassName="settings-query-pending"
-        >
-          {settings.data && <SettingsEditor initial={settings.data} />}
-        </QueryState>
+        {group === 'basic-settings' ? (
+          <BasicSettings />
+        ) : group === 'about-settings' ? (
+          <AboutSettings />
+        ) : group === 'lx-source-settings' ? (
+          <SourcesPanel>{controls}</SourcesPanel>
+        ) : group === 'local-music-settings' ? (
+          <LocalMusicSettings />
+        ) : group === 'sync-settings' ? (
+          <>
+            <DavSettings />
+            <section className="settings-section" id="sync-settings" tabIndex={-1}>
+              <SectionHeader title="本地备份" />
+              <SyncBackup />
+            </section>
+          </>
+        ) : (
+          controls
+        )}
+        {canLogout && (
+          <footer className="settings-footer">
+            <button type="button" className="settings-logout" disabled={leaving} onClick={logout}>
+              <LogOut size={16} />
+              退出登录
+            </button>
+          </footer>
+        )}
       </div>
-      <footer className="settings-version">乐屿 · Melora {APP_VERSION}</footer>
     </div>
+  )
+}
+
+function SettingsCard({ download, children }: { download: boolean; children: ReactNode }) {
+  return (
+    <section id={download ? 'download-settings' : 'playback-settings'} className="settings-section">
+      <SectionHeader title={download ? '下载设置' : '播放设置'} />
+      <div className="settings-card-body">{children}</div>
+    </section>
+  )
+}
+
+function PreferenceSkeleton({ kinds }: { kinds: readonly ('select' | 'switch' | 'directory')[] }) {
+  return kinds.map((kind, index) =>
+    kind === 'directory' ? (
+      <div className="download-directory preference-skeleton" key={index}>
+        <div className="preference-skeleton-label">
+          <span className="skeleton-block" />
+        </div>
+        <p className="download-directory-description">
+          <span className="skeleton-block" />
+        </p>
+        <div className="download-directory-inputs">
+          <span className="skeleton-block" />
+          <span className="skeleton-block" />
+        </div>
+      </div>
+    ) : (
+      <div className="settings-item preference-skeleton" key={index}>
+        <div className="settings-item-control">
+          <strong>
+            <span className="skeleton-block" />
+          </strong>
+          <p>
+            <span className="skeleton-block" />
+          </p>
+          {kind === 'select' ? (
+            <span className="settings-select-skeleton skeleton-block" />
+          ) : (
+            <span className="settings-switch-skeleton">
+              <span className="skeleton-block" />
+            </span>
+          )}
+        </div>
+      </div>
+    ),
   )
 }
 
@@ -249,7 +438,7 @@ function SaveFeedback({
 }) {
   return (
     <div className="settings-inline-feedback" data-state={feedback?.state || 'idle'}>
-      <span id={`setting-${field}-feedback`} role="status" title={feedback?.message}>
+      <span id={`setting-${field}-feedback`} role="status" data-tooltip={feedback?.message}>
         {feedback?.state === 'saving'
           ? '保存中…'
           : feedback?.state === 'saved'
@@ -275,28 +464,36 @@ function SaveFeedback({
   )
 }
 
-const qualityOptions = ['standard', '128k', '320k', 'flac', 'flac24bit', 'ape', 'wav'] as const
-function SettingsEditor({ initial }: { initial: Settings }) {
-  const cloud = useCloudDeploy()
+const qualityOptions = ['standard', '128k', '320k', 'flac', 'flac24bit', 'master'].map((value) => {
+  const quality = catalogQualityBadge([value])
+  return {
+    value,
+    label:
+      value === 'standard'
+        ? '自动优选'
+        : value === 'master'
+          ? '母带优先'
+          : value === 'flac'
+            ? '无损'
+            : qualityName(value),
+    badge: value !== 'standard' && quality ? <QualityBadge quality={quality} mode="compact" /> : undefined,
+  }
+})
+
+const downloadModes = [
+  { value: 'browser', label: '浏览器下载' },
+  { value: 'server', label: '服务器下载' },
+] as const
+const browserOnlyDownloadModes = [downloadModes[0], { ...downloadModes[1], disabled: true }] as const
+
+function SettingsEditor({ initial, group }: { initial: Settings; group: SettingsGroup }) {
+  const mode = useDownloadMode()
+  const serverDownloads = mode === 'server'
+  const serverDownloadsAllowed = useServerDownloads()
   const [editor] = useState(() => getEditor(initial))
   const { values, feedback } = useSyncExternalStore(editor.subscribe, editor.getSnapshot)
-  const sources = useAPI<SourcesState>('/sources')
+  const preferMaster = usePreference('preferMaster')
   useEffect(() => editor.accept(initial), [editor, initial])
-  const candidates =
-    sources.data?.items.filter(
-      (item) =>
-        item.status === 'ready' && (values.autoSwitchSource || item.id === sources.data?.activeSourceId),
-    ) || []
-  const supported = new Set(
-    candidates.flatMap((source) =>
-      Object.values(source.platforms || {})
-        .filter((platform) => platform.actions.includes('musicUrl'))
-        .flatMap((platform) => platform.qualitys || [])
-        .flatMap((quality) => (isHighResolutionQuality(quality) ? [quality, 'flac24bit'] : [quality])),
-    ),
-  )
-  const qualities = qualityOptions.filter((id) => id === 'standard' || supported.has(id))
-  const currentSupported = qualities.some((id) => id === values.defaultQuality)
   const stateFor = (field: SettingField) => (
     <SaveFeedback field={field} feedback={feedback[field]} retry={() => editor.commit(field)} />
   )
@@ -320,100 +517,121 @@ function SettingsEditor({ initial }: { initial: Settings }) {
       {stateFor(field)}
     </div>
   )
-  return (
-    <div className="settings-preferences">
-      {!cloud && (
-        <section className="settings-section settings-downloads">
-          <SectionHeader title="下载偏好" subtitle="管理保存位置、文件名称与音频元数据" />
-          <div className="settings-card-body">
-            <DownloadDirectory
-              value={values.downloadRoot}
-              description="未指定时将默认存储在系统本地 Music 路径"
-              onChange={(path) => editor.edit('downloadRoot', path, false)}
-              onCommit={(path) => editor.edit('downloadRoot', path)}
-              dirty={feedback.downloadRoot?.state === 'dirty' || feedback.downloadRoot?.state === 'error'}
-              feedback={stateFor('downloadRoot')}
+  if (group === 'lx-source-settings') return toggle('autoSwitchSource', '自动换源', '播放失败时尝试其他音源')
+  if (group === 'playback-settings')
+    return (
+      <SettingsCard download={false}>
+        <div className="settings-item">
+          <div className="settings-item-control">
+            <strong>在线播放音质</strong>
+            <p>首选音质不可用时自动降级</p>
+            <SettingsChoice
+              id="default-quality"
+              label="在线播放音质"
+              value={preferMaster ? 'master' : playbackQualityGroup(values.defaultQuality)}
+              options={qualityOptions}
+              feedback={preferMaster ? undefined : 'setting-defaultQuality-feedback'}
+              onChange={(value) => {
+                if (value !== 'master') editor.edit('defaultQuality', value)
+                if (!setPreference('preferMaster', value === 'master')) notify('母带偏好保存失败', 'error')
+              }}
             />
-            <div className="settings-item">
-              <div className="settings-item-control">
-                <label htmlFor="file-name-format">文件命名格式</label>
-                <p>下载音轨保存时使用的文件命名规则</p>
-                <select
-                  id="file-name-format"
-                  value={values.fileNameFormat}
-                  aria-describedby="setting-fileNameFormat-feedback"
-                  onChange={(event) =>
-                    editor.edit('fileNameFormat', event.target.value as Settings['fileNameFormat'])
-                  }
-                >
-                  <option value="title-artist">歌名 - 歌手</option>
-                  <option value="artist-title">歌手 - 歌名</option>
-                  <option value="title">仅歌名</option>
-                </select>
-              </div>
-              {stateFor('fileNameFormat')}
-            </div>
-            <div className="settings-item">
-              <div className="settings-item-control">
-                <label htmlFor="concurrency">同时下载任务数</label>
-                <p>多线程并发数，过高可能影响检索稳定性</p>
-                <select
-                  id="concurrency"
-                  value={values.concurrency}
-                  aria-describedby="setting-concurrency-feedback"
-                  onChange={(event) => editor.edit('concurrency', Number(event.target.value))}
-                >
-                  {[1, 2, 3].map((value) => (
-                    <option key={value} value={value}>
-                      {value} 个任务{value === 1 ? '（推荐）' : ''}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              {stateFor('concurrency')}
-            </div>
-            {toggle(
-              'embedTags',
-              '内嵌元数据（ID3）与封面',
-              '开启后将歌曲信息、专辑封面及歌词直接写入音频文件',
-            )}
           </div>
-        </section>
+          {!preferMaster && stateFor('defaultQuality')}
+        </div>
+        <PreferenceSwitch
+          field="autoPlay"
+          title="启动后自动播放"
+          detail="继续上次播放，部分浏览器需手动开始"
+        />
+        <PreferenceSwitch
+          field="rememberProgress"
+          title="记住播放进度"
+          detail="重新打开时从上次停下的位置继续"
+        />
+        <PreferenceSwitch
+          field="clearPlayed"
+          title="自动清空已播放列表"
+          detail="自动切到下一首时，从待播队列移除已播歌曲"
+        />
+      </SettingsCard>
+    )
+  return (
+    <SettingsCard download>
+      <div className="settings-item">
+        <div className="settings-item-control">
+          <label htmlFor="download-mode">下载方式</label>
+          <p id="download-mode-description">
+            {values.downloadMode === undefined
+              ? '当前服务版本未提供方式切换'
+              : serverDownloadsAllowed
+                ? '可保存到本机或服务器授权目录'
+                : '服务器下载需要通过 MELORA_DOWNLOAD_ROOT 授权目录。仍可使用浏览器下载。'}
+          </p>
+          <SettingsChoice
+            id="download-mode"
+            label="下载方式"
+            value={serverDownloadsAllowed ? (values.downloadMode ?? mode) : 'browser'}
+            feedback="download-mode-description setting-downloadMode-feedback"
+            disabled={values.downloadMode === undefined}
+            options={serverDownloadsAllowed ? downloadModes : browserOnlyDownloadModes}
+            onChange={(value) => editor.edit('downloadMode', value as DownloadMode)}
+          />
+        </div>
+        {stateFor('downloadMode')}
+      </div>
+      {serverDownloads && (
+        <DownloadDirectory
+          value={values.downloadRoot}
+          description="选择服务器授权范围内的保存目录"
+          onChange={(path) => editor.edit('downloadRoot', path, false)}
+          onCommit={(path) => editor.edit('downloadRoot', path)}
+          dirty={feedback.downloadRoot?.state === 'dirty' || feedback.downloadRoot?.state === 'error'}
+          feedback={stateFor('downloadRoot')}
+        />
       )}
-      <section className="settings-section settings-playback">
-        <SectionHeader title="播放与音质" subtitle="设置默认播放流与音源容错策略" />
-        <div className="settings-card-body">
+      <div className="settings-item">
+        <div className="settings-item-control">
+          <label htmlFor="file-name-format">文件命名格式</label>
+          <p>{serverDownloads ? '下载音轨保存时使用的文件命名规则' : '保存位置由浏览器的下载设置决定'}</p>
+          <SettingsChoice
+            id="file-name-format"
+            label="文件命名格式"
+            value={String(values.fileNameFormat)}
+            feedback="setting-fileNameFormat-feedback"
+            options={[
+              { value: 'title-artist', label: '歌名 - 歌手' },
+              { value: 'artist-title', label: '歌手 - 歌名' },
+              { value: 'title', label: '仅歌名' },
+            ]}
+            onChange={(value) => editor.edit('fileNameFormat', value as Settings['fileNameFormat'])}
+          />
+        </div>
+        {stateFor('fileNameFormat')}
+      </div>
+      {serverDownloads && (
+        <>
           <div className="settings-item">
             <div className="settings-item-control">
-              <label htmlFor="default-quality">在线播放音质</label>
-              <p>根据音源所支持的规格自动匹配播放流</p>
-              <select
-                id="default-quality"
-                value={values.defaultQuality}
-                aria-describedby="setting-defaultQuality-feedback"
-                onChange={(event) => editor.edit('defaultQuality', event.target.value)}
-              >
-                {qualities.map((id) => (
-                  <option key={id} value={id}>
-                    {id === 'standard' ? '自动优选（默认）' : qualityName(id)}
-                  </option>
-                ))}
-                {!currentSupported && (
-                  <option value={values.defaultQuality} disabled>
-                    {qualityName(values.defaultQuality)}（可用源未声明）
-                  </option>
-                )}
-              </select>
+              <label htmlFor="concurrency">同时下载任务数</label>
+              <p>多线程并发数，过高可能影响检索稳定性</p>
+              <SettingsChoice
+                id="concurrency"
+                label="同时下载任务数"
+                value={String(values.concurrency)}
+                feedback="setting-concurrency-feedback"
+                options={[1, 2, 3].map((count) => ({
+                  value: String(count),
+                  label: count + ' 个任务' + (count === 1 ? '（推荐）' : ''),
+                }))}
+                onChange={(value) => editor.edit('concurrency', Number(value))}
+              />
             </div>
-            {stateFor('defaultQuality')}
+            {stateFor('concurrency')}
           </div>
-          {toggle(
-            'autoSwitchSource',
-            '自动容灾切换可用音源',
-            '当前音源无版权或失效时，自动尝试从其他音源匹配',
-          )}
-        </div>
-      </section>
-    </div>
+          {toggle('embedTags', '内嵌元数据（ID3）与封面', '开启后将歌曲信息、专辑封面及歌词直接写入音频文件')}
+        </>
+      )}
+    </SettingsCard>
   )
 }

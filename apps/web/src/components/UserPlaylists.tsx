@@ -1,7 +1,7 @@
-import { useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { Check, ListMusic, LoaderCircle, Plus } from 'lucide-react'
-import { idPath, invalidate, queryClient, send, useAPI } from '../lib/api'
+import { APIError, idPath, invalidate, queryClient, send, useAPI } from '../lib/api'
 import { currentDataSignal } from '../lib/data-identity'
 import { errorMessage } from '../lib/format'
 import type { Track, UserPlaylist } from '../lib/types'
@@ -40,16 +40,48 @@ export function cacheUserPlaylist(playlist: UserPlaylist) {
   void invalidate('/library/summary')
 }
 
+function usePlaylistSheetViewport(content: RefObject<HTMLElement | null>) {
+  useLayoutEffect(() => {
+    const dialog = content.current?.closest('dialog')
+    const viewport = window.visualViewport
+    if (!dialog || !viewport) return
+    const reset = () => {
+      dialog.style.removeProperty('--sheet-viewport-height')
+      dialog.style.removeProperty('--sheet-viewport-bottom')
+    }
+    const fit = () => {
+      // 手机键盘可能只缩小可见视口，布局视口和 dvh 仍保持原尺寸。
+      if (viewport.scale !== 1 || viewport.height >= window.innerHeight) {
+        reset()
+        return
+      }
+      dialog.style.setProperty('--sheet-viewport-height', `${viewport.height}px`)
+      const bottom = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop)
+      dialog.style.setProperty('--sheet-viewport-bottom', `${bottom}px`)
+    }
+    fit()
+    viewport.addEventListener('resize', fit)
+    viewport.addEventListener('scroll', fit)
+    return () => {
+      viewport.removeEventListener('resize', fit)
+      viewport.removeEventListener('scroll', fit)
+      reset()
+    }
+  }, [content])
+}
+
 export function PlaylistFields({
   title,
   description,
   disabled,
+  titleRef,
   onTitle,
   onDescription,
 }: {
   title: string
   description: string
   disabled: boolean
+  titleRef?: RefObject<HTMLInputElement | null>
   onTitle: (value: string) => void
   onDescription: (value: string) => void
 }) {
@@ -58,11 +90,12 @@ export function PlaylistFields({
     <div className="playlist-fields">
       <label htmlFor={`${id}-title`}>歌单名称</label>
       <input
+        ref={titleRef}
         id={`${id}-title`}
         value={title}
         maxLength={80}
         required
-        autoFocus
+        autoFocus={!titleRef}
         autoComplete="off"
         placeholder="输入歌单名称"
         disabled={disabled}
@@ -100,6 +133,9 @@ export function PlaylistEditor({
   const [description, setDescription] = useState(playlist?.description || '')
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
+  const nameField = useRef<HTMLInputElement>(null)
+  const form = useRef<HTMLFormElement>(null)
+  usePlaylistSheetViewport(form)
   const save = async (event: FormEvent) => {
     event.preventDefault()
     if (pending || !title.trim()) return
@@ -124,17 +160,25 @@ export function PlaylistEditor({
     }
   }
   return (
-    <Modal title={playlist ? '编辑歌单' : '新建歌单'} onClose={() => !pending && onClose()}>
+    <Modal
+      title={playlist ? '编辑歌单' : '新建歌单'}
+      className="playlist-editor"
+      mobileSheet={!playlist}
+      initialFocus={playlist ? undefined : nameField}
+      onClose={() => !pending && onClose()}
+    >
       <form
+        ref={form}
+        className="playlist-form"
         onSubmit={(event) => {
           void save(event)
         }}
       >
-        <p className="modal-description">歌单保存在这台 NAS，当前由管理员共享。删除歌单不会删除音乐文件。</p>
         <PlaylistFields
           title={title}
           description={description}
           disabled={pending}
+          titleRef={playlist ? undefined : nameField}
           onTitle={setTitle}
           onDescription={setDescription}
         />
@@ -156,88 +200,123 @@ export function PlaylistEditor({
 }
 
 export function AddToPlaylistDialog() {
-  const track = useUI((state) => state.playlistTrack)
-  return track ? <AddToPlaylist key={track.id} track={track} /> : null
+  const tracks = useUI((state) => state.playlistTracks)
+  return tracks ? <AddToPlaylist key={JSON.stringify(tracks.map(({ id }) => id))} tracks={tracks} /> : null
 }
-function AddToPlaylist({ track }: { track: Track }) {
+function AddToPlaylist({ tracks }: { tracks: Track[] }) {
+  const [first] = tracks
+  const batch = tracks.length > 1
   const playlists = useAPI<UserPlaylist[]>(userPlaylistsPath)
   const [creating, setCreating] = useState(false)
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
   const [pending, setPending] = useState('')
   const [error, setError] = useState('')
+  const completed = useRef(new Map<string, Set<string>>())
+  const preview = useRef<HTMLDivElement>(null)
+  const createOption = useRef<HTMLButtonElement>(null)
+  const restoreCreateFocus = useRef(false)
+  usePlaylistSheetViewport(preview)
+  useLayoutEffect(() => {
+    if (creating || pending || !restoreCreateFocus.current) return
+    restoreCreateFocus.current = false
+    const dialog = preview.current?.closest('dialog')
+    if (dialog) dialog.scrollTop = 0
+    createOption.current?.focus({ preventScroll: true })
+  }, [creating, pending])
   const close = () => useUI.getState().openPlaylist(null)
-  const add = async (playlist: UserPlaylist) => {
+  const add = async (playlist?: UserPlaylist) => {
+    if (pending || (!playlist && !title.trim())) return
     const signal = currentDataSignal()
-    setPending(playlist.id)
+    const active = () => !signal.aborted && useUI.getState().playlistTracks === tracks
+    setPending(playlist?.id ?? 'create')
     setError('')
     try {
-      const result = await send<UserPlaylist>(
-        `${userPlaylistPath(playlist.id)}/tracks`,
-        'POST',
-        { trackId: track.id },
-        signal,
-      )
-      signal.throwIfAborted()
-      cacheUserPlaylist(result)
-      notify(`已加入「${playlist.title}」`, 'success')
-      close()
-    } catch (cause) {
-      if (!signal.aborted) setError(errorMessage(cause))
-    } finally {
-      if (!signal.aborted) setPending('')
-    }
-  }
-  const create = async (event: FormEvent) => {
-    event.preventDefault()
-    if (pending || !title.trim()) return
-    const signal = currentDataSignal()
-    setPending('create')
-    setError('')
-    let created: UserPlaylist | undefined
-    try {
-      created = await send<UserPlaylist>(
-        userPlaylistsPath,
-        'POST',
-        { title: title.trim(), description: description.trim() },
-        signal,
-      )
-      signal.throwIfAborted()
-      cacheUserPlaylist(created)
-      // 两个接口分别提交。添加失败仍保留刚创建的歌单，转回列表避免再次创建同名歌单。
-      setCreating(false)
-      const result = await send<UserPlaylist>(
-        `${userPlaylistPath(created.id)}/tracks`,
-        'POST',
-        { trackId: track.id },
-        signal,
-      )
-      signal.throwIfAborted()
-      cacheUserPlaylist(result)
-      notify(`已创建「${created.title}」并加入歌曲`, 'success')
-      close()
-    } catch (cause) {
-      if (!signal.aborted)
+      const target =
+        playlist ??
+        (await send<UserPlaylist>(
+          userPlaylistsPath,
+          'POST',
+          { title: title.trim(), description: description.trim() },
+          signal,
+        ))
+      if (!active()) return
+      if (!playlist) {
+        cacheUserPlaylist(target)
+        // 歌单创建已提交。添加失败时保留歌单，从列表继续重试。
+        setCreating(false)
+        setPending(target.id)
+      }
+      const path = `${userPlaylistPath(target.id)}/tracks`
+      const members = completed.current.get(target.id) ?? new Set<string>()
+      completed.current.set(target.id, members)
+      let latest: UserPlaylist | undefined
+      let failure = ''
+      // 逐条追加保持顺序，全部完成后用最后一份服务端响应更新歌单。
+      for (const track of tracks) {
+        if (members.has(track.id)) continue
+        try {
+          latest = await send<UserPlaylist>(path, 'POST', { trackId: track.id }, signal)
+          if (!active()) return
+          members.add(track.id)
+        } catch (cause) {
+          if (!active()) return
+          const message = errorMessage(cause)
+          if (
+            cause instanceof APIError &&
+            ([0, 401, 403, 429].includes(cause.status) ||
+              ['data_identity_changed', 'playlist_track_limit'].includes(cause.code))
+          ) {
+            failure = message
+            break
+          }
+          failure ||= batch ? `${track.title}：${message}` : message
+        }
+      }
+      if (latest) cacheUserPlaylist(latest)
+      if (failure) {
         setError(
-          created ? `歌单已创建，但歌曲未加入：${errorMessage(cause)} 请在列表中重试。` : errorMessage(cause),
+          batch
+            ? `「${target.title}」已收录 ${members.size}/${tracks.length} 项。${failure}。再次选择该歌单可重试。`
+            : playlist
+              ? failure
+              : `歌单已创建，但歌曲未加入：${failure} 请在列表中重试。`,
         )
+        return
+      }
+      notify(
+        playlist
+          ? `已加入「${target.title}」${batch ? ` · ${tracks.length} 项` : ''}`
+          : `已创建「${target.title}」并加入${batch ? ` ${tracks.length} 项` : '歌曲'}`,
+        'success',
+      )
+      close()
+    } catch (cause) {
+      if (active()) setError(errorMessage(cause))
     } finally {
       if (!signal.aborted) setPending('')
     }
   }
   return (
-    <Modal title="添加到自建歌单" onClose={() => !pending && close()}>
-      <div className="playlist-track-preview">
-        <Cover src={track.coverUrl} />
+    <Modal
+      className="playlist-choice"
+      title={creating ? '新建歌单' : '添加到自建歌单'}
+      mobileSheet
+      onClose={() => !pending && close()}
+    >
+      <div className="playlist-track-preview" ref={preview}>
+        <Cover src={first.coverUrl} />
         <div>
-          <strong>{track.title}</strong>
-          <span>{track.artist}</span>
+          <strong>{batch ? `已选 ${tracks.length} 项` : first.title}</strong>
+          <span>{batch ? first.title : first.artist}</span>
         </div>
       </div>
       {creating ? (
         <form
+          className="playlist-form"
           onSubmit={(event) => {
-            void create(event)
+            event.preventDefault()
+            void add()
           }}
         >
           <PlaylistFields
@@ -274,9 +353,11 @@ function AddToPlaylist({ track }: { track: Track }) {
       ) : (
         <>
           <button
+            ref={createOption}
             className="playlist-create-option"
             disabled={!!pending}
             onClick={() => {
+              restoreCreateFocus.current = true
               setCreating(true)
               setError('')
             }}
@@ -289,7 +370,7 @@ function AddToPlaylist({ track }: { track: Track }) {
               {!playlists.data?.length ? (
                 <EmptyState
                   title="还没有自建歌单"
-                  description="新建歌单后添加这首歌曲。"
+                  description={batch ? '新建歌单后添加所选内容。' : '新建歌单后添加这首歌曲。'}
                   icon={<ListMusic size={25} />}
                 />
               ) : (
@@ -318,9 +399,11 @@ function AddToPlaylist({ track }: { track: Track }) {
               )}
             </QueryState>
           </div>
-          <p className="form-feedback" role={error ? 'alert' : undefined}>
-            {error || '\u00a0'}
-          </p>
+          {error && (
+            <p className="form-feedback" role="alert">
+              {error}
+            </p>
+          )}
         </>
       )}
     </Modal>

@@ -4,6 +4,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   activate: vi.fn(),
   restore: vi.fn(),
+  startup: vi.fn(),
+  sync: vi.fn(),
+  reloading: false,
   reload: vi.fn(),
   cancel: vi.fn(),
   remove: vi.fn(),
@@ -16,7 +19,16 @@ vi.mock('../lib/data-identity', async (original) => ({
   activateDataIdentity: mocks.activate,
 }))
 vi.mock('../lib/api', () => ({ queryClient: { cancelQueries: mocks.cancel, removeQueries: mocks.remove } }))
-vi.mock('../stores/player', () => ({ player: { restoreDataSession: mocks.restore } }))
+vi.mock('../stores/player', () => ({
+  player: {
+    restoreDataSession: mocks.restore,
+    startupPlayback: mocks.startup,
+    get hasReloadSession() {
+      return mocks.reloading
+    },
+  },
+}))
+vi.mock('../lib/client-state', () => ({ startClientState: mocks.sync }))
 vi.mock('../lib/lyric-font', () => ({ reloadLyricFontPreference: mocks.reload }))
 vi.mock('../lib/play-outcome', () => ({
   authorizePlayOutcomeDelivery: mocks.authorizeOutcomes,
@@ -28,6 +40,7 @@ const a = { generation: 'a'.repeat(32), resetLegacy: false }
 const b = { generation: 'b'.repeat(32), resetLegacy: true }
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.reloading = false
   mocks.activate.mockReturnValue(true)
   mocks.cancel.mockResolvedValue(undefined)
   mocks.flushOutcomes.mockResolvedValue(undefined)
@@ -40,10 +53,12 @@ it('只有认证session可激活代际，旧服务缺字段保持兼容', () => 
     </ClientDataBoundary>,
   )
   expect(mocks.activate).not.toHaveBeenCalled()
+  expect(mocks.startup).not.toHaveBeenCalled()
   view.rerender(
     <ClientDataBoundary session={{ authenticated: true, required: false }}>old server</ClientDataBoundary>,
   )
   expect(mocks.activate).not.toHaveBeenCalled()
+  expect(mocks.startup).toHaveBeenCalledOnce()
   expect(view.getByText('old server')).toBeTruthy()
 })
 it('首次私有子页面layoutEffect前已停止旧媒体并清除旧查询；相同代际轮询不重挂列表', () => {
@@ -61,6 +76,7 @@ it('首次私有子页面layoutEffect前已停止旧媒体并清除旧查询；�
     </ClientDataBoundary>,
   )
   expect(view.getByText('ready')).toBeTruthy()
+  expect(mocks.restore).toHaveBeenCalledBefore(mocks.startup)
   expect(mocks.cancel).toHaveBeenCalledOnce()
   expect(mocks.remove).toHaveBeenCalledOnce()
   expect(mocks.reload).toHaveBeenCalledOnce()
@@ -102,4 +118,23 @@ it('StrictMode再次setup且代际相同不重复清理媒体', () => {
     </StrictMode>,
   )
   expect(mocks.restore).toHaveBeenCalledOnce()
+})
+it('刷新只在认证后续播，重复开启同步时都保留当前曲目和进度', () => {
+  mocks.activate.mockReturnValue(false)
+  mocks.reloading = true
+  mocks.sync.mockImplementation(() => () => {})
+  const session = { authenticated: false, required: true, dataIdentity: a, clientState: true }
+  const view = render(<ClientDataBoundary session={session}>内容</ClientDataBoundary>)
+  expect(mocks.startup).not.toHaveBeenCalled()
+  expect(mocks.sync).not.toHaveBeenCalled()
+  view.rerender(
+    <StrictMode>
+      <ClientDataBoundary session={{ ...session, authenticated: true }}>内容</ClientDataBoundary>
+    </StrictMode>,
+  )
+  expect(mocks.startup).toHaveBeenCalled()
+  expect(mocks.startup.mock.invocationCallOrder[0]).toBeLessThan(mocks.sync.mock.invocationCallOrder[0])
+  expect(mocks.sync).toHaveBeenCalledTimes(2)
+  for (const args of mocks.sync.mock.calls) expect(args[2]).toBe(true)
+  expect(mocks.restore).not.toHaveBeenCalled()
 })

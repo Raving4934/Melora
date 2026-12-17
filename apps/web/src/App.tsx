@@ -1,58 +1,53 @@
+import { getPreferences, startupURL, usePreference } from './lib/preferences'
+import { startDav } from './lib/dav-sync'
 import { BrandMark } from './components/BrandMark'
 import { ClientDataBoundary } from './components/ClientDataBoundary'
 import { Component, lazy, Suspense, useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { AlertCircle, Eye, EyeOff, LoaderCircle, LockKeyhole, UserRound } from 'lucide-react'
-import { Link, Route, Routes, useLocation } from 'react-router'
+import { Link, Navigate, Route, Routes, useLocation } from 'react-router'
 import { DocumentSurface, isImmersivePath } from './lib/document-surface'
 import { readRememberedUsername, writeRememberedUsername } from './lib/login-prefs'
 import { AppShell } from './components/AppShell'
+import { Tooltips } from './components/Tooltips'
 import { SourceSetupDialog } from './components/SourceSetupDialog'
-import { NowPlaying, PlayerDrawer } from './components/Player'
+import { NowPlaying } from './components/Player'
 import { EmptyState, LoadingSurface, QueryState, Toast } from './components/UI'
-import { SessionProvider, useAPI, send, invalidate, queryClient } from './lib/api'
+import {
+  SessionProvider,
+  sessionDownloadMode,
+  sessionServerDownloads,
+  useAPI,
+  send,
+  invalidate,
+  queryClient,
+} from './lib/api'
 import { SourceStateBootstrap } from './lib/source-state'
 import type { Session } from './lib/types'
 import { errorMessage } from './lib/format'
+import './styles.css'
 import {
-  loadAudiobooksRoute,
-  loadBrowseRoute,
-  loadDownloadsRoute,
-  loadLibraryRoute,
-  loadSearchRoute,
-  loadSettingsRoute,
-  loadUserPlaylistRoute,
-} from './lib/route-preload'
+  ChartDetailPage,
+  DiscoverPage,
+  RecommendationPage,
+  NewTracksPage,
+  PlaylistDetailPage,
+} from './pages/Browse'
+import { MillionPlaylistsPage } from './pages/MillionPlaylists'
+import { PlaylistsPage } from './pages/Playlists'
+import { ChartsPage } from './pages/Leaderboard'
+import { SearchPage } from './pages/Search'
+import { AudioBooksPage, BookLibraryPage, BookRankPage, AudiobookAlbumPage } from './pages/Audiobooks'
+import { LocalMusicPage } from './pages/LocalMusic'
+import { LibraryPage } from './pages/Library'
+import { UserPlaylistPage } from './pages/UserPlaylist'
+import { DownloadsPage } from './pages/Downloads'
+import { SettingsPage } from './pages/Settings'
+import { AddToPlaylistDialog } from './components/UserPlaylists'
 import { player } from './stores/player'
 import { useUI } from './stores/ui'
 import './login.css'
-const Charts = lazy(() => loadBrowseRoute().then((module) => ({ default: module.ChartsPage })))
-const ChartDetail = lazy(() => loadBrowseRoute().then((module) => ({ default: module.ChartDetailPage })))
-const Discover = lazy(() => loadBrowseRoute().then((module) => ({ default: module.DiscoverPage })))
-const DailyRecommendations = lazy(() =>
-  loadBrowseRoute().then((module) => ({ default: module.DailyRecommendationPage })),
-)
-const NewTracks = lazy(() => loadBrowseRoute().then((module) => ({ default: module.NewTracksPage })))
-const Playlists = lazy(() => loadBrowseRoute().then((module) => ({ default: module.PlaylistsPage })))
-const PlaylistDetail = lazy(() =>
-  loadBrowseRoute().then((module) => ({ default: module.PlaylistDetailPage })),
-)
-const Search = lazy(() => loadSearchRoute().then((module) => ({ default: module.SearchPage })))
-const AudioBooks = lazy(() => loadAudiobooksRoute().then((module) => ({ default: module.AudioBooksPage })))
-const BookRank = lazy(() => loadAudiobooksRoute().then((module) => ({ default: module.BookRankPage })))
-const AudioBookDetail = lazy(() =>
-  loadAudiobooksRoute().then((module) => ({ default: module.AudiobookAlbumPage })),
-)
-const Library = lazy(() => loadLibraryRoute().then((module) => ({ default: module.LibraryPage })))
-const UserPlaylistDetail = lazy(() =>
-  loadUserPlaylistRoute().then((module) => ({ default: module.UserPlaylistPage })),
-)
-const Downloads = lazy(() => loadDownloadsRoute().then((module) => ({ default: module.DownloadsPage })))
-const SettingsPage = lazy(() => loadSettingsRoute().then((module) => ({ default: module.SettingsPage })))
 const DownloadDialog = lazy(() =>
   import('./components/DownloadDialog').then((m) => ({ default: m.DownloadDialog })),
-)
-const AddToPlaylistDialog = lazy(() =>
-  import('./components/UserPlaylists').then((m) => ({ default: m.AddToPlaylistDialog })),
 )
 export class ErrorBoundary extends Component<{ children: ReactNode; resetKey?: string }, { error: boolean }> {
   state = { error: false }
@@ -84,65 +79,21 @@ export class ErrorBoundary extends Component<{ children: ReactNode; resetKey?: s
     )
   }
 }
-function AppBootShell({ immersive, pathname }: { immersive: boolean; pathname: string }) {
-  if (immersive)
-    return (
-      <main className="app-boot-immersive" aria-busy="true">
-        <LoadingSurface label="正在打开音乐空间…" className="route-pending" />
-      </main>
-    )
-  const activePath =
-    pathname === '/'
-      ? '/'
-      : ['/discover', '/playlists', '/library', '/audiobooks'].find((path) => pathname.startsWith(path))
-  return (
-    <div className="app-shell practical-shell app-boot-shell" aria-busy="true">
-      <header className="app-header app-boot-header" aria-hidden="true">
-        <div className="brand-group">
-          <span className="brand">
-            <span className="brand-symbol">
-              <BrandMark size={22} />
-            </span>
-            <span>
-              乐屿<span className="brand-en">Melora</span>
-            </span>
-          </span>
-        </div>
-        <nav className="main-nav app-boot-nav">
-          {[
-            ['/', '排行榜'],
-            ['/discover', '发现'],
-            ['/playlists', '歌单'],
-            ['/audiobooks', '听书'],
-            ['/library', '我的音乐'],
-          ].map(([path, name]) => (
-            <span className={activePath === path ? 'is-active' : undefined} key={path}>
-              {name}
-            </span>
-          ))}
-        </nav>
-        <div className="header-tools app-boot-tools">
-          <span className="app-boot-search" />
-          <span className="app-boot-action" />
-        </div>
-      </header>
-      <main className="main-content">
-        <div className="content-inner">
-          <LoadingSurface label="正在打开音乐空间…" className="page-pending" />
-        </div>
-      </main>
-      <footer className="mini-player player-mini app-boot-player" aria-hidden="true" />
-    </div>
-  )
-}
-
-// 会话未知时不猜测登录状态，也不提前挂载应用导航；同构骨架只服务已确认会话的路由加载。
 function SessionPending({ immersive }: { immersive: boolean }) {
   return (
     <main className={`session-pending${immersive ? ' app-boot-immersive' : ''}`} aria-busy="true">
       <LoadingSurface label="正在确认会话…" />
     </main>
   )
+}
+
+// 首次认证恢复偏好后才应用首页，避免先打开旧设备的首页再跳转。
+function StartupRoute({ children }: { children: ReactNode }) {
+  const location = useLocation()
+  const [target] = useState(() =>
+    location.key === 'default' && startupURL(window.location) ? getPreferences().startup : null,
+  )
+  return target && location.key === 'default' ? <Navigate to={target} replace /> : children
 }
 
 function LoginFrame({ children }: { children: ReactNode }) {
@@ -164,13 +115,15 @@ function LoginFrame({ children }: { children: ReactNode }) {
 }
 
 export default function App() {
+  const home = usePreference('startup')
   const session = useAPI<Session>('/auth/session')
   const location = useLocation()
   const loginRequired = !!session.data?.required && !session.data.authenticated
   const gatewayDenied = session.data?.authMode === 'fnos' && !session.data.authenticated
   const accessDenied = loginRequired || gatewayDenied
   const loginMethod = session.data?.loginMethod === 'password' ? 'password' : 'token'
-  const cloud = session.data?.deployMode === 'cloud'
+  const localMusicEnabled = session.data?.localMusicEnabled !== false
+  const downloadMode = sessionDownloadMode(session.data)
   const immersiveRoute = isImmersivePath(location.pathname)
   useEffect(() => {
     if (accessDenied) {
@@ -178,9 +131,8 @@ export default function App() {
       queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== '/auth/session' })
       player.stop()
       useUI.setState({
-        drawer: null,
-        downloadTrack: null,
-        playlistTrack: null,
+        downloadTracks: null,
+        playlistTracks: null,
         sourceGate: null,
         toast: null,
       })
@@ -208,25 +160,53 @@ export default function App() {
           ) : (
             <SessionProvider session={session.data}>
               <SourceStateBootstrap />
-              <ClientDataBoundary session={session.data}>
-                <Suspense fallback={<AppBootShell immersive={immersiveRoute} pathname={location.pathname} />}>
+              <ClientDataBoundary
+                session={session.data}
+                fallback={<SessionPending immersive={immersiveRoute} />}
+              >
+                <DavRuntime generation={session.data?.dataIdentity?.generation} />
+                <StartupRoute>
                   <Routes>
-                    <Route element={<AppShell />}>
-                      <Route index element={<Charts />} />
-                      <Route path="charts/:id" element={<ChartDetail />} />
-                      <Route path="discover" element={<Discover />} />
-                      <Route path="discover/daily" element={<DailyRecommendations />} />
-                      <Route path="discover/new-tracks" element={<NewTracks />} />
-                      <Route path="playlists" element={<Playlists />} />
-                      <Route path="playlists/:id" element={<PlaylistDetail />} />
-                      <Route path="audiobooks" element={<AudioBooks />} />
-                      <Route path="audiobooks/ranks/:tabId" element={<BookRank />} />
-                      <Route path="audiobooks/albums/:id" element={<AudioBookDetail />} />
-                      <Route path="search" element={<Search />} />
-                      <Route path="library" element={<Library />} />
-                      <Route path="library/playlists/:id" element={<UserPlaylistDetail />} />
-                      {!cloud && <Route path="downloads" element={<Downloads />} />}
-                      <Route path="settings" element={<SettingsPage />} />
+                    <Route element={<AppShell localMusicEnabled={localMusicEnabled} />}>
+                      <Route index element={<ChartsPage />} />
+                      <Route path="charts/:id" element={<ChartDetailPage />} />
+                      <Route path="discover" element={<DiscoverPage />} />
+                      <Route
+                        path="discover/daily"
+                        element={<RecommendationPage key="daily" kind="daily" />}
+                      />
+                      <Route
+                        path="discover/guess"
+                        element={<RecommendationPage key="guess" kind="guess" />}
+                      />
+                      <Route path="discover/million" element={<MillionPlaylistsPage />} />
+                      <Route path="discover/new-tracks" element={<NewTracksPage />} />
+                      <Route path="playlists" element={<PlaylistsPage />} />
+                      <Route path="playlists/:id" element={<PlaylistDetailPage />} />
+                      <Route path="audiobooks" element={<AudioBooksPage />} />
+                      <Route path="audiobooks/library" element={<BookLibraryPage />} />
+                      <Route path="audiobooks/ranks/:tabId" element={<BookRankPage />} />
+                      <Route path="audiobooks/albums/:id" element={<AudiobookAlbumPage />} />
+                      <Route path="search" element={<SearchPage />} />
+                      <Route
+                        path="local-music"
+                        element={
+                          localMusicEnabled ? (
+                            <LocalMusicPage />
+                          ) : (
+                            <Navigate to="/settings#local-music-settings" replace />
+                          )
+                        }
+                      />
+                      <Route path="library" element={<LibraryPage />} />
+                      <Route path="library/playlists/:id" element={<UserPlaylistPage />} />
+                      {sessionServerDownloads(session.data) && (
+                        <Route path="downloads" element={<DownloadsPage />} />
+                      )}
+                      <Route
+                        path="settings"
+                        element={<SettingsPage canLogout={!!session.data?.required} />}
+                      />
                       <Route
                         path="*"
                         element={
@@ -234,7 +214,7 @@ export default function App() {
                             title="这个音乐角落还不存在"
                             description="页面地址可能已经改变，回到首页继续听歌吧。"
                             action={
-                              <Link className="button primary" to="/">
+                              <Link className="button primary" to={home}>
                                 回到首页
                               </Link>
                             }
@@ -244,10 +224,10 @@ export default function App() {
                     </Route>
                     <Route path="now-playing" element={<NowPlaying />} />
                   </Routes>
-                </Suspense>
-                <PlayerDrawer />
+                </StartupRoute>
+
                 <Suspense fallback={null}>
-                  {!cloud && <DownloadDialog />}
+                  {downloadMode !== 'disabled' && <DownloadDialog playerTheme={immersiveRoute} />}
                   <AddToPlaylistDialog />
                 </Suspense>
                 <SourceSetupDialog />
@@ -256,6 +236,7 @@ export default function App() {
           )}
         </QueryState>
       )}
+      <Tooltips />
       <Toast />
     </ErrorBoundary>
   )
@@ -378,4 +359,9 @@ function Login({ method }: { method: 'token' | 'password' }) {
       </form>
     </LoginFrame>
   )
+}
+
+function DavRuntime({ generation }: { generation?: string }) {
+  useEffect(startDav, [generation])
+  return null
 }

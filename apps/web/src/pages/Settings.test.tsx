@@ -1,9 +1,12 @@
+import { MemoryRouter } from 'react-router'
+import { getPreferences } from '../lib/preferences'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { SettingsPage, createSettingsAutosave } from './Settings'
 import { queryClient } from '../lib/api'
-import type { Settings } from '../lib/types'
+import type { Session, Settings } from '../lib/types'
+import type { LocalMusicConfig } from './LocalMusicSettings'
 import type { SourcesState } from '../components/SourcesPanel'
 
 const base: Settings = {
@@ -19,6 +22,9 @@ const base: Settings = {
   showDirect: false,
 }
 let settings: Settings
+let music: LocalMusicConfig
+const musicRoot = '/vol1/音乐 & 收藏'
+const musicSubfolder = musicRoot + '/歌单 #1'
 let sources: SourcesState
 let calls: { path: string; method: string; body?: Partial<Settings> }[]
 let override: ((path: string, init: RequestInit) => Response | Promise<Response> | undefined) | undefined
@@ -47,6 +53,15 @@ beforeEach(() => {
   queryClient.clear()
   queryClient.setDefaultOptions({ queries: { retry: false, staleTime: 30_000 } })
   settings = { ...base }
+  music = {
+    autoComplete: false,
+    enabled: false,
+    root: '',
+    excludeShort: true,
+    excludeSmall: true,
+    configured: false,
+    fnos: true,
+  }
   sources = {
     items: [
       {
@@ -109,6 +124,29 @@ beforeEach(() => {
           truncated: false,
         })
       }
+      if (path === '/local-music/settings') {
+        if (method === 'PATCH') {
+          music = { ...music, ...body }
+          music.configured = music.enabled && !!music.root
+        }
+        return json(music)
+      }
+      if (path === '/local-music/directories') {
+        const selected = url.searchParams.get('path') || ''
+        return json({
+          path: selected,
+          parent: selected === musicSubfolder ? musicRoot : '',
+          root: selected && musicRoot,
+          roots: [musicRoot],
+          directories:
+            selected === musicSubfolder
+              ? []
+              : selected === musicRoot
+                ? [{ name: '歌单 #1', path: musicSubfolder }]
+                : [{ name: '音乐 & 收藏', path: musicRoot }],
+          truncated: false,
+        })
+      }
       if (path === '/providers') return json([])
       throw new Error(`Unexpected ${method} ${path}`)
     }),
@@ -119,10 +157,16 @@ afterEach(() => {
   queryClient.clear()
   vi.unstubAllGlobals()
 })
-function show() {
+function choose(label: string, option: string) {
+  fireEvent.click(screen.getByRole('combobox', { name: label }))
+  fireEvent.click(screen.getByRole('option', { name: option }))
+}
+function show(canLogout = false, group = 'download') {
   return render(
     <QueryClientProvider client={queryClient}>
-      <SettingsPage />
+      <MemoryRouter initialEntries={['/settings#' + group + '-settings']}>
+        <SettingsPage canLogout={canLogout} />
+      </MemoryRouter>
     </QueryClientProvider>,
   )
 }
@@ -134,17 +178,243 @@ function patches() {
 }
 
 describe('v5 Settings 字段自动保存界面', () => {
-  it('cloud 部署隐藏下载偏好且保留播放设置', async () => {
+  it('需要登录时设置页提供退出入口，独立访问时隐藏', async () => {
+    const view = show()
+    await ready()
+    expect(screen.queryByRole('button', { name: '退出登录' })).not.toBeInTheDocument()
+    view.unmount()
+    show(true)
+    await ready()
+    expect(screen.getByRole('button', { name: '退出登录' })).toBeEnabled()
+    expect(calls.some((call) => call.method === 'DELETE')).toBe(false)
+  })
+  it('首载分组和跳转目标就位，背景读取期间保留已读表单', async () => {
+    const initialRead = deferred<Response>()
+    override = (path) => (path === '/settings' ? initialRead.promise : undefined)
+    show(false, 'playback')
+    const playback = screen.getByRole('link', { name: '播放设置' })
+    const target = document.getElementById('playback-settings')
+    expect(playback).toHaveAttribute('href', '/settings#playback-settings')
+    expect(target?.closest('.query-skeleton')).toHaveAttribute('aria-hidden', 'true')
+    expect(target?.querySelectorAll('.settings-item')).toHaveLength(4)
+    await act(async () => initialRead.resolve(json(settings)))
+    const quality = await screen.findByLabelText('在线播放音质')
+    expect(screen.getByRole('link', { name: '播放设置' })).toBe(playback)
+
+    const refresh = deferred<Response>()
+    override = (path) => (path === '/settings' ? refresh.promise : undefined)
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey: ['/settings'] })
+    })
+    await waitFor(() => expect(queryClient.isFetching({ queryKey: ['/settings'] })).toBe(1))
+    expect(screen.getByLabelText('在线播放音质')).toBe(quality)
+    expect(document.querySelector('.settings-content .query-skeleton')).toBeNull()
+    await act(async () => refresh.resolve(json(settings)))
+  })
+
+  it('设置分类直达现有配置分组', async () => {
+    show()
+    await ready()
+    const menu = screen.getByRole('navigation', { name: '设置分类' })
+    for (const [name, id] of [
+      ['基本设置', 'basic-settings'],
+      ['同步与备份', 'sync-settings'],
+      ['关于', 'about-settings'],
+      ['自定义源', 'lx-source-settings'],
+      ['播放设置', 'playback-settings'],
+      ['下载设置', 'download-settings'],
+      ['本地音乐', 'local-music-settings'],
+    ]) {
+      expect(within(menu).getByRole('link', { name })).toHaveAttribute('href', '/settings#' + id)
+      const link = within(menu).getByRole('link', { name })
+      fireEvent.click(link)
+      await waitFor(() => expect(link).toHaveAttribute('aria-current', 'page'))
+      expect(document.getElementById(id)).toBeInTheDocument()
+      expect(
+        document.querySelectorAll(
+          '#basic-settings,#sync-settings,#about-settings,#lx-source-settings,#playback-settings,#download-settings,#local-music-settings',
+        ),
+      ).toHaveLength(1)
+    }
+  })
+
+  it('手动打开缺失信息补全，保留当前扫描列表', async () => {
+    const snapshot = { configured: true, tracks: [{ id: 'local:cached' }] }
+    queryClient.setQueryData(['/local-music'], snapshot)
+    show(false, 'local-music')
+    const toggle = await screen.findByRole('switch', { name: '播放时补全歌曲信息' })
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-disabled', 'false'))
+    expect(toggle).not.toBeChecked()
+    fireEvent.click(toggle)
+    await waitFor(() => expect(toggle).toBeChecked())
+    expect(music.autoComplete).toBe(true)
+    expect(queryClient.getQueryData(['/local-music'])).toEqual(snapshot)
+  })
+
+  it('本地音乐开关更新导航状态与列表缓存，关闭保留目录和筛选', async () => {
+    music = { ...music, enabled: true, configured: true, root: musicRoot }
+    queryClient.setQueryData<Session>(['/auth/session'], {
+      authenticated: true,
+      required: false,
+      localMusicEnabled: true,
+    })
+    queryClient.setQueryData(['/local-music'], { configured: true, tracks: [{ id: 'local:stale' }] })
+    show(false, 'local-music')
+    await waitFor(() =>
+      expect(screen.getByRole('switch', { name: '启用本地音乐' })).toHaveAttribute('aria-disabled', 'false'),
+    )
+    expect(screen.getByRole('switch', { name: '排除短音频' })).toBeChecked()
+    expect(screen.getByRole('switch', { name: '排除小音频' })).toBeChecked()
+    fireEvent.click(screen.getByRole('switch', { name: '启用本地音乐' }))
+    await waitFor(() =>
+      expect(queryClient.getQueryData<Session>(['/auth/session'])?.localMusicEnabled).toBe(false),
+    )
+    expect(queryClient.getQueryData(['/local-music'])).toBeUndefined()
+    expect(music.root).toBe(musicRoot)
+    expect(screen.getByText(musicRoot)).toBeVisible()
+    expect(screen.queryByText('无法读取已选目录，请检查目录的访问权限或重新选择。')).toBeNull()
+    fireEvent.click(screen.getByRole('switch', { name: '排除短音频' }))
+    await waitFor(() => expect(screen.getByRole('switch', { name: '排除短音频' })).not.toBeChecked())
+    expect(screen.getByRole('switch', { name: '排除小音频' })).toBeChecked()
+    expect(calls.filter((call) => call.method === 'PATCH').map((call) => call.body)).toEqual([
+      { enabled: false },
+      { excludeShort: false },
+    ])
+  })
+
+  it('从授权根和子目录中选择本地音乐目录，清空仅保存空路径', async () => {
+    show(false, 'local-music')
+    const selectDirectory = screen.getByRole('button', { name: '选择目录' })
+    await waitFor(() => expect(selectDirectory).toBeEnabled())
+    expect(screen.queryByRole('textbox')).toBeNull()
+    selectDirectory.focus()
+    fireEvent.click(selectDirectory)
+    const dialog = screen.getByRole('dialog', { name: '选择音乐目录' })
+    expect(within(dialog).getByRole('button', { name: '选择此目录' })).toBeDisabled()
+    const root = await within(dialog).findByRole('button', { name: `打开目录 ${musicRoot}` })
+    fireEvent.click(root)
+    const subfolder = await within(dialog).findByRole('button', { name: `打开目录 ${musicSubfolder}` })
+    fireEvent.click(subfolder)
+    const confirm = within(dialog).getByRole('button', { name: '选择此目录' })
+    await waitFor(() => expect(confirm).toBeEnabled())
+    expect(calls.filter((call) => call.method === 'PATCH')).toEqual([])
+    confirm.focus()
+    fireEvent.click(confirm)
+    expect(await screen.findByText(musicSubfolder)).toBeVisible()
+    expect(selectDirectory).toHaveFocus()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(calls.some(({ path }) => path === '/storage/directories')).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: '取消选择' }))
+    expect(await screen.findByText('未选择目录')).toBeVisible()
+    expect(calls.filter((call) => call.method === 'PATCH').map((call) => call.body)).toEqual([
+      { root: musicSubfolder },
+      { root: '' },
+    ])
+  })
+
+  it('保存失败保留已生效的设置并可重试', async () => {
+    override = (path, init) =>
+      path === '/local-music/settings' && init.method === 'PATCH'
+        ? json({ error: { message: '音乐目录暂不可访问' } }, 400)
+        : undefined
+    show(false, 'local-music')
+    const toggle = screen.getByRole('switch', { name: '排除小音频' })
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-disabled', 'false'))
+    fireEvent.click(toggle)
+    expect(await screen.findByText('音乐目录暂不可访问')).toBeVisible()
+    expect(toggle).toBeChecked()
+    override = undefined
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    await waitFor(() => expect(toggle).not.toBeChecked())
+  })
+
+  it('旧云端会话隐藏下载偏好且保留播放设置', async () => {
     override = (path) =>
       path === '/auth/session'
         ? json({ authenticated: true, required: false, deployMode: 'cloud' })
         : undefined
-    show()
+    show(false, 'playback')
     await screen.findByLabelText('在线播放音质')
     await waitFor(() => expect(screen.queryByLabelText('下载保存目录')).toBeNull())
     expect(screen.queryByLabelText('文件命名格式')).toBeNull()
+    expect(screen.queryByRole('link', { name: '下载设置' })).toBeNull()
     expect(screen.queryByLabelText('同时下载任务数')).toBeNull()
-    expect(screen.getByRole('switch', { name: '自动容灾切换可用音源' })).toBeVisible()
+    fireEvent.click(screen.getByRole('link', { name: '自定义源' }))
+    expect(await screen.findByRole('switch', { name: '自动换源' })).toBeVisible()
+  })
+
+  it.each(['cloud', 'nas'])('浏览器下载隐藏服务器配置，骨架与表单一致：%s', async (deployMode) => {
+    queryClient.setQueryData(['/auth/session'], {
+      authenticated: true,
+      required: false,
+      deployMode,
+      downloadMode: 'browser',
+      serverDownloads: false,
+    })
+    const read = deferred<Response>()
+    settings = { ...base, downloadMode: 'browser', writeMetadata: true, showDirect: true }
+    override = (path, init) => (path === '/settings' && init.method !== 'PATCH' ? read.promise : undefined)
+    show()
+    expect(screen.getByRole('link', { name: '下载设置' })).toHaveAttribute('aria-current', 'page')
+    const section = document.getElementById('download-settings')!
+    expect(section.closest('.query-skeleton')).toHaveAttribute('aria-hidden', 'true')
+    expect(section.querySelectorAll('.settings-select-skeleton')).toHaveLength(2)
+    expect(section.querySelectorAll('.download-directory, .settings-switch-skeleton')).toHaveLength(0)
+    await act(async () => read.resolve(json(settings)))
+    expect(await screen.findByLabelText('文件命名格式')).toBeVisible()
+    const mode = screen.getByRole('combobox', { name: '下载方式' })
+    expect(mode).toHaveAccessibleDescription(/MELORA_DOWNLOAD_ROOT/)
+    fireEvent.click(mode)
+    const onDevice = screen.getByRole('option', { name: '浏览器下载' })
+    const onServer = screen.getByRole('option', { name: '服务器下载' })
+    expect(onServer).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.keyDown(mode, { key: 'End' })
+    expect(mode).toHaveAttribute('aria-activedescendant', onDevice.id)
+    fireEvent.click(onServer)
+    expect(mode).toHaveTextContent('浏览器下载')
+    expect(patches()).toEqual([])
+    fireEvent.keyDown(mode, { key: 'Escape' })
+    expect(screen.getByText('保存位置由浏览器的下载设置决定')).toBeVisible()
+    expect(screen.queryByLabelText('下载保存目录')).toBeNull()
+    expect(screen.queryByLabelText('同时下载任务数')).toBeNull()
+    expect(screen.queryByRole('switch', { name: /内嵌元数据/ })).toBeNull()
+    choose('文件命名格式', '仅歌名')
+    await waitFor(() => expect(settings.fileNameFormat).toBe('title'))
+    expect(patches().map(({ body }) => body)).toEqual([{ fileNameFormat: 'title' }])
+    expect(calls.some(({ path }) => path.startsWith('/storage/'))).toBe(false)
+  })
+
+  it('授权后的云端会话可以切换方式，提交确认后同步队列入口读取的会话缓存', async () => {
+    const session = {
+      authenticated: true,
+      required: false,
+      deployMode: 'cloud',
+      downloadMode: 'browser',
+      serverDownloads: true,
+    }
+    queryClient.setQueryData(['/auth/session'], session)
+    settings = { ...base, downloadMode: 'browser' }
+    const write = deferred<Response>()
+    override = (path, init) => (path === '/settings' && init.method === 'PATCH' ? write.promise : undefined)
+    show()
+    await ready()
+    choose('下载方式', '服务器下载')
+    await waitFor(() => expect(patches().map(({ body }) => body)).toEqual([{ downloadMode: 'server' }]))
+    expect(queryClient.getQueryData(['/auth/session'])).toEqual(session)
+    expect(screen.queryByLabelText('下载保存目录')).toBeNull()
+    override = undefined
+    settings = { ...settings, downloadMode: 'server' }
+    await act(async () => write.resolve(json(settings)))
+    expect(queryClient.getQueryData(['/auth/session'])).toEqual({ ...session, downloadMode: 'server' })
+    expect(await screen.findByLabelText('下载保存目录')).toBeVisible()
+    choose('下载方式', '浏览器下载')
+    await waitFor(() => expect(queryClient.getQueryData(['/auth/session'])).toEqual(session))
+    expect(screen.queryByLabelText('下载保存目录')).toBeNull()
+    expect(screen.getByRole('combobox', { name: '下载方式' })).toHaveTextContent('浏览器下载')
+    expect(patches().map(({ body }) => body)).toEqual([
+      { downloadMode: 'server' },
+      { downloadMode: 'browser' },
+    ])
   })
 
   it('移除Provider/全局保存/JSON/统计/授权/网络面板，提供三种命名与真实设置', async () => {
@@ -154,9 +424,10 @@ describe('v5 Settings 字段自动保存界面', () => {
     expect(
       screen.queryByText(/音乐目录|JSON|存储空间|已读取.*授权|刷新授权|授权步骤|显示直连|网络路径/),
     ).toBeNull()
-    expect(within(screen.getByLabelText('文件命名格式')).getAllByRole('option')).toHaveLength(3)
-    for (const name of ['内嵌元数据（ID3）与封面', '自动容灾切换可用音源'])
-      expect(screen.getByRole('switch', { name })).toBeVisible()
+    fireEvent.click(screen.getByLabelText('文件命名格式'))
+    expect(screen.getAllByRole('option')).toHaveLength(3)
+    fireEvent.keyDown(screen.getByRole('combobox', { name: '文件命名格式' }), { key: 'Escape' })
+    for (const name of ['内嵌元数据（ID3）与封面']) expect(screen.getByRole('switch', { name })).toBeVisible()
     expect(screen.queryByRole('switch', { name: '另存歌词文件（LRC）' })).toBeNull()
     expect(screen.queryByRole('switch', { name: '另存封面图片' })).toBeNull()
     expect(patches()).toEqual([])
@@ -172,7 +443,7 @@ describe('v5 Settings 字段自动保存界面', () => {
     )
     await waitFor(() => expect(settings.embedTags).toBe(true))
     expect(patches()[0].body).toEqual({ embedTags: true, writeMetadata: false, showDirect: false })
-    fireEvent.change(screen.getByLabelText('文件命名格式'), { target: { value: 'artist-title' } })
+    choose('文件命名格式', '歌手 - 歌名')
     await waitFor(() => expect(settings.fileNameFormat).toBe('artist-title'))
     expect(patches()[1].body).toEqual({ fileNameFormat: 'artist-title' })
   })
@@ -233,9 +504,9 @@ describe('v5 Settings 字段自动保存界面', () => {
     fireEvent.click(embedding)
     await waitFor(() => expect(patches()).toHaveLength(1))
     fireEvent.click(embedding)
-    fireEvent.change(screen.getByLabelText('同时下载任务数'), { target: { value: '2' } })
+    choose('同时下载任务数', '2 个任务')
     expect(embedding).toHaveAttribute('aria-checked', 'false')
-    expect(screen.getByLabelText('同时下载任务数')).toHaveValue('2')
+    expect(screen.getByLabelText('同时下载任务数')).toHaveTextContent('2 个任务')
     expect(patches()).toHaveLength(1)
     settings = { ...base, embedTags: true }
     await act(async () => delayed.resolve(json(settings)))
@@ -256,7 +527,7 @@ describe('v5 Settings 字段自动保存界面', () => {
         ? json({ error: { message: '暂时无法保存内嵌选项' } }, 503)
         : undefined
     fireEvent.click(screen.getByRole('switch', { name: '内嵌元数据（ID3）与封面' }))
-    fireEvent.change(screen.getByLabelText('同时下载任务数'), { target: { value: '2' } })
+    choose('同时下载任务数', '2 个任务')
     await screen.findByText('暂时无法保存内嵌选项')
     await waitFor(() => expect(settings.concurrency).toBe(2))
     expect(screen.getByRole('switch', { name: '内嵌元数据（ID3）与封面' })).toHaveAttribute(
@@ -268,31 +539,45 @@ describe('v5 Settings 字段自动保存界面', () => {
     await waitFor(() => expect(settings.embedTags).toBe(true))
     expect(patches().at(-1)?.body).toEqual({ embedTags: true })
   })
-  it('音质按当前源声明过滤，支持标准自动/128k/320k/flac/flac24bit；不重置旧值', async () => {
-    show()
-    await ready()
-    const quality = screen.getByLabelText('在线播放音质')
-    expect(
-      within(quality)
-        .getAllByRole('option')
-        .map((option) => (option as HTMLOptionElement).value),
-    ).toEqual(['standard', '128k', '320k', 'flac', 'flac24bit'])
-    fireEvent.change(quality, { target: { value: 'flac24bit' } })
+  it('音质菜单显示真实徽标，换源不改变偏好，母带优先留在浏览器', async () => {
+    show(false, 'playback')
+    const control = await screen.findByLabelText('在线播放音质')
+    fireEvent.click(control)
+    expect(screen.getByRole('option', { name: '母带优先' })).toHaveTextContent('MASTER')
+    fireEvent.click(screen.getByRole('option', { name: '母带优先' }))
+    expect(getPreferences().preferMaster).toBe(true)
+    expect(patches()).toHaveLength(0)
+    choose('在线播放音质', 'Hi-Res · 24bit')
     await waitFor(() => expect(settings.defaultQuality).toBe('flac24bit'))
+    expect(getPreferences().preferMaster).toBe(false)
     sources.items[0].platforms.wy.qualitys = ['128k']
     await act(() => queryClient.invalidateQueries({ queryKey: ['/sources'] }))
-    await waitFor(() =>
-      expect(within(quality).getByRole('option', { name: 'Hi-Res · 24bit（可用源未声明）' })).toBeDisabled(),
-    )
-    expect(quality).toHaveValue('flac24bit')
+    expect(control).toHaveTextContent('Hi-Res · 24bit')
     expect(patches()).toHaveLength(1)
   })
-  it('源使用 Hi-Res 别名时仍提供统一的 24bit 选项', async () => {
-    sources.items[0].platforms.wy.qualitys = ['128k', 'hires']
-    show()
-    await ready()
-    const quality = screen.getByLabelText('在线播放音质')
-    expect(within(quality).getByRole('option', { name: 'Hi-Res · 24bit' })).toHaveValue('flac24bit')
+  it.each(['flac', 'ape', 'wav'])('旧的 %s 偏好统一为一个无损入口，查看时不改写', async (quality) => {
+    settings.defaultQuality = quality
+    show(false, 'playback')
+    const trigger = await screen.findByRole('combobox', { name: '在线播放音质' })
+    expect(trigger).toHaveTextContent('无损')
+    fireEvent.click(trigger)
+    expect(screen.getAllByRole('option', { name: /无损/ })).toHaveLength(1)
+    expect(screen.getByRole('option', { name: '无损' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('option', { name: '无损' })).toHaveTextContent('SQ')
+    expect(patches()).toHaveLength(0)
+  })
+  it('键盘选择音质，Escape 不提交', async () => {
+    show(false, 'playback')
+    const control = await screen.findByLabelText('在线播放音质')
+    fireEvent.keyDown(control, { key: 'ArrowDown' })
+    fireEvent.keyDown(control, { key: 'End' })
+    fireEvent.keyDown(control, { key: 'Escape' })
+    expect(screen.queryByRole('listbox')).toBeNull()
+    expect(patches()).toHaveLength(0)
+    fireEvent.keyDown(control, { key: 'Enter' })
+    fireEvent.keyDown(control, { key: 'ArrowDown' })
+    fireEvent.keyDown(control, { key: 'Enter' })
+    await waitFor(() => expect(settings.defaultQuality).toBe('128k'))
   })
   it('切页不中断排队请求，返回后同一编辑器保留未完成意图', async () => {
     const mounted = show()
@@ -305,7 +590,7 @@ describe('v5 Settings 字段自动保存界面', () => {
         return delayed.promise
       }
     }
-    fireEvent.change(screen.getByLabelText('同时下载任务数'), { target: { value: '2' } })
+    choose('同时下载任务数', '2 个任务')
     fireEvent.click(screen.getByRole('switch', { name: '内嵌元数据（ID3）与封面' }))
     await waitFor(() => expect(patches()).toHaveLength(1))
     mounted.unmount()
@@ -321,13 +606,13 @@ describe('v5 Settings 字段自动保存界面', () => {
     expect(patches().at(-1)?.body).toEqual({ embedTags: true })
   })
   it('保存过程中启动的GET迟到也不能回滚新设置或缓存', async () => {
-    show()
-    await ready()
+    show(false, 'lx-source')
+    await screen.findByRole('switch', { name: '自动换源' })
     const write = deferred<Response>()
     const read = deferred<Response>()
     override = (path, init) =>
       path === '/settings' ? (init.method === 'PATCH' ? write.promise : read.promise) : undefined
-    fireEvent.click(screen.getByRole('switch', { name: '自动容灾切换可用音源' }))
+    fireEvent.click(screen.getByRole('switch', { name: '自动换源' }))
     await waitFor(() => expect(patches()).toHaveLength(1))
     void queryClient.invalidateQueries({ queryKey: ['/settings'] })
     settings = { ...base, autoSwitchSource: true }
@@ -336,26 +621,20 @@ describe('v5 Settings 字段自动保存界面', () => {
       expect(document.getElementById('setting-autoSwitchSource-feedback')).toHaveTextContent('已保存'),
     )
     await act(async () => read.resolve(json(base)))
-    expect(screen.getByRole('switch', { name: '自动容灾切换可用音源' })).toHaveAttribute(
-      'aria-checked',
-      'true',
-    )
+    expect(screen.getByRole('switch', { name: '自动换源' })).toHaveAttribute('aria-checked', 'true')
     expect(queryClient.getQueryData<Settings>(['/settings'])?.autoSwitchSource).toBe(true)
   })
   it('较早GET迟到不能回滚已成功自动保存的值', async () => {
-    show()
-    await ready()
+    show(false, 'lx-source')
+    await screen.findByRole('switch', { name: '自动换源' })
     const delayed = deferred<Response>()
     override = (path, init) =>
       path === '/settings' && (!init.method || init.method === 'GET') ? delayed.promise : undefined
     void queryClient.invalidateQueries({ queryKey: ['/settings'] })
-    fireEvent.click(screen.getByRole('switch', { name: '自动容灾切换可用音源' }))
+    fireEvent.click(screen.getByRole('switch', { name: '自动换源' }))
     await waitFor(() => expect(settings.autoSwitchSource).toBe(true))
     await act(async () => delayed.resolve(json(base)))
-    expect(screen.getByRole('switch', { name: '自动容灾切换可用音源' })).toHaveAttribute(
-      'aria-checked',
-      'true',
-    )
+    expect(screen.getByRole('switch', { name: '自动换源' })).toHaveAttribute('aria-checked', 'true')
   })
 })
 
@@ -445,8 +724,8 @@ describe('v5 字段队列边界', () => {
 
 describe('v5 LX 紧凑行与失败反馈', () => {
   it('使用表格式行，无目录重复面板或长说明', async () => {
-    show()
-    await ready()
+    show(false, 'lx-source')
+    await screen.findByRole('switch', { name: '自动换源' })
     const table = screen.getByRole('table', { name: '已导入 LX 音源' })
     expect(within(table).getAllByRole('row')).toHaveLength(2)
     expect(within(table).getByText('测试源')).toBeVisible()
@@ -455,8 +734,8 @@ describe('v5 LX 紧凑行与失败反馈', () => {
   })
   it('设为当前失败保留目标和短错误，点击重试成功后才显示使用中', async () => {
     sources.activeSourceId = ''
-    show()
-    await ready()
+    show(false, 'lx-source')
+    await screen.findByRole('switch', { name: '自动换源' })
     override = (path) =>
       path === '/sources/active' ? json({ error: { message: '切源失败，请重试' } }, 503) : undefined
     fireEvent.click(screen.getByRole('button', { name: '设为当前' }))
@@ -467,8 +746,8 @@ describe('v5 LX 紧凑行与失败反馈', () => {
     await screen.findByRole('button', { name: '使用中' })
   })
   it('检查返回error不能冒充成功，保留可重试状态', async () => {
-    show()
-    await ready()
+    show(false, 'lx-source')
+    await screen.findByRole('switch', { name: '自动换源' })
     override = (path) =>
       path.endsWith('/check')
         ? json({ ...sources.items[0], status: 'error', error: '脚本初始化未通过' })
@@ -528,8 +807,8 @@ describe('源文件导出契约', () => {
       const content = '// 合成导出文件\nconst marker = "FIXTURE-EXPORT-ONLY";\n'
       override = (path) =>
         path === '/sources/one/export' ? json({ filename: 'fixture.js', content }) : undefined
-      show()
-      await ready()
+      show(false, 'lx-source')
+      await screen.findByRole('switch', { name: '自动换源' })
       const button = screen.getByRole('button', { name: '导出音源 测试源' })
       expect(button).toBeEnabled()
       fireEvent.click(button)
@@ -569,8 +848,8 @@ describe('源文件导出契约', () => {
     try {
       override = (path) =>
         path === '/sources/one/export' ? json({ error: { message: '暂时不能导出' } }, 503) : undefined
-      show()
-      await ready()
+      show(false, 'lx-source')
+      await screen.findByRole('switch', { name: '自动换源' })
       fireEvent.click(screen.getByRole('button', { name: '导出音源 测试源' }))
       await screen.findByText('暂时不能导出')
       expect(capture.createObjectURL).not.toHaveBeenCalled()
@@ -599,7 +878,9 @@ it('切换数据库后废弃旧设置队列和迟到回包，同库的新编辑�
       <ClientDataBoundary
         session={{ authenticated: true, required: false, dataIdentity: { generation, resetLegacy: true } }}
       >
-        <SettingsPage />
+        <MemoryRouter initialEntries={['/settings#download-settings']}>
+          <SettingsPage />
+        </MemoryRouter>
       </ClientDataBoundary>
     </QueryClientProvider>
   )
@@ -615,7 +896,7 @@ it('切换数据库后废弃旧设置队列和迟到回包，同库的新编辑�
   await ready()
   fireEvent.click(screen.getByRole('switch', { name: '内嵌元数据（ID3）与封面' }))
   await waitFor(() => expect(patches()).toHaveLength(1))
-  fireEvent.change(screen.getByLabelText('文件命名格式'), { target: { value: 'artist-title' } })
+  choose('文件命名格式', '歌手 - 歌名')
   view.rerender(page('2'.repeat(32)))
   await ready()
   expect(firstSignal?.aborted).toBe(true)
@@ -625,7 +906,83 @@ it('切换数据库后废弃旧设置队列和迟到回包，同库的新编辑�
   })
   expect(patches()).toHaveLength(1)
   expect(queryClient.getQueryData(['/settings'])).toMatchObject(base)
-  fireEvent.change(screen.getByLabelText('文件命名格式'), { target: { value: 'artist-title' } })
+  choose('文件命名格式', '歌手 - 歌名')
   await waitFor(() => expect(settings.fileNameFormat).toBe('artist-title'))
   expect(patches()).toHaveLength(2)
+})
+
+it('基本设置和播放偏好即时生效，切换不写入服务端配置', async () => {
+  const { getPreferences, setPreference } = await import('../lib/preferences')
+  const initial = getPreferences()
+  const view = show(false, 'basic')
+
+  try {
+    fireEvent.click(
+      within(screen.getByRole('group', { name: '主题模式' })).getByRole('radio', { name: '深色模式' }),
+    )
+    fireEvent.click(
+      within(screen.getByRole('group', { name: '页面主题' })).getByRole('radio', { name: '浅色模式' }),
+    )
+    fireEvent.click(screen.getByRole('radio', { name: '黑胶唱片' }))
+    fireEvent.click(screen.getByRole('radio', { name: '双段规格' }))
+    choose('首页', '搜索')
+    fireEvent.click(screen.getByRole('switch', { name: '显示单曲封面' }))
+    fireEvent.click(screen.getByRole('link', { name: '播放设置' }))
+    await screen.findByLabelText('在线播放音质')
+    for (const name of ['启动后自动播放', '记住播放进度', '自动清空已播放列表'])
+      fireEvent.click(screen.getByRole('switch', { name }))
+    expect(getPreferences()).toMatchObject({
+      theme: 'dark',
+      playerTheme: 'light',
+      coverStyle: 'vinyl',
+      badge: 'split',
+      startup: '/search',
+      showCovers: false,
+      autoPlay: true,
+      rememberProgress: false,
+      clearPlayed: true,
+    })
+    expect(patches()).toHaveLength(0)
+    view.unmount()
+    show(false, 'basic')
+    expect(screen.getByRole('radio', { name: '双段规格' })).toBeChecked()
+    expect(screen.getByRole('combobox', { name: '首页' })).toHaveTextContent('搜索')
+  } finally {
+    cleanup()
+    for (const key of Object.keys(initial) as (keyof typeof initial)[]) setPreference(key, initial[key])
+  }
+})
+
+it('安卓备份先预览再合并，关闭预览或停止导入都不会继续写入', async () => {
+  const bytes = new TextEncoder().encode(
+    JSON.stringify({
+      version: 1,
+      library: {
+        favorites: [
+          { source: 'kw', songmid: '355', name: '单曲' },
+          { source: 'kw', songmid: '456', name: '另一首' },
+        ],
+      },
+    }),
+  )
+  const file = { name: 'android.json', size: bytes.length, arrayBuffer: async () => bytes.buffer }
+  const pending = deferred<Response>()
+  override = (path) => (path === '/library/favorites/tracks' ? pending.promise : undefined)
+  show(false, 'sync')
+  const open = async () => {
+    fireEvent.change(screen.getByLabelText('备份文件'), { target: { files: [file] } })
+    return await screen.findByRole('dialog', { name: '合并备份' })
+  }
+  const first = await open()
+  expect(first).toHaveTextContent('收藏2')
+  fireEvent.click(within(first).getByRole('button', { name: '取消' }))
+  expect(calls.filter((call) => call.path.startsWith('/library'))).toHaveLength(0)
+  const second = await open()
+  fireEvent.click(within(second).getByRole('button', { name: '合并导入' }))
+  const stop = await screen.findByRole('button', { name: '停止导入' })
+  await waitFor(() => expect(calls.some((call) => call.path === '/library/favorites/tracks')).toBe(true))
+  fireEvent.click(stop)
+  await act(async () => pending.resolve(json([])))
+  await screen.findByText(/已停止导入/)
+  expect(calls.filter((call) => call.method === 'POST')).toHaveLength(0)
 })

@@ -3,7 +3,7 @@ import { createContext, createElement, useContext, useSyncExternalStore, type Re
 import { notify } from '../stores/ui'
 import { apiURL, appBasePath } from './base'
 import { currentDataGeneration, validDataIdentity } from './data-identity'
-import type { Session } from './types'
+import type { DownloadMode, Session } from './types'
 
 const bookListTime = 15 * 60_000
 const stableCatalog = /^\/(?:audiobooks|charts|playlists|playlist-categories)(?:[?/]|$)/
@@ -271,12 +271,39 @@ export function send<T>(path: string, method: string, body?: unknown, owner?: Ab
     signal: owner,
   })
 }
-type DeployContextValue = boolean
-const DeployContext = createContext<DeployContextValue | undefined>(undefined)
-const noCloudDeploy = () => false
-const noDeploySubscription = () => () => undefined
-const cachedCloudDeploy = () => queryClient.getQueryData<Session>(['/auth/session'])?.deployMode === 'cloud'
-const subscribeCachedDeploy = (onStoreChange: () => void) => {
+type EffectiveDownloadMode = DownloadMode | 'disabled'
+type DownloadSession = { mode: EffectiveDownloadMode; serverDownloads: boolean }
+const downloadSessions: Record<'server' | 'browser' | 'authorizedBrowser' | 'disabled', DownloadSession> = {
+  server: { mode: 'server', serverDownloads: true },
+  browser: { mode: 'browser', serverDownloads: false },
+  authorizedBrowser: { mode: 'browser', serverDownloads: true },
+  disabled: { mode: 'disabled', serverDownloads: false },
+}
+const DownloadContext = createContext<DownloadSession | undefined>(undefined)
+const defaultDownloadSession = () => downloadSessions.server
+const noSessionSubscription = () => () => undefined
+
+export function sessionDownloadMode(session?: Session): EffectiveDownloadMode {
+  if (session?.serverDownloads === false) return 'browser'
+  const mode = session?.downloadMode
+  if (mode === 'server' || mode === 'browser') return mode
+  if (session?.serverDownloads === true) return 'browser'
+  return session?.deployMode === 'cloud' ? 'disabled' : 'server'
+}
+
+export function sessionServerDownloads(session?: Session): boolean {
+  return session?.serverDownloads ?? sessionDownloadMode(session) === 'server'
+}
+
+function downloadSession(session?: Session): DownloadSession {
+  const mode = sessionDownloadMode(session)
+  return mode === 'browser' && sessionServerDownloads(session)
+    ? downloadSessions.authorizedBrowser
+    : downloadSessions[mode]
+}
+
+const cachedDownloadSession = () => downloadSession(queryClient.getQueryData<Session>(['/auth/session']))
+const subscribeCachedSession = (onStoreChange: () => void) => {
   const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
     if (event.query.queryKey[0] === '/auth/session') onStoreChange()
   })
@@ -291,24 +318,27 @@ const subscribeCachedDeploy = (onStoreChange: () => void) => {
   return unsubscribe
 }
 
-/**
- * 在应用根部提供稳定的部署模式；context 值只依赖 deployMode，session 心跳刷新不会放大列表重渲染。
- */
+// 应用内共享稳定的会话能力，单独挂载的组件才订阅缓存。
 export function SessionProvider({ session, children }: { session?: Session; children: ReactNode }) {
-  const cloud = session?.deployMode === 'cloud'
-  return createElement(DeployContext.Provider, { value: cloud }, children)
+  return createElement(DownloadContext.Provider, { value: downloadSession(session) }, children)
 }
 
-// cloud 部署只提供在线播放，全部下载入口必须隐藏。Provider 外保留响应式缓存兼容能力。
-export function useCloudDeploy(): boolean {
-  const contextValue = useContext(DeployContext)
-  const cachedValue = useSyncExternalStore(
-    contextValue === undefined ? subscribeCachedDeploy : noDeploySubscription,
-    contextValue === undefined ? cachedCloudDeploy : noCloudDeploy,
-    noCloudDeploy,
+function useDownloadSession(): DownloadSession {
+  const session = useContext(DownloadContext)
+  const cached = useSyncExternalStore(
+    session === undefined ? subscribeCachedSession : noSessionSubscription,
+    session === undefined ? cachedDownloadSession : defaultDownloadSession,
+    defaultDownloadSession,
   )
-  // 正式应用位于 Provider 内且不订阅 QueryCache；独立挂载仅监听 auth/session 的布尔快照。
-  return contextValue ?? cachedValue
+  return session ?? cached
+}
+
+export function useDownloadMode(): EffectiveDownloadMode {
+  return useDownloadSession().mode
+}
+
+export function useServerDownloads(): boolean {
+  return useDownloadSession().serverDownloads
 }
 export function invalidate(prefix: string) {
   return queryClient.invalidateQueries({ predicate: (query) => String(query.queryKey[0]).startsWith(prefix) })
@@ -361,12 +391,6 @@ export function catalogPage(value: string | null) {
   return Number.isSafeInteger(page) && page > 0 ? Math.min(MAX_CATALOG_PAGE, page) : 1
 }
 
-export function useCatalogPagination(path: string) {
-  return useQuery<boolean | null>({
-    queryKey: ['catalog-pagination', path],
-    queryFn: () => null,
-    enabled: false,
-    initialData: null,
-    staleTime: Infinity,
-  }).data
+export function catalogHasMore(path: string) {
+  return queryClient.getQueryData<boolean | null>(['catalog-pagination', path])
 }

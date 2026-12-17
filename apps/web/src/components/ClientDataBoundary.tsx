@@ -1,3 +1,4 @@
+import { startClientState } from '../lib/client-state'
 import { useLayoutEffect, useState, type ReactNode } from 'react'
 import { activateDataIdentity, validDataIdentity } from '../lib/data-identity'
 import { queryClient } from '../lib/api'
@@ -8,7 +9,15 @@ import { player } from '../stores/player'
 import { useUI } from '../stores/ui'
 
 /** 认证完成后先绑定数据代际，再首次绘制私有页面；不是刷新时反复卸载列表。 */
-export function ClientDataBoundary({ session, children }: { session?: Session; children: ReactNode }) {
+export function ClientDataBoundary({
+  session,
+  children,
+  fallback = null,
+}: {
+  session?: Session
+  children: ReactNode
+  fallback?: ReactNode
+}) {
   const identity =
     session?.authenticated && validDataIdentity(session.dataIdentity) ? session.dataIdentity : null
   const generation = identity?.generation ?? null
@@ -17,6 +26,7 @@ export function ClientDataBoundary({ session, children }: { session?: Session; c
   useLayoutEffect(() => {
     if (!generation) {
       authorizePlayOutcomeDelivery(null)
+      if (session?.authenticated) void player.startupPlayback()
       return
     }
     if (activateDataIdentity({ generation, resetLegacy })) {
@@ -26,9 +36,8 @@ export function ClientDataBoundary({ session, children }: { session?: Session; c
       player.restoreDataSession()
       reloadLyricFontPreference()
       useUI.setState({
-        drawer: null,
-        downloadTrack: null,
-        playlistTrack: null,
+        downloadTracks: null,
+        playlistTracks: null,
         sourceGate: null,
         toast: null,
       })
@@ -36,9 +45,21 @@ export function ClientDataBoundary({ session, children }: { session?: Session; c
     // 身份代际绑定完成后才授权网络补发，旧代际 Promise 即使迟到也无法跨界写入。
     authorizePlayOutcomeDelivery(generation)
     void flushPendingPlayOutcomes()
-    setReady(generation)
-    return () => authorizePlayOutcomeDelivery(null)
-  }, [generation, resetLegacy])
+    // 同标签刷新已在本机确认曲目和播放状态，鉴权通过后即可与偏好同步并行续播。
+    const reloading = player.hasReloadSession
+    if (reloading) void player.startupPlayback()
+    const finish = (restored: boolean) => {
+      if (restored) player.restoreDataSession()
+      if (!reloading) void player.startupPlayback()
+      setReady(generation)
+    }
+    const stop = session?.clientState ? startClientState(generation, finish, reloading) : undefined
+    if (!stop) finish(false)
+    return () => {
+      stop?.()
+      authorizePlayOutcomeDelivery(null)
+    }
+  }, [generation, resetLegacy, session?.authenticated, session?.clientState])
   // 在layout effect中同步准备，浏览器不会画出一次旧队列再清空的中间帧。
-  return generation && ready !== generation ? null : children
+  return generation && ready !== generation ? fallback : children
 }

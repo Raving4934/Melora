@@ -1,0 +1,39 @@
+.million-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.million-heading h1 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 650;
+}
+.million-back {
+  display: grid;
+  flex: 0 0 44px;
+  height: 44px;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--text-secondary);
+  background: var(--tablet-card);
+}
+.million-back:hover {
+  color: var(--blue);
+}
+.million-more {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  margin: 20px 0 0;
+}
+.million-more .button {
+  min-width: 120px;
+  min-height: 44px;
+}
+.million-more p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--font-meta);
+  text-align: center;
+}

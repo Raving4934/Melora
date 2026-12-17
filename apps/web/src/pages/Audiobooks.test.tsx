@@ -3,9 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router'
 import { queryClient } from '../lib/api'
-import type { BookAlbum, BookHome, BookRankResult } from '../lib/types'
+import type { BookAlbum, BookHome, BookRankResult, HistoryEntry } from '../lib/types'
 import { player, usePlayer } from '../stores/player'
-import { AudioBooksPage, AudiobookAlbumPage, BookRankPage } from './Audiobooks'
+import { AudioBooksPage, AudiobookAlbumPage, BookLibraryPage, BookRankPage } from './Audiobooks'
 
 const home: BookHome = {
   channels: [
@@ -176,11 +176,18 @@ const rankPath = (tagId: string, page = 1) =>
   `/audiobooks/ranks/1?tagId=${encodeURIComponent(tagId)}&page=${page}`
 
 beforeEach(() => {
+  HTMLDialogElement.prototype.showModal = function () {
+    this.setAttribute('open', '')
+  }
+  HTMLDialogElement.prototype.close = function () {
+    this.removeAttribute('open')
+  }
   queryClient.clear()
   queryClient.setDefaultOptions({ queries: { retry: false, staleTime: 30_000 } })
   vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('本测试不应触发网络请求')))
   vi.spyOn(player, 'play').mockResolvedValue()
   queryClient.setQueryData(['/library/favorites/tracks'], [])
+  queryClient.setQueryData(['/library/history/entries?kind=audiobook'], [])
 })
 afterEach(() => {
   cleanup()
@@ -201,6 +208,7 @@ describe('听书卡片点播', () => {
     const book = (id: string) => ({
       ...album,
       id,
+      total: 1,
       tracks: [{ ...album.tracks![0]!, id: `${id}-chapter` }],
     })
     const toResponse = (id: string) =>
@@ -218,7 +226,7 @@ describe('听书卡片点播', () => {
     vi.stubGlobal('fetch', fetcher)
     const playCollection = vi.spyOn(player, 'playCollection').mockResolvedValue()
     queryClient.setQueryData(['/audiobooks/home'], home)
-    queryClient.setQueryData([rankPath('')], rankResult)
+    queryClient.setQueryData([rankPath('30')], rankResult)
 
     view.render()
     const firstButton = screen.getByRole('button', { name: `播放 ${older.title}` })
@@ -238,6 +246,62 @@ describe('听书卡片点播', () => {
 })
 
 describe('听书首页', () => {
+  it('首载时立即保留快捷卡和书架位置，数据就绪后原位显示', async () => {
+    let respond!: (response: Response) => void
+    vi.mocked(fetch).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          respond = resolve
+        }),
+    )
+    const { container } = renderHome()
+
+    const scaffold = container.querySelector('.query-skeleton')
+    expect(scaffold).toHaveAttribute('aria-hidden', 'true')
+    expect(container.querySelectorAll('.book-rank-card')).toHaveLength(7)
+    expect(scaffold?.querySelector('.book-shelf .book-row .book-card .book-art')).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('正在加载')
+    const shortcut = screen.getByRole('link', { name: /^热播榜/ })
+
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/v1/audiobooks/home', expect.anything()))
+    await act(async () => {
+      respond(new Response(JSON.stringify(home), { headers: { 'Content-Type': 'application/json' } }))
+    })
+    expect(await screen.findByRole('heading', { name: '小编推荐' })).toBeVisible()
+    expect(screen.getByRole('link', { name: /^热播榜/ })).toBe(shortcut)
+    expect(screen.getByRole('link', { name: /打开有声专辑 话说泰山/ })).toBeVisible()
+    expect(scaffold).not.toBeInTheDocument()
+  })
+
+  it('回访过期缓存时保留书架内容，后台失败也不重新挂载', async () => {
+    const path = ['/audiobooks/home']
+    queryClient.setQueryData(path, home)
+    const firstVisit = renderHome()
+    expect(screen.getByRole('heading', { name: '小编推荐' })).toBeVisible()
+    firstVisit.unmount()
+
+    await queryClient.invalidateQueries({ queryKey: path, refetchType: 'none' })
+    let fail!: (error: Error) => void
+    const fetcher = vi.mocked(fetch).mockImplementation((url) => {
+      if (url !== '/api/v1/audiobooks/home') return Promise.resolve(Response.json({}))
+      return new Promise((_, reject) => {
+        fail = reject
+      })
+    })
+    const { container } = renderHome()
+    const title = screen.getByRole('heading', { name: '小编推荐' })
+    const page = container.querySelector('.audiobooks-home')
+
+    await waitFor(() => expect(fetcher).toHaveBeenCalledWith('/api/v1/audiobooks/home', expect.anything()))
+    expect(page).toHaveAttribute('aria-busy', 'true')
+    expect(container.querySelector('.query-skeleton')).not.toBeInTheDocument()
+    await act(async () => fail(new Error('后台暂时不可用')))
+    await waitFor(() => expect(page).toHaveAttribute('aria-busy', 'false'))
+
+    expect(screen.getByRole('heading', { name: '小编推荐' })).toBe(title)
+    expect(screen.queryByText('加载失败')).not.toBeInTheDocument()
+  })
+
   it('展示排行榜与小说专区条目，链接到榜单和专辑页', () => {
     queryClient.setQueryData(['/audiobooks/home'], home)
     renderHome()
@@ -248,12 +312,48 @@ describe('听书首页', () => {
     // 不同榜单必须使用不同图标，而不是统一耳机占位。
     const emblems = document.querySelectorAll('.book-rank-emblem svg')
     expect(emblems[0]?.getAttribute('class')).toContain('lucide-flame')
-    expect(emblems[1]?.getAttribute('class')).toContain('lucide-headphones')
+    expect(emblems[2]?.getAttribute('class')).toContain('lucide-headphones')
     expect(screen.getByRole('link', { name: /打开有声专辑 话说泰山/ })).toHaveAttribute(
       'href',
       '/audiobooks/albums/kw%3Abook_album_102904',
     )
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+  })
+
+  it('最近收听展示真实章节与专辑入口，点播保留专辑上下文', () => {
+    const track = album.tracks![0]!
+    const recent: HistoryEntry = {
+      track,
+      kind: 'audiobook',
+      contextId: album.id,
+      playedAt: 1,
+      playCount: 1,
+      completedCount: 0,
+      skipCount: 0,
+      listenedMs: 2200,
+    }
+    const play = vi.spyOn(player, 'playDirectory').mockResolvedValue()
+    queryClient.setQueryData(['/audiobooks/home'], home)
+    queryClient.setQueryData(['/library/history/entries?kind=audiobook'], [recent])
+    renderHome()
+
+    expect(screen.getByRole('link', { name: /^最近收听/ })).toHaveAttribute('href', albumPath)
+    expect(screen.getByRole('link', { name: '搜索有声书' })).toHaveAttribute('href', '/search?type=book')
+    fireEvent.click(screen.getByRole('button', { name: '播放最近收听' }))
+    expect(play.mock.calls[0]?.[0]).toBe(album.id)
+    expect(play.mock.calls[0]?.slice(4, 6)).toEqual([track.id, 'resume'])
+  })
+
+  it('无最近收听记录时保留播放记录入口和榜单', () => {
+    queryClient.setQueryData(['/audiobooks/home'], home)
+    renderHome()
+
+    expect(screen.getByRole('link', { name: /暂无收听记录/ })).toHaveAttribute(
+      'href',
+      '/library?tab=history&kind=audiobook',
+    )
+    expect(screen.queryByRole('button', { name: '播放最近收听' })).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /^热播榜/ })).toBeVisible()
   })
 
   it('书轨提供翻页与换一批，封面使用磨砂角标和统一播放按钮', () => {
@@ -265,8 +365,15 @@ describe('听书首页', () => {
     const albumNames = () =>
       screen.getAllByRole('link', { name: /打开有声专辑/ }).map((link) => link.getAttribute('aria-label'))
     const before = albumNames()
-    fireEvent.click(screen.getByRole('button', { name: '换一批' }))
+    const row = document.querySelector<HTMLDivElement>('.book-row')!
+    row.scrollLeft = 180
+    fireEvent.scroll(row)
+    expect(screen.getByRole('button', { name: '向前翻一批' })).toBeEnabled()
+    const change = screen.getByRole('button', { name: '换一批' })
+    fireEvent.click(change)
     expect(albumNames()).toEqual([before[1], before[0]])
+    expect(row.scrollLeft).toBe(0)
+    expect(screen.getByRole('button', { name: '换一批' })).toBe(change)
     expect(screen.getByRole('button', { name: '向前翻一批' })).toBeDisabled()
     expect(screen.getByRole('button', { name: '向后翻一批' })).toBeDisabled()
   })
@@ -275,6 +382,10 @@ describe('听书首页', () => {
     queryClient.setQueryData(['/audiobooks/home'], { channels: [], ranks: [] })
     renderHome()
     expect(screen.getByText('暂时没有听书内容')).toBeVisible()
+    expect(screen.getByRole('link', { name: '分类书库' })).toHaveAttribute('href', '/audiobooks/library')
+    expect(screen.getByRole('link', { name: '搜索有声书' })).toHaveAttribute('href', '/search?type=book')
+    for (const title of ['热播榜', 'VIP会员榜', '口碑榜', '畅销榜', '有声小说榜'])
+      expect(screen.getByRole('link', { name: title })).toBeVisible()
     cleanup()
     queryClient.clear()
     renderHome()
@@ -284,10 +395,12 @@ describe('听书首页', () => {
 
 describe('听书榜单页', () => {
   it('展示子榜切换与专辑列表，专辑链接到章节页', async () => {
-    queryClient.setQueryData([rankPath('')], rankResult)
+    queryClient.setQueryData([rankPath('30')], rankResult)
     renderRank()
     expect(screen.getByRole('heading', { level: 1, name: '听书排行榜' })).toBeVisible()
-    expect(screen.getByRole('heading', { name: '有声小说' })).toBeVisible()
+    expect(screen.getByRole('heading', { name: '有声小说榜' })).toBeVisible()
+    const choose = screen.getByRole('button', { name: '选择有声小说榜分类' })
+    fireEvent.click(choose)
     expect(screen.getByRole('button', { name: '总榜' })).toHaveAttribute('aria-pressed', 'true')
     expect(
       screen.getByRole('button', { name: '总榜' }).querySelector('svg')?.getAttribute('class'),
@@ -317,7 +430,7 @@ describe('听书榜单页', () => {
   })
 
   it('空子榜给出空状态，失败时展示错误', async () => {
-    queryClient.setQueryData([rankPath('')], { ...rankResult, total: 0, items: [] })
+    queryClient.setQueryData([rankPath('30')], { ...rankResult, total: 0, items: [] })
     renderRank()
     expect(screen.getByText('这个子榜暂时没有内容')).toBeVisible()
     cleanup()
@@ -327,19 +440,20 @@ describe('听书榜单页', () => {
   })
 
   it('切换子榜请求未完成时保留旧榜单内容', async () => {
-    queryClient.setQueryData([rankPath('')], rankResult)
+    queryClient.setQueryData([rankPath('30')], rankResult)
     vi.stubGlobal('fetch', vi.fn().mockReturnValue(new Promise(() => {})))
     renderRank()
+    const choose = screen.getByRole('button', { name: '选择有声小说榜分类' })
+    fireEvent.click(choose)
     fireEvent.click(screen.getByRole('button', { name: '悬疑热播榜' }))
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: '悬疑热播榜' })).toHaveAttribute('aria-pressed', 'true'),
-    )
+    expect(choose).toHaveTextContent('悬疑热播榜')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: /打开有声专辑 从赘婿到女帝宠臣/ })).toBeVisible()
     expect(screen.getByText('正在更新')).toBeVisible()
   })
 
   it('深链页码超过实际页数时归一到最后一页', () => {
-    queryClient.setQueryData([rankPath('', 50)], {
+    queryClient.setQueryData([rankPath('30', 50)], {
       ...rankResult,
       page: 50,
       total: 100,
@@ -349,6 +463,70 @@ describe('听书榜单页', () => {
     expect(screen.getByText(/第 2 \/ 2 页/)).toBeVisible()
     expect(screen.queryByText(/第 50 \//)).not.toBeInTheDocument()
   })
+})
+
+it('热播总榜复用发现页缓存，不显示没有选项的分类', () => {
+  queryClient.setQueryData(['/audiobooks/ranks/13?tagId=27&page=1'], {
+    ...rankResult,
+    tab: home.ranks[0],
+    tagId: '27',
+    items: [],
+  })
+  renderRank('/audiobooks/ranks/13')
+  expect(screen.getByRole('heading', { name: '热播榜' })).toBeVisible()
+  expect(screen.queryByRole('button', { name: /选择.*分类/ })).not.toBeInTheDocument()
+  expect(fetch).not.toHaveBeenCalled()
+})
+
+it('书库切换分类重置页码并依分类读取排序，翻页保留排序，末页停止', async () => {
+  const root = '/audiobooks/library'
+  queryClient.setQueryData([root + '/categories'], {
+    items: [
+      { id: '0', name: '全部' },
+      { id: '42', name: '都市传说' },
+    ],
+  })
+  const options = {
+    items: [
+      { id: 'tsScore', name: '综合排序' },
+      { id: 'pubDate', name: '最新上架' },
+    ],
+  }
+  for (const id of [0, 42]) queryClient.setQueryData([root + '/sorts?classifyId=' + id], options)
+  for (const [id, sort, page, title] of [
+    [0, 'tsScore', 2, '全部二'],
+    [42, 'tsScore', 1, '都市一'],
+    [42, 'pubDate', 1, '新书一'],
+    [42, 'pubDate', 2, '新书二'],
+  ] as const) {
+    queryClient.setQueryData([root + '?classifyId=' + id + '&sortId=' + sort + '&page=' + page], {
+      total: 21,
+      pageSize: 20,
+      page,
+      hasMore: page === 1,
+      items: [{ ...rankResult.items[0], title, coverUrl: 'https://img1.kuwo.cn/a.jpg' }],
+    })
+  }
+  render(
+    <MemoryRouter initialEntries={['/audiobooks/library?page=2']}>
+      <QueryClientProvider client={queryClient}>
+        <BookLibraryPage />
+      </QueryClientProvider>
+    </MemoryRouter>,
+  )
+  expect(screen.getByText('全部二')).toBeVisible()
+  const choose = screen.getByRole('button', { name: '选择分类与排序' })
+  fireEvent.click(choose)
+  fireEvent.click(screen.getByRole('button', { name: '都市传说' }))
+  expect(screen.getByText('都市一')).toBeVisible()
+  fireEvent.click(choose)
+  expect(screen.getByRole('button', { name: '都市传说' })).toHaveAttribute('aria-pressed', 'true')
+  fireEvent.click(screen.getByRole('button', { name: '最新上架' }))
+  expect(screen.getByText('新书一')).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: '下一页' }))
+  expect(screen.getByText('新书二')).toBeVisible()
+  expect(screen.getByRole('button', { name: '下一页' })).toBeDisabled()
+  expect(choose).toHaveTextContent('都市传说 · 最新上架')
 })
 
 describe('听书专辑页', () => {
@@ -373,7 +551,7 @@ describe('听书专辑页', () => {
     }
   })
 
-  it('展示演播者、简介、章节与分页，并播放本页', async () => {
+  it('展示演播者、简介、章节与分页，并从第二页播放整本', async () => {
     queryClient.setQueryData([`${albumPath}?page=1`], album)
     renderAlbum()
     expect(screen.getByRole('heading', { name: '盗墓笔记|周建龙演播' })).toBeVisible()
@@ -382,11 +560,11 @@ describe('听书专辑页', () => {
     expect(screen.getByText('共 250 集 · 第 1 / 3 页')).toBeVisible()
     expect(screen.getByText('第001集')).toBeVisible()
     expect(screen.getByRole('button', { name: '收藏专辑' })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /播放本页/ }))
-    expect(player.play).toHaveBeenCalledWith(album.tracks?.[0], album.tracks, {
-      collectionId: album.id,
+    queryClient.setQueryData([`${albumPath}?page=3`], {
+      ...album,
+      page: 3,
+      tracks: [{ ...album.tracks![0], id: 'kw:201', title: '第201集' }],
     })
-
     queryClient.setQueryData([`${albumPath}?page=2`], {
       ...album,
       page: 2,
@@ -395,6 +573,108 @@ describe('听书专辑页', () => {
     fireEvent.click(screen.getByRole('button', { name: /下一页/ }))
     await waitFor(() => expect(screen.getByText('共 250 集 · 第 2 / 3 页')).toBeVisible())
     expect(screen.getByText('第101集')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: '播放全部' }))
+    await waitFor(() =>
+      expect(player.play).toHaveBeenCalledWith(
+        album.tracks![0],
+        [
+          album.tracks![0],
+          expect.objectContaining({ title: '第101集' }),
+          expect.objectContaining({ title: '第201集' }),
+        ],
+        expect.objectContaining({ collectionId: album.id }),
+      ),
+    )
+  })
+
+  it('按实际集号跨页定位，搜索标题命中可返回目录，不触发播放', async () => {
+    const items = ['片头', '第001集', '第二集', '第００３集', '第四集 归途', '第五集']
+    items.forEach((title, i) => {
+      const page = 1 + Math.floor(i / 2)
+      if (i % 2 === 0)
+        queryClient.setQueryData([`${albumPath}?page=${page}`], {
+          ...album,
+          page,
+          pageSize: 2,
+          total: 6,
+          tracks: [title, items[i + 1]].map((title, n) => ({
+            ...album.tracks![0],
+            title,
+            id: 'kw:' + (i + n),
+          })),
+        })
+    })
+    renderAlbum()
+    const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
+    const search = (value: string) => {
+      expect(screen.getByText('章节目录')).toBeVisible()
+      expect(screen.getByRole('button', { name: '选集' })).toHaveAttribute('aria-expanded', 'false')
+      click('选集')
+      fireEvent.change(screen.getByRole('searchbox'), { target: { value } })
+      click('搜索章节')
+    }
+    search('2')
+    expect(await screen.findByRole('button', { name: '播放 第二集' })).toHaveFocus()
+    search('归途')
+    fireEvent.click(await screen.findByRole('button', { name: /第四集 归途/ }))
+    expect(await screen.findByRole('button', { name: '播放 第四集 归途' })).toHaveFocus()
+    click('切换为倒序')
+    expect(document.querySelector('.track-row')).toHaveTextContent('第五集')
+    click('下一页')
+    expect(document.querySelector('.track-row')).toHaveTextContent('第００３集')
+    expect(player.play).not.toHaveBeenCalled()
+  })
+
+  it('章节目录定位当前章节，章节行显示实时收听进度', async () => {
+    const first = album.tracks![0]!
+    const second = { ...first, id: 'kw:193883469', title: '第002集' }
+    queryClient.setQueryData([`${albumPath}?page=1`], { ...album, total: 2, pageSize: 1 })
+    queryClient.setQueryData([`${albumPath}?page=2`], {
+      ...album,
+      page: 2,
+      total: 2,
+      pageSize: 1,
+      tracks: [second],
+    })
+    const initialPlayerState = usePlayer.getState()
+    usePlayer.setState({
+      track: second,
+      collectionId: album.id,
+      trackIds: [first.id, second.id],
+      position: 63,
+      playing: false,
+      loading: false,
+    })
+    try {
+      renderAlbum()
+      expect(screen.queryByRole('button', { name: '定位收听进度' })).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: '继续收听' })).toBeEnabled()
+
+      fireEvent.click(screen.getByRole('button', { name: '定位当前章节' }))
+      const chapter = await screen.findByRole('button', { name: '播放 第002集' })
+      expect(chapter).toHaveFocus()
+      expect(chapter).toHaveTextContent('已听 01:03')
+      expect(player.play).not.toHaveBeenCalled()
+    } finally {
+      act(() => usePlayer.setState(initialPlayerState))
+    }
+  })
+
+  it('多选在翻页后保留，按目录顺序加入队列', () => {
+    for (const page of [1, 2])
+      queryClient.setQueryData([`${albumPath}?page=${page}`], {
+        ...album,
+        page,
+        total: 2,
+        pageSize: 1,
+        tracks: [{ ...album.tracks![0], title: '测试' + page, id: 'kw:' + page }],
+      })
+    usePlayer.setState({ queue: [] })
+    renderAlbum()
+    for (const name of ['多选', '全选本页', '下一页', '选择 测试2', '加入播放队列'])
+      fireEvent.click(screen.getByRole('button', { name }))
+    expect(usePlayer.getState().queue.map((t) => t.id)).toEqual(['kw:1', 'kw:2'])
+    expect(player.play).not.toHaveBeenCalled()
   })
 
   it('越界页码回落到第一页而不是请求第 0 页', () => {
@@ -486,4 +766,23 @@ describe('听书专辑页', () => {
     renderAlbum()
     expect(await screen.findByText('加载失败')).toBeVisible()
   })
+})
+
+it('章节遇到真实限流后只在冷却结束时自动恢复一次', async () => {
+  const limited = () =>
+    Response.json(
+      { error: { code: 'catalog_rate_limited', message: '目录请求频率受限' } },
+      { status: 429, headers: { 'Retry-After': '1' } },
+    )
+  const fetcher = vi.mocked(fetch).mockImplementation(async () => limited())
+  const { unmount } = renderAlbum()
+  expect(await screen.findByText('章节目录暂时受限')).toBeVisible()
+  expect(screen.getByRole('button', { name: '重新加载' })).toBeDisabled()
+  expect(fetcher).toHaveBeenCalledOnce()
+  await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2), { timeout: 3000 })
+  await waitFor(() => expect(screen.getByRole('button', { name: '重新加载' })).toBeEnabled(), {
+    timeout: 3000,
+  })
+  expect(fetcher).toHaveBeenCalledTimes(2)
+  unmount()
 })

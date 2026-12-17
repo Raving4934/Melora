@@ -1,9 +1,25 @@
+import { QualityBadge } from './QualityBadge'
+import { usePreference } from '../lib/preferences'
 import { memo, useCallback, useMemo, useState, type ReactNode } from 'react'
-import { Download, Heart, ListMusic, ListPlus, LoaderCircle, MoreHorizontal, Pause, Play } from 'lucide-react'
-import { useAPI, useCloudDeploy } from '../lib/api'
+import {
+  Check,
+  ListStart,
+  Download,
+  Heart,
+  ListMusic,
+  ListPlus,
+  LoaderCircle,
+  MoreHorizontal,
+  Pause,
+  Play,
+} from 'lucide-react'
+import { useAPI, useDownloadMode } from '../lib/api'
+import { catalogQualityBadge } from '../lib/quality-badge'
 import { setFavorite } from '../lib/favorites'
 import { errorMessage, formatTime } from '../lib/format'
+import { downloadLocalMusic } from '../lib/local-music'
 import { guardOnlineOperation } from '../lib/source-state'
+import type { SavedMusic } from '../lib/saved-music'
 import type { Track } from '../lib/types'
 import { player, usePlayer } from '../stores/player'
 import { notify, useUI } from '../stores/ui'
@@ -16,11 +32,13 @@ const FavoriteControl = memo(function FavoriteControl({
   liked,
   loading,
   size = 16,
+  menu = false,
 }: {
   track: Track
   liked: boolean
   loading: boolean
   size?: number
+  menu?: boolean
 }) {
   const [pending, setPending] = useState(false)
   const toggle = async () => {
@@ -36,39 +54,56 @@ const FavoriteControl = memo(function FavoriteControl({
       setPending(false)
     }
   }
+  const label = liked ? '取消收藏' : '收藏'
   return (
-    <IconButton
-      label={liked ? `取消收藏 ${track.title}` : `收藏 ${track.title}`}
+    <button
+      type="button"
+      className={`${menu ? 'track-menu-action' : 'icon-button'}${liked ? ' liked' : ''}`}
+      aria-label={`${label} ${track.title}`}
+      data-tooltip={menu ? undefined : label}
       aria-pressed={liked}
       disabled={pending || loading}
-      className={liked ? 'liked' : ''}
       onClick={(event) => {
         event.stopPropagation()
         void toggle()
       }}
     >
       <Heart size={size} fill={liked ? 'currentColor' : 'none'} />
-    </IconButton>
+      {menu && label}
+    </button>
   )
 })
 
-export function FavoriteButton({ track, size = 16 }: { track: Track; size?: number }) {
+export function FavoriteButton({
+  track,
+  size = 16,
+  menu = false,
+}: {
+  track: Track
+  size?: number
+  menu?: boolean
+}) {
   const favorites = useAPI<Track[]>(favoritesPath)
   const liked = favorites.data?.some((item) => item.id === track.id) || false
-  return <FavoriteControl track={track} liked={liked} loading={favorites.isPending} size={size} />
+  return <FavoriteControl track={track} liked={liked} loading={favorites.isPending} size={size} menu={menu} />
 }
 
 function TrackActionButtons({
   track,
   menu = false,
   onAction,
-  cloud,
+  downloadsEnabled,
+  chapter = false,
+  inlineNext = false,
 }: {
+  inlineNext?: boolean
+  chapter?: boolean
   track: Track
   menu?: boolean
   onAction?: () => void
-  cloud: boolean
+  downloadsEnabled: boolean
 }) {
+  const nextLabel = chapter ? '下一集播放' : '下一首播放'
   const action = (callback: () => void) => {
     onAction?.()
     callback()
@@ -78,57 +113,133 @@ function TrackActionButtons({
       <button
         type="button"
         className={menu ? 'track-menu-action' : 'icon-button'}
+        data-tooltip={menu ? undefined : '添加到歌单'}
         aria-label={`将 ${track.title} 添加到歌单`}
         onClick={() => action(() => useUI.getState().openPlaylist(track))}
       >
-        <ListMusic size={18} />
+        <ListPlus size={18} />
         {menu && '添加到歌单'}
       </button>
       <button
         type="button"
         className={menu ? 'track-menu-action' : 'icon-button queue-add'}
+        data-tooltip={menu ? undefined : '加入播放队列'}
         aria-label={`将 ${track.title} 加入队列`}
         onClick={() =>
           action(() => {
-            usePlayer.setState((state) => ({
-              queue: state.queue.some((item) => item.id === track.id) ? state.queue : [...state.queue, track],
-            }))
-            notify('已加入播放队列', 'success')
+            const added = player.enqueue([track])
+            notify(added ? '已加入播放队列' : '已在播放队列中', 'success')
           })
         }
       >
-        <ListPlus size={18} />
+        <ListMusic size={18} />
         {menu && '加入播放队列'}
       </button>
-      {!cloud && track.canDownload && (
+      {(menu || inlineNext) && (
         <button
           type="button"
           className={menu ? 'track-menu-action' : 'icon-button'}
-          aria-label={`保存 ${track.title} 到飞牛`}
+          aria-label={menu ? undefined : nextLabel + ' ' + track.title}
+          data-tooltip={menu ? undefined : nextLabel}
+          onClick={() =>
+            action(() => {
+              const added = player.enqueueNext(track)
+              notify(added ? (chapter ? '已设为下一集播放' : '已设为下一首播放') : '当前正在播放', 'success')
+            })
+          }
+        >
+          <ListStart size={18} />
+          {menu && nextLabel}
+        </button>
+      )}
+      {(downloadsEnabled || track.providerId === 'local') && track.canDownload && (
+        <button
+          type="button"
+          className={menu ? 'track-menu-action' : 'icon-button'}
+          data-tooltip={menu ? undefined : '下载'}
+          aria-label={`下载 ${track.title}`}
           onClick={() => {
-            if (guardOnlineOperation(track, 'download')) action(() => useUI.getState().openDownload(track))
+            if (track.providerId === 'local') {
+              action(
+                () =>
+                  void downloadLocalMusic([track.id]).catch((error) => notify(errorMessage(error), 'error')),
+              )
+            } else if (guardOnlineOperation(track, 'download')) {
+              action(() => useUI.getState().openDownload(track))
+            }
           }}
         >
           <Download size={18} />
-          {menu && '保存到飞牛'}
+          {menu && '下载'}
         </button>
       )}
     </>
   )
 }
 
+export function TrackArtist({
+  artist,
+  quality,
+}: {
+  artist: string
+  quality: ReturnType<typeof catalogQualityBadge>
+}) {
+  const mode = usePreference('badge')
+  return (
+    <>
+      {quality && <QualityBadge quality={quality} mode={mode} />}
+      <span className="track-artist-name">{artist}</span>
+    </>
+  )
+}
+
+export function TrackTitle({
+  title,
+  playing,
+  loading,
+}: {
+  title: string
+  playing: boolean
+  loading: boolean
+}) {
+  return (
+    <span className="track-title">
+      {loading ? (
+        <LoaderCircle className="spin" size={14} aria-hidden="true" />
+      ) : playing ? (
+        <span className="track-equalizer" aria-hidden="true">
+          <span className="bar bar-1" />
+          <span className="bar bar-2" />
+          <span className="bar bar-3" />
+        </span>
+      ) : null}
+      <strong>{title}</strong>
+    </span>
+  )
+}
+
+export interface DetailRows {
+  kind: '歌单' | '榜单' | '听书' | '收藏'
+  ordinal: (track: Track, index: number) => number
+  onPlay?: (track: Track) => void
+  selected?: ReadonlySet<string>
+  onSelect: (track: Track, index: number, range: boolean) => void
+  progress?: { id: string; label: string }
+}
+
 const TrackRow = memo(function TrackRow({
+  showPlatform,
   track,
   tracks,
   index,
   liked,
   favoritesPending,
   actions,
-  badge,
-  showPlatform,
   collectionId,
+  detail,
+  single,
   onOpenActions,
-  cloud,
+  downloadsEnabled,
 }: {
   track: Track
   tracks: Track[]
@@ -136,11 +247,12 @@ const TrackRow = memo(function TrackRow({
   liked: boolean
   favoritesPending: boolean
   actions?: (track: Track, index: number) => ReactNode
-  badge?: ReactNode
-  showPlatform: boolean
   collectionId?: string
+  detail?: DetailRows
+  showPlatform: boolean
+  single: boolean
   onOpenActions: (track: Track) => void
-  cloud: boolean
+  downloadsEnabled: boolean
 }) {
   // 使用稳定的数字 selector；播放进度、音量等更新不会让无关歌曲行重渲染。
   const playbackState = usePlayer((state) => {
@@ -150,107 +262,166 @@ const TrackRow = memo(function TrackRow({
   const current = (playbackState & 1) !== 0
   const playing = (playbackState & 2) !== 0
   const loading = (playbackState & 4) !== 0
+  const showCovers = usePreference('showCovers')
+  const quality = catalogQualityBadge(track.catalogQualities)
+  const chapter = detail?.kind === '听书'
+  const selected = detail?.selected?.has(track.id)
+  const ordinal = detail?.kind === '收藏' ? undefined : detail?.ordinal(track, index)
+  const position = usePlayer((state) => (chapter && current ? Math.floor(state.position) : 0))
+  const progress = position
+    ? '已听 ' + formatTime(position)
+    : detail?.progress?.id === track.id
+      ? detail.progress.label
+      : undefined
   const togglePlayback = () => {
     if (current) {
       player.toggle()
       return
     }
+    if (detail?.onPlay) return detail.onPlay(track)
     // 集合内的单曲播放同样保留来源上下文，历史才能按歌单/听书分类。
     if (collectionId) void player.playCollection(collectionId, tracks, track)
+    else if (single) void player.play(track)
     else void player.play(track, tracks)
   }
 
   return (
-    <div className={`track-row ${current ? 'is-current' : ''}`}>
+    <div
+      data-track-id={detail && track.id}
+      className={`track-row ${current ? 'is-current' : ''} ${selected ? 'is-picked' : ''}`}
+    >
       <button
-        className={`track-number ${current && playing ? 'is-playing' : ''}`}
-        aria-label={`${current && playing ? '暂停' : '播放'} ${track.title}`}
-        onClick={togglePlayback}
+        type="button"
+        className="track-main"
+        aria-label={`${selected !== undefined ? '选择' : playing ? '暂停' : '播放'} ${track.title}`}
+        aria-pressed={selected}
+        aria-description={
+          chapter
+            ? [formatTime(track.duration), progress].filter(Boolean).join(' · ')
+            : [track.artist, track.album, quality && `目录最高音质 · ${quality.detail}`]
+                .filter(Boolean)
+                .join(' · ')
+        }
+        aria-current={current || undefined}
+        onClick={(e) =>
+          selected !== undefined ? detail?.onSelect(track, index, e.shiftKey) : togglePlayback()
+        }
       >
-        <span className={index < 3 ? `top-rank rank-${index + 1}` : ''}>
-          {String(index + 1).padStart(2, '0')}
-        </span>
-        <span className="row-play">
-          {current && loading ? (
-            <LoaderCircle className="spin" size={16} />
-          ) : current && playing ? (
-            <Pause size={15} fill="currentColor" />
-          ) : (
-            <Play size={15} fill="currentColor" />
-          )}
-        </span>
-        {current && playing && (
-          <span className="track-equalizer" aria-hidden="true">
-            <span className="bar bar-1" />
-            <span className="bar bar-2" />
-            <span className="bar bar-3" />
+        {selected !== undefined ? (
+          <span className="detail-check" aria-hidden="true">
+            {selected && <Check size={14} strokeWidth={3} />}
+          </span>
+        ) : (
+          ordinal !== undefined && (
+            <span className="detail-index" data-rank={ordinal} aria-hidden="true">
+              {ordinal}
+            </span>
+          )
+        )}
+        {showCovers && !chapter && (
+          <span className="track-art">
+            <Cover src={track.coverUrl} />
+            <span className="row-play" aria-hidden="true">
+              {playing ? <Pause size={16} fill="currentColor" /> : <Play size={16} fill="currentColor" />}
+            </span>
           </span>
         )}
-      </button>
-      <button className="track-main" onClick={togglePlayback} title={`${track.title} — ${track.artist}`}>
-        <Cover src={track.coverUrl} />
         <span>
-          {showPlatform ? (
-            <span className="search-title-source">
-              <strong>{track.title}</strong>
-              <span className="track-kind-badge">
-                <SourceName id={track.providerId} />
-              </span>
-            </span>
+          <TrackTitle title={track.title} playing={playing} loading={loading} />
+          {chapter ? (
+            <small className="episode-meta">
+              {formatTime(track.duration)}
+              {progress && <b>{progress}</b>}
+            </small>
           ) : (
-            <strong>{track.title}</strong>
+            <small>
+              <TrackArtist artist={track.artist} quality={quality} />
+              {showPlatform && (
+                <span className="search-track-platform">
+                  <SourceName id={track.providerId} />
+                </span>
+              )}
+            </small>
           )}
-          <small>
-            {track.artist}
-            {badge ? <span className="track-kind-badge">{badge}</span> : null}
-          </small>
         </span>
       </button>
-      <span className="track-artist" title={`${track.artist} / ${track.album}`}>
-        {track.artist}
-        <small>{track.album}</small>
-      </span>
-      <span className="track-duration">{formatTime(track.duration)}</span>
-      <div className={`track-actions ${actions ? 'custom-actions' : ''}`}>
-        {actions ? (
-          actions(track, index)
-        ) : (
-          <>
-            <FavoriteControl track={track} liked={liked} loading={favoritesPending} />
-            <span className="track-secondary-actions">
-              <TrackActionButtons track={track} cloud={cloud} />
+      {selected === undefined && (
+        <>
+          {!chapter && <span className="track-album">{track.album}</span>}
+          {chapter ? (
+            <span className="episode-time">
+              {progress && <b>{progress}</b>}
+              {formatTime(track.duration)}
             </span>
-            <IconButton
-              label={`更多操作 ${track.title}`}
-              className="track-more-button"
-              onClick={() => onOpenActions(track)}
-            >
-              <MoreHorizontal size={20} />
-            </IconButton>
-          </>
-        )}
-      </div>
+          ) : (
+            <span className="track-duration">{formatTime(track.duration)}</span>
+          )}
+          <div className={`track-actions ${actions ? 'custom-actions' : ''}`}>
+            {actions ? (
+              actions(track, index)
+            ) : (
+              <>
+                <FavoriteControl track={track} liked={liked} loading={favoritesPending} />
+                <TrackActionButtons
+                  track={track}
+                  downloadsEnabled={downloadsEnabled}
+                  inlineNext={!!detail && detail.kind !== '收藏'}
+                  chapter={chapter}
+                />
+                <IconButton
+                  label={`更多操作 ${track.title}`}
+                  className="track-more-button"
+                  data-tooltip="更多操作"
+                  aria-haspopup="dialog"
+                  onClick={() => onOpenActions(track)}
+                >
+                  <MoreHorizontal size={20} />
+                </IconButton>
+              </>
+            )}
+          </div>
+        </>
+      )}
     </div>
   )
 })
 
 export function TrackList({
+  showPlatform = false,
   tracks,
   compact = false,
   actions,
   collectionId,
-  badgeFor,
-  showPlatform = false,
+  single = false,
+  detail,
+  music,
 }: {
   tracks: Track[]
   compact?: boolean
   actions?: (track: Track, index: number) => ReactNode
   collectionId?: string
+  detail?: DetailRows
   showPlatform?: boolean
-  badgeFor?: (track: Track, index: number) => ReactNode
+  single?: boolean
+  music?: SavedMusic
 }) {
+  // 从专辑或歌手跳到搜索时，只把同平台且元数据吻合的结果计入来源。
+  const matches = useMemo(
+    () =>
+      music
+        ? tracks.filter(
+            (track) =>
+              music.id.startsWith(track.providerId + ':') &&
+              (music.kind === 'album'
+                ? track.album === music.title && (!music.artist || track.artist === music.artist)
+                : track.artist === music.title),
+          )
+        : [],
+    [music, tracks],
+  )
+  const members = useMemo(() => new Set(matches), [matches])
   const [actionTrack, setActionTrack] = useState<Track | null>(null)
-  const cloud = useCloudDeploy()
+  const downloadsEnabled = useDownloadMode() !== 'disabled'
   const favorites = useAPI<Track[]>(favoritesPath, !actions)
   const favoriteIds = useMemo(() => new Set(favorites.data?.map((track) => track.id) ?? []), [favorites.data])
   const openActions = useCallback((track: Track) => setActionTrack(track), [])
@@ -258,11 +429,10 @@ export function TrackList({
   return (
     <>
       <div className={`track-list ${compact ? 'compact' : ''}`}>
-        {!compact && (
+        {!compact && !detail && (
           <div className="track-labels" aria-hidden="true">
-            <span>#</span>
             <span>歌曲</span>
-            <span>歌手 / 专辑</span>
+            <span>专辑</span>
             <span>时长</span>
             <span />
           </div>
@@ -271,31 +441,65 @@ export function TrackList({
           <TrackRow
             key={track.id}
             track={track}
-            tracks={tracks}
+            tracks={members.has(track) ? matches : tracks}
             index={index}
+            detail={detail}
+            showPlatform={showPlatform}
+            single={single}
             liked={favoriteIds.has(track.id)}
             favoritesPending={favorites.isPending}
             actions={actions}
-            showPlatform={showPlatform}
-            badge={badgeFor?.(track, index)}
-            collectionId={collectionId}
+            collectionId={music && members.has(track) ? music.kind + ':' + music.id : collectionId}
             onOpenActions={openActions}
-            cloud={cloud}
+            downloadsEnabled={downloadsEnabled}
           />
         ))}
       </div>
       {actionTrack && (
-        <Modal title="歌曲操作" className="track-action-dialog" onClose={() => setActionTrack(null)}>
-          <div className="track-menu-heading">
-            <Cover src={actionTrack.coverUrl} />
-            <div>
-              <strong>{actionTrack.title}</strong>
-              <p>{actionTrack.artist}</p>
-            </div>
-          </div>
-          <TrackActionButtons track={actionTrack} menu cloud={cloud} onAction={() => setActionTrack(null)} />
-        </Modal>
+        <TrackActionDialog
+          title={detail?.kind === '听书' ? '章节操作' : '歌曲操作'}
+          track={actionTrack}
+          onClose={() => setActionTrack(null)}
+          liked={favoriteIds.has(actionTrack.id)}
+          loading={favorites.isPending}
+        />
       )}
     </>
+  )
+}
+
+export function TrackActionDialog({
+  track: actionTrack,
+  onClose,
+  liked,
+  loading,
+  title = '歌曲操作',
+}: {
+  track: Track
+  onClose: () => void
+  liked: boolean
+  loading: boolean
+  title?: string
+}) {
+  const downloadsEnabled = useDownloadMode() !== 'disabled'
+  const chapter = title === '章节操作' || title === '节目操作' || !!actionTrack.bookAlbumId
+  return (
+    <Modal title={title} className="track-action-dialog" onClose={onClose} mobileSheet={!chapter}>
+      <div className="track-menu-heading">
+        <Cover src={actionTrack.coverUrl} />
+        <div>
+          <strong>{actionTrack.title}</strong>
+          <p>{actionTrack.artist}</p>
+        </div>
+      </div>
+      <FavoriteControl track={actionTrack} liked={liked} loading={loading} size={18} menu />
+      <TrackActionButtons
+        track={actionTrack}
+        chapter={chapter}
+        menu
+        downloadsEnabled={downloadsEnabled}
+        onAction={onClose}
+      />
+    </Modal>
   )
 }
