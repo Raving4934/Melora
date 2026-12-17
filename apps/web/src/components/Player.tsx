@@ -48,7 +48,7 @@ import { SleepTimer } from './SleepTimer'
 import { useMiniTrackGesture } from './useMiniTrackGesture'
 import { MiniLyric } from './MiniLyric'
 import { PlayerInfo } from './PlayerInfo'
-import { usePlayerPages } from './usePlayerPages'
+import { playerDragAxis, usePlayerPages } from './usePlayerPages'
 import { alignedWords, TimedLyricText } from './TimedLyricText'
 import { lyricMetadata, simulateWordTimings } from '../lib/simulated-lyrics'
 import './Player.css'
@@ -758,7 +758,7 @@ function LyricsPanel({
   const current = useRef<HTMLButtonElement>(null)
   const [following, setFollowing] = useState(true)
   const alignImmediately = useRef(true)
-  const startY = useRef<number | null>(null)
+  const touchStart = useRef<{ x: number; y: number } | null>(null)
   const restoreTimer = useRef<number>(undefined)
   function follow() {
     window.clearTimeout(restoreTimer.current)
@@ -767,15 +767,15 @@ function LyricsPanel({
   function browse() {
     setFollowing(false)
     window.clearTimeout(restoreTimer.current)
-    if (startY.current === null) restoreTimer.current = window.setTimeout(follow, 3000)
+    if (!touchStart.current) restoreTimer.current = window.setTimeout(follow, 3000)
   }
   function endTouch() {
-    startY.current = null
+    touchStart.current = null
     if (!following) browse()
   }
   useLayoutEffect(() => {
     alignImmediately.current = true
-    startY.current = null
+    touchStart.current = null
     follow()
     return () => window.clearTimeout(restoreTimer.current)
   }, [trackId, fontSize, visible])
@@ -859,11 +859,16 @@ function LyricsPanel({
             data-following={following}
             onTouchStart={(event) => {
               window.clearTimeout(restoreTimer.current)
-              startY.current = event.touches[0]?.clientY ?? 0
+              const finger = event.touches[0]
+              touchStart.current = { x: finger?.clientX ?? 0, y: finger?.clientY ?? 0 }
             }}
             onTouchMove={(event) => {
-              if (startY.current !== null && Math.abs((event.touches[0]?.clientY ?? 0) - startY.current) > 8)
-                browse()
+              const start = touchStart.current
+              const finger = event.touches[0]
+              if (!start || !finger) return
+              const axis = playerDragAxis((finger.clientX ?? 0) - start.x, finger.clientY - start.y)
+              if (axis === 'x') touchStart.current = null
+              else if (axis === 'y') browse()
             }}
             onKeyDown={(event) => {
               const container = event.currentTarget
@@ -918,6 +923,10 @@ function ImmersiveControls({ onExit, wake }: { onExit: () => void; wake: () => v
   )
 }
 
+function hiddenPage(hidden: boolean) {
+  return { inert: hidden, 'aria-hidden': hidden || undefined }
+}
+
 export function NowPlaying() {
   const coverStyle = usePreference('coverStyle')
   const lyricFont = useLyricFontPreference()
@@ -948,6 +957,9 @@ export function NowPlaying() {
     select,
     flip,
     gestures,
+    strip,
+    slot,
+    split,
   } = usePlayerPages()
   const poster = !!track && !wide && !immersive && page === 'cover'
   const heading = (
@@ -1035,7 +1047,33 @@ export function NowPlaying() {
     return () => document.removeEventListener('keydown', keyboard)
   })
   const { bookId, local, lyricId, lyrics, lines } = lyric
-  const readingLyrics = !queue && (fullLyrics || ((wide || immersive) && page === 'cover'))
+  const showLyrics = !queue && (fullLyrics || (split && page === 'cover'))
+  const offset = { '--page-offset': -slot * 100 + '%' } as CSSProperties
+  const renderLyrics = (visible: boolean, stage = false) =>
+    !track ? null : bookId && !lyrics.isFetched && lyrics.fetchStatus === 'idle' ? (
+      <section className="player-lyrics-panel" aria-label="字幕">
+        <div className="player-lyrics-empty">
+          <button type="button" className="player-inline-action" onClick={() => void lyrics.refetch()}>
+            查看字幕
+          </button>
+        </div>
+      </section>
+    ) : stage && lines.length ? (
+      <StageLyrics lines={lines} title={track.title} artist={track.artist} subtitle={!!bookId} />
+    ) : (
+      <LyricsPanel
+        subtitle={!!bookId}
+        lines={lines}
+        pending={lyrics.isPending || lyrics.isPlaceholderData}
+        plain={lyrics.isPlaceholderData ? undefined : lyrics.data?.plain}
+        onSearch={local ? () => setLocalSourceId(track.id) : undefined}
+        error={lyrics.error}
+        retry={lyrics.refetch}
+        visible={visible}
+        trackId={lyricId}
+        fontSize={lyricFont.size}
+      />
+    )
   return (
     <div
       ref={pageRef}
@@ -1115,100 +1153,105 @@ export function NowPlaying() {
                 <button
                   type="button"
                   className="tab-lyrics"
-                  aria-pressed={readingLyrics}
+                  aria-pressed={showLyrics}
                   onClick={() => select('cover')}
                 >
                   {bookId ? '字幕' : '歌词'}
                 </button>
               </nav>
             )}
-            <section className="player-art-panel" aria-label="歌曲封面与信息">
-              <div className="player-artwork">
-                <button
-                  className="player-album-button"
-                  data-cover-style={coverStyle}
-                  data-spinning={playing && !loading}
-                  type="button"
-                  aria-label={
-                    immersive
-                      ? '显示播放控制'
-                      : wide
-                        ? '选择封面类型'
-                        : bookId
-                          ? '点击封面显示字幕'
-                          : '点击封面显示完整歌词'
-                  }
-                  aria-description="长按或右键选择封面类型、主题与沉浸模式"
-                  aria-haspopup={wide && !immersive ? 'dialog' : undefined}
-                  onContextMenu={(event) => {
-                    event.preventDefault()
-                    showAppearance()
-                  }}
-                  onClick={immersive ? wake : wide ? showAppearance : toggleLyrics}
-                >
-                  <Cover
-                    className="player-album-cover"
-                    src={track.coverUrl}
-                    title={track.album ? `${track.album} 封面` : `${track.title} 封面`}
-                    loading="eager"
-                    fetchPriority="high"
-                  />
-                  {immersive && <CoverProgress round={coverStyle !== 'default'} />}
-                </button>
-                {immersive && page === 'cover' && <ImmersiveControls onExit={toggleImmersive} wake={wake} />}
-              </div>
-              {immersive && <TimeReadout />}
-              {poster && heading}
-            </section>
-            <div
-              className="player-reading"
-              onClick={(event) => {
-                if (
-                  immersive &&
-                  page === 'lyrics' &&
-                  !(event.target as Element).closest('a,.immersion-capsule')
-                )
-                  wake()
-              }}
-            >
-              {page === 'info' && !queue && (
-                <PlayerInfo immersive={immersive} track={track} lyricSource={lyric.source} />
-              )}
-              {bookId && !lyrics.isFetched && lyrics.fetchStatus === 'idle' ? (
-                <section className="player-lyrics-panel" aria-label="字幕">
-                  <div className="player-lyrics-empty">
-                    <button
-                      type="button"
-                      className="player-inline-action"
-                      onClick={() => void lyrics.refetch()}
+            <div className="player-pager" data-split={split}>
+              <div
+                className="player-strip"
+                ref={split ? undefined : strip}
+                style={split ? undefined : offset}
+              >
+                <div className="player-slide player-cover-page" {...hiddenPage(!split && page !== 'cover')}>
+                  <section className="player-art-panel" aria-label="歌曲封面与信息">
+                    <div className="player-artwork">
+                      <button
+                        className="player-album-button"
+                        data-cover-style={coverStyle}
+                        data-spinning={playing && !loading}
+                        type="button"
+                        aria-label={
+                          immersive
+                            ? '显示播放控制'
+                            : wide
+                              ? '选择封面类型'
+                              : bookId
+                                ? '点击封面显示字幕'
+                                : '点击封面显示完整歌词'
+                        }
+                        aria-description="长按或右键选择封面类型、主题与沉浸模式"
+                        aria-haspopup={wide && !immersive ? 'dialog' : undefined}
+                        onContextMenu={(event) => {
+                          event.preventDefault()
+                          showAppearance()
+                        }}
+                        onClick={immersive ? wake : wide ? showAppearance : toggleLyrics}
+                      >
+                        <Cover
+                          className="player-album-cover"
+                          src={track.coverUrl}
+                          title={track.album ? `${track.album} 封面` : `${track.title} 封面`}
+                          loading="eager"
+                          fetchPriority="high"
+                        />
+                        {immersive && <CoverProgress round={coverStyle !== 'default'} />}
+                      </button>
+                      {immersive && page === 'cover' && (
+                        <ImmersiveControls onExit={toggleImmersive} wake={wake} />
+                      )}
+                    </div>
+                    {immersive && <TimeReadout />}
+                    {!wide && !immersive && heading}
+                  </section>
+                  {immersive && <div className="player-reading">{renderLyrics(page === 'cover')}</div>}
+                </div>
+                <div className="player-read-pages">
+                  <div
+                    className="player-read-strip"
+                    ref={split ? strip : undefined}
+                    style={split ? offset : undefined}
+                  >
+                    <div
+                      className="player-slide player-reading player-info-page"
+                      {...hiddenPage(page !== 'info' || queue)}
                     >
-                      查看字幕
-                    </button>
+                      <PlayerInfo
+                        active={page === 'info' && !queue}
+                        immersive={immersive}
+                        track={track}
+                        lyricSource={lyric.source}
+                      />
+                    </div>
+                    <div
+                      className="player-slide player-reading player-lyrics-page"
+                      {...hiddenPage(!showLyrics)}
+                      onClick={(event) => {
+                        if (
+                          immersive &&
+                          page === 'lyrics' &&
+                          !(event.target as Element).closest('a,.immersion-capsule')
+                        )
+                          wake()
+                      }}
+                    >
+                      {renderLyrics(showLyrics, immersive && wide)}
+                      {immersive && page === 'lyrics' && (
+                        <ImmersiveControls onExit={toggleImmersive} wake={wake} />
+                      )}
+                      {!bookId && !immersive && showLyrics && (
+                        <LyricTools
+                          canLift={lyric.hasWords}
+                          onSource={() => (local ? setLocalSourceId(track.id) : setOptions('source'))}
+                        />
+                      )}
+                    </div>
                   </div>
-                </section>
-              ) : immersive && fullLyrics && wide && lines.length ? (
-                <StageLyrics lines={lines} title={track.title} artist={track.artist} subtitle={!!bookId} />
-              ) : (
-                <LyricsPanel
-                  subtitle={!!bookId}
-                  lines={lines}
-                  pending={lyrics.isPending || lyrics.isPlaceholderData}
-                  plain={lyrics.isPlaceholderData ? undefined : lyrics.data?.plain}
-                  onSearch={local ? () => setLocalSourceId(track.id) : undefined}
-                  error={lyrics.error}
-                  retry={lyrics.refetch}
-                  visible={readingLyrics}
-                  trackId={lyricId}
-                  fontSize={lyricFont.size}
-                />
-              )}
-              {immersive && page === 'lyrics' && <ImmersiveControls onExit={toggleImmersive} wake={wake} />}
-              {!bookId && !immersive && readingLyrics && (
-                <LyricTools
-                  canLift={lyric.hasWords}
-                  onSource={() => (local ? setLocalSourceId(track.id) : setOptions('source'))}
-                />
-              )}
+                </div>
+              </div>
             </div>
           </>
         )}

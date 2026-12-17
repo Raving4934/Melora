@@ -80,6 +80,128 @@ async function openCompactLyrics(page: Page) {
     await root.getByRole('button', { name: '点击封面显示完整歌词', exact: true }).click()
 }
 
+async function touchScreen(page: Page) {
+  const session = await page.context().newCDPSession(page)
+  return (type: 'touchStart' | 'touchMove' | 'touchEnd' | 'touchCancel', point?: { x: number; y: number }) =>
+    session.send('Input.dispatchTouchEvent', { type, touchPoints: point ? [point] : [] })
+}
+
+test.describe('播放器触摸翻页', () => {
+  test.use({ hasTouch: true })
+
+  test('小屏封面没有厚阴影，拖动中封面与歌词留出间距，反向拖回不误翻页', async ({ page, request }, info) => {
+    await page.setViewportSize({ width: 392, height: 760 })
+    await scene(page, request, info.project.name, 'light')
+    const root = page.locator('.player-immersive')
+    const art = root.locator('.player-album-button')
+    const lyrics = root.locator('.player-lyrics-panel')
+    const touch = await touchScreen(page)
+    await expect(art).toHaveCSS('box-shadow', 'none')
+    const box = (await art.boundingBox())!
+    const x = box.x + box.width * 0.8
+    const y = box.y + box.height / 2
+    await touch('touchStart', { x, y })
+    await touch('touchMove', { x: x - 32, y })
+    await touch('touchMove', { x: x - 158, y })
+    await expect.poll(async () => box.x - (await art.boundingBox())!.x).toBeGreaterThan(150)
+    const moved = (await art.boundingBox())!
+    const next = (await lyrics.boundingBox())!
+    expect(next.x - moved.x - moved.width).toBeGreaterThanOrEqual(24)
+    expect(next.x).toBeLessThan(300)
+    await page.screenshot({ path: info.outputPath('compact-swipe.png') })
+    await touch('touchMove', { x: x - 6, y })
+    await touch('touchEnd')
+    await expect(lyrics).toBeHidden()
+    await expect(root).toHaveAttribute('data-view', 'cover')
+    await expect.poll(async () => (await art.boundingBox())!.x).toBeCloseTo(box.x, 0)
+  })
+
+  test('宽屏歌词和信息在右栏连续滑动，保留封面并允许纵向滚动', async ({ page, request }, info) => {
+    await page.setViewportSize({ width: 1024, height: 720 })
+    await scene(page, request, info.project.name)
+    const root = page.locator('.player-immersive')
+    const art = root.locator('.player-art-panel')
+    const controls = root.locator('.player-deck-controls')
+    const lyrics = root.locator('.player-lyrics-panel')
+    const details = root.locator('.player-info-scroll')
+    const originalCover = await art.boundingBox()
+    const originalControls = await controls.boundingBox()
+    const start = (await lyrics.boundingBox())!
+    const point = { x: start.x + start.width * 0.78, y: start.y + start.height * 0.46 }
+    const touch = await touchScreen(page)
+
+    await touch('touchStart', point)
+    await touch('touchMove', { ...point, x: point.x - 36 })
+    await touch('touchMove', { ...point, x: point.x - 90 })
+    await expect.poll(async () => start.x - (await lyrics.boundingBox())!.x).toBeGreaterThan(72)
+    await expect(details).toBeVisible()
+    expect((await details.boundingBox())!.x).toBeLessThan(start.x + start.width - 30)
+    await expect(root).toHaveAttribute('data-view', 'cover')
+    await expect(root.getByRole('region', { name: '歌曲信息' })).toHaveCount(0)
+    expect(await art.boundingBox()).toEqual(originalCover)
+    expect(await controls.boundingBox()).toEqual(originalControls)
+    await touch('touchMove', { ...point, x: point.x - start.width * 0.42 })
+    await touch('touchEnd')
+
+    await expect(root).toHaveAttribute('data-view', 'info')
+    await expect(root.getByRole('region', { name: '音频信息' })).toBeInViewport()
+    await expect(lyrics).toBeHidden()
+    await root.getByRole('button', { name: '歌词', exact: true }).click()
+    await expect(root).toHaveAttribute('data-view', 'cover')
+    await expect(details).toBeHidden()
+    expect(await art.boundingBox()).toEqual(originalCover)
+    expect(await controls.boundingBox()).toEqual(originalControls)
+
+    const scroll = lyrics.locator('.player-lyrics-scroll')
+    const scrollTop = await scroll.evaluate((element) => element.scrollTop)
+    const list = (await scroll.boundingBox())!
+    const origin = { x: list.x + list.width / 2, y: list.y + list.height * 0.65 }
+    await touch('touchStart', origin)
+    await touch('touchMove', { ...origin, y: origin.y - 36 })
+    await touch('touchMove', { ...origin, y: origin.y - 116 })
+    await touch('touchEnd')
+    await expect.poll(() => scroll.evaluate((element) => element.scrollTop)).toBeGreaterThan(scrollTop + 30)
+    await expect(root).toHaveAttribute('data-view', 'cover')
+  })
+
+  test('沉浸封面跟手露出舞台歌词，取消归位后可再次滑动切页', async ({ page, request }, info) => {
+    await page.setViewportSize({ width: 1024, height: 720 })
+    await scene(page, request, info.project.name)
+    await page.getByRole('button', { name: '选择封面类型', exact: true }).click()
+    await page.getByRole('button', { name: '进入沉浸模式' }).click()
+    const root = page.locator('.player-immersive')
+    const cover = root.locator('.player-cover-page')
+    const stage = root.locator('.lyric-stage')
+    const box = (await cover.boundingBox())!
+    const point = { x: box.x + box.width * 0.36, y: box.y + box.height / 2 }
+    const touch = await touchScreen(page)
+    const drag = async () => {
+      await touch('touchStart', point)
+      await touch('touchMove', { ...point, x: point.x - 30 })
+      await touch('touchMove', { ...point, x: point.x - 90 })
+    }
+
+    await drag()
+    await expect.poll(async () => box.x - (await cover.boundingBox())!.x).toBeGreaterThan(72)
+    await expect(stage).toBeVisible()
+    const stageX = (await stage.boundingBox())!.x
+    expect(stageX).toBeLessThan(box.x + box.width - 40)
+    expect(stageX - (await cover.boundingBox())!.x - box.width).toBeGreaterThanOrEqual(24)
+    await expect(root.getByRole('region', { name: '舞台歌词' })).toHaveCount(0)
+    await touch('touchCancel')
+    await expect(root).toHaveAttribute('data-view', 'cover')
+    await expect(stage).toBeHidden()
+    await expect.poll(async () => (await cover.boundingBox())!.x).toBeCloseTo(box.x, 0)
+
+    await drag()
+    await touch('touchMove', { ...point, x: Math.max(24, point.x - 305) })
+    await touch('touchEnd')
+    await expect(root).toHaveAttribute('data-view', 'lyrics')
+    await expect(root.getByRole('region', { name: '舞台歌词' })).toBeInViewport({ ratio: 0.95 })
+    await expect(cover).toBeHidden()
+  })
+})
+
 test('双列歌词与信息、窄屏封面滑动、队列和刷新复用一套控制', async ({ page, request }, info) => {
   await scene(page, request, info.project.name)
   const root = page.locator('.player-immersive')
@@ -113,7 +235,9 @@ test('双列歌词与信息、窄屏封面滑动、队列和刷新复用一套�
     await expect(root).toHaveAttribute('data-view', 'cover')
     await page.keyboard.press('ArrowLeft')
     await expect(root).toHaveAttribute('data-view', 'info')
-    const infoPanel = await page.locator('.player-info-scroll').boundingBox()
+    const infoPage = page.locator('.player-info-scroll')
+    await expect(infoPage).toBeInViewport({ ratio: 0.95 })
+    const infoPanel = await infoPage.boundingBox()
     expect(infoPanel).toBeTruthy()
     const { x, y, width, height } = infoPanel!
     await page.mouse.move(x + width * 0.82, y + height * 0.48)
@@ -383,7 +507,7 @@ test('异常歌词响应只降级歌词区，混合null保留有效行且播放�
   await expect(page.getByRole('button', { name: '播放', exact: true })).toBeEnabled()
   payload = { lines: { unexpected: 'shape' } }
   await page.reload()
-  await expect(page.locator('.player-deck-meta h1')).toHaveText(track.title)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(track.title)
   await openCompactLyrics(page)
   await expect(page.locator('.player-lyrics-panel h2')).toHaveText('暂无歌词')
   await expect(page.locator('.player-transport.large')).toHaveCount(1)

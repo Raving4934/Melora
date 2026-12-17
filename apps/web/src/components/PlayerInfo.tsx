@@ -58,10 +58,12 @@ function InfoEntry({
 }
 
 export function PlayerInfo({
+  active = true,
   track,
   lyricSource,
   immersive,
 }: {
+  active?: boolean
   track: Track
   lyricSource?: string
   immersive: boolean
@@ -73,7 +75,7 @@ export function PlayerInfo({
   const spec = usePlayer((state) => state.audioSpec)
   const loading = usePlayer((state) => state.loading)
   const autoSwitch = usePlayer((state) => state.autoSwitchSource)
-  const sources = useAPI<SourcesState>('/sources', !!source)
+  const sources = useAPI<SourcesState>('/sources', active && !!source)
   const name = sources.isPlaceholderData
     ? undefined
     : sources.data?.items?.find((item) => item.id === source)?.name
@@ -118,7 +120,8 @@ export function PlayerInfo({
     `/search?q=${encodeURIComponent(q)}&type=${type}&source=${encodeURIComponent(local ? 'all' : track.providerId)}`
   const albumLink = book ? '/audiobooks/albums/' + idPath('kw:book_album_' + book) : search('album', album)
   const artistLink = search(book ? 'book' : 'artist', artist)
-  const findPortrait = !immersive && !book && !!artist && /^(tx|wy|kw|kg|mg)$/.test(track.providerId)
+  const findPortrait =
+    active && !immersive && !book && !!artist && /^(tx|wy|kw|kg|mg)$/.test(track.providerId)
   const artistResult = useAPI<SearchResult>(artistLink + '&page=1', findPortrait)
   const match =
     !artistResult.isPlaceholderData && Array.isArray(artistResult.data?.artists)

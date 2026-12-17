@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, createEvent, fireEvent, render, screen, within } from '@testing-library/react'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { BrowserRouter, Link, Route, Routes } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -186,6 +186,64 @@ it('单栏左右滑在信息、封面和歌词之间切换，拖动释放不会�
   expect(screen.getByRole('slider', { name: '播放进度' })).toBe(slider)
   expect(seek).not.toHaveBeenCalled()
   expect(usePlayer.getState().position).toBe(18)
+})
+
+it('相同距离慢拖回弹，快甩翻页，末页继续外拉有阻力且取消后归位', () => {
+  const { container } = mount()
+  const rail = container.querySelector<HTMLElement>('.player-strip')!
+  const root = container.querySelector('.player-immersive')!
+  const cover = coverImage()
+  const send = (
+    target: Element,
+    type: 'pointerDown' | 'pointerMove' | 'pointerUp' | 'pointerCancel',
+    x: number,
+    time: number,
+  ) => {
+    const event = createEvent[type](target, {
+      isPrimary: true,
+      pointerId: 5,
+      pointerType: 'touch',
+      button: 0,
+      clientX: x,
+      clientY: 120,
+    })
+    Object.defineProperty(event, 'timeStamp', { value: time })
+    fireEvent(target, event)
+  }
+  vi.spyOn(rail, 'getBoundingClientRect').mockReturnValue(new DOMRect(-390, 0, 390, 600))
+  send(cover, 'pointerDown', 160, 0)
+  send(cover, 'pointerMove', 128, 300)
+  expect(rail.style.translate).toBe('-422px')
+  send(cover, 'pointerUp', 128, 310)
+  expect(root).toHaveAttribute('data-view', 'cover')
+  expect(rail.style.translate).toBe('')
+  send(cover, 'pointerDown', 160, 500)
+  send(cover, 'pointerMove', 128, 535)
+  send(cover, 'pointerUp', 128, 540)
+  expect(root).toHaveAttribute('data-view', 'lyrics')
+  expect(rail.style.translate).toBe('')
+  vi.mocked(rail.getBoundingClientRect).mockReturnValue(new DOMRect(-780, 0, 390, 600))
+  const panel = screen.getByRole('region', { name: '歌词' })
+  send(panel, 'pointerDown', 160, 900)
+  send(panel, 'pointerMove', 60, 970)
+  expect(parseFloat(rail.style.translate)).toBeLessThan(-780)
+  expect(parseFloat(rail.style.translate)).toBeGreaterThan(-820)
+  send(panel, 'pointerCancel', 60, 980)
+  expect(root).toHaveAttribute('data-view', 'lyrics')
+  expect(rail.style.translate).toBe('')
+  expect(rail).not.toHaveAttribute('data-drag')
+})
+
+it('宽屏左侧不参与翻页，右侧横滑带少量纵向偏移不会中断歌词跟随', () => {
+  viewport(1024, 720)
+  mount()
+  swipe(coverImage(), -130, 4)
+  expect(tab('歌词')).toHaveAttribute('aria-pressed', 'true')
+  const scroll = screen.getByLabelText('完整歌词，可点击跳转播放进度')
+  fireEvent.touchStart(scroll, { touches: [{ clientX: 160, clientY: 100 }] })
+  fireEvent.touchMove(scroll, { touches: [{ clientX: 115, clientY: 88 }] })
+  fireEvent.touchEnd(scroll)
+  expect(scroll).toHaveAttribute('data-following', 'true')
 })
 
 it.each([false, true])('手机信息页左滑返回封面，纵向滚动及取消不翻页，沉浸=%s', (immersive) => {
