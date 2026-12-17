@@ -1,10 +1,41 @@
 import { api, APIError, idPath, MAX_CATALOG_PAGE, queryClient } from './api'
+import { readBookChapterPoint } from './android-sync-progress'
+import { currentDataSignal } from './data-identity'
 import type { BookAlbum, Track } from './types'
 
 const pageIntervalMs = 250
 let nextPageRequest = 0
+const pageHints = new Map<string, number>()
+let pageHintsOwner = currentDataSignal()
 
 const validPageNumber = (page: number) => Number.isSafeInteger(page) && page >= 1 && page <= MAX_CATALOG_PAGE
+const chapterKey = (albumId: string, chapterId: string) => albumId + '\u0000' + chapterId
+
+function chapterPages() {
+  const owner = currentDataSignal()
+  if (owner !== pageHintsOwner) {
+    pageHintsOwner = owner
+    pageHints.clear()
+  }
+  return pageHints
+}
+
+const isCoolingDown = (error: unknown) =>
+  error instanceof APIError && (error.catalogRetryAt ?? 0) > Date.now()
+
+export function bookChapterPage(albumId: string, chapterId: string) {
+  return chapterPages().get(chapterKey(albumId, chapterId))
+}
+
+function rememberPage(album: BookAlbum) {
+  const hints = chapterPages()
+  for (const { id } of album.tracks ?? []) {
+    const key = chapterKey(album.id, id)
+    hints.delete(key)
+    hints.set(key, album.page)
+  }
+  while (hints.size > 2000) hints.delete(hints.keys().next().value!)
+}
 
 function isBookPage(data: BookAlbum | undefined, id: string, page: number): data is BookAlbum {
   if (
@@ -28,8 +59,10 @@ function isBookPage(data: BookAlbum | undefined, id: string, page: number): data
   )
 }
 
-function incompletePage(page: number) {
-  return new Error(`听书目录第 ${page} 页缺少章节或分页信息不符，请刷新后重试。`)
+class IncompleteBookPage extends Error {
+  constructor(page: number) {
+    super(`听书目录第 ${page} 页缺少章节或分页信息不符，请刷新后重试。`)
+  }
 }
 
 async function fetchCatalogPage(path: string, signal: AbortSignal) {
@@ -76,7 +109,7 @@ async function readBookPage(
   const cached = state?.data
   const usable = isBookPage(cached, id, page) && (!acceptCached || acceptCached(cached))
   const error = state?.error
-  if (error instanceof APIError && (error.catalogRetryAt ?? 0) > Date.now()) {
+  if (isCoolingDown(error)) {
     if (usable) return cached
     throw error
   }
@@ -87,17 +120,58 @@ async function readBookPage(
     ...(cached !== undefined && !usable ? { staleTime: 0 } : {}),
     queryFn: async ({ signal }) => {
       const data = await fetchCatalogPage(path, signal)
-      if (!isBookPage(data, id, page)) throw incompletePage(page)
+      if (!isBookPage(data, id, page)) throw new IncompleteBookPage(page)
       return data
     },
   })
-  const data = await waitForPage(request, signal)
-  if (!isBookPage(data, id, page)) throw incompletePage(page)
+  const data = await waitForPage(request, signal).catch((error: unknown) => {
+    signal?.throwIfAborted()
+    if (usable && isCoolingDown(error)) return cached
+    throw error
+  })
+  if (!isBookPage(data, id, page)) throw new IncompleteBookPage(page)
   return data
 }
 
-export function fetchBookPage(id: string, page: number, signal?: AbortSignal): Promise<BookAlbum> {
-  return readBookPage(id, page, signal)
+export async function fetchBookPage(id: string, page: number, signal?: AbortSignal): Promise<BookAlbum> {
+  const data = await readBookPage(id, page, signal)
+  rememberPage(data)
+  return data
+}
+
+/** 页码只辅助定位。实际章节 ID 不匹配时，按目录重新查找。 */
+export async function findBookChapter(
+  id: string,
+  chapterId: string,
+  signal?: AbortSignal,
+  album?: BookAlbum,
+) {
+  signal?.throwIfAborted()
+  if (album && (!validPageNumber(album.page) || !isBookPage(album, id, album.page))) album = undefined
+  const hasChapter = (page: BookAlbum) => page.tracks?.some((track) => track.id === chapterId)
+  if (album && hasChapter(album)) {
+    rememberPage(album)
+    return album
+  }
+  const hint = bookChapterPage(id, chapterId) ?? readBookChapterPoint(chapterId, id)?.page
+  if (hint && validPageNumber(hint) && hint !== album?.page) {
+    try {
+      const candidate = await fetchBookPage(id, hint, signal)
+      if (hasChapter(candidate)) return candidate
+    } catch (error) {
+      if (!(error instanceof IncompleteBookPage) && !(error instanceof APIError && error.status === 404))
+        throw error
+    }
+    chapterPages().delete(chapterKey(id, chapterId))
+  }
+  let found: BookAlbum | undefined
+  await loadBookEpisodes(album ?? (await fetchBookPage(id, 1, signal)), signal, (page) => {
+    if (hasChapter(page)) {
+      found = page
+      return true
+    }
+  })
+  return found
 }
 
 /** 按目录正序收集可用章节，定位时可在匹配的原始页停止。 */
@@ -105,10 +179,11 @@ export async function loadBookEpisodes(
   album: BookAlbum,
   signal?: AbortSignal,
   onPage?: (page: BookAlbum) => boolean | void,
+  fromPage = 1,
 ): Promise<Track[]> {
   signal?.throwIfAborted()
   if (!validPageNumber(album.page) || !isBookPage(album, album.id, album.page))
-    throw incompletePage(album.page)
+    throw new IncompleteBookPage(album.page)
 
   const episodes = new Map<string, Track>()
   const lastPage = Math.max(1, Math.ceil(album.total / album.pageSize))
@@ -119,7 +194,7 @@ export async function loadBookEpisodes(
   const addsChapter = (data: BookAlbum) =>
     !data.tracks?.length || data.tracks.some((track) => !episodes.has(track.id))
 
-  for (let page = 1; page <= Math.min(lastPage, MAX_CATALOG_PAGE); page++) {
+  for (let page = fromPage; page <= Math.min(lastPage, MAX_CATALOG_PAGE); page++) {
     signal?.throwIfAborted()
     const data =
       page === album.page && addsChapter(album)
@@ -133,6 +208,7 @@ export async function loadBookEpisodes(
     signal?.throwIfAborted()
     if (!sameLayout(data)) throw new Error('听书目录已更新，请刷新专辑后重试。')
     if (!addsChapter(data)) throw new Error(`听书目录第 ${page} 页返回重复章节，请刷新后重试。`)
+    rememberPage(data)
     for (const track of data.tracks ?? []) {
       if (!episodes.has(track.id)) episodes.set(track.id, track)
     }

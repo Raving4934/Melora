@@ -1,6 +1,6 @@
 import { player, usePlayer } from '../stores/player'
 import { readBookResumePoint } from './android-sync-progress'
-import { fetchBookPage, loadBookEpisodes } from './book-episodes'
+import { fetchBookPage, findBookChapter, loadBookEpisodes } from './book-episodes'
 import { getPreferences } from './preferences'
 import type { BookAlbum } from './types'
 
@@ -26,18 +26,11 @@ export function playBook(
     id,
     title,
     async (signal) => {
-      const album = page ?? (await fetchBookPage(id, 1, signal))
+      const matched = target && (await findBookChapter(id, target, signal, page))
+      const album = matched || page || (await fetchBookPage(id, 1, signal))
       // 短书直接装入整本。长书先取播放点附近的目录，播到窗口尾再接下页。
       if (album.total <= album.pageSize * 3) return loadBookEpisodes(album, signal)
-      let first = album
-      if (!target && album.page !== 1) first = await fetchBookPage(id, 1, signal)
-      if (target && !album.tracks?.some((t) => t.id === target)) {
-        await loadBookEpisodes(album, signal, (candidate) => {
-          if (!candidate.tracks?.some((t) => t.id === target)) return
-          first = candidate
-          return true
-        })
-      }
+      const first = !target && album.page !== 1 ? await fetchBookPage(id, 1, signal) : album
       windowed = first.page * first.pageSize < first.total
       return first.tracks || []
     },

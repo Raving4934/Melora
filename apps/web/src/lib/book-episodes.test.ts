@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { idPath, MAX_CATALOG_PAGE, queryClient } from './api'
-import { fetchBookPage, loadBookEpisodes } from './book-episodes'
+import { recordSyncedBookProgress } from './android-sync-progress'
+import { fetchBookPage, findBookChapter, loadBookEpisodes } from './book-episodes'
 import type { BookAlbum, Track } from './types'
 
 const bookId = 'kw:book_album_128'
@@ -57,6 +58,7 @@ function stubPages(respond: (page: number) => Response | Promise<Response>) {
 
 afterEach(() => {
   queryClient.clear()
+  localStorage.clear()
   vi.unstubAllGlobals()
 })
 
@@ -168,6 +170,45 @@ it('目录限流冷却期间不会重复请求同一页', async () => {
   await expect(fetchBookPage(bookId, 1)).rejects.toMatchObject({ code: 'catalog_rate_limited' })
   await expect(fetchBookPage(bookId, 1)).rejects.toMatchObject({ code: 'catalog_rate_limited' })
   expect(pages).toEqual([1])
+})
+
+it('首次收到限流时继续使用已验证的同一页', async () => {
+  const saved = album(1, [chapter(1), chapter(2)])
+  queryClient.setQueryData(pageKey(1), saved, { updatedAt: Date.now() - 60 * 60_000 })
+  const pages = stubPages(() =>
+    json({ error: { code: 'catalog_rate_limited', message: '目录请求频率受限' } }, 429, {
+      'Retry-After': '60',
+    }),
+  )
+
+  await expect(fetchBookPage(bookId, 1)).resolves.toEqual(saved)
+  expect(pages).toEqual([1])
+})
+
+it('没有缓存时按断点页码定位，章节移动后回到真实目录查找', async () => {
+  const target = chapter(62)
+  recordSyncedBookProgress(target, bookId, 22, 300, false, 31)
+  const oldPage = album(31, [chapter(61), chapter(63)], 64)
+  const newPage = album(2, [chapter(3), target], 64)
+  const pages = stubPages((page) =>
+    json(page === 31 ? oldPage : page === 2 ? newPage : album(1, [chapter(1), chapter(2)], 64)),
+  )
+
+  await expect(findBookChapter(bookId, target.id)).resolves.toEqual(newPage)
+  expect(pages).toEqual([31, 1, 2])
+})
+
+it('断点提示页受限时立即停止查找', async () => {
+  const target = chapter(72)
+  recordSyncedBookProgress(target, bookId, 22, 300, false, 36)
+  const pages = stubPages(() =>
+    json({ error: { code: 'catalog_rate_limited', message: '目录请求频率受限' } }, 429, {
+      'Retry-After': '60',
+    }),
+  )
+
+  await expect(findBookChapter(bookId, target.id)).rejects.toMatchObject({ code: 'catalog_rate_limited' })
+  expect(pages).toEqual([36])
 })
 
 it('第 50 页可以读取，超过接口上限后回报目录未覆盖', async () => {

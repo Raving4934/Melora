@@ -55,7 +55,7 @@ import {
   selectSyncedBookChapter,
 } from '../lib/android-sync-progress'
 import { mergeRecentEntries, readBackupRecords } from '../lib/android-sync-records'
-import { fetchBookPage, loadBookEpisodes } from '../lib/book-episodes'
+import { bookChapterPage, findBookChapter, loadBookEpisodes } from '../lib/book-episodes'
 
 export class MediaPolicyError extends Error {
   constructor(
@@ -525,7 +525,14 @@ function checkpointBookProgress(reason: 'tick' | 'seek' | 'ended' | 'checkpoint'
     return
   if (previous?.position === position && previous.duration === duration && previous.completed === completed)
     return
-  recordSyncedBookProgress(track, contextId, position, duration, completed)
+  recordSyncedBookProgress(
+    track,
+    contextId,
+    position,
+    duration,
+    completed,
+    bookChapterPage(contextId, track.id),
+  )
   session.bookCheckpoint = { position, duration, completed, time }
 }
 // 解析尚未提交时，队列仍属于原当前曲目；移除/清空不能把待解析曲目当成已选中。
@@ -720,7 +727,8 @@ function getAudio() {
     const session = ensurePlayOutcomeSession(track.id, state.historyRecorded, state.historyGeneration)
     startPlayClock(session)
     const book = chapterContextId(track, queueBookId(track, state))
-    if (book && getPreferences().rememberProgress) selectSyncedBookChapter(track, book)
+    if (book && getPreferences().rememberProgress)
+      selectSyncedBookChapter(track, book, bookChapterPage(book, track.id))
     if (!state.historyRecorded && !session.historyReady) {
       const kind = historyKindFor(state.collectionId, state.trackIds, track.id)
       const contextId = kind === 'track' ? undefined : state.collectionId
@@ -1733,18 +1741,21 @@ async function loadFollowingBookEpisodes(
   knownTracks: Track[],
   signal: AbortSignal,
 ) {
-  const first = await fetchBookPage(id, 1, signal)
+  const current = await findBookChapter(id, chapterId, signal)
+  if (!current) throw new Error('未找到当前章节，请重新打开目录后重试。')
   const known = new Set(knownTracks.map((track) => track.id))
-  let found = false
   let hasMore = false
-  const tracks = await loadBookEpisodes(first, signal, (page) => {
-    const items = page.tracks ?? []
-    const chapterIndex = items.findIndex((track) => track.id === chapterId)
-    const start = found ? 0 : chapterIndex + 1
-    found ||= chapterIndex >= 0
-    hasMore = page.page * page.pageSize < page.total
-    return found && items.slice(start).some((track) => !known.has(track.id))
-  })
+  const tracks = await loadBookEpisodes(
+    current,
+    signal,
+    (page) => {
+      const items = page.tracks ?? []
+      const start = page.page === current.page ? items.findIndex((track) => track.id === chapterId) + 1 : 0
+      hasMore = page.page * page.pageSize < page.total
+      return items.slice(start).some((track) => !known.has(track.id))
+    },
+    current.page,
+  )
   const index = tracks.findIndex((track) => track.id === chapterId)
   if (index === -1) throw new Error('未找到当前章节，请重新打开目录后重试。')
   const following = tracks.slice(index + 1).filter((track) => !known.has(track.id))
@@ -2284,7 +2295,14 @@ export const player = {
       set({ position })
       const contextId = chapterContextId(track, queueBookId(track, state))
       if (contextId && getPreferences().rememberProgress && !playOutcomeSession?.owner.aborted)
-        recordSyncedBookProgress(track, contextId, position, duration)
+        recordSyncedBookProgress(
+          track,
+          contextId,
+          position,
+          duration,
+          false,
+          bookChapterPage(contextId, track.id),
+        )
       sessionPersistence.flush()
     }
   },

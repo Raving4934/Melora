@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { MAX_CATALOG_PAGE } from './api'
 import {
   backupTime,
   parseAndroidSong,
@@ -24,6 +25,7 @@ export interface BookCheckpoint {
   duration: number
   completed: boolean
   updatedAt: number
+  page?: number
 }
 
 const storageKey = CLIENT_DATA_KEYS.bookProgress
@@ -116,7 +118,7 @@ export function readSyncedBookProgress(trackId: string, contextId?: string): num
   if (entry) return bookCheckpointCompleted(entry) ? 0 : entry.position
 }
 
-export function selectSyncedBookChapter(track: Track, contextId: string) {
+export function selectSyncedBookChapter(track: Track, contextId: string, page?: number) {
   const saved = readBookChapterPoint(track.id, contextId)
   recordSyncedBookProgress(
     track,
@@ -124,6 +126,7 @@ export function selectSyncedBookChapter(track: Track, contextId: string) {
     saved?.position ?? 0,
     saved?.duration ?? track.duration,
     saved?.completed,
+    page,
   )
 }
 
@@ -133,6 +136,7 @@ export function recordSyncedBookProgress(
   positionSeconds: number,
   durationSeconds: number,
   completed = false,
+  page?: number,
 ) {
   if (
     !/^kw:book_album_[1-9]\d{0,18}$/.test(contextId) ||
@@ -147,16 +151,25 @@ export function recordSyncedBookProgress(
   const snapshot = readCheckpoints()
   const index = snapshot.findIndex((row) => row.track.id === track.id && row.contextId === contextId)
   const previous = snapshot[index]
-  if (
+  const pageHint =
+    page && Number.isInteger(page) && page >= 1 && page <= MAX_CATALOG_PAGE ? page : previous?.page
+  const unchanged =
     index === 0 &&
     previous?.position === position &&
     previous.duration === duration &&
     previous.completed === completed
-  )
-    return
+  if (unchanged && previous.page === pageHint) return
   const compactTrack = { ...track, coverUrl: track.coverUrl.length <= 2048 ? track.coverUrl : '' }
   save([
-    { track: compactTrack, contextId, duration, position, completed, updatedAt: Date.now() },
+    {
+      track: compactTrack,
+      contextId,
+      duration,
+      position,
+      completed,
+      updatedAt: unchanged ? previous.updatedAt : Date.now(),
+      ...(pageHint ? { page: pageHint } : {}),
+    },
     ...snapshot.filter((_, i) => i !== index),
   ])
 }
@@ -223,7 +236,7 @@ export function mergeBookProgress(incoming: BookCheckpoint[]) {
     const key = checkpointKey(item)
     const existing = rows.get(key)
     if (!existing || item.updatedAt > existing.updatedAt) {
-      rows.set(key, item)
+      rows.set(key, existing?.page ? { ...item, page: existing.page } : item)
       added++
     }
   }

@@ -11,7 +11,7 @@ import {
 } from 'lucide-react'
 import { useSearchParams } from 'react-router'
 import { useAPI, MAX_CATALOG_PAGE } from '../lib/api'
-import { loadBookEpisodes } from '../lib/book-episodes'
+import { findBookChapter } from '../lib/book-episodes'
 import { playBook } from '../lib/play-book'
 import { bookCheckpointCompleted, useBookResumePoint } from '../lib/android-sync-progress'
 import { usePreference } from '../lib/preferences'
@@ -112,14 +112,9 @@ export function BookDetail({
     const { signal } = controller
     setLocating(true)
     try {
-      let found = 0
-      await loadBookEpisodes(album, signal, (data) => {
-        if (!data.tracks?.some((t) => t.id === last.id)) return
-        found = data.page
-        return true
-      })
+      const found = await findBookChapter(album.id, last.id, signal, album)
       if (!signal.aborted) {
-        if (found) go(found, last.id)
+        if (found) go(found.page, last.id)
         else notify('目录中未找到当前章节', 'info')
       }
     } catch (e) {

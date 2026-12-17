@@ -8,7 +8,12 @@ import { listenSessionEdits, PLAYER_SESSION_KEYS, readPlayerSession } from '../l
 import { activateDataIdentity, readClientData, writeClientData } from '../lib/data-identity'
 import { setPreference } from '../lib/preferences'
 import { downloadLocalMusic } from '../lib/local-music'
-import { readSyncedBookProgress, recordSyncedBookProgress } from '../lib/android-sync-progress'
+import {
+  readBookChapterPoint,
+  readSyncedBookProgress,
+  recordSyncedBookProgress,
+} from '../lib/android-sync-progress'
+import { fetchBookPage } from '../lib/book-episodes'
 import { saveBackupRecords } from '../lib/android-sync-records'
 import {
   authorizePlayOutcomeDelivery,
@@ -2806,32 +2811,36 @@ describe('安卓播放队列与听书续播', () => {
   })
 
   it('小说窗口在目录下一页接回后续章节，不把窗口尾章当成整本听完', async () => {
-    const catalog = [chapter, nextChapter, lastChapter]
+    const catalog = Array.from({ length: 17 }, (_, index) => ({ ...chapter, id: 'kw:' + (7100 + index) }))
+    const tail = catalog[15]!
     bookPages(catalog)
-    let partial = false
     await player.playDirectory(
       album,
       '新书',
-      async () => {
-        partial = true
-        return catalog.slice(0, 2)
-      },
+      async (signal) => (await fetchBookPage(album, 8, signal)).tracks!,
       messages,
-      nextChapter.id,
+      tail.id,
       undefined,
-      () => partial,
+      true,
     )
     expect(readPlayerSession()).toMatchObject({ bookQueue: 'window' })
+    expect(readBookChapterPoint(tail.id, album)?.page).toBe(8)
     player.pause()
     player.restoreDataSession()
-    expect(usePlayer.getState().track).toEqual(nextChapter)
+    expect(usePlayer.getState().track).toEqual(tail)
     await player.next()
     expect(usePlayer.getState()).toMatchObject({
-      track: lastChapter,
-      queue: catalog,
+      track: catalog[16],
+      queue: catalog.slice(14),
       bookQueue: 'full',
       playing: true,
     })
+    expect(
+      vi.mocked(fetch).mock.calls.flatMap(([input]) => {
+        const url = new URL(String(input), 'http://localhost')
+        return url.pathname.includes('/audiobooks/albums/') ? [url.searchParams.get('page')] : []
+      }),
+    ).toEqual(['8', '9'])
   })
 
   it('清空待播取消已补页但仍在解析的续播，随后单曲采用自己的来源', async () => {

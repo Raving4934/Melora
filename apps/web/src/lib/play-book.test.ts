@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { idPath, queryClient } from './api'
+import { recordSyncedBookProgress } from './android-sync-progress'
 import { player, usePlayer } from '../stores/player'
 import type { BookAlbum } from './types'
 import { playBook } from './play-book'
@@ -41,6 +42,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   queryClient.clear()
+  localStorage.clear()
   usePlayer.setState(usePlayer.getInitialState())
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -71,4 +73,21 @@ it('从最近收听跨页找到指定章节，末页不再请求续页', async (
     expect.objectContaining({ collectionId: id, bookQueue: undefined }),
   )
   expect(fetch).not.toHaveBeenCalled()
+})
+
+it('刷新后从断点对应页继续收听，只请求该页', async () => {
+  const album = catalog(38)
+  const track = album.tracks![0]!
+  recordSyncedBookProgress(track, id, 61, 240, false, album.page)
+  vi.mocked(fetch).mockResolvedValue(Response.json(album))
+
+  await playBook(id, album.title, track.id, 'resume')
+
+  expect(player.play).toHaveBeenCalledWith(
+    track,
+    album.tracks,
+    expect.objectContaining({ bookQueue: 'window' }),
+  )
+  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(String(vi.mocked(fetch).mock.calls[0]?.[0])).toContain('?page=38')
 })
