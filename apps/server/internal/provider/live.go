@@ -99,6 +99,7 @@ func (l *Live) Enrich(track model.Track) model.Track {
 
 func enrichTrack(track model.Track, qualities []string) model.Track {
 	track.CoverURL = catalog.NormalizeCoverURL(track.CoverURL)
+	track.CatalogQualities = slices.Clone(track.CatalogQualities)
 	track.Qualities = qualities
 	track.CanDownload = len(qualities) > 0
 	return track
@@ -109,6 +110,10 @@ func (l *Live) EnrichTracks(tracks []model.Track) []model.Track {
 	var sources []lxsource.Source
 	qualities := make(map[string][]string)
 	for i, track := range tracks {
+		if track.ProviderID == "local" {
+			out[i] = track
+			continue
+		}
 		if track.ProviderID == "demo" {
 			out[i] = enrichTrack(track, []string{})
 			continue

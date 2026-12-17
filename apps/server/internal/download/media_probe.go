@@ -123,15 +123,19 @@ func confirmMedia(ctx context.Context, src io.ReaderAt, total int64, extension s
 	}
 }
 
-func mp3FrameSize(h []byte) (int, int, bool) {
+type mp3Frame struct {
+	size, sampleRate, samples int
+}
+
+func parseMP3Frame(h []byte) (mp3Frame, bool) {
 	if len(h) < 4 || h[0] != 255 || h[1]&0xe0 != 0xe0 {
-		return 0, 0, false
+		return mp3Frame{}, false
 	}
 	version, layer := int(h[1]>>3&3), int(h[1]>>1&3)
 	bitrate, sample := int(h[2]>>4), int(h[2]>>2&3)
 	// 本扩展名仅代表Layer III，不把Layer I/II、free-format或保留编码猜成MP3。
 	if version == 1 || layer != 1 || bitrate == 0 || bitrate == 15 || sample == 3 || h[3]&3 == 2 {
-		return 0, 0, false
+		return mp3Frame{}, false
 	}
 	rates := [3]int{44100, 48000, 32000}
 	rate := rates[sample]
@@ -146,24 +150,42 @@ func mp3FrameSize(h []byte) (int, int, bool) {
 		}
 	}
 	size := coefficient*bits[bitrate]*1000/rate + int(h[2]>>1&1)
-	return size, version<<2 | sample, size >= 4
+	return mp3Frame{size, rate, coefficient * 8}, size >= 4
 }
+
 func confirmMP3(src io.ReaderAt, offset, total int64) error {
-	var stream int
-	// 在计算出的帧边界确认三帧，不在任意垃圾数据中扫描同步字。
-	for i := 0; i < 3; i++ {
+	_, err := readMP3Frames(src, offset, total, 3)
+	return err
+}
+
+func readMP3Frames(src io.ReaderAt, offset, total int64, count int) (mp3Frame, error) {
+	var first mp3Frame
+	// 按计算出的帧边界识别连续完整帧，不在任意数据中扫描同步字。
+	for i := range count {
 		h, err := readProbe(src, offset, 4, total)
 		if err != nil {
-			return mediaDiagnostic(mediaStructureInvalid)
+			return mp3Frame{}, mediaDiagnostic(mediaStructureInvalid)
 		}
-		size, key, ok := mp3FrameSize(h)
-		if !ok || int64(size) > total-offset || i > 0 && key != stream {
-			return mediaDiagnostic(mediaStructureInvalid)
+		frame, ok := parseMP3Frame(h)
+		if !ok || int64(frame.size) > total-offset || i > 0 && frame.sampleRate != first.sampleRate {
+			return mp3Frame{}, mediaDiagnostic(mediaStructureInvalid)
 		}
-		stream = key
-		offset += int64(size)
+		if i == 0 {
+			first = frame
+		}
+		offset += int64(frame.size)
 	}
-	return nil
+	return first, nil
+}
+
+func parseFLACStreamInfo(info []byte) (sampleRate, bitDepth int, valid bool) {
+	if len(info) != 34 {
+		return 0, 0, false
+	}
+	minBlock, maxBlock := binary.BigEndian.Uint16(info[:2]), binary.BigEndian.Uint16(info[2:4])
+	sampleRate = int(info[10])<<12 | int(info[11])<<4 | int(info[12])>>4
+	bitDepth = int((info[12]&1)<<4|info[13]>>4) + 1
+	return sampleRate, bitDepth, minBlock >= 16 && maxBlock >= minBlock && sampleRate > 0 && bitDepth >= 4
 }
 
 func confirmFLAC(ctx context.Context, src io.ReaderAt, offset, total int64) error {
@@ -190,10 +212,7 @@ func confirmFLAC(ctx context.Context, src io.ReaderAt, offset, total int64) erro
 			if err != nil {
 				return mediaDiagnostic(mediaStructureInvalid)
 			}
-			minBlock, maxBlock := binary.BigEndian.Uint16(info[:2]), binary.BigEndian.Uint16(info[2:4])
-			sampleRate := uint32(info[10])<<12 | uint32(info[11])<<4 | uint32(info[12])>>4
-			bits := (info[12]&1)<<4 | info[13]>>4
-			if minBlock < 16 || maxBlock < minBlock || sampleRate == 0 || bits < 3 {
+			if _, _, valid := parseFLACStreamInfo(info); !valid {
 				return mediaDiagnostic(mediaStructureInvalid)
 			}
 		}

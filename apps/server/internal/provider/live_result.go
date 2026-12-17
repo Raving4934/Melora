@@ -46,31 +46,22 @@ func parseSourceMediaResult(raw json.RawMessage, candidate resolveCandidate, act
 	if err != nil {
 		return sourceMediaResult{}, ErrMediaURL
 	}
-	object, isObject := value.(map[string]any)
 	var chapter *model.Track
 	if actual.BookAlbumID != "" {
 		chapter = &actual
 	}
-	if !isObject || !hasMediaResultExtension(object) {
-		resolved, err := readMediaURL(value, chapter)
-		if err != nil {
-			return sourceMediaResult{}, err
-		}
-		return sourceMediaResult{URL: resolved, Quality: candidate.quality, Platform: actual.ProviderID, Track: actual}, nil
-	}
-
-	urlValue, ok := object["url"].(string)
-	if !ok || strings.TrimSpace(urlValue) == "" {
-		return sourceMediaResult{}, ErrMediaResult
-	}
-	resolved, err := readMediaURL(urlValue, chapter)
+	resolved, object, err := mediaValue(value, 0, chapter)
 	if err != nil {
 		return sourceMediaResult{}, err
 	}
-	if mediaResultHeaders(object) {
-		return sourceMediaResult{}, ErrMediaHeaders
+	if resolved == "" {
+		return sourceMediaResult{}, ErrMediaURL
+	}
+	if object == nil {
+		return sourceMediaResult{URL: resolved, Quality: candidate.quality, Platform: actual.ProviderID, Track: actual}, nil
 	}
 
+	var ok bool
 	platform := actual.ProviderID
 	if value, exists := object["source"]; exists {
 		platform, ok = mediaResultString(value)

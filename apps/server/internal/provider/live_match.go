@@ -115,7 +115,7 @@ func (l *Live) crossPlans(originalPlatform, quality string, opts ResolveOptions,
 					quality = "128k"
 				}
 			}
-			if containsQuality(qualities, quality) {
+			if _, ok := opts.candidateQuality(qualities, quality); ok {
 				out = append(out, crossPlatformPlan{platform: platform})
 				break
 			}
@@ -141,13 +141,13 @@ func (l *Live) uniqueCrossMatch(ctx context.Context, original model.Track, platf
 	}
 	ctx, cancel := context.WithTimeout(ctx, crossSearchBudget)
 	defer cancel()
-	result, err := l.Catalog.SearchFor(ctx, platform, query, "track", 1)
+	tracks, err := l.Catalog.SearchForTrackMatch(ctx, platform, query)
 	if err != nil {
 		return model.Track{}, false
 	}
 	var match model.Track
 	found := false
-	for _, track := range result.Tracks {
+	for _, track := range tracks {
 		if track.ProviderID != platform || !strictSameTrack(original, track) {
 			continue
 		}

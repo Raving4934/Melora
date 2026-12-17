@@ -53,7 +53,7 @@ func TestLiveResolvePassesEachCandidatesActualHighResolutionQuality(t *testing.T
 	}
 
 	out, err := l.ResolveWithOptions(t.Context(), fixtureTrack(), "flac24bit", ResolveOptions{AutoSwitch: true})
-	if err != nil || out.SourceID != sources[2].ID || out.Quality != "flac24bit" || out.MIMEType != "audio/flac" {
+	if err != nil || out.SourceID != sources[2].ID || out.Quality != "flac24bit" || out.QualityReported || out.MIMEType != "audio/flac" {
 		t.Fatalf("high-resolution alias resolution failed: %+v %v", out, err)
 	}
 	want := []string{"// fixture 0:flac24bit", "// fixture 1:hires", "// fixture 2:master"}
@@ -107,7 +107,7 @@ func TestLiveResolveKeepsReturnedQualityDescriptor(t *testing.T) {
 	}
 
 	out, err := l.ResolveWithOptions(t.Context(), fixtureTrack(), "flac24bit", ResolveOptions{AutoSwitch: true})
-	if err != nil || out.Quality != "hires" || out.MIMEType != "audio/flac" || !strings.HasPrefix(out.ResourceID, "lx:") {
+	if err != nil || out.Quality != "hires" || !out.QualityReported || out.MIMEType != "audio/flac" || !strings.HasPrefix(out.ResourceID, "lx:") {
 		t.Fatalf("returned quality was lost or downgraded: %+v %v", out, err)
 	}
 }

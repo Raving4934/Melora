@@ -7,7 +7,9 @@ import (
 	"errors"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -24,6 +26,9 @@ type ResolveOptions struct {
 	AutoSwitch     bool
 	ExcludeSources []string
 	PageScheme     string
+	TierBudget     time.Duration
+	ProbeAudio     func(context.Context, string) *model.AudioSpec
+	AfterMaster    bool
 }
 
 var (
@@ -40,7 +45,7 @@ const resolveAttemptBudget = 5 * time.Second
 const chapterMetadataBudget = 2 * time.Second
 
 // LX 源可能先获取解析地址再 HEAD 探测；实测完整链路 5.6–6.3s。
-// 只给首轮 8s，后续仍 5s，所有步骤始终共享 14s 总上下文，最多3次不变。
+// 只给首轮 8s，后续仍 5s，所有步骤受本档预算和 14s 总时限约束。
 const resolvePreferredBudget = 8 * time.Second
 
 // ResolveError 的公开错误不包含脚本、响应、地址或凭据；API 可取 Attempts 显示失败源。
@@ -207,14 +212,11 @@ func resolveCandidates(track model.Track, quality string, opts ResolveOptions, o
 			candidateQuality = defaultSourceQuality(qualities)
 			effectiveQuality = candidateQuality
 		}
-		actualQuality, ok := selectSourceQuality(qualities, candidateQuality)
+		actualQuality, ok := opts.candidateQuality(qualities, candidateQuality)
 		if !ok {
 			continue
 		}
 		out = append(out, resolveCandidate{source: source, quality: actualQuality})
-		if len(out) >= resolveAttemptLimit {
-			break
-		}
 	}
 	if len(out) == 0 {
 		if supportsPlatform {
@@ -303,6 +305,38 @@ func (l *Live) ResolveWithOptions(ctx context.Context, track model.Track, qualit
 func (l *Live) PlayInfoWithOptions(ctx context.Context, track model.Track, quality string, opts ResolveOptions) (model.PlayInfo, error) {
 	return l.resolveWithOptions(ctx, track, quality, opts, true)
 }
+
+// 同档先给首选脚本一个独占窗口。快速成功只调用一个脚本，明确失败立即继续。
+const sourceHeadStart = 500 * time.Millisecond
+
+type mediaAttempt struct {
+	spec     *model.AudioSpec
+	tier     string
+	sourceID string
+	result   sourceMediaResult
+	err      error
+}
+
+func (l *Live) resolveMedia(ctx context.Context, actual model.Track, candidate resolveCandidate, info map[string]any, scheme string, playback bool) (sourceMediaResult, error) {
+	raw, err := l.Sources.InvokeSource(ctx, candidate.source.ID, actual.ProviderID, "musicUrl", map[string]any{"type": candidate.quality, "musicInfo": info})
+	if err != nil {
+		return sourceMediaResult{}, err
+	}
+	result, err := parseSourceMediaResult(raw, candidate, actual, info)
+	if err != nil {
+		return sourceMediaResult{}, err
+	}
+	result.URL, err = l.prepareResolvedMedia(ctx, result.URL, scheme, playback)
+	if err != nil {
+		return sourceMediaResult{}, err
+	}
+	// 脚本返回另一首匹配曲目时，不能继承原曲的目录声明。
+	if result.Track.ID != actual.ID || result.Track.ProviderID != actual.ProviderID {
+		result.Track.CatalogQualities = nil
+	}
+	return result, ctx.Err()
+}
+
 func (l *Live) resolveWithOptions(ctx context.Context, track model.Track, quality string, opts ResolveOptions, playback bool) (model.PlayInfo, error) {
 	out := model.PlayInfo{TrackID: track.ID, AttemptedSources: []string{}}
 	if err := ctx.Err(); err != nil {
@@ -310,6 +344,9 @@ func (l *Live) resolveWithOptions(ctx context.Context, track model.Track, qualit
 	}
 	if !validTrackIdentity(track) {
 		return out, resolveFailure(nil, catalog.ErrNotFound)
+	}
+	if !playback || track.BookAlbumID != "" {
+		opts.ProbeAudio, opts.TierBudget, opts.AfterMaster = nil, 0, false
 	}
 	ordered := l.orderedSources(opts.AutoSwitch)
 	var candidates []resolveCandidate
@@ -339,69 +376,138 @@ func (l *Live) resolveWithOptions(ctx context.Context, track model.Track, qualit
 		opts.ExcludeSources = nil
 	}
 	out.Quality = effective
-	ctx, cancel := context.WithTimeout(ctx, resolveBudget)
+	owner := ctx
+	budget := resolveBudget
+	if opts.TierBudget > 0 {
+		budget = min(budget, opts.TierBudget)
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	last := initialErr
 	if last == nil {
 		last = ErrNoCandidate
 	}
-	attempts := 0
-	try := func(actual model.Track, candidate resolveCandidate, info map[string]any) bool {
-		if attempts >= resolveAttemptLimit || ctx.Err() != nil {
+
+	race := playback && opts.AutoSwitch && track.BookAlbumID == "" && (len(candidates) > 1 || len(plans) > 0)
+	// 验证高音质时最多尝试六个候选，同时在途不超过三个。没有可换平台时名额全部留给原平台。
+	limit := resolveAttemptLimit
+	var inspect func(string) *model.AudioSpec
+	if opts.ProbeAudio != nil {
+		inspect = sharedAudioProbe(ctx, opts.ProbeAudio)
+		limit *= 2
+	}
+	results := make(chan mediaAttempt, limit)
+	attempts, pending := 0, 0
+	inFlight := map[string]int{}
+	var best mediaAttempt
+	finish := func(reply mediaAttempt) {
+		result := reply.result
+		if result.ReportedQuality {
+			out.Quality = result.Quality
+		}
+		out.URL = result.URL
+		out.MIMEType = mediaMIME(result.URL, out.Quality)
+		out.Direct = true
+		out.SourceID = reply.sourceID
+		out.ResolvedSource = result.Platform
+		out.ResourceID = result.ResourceID
+		out.QualityReported = result.ReportedQuality
+		out.AudioSpec = reply.spec
+		out.VerifiedTier = reply.tier
+		result.Track = enrichTrack(result.Track, qualitiesForSources(ordered, result.Track.ProviderID))
+		out.ResolvedTrack = &result.Track
+		for _, id := range out.AttemptedSources {
+			if inFlight[id] > 0 && id != reply.sourceID {
+				out.PendingSources = append(out.PendingSources, id)
+			}
+		}
+	}
+	accept := func(reply mediaAttempt) bool {
+		pending--
+		inFlight[reply.sourceID]--
+		if reply.err != nil {
+			last = reply.err
 			return false
 		}
-		source := candidate.source
-		actualQuality := candidate.quality
+		if ctx.Err() != nil {
+			return false
+		}
+		if inspect != nil && tierRank(reply.tier) < tierRank(effective) {
+			// 链接能用但低于目标，或探测暂不可用。保留最好的结果，继续等待同档脚本。
+			if best.result.URL == "" || tierRank(reply.tier) > tierRank(best.tier) ||
+				(reply.tier == best.tier && reply.spec != nil && best.spec != nil && reply.spec.BitrateKbps > best.spec.BitrateKbps) {
+				best = reply
+			}
+			return false
+		}
+		finish(reply)
+		return true
+	}
+	try := func(actual model.Track, candidate resolveCandidate, info map[string]any) bool {
+		if attempts >= limit || ctx.Err() != nil {
+			return false
+		}
+		for pending >= resolveAttemptLimit {
+			select {
+			case reply := <-results:
+				if accept(reply) {
+					return true
+				}
+			case <-ctx.Done():
+				return false
+			}
+		}
 		copy, err := cloneMusicInfo(info)
 		if err != nil {
 			last = err
 			return false
 		}
 		attempts++
-		if !containsQuality(out.AttemptedSources, source.ID) {
-			out.AttemptedSources = append(out.AttemptedSources, source.ID)
+		pending++
+		id := candidate.source.ID
+		inFlight[id]++
+		if !slices.Contains(out.AttemptedSources, id) {
+			out.AttemptedSources = append(out.AttemptedSources, id)
 		}
 		attemptBudget := resolveAttemptBudget
 		if attempts == 1 {
 			attemptBudget = resolvePreferredBudget
 		}
-		attemptCtx, stop := context.WithTimeout(ctx, attemptBudget)
-		defer stop()
-		raw, err := l.Sources.InvokeSource(attemptCtx, source.ID, actual.ProviderID, "musicUrl", map[string]any{"type": actualQuality, "musicInfo": copy})
-		if err == nil {
-			result, resultErr := parseSourceMediaResult(raw, candidate, actual, copy)
-			// URL-only脚本保持既有规范音质响应；只有显式type才作为实际返回档位。
-			if resultErr == nil && !result.ReportedQuality {
-				result.Quality = effective
+		invoke := func() mediaAttempt {
+			attemptCtx, stop := context.WithTimeout(ctx, attemptBudget)
+			defer stop()
+			result, err := l.resolveMedia(attemptCtx, actual, candidate, copy, opts.PageScheme, playback)
+			reply := mediaAttempt{sourceID: id, result: result, err: err}
+			if err == nil && inspect != nil {
+				reply.spec = inspect(result.URL)
+				reply.tier = verifiedTier(effective, result, reply.spec)
 			}
-			if resultErr == nil {
-				result.URL, resultErr = l.prepareResolvedMedia(attemptCtx, result.URL, opts.PageScheme, playback)
-			}
-			if resultErr == nil && attemptCtx.Err() != nil {
-				resultErr = attemptCtx.Err()
-			}
-			if resultErr == nil {
-				out.URL = result.URL
-				out.MIMEType = mediaMIME(result.URL, result.Quality)
-				out.Direct = true
-				out.SourceID = source.ID
-				out.ResolvedSource = result.Platform
-				out.ResourceID = result.ResourceID
-				out.Quality = result.Quality
-				out.ResolvedTrack = &result.Track
-				return true
-			}
-			err = resultErr
+			return reply
 		}
-		last = err
-		return false
+		if !race {
+			return accept(invoke())
+		}
+		go func() { results <- invoke() }()
+		select {
+		case reply := <-results:
+			return accept(reply)
+		case <-time.After(sourceHeadStart):
+			return false
+		case <-ctx.Done():
+			return false
+		}
 	}
 	var originalInfo map[string]any
 	var retryChapter resolveCandidate
-	firstPass := len(candidates)
-	if len(plans) > 0 && firstPass > 2 {
-		firstPass = 2
-	} // 保留一次机会给严格同曲，不能被同平台的失败源耗尽。
+	firstPass := min(len(candidates), limit)
+	if len(plans) > 0 {
+		// 先尝试原平台，给每个待核实的跨平台候选保留至少一次机会。
+		reserved := 1
+		if inspect != nil {
+			reserved = len(plans)
+		}
+		firstPass = min(firstPass, limit-reserved)
+	}
 	if len(candidates) > 0 {
 		metadataCtx := ctx
 		stop := func() {}
@@ -422,7 +528,7 @@ func (l *Live) resolveWithOptions(ctx context.Context, track model.Track, qualit
 				if ctx.Err() != nil {
 					break
 				}
-				if !checkedChapter && track.BookAlbumID != "" && attempts < resolveAttemptLimit &&
+				if !checkedChapter && track.BookAlbumID != "" && attempts < limit &&
 					(errors.Is(last, lxruntime.ErrScript) || errors.Is(last, ErrMediaURL)) {
 					checkedChapter = true
 					detailCtx, stop := context.WithTimeout(ctx, chapterMetadataBudget)
@@ -436,45 +542,94 @@ func (l *Live) resolveWithOptions(ctx context.Context, track model.Track, qualit
 			}
 		}
 	}
-	if len(plans) > 0 && attempts < resolveAttemptLimit && ctx.Err() == nil {
-		if original, ok := l.trustedMatchTrack(ctx, track.ID); ok {
-			for _, plan := range plans {
-				if attempts >= resolveAttemptLimit || ctx.Err() != nil {
-					break
+
+	if len(plans) > 0 && attempts < limit && ctx.Err() == nil {
+		// 目录查询与仍在解析的原平台脚本重叠。即使搜索很慢，先到的有效地址也直接起播。
+		type match struct {
+			track model.Track
+			info  map[string]any
+			err   error
+		}
+		originalTrack := sync.OnceValues(func() (model.Track, bool) { return l.trustedMatchTrack(ctx, track.ID) })
+		ready := make(chan match, len(plans))
+		search := func(plan crossPlatformPlan) {
+			go func() {
+				original, ok := originalTrack()
+				if !ok {
+					ready <- match{}
+					return
 				}
 				actual, ok := l.uniqueCrossMatch(ctx, original, plan.platform)
 				if !ok {
-					continue
-				}
-				crossCandidates, _, err := resolveCandidates(actual, effective, opts, ordered)
-				if err != nil {
-					continue
+					ready <- match{}
+					return
 				}
 				metadataCtx, stop := context.WithTimeout(ctx, crossMetadataBudget)
+				defer stop()
 				info, err := l.resolveMusicInfo(metadataCtx, actual.ID)
-				stop()
-				if err != nil {
-					last = err
-					continue
-				}
-				for _, candidate := range crossCandidates {
-					if try(actual, candidate, info) {
+				ready <- match{actual, info, err}
+			}()
+		}
+		// 验证档位时最多同时查两个严格候选，慢平台不能挡住已就绪的同曲。
+		if inspect != nil {
+			for _, plan := range plans {
+				search(plan)
+			}
+		}
+	plansLoop:
+		for i, plan := range plans {
+			if attempts >= limit || ctx.Err() != nil {
+				break
+			}
+			if inspect == nil {
+				search(plan)
+			}
+			var found match
+		waitMatch:
+			for {
+				select {
+				case reply := <-results:
+					if accept(reply) {
 						return out, nil
 					}
-					if attempts >= resolveAttemptLimit || ctx.Err() != nil {
-						break
-					}
+				case found = <-ready:
+					break waitMatch
+				case <-ctx.Done():
+					break plansLoop
+				}
+			}
+			if found.err != nil {
+				last = found.err
+				continue
+			}
+			if found.track.ID == "" {
+				continue
+			}
+			crossCandidates, _, err := resolveCandidates(found.track, effective, opts, ordered)
+			if err != nil {
+				continue
+			}
+			free := limit - attempts
+			if inspect != nil {
+				free -= len(plans) - i - 1
+			}
+			for _, candidate := range crossCandidates[:min(free, len(crossCandidates))] {
+				if try(found.track, candidate, found.info) {
+					return out, nil
+				}
+				if attempts >= limit || ctx.Err() != nil {
+					break
 				}
 			}
 		}
 	}
-	// 没找到唯一同曲或目录失败时，仍可用剩余预算尝试第三个原平台脚本。
-	if originalInfo != nil && attempts < resolveAttemptLimit && ctx.Err() == nil {
+	// 没找到唯一同曲或目录失败时，用剩余预算尝试后续原平台脚本。
+	if originalInfo != nil && attempts < limit && ctx.Err() == nil {
 		for _, candidate := range candidates[firstPass:] {
 			if try(track, candidate, originalInfo) {
 				return out, nil
 			}
-			if attempts >= resolveAttemptLimit || ctx.Err() != nil {
+			if attempts >= limit || ctx.Err() != nil {
 				break
 			}
 		}
@@ -483,8 +638,25 @@ func (l *Live) resolveWithOptions(ctx context.Context, track model.Track, qualit
 	if retryChapter.source.ID != "" && try(track, retryChapter, originalInfo) {
 		return out, nil
 	}
-	if ctx.Err() != nil {
+	for pending > 0 && ctx.Err() == nil {
+		select {
+		case reply := <-results:
+			if accept(reply) {
+				return out, nil
+			}
+		case <-ctx.Done():
+		}
+	}
+	if owner.Err() != nil {
+		last = owner.Err()
+	} else if best.result.URL != "" {
+		finish(best)
+		return out, nil
+	} else if ctx.Err() != nil {
 		last = ctx.Err()
+		if opts.TierBudget > 0 && attempts > 0 {
+			last = ErrNoCandidate
+		}
 	}
 	return out, resolveFailure(out.AttemptedSources, last)
 }
@@ -544,31 +716,20 @@ func validateResolvedMedia(ctx context.Context, raw, pageScheme string, playback
 	return nil
 }
 
-func readMediaURL(value any, chapter *model.Track) (string, error) {
-	resolved, err := mediaValue(value, 0, chapter)
-	if err != nil {
-		return "", err
-	}
-	if resolved == "" {
-		return "", ErrMediaURL
-	}
-	return resolved, nil
-}
-
-func mediaValue(value any, depth int, chapter *model.Track) (string, error) {
+func mediaValue(value any, depth int, chapter *model.Track) (string, map[string]any, error) {
 	if depth > 6 {
-		return "", nil
+		return "", nil, nil
 	}
 	switch v := value.(type) {
 	case string:
 		text := strings.TrimSpace(v)
 		if len(text) > 256<<10 {
-			return "", nil
+			return "", nil, nil
 		}
 		if len(text) <= 8192 {
 			u, err := url.Parse(text)
 			if err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" && u.Opaque == "" && u.User == nil && u.Fragment == "" {
-				return text, nil
+				return text, nil, nil
 			}
 		}
 		if len(text) > 0 && (text[0] == '{' || text[0] == '[' || text[0] == '"') {
@@ -577,22 +738,38 @@ func mediaValue(value any, depth int, chapter *model.Track) (string, error) {
 			}
 		}
 	case map[string]any:
+		// 只接受与 URL 同一层的扩展信息。旧脚本的 data/result/JSON 字符串包装
+		// 也必须校验实际的 type、曲目身份和所需请求头。
+		if (depth == 0 || v["url"] != nil) && hasMediaResultExtension(v) {
+			address, ok := v["url"].(string)
+			if !ok || strings.TrimSpace(address) == "" {
+				return "", nil, ErrMediaResult
+			}
+			if mediaResultHeaders(v) {
+				return "", nil, ErrMediaHeaders
+			}
+			resolved, nested, err := mediaValue(address, depth+1, chapter)
+			if nested != nil {
+				return "", nil, ErrMediaResult
+			}
+			return resolved, v, err
+		}
 		for _, key := range []string{"url", "musicUrl", "playUrl", "play_url", "data", "result", "body"} {
 			if child, ok := v[key]; ok {
-				resolved, err := mediaValue(child, depth+1, chapter)
+				resolved, fields, err := mediaValue(child, depth+1, chapter)
 				if err != nil {
-					return "", err
+					return "", nil, err
 				}
 				if resolved == "" {
 					continue
 				}
 				if mediaResultHeaders(v) {
-					return "", ErrMediaHeaders
+					return "", nil, ErrMediaHeaders
 				}
 				if chapter != nil && !matchesReturnedChapter(*chapter, v) {
-					return "", ErrMediaResult
+					return "", nil, ErrMediaResult
 				}
-				return resolved, nil
+				return resolved, fields, nil
 			}
 		}
 	case []any:
@@ -601,5 +778,5 @@ func mediaValue(value any, depth int, chapter *model.Track) (string, error) {
 			return mediaValue(v[0], depth+1, chapter)
 		}
 	}
-	return "", nil
+	return "", nil, nil
 }

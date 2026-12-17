@@ -285,3 +285,22 @@ func TestEnrichTracksPreservesIndependentCapabilities(t *testing.T) {
 		t.Fatal("track mutations reached other tracks or the source registry")
 	}
 }
+
+func TestCatalogBadgesIndependentOfSourceCapabilities(t *testing.T) {
+	l, _, _, _ := liveFixture(t, 2, map[string][]string{"// fixture 0": {"128k"}, "// fixture 1": {"master"}})
+	a, b := fixtureTrack(), fixtureTrack()
+	a.CatalogQualities = []string{"128k", "flac"}
+	b.ID = "wy:99"
+	for _, auto := range []bool{true, false} {
+		l.SetAutoSwitch(auto)
+		rows := l.EnrichCollection(model.Collection{Tracks: []model.Track{a, b}}).Tracks
+		if !reflect.DeepEqual(rows[0].CatalogQualities, a.CatalogQualities) || len(rows[1].CatalogQualities) != 0 ||
+			!reflect.DeepEqual(rows[0].Qualities, rows[1].Qualities) || containsQuality(rows[1].Qualities, "master") != auto {
+			t.Fatalf("source capabilities changed catalog badges: %+v", rows)
+		}
+		rows[0].CatalogQualities[0] = "changed"
+		if a.CatalogQualities[0] != "128k" {
+			t.Fatal("enrichment shared a mutable catalog slice")
+		}
+	}
+}
