@@ -19,11 +19,14 @@ type ScanPage = LocalMusic & { cursor?: string; reset?: boolean }
 
 export function useLocalMusic() {
   const activeDeletion = useRef<Set<string> | undefined>(undefined)
+  const rescan = useRef(false)
   const query = useQuery<LocalMusic>({
     queryKey,
     // 中途离开后，重新进入仍应取完尚未发布的批次。
     staleTime: ({ state }) => (state.data?.pending ? 0 : 30_000),
     queryFn: async ({ signal }): Promise<LocalMusic> => {
+      const refresh = rescan.current
+      rescan.current = false
       const owner = currentDataSignal()
       const deleted = new Set<string>()
       activeDeletion.current = deleted
@@ -37,7 +40,8 @@ export function useLocalMusic() {
       try {
         for (;;) {
           owner.throwIfAborted()
-          const suffix = cursor ? `&cursor=${idPath(cursor)}` : ''
+          signal.throwIfAborted()
+          const suffix = cursor ? `&cursor=${idPath(cursor)}` : refresh ? '&refresh=1' : ''
           const page = await api<ScanPage>(`${localMusicPath}?progressive=1${suffix}`, { signal })
           owner.throwIfAborted()
           signal.throwIfAborted()
@@ -49,15 +53,17 @@ export function useLocalMusic() {
           for (const id of deleted) accumulated.delete(id)
           const status = { configured: page.configured, scanned: page.scanned, pending: page.pending }
           if (!page.pending || !page.configured) return { ...status, tracks: [...accumulated.values()] }
-          if (!page.cursor) throw new Error('本地歌曲扫描进度已失效，请重新加载。')
+          if (!page.cursor || (page.tracks.length && page.cursor === cursor && !page.reset))
+            throw new Error('本地歌曲扫描进度已失效，请重新加载。')
           cursor = page.cursor
-
+          // 完整快照只在末页替换，避免重复深比较整个旧曲库。
           const now = performance.now()
           // 首批可播放的文件立即展示，随后合并短时间内到达的分页。
-          if (page.reset || (!visible.length && accumulated.size) || now - lastUpdate >= updateInterval) {
-            visible = keepPrevious
-              ? (queryClient.getQueryData<LocalMusic>(queryKey)?.tracks ?? visible)
-              : [...accumulated.values()]
+          if (
+            !keepPrevious &&
+            (page.reset || (!visible.length && accumulated.size) || now - lastUpdate >= updateInterval)
+          ) {
+            visible = [...accumulated.values()]
             queryClient.setQueryData<LocalMusic>(queryKey, { ...status, tracks: visible })
             lastUpdate = now
           }
@@ -72,6 +78,11 @@ export function useLocalMusic() {
     ...query,
     error: query.data?.tracks.length ? null : query.error,
     scanning: query.isFetching && query.data?.pending !== false,
+    async refresh() {
+      rescan.current = true
+      const { data } = await query.refetch({ throwOnError: true })
+      return data?.tracks ?? []
+    },
     removeTracks(ids: string[]) {
       const removed = new Set(ids)
       for (const id of removed) activeDeletion.current?.add(id)

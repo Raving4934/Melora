@@ -226,11 +226,21 @@
 .local-music-list::-webkit-scrollbar {
   display: none;
 }
+.local-music-list[data-before='true']::before,
+.local-music-list[data-after='true']::after {
+  content: '';
+  display: block;
+  grid-column: 1 / -1;
+}
+.local-music-list::before {
+  height: var(--local-before);
+}
+.local-music-list::after {
+  height: var(--local-after);
+}
 .local-music-row {
   display: flex;
   align-items: center;
-  content-visibility: auto;
-  contain-intrinsic-block-size: auto 58px;
   color: var(--text-tertiary);
   border-radius: 12px;
 }
@@ -471,7 +481,6 @@
   position: relative;
   padding-inline-end: 8px;
   border-radius: 14px;
-  contain-intrinsic-block-size: auto 76px;
 }
 .local-music-page[data-desktop='true'] .local-music-track {
   flex: 1;

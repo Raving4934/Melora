@@ -278,13 +278,16 @@ it('随机播放只使用当前搜索命中的歌曲，不修改原列表顺序'
   expect(play).toHaveBeenLastCalledWith(second, [second, first, third])
 })
 
-it('刷新保留现有列表和筛选，成功后替换扫描结果', async () => {
+it('刷新只在第一页重扫，保留列表与筛选到末页并按歌曲去重', async () => {
   let finish!: (response: Response) => void
-  const fetcher = vi.fn().mockReturnValue(
-    new Promise<Response>((resolve) => {
-      finish = resolve
-    }),
-  )
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce(json({ configured: true, tracks: [first], pending: true, cursor: 'refresh:1' }))
+    .mockReturnValueOnce(
+      new Promise<Response>((resolve) => {
+        finish = resolve
+      }),
+    )
   vi.stubGlobal('fetch', fetcher)
   mount()
   click('刷新')
@@ -294,15 +297,20 @@ it('刷新保留现有列表和筛选，成功后替换扫描结果', async () =
   fireEvent.change(search, { target: { value: '中文' } })
   await waitFor(() =>
     expect(fetcher).toHaveBeenCalledWith(
-      expect.stringContaining('/local-music?refresh=1'),
+      expect.stringContaining('/local-music?progressive=1&cursor=refresh%3A1'),
       expect.anything(),
     ),
   )
+  expect(fetcher.mock.calls.map(([url]) => new URL(String(url), window.location.origin).search)).toEqual([
+    '?progressive=1&refresh=1',
+    '?progressive=1&cursor=refresh%3A1',
+  ])
   expect(screen.getByRole('button', { name: '播放 中文歌曲' })).toBeInTheDocument()
   finish(json({ configured: true, tracks: [first, song(4, '中文新曲')] }))
   expect(await screen.findByRole('button', { name: '播放 中文新曲' })).toBeVisible()
   expect(search).toHaveValue('中文')
   expect(screen.queryByRole('button', { name: '播放 中文歌曲' })).not.toBeInTheDocument()
+  expect(queryClient.getQueryData(['/local-music'])).toMatchObject({ tracks: [first, song(4, '中文新曲')] })
 })
 
 it.each([true, false])('渐进读取空批次时显示扫描状态，首批就能点播（小屏 %s）', async (compact) => {

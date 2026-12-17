@@ -35,7 +35,7 @@ import { LocalSongIndex } from './LocalSongIndex'
 import { LocalSortSheet } from './LocalSortSheet'
 import { DrawerMenu } from '../components/DrawerMenu'
 import { Cover, EmptyState, IconButton, Modal, QueryState } from '../components/UI'
-import { api, queryClient, send } from '../lib/api'
+import { queryClient, send } from '../lib/api'
 import { currentDataSignal } from '../lib/data-identity'
 import { errorMessage, formatBytes, formatTime } from '../lib/format'
 import { saveFavorites } from '../lib/favorites'
@@ -45,7 +45,8 @@ import { player, usePlayer } from '../stores/player'
 import { notify, useUI } from '../stores/ui'
 import type { Track } from '../lib/types'
 import { localSortLabels, orderLocalTracks, type LocalSort, type LocalTrack } from './LocalMusicOrdering'
-import { localMusicPath as path, useLocalMusic, type LocalMusic } from './useLocalMusic'
+import { localMusicPath as path, useLocalMusic } from './useLocalMusic'
+import { useLocalMusicWindow } from './useLocalMusicWindow'
 import './LocalMusic.css'
 
 type DeletionResult = { deleted: string[]; failed: string[] }
@@ -76,10 +77,6 @@ export function LocalMusicPage() {
   const [search, setSearch] = useState<string | null>(null)
   const [order, setOrder] = useState(initialOrder)
   const [sorting, setSorting] = useState(false)
-  const [currentSection, setCurrentSection] = useState('')
-  const list = useRef<HTMLUListElement>(null)
-  const savedOffset = useRef(0)
-  const scrollAnchor = useRef<{ id: string; offset: number } | null>(null)
   const openSearch = useRef<HTMLButtonElement>(null)
   const activeSearch = desktop && !search?.trim() ? null : search
   const searching = activeSearch !== null
@@ -103,12 +100,21 @@ export function LocalMusicPage() {
     })
   }, [ordered, activeSearch])
   const sections = ordered.sections
-  const currentQueue = useRef(queue)
   const selecting = selected !== null
-  const selectedTracks = selected ? queue.filter((track) => selected.has(track.id)) : emptyTracks
+  const selectedTracks = useMemo(
+    () => (selected ? queue.filter((track) => selected.has(track.id)) : emptyTracks),
+    [queue, selected],
+  )
   const overBatchLimit = selectedTracks.length > batchLimit
-  const allSelected = queue.length > 0 && queue.every((track) => selected?.has(track.id))
-  const hasIndex = !searching && sections.size > 0
+  const allSelected = queue.length > 0 && selectedTracks.length === queue.length
+  const { start, end, listProps, currentSection, jumpTo, jump, rememberScroll, scrollToTop } =
+    useLocalMusicWindow({
+      queue,
+      sections,
+      activeSearch,
+      desktop,
+      showCovers,
+    })
   const refreshDisabled = busy !== null || library.isFetching
   const scanning = library.scanning || busy === 'refresh' || library.isPending
   const scanText = busy === 'refresh' ? '正在刷新本地歌曲' : '正在扫描本地歌曲'
@@ -123,9 +129,7 @@ export function LocalMusicPage() {
 
   function changeOrder(next: typeof order) {
     setOrder(next)
-    savedOffset.current = 0
-    scrollAnchor.current = null
-    if (list.current) list.current.scrollTop = 0
+    scrollToTop()
     try {
       localStorage.setItem(orderKey, JSON.stringify(next))
     } catch {
@@ -133,81 +137,9 @@ export function LocalMusicPage() {
     }
   }
 
-  const revealAnimation = useRef<Animation | null>(null)
-  function reveal(target: Element) {
-    if (!desktop || !target.animate) return
-    revealAnimation.current?.cancel()
-    revealAnimation.current = target.animate(
-      [{ backgroundColor: 'var(--blue-soft)' }, { backgroundColor: 'var(--blue-soft)', offset: 0.55 }, {}],
-      {
-        duration: 1050,
-        easing: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'step-end' : 'ease',
-      },
-    )
-  }
-
-  function jumpTo(label: string) {
-    const index = sections.get(label)
-    const container = list.current
-    if (index === undefined || !container) return
-    const target = container.children[index] as HTMLElement | undefined
-    if (target) {
-      container.scrollTop = target.offsetTop
-      reveal(target)
-      updateSection()
-      setCurrentSection(label)
-    }
-  }
-
-  function updateSection() {
-    const container = list.current
-    if (!container) return
-    const offset = container.scrollTop
-    if (offset <= 0) {
-      scrollAnchor.current = null
-      setCurrentSection(sections.keys().next().value ?? '')
-      return
-    }
-    let first = 0
-    let last = container.children.length
-    while (first < last) {
-      const middle = (first + last) >>> 1
-      const row = container.children[middle] as HTMLElement
-      if (row.offsetTop + row.offsetHeight <= offset) first = middle + 1
-      else last = middle
-    }
-    const visibleRow = container.children[first] as HTMLElement | undefined
-    scrollAnchor.current =
-      visibleRow && queue[first] ? { id: queue[first].id, offset: offset - visibleRow.offsetTop } : null
-    if (!hasIndex) return
-    let active = ''
-    for (const [label, index] of sections) {
-      const row = container.children[index] as HTMLElement | undefined
-      if (!row || row.offsetTop > offset + 1) break
-      active = label
-    }
-    setCurrentSection(active)
-  }
-
   useLayoutEffect(() => {
     if (searching && !desktop) searchBox.current?.focus({ preventScroll: true })
   }, [desktop, searching])
-  useLayoutEffect(() => {
-    scrollAnchor.current = null
-    if (list.current) list.current.scrollTop = searching ? 0 : savedOffset.current
-  }, [activeSearch, searching])
-  useLayoutEffect(() => {
-    currentQueue.current = queue
-    const anchor = scrollAnchor.current
-    const container = list.current
-    if (container && anchor) {
-      const index = queue.findIndex((track) => track.id === anchor.id)
-      const row = container.children[index] as HTMLElement | undefined
-      if (row) container.scrollTop = row.offsetTop + anchor.offset
-    }
-    updateSection()
-  }, [queue, sections, desktop])
-
   function leaveSearch() {
     setSelected(null)
     setSearch(null)
@@ -215,7 +147,7 @@ export function LocalMusicPage() {
     else requestAnimationFrame(() => openSearch.current?.focus({ preventScroll: true }))
   }
   function changeSearch(value: string) {
-    if (desktop && !searching && value.trim()) savedOffset.current = list.current?.scrollTop ?? 0
+    if (desktop && !searching && value.trim()) rememberScroll()
     setSearch(value || (desktop ? null : ''))
     setSelected(null)
   }
@@ -233,10 +165,7 @@ export function LocalMusicPage() {
       notify('当前没有正在播放的本地歌曲', 'info')
       return
     }
-    const target = list.current?.children[index]
-    target?.scrollIntoView?.({ block: 'center' })
-    if (target) reveal(target)
-    updateSection()
+    jump(index, true)
   }
 
   function shuffle() {
@@ -252,24 +181,11 @@ export function LocalMusicPage() {
     const owner = currentDataSignal()
     setBusy('refresh')
     try {
-      const result = await queryClient.fetchQuery({
-        queryKey: [path, 'refresh'],
-        queryFn: async ({ signal }) => {
-          const snapshot = await api<LocalMusic>(path + '?refresh=1', { signal })
-          owner.throwIfAborted()
-          return snapshot
-        },
-        staleTime: 0,
-        gcTime: 0,
-      })
+      const refreshed = await library.refresh()
       owner.throwIfAborted()
-      queryClient.setQueryData([path], result)
       setSelected(
         (previous) =>
-          previous &&
-          new Set(
-            (result.tracks ?? emptyTracks).filter((track) => previous.has(track.id)).map((track) => track.id),
-          ),
+          previous && new Set(refreshed.filter((track) => previous.has(track.id)).map((track) => track.id)),
       )
     } catch (error) {
       if (!owner.aborted) notify(errorMessage(error), 'error')
@@ -289,27 +205,31 @@ export function LocalMusicPage() {
   const activate = useCallback(
     (track: LocalTrack) => {
       if (selecting) select(track.id)
-      else void player.play(track, currentQueue.current)
+      else void player.play(track, queue)
     },
-    [select, selecting],
+    [select, selecting, queue],
   )
 
-  // 滚动时只更新右侧索引，避免跨过一个字母就重建全部歌曲行。
+  // 选中、播放和排序使用完整队列，只有可见区域创建行组件。
   const rows = useMemo(
     () =>
-      queue.map((track) => (
-        <LocalTrackRow
-          key={track.id}
-          track={track}
-          selected={selected ? selected.has(track.id) : undefined}
-          desktop={desktop}
-          showCover={showCovers}
-          onPlay={activate}
-          onMenu={setMenu}
-          onEdit={setEditing}
-        />
-      )),
-    [queue, selected, desktop, activate, showCovers],
+      queue
+        .slice(start, end)
+        .map((track, index) => (
+          <LocalTrackRow
+            position={start + index + 1}
+            total={queue.length}
+            key={track.id}
+            track={track}
+            selected={selected ? selected.has(track.id) : undefined}
+            desktop={desktop}
+            showCover={showCovers}
+            onPlay={activate}
+            onMenu={setMenu}
+            onEdit={setEditing}
+          />
+        )),
+    [queue, selected, desktop, activate, showCovers, start, end],
   )
 
   function toggleAll() {
@@ -496,13 +416,7 @@ export function LocalMusicPage() {
           <div className="local-title-bar">
             <DrawerMenu />
             <h1>
-              <button
-                type="button"
-                onClick={() => {
-                  scrollAnchor.current = null
-                  if (list.current) list.current.scrollTop = 0
-                }}
-              >
+              <button type="button" onClick={scrollToTop}>
                 本地歌曲
               </button>
             </h1>
@@ -514,7 +428,7 @@ export function LocalMusicPage() {
               aria-label="搜索本地歌曲"
               data-tooltip="搜索本地歌曲"
               onClick={() => {
-                savedOffset.current = list.current?.scrollTop ?? 0
+                rememberScroll()
                 setSelected(null)
                 setSearch('')
               }}
@@ -624,17 +538,12 @@ export function LocalMusicPage() {
               </div>
             ) : (
               <>
-                <ul
-                  ref={list}
-                  onScroll={updateSection}
-                  className="local-music-list"
-                  role="list"
-                  aria-label="本地歌曲列表"
-                  data-indexed={hasIndex}
-                >
+                <ul {...listProps} className="local-music-list" role="list" aria-label="本地歌曲列表">
                   {rows}
                 </ul>
-                {hasIndex && <LocalSongIndex sections={sections} current={currentSection} onJump={jumpTo} />}
+                {!searching && sections.size > 0 && (
+                  <LocalSongIndex sections={sections} current={currentSection} onJump={jumpTo} />
+                )}
                 {!desktop && !searching && !selected && (
                   <IconButton className="local-locate" label="定位当前播放" onClick={locate}>
                     <LocateFixed size={19} />
@@ -841,6 +750,8 @@ function sleeveTone(track: LocalTrack) {
 }
 
 const LocalTrackRow = memo(function LocalTrackRow({
+  position,
+  total,
   track,
   selected,
   desktop,
@@ -849,6 +760,8 @@ const LocalTrackRow = memo(function LocalTrackRow({
   onMenu,
   onEdit,
 }: {
+  position: number
+  total: number
   track: LocalTrack
   selected?: boolean
   desktop: boolean
@@ -878,7 +791,13 @@ const LocalTrackRow = memo(function LocalTrackRow({
     </IconButton>
   )
   return (
-    <li className="local-music-row" data-current={!!playback} data-selected={selected === true}>
+    <li
+      aria-posinset={position}
+      aria-setsize={total}
+      className="local-music-row"
+      data-current={!!playback}
+      data-selected={selected === true}
+    >
       <button
         type="button"
         className="local-music-track"

@@ -113,7 +113,7 @@ export async function api<T>(
   path: string,
   {
     signal: owner,
-    timeoutMs = path === '/local-music' || path === '/local-music?refresh=1' ? 125_000 : 15_000,
+    timeoutMs = 15_000,
     readResponse,
     ...init
   }: RequestInit & { timeoutMs?: number; readResponse?: (response: Response) => Promise<T> } = {},
