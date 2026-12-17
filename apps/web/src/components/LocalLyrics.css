@@ -1,0 +1,216 @@
+dialog.modal.player-dialog.local-lyric-dialog {
+  scrollbar-width: none;
+  background: var(--page);
+  overscroll-behavior: contain;
+  padding-bottom: max(16px, var(--safe-area-bottom));
+}
+.local-lyric-dialog::-webkit-scrollbar {
+  display: none;
+}
+.local-lyric-dialog form,
+.local-lyric-modes,
+.local-lyric-summary,
+.local-lyric-manual,
+.local-lyric-choice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.local-lyric-dialog :is(form, .local-lyric-modes, .local-lyric-summary) button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 44px;
+  min-width: 44px;
+  border-radius: 10px;
+  font-size: 14px;
+}
+.local-lyric-dialog button:disabled {
+  opacity: 0.42;
+}
+.local-lyric-summary {
+  padding-block: 6px 18px;
+}
+.local-lyric-summary button {
+  flex: none;
+  color: var(--accent);
+}
+.local-lyric-summary > div,
+.local-lyric-choice > span:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+}
+.local-lyric-modes {
+  padding: 4px;
+  border-radius: 15px;
+  gap: 2px;
+  background: var(--surface-subtle);
+}
+.local-lyric-modes button {
+  flex: 1;
+  padding: 6px 3px;
+}
+.local-lyric-modes button[aria-pressed='true'] {
+  color: var(--page);
+  background: var(--text-primary);
+  font-weight: 550;
+}
+.local-lyric-manual {
+  color: var(--text-primary);
+  width: 100%;
+  min-height: 48px;
+  margin-top: 10px;
+  padding-inline: 8px;
+  border-radius: 12px;
+  font-size: 14px;
+}
+.local-lyric-manual span {
+  flex: 1;
+  min-width: 0;
+  text-align: right;
+  font-size: 12px;
+}
+.local-lyric-manual svg:last-child {
+  margin-inline-start: auto;
+  color: var(--text-secondary);
+}
+.local-lyric-dialog form {
+  border-radius: 14px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+  gap: 0;
+  padding: 1px;
+  color: var(--text-secondary);
+}
+.local-lyric-dialog form:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 70%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
+}
+dialog.local-lyric-dialog form input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  height: 44px;
+  background: none;
+  color: var(--text-primary);
+  font-size: 16px;
+  border: 0;
+  appearance: none;
+}
+/* 焦点显示在完整搜索框上，覆盖播放器通用的 input:focus-visible 矩形轮廓。 */
+dialog.player-dialog.local-lyric-dialog form input:focus {
+  outline: none;
+}
+.local-lyric-dialog input::-webkit-search-cancel-button {
+  display: none;
+}
+.local-lyric-dialog form button[type='submit'] {
+  color: var(--accent);
+}
+.local-lyric-feedback {
+  display: flex;
+  align-items: center;
+  color: var(--text-secondary);
+  font-size: 13px;
+  min-height: 44px;
+  padding: 6px 2px;
+}
+.local-lyric-results {
+  margin-inline: -8px -14px;
+  padding-inline-end: 6px;
+  border-top: 1px solid var(--line);
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--text-primary) 23%, transparent) transparent;
+}
+.local-lyric-results::-webkit-scrollbar {
+  width: 5px;
+}
+.local-lyric-results::-webkit-scrollbar-thumb {
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--text-primary) 23%, transparent);
+}
+.local-lyric-results::-webkit-scrollbar-button {
+  display: none;
+}
+@media (min-height: 27rem) {
+  dialog.modal.player-dialog.local-lyric-search-dialog[open] {
+    display: flex;
+    flex-direction: column;
+    height: min(42rem, 85dvh);
+  }
+  .local-lyric-search-dialog > :not(.local-lyric-results) {
+    flex: none;
+  }
+  .local-lyric-results {
+    overflow: hidden auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+    min-height: 8rem;
+    flex: 1 1 auto;
+  }
+}
+.local-lyric-choice {
+  width: 100%;
+  text-align: left;
+  padding: 10px 8px;
+  border-radius: 12px;
+}
+.local-lyric-dialog .local-lyric-choice:disabled {
+  opacity: 1;
+}
+dialog.local-lyric-dialog button:focus-visible {
+  outline-offset: -2px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .local-lyric-dialog :is(.local-lyric-choice, .local-lyric-manual, form button):enabled:hover {
+    background: var(--surface-subtle);
+  }
+}
+.local-lyric-dialog .cover {
+  flex: none;
+  width: 42px;
+  height: 42px;
+  border-radius: 9px;
+}
+.local-lyric-dialog :is(strong, small),
+.local-lyric-manual span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.local-lyric-dialog strong {
+  font-size: 15px;
+  font-weight: 550;
+}
+.local-lyric-dialog small,
+.local-lyric-choice time,
+.local-lyric-manual span {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-top: 3px;
+}
+.local-lyric-choice time {
+  font-variant-numeric: tabular-nums;
+}
+@media (forced-colors: active) {
+  .local-lyric-dialog form:focus-within,
+  .local-lyric-modes button[aria-pressed='true'] {
+    outline: 2px solid Highlight;
+  }
+}
+.player-lyrics-plain {
+  max-height: 100%;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 2;
+  text-align: center;
+  padding: 28px 10px;
+  color: var(--player-ink);
+}
+.player-lyrics-empty .local-lyric-search {
+  gap: 7px;
+  color: var(--player-ink);
+}
