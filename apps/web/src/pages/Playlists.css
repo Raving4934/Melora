@@ -49,12 +49,12 @@
   background: linear-gradient(transparent 32%, rgb(0 0 0/0.42) 61%, rgb(0 0 0/0.76) 84%, rgb(0 0 0/0.88));
 }
 .app-shell .content-inner .playlist-section .collection-item .collection-copy > strong {
-  font-size: 13px;
-  line-height: 17px;
+  font-size: var(--font-body);
+  line-height: 18px;
   font-weight: 550;
 }
 .playlist-section .collection-copy .collection-meta {
-  font-size: 11px;
+  font-size: var(--font-meta);
   text-overflow: ellipsis;
   overflow: hidden;
   white-space: nowrap;

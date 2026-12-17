@@ -197,9 +197,12 @@
   padding: 8px 37px 9px 9px;
 }
 .app-shell .discover-playlists .collection-item:has(.collection-art-link) .collection-copy > strong {
-  line-height: 16px;
-  font-size: 12px;
+  line-height: 18px;
+  font-size: var(--font-body);
   font-weight: 550;
+}
+.discover-playlists .collection-play-count {
+  font-size: var(--font-meta);
 }
 .discover-playlists .collection-meta,
 .discover-playlists .collection-skeleton .collection-copy {
@@ -265,6 +268,8 @@
     }
   }
   .discover-playlists .query-skeleton {
+    /* 骨架与横向列表同宽，给暂未加载的卡片保留裁切边界。 */
+    display: block;
     overflow: hidden;
   }
   .app-shell .discover-page .discover-playlists .collection-grid {

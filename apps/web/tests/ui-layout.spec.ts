@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import type { Collection, Track } from '../src/lib/types'
+import type { Collection, HistoryEntry, Track } from '../src/lib/types'
 
 // 只纳入 desktop 项目；两个 describe 自设视口，避免被 mobile 项目重复执行。
 // 全部 API/媒体/封面在浏览器 route 中隔离；不使用 request fixture 清理或写真实后端。
@@ -56,6 +56,15 @@ function playlists(category = 'all', page = 1): Collection[] {
     tracks,
   }))
 }
+const book: Collection = {
+  ...playlists()[0]!,
+  id: 'kw:book_album_10250871',
+  providerId: 'kw',
+  title: '盗墓笔记',
+  category: '有声专辑',
+  trackCount: 250,
+}
+const played = { playCount: 1, completedCount: 0, skipCount: 0, listenedMs: 1_000 }
 function silentWav() {
   const bytes = 8000 * 30 * 2
   const buffer = Buffer.alloc(44 + bytes)
@@ -79,7 +88,17 @@ async function installLayoutMock(page: Page, baseURL: string | undefined) {
   expect(new URL(baseURL!).origin).toBe(demoOrigin)
   const unexpected: string[] = []
   const favorites = new Set(tracks.map((track) => track.id))
-  let history = tracks.slice(0, 3)
+  let history: HistoryEntry[] = [
+    { ...played, track: tracks[0]!, kind: 'track', playedAt: 3 },
+    { ...played, track: tracks[1]!, kind: 'playlist', contextId: playlists()[0]!.id, playedAt: 2 },
+    {
+      ...played,
+      track: { ...tracks[2]!, id: 'kw:book_chapter_42' },
+      kind: 'audiobook',
+      contextId: book.id,
+      playedAt: 1,
+    },
+  ]
   let wav: Buffer | undefined
   await page.route('**/*', async (route) => {
     const request = route.request()
@@ -159,9 +178,21 @@ async function installLayoutMock(page: Page, baseURL: string | undefined) {
             defaultQuality: 'standard',
             showDirect: true,
           }
+        else if (endpoint === '/downloads') body = []
+        else if (endpoint === '/audiobooks/ranks/13')
+          body = {
+            tab: { id: '13', name: '推荐' },
+            tagId: '27',
+            page: 1,
+            pageSize: 20,
+            total: 1,
+            items: [book],
+          }
+        else if (endpoint === '/audiobooks/home') body = { channels: [], ranks: [] }
         else if (endpoint === '/recommendations/daily')
           body = {
             tracks: tracks.slice(0, 18),
+            newTracks: tracks.slice(18),
             playlists: playlists().slice(0, 12),
             personalized: true,
             reason: '根据最近播放和收藏的歌手推荐',
@@ -207,28 +238,11 @@ async function installLayoutMock(page: Page, baseURL: string | undefined) {
           }
         else if (endpoint === '/library/favorites/tracks')
           body = tracks.filter((track) => favorites.has(track.id))
-        else if (endpoint === '/library/favorites/playlists')
-          body = [
-            ...playlists().slice(0, 3),
-            {
-              ...playlists()[0],
-              id: 'kw:book_album_10250871',
-              providerId: 'kw',
-              title: '盗墓笔记',
-              category: '有声专辑',
-              trackCount: 250,
-            },
-          ]
+        else if (endpoint === '/library/favorites/playlists') body = [...playlists().slice(0, 3), book]
         else if (endpoint === '/library/playlists') body = []
         else if (endpoint === '/library/history/entries') {
-          const kinds = ['track', 'playlist', 'audiobook'] as const
-          const entries = history.map((track, index) => ({
-            track,
-            kind: kinds[index % kinds.length]!,
-            playedAt: history.length - index,
-          }))
           const kind = url.searchParams.get('kind')
-          body = kind ? entries.filter((entry) => entry.kind === kind) : entries
+          body = kind ? history.filter((entry) => entry.kind === kind) : history
         } else if (endpoint === '/search')
           body = {
             tracks,
@@ -250,7 +264,11 @@ async function installLayoutMock(page: Page, baseURL: string | undefined) {
       } else if (endpoint === '/library/history' && method === 'POST') {
         const data = request.postDataJSON() as { trackId: string }
         const track = tracks.find((item) => item.id === data.trackId)
-        if (track) history = [track, ...history.filter((item) => item.id !== track.id)]
+        if (track)
+          history = [
+            { ...played, track, kind: 'track', playedAt: history.length + 1 },
+            ...history.filter((item) => item.track.id !== track.id),
+          ]
         body = { ok: true }
       } else if (endpoint.startsWith('/library/favorites/tracks/') && ['POST', 'DELETE'].includes(method)) {
         const id = endpoint.slice('/library/favorites/tracks/'.length)
@@ -259,7 +277,10 @@ async function installLayoutMock(page: Page, baseURL: string | undefined) {
         body = { ok: true }
       }
       if (body !== undefined) {
-        await route.fulfill({ json: body })
+        await route.fulfill({
+          json: body,
+          ...(endpoint === '/playlists' ? { headers: { 'X-Melora-Has-More': 'false' } } : {}),
+        })
         return
       }
       // 未声明 API 失败关闭，不能 route.continue() 读取或修改共享用户数据。
@@ -293,9 +314,9 @@ const testWithMock = test.extend<{ layoutMock: void }>({
 testWithMock.use({ serviceWorkers: 'block', reducedMotion: 'reduce' })
 
 const pages = [
-  { path: '/', heading: '排行榜', items: '.chart-panel', count: 4, songList: true },
-  { path: '/discover', heading: '发现', items: '.discovery-hero-card', count: 2, songList: false },
-  { path: '/discover/daily', heading: '猜你喜欢', items: '.track-row', count: 18, songList: true },
+  { path: '/', heading: '排行榜', items: 'article.board-peak', count: 3, songList: false },
+  { path: '/discover', heading: '发现', items: '.discover-feature', count: 2, songList: false },
+  { path: '/discover/daily', heading: '每日推荐', items: '.track-row', count: 10, songList: true },
   {
     path: '/playlists',
     heading: '歌单',
@@ -303,13 +324,20 @@ const pages = [
     count: 24,
     songList: false,
   },
-  { path: '/library', heading: '我的音乐', items: '.track-row', count: 24, songList: true },
+  { path: '/library?tab=tracks', heading: '我的收藏', items: '.track-row', count: 24, songList: true },
   { path: '/search?q=Maple', heading: '搜索', items: '.track-row', count: 24, songList: true },
 ]
 async function openPage(page: Page, entry: (typeof pages)[number]) {
   await page.goto(entry.path)
   await expect(page.getByRole('heading', { name: entry.heading, exact: true, level: 1 })).toBeVisible()
   await expect(page.locator(entry.items)).toHaveCount(entry.count)
+  if (entry.path === '/') await expect(page.locator('.board-peak button.board-song')).toHaveCount(9)
+  if (entry.path === '/discover') {
+    await expect(page.locator('.discover-playlists .collection-copy strong')).toHaveCount(6)
+  }
+  if (entry.path === '/playlists') {
+    await expect(page.locator('.playlist-section .collection-copy strong')).toHaveCount(entry.count)
+  }
   await page.evaluate(() => document.fonts.ready.then(() => undefined))
 }
 async function minimumFont(locator: Locator, minimum: number) {
@@ -328,8 +356,17 @@ async function minimumFont(locator: Locator, minimum: number) {
   expect(visible.length, '字体断言必须命中实际可见的正文，不能空列表通过').toBeGreaterThan(0)
   for (const item of visible) expect(item.size, `文字字号不足：${item.text}`).toBeGreaterThanOrEqual(minimum)
 }
-async function readableText(page: Page, songList: boolean) {
-  if (songList) {
+async function readableText(page: Page, entry: (typeof pages)[number]) {
+  if (entry.path === '/') {
+    await minimumFont(page.locator('.board-peak-head h3, .board-song-copy strong'), 14)
+    await minimumFont(page.locator('.board-song-copy small'), 12)
+  } else if (entry.path === '/discover') {
+    await minimumFont(page.locator('.discover-feature-copy strong, .collection-copy strong'), 14)
+    await minimumFont(
+      page.locator('.discover-feature-copy small, .collection-play-count, .discover-book-copy small'),
+      12,
+    )
+  } else if (entry.songList) {
     await expect(page.locator('.track-row .track-main strong').first()).toBeVisible()
     await minimumFont(page.locator('.track-row .track-main strong'), 14)
     await minimumFont(
@@ -341,18 +378,40 @@ async function readableText(page: Page, songList: boolean) {
     await minimumFont(page.locator('.collection-meta'), 12)
   }
 }
+
+async function collectionTitlesDoNotCoverPlay(page: Page) {
+  const collision = await page.locator('.collection-item').evaluateAll((items) =>
+    items.flatMap((item) => {
+      const title = item.querySelector('.collection-copy strong')
+      const play = item.querySelector('.collection-actions button')
+      if (!title || !play) return []
+      const text = title.getBoundingClientRect()
+      const button = play.getBoundingClientRect()
+      const overlapX = Math.min(text.right, button.right) - Math.max(text.left, button.left)
+      const overlapY = Math.min(text.bottom, button.bottom) - Math.max(text.top, button.top)
+      return overlapX > 1 && overlapY > 1 ? [title.textContent] : []
+    }),
+  )
+  expect(collision).toEqual([])
+}
 async function desktopWidth(page: Page) {
   const box = await page.locator('.content-inner').evaluate((element) => {
     const rect = element.getBoundingClientRect()
+    const main = element.closest('main')!.getBoundingClientRect()
     const style = getComputedStyle(element)
     const left = rect.left + Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.borderLeftWidth)
     const right =
       rect.right - Number.parseFloat(style.paddingRight) - Number.parseFloat(style.borderRightWidth)
-    return { width: right - left, left, rightGap: innerWidth - right, viewport: innerWidth }
+    return {
+      width: right - left,
+      left: left - main.left,
+      rightGap: main.right - right,
+      available: main.width,
+    }
   })
-  expect(box.width, '大屏不能把有效内容挤进窄栏').toBeGreaterThanOrEqual(box.viewport * 0.7)
-  expect(box.left, '左侧总留白不超过视口 10%').toBeLessThanOrEqual(box.viewport * 0.1 + 1)
-  expect(box.rightGap, '右侧总留白不超过视口 10%').toBeLessThanOrEqual(box.viewport * 0.1 + 1)
+  expect(box.width, '大屏内容使用主栏至少 70% 宽度').toBeGreaterThanOrEqual(box.available * 0.7)
+  expect(box.left, '主栏左侧留白不超过 10%').toBeLessThanOrEqual(box.available * 0.1 + 1)
+  expect(box.rightGap, '主栏右侧留白不超过 10%').toBeLessThanOrEqual(box.available * 0.1 + 1)
   expect(box.left).toBeGreaterThanOrEqual(-1)
   expect(box.rightGap).toBeGreaterThanOrEqual(-1)
 }
@@ -360,24 +419,39 @@ async function noHorizontalOverflow(page: Page) {
   const layout = await page.evaluate(() => {
     const main = document.querySelector('#main-content')
     const content = document.querySelector('.content-inner')
+    const mainBox = main?.getBoundingClientRect()
+    const contentBox = content?.getBoundingClientRect()
+    // 铺到主栏边缘的顶栏和轮播可占用其留白，测量仍不允许任何元素撑宽主栏。
+    const edges = Array.from(
+      content?.querySelectorAll('.chrome-strip, .discover-scroll, .discover-playlists .query-skeleton') ?? [],
+    )
+      .map((node) => node.getBoundingClientRect())
+      .filter((box) => box.width && box.height)
+    const edgeOverflow = edges.some(
+      (box) => !!mainBox && (box.left < mainBox.left - 1 || box.right > mainBox.right + 1),
+    )
+    const bleed = Math.max(0, ...edges.map((box) => box.right - (contentBox?.right ?? innerWidth)))
     return {
       viewport: innerWidth,
       root: document.documentElement.scrollWidth,
       body: document.body.scrollWidth,
       mainOverflow: main ? main.scrollWidth - main.clientWidth : 0,
       contentOverflow: content ? content.scrollWidth - content.clientWidth : 0,
-      left: content?.getBoundingClientRect().left ?? 0,
-      right: content?.getBoundingClientRect().right ?? innerWidth,
+      edgeOverflow,
+      bleed,
+      left: contentBox?.left ?? 0,
+      right: contentBox?.right ?? innerWidth,
     }
   })
   expect(layout.root).toBeLessThanOrEqual(layout.viewport + 1)
   expect(layout.body).toBeLessThanOrEqual(layout.viewport + 1)
   expect(layout.mainOverflow, '不能仅靠根 overflow:hidden 掩盖主内容溢出').toBeLessThanOrEqual(1)
-  expect(layout.contentOverflow).toBeLessThanOrEqual(1)
+  expect(layout.edgeOverflow, '铺到边缘的工具栏和轮播仍须位于主栏内').toBe(false)
+  expect(layout.contentOverflow - Math.ceil(layout.bleed)).toBeLessThanOrEqual(1)
   expect(layout.left).toBeGreaterThanOrEqual(-1)
   expect(layout.right).toBeLessThanOrEqual(layout.viewport + 1)
 }
-// canDownload=true 的 Demo 行也只能显示收藏+更多，不能用88px槽挤进3个44px按钮。
+// 窄栏把收藏、下载等完整操作放在歌曲菜单，行内只留能容纳的快捷按钮。
 async function mobileTrackGeometry(page: Page, selector = '.track-row') {
   const geometry = await page.locator(selector).evaluateAll((elements) => {
     const box = (element: Element) => {
@@ -401,7 +475,7 @@ async function mobileTrackGeometry(page: Page, selector = '.track-row') {
           const rect = button.getBoundingClientRect()
           return rect.width > 0 && rect.height > 0 && getComputedStyle(button).visibility !== 'hidden'
         })
-        .map(box)
+        .map((button) => ({ ...box(button), label: button.getAttribute('aria-label') || '' }))
       return {
         index,
         missing: false,
@@ -424,12 +498,14 @@ async function mobileTrackGeometry(page: Page, selector = '.track-row') {
       const overlapY = Math.min(box.bottom, row.actions.bottom) - Math.max(box.top, row.actions.top)
       expect(overlapX > 1 && overlapY > 1, `第${row.index + 1}行${label}与操作区重叠`).toBe(false)
     }
-    expect(row.buttons, '390px行内保留收藏+更多，完整操作移入弹窗').toHaveLength(2)
+    expect(row.buttons.length).toBeGreaterThanOrEqual(1)
+    expect(row.buttons.length, '390px行内最多两个快捷按钮').toBeLessThanOrEqual(2)
+    expect(row.buttons.some(({ label }) => label.startsWith('更多操作 '))).toBe(true)
     for (const button of row.buttons) {
       expect(button.width).toBeGreaterThanOrEqual(44)
       expect(button.height).toBeGreaterThanOrEqual(44)
       expect(button.left).toBeGreaterThanOrEqual(row.actions.left - 1)
-      expect(button.right, '按钮不能溢出88px操作槽').toBeLessThanOrEqual(row.actions.right + 1)
+      expect(button.right, '按钮不能溢出操作槽').toBeLessThanOrEqual(row.actions.right + 1)
       expect(button.right).toBeLessThanOrEqual(391)
     }
   }
@@ -457,27 +533,42 @@ for (const width of [320, 390, 768, 1440, 1920]) {
     })
     for (const entry of pages) {
       testWithMock(`${entry.heading}：正文、页面与播放器无溢出`, async ({ page }, testInfo) => {
+        if (entry.path.startsWith('/library?')) {
+          await page.goto('/library')
+          await expect(page.getByRole('heading', { name: '我的列表', exact: true })).toBeVisible()
+          await expect(page.getByRole('link', { name: '收藏', exact: true })).toBeEnabled()
+          await noHorizontalOverflow(page)
+        }
         await openPage(page, entry)
-        if (entry.path === '/') await expect(page.locator('.chart-panel .track-row')).toHaveCount(12)
         await noHorizontalOverflow(page)
         if (entry.path === '/discover') {
-          const heading = await page.locator('.page-heading').boundingBox()
-          const firstSection = await page.locator('.daily-tracks .section-heading').boundingBox()
-          expect(heading).not.toBeNull()
+          const heading = (await page.locator('.drawer-heading').count())
+            ? await page.locator('.drawer-heading').boundingBox()
+            : null
+          const content = (await page.locator('.content-inner').boundingBox())!
+          const start = heading ? heading.y + heading.height : content.y
+          const firstSection = await page.locator('.discover-top').boundingBox()
           expect(firstSection).not.toBeNull()
-          expect(
-            firstSection!.y - (heading!.y + heading!.height),
-            '发现标题后不能预留巨大空白',
-          ).toBeGreaterThanOrEqual(0)
-          expect(firstSection!.y - (heading!.y + heading!.height), '首次推荐紧跟标题').toBeLessThanOrEqual(40)
+          expect(firstSection!.y - start, '发现标题后不能预留巨大空白').toBeGreaterThanOrEqual(0)
+          expect(firstSection!.y - start, '首次推荐紧跟标题').toBeLessThanOrEqual(40)
         }
         if (!mobile) await desktopWidth(page)
-        await readableText(page, entry.songList)
-        if (width === 390 && entry.songList)
-          await mobileTrackGeometry(
-            page,
-            entry.path === '/' ? '.chart-panel:first-of-type .track-row' : '.track-row',
-          )
+        await readableText(page, entry)
+        if (entry.path === '/discover' || entry.path === '/playlists') {
+          await collectionTitlesDoNotCoverPlay(page)
+        }
+        if (width === 390 && entry.songList) {
+          await mobileTrackGeometry(page)
+          const more = page
+            .locator('.track-row')
+            .first()
+            .getByRole('button', { name: /^更多操作 / })
+          await more.click()
+          const menu = page.getByRole('dialog', { name: '歌曲操作', exact: true })
+          await expect(menu.getByRole('button', { name: /^(收藏|取消收藏) / })).toBeEnabled()
+          await expect(menu.getByRole('button', { name: /^下载/ })).toBeEnabled()
+          await menu.getByRole('button', { name: '关闭', exact: true }).click()
+        }
         await expect(page.getByRole('button', { name: '返回上一页', exact: true })).toHaveCount(0)
         await expect(page.getByRole('link', { name: '管理音源', exact: true })).toHaveCount(0)
         const footer = await page.locator('.mini-player').boundingBox()
@@ -488,30 +579,62 @@ for (const width of [320, 390, 768, 1440, 1920]) {
           await page.screenshot({ path: testInfo.outputPath('layout.png') })
       })
     }
+    if (width < 840) {
+      testWithMock('发现推荐加载时不撑宽主栏，并保留歌单占位', async ({ page }) => {
+        let release!: () => void
+        const stalled = new Promise<void>((resolve) => {
+          release = resolve
+        })
+        await page.route('**/api/v1/recommendations/daily', async (route) => {
+          await stalled
+          await route.fallback()
+        })
+        await page.goto('/discover')
+        const skeleton = page.locator('.discover-playlists .collection-skeleton .collection-item')
+        await expect(skeleton).toHaveCount(6)
+        const before = (await skeleton.first().boundingBox())!
+        try {
+          await noHorizontalOverflow(page)
+        } finally {
+          release()
+        }
+        const cards = page.locator('.discover-playlists .discover-scroll .collection-item')
+        await expect(cards).toHaveCount(6)
+        await noHorizontalOverflow(page)
+        const after = (await cards.first().boundingBox())!
+        expect(Math.abs(after.y - before.y)).toBeLessThanOrEqual(1)
+        expect(Math.abs(after.x - before.x)).toBeLessThanOrEqual(1)
+        expect(Math.abs(after.width - before.width)).toBeLessThanOrEqual(1)
+      })
+    }
     testWithMock('榜单封面与标题不重叠，根页面可直接播放', async ({ page }) => {
       await openPage(page, pages[0]!)
-      await expect(page.locator('.chart-panel .track-row')).toHaveCount(12)
       const panel = page.getByRole('article', { name: charts[0]!.title, exact: true })
-      const art = panel.locator('.chart-panel-link .cover')
-      const title = panel.locator('.chart-panel-link h2')
-      await expect(title).toHaveText(charts[0]!.title)
+      // 卡面可全幅铺图，测试图中约 165–214px 行印着原榜单标题。
+      const tagged = charts[3]!
+      const tile = page.getByRole('link', { name: '打开榜单 ' + tagged.title, exact: true })
+      const art = tile.locator('.board-cover')
+      const title = tile.locator('strong')
+      await expect(title).toHaveText(tagged.title)
       const image = art.locator('img')
-      await expect(image).toHaveAttribute('src', charts[0]!.coverUrl)
+      await expect(image).toHaveAttribute('src', tagged.coverUrl)
+      await image.scrollIntoViewIfNeeded()
       await expect.poll(() => image.evaluate((e) => (e as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
       const a = (await art.boundingBox())!
       const b = (await title.boundingBox())!
       expect(
         Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x) > 1 &&
-          Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y) > 1,
+          Math.min(a.y + a.height * 0.535, b.y + b.height) - Math.max(a.y + a.height * 0.4125, b.y) > 1,
       ).toBe(false)
-      await panel.getByRole('button', { name: `播放 ${charts[0]!.title} 前三首`, exact: true }).click()
+      await panel.getByRole('button', { name: `播放 ${charts[0]!.title}`, exact: true }).click()
       await expect(
         page.locator('.mini-player').getByRole('button', { name: '暂停', exact: true }),
       ).toBeVisible()
       await expect(page).toHaveURL((url) => url.pathname === '/')
       await expect(page.locator('.mini-track strong')).toHaveText(firstTitle)
-      await panel.locator('.chart-panel-link').click()
+      await panel.getByRole('link', { name: `打开榜单 ${charts[0]!.title}`, exact: true }).click()
       await expect(page.locator('.track-row')).toHaveCount(tracks.length)
+      if (width === 390) await mobileTrackGeometry(page)
     })
     testWithMock('分类移到标题右侧弹窗，展开关闭不推动歌单列表', async ({ page }) => {
       await openPage(
@@ -523,8 +646,8 @@ for (const width of [320, 390, 768, 1440, 1920]) {
       const card = page.locator('.collection-item').first()
       const before = await card.boundingBox()
       await trigger.click()
-      const dialog = page.getByRole('dialog', { name: '全部分类', exact: true })
-      await expect(dialog.getByRole('button', { name: '全部', exact: true })).toHaveCount(1)
+      const dialog = page.getByRole('dialog', { name: /歌单分类$/ })
+      await expect(dialog.getByRole('button', { name: '全部歌单', exact: true })).toHaveCount(1)
       await expect(dialog.getByRole('button', { name: rareCategory, exact: true })).toBeVisible()
       expect(await card.boundingBox()).toEqual(before)
       await page.keyboard.press('Escape')
@@ -539,40 +662,77 @@ for (const width of [320, 390, 768, 1440, 1920]) {
       await noHorizontalOverflow(page)
     })
     testWithMock('底栏单行时间、进度和倍速可操作且不显示网络状态', async ({ page }) => {
+      // 小屏有歌词时底栏显示歌词，本用例测量无歌词时的时间布局。
+      await page.route('**/api/v1/tracks/*/lyrics', (route) => route.fulfill({ json: { lines: [] } }))
+      await page.addInitScript(() => {
+        window.Audio = new Proxy(window.Audio, {
+          construct(target, args) {
+            const audio = Reflect.construct(target, args) as HTMLAudioElement
+            Object.defineProperty(window, '__layoutAudio', { configurable: true, value: audio })
+            return audio
+          },
+        })
+      })
       await openPage(
         page,
         pages.find((entry) => entry.path === '/discover/daily')!,
       )
       const mini = page.locator('.mini-player')
-      const time = mini.locator('.player-time')
-      await expect(time).toHaveText('00:00/00:00')
+      const progress = mini.getByRole('slider', { name: '播放进度', exact: true })
+      await expect(progress).toHaveAttribute('aria-valuetext', '00:00 / 00:00')
       await expect(mini.locator('.direct-status')).toHaveCount(0)
       await page.locator('.track-row .track-main').first().click()
       const pause = mini.getByRole('button', { name: '暂停', exact: true })
       await expect(pause).toBeVisible()
       await touchable(pause)
       await pause.click()
-      await expect(time).toHaveText(/^\d{2}:\d{2}\/00:30$/)
-      const progress = mini.getByRole('slider', { name: '播放进度', exact: true })
+      await expect(progress).toHaveAttribute('aria-valuetext', /^\d{2}:\d{2} \/ 00:30$/)
+      if (width < 800) {
+        const time = mini.locator('.player-time')
+        await expect(time).toBeVisible()
+        await expect(time).toHaveText(/^\d{2}:\d{2}\s*\/\s*00:30$/)
+        expect((await time.boundingBox())!.height).toBeLessThanOrEqual(26)
+      } else {
+        const clocks = mini.locator('.mini-clock:visible')
+        await expect(clocks).toHaveText([/^\d{2}:\d{2}$/, /^00:30$/])
+        const [start, end] = await Promise.all([clocks.first().boundingBox(), clocks.last().boundingBox()])
+        expect(Math.abs(start!.y - end!.y)).toBeLessThanOrEqual(1)
+        expect(Math.max(start!.height, end!.height)).toBeLessThanOrEqual(26)
+      }
       await expect(progress).toBeEnabled()
       const before = Number(await progress.inputValue())
       await progress.focus()
       await progress.press('ArrowRight')
       await expect.poll(async () => Number(await progress.inputValue())).toBeGreaterThan(before)
-      if (width <= 700) {
-        await mini.locator('.mini-track').click()
-        await page.locator('.player-immersive').getByRole('button', { name: '播放设置', exact: true }).click()
-      } else await mini.getByRole('button', { name: '播放设置', exact: true }).click()
-      const dialog = page.getByRole('dialog', { name: '播放设置', exact: true })
-      const dialogBox = await dialog.boundingBox()
-      expect(dialogBox).not.toBeNull()
-      expect(dialogBox!.width, '播放设置应保持紧凑宽度').toBeLessThanOrEqual(442)
-      if (width > 700) expect(dialogBox!.height, '桌面播放设置不应形成大面板').toBeLessThanOrEqual(560)
-      const speed = dialog.getByRole('combobox', { name: '播放速度', exact: true })
-      await speed.selectOption('1.5')
-      await expect(speed).toHaveValue('1.5')
-      await page.keyboard.press('Escape')
-      if (width <= 700) await page.getByRole('button', { name: '收起播放器', exact: true }).click()
+      await mini.getByRole('button', { name: '打开全屏播放器', exact: true }).click()
+      const player = page.locator('.player-immersive')
+      if (width < 840) {
+        await player.getByRole('button', { name: '音频选项', exact: true }).click()
+        const dialog = page.getByRole('dialog', { name: '音频选项', exact: true })
+        const dialogBox = (await dialog.boundingBox())!
+        expect(dialogBox.width).toBeLessThanOrEqual(Math.min(width, 520))
+        const speed = dialog.getByRole('combobox', { name: '播放速度', exact: true })
+        await speed.click()
+        await dialog.getByRole('option', { name: '1.5×', exact: true }).click()
+        await expect(speed).toHaveText('1.5×')
+        await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+      } else {
+        await player.getByRole('button', { name: /^播放倍速：/ }).click()
+        const menu = player.getByRole('menu', { name: '播放倍速', exact: true })
+        const menuBox = (await menu.boundingBox())!
+        expect(menuBox.width).toBeLessThanOrEqual(442)
+        expect(menuBox.height).toBeLessThanOrEqual(560)
+        await menu.getByRole('menuitem', { name: '1.5×', exact: true }).click()
+        await expect(player.getByRole('button', { name: '播放倍速：1.5×', exact: true })).toBeVisible()
+      }
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () => (window as Window & { __layoutAudio?: HTMLAudioElement }).__layoutAudio?.playbackRate,
+          ),
+        )
+        .toBe(1.5)
+      await player.getByRole('button', { name: '收起播放器', exact: true }).click()
       await expect(mini.getByRole('button', { name: '播放', exact: true })).toBeVisible()
       await noHorizontalOverflow(page)
     })
@@ -581,7 +741,7 @@ for (const width of [320, 390, 768, 1440, 1920]) {
 
 testWithMock.describe('滚动辅助与播放队列', () => {
   testWithMock.use({ viewport: { width: 1440, height: 940 } })
-  const libraryPage = pages.find((entry) => entry.path === '/library')!
+  const libraryPage = pages.find((entry) => entry.path.startsWith('/library?'))!
   testWithMock('长页面滚动时显示单个返回顶部/底部按钮并自动隐藏', async ({ page }) => {
     await openPage(page, libraryPage)
     const scroller = page.locator('.main-content')
@@ -603,24 +763,25 @@ testWithMock.describe('滚动辅助与播放队列', () => {
     await expect(up).toBeVisible()
     await expect(down).toHaveCount(0)
   })
-  testWithMock('播放队列抽屉可用滚轮滚动且表头保持可见', async ({ page }) => {
+  testWithMock('播放队列可用滚轮滚动且表头保持可见', async ({ page }) => {
     await openPage(page, libraryPage)
     await page.getByRole('button', { name: '播放全部', exact: true }).click()
     await expect(
       page.locator('.mini-player').getByRole('button', { name: '暂停', exact: true }),
     ).toBeVisible()
     await page.locator('.mini-player').getByRole('button', { name: '播放队列', exact: true }).click()
-    const dialog = page.getByRole('dialog', { name: /^播放队列 ·/ })
-    const list = dialog.locator('.queue-list')
+    const queue = page.getByRole('region', { name: '播放队列', exact: true })
+    const list = queue.getByRole('list', { name: '待播列表', exact: true })
     await expect(list).toBeVisible()
-    const headingBefore = (await dialog.locator('.modal-heading').boundingBox())!
+    const heading = queue.getByRole('heading', { name: '播放队列', exact: true })
+    const headingBefore = (await heading.boundingBox())!
     const box = (await list.boundingBox())!
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
     await page.mouse.wheel(0, 600)
     await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(100)
-    const headingAfter = (await dialog.locator('.modal-heading').boundingBox())!
+    const headingAfter = (await heading.boundingBox())!
     expect(Math.abs(headingAfter.y - headingBefore.y)).toBeLessThanOrEqual(1)
-    expect(await dialog.evaluate((element) => element.scrollTop)).toBe(0)
+    expect(await queue.evaluate((element) => element.scrollTop)).toBe(0)
   })
 })
 
@@ -628,17 +789,27 @@ testWithMock.describe('音乐库来源与收藏', () => {
   testWithMock.use({ viewport: { width: 1440, height: 940 } })
   testWithMock('播放记录按来源筛选，收藏区分歌单与听书专辑', async ({ page }) => {
     await page.goto('/library?tab=history')
-    await expect(page.getByRole('heading', { level: 1, name: '我的音乐' })).toBeVisible()
-    const filters = page.getByRole('group', { name: '播放记录筛选' })
-    await expect(filters.getByRole('button', { name: /听书专辑/ })).toBeVisible()
-    await expect(page.locator('.track-kind-badge')).toHaveCount(2)
-    await filters.getByRole('button', { name: /^歌单/ }).click()
+    await expect(page.getByRole('heading', { level: 1, name: '最近播放' })).toBeVisible()
+    const filters = page.getByRole('tablist', { name: '播放记录筛选' })
+    await expect(filters.getByRole('tab', { name: /^听书/ })).toBeVisible()
+    const records = page.getByRole('tabpanel')
+    await expect(
+      records.locator('.library-entity:is([href^="/playlists/"], [href^="/audiobooks/albums/"])'),
+    ).toHaveCount(2)
+    await expect(records.locator('a[href^="/audiobooks/albums/"]')).toHaveCount(2)
+    await filters.getByRole('tab', { name: /^歌单专辑/ }).click()
     await expect(page).toHaveURL(/kind=playlist/)
-    await expect(page.locator('.track-kind-badge')).toHaveCount(0)
-    await expect(page.locator('.track-row')).toHaveCount(1)
-    await page.getByRole('tab', { name: '收藏' }).click()
-    await expect(page.getByRole('heading', { name: '收藏歌单' })).toBeVisible()
-    await expect(page.getByRole('heading', { name: '收藏听书专辑' })).toBeVisible()
+    await expect(records.locator('.library-entity')).toHaveCount(1)
+    await expect(records.locator('a[href^="/audiobooks/albums/"]')).toHaveCount(0)
+    await expect(records.locator('a[href^="/playlists/"]')).toHaveCount(1)
+    await page.getByRole('link', { name: '返回我的列表', exact: true }).click()
+    await page.getByRole('link', { name: '收藏', exact: true }).click()
+    const favorites = page.getByRole('tablist', { name: '收藏分类' })
+    await favorites.getByRole('tab', { name: /^歌单/ }).click()
+    await expect(page.locator('.collection-item')).toHaveCount(3)
+    await expect(page.locator('a[href^="/audiobooks/albums/"]')).toHaveCount(0)
+    await favorites.getByRole('tab', { name: /^听书/ }).click()
+    await expect(page.locator('.collection-item')).toHaveCount(1)
     await expect(page.locator('a[href="/audiobooks/albums/kw%3Abook_album_10250871"]').first()).toBeVisible()
   })
 })
@@ -652,9 +823,33 @@ testWithMock.describe('每日推荐批次', () => {
         searches.push(new URL(request.url()).search)
       }
     })
-    await page.goto('/discover/daily')
+    await page.goto('/discover/guess')
     await expect(page.getByRole('heading', { name: '猜你喜欢' })).toBeVisible()
+    const first = page.locator('.track-row .track-main strong').first()
+    await expect(first).toBeVisible()
+    const original = (await first.textContent())!
     await page.getByRole('button', { name: '换一批' }).click()
     await expect.poll(() => searches.some((search) => search.includes('batch=1'))).toBe(true)
+    await expect(first).not.toHaveText(original)
   })
 })
+
+for (const width of [390, 1440]) {
+  testWithMock.describe(`暗色布局 ${width}px`, () => {
+    testWithMock.use({ colorScheme: 'dark', viewport: { width, height: 940 } })
+    for (const entry of pages.filter(({ path }) => ['/', '/discover', '/playlists'].includes(path))) {
+      testWithMock(`${entry.heading}文字和播放控件保持可读可用`, async ({ page }) => {
+        await openPage(page, entry)
+        await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+        await noHorizontalOverflow(page)
+        await readableText(page, entry)
+        if (entry.path === '/') {
+          await page.locator('.board-peak .board-play').first().click({ trial: true })
+        } else {
+          await collectionTitlesDoNotCoverPlay(page)
+          await page.locator('.collection-actions button').first().click({ trial: true })
+        }
+      })
+    }
+  })
+}
