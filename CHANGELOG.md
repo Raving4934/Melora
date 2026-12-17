@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## [0.3.2] - 2026-12-17
+## [0.3.2] - 2026-12-18
 
 ### 安卓客户端
 
@@ -30,7 +30,7 @@ Android 版本号为 0.3.2，versionCode 为 32。完整提交区间见 [android
 - 平板导航、歌曲操作和官方榜。[`32e8da1`](https://github.com/Raving4934/Melora/commit/32e8da1464edcb3e6f9683aa5d0161a49e8fd9cb)、[`8855ea0`](https://github.com/Raving4934/Melora/commit/8855ea0244f62b5517f9151322dbfefe2399e1ff)、[`823f80c`](https://github.com/Raving4934/Melora/commit/823f80c1d4e0494b94af6102844e1017d9ff3c9f)、[`bd4ece5`](https://github.com/Raving4934/Melora/commit/bd4ece581049a60b229a5604cb7c57f067417176)
 - 榜单续载、音质、请求标识及依赖。[`3919c6c`](https://github.com/Raving4934/Melora/commit/3919c6c7e3b8a09240b6c73ca3eafbb1aa3e3003)、[`f3d7b3a`](https://github.com/Raving4934/Melora/commit/f3d7b3aeba7d97ab8e72b71c210b696d986e3f0d)、[`33e52fd`](https://github.com/Raving4934/Melora/commit/33e52fda4f814a1474c6d6384e0f8da749fa0c65)、[`84846ac`](https://github.com/Raving4934/Melora/commit/84846ac079e9b061920f24c4dbb9e65c5ce4f664)
 
-## [Web 0.1.5] - 2026-12-17
+## [Web 0.1.5] - 2026-12-18
 
 ### Web / NAS、FPK 与 Docker
 
@@ -47,6 +47,17 @@ Android 版本号为 0.3.2，versionCode 为 32。完整提交区间见 [android
 - 搜索会记住手选平台，聚合结果标明歌曲来源。新增热搜、听书分类和选集入口，修复部分歌单和榜单翻页时漏歌的问题。
 - 默认下载到浏览器。为乐屿配置可写的服务器目录后，也可以让服务器执行下载任务。
 
+【音频传输与歌词】
+
+- 在「播放设置」里选择音频传输方式。在线歌曲和有声书默认由设备直连，连接失败时尝试由服务器中转，保留播放进度和音质。也可以指定只用直连或中转。选择保存在当前浏览器，下次加载音频时生效。
+- 普通歌词也支持模拟逐字高亮。在播放设置中开启「模拟逐字歌词」，并在播放器中选择逐字显示。有真实逐字时间的歌曲仍按原时间高亮。
+- 沉浸模式下，封面、歌词和信息页会跟随手指滑动。宽屏普通播放器只切换右栏，左侧封面与播放控制保持原位。舞台歌词换句更稳定，背景和控制条随封面变色。
+
+【榜单与听书】
+
+- 酷我音乐榜单与听书目录分开请求，榜单预览和详情共用缓存，减少浏览榜单后打开听书遇到限流的情况。
+- 继续收听优先打开上次播放的章节页。长书选集可查找全书同号章节，遇到限流时会尽量复用已有目录。
+
 【安装与升级】
 
 - 飞牛安装包为 `melora-0.1.5-linux-amd64.fpk` 和 `melora-0.1.5-linux-arm64.fpk`，附 SHA-256 校验文件。在应用设置的「可访问文件」中授权音乐目录，仍有权限的旧曲库目录会自动迁移。
@@ -61,6 +72,10 @@ Android 版本号为 0.3.2，versionCode 为 32。完整提交区间见 [android
 - 播放器、音质、歌词与音源。[`e1a48f2`](https://github.com/Raving4934/Melora/commit/e1a48f209ee4099d03cdd39cb512ae8c5b39c3c7)、[`45ad194`](https://github.com/Raving4934/Melora/commit/45ad19405ccc5fcc9b7bc6c889326abeaed5778d)、[`f18a1cb`](https://github.com/Raving4934/Melora/commit/f18a1cb3001144553502e81a29e8582e3d1dee14)、[`2e3e434`](https://github.com/Raving4934/Melora/commit/2e3e4341ce91758cfd0a50447d1f4f1ef42235cf)、[`833b0c8`](https://github.com/Raving4934/Melora/commit/833b0c8efe5eccdc48875d39953b8d52b5aa240f)、[`47ab37b`](https://github.com/Raving4934/Melora/commit/47ab37b850ae37d0548cf8758bd188a1fef29c3e)
 - 搜索、目录、导航与榜单。[`8169827`](https://github.com/Raving4934/Melora/commit/81698271a747e7470173ac313e7be716278952a0)、[`322f1a5`](https://github.com/Raving4934/Melora/commit/322f1a5dfb0977f1939158ce5056d80fb32bd5be)、[`1abdd53`](https://github.com/Raving4934/Melora/commit/1abdd539ac8549b68c614c44a0126bf4d6d64f57)、[`7bd7c57`](https://github.com/Raving4934/Melora/commit/7bd7c57c497d7047116256e6eda2c592b7e9047e)、[`5d9f368`](https://github.com/Raving4934/Melora/commit/5d9f3683c65dc976409b77236f3fa8aff3bbf56c)、[`4953026`](https://github.com/Raving4934/Melora/commit/49530267e953fff091fa8fb52a07e76734778f9f)、[`4ae4c45`](https://github.com/Raving4934/Melora/commit/4ae4c4553bb8d338fbef6e08ccc7d8d7f8151322)
 - 飞牛授权和 Docker 部署。[`391f560`](https://github.com/Raving4934/Melora/commit/391f5608d72598e93f8aa7ce656e7bece7816983)、[`51ce105`](https://github.com/Raving4934/Melora/commit/51ce105e2c7db9910da9c4c4c379e71b0722fb1e)、[`c6fe23c`](https://github.com/Raving4934/Melora/commit/c6fe23c5a8069c1ed508d4b7c3156cc2bc80c2d1)、[`604d4f3`](https://github.com/Raving4934/Melora/commit/604d4f3aeb330cc082937ed6efcbec2d3ceeda12)
+- 榜单预览、听书限流与续听选集。[`11bd761`](https://github.com/Raving4934/Melora/commit/11bd761f404ea9d6780bb3145a4df76755a7ae39)、[`6c08fcc`](https://github.com/Raving4934/Melora/commit/6c08fccbf4079f98d08a4f29dfca09b1bbe5e3e2)、[`9429990`](https://github.com/Raving4934/Melora/commit/9429990c98ec5b4867211562c3d8613b89f4600f)、[`ab39b5e`](https://github.com/Raving4934/Melora/commit/ab39b5eb51f950521c4fe40bc807f0eabc199acf)、[`b07d58c`](https://github.com/Raving4934/Melora/commit/b07d58c8101ce8cf6cfa56be4b6b227ed4fcc4c7)
+- 歌词、沉浸背景与控制条。[`634d82d`](https://github.com/Raving4934/Melora/commit/634d82d14a8ce0c6e03b9c5da0717d041b109a7d)、[`7680dce`](https://github.com/Raving4934/Melora/commit/7680dcef83e0c058c9203a0ecd18ff30bf3c7229)、[`e691e8e`](https://github.com/Raving4934/Melora/commit/e691e8ef2929c57f6d0c4178d9d7cc1c573711a7)、[`b979261`](https://github.com/Raving4934/Melora/commit/b97926150dfc40f5f81904c1825f04bcc316b7fc)、[`fb83c94`](https://github.com/Raving4934/Melora/commit/fb83c94a2bc4e7da16c04ed4eaa81b7963c8fe56)
+- 宽屏布局、焦点与触摸翻页。[`e5c77f8`](https://github.com/Raving4934/Melora/commit/e5c77f8ea6e77d8226c48a826d15bd47a5233f0c)、[`fd4a9d7`](https://github.com/Raving4934/Melora/commit/fd4a9d754d602a0a093c152970294b7317858a12)、[`b538b89`](https://github.com/Raving4934/Melora/commit/b538b8936d53064e50947f8c01332db4cdd56440)
+- 设备直连与中转恢复。[`5ec960d`](https://github.com/Raving4934/Melora/commit/5ec960d3aeb23be60ff488cee13cf7a7fd2173d3)
 
 ## [0.3.1] - 2026-12-13
 
