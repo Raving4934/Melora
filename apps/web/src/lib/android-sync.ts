@@ -1,0 +1,384 @@
+import { api, APIError, idPath, invalidate, send } from './api'
+import { currentDataSignal } from './data-identity'
+import { errorMessage } from './format'
+import { librarySources, prepareFavoriteChapter } from './library-sources'
+import { mergeSavedMusic, readSavedMusic } from './saved-music'
+import type { Collection, HistoryEntry, Track, UserPlaylist } from './types'
+import {
+  parseAndroidBackup,
+  toAndroidPlaylist,
+  toAndroidPlaylistId,
+  toAndroidTrack,
+  toWebBookId,
+  toWebPlaylistId,
+  toWebSavedMusic,
+  toWebTrack,
+  type AndroidBackup,
+  type AndroidRecent,
+  type AndroidSong,
+} from './android-sync-format'
+import { exportBookProgress, mergeBookProgress, unpackBookProgress } from './android-sync-progress'
+import {
+  historyMillis,
+  importedRecentCollection,
+  mergeRecentEntries,
+  readBackupRecords,
+  saveBackupRecords,
+  toImportedEntry,
+} from './android-sync-records'
+
+const favoriteTracks = '/library/favorites/tracks'
+const favoriteLists = '/library/favorites/playlists'
+const userLists = '/library/playlists'
+const historyEntries = '/library/history/entries'
+const listPath = (id: string) => userLists + '/' + idPath(id)
+
+export async function previewAndroidImport(file: Pick<Blob, 'size' | 'arrayBuffer'>) {
+  const { library, playbackProgress } = await parseAndroidBackup(file)
+  let skipped = 0
+  function map<A, B>(items: A[], select: (item: A) => B | undefined) {
+    return items.flatMap((item) => {
+      const value = select(item)
+      if (value === undefined) {
+        skipped++
+        return []
+      }
+      return [value]
+    })
+  }
+  const tracks = map(library.favorites, (song) => {
+    const track = toWebTrack(song)
+    if (song.isBookChapter && !toWebBookId(song.source, song.albumId)) return
+    return track && { song, trackId: track.id }
+  })
+  const playlists = map(library.favoritePlaylists, toWebPlaylistId)
+  const albums = map(library.favoriteAlbums, (row) => toWebSavedMusic(row, 'album'))
+  const artists = map(library.favoriteArtists, (row) => toWebSavedMusic(row, 'artist'))
+  const own = library.playlists.map((row) => ({
+    ...row,
+    trackIds: map(row.songs, (song) => toWebTrack(song)?.id),
+  }))
+  const recents = map(library.recents, (song) => (toImportedEntry(song) ? song : undefined))
+  const ownIds = new Set(own.map(({ id }) => id))
+  const recentContainers = map(library.recentContainers, (row) =>
+    ownIds.has(row.id) || importedRecentCollection(row, {}) ? row : undefined,
+  )
+  const original = [
+    ...library.favorites,
+    ...library.recents,
+    ...library.playlists.flatMap((item) => item.songs),
+  ]
+  const { checkpoints, unsupported } = unpackBookProgress(playbackProgress, original)
+  return {
+    tracks,
+    playlists,
+    albums,
+    artists,
+    own,
+    recents,
+    recentContainers,
+    checkpoints,
+    skipped: skipped + unsupported,
+  }
+}
+
+export type AndroidImportPreview = Awaited<ReturnType<typeof previewAndroidImport>>
+export type AndroidImportResult = { added: number; errors: string[]; stopped: boolean }
+
+function latest<T>(old: T[], incoming: T[], key: (row: T) => string, time: (row: T) => number) {
+  const rows = new Map(old.map((item) => [key(item), item]))
+  let added = 0
+  for (const item of incoming) {
+    const id = key(item)
+    const previous = rows.get(id)
+    if (!previous || time(previous) < time(item)) {
+      rows.set(id, item)
+      added++
+    }
+  }
+  return { rows: [...rows.values()], added }
+}
+
+const songIdentity = (row: AndroidSong) => JSON.stringify([toWebTrack(row)?.id, !!row.isBookChapter])
+const containerIdentity = (row: AndroidRecent) => JSON.stringify([row.source, row.kind, row.id])
+
+export async function importAndroidBackup(
+  preview: AndroidImportPreview,
+  signal = currentDataSignal(),
+): Promise<AndroidImportResult> {
+  signal.throwIfAborted()
+  const result: AndroidImportResult = { added: 0, errors: [], stopped: false }
+  async function attempt(label: string, action: () => Promise<unknown> | unknown) {
+    if (result.stopped) return
+    signal.throwIfAborted()
+    try {
+      return await action()
+    } catch (error) {
+      signal.throwIfAborted()
+      result.errors.push(label + ' · ' + errorMessage(error))
+      if (
+        error instanceof APIError &&
+        (error.status === 0 ||
+          error.status === 401 ||
+          error.status === 403 ||
+          error.status === 429 ||
+          error.catalogRetryAt !== undefined)
+      )
+        result.stopped = true
+    }
+  }
+  const current = readBackupRecords()
+  const recents = latest(current.recents, preview.recents, songIdentity, (item) => item.playedAt || 0)
+  const containers = latest(
+    current.recentContainers,
+    preview.recentContainers,
+    containerIdentity,
+    (item) => item.updatedAt,
+  )
+  const detailsOnly = [
+    ...preview.tracks.map((item) => item.song),
+    ...preview.recents,
+    ...preview.own.flatMap((item) => item.songs),
+  ].filter((item) => (item.source === 'kg' || item.source === 'mg') && toWebTrack(item))
+  const originals = latest(current.originals, detailsOnly, songIdentity, () => 0)
+  if (recents.added || containers.added || originals.added)
+    await attempt('最近播放', () => {
+      saveBackupRecords({
+        recents: recents.rows,
+        recentContainers: containers.rows,
+        originals: originals.rows,
+      })
+      result.added += recents.added + containers.added
+    })
+  await attempt('听书断点', () => {
+    result.added += mergeBookProgress(preview.checkpoints)
+  })
+  await attempt('收藏专辑和歌手', () => {
+    result.added += mergeSavedMusic([...preview.albums, ...preview.artists])
+  })
+
+  try {
+    if (preview.tracks.length)
+      await attempt('收藏歌曲', async () => {
+        const existing = new Set((await api<Track[]>(favoriteTracks, { signal })).map((track) => track.id))
+        for (const { song, trackId } of preview.tracks) {
+          if (result.stopped) break
+          await attempt(song.name || trackId, async () => {
+            if (!existing.has(trackId)) {
+              await send(favoriteTracks + '/' + idPath(trackId), 'POST', undefined, signal)
+              signal.throwIfAborted()
+              existing.add(trackId)
+              result.added++
+            }
+            const album = song.isBookChapter ? toWebBookId(song.source, song.albumId) : undefined
+            if (album) prepareFavoriteChapter(trackId, true, album)?.()
+          })
+        }
+      })
+    if (preview.playlists.length)
+      await attempt('收藏歌单和听书', async () => {
+        const existing = new Set((await api<Collection[]>(favoriteLists, { signal })).map((row) => row.id))
+        for (const id of preview.playlists) {
+          if (existing.has(id) || result.stopped) continue
+          await attempt(id, async () => {
+            await send(favoriteLists + '/' + idPath(id), 'POST', undefined, signal)
+            signal.throwIfAborted()
+            existing.add(id)
+            result.added++
+          })
+        }
+      })
+    if (preview.own.length)
+      await attempt('自建歌单', async () => {
+        const existing = await api<UserPlaylist[]>(userLists, { signal })
+        for (const row of preview.own) {
+          if (result.stopped) break
+          await attempt(row.name, async () => {
+            const links = readBackupRecords().playlistLinks
+            const title = [...row.name].slice(0, 80).join('')
+            const known =
+              existing.find((item) => item.id === row.id || item.id === links[row.id]) ??
+              existing.find((item) => item.title === title)
+            const playlist = known
+              ? await api<UserPlaylist>(listPath(known.id), { signal })
+              : await send<UserPlaylist>(
+                  userLists,
+                  'POST',
+                  { title, description: [...row.description].slice(0, 300).join('') },
+                  signal,
+                )
+            signal.throwIfAborted()
+            if (!known) {
+              existing.push(playlist)
+              result.added++
+            }
+            if (links[row.id] !== playlist.id)
+              saveBackupRecords({ playlistLinks: { ...links, [row.id]: playlist.id } })
+            const memberIds = new Set((playlist.tracks ?? []).map((track) => track.id))
+            for (const trackId of row.trackIds) {
+              if (result.stopped) break
+              if (memberIds.has(trackId)) continue
+              await attempt(row.name + ' · ' + trackId, async () => {
+                await send(listPath(playlist.id) + '/tracks', 'POST', { trackId }, signal)
+                signal.throwIfAborted()
+                memberIds.add(trackId)
+                result.added++
+              })
+            }
+          })
+        }
+      })
+  } finally {
+    if (!signal.aborted) await Promise.all([invalidate('/library'), invalidate('/recommendations')])
+  }
+  return result
+}
+
+function webRecentCollection(
+  entry: HistoryEntry,
+  title: string,
+  cover: string,
+  chart = false,
+): AndroidRecent | undefined {
+  const { contextId: id, track, playedAt } = entry
+  if (!id || !title) return
+  const source = /^(kw|kg|wy|tx|mg):/.exec(id)?.[1] || track.providerId
+  const samePlatform = id.startsWith(source + ':')
+  const raw = samePlatform ? id.slice(source.length + 1) : id
+  let kind = 'playlist'
+  let target = raw
+  if (entry.kind === 'audiobook') {
+    kind = 'book'
+    const book = toAndroidPlaylistId(source, id)
+    if (!book) return
+    target = book
+  } else if (chart || raw.startsWith('chart_') || raw.startsWith('chart:')) {
+    kind = 'board'
+    target = raw.replace(/^chart[_:]/, '')
+  } else if (id.startsWith('album:')) kind = 'album'
+  else if (id.startsWith('artist:')) kind = 'artist'
+  else if (id.startsWith('local:')) kind = 'user'
+  else if (id === 'daily-recommendations' || id === 'guess-recommendations') kind = id.split('-')[0]!
+  else if (id.startsWith('new-tracks-')) kind = 'new'
+  else {
+    const playlistId = samePlatform && toAndroidPlaylistId(source, id)
+    if (!playlistId) return
+    target = playlistId
+  }
+  return {
+    id: target,
+    source: kind === 'user' ? 'local' : source,
+    name: title,
+    artist: track.artist,
+    img: cover,
+    description: '',
+    total: 0,
+    kind,
+    updatedAt: historyMillis(playedAt),
+    queueId: id,
+  }
+}
+
+export async function exportAndroidBackup(signal = currentDataSignal()): Promise<AndroidBackup> {
+  const [tracks, collections, history, playlistHeaders] = await Promise.all([
+    api<Track[]>(favoriteTracks, { signal }),
+    api<Collection[]>(favoriteLists, { signal }),
+    api<HistoryEntry[]>(historyEntries, { signal }),
+    api<UserPlaylist[]>(userLists, { signal }),
+  ])
+  const playlists: UserPlaylist[] = []
+  // 本机数据库查询也逐项读，避免多个大列表同时载入。
+  for (const header of playlistHeaders)
+    playlists.push(await api<UserPlaylist>(listPath(header.id), { signal }))
+  signal.throwIfAborted()
+  const stored = readBackupRecords()
+  const sources = librarySources()
+  const original = new Map(
+    [...stored.originals, ...stored.recents].map((song) => [toWebTrack(song)?.id, song]),
+  )
+  const androidTrack = (track: Track, album?: string) => {
+    const song = original.get(track.id)
+    return toAndroidTrack(track, album || sources.chapters.get(track.id), song)
+  }
+  const fields = readSavedMusic()
+  const favorites = tracks.flatMap((track) => androidTrack(track) ?? [])
+  const recents = mergeRecentEntries(history, stored.recents).flatMap((entry) => {
+    const song = androidTrack(entry.track, entry.kind === 'audiobook' ? entry.contextId : undefined)
+    return song ? [{ ...song, playedAt: historyMillis(entry.playedAt) }] : []
+  })
+  const newerContainers = history.flatMap((entry) => {
+    const id = entry.contextId
+    if (!id) return []
+    const collection = sources.collections.get(id)
+    const cached = collection || playlists.find((item) => item.id === id)
+    const title =
+      cached?.title ||
+      (entry.kind === 'audiobook' || id.startsWith('album:') ? entry.track.album : '') ||
+      (id.startsWith('artist:') ? entry.track.artist : '')
+    const item = webRecentCollection(
+      entry,
+      title,
+      cached?.coverUrl || entry.track.coverUrl,
+      collection?.chart,
+    )
+    if (item?.source === 'local')
+      item.id = Object.keys(stored.playlistLinks).find((key) => stored.playlistLinks[key] === id) || id
+    return item ?? []
+  })
+  return {
+    version: 1,
+    library: {
+      favorites,
+      favoritePlaylists: collections.flatMap((item) => toAndroidPlaylist(item) ?? []),
+      favoriteAlbums: fields
+        .filter((row) => row.kind === 'album')
+        .map((row) => ({
+          name: row.title,
+          artist: row.artist || '',
+          source: row.source,
+          img: row.coverUrl || '',
+          albumId: row.id.startsWith(row.source + ':album_') ? row.id.split(':album_')[1] : undefined,
+        })),
+      favoriteArtists: fields
+        .filter((row) => row.kind === 'artist')
+        .map((row) => ({
+          name: row.title,
+          artist: '',
+          source: row.source,
+          img: row.coverUrl || '',
+        })),
+      recents,
+      recentContainers: latest(
+        stored.recentContainers,
+        newerContainers,
+        containerIdentity,
+        (row) => row.updatedAt,
+      ).rows.sort((a, b) => b.updatedAt - a.updatedAt),
+      playlists: playlists.map((item) => ({
+        id: Object.keys(stored.playlistLinks).find((key) => stored.playlistLinks[key] === item.id) || item.id,
+        name: item.title,
+        description: item.description,
+        songs: (item.tracks ?? []).flatMap((track) => androidTrack(track) ?? []),
+      })),
+    },
+    playbackProgress: exportBookProgress(),
+  }
+}
+
+export function encodeAndroidBackup(data: AndroidBackup & { historyClearedAt?: number }) {
+  const library = Object.fromEntries(Object.entries(data.library).filter(([, rows]) => rows.length))
+  const hasProgress = Object.keys(data.playbackProgress).length > 0
+  if (!Object.keys(library).length && !hasProgress) throw new Error('当前没有可导出的资料')
+  return JSON.stringify({
+    version: data.version,
+    ...(Object.keys(library).length
+      ? {
+          library: {
+            ...library,
+            ...(data.historyClearedAt && library.recents ? { historyClearedAt: data.historyClearedAt } : {}),
+          },
+        }
+      : {}),
+    ...(hasProgress ? { playbackProgress: data.playbackProgress } : {}),
+  })
+}

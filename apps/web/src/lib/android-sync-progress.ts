@@ -1,0 +1,252 @@
+import { useSyncExternalStore } from 'react'
+import {
+  backupTime,
+  parseAndroidSong,
+  toAndroidTrack,
+  toWebBookId,
+  toWebTrack,
+  type AndroidProgress,
+  type AndroidSong,
+} from './android-sync-format'
+import {
+  CLIENT_DATA_KEYS,
+  clientDataStorageKey,
+  currentDataSignal,
+  readClientData,
+  writeClientData,
+} from './data-identity'
+import type { Track } from './types'
+
+export interface BookCheckpoint {
+  track: Track
+  contextId: string
+  position: number
+  duration: number
+  completed: boolean
+  updatedAt: number
+}
+
+const storageKey = CLIENT_DATA_KEYS.bookProgress
+const listeners = new Set<() => void>()
+const noEntries: BookCheckpoint[] = []
+let cachedRaw: string | null
+let cached: BookCheckpoint[] = noEntries
+
+function readCheckpoints() {
+  try {
+    const raw = readClientData(storageKey)
+    if (raw !== cachedRaw) {
+      const data: unknown = raw && raw.length <= 1_000_000 ? JSON.parse(raw) : null
+      cached = Array.isArray(data)
+        ? data.filter(
+            (item) =>
+              item?.track?.id &&
+              /^kw:book_album_\d+$/.test(item.contextId) &&
+              item.track.providerId === 'kw' &&
+              Number.isFinite(item.position) &&
+              item.position >= 0 &&
+              Number.isFinite(item.duration) &&
+              item.duration >= 0 &&
+              backupTime(item.updatedAt) === item.updatedAt,
+          )
+        : noEntries
+      cachedRaw = raw
+    }
+    return cached
+  } catch {
+    return noEntries
+  }
+}
+
+function save(checkpoints: BookCheckpoint[]) {
+  const rows = checkpoints.sort((a, b) => b.updatedAt - a.updatedAt)
+  const raw = JSON.stringify(rows)
+  if (raw.length > 1_000_000 || !writeClientData(storageKey, raw)) return false
+  cachedRaw = raw
+  cached = rows
+  for (const listener of listeners) listener()
+  return true
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener)
+  const storage = (event: StorageEvent) => {
+    if (event.key === null || event.key === clientDataStorageKey(storageKey)) listener()
+  }
+  let signal = currentDataSignal()
+  const changed = () => {
+    signal = currentDataSignal()
+    signal.addEventListener('abort', changed, { once: true })
+    listener()
+  }
+  signal.addEventListener('abort', changed, { once: true })
+  window.addEventListener('storage', storage)
+  return () => {
+    listeners.delete(listener)
+    signal.removeEventListener('abort', changed)
+    window.removeEventListener('storage', storage)
+  }
+}
+
+export function useBookResumePoint(contextId?: string, useLatest = false) {
+  return useSyncExternalStore(
+    subscribe,
+    () => (contextId || useLatest ? readBookResumePoint(contextId) : undefined),
+    () => undefined,
+  )
+}
+
+export function readBookResumePoint(contextId?: string) {
+  const items = readCheckpoints()
+  return contextId ? items.find((item) => item.contextId === contextId) : items[0]
+}
+
+export function readBookChapterPoint(trackId: string, contextId?: string) {
+  return readCheckpoints().find(
+    (item) => item.track.id === trackId && (!contextId || contextId === item.contextId),
+  )
+}
+
+export function bookCheckpointCompleted(entry: BookCheckpoint) {
+  return entry.completed || (entry.duration > 0 && entry.position >= entry.duration)
+}
+
+export function readSyncedBookProgress(trackId: string, contextId?: string): number | undefined {
+  const entry = readBookChapterPoint(trackId, contextId)
+  if (entry) return bookCheckpointCompleted(entry) ? 0 : entry.position
+}
+
+export function selectSyncedBookChapter(track: Track, contextId: string) {
+  const saved = readBookChapterPoint(track.id, contextId)
+  recordSyncedBookProgress(
+    track,
+    contextId,
+    saved?.position ?? 0,
+    saved?.duration ?? track.duration,
+    saved?.completed,
+  )
+}
+
+export function recordSyncedBookProgress(
+  track: Track,
+  contextId: string,
+  positionSeconds: number,
+  durationSeconds: number,
+  completed = false,
+) {
+  if (
+    !/^kw:book_album_[1-9]\d{0,18}$/.test(contextId) ||
+    track.providerId !== 'kw' ||
+    !/^kw:[1-9]\d{0,18}$/.test(track.id) ||
+    !Number.isFinite(positionSeconds) ||
+    !Number.isFinite(durationSeconds)
+  )
+    return
+  const duration = Math.max(0, Math.min(86_400, durationSeconds))
+  const position = completed ? 0 : Math.max(0, Math.min(duration || 86_400, positionSeconds))
+  const snapshot = readCheckpoints()
+  const index = snapshot.findIndex((row) => row.track.id === track.id && row.contextId === contextId)
+  const previous = snapshot[index]
+  if (
+    index === 0 &&
+    previous?.position === position &&
+    previous.duration === duration &&
+    previous.completed === completed
+  )
+    return
+  const compactTrack = { ...track, coverUrl: track.coverUrl.length <= 2048 ? track.coverUrl : '' }
+  save([
+    { track: compactTrack, contextId, duration, position, completed, updatedAt: Date.now() },
+    ...snapshot.filter((_, i) => i !== index),
+  ])
+}
+
+function point(
+  song: AndroidSong,
+  progress: AndroidProgress,
+  fromPointer = false,
+): BookCheckpoint | undefined {
+  const contextId = toWebBookId(song.source, song.albumId)
+  const track = toWebTrack(song)
+  if (!contextId || !track || !song.isBookChapter) return
+  const uid = song.source + '_' + song.songmid
+  const key = progress['kind:' + uid] === 1 ? 'chapter:' + uid : uid
+  const bookKey = 'book:2:kw:' + contextId.slice('kw:book_album_'.length)
+  const completed = progress['completed:' + uid] === true
+  const duration = Math.min(86_400, backupTime(progress['duration:' + key]) / 1000 || track.duration)
+  const saved = backupTime(progress[key]) / 1000
+  if (!fromPointer && !Object.hasOwn(progress, key) && !completed) return
+  return {
+    track,
+    contextId,
+    duration,
+    position: completed ? 0 : Math.min(saved, duration || 86_400),
+    completed,
+    updatedAt: fromPointer ? backupTime(progress['updated:' + bookKey]) : 0,
+  }
+}
+
+const checkpointKey = (item: BookCheckpoint) => item.contextId + '\u0000' + item.track.id
+
+export function unpackBookProgress(progress: AndroidProgress, songs: AndroidSong[]) {
+  const result = new Map<string, BookCheckpoint>()
+  let unsupported = 0
+  for (const [key, item] of Object.entries(progress)) {
+    if (!key.startsWith('book:')) continue
+    try {
+      if (typeof item !== 'string') throw new Error()
+      const record = JSON.parse(item)
+      const song = parseAndroidSong(record.raw)
+      const entry = point(song, progress, true)
+      if (
+        !entry ||
+        key !== 'book:2:kw:' + entry.contextId.slice('kw:book_album_'.length) ||
+        record.uid !== song.source + '_' + song.songmid
+      )
+        throw new Error()
+      result.set(checkpointKey(entry), entry)
+    } catch {
+      unsupported++
+    }
+  }
+  for (const song of songs) {
+    const entry = point(song, progress)
+    if (entry && !result.has(checkpointKey(entry))) result.set(checkpointKey(entry), entry)
+  }
+  return { checkpoints: [...result.values()], unsupported }
+}
+
+export function mergeBookProgress(incoming: BookCheckpoint[]) {
+  const rows = new Map(readCheckpoints().map((item) => [checkpointKey(item), item]))
+  let added = 0
+  for (const item of incoming) {
+    const key = checkpointKey(item)
+    const existing = rows.get(key)
+    if (!existing || item.updatedAt > existing.updatedAt) {
+      rows.set(key, item)
+      added++
+    }
+  }
+  if (added && !save([...rows.values()])) throw new Error('无法保存听书断点，请检查浏览器存储空间')
+  return added
+}
+
+export function exportBookProgress(): AndroidProgress {
+  const result: AndroidProgress = {}
+  for (const point of readCheckpoints()) {
+    const song = toAndroidTrack(point.track, point.contextId)
+    if (!song?.albumId) continue
+    const uid = song.source + '_' + song.songmid
+    const bookKey = 'book:2:kw:' + song.albumId
+    if (!Object.hasOwn(result, bookKey)) {
+      result[bookKey] = JSON.stringify({ uid, raw: song })
+      result['updated:' + bookKey] = point.updatedAt
+    }
+    if (Object.hasOwn(result, uid)) continue
+    result['kind:' + uid] = 2
+    result['duration:' + uid] = Math.round(point.duration * 1000)
+    result[uid] = Math.round(point.position * 1000)
+    if (point.completed) result['completed:' + uid] = true
+  }
+  return result
+}
