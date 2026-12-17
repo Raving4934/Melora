@@ -52,6 +52,7 @@ yarn-debug.log*
 pnpm-debug.log*
 
 # 临时与 IDE 文件
+/.codex-attachments/
 .superpowers/
 .workbuddy/
 .idea/
