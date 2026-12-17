@@ -7,6 +7,7 @@ import { AppShell } from './AppShell'
 import { DrawerHeading, DrawerMenu } from './DrawerMenu'
 import { SearchBox } from './SearchBox'
 import { queryClient } from '../lib/api'
+import { startInputModality } from '../lib/input-modality'
 import { setPreference } from '../lib/preferences'
 import { usePlayer } from '../stores/player'
 import { LocalMusicPage } from '../pages/LocalMusic'
@@ -248,6 +249,28 @@ it('正文右滑打开导航，侧栏左滑收起，关闭后不暴露遮罩按�
   expect(screen.queryByRole('button', { name: '关闭侧栏' })).toBeNull()
   expect(main).not.toHaveAttribute('inert')
   expect(main).toHaveFocus()
+})
+
+it('触摸打开侧栏仍转移焦点，键盘接手后恢复焦点轮廓', () => {
+  phone()
+  const stop = startInputModality()
+  try {
+    mount()
+    const trigger = screen.getByRole('button', { name: '打开侧栏' })
+    fireEvent.pointerDown(trigger, { pointerType: 'touch', button: 0, isPrimary: true })
+    fireEvent.click(trigger, { detail: 1 })
+    const active = within(mainNav()).getByRole('link', { name: '排行榜' })
+    expect(active).toHaveFocus()
+    expect(document.documentElement).toHaveAttribute('data-pointer-input')
+
+    fireEvent.keyDown(active, { key: 'Shift', shiftKey: true })
+    expect(document.documentElement).toHaveAttribute('data-pointer-input')
+    fireEvent.keyDown(active, { key: 'Tab', shiftKey: true })
+    expect(document.documentElement).not.toHaveAttribute('data-pointer-input')
+    expect(active).toHaveFocus()
+  } finally {
+    stop()
+  }
 })
 
 it('本地歌曲列表保留纵向和索引手势，只有正文横滑打开侧栏', () => {

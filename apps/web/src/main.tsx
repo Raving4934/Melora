@@ -7,10 +7,13 @@ import App from './App'
 import { queryClient } from './lib/api'
 import { appBasePath } from './lib/base'
 import { isImmersivePath, setDocumentSurface } from './lib/document-surface'
+import { startInputModality } from './lib/input-modality'
 import { registerPWA } from './lib/pwa'
 import { PWAUpdatePrompt } from './components/PWAUpdatePrompt'
 import './themes.css'
 startPreferences()
+const stopInputModality = startInputModality()
+import.meta.hot?.dispose(stopInputModality)
 if (appBasePath) document.documentElement.dataset.host = 'fnos'
 // 开发入口与生产入口保持一致；生产冷加载的首帧由Go在HTML中提前标记。
 setDocumentSurface(isImmersivePath(window.location.pathname, appBasePath || '/'))

@@ -109,6 +109,12 @@ select:focus-visible {
   outline: 2px solid var(--blue);
   outline-offset: 4px;
 }
+/* 保留原生焦点与表单边框。触摸或鼠标产生的键盘轮廓统一收起。 */
+@media not (forced-colors: active) {
+  :root[data-pointer-input] :where(:focus-within, input:focus-visible + span) {
+    outline-style: none !important;
+  }
+}
 input,
 select {
   min-width: 0;

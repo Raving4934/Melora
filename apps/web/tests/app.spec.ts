@@ -513,6 +513,20 @@ async function navigateFromSidebar(page: Page, name: string) {
   await page.getByRole('navigation', { name: '主导航' }).getByRole('link', { name, exact: true }).click()
 }
 
+test('侧栏触摸打开不画外圈，键盘接手时显示焦点', async ({ page, isMobile }) => {
+  test.skip(!isMobile)
+  await page.goto('/')
+  await page.getByRole('button', { name: '打开侧栏' }).tap()
+  const nav = page.getByRole('navigation', { name: '主导航' })
+  const charts = nav.getByRole('link', { name: '排行榜', exact: true })
+  await expect(charts).toBeFocused()
+  await expect(charts).toHaveCSS('outline-style', 'none')
+  await page.keyboard.press('Shift+Tab')
+  const search = nav.getByRole('link', { name: '搜索', exact: true })
+  await expect(search).toBeFocused()
+  await expect(search).toHaveCSS('outline-style', 'solid')
+})
+
 test('Demo 目录 API、全部页面与稳定导航', async ({ page, request }, testInfo) => {
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(error.message))
