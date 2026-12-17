@@ -70,10 +70,11 @@ class LyricsPresentationTest {
     @Test
     fun delayedLyricsFromPreviousTrackNeverEnterTheCurrentPages() {
         val previous = PlayerLyric("previous", "old", "artist", lines, "source")
-        assertTrue(playerLyricLines("current", previous).isEmpty())
-        assertTrue(playerLyricLines(null, previous).isEmpty())
-        assertTrue(playerLyricLines("current", null).isEmpty())
-        assertEquals(lines, playerLyricLines("previous", previous))
+        assertTrue(currentPlayerLyric("current", previous) == null)
+        assertTrue(currentPlayerLyric(null, previous) == null)
+        assertTrue(currentPlayerLyric("current", null) == null)
+        assertEquals(previous, currentPlayerLyric("previous", previous))
+        assertTrue(currentPlayerLyric("previous", previous.copy(lines = emptyList())) == null)
     }
 
     @Test

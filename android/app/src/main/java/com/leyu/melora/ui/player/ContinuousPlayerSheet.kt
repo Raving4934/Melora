@@ -132,7 +132,8 @@ internal fun ContinuousPlayerSheet(
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
     val playerLyric by PlaybackController.lyric.collectAsStateWithLifecycle()
-    val lyricLines = playerLyricLines(track.audioUid, playerLyric)
+    val currentLyric = currentPlayerLyric(track.audioUid, playerLyric)
+    val lyricLines = currentLyric?.lines.orEmpty()
     val displayLyricLines = remember(track, lyricLines) { fullPlayerLyricsOrFallback(track, lyricLines) }
     val timeline = remember(displayLyricLines) { LyricTimeline(displayLyricLines) }
     val lyricPosition = rememberLyricPosition(
@@ -398,6 +399,7 @@ internal fun ContinuousPlayerSheet(
                                 queueMotionEnabled = playerMotionEnabled && expanded,
                                 lyricFrame = lyricFrameState,
                                 lyricLines = lyricLines,
+                                lyricSource = currentLyric?.source,
                                 isCollapsed = collapsed,
                                 isVisible = expanded && (twoPanes || verticalPagerState.currentPage == 0),
                                 queuePagerState = verticalPagerState,

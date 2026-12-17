@@ -32,7 +32,8 @@ import com.leyu.melora.playback.AudioQualityTier
 import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.QualityBadgeMode
-import com.leyu.melora.ui.player.AudioInfoCard
+import com.leyu.melora.ui.player.AudioInfoSection
+import com.leyu.melora.ui.player.PlaybackSourceInfo
 import com.leyu.melora.ui.player.PlayerAppearanceProvider
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -198,7 +199,7 @@ class QualityBadgeTest {
         }
     }
 
-    @Test fun playerAudioInfoCardShowsAFixedOutlinedSpecification() {
+    @Test fun playerAudioInfoShowsAFixedOutlinedQualityCode() {
         val specification = mutableStateOf<AudioSpecification?>(null)
         val dark = mutableStateOf(false)
         val original = MeloraSettings.qualityBadgeMode.value
@@ -207,17 +208,17 @@ class QualityBadgeTest {
         try {
             compose.setContent {
                 val background = if (dark.value) Color(0xFF18222C) else Color(0xFFF0E9DE)
-                Box(Modifier.background(background).testTag("audio-info-card")) {
+                Box(Modifier.background(background).testTag("audio-info-section")) {
                     PlayerAppearanceProvider(dark = dark.value) {
-                        AudioInfoCard("网易云音乐", specification.value, "播放源：缓存")
+                        AudioInfoSection("网易云音乐", specification.value, PlaybackSourceInfo("缓存"), "本地文件", inlineHint = false)
                     }
                 }
             }
 
-            val card = compose.onNodeWithTag("audio-info-card")
-            val resolvingHeight = card.fetchSemanticsNode().size.height
+            val section = compose.onNodeWithTag("audio-info-section")
+            val resolvingHeight = section.fetchSemanticsNode().size.height
             compose.runOnIdle { specification.value = AudioSpecification("audio/flac", 192_000, 4_812_000, bitDepth = 24) }
-            assertEquals("解析完成后音频信息卡应保持原高度", resolvingHeight, card.fetchSemanticsNode().size.height)
+            assertEquals("解析完成后音频信息区应保持原高度", resolvingHeight, section.fetchSemanticsNode().size.height)
             for (night in listOf(false, true)) {
                 compose.runOnIdle { dark.value = night }
                 val badgeWidths = QualityBadgeMode.entries.map { mode ->
@@ -228,10 +229,10 @@ class QualityBadgeTest {
                     compose.onNodeWithText("音源档位：母带").assertDoesNotExist()
 
                     val bounds = badge.fetchSemanticsNode().boundsInRoot
-                    val cardTop = card.fetchSemanticsNode().boundsInRoot.top
-                    val cardPixels = card.captureToImage().toPixelMap()
-                    // 用同一行远离内容的卡片留白采到实际底色，计入播放器卡片自己的半透明层。
-                    val surface = cardPixels[cardPixels.width / 50, (bounds.center.y - cardTop).roundToInt()]
+                    val sectionTop = section.fetchSemanticsNode().boundsInRoot.top
+                    val sectionPixels = section.captureToImage().toPixelMap()
+                    // 从徽标所在行的右侧文字与标签之间采样，底色应与播放页背景一致。
+                    val surface = sectionPixels[sectionPixels.width / 5, (bounds.center.y - sectionTop).roundToInt()]
                     val pixels = badge.captureToImage().toPixelMap()
                     val inset = maxOf(1, pixels.height / 8)
                     val straightEdge = pixels.width * 3 / 8 until pixels.width * 5 / 8
@@ -241,11 +242,11 @@ class QualityBadgeTest {
                                 !pixels[x, pixels.height - 1 - y].resembles(surface, tolerance = 0.07f)
                             }
                     })
-                    assertTrue("$mode, dark=$night: the card surface should show inside the outline", straightEdge.all { x ->
+                    assertTrue("$mode, dark=$night: the player background should show inside the outline", straightEdge.all { x ->
                         pixels[x, inset].resembles(surface, tolerance = 0.022f) &&
                             pixels[x, pixels.height - 1 - inset].resembles(surface, tolerance = 0.022f)
                     })
-                    assertTrue("$mode, dark=$night: the measured short specification should be visible",
+                    assertTrue("$mode, dark=$night: the measured quality code should be visible",
                         (pixels.height / 4 until pixels.height * 3 / 4).any { y ->
                             (pixels.width * 2 / 3 until pixels.width * 7 / 8).any { x ->
                                 !pixels[x, y].resembles(surface, tolerance = 0.10f)

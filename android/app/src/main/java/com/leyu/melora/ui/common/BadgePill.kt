@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
@@ -48,7 +50,7 @@ internal fun BadgePill(
     modifier: Modifier = Modifier,
     mode: QualityBadgeMode? = null,
     height: Dp = QualityBadgeHeight,
-    outlined: Boolean = false,
+    outlineInk: Color? = null,
 ) {
     val eInk = MeloraAppearance.isEInk
     val resolvedMode = mode ?: (LocalQualityBadgeMode.current
@@ -57,10 +59,10 @@ internal fun BadgePill(
     val compact = resolvedMode == QualityBadgeMode.Compact
     // 同一音轨的各个样式共用档位颜色；图文模式的图标仍取自实际编码。
     val palette = audioBadgeAppearance(badge.compactTier).palette
-    val ink = if (eInk) Color.Black else if (dark) palette.dark else palette.light
+    val ink = if (eInk) Color.Black else outlineInk ?: if (dark) palette.dark else palette.light
     val badgeSurface = when {
         eInk -> Modifier.background(Color.White, BadgeShape).border(1.dp, Color.Black, BadgeShape)
-        outlined -> Modifier.border(1.dp, ink.copy(alpha = 0.55f), BadgeShape)
+        outlineInk != null -> Modifier.border(1.dp, ink.copy(alpha = 0.26f), BadgeShape)
         else -> {
             val alpha = if (dark) palette.darkFillAlpha else palette.lightFillAlpha
             Modifier.background(ink.copy(alpha = alpha), BadgeShape)
@@ -74,14 +76,16 @@ internal fun BadgePill(
             if (codec != null) add(codec)
             if (spec != null) add(spec)
         }.joinToString(" · ")
-        Box(
+        Row(
             modifier = modifier
                 .clearAndSetSemantics { contentDescription = description }
-                .height(17.dp)
+                .height(if (outlineInk == null) 17.dp else height)
                 .then(badgeSurface)
                 .padding(horizontal = 6.dp),
-            contentAlignment = Alignment.Center,
+            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (outlineInk != null) Icon(Icons.Rounded.GraphicEq, null, Modifier.size(11.dp), tint = ink)
             BadgeText(badge.compactLabel, ink, 9.25.dp, weight = CompactBadgeWeight, letterSpacing = 0.05.em)
         }
         return

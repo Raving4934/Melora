@@ -3,6 +3,13 @@ package com.leyu.melora.ui.player
 import androidx.compose.runtime.rememberUpdatedState
 import com.leyu.melora.ui.awaitStable
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import com.leyu.melora.playback.AudioSpecification
+import com.leyu.melora.ui.boundsInSameFrame
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
@@ -25,6 +32,7 @@ import com.leyu.melora.ui.theme.MeloraTheme
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -53,8 +61,8 @@ class PlayerCollectionGestureTest {
         compose.onNodeWithText("测试章节2").assertIsDisplayed()
         assertDetailKeepsItsPositionDuringScroll()
         compose.onNodeWithContentDescription("返回").performClick()
-        compose.awaitStable(compose.onNodeWithText("出自专辑"))
-        compose.onNodeWithText("出自专辑").assertIsDisplayed()
+        compose.awaitStable(compose.onNodeWithText("收录专辑"))
+        compose.onNodeWithText("收录专辑").assertIsDisplayed()
         assertNormalPlayerCanStillCollapse()
     }
 
@@ -63,16 +71,54 @@ class PlayerCollectionGestureTest {
         compose.onNodeWithContentDescription("查看歌手歌曲").performClick()
         assertDetailKeepsItsPositionDuringScroll()
         Espresso.pressBack()
-        compose.awaitStable(compose.onNodeWithText("参与创作的艺术家"))
-        compose.onNodeWithText("参与创作的艺术家").assertIsDisplayed()
+        compose.awaitStable(compose.onNodeWithText("主创艺术家"))
+        compose.onNodeWithText("主创艺术家").assertIsDisplayed()
         assertNormalPlayerCanStillCollapse()
     }
 
-    private fun show() {
+    @Test fun creditsPrecedeMetadataAndSourceFollowsTheReadingPane() {
+        cacheArtist()
+        val wide = mutableStateOf(false)
+        val largeText = mutableStateOf(false)
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(2f, if (largeText.value) 1.6f else 1f)) {
+                PlayerAppearanceProvider(dark = wide.value, eInk = largeText.value) {
+                    Box(Modifier.size(if (largeText.value) 300.dp else 360.dp, if (largeText.value) 220.dp else 440.dp)) {
+                        AudioInfoPage(
+                            immersive = false, track = UiTrack("info", "测试曲目", artist, album, source = "kw"),
+                            audioSpec = AudioSpecification("audio/flac", 48_000, -1, bitDepth = 16),
+                            source = PlaybackSourceInfo("乐清风", "已启用自动换源"), lyricSource = "本地文件",
+                            onOpenAlbum = {}, onOpenArtist = null, compact = false, twoPanes = wide.value,
+                        )
+                    }
+                }
+            }
+        }
+        compose.awaitStable(compose.onNodeWithText("乐清风\n已启用自动换源"))
+        val (record, singer, audio) = compose.boundsInSameFrame(
+            compose.onNodeWithText("收录专辑"), compose.onNodeWithText("主创艺术家"), compose.onNodeWithText("音频信息"),
+        )
+        assertEquals(record.left, singer.left, 1f)
+        assertTrue(record.bottom < singer.top && singer.bottom < audio.top)
+        compose.onNodeWithContentDescription("查看歌手歌曲").assertDoesNotExist()
+        compose.onNodeWithText("16-bit · 48 kHz · FLAC").assertIsDisplayed()
+        compose.runOnIdle { wide.value = true }
+        compose.awaitStable(compose.onNodeWithText("乐清风 · 已启用自动换源"))
+        compose.runOnIdle { largeText.value = true }
+        compose.onNodeWithText("本地文件").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("歌词来源").assertIsDisplayed()
+        compose.onNodeWithText("乐清风\n已启用自动换源").assertIsDisplayed()
+    }
+
+    private fun cacheArtist() {
         // page0的头像也走缓存，避免UI回归依赖在线元数据服务。
         val cached = Class.forName("com.leyu.melora.playback.sdk.CatalogMetadata\$Cached")
             .declaredConstructors.single().apply { isAccessible = true }.newInstance(null)
         OnlineCache.put("catalog.artist.$artist", cached)
+    }
+
+    private fun show() {
+        cacheArtist()
         val chapters = (1..40).map { index -> OnlineSong(JSONObject()
             .put("source", "kw").put("songmid", "gesture-$index").put("name", "测试章节$index")
             .put("singer", artist).put("albumName", album).put("albumId", "gesture-fixture")
@@ -100,8 +146,8 @@ class PlayerCollectionGestureTest {
         } else {
             compose.onNodeWithTag("player-pages").performTouchInput { swipeRight() }
         }
-        compose.awaitStable(compose.onNodeWithText("出自专辑"))
-        compose.onNodeWithText("出自专辑").assertIsDisplayed()
+        compose.awaitStable(compose.onNodeWithText("收录专辑"))
+        compose.onNodeWithText("收录专辑").assertIsDisplayed()
     }
 
     private fun assertDetailKeepsItsPositionDuringScroll() {

@@ -4,8 +4,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 
 import com.leyu.melora.ui.common.BadgePill
-import com.leyu.melora.ui.common.QualityBadgeHeight
-import com.leyu.melora.ui.theme.MeloraAppearance
 
 import android.os.SystemClock
 import androidx.compose.foundation.background
@@ -25,15 +23,21 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
-import androidx.compose.material.icons.outlined.Album
-import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Timer
@@ -46,7 +50,6 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import com.leyu.melora.ui.common.AudioEffectsIcon
@@ -83,8 +86,8 @@ import com.leyu.melora.ui.common.SongArtwork
 import java.util.Locale
 
 /** 歌曲状态和歌词流分开发射时，绝不能短暂显示上一首歌词。 */
-internal fun playerLyricLines(uid: String?, lyric: PlayerLyric?): List<LyricLine> =
-    lyric?.takeIf { it.uid == uid }?.lines.orEmpty()
+internal fun currentPlayerLyric(uid: String?, lyric: PlayerLyric?): PlayerLyric? =
+    lyric?.takeIf { it.uid == uid && it.lines.isNotEmpty() }
 
 internal fun fullPlayerLyricsOrFallback(track: UiTrack?, lyrics: List<LyricLine>): List<LyricLine> =
     lyrics.ifEmpty {
@@ -96,9 +99,13 @@ internal fun fullPlayerLyricsOrFallback(track: UiTrack?, lyrics: List<LyricLine>
     }
 
 /** 普通/沉浸 page0 共用来源文案；缓存由真实命中标记判断，不根据资源 ID 猜测。 */
-internal fun playbackSourceLabel(state: PlayerUiState, autoSwitch: Boolean): String {
-    if (state.resolving) return "播放源：正在解析…"
-    if (state.fromCompleteCache) return "播放源：缓存"
+internal data class PlaybackSourceInfo(val name: String, val hint: String? = null) {
+    val summary: String get() = "播放源：" + listOfNotNull(name, hint).joinToString(" · ")
+}
+
+internal fun playbackSourceInfo(state: PlayerUiState, autoSwitch: Boolean): PlaybackSourceInfo {
+    if (state.resolving) return PlaybackSourceInfo("正在解析…")
+    if (state.fromCompleteCache) return PlaybackSourceInfo("缓存")
     val id = state.resolvedBy?.trim().orEmpty()
     val source = when {
         id.isBlank() || id.equals("legacy", true) || id.equals("unverified", true) -> "未知/缓存"
@@ -113,8 +120,8 @@ internal fun playbackSourceLabel(state: PlayerUiState, autoSwitch: Boolean): Str
     val switchedPlatform = state.resolvedPlatform
         ?.takeIf { it in PlatformSource.musicIds && it != state.current?.source }
         ?.let { " · ${platformLabel(it)}" }.orEmpty()
-    val switchHint = if (autoSwitch && state.resolvedBy !in TrackRegistry.LOCAL_RESOURCE_IDS) " · 已启用自动换源" else ""
-    return "播放源：$source$switchedPlatform$switchHint"
+    val switchHint = if (autoSwitch && state.resolvedBy !in TrackRegistry.LOCAL_RESOURCE_IDS) "已启用自动换源" else null
+    return PlaybackSourceInfo(source + switchedPlatform, switchHint)
 }
 
 internal fun platformLabel(source: String?, fallback: String = "本地音频"): String = when (source) {
@@ -151,235 +158,121 @@ internal fun AudioSpecificationLine(specification: AudioSpecification?, modifier
 }
 
 @Composable
-internal fun AudioInfoCard(
-    platformName: String,
-    audioSpec: AudioSpecification?,
-    sourceLabel: String,
-) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = FullPlayerCardSurface,
-        border = if (MeloraAppearance.isEInk) MeloraAppearance.cardBorder else null,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    Icons.Outlined.Info,
-                    contentDescription = null,
-                    tint = FullPlayerTextPrimary,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "音频信息",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = FullPlayerTextPrimary,
-                )
-            }
-            Spacer(Modifier.height(12.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth().heightIn(min = QualityBadgeHeight),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = platformName,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = FullPlayerTextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                audioSpec?.qualityBadge?.let { badge ->
-                    BadgePill(badge, mode = QualityBadgeMode.Split, outlined = true)
-                }
-            }
-            AudioSpecificationLine(audioSpec, Modifier.padding(top = 6.dp))
-            Text(
-                text = sourceLabel,
-                minLines = 2,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                fontSize = 12.sp,
-                color = FullPlayerTextMuted,
-                modifier = Modifier.padding(top = 6.dp),
-            )
-        }
-    }
-}
-
-@Composable
-internal fun AlbumInfoCard(
+internal fun TrackCredits(
     track: UiTrack?,
     onOpenAlbum: (String) -> Unit,
-    modifier: Modifier = Modifier,
+    onOpenArtist: ((String) -> Unit)?,
+    compact: Boolean,
 ) {
-    val albumName = track?.album?.takeIf { it.isNotBlank() }
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = FullPlayerCardSurface,
-        border = if (MeloraAppearance.isEInk) MeloraAppearance.cardBorder else null,
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    Icons.Outlined.Album,
-                    contentDescription = null,
-                    tint = FullPlayerTextPrimary,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "出自专辑",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = FullPlayerTextPrimary,
-                )
-            }
-            Spacer(Modifier.height(12.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable(enabled = albumName != null) { albumName?.let(onOpenAlbum) }
-                    .padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                SongArtwork(
-                    url = track?.artwork,
-                    modifier = Modifier.size(46.dp),
-                    cornerRadius = 8,
-                )
-                Spacer(Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = albumName ?: "未知专辑",
-                        fontSize = 14.sp,
-                        color = FullPlayerTextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = track?.artist ?: "未知艺术家",
-                        fontSize = 12.sp,
-                        color = FullPlayerTextMuted,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
-                }
-                if (albumName != null) {
-                    Icon(
-                        Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                        contentDescription = "查看专辑歌曲",
-                        tint = FullPlayerTextMuted,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
+    val album = track?.album?.takeIf { it.isNotBlank() }
+    val artist = track?.artist?.takeIf { it.isNotBlank() }
+    val size = if (compact) 46.dp else 54.dp
+    var avatar by remember(artist) { mutableStateOf<String?>(null) }
+    LaunchedEffect(artist) { avatar = artist?.let { CatalogMetadata.artist(it)?.image } }
+
+    CreditRow("收录专辑", album, "未知专辑", "查看专辑歌曲", onOpenAlbum) {
+        SongArtwork(track?.artwork, Modifier.size(size), cornerRadius = 9)
+    }
+    Spacer(Modifier.height(if (compact) 10.dp else 18.dp))
+    CreditRow("主创艺术家", artist, "未知艺术家", "查看歌手歌曲", onOpenArtist) {
+        Box(Modifier.size(size).clip(CircleShape).background(LocalPlayerColors.current.cardSelected),
+            contentAlignment = Alignment.Center) {
+            Icon(Icons.Outlined.Person, null, tint = FullPlayerTextMuted, modifier = Modifier.size(size / 2))
+            if (!avatar.isNullOrBlank()) {
+                AsyncImage(avatar, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             }
         }
     }
 }
 
 @Composable
-internal fun ArtistInfoCard(
-    track: UiTrack?,
-    onOpenArtist: ((String) -> Unit)?,
-    modifier: Modifier = Modifier,
+private fun CreditRow(
+    label: String,
+    name: String?,
+    fallback: String,
+    action: String,
+    onOpen: ((String) -> Unit)?,
+    artwork: @Composable () -> Unit,
 ) {
-    val artistName = track?.artist?.takeIf { it.isNotBlank() }
-    val canOpenArtist = artistName != null && onOpenArtist != null
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = FullPlayerCardSurface,
-        border = if (MeloraAppearance.isEInk) MeloraAppearance.cardBorder else null,
-        modifier = modifier.fillMaxWidth(),
+    val enabled = name != null && onOpen != null
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(9.dp))
+            .clickable(enabled = enabled, role = Role.Button) { if (name != null) onOpen?.invoke(name) },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    Icons.Outlined.Person,
-                    contentDescription = null,
-                    tint = FullPlayerTextPrimary,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "参与创作的艺术家",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = FullPlayerTextPrimary,
-                )
-            }
-            Spacer(Modifier.height(12.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable(enabled = canOpenArtist) { if (artistName != null) onOpenArtist?.invoke(artistName) }
-                    .padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // 仅在音频信息页被组合（即进入全屏播放页 page0）时才查询头像，且按名字做进程内缓存
-                var avatarUrl by remember(artistName) { mutableStateOf<String?>(null) }
-                LaunchedEffect(artistName) {
-                    avatarUrl = artistName?.let { CatalogMetadata.artist(it)?.image }
-                }
-                Box(
-                    modifier = Modifier
-                        .size(46.dp)
-                        .clip(CircleShape)
-                        .background(LocalPlayerColors.current.cardSelected),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    val url = avatarUrl
-                    if (!url.isNullOrBlank()) {
-                        AsyncImage(
-                            model = url,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clip(CircleShape),
-                        )
-                    } else {
-                        Icon(
-                            Icons.Outlined.Person,
-                            contentDescription = null,
-                            tint = FullPlayerTextMuted,
-                            modifier = Modifier.size(26.dp),
-                        )
-                    }
-                }
-                Spacer(Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = artistName ?: "未知艺术家",
-                        fontSize = 14.sp,
-                        color = FullPlayerTextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = "主创艺术家",
-                        fontSize = 12.sp,
-                        color = FullPlayerTextMuted,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
-                }
-                if (canOpenArtist) {
-                    Icon(
-                        Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                        contentDescription = "查看歌手歌曲",
-                        tint = FullPlayerTextMuted,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
+        artwork()
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(label, color = FullPlayerTextMuted, fontSize = 12.sp, lineHeight = 17.sp)
+            Text(name ?: fallback, color = FullPlayerTextPrimary, fontSize = 16.sp, lineHeight = 22.sp,
+                fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        if (enabled) {
+            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, action, tint = FullPlayerTextMuted, modifier = Modifier.size(20.dp))
         }
     }
+}
+
+@Composable
+internal fun AudioInfoSection(
+    platformName: String,
+    audioSpec: AudioSpecification?,
+    source: PlaybackSourceInfo,
+    lyricSource: String,
+    inlineHint: Boolean,
+    compact: Boolean = false,
+) {
+    val gap = if (compact) 14.dp else 26.dp
+    val colors = LocalPlayerColors.current
+    val specification = remember(audioSpec) { audioSpec?.playerSpecificationLabel().orEmpty() }
+    Column(Modifier.fillMaxWidth()) {
+        HorizontalDivider(Modifier.padding(top = gap, bottom = gap - 4.dp), color = colors.divider)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(Icons.Rounded.GraphicEq, null, tint = colors.textPrimary, modifier = Modifier.size(18.dp))
+            Text("音频信息", Modifier.semantics { heading() }, fontSize = 15.sp, lineHeight = 22.sp,
+                fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+        }
+        Spacer(Modifier.height(if (compact) 6.dp else 10.dp))
+        AudioInfoRow("歌曲来源") { InfoValue(platformName) }
+        AudioInfoRow("播放音质") {
+            audioSpec?.qualityBadge?.let { badge ->
+                BadgePill(badge, mode = QualityBadgeMode.Compact, outlineInk = colors.textSecondary)
+            }
+            InfoValue(specification.ifEmpty { "—" })
+        }
+        AudioInfoRow("播放源") {
+            Text(
+                buildAnnotatedString {
+                    append(source.name)
+                    source.hint?.let {
+                        withStyle(SpanStyle(color = colors.textSecondary, fontSize = if (inlineHint) 13.sp else 12.sp)) {
+                            append(if (inlineHint) " · " else "\n")
+                            append(it)
+                        }
+                    }
+                },
+                color = colors.textPrimary, textAlign = TextAlign.End, fontSize = 13.sp, lineHeight = 20.sp,
+                modifier = Modifier.padding(vertical = if (source.hint != null && !inlineHint) 7.dp else 0.dp),
+            )
+        }
+        AudioInfoRow("歌词来源") { InfoValue(lyricSource) }
+    }
+}
+
+@Composable
+private fun AudioInfoRow(label: String, value: @Composable () -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 34.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(label, color = FullPlayerTextMuted, fontSize = 13.sp, lineHeight = 20.sp, modifier = Modifier.padding(vertical = 7.dp))
+        Row(Modifier.weight(1f).align(Alignment.CenterVertically),
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically) { value() }
+    }
+}
+
+@Composable
+private fun InfoValue(text: String) {
+    Text(text, color = FullPlayerTextPrimary, fontSize = 13.sp, lineHeight = 17.sp, textAlign = TextAlign.End,
+        style = TextStyle(fontFeatureSettings = "tnum", lineBreak = LineBreak.Paragraph))
 }
 
 internal val CompactLandscapeTitleSize = 20.sp

@@ -10,50 +10,50 @@ class PlaybackSourceLabelTest {
         listOf(null, "legacy", "lx:example.js:hash").forEach { id ->
             listOf(false, true).forEach { autoSwitch ->
                 val state = state(id, "tx").copy(fromCompleteCache = true)
-                assertEquals("播放源：缓存", playbackSourceLabel(state, autoSwitch))
+                assertEquals("播放源：缓存", playbackSourceInfo(state, autoSwitch).summary)
             }
         }
     }
 
     @Test fun missingOrLegacyIdentityRetainsTheUnknownFallbackUnlessCacheHitIsConfirmed() {
         listOf(null, "legacy", "unverified").forEach { id ->
-            assertEquals("播放源：未知/缓存", playbackSourceLabel(state(id), false))
+            assertEquals("播放源：未知/缓存", playbackSourceInfo(state(id), false).summary)
         }
     }
 
     @Test fun unknownResolversDoNotClaimAScriptOrConfirmedCacheHit() {
         listOf("retired-provider:cached-file", "resolver-without-display-name", "lx::hash").forEach { id ->
-            assertEquals("播放源：未知音源", playbackSourceLabel(state(id), false))
+            assertEquals("播放源：未知音源", playbackSourceInfo(state(id), false).summary)
         }
     }
 
     @Test fun localPlaybackKeepsItsLabelWithoutTheAutoSwitchHint() {
-        assertEquals("播放源：本地下载", playbackSourceLabel(state("local"), true))
-        assertEquals("播放源：本地媒体", playbackSourceLabel(state("localmedia"), true))
+        assertEquals("播放源：本地下载", playbackSourceInfo(state("local"), true).summary)
+        assertEquals("播放源：本地媒体", playbackSourceInfo(state("localmedia"), true).summary)
     }
 
     @Test fun networkPlaybackRetainsActualPlatformAndAutoSwitchHint() {
         val state = state("lx:label-test.js:hash", "tx")
-        assertEquals("播放源：label-test · QQ 音乐 · 已启用自动换源", playbackSourceLabel(state, true))
-        assertEquals("播放源：label-test · QQ 音乐", playbackSourceLabel(state, false))
-        assertEquals("播放源：label-test", playbackSourceLabel(state.copy(resolvedPlatform = "kw"), false))
+        assertEquals("播放源：label-test · QQ 音乐 · 已启用自动换源", playbackSourceInfo(state, true).summary)
+        assertEquals("播放源：label-test · QQ 音乐", playbackSourceInfo(state, false).summary)
+        assertEquals("播放源：label-test", playbackSourceInfo(state.copy(resolvedPlatform = "kw"), false).summary)
     }
 
     @Test fun pendingResolutionDoesNotClaimACacheHitOrAPreviousSource() {
         val pending = state("lx:label-test.js:old", "tx").copy(fromCompleteCache = true, resolving = true)
         listOf(false, true).forEach { autoSwitch ->
-            assertEquals("播放源：正在解析…", playbackSourceLabel(pending, autoSwitch))
-            assertEquals("播放源：正在解析…", playbackSourceLabel(PlayerUiState(resolving = true), autoSwitch))
+            assertEquals("播放源：正在解析…", playbackSourceInfo(pending, autoSwitch).summary)
+            assertEquals("播放源：正在解析…", playbackSourceInfo(PlayerUiState(resolving = true), autoSwitch).summary)
         }
-        assertEquals("播放源：缓存", playbackSourceLabel(pending.copy(resolving = false), false))
+        assertEquals("播放源：缓存", playbackSourceInfo(pending.copy(resolving = false), false).summary)
     }
 
     @Test fun switchingBackToNetworkDoesNotKeepTheCacheLabel() {
         val cached = state("lx:label-test.js:hash", "tx").copy(fromCompleteCache = true)
-        assertEquals("播放源：缓存", playbackSourceLabel(cached, true))
+        assertEquals("播放源：缓存", playbackSourceInfo(cached, true).summary)
         val network = cached.copy(fromCompleteCache = false)
-        assertEquals("播放源：label-test · QQ 音乐 · 已启用自动换源", playbackSourceLabel(network, true))
-        assertEquals("播放源：未知/缓存", playbackSourceLabel(PlayerUiState(), false))
+        assertEquals("播放源：label-test · QQ 音乐 · 已启用自动换源", playbackSourceInfo(network, true).summary)
+        assertEquals("播放源：未知/缓存", playbackSourceInfo(PlayerUiState(), false).summary)
     }
 
     private fun state(id: String?, platform: String? = null) = PlayerUiState(

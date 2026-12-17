@@ -1255,7 +1255,7 @@ internal fun FavoritesPage(
 
                     2 -> if (favoriteAlbums.isEmpty()) {
                         EmptyState(
-                            "还没有收藏的专辑\n在播放页「出自专辑」里点红心收藏",
+                            "还没有收藏的专辑\n在播放页「收录专辑」里点红心收藏",
                             Modifier.fillMaxSize().padding(top = LocalChromeTopInset.current),
                         )
                     } else {

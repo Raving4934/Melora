@@ -136,7 +136,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -301,6 +300,7 @@ internal fun FullPlayerPageContent(
     artworkRotation: () -> Float,
     onPageVisualChanged: (showsCover: Boolean, isLight: Boolean, blocksCollapse: Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    lyricSource: String? = null,
     tonearmAngle: (() -> Float)? = null,
     recordChange: VinylRecordChange? = null,
     isVisible: Boolean = true,
@@ -656,11 +656,12 @@ internal fun FullPlayerPageContent(
                     when (pageIndex) {
                         0 -> AudioInfoPage(
                             immersive = immersive,
-                            compactSpacing = compactLandscapeNormal,
-                            largePortrait = largePortrait,
+                            compact = compactLandscapeNormal,
+                            twoPanes = twoPanes,
                             track = track,
                             audioSpec = state.audioSpec,
-                            sourceLabel = playbackSourceLabel(state, autoSwitch),
+                            source = playbackSourceInfo(state, autoSwitch),
+                            lyricSource = lyricSource,
                             onOpenAlbum = { album ->
                                 onImmersiveChange(false)
                                 val raw = track?.raw
@@ -1064,85 +1065,48 @@ private fun showSystemOutputSwitcher(context: Context) {
     }
 }
 
-// 播放页 Page 0: 封面右划显示音频详细信息、出自专辑、参与创作艺术家（专辑/歌手可点击进入聚合页）
 @Composable
-private fun AudioInfoPage(
+internal fun AudioInfoPage(
     immersive: Boolean,
     track: UiTrack?,
     audioSpec: AudioSpecification?,
-    sourceLabel: String,
+    source: PlaybackSourceInfo,
+    lyricSource: String?,
     onOpenAlbum: (String) -> Unit,
     onOpenArtist: ((String) -> Unit)?,
-    compactSpacing: Boolean = false,
-    largePortrait: Boolean = false,
+    compact: Boolean,
+    twoPanes: Boolean,
 ) {
     val platformName = sourceAliasDisplay(track?.source.orEmpty(), platformLabel(track?.source))
-    // 只显示已选中音轨的实测徽标，不借目录最高档或请求档冒充实际音质。
     if (immersive) {
-        ImmersiveTrackNotes(track, platformName, audioSpec, sourceLabel, onOpenAlbum, onOpenArtist)
+        ImmersiveTrackNotes(track, platformName, audioSpec, source.summary, onOpenAlbum, onOpenArtist)
         return
+    }
+    val lyricLabel = when {
+        lyricSource == null -> "—"
+        lyricSource.isBlank() -> "未知"
+        else -> sourceAliasDisplay(lyricSource, platformLabel(lyricSource, fallback = lyricSource))
     }
     val viewConfiguration = LocalViewConfiguration.current
     val verticalViewConfiguration = rememberPlayerVerticalViewConfiguration()
-    CompositionLocalProvider(LocalViewConfiguration provides verticalViewConfiguration) {
-        if (largePortrait) {
-            BoxWithConstraints(Modifier.fillMaxSize()) {
-                val minViewportHeight = maxHeight
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .heightIn(min = minViewportHeight)
-                        .padding(vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
-                ) {
-                    CompositionLocalProvider(LocalViewConfiguration provides viewConfiguration) {
-                        AudioInfoCard(
-                            platformName = platformName,
-                            audioSpec = audioSpec,
-                            sourceLabel = sourceLabel,
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        ) {
-                            AlbumInfoCard(
-                                track = track,
-                                onOpenAlbum = onOpenAlbum,
-                                modifier = Modifier.weight(1f).fillMaxHeight(),
-                            )
-                            ArtistInfoCard(
-                                track = track,
-                                onOpenArtist = onOpenArtist,
-                                modifier = Modifier.weight(1f).fillMaxHeight(),
-                            )
-                        }
-                    }
-                }
-            }
-        } else {
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        val viewport = maxHeight
+        val inlineHint = twoPanes && maxWidth >= 300.dp * LocalDensity.current.fontScale
+        CompositionLocalProvider(LocalViewConfiguration provides verticalViewConfiguration) {
             Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(if (compactSpacing) 10.dp else 14.dp),
+                Modifier.widthIn(max = 480.dp).fillMaxWidth().verticalScroll(rememberScrollState())
+                    .heightIn(min = viewport).padding(horizontal = 4.dp, vertical = if (compact) 4.dp else 12.dp),
+                verticalArrangement = Arrangement.Center,
             ) {
                 CompositionLocalProvider(LocalViewConfiguration provides viewConfiguration) {
-                    AudioInfoCard(
-                        platformName = platformName,
-                        audioSpec = audioSpec,
-                        sourceLabel = sourceLabel,
-                    )
-                    AlbumInfoCard(track = track, onOpenAlbum = onOpenAlbum)
-                    ArtistInfoCard(track = track, onOpenArtist = onOpenArtist)
+                    TrackCredits(track, onOpenAlbum, onOpenArtist, compact)
+                    AudioInfoSection(platformName, audioSpec, source, lyricLabel, inlineHint, compact)
                 }
             }
         }
     }
 }
 
-/** 沉浸 Page 0 是唱片内页，而不是普通播放器的三张工具卡。解析结果与跳转仍由同一入口提供。 */
 @Composable
 internal fun ImmersiveTrackNotes(
     track: UiTrack?,
