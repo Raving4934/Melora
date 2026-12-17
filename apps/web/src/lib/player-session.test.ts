@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   createPlayerSessionPersistence,
+  listenSessionEdits,
   PLAYER_SESSION_KEYS as keys,
   PLAYER_SESSION_MAX_BYTES,
   PLAYER_SESSION_PROGRESS_INTERVAL,
@@ -361,8 +362,19 @@ describe('存储安全边界和进度写入预算', () => {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
       throw new DOMException('full', 'QuotaExceededError')
     })
-    change({ track, queue: [track], position: 21 })
-    persistence.flush()
-    expect(readPlayerSession()).toMatchObject({ track, queue: [track], position: 21 })
+    const sync = vi.fn()
+    listenSessionEdits(sync)
+    try {
+      change({ track, queue: [track], position: 21 })
+      expect(readPlayerSession().queue).toEqual([])
+      persistence.flush()
+      expect(readPlayerSession()).toMatchObject({ track, queue: [track], position: 21 })
+      expect(sync).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ position: 21 }),
+        expect.objectContaining({ track, queue: [track] }),
+      )
+    } finally {
+      listenSessionEdits()
+    }
   })
 })

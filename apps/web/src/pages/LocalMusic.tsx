@@ -39,7 +39,7 @@ import { api, queryClient, send } from '../lib/api'
 import { currentDataSignal } from '../lib/data-identity'
 import { errorMessage, formatBytes, formatTime } from '../lib/format'
 import { saveFavorites } from '../lib/favorites'
-import { downloadLocalMusic, removeLocalTracks } from '../lib/local-music'
+import { downloadLocalMusic } from '../lib/local-music'
 import { usePreference } from '../lib/preferences'
 import { player, usePlayer } from '../stores/player'
 import { notify, useUI } from '../stores/ui'
@@ -389,7 +389,7 @@ export function LocalMusicPage() {
           const remaining = previous && new Set([...previous].filter((id) => !removed.has(id)))
           return remaining?.size ? remaining : null
         })
-        removeLocalTracks(deleted)
+        player.removeDeletedTracks(deleted)
       }
       if (failed.length)
         notify(

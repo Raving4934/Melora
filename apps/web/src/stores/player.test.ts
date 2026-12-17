@@ -4,10 +4,10 @@ import type { PlayInfo, Provider, Track } from '../lib/types'
 import type { SourcesState } from '../lib/source-types'
 import { queryClient } from '../lib/api'
 import { useUI } from './ui'
-import { PLAYER_SESSION_KEYS, readPlayerSession } from '../lib/player-session'
-import { activateDataIdentity, writeClientData } from '../lib/data-identity'
+import { listenSessionEdits, PLAYER_SESSION_KEYS, readPlayerSession } from '../lib/player-session'
+import { activateDataIdentity, readClientData, writeClientData } from '../lib/data-identity'
 import { setPreference } from '../lib/preferences'
-import { downloadLocalMusic, removeLocalTracks } from '../lib/local-music'
+import { downloadLocalMusic } from '../lib/local-music'
 import { readSyncedBookProgress, recordSyncedBookProgress } from '../lib/android-sync-progress'
 import { saveBackupRecords } from '../lib/android-sync-records'
 import {
@@ -3424,10 +3424,118 @@ it('本地附件下载不创建服务器任务，删除当前项时保留其余�
   }
   vi.mocked(fetch).mockImplementation(async () => json(local))
   await player.play(local, [track, local, liveTrack])
-  removeLocalTracks([liveTrack.id])
+  player.removeDeletedTracks([liveTrack.id])
   expect(usePlayer.getState().playing).toBe(true)
-  removeLocalTracks([local.id])
-  expect(usePlayer.getState()).toMatchObject({ playing: false, track: null, queue: [track] })
+  await vi.waitFor(() => expect(usePlayer.getState().historyRecorded).toBe(true))
+  const sync = vi.fn()
+  listenSessionEdits(sync)
+  try {
+    player.removeDeletedTracks([local.id])
+    expect(usePlayer.getState()).toMatchObject({ playing: false, track: null, queue: [track] })
+    expect(sync).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ trackId: null }),
+      expect.objectContaining({ track: null, queue: [track] }),
+    )
+  } finally {
+    listenSessionEdits()
+  }
+})
+
+describe('删歌与在途播放请求', () => {
+  const local = { ...track, id: 'local:' + '2'.repeat(64), providerId: 'local' }
+  const path = '/local-music/' + encodeURIComponent(local.id)
+
+  it('删除仍在出声的旧曲时停止媒体，迟到的无源结果无法恢复旧曲', async () => {
+    const backend = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation(async (input, init) =>
+      String(input).endsWith(path) ? json(local) : backend(input, init),
+    )
+    await player.play(local, [local, track])
+    let release!: (response: Response) => void
+    resolve = () => new Promise((done) => (release = done))
+    const selecting = player.play(liveTrack)
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+    expect(usePlayer.getState().track).toEqual(liveTrack)
+    expect(currentAudio!.paused).toBe(false)
+
+    const sync = vi.fn()
+    listenSessionEdits(sync)
+    try {
+      player.removeDeletedTracks([local.id])
+      expect(playedRequests()[0].init?.signal?.aborted).toBe(true)
+      release(json({ error: { code: 'lx_source_required', message: '没有音源' } }, 409))
+      await selecting
+      expect(usePlayer.getState()).toMatchObject({ track: null, queue: [track], playing: false })
+      expect(currentAudio).toMatchObject({ paused: true, src: '' })
+      expect(readPlayerSession()).toMatchObject({ track: null, queue: [track] })
+      expect(sync).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ trackId: null }),
+        expect.objectContaining({ track: null, queue: [track] }),
+      )
+    } finally {
+      listenSessionEdits()
+    }
+  })
+
+  it('删除尚未接管媒体的曲目时取消该请求并保留当前歌曲的真实进度', async () => {
+    await player.play(track, [track, local])
+    const element = currentAudio!
+    player.seek(25)
+    const backend = vi.mocked(fetch).getMockImplementation()!
+    let release!: (response: Response) => void
+    let signal: AbortSignal | null | undefined
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      if (!String(input).endsWith(path)) return backend(input, init)
+      signal = init?.signal
+      return new Promise((done) => (release = done))
+    })
+    const selecting = player.play(local)
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+    element.currentTime = 26
+    player.removeDeletedTracks([local.id])
+    expect(signal?.aborted).toBe(true)
+    release(json(local))
+    await selecting
+    expect(usePlayer.getState()).toMatchObject({ track, position: 26, queue: [track], playing: true })
+    expect(element).toMatchObject({ paused: false, src: info.url })
+    expect(readPlayerSession()).toMatchObject({ track, position: 26, queue: [track] })
+  })
+
+  it('异步载入的替换队列剔除解析期间删除的文件', async () => {
+    await player.play(track)
+    let release!: (response: Response) => void
+    resolve = () => new Promise((done) => (release = done))
+    const selecting = player.play(liveTrack, [liveTrack, local])
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+    player.removeDeletedTracks([local.id])
+    release(json({ ...info, trackId: liveTrack.id }))
+    await selecting
+    expect(usePlayer.getState()).toMatchObject({ track: liveTrack, queue: [liveTrack], playing: true })
+    expect(readPlayerSession().queue).toEqual([liveTrack])
+  })
+})
+
+it.each(['stop', 'clearSession'] as const)('%s 只清理本机，明确清空待播仍同步剩余队列', async (action) => {
+  await player.play(track, [track, liveTrack])
+  await vi.waitFor(() => expect(usePlayer.getState().historyRecorded).toBe(true))
+  const sync = vi.fn()
+  listenSessionEdits(sync)
+  try {
+    player.clearQueue()
+    expect(sync).toHaveBeenCalledTimes(1)
+    expect(sync).toHaveBeenLastCalledWith(
+      expect.objectContaining({ trackId: track.id }),
+      expect.objectContaining({ track, queue: [track] }),
+    )
+    sync.mockClear()
+    player[action]()
+    expect(sync).not.toHaveBeenCalled()
+    expect(readClientData(PLAYER_SESSION_KEYS.queue)).toBeNull()
+    expect(readClientData(PLAYER_SESSION_KEYS.playback)).toBeNull()
+    expect(currentAudio).toMatchObject({ paused: true, src: '' })
+  } finally {
+    listenSessionEdits()
+  }
 })
 
 it('本地歌曲直连授权文件并写入一次最近播放，不调用在线解析或换源', async () => {

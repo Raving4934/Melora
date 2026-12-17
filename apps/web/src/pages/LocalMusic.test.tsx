@@ -6,7 +6,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { queryClient } from '../lib/api'
 import * as localCover from '../lib/local-cover'
-import { downloadLocalMusic, removeLocalTracks } from '../lib/local-music'
+import { downloadLocalMusic } from '../lib/local-music'
 import { player } from '../stores/player'
 import { useUI } from '../stores/ui'
 import { LocalMusicPage } from './LocalMusic'
@@ -22,7 +22,6 @@ it('在真正滚动的歌曲列表指定纵向触控，允许侧栏接管横滑'
 
 vi.mock('../lib/local-music', () => ({
   downloadLocalMusic: vi.fn(),
-  removeLocalTracks: vi.fn(),
 }))
 
 function song(no: number, title: string, artist = '', size = 1_024): LocalTrack {
@@ -417,6 +416,7 @@ it('小屏歌曲操作使用抽屉，下载单首与多选可走同一个下载�
 })
 
 it('删除需确认，部分失败时仅清除已删除的歌曲并保留失败项', async () => {
+  const removeDeletedTracks = vi.spyOn(player, 'removeDeletedTracks').mockImplementation(() => {})
   const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     if (String(input).endsWith('/local-music/delete') && init?.method === 'POST')
       return json({ deleted: [first.id], failed: [third.id] })
@@ -435,7 +435,7 @@ it('删除需确认，部分失败时仅清除已删除的歌曲并保留失败�
   click('删除所选歌曲')
   confirm = screen.getByRole('dialog', { name: '删除本地文件' })
   fireEvent.click(within(confirm).getByRole('button', { name: '确认删除' }))
-  await waitFor(() => expect(removeLocalTracks).toHaveBeenCalledWith([first.id]))
+  await waitFor(() => expect(removeDeletedTracks).toHaveBeenCalledWith([first.id]))
   expect(fetcher.mock.calls[0]?.[1]).toMatchObject({ body: JSON.stringify({ ids: [first.id, third.id] }) })
   expect(screen.queryByRole('button', { name: '选择 繁體' })).not.toBeInTheDocument()
   expect(screen.getByRole('button', { name: '选择 中文歌曲' })).toHaveAttribute('aria-pressed', 'true')

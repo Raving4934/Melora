@@ -246,6 +246,8 @@ type PlayOutcomeSession = {
   bookCheckpoint?: { position: number; duration: number; completed: boolean; time: number }
 }
 type BookMode = 'resume' | 'restart'
+type QueueItems = Pick<PlayerSession, 'queue' | 'trackIds' | 'nextTrackIds'>
+type CommitSelection = (deletedTrackIds?: ReadonlySet<string>) => void
 type DirectoryIntent = {
   id: string
   title: string
@@ -274,7 +276,8 @@ type ResolveTransaction = {
   directory?: DirectoryIntent
   rollbackState: PlayerState
   previousTrack: Track | null
-  commitSelection?: () => void
+  commitSelection?: CommitSelection
+  deletedTrackIds?: Set<string>
   element: HTMLAudioElement | undefined
   previousURL: string
   previousMediaActive: boolean
@@ -1011,6 +1014,15 @@ function restorePreviousSelection(transaction: ResolveTransaction, seek?: Pendin
   if (restorePlaying && transaction.oldMediaWaiting) armStallTimer()
 }
 
+function cancelSelection(transaction: ResolveTransaction) {
+  requestVersion++
+  resolving = false
+  activeController?.abort()
+  activeController = undefined
+  activeResolveTransaction = undefined
+  restorePreviousSelection(transaction)
+}
+
 function changeDirectoryIntent(next?: DirectoryIntent) {
   cancelStartupPlayback()
   const previous = directoryIntent
@@ -1025,12 +1037,7 @@ function changeDirectoryIntent(next?: DirectoryIntent) {
     !transaction.committing
   ) {
     // 目录缓存可以继续填充，已开始但尚未提交的媒体解析须立即撤销。
-    requestVersion++
-    resolving = false
-    activeController?.abort()
-    activeController = undefined
-    activeResolveTransaction = undefined
-    restorePreviousSelection(transaction)
+    cancelSelection(transaction)
   }
   if (directoryIntent === next) set({ pendingCollectionId: next?.id ?? null })
 }
@@ -1049,7 +1056,7 @@ type ResolveOptions = {
   sourceGuarded?: boolean
   directory?: DirectoryIntent
   rollbackState?: PlayerState
-  commitSelection?: () => void
+  commitSelection?: CommitSelection
   explicitPosition?: boolean
 }
 const tierTimedOut = new Error('音源解析超时，请重试或切换音源。')
@@ -1410,6 +1417,7 @@ async function resolveTrack(track: Track, options: ResolveOptions): Promise<Reso
     rollbackState,
     previousTrack: rollbackState.track,
     commitSelection,
+    deletedTrackIds: previousTransaction?.deletedTrackIds,
     element: audio,
     previousURL,
     previousMediaActive,
@@ -1493,7 +1501,7 @@ async function resolveTrack(track: Track, options: ResolveOptions): Promise<Reso
     phase = 'media'
     transaction.committing = true
     pendingSeek = { version, value: position, explicit: pendingSeek?.explicit }
-    transaction.commitSelection?.()
+    transaction.commitSelection?.(transaction.deletedTrackIds)
     element.pause()
     const reported = resolvedPlaybackQuality(info, track, declared)
     const measured = measuredPlaybackAudio(info.audioSpec, reported)
@@ -1581,7 +1589,7 @@ async function resolveTrack(track: Track, options: ResolveOptions): Promise<Reso
       failPlayback(message)
       // 普通失败保留选中失败曲目的既有行为；无源错误不提交选择。
       transaction.committing = true
-      transaction.commitSelection?.()
+      transaction.commitSelection?.(transaction.deletedTrackIds)
     }
     return 'failed'
   } finally {
@@ -1791,6 +1799,75 @@ function continueBookWindow(state: PlayerState, chapter: Track, automatic: boole
   )
 }
 
+function resetPlayback(session?: Partial<PlayerSession>) {
+  reload = undefined
+  streamRef = undefined
+  resumingStream = false
+  startupDeadline = 0
+  startupRecents?.abort()
+  directoryIntent?.controller.abort()
+  directoryIntent = undefined
+  requestVersion++
+  activeController?.abort()
+  activeController = undefined
+  activeResolveTransaction = undefined
+  cancelAudioSpec()
+  cancelLocalPlaybackDiagnosis()
+  clearStallTimer()
+  resolving = false
+  resumeWithoutResolve = false
+  desiredPlaying = false
+  expectedURL = ''
+  mediaVersion = 0
+  pendingSeek = undefined
+  updateMediaSession(null)
+  try {
+    if (audio) {
+      audio.pause()
+      audio.removeAttribute('src')
+      audio.load()
+    }
+  } catch {
+    // WebView 媒体销毁失败也必须继续执行隐私清理。
+  }
+  recoveryCount = 0
+  legacyRefreshCount = 0
+  flushPlayOutcome(false)
+  resetPlayOutcome(null)
+  set({
+    collectionId: null,
+    pendingCollectionId: null,
+    trackIds: [],
+    bookQueue: null,
+    nextTrackIds: [],
+    track: null,
+    historyRecorded: false,
+    historyGeneration: undefined,
+    resolvedTrack: null,
+    queue: [],
+    playing: false,
+    loading: false,
+    position: 0,
+    duration: 0,
+    error: null,
+    recovering: false,
+    sourceId: null,
+    attemptedSources: [],
+    quality: 'standard',
+    requestedQuality: 'standard',
+    resolvedQuality: null,
+    audioSpec: null,
+    mediaRequestQuality: null,
+    availableQualities: ['standard'],
+    ...session,
+  })
+}
+
+function clearLocalPlayback(preferences?: Partial<PlayerSession>) {
+  sessionPersistence.withoutSaving(() => resetPlayback(preferences))
+  sessionPersistence.clear()
+}
+
 export const player = {
   // 逐字渲染按需读取已提交媒体的时钟，不为取时间创建音频或逐帧更新全局状态。
   currentPosition() {
@@ -1871,68 +1948,9 @@ export const player = {
       bookQueue: collectionId ? 'window' : null,
     })
   },
-  // 显式 stop 是清空会话（现有网关拒绝入口已调用），不是关闭抽屉/切路由。
+  // 失去访问权限时清理本机，服务器队列保留供下次认证恢复。
   stop() {
-    reload = undefined
-    streamRef = undefined
-    resumingStream = false
-    startupDeadline = 0
-    startupRecents?.abort()
-    directoryIntent?.controller.abort()
-    directoryIntent = undefined
-    requestVersion++
-    activeController?.abort()
-    activeController = undefined
-    cancelAudioSpec()
-    cancelLocalPlaybackDiagnosis()
-    clearStallTimer()
-    resolving = false
-    resumeWithoutResolve = false
-    desiredPlaying = false
-    expectedURL = ''
-    mediaVersion = 0
-    pendingSeek = undefined
-    updateMediaSession(null)
-    try {
-      if (audio) {
-        audio.pause()
-        audio.removeAttribute('src')
-        audio.load()
-      }
-    } catch {
-      // WebView 媒体销毁失败也必须继续执行隐私清理。
-    }
-    recoveryCount = 0
-    legacyRefreshCount = 0
-    flushPlayOutcome(false)
-    resetPlayOutcome(null)
-    set({
-      collectionId: null,
-      pendingCollectionId: null,
-      trackIds: [],
-      bookQueue: null,
-      nextTrackIds: [],
-      track: null,
-      historyRecorded: false,
-      historyGeneration: undefined,
-      resolvedTrack: null,
-      queue: [],
-      playing: false,
-      loading: false,
-      position: 0,
-      duration: 0,
-      error: null,
-      recovering: false,
-      sourceId: null,
-      attemptedSources: [],
-      quality: 'standard',
-      requestedQuality: 'standard',
-      resolvedQuality: null,
-      audioSpec: null,
-      mediaRequestQuality: null,
-      availableQualities: ['standard'],
-    })
-    sessionPersistence.clear()
+    clearLocalPlayback()
   },
   // 用户明确清空历史时丢弃清空边界前的统计，避免旧 outcome 复活新记录。
   historyCleared() {
@@ -1947,16 +1965,14 @@ export const player = {
     } else resetPlayOutcome(usePlayer.getState().track?.id ?? null)
     set(history)
   },
-  // 登录退出/账号切换请主线调用；清掉内存与磁盘，不删除服务器播放历史。
+  // 退出登录时一并重置本机的播放偏好。
   clearSession() {
-    player.stop()
-    set({ volume: 0.7, muted: false, volumeBeforeMute: 0.7, playbackRate: 1, mode: 'list' })
-    sessionPersistence.clear()
+    clearLocalPlayback({ volume: 0.7, muted: false, volumeBeforeMute: 0.7, playbackRate: 1, mode: 'list' })
   },
   // 新数据库不能复活旧媒体/队列；同代际已有快照只恢复为暂停态。
   restoreDataSession() {
     sessionPersistence.withoutSaving(() => {
-      player.clearSession()
+      resetPlayback()
       const restored = readRestoredSession()
       resetPlayOutcome(restored.track?.id ?? null, restored.historyRecorded, restored.historyGeneration)
       set({
@@ -2037,23 +2053,26 @@ export const player = {
       sourceGuarded: true,
       directory,
       rollbackState: previousState,
-      commitSelection: () => {
+      commitSelection: (deletedTrackIds) => {
         if (selectionCommitted) return
         selectionCommitted = true
         flushPlayOutcome(false)
         resetPlayOutcome(track.id)
         set((state) => {
           // 解析时编辑的队列优先，成功和普通失败都只补入选中的曲目。
-          const replace = requestedQueue && state.queue === previousState.queue
-          let nextQueue = replace ? requestedQueue : state.queue
+          const replacement = deletedTrackIds
+            ? requestedQueue?.filter((item) => !deletedTrackIds.has(item.id))
+            : requestedQueue
+          const replace = replacement && state.queue === previousState.queue
+          let nextQueue = replace ? replacement : state.queue
           const alreadyQueued = nextQueue.some((item) => item.id === track.id)
           if (!alreadyQueued)
             nextQueue = placeAfterCurrent(nextQueue, track, requestedQueue ? undefined : previousTrack?.id)
           const preserve = options.preserveCollection || (!requestedQueue && alreadyQueued)
           const collectionId = options.collectionId ?? (preserve ? state.collectionId : null)
           const trackIds =
-            requestedQueue && options.collectionId
-              ? requestedQueue.map((item) => item.id)
+            replacement && options.collectionId
+              ? replacement.map((item) => item.id)
               : preserve
                 ? state.trackIds
                 : []
@@ -2105,7 +2124,7 @@ export const player = {
       // 主动取消仍保留已选曲目；与成功/普通失败共用一次性选择提交。
       if (transaction) {
         transaction.committing = true
-        transaction.commitSelection?.()
+        transaction.commitSelection?.(transaction.deletedTrackIds)
       }
       requestVersion++
       activeController?.abort()
@@ -2326,6 +2345,38 @@ export const player = {
         nextTrackIds: state.nextTrackIds.filter((item) => item !== id),
       })
   },
+  removeDeletedTracks(ids: string[]) {
+    if (!ids.length) return
+    const deleted = new Set(ids)
+    const state = usePlayer.getState()
+    const current = currentQueueTrack(state)
+    const remaining: QueueItems = {
+      queue: state.queue.filter((item) => !deleted.has(item.id)),
+      trackIds: state.trackIds.filter((id) => !deleted.has(id)),
+      nextTrackIds: state.nextTrackIds.filter((id) => !deleted.has(id)),
+    }
+    if (current && deleted.has(current.id)) {
+      // 删除正在播放的文件时停止媒体，并直接提交删减后的队列。
+      resetPlayback(remaining)
+      return
+    }
+    const transaction = activeResolveTransaction
+    if (resolving && transaction?.version === requestVersion && !transaction.committing) {
+      if (state.track && deleted.has(state.track.id)) {
+        cancelSelection(transaction)
+        changeDirectoryIntent()
+      } else if (transaction.commitSelection) {
+        transaction.deletedTrackIds ??= new Set()
+        for (const id of deleted) transaction.deletedTrackIds.add(id)
+      }
+    }
+    if (
+      remaining.queue.length !== state.queue.length ||
+      remaining.trackIds.length !== state.trackIds.length ||
+      remaining.nextTrackIds.length !== state.nextTrackIds.length
+    )
+      set(remaining)
+  },
   clearQueue() {
     cancelStartupPlayback()
     if (directoryIntent?.continuation) changeDirectoryIntent()
@@ -2363,7 +2414,7 @@ const disposeOutcomeLifecycle = () => {
   window.removeEventListener('pageshow', resumeOutcomeAfterPageShow)
   if (import.meta.hot) {
     sessionPersistence.dispose()
-    sessionPersistence.withoutSaving(() => player.stop())
+    sessionPersistence.withoutSaving(resetPlayback)
   }
 }
 outcomeLifecycleWindow.__meloraDisposeOutcomeLifecycle = disposeOutcomeLifecycle

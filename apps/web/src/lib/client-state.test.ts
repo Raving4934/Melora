@@ -5,6 +5,7 @@ import { applyPreferences, getPreferences, setPreference } from './preferences'
 import { setLyricFont, getLyricFontPreference } from './lyric-font'
 import {
   createPlayerSessionPersistence,
+  PLAYER_SESSION_PROGRESS_INTERVAL,
   queueSnapshot,
   sharedPlayback,
   readPlayerSession,
@@ -78,6 +79,46 @@ it('进库先恢复外观和队列，局部改动只提交对应字段和当前�
   expect(patches()[2].queue).toBeUndefined()
   expect(patches()[2].playback.volume).toBeUndefined()
   storage.dispose()
+})
+
+it('连续调整本机音量保留立即保存，进度只按原节奏同步', async () => {
+  activateDataIdentity({ generation, resetLegacy: true })
+  let state = { ...readPlayerSession(), track, queue: [track], position: 17, duration: 128 }
+  mock.mockResolvedValue(undefined).mockResolvedValueOnce({
+    preferences: { theme: 'auto' },
+    queue: queueSnapshot(state),
+    queueKey: 'c'.repeat(32),
+    playback: sharedPlayback(state),
+  })
+  const ready = vi.fn()
+  stop = startClientState(generation, ready)
+  await vi.waitFor(() => expect(ready).toHaveBeenCalledWith(true))
+  vi.useFakeTimers()
+  const storage = createPlayerSessionPersistence(() => state)
+  const change = (patch: Partial<typeof state>) => {
+    const previous = state
+    state = { ...state, ...patch }
+    storage.sync(state, previous)
+  }
+  try {
+    for (let step = 1; step <= 20; step++) {
+      change({ position: 17 + step * 0.1 })
+      change({ volume: step / 100 })
+      await vi.advanceTimersByTimeAsync(50)
+    }
+    expect(readPlayerSession()).toMatchObject({ position: 19, volume: 0.2 })
+    expect(patches()).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(PLAYER_SESSION_PROGRESS_INTERVAL)
+    expect(patches()).toHaveLength(1)
+    expect(patches()[0]).toEqual({
+      generation,
+      queueKey: 'c'.repeat(32),
+      playback: sharedPlayback(state),
+    })
+  } finally {
+    storage.dispose()
+    vi.useRealTimers()
+  }
 })
 it('已有本机队列只在空服务器首次合并，换歌后使用新版本号，不上传媒体地址', async () => {
   const original = readPlayerSession()

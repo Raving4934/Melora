@@ -348,9 +348,12 @@ export function queueSnapshot(
 ) {
   return { version, ...metadata(state) }
 }
-export function sharedPlayback(state: PlayerSession) {
-  const { volume, muted, volumeBeforeMute, ...shared } = playback(state)
+function shareablePlayback(snapshot: ReturnType<typeof playback>) {
+  const { volume, muted, volumeBeforeMute, ...shared } = snapshot
   return shared
+}
+export function sharedPlayback(state: PlayerSession) {
+  return shareablePlayback(playback(state))
 }
 export type QueueSnapshot = ReturnType<typeof queueSnapshot>
 export type PlaybackSnapshot = ReturnType<typeof sharedPlayback>
@@ -376,21 +379,33 @@ export function cacheSharedSession(queue: QueueSnapshot, progress: PlaybackSnaps
     4096,
   )
 }
-/** 队列仅结构变更时序列化；timeupdate 最多每 5 秒写一份小快照。 */
+/** 跨设备同步只处理共享字段，设备音量立即落盘且不抢占进度定时器。 */
 export function createPlayerSessionPersistence(getState: () => PlayerSession) {
   let timer: ReturnType<typeof setTimeout> | undefined
-  let dirty = false
-  let queueDirty = false
+  let localDirty = false
+  let sharedDirty = false
+  let pendingQueue: QueueSnapshot | undefined
   let suspended = 0
-  function flush() {
-    if (suspended) return
+  function stopTimer() {
     if (timer !== undefined) clearTimeout(timer)
     timer = undefined
-    const state = getState()
-    const snapshot = queueDirty ? queueSnapshot(state) : undefined
-    if (snapshot) queueDirty = !write(PLAYER_SESSION_KEYS.queue, snapshot, PLAYER_SESSION_MAX_BYTES)
-    if (dirty || snapshot) onFlush?.(sharedPlayback(state), snapshot)
-    if (dirty) dirty = !write(PLAYER_SESSION_KEYS.playback, playback(state), 4096)
+  }
+  function persist(queue?: QueueSnapshot) {
+    if (suspended) return
+    stopTimer()
+    if (queue) pendingQueue = queue
+    if (pendingQueue && write(PLAYER_SESSION_KEYS.queue, pendingQueue, PLAYER_SESSION_MAX_BYTES))
+      pendingQueue = undefined
+    if (!localDirty && !sharedDirty) return
+    const snapshot = playback(getState())
+    if (localDirty) localDirty = !write(PLAYER_SESSION_KEYS.playback, snapshot, 4096)
+    if (sharedDirty) {
+      sharedDirty = false
+      onFlush?.(shareablePlayback(snapshot), queue)
+    }
+  }
+  function flush() {
+    persist()
   }
   function sync(state: PlayerSession, previous: PlayerSession) {
     if (suspended) return
@@ -401,32 +416,38 @@ export function createPlayerSessionPersistence(getState: () => PlayerSession) {
       state.trackIds !== previous.trackIds ||
       state.bookQueue !== previous.bookQueue ||
       state.nextTrackIds !== previous.nextTrackIds
-    queueDirty ||= changedQueue
-    const changedSettings =
-      state.volume !== previous.volume ||
-      state.muted !== previous.muted ||
-      state.volumeBeforeMute !== previous.volumeBeforeMute ||
+    const changedSharedSettings =
       state.playbackRate !== previous.playbackRate ||
       state.quality !== previous.quality ||
       state.mode !== previous.mode ||
       state.historyRecorded !== previous.historyRecorded ||
       state.historyGeneration !== previous.historyGeneration
-    if (changedQueue || changedSettings) {
-      dirty = true
-      flush()
-    } else if (
-      (getPreferences().rememberProgress && state.position !== previous.position) ||
-      state.duration !== previous.duration
-    ) {
-      dirty = true
-      if (timer === undefined) timer = setTimeout(flush, PLAYER_SESSION_PROGRESS_INTERVAL)
+    if (changedQueue || changedSharedSettings) {
+      localDirty = sharedDirty = true
+      persist(changedQueue ? queueSnapshot(state) : undefined)
+      return
     }
+    if (
+      state.duration !== previous.duration ||
+      (state.position !== previous.position && getPreferences().rememberProgress)
+    ) {
+      localDirty = sharedDirty = true
+      timer ??= setTimeout(flush, PLAYER_SESSION_PROGRESS_INTERVAL)
+    }
+    if (
+      state.volume !== previous.volume ||
+      state.muted !== previous.muted ||
+      state.volumeBeforeMute !== previous.volumeBeforeMute
+    )
+      localDirty = !write(PLAYER_SESSION_KEYS.playback, playback(state), 4096)
+  }
+  function discardPending() {
+    stopTimer()
+    localDirty = sharedDirty = false
+    pendingQueue = undefined
   }
   function clear() {
-    if (timer !== undefined) clearTimeout(timer)
-    timer = undefined
-    dirty = false
-    queueDirty = false
+    discardPending()
     if (suspended) return
     remove(PLAYER_SESSION_KEYS.queue)
     remove(PLAYER_SESSION_KEYS.playback)
@@ -443,10 +464,7 @@ export function createPlayerSessionPersistence(getState: () => PlayerSession) {
     clear,
     // 更换已验证服务端数据代际：废弃旧定时写入，重置内存时不擦掉新代际快照。
     withoutSaving<T>(callback: () => T): T {
-      if (timer !== undefined) clearTimeout(timer)
-      timer = undefined
-      dirty = false
-      queueDirty = false
+      discardPending()
       suspended++
       try {
         return callback()
