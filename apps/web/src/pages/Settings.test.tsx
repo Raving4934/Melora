@@ -230,6 +230,12 @@ describe('v5 Settings 字段自动保存界面', () => {
       fireEvent.click(link)
       await waitFor(() => expect(link).toHaveAttribute('aria-current', 'page'))
       expect(document.getElementById(id)).toBeInTheDocument()
+      if (id === 'sync-settings') {
+        const dav = screen.getByRole('region', { name: 'WebDAV 同步' })
+        expect(within(dav).getByRole('switch', { name: '同步我的记录' })).toHaveAccessibleDescription(
+          /自动合并/,
+        )
+      }
       expect(
         document.querySelectorAll(
           '#basic-settings,#sync-settings,#about-settings,#lx-source-settings,#playback-settings,#download-settings,#local-music-settings',

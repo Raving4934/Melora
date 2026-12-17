@@ -31,7 +31,7 @@ it('常见问题和协议可离线查看，不自动联网检查更新', () => {
     'https://github.com/Raving4934/Melora',
   )
   fireEvent.click(screen.getByText('如何与安卓同步？'))
-  expect(screen.getByText(/WebDAV/)).toBeVisible()
+  expect(screen.getByText(/WebDAV.*「同步我的记录」/)).toBeVisible()
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(screen.getByText('如何与安卓同步？').closest('details')).toHaveAttribute('open')
   for (const [name, file] of [

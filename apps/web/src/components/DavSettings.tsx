@@ -50,7 +50,7 @@ export function DavSettings() {
       </div>
       <div className="settings-item">
         <div className="settings-item-control">
-          <strong id="dav-auto-label">自动同步</strong>
+          <strong id="dav-auto-label">同步我的记录</strong>
           <p id="dav-auto-help">
             打开乐屿、回到前台及使用期间，自动合并收藏、歌单、最近播放和听书断点。删除仅影响本端。
           </p>
@@ -168,7 +168,7 @@ export function DavSettings() {
       )}
       {panel === 'clear' && (
         <Modal title="移除 WebDAV 连接？" onClose={close}>
-          <p>移除整个资料库的 WebDAV 连接，同时关闭自动同步。已同步的资料和远程记录都会保留。</p>
+          <p>移除整个资料库的 WebDAV 连接，同时关闭「同步我的记录」。已同步的资料和远程记录都会保留。</p>
           <div className="modal-actions">
             <button className="button secondary" onClick={close}>
               取消
