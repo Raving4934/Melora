@@ -31,6 +31,7 @@ var (
 const maxResponseBytes = 2 << 20
 const maxTrackCache = 4000
 const PageSize = 20
+const wyPlaylistBatch = 100
 
 type HTTPDoer interface {
 	Do(*http.Request) (*http.Response, error)
@@ -322,6 +323,20 @@ func (c *WY) convertAll(songs []Song, limit int) []model.Track {
 	}
 	return result
 }
+
+func (c *WY) songDetails(ctx context.Context, ids []int64) ([]Song, error) {
+	encoded, _ := json.Marshal(ids)
+	var response struct {
+		Songs      []Song          `json:"songs"`
+		Privileges json.RawMessage `json:"privileges"`
+	}
+	if err := c.get(ctx, "/api/song/detail", url.Values{"ids": {string(encoded)}}, &response); err != nil {
+		return nil, err
+	}
+	wyApplyPrivileges(response.Songs, response.Privileges)
+	return response.Songs, nil
+}
+
 func (c *WY) Track(ctx context.Context, raw string) (model.Track, error) {
 	n, err := number(raw)
 	if err != nil {
@@ -334,15 +349,11 @@ func (c *WY) Track(ctx context.Context, raw string) (model.Track, error) {
 		track.CatalogQualities = slices.Clone(track.CatalogQualities)
 		return track, nil
 	}
-	var response struct {
-		Songs      []Song          `json:"songs"`
-		Privileges json.RawMessage `json:"privileges"`
-	}
-	if err = c.get(ctx, "/api/song/detail", url.Values{"ids": {fmt.Sprintf("[%d]", n)}}, &response); err != nil {
+	songs, err := c.songDetails(ctx, []int64{n})
+	if err != nil {
 		return model.Track{}, err
 	}
-	wyApplyPrivileges(response.Songs, response.Privileges)
-	for _, song := range response.Songs {
+	for _, song := range songs {
 		if song.ID == n {
 			if t, ok := c.convert(song); ok {
 				return t, nil
@@ -449,19 +460,46 @@ func (c *WY) Playlists(ctx context.Context, category string, page int) ([]model.
 	}
 	return collections(rows, category, limit), more, nil
 }
-func (c *WY) Playlist(ctx context.Context, raw string) (model.Collection, error) {
+
+type wyPlaylistTrackID int64
+
+func (ref *wyPlaylistTrackID) UnmarshalJSON(raw []byte) error {
+	*ref = 0
+	var row struct {
+		ID json.Number `json:"id"`
+	}
+	// 无效条目仍占一个原始位置，不能让后面的 ID 左移。
+	if json.Unmarshal(raw, &row) == nil {
+		n, _ := row.ID.Int64()
+		if n > 0 && n < 10_000_000_000_000_000 {
+			*ref = wyPlaylistTrackID(n)
+		}
+	}
+	return nil
+}
+
+func (c *WY) Playlist(ctx context.Context, raw string, offset int) (model.Collection, error) {
+	if offset < 0 {
+		return model.Collection{}, ErrInput
+	}
 	n, err := number(raw)
 	if err != nil {
 		return model.Collection{}, err
 	}
+	type detail struct {
+		playlist
+		TrackIDs []wyPlaylistTrackID `json:"trackIds"`
+	}
 	var response struct {
-		Result     playlist        `json:"result"`
-		Playlist   playlist        `json:"playlist"`
+		Result     detail          `json:"result"`
+		Playlist   detail          `json:"playlist"`
 		Privileges json.RawMessage `json:"privileges"`
 	}
+	ctx, cancel := context.WithTimeout(ctx, 9*time.Second)
+	defer cancel()
 	// 旧 /api/playlist/detail 实测会忽略 n，取完整榜单/歌单后再截断已太晚。
-	// v6 的 n 在服务端生效，s=0 不请求订阅者资料；继续使用原有网络体积限制。
-	if err = c.get(ctx, "/api/v6/playlist/detail", url.Values{"id": {strconv.FormatInt(n, 10)}, "n": {"100"}, "s": {"0"}}, &response); err != nil {
+	// v6 返回有界的内联资料和完整曲目 ID，offset 由本地在同一份目录缓存中处理。
+	if err = c.get(ctx, "/api/v6/playlist/detail", url.Values{"id": {strconv.FormatInt(n, 10)}, "n": {strconv.Itoa(wyPlaylistBatch)}, "s": {"0"}}, &response); err != nil {
 		return model.Collection{}, err
 	}
 	p := response.Result
@@ -474,17 +512,96 @@ func (c *WY) Playlist(ctx context.Context, raw string) (model.Collection, error)
 	if clean(p.Name, 200) == "" {
 		return model.Collection{}, ErrUnavailable
 	}
-	out := collection(p, "歌单")
+	out := collection(p.playlist, "歌单")
 	wyApplyPrivileges(p.Tracks, response.Privileges)
-	out.Tracks = c.convertAll(p.Tracks, 100)
-	if len(out.Tracks) == 0 && (p.TrackCount > 0 || len(p.Tracks) > 0) {
-		return model.Collection{}, ErrUnavailable
+	if !slices.ContainsFunc(p.TrackIDs, func(ref wyPlaylistTrackID) bool { return ref > 0 }) {
+		// 只有内联资料时按实际返回的歌曲建立索引，上游忽略 n 时也能取到后面的批次。
+		p.TrackIDs = nil
+		seen := make(map[int64]bool, len(p.Tracks))
+		for _, song := range p.Tracks {
+			if song.ID > 0 && !seen[song.ID] && strings.TrimSpace(song.Name) != "" {
+				seen[song.ID] = true
+				p.TrackIDs = append(p.TrackIDs, wyPlaylistTrackID(song.ID))
+			}
+		}
+		if len(p.TrackIDs) == 0 {
+			if p.TrackCount > 0 || len(p.Tracks) > 0 {
+				return model.Collection{}, ErrUnavailable
+			}
+			if offset != 0 {
+				return model.Collection{}, ErrInput
+			}
+			out.Tracks = []model.Track{}
+			return out, nil
+		}
+		out.TrackCount = max(out.TrackCount, len(p.TrackIDs))
 	}
-	if p.TrackCount > len(out.Tracks) {
-		out.Description = fmt.Sprintf("当前加载 %d 首，共 %d 首。", len(out.Tracks), p.TrackCount) + out.Description
+	if out.TrackCount == 0 {
+		out.TrackCount = len(p.TrackIDs)
 	}
-	out.TrackCount = len(out.Tracks)
+	available := min(out.TrackCount, len(p.TrackIDs))
+	if offset >= available {
+		return model.Collection{}, ErrInput
+	}
+	end := offset + min(wyPlaylistBatch, available-offset)
+	ids := make([]int64, 0, end-offset)
+	seen := make(map[wyPlaylistTrackID]bool, end)
+	for i, ref := range p.TrackIDs[:end] {
+		if ref == 0 || seen[ref] {
+			continue
+		}
+		seen[ref] = true
+		if i >= offset {
+			ids = append(ids, int64(ref))
+		}
+	}
+	out.Tracks, err = c.playlistTracks(ctx, ids, p.Tracks)
+	if err != nil {
+		return model.Collection{}, err
+	}
+	if end < available {
+		out.NextOffset = end
+	}
 	return out, nil
+}
+
+func (c *WY) playlistTracks(ctx context.Context, ids []int64, embedded []Song) ([]model.Track, error) {
+	byID := make(map[int64]*Song, len(ids))
+	remember := func(songs []Song) {
+		for i := range songs {
+			song := &songs[i]
+			if byID[song.ID] == nil && strings.TrimSpace(song.Name) != "" {
+				byID[song.ID] = song
+			}
+		}
+	}
+	remember(embedded)
+	missing := make([]int64, 0, len(ids))
+	for _, n := range ids {
+		if byID[n] == nil {
+			missing = append(missing, n)
+		}
+	}
+	if len(missing) > 0 {
+		songs, err := c.songDetails(ctx, missing)
+		if err != nil {
+			return nil, err
+		}
+		if songs == nil {
+			return nil, ErrUnavailable
+		}
+		remember(songs)
+	}
+	// 详情回应可能重排、混入额外曲目或省略下架条目，最终顺序只由歌单 ID 决定。
+	tracks := make([]model.Track, 0, len(ids))
+	for _, n := range ids {
+		if song := byID[n]; song != nil {
+			if track, ok := c.convert(*song); ok {
+				tracks = append(tracks, track)
+			}
+		}
+	}
+	return tracks, nil
 }
 
 type SearchArtist struct {
@@ -629,19 +746,14 @@ func (c *WY) withSearchCovers(ctx context.Context, tracks []model.Track) []model
 	if len(ids) == 0 {
 		return tracks
 	}
-	encoded, _ := json.Marshal(ids)
-	var response struct {
-		Songs      []Song          `json:"songs"`
-		Privileges json.RawMessage `json:"privileges"`
-	}
 	bounded, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	if c.get(bounded, "/api/song/detail", url.Values{"ids": {string(encoded)}}, &response) != nil {
+	songs, err := c.songDetails(bounded, ids)
+	if err != nil {
 		return tracks
 	}
-	wyApplyPrivileges(response.Songs, response.Privileges)
 	replacements := map[string]model.Track{}
-	for _, song := range response.Songs {
+	for _, song := range songs {
 		if !wanted[id(song.ID)] {
 			continue
 		}

@@ -54,7 +54,7 @@ export async function saveFavorites(
     const existing = new Set(current.map((entry) => entry.id))
     const additions = saved
       .filter((item) => !existing.has(item.id))
-      .map((item) => (kind === 'playlists' ? { ...item, tracks: undefined } : item))
+      .map((item) => (kind === 'playlists' ? { ...item, tracks: undefined, nextOffset: undefined } : item))
     const next = selected
       ? [...additions.reverse(), ...current]
       : current.filter((entry) => !ids.has(entry.id))

@@ -45,10 +45,10 @@ func NewKW(client HTTPDoer) *KW {
 }
 
 const (
-	kwSearchPageSize   = 20
-	kwPlaylistPageSize = 24
-	kwTrackLimit       = 100
-	kwMaxPage          = 50
+	kwSearchPageSize        = 20
+	kwPlaylistPageSize      = 24
+	kwPlaylistTrackPageSize = 100
+	kwMaxPage               = 50
 )
 
 // 保留 errors.Is(err, ErrUnavailable)，但不把其他平台名字或上游错误正文泄漏给 UI。
@@ -565,21 +565,27 @@ func (k *KW) kwChartMeta(ctx context.Context, rid string) (kwChartNode, bool) {
 	return found, ok
 }
 
-// kwChartPageSize 为公开榜单接口接受的最大页大小（实测 rn>=50 返回 code=-1）。
-const kwChartPageSize = 30
+const (
+	// 公开榜单接口实测 rn>=50 返回 code=-1。每批读取四个完整页。
+	kwChartPageSize   = 30
+	kwChartBatchPages = 4
+)
 
-func (k *KW) Chart(ctx context.Context, raw string) (model.Collection, error) {
+func (k *KW) Chart(ctx context.Context, raw string, offset int) (model.Collection, error) {
 	rid, err := kwParseID(raw, "chart_")
 	if err != nil {
 		return model.Collection{}, err
+	}
+	if offset < 0 || offset%kwChartPageSize != 0 {
+		return model.Collection{}, ErrInput
 	}
 	meta, hasMeta := k.kwChartMeta(ctx, rid)
 	tracks := []model.Track{}
 	seen := map[string]bool{}
 	cover := ""
-	total := 0
-	maxPages := (kwTrackLimit + kwChartPageSize - 1) / kwChartPageSize
-	for page := 1; page <= maxPages; page++ {
+	total, next := 0, offset
+	for i := 0; i < kwChartBatchPages; i++ {
+		page := next/kwChartPageSize + 1
 		response, err := k.kwGet(ctx, "wapi.kuwo.cn", "/api/www/bang/bang/musicList", url.Values{"bangId": {rid}, "pn": {strconv.Itoa(page)}, "rn": {strconv.Itoa(kwChartPageSize)}, "httpsStatus": {"1"}})
 		if err != nil {
 			return model.Collection{}, err
@@ -595,7 +601,8 @@ func (k *KW) Chart(ctx context.Context, raw string) (model.Collection, error) {
 			return model.Collection{}, err
 		}
 		pageTotal, ok := kwCount(data, "num")
-		if !ok || page != 1 && pageTotal != total {
+		if !ok || i != 0 && pageTotal != total ||
+			!kwPageMatches(data, page, "pn") || !kwPageMatches(data, kwChartPageSize, "rn") {
 			return model.Collection{}, kwErrUnavailable
 		}
 		total = pageTotal
@@ -603,13 +610,14 @@ func (k *KW) Chart(ctx context.Context, raw string) (model.Collection, error) {
 		if err != nil {
 			return model.Collection{}, err
 		}
-		if len(rows) > kwChartPageSize || !kwListConsistent(total, (page-1)*kwChartPageSize, len(rows)) {
+		if len(rows) != min(kwChartPageSize, max(0, total-next)) {
 			return model.Collection{}, kwErrUnavailable
 		}
 		if cover == "" {
 			cover = kwImage(kwText(data, "img"))
 		}
-		pageTracks, err := k.cachedTracks(rows, kwChartPageSize, "")
+		next += len(rows)
+		pageTracks, err := k.cachedTracks(kwVisibleCollectionRows(rows), kwChartPageSize, "")
 		if err != nil {
 			return model.Collection{}, err
 		}
@@ -619,12 +627,12 @@ func (k *KW) Chart(ctx context.Context, raw string) (model.Collection, error) {
 				tracks = append(tracks, track)
 			}
 		}
-		if len(rows) == 0 || len(tracks) >= kwTrackLimit || len(tracks) >= total {
+		if next >= total {
 			break
 		}
 	}
-	if len(tracks) > kwTrackLimit {
-		tracks = tracks[:kwTrackLimit]
+	if next >= total {
+		next = 0
 	}
 	title, category, description := "排行榜", "排行榜", ""
 	if hasMeta {
@@ -636,43 +644,21 @@ func (k *KW) Chart(ctx context.Context, raw string) (model.Collection, error) {
 		}
 		description = meta.Intro
 	}
-	if total > len(tracks) {
-		description = fmt.Sprintf("当前加载 %d 首，共 %d 首。", len(tracks), total) + description
-	}
 	if cover == "" && hasMeta {
 		cover = meta.CoverURL
 	}
 	if cover == "" && len(tracks) > 0 {
 		cover = tracks[0].CoverURL
 	}
-	return model.Collection{ID: raw, ProviderID: "kw", Title: title, Description: description, CoverURL: cover, TrackCount: total, Category: category, Tracks: tracks}, nil
+	return model.Collection{ID: raw, ProviderID: "kw", Title: title, Description: description, CoverURL: cover, TrackCount: total, NextOffset: next, Category: category, Tracks: tracks}, nil
 }
-func (k *KW) trackCollection(response kwObject, raw, category, nameKey, countKey string) (model.Collection, error) {
-	name := kwClean(kwText(response, nameKey), 200)
-	total, valid := kwCount(response, countKey)
-	if name == "" || !valid {
-		return model.Collection{}, kwErrUnavailable
-	}
-	rows, err := kwObjects(response, "musiclist")
-	if err != nil {
-		return model.Collection{}, err
-	}
-	if !kwListConsistent(total, 0, len(rows)) {
-		return model.Collection{}, kwErrUnavailable
-	}
-	tracks, err := k.cachedTracks(rows, kwTrackLimit, "")
-	if err != nil {
-		return model.Collection{}, err
-	}
-	description := kwClean(kwText(response, "info"), 1000)
-	if total > len(tracks) {
-		description = fmt.Sprintf("当前加载 %d 首，共 %d 首。", len(tracks), total) + description
-	}
-	cover := kwImage(kwText(response, "v9_pic2", "pic"))
-	if cover == "" && len(tracks) > 0 {
-		cover = tracks[0].CoverURL
-	}
-	return model.Collection{ID: raw, ProviderID: "kw", Title: name, Description: description, CoverURL: cover, TrackCount: len(tracks), PlayCount: rawPlayCount(response, "playnum", "playcnt", "playcount"), Category: category, Tracks: tracks}, nil
+
+func kwVisibleCollectionRows(rows []kwObject) []kwObject {
+	return slices.DeleteFunc(rows, func(row kwObject) bool {
+		online, hasOnline := kwCount(row, "online")
+		visible, hasVisible := kwCount(row, "isshow")
+		return hasOnline && online == 0 || hasVisible && visible == 0
+	})
 }
 
 func (k *KW) Playlists(ctx context.Context, category string, page int) ([]model.Collection, bool, error) {
@@ -734,13 +720,17 @@ func (k *KW) playlists(ctx context.Context, category string, page int, order str
 	items, err := kwPlaylistCards(rows[:min(len(rows), kwPlaylistPageSize)], category, kwPlaylistPageSize)
 	return items, page < kwMaxPage && page*kwPlaylistPageSize < total, err
 }
-func (k *KW) Playlist(ctx context.Context, raw string) (model.Collection, error) {
+func (k *KW) Playlist(ctx context.Context, raw string, offset int) (model.Collection, error) {
 	rid, err := kwParseID(raw, "playlist_")
 	if err != nil {
 		return model.Collection{}, err
 	}
+	if offset < 0 || offset%kwPlaylistTrackPageSize != 0 {
+		return model.Collection{}, ErrInput
+	}
+	page := offset / kwPlaylistTrackPageSize
 	// vipver 为匿名旧客户端的数据格式版本，不是账号 VIP 状态；这里只取目录。
-	response, err := k.kwGet(ctx, "nplserver.kuwo.cn", "/pl.svc", url.Values{"op": {"getlistinfo"}, "pid": {rid}, "pn": {"0"}, "rn": {strconv.Itoa(kwTrackLimit)}, "encode": {"utf8"}, "keyset": {"pl2012"}, "identity": {"kuwo"}, "pcmp4": {"1"}, "newver": {"1"}, "vipver": {"MUSIC_9.0.5.0_W1"}})
+	response, err := k.kwGet(ctx, "nplserver.kuwo.cn", "/pl.svc", url.Values{"op": {"getlistinfo"}, "pid": {rid}, "pn": {strconv.Itoa(page)}, "rn": {strconv.Itoa(kwPlaylistTrackPageSize)}, "encode": {"utf8"}, "keyset": {"pl2012"}, "identity": {"kuwo"}, "pcmp4": {"1"}, "newver": {"1"}, "vipver": {"MUSIC_9.0.5.0_W1"}})
 	if err != nil {
 		return model.Collection{}, err
 	}
@@ -750,7 +740,8 @@ func (k *KW) Playlist(ctx context.Context, raw string) (model.Collection, error)
 	if kwText(response, "result") != "ok" {
 		return model.Collection{}, kwErrUnavailable
 	}
-	if !kwPageMatches(response, 0, "state", "pn") {
+	if !kwPageMatches(response, 0, "state") ||
+		!kwPageMatches(response, page, "pn") || !kwPageMatches(response, kwPlaylistTrackPageSize, "rn") {
 		return model.Collection{}, kwErrUnavailable
 	}
 	if raw, exists := response["ispub"]; exists {
@@ -767,7 +758,34 @@ func (k *KW) Playlist(ctx context.Context, raw string) (model.Collection, error)
 	if actual != rid {
 		return model.Collection{}, ErrNotFound
 	}
-	return k.trackCollection(response, raw, "歌单", "title", "total")
+	title := kwClean(kwText(response, "title"), 200)
+	total, valid := kwCount(response, "total")
+	rows, err := kwObjects(response, "musiclist")
+	if err != nil || !valid || title == "" || !kwListConsistent(total, offset, len(rows)) {
+		return model.Collection{}, kwErrUnavailable
+	}
+	// 上游可能多返回几项。下一页按原列表位置推进，剔除下架和重复项后仍然读完整页。
+	rows = rows[:min(len(rows), kwPlaylistTrackPageSize)]
+	if len(rows) != min(kwPlaylistTrackPageSize, max(0, total-offset)) {
+		return model.Collection{}, kwErrUnavailable
+	}
+	next := offset + len(rows)
+	if next >= total {
+		next = 0
+	}
+	tracks, err := k.cachedTracks(kwVisibleCollectionRows(rows), kwPlaylistTrackPageSize, "")
+	if err != nil {
+		return model.Collection{}, err
+	}
+	cover := kwImage(kwText(response, "v9_pic2", "pic"))
+	if cover == "" && len(tracks) > 0 {
+		cover = tracks[0].CoverURL
+	}
+	return model.Collection{
+		ID: raw, ProviderID: "kw", Title: title, Description: kwClean(kwText(response, "info"), 1000),
+		CoverURL: cover, TrackCount: total, NextOffset: next,
+		PlayCount: rawPlayCount(response, "playnum", "playcnt", "playcount"), Category: "歌单", Tracks: tracks,
+	}, nil
 }
 func (k *KW) PlaylistCategories(ctx context.Context) ([]PlaylistCategory, error) {
 	response, err := k.kwGet(ctx, "wapi.kuwo.cn", "/api/pc/classify/playlist/getTagList", url.Values{"cmd": {"rcm_keyword_playlist"}, "user": {"0"}, "prod": {"kwplayer_pc_9.0.5.0"}, "loginUid": {"0"}, "loginSid": {"0"}})

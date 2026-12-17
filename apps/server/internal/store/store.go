@@ -204,6 +204,7 @@ func (s *Store) FavoriteTrack(ctx context.Context, track model.Track, add bool) 
 }
 func (s *Store) FavoritePlaylist(ctx context.Context, playlist model.Collection, add bool) error {
 	playlist.Tracks = nil
+	playlist.NextOffset = 0
 	return s.favorite(ctx, "favorite_playlists", playlist.ID, playlist, add)
 }
 func (s *Store) favorite(ctx context.Context, table, id string, value any, add bool) error {

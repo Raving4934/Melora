@@ -13,7 +13,8 @@ import {
   RefreshCw,
 } from 'lucide-react'
 import { Link, useLocation, useParams } from 'react-router'
-import { idPath, useAPI } from '../lib/api'
+import { useAPI } from '../lib/api'
+import { useCollectionDetail } from '../lib/collection-tracks'
 import { useSourceNames } from '../lib/source-names'
 import { setFavorite } from '../lib/favorites'
 import type { Collection, DiscoveryFeed, Track } from '../lib/types'
@@ -64,34 +65,7 @@ function ResultRegion({ pending, children }: { pending: boolean; children: React
 }
 
 export function ChartDetailPage() {
-  const { id = '' } = useParams()
-  const result = useAPI<Collection>(`/charts/${idPath(id)}`)
-  const current = result.isPlaceholderData ? undefined : result.data
-  const pending = result.isPending || result.isPlaceholderData
-  return (
-    <>
-      <ResultRegion pending={pending}>
-        <QueryState
-          pending={pending}
-          fallback={<CollectionDetailSkeleton />}
-          error={result.error}
-          retry={result.refetch}
-        >
-          {current ? (
-            <CollectionDetail
-              collection={current}
-              tracks={current.tracks || []}
-              pending={false}
-              error={null}
-              refreshing={result.isFetching}
-              refresh={result.refetch}
-              kind="榜单"
-            />
-          ) : null}
-        </QueryState>
-      </ResultRegion>
-    </>
-  )
+  return <CatalogDetail kind="榜单" />
 }
 
 const recommendationPath = '/recommendations/daily'
@@ -418,6 +392,7 @@ function CollectionDetail({
   actions,
   filters,
   emptyTitle,
+  onPlay,
   backToDiscover = false,
 }: {
   collection: Collection
@@ -431,6 +406,7 @@ function CollectionDetail({
   actions?: ReactNode
   filters?: ReactNode
   emptyTitle?: string
+  onPlay?: (track?: Track) => void
   backToDiscover?: boolean
 }) {
   const { search } = useLocation()
@@ -443,7 +419,7 @@ function CollectionDetail({
         label={backToDiscover ? '返回发现' : `回到${kind}目录`}
         count={
           tracks && tracks.length < collection.trackCount
-            ? `已加载 ${tracks.length} 首，共 ${collection.trackCount} 首`
+            ? `${collection.nextOffset ? '已加载' : '可用'} ${tracks.length} 首，共 ${collection.trackCount} 首`
             : `${tracks?.length ?? collection.trackCount} 首歌曲`
         }
         actions={actions}
@@ -451,15 +427,16 @@ function CollectionDetail({
         refreshLabel={refreshLabel}
         refreshing={refreshing}
         disabled={pending || !tracks?.length}
-        play={() => void player.playCollection(collection.id, tracks || [])}
+        play={onPlay ? () => onPlay() : () => void player.playCollection(collection.id, tracks || [])}
       />
       {filters}
       <ResultRegion pending={pending}>
         <DetailList
           id={collection.id}
           kind={kind}
+          onPlay={onPlay}
           tracks={tracks || []}
-          pending={pending}
+          pending={pending || (refreshing && !!collection.nextOffset && !tracks?.length)}
           error={error}
           retry={refresh}
           emptyTitle={emptyTitle}
@@ -470,15 +447,62 @@ function CollectionDetail({
 }
 
 export function PlaylistDetailPage() {
+  return <CatalogDetail kind="歌单" />
+}
+
+function CatalogDetail({ kind }: { kind: '歌单' | '榜单' }) {
   const { id = '' } = useParams()
-  const result = useAPI<Collection>(`/playlists/${idPath(id)}`)
+  const result = useCollectionDetail(kind, id)
+  const current = result.data
+  return (
+    <ResultRegion pending={result.isPending}>
+      <QueryState
+        pending={result.isPending}
+        fallback={<CollectionDetailSkeleton />}
+        error={result.error}
+        retry={result.refetch}
+      >
+        {current && (
+          <CollectionDetail
+            collection={current}
+            tracks={current.tracks ?? []}
+            onPlay={result.play}
+            pending={false}
+            error={null}
+            refreshing={result.isFetching}
+            refresh={result.refetch}
+            kind={kind}
+            filters={
+              result.incomplete && (
+                <div className="discovery-inline-error" role="alert">
+                  <span>
+                    {result.changed ? '曲目列表已变化，请重新加载' : '后续歌曲加载失败，已保留前面的歌曲'}
+                  </span>
+                  <button
+                    className="text-button"
+                    type="button"
+                    disabled={result.isFetching}
+                    onClick={() => void result.refetch()}
+                  >
+                    {result.changed ? '重新加载' : '继续加载'}
+                  </button>
+                </div>
+              )
+            }
+            actions={kind === '歌单' && <PlaylistFavorite current={current} />}
+          />
+        )}
+      </QueryState>
+    </ResultRegion>
+  )
+}
+
+function PlaylistFavorite({ current }: { current: Collection }) {
   const favorites = useAPI<Collection[]>('/library/favorites/playlists')
   const [saving, setSaving] = useState(false)
-  const current = result.isPlaceholderData ? undefined : result.data
-  const pending = result.isPending || result.isPlaceholderData
-  const liked = favorites.data?.some((item) => item.id === id)
-  const toggleFavorite = async () => {
-    if (!current || saving) return
+  const liked = favorites.data?.some((item) => item.id === current.id)
+  async function toggleFavorite() {
+    if (saving) return
     setSaving(true)
     try {
       if (await setFavorite('playlists', current, !liked)) {
@@ -491,40 +515,15 @@ export function PlaylistDetailPage() {
     }
   }
   return (
-    <>
-      <ResultRegion pending={pending}>
-        <QueryState
-          pending={pending}
-          fallback={<CollectionDetailSkeleton />}
-          error={result.error}
-          retry={result.refetch}
-        >
-          {current ? (
-            <CollectionDetail
-              collection={current}
-              tracks={current.tracks || []}
-              pending={false}
-              error={null}
-              refreshing={result.isFetching}
-              refresh={result.refetch}
-              kind="歌单"
-              actions={
-                <button
-                  aria-label={liked ? '已收藏' : '收藏歌单'}
-                  className={`button secondary ${liked ? 'liked' : ''}`}
-                  disabled={saving || favorites.isPending}
-                  onClick={() => {
-                    void toggleFavorite()
-                  }}
-                >
-                  <Heart size={15} fill={liked ? 'currentColor' : 'none'} />
-                  <span>{liked ? '已收藏' : '收藏歌单'}</span>
-                </button>
-              }
-            />
-          ) : null}
-        </QueryState>
-      </ResultRegion>
-    </>
+    <button
+      type="button"
+      aria-label={liked ? '已收藏' : '收藏歌单'}
+      className={`button secondary ${liked ? 'liked' : ''}`}
+      disabled={saving || favorites.isPending}
+      onClick={toggleFavorite}
+    >
+      <Heart size={15} fill={liked ? 'currentColor' : 'none'} />
+      <span>{liked ? '已收藏' : '收藏歌单'}</span>
+    </button>
   )
 }

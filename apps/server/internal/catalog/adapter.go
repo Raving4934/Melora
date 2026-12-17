@@ -34,9 +34,9 @@ func positiveSize(value any) bool {
 type Adapter interface {
 	Search(context.Context, string, string, int) (SearchResult, error)
 	Charts(context.Context) ([]model.Collection, error)
-	Chart(context.Context, string) (model.Collection, error)
+	Chart(context.Context, string, int) (model.Collection, error)
 	Playlists(context.Context, string, int) (items []model.Collection, hasMore bool, err error)
-	Playlist(context.Context, string) (model.Collection, error)
+	Playlist(context.Context, string, int) (model.Collection, error)
 	PlaylistCategories(context.Context) ([]PlaylistCategory, error)
 	Track(context.Context, string) (model.Track, error)
 	MusicInfo(context.Context, string) (map[string]any, error)
@@ -58,8 +58,8 @@ type BookAdapter interface {
 
 var ErrUnsupported = errors.New("此平台暂不支持该目录能力")
 
-func (c *WY) Chart(ctx context.Context, id string) (model.Collection, error) {
-	return c.Playlist(ctx, id)
+func (c *WY) Chart(ctx context.Context, id string, offset int) (model.Collection, error) {
+	return c.Playlist(ctx, id, offset)
 }
 
 var _ Adapter = (*WY)(nil)

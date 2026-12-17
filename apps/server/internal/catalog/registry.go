@@ -392,23 +392,23 @@ func (r *Registry) MusicInfo(ctx context.Context, id string) (map[string]any, er
 	r.rememberMetadata(ctx, []model.CatalogMetadata{item})
 	return music, nil
 }
-func (r *Registry) Playlist(ctx context.Context, id string) (model.Collection, error) {
-	a, e := r.byID(id)
-	if e != nil {
-		return model.Collection{}, e
-	}
-	item, err := a.Playlist(ctx, id)
-	if err == nil {
-		r.rememberTracks(ctx, item.Tracks)
-	}
-	return item, err
+func (r *Registry) Playlist(ctx context.Context, id string, offset int) (model.Collection, error) {
+	return r.collection(ctx, id, offset, Adapter.Playlist)
 }
-func (r *Registry) Chart(ctx context.Context, id string) (model.Collection, error) {
-	a, e := r.byID(id)
-	if e != nil {
-		return model.Collection{}, e
+
+func (r *Registry) Chart(ctx context.Context, id string, offset int) (model.Collection, error) {
+	return r.collection(ctx, id, offset, Adapter.Chart)
+}
+
+func (r *Registry) collection(ctx context.Context, id string, offset int, read func(Adapter, context.Context, string, int) (model.Collection, error)) (model.Collection, error) {
+	a, err := r.byID(id)
+	if err != nil {
+		return model.Collection{}, err
 	}
-	item, err := a.Chart(ctx, id)
+	if offset > 0 {
+		ctx = context.WithValue(ctx, continuationKey{}, true)
+	}
+	item, err := read(a, ctx, id, offset)
 	if err == nil {
 		r.rememberTracks(ctx, item.Tracks)
 	}

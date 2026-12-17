@@ -28,11 +28,11 @@ func (a *platformFixture) Charts(context.Context) ([]model.Collection, error) {
 	}
 	return []model.Collection{{ID: a.id + ":chart_1", ProviderID: a.id, Title: a.id + "榜单"}}, nil
 }
-func (a *platformFixture) Chart(context.Context, string) (model.Collection, error) {
+func (a *platformFixture) Chart(context.Context, string, int) (model.Collection, error) {
 	return model.Collection{ID: a.id + ":chart_1", ProviderID: a.id, Title: a.id + "榜单", Tracks: []model.Track{{ID: a.id + ":song", ProviderID: a.id, Title: a.id + "歌曲"}}}, nil
 }
-func (a *platformFixture) Playlist(ctx context.Context, id string) (model.Collection, error) {
-	return a.Chart(ctx, id)
+func (a *platformFixture) Playlist(ctx context.Context, id string, offset int) (model.Collection, error) {
+	return a.Chart(ctx, id, offset)
 }
 func (a *platformFixture) Playlists(ctx context.Context, category string, page int) ([]model.Collection, bool, error) {
 	items, err := a.Charts(ctx)

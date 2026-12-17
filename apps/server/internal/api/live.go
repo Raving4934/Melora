@@ -137,7 +137,7 @@ func (s *Server) liveCharts(w http.ResponseWriter, r *http.Request) {
 	s.writeCatalog(w, items, err)
 }
 func (s *Server) liveChartTracks(w http.ResponseWriter, r *http.Request) {
-	p, err := s.live.Catalog.Chart(r.Context(), r.PathValue("id"))
+	p, err := s.live.Catalog.Chart(r.Context(), r.PathValue("id"), 0)
 	if err != nil {
 		s.liveError(w, err)
 		return
@@ -157,14 +157,24 @@ func (s *Server) livePlaylists(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Melora-Has-More", strconv.FormatBool(more))
 	s.writeCatalog(w, items, err)
 }
-func (s *Server) livePlaylist(w http.ResponseWriter, r *http.Request) {
-	p, err := s.live.Catalog.Playlist(r.Context(), r.PathValue("id"))
+func (s *Server) liveCollection(w http.ResponseWriter, r *http.Request, read func(context.Context, string, int) (model.Collection, error)) {
+	var offset int
+	if values, ok := r.URL.Query()["offset"]; ok {
+		n, err := strconv.ParseUint(values[0], 10, 31)
+		if err != nil || len(values) != 1 {
+			fail(w, http.StatusBadRequest, "invalid_offset", "歌曲起始位置无效")
+			return
+		}
+		offset = int(n)
+	}
+	item, err := read(r.Context(), r.PathValue("id"), offset)
 	if err != nil {
 		s.liveError(w, err)
 		return
 	}
-	writeJSON(w, 200, s.live.EnrichCollection(p))
+	writeJSON(w, http.StatusOK, s.live.EnrichCollection(item))
 }
+
 func (s *Server) liveDaily(w http.ResponseWriter, r *http.Request) { s.liveRecommendations(w, r) }
 
 func (s *Server) liveSearch(w http.ResponseWriter, r *http.Request) {

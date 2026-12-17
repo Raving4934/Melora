@@ -63,9 +63,9 @@ func TestKGCatalogQualitiesAcrossSongLists(t *testing.T) {
 	}
 	search, err := k.Search(t.Context(), "测试", "track", 1)
 	check("search", search.Tracks, err)
-	chart, err := k.Chart(t.Context(), "kg:chart_22")
+	chart, err := k.Chart(t.Context(), "kg:chart_22", 0)
 	check("chart", chart.Tracks, err)
-	playlist, err := k.Playlist(t.Context(), "kg:playlist_23")
+	playlist, err := k.Playlist(t.Context(), "kg:playlist_23", 0)
 	check("playlist", playlist.Tracks, err)
 	if calls != 5 {
 		t.Fatalf("expected only the existing list requests, got %d", calls)

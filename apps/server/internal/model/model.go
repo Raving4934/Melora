@@ -17,6 +17,8 @@ type Track struct {
 	BookAlbumID      string   `json:"bookAlbumId,omitempty"` // 已核实的有声书父专辑。
 }
 type Collection struct {
+	// 下一批从上游原始顺序的哪一项开始，不能用去重后的 Tracks 长度代替。
+	NextOffset  int     `json:"nextOffset,omitempty"`
 	ID          string  `json:"id"`
 	ProviderID  string  `json:"providerId"`
 	Title       string  `json:"title"`

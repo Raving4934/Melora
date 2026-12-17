@@ -40,9 +40,13 @@ func NewTX(client HTTPDoer) *TX {
 	}
 }
 
-const txPageSize = 24
-const txMaxDetailTracks = 1000
-const txRPCURL = "https://u.y.qq.com/cgi-bin/musicu.fcg"
+const (
+	txPageSize              = 24
+	txChartTrackPageSize    = 300
+	txPlaylistTrackPageSize = 100
+	txPlaylistBatchPages    = 2
+	txRPCURL                = "https://u.y.qq.com/cgi-bin/musicu.fcg"
+)
 
 var txTags = regexp.MustCompile(`<[^>]*>`)
 
@@ -601,7 +605,7 @@ func (q *TX) Charts(ctx context.Context) ([]model.Collection, error) {
 	}
 	return out, nil
 }
-func (q *TX) Chart(ctx context.Context, id string) (model.Collection, error) {
+func (q *TX) Chart(ctx context.Context, id string, offset int) (model.Collection, error) {
 	n, err := txResourceNumber(id, "chart")
 	if err != nil {
 		return model.Collection{}, err
@@ -609,34 +613,56 @@ func (q *TX) Chart(ctx context.Context, id string) (model.Collection, error) {
 	if n == 201 {
 		return model.Collection{}, ErrUnsupported
 	}
-	var response struct {
-		Data  *txChartInfo `json:"data"`
-		Songs []txSong     `json:"songInfoList"`
+	if offset < 0 {
+		return model.Collection{}, ErrInput
 	}
-	if err = q.txRPC(ctx, "musicToplist.ToplistInfoServer", "GetDetail", map[string]any{"topid": n, "offset": 0, "num": 300}, &response); err != nil {
+	var response struct {
+		Data *struct {
+			txChartInfo
+			Positions []struct {
+				Rank   int         `json:"rank"`
+				SongID json.Number `json:"songId"`
+			} `json:"song"`
+		} `json:"data"`
+		Songs []txSong `json:"songInfoList"`
+	}
+	if err = q.txRPC(ctx, "musicToplist.ToplistInfoServer", "GetDetail", map[string]any{"topid": n, "offset": offset, "num": txChartTrackPageSize}, &response); err != nil {
 		return model.Collection{}, err
 	}
-	if response.Data == nil {
+	if response.Data == nil || response.Data.Count < 0 {
 		return model.Collection{}, txUnavailable
 	}
-	item, ok := txChartCollection(*response.Data)
+	item, ok := txChartCollection(response.Data.txChartInfo)
 	if !ok {
 		return model.Collection{}, txUnavailable
 	}
 	if item.ID != id {
 		return model.Collection{}, ErrNotFound
 	}
-	item.Tracks, err = q.cachedTracks(response.Songs, 300)
+	remaining := max(0, item.TrackCount-offset)
+	if len(response.Songs) > min(txChartTrackPageSize, remaining) ||
+		remaining > 0 && len(response.Songs) == 0 {
+		return model.Collection{}, txUnavailable
+	}
+	// 排名和单曲列表成对返回，可识别上游忽略偏移量重发首批的响应。
+	if positions := response.Data.Positions; positions != nil {
+		if len(positions) != len(response.Songs) {
+			return model.Collection{}, txUnavailable
+		}
+		for i, entry := range positions {
+			songID := txNumber(response.Songs[i].ID)
+			if entry.Rank != offset+i+1 || songID != 0 && txNumber(entry.SongID) != songID {
+				return model.Collection{}, txUnavailable
+			}
+		}
+	}
+	item.Tracks, err = q.cachedTracks(response.Songs, txChartTrackPageSize)
 	if err != nil {
 		return model.Collection{}, err
 	}
-	if len(item.Tracks) == 0 && item.TrackCount > 0 {
-		return model.Collection{}, txUnavailable
+	if len(response.Songs) < remaining {
+		item.NextOffset = offset + len(response.Songs)
 	}
-	if item.TrackCount > len(item.Tracks) {
-		item.Description = fmt.Sprintf("当前公开接口返回 %d 首，共 %d 首。", len(item.Tracks), item.TrackCount) + item.Description
-	}
-	item.TrackCount = len(item.Tracks)
 	return item, nil
 }
 
@@ -798,18 +824,20 @@ func (q *TX) PlaylistCategories(ctx context.Context) ([]PlaylistCategory, error)
 	}
 	return out, nil
 }
-func (q *TX) Playlist(ctx context.Context, id string) (model.Collection, error) {
+func (q *TX) Playlist(ctx context.Context, id string, offset int) (model.Collection, error) {
 	n, err := txResourceNumber(id, "playlist")
 	if err != nil {
 		return model.Collection{}, err
 	}
-	// 分批取元数据，单页 100 首；整个详情操作同样限制 9 秒，最多 1000 首。
+	if offset < 0 {
+		return model.Collection{}, ErrInput
+	}
+	// 一次最多读两个上游页并限制在 9 秒内，之后由调用方按返回的偏移量续读。
 	ctx, cancel := context.WithTimeout(ctx, 9*time.Second)
 	defer cancel()
 	var out model.Collection
 	seen := map[string]bool{}
-	offset := 0
-	for batch := 0; batch < txMaxDetailTracks/100 && offset < txMaxDetailTracks; batch++ {
+	for batch := 0; batch < txPlaylistBatchPages; batch++ {
 		var response struct {
 			Dir *struct {
 				ListenNum   json.RawMessage `json:"listennum"`
@@ -817,30 +845,40 @@ func (q *TX) Playlist(ctx context.Context, id string) (model.Collection, error) 
 				Title       string          `json:"title"`
 				Description string          `json:"desc"`
 				Cover       string          `json:"picurl"`
-				Count       int             `json:"songnum"`
 			} `json:"dirinfo"`
-			Songs   []txSong `json:"songlist"`
-			Total   *int     `json:"total_song_num"`
-			HasMore *int     `json:"hasmore"`
+			Songs     []txSong `json:"songlist"`
+			Total     *int     `json:"total_song_num"`
+			HasMore   *int     `json:"hasmore"`
+			SongBegin *int     `json:"song_begin"`
 		}
-		err = q.txRPC(ctx, "music.srfDissInfo.aiDissInfo", "uniform_get_Dissinfo", map[string]any{"disstid": n, "userinfo": 1, "tag": 1, "orderlist": 1, "song_begin": offset, "song_num": 100}, &response)
+		err = q.txRPC(ctx, "music.srfDissInfo.aiDissInfo", "uniform_get_Dissinfo", map[string]any{"disstid": n, "userinfo": 1, "tag": 1, "orderlist": 1, "song_begin": offset, "song_num": txPlaylistTrackPageSize}, &response)
 		if err != nil {
 			return model.Collection{}, err
 		}
-		if response.Dir == nil || response.Total == nil || *response.Total < 0 || response.HasMore == nil || (*response.HasMore != 0 && *response.HasMore != 1) || len(response.Songs) > 100 {
+		if response.Dir == nil || response.Total == nil || *response.Total < 0 ||
+			response.HasMore == nil || (*response.HasMore != 0 && *response.HasMore != 1) ||
+			response.SongBegin != nil && *response.SongBegin != offset {
 			return model.Collection{}, txUnavailable
 		}
 		if txNumber(response.Dir.ID) != n {
 			return model.Collection{}, ErrNotFound
 		}
-		if offset == 0 {
+		count := len(response.Songs)
+		remaining := max(0, *response.Total-offset)
+		if count > min(txPlaylistTrackPageSize, remaining) || count == 0 && remaining > 0 ||
+			*response.HasMore != 0 && count >= remaining {
+			return model.Collection{}, txUnavailable
+		}
+		if batch == 0 {
 			title := txText(response.Dir.Title, 200)
 			if title == "" {
 				return model.Collection{}, txUnavailable
 			}
-			out = model.Collection{ID: id, ProviderID: "tx", Title: title, Description: txText(response.Dir.Description, 1000), CoverURL: txImage(response.Dir.Cover), PlayCount: publicPlayCount(response.Dir.ListenNum), Tracks: []model.Track{}}
+			out = model.Collection{ID: id, ProviderID: "tx", Title: title, Description: txText(response.Dir.Description, 1000), CoverURL: txImage(response.Dir.Cover), TrackCount: *response.Total, PlayCount: publicPlayCount(response.Dir.ListenNum), Tracks: []model.Track{}}
+		} else if *response.Total != out.TrackCount {
+			return model.Collection{}, txUnavailable
 		}
-		tracks, err := q.cachedTracks(response.Songs, 100)
+		tracks, err := q.cachedTracks(response.Songs, txPlaylistTrackPageSize)
 		if err != nil {
 			return model.Collection{}, err
 		}
@@ -851,22 +889,16 @@ func (q *TX) Playlist(ctx context.Context, id string) (model.Collection, error) 
 				out.Tracks = append(out.Tracks, t)
 			}
 		}
-		if len(response.Songs) == 0 && offset < *response.Total {
-			return model.Collection{}, txUnavailable
-		}
 		if *response.HasMore != 0 && len(out.Tracks) == before {
 			return model.Collection{}, txUnavailable
 		}
-		offset += len(response.Songs)
-		if *response.HasMore == 0 || offset >= txMaxDetailTracks || batch == txMaxDetailTracks/100-1 {
-			if *response.Total > len(out.Tracks) {
-				out.Description = fmt.Sprintf("当前公开接口返回 %d 首，共 %d 首。", len(out.Tracks), *response.Total) + out.Description
-			}
-			out.TrackCount = len(out.Tracks)
+		offset += count
+		if *response.HasMore == 0 {
 			return out, nil
 		}
 	}
-	return model.Collection{}, txUnavailable
+	out.NextOffset = offset
+	return out, nil
 }
 func (q *TX) Lyrics(ctx context.Context, id string) (Lyrics, error) {
 	out := Lyrics{Lines: []LyricLine{}, Source: "扣扣"}

@@ -152,7 +152,7 @@ func (s *Server) playlists(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) playlist(w http.ResponseWriter, r *http.Request) {
 	if s.live != nil {
-		s.livePlaylist(w, r)
+		s.liveCollection(w, r, s.live.Catalog.Playlist)
 		return
 	}
 	p, exists := s.demo.Playlist(r.PathValue("id"))

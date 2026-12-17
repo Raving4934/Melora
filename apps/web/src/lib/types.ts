@@ -16,6 +16,7 @@ export interface Track {
   canDownload: boolean
 }
 export interface Collection {
+  nextOffset?: number
   id: string
   providerId: string
   title: string

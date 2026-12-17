@@ -140,11 +140,11 @@ func (f *scopedRecommendationFixture) Playlists(ctx context.Context, _ string, _
 	}
 	return f.recommendationFixture.Playlists(ctx, "all", 1)
 }
-func (f *scopedRecommendationFixture) Playlist(ctx context.Context, id string) (model.Collection, error) {
+func (f *scopedRecommendationFixture) Playlist(ctx context.Context, id string, offset int) (model.Collection, error) {
 	if f.detail != nil {
 		return f.detail(ctx)
 	}
-	return f.recommendationFixture.Playlist(ctx, id)
+	return f.recommendationFixture.Playlist(ctx, id, offset)
 }
 func scopedRecommendations(t *testing.T) (*Server, map[string]*scopedRecommendationFixture) {
 	t.Helper()

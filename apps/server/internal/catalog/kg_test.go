@@ -65,12 +65,20 @@ func TestKGConstructorAndInvalidResourceIDsNeverUseNetwork(t *testing.T) {
 		}
 	}
 	for _, raw := range []string{"kg:chart_7", "kg:playlist_0", "kg:playlist_01", "kg:playlist_../1", "wy:playlist_1"} {
-		if _, err := k.Playlist(context.Background(), raw); !errors.Is(err, ErrInput) {
+		if _, err := k.Playlist(context.Background(), raw, 0); !errors.Is(err, ErrInput) {
 			t.Fatal(raw, err)
 		}
 	}
-	if _, err := k.Chart(context.Background(), "kg:playlist_8888"); !errors.Is(err, ErrInput) {
+	if _, err := k.Chart(context.Background(), "kg:playlist_8888", 0); !errors.Is(err, ErrInput) {
 		t.Fatal(err)
+	}
+	for _, offset := range []int{-100, 101} {
+		if _, err := k.Playlist(t.Context(), "kg:playlist_8888", offset); !errors.Is(err, ErrInput) {
+			t.Fatal(offset, err)
+		}
+		if _, err := k.Chart(t.Context(), "kg:chart_8888", offset); !errors.Is(err, ErrInput) {
+			t.Fatal(offset, err)
+		}
 	}
 	if _, err := k.PlaylistCategories(context.Background()); !errors.Is(err, ErrUnsupported) {
 		t.Fatal(err)
@@ -289,27 +297,31 @@ func TestKGPartialOrDuplicateRecommendationPagesAreErrors(t *testing.T) {
 	}
 }
 
-func TestKGChartsPlaylistDetailAndTruncationAreHonest(t *testing.T) {
+func TestKGCollectionDetailPages(t *testing.T) {
 	k := NewKG(kgTestDoer(func(r *http.Request) (*http.Response, error) {
 		switch r.URL.Path {
 		case "/rank/list":
 			return kgTestResponse(map[string]any{"rank": map[string]any{"total": 1, "list": []any{map[string]any{"rankid": 8888, "rankname": "TOP500", "intro": "上游说明", "imgurl": "http://imge.kugou.com/{size}/rank.png"}}}}), nil
-		case "/api/v3/rank/song":
-			if r.URL.Query().Get("rankid") != "8888" || r.URL.Query().Get("pagesize") != "100" {
+		case "/api/v3/special/info":
+			return kgTestResponse(kgTestAPI(kgTestPlaylist(8888))), nil
+		case "/api/v3/rank/song", "/api/v3/special/song":
+			key, total := "rankid", 500
+			if r.URL.Path == "/api/v3/special/song" {
+				key, total = "specialid", 301
+			}
+			page, err := strconv.Atoi(r.URL.Query().Get("page"))
+			if err != nil || page < 1 || r.URL.Query().Get(key) != "8888" || r.URL.Query().Get("pagesize") != "100" {
 				t.Fatal(r.URL)
 			}
 			rows := []any{}
-			for n := 1; n <= 100; n++ {
+			for n := (page-1)*100 + 1; n <= min(page*100, total); n++ {
 				rows = append(rows, kgTestSong(n))
 			}
-			return kgTestResponse(kgTestAPI(map[string]any{"total": 500, "info": rows})), nil
-		case "/api/v3/special/info":
-			return kgTestResponse(kgTestAPI(kgTestPlaylist(8888))), nil
-		case "/api/v3/special/song":
-			if r.URL.Query().Get("specialid") != "8888" {
-				t.Fatal(r.URL)
+			if page == 2 {
+				rows[1] = rows[0]
+				rows[2] = map[string]any{"songname": "不可用条目"}
 			}
-			return kgTestResponse(kgTestAPI(map[string]any{"total": 1, "info": []any{kgTestSong(8)}})), nil
+			return kgTestResponse(kgTestAPI(map[string]any{"total": total, "info": rows})), nil
 		default:
 			t.Fatal(r.URL)
 			return nil, nil
@@ -319,15 +331,36 @@ func TestKGChartsPlaylistDetailAndTruncationAreHonest(t *testing.T) {
 	if err != nil || len(charts) != 1 || charts[0].ID != "kg:chart_8888" {
 		t.Fatal(charts, err)
 	}
-	chart, err := k.Chart(context.Background(), "kg:chart_8888")
-	if err != nil || len(chart.Tracks) != 100 || chart.TrackCount != 500 || !strings.Contains(chart.Description, "当前加载 100 首，共 500 首") {
-		t.Fatal(chart, err)
+	chart, err := k.Chart(context.Background(), "kg:chart_8888", 0)
+	if err != nil || len(chart.Tracks) != 100 || chart.TrackCount != 500 || chart.NextOffset != 100 || chart.Description != "上游说明" {
+		t.Fatalf("first chart page: rows=%d total=%d next=%d description=%q error=%v", len(chart.Tracks), chart.TrackCount, chart.NextOffset, chart.Description, err)
 	}
-	playlist, err := k.Playlist(context.Background(), "kg:playlist_8888")
-	if err != nil || len(playlist.Tracks) != 1 || playlist.TrackCount != 1 || playlist.ID == chart.ID {
-		t.Fatal(playlist, err)
+	last, err := k.Chart(t.Context(), chart.ID, 400)
+	if err != nil || len(last.Tracks) != 100 || last.Tracks[99].ID != "kg:"+kgTestHash(500) || last.NextOffset != 0 {
+		t.Fatalf("last chart page: rows=%d next=%d error=%v", len(last.Tracks), last.NextOffset, err)
 	}
-	if _, err := k.Chart(context.Background(), "kg:chart_9999"); !errors.Is(err, ErrNotFound) {
+	for _, page := range []struct{ offset, count, next int }{{0, 100, 100}, {100, 98, 200}, {200, 100, 300}, {300, 1, 0}, {400, 0, 0}} {
+		playlist, err := k.Playlist(t.Context(), "kg:playlist_8888", page.offset)
+		if err != nil || len(playlist.Tracks) != page.count || playlist.TrackCount != 301 || playlist.NextOffset != page.next || playlist.ID == chart.ID {
+			t.Fatalf("playlist offset=%d rows=%d total=%d next=%d error=%v", page.offset, len(playlist.Tracks), playlist.TrackCount, playlist.NextOffset, err)
+		}
+		if page.count > 0 && playlist.Tracks[0].ID != "kg:"+kgTestHash(page.offset+1) {
+			t.Fatalf("offset %d starts at %s", page.offset, playlist.Tracks[0].ID)
+		}
+	}
+	if _, err := k.Chart(context.Background(), "kg:chart_9999", 0); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+}
+
+func TestKGCollectionDetailRejectsShortPageBeforeEnd(t *testing.T) {
+	k := NewKG(kgTestDoer(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/api/v3/special/info" {
+			return kgTestResponse(kgTestAPI(kgTestPlaylist(8888))), nil
+		}
+		return kgTestResponse(kgTestAPI(map[string]any{"total": 300, "info": []any{kgTestSong(101)}})), nil
+	}))
+	if _, err := k.Playlist(t.Context(), "kg:playlist_8888", 100); !errors.Is(err, ErrUnavailable) {
 		t.Fatal(err)
 	}
 }
@@ -495,7 +528,7 @@ func TestKGGlobalPlaylistKeepsRealIDButDoesNotInventDetailSupport(t *testing.T) 
 	if err != nil || len(got.Playlists) != 1 || got.Playlists[0].ID != "kg:playlist_collection_3_509001524_10_0" || !strings.Contains(got.Playlists[0].Description, "详情暂不支持") {
 		t.Fatal(got, err)
 	}
-	if _, err := k.Playlist(context.Background(), got.Playlists[0].ID); !errors.Is(err, ErrUnsupported) {
+	if _, err := k.Playlist(context.Background(), got.Playlists[0].ID, 0); !errors.Is(err, ErrUnsupported) {
 		t.Fatal(err)
 	}
 	if calls.Load() != 1 {
@@ -551,7 +584,7 @@ func TestKGLivePublicCatalog(t *testing.T) {
 		if err != nil || len(list) == 0 {
 			t.Fatal(err)
 		}
-		chart, err := k.Chart(context.Background(), list[0].ID)
+		chart, err := k.Chart(context.Background(), list[0].ID, 0)
 		if err != nil || len(chart.Tracks) == 0 {
 			t.Fatal(err)
 		}
@@ -572,7 +605,7 @@ func TestKGLivePublicCatalog(t *testing.T) {
 			}
 			t.Logf("logical_page=%d count=%d", page, len(items))
 		}
-		playlist, err := k.Playlist(context.Background(), "kg:playlist_725670")
+		playlist, err := k.Playlist(context.Background(), "kg:playlist_725670", 0)
 		if err != nil || len(playlist.Tracks) == 0 {
 			t.Fatal(err)
 		}

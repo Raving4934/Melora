@@ -83,12 +83,7 @@ func (s *Server) playlistCategories(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) chartDetail(w http.ResponseWriter, r *http.Request) {
 	if s.live != nil {
-		item, err := s.live.Catalog.Chart(r.Context(), r.PathValue("id"))
-		if err != nil {
-			s.liveError(w, err)
-			return
-		}
-		writeJSON(w, 200, s.live.EnrichCollection(item))
+		s.liveCollection(w, r, s.live.Catalog.Chart)
 		return
 	}
 	item, ok := s.demo.Chart(r.PathValue("id"))

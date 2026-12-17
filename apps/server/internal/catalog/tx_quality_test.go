@@ -63,9 +63,9 @@ func TestTXCatalogQualitiesAcrossSongLists(t *testing.T) {
 	}
 	search, err := q.Search(t.Context(), "测试", "track", 1)
 	check("search", search.Tracks, err)
-	chart, err := q.Chart(t.Context(), "tx:chart_26")
+	chart, err := q.Chart(t.Context(), "tx:chart_26", 0)
 	check("chart", chart.Tracks, err)
-	playlist, err := q.Playlist(t.Context(), "tx:playlist_123")
+	playlist, err := q.Playlist(t.Context(), "tx:playlist_123", 0)
 	check("playlist", playlist.Tracks, err)
 	if calls != 3 {
 		t.Fatalf("expected one request per list, got %d", calls)

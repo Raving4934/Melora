@@ -32,7 +32,9 @@ var catalogHosts = func() map[string]bool {
 // 预算足够覆盖数周的正常浏览，仅防脚本化轰炸；LX 沙箱仍使用默认的 12 次。
 const catalogBrokerRequests = 1 << 24
 
-const catalogAlbumTokenWait = 250 * time.Millisecond
+type continuationKey struct{}
+
+const catalogTokenWait = 250 * time.Millisecond
 
 // GuardedClient 使用相同公网DNS/重定向/媒体MIME/体积限制，绝不代理音频。
 // 相同的匿名 GET 共用在途请求和短时缓存。实际外发仍执行逐请求公网校验、限流及 Retry-After 冷却。
@@ -94,8 +96,8 @@ func (c *guardedClient) Do(request *http.Request) (*http.Response, error) {
 	upstream := netguard.Request{URL: request.URL.String(), Method: request.Method, Headers: headers, Body: body}
 	ctx := request.Context()
 	host := request.URL.Host
-	// 听书与音乐共用这个专辑接口，可短等本机令牌。
-	waitForToken := host == "wapi.kuwo.cn" && request.URL.Path == "/api/www/album/albumInfo"
+	// 连续翻页及共用专辑接口允许短等本机令牌，不重试上游限流。
+	waitForToken := ctx.Value(continuationKey{}) == true || host == "wapi.kuwo.cn" && request.URL.Path == "/api/www/album/albumInfo"
 	fetch := func(ctx context.Context) (catalogResponse, error) {
 		return c.fetch(ctx, host, upstream, waitForToken)
 	}
@@ -122,7 +124,7 @@ func (c *guardedClient) fetch(ctx context.Context, host string, request netguard
 		return catalogResponse{}, err
 	}
 	if ok, limited := c.limits.take(host); !ok {
-		if !waitForToken || limited.Upstream || limited.RetryAfter > catalogAlbumTokenWait {
+		if !waitForToken || limited.Upstream || limited.RetryAfter > catalogTokenWait {
 			return catalogResponse{}, limited
 		}
 		timer := time.NewTimer(limited.RetryAfter)

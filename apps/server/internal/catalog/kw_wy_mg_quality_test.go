@@ -76,12 +76,12 @@ func TestKWCatalogQualitiesAcrossSongLists(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkTrackCatalogQualities(t, search.Tracks, want)
-	chart, err := client.Chart(t.Context(), "kw:chart_93")
+	chart, err := client.Chart(t.Context(), "kw:chart_93", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	checkTrackCatalogQualities(t, chart.Tracks, want)
-	playlist, err := client.Playlist(t.Context(), "kw:playlist_123")
+	playlist, err := client.Playlist(t.Context(), "kw:playlist_123", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,12 +132,12 @@ func TestWYCatalogQualitiesMatchSongIDAcrossLists(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkTrackCatalogQualities(t, search.Tracks, want)
-	playlist, err := client.Playlist(t.Context(), "wy:99")
+	playlist, err := client.Playlist(t.Context(), "wy:99", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	checkTrackCatalogQualities(t, playlist.Tracks, want)
-	chart, err := client.Chart(t.Context(), "wy:99")
+	chart, err := client.Chart(t.Context(), "wy:99", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,12 +223,12 @@ func TestMGCatalogQualitiesAcrossSongLists(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkTrackCatalogQualities(t, search.Tracks, want)
-	chart, err := client.Chart(t.Context(), "mg:chart:12")
+	chart, err := client.Chart(t.Context(), "mg:chart:12", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	checkTrackCatalogQualities(t, chart.Tracks, want)
-	playlist, err := client.Playlist(t.Context(), "mg:playlist:123")
+	playlist, err := client.Playlist(t.Context(), "mg:playlist:123", 0)
 	if err != nil {
 		t.Fatal(err)
 	}

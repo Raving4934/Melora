@@ -24,7 +24,8 @@ import {
 } from 'lucide-react'
 import { Link } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
-import { api, idPath, useAPI, useCatalogWarnings, useCatalogIssues, type CatalogIssueCode } from '../lib/api'
+import { playDirectoryCollection } from '../lib/collection-tracks'
+import { idPath, useAPI, useCatalogWarnings, useCatalogIssues, type CatalogIssueCode } from '../lib/api'
 import type { Collection, Provider } from '../lib/types'
 import { useUI } from '../stores/ui'
 import { formatPlayCount } from '../lib/format'
@@ -287,23 +288,9 @@ export function CollectionPlayButton({
       void playBook(item.id, item.title, undefined, 'resume')
       return
     }
-    void player.playDirectory(
-      item.id,
-      item.title,
-      async () => {
-        if (item.tracks?.length && !targetLink.startsWith('/charts/')) return item.tracks
-        let apiPath = `/playlists/${idPath(item.id)}`
-        if (targetLink.startsWith('/charts/')) {
-          apiPath = `/charts/${idPath(item.id)}`
-        }
-        const data = await queryClient.fetchQuery({
-          queryKey: [apiPath],
-          queryFn: ({ signal }) => api<Collection>(apiPath, { signal }),
-        })
-        return data?.tracks || []
-      },
-      { empty: `该${displayKind}暂无可播放内容`, error: `无法加载${displayKind}` },
-    )
+    void playDirectoryCollection(queryClient, targetLink.startsWith('/charts/') ? '榜单' : '歌单', item, {
+      label: displayKind,
+    })
   }
 
   return (

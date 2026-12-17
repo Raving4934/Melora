@@ -7,7 +7,13 @@ import type { Collection, Track } from '../lib/types'
 import { setPreference } from '../lib/preferences'
 import { PlaylistsPage } from '../pages/Playlists'
 import { ChartsPage } from '../pages/Leaderboard'
-import { ChartDetailPage, DiscoverPage, NewTracksPage, RecommendationPage } from '../pages/Browse'
+import {
+  ChartDetailPage,
+  DiscoverPage,
+  NewTracksPage,
+  PlaylistDetailPage,
+  RecommendationPage,
+} from '../pages/Browse'
 import { player, usePlayer } from '../stores/player'
 import { useUI } from '../stores/ui'
 import { CollectionGrid, Cover, IconButton, PageHeader, QueryState, Toast } from './UI'
@@ -236,6 +242,109 @@ function browseUI(children: ReactNode, path = '/', basename = '/') {
   )
 }
 
+describe('歌单详情分批加载', () => {
+  const item = { ...collection('wy:123', '完整歌单'), trackCount: 5 }
+  const first = song('wy:1', '开场')
+  const last = song('wy:5', '终曲')
+  const start = { ...item, tracks: [first], nextOffset: 2 }
+  function mountPlaylist(read: (offset: string | null) => Response | Promise<Response>) {
+    browseFetch((url) =>
+      url.pathname === '/api/v1/playlists/wy%3A123' ? read(url.searchParams.get('offset')) : response([]),
+    )
+    return browseUI(
+      <Routes>
+        <Route path="/playlists/:id" element={<PlaylistDetailPage />} />
+      </Routes>,
+      '/playlists/wy:123',
+    )
+  }
+
+  it('保留首批，跳过空批并跨页去重，加载中点播放全部也只提交一次完整队列', async () => {
+    const play = vi.spyOn(player, 'playCollection').mockResolvedValue()
+    const middle = deferredResponse()
+    const reads = vi.fn((offset) => {
+      if (!offset) return response(start)
+      if (offset === '2') return middle.promise
+      return response({ ...item, tracks: [first, last] })
+    })
+    const view = mountPlaylist(reads)
+    await screen.findByText('已加载 1 首，共 5 首')
+    const row = view.container.querySelector('.track-row')
+    fireEvent.click(screen.getByRole('button', { name: '播放全部' }))
+    expect(play).not.toHaveBeenCalled()
+    await act(async () => middle.resolve(response({ ...item, tracks: [], nextOffset: 3 })))
+    await screen.findByText('可用 2 首，共 5 首')
+    expect(view.container.querySelector('.track-row')).toBe(row)
+    expect(screen.getByText(last.title)).toBeVisible()
+    expect(reads.mock.calls.flat()).toEqual([null, '2', '3'])
+    expect(play).toHaveBeenCalledOnce()
+    expect(play.mock.calls[0].slice(0, 2)).toEqual([item.id, [first, last]])
+  })
+
+  it('没有播放请求时离开详情会停止续读', async () => {
+    const tail = deferredResponse()
+    const reads = vi.fn((offset) => (offset ? tail.promise : response(start)))
+    const view = mountPlaylist(reads)
+    await screen.findByText('已加载 1 首，共 5 首')
+    view.unmount()
+    await act(async () => tail.resolve(response({ ...item, tracks: [], nextOffset: 3 })))
+    expect(reads.mock.calls.flat()).toEqual([null, '2'])
+  })
+
+  it('点击播放全部后离开详情，已发起的播放仍能读完尾页', async () => {
+    const play = vi.spyOn(player, 'playCollection').mockResolvedValue()
+    const tail = deferredResponse()
+    const view = mountPlaylist((offset) => (offset ? tail.promise : response(start)))
+    fireEvent.click(await screen.findByRole('button', { name: '播放全部' }))
+    view.unmount()
+    await act(async () => tail.resolve(response({ ...item, tracks: [last] })))
+    await waitFor(() => expect(play.mock.calls[0]?.slice(0, 2)).toEqual([item.id, [first, last]]))
+  })
+
+  it('失败后保留已读曲目，仅重取失败的批次', async () => {
+    const reads = vi
+      .fn()
+      .mockImplementationOnce(() => response(start))
+      .mockImplementationOnce(() => response({ error: { code: 'unavailable', message: '暂时不可用' } }, 502))
+      .mockImplementationOnce(() => response({ ...item, tracks: [last] }))
+    mountPlaylist(reads)
+    const retry = await screen.findByRole('button', { name: '继续加载' })
+    expect(screen.getByText(first.title)).toBeVisible()
+    fireEvent.click(retry)
+    await screen.findByText(last.title)
+    expect(screen.queryByRole('button', { name: '继续加载' })).toBeNull()
+    expect(reads.mock.calls.flat()).toEqual([null, '2', '2'])
+  })
+
+  it.each([{ nextOffset: 2 }, { id: 'wy:other' }, { trackCount: 6 }])(
+    '遇到失效游标或列表变化时停止，重新加载从头读 %o',
+    async (invalid) => {
+      const reads = vi
+        .fn()
+        .mockImplementationOnce(() => response(start))
+        .mockImplementationOnce(() => response({ ...item, tracks: [last], ...invalid }))
+        .mockImplementationOnce(() => response({ ...item, tracks: [last], trackCount: 1 }))
+      mountPlaylist(reads)
+      const retry = await screen.findByRole('button', { name: '重新加载' })
+      expect(screen.queryByText(last.title)).toBeNull()
+      fireEvent.click(retry)
+      await screen.findByText(last.title)
+      expect(screen.queryByText(first.title)).toBeNull()
+      expect(reads.mock.calls.flat()).toEqual([null, '2', null])
+    },
+  )
+
+  it('直接点击目录卡片也能播放最后一批', async () => {
+    const play = vi.spyOn(player, 'playCollection').mockResolvedValue()
+    browseFetch((url) =>
+      url.searchParams.has('offset') ? response({ ...item, tracks: [last] }) : response(start),
+    )
+    browseUI(<CollectionGrid items={[item]} />)
+    fireEvent.click(screen.getByRole('button', { name: '播放 完整歌单' }))
+    await waitFor(() => expect(play.mock.calls[0]?.slice(0, 2)).toEqual([item.id, [first, last]]))
+  })
+})
+
 describe('集合卡片播放状态', () => {
   it('只有当前歌曲属于记录的集合时才显示暂停，避免其它入口播放后旧卡片误亮', () => {
     const item = collection('wy:playlist-a', '测试歌单')
@@ -421,7 +530,7 @@ describe('目录的真实导航与查询切换', () => {
     expect(view.container.querySelector('.board-song')).toHaveTextContent(track.title)
     fireEvent.click(link)
     await screen.findByRole('heading', { name: chart.title, level: 1 })
-    expect(screen.getByText('已加载 1 首，共 68 首')).toBeVisible()
+    expect(screen.getByText('可用 1 首，共 68 首')).toBeVisible()
     expect(screen.getByText('榜单说明')).toBeVisible()
     expect(screen.getByRole('heading', { name: chart.title }).querySelector('button')).toBeNull()
     expect(screen.queryByRole('button', { name: '查看简介' })).toBeNull()

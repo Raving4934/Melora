@@ -410,10 +410,21 @@ func TestMGInputAndUnsupportedNeverRequest(t *testing.T) {
 			t.Errorf("%q: %v", id, err)
 		}
 	}
-	if _, err := m.Chart(t.Context(), "mg:playlist:1"); !errors.Is(err, ErrNotFound) {
+	if _, err := m.Chart(t.Context(), "mg:playlist:1", 0); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
 	}
-	if _, err := m.Playlist(t.Context(), "mg:chart:1"); !errors.Is(err, ErrNotFound) {
+	if _, err := m.Playlist(t.Context(), "mg:chart:1", 0); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+	for _, offset := range []int{-50, 51} {
+		if _, err := m.Playlist(t.Context(), "mg:playlist:1", offset); !errors.Is(err, ErrInput) {
+			t.Fatal(offset, err)
+		}
+	}
+	if _, err := m.Chart(t.Context(), "mg:chart:1", -1); !errors.Is(err, ErrInput) {
+		t.Fatal(err)
+	}
+	if _, err := m.Chart(t.Context(), "mg:chart:1", 100); !errors.Is(err, ErrUnsupported) {
 		t.Fatal(err)
 	}
 	for _, page := range []int{0, 51} {
@@ -556,7 +567,7 @@ func TestMGLiveAdapter(t *testing.T) {
 		}
 		t.Logf("charts=%d", len(out))
 		for _, id := range []string{out[0].ID, "mg:chart:27186466"} {
-			detail, err := m.Chart(t.Context(), id)
+			detail, err := m.Chart(t.Context(), id, 0)
 			if err != nil || len(detail.Tracks) == 0 {
 				t.Errorf("chart %s: %v", id, err)
 			} else {
@@ -586,7 +597,7 @@ func TestMGLiveAdapter(t *testing.T) {
 			t.Fatal("tag pages repeat")
 		}
 		t.Logf("recommend=%d categories=%d tag-page1=%d tag-page2=%d", len(out), len(categories), len(p1), len(p2))
-		detail, err := m.Playlist(t.Context(), "mg:playlist:233542261")
+		detail, err := m.Playlist(t.Context(), "mg:playlist:233542261", 0)
 		if err != nil || len(detail.Tracks) == 0 {
 			t.Fatalf("playlist detail: %v", err)
 		}
@@ -679,7 +690,7 @@ func TestMGChartsAndCategories(t *testing.T) {
 	if err != nil || len(charts) != 1 || charts[0].ID != "mg:chart:12" {
 		t.Fatalf("%+v %v", charts, err)
 	}
-	chart, err := m.Chart(t.Context(), charts[0].ID)
+	chart, err := m.Chart(t.Context(), charts[0].ID, 0)
 	if err != nil || chart.ID != charts[0].ID || chart.TrackCount != 1 || len(chart.Tracks) != 1 || chart.Tracks[0].ProviderID != "mg" {
 		t.Fatalf("%+v %v", chart, err)
 	}
@@ -759,46 +770,46 @@ func TestMGPlaylistPagingAndNamespace(t *testing.T) {
 }
 
 func TestMGPlaylistDetailPages(t *testing.T) {
-	for _, repeat := range []bool{false, true} {
-		t.Run(map[bool]string{false: "real_pages", true: "repeat_rejected"}[repeat], func(t *testing.T) {
-			requests := 0
-			m := NewMG(mgDoerFunc(func(r *http.Request) (*http.Response, error) {
-				requests++
-				if r.URL.Query().Get("playlistId") != "123" {
-					t.Fatal("playlist identity")
-				}
-				if r.URL.Host == "c.musicapp.migu.cn" {
-					return mgJSONResponse(map[string]any{"code": "000000", "data": map[string]any{"musicListId": "123", "title": "测试歌单", "musicNum": "51"}}), nil
-				}
-				if r.URL.Host != "app.c.nf.migu.cn" || r.URL.Query().Get("pageSize") != "50" {
-					t.Fatal("song page contract")
-				}
-				rows := []any{}
-				if r.URL.Query().Get("pageNo") == "1" {
-					for i := 1; i <= 50; i++ {
-						song := mgSongFixture(strconv.FormatInt(60054700000+int64(i), 10))
-						rows = append(rows, song)
-					}
-				} else {
-					id := "60054700051"
-					if repeat {
-						id = "60054700001"
-					}
-					rows = append(rows, mgSongFixture(id))
-				}
-				return mgJSONResponse(map[string]any{"code": "000000", "data": map[string]any{"totalCount": 51, "songList": rows}}), nil
-			}))
-			out, err := m.Playlist(t.Context(), "mg:playlist:123")
-			if repeat {
-				if !errors.Is(err, ErrUnavailable) {
-					t.Fatal(err)
-				}
-				return
-			}
-			if err != nil || requests != 3 || out.TrackCount != 51 || len(out.Tracks) != 51 {
-				t.Fatalf("count=%d/%d requests=%d err=%v", len(out.Tracks), out.TrackCount, requests, err)
-			}
-		})
+	var requested []string
+	shortPage := false
+	m := NewMG(mgDoerFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Query().Get("playlistId") != "123" {
+			t.Fatal("playlist identity")
+		}
+		if r.URL.Host == "c.musicapp.migu.cn" {
+			return mgJSONResponse(map[string]any{"code": "000000", "data": map[string]any{"musicListId": "123", "title": "测试歌单", "musicNum": "120"}}), nil
+		}
+		page, err := strconv.Atoi(r.URL.Query().Get("pageNo"))
+		if err != nil || page < 1 || r.URL.Host != "app.c.nf.migu.cn" || r.URL.Query().Get("pageSize") != "50" {
+			t.Fatalf("song page contract: %s", r.URL)
+		}
+		requested = append(requested, r.URL.Query().Get("pageNo"))
+		rows := []any{}
+		for n := (page-1)*50 + 1; n <= min(page*50, 120); n++ {
+			rows = append(rows, mgSongFixture(strconv.FormatInt(60054700000+int64(n), 10)))
+		}
+		if shortPage {
+			rows = rows[:1]
+		} else if page == 2 {
+			rows[1] = rows[0]
+		}
+		return mgJSONResponse(map[string]any{"code": "000000", "data": map[string]any{"totalCount": 120, "songList": rows}}), nil
+	}))
+	for _, page := range []struct{ offset, count, next int }{{0, 50, 50}, {50, 49, 100}, {100, 20, 0}, {150, 0, 0}} {
+		out, err := m.Playlist(t.Context(), "mg:playlist:123", page.offset)
+		if err != nil || len(out.Tracks) != page.count || out.TrackCount != 120 || out.NextOffset != page.next {
+			t.Fatalf("offset=%d tracks=%d total=%d next=%d error=%v", page.offset, len(out.Tracks), out.TrackCount, out.NextOffset, err)
+		}
+		if page.count > 0 && out.Tracks[0].ID != "mg:"+strconv.FormatInt(60054700001+int64(page.offset), 10) {
+			t.Fatalf("offset %d starts at %s", page.offset, out.Tracks[0].ID)
+		}
+	}
+	if strings.Join(requested, ",") != "1,2,3" {
+		t.Fatal("song page requests", requested)
+	}
+	shortPage = true
+	if _, err := m.Playlist(t.Context(), "mg:playlist:123", 50); !errors.Is(err, ErrUnavailable) {
+		t.Fatal("short intermediate page was accepted", err)
 	}
 }
 

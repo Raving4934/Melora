@@ -24,13 +24,13 @@ func (s *bookAdapterStub) Search(context.Context, string, string, int) (catalog.
 func (s *bookAdapterStub) Charts(context.Context) ([]model.Collection, error) {
 	return nil, catalog.ErrUnsupported
 }
-func (s *bookAdapterStub) Chart(context.Context, string) (model.Collection, error) {
+func (s *bookAdapterStub) Chart(context.Context, string, int) (model.Collection, error) {
 	return model.Collection{}, catalog.ErrUnsupported
 }
 func (s *bookAdapterStub) Playlists(context.Context, string, int) ([]model.Collection, bool, error) {
 	return nil, false, catalog.ErrUnsupported
 }
-func (s *bookAdapterStub) Playlist(context.Context, string) (model.Collection, error) {
+func (s *bookAdapterStub) Playlist(context.Context, string, int) (model.Collection, error) {
 	return model.Collection{}, catalog.ErrUnsupported
 }
 func (s *bookAdapterStub) PlaylistCategories(context.Context) ([]catalog.PlaylistCategory, error) {

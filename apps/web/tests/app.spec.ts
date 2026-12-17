@@ -1210,3 +1210,52 @@ test('大曲库滚动和搜索保留完整的字母索引、选择与队列定�
   await expect(playing).toBeInViewport()
   await expect(list.locator('li').first()).toHaveAttribute('aria-setsize', String(count))
 })
+
+test('歌单从 100 首自动加载到 300 首，末页可筛选', async ({ page }) => {
+  const offsets: number[] = []
+  await page.route('https://upload.wikimedia.org/**', (route) =>
+    route.fulfill({
+      contentType: 'audio/wav',
+      body: silentWav(),
+      headers: { 'Access-Control-Allow-Origin': '*' },
+    }),
+  )
+  await page.route('**/api/v1/playlists/demo%3Along**', async (route) => {
+    const offset = Number(new URL(route.request().url()).searchParams.get('offset'))
+    offsets.push(offset)
+    await route.fulfill({
+      json: {
+        id: 'demo:long',
+        providerId: 'demo',
+        title: '长歌单',
+        trackCount: 300,
+        coverUrl: '',
+        nextOffset: offset < 200 ? offset + 100 : undefined,
+        tracks: Array.from({ length: 100 }, (_, i) => ({
+          id: offset + i === 299 ? trackId : 'demo:song-' + (offset + i),
+          title: '第' + (offset + i + 1) + '首',
+          providerId: 'demo',
+          artist: '演唱者',
+          album: '',
+          coverUrl: '',
+          duration: 60,
+          qualities: [],
+          canDownload: false,
+        })),
+      },
+    })
+  })
+  await page.goto('/playlists/demo:long')
+  await expect(page.locator('.detail-hero')).toContainText('300 首歌曲')
+  await expect(page.locator('.track-row')).toHaveCount(300)
+  expect(offsets).toEqual([0, 100, 200])
+  const filter = page.getByRole('searchbox', { name: '筛选歌曲' })
+  await filter.fill('第300首')
+  await expect(page.locator('.track-row')).toHaveCount(1)
+  await expect(page.locator('.track-row')).toContainText('第300首')
+  await page.getByRole('button', { name: '播放 第300首', exact: true }).click()
+  await expect(page.locator('.mini-player').getByRole('button', { name: '暂停', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '打开全屏播放器' }).click()
+  await page.getByRole('button', { name: '播放队列', exact: true }).click()
+  await expect(page.locator('.queue-position')).toContainText('300 / 300')
+})

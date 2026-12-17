@@ -502,3 +502,17 @@ func TestSearchAdaptersPreserveRateLimitCode(t *testing.T) {
 		t.Fatalf("TX lost rate_limited: %v", err)
 	}
 }
+
+func TestCollectionContinuationWaitsOnlyForLocalToken(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client, broker := tokenStarvedAlbumClient(t, time.Now)
+		start := time.Now()
+		r := catalogTestRequest(t, "https://wapi.kuwo.cn/api/www/bang/bang/musicList?pn=2")
+		r = r.WithContext(context.WithValue(r.Context(), continuationKey{}, true))
+		resp, err := client.Do(r)
+		checkMergeSuccess(t, mergeTestResult{resp, err}, r)
+		if time.Since(start) != catalogTokenWait || broker.count() != 1 {
+			t.Fatalf("wait=%v upstream calls=%d", time.Since(start), broker.count())
+		}
+	})
+}

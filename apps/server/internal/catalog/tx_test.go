@@ -171,16 +171,16 @@ func TestTXResourceNamespacesRejectBeforeNetwork(t *testing.T) {
 		}
 	}
 	for _, id := range []string{"tx:" + txTestMID, "tx:playlist_26", "wy:26", "tx:chart_-1", "tx:chart_026", "tx:chart_0", "tx:chart_9223372036854775808"} {
-		if _, err := q.Chart(context.Background(), id); !errors.Is(err, ErrNotFound) {
+		if _, err := q.Chart(context.Background(), id, 0); !errors.Is(err, ErrNotFound) {
 			t.Errorf("chart %q: %v", id, err)
 		}
 	}
 	for _, id := range []string{"tx:" + txTestMID, "tx:chart_26", "wy:26", "tx:playlist_0", "tx:playlist_1/../../data"} {
-		if _, err := q.Playlist(context.Background(), id); !errors.Is(err, ErrNotFound) {
+		if _, err := q.Playlist(context.Background(), id, 0); !errors.Is(err, ErrNotFound) {
 			t.Errorf("playlist %q: %v", id, err)
 		}
 	}
-	if _, err := q.Chart(context.Background(), "tx:chart_201"); !errors.Is(err, ErrUnsupported) {
+	if _, err := q.Chart(context.Background(), "tx:chart_201", 0); !errors.Is(err, ErrUnsupported) {
 		t.Fatal(err)
 	}
 	if _, err := q.NewTracks(context.Background(), "all"); !errors.Is(err, ErrUnsupported) {
@@ -305,12 +305,54 @@ func TestTXChartsAndDistinctResourceIDs(t *testing.T) {
 	if charts[0].ID != "tx:chart_26" || charts[0].Category != "巅峰榜" || charts[0].TrackCount != 2 || charts[0].Description != "第一行\n第二行" {
 		t.Fatal(charts)
 	}
-	chart, err := q.Chart(context.Background(), charts[0].ID)
+	chart, err := q.Chart(context.Background(), charts[0].ID, 0)
 	if err != nil || len(chart.Tracks) != 2 || chart.Tracks[0].ID != "tx:"+txTestMID {
 		t.Fatal(chart, err)
 	}
 	if chart.ID == "tx:playlist_26" {
 		t.Fatal("chart and playlist IDs overlap")
+	}
+}
+
+func TestTXChartUsesUpstreamRanksAndContinues(t *testing.T) {
+	const total = 323
+	var offsets []int
+	repeatFirst := false
+	q := txTestClient(t, func(r txTestRPCRequest) any {
+		offset := int(r.Req.Param["offset"].(float64))
+		offsets = append(offsets, offset)
+		if r.Req.Method != "GetDetail" || r.Req.Param["num"] != float64(300) {
+			t.Fatal(r.Req)
+		}
+		songs, positions := []any{}, []any{}
+		for i := offset; i < min(total, offset+300); i++ {
+			songs = append(songs, txTestSong(fmt.Sprintf("%014d", i+1), int64(i+1)))
+			rank := i + 1
+			if repeatFirst {
+				rank -= offset
+			}
+			positions = append(positions, map[string]any{"rank": rank, "songId": i + 1})
+		}
+		return map[string]any{
+			"data":         map[string]any{"topId": 26, "title": "真实榜单", "totalNum": total, "song": positions},
+			"songInfoList": songs,
+		}
+	})
+	first, err := q.Chart(t.Context(), "tx:chart_26", 0)
+	if err != nil || first.TrackCount != total || first.NextOffset != 300 || len(first.Tracks) != 300 {
+		t.Fatalf("first chart batch: count=%d, total=%d, next=%d, err=%v", len(first.Tracks), first.TrackCount, first.NextOffset, err)
+	}
+	last, err := q.Chart(t.Context(), "tx:chart_26", first.NextOffset)
+	if err != nil || last.TrackCount != total || last.NextOffset != 0 || len(last.Tracks) != 23 ||
+		last.Tracks[0].ID != "tx:00000000000301" || last.Tracks[22].ID != "tx:00000000000323" {
+		t.Fatalf("last chart batch: count=%d, total=%d, next=%d, err=%v", len(last.Tracks), last.TrackCount, last.NextOffset, err)
+	}
+	if !reflect.DeepEqual(offsets, []int{0, 300}) {
+		t.Fatalf("unexpected upstream offsets %v", offsets)
+	}
+	repeatFirst = true
+	if _, err := q.Chart(t.Context(), "tx:chart_26", 300); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("chart accepted ranks from the wrong batch: %v", err)
 	}
 }
 
@@ -400,12 +442,58 @@ func TestTXPlaylistDetailFetchesAllPublicPages(t *testing.T) {
 		}
 		return map[string]any{"code": 0, "subcode": 0, "dirinfo": map[string]any{"id": "7039749142", "title": "公开歌单", "picurl": "https://qpic.y.qq.com/a.jpg", "songnum": 125}, "songlist": items, "total_song_num": 125, "hasmore": more}
 	})
-	result, err := q.Playlist(context.Background(), "tx:playlist_7039749142")
+	result, err := q.Playlist(context.Background(), "tx:playlist_7039749142", 0)
 	if err != nil || calls != 2 || len(result.Tracks) != 125 || result.TrackCount != 125 {
 		t.Fatalf("calls=%d count=%d err=%v", calls, len(result.Tracks), err)
 	}
 	if result.Tracks[0].ID != "tx:00000000000001" || result.Tracks[124].ID != "tx:00000000000125" {
 		t.Fatal("order lost")
+	}
+}
+
+func TestTXPlaylistContinuesPastFirstThousandByRawPosition(t *testing.T) {
+	const total = 1203
+	var offsets []int
+	q := txTestClient(t, func(r txTestRPCRequest) any {
+		offset := int(r.Req.Param["song_begin"].(float64))
+		offsets = append(offsets, offset)
+		rows := []any{}
+		end := min(offset+100, total)
+		for i := offset; i < end; i++ {
+			id := i + 1
+			switch i {
+			case 11:
+				id = 0
+			case 42:
+				id = 42
+			}
+			rows = append(rows, txTestSong(fmt.Sprintf("%014d", id), int64(id)))
+		}
+		more := 0
+		if end < total {
+			more = 1
+		}
+		return map[string]any{
+			"dirinfo":    map[string]any{"id": 26, "title": "公开大歌单", "desc": "原始说明"},
+			"song_begin": offset, "songlist": rows, "total_song_num": total, "hasmore": more,
+		}
+	})
+	offset := 0
+	for _, want := range []struct{ count, next, end int }{
+		{198, 200, 200}, {200, 400, 400}, {200, 600, 600}, {200, 800, 800}, {200, 1000, 1000},
+		{200, 1200, 1200}, {3, 0, total},
+	} {
+		page, err := q.Playlist(t.Context(), "tx:playlist_26", offset)
+		if err != nil || len(page.Tracks) != want.count || page.TrackCount != total ||
+			page.NextOffset != want.next || page.Title != "公开大歌单" || page.Description != "原始说明" ||
+			page.Tracks[0].ID != fmt.Sprintf("tx:%014d", offset+1) ||
+			page.Tracks[len(page.Tracks)-1].ID != fmt.Sprintf("tx:%014d", want.end) {
+			t.Fatalf("offset %d: wrong batch count=%d, total=%d, next=%d, err=%v", offset, len(page.Tracks), page.TrackCount, page.NextOffset, err)
+		}
+		offset = page.NextOffset
+	}
+	if !reflect.DeepEqual(offsets, []int{0, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200}) {
+		t.Fatalf("unexpected upstream offsets %v", offsets)
 	}
 }
 
@@ -419,15 +507,15 @@ func TestTXPlaylistDoesNotReturnPartialSuccessAfterFailure(t *testing.T) {
 		}
 		return txTestResponse(txTestEnvelope(map[string]any{"dirinfo": map[string]any{"id": 26, "title": "public"}, "songlist": []any{txTestSong(txTestMID, 1)}, "total_song_num": 2, "hasmore": 1})), nil
 	}))
-	got, err := q.Playlist(context.Background(), "tx:playlist_26")
+	got, err := q.Playlist(context.Background(), "tx:playlist_26", 0)
 	if !errors.Is(err, ErrUnavailable) || len(got.Tracks) != 0 {
 		t.Fatal(got, err)
 	}
 	// 如果服务器忽略 offset 重复返回同一页，应终止而非无限翻页。
 	q = txTestClient(t, func(txTestRPCRequest) any {
-		return map[string]any{"dirinfo": map[string]any{"id": 26, "title": "public"}, "songlist": []any{txTestSong(txTestMID, 1)}, "total_song_num": 2, "hasmore": 1}
+		return map[string]any{"dirinfo": map[string]any{"id": 26, "title": "public"}, "songlist": []any{txTestSong(txTestMID, 1)}, "total_song_num": 3, "hasmore": 1}
 	})
-	if _, err = q.Playlist(context.Background(), "tx:playlist_26"); !errors.Is(err, ErrUnavailable) {
+	if _, err = q.Playlist(context.Background(), "tx:playlist_26", 0); !errors.Is(err, ErrUnavailable) {
 		t.Fatal(err)
 	}
 }
@@ -442,11 +530,11 @@ func TestTXBusinessErrorsMissingSchemasAndHTTPFailures(t *testing.T) {
 			checks := []func() error{
 				func() error { _, err := q.Search(context.Background(), "test", "track", 1); return err },
 				func() error { _, err := q.Charts(context.Background()); return err },
-				func() error { _, err := q.Chart(context.Background(), "tx:chart_26"); return err },
+				func() error { _, err := q.Chart(context.Background(), "tx:chart_26", 0); return err },
 				func() error { _, _, err := q.Playlists(context.Background(), "all", 1); return err },
 				func() error { _, _, err := q.Playlists(context.Background(), "tx:category_3317", 1); return err },
 				func() error { _, err := q.PlaylistCategories(context.Background()); return err },
-				func() error { _, err := q.Playlist(context.Background(), "tx:playlist_26"); return err },
+				func() error { _, err := q.Playlist(context.Background(), "tx:playlist_26", 0); return err },
 				func() error { _, err := q.Track(context.Background(), "tx:"+txTestMID); return err },
 			}
 			for _, check := range checks {
@@ -656,7 +744,7 @@ func TestTXPublicProbeReplay(t *testing.T) {
 	if got, err := q.Charts(context.Background()); err != nil || len(got) < 10 {
 		t.Fatal(len(got), err)
 	}
-	if got, err := q.Chart(context.Background(), "tx:chart_26"); err != nil || len(got.Tracks) != 300 {
+	if got, err := q.Chart(context.Background(), "tx:chart_26", 0); err != nil || len(got.Tracks) != 300 {
 		t.Fatal(len(got.Tracks), err)
 	}
 	if got, err := q.PlaylistCategories(context.Background()); err != nil || len(got) < 10 {
@@ -670,7 +758,7 @@ func TestTXPublicProbeReplay(t *testing.T) {
 	if got, _, err := q.Playlists(context.Background(), "tx:category_3317", 1); err != nil || len(got) != 24 {
 		t.Fatal(len(got), err)
 	}
-	if got, err := q.Playlist(context.Background(), "tx:playlist_9607499637"); err != nil || len(got.Tracks) != 200 {
+	if got, err := q.Playlist(context.Background(), "tx:playlist_9607499637", 0); err != nil || len(got.Tracks) != 200 {
 		t.Fatal(len(got.Tracks), err)
 	}
 	if got, err := q.Lyrics(context.Background(), "tx:"+txTestMID); err != nil || len(got.Lines) == 0 {
@@ -697,13 +785,13 @@ func TestTXMismatchedDetailsAndMediaMID(t *testing.T) {
 	q = txTestClient(t, func(txTestRPCRequest) any {
 		return map[string]any{"data": map[string]any{"topId": 27, "title": "different"}, "songInfoList": []any{txTestSong(txTestMID, 1)}}
 	})
-	if _, err := q.Chart(context.Background(), "tx:chart_26"); !errors.Is(err, ErrNotFound) {
+	if _, err := q.Chart(context.Background(), "tx:chart_26", 0); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
 	}
 	q = txTestClient(t, func(txTestRPCRequest) any {
 		return map[string]any{"dirinfo": map[string]any{"id": 27, "title": "different"}, "songlist": []any{}, "total_song_num": 0, "hasmore": 0}
 	})
-	if _, err := q.Playlist(context.Background(), "tx:playlist_26"); !errors.Is(err, ErrNotFound) {
+	if _, err := q.Playlist(context.Background(), "tx:playlist_26", 0); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
 	}
 	for _, level := range []string{"top", "data"} {
@@ -741,19 +829,20 @@ func TestTXListEmptyVersusMalformed(t *testing.T) {
 	q = txTestClient(t, func(txTestRPCRequest) any {
 		return map[string]any{"dirinfo": map[string]any{"id": 26, "title": "真实空歌单"}, "songlist": []any{}, "total_song_num": 0, "hasmore": 0}
 	})
-	if got, err := q.Playlist(context.Background(), "tx:playlist_26"); err != nil || got.Tracks == nil || got.TrackCount != 0 {
+	if got, err := q.Playlist(context.Background(), "tx:playlist_26", 0); err != nil || got.Tracks == nil || got.TrackCount != 0 {
 		t.Fatal(got, err)
 	}
 	q = txTestClient(t, func(txTestRPCRequest) any {
 		return map[string]any{"dirinfo": map[string]any{"id": 26, "title": "incomplete"}, "songlist": []any{}, "total_song_num": 99, "hasmore": 0}
 	})
-	if _, err := q.Playlist(context.Background(), "tx:playlist_26"); !errors.Is(err, ErrUnavailable) {
+	if _, err := q.Playlist(context.Background(), "tx:playlist_26", 0); !errors.Is(err, ErrUnavailable) {
 		t.Fatal("fake empty playlist", err)
 	}
 	q = txTestClient(t, func(txTestRPCRequest) any {
 		return map[string]any{"data": map[string]any{"topId": 26, "title": "partial", "totalNum": 30}, "songInfoList": []any{txTestSong(txTestMID, 1)}}
 	})
-	if got, err := q.Chart(context.Background(), "tx:chart_26"); err != nil || got.TrackCount != 1 || !strings.Contains(got.Description, "1 首，共 30 首") {
+	if got, err := q.Chart(context.Background(), "tx:chart_26", 0); err != nil ||
+		got.TrackCount != 30 || len(got.Tracks) != 1 || got.NextOffset != 1 {
 		t.Fatal("partial list must be disclosed", got, err)
 	}
 }

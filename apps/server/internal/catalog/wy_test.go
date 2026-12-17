@@ -96,9 +96,13 @@ func TestPlaylistAndChartsUseUpstreamIDsAndBoundTrackCount(t *testing.T) {
 	if err != nil || len(charts) != 1 || charts[0].ID != "wy:99" {
 		t.Fatal(charts, err)
 	}
-	list, err := client.Playlist(context.Background(), "wy:99")
-	if err != nil || len(list.Tracks) != 100 || list.TrackCount != 100 || !strings.Contains(list.Description, "共 105 首") {
-		t.Fatal(list.TrackCount, err)
+	list, err := client.Playlist(context.Background(), "wy:99", 0)
+	if err != nil || len(list.Tracks) != 100 || list.TrackCount != 105 || list.NextOffset != 100 {
+		t.Fatal(list.TrackCount, list.NextOffset, err)
+	}
+	tail, err := client.Chart(t.Context(), charts[0].ID, list.NextOffset)
+	if err != nil || len(tail.Tracks) != 5 || tail.Tracks[4].ID != "wy:105" || tail.NextOffset != 0 {
+		t.Fatal(tail, err)
 	}
 }
 func TestAlbumArtistPlaylistSearchShapes(t *testing.T) {

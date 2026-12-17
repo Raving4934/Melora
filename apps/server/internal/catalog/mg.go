@@ -32,6 +32,7 @@ var _ DiscoveryAdapter = (*MG)(nil)
 
 const mgApp = "https://app.c.nf.migu.cn"
 const mgContent = "https://c.musicapp.migu.cn"
+const mgPlaylistPageSize = 50
 
 var mgMarkup = regexp.MustCompile(`<[^>]*>`)
 
@@ -401,10 +402,17 @@ func (m *MG) Charts(ctx context.Context) ([]model.Collection, error) {
 	}
 	return out, nil
 }
-func (m *MG) Chart(ctx context.Context, raw string) (model.Collection, error) {
+func (m *MG) Chart(ctx context.Context, raw string, offset int) (model.Collection, error) {
+	if offset < 0 {
+		return model.Collection{}, ErrInput
+	}
 	id, err := mgLocalID(raw, "chart")
 	if err != nil {
 		return model.Collection{}, err
+	}
+	// 此目录未提供榜单分页，传页码仍返回同一批条目。
+	if offset != 0 {
+		return model.Collection{}, ErrUnsupported
 	}
 	root, err := m.get(ctx, mgApp, "/MIGUM2.0/v1.0/content/querycontentbyId.do", url.Values{"columnId": {id}, "needAll": {"0"}})
 	if err != nil {
@@ -556,7 +564,10 @@ func (m *MG) Playlists(ctx context.Context, category string, page int) ([]model.
 	}
 	return out, !all && len(rows) >= 30, nil
 }
-func (m *MG) Playlist(ctx context.Context, raw string) (model.Collection, error) {
+func (m *MG) Playlist(ctx context.Context, raw string, offset int) (model.Collection, error) {
+	if offset < 0 || offset%mgPlaylistPageSize != 0 {
+		return model.Collection{}, ErrInput
+	}
 	id, err := mgLocalID(raw, "playlist")
 	if err != nil {
 		return model.Collection{}, err
@@ -575,50 +586,32 @@ func (m *MG) Playlist(ctx context.Context, raw string) (model.Collection, error)
 		return model.Collection{}, ErrUnavailable
 	}
 	out := model.Collection{ID: raw, ProviderID: "mg", Title: title, Description: mgClean(data["summary"], 2000), CoverURL: mgCover(data), TrackCount: count, PlayCount: publicPlayCount(data["playNum"]), Tracks: []model.Track{}}
-	if count == 0 {
+	if offset >= count {
 		return out, nil
 	}
-	// 此端点实测每页至多 50 首，不能把 pageSize=100 当作确实返回 100。与共享目录一致只暴露前 100 首。
-	for page := 1; page <= 2; page++ {
-		root, err := m.get(ctx, mgApp, "/MIGUM3.0/resource/playlist/song/v2.0", url.Values{"playlistId": {id}, "pageNo": {strconv.Itoa(page)}, "pageSize": {"50"}})
-		if err != nil {
-			return model.Collection{}, err
-		}
-		data, ok := root["data"].(mgObject)
-		if !ok {
-			return model.Collection{}, ErrUnavailable
-		}
-		total, ok := mgNumber(data["totalCount"])
-		if !ok || total != count {
-			return model.Collection{}, ErrUnavailable
-		}
-		rows, ok := mgRows(data["songList"])
-		if !ok || len(rows) == 0 || len(rows) > 50 {
-			return model.Collection{}, ErrUnavailable
-		}
-		tracks, err := m.cachedTracks(rows, 50)
-		if err != nil {
-			return model.Collection{}, err
-		}
-		for _, track := range tracks {
-			for _, old := range out.Tracks {
-				if old.ID == track.ID {
-					return model.Collection{}, ErrUnavailable
-				}
-			}
-		}
-		out.Tracks = append(out.Tracks, tracks...)
-		if len(out.Tracks) > count {
-			return model.Collection{}, ErrUnavailable
-		}
-		if len(out.Tracks) == count || len(out.Tracks) >= 100 {
-			return out, nil
-		}
-		if len(rows) < 50 {
-			return model.Collection{}, ErrUnavailable
-		}
+	// 此端点每页至多返回 50 首。上游偏移包括重复或不可用的条目。
+	page := offset/mgPlaylistPageSize + 1
+	root, err = m.get(ctx, mgApp, "/MIGUM3.0/resource/playlist/song/v2.0", url.Values{"playlistId": {id}, "pageNo": {strconv.Itoa(page)}, "pageSize": {strconv.Itoa(mgPlaylistPageSize)}})
+	if err != nil {
+		return model.Collection{}, err
 	}
-	return model.Collection{}, ErrUnavailable
+	data, ok = root["data"].(mgObject)
+	if !ok {
+		return model.Collection{}, ErrUnavailable
+	}
+	total, valid := mgNumber(data["totalCount"])
+	rows, ok := mgRows(data["songList"])
+	if !valid || total != count || !ok || len(rows) != min(mgPlaylistPageSize, total-offset) {
+		return model.Collection{}, ErrUnavailable
+	}
+	out.Tracks, err = m.cachedTracks(rows, mgPlaylistPageSize)
+	if err != nil {
+		return model.Collection{}, err
+	}
+	if next := offset + len(rows); next < total {
+		out.NextOffset = next
+	}
+	return out, nil
 }
 
 func (m *MG) songData(ctx context.Context, raw string) (mgObject, model.Track, error) {

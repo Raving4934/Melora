@@ -308,17 +308,17 @@ func TestLiveCatalogOneClickRegression(t *testing.T) {
 		t.Error("real category response was empty")
 	}
 	for _, raw := range []string{"wy:3778678", "wy:18271967084"} {
-		list, err := client.Playlist(t.Context(), raw)
+		list, err := client.Playlist(t.Context(), raw, 0)
 		n, _ := number(raw)
 		finish(catalogProbeRecord{Case: "client_cold_detail_" + raw, Path: "/api/v6/playlist/detail", PlaylistID: n, Tracks: len(list.Tracks), TrackCount: list.TrackCount}, err)
 		if err != nil {
 			continue
 		}
-		if list.ID != raw || list.Title == "" || len(list.Tracks) == 0 || len(list.Tracks) > 100 || list.TrackCount != len(list.Tracks) {
+		if list.ID != raw || list.Title == "" || len(list.Tracks) == 0 || len(list.Tracks) > 100 || list.TrackCount < len(list.Tracks) {
 			t.Errorf("real one-click detail invalid: id=%s tracks=%d", list.ID, len(list.Tracks))
 		}
 		before := calls
-		if _, err := client.Playlist(t.Context(), raw); err != nil {
+		if _, err := client.Playlist(t.Context(), raw, 0); err != nil {
 			t.Error(err)
 		}
 		if len(list.Tracks) > 0 {
@@ -328,6 +328,58 @@ func TestLiveCatalogOneClickRegression(t *testing.T) {
 		}
 		if calls != before {
 			t.Errorf("one-click cache unexpectedly fetched %d extra responses", calls-before)
+		}
+	}
+}
+
+func TestLiveWYPlaylistPagination(t *testing.T) {
+	report := openCatalogProbeReport(t)
+	client := NewWY(GuardedClient())
+	for _, fixture := range []struct {
+		id       string
+		minPages int
+	}{
+		{id: "wy:13645606641", minPages: 3},
+		{id: "wy:3778678", minPages: 2},
+	} {
+		offset := 0
+		total := 0
+		seen := map[string]bool{}
+		for page := 1; ; page++ {
+			started := time.Now()
+			list, err := client.Playlist(t.Context(), fixture.id, offset)
+			if err != nil {
+				t.Fatalf("%s offset %d: %v", fixture.id, offset, err)
+			}
+			if err := report.Encode(map[string]any{
+				"id": fixture.id, "offset": offset, "nextOffset": list.NextOffset, "tracks": len(list.Tracks),
+				"trackCount": list.TrackCount, "elapsedMs": time.Since(started).Milliseconds(),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if page == 1 {
+				total = list.TrackCount
+			}
+			if list.ID != fixture.id || list.TrackCount != total || len(list.Tracks) == 0 || len(list.Tracks) > wyPlaylistBatch {
+				t.Fatalf("%s offset %d: got %s %d/%d", fixture.id, offset, list.ID, len(list.Tracks), list.TrackCount)
+			}
+			for _, track := range list.Tracks {
+				if seen[track.ID] {
+					t.Fatalf("%s offset %d repeated %s", fixture.id, offset, track.ID)
+				}
+				seen[track.ID] = true
+			}
+			t.Logf("%s offset=%d count=%d/%d next=%d", fixture.id, offset, len(list.Tracks), total, list.NextOffset)
+			if list.NextOffset == 0 {
+				if page < fixture.minPages {
+					t.Fatalf("%s returned %d pages, need at least %d", fixture.id, page, fixture.minPages)
+				}
+				break
+			}
+			if list.NextOffset != offset+wyPlaylistBatch || list.NextOffset >= total {
+				t.Fatalf("%s unexpected offset %d from %d", fixture.id, list.NextOffset, offset)
+			}
+			offset = list.NextOffset
 		}
 	}
 }

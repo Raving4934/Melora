@@ -22,7 +22,7 @@ import (
 const (
 	kgPageSize       = 24
 	kgMobilePageSize = 30 // m.kugou.com 实网忽略 pagesize，固定每页 30 条。
-	kgDetailLimit    = 100
+	kgDetailPageSize = 100
 )
 
 type KG struct {
@@ -445,7 +445,10 @@ func (k *KG) Charts(ctx context.Context) ([]model.Collection, error) {
 	}
 	return kgCollections(all, "chart", 256)
 }
-func (k *KG) Chart(ctx context.Context, raw string) (model.Collection, error) {
+func (k *KG) Chart(ctx context.Context, raw string, offset int) (model.Collection, error) {
+	if offset < 0 || offset%kgDetailPageSize != 0 {
+		return model.Collection{}, ErrInput
+	}
 	n, err := kgResourceNumber(raw, "chart")
 	if err != nil {
 		return model.Collection{}, err
@@ -466,9 +469,12 @@ func (k *KG) Chart(ctx context.Context, raw string) (model.Collection, error) {
 	if out.ID == "" {
 		return out, ErrNotFound
 	}
-	return k.kgCollectionTracks(ctx, out, "rank", "rankid", n)
+	return k.kgCollectionTracks(ctx, out, "rank", "rankid", n, offset)
 }
-func (k *KG) Playlist(ctx context.Context, raw string) (model.Collection, error) {
+func (k *KG) Playlist(ctx context.Context, raw string, offset int) (model.Collection, error) {
+	if offset < 0 || offset%kgDetailPageSize != 0 {
+		return model.Collection{}, ErrInput
+	}
 	if strings.HasPrefix(raw, "kg:playlist_") && kgGlobalPlaylistID(strings.TrimPrefix(raw, "kg:playlist_")) {
 		return model.Collection{}, ErrUnsupported
 	}
@@ -489,26 +495,28 @@ func (k *KG) Playlist(ctx context.Context, raw string) (model.Collection, error)
 	if out.ID != raw {
 		return model.Collection{}, ErrNotFound
 	}
-	return k.kgCollectionTracks(ctx, out, "special", "specialid", n)
+	return k.kgCollectionTracks(ctx, out, "special", "specialid", n, offset)
 }
-func (k *KG) kgCollectionTracks(ctx context.Context, out model.Collection, kind, key, n string) (model.Collection, error) {
-	root, err := k.kgGet(ctx, "mobiles.kugou.com", "/api/v3/"+kind+"/song", url.Values{key: {n}, "page": {"1"}, "pagesize": {strconv.Itoa(kgDetailLimit)}})
+func (k *KG) kgCollectionTracks(ctx context.Context, out model.Collection, kind, key, n string, offset int) (model.Collection, error) {
+	page := offset/kgDetailPageSize + 1
+	root, err := k.kgGet(ctx, "mobiles.kugou.com", "/api/v3/"+kind+"/song", url.Values{key: {n}, "page": {strconv.Itoa(page)}, "pagesize": {strconv.Itoa(kgDetailPageSize)}})
 	if err != nil {
 		return model.Collection{}, err
 	}
 	data := kgObjectAt(root, "data")
 	rows, ok := kgRows(data["info"])
 	total, valid := kgCount(data, "total")
-	if !ok || !valid || total < len(rows) || (len(rows) == 0 && total > 0) {
+	if !ok || !valid || len(rows) != min(kgDetailPageSize, max(0, total-offset)) {
 		return model.Collection{}, kgRemoteError{}
 	}
-	out.Tracks, err = k.cachedTracks(rows, kgDetailLimit)
+	out.Tracks, err = k.cachedTracks(rows, kgDetailPageSize)
 	if err != nil {
 		return model.Collection{}, err
 	}
 	out.TrackCount = total
-	if total > len(out.Tracks) {
-		out.Description = fmt.Sprintf("当前加载 %d 首，共 %d 首。", len(out.Tracks), total) + out.Description
+	// 上游偏移包括重复或不可用的条目。
+	if next := offset + len(rows); next < total {
+		out.NextOffset = next
 	}
 	return out, nil
 }

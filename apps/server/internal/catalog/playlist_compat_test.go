@@ -33,8 +33,8 @@ func TestPlaylistColdOneClickUsesBoundedV6AndPopulatesTrackMetadata(t *testing.T
 		}}), nil
 	}))
 	// 无需先搜索、打开榜单列表或预热歌曲缓存，一次点击即可取得详情。
-	list, err := client.Playlist(t.Context(), "wy:99")
-	if err != nil || list.ID != "wy:99" || list.Title != "真实 V6 歌单" || len(list.Tracks) != 1 || list.TrackCount != 1 || !strings.Contains(list.Description, "共 200 首") {
+	list, err := client.Playlist(t.Context(), "wy:99", 0)
+	if err != nil || list.ID != "wy:99" || list.Title != "真实 V6 歌单" || len(list.Tracks) != 1 || list.TrackCount != 200 || list.Description != "来自上游" || list.NextOffset != 0 {
 		t.Fatalf("cold playlist detail: %+v %v", list, err)
 	}
 	track := list.Tracks[0]
@@ -48,7 +48,7 @@ func TestPlaylistColdOneClickUsesBoundedV6AndPopulatesTrackMetadata(t *testing.T
 		t.Fatal("detail did not populate LX metadata", info, err)
 	}
 	list.Tracks[0].Title = "caller mutation"
-	again, err := client.Playlist(t.Context(), "wy:99")
+	again, err := client.Playlist(t.Context(), "wy:99", 0)
 	if err != nil || again.Tracks[0].Title != "真实曲目-123" || calls.Load() != 1 {
 		t.Fatal("detail cache is missing or aliases caller state", again, err, calls.Load())
 	}
@@ -63,11 +63,15 @@ func TestPlaylistBoundsAndDeduplicatesEvenIfUpstreamIgnoresLimit(t *testing.T) {
 	client := NewWY(doerFunc(func(*http.Request) (*http.Response, error) {
 		return response(map[string]any{"code": 200, "playlist": map[string]any{"id": 99, "name": "大歌单", "trackCount": 120, "tracks": songs}}), nil
 	}))
-	list, err := client.Playlist(t.Context(), "wy:99")
-	if err != nil || len(list.Tracks) != 100 || list.TrackCount != 100 {
+	list, err := client.Playlist(t.Context(), "wy:99", 0)
+	if err != nil || len(list.Tracks) != 100 || list.TrackCount != 120 || list.NextOffset != 100 {
 		t.Fatal("detail output is unbounded", len(list.Tracks), err)
 	}
-	for i, track := range list.Tracks {
+	tail, err := client.Playlist(t.Context(), "wy:99", list.NextOffset)
+	if err != nil || len(tail.Tracks) != 20 || tail.NextOffset != 0 {
+		t.Fatalf("inline tail = %d, offset=%d, err=%v", len(tail.Tracks), tail.NextOffset, err)
+	}
+	for i, track := range append(list.Tracks, tail.Tracks...) {
 		if track.ID != id(int64(i+1)) {
 			t.Fatalf("invalid/duplicate/reordered track at %d: %+v", i, track)
 		}
@@ -81,7 +85,7 @@ func TestPlaylistRejectsInvalidIDsBeforeRequest(t *testing.T) {
 		return nil, ErrUnavailable
 	}))
 	for _, raw := range []string{"", "99", "demo:99", "wy:", "wy:0", "wy:-1", "wy:+99", "wy:1.0", "wy:99?secret=x", "wy:1/../2", "wy:1\\2", "wy:١", "wy:1%00", "wy:" + strings.Repeat("9", 17)} {
-		list, err := client.Playlist(t.Context(), raw)
+		list, err := client.Playlist(t.Context(), raw, 0)
 		if !errors.Is(err, ErrNotFound) || list.ID != "" || len(list.Tracks) != 0 {
 			t.Fatalf("invalid ID %q accepted: %+v %v", raw, list, err)
 		}
@@ -96,7 +100,7 @@ func TestPlaylistChecksResponseIDBeforeConvertingTracks(t *testing.T) {
 		client := NewWY(doerFunc(func(*http.Request) (*http.Response, error) {
 			return response(map[string]any{"code": 200, root: map[string]any{"id": 100, "name": "另一个歌单", "trackCount": 1, "tracks": []any{modernSong(321)}}}), nil
 		}))
-		list, err := client.Playlist(t.Context(), "wy:99")
+		list, err := client.Playlist(t.Context(), "wy:99", 0)
 		if !errors.Is(err, ErrNotFound) || list.ID != "" || len(client.tracks) != 0 || len(client.music) != 0 {
 			t.Fatal("mismatched ID returned or poisoned track cache", root, list, err)
 		}
@@ -132,7 +136,7 @@ func TestPlaylistUnavailableShapesDoNotBecomeFakeEmptyDetails(t *testing.T) {
 				}
 				return response(body), nil
 			}))
-			list, err := client.Playlist(t.Context(), "wy:99")
+			list, err := client.Playlist(t.Context(), "wy:99", 0)
 			if err == nil || list.ID != "" || len(list.Tracks) != 0 {
 				t.Fatal("unavailable detail became a successful collection", list, err)
 			}
@@ -141,7 +145,7 @@ func TestPlaylistUnavailableShapesDoNotBecomeFakeEmptyDetails(t *testing.T) {
 	client := NewWY(doerFunc(func(*http.Request) (*http.Response, error) {
 		return response(map[string]any{"code": 200, "playlist": map[string]any{"id": 99, "name": "真正的空歌单", "trackCount": 0, "tracks": []any{}}}), nil
 	}))
-	if list, err := client.Playlist(t.Context(), "wy:99"); err != nil || list.ID != "wy:99" || list.Tracks == nil || len(list.Tracks) != 0 {
+	if list, err := client.Playlist(t.Context(), "wy:99", 0); err != nil || list.ID != "wy:99" || list.Tracks == nil || len(list.Tracks) != 0 {
 		t.Fatal("valid upstream empty playlist rejected", list, err)
 	}
 }
@@ -167,7 +171,7 @@ func TestPlaylistResponseReadIsBoundedAndBodyIsClosed(t *testing.T) {
 			client := NewWY(doerFunc(func(*http.Request) (*http.Response, error) {
 				return &http.Response{StatusCode: 200, Body: body, Header: http.Header{"Content-Type": {"application/json"}}}, nil
 			}))
-			list, err := client.Playlist(t.Context(), "wy:99")
+			list, err := client.Playlist(t.Context(), "wy:99", 0)
 			if extra == 0 {
 				if err != nil || list.ID != "wy:99" {
 					t.Fatal("exact parser limit rejected", list, err)

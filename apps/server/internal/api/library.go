@@ -102,7 +102,7 @@ func (s *Server) favoritePlaylist(w http.ResponseWriter, r *http.Request) {
 			}
 			playlist = album.Collection
 		} else {
-			resolved, err := s.live.Catalog.Playlist(r.Context(), id)
+			resolved, err := s.live.Catalog.Playlist(r.Context(), id, 0)
 			if err != nil {
 				s.liveError(w, err)
 				return

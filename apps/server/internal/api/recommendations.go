@@ -290,7 +290,7 @@ func (s *Server) buildLiveRecommendations(w http.ResponseWriter, r *http.Request
 	// 不足时至多读取一张已取得的真实公开歌单；不把热门曲目假称新歌或个性化。
 	if len(tracks) < discoveryTrackLimit && len(playlists) > 0 && ctx.Err() == nil {
 		fillCtx, stopFill := context.WithTimeout(ctx, 3*time.Second)
-		item, e := s.live.Catalog.Playlist(fillCtx, playlists[0].ID)
+		item, e := s.live.Catalog.Playlist(fillCtx, playlists[0].ID, 0)
 		stopFill()
 		addIssue(playlists[0].ProviderID, "tracks", e)
 		// 即便详情返回 partial 也不清空之前的新歌/个性化数据；继续排除已听曲目。

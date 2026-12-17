@@ -107,7 +107,7 @@ func (s *Server) chartShowcase(w http.ResponseWriter, r *http.Request) {
 			var detail model.Collection
 			var detailErr error
 			if s.live != nil {
-				detail, detailErr = s.live.Catalog.Chart(r.Context(), visible[index].ID)
+				detail, detailErr = s.live.Catalog.Chart(r.Context(), visible[index].ID, 0)
 			} else {
 				var exists bool
 				detail, exists = s.demo.Chart(visible[index].ID)
@@ -120,6 +120,7 @@ func (s *Server) chartShowcase(w http.ResponseWriter, r *http.Request) {
 				visible[index].Tracks = []model.Track{}
 				return
 			}
+			detail.NextOffset = 0 // 预览不携带被裁剪批次的游标。
 			if len(detail.Tracks) > chartShowcasePreview {
 				detail.Tracks = detail.Tracks[:chartShowcasePreview]
 			}
