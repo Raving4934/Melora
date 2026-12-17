@@ -318,6 +318,40 @@ test('主动滚动歌词后自动恢复跟随，点击定位时播放控制保�
     .toBeLessThan(3)
 })
 
+test('浅色播放页的三层封面色缓慢移动，暂停时保持位置', async ({ page, request }, info) => {
+  await scene(page, request, info.project.name, 'light')
+  const canvas = page.locator('.ambient-canvas')
+  await expect(canvas).toHaveCSS('opacity', '0.42')
+  const washes = canvas.locator('.ambient-palette-layer').first().locator('.ambient-canvas__wash')
+  await expect(washes).toHaveCount(3)
+  // 在暂停的时间轴上采样，避免把测试结果绑在渲染帧率或计时器精度上。
+  const travel = await washes.evaluateAll((nodes) =>
+    nodes.map((node) => {
+      const [animation] = node.getAnimations()
+      const timing = animation.effect!.getTiming()
+      const width = node.clientWidth
+      const height = node.clientHeight
+      const sample = (fraction: number) => {
+        animation.currentTime = timing.delay! + Number(timing.duration) * fraction
+        return new DOMMatrix(getComputedStyle(node).transform)
+      }
+      const start = sample(0)
+      const end = sample(1)
+      return {
+        state: animation.playState,
+        distance: Math.hypot((end.e - start.e) / width, (end.f - start.f) / height),
+      }
+    }),
+  )
+  for (const { state, distance } of travel) {
+    expect(state).toBe('paused')
+    expect(distance).toBeGreaterThan(0.25)
+    expect(distance).toBeLessThan(0.45)
+  }
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(washes.first()).toHaveCSS('transform', 'none')
+})
+
 test('静止会话和减少动态效果模式不持续动画；背景已提色且控制栏尺寸稳定', async ({ page, request }, info) => {
   await scene(page, request, info.project.name)
   const canvas = page.locator('.ambient-canvas')

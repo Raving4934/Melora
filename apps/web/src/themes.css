@@ -192,14 +192,29 @@
   --player-glass: rgb(249 251 254 / 76%);
   --player-active: #1178ca;
   --player-card: rgb(255 255 255 / 21%);
-  --player-muted: #505864;
+  --player-muted: #454f5a;
   --player-line: #25313b20;
   --player-surface: #ffffff61;
   --player-focus: #305ac3;
   --player-lyric: #2a364b;
 }
 :root[data-player-theme='light'] .player-atmosphere {
-  opacity: 0.14;
+  /* 与安卓浅色播放器一致，保留封面色，向下逐渐收淡以衬托控制区。 */
+  opacity: 0.42;
+  --drift-primary: translate(26%, 22%) rotate(6deg);
+  --drift-secondary: translate(-27%, -12%) rotate(-7deg);
+  --drift-accent: translate(20%, -25%) rotate(8deg);
+}
+:root[data-player-theme='light'] .ambient-palette-layer {
+  background: color-mix(in srgb, var(--ambient-base) 22%, #fafbfe);
+}
+:root[data-player-theme='light'] .ambient-canvas::before {
+  background: linear-gradient(
+    rgb(255 255 255 / 34%),
+    rgb(255 255 255 / 40%) 42%,
+    rgb(244 246 249 / 65%) 78%,
+    rgb(244 246 249 / 80%)
+  );
 }
 :root[data-player-theme='light']
   .player-immersive

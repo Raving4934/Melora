@@ -114,7 +114,7 @@
     opacity: 0.72;
   }
   to {
-    transform: translate(7%, 8%) rotate(6deg);
+    transform: var(--drift-primary, translate(7%, 8%) rotate(6deg));
     opacity: 0.88;
   }
 }
@@ -125,7 +125,7 @@
     opacity: 0.66;
   }
   to {
-    transform: translate(-6%, -4%) rotate(-7deg);
+    transform: var(--drift-secondary, translate(-6%, -4%) rotate(-7deg));
     opacity: 0.82;
   }
 }
@@ -136,7 +136,7 @@
     opacity: 0.62;
   }
   to {
-    transform: translate(6%, -7%) rotate(8deg);
+    transform: var(--drift-accent, translate(6%, -7%) rotate(8deg));
     opacity: 0.78;
   }
 }
