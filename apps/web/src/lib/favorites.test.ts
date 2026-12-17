@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { queryClient } from './api'
 import { activateDataIdentity } from './data-identity'
-import { setFavorite } from './favorites'
+import { saveFavorites, setFavorite } from './favorites'
 import type { Collection, Track } from './types'
 
 const song: Track = {
@@ -131,4 +131,19 @@ it('切换资料库后迟到的收藏失败不再抛给新页面', async () => {
   await expect(write).resolves.toBe(false)
   expect(fetcher.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
   expect(queryClient.getQueryData([listPath])).toEqual([])
+})
+
+it('批量收藏逐条确认，失败时保留先前成功的条目，停止后续请求', async () => {
+  const path = '/library/favorites/tracks'
+  queryClient.setQueryData([path], [])
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce(ok())
+    .mockResolvedValueOnce(Response.json({ error: { message: '请稍后重试' } }, { status: 429 }))
+  vi.stubGlobal('fetch', fetcher)
+  await expect(
+    saveFavorites('tracks', [song, { ...song, id: 'wy:two' }, { ...song, id: 'wy:three' }], true),
+  ).rejects.toThrow('已收藏 1/3')
+  expect(fetcher).toHaveBeenCalledTimes(2)
+  expect(queryClient.getQueryData([path])).toEqual([song])
 })

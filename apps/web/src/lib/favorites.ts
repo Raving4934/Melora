@@ -1,33 +1,63 @@
 import { idPath, invalidate, queryClient, send } from './api'
 import { currentDataSignal } from './data-identity'
+import { prepareFavoriteChapter } from './library-sources'
 import type { Collection, LibrarySummary, Track } from './types'
+import { usePlayer } from '../stores/player'
 
 /** 写入确认后更新已知列表，后台刷新失败不能把按钮退回旧状态。 */
 export async function setFavorite(kind: 'tracks' | 'playlists', item: Track | Collection, selected: boolean) {
+  return saveFavorites(kind, [item], selected)
+}
+
+export async function saveFavorites(
+  kind: 'tracks' | 'playlists',
+  items: (Track | Collection)[],
+  selected: boolean,
+  bookId?: string,
+) {
   const path = `/library/favorites/${kind}`
   const filter = { queryKey: [path], exact: true }
   const cache = queryClient.getQueryCache()
   const owner = cache.find(filter)
   const signal = currentDataSignal()
   const isCurrent = () => !signal.aborted && cache.find(filter) === owner
-  try {
-    await send(`${path}/${idPath(item.id)}`, selected ? 'POST' : 'DELETE', undefined, signal)
-  } catch (error) {
-    if (isCurrent()) throw error
-    return false
+  const { collectionId, trackIds } = usePlayer.getState()
+  const saved: (Track | Collection)[] = []
+  let failure: unknown
+  for (const item of items) {
+    const saveChapter =
+      kind === 'tracks'
+        ? prepareFavoriteChapter(
+            item.id,
+            selected,
+            bookId ?? (trackIds.includes(item.id) ? (collectionId ?? undefined) : undefined),
+          )
+        : undefined
+    try {
+      await send(`${path}/${idPath(item.id)}`, selected ? 'POST' : 'DELETE', undefined, signal)
+    } catch (error) {
+      if (!isCurrent()) return false
+      if (!saved.length) throw error
+      failure = error
+      break
+    }
+    if (!isCurrent()) return false
+    saveChapter?.()
+    saved.push(item)
   }
-  if (!isCurrent()) return false
   await queryClient.cancelQueries(filter)
   if (!isCurrent()) return false
+  const ids = new Set(saved.map((item) => item.id))
   let count: number | undefined
   queryClient.setQueryData<(Track | Collection)[]>([path], (current) => {
     if (!current) return current
-    const summary = kind === 'playlists' ? { ...item, tracks: undefined } : item
+    const existing = new Set(current.map((entry) => entry.id))
+    const additions = saved
+      .filter((item) => !existing.has(item.id))
+      .map((item) => (kind === 'playlists' ? { ...item, tracks: undefined } : item))
     const next = selected
-      ? current.some((entry) => entry.id === item.id)
-        ? current
-        : [summary, ...current]
-      : current.filter((entry) => entry.id !== item.id)
+      ? [...additions.reverse(), ...current]
+      : current.filter((entry) => !ids.has(entry.id))
     count = next.length
     return next
   })
@@ -38,5 +68,9 @@ export async function setFavorite(kind: 'tracks' | 'playlists', item: Track | Co
     )
   }
   await Promise.all([invalidate(path), invalidate('/library/summary')])
+  if (failure && isCurrent())
+    throw new Error(
+      `${selected ? '已收藏' : '已取消收藏'} ${saved.length}/${items.length} 项，${failure instanceof Error ? failure.message : '请重试'}`,
+    )
   return isCurrent()
 }

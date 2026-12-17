@@ -1,11 +1,20 @@
 import { useWidePlayer } from './useWidePlayer'
-import './Modal.css'
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { playBook } from '../lib/play-book'
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useState,
+  useRef,
+  type ReactNode,
+  type RefObject,
+} from 'react'
 import {
   AlertCircle,
-  ArrowRight,
-  Check,
   ChevronDown,
+  Check,
+  Headphones,
   Disc3,
   Download,
   LoaderCircle,
@@ -15,21 +24,19 @@ import {
   X,
 } from 'lucide-react'
 import { Link } from 'react-router'
-import {
-  api,
-  idPath,
-  queryClient,
-  useAPI,
-  useCatalogWarnings,
-  useCatalogIssues,
-  type CatalogIssueCode,
-} from '../lib/api'
+import { useQueryClient } from '@tanstack/react-query'
+import { api, idPath, useAPI, useCatalogWarnings, useCatalogIssues, type CatalogIssueCode } from '../lib/api'
 import type { Collection, Provider } from '../lib/types'
 import { useUI } from '../stores/ui'
-import { apiURL, assetURL } from '../lib/base'
 import { formatPlayCount } from '../lib/format'
-import { normalizeCoverURL } from '../lib/cover'
 import { player, usePlayer } from '../stores/player'
+import { isAudiobookCollection } from '../lib/history-kind'
+import { useSourceNames } from '../lib/source-names'
+import { BookCover } from './BookCover'
+import { Cover } from './Cover'
+import './Modal.css'
+
+export { Cover } from './Cover'
 
 export function IconButton({
   label,
@@ -38,54 +45,15 @@ export function IconButton({
   ...props
 }: React.ButtonHTMLAttributes<HTMLButtonElement> & { label: string }) {
   return (
-    <button type="button" className={`icon-button ${className}`} aria-label={label} title={label} {...props}>
+    <button
+      type="button"
+      className={`icon-button ${className}`}
+      aria-label={label}
+      data-tooltip={label}
+      {...props}
+    >
       {children}
     </button>
-  )
-}
-export function Cover({
-  src,
-  title = '',
-  className = '',
-  loading = 'lazy',
-  fetchPriority = 'auto',
-}: {
-  src?: string
-  title?: string
-  className?: string
-  loading?: 'eager' | 'lazy'
-  fetchPriority?: 'high' | 'low' | 'auto'
-}) {
-  const placeholder = assetURL('/covers/placeholder.svg')
-  const normalized = normalizeCoverURL(src)
-  // 列表封面优先由浏览器直连平台 CDN，避免把正常图片流量集中到 Melora；
-  // 协议相对地址统一提升为 HTTPS，直连失败后才使用受限同源代理兜底。
-  const target = normalized.startsWith('//') ? `https:${normalized}` : normalized
-  const direct = target ? assetURL(target) : ''
-  const proxied =
-    target && /^https?:\/\//i.test(target) ? apiURL(`/covers?url=${encodeURIComponent(target)}`) : ''
-  return (
-    <span className={`cover ${className}`}>
-      <img
-        src={direct || placeholder}
-        alt={title}
-        width="400"
-        height="400"
-        decoding="async"
-        loading={loading}
-        fetchPriority={fetchPriority}
-        referrerPolicy="no-referrer"
-        onError={(event) => {
-          const current = event.currentTarget.getAttribute('src') || ''
-          // 直连失败才进入代理；代理或本地图片失败后落到占位图，且不重复赋值形成错误循环。
-          if (proxied && current === direct) {
-            event.currentTarget.setAttribute('src', proxied)
-            return
-          }
-          if (current !== placeholder) event.currentTarget.setAttribute('src', placeholder)
-        }}
-      />
-    </span>
   )
 }
 export function PageHeader({
@@ -171,6 +139,28 @@ export function LoadingSurface({
     </div>
   )
 }
+// 仅首次没有数据时显示骨架。最短时间从绘制占位开始计算，慢请求一到即显示。
+function useSkeleton(pending: boolean) {
+  const [holding, setHolding] = useState(pending)
+  const started = useRef(0)
+  useLayoutEffect(() => {
+    if (pending) {
+      started.current = performance.now()
+      setHolding(true)
+      return
+    }
+    if (!holding) return
+    const remaining = 300 - (performance.now() - started.current)
+    if (remaining <= 0) {
+      setHolding(false)
+      return
+    }
+    const timer = window.setTimeout(() => setHolding(false), remaining)
+    return () => window.clearTimeout(timer)
+  }, [pending, holding])
+  return pending || holding
+}
+
 export function QueryState({
   pending,
   error,
@@ -180,6 +170,7 @@ export function QueryState({
   emptyTitle,
   emptyDescription,
   pendingClassName = '',
+  fallback,
 }: {
   pending: boolean
   error: Error | null
@@ -189,8 +180,20 @@ export function QueryState({
   emptyTitle?: string
   emptyDescription?: string
   pendingClassName?: string
+  fallback?: ReactNode
 }) {
-  // 首次加载只保留稳定空间；指示条延迟出现，避免快速响应时闪一下，后台更新继续保留旧 DOM。
+  const skeleton = useSkeleton(pending && !!fallback)
+  if (skeleton && fallback)
+    return (
+      <>
+        <span className="sr-only" role="status">
+          正在加载…
+        </span>
+        <div aria-hidden="true" className="query-skeleton">
+          {fallback}
+        </div>
+      </>
+    )
   if (pending) return <LoadingSurface className={pendingClassName} />
   if (error)
     return (
@@ -285,6 +288,8 @@ export function SourceFilter({ value, onChange }: { value: string; onChange: (va
     </>
   )
 }
+export const aggregateSourceLabel = '聚合'
+
 const ProviderNamesContext = createContext<Provider[] | undefined>(undefined)
 
 export function ProviderNamesProvider({ children }: { children: ReactNode }) {
@@ -292,37 +297,42 @@ export function ProviderNamesProvider({ children }: { children: ReactNode }) {
   return <ProviderNamesContext value={data || []}>{children}</ProviderNamesContext>
 }
 
-function providerName(data: Provider[] | undefined, id: string) {
+function providerName(
+  data: Provider[] | undefined,
+  id: string,
+  displayName: ReturnType<typeof useSourceNames>,
+) {
   const provider = data?.find((item) => item.id === id)
-  return provider?.isDemo || id === 'demo' ? '演示音源' : provider?.name || id
+  return displayName(id, provider?.name, provider?.isDemo || id === 'demo')
 }
 
 function QueriedSourceName({ id }: { id: string }) {
   const { data } = useAPI<Provider[]>('/providers')
-  return <>{providerName(data, id)}</>
+  const displayName = useSourceNames()
+  return <>{providerName(data, id, displayName)}</>
 }
 
 export function SourceName({ id }: { id: string }) {
   const providers = useContext(ProviderNamesContext)
-  return providers === undefined ? <QueriedSourceName id={id} /> : <>{providerName(providers, id)}</>
+  const displayName = useSourceNames()
+  return providers === undefined ? (
+    <QueriedSourceName id={id} />
+  ) : (
+    <>{providerName(providers, id, displayName)}</>
+  )
 }
-function CollectionCardItem({
+export function CollectionPlayButton({
   item,
-  chart,
-  selected,
-  onSelect,
-  linkFor,
-  kind,
-  unit,
+  targetLink,
+  displayKind,
+  className = 'collection-play-btn',
 }: {
   item: Collection
-  chart: boolean
-  selected?: string
-  onSelect?: (item: Collection) => void
-  linkFor?: (item: Collection) => string
-  kind?: string
-  unit: string
+  targetLink: string
+  displayKind: string
+  className?: string
 }) {
+  const queryClient = useQueryClient()
   const loading = usePlayer((s) => s.pendingCollectionId === item.id)
   const isPlaying = usePlayer((s) => s.playing)
   const currentTrack = usePlayer((s) => s.track)
@@ -332,11 +342,6 @@ function CollectionCardItem({
   const isCurrent =
     playingCollectionId === item.id && currentTrack !== null && playingTrackIds.includes(currentTrack.id)
   const isThisPlaying = isCurrent && isPlaying
-  const displayKind = kind || (chart ? '榜单' : '歌单')
-  const targetLink = linkFor
-    ? linkFor(item)
-    : `/${chart ? 'charts' : 'playlists'}/${encodeURIComponent(item.id)}`
-
   const handlePlay = (e: React.MouseEvent) => {
     e.preventDefault()
     e.stopPropagation()
@@ -350,15 +355,17 @@ function CollectionCardItem({
       return
     }
 
+    if (targetLink.startsWith('/audiobooks/albums/')) {
+      void playBook(item.id, item.title, undefined, 'resume')
+      return
+    }
     void player.playDirectory(
       item.id,
       item.title,
       async () => {
-        if (item.tracks?.length) return item.tracks
+        if (item.tracks?.length && !targetLink.startsWith('/charts/')) return item.tracks
         let apiPath = `/playlists/${idPath(item.id)}`
-        if (targetLink.startsWith('/audiobooks/albums/')) {
-          apiPath = `/audiobooks/albums/${idPath(item.id)}?page=1`
-        } else if (chart || targetLink.startsWith('/charts/')) {
+        if (targetLink.startsWith('/charts/')) {
           apiPath = `/charts/${idPath(item.id)}`
         }
         const data = await queryClient.fetchQuery({
@@ -371,7 +378,64 @@ function CollectionCardItem({
     )
   }
 
-  if (onSelect && !chart) {
+  return (
+    <button
+      type="button"
+      className={`${className} ${isThisPlaying ? 'is-playing' : ''} ${loading ? 'is-loading' : ''}`}
+      aria-label={isThisPlaying ? `暂停 ${item.title}` : `播放 ${item.title}`}
+      data-tooltip={isThisPlaying ? '暂停' : '直接播放'}
+      disabled={loading}
+      aria-busy={loading}
+      onClick={handlePlay}
+    >
+      {loading ? (
+        <LoaderCircle size={15} className="spin" />
+      ) : isThisPlaying ? (
+        <Pause size={15} fill="currentColor" />
+      ) : (
+        <Play size={15} fill="currentColor" style={{ marginLeft: 2 }} />
+      )}
+    </button>
+  )
+}
+
+function CollectionCardItem({
+  item,
+  selected,
+  onSelect,
+  linkFor,
+  kind,
+  unit,
+}: {
+  item: Collection
+  selected?: string
+  onSelect?: (item: Collection) => void
+  linkFor?: (item: Collection) => string
+  kind?: string
+  unit: string
+}) {
+  const displayKind = kind || '歌单'
+  const targetLink = linkFor ? linkFor(item) : `/playlists/${idPath(item.id)}`
+  const count = item.playCount
+  const exact = count !== undefined && Number.isFinite(count) && count >= 0
+  const raw = item.playCountLabel
+  // 缩写只换算展示单位，保留原始精度用于读屏，不参与播放量筛选。
+  const wan = raw?.endsWith('万') ? Number(raw.slice(0, -1)) : 0
+  const label = exact ? formatPlayCount(count) : wan >= 10_000 ? formatPlayCount(wan * 10_000) : raw
+  const countBadge = label && (
+    <span
+      className="collection-play-count"
+      aria-label={`播放量 ${exact ? count.toLocaleString('zh-CN') : raw} 次`}
+    >
+      <Headphones size={11} aria-hidden="true" /> {label}
+    </span>
+  )
+  const artwork = isAudiobookCollection(item.id) ? (
+    <BookCover albumId={item.id} src={item.coverUrl} />
+  ) : (
+    <Cover src={item.coverUrl} />
+  )
+  if (onSelect) {
     return (
       <button
         type="button"
@@ -380,18 +444,11 @@ function CollectionCardItem({
         onClick={() => onSelect(item)}
       >
         <div className="collection-art">
-          <Cover src={item.coverUrl} />
-          {item.playCount !== undefined && Number.isFinite(item.playCount) && item.playCount >= 0 && (
-            <span
-              className="collection-play-count"
-              aria-label={`播放量 ${item.playCount.toLocaleString('zh-CN')} 次`}
-            >
-              <span aria-hidden="true">▷</span> {formatPlayCount(item.playCount)}
-            </span>
-          )}
+          {artwork}
+          {countBadge}
         </div>
         <div className="collection-copy">
-          <strong title={item.title}>{item.title}</strong>
+          <strong>{item.title}</strong>
           <span className="collection-meta">
             <SourceName id={item.providerId} /> · {item.trackCount} {unit}
           </span>
@@ -401,55 +458,22 @@ function CollectionCardItem({
   }
 
   return (
-    <div className={`collection-item ${chart ? 'chart-item' : ''}`}>
-      <div className={`collection-art ${chart ? 'chart-art' : ''}`}>
+    <div className="collection-item">
+      <div className="collection-art">
         <Link to={targetLink} className="collection-art-link" tabIndex={-1} aria-hidden="true">
-          <Cover src={item.coverUrl} />
+          {artwork}
         </Link>
-        {!chart && item.playCount !== undefined && Number.isFinite(item.playCount) && item.playCount >= 0 && (
-          <span
-            className="collection-play-count"
-            aria-label={`播放量 ${item.playCount.toLocaleString('zh-CN')} 次`}
-          >
-            <span aria-hidden="true">▷</span> {formatPlayCount(item.playCount)}
-          </span>
-        )}
+        {countBadge}
         <div className="collection-actions">
-          <button
-            type="button"
-            className={`collection-play-btn ${isThisPlaying ? 'is-playing' : ''} ${loading ? 'is-loading' : ''}`}
-            aria-label={isThisPlaying ? `暂停 ${item.title}` : `播放 ${item.title}`}
-            title={isThisPlaying ? '暂停' : '直接播放'}
-            disabled={loading}
-            aria-busy={loading}
-            onClick={handlePlay}
-          >
-            {loading ? (
-              <LoaderCircle size={15} className="spin" />
-            ) : isThisPlaying ? (
-              <Pause size={15} fill="currentColor" />
-            ) : (
-              <Play size={15} fill="currentColor" style={{ marginLeft: 2 }} />
-            )}
-          </button>
+          <CollectionPlayButton item={item} targetLink={targetLink} displayKind={displayKind} />
         </div>
       </div>
-      <Link
-        className={`collection-copy ${chart ? 'chart-copy' : ''}`}
-        to={targetLink}
-        aria-label={`打开${displayKind} ${item.title}`}
-      >
-        <strong title={item.title}>{item.title}</strong>
+      <Link className="collection-copy" to={targetLink} aria-label={`打开${displayKind} ${item.title}`}>
+        <strong>{item.title}</strong>
         <span className="collection-meta">
-          <SourceName id={item.providerId} /> · {item.trackCount} {unit}
-          {chart ? '歌曲' : ''}
+          {(displayKind === '歌单' && item.artist?.trim()) || <SourceName id={item.providerId} />}
+          {item.trackCount > 0 && ` · ${item.trackCount} ${unit}`}
         </span>
-        {chart && item.description && <p className="chart-description">{item.description}</p>}
-        {chart && (
-          <span className="chart-open">
-            查看榜单 <ArrowRight size={15} />
-          </span>
-        )}
       </Link>
     </div>
   )
@@ -457,7 +481,6 @@ function CollectionCardItem({
 
 export function CollectionGrid({
   items,
-  chart = false,
   selected,
   onSelect,
   linkFor,
@@ -465,7 +488,6 @@ export function CollectionGrid({
   unit = '首',
 }: {
   items: Collection[]
-  chart?: boolean
   selected?: string
   onSelect?: (item: Collection) => void
   linkFor?: (item: Collection) => string
@@ -473,12 +495,11 @@ export function CollectionGrid({
   unit?: string
 }) {
   return (
-    <div className={chart ? 'chart-grid' : 'collection-grid'}>
+    <div className="collection-grid">
       {items.map((item) => (
         <CollectionCardItem
           key={item.id}
           item={item}
-          chart={chart}
           selected={selected}
           onSelect={onSelect}
           linkFor={linkFor}
@@ -630,11 +651,11 @@ export function Toast() {
   return (
     <div key={toast.id} className={`toast ${toast.kind}`} role={toast.kind === 'error' ? 'alert' : 'status'}>
       {toast.kind === 'error' ? (
-        <AlertCircle size={17} />
+        <AlertCircle size={17} aria-hidden="true" />
       ) : toast.kind === 'success' ? (
-        <Check size={17} />
+        <Check size={17} aria-hidden="true" />
       ) : (
-        <Disc3 size={17} />
+        <Disc3 size={17} aria-hidden="true" />
       )}
       <span>{toast.message}</span>
     </div>
@@ -644,7 +665,7 @@ export function DownloadHint() {
   return (
     <span className="muted inline">
       <Download size={13} />
-      由飞牛保存，非浏览器下载
+      保存到服务器授权目录
     </span>
   )
 }
@@ -661,6 +682,7 @@ export function CatalogWarnings({
   const failed = useCatalogWarnings(path)
   const issues = useCatalogIssues(path)
   const providers = useAPI<Provider[]>('/providers')
+  const displayName = useSourceNames()
   if (!failed.length) return null
   const scope = path.startsWith('/search') ? '搜索' : path.startsWith('/charts') ? '榜单' : '歌单'
   const reasons: Record<CatalogIssueCode, string> = {
@@ -673,14 +695,23 @@ export function CatalogWarnings({
     cancelled: '请求已取消',
     upstream_unavailable: '请求未完成',
   }
-  const messages = failed.map((id) => {
-    const name = providers.data?.find((provider) => provider.id === id)?.name || id
-    return `${name}的本次${scope}${reasons[issues[id]!] || '请求未完成'}`
-  })
+  const names = failed.map((id) => providerName(providers.data, id, displayName))
+  const messages = failed.map((id, i) => `${names[i]}的本次${scope}${reasons[issues[id]!] || '请求未完成'}`)
+  const summary = messages.join('；')
+  const inline = path.startsWith('/search') || path.startsWith('/playlists')
   return (
-    <div className="catalog-warning" role="status">
-      <AlertCircle size={16} />
-      <span>{messages.join('；')}。可稍后重试；已显示的结果仍可使用。</span>
+    <div
+      className={inline ? 'catalog-warning' : 'catalog-warning floating-warning'}
+      role="status"
+      data-tooltip={inline ? summary : undefined}
+    >
+      <AlertCircle size={inline ? 14 : 16} aria-hidden="true" />
+      {inline && (
+        <span className="warning-brief" aria-hidden="true">
+          {failed.length === 1 ? names[0] : `${failed.length} 个平台`}未返回
+        </span>
+      )}
+      <span className={inline ? 'sr-only' : undefined}>{summary}。可稍后重试；已显示的结果仍可使用。</span>
       <button type="button" className="text-button" disabled={busy} onClick={() => void retry()}>
         重试
       </button>

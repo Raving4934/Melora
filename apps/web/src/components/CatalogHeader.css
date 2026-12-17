@@ -1,0 +1,127 @@
+.catalog-page {
+  --bar-height: 48px;
+  --bar-end: calc(var(--page-inset-top) + var(--bar-height));
+}
+.catalog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: calc(var(--page-inset-top) - 6px);
+  padding-bottom: 6px;
+  margin-bottom: 16px;
+}
+.catalog-page :is(button, a):not(.catalog-header *) {
+  scroll-margin-block-start: calc(var(--bar-end) + 4px);
+}
+.board-page h2,
+.catalog-header h2 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  min-width: 0;
+  white-space: nowrap;
+  font-size: 17px;
+  font-weight: 550;
+  color: var(--text-primary);
+}
+.board-page h2 > svg,
+.catalog-header h2 > svg {
+  color: var(--blue);
+  flex: none;
+}
+.catalog-header h2 small {
+  padding-left: 2px;
+  font-size: 11px;
+  font-weight: 400;
+  color: color-mix(in srgb, var(--text-secondary) 60%, var(--text-primary));
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.catalog-trigger,
+.catalog-platforms {
+  display: flex;
+  align-items: center;
+  height: var(--bar-height);
+  font-size: 12px;
+}
+.catalog-trigger {
+  flex: none;
+  font-weight: 600;
+  gap: 6px;
+  padding: 0 8px 0 10px;
+}
+.catalog-header button {
+  border-radius: 16px;
+}
+.catalog-header button:focus-visible {
+  outline-offset: -6px;
+}
+.catalog-header button:hover:not(:disabled) {
+  color: var(--blue);
+  background: transparent;
+}
+.catalog-trigger i {
+  width: 7px;
+  height: 7px;
+  background: var(--blue);
+  opacity: 0.65;
+  border-radius: 50%;
+}
+.catalog-trigger svg {
+  margin-left: -2px;
+  opacity: 0.7;
+}
+.catalog-platforms {
+  flex: 1 1 360px;
+  max-width: 360px;
+  gap: 2px;
+}
+@container page (max-width: 519px) {
+  .catalog-header:has(.catalog-platforms) h2 {
+    display: none;
+  }
+  .catalog-platforms {
+    max-width: none;
+  }
+}
+.catalog-platforms button {
+  position: relative;
+  height: 100%;
+  min-width: 0;
+  flex: 1 1 auto;
+  padding: 0 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+.catalog-platforms button[aria-pressed='true'] {
+  font-weight: 700;
+}
+.catalog-platforms button[aria-pressed='true']::after {
+  content: '';
+  position: absolute;
+  top: calc(50% + 12px);
+  left: calc(50% - 7px);
+  height: 2px;
+  width: 14px;
+  border-radius: 1px;
+  background: currentColor;
+}
+
+@container page (max-width: 350px) {
+  .catalog-platforms button {
+    flex: 1 1 0;
+    font-size: 11px;
+    line-height: 14px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .catalog-platforms button[aria-pressed='true']::after {
+    top: auto;
+    bottom: 4px;
+  }
+}

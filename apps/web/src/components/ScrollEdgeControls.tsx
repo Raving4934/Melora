@@ -108,7 +108,7 @@ export function ScrollEdgeControls({
           type="button"
           className="scroll-edge-button"
           aria-label="返回顶部"
-          title="返回顶部"
+          data-tooltip="返回顶部"
           onClick={() => scrollToEdge('top')}
         >
           <ArrowUp size={18} aria-hidden="true" />
@@ -118,7 +118,7 @@ export function ScrollEdgeControls({
           type="button"
           className="scroll-edge-button"
           aria-label="返回底部"
-          title="返回底部"
+          data-tooltip="返回底部"
           onClick={() => scrollToEdge('bottom')}
         >
           <ArrowDown size={18} aria-hidden="true" />

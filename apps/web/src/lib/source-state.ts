@@ -99,7 +99,7 @@ export function guardOnlineOperation(
   track: Pick<Track, 'id' | 'providerId'>,
   operation: SourceGateOperation,
 ) {
-  if (isDemoTrack(track)) return true
+  if (isDemoTrack(track) || track.providerId === 'local') return true
   // providers.download 还包含保存目录/授权状态；源门禁只判断是否有在线播放能力。
   const { readiness } = readSourceSnapshot(queryClient, track.providerId)
   if (readiness !== 'unavailable' && readiness !== 'demo') return true
