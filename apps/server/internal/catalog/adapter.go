@@ -2,9 +2,32 @@ package catalog
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"math"
 	"melora/internal/model"
+	"strconv"
+	"strings"
 )
+
+// 同一平台的列表和详情可能以数字或字符串返回文件字节数。
+func positiveSize(value any) bool {
+	switch n := value.(type) {
+	case float64:
+		return n > 0 && n < 1<<63 && n == math.Trunc(n)
+	case int:
+		return n > 0
+	case int64:
+		return n > 0
+	case json.Number:
+		size, err := n.Int64()
+		return err == nil && size > 0
+	case string:
+		size, err := strconv.ParseUint(strings.TrimSpace(n), 10, 63)
+		return err == nil && size > 0
+	}
+	return false
+}
 
 // Adapter 只读取固定平台的公开元数据；播放地址仍交给受限LX源。
 // 各平台ID必须带平台前缀，榜单与歌单ID需要区分其资源类型。

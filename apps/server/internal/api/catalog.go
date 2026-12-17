@@ -310,13 +310,24 @@ func (s *Server) lyrics(w http.ResponseWriter, r *http.Request) {
 	if !s.activeProvider(w, r) {
 		return
 	}
+	matchWords := r.URL.Query().Get("match") == "words"
 	if s.live != nil {
-		lines, err := s.live.Catalog.LyricsWithFallback(r.Context(), track)
+		var lines catalog.Lyrics
+		var err error
+		if matchWords {
+			lines, err = s.live.Catalog.MatchWordLyrics(r.Context(), track)
+		} else {
+			lines, err = s.live.Catalog.LyricsWithFallback(r.Context(), track)
+		}
 		if err != nil {
 			s.liveError(w, err)
 			return
 		}
 		writeJSON(w, 200, lines)
+		return
+	}
+	if matchWords {
+		writeJSON(w, 200, catalog.Lyrics{Lines: []catalog.LyricLine{}})
 		return
 	}
 	writeJSON(w, 200, s.demo.Lyrics())

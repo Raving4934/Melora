@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"melora/internal/netguard"
 )
 
 // catalogIssueError 保留白名单内的能力级错误码（目前是本地限流/冷却），
@@ -52,7 +54,7 @@ func catalogRequest(ctx context.Context, client HTTPDoer, method, rawURL string,
 		req.Header = make(http.Header)
 	}
 	if req.Header.Get("User-Agent") == "" {
-		req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; Melora/0.3)")
+		req.Header.Set("User-Agent", netguard.DefaultUserAgent)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -60,6 +62,9 @@ func catalogRequest(ctx context.Context, client HTTPDoer, method, rawURL string,
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		if wait, limited := retryAfterDelay(resp.StatusCode, resp.Header.Get("Retry-After"), time.Now()); limited {
+			return nil, &RateLimitError{RetryAfter: wait, Upstream: true}
+		}
 		return nil, ErrUnavailable
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))

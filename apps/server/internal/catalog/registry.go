@@ -30,10 +30,11 @@ type Registry struct {
 	adapters      map[string]Adapter
 	ids           []string
 	lyricsCache   lyricsCache
+	hotSearch     *sharedCache[string, []string]
 }
 
 func NewRegistry(adapters map[string]Adapter) *Registry {
-	r := &Registry{adapters: map[string]Adapter{}}
+	r := &Registry{adapters: map[string]Adapter{}, hotSearch: newHotSearchCache(time.Now)}
 	for _, id := range PlatformOrder {
 		if adapter := adapters[id]; adapter != nil {
 			r.adapters[id] = adapter
@@ -79,17 +80,24 @@ func (r *Registry) byID(id string) (Adapter, error) {
 	return a, nil
 }
 
-// fanout 最大并行3个平台，整个聚合有11秒预算；按注册顺序合并而非返回竞争顺序。
+// 榜单和歌单最多并行请求三个目录。
 func fanout[T any](ctx context.Context, r *Registry, source string, call func(context.Context, Adapter) (T, error), keepPartial func(T) bool) ([]T, error) {
 	ids, err := r.selected(source)
 	if err != nil {
 		return nil, err
 	}
+	return fanoutSources(ctx, r, ids, 3, func(ctx context.Context, _ string, a Adapter) (T, error) {
+		return call(ctx, a)
+	}, keepPartial)
+}
+
+// 聚合按平台注册顺序合并。搜索同时启动已选平台，各自使用完整的上游请求预算。
+func fanoutSources[T any](ctx context.Context, r *Registry, ids []string, parallel int, call func(context.Context, string, Adapter) (T, error), keepPartial func(T) bool) ([]T, error) {
 	ctx, cancel := context.WithTimeout(ctx, 11*time.Second)
 	defer cancel()
 	results := make([]T, len(ids))
 	failures := make([]error, len(ids))
-	sem := make(chan struct{}, 3)
+	sem := make(chan struct{}, parallel)
 	var wg sync.WaitGroup
 	for i, id := range ids {
 		wg.Add(1)
@@ -102,7 +110,7 @@ func fanout[T any](ctx context.Context, r *Registry, source string, call func(co
 				failures[i] = ctx.Err()
 				return
 			}
-			results[i], failures[i] = call(ctx, r.adapters[id])
+			results[i], failures[i] = call(ctx, id, r.adapters[id])
 		}()
 	}
 	wg.Wait()
@@ -178,6 +186,16 @@ func (r *Registry) CategoriesFor(ctx context.Context, source string) ([]Playlist
 	return a.PlaylistCategories(ctx)
 }
 func (r *Registry) SearchFor(ctx context.Context, source, query, kind string, page int) (SearchResult, error) {
+	return r.searchFor(ctx, source, query, kind, page, true)
+}
+
+// SearchForTrackMatch 复用目录歌曲搜索和缓存，仅省略同曲匹配用不到的图片补查。
+func (r *Registry) SearchForTrackMatch(ctx context.Context, source, query string) ([]model.Track, error) {
+	result, err := r.searchFor(ctx, source, query, "track", 1, false)
+	return result.Tracks, err
+}
+
+func (r *Registry) searchFor(ctx context.Context, source, query, kind string, page int, includeCovers bool) (SearchResult, error) {
 	out := SearchResult{Tracks: []model.Track{}, Playlists: []model.Collection{}, Artists: []SearchArtist{}, Albums: []SearchAlbum{}, Page: page, PageSize: PageSize}
 	if kind == "" {
 		kind = "track"
@@ -203,7 +221,12 @@ func (r *Registry) SearchFor(ctx context.Context, source, query, kind string, pa
 	if query == "" {
 		return out, nil
 	}
-	results, err := fanout(ctx, r, source, func(ctx context.Context, a Adapter) (SearchResult, error) { return a.Search(ctx, query, kind, page) }, nil)
+	results, err := fanoutSources(ctx, r, ids, len(ids), func(ctx context.Context, _ string, a Adapter) (SearchResult, error) {
+		if wy, ok := a.(*WY); ok && !includeCovers {
+			return wy.search(ctx, query, kind, page, false)
+		}
+		return a.Search(ctx, query, kind, page)
+	}, nil)
 	if len(results) > 0 {
 		out.PageSize = 0
 	}

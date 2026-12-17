@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -202,6 +203,45 @@ func mgDuration(o mgObject) int {
 	}
 	return h*3600 + min*60 + s
 }
+
+func mgCatalogQualities(song mgObject) []string {
+	var qualities []string
+	for _, field := range [...]string{"audioFormats", "newRateFormats"} {
+		formats, _ := song[field].([]any)
+		for _, raw := range formats {
+			format, _ := raw.(mgObject)
+			var quality string
+			switch mgText(format["formatType"]) {
+			case "PQ":
+				quality = "128k"
+			case "HQ":
+				quality = "320k"
+			case "SQ":
+				quality = "flac"
+			case "ZQ", "ZQ24":
+				quality = "flac24bit"
+			default:
+				continue
+			}
+			if slices.Contains(qualities, quality) {
+				continue
+			}
+			hasSize, available := false, false
+			for _, field := range [...]string{"asize", "isize", "size", "androidSize"} {
+				if size := format[field]; size != nil {
+					hasSize = true
+					available = available || positiveSize(size)
+				}
+			}
+			// formatType 可独立声明档位。有文件大小时排除仅含零值的占位。
+			if !hasSize || available {
+				qualities = append(qualities, quality)
+			}
+		}
+	}
+	return qualities
+}
+
 func mgSong(o mgObject) (model.Track, bool) {
 	id := mgText(o["copyrightId"])
 	name := mgClean(mgFirst(o, "songName", "name"), 200)
@@ -212,7 +252,7 @@ func mgSong(o mgObject) (model.Track, bool) {
 	if rows, ok := mgRows(o["albums"]); ok && len(rows) > 0 {
 		album = mgClean(rows[0]["name"], 200)
 	}
-	return model.Track{ID: "mg:" + id, ProviderID: "mg", Title: name, Artist: mgNames(o, "singers", "singerList", "artists"), Album: album, Duration: mgDuration(o), CoverURL: mgCover(o), Qualities: []string{}, CanDownload: false}, true
+	return model.Track{Year: releaseYear(mgFirst(o, "publishDate", "releaseDate")), ID: "mg:" + id, ProviderID: "mg", Title: name, Artist: mgNames(o, "singers", "singerList", "artists"), Album: album, Duration: mgDuration(o), CoverURL: mgCover(o), Qualities: []string{}, CatalogQualities: mgCatalogQualities(o), CanDownload: false}, true
 }
 func mgSongs(rows []mgObject, limit int) ([]model.Track, error) {
 	out := []model.Track{}

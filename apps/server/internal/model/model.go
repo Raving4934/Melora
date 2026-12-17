@@ -2,16 +2,19 @@ package model
 
 // 公共数据契约供 API、Provider 和下载 Worker 共享。
 type Track struct {
-	ID          string   `json:"id"`
-	ProviderID  string   `json:"providerId"`
-	Title       string   `json:"title"`
-	Artist      string   `json:"artist"`
-	Album       string   `json:"album"`
-	Duration    int      `json:"duration"`
-	CoverURL    string   `json:"coverUrl"`
-	Qualities   []string `json:"qualities"`
-	CanDownload bool     `json:"canDownload"`
-	BookAlbumID string   `json:"bookAlbumId,omitempty"` // 已核实的有声书父专辑。
+	Year       int    `json:"year,omitempty"`
+	ID         string `json:"id"`
+	ProviderID string `json:"providerId"`
+	Title      string `json:"title"`
+	Artist     string `json:"artist"`
+	Album      string `json:"album"`
+	Duration   int    `json:"duration"`
+	CoverURL   string `json:"coverUrl"`
+	// CatalogQualities 只存单曲目录声明，缺失时保持未知。Qualities 是音源能尝试的档位。
+	CatalogQualities []string `json:"catalogQualities,omitempty"`
+	Qualities        []string `json:"qualities"`
+	CanDownload      bool     `json:"canDownload"`
+	BookAlbumID      string   `json:"bookAlbumId,omitempty"` // 已核实的有声书父专辑。
 }
 type Collection struct {
 	ID          string  `json:"id"`
@@ -36,18 +39,31 @@ type UserPlaylist struct {
 	CreatedAt   string  `json:"createdAt"`
 	UpdatedAt   string  `json:"updatedAt"`
 }
+
+// AudioSpec 来自实际音频头。零值表示音频头未提供可用信息。
+type AudioSpec struct {
+	Codec       string `json:"codec,omitempty"`
+	BitDepth    int    `json:"bitDepth,omitempty"`
+	SampleRate  int    `json:"sampleRate,omitempty"`
+	BitrateKbps int    `json:"bitrateKbps,omitempty"`
+}
+
 type PlayInfo struct {
-	TrackID          string   `json:"trackId"`
-	URL              string   `json:"url"`
-	MIMEType         string   `json:"mimeType"`
-	ExpiresAt        string   `json:"expiresAt,omitempty"`
-	Direct           bool     `json:"direct"`
-	Quality          string   `json:"quality,omitempty"`
-	SourceID         string   `json:"sourceId,omitempty"`
-	ResolvedSource   string   `json:"resolvedSource,omitempty"`
-	ResourceID       string   `json:"resourceId,omitempty"`
-	AttemptedSources []string `json:"attemptedSources,omitempty"`
-	ResolvedTrack    *Track   `json:"resolvedTrack,omitempty"`
+	TrackID          string     `json:"trackId"`
+	URL              string     `json:"url"`
+	MIMEType         string     `json:"mimeType"`
+	ExpiresAt        string     `json:"expiresAt,omitempty"`
+	Direct           bool       `json:"direct"`
+	Quality          string     `json:"quality,omitempty"`
+	QualityReported  bool       `json:"qualityReported"` // 仅音源显式返回档位时为真，URL 本身不能证明音质。
+	AudioSpec        *AudioSpec `json:"audioSpec,omitempty"`
+	VerifiedTier     string     `json:"verifiedTier,omitempty"`
+	SourceID         string     `json:"sourceId,omitempty"`
+	ResolvedSource   string     `json:"resolvedSource,omitempty"`
+	ResourceID       string     `json:"resourceId,omitempty"`
+	AttemptedSources []string   `json:"attemptedSources,omitempty"`
+	PendingSources   []string   `json:"pendingSources,omitempty"` // 尚未完成即被取消，媒体失败后仍可重试
+	ResolvedTrack    *Track     `json:"resolvedTrack,omitempty"`
 }
 type LibrarySummary struct {
 	FavoriteTracks    int `json:"favoriteTracks"`
@@ -108,7 +124,16 @@ type DownloadJob struct {
 	CreatedAt      string `json:"createdAt"`
 	UpdatedAt      string `json:"updatedAt"`
 }
+type LocalMusicSettings struct {
+	AutoComplete bool   `json:"autoComplete"`
+	Enabled      bool   `json:"enabled"`
+	Root         string `json:"root"`
+	ExcludeShort bool   `json:"excludeShort"`
+	ExcludeSmall bool   `json:"excludeSmall"`
+}
+
 type Settings struct {
+	DownloadMode     string `json:"downloadMode,omitempty"`
 	FileNameFormat   string `json:"fileNameFormat"`
 	EmbedTags        bool   `json:"embedTags"`
 	AutoSwitchSource bool   `json:"autoSwitchSource"`

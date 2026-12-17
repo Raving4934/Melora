@@ -59,7 +59,7 @@ func TestTXSearchRestrictionIsNotAnEmptySuccessOrRetry(t *testing.T) {
 				}
 				return map[string]any{"meta": meta, "body": map[string]any{"song": map[string]any{"list": []any{}}}}
 			})
-			got, err := q.Search(t.Context(), "测试", "track", 1)
+			got, err := q.Search(t.Context(), "测试", "album", 1)
 			var coded interface{ CatalogIssueCode() string }
 			want := "access_restricted"
 			if field == "ret" {

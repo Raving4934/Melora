@@ -10,7 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"melora/internal/model"
+	"melora/internal/netguard"
 )
 
 var (
@@ -34,23 +35,18 @@ const PageSize = 20
 type HTTPDoer interface {
 	Do(*http.Request) (*http.Response, error)
 }
-type cached struct {
-	data    []byte
-	expires time.Time
-}
 type WY struct {
-	metadata   metadataMemory
-	http       HTTPDoer
-	base       string
-	mu         sync.Mutex
-	cache      map[string]cached
-	cacheBytes int
-	tracks     map[string]model.Track
-	music      map[string]map[string]any
+	metadata metadataMemory
+	http     HTTPDoer
+	base     string
+	mu       sync.Mutex
+	cache    *boundedLRU[string, []byte]
+	tracks   map[string]model.Track
+	music    map[string]map[string]any
 }
 
 func NewWY(client HTTPDoer) *WY {
-	return &WY{http: client, base: "https://music.163.com", cache: map[string]cached{}, tracks: map[string]model.Track{}, music: map[string]map[string]any{}}
+	return &WY{http: client, base: "https://music.163.com", cache: newBoundedLRU[string, []byte](time.Now, 2*time.Minute, 64, 8<<20), tracks: map[string]model.Track{}, music: map[string]map[string]any{}}
 }
 func (c *WY) get(ctx context.Context, path string, params url.Values, out any) error {
 	if c.http == nil {
@@ -58,12 +54,10 @@ func (c *WY) get(ctx context.Context, path string, params url.Values, out any) e
 	}
 	key := path + "?" + params.Encode()
 	c.mu.Lock()
-	item, ok := c.cache[key]
+	item, ok := c.cache.get(key)
 	c.mu.Unlock()
-	if ok && time.Now().Before(item.expires) {
-		if json.Unmarshal(item.data, out) == nil {
-			return nil
-		}
+	if ok && json.Unmarshal(item, out) == nil {
+		return nil
 	}
 	bounded, cancel := context.WithTimeout(ctx, 9*time.Second)
 	defer cancel()
@@ -71,7 +65,7 @@ func (c *WY) get(ctx context.Context, path string, params url.Values, out any) e
 	if err != nil {
 		return ErrUnavailable
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; Melora/0.3)")
+	req.Header.Set("User-Agent", netguard.DefaultUserAgent)
 	req.Header.Set("Referer", "https://music.163.com/")
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.http.Do(req)
@@ -96,15 +90,7 @@ func (c *WY) get(ctx context.Context, path string, params url.Values, out any) e
 		return ErrUnavailable
 	}
 	c.mu.Lock()
-	if prior, exists := c.cache[key]; exists {
-		c.cacheBytes -= len(prior.data)
-	}
-	if len(c.cache) >= 64 || c.cacheBytes+len(data) > 8<<20 {
-		c.cache = map[string]cached{}
-		c.cacheBytes = 0
-	}
-	c.cache[key] = cached{data: data, expires: time.Now().Add(2 * time.Minute)}
-	c.cacheBytes += len(data)
+	c.cache.put(key, data, len(data))
 	c.mu.Unlock()
 	return nil
 }
@@ -165,21 +151,119 @@ type Artist struct {
 	MusicSize int    `json:"musicSize"`
 }
 type Album struct {
-	ID     int64  `json:"id"`
-	Name   string `json:"name"`
-	PicURL string `json:"picUrl"`
-	Size   int    `json:"size"`
-	Artist Artist `json:"artist"`
+	PublishTime json.RawMessage `json:"publishTime"`
+	ID          int64           `json:"id"`
+	Name        string          `json:"name"`
+	PicURL      string          `json:"picUrl"`
+	Size        int             `json:"size"`
+	Artist      Artist          `json:"artist"`
 }
 type Song struct {
-	ID       int64    `json:"id"`
-	Name     string   `json:"name"`
-	Duration int      `json:"duration"`
-	DT       int      `json:"dt"`
-	Artists  []Artist `json:"artists"`
-	AR       []Artist `json:"ar"`
-	Album    Album    `json:"album"`
-	AL       Album    `json:"al"`
+	PublishTime json.RawMessage `json:"publishTime"`
+	ID          int64           `json:"id"`
+	Name        string          `json:"name"`
+	Duration    int             `json:"duration"`
+	DT          int             `json:"dt"`
+	Artists     []Artist        `json:"artists"`
+	AR          []Artist        `json:"ar"`
+	Album       Album           `json:"album"`
+	AL          Album           `json:"al"`
+	Privilege   json.RawMessage `json:"privilege"`
+	L           json.RawMessage `json:"l"`
+	M           json.RawMessage `json:"m"`
+	H           json.RawMessage `json:"h"`
+	SQ          json.RawMessage `json:"sq"`
+	HR          json.RawMessage `json:"hr"`
+	BMusic      json.RawMessage `json:"bMusic"`
+	LMusic      json.RawMessage `json:"lMusic"`
+	MMusic      json.RawMessage `json:"mMusic"`
+	HMusic      json.RawMessage `json:"hMusic"`
+}
+
+type wySongPrivilege struct {
+	ID    json.Number `json:"id"`
+	MaxBR json.Number `json:"maxbr"`
+	Level string      `json:"maxBrLevel"`
+}
+
+func wyApplyPrivileges(songs []Song, raw json.RawMessage) {
+	var rows []json.RawMessage
+	if json.Unmarshal(raw, &rows) != nil || len(rows) == 0 {
+		return
+	}
+	// 独立权限数组可能与曲目错位，只按歌曲 ID 匹配。
+	byID := make(map[int64]json.RawMessage, len(rows))
+	for _, row := range rows {
+		var privilege wySongPrivilege
+		if json.Unmarshal(row, &privilege) != nil {
+			continue
+		}
+		if id, err := privilege.ID.Int64(); err == nil && id > 0 && byID[id] == nil {
+			byID[id] = row
+		}
+	}
+	for i := range songs {
+		if privilege, ok := byID[songs[i].ID]; ok {
+			songs[i].Privilege = privilege
+		}
+	}
+}
+
+func wyCatalogQualities(song Song) []string {
+	var qualities []string
+	add := func(quality string) {
+		if !slices.Contains(qualities, quality) {
+			qualities = append(qualities, quality)
+		}
+	}
+	for _, format := range [...]struct {
+		file    json.RawMessage
+		quality string
+	}{
+		{song.L, ""}, {song.M, ""}, {song.H, ""},
+		{song.BMusic, ""}, {song.LMusic, ""}, {song.MMusic, ""}, {song.HMusic, ""},
+		{song.SQ, "flac"}, {song.HR, "flac24bit"},
+	} {
+		var audio struct {
+			Size    any         `json:"size"`
+			BR      json.Number `json:"br"`
+			Bitrate json.Number `json:"bitrate"`
+		}
+		if len(format.file) == 0 || json.Unmarshal(format.file, &audio) != nil || !positiveSize(audio.Size) {
+			continue
+		}
+		if format.quality != "" {
+			add(format.quality)
+			continue
+		}
+		bitrate, err := audio.BR.Int64()
+		if err != nil {
+			bitrate, _ = audio.Bitrate.Int64()
+		}
+		if bitrate >= 1000 && bitrate < 1_000_000 {
+			add(strconv.FormatInt(bitrate/1000, 10) + "k")
+		}
+	}
+	var privilege wySongPrivilege
+	if json.Unmarshal(song.Privilege, &privilege) != nil {
+		return qualities
+	}
+	if id, err := privilege.ID.Int64(); privilege.ID != "" && (err != nil || id != song.ID) {
+		return qualities
+	}
+	switch privilege.Level {
+	case "hires":
+		add("flac24bit")
+	case "lossless":
+		add("flac")
+	}
+	switch maxBR, _ := privilege.MaxBR.Int64(); maxBR {
+	case 999000:
+		add("flac")
+	case 128000, 192000, 320000:
+		add(strconv.FormatInt(maxBR/1000, 10) + "k")
+	}
+	return qualities
 }
 
 func (c *WY) convert(song Song) (model.Track, bool) {
@@ -196,10 +280,7 @@ func (c *WY) convert(song Song) (model.Track, bool) {
 			names = append(names, n)
 		}
 	}
-	album := song.Album
-	if album.ID == 0 {
-		album = song.AL
-	}
+	album := song.albumInfo()
 	duration := song.Duration
 	if duration == 0 {
 		duration = song.DT
@@ -207,14 +288,20 @@ func (c *WY) convert(song Song) (model.Track, bool) {
 	if duration < 0 || duration > 24*60*60*1000 {
 		duration = 0
 	}
-	track := model.Track{ID: id(song.ID), ProviderID: "wy", Title: clean(song.Name, 200), Artist: strings.Join(names, " / "), Album: clean(album.Name, 200), Duration: duration / 1000, CoverURL: image(album.PicURL), Qualities: []string{}, CanDownload: false}
+	year := releaseYear(string(song.PublishTime))
+	if year == 0 {
+		year = releaseYear(string(album.PublishTime))
+	}
+	track := model.Track{Year: year, ID: id(song.ID), ProviderID: "wy", Title: clean(song.Name, 200), Artist: strings.Join(names, " / "), Album: clean(album.Name, 200), Duration: duration / 1000, CoverURL: image(album.PicURL), Qualities: []string{}, CatalogQualities: wyCatalogQualities(song), CanDownload: false}
 	music := map[string]any{"id": song.ID, "songmid": song.ID, "songId": song.ID, "songid": song.ID, "name": track.Title, "songname": track.Title, "songName": track.Title, "singer": track.Artist, "artist": track.Artist, "albumId": album.ID, "albumName": track.Album, "duration": track.Duration, "source": "wy", "interval": fmt.Sprintf("%02d:%02d", track.Duration/60, track.Duration%60), "img": track.CoverURL, "typeUrl": map[string]any{}, "types": []any{}, "_types": map[string]any{}}
 	c.mu.Lock()
 	if len(c.tracks) >= maxTrackCache {
 		c.tracks = map[string]model.Track{}
 		c.music = map[string]map[string]any{}
 	}
-	c.tracks[track.ID] = track
+	cachedTrack := track
+	cachedTrack.CatalogQualities = slices.Clone(track.CatalogQualities)
+	c.tracks[track.ID] = cachedTrack
 	c.music[track.ID] = music
 	c.mu.Unlock()
 	c.metadata.put(model.CatalogMetadata{Track: track, MusicInfo: music})
@@ -244,14 +331,17 @@ func (c *WY) Track(ctx context.Context, raw string) (model.Track, error) {
 	track, ok := c.tracks[raw]
 	c.mu.Unlock()
 	if ok {
+		track.CatalogQualities = slices.Clone(track.CatalogQualities)
 		return track, nil
 	}
 	var response struct {
-		Songs []Song `json:"songs"`
+		Songs      []Song          `json:"songs"`
+		Privileges json.RawMessage `json:"privileges"`
 	}
 	if err = c.get(ctx, "/api/song/detail", url.Values{"ids": {fmt.Sprintf("[%d]", n)}}, &response); err != nil {
 		return model.Track{}, err
 	}
+	wyApplyPrivileges(response.Songs, response.Privileges)
 	for _, song := range response.Songs {
 		if song.ID == n {
 			if t, ok := c.convert(song); ok {
@@ -365,8 +455,9 @@ func (c *WY) Playlist(ctx context.Context, raw string) (model.Collection, error)
 		return model.Collection{}, err
 	}
 	var response struct {
-		Result   playlist `json:"result"`
-		Playlist playlist `json:"playlist"`
+		Result     playlist        `json:"result"`
+		Playlist   playlist        `json:"playlist"`
+		Privileges json.RawMessage `json:"privileges"`
 	}
 	// 旧 /api/playlist/detail 实测会忽略 n，取完整榜单/歌单后再截断已太晚。
 	// v6 的 n 在服务端生效，s=0 不请求订阅者资料；继续使用原有网络体积限制。
@@ -384,6 +475,7 @@ func (c *WY) Playlist(ctx context.Context, raw string) (model.Collection, error)
 		return model.Collection{}, ErrUnavailable
 	}
 	out := collection(p, "歌单")
+	wyApplyPrivileges(p.Tracks, response.Privileges)
 	out.Tracks = c.convertAll(p.Tracks, 100)
 	if len(out.Tracks) == 0 && (p.TrackCount > 0 || len(p.Tracks) > 0) {
 		return model.Collection{}, ErrUnavailable
@@ -420,6 +512,10 @@ type SearchResult struct {
 }
 
 func (c *WY) Search(ctx context.Context, query, kind string, page int) (SearchResult, error) {
+	return c.search(ctx, query, kind, page, true)
+}
+
+func (c *WY) search(ctx context.Context, query, kind string, page int, includeCovers bool) (SearchResult, error) {
 	out := SearchResult{Tracks: []model.Track{}, Playlists: []model.Collection{}, Artists: []SearchArtist{}, Albums: []SearchAlbum{}, Page: page, PageSize: PageSize}
 	query = strings.TrimSpace(query)
 	types := map[string]string{"track": "1", "album": "10", "artist": "100", "playlist": "1000"}
@@ -431,7 +527,8 @@ func (c *WY) Search(ctx context.Context, query, kind string, page int) (SearchRe
 		return out, nil
 	}
 	var response struct {
-		Result struct {
+		Privileges json.RawMessage `json:"privileges"`
+		Result     struct {
 			Songs         []Song     `json:"songs"`
 			SongCount     int        `json:"songCount"`
 			Playlists     []playlist `json:"playlists"`
@@ -448,7 +545,14 @@ func (c *WY) Search(ctx context.Context, query, kind string, page int) (SearchRe
 	r := response.Result
 	switch kind {
 	case "track":
-		out.Tracks = c.withSearchCovers(ctx, c.convertAll(r.Songs, PageSize))
+		wyApplyPrivileges(r.Songs, response.Privileges)
+		if !includeCovers {
+			c.reuseSearchCovers(r.Songs)
+		}
+		out.Tracks = c.convertAll(r.Songs, PageSize)
+		if includeCovers {
+			out.Tracks = c.withSearchCovers(ctx, out.Tracks)
+		}
 		out.Total = r.SongCount
 	case "playlist":
 		out.Playlists = collections(r.Playlists, "歌单", PageSize)
@@ -484,6 +588,29 @@ func (c *WY) Search(ctx context.Context, query, kind string, page int) (SearchRe
 	return out, nil
 }
 
+func (song *Song) albumInfo() *Album {
+	if song.Album.ID == 0 {
+		return &song.AL
+	}
+	return &song.Album
+}
+
+// 内部匹配跳过详情请求，但不清除已知同曲同专辑的封面。
+func (c *WY) reuseSearchCovers(songs []Song) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i := range songs {
+		album := songs[i].albumInfo()
+		if album.ID <= 0 || album.PicURL != "" {
+			continue
+		}
+		trackID := id(songs[i].ID)
+		if c.music[trackID]["albumId"] == album.ID {
+			album.PicURL = c.tracks[trackID].CoverURL
+		}
+	}
+}
+
 // 搜索轻量响应常省略专辑封面。批量补全最多一页的详情，避免逐首请求；
 // 图片补全失败不丢弃已经取得的真实搜索结果，也不使用伪造唱片封面。
 func (c *WY) withSearchCovers(ctx context.Context, tracks []model.Track) []model.Track {
@@ -504,13 +631,15 @@ func (c *WY) withSearchCovers(ctx context.Context, tracks []model.Track) []model
 	}
 	encoded, _ := json.Marshal(ids)
 	var response struct {
-		Songs []Song `json:"songs"`
+		Songs      []Song          `json:"songs"`
+		Privileges json.RawMessage `json:"privileges"`
 	}
 	bounded, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	if c.get(bounded, "/api/song/detail", url.Values{"ids": {string(encoded)}}, &response) != nil {
 		return tracks
 	}
+	wyApplyPrivileges(response.Songs, response.Privileges)
 	replacements := map[string]model.Track{}
 	for _, song := range response.Songs {
 		if !wanted[id(song.ID)] {
@@ -522,19 +651,13 @@ func (c *WY) withSearchCovers(ctx context.Context, tracks []model.Track) []model
 	}
 	for i, track := range tracks {
 		if full, ok := replacements[track.ID]; ok {
+			if len(full.CatalogQualities) == 0 {
+				full.CatalogQualities = track.CatalogQualities
+			}
 			tracks[i] = full
 		}
 	}
 	return tracks
-}
-
-type LyricLine struct {
-	Time float64 `json:"time"`
-	Text string  `json:"text"`
-}
-type Lyrics struct {
-	Lines  []LyricLine `json:"lines"`
-	Source string      `json:"source"`
 }
 
 func (c *WY) Lyrics(ctx context.Context, raw string) (Lyrics, error) {
@@ -543,55 +666,28 @@ func (c *WY) Lyrics(ctx context.Context, raw string) (Lyrics, error) {
 	if err != nil {
 		return out, err
 	}
-	var response struct {
-		LRC struct {
-			Lyric string `json:"lyric"`
-		} `json:"lrc"`
+	type lyricPayload struct {
+		Lyric string `json:"lyric"`
 	}
-	if err = c.get(ctx, "/api/song/lyric", url.Values{"id": {strconv.FormatInt(n, 10)}, "lv": {"-1"}, "kv": {"-1"}, "tv": {"-1"}}, &response); err != nil {
+	var response struct {
+		LRC lyricPayload    `json:"lrc"`
+		YRC json.RawMessage `json:"yrc"`
+	}
+	params := url.Values{"id": {strconv.FormatInt(n, 10)}, "lv": {"-1"}, "kv": {"-1"}, "tv": {"-1"}, "yv": {"0"}}
+	if err = c.get(ctx, "/api/song/lyric", params, &response); err != nil {
 		return out, err
 	}
+	var yrc lyricPayload
+	// 逐字是可选字段，坏数据仍可用同一响应里的 LRC。
+	_ = json.Unmarshal(response.YRC, &yrc)
+	timed := parseMillisecondLyrics(yrc.Lyric, yrcWord, false)
+	if hasTimedWords(timed) {
+		out.Lines = timed
+		return out, nil
+	}
 	out.Lines = ParseLRC(response.LRC.Lyric)
+	if len(out.Lines) == 0 && len(timed) != 0 {
+		out.Lines = timed
+	}
 	return out, nil
-}
-func ParseLRC(raw string) []LyricLine {
-	lines := []LyricLine{}
-	if len(raw) > 256<<10 {
-		return lines
-	}
-	for _, line := range strings.Split(raw, "\n") {
-		stamps := []float64{}
-		for strings.HasPrefix(line, "[") {
-			end := strings.IndexByte(line, ']')
-			if end < 0 {
-				break
-			}
-			stamp := line[1:end]
-			line = line[end+1:]
-			parts := strings.SplitN(stamp, ":", 2)
-			if len(parts) != 2 {
-				continue
-			}
-			minute, e1 := strconv.Atoi(parts[0])
-			second, e2 := strconv.ParseFloat(parts[1], 64)
-			if e1 == nil && e2 == nil && minute >= 0 && minute <= 1440 && second >= 0 && second < 60 {
-				stamps = append(stamps, float64(minute)*60+second)
-			}
-		}
-		text := clean(line, 1000)
-		if text == "" {
-			continue
-		}
-		for _, stamp := range stamps {
-			lines = append(lines, LyricLine{stamp, text})
-			if len(lines) >= 3000 {
-				break
-			}
-		}
-		if len(lines) >= 3000 {
-			break
-		}
-	}
-	sort.SliceStable(lines, func(i, j int) bool { return lines[i].Time < lines[j].Time })
-	return lines
 }

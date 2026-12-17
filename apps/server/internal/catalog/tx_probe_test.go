@@ -13,8 +13,8 @@ import (
 	"time"
 )
 
-// 显式启用才联网：最多两次固定公共元数据 GET，无原文/URL/身份字段输出。
-// 默认单测完全离线；不尝试重试、登录、验证码、签名或音频请求。
+// 显式启用才联网：歌曲搜索最多两次固定公共请求，另查一次歌单。
+// 默认单测离线，探测仅记录状态和条数。
 func TestTXBoundedPublicMetadataProbe(t *testing.T) {
 	if os.Getenv("MELORA_TX_PUBLIC_PROBE") != "1" {
 		t.Skip("optional bounded public metadata probe")
@@ -41,10 +41,16 @@ func TestTXBoundedPublicMetadataProbe(t *testing.T) {
 	calls := 0
 	q := NewTX(txTestDoer(func(r *http.Request) (*http.Response, error) {
 		calls++
-		if calls > 2 {
-			t.Fatal("public probe request budget exceeded")
+		if calls > 3 {
+			t.Error("public probe request budget exceeded")
+			return nil, ErrUnavailable
 		}
-		request := txTestReadRPC(t, r)
+		method := "public song search"
+		if r.URL.Path == "/soso/fcgi-bin/client_search_cp" {
+			txCheckGuestSearch(t, r)
+		} else {
+			method = txTestReadRPC(t, r).Req.Method
+		}
 		res, err := GuardedClient().Do(r)
 		if err != nil {
 			t.Log("transport unavailable")
@@ -64,7 +70,7 @@ func TestTXBoundedPublicMetadataProbe(t *testing.T) {
 			}
 		}
 		if json.Unmarshal(raw, &env) == nil {
-			t.Logf("method=%s http=%d bytes=%d root_code=%v rpc_code=%v sha256=%x", request.Req.Method, res.StatusCode, len(raw), codeValue(env.Code), codeValue(env.Req.Code), sha256.Sum256(raw))
+			t.Logf("method=%s http=%d bytes=%d root_code=%v rpc_code=%v sha256=%x", method, res.StatusCode, len(raw), codeValue(env.Code), codeValue(env.Req.Code), sha256.Sum256(raw))
 			var lists struct {
 				Items []txPlaylistBasic `json:"v_playlist"`
 			}

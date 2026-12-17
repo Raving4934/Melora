@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"sync"
+	"time"
 
 	"melora/internal/model"
 )
@@ -96,12 +98,17 @@ func (k *KW) BookHome(ctx context.Context) (BookHome, error) {
 	channels := make([]BookChannel, len(kwBookChannels))
 	found := make([]bool, len(kwBookChannels))
 	var ranks []BookRankTab
+	var rankErr error
+	channelErrors := make([]error, len(kwBookChannels))
 	var wg sync.WaitGroup
 	for i, channel := range kwBookChannels {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			sections, err := k.bookChannelSections(ctx, channel.ID)
+			sections, err := cachedBookPage(ctx, &k.bookPages, "gallery/"+channel.ID, 15*time.Minute, func(ctx context.Context) ([]BookSection, error) {
+				return k.bookChannelSections(ctx, channel.ID)
+			})
+			channelErrors[i] = err
 			if err != nil || len(sections) == 0 {
 				return
 			}
@@ -112,7 +119,7 @@ func (k *KW) BookHome(ctx context.Context) (BookHome, error) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		ranks, _ = k.BookRanks(ctx)
+		ranks, rankErr = k.BookRanks(ctx)
 	}()
 	wg.Wait()
 	for i := range channels {
@@ -124,6 +131,11 @@ func (k *KW) BookHome(ctx context.Context) (BookHome, error) {
 		out.Ranks = ranks
 	}
 	if len(out.Channels) == 0 && len(out.Ranks) == 0 {
+		for _, cause := range append(channelErrors, rankErr) {
+			if _, limited := CatalogRateLimit(cause); limited {
+				return out, cause
+			}
+		}
 		return out, kwErrUnavailable
 	}
 	return out, nil
@@ -146,11 +158,16 @@ func (k *KW) bookChannelSections(ctx context.Context, channelID string) ([]BookS
 		}
 		section := BookSection{Title: title, Items: []model.Collection{}}
 		for _, item := range items {
-			collection, ok := kwBookItem(item)
+			// 专区混合了多种对象，只有 digest=13 表示有声专辑。
+			if kwText(item, "digest") != "13" {
+				continue
+			}
+			collection, ok := kwBookItem(item, "img", "pic")
 			if !ok || seen[collection.ID] {
 				continue
 			}
 			seen[collection.ID] = true
+			k.rememberBook(collection.ID)
 			section.Items = append(section.Items, collection)
 			if len(section.Items) == kwBookItemLimit {
 				break
@@ -171,29 +188,31 @@ func (k *KW) bookChannelSections(ctx context.Context, channelID string) ([]BookS
 	return sections, nil
 }
 
-// kwBookItem 把专区条目映射成通用 Collection：digest=13 是有声专辑。
-// 其它类型没有稳定的详情接口，直接跳过而不是给出死链。
-func kwBookItem(row kwObject) (model.Collection, bool) {
-	id, ok := kwRemoteID(kwText(row, "id"))
-	if !ok {
-		return model.Collection{}, false
+// 部分旧专区返回固定分片的 81 端口地址，标准 HTTPS CDN 仍使用相同的封面路径。
+var kwLegacyBookCover = regexp.MustCompile(`(?i)^(?:http:)?//img([1-4])\.kwcdn\.kuwo\.cn:81(/star/albumcover/[\w/-]+\.(?:jpe?g|png|webp))$`)
+
+func kwBookCover(row kwObject, keys ...string) string {
+	for _, key := range keys {
+		raw := kwText(row, key)
+		if raw == "" {
+			continue
+		}
+		if m := kwLegacyBookCover.FindStringSubmatch(raw); m != nil {
+			raw = "https://img" + m[1] + ".kuwo.cn" + m[2]
+		}
+		if cover := kwImage(raw); cover != "" {
+			return cover
+		}
 	}
-	title := kwClean(kwText(row, "name"), 200)
-	if title == "" || kwText(row, "digest") != "13" {
-		return model.Collection{}, false
-	}
-	return model.Collection{
-		ID:          "kw:book_album_" + id,
-		ProviderID:  "kw",
-		Title:       title,
-		Description: kwClean(kwText(row, "desc"), 500),
-		CoverURL:    kwImage(kwText(row, "img")),
-		Category:    "有声专辑",
-	}, true
+	return ""
 }
 
 // BookRanks 读取听书排行榜分类与子榜；只保留固定白名单，顺序稳定。
 func (k *KW) BookRanks(ctx context.Context) ([]BookRankTab, error) {
+	return cachedBookPage(ctx, &k.bookPages, "tabs", 24*time.Hour, k.readBookRanks)
+}
+
+func (k *KW) readBookRanks(ctx context.Context) ([]BookRankTab, error) {
 	response, err := k.kwGet(ctx, "wapi.kuwo.cn", "/openapi/v1/album/bang/tagList", nil)
 	if err != nil {
 		return nil, err
@@ -322,6 +341,13 @@ func (k *KW) BookRank(ctx context.Context, tabID, tagID string, page int) (BookR
 			return out, ErrNotFound
 		}
 	}
+	return cachedBookPage(ctx, &k.bookPages, "rank/"+tab+"/"+tag+"/"+strconv.Itoa(page), 15*time.Minute, func(ctx context.Context) (BookRankResult, error) {
+		return k.readBookRank(ctx, *meta, tag, page)
+	})
+}
+func (k *KW) readBookRank(ctx context.Context, meta BookRankTab, tag string, page int) (BookRankResult, error) {
+	out := BookRankResult{Page: page, PageSize: kwBookRankPageSize}
+	tab := meta.ID
 	response, err := k.kwGet(ctx, "wapi.kuwo.cn", "/openapi/v1/album/bang/dataList", url.Values{
 		"tabId": {tab}, "tagId": {tag}, "pn": {strconv.Itoa(page)}, "rn": {strconv.Itoa(kwBookRankPageSize)},
 	})
@@ -356,26 +382,26 @@ func (k *KW) BookRank(ctx context.Context, tabID, tagID string, page int) (BookR
 	items := []model.Collection{}
 	seen := map[string]bool{}
 	for _, row := range rows {
-		item, ok := kwBookRankItem(row)
+		item, ok := kwBookItem(row, "pic", "img")
 		if !ok || seen[item.ID] {
 			continue
 		}
 		seen[item.ID] = true
+		k.rememberBook(item.ID)
 		items = append(items, item)
 	}
 	if len(rows) > 0 && len(items) == 0 {
 		return out, kwErrUnavailable
 	}
-	out.Tab = *meta
+	out.Tab = meta
 	out.TagID = tag
 	out.Total = total
 	out.Items = items
 	return out, nil
 }
 
-// kwBookRankItem 把榜单条目映射成通用 Collection；album 详情仍走 BookAlbum。
-func kwBookRankItem(row kwObject) (model.Collection, bool) {
-	id, ok := kwRemoteID(kwText(row, "id"))
+func kwBookItem(row kwObject, coverKeys ...string) (model.Collection, bool) {
+	id, ok := kwRemoteID(kwText(row, "id", "albumid"))
 	if !ok {
 		return model.Collection{}, false
 	}
@@ -387,7 +413,7 @@ func kwBookRankItem(row kwObject) (model.Collection, bool) {
 		ID: "kw:book_album_" + id, ProviderID: "kw", Title: title,
 		Artist:      kwClean(kwText(row, "artist"), 200),
 		Description: kwClean(kwText(row, "desc"), 500),
-		CoverURL:    kwImage(kwText(row, "pic")),
+		CoverURL:    kwBookCover(row, coverKeys...),
 		Category:    "有声专辑",
 	}
 	if n, ok := kwCount(row, "musicnum"); ok {
@@ -400,7 +426,7 @@ func kwBookRankItem(row kwObject) (model.Collection, bool) {
 }
 
 // BookAlbum 读取有声专辑的章节分页，并缓存已经确认的章节播放参数。
-// 独立 book_album_ 命名空间之外，还要用长音频检索确认该专辑确实属于有声目录，
+// 已核验书目复用分类。陌生链接须用长音频检索确认该专辑确实属于有声目录，
 // 防止伪造 ID 或历史链接把普通音乐专辑标记成有声专辑。
 func (k *KW) BookAlbum(ctx context.Context, raw string, page int) (BookAlbum, error) {
 	out := BookAlbum{Page: page, PageSize: kwBookAlbumPageSize}
@@ -411,6 +437,12 @@ func (k *KW) BookAlbum(ctx context.Context, raw string, page int) (BookAlbum, er
 	if page < 1 || page > kwMaxPage {
 		return out, ErrInput
 	}
+	return cachedBookPage(ctx, &k.bookPages, "album/"+rid+"/"+strconv.Itoa(page), 15*time.Minute, func(ctx context.Context) (BookAlbum, error) {
+		return k.readBookAlbum(ctx, raw, rid, page)
+	})
+}
+func (k *KW) readBookAlbum(ctx context.Context, raw, rid string, page int) (BookAlbum, error) {
+	out := BookAlbum{Page: page, PageSize: kwBookAlbumPageSize}
 	response, err := k.kwGet(ctx, "wapi.kuwo.cn", "/api/www/album/albumInfo", url.Values{
 		"albumId": {rid}, "pn": {strconv.Itoa(page)}, "rn": {strconv.Itoa(kwBookAlbumPageSize)}, "httpsStatus": {"1"},
 	})
@@ -454,7 +486,10 @@ func (k *KW) BookAlbum(ctx context.Context, raw string, page int) (BookAlbum, er
 	if !kwBookPageConsistent(total, (page-1)*kwBookAlbumPageSize, kwBookAlbumPageSize, len(rows)) || !kwPageMatches(data, page, "pn", "PN") {
 		return out, kwErrUnavailable
 	}
-	if err := k.kwBookAlbumClassified(ctx, rid, title); err != nil {
+	if _, err := k.books.load(ctx, raw, func(ctx context.Context) (bool, error) {
+		err := k.kwBookAlbumClassified(ctx, rid, title)
+		return err == nil, err
+	}); err != nil {
 		return out, err
 	}
 	tracks, err := k.cachedTracks(rows, kwBookAlbumPageSize, rid)
@@ -465,7 +500,7 @@ func (k *KW) BookAlbum(ctx context.Context, raw string, page int) (BookAlbum, er
 		ID: raw, ProviderID: "kw", Title: title,
 		Artist:      kwClean(kwText(data, "artist"), 200),
 		Description: kwClean(kwText(data, "albuminfo"), 2000),
-		CoverURL:    kwImage(kwText(data, "pic", "albumpic", "img")),
+		CoverURL:    kwBookCover(data, "pic", "albumpic", "img"),
 		TrackCount:  total,
 		PlayCount:   rawPlayCount(data, "playCnt", "playcnt", "playnum"),
 		Category:    "有声专辑",
@@ -473,6 +508,13 @@ func (k *KW) BookAlbum(ctx context.Context, raw string, page int) (BookAlbum, er
 	}
 	out.Total = total
 	return out, nil
+}
+
+// 仅接受平台返回的有声专区、听书榜单及长音频检索结果。用户输入的书名、ID 和历史记录不能授予此标记。
+func (k *KW) rememberBook(id string) {
+	k.books.mu.Lock()
+	defer k.books.mu.Unlock()
+	k.books.values.put(id, true, 1)
 }
 
 // kwBookAlbumClassified 用长音频过滤检索同名专辑。搜完整段仍没有同一 ID 才能确认不存在。
@@ -512,4 +554,46 @@ func (k *KW) kwBookAlbumClassified(ctx context.Context, rid, title string) error
 		}
 	}
 	return kwErrUnavailable
+}
+
+// 仅复用已通过分页和类型校验的公开书目。缓存保存不可变的 JSON，
+// 防止 API 写入播放能力或调用者修改切片时污染其他设备。
+type kwBookSnapshot struct {
+	freshUntil time.Time
+	data       []byte
+}
+type kwBookPages struct {
+	mu      sync.Mutex
+	entries *boundedLRU[string, kwBookSnapshot]
+}
+
+func newKWBookPages(now func() time.Time) kwBookPages {
+	return kwBookPages{entries: newBoundedLRU[string, kwBookSnapshot](now, 48*time.Hour, 128, 8<<20)}
+}
+func cachedBookPage[T any](ctx context.Context, c *kwBookPages, key string, ttl time.Duration, fetch func(context.Context) (T, error)) (T, error) {
+	var result T
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
+	c.mu.Lock()
+	saved, ok := c.entries.get(key)
+	c.mu.Unlock()
+	if ok && c.entries.now().Before(saved.freshUntil) {
+		err := json.Unmarshal(saved.data, &result)
+		return result, err
+	}
+	value, err := fetch(ctx)
+	if err != nil {
+		if _, limited := CatalogRateLimit(err); limited && ok && ctx.Err() == nil && c.entries.now().Before(saved.freshUntil.Add(24*time.Hour)) {
+			err = json.Unmarshal(saved.data, &result)
+			return result, err
+		}
+		return value, err
+	}
+	if data, e := json.Marshal(value); e == nil && ctx.Err() == nil {
+		c.mu.Lock()
+		c.entries.put(key, kwBookSnapshot{c.entries.now().Add(ttl), data}, len(data))
+		c.mu.Unlock()
+	}
+	return value, nil
 }

@@ -238,7 +238,7 @@ func kgSong(o kgObject) (model.Track, map[string]any, bool) {
 		cover = kgString(kgObjectAt(o, "trans_param"), "union_cover")
 	}
 	album := kgText(kgString(o, "AlbumName", "albumName", "albumname", "album_name"), 200)
-	track := model.Track{ID: "kg:" + hash, ProviderID: "kg", Title: name, Artist: artist, Album: album,
+	track := model.Track{Year: releaseYear(kgString(o, "PublishDate", "publish_date", "publishDate")), ID: "kg:" + hash, ProviderID: "kg", Title: name, Artist: artist, Album: album,
 		Duration: int(duration), CoverURL: kgCover(cover), Qualities: []string{}, CanDownload: false}
 	// Audioid/audio_id 才是 LX 的 songmid；不能将 FileHash 或 MixSongID/album_audio_id 冒充它。
 	audioID := kgNumber(o, "Audioid", "audio_id")
@@ -266,6 +266,7 @@ func kgSong(o kgObject) (model.Track, map[string]any, bool) {
 		if h == "" || size <= 0 {
 			continue
 		}
+		track.CatalogQualities = append(track.CatalogQualities, q.name)
 		displaySize := fmt.Sprintf("%.2fMB", float64(size)/(1024*1024))
 		types = append(types, map[string]any{"type": q.name, "hash": h, "size": displaySize})
 		typeMap[q.name] = map[string]any{"hash": h, "size": displaySize}
@@ -630,11 +631,18 @@ func (k *KG) Lyrics(ctx context.Context, raw string) (Lyrics, error) {
 	out := Lyrics{Lines: []LyricLine{}, Source: "酷购"}
 	ctx, cancel := context.WithTimeout(ctx, 9*time.Second)
 	defer cancel()
-	track, _, err := k.kgTrackInfo(ctx, raw)
+	hash, err := kgTrackHash(raw)
 	if err != nil {
 		return out, err
 	}
-	hash, _ := kgTrackHash(raw)
+	metadata, ok := k.metadata.get("kg:" + hash)
+	track := metadata.Track
+	if !ok {
+		track, _, err = k.kgTrackInfo(ctx, raw)
+		if err != nil {
+			return out, err
+		}
+	}
 	root, err := k.kgGet(ctx, "lyrics.kugou.com", "/search", url.Values{"ver": {"1"}, "man": {"yes"}, "client": {"pc"}, "hash": {hash}, "keyword": {track.Title}, "timelength": {strconv.Itoa(track.Duration * 1000)}, "lrctxt": {"1"}})
 	if err != nil {
 		return out, err
@@ -671,20 +679,55 @@ func (k *KG) Lyrics(ctx context.Context, raw string) (Lyrics, error) {
 	if _, err := kgResourceNumber("kg:lyric_"+id, "lyric"); err != nil || key == "" || len(key) > 256 || strings.IndexFunc(key, unicode.IsControl) >= 0 {
 		return out, kgRemoteError{}
 	}
-	root, err = k.kgGet(ctx, "lyrics.kugou.com", "/download", url.Values{"ver": {"1"}, "client": {"pc"}, "id": {id}, "accesskey": {key}, "fmt": {"lrc"}, "charset": {"utf8"}})
-	if err != nil {
-		return out, err
+	if kgNumber(candidate, "krctype") == 1 && kgNumber(candidate, "contenttype") != 1 {
+		timedCtx, stop := context.WithTimeout(ctx, 3*time.Second)
+		lines, err := k.downloadLyrics(timedCtx, id, key, "krc")
+		stop()
+		if err == nil {
+			out.Lines = lines
+			return out, nil
+		}
+		if ctx.Err() != nil {
+			return out, ctx.Err()
+		}
+		if catalogIssueCode(err) == "rate_limited" {
+			return out, err
+		}
 	}
-	if kgString(root, "fmt") != "lrc" {
-		return out, ErrUnsupported
+	lines, err := k.downloadLyrics(ctx, id, key, "lrc")
+	if err == nil {
+		out.Lines = lines
+	}
+	return out, err
+}
+
+func (k *KG) downloadLyrics(ctx context.Context, id, key, format string) ([]LyricLine, error) {
+	root, err := k.kgGet(ctx, "lyrics.kugou.com", "/download", url.Values{"ver": {"1"}, "client": {"pc"}, "id": {id}, "accesskey": {key}, "fmt": {format}, "charset": {"utf8"}})
+	if err != nil {
+		return nil, err
 	}
 	data, err := base64.StdEncoding.DecodeString(kgString(root, "content"))
-	if err != nil || len(data) > 256<<10 || !utf8.Valid(data) {
-		return out, kgRemoteError{}
+	if err != nil || len(data) > maxLyricBytes {
+		return nil, kgRemoteError{}
 	}
-	out.Lines = ParseLRC(string(data))
-	if len(out.Lines) == 0 {
-		return out, ErrNotFound
+	var lines []LyricLine
+	switch kgString(root, "fmt") {
+	case "krc":
+		decoded, err := decodeKRC(data)
+		if err != nil {
+			return nil, kgRemoteError{}
+		}
+		lines = parseMillisecondLyrics(decoded, krcWord, true)
+	case "lrc":
+		if !utf8.Valid(data) {
+			return nil, kgRemoteError{}
+		}
+		lines = ParseLRC(string(data))
+	default:
+		return nil, ErrUnsupported
 	}
-	return out, nil
+	if len(lines) == 0 {
+		return nil, ErrNotFound
+	}
+	return lines, nil
 }

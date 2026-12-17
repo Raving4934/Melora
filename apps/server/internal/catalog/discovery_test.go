@@ -254,10 +254,7 @@ func TestDiscoveryFailuresReturnErrorsWithoutDemoOrStaleSuccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	client.mu.Lock()
-	for key, item := range client.cache {
-		item.expires = time.Now().Add(-time.Second)
-		client.cache[key] = item
-	}
+	client.cache.now = func() time.Time { return time.Now().Add(3 * time.Minute) }
 	client.mu.Unlock()
 	failed.Store(true)
 	if tracks, err := client.NewTracks(t.Context(), "all"); !errors.Is(err, ErrUnavailable) || len(tracks) != 0 || calls.Load() != 2 {

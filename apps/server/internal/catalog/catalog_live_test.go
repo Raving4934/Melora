@@ -94,7 +94,7 @@ func probeCatalogRequest(t *testing.T, report *json.Encoder, label, path string,
 		record.Error = "request_build_failed"
 		return nil
 	}
-	request.Header.Set("User-Agent", "Mozilla/5.0 (compatible; Melora/0.3)")
+	request.Header.Set("User-Agent", netguard.DefaultUserAgent)
 	request.Header.Set("Referer", "https://music.163.com/")
 	request.Header.Set("Accept", "application/json")
 	response, err := GuardedClient().Do(request)

@@ -9,9 +9,10 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -22,14 +23,26 @@ import (
 // 协议字段依据KW公开响应及 LX 上游字段约定独立实现，不依赖搜索缓存。
 // 所有 I/O 经 catalogRequest 和注入的 HTTPDoer；构造器没有隐式请求。
 type KW struct {
-	http     HTTPDoer
-	metadata metadataMemory
+	http      HTTPDoer
+	metadata  metadataMemory
+	books     *sharedCache[string, bool]
+	bookPages kwBookPages
 }
 
 var _ Adapter = (*KW)(nil)
 var _ DiscoveryAdapter = (*KW)(nil)
 
-func NewKW(client HTTPDoer) *KW { return &KW{http: client} }
+func NewKW(client HTTPDoer) *KW {
+	return &KW{http: client,
+		books: newSharedCache[string](time.Now, 24*time.Hour, 4096, 4096, func(verified bool) int {
+			if verified {
+				return 1
+			}
+			return 0
+		}),
+		bookPages: newKWBookPages(time.Now),
+	}
+}
 
 const (
 	kwSearchPageSize   = 20
@@ -50,6 +63,9 @@ type kwObject map[string]json.RawMessage
 
 var kwHTMLTags = regexp.MustCompile(`(?s)<[^>]*>`)
 var kwHTMLBreaks = regexp.MustCompile(`(?i)<br\s*/?>`)
+var kwAudioInfo = regexp.MustCompile(`(?i)(?:^|,)\s*bitrate:(128|320|2000|4000)\s*,\s*format:\w+\s*,\s*size:([0-9]+(?:\.[0-9]+)?)[kmg]?b?\s*(?:,|$)`)
+var kwAudioBitrates = map[string]string{"128": "128k", "320": "320k", "2000": "flac", "4000": "flac24bit"}
+var kwAudioFormats = map[string]string{"MP3128": "128k", "MP3H": "320k", "ALFLAC": "flac", "HIRFLAC": "flac24bit"}
 var kwImageHosts = []string{
 	"img1.kuwo.cn", "img2.kuwo.cn", "img3.kuwo.cn", "img4.kuwo.cn",
 	"kwimg1.kuwo.cn", "kwimg2.kuwo.cn", "kwimg3.kuwo.cn", "kwimg4.kuwo.cn",
@@ -234,6 +250,34 @@ func kwSongID(object kwObject) (string, bool) {
 	}
 	return rid, rid != ""
 }
+
+func kwCatalogQualities(object kwObject) []string {
+	var qualities []string
+	if info := kwText(object, "N_MINFO", "n_minfo", "MINFO", "minfo"); info != "" && info != "0" {
+		for entry := range strings.SplitSeq(info, ";") {
+			if fields := kwAudioInfo.FindStringSubmatch(entry); fields != nil && strings.Trim(fields[2], "0.") != "" {
+				quality := kwAudioBitrates[fields[1]]
+				if !slices.Contains(qualities, quality) {
+					qualities = append(qualities, quality)
+				}
+			}
+		}
+		return qualities
+	}
+
+	// 无音频大小时，部分目录用 formats 逐轨列出音质。
+	for format := range strings.SplitSeq(kwText(object, "formats"), "|") {
+		if quality := kwAudioFormats[strings.TrimSpace(format)]; quality != "" && !slices.Contains(qualities, quality) {
+			qualities = append(qualities, quality)
+		}
+	}
+	// Web 榜单有时只声明有无无损版本，不能据此推断编码或位深。
+	if len(qualities) == 0 && string(object["hasLossless"]) == "true" {
+		return []string{"lossless"}
+	}
+	return qualities
+}
+
 func kwSong(object kwObject) (model.CatalogMetadata, bool) {
 	rid, valid := kwSongID(object)
 	if !valid {
@@ -252,8 +296,9 @@ func kwSong(object kwObject) (model.CatalogMetadata, bool) {
 	if cover == "" {
 		cover = kwPicture(kwText(object, "web_albumpic_short"), "https://img1.kuwo.cn/star/albumcover/")
 	}
-	track := model.Track{ID: "kw:" + rid, ProviderID: "kw", Title: name, Artist: kwClean(kwText(object, "ARTIST", "artist"), 200),
-		Album: kwClean(kwText(object, "ALBUM", "album"), 200), Duration: duration, CoverURL: cover, Qualities: []string{}, CanDownload: false}
+	track := model.Track{Year: releaseYear(kwText(object, "RELEASEDATE", "releaseDate", "publishDate")), ID: "kw:" + rid, ProviderID: "kw", Title: name, Artist: kwClean(kwText(object, "ARTIST", "artist"), 200),
+		Album: kwClean(kwText(object, "ALBUM", "album"), 200), Duration: duration, CoverURL: cover,
+		Qualities: []string{}, CatalogQualities: kwCatalogQualities(object), CanDownload: false}
 	albumID := kwText(object, "ALBUMID", "albumId", "albumid")
 	if n, ok := kwDecimal(albumID); ok {
 		albumID = strconv.FormatInt(n, 10)
@@ -261,7 +306,7 @@ func kwSong(object kwObject) (model.CatalogMetadata, bool) {
 		albumID = ""
 	}
 	// LX 的 songmid/rid 是纯数字 RID；只有 MUSICRID/musicrId 带 MUSIC_ 前缀。
-	// 不把带 kw: 的 UI ID 交给脚本，也不把 pay/formats 当作下载授权或可用音质。
+	// 不把带 kw: 的 UI ID 交给脚本，目录音质也不作为解析或下载授权。
 	music := map[string]any{
 		"id": rid, "songmid": rid, "rid": rid, "songId": rid, "songid": rid, "musicId": rid,
 		"MUSICRID": "MUSIC_" + rid, "musicrid": "MUSIC_" + rid, "musicrId": "MUSIC_" + rid,
@@ -413,6 +458,9 @@ func (k *KW) Search(ctx context.Context, query, kind string, page int) (SearchRe
 			seen[rid] = true
 			count, _ := kwCount(row, "musiccnt", "songnum")
 			pic := kwPicture(kwText(row, "hts_img", "img", "pic"), kwText(response, "BASEPICPATH"))
+			if kind == "book" {
+				k.rememberBook(idPrefix + rid)
+			}
 			out.Albums = append(out.Albums, SearchAlbum{ID: idPrefix + rid, Title: name, Artist: kwClean(kwText(row, "artist"), 200), CoverURL: pic, TrackCount: count})
 			if len(out.Albums) == kwSearchPageSize {
 				break
@@ -802,11 +850,7 @@ func (k *KW) MusicInfo(ctx context.Context, raw string) (map[string]any, error) 
 	item, err := k.kwSongInfo(ctx, raw)
 	return item.MusicInfo, err
 }
-func (k *KW) kwLyricData(ctx context.Context, raw string) (kwObject, error) {
-	rid, err := kwParseID(raw, "")
-	if err != nil {
-		return nil, err
-	}
+func (k *KW) kwLyricData(ctx context.Context, rid string) (kwObject, error) {
 	response, err := k.kwGet(ctx, "m.kuwo.cn", "/newh5/singles/songinfoandlrc", url.Values{"musicId": {rid}})
 	if err != nil {
 		return nil, err
@@ -841,7 +885,26 @@ func (k *KW) kwLyricData(ctx context.Context, raw string) (kwObject, error) {
 }
 func (k *KW) Lyrics(ctx context.Context, raw string) (Lyrics, error) {
 	out := Lyrics{Lines: []LyricLine{}, Source: "酷沃"}
-	data, err := k.kwLyricData(ctx, raw)
+	rid, err := kwParseID(raw, "")
+	if err != nil {
+		return out, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 9*time.Second)
+	defer cancel()
+	// 安卓同款的公开逐字接口先尝试一次。给原逐行接口保留独立的请求时间。
+	if item, ok := k.metadata.get(raw); !ok || item.Track.BookAlbumID == "" {
+		timedCtx, stop := context.WithTimeout(ctx, 3*time.Second)
+		lines := k.kwTimedLyrics(timedCtx, rid)
+		stop()
+		if hasTimedWords(lines) {
+			out.Lines = lines
+			return out, nil
+		}
+	}
+	if ctx.Err() != nil {
+		return out, ctx.Err()
+	}
+	data, err := k.kwLyricData(ctx, rid)
 	if err != nil {
 		return out, err
 	}
@@ -869,7 +932,21 @@ func (k *KW) Lyrics(ctx context.Context, raw string) (Lyrics, error) {
 	if len(out.Lines) == 0 {
 		return out, kwErrUnavailable
 	}
-	sort.SliceStable(out.Lines, func(i, j int) bool { return out.Lines[i].Time < out.Lines[j].Time })
+	sortLyricLines(out.Lines)
 	return out, nil
+}
+
+func (k *KW) kwTimedLyrics(ctx context.Context, rid string) []LyricLine {
+	params := url.Values{"f": {"web"}, "type": {"lyric"}, "lrcx": {"1"}, "rid": {rid}, "encode": {"utf8"}}
+	headers := http.Header{"Referer": {"https://www.kuwo.cn/"}}
+	raw, err := catalogRequest(ctx, k.http, http.MethodGet, "https://mlyric.kuwo.cn/mobi.s?"+params.Encode(), headers, nil)
+	if err != nil {
+		return nil
+	}
+	decoded, err := decodeKuwoLRCX(raw)
+	if err != nil {
+		return nil
+	}
+	return parseKuwoLRCX(decoded)
 }
 func (*KW) NewTracks(context.Context, string) ([]model.Track, error) { return nil, ErrUnsupported }

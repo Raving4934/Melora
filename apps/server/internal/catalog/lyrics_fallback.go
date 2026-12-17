@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +16,7 @@ import (
 // 本源歌词受版权限制或临时不可用时，按此顺序尝试其他平台。
 // TX/WY/MG 歌词覆盖较稳，KG 作为最后兜底。
 var lyricsFallbackOrder = []string{"tx", "wy", "mg", "kg"}
+var timedLyricsSources = []string{"wy", "kw", "kg"}
 
 const (
 	lyricsFallbackBudget   = 9 * time.Second
@@ -22,6 +24,7 @@ const (
 	lyricsCacheTTL         = 6 * time.Hour
 	lyricsNegativeCacheTTL = 30 * time.Second
 	lyricsCacheMax         = 256
+	timedLyricsDurationGap = 2
 )
 
 type lyricsCacheEntry struct {
@@ -40,6 +43,7 @@ type lyricsFlight struct {
 type lyricsCacheKey struct {
 	trackID     string
 	bookAlbumID string
+	matchWords  bool
 }
 
 type lyricsCache struct {
@@ -49,7 +53,10 @@ type lyricsCache struct {
 }
 
 func cloneLyrics(value Lyrics) Lyrics {
-	value.Lines = append([]LyricLine(nil), value.Lines...)
+	value.Lines = slices.Clone(value.Lines)
+	for i := range value.Lines {
+		value.Lines[i].Words = slices.Clone(value.Lines[i].Words)
+	}
 	return value
 }
 
@@ -115,16 +122,28 @@ func (r *Registry) LyricsWithFallback(ctx context.Context, track model.Track) (L
 	return r.lyricsWithFallback(ctx, track, lyricsFallbackBudget, lyricsSourceTimeout)
 }
 
+// MatchWordLyrics 仅在用户主动匹配时调用。已有本源歌词和自动回退不受此结果影响。
+func (r *Registry) MatchWordLyrics(ctx context.Context, track model.Track) (Lyrics, error) {
+	if track.BookAlbumID != "" || track.Duration <= 0 || strings.TrimSpace(track.Title) == "" || strings.TrimSpace(track.Artist) == "" {
+		return Lyrics{Lines: []LyricLine{}}, nil
+	}
+	return r.cachedLyrics(ctx, track, true, lyricsFallbackBudget, lyricsSourceTimeout)
+}
+
 func (r *Registry) lyricsWithFallback(ctx context.Context, track model.Track, budget, sourceTimeout time.Duration) (Lyrics, error) {
+	return r.cachedLyrics(ctx, track, false, budget, sourceTimeout)
+}
+
+func (r *Registry) cachedLyrics(ctx context.Context, track model.Track, matchWords bool, budget, sourceTimeout time.Duration) (Lyrics, error) {
 	// 识别为章节后，不能复用之前按音乐匹配得到的歌词。
-	key := lyricsCacheKey{trackID: track.ID, bookAlbumID: track.BookAlbumID}
+	key := lyricsCacheKey{trackID: track.ID, bookAlbumID: track.BookAlbumID, matchWords: matchWords}
 	for ctx.Err() == nil {
 		cached, flight, leader := r.lyricsCache.begin(key)
 		if flight == nil {
 			return cloneLyrics(cached.lyrics), cached.err
 		}
 		if leader {
-			lyrics, err, cacheable := r.fetchLyricsWithFallback(ctx, track, budget, sourceTimeout)
+			lyrics, err, cacheable := r.fetchLyricsWithFallback(ctx, track, matchWords, budget, sourceTimeout)
 			interruption := ctx.Err()
 			if interruption != nil {
 				lyrics, err = Lyrics{}, interruption
@@ -144,19 +163,25 @@ func (r *Registry) lyricsWithFallback(ctx context.Context, track model.Track, bu
 }
 
 // 布尔值表示结果可进缓存。预算耗尽时仍返回本源结果，但允许新请求重新取词。
-func (r *Registry) fetchLyricsWithFallback(ctx context.Context, track model.Track, budget, sourceTimeout time.Duration) (Lyrics, error, bool) {
+func (r *Registry) fetchLyricsWithFallback(ctx context.Context, track model.Track, matchWords bool, budget, sourceTimeout time.Duration) (Lyrics, error, bool) {
 	fallbackCtx, cancelFallback := context.WithTimeout(ctx, budget)
 	defer cancelFallback()
-	own, ownErr := r.Lyrics(fallbackCtx, track.ID)
-	if ownErr == nil && len(own.Lines) > 0 || track.BookAlbumID != "" {
-		return own, ownErr, fallbackCtx.Err() == nil
+	own := Lyrics{Lines: []LyricLine{}}
+	var ownErr error
+	order := timedLyricsSources
+	if !matchWords {
+		order = lyricsFallbackOrder
+		own, ownErr = r.Lyrics(fallbackCtx, track.ID)
+		if ownErr == nil && len(own.Lines) > 0 || track.BookAlbumID != "" {
+			return own, ownErr, fallbackCtx.Err() == nil
+		}
 	}
 	query := strings.TrimSpace(track.Title + " " + track.Artist)
 	if query == "" {
 		return own, ownErr, fallbackCtx.Err() == nil
 	}
 	cacheable := true
-	for _, source := range lyricsFallbackOrder {
+	for _, source := range order {
 		if fallbackCtx.Err() != nil {
 			break
 		}
@@ -164,7 +189,7 @@ func (r *Registry) fetchLyricsWithFallback(ctx context.Context, track model.Trac
 			continue
 		}
 		sourceCtx, cancelSource := context.WithTimeout(fallbackCtx, sourceTimeout)
-		result, err := r.fallbackLyrics(sourceCtx, source, track, query)
+		result, err := r.fallbackLyrics(sourceCtx, source, track, query, matchWords)
 		if sourceCtx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			cacheable = false
 		}
@@ -176,33 +201,65 @@ func (r *Registry) fetchLyricsWithFallback(ctx context.Context, track model.Trac
 	return own, ownErr, cacheable && fallbackCtx.Err() == nil
 }
 
-func (r *Registry) fallbackLyrics(ctx context.Context, source string, want model.Track, query string) (Lyrics, error) {
+func (r *Registry) fallbackLyrics(ctx context.Context, source string, want model.Track, query string, matchWords bool) (Lyrics, error) {
 	adapter := r.adapters[source]
 	found, err := adapter.Search(ctx, query, "track", 1)
 	if err != nil {
 		return Lyrics{}, err
 	}
-	if len(found.Tracks) == 0 {
-		return Lyrics{}, ErrNotFound
-	}
-	var best model.Track
-	bestScore := 0
-	for _, candidate := range found.Tracks {
-		if score := lyricsMatchScore(want, candidate); score > bestScore {
-			best, bestScore = candidate, score
+	var id string
+	if matchWords {
+		id = exactLyricsTrack(want, source, found.Tracks)
+	} else {
+		bestScore := 5
+		for _, candidate := range found.Tracks {
+			if score := lyricsMatchScore(want, candidate); score > bestScore {
+				id, bestScore = candidate.ID, score
+			}
 		}
 	}
-	if bestScore < 6 {
+	if id == "" {
 		return Lyrics{}, ErrNotFound
 	}
-	out, err := adapter.Lyrics(ctx, best.ID)
+	out, err := adapter.Lyrics(ctx, id)
 	if err != nil {
 		return Lyrics{}, err
 	}
-	if len(out.Lines) == 0 {
+	if len(out.Lines) == 0 || matchWords && !hasTimedWords(out.Lines) {
 		return Lyrics{}, ErrNotFound
 	}
 	return out, nil
+}
+
+var lyricBrackets = strings.NewReplacer("（", "(", "）", ")", "【", "[", "】", "]")
+
+func exactLyricsIdentity(value string) string {
+	return strings.ToLower(strings.Join(strings.Fields(lyricBrackets.Replace(value)), " "))
+}
+
+// 主动逐字匹配保留 Live、重制等版本信息。只尝试唯一且与原曲时长最接近的候选。
+func exactLyricsTrack(want model.Track, source string, candidates []model.Track) string {
+	title := exactLyricsIdentity(want.Title)
+	artist := exactLyricsIdentity(want.Artist)
+	bestDelta := timedLyricsDurationGap + 1
+	best := ""
+	ambiguous := false
+	for _, candidate := range candidates {
+		if candidate.ID == "" || candidate.ID == want.ID || candidate.ProviderID != source || candidate.Duration <= 0 ||
+			exactLyricsIdentity(candidate.Title) != title || exactLyricsIdentity(candidate.Artist) != artist {
+			continue
+		}
+		delta := max(want.Duration, candidate.Duration) - min(want.Duration, candidate.Duration)
+		if delta < bestDelta {
+			best, bestDelta, ambiguous = candidate.ID, delta, false
+		} else if delta == bestDelta && best != "" && best != candidate.ID {
+			ambiguous = true
+		}
+	}
+	if ambiguous {
+		return ""
+	}
+	return best
 }
 
 // lyricsMatchScore 以标题为主、歌手与时长加权；阈值由调用方把控。

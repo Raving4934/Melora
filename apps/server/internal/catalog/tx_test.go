@@ -188,14 +188,14 @@ func TestTXResourceNamespacesRejectBeforeNetwork(t *testing.T) {
 	}
 }
 
-func TestTXSearchAllKindsAndPaging(t *testing.T) {
-	for _, kind := range []string{"track", "playlist", "artist", "album"} {
+func TestTXSearchRPCKindsAndPaging(t *testing.T) {
+	for _, kind := range []string{"playlist", "artist", "album"} {
 		t.Run(kind, func(t *testing.T) {
 			q := txTestClient(t, func(r txTestRPCRequest) any {
 				if r.Req.Param["query"] != "测试 & 曲目" || r.Req.Param["page_num"] != float64(2) || r.Req.Param["num_per_page"] != float64(24) {
 					t.Errorf("search parameters %+v", r.Req.Param)
 				}
-				expected := map[string]float64{"track": 0, "artist": 1, "album": 2, "playlist": 3}
+				expected := map[string]float64{"artist": 1, "album": 2, "playlist": 3}
 				if r.Req.Param["search_type"] != expected[kind] {
 					t.Error(r.Req.Param)
 				}
@@ -208,8 +208,6 @@ func TestTXSearchAllKindsAndPaging(t *testing.T) {
 				for i := 0; i < 30; i++ {
 					mid := fmt.Sprintf("%014d", i+100)
 					switch kind {
-					case "track":
-						items = append(items, txTestSong(mid, int64(i+100)))
 					case "playlist":
 						items = append(items, map[string]any{"dissid": fmt.Sprint(i + 100), "dissname": fmt.Sprintf("歌单 %d", i), "logo": "https://evil.example/cover.jpg", "songnum": 11, "description": "移动端简介"})
 					case "artist":
@@ -218,7 +216,7 @@ func TestTXSearchAllKindsAndPaging(t *testing.T) {
 						items = append(items, map[string]any{"albummid": mid, "name": "<em>专辑</em>", "singer": "演奏者", "pic": "http://y.gtimg.cn/music/a.jpg", "song_num": 12})
 					}
 				}
-				key := map[string]string{"track": "item_song", "playlist": "item_songlist", "artist": "singer", "album": "item_album"}[kind]
+				key := map[string]string{"playlist": "item_songlist", "artist": "singer", "album": "item_album"}[kind]
 				body := map[string]any{key: items}
 				return map[string]any{"body": body, "meta": map[string]any{"sum": 96, "estimate_sum": 96, "ret": 0}}
 			})
@@ -233,10 +231,6 @@ func TestTXSearchAllKindsAndPaging(t *testing.T) {
 				t.Fatal("JSON arrays must not be null")
 			}
 			switch kind {
-			case "track":
-				if result.Tracks[0].ID != "tx:00000000000100" || result.Tracks[0].CanDownload {
-					t.Fatal(result.Tracks[0])
-				}
 			case "playlist":
 				if result.Playlists[0].ID != "tx:playlist_100" || result.Playlists[0].CoverURL != "" || result.Playlists[0].TrackCount != 11 || result.Playlists[0].Description != "移动端简介" {
 					t.Fatal(result.Playlists[0])
@@ -254,24 +248,24 @@ func TestTXSearchAllKindsAndPaging(t *testing.T) {
 	}
 }
 
-func TestTXSearchDoesNotForgeEmptySuccess(t *testing.T) {
+func TestTXSearchRPCDoesNotForgeEmptySuccess(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		body any
 		want error
 	}{
-		{"actual empty", map[string]any{"body": map[string]any{"song": map[string]any{"list": []any{}}}, "meta": map[string]any{"sum": 0}}, nil},
-		{"missing list", map[string]any{"body": map[string]any{"song": map[string]any{}}, "meta": map[string]any{"sum": 0}}, ErrUnavailable},
+		{"actual empty", map[string]any{"body": map[string]any{"item_album": []any{}}, "meta": map[string]any{"sum": 0}}, nil},
+		{"missing list", map[string]any{"body": map[string]any{}, "meta": map[string]any{"sum": 0}}, ErrUnavailable},
 		{"missing body", map[string]any{"meta": map[string]any{"sum": 0}}, ErrUnavailable},
-		{"missing total", map[string]any{"body": map[string]any{"song": map[string]any{"list": []any{}}}, "meta": map[string]any{}}, ErrUnavailable},
-		{"contradictory empty", map[string]any{"body": map[string]any{"song": map[string]any{"list": []any{}}}, "meta": map[string]any{"sum": 42}}, ErrUnavailable},
-		{"malformed item", map[string]any{"body": map[string]any{"song": map[string]any{"list": []any{map[string]any{"id": 1, "mid": "bad", "name": "broken"}}}}, "meta": map[string]any{"sum": 1}}, ErrUnavailable},
-		{"upstream filtered", map[string]any{"body": map[string]any{"song": map[string]any{"list": []any{}}}, "meta": map[string]any{"sum": 0, "estimate_sum": 7, "is_filter": -12}}, ErrUnavailable},
-		{"captcha", map[string]any{"body": map[string]any{"song": map[string]any{"list": []any{}}}, "meta": map[string]any{"sum": 0, "safetyUrl": "https://captcha.example/"}}, ErrUnavailable},
+		{"missing total", map[string]any{"body": map[string]any{"item_album": []any{}}, "meta": map[string]any{}}, ErrUnavailable},
+		{"contradictory empty", map[string]any{"body": map[string]any{"item_album": []any{}}, "meta": map[string]any{"sum": 42}}, ErrUnavailable},
+		{"malformed item", map[string]any{"body": map[string]any{"item_album": []any{map[string]any{"albummid": "bad", "name": "broken"}}}, "meta": map[string]any{"sum": 1}}, ErrUnavailable},
+		{"upstream filtered", map[string]any{"body": map[string]any{"item_album": []any{}}, "meta": map[string]any{"sum": 0, "estimate_sum": 7, "is_filter": -12}}, ErrUnavailable},
+		{"captcha", map[string]any{"body": map[string]any{"item_album": []any{}}, "meta": map[string]any{"sum": 0, "safetyUrl": "https://captcha.example/"}}, ErrUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			q := txTestClient(t, func(txTestRPCRequest) any { return tc.body })
-			got, err := q.Search(context.Background(), "test", "track", 1)
+			got, err := q.Search(context.Background(), "test", "album", 1)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("%+v %v", got, err)
 			}
@@ -647,7 +641,7 @@ func TestTXPublicProbeReplay(t *testing.T) {
 		}
 		return &http.Response{StatusCode: evidence.Status, Body: io.NopCloser(&compact)}, nil
 	}))
-	for _, kind := range []string{"track", "artist", "album", "playlist"} {
+	for _, kind := range []string{"artist", "album", "playlist"} {
 		result, err := q.Search(context.Background(), "周杰伦", kind, 1)
 		if err != nil || result.Total == 0 {
 			t.Fatalf("%s search: %v", kind, err)

@@ -28,7 +28,7 @@ func txAssertIssue(t *testing.T, err error, want string) {
 }
 
 func TestTXSearchRPCRejectionKeepsExplicitRestriction(t *testing.T) {
-	for _, kind := range []string{"track", "artist", "album", "playlist"} {
+	for _, kind := range []string{"artist", "album", "playlist"} {
 		t.Run(kind, func(t *testing.T) {
 			calls := 0
 			q := NewTX(txTestDoer(func(r *http.Request) (*http.Response, error) {
@@ -76,7 +76,7 @@ func TestTXSearchRPCRejectionMetadataDefense(t *testing.T) {
 				txTestReadRPC(t, r)
 				return txTestResponse(map[string]any{"code": 0, "req": map[string]any{"code": 2001, "data": json.RawMessage(tc.data)}}), nil
 			}))
-			got, err := q.Search(t.Context(), "测试", "track", 1)
+			got, err := q.Search(t.Context(), "测试", "album", 1)
 			txAssertIssue(t, err, tc.want)
 			if calls != 1 || len(got.Tracks) != 0 {
 				t.Fatal("unsafe success or extra request")
@@ -101,7 +101,7 @@ func TestTXSearchRPCRejectionNeverAcceptsRowsOrOtherEnvelopes(t *testing.T) {
 				data := map[string]any{"meta": map[string]any{"sum": 1, "is_filter": -12}, "body": map[string]any{"song": map[string]any{"list": []any{txTestSong(txTestMID, 97773)}}}}
 				return txTestResponse(map[string]any{"code": tc.root, "req": map[string]any{"code": tc.req, "data": data}}), nil
 			}))
-			got, err := q.Search(t.Context(), "测试", "track", 1)
+			got, err := q.Search(t.Context(), "测试", "album", 1)
 			txAssertIssue(t, err, tc.want)
 			if got.Total != 0 || len(got.Tracks) != 0 {
 				t.Fatal("rejected payload was accepted as search data")
@@ -124,12 +124,12 @@ func TestTXSearchRPCRejectionPreservesOtherCapabilitiesAndPlatforms(t *testing.T
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(txRejectedSearchHTTP))}, nil
 	}))
 	r := NewRegistry(map[string]Adapter{"tx": q, "wy": &registryStub{prefix: "wy"}})
-	got, err := r.SearchFor(t.Context(), "all", "测试", "track", 1)
+	got, err := r.SearchFor(t.Context(), "all", "测试", "album", 1)
 	failed, partial := IsPartial(err)
 	if !partial || len(failed) != 1 || failed[0] != "tx" || len(got.Tracks) != 1 || got.Tracks[0].ProviderID != "wy" {
 		t.Fatalf("partial search lost results or TX error: %+v %v", got, err)
 	}
-	_, err = r.SearchFor(t.Context(), "tx", "测试", "track", 1)
+	_, err = r.SearchFor(t.Context(), "tx", "测试", "album", 1)
 	txAssertIssue(t, err, "access_restricted")
 	items, _, err := q.Playlists(t.Context(), "all", 1)
 	if err != nil || len(items) != 1 || items[0].ProviderID != "tx" {
@@ -160,7 +160,7 @@ func TestTXSearchRPCRejectionRespectsTransportBoundary(t *testing.T) {
 				txTestReadRPC(t, r) // 仍为固定 GET、匿名头与不超过 9 秒的 deadline。
 				return &http.Response{StatusCode: tc.status, Body: txRejectionTestBody{Reader: strings.NewReader(raw), closed: &closed}}, nil
 			}))
-			_, err := q.Search(t.Context(), "测试", "track", 1)
+			_, err := q.Search(t.Context(), "测试", "album", 1)
 			txAssertIssue(t, err, tc.want)
 			if calls != 1 || !closed {
 				t.Fatal("transport retried or response body leaked")

@@ -172,7 +172,7 @@ func TestPlaylistResponseReadIsBoundedAndBodyIsClosed(t *testing.T) {
 				if err != nil || list.ID != "wy:99" {
 					t.Fatal("exact parser limit rejected", list, err)
 				}
-			} else if !errors.Is(err, ErrUnavailable) || list.ID != "" || len(client.cache) != 0 {
+			} else if !errors.Is(err, ErrUnavailable) || list.ID != "" || len(client.cache.entries) != 0 {
 				t.Fatal("oversized response accepted or cached", list, err)
 			}
 			if body.read > maxResponseBytes+1 || !body.closed {
@@ -227,11 +227,11 @@ func TestDirectoryMetadataCacheStaysWithinExistingBudgets(t *testing.T) {
 					t.Fatal(err)
 				}
 				actual := 0
-				for _, item := range client.cache {
-					actual += len(item.data)
+				for _, item := range client.cache.entries {
+					actual += len(item.Value.(lruEntry[string, []byte]).value)
 				}
-				if len(client.cache) > 64 || client.cacheBytes > 8<<20 || actual != client.cacheBytes {
-					t.Fatalf("cache accounting/budget: entries=%d bytes=%d actual=%d", len(client.cache), client.cacheBytes, actual)
+				if len(client.cache.entries) > 64 || client.cache.bytes > 8<<20 || actual != client.cache.bytes {
+					t.Fatalf("cache accounting/budget: entries=%d bytes=%d actual=%d", len(client.cache.entries), client.cache.bytes, actual)
 				}
 			}
 		})

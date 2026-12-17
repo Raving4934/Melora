@@ -4,14 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
+
+	"melora/internal/netguard"
 )
 
 // 不泄露远端业务原文/请求 URL，也不从未知业务码推断整个平台或登录状态。
 // 保持 errors.Is(ErrUnavailable)，同时让调用者读取安全的能力级错误码。
 type txRemoteError struct {
-	code  string
-	cause error
+	code      string
+	cause     error
+	transient bool
 }
 
 func (e txRemoteError) Error() string {
@@ -52,7 +56,7 @@ type txRequestDoer func(*http.Request) (*http.Response, error)
 func (f txRequestDoer) Do(r *http.Request) (*http.Response, error) { return f(r) }
 
 // 复用公共请求的 9 秒/1 MiB/GET 约束，仅记录状态分类，不增加网络请求。
-func (q *TX) txRequest(ctx context.Context, endpoint string) ([]byte, error) {
+func (q *TX) txRequest(ctx context.Context, endpoint string, headers http.Header) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, txRemoteError{cause: err}
 	}
@@ -70,7 +74,7 @@ func (q *TX) txRequest(ctx context.Context, endpoint string) ([]byte, error) {
 			status = res.StatusCode
 		}
 		return res, e
-	}), http.MethodGet, endpoint, txHeaders(), nil)
+	}), http.MethodGet, endpoint, headers, nil)
 	if ctx.Err() != nil {
 		return nil, txRemoteError{cause: ctx.Err()}
 	}
@@ -96,5 +100,7 @@ func (q *TX) txRequest(ctx context.Context, endpoint string) ([]byte, error) {
 	case status == http.StatusOK:
 		code = "invalid_response"
 	}
-	return nil, txRemoteError{code: code, cause: transportErr}
+	var networkError net.Error
+	transient := status >= 500 && status < 600 || errors.Is(transportErr, netguard.ErrRequest) || errors.As(transportErr, &networkError)
+	return nil, txRemoteError{code: code, cause: transportErr, transient: transient}
 }

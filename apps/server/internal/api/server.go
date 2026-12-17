@@ -145,6 +145,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/v1/playlists", method(s.playlists, "GET"))
 	s.mux.HandleFunc("/api/v1/playlists/{id}", method(s.playlist, "GET"))
 	s.mux.HandleFunc("/api/v1/search", method(s.search, "GET"))
+	s.mux.HandleFunc("/api/v1/search/hot", method(s.hotSearch, "GET"))
 	s.mux.HandleFunc("/api/v1/covers", method(s.cover, "GET"))
 	s.mux.HandleFunc("/api/v1/tracks/{id}", method(s.track, "GET"))
 	s.mux.HandleFunc("/api/v1/tracks/{id}/play-info", method(s.playInfo, "GET"))

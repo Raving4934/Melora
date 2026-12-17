@@ -15,6 +15,8 @@ func TestPrivateCatalogMetadataPersistsAndRejectsMediaOrCredentials(t *testing.T
 		t.Fatal(err)
 	}
 	item := model.CatalogMetadata{Track: model.Track{ID: "kg:abc", ProviderID: "kg", Title: "曲目"}, MusicInfo: map[string]any{"source": "kg", "songmid": 1001, "hash": "abc", "typeUrl": map[string]any{}}}
+	item.Track.CatalogQualities = []string{"320k"}
+	item.Track.Qualities = []string{"master"}
 	if err = db.SaveCatalogMetadata(t.Context(), []model.CatalogMetadata{item}); err != nil {
 		t.Fatal(err)
 	}
@@ -25,6 +27,9 @@ func TestPrivateCatalogMetadataPersistsAndRejectsMediaOrCredentials(t *testing.T
 	}
 	defer db.Close()
 	got, err := db.CatalogMetadata(t.Context(), item.Track.ID)
+	if fmt.Sprint(got.Track.CatalogQualities) != "[320k]" || len(got.Track.Qualities) != 0 {
+		t.Fatalf("metadata must only persist per-track qualities: %+v", got.Track)
+	}
 	if err != nil || fmt.Sprint(got.MusicInfo["songmid"]) != "1001" {
 		t.Fatal(got, err)
 	}

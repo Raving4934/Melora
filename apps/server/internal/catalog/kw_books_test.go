@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"melora/internal/store"
 )
@@ -224,10 +226,12 @@ func TestKWBookAlbumCachesPlayableChaptersFromEveryPage(t *testing.T) {
 	const title = "盗墓笔记|周建龙演播"
 	const total = 2*kwBookAlbumPageSize + 3
 	pages := []string{}
+	checks := 0
 	details := 0
 	client := kwTestClient(t, func(r *http.Request) *http.Response {
 		if r.URL.Path != "/api/www/album/albumInfo" {
 			if r.URL.Query().Get("show_series_listen") == "1" {
+				checks++
 				return kwBookAlbumResponder(t)(r)
 			}
 			details++
@@ -290,6 +294,9 @@ func TestKWBookAlbumCachesPlayableChaptersFromEveryPage(t *testing.T) {
 	}
 	if _, found := client.metadata.get("kw:193883671"); found {
 		t.Fatal("ambiguous RID was cached")
+	}
+	if checks != 1 {
+		t.Fatalf("classification requests for three pages: %d", checks)
 	}
 }
 
@@ -604,5 +611,88 @@ func TestKWBookRankExplicitTagAndErrors(t *testing.T) {
 				t.Fatalf("want %v, got %v", tc.want, err)
 			}
 		})
+	}
+}
+
+func TestKWBookHomeAndRankReuseVerifiedIdentity(t *testing.T) {
+	tags := 0
+	lookups := 0
+	client := kwTestClient(t, func(r *http.Request) *http.Response {
+		switch r.URL.Path {
+		case "/er.s":
+			return kwTestResponse([]any{kwBookSection("推荐", map[string]any{"id": 10250871, "name": "公开书目", "digest": "13", "img": "http://img1.kwcdn.kuwo.cn:81/star/albumcover/180/main.jpg", "artist": "演播者", "musicnum": "202", "listencnt": "818"}, kwBookItemRow("321", "5", "非听书"))})
+		case "/openapi/v1/album/bang/tagList":
+			tags++
+			return kwTestResponse(kwBookTagList())
+		case "/openapi/v1/album/bang/dataList":
+			return kwBookRankResponder(t, "13", "27")(r)
+		case "/api/www/album/albumInfo":
+			id, _ := strconv.Atoi(r.URL.Query().Get("albumId"))
+			return kwTestResponse(kwBookAlbumInfo(id, "标题可以不同", 0, []any{}))
+		case "/r.s":
+			lookups++
+			return kwTestResponse(kwBookVerifyList("1234"))
+		}
+		t.Errorf("unexpected request %v", r.URL)
+		return kwTestResponse(map[string]any{})
+	})
+	home, err := client.BookHome(t.Context())
+	if err != nil || len(home.Channels) == 0 || len(home.Ranks) == 0 {
+		t.Fatal(err)
+	}
+	item := home.Channels[0].Sections[0].Items[0]
+	if item.Artist != "演播者" || item.TrackCount != 202 || item.PlayCount == nil || *item.PlayCount != 818 || item.CoverURL != "https://img1.kuwo.cn/star/albumcover/180/main.jpg" {
+		t.Fatal(item)
+	}
+	home.Ranks[0].Tags[0].ID = "modified"
+	rank, err := client.BookRank(t.Context(), "13", "27", 1)
+	if err != nil || len(rank.Items) == 0 || tags != 1 {
+		t.Fatal("tab metadata not reused", err, tags)
+	}
+	for _, id := range []string{item.ID, rank.Items[0].ID} {
+		if _, err := client.BookAlbum(t.Context(), id, 1); err != nil || lookups != 0 {
+			t.Fatal("repeated classification", id, err, lookups)
+		}
+	}
+	if _, err := client.BookAlbum(t.Context(), "kw:book_album_321", 1); !errors.Is(err, ErrNotFound) || lookups != 1 {
+		t.Fatal("unverified album accepted", err)
+	}
+}
+
+func TestKWBookPageFallbackOnlyForSameLimitedPage(t *testing.T) {
+	now := time.Unix(10, 0)
+	cache := newKWBookPages(func() time.Time { return now })
+	calls := 0
+	var failure error
+	fetch := func(context.Context) ([]string, error) { calls++; return []string{"chapter"}, failure }
+	read := func(key string) ([]string, error) {
+		return cachedBookPage(t.Context(), &cache, key, 15*time.Minute, fetch)
+	}
+	first, err := read("album/1/1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first[0] = "edited"
+	failure = &RateLimitError{RetryAfter: time.Minute, Upstream: true}
+	if next, err := read("album/1/1"); err != nil || next[0] != "chapter" || calls != 1 {
+		t.Fatal("fresh", next, calls, err)
+	}
+	now = now.Add(16 * time.Minute)
+	if next, err := read("album/1/1"); err != nil || next[0] != "chapter" || calls != 2 {
+		t.Fatal("limited", next, calls, err)
+	}
+	for _, key := range []string{"album/1/2", "album/2/1", "rank/13/27/1"} {
+		if _, err = read(key); err != failure {
+			t.Fatal("other page reused", key)
+		}
+	}
+	failure = ErrNotFound
+	if _, err = read("album/1/1"); err != failure {
+		t.Fatal("removed chapter returned")
+	}
+	now = now.Add(24 * time.Hour)
+	failure = &RateLimitError{RetryAfter: time.Minute, Upstream: true}
+	if _, err = read("album/1/1"); err != failure {
+		t.Fatal("expired chapter returned")
 	}
 }

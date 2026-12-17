@@ -25,11 +25,20 @@ type TX struct {
 	client    HTTPDoer
 	metadata  metadataMemory
 	playlists txPlaylistMemory
+	search    *sharedCache[txSongSearchKey, SearchResult]
 }
 
 var _ Adapter = (*TX)(nil)
 
-func NewTX(client HTTPDoer) *TX { return &TX{client: client} }
+func NewTX(client HTTPDoer) *TX {
+	return &TX{
+		client: client,
+		search: newSharedCache[txSongSearchKey](time.Now, catalogCacheTTL, catalogCacheMaxEntries, catalogCacheMaxBytes, func(result SearchResult) int {
+			encoded, _ := json.Marshal(result)
+			return len(encoded)
+		}),
+	}
+}
 
 const txPageSize = 24
 const txMaxDetailTracks = 1000
@@ -114,7 +123,12 @@ func (q *TX) txRPC(ctx context.Context, module, method string, param any, out an
 	if err != nil {
 		return ErrInput
 	}
-	raw, err := q.txRequest(ctx, txRPCURL+"?"+url.Values{"data": {string(body)}}.Encode())
+	headers := txHeaders()
+	if module == "music.search.SearchCgiService" {
+		// 搜索 RPC 的业务拒绝也可能使用 HTTP 200。
+		headers.Set("Cache-Control", "no-store")
+	}
+	raw, err := q.txRequest(ctx, txRPCURL+"?"+url.Values{"data": {string(body)}}.Encode(), headers)
 	if err != nil {
 		return err
 	}
@@ -173,13 +187,14 @@ type txSinger struct {
 	Name string      `json:"name"`
 }
 type txSong struct {
-	ID       json.Number `json:"id"`
-	MID      string      `json:"mid"`
-	Name     string      `json:"name"`
-	Title    string      `json:"title"`
-	Interval int         `json:"interval"`
-	Singer   []txSinger  `json:"singer"`
-	Album    struct {
+	Published json.RawMessage `json:"time_public"`
+	ID        json.Number     `json:"id"`
+	MID       string          `json:"mid"`
+	Name      string          `json:"name"`
+	Title     string          `json:"title"`
+	Interval  int             `json:"interval"`
+	Singer    []txSinger      `json:"singer"`
+	Album     struct {
 		ID    json.Number `json:"id"`
 		MID   string      `json:"mid"`
 		Name  string      `json:"name"`
@@ -187,6 +202,10 @@ type txSong struct {
 	} `json:"album"`
 	File struct {
 		MediaMID string `json:"media_mid"`
+		Size128  any    `json:"size_128mp3"`
+		Size320  any    `json:"size_320mp3"`
+		SizeFLAC any    `json:"size_flac"`
+		SizeHR   any    `json:"size_hires"`
 	} `json:"file"`
 }
 
@@ -219,8 +238,25 @@ func txTrack(song txSong) (model.Track, bool) {
 	if duration < 0 || duration > 86400 {
 		duration = 0
 	}
-	// 文件大小和会员标记不等同于复制权；真实授权由主线的能力层处理。
-	return model.Track{ID: "tx:" + song.MID, ProviderID: "tx", Title: title, Artist: strings.Join(names, " / "), Album: album, Duration: duration, CoverURL: cover, Qualities: []string{}, CanDownload: false}, true
+	track := model.Track{
+		Year: releaseYear(string(song.Published)), ID: "tx:" + song.MID, ProviderID: "tx", Title: title, Artist: strings.Join(names, " / "),
+		Album: album, Duration: duration, CoverURL: cover, Qualities: []string{}, CanDownload: false,
+	}
+	// 字节数用于标记公开目录已声明的版本，播放和下载能力仍由音源提供。
+	for _, variant := range [...]struct {
+		quality string
+		size    any
+	}{
+		{"128k", song.File.Size128},
+		{"320k", song.File.Size320},
+		{"flac", song.File.SizeFLAC},
+		{"flac24bit", song.File.SizeHR},
+	} {
+		if positiveSize(variant.size) {
+			track.CatalogQualities = append(track.CatalogQualities, variant.quality)
+		}
+	}
+	return track, true
 }
 func txTracks(songs []txSong, limit int) ([]model.Track, error) {
 	if songs == nil {
@@ -346,6 +382,14 @@ func (q *TX) Search(ctx context.Context, query, kind string, page int) (SearchRe
 	if query == "" || !utf8.ValidString(query) || utf8.RuneCountInString(query) > 200 || strings.IndexFunc(query, unicode.IsControl) >= 0 || page < 1 || page > 50 {
 		return out, ErrInput
 	}
+	if kind == "track" {
+		return q.searchSongs(ctx, query, page)
+	}
+	return q.searchRPC(ctx, query, kind, page, typ)
+}
+
+func (q *TX) searchRPC(ctx context.Context, query, kind string, page, typ int) (SearchResult, error) {
+	out := txEmptySearch(page)
 	var response struct {
 		Body *struct {
 			Song *struct {
@@ -407,9 +451,6 @@ func (q *TX) Search(ctx context.Context, query, kind string, page int) (SearchRe
 		songs := response.Body.ItemSong
 		if songs == nil && response.Body.Song != nil {
 			songs = response.Body.Song.List
-		}
-		if songs == nil {
-			return out, txUnavailable
 		}
 		rawCount = len(songs)
 		out.Tracks, err = q.cachedTracks(songs, txPageSize)

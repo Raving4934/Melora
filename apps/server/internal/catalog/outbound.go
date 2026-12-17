@@ -2,8 +2,8 @@ package catalog
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"melora/internal/netguard"
 )
@@ -29,14 +30,27 @@ const (
 	catalogCacheMaxBytes   = 4 << 20
 )
 
-// errCatalogRateLimited 表示本机主动限流或上游限流冷却，语义为暂不可用。
-type catalogRateLimitedError struct{}
+// RateLimitError 保留令牌等待或上游冷却的剩余时间。
+type RateLimitError struct {
+	RetryAfter time.Duration
+	Upstream   bool
+}
 
-func (catalogRateLimitedError) Error() string            { return "目录请求频率受限，请稍后重试" }
-func (catalogRateLimitedError) Unwrap() error            { return ErrUnavailable }
-func (catalogRateLimitedError) CatalogIssueCode() string { return "rate_limited" }
+func (*RateLimitError) Error() string            { return "目录请求频率受限，请稍后重试" }
+func (*RateLimitError) Unwrap() error            { return ErrUnavailable }
+func (*RateLimitError) CatalogIssueCode() string { return "rate_limited" }
 
-var errCatalogRateLimited error = catalogRateLimitedError{}
+// CatalogRateLimit 读取限流等待时间。仅提供限流原因码的适配器沿用默认冷却。
+func CatalogRateLimit(err error) (time.Duration, bool) {
+	var limited *RateLimitError
+	if errors.As(err, &limited) {
+		return limited.RetryAfter, true
+	}
+	if catalogIssueCode(err) == "rate_limited" {
+		return catalogDefaultCooldown, true
+	}
+	return 0, false
+}
 
 type hostBudget struct {
 	tokens       float64
@@ -58,8 +72,8 @@ func newHostLimiter(now func() time.Time) *hostLimiter {
 	return &hostLimiter{hosts: map[string]*hostBudget{}, now: now}
 }
 
-// take 尝试消耗一个令牌；返回 false 时附带预计可再次尝试的等待时长。
-func (l *hostLimiter) take(host string) (bool, time.Duration) {
+// take 尝试消耗一个令牌，拒绝时返回原因和预计等待时长。
+func (l *hostLimiter) take(host string) (bool, *RateLimitError) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
@@ -73,17 +87,18 @@ func (l *hostLimiter) take(host string) (bool, time.Duration) {
 		l.hosts[host] = budget
 	}
 	if wait := budget.blockedUntil.Sub(now); wait > 0 {
-		return false, wait
+		return false, &RateLimitError{RetryAfter: wait, Upstream: true}
 	}
 	if elapsed := now.Sub(budget.last).Seconds(); elapsed > 0 {
 		budget.tokens = math.Min(catalogHostBurst, budget.tokens+elapsed*catalogHostRatePerSec)
 		budget.last = now
 	}
 	if budget.tokens < 1 {
-		return false, time.Duration((1 - budget.tokens) / catalogHostRatePerSec * float64(time.Second))
+		wait := time.Duration(math.Ceil((1 - budget.tokens) / catalogHostRatePerSec * float64(time.Second)))
+		return false, &RateLimitError{RetryAfter: wait}
 	}
 	budget.tokens--
-	return true, 0
+	return true, nil
 }
 
 func (l *hostLimiter) block(host string, delay time.Duration) {
@@ -108,12 +123,12 @@ func (l *hostLimiter) block(host string, delay time.Duration) {
 
 // retryAfterDelay 只读取 429/503 的标准 Retry-After；缺失时仅对 429 使用保守默认冷却。
 // 秒数先与冷却上限比较再转换为 Duration，避免超大值在乘法时溢出为负数而绕过冷却。
-func retryAfterDelay(resp *http.Response, now time.Time) (time.Duration, bool) {
-	if resp == nil || (resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusServiceUnavailable) {
+func retryAfterDelay(status int, retryAfter string, now time.Time) (time.Duration, bool) {
+	if status != http.StatusTooManyRequests && status != http.StatusServiceUnavailable {
 		return 0, false
 	}
 	maxSeconds := int64(catalogMaxCooldown / time.Second)
-	if value := strings.TrimSpace(resp.Header.Get("Retry-After")); value != "" {
+	if value := strings.TrimSpace(retryAfter); value != "" {
 		if seconds, err := strconv.ParseInt(value, 10, 64); err == nil && seconds >= 0 {
 			if seconds >= maxSeconds {
 				return catalogMaxCooldown, true
@@ -132,100 +147,77 @@ func retryAfterDelay(resp *http.Response, now time.Time) (time.Duration, bool) {
 			return time.Second, true
 		}
 	}
-	if resp.StatusCode == http.StatusTooManyRequests {
+	if status == http.StatusTooManyRequests {
 		return catalogDefaultCooldown, true
 	}
 	return 0, false
 }
 
-type cachedResponse struct {
-	status  int
-	header  http.Header
-	body    []byte
-	expires time.Time
+type catalogRequestKey struct {
+	url, accept, referer, userAgent string
 }
 
-// responseCache 只缓存 GET + 200 + JSON；请求键包含 Accept/Referer，避免跨调用方串响应。
-type responseCache struct {
-	mu      sync.Mutex
-	entries map[string]cachedResponse
-	bytes   int
-	now     func() time.Time
-}
-
-func newResponseCache(now func() time.Time) *responseCache {
-	if now == nil {
-		now = time.Now
+// 只复用固定平台的无正文匿名 GET。其余头部可能改变响应，交给上游单独处理。
+func publicCatalogKey(request *http.Request, rawURL string) catalogRequestKey {
+	if (request.Body != nil && request.Body != http.NoBody) || request.ContentLength != 0 ||
+		len(request.Trailer) != 0 || len(request.TransferEncoding) != 0 ||
+		(request.Host != "" && request.Host != request.URL.Host) {
+		return catalogRequestKey{}
 	}
-	return &responseCache{entries: map[string]cachedResponse{}, now: now}
-}
-
-func (c *responseCache) key(request *http.Request) string {
-	if request == nil || request.URL == nil || request.Method != http.MethodGet {
-		return ""
-	}
-	var builder strings.Builder
-	builder.WriteString(request.URL.String())
-	builder.WriteByte('\n')
-	builder.WriteString(request.Header.Get("Accept"))
-	builder.WriteByte('\n')
-	builder.WriteString(request.Header.Get("Referer"))
-	return builder.String()
-}
-
-func (c *responseCache) get(key string) (*http.Response, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	entry, ok := c.entries[key]
-	if !ok {
-		return nil, false
-	}
-	if !c.now().Before(entry.expires) {
-		delete(c.entries, key)
-		c.bytes -= len(entry.body)
-		return nil, false
-	}
-	header := make(http.Header, len(entry.header))
-	for name, values := range entry.header {
-		header[name] = append([]string(nil), values...)
-	}
-	return &http.Response{
-		StatusCode:    entry.status,
-		Status:        fmt.Sprintf("%d %s", entry.status, http.StatusText(entry.status)),
-		Header:        header,
-		Body:          io.NopCloser(bytes.NewReader(entry.body)),
-		ContentLength: int64(len(entry.body)),
-	}, true
-}
-
-func (c *responseCache) put(key string, resp *http.Response, body []byte) {
-	if key == "" || len(body) == 0 || len(body) > netguard.MaxResponseBytes {
-		return
-	}
-	if !strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "json") {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	now := c.now()
-	for name, entry := range c.entries {
-		if !now.Before(entry.expires) {
-			delete(c.entries, name)
-			c.bytes -= len(entry.body)
+	key := catalogRequestKey{url: rawURL}
+	for name, values := range request.Header {
+		if len(values) != 1 || values[0] == "" {
+			return catalogRequestKey{}
 		}
+		var field *string
+		switch http.CanonicalHeaderKey(name) {
+		case "Accept":
+			field = &key.accept
+		case "Referer":
+			field = &key.referer
+		case "User-Agent":
+			field = &key.userAgent
+		default:
+			return catalogRequestKey{}
+		}
+		if *field != "" {
+			return catalogRequestKey{}
+		}
+		*field = values[0]
 	}
-	if prior, ok := c.entries[key]; ok {
-		c.bytes -= len(prior.body)
+	return key
+}
+
+// 只保留不可变响应数据，调用方各自拥有响应头和读取游标。
+type catalogResponse struct {
+	statusCode int
+	status     string
+	header     http.Header
+	body       []byte
+}
+
+func (r catalogResponse) httpResponse(request *http.Request) *http.Response {
+	return &http.Response{
+		StatusCode:    r.statusCode,
+		Status:        r.status,
+		Header:        r.header.Clone(),
+		Body:          io.NopCloser(bytes.NewReader(r.body)),
+		Request:       request,
+		ContentLength: int64(len(r.body)),
 	}
-	// 容量用尽时整体回收；与WY目录的缓存策略一致，不做逐条 LRU。
-	if len(c.entries) >= catalogCacheMaxEntries || c.bytes+len(body) > catalogCacheMaxBytes {
-		c.entries = map[string]cachedResponse{}
-		c.bytes = 0
-	}
-	header := make(http.Header, len(resp.Header))
-	for name, values := range resp.Header {
-		header[name] = append([]string(nil), values...)
-	}
-	c.entries[key] = cachedResponse{status: resp.StatusCode, header: header, body: append([]byte(nil), body...), expires: now.Add(catalogCacheTTL)}
-	c.bytes += len(body)
+}
+
+func (r catalogResponse) cacheable() bool {
+	return r.statusCode == http.StatusOK && len(r.body) <= min(netguard.MaxResponseBytes, catalogCacheMaxBytes) &&
+		strings.Contains(strings.ToLower(r.header.Get("Content-Type")), "json") &&
+		utf8.Valid(r.body) && json.Valid(r.body)
+}
+
+func newResponseCache(now func() time.Time) *sharedCache[catalogRequestKey, catalogResponse] {
+	return newSharedCache[catalogRequestKey](now, catalogCacheTTL, catalogCacheMaxEntries, catalogCacheMaxBytes, func(r catalogResponse) int {
+		if !r.cacheable() {
+			return 0
+		}
+		return len(r.body)
+	})
 }

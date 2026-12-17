@@ -6,9 +6,13 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"melora/internal/netguard"
 )
 
 type doerFunc func(*http.Request) (*http.Response, error)
@@ -25,6 +29,9 @@ func TestSearchUsesRealProviderShapesAndCachesWithoutAudio(t *testing.T) {
 	var calls atomic.Int32
 	client := NewWY(doerFunc(func(r *http.Request) (*http.Response, error) {
 		calls.Add(1)
+		if r.UserAgent() != netguard.DefaultUserAgent {
+			t.Error("unexpected User-Agent")
+		}
 		if r.URL.Host != "music.163.com" || r.URL.Path != "/api/search/get/web" || r.URL.Query().Get("s") != "歌手 & ?" || r.URL.Query().Get("offset") != "20" {
 			t.Errorf("unexpected metadata request %s", r.URL)
 		}
@@ -171,5 +178,80 @@ func TestSearchBatchesMissingCoversWithoutDiscardingResults(t *testing.T) {
 		if failDetails && out.Tracks[0].CoverURL != "" {
 			t.Fatal("must not invent a cover")
 		}
+	}
+}
+
+func TestTrackMatchSearchSkipsBatchCoversAndCachesTrustedMetadata(t *testing.T) {
+	var searches, details atomic.Int32
+	adapter := NewWY(doerFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/api/search/get/web":
+			searches.Add(1)
+			song := sampleSong()
+			albumID := 3
+			if r.URL.Query().Get("s") == "other album" {
+				albumID = 4
+			}
+			song["album"] = map[string]any{"id": albumID, "name": "Album"}
+			return response(map[string]any{"code": 200, "result": map[string]any{"songs": []any{song}, "songCount": 1}}), nil
+		case "/api/song/detail":
+			details.Add(1)
+			return response(map[string]any{"code": 200, "songs": []any{sampleSong()}}), nil
+		default:
+			return nil, errors.New("unexpected metadata endpoint")
+		}
+	}))
+	registry := NewRegistry(map[string]Adapter{"wy": adapter})
+	ctx := t.Context()
+	tracks, err := registry.SearchForTrackMatch(ctx, "wy", "song")
+	if err != nil || len(tracks) != 1 {
+		t.Fatal(tracks, err)
+	}
+	match := tracks[0]
+	if match.ID != "wy:123" || match.Artist != "Test artist" || match.Album != "Album" ||
+		match.Duration != 125 || match.CoverURL != "" || searches.Load() != 1 || details.Load() != 0 {
+		t.Fatal("unexpected lightweight match metadata or requests", match, searches.Load(), details.Load())
+	}
+	music, err := registry.MusicInfo(ctx, match.ID)
+	if err != nil || music["songmid"] != json.Number("123") || music["albumId"] != json.Number("3") ||
+		music["duration"] != json.Number("125") || details.Load() != 0 {
+		t.Fatal("match must reuse trusted MusicInfo", music, err, details.Load())
+	}
+	public, err := registry.SearchFor(ctx, "wy", "song", "track", 1)
+	if err != nil || len(public.Tracks) != 1 || public.Tracks[0].CoverURL == "" || details.Load() != 1 {
+		t.Fatal("public search must still fetch missing covers", public, err, details.Load())
+	}
+	tracks, err = registry.SearchForTrackMatch(ctx, "wy", "same track")
+	if err != nil || len(tracks) != 1 || tracks[0].CoverURL != public.Tracks[0].CoverURL || details.Load() != 1 {
+		t.Fatal("known cover lost on lightweight refresh", tracks, err, details.Load())
+	}
+	tracks, err = registry.SearchForTrackMatch(ctx, "wy", "other album")
+	if err != nil || len(tracks) != 1 || tracks[0].CoverURL != "" || details.Load() != 1 {
+		t.Fatal("cover reused across different album IDs", tracks, err, details.Load())
+	}
+}
+
+func TestWYHotPageSurvivesCachePressure(t *testing.T) {
+	calls := 0
+	client := NewWY(doerFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		return response(map[string]any{"code": 200, "page": req.URL.Query().Get("page")}), nil
+	}))
+	get := func(page int) {
+		var out struct{ Page string }
+		v := strconv.Itoa(page)
+		if err := client.get(t.Context(), "/test", url.Values{"page": {v}}, &out); err != nil || out.Page != v {
+			t.Fatalf("page=%d got=%v err=%v", page, out, err)
+		}
+	}
+	for i := 1; i <= 64; i++ {
+		get(i)
+	}
+	get(1)
+	get(65)
+	get(1)
+	get(2)
+	if calls != 66 {
+		t.Fatalf("upstream=%d", calls)
 	}
 }

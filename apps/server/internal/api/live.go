@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"melora/internal/catalog"
 	"melora/internal/lxruntime"
@@ -25,6 +26,15 @@ func (s *Server) UseLiveSources(sources *lxsource.Manager, live *provider.Live) 
 	}
 }
 func (s *Server) liveError(w http.ResponseWriter, err error) {
+	if wait, limited := catalog.CatalogRateLimit(err); limited {
+		seconds := int64(wait / time.Second)
+		if wait%time.Second > 0 {
+			seconds++
+		}
+		w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
+		fail(w, http.StatusTooManyRequests, "catalog_rate_limited", "目录请求频率受限，请稍后重试")
+		return
+	}
 	switch {
 	case errors.Is(err, catalog.ErrNotFound):
 		missing(w)

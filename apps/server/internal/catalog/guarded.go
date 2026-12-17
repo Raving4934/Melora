@@ -1,7 +1,6 @@
 package catalog
 
 import (
-	"bytes"
 	"context"
 	"io"
 	"net/http"
@@ -15,9 +14,10 @@ import (
 var catalogHostList = []string{
 	"music.163.com",
 	"u.y.qq.com", "c.y.qq.com",
-	"search.kuwo.cn", "qukudata.kuwo.cn", "kbangserver.kuwo.cn", "wapi.kuwo.cn", "nplserver.kuwo.cn", "m.kuwo.cn", "mobileinterfaces.kuwo.cn",
+	"search.kuwo.cn", "qukudata.kuwo.cn", "kbangserver.kuwo.cn", "wapi.kuwo.cn", "nplserver.kuwo.cn", "m.kuwo.cn", "mobileinterfaces.kuwo.cn", "mlyric.kuwo.cn",
 	"mobiles.kugou.com", "m.kugou.com", "songsearch.kugou.com", "lyrics.kugou.com",
 	"app.c.nf.migu.cn", "c.musicapp.migu.cn", "d.musicapp.migu.cn",
+	"hotword.kuwo.cn", "gateway.kugou.com", "jadeite.migu.cn",
 }
 
 var catalogHosts = func() map[string]bool {
@@ -32,8 +32,10 @@ var catalogHosts = func() map[string]bool {
 // 预算足够覆盖数周的正常浏览，仅防脚本化轰炸；LX 沙箱仍使用默认的 12 次。
 const catalogBrokerRequests = 1 << 24
 
+const catalogAlbumTokenWait = 250 * time.Millisecond
+
 // GuardedClient 使用相同公网DNS/重定向/媒体MIME/体积限制，绝不代理音频。
-// 在保持逐请求公网校验的前提下复用已验证连接，并加按 host 限流、Retry-After 冷却与短 TTL 缓存。
+// 相同的匿名 GET 共用在途请求和短时缓存。实际外发仍执行逐请求公网校验、限流及 Retry-After 冷却。
 func GuardedClient() HTTPDoer {
 	broker, err := netguard.NewBroker(netguard.Options{
 		MaxRequests:          catalogBrokerRequests,
@@ -49,7 +51,7 @@ func GuardedClient() HTTPDoer {
 type guardedClient struct {
 	broker brokerDoer
 	limits *hostLimiter
-	cache  *responseCache
+	cache  *sharedCache[catalogRequestKey, catalogResponse]
 }
 
 // brokerDoer 便于测试注入固定响应；生产实现是 netguard.Broker。
@@ -70,7 +72,7 @@ func (c *guardedClient) Do(request *http.Request) (*http.Response, error) {
 		return nil, ErrUnavailable
 	}
 	var body []byte
-	if request.Body != nil {
+	if request.Body != nil && request.Body != http.NoBody {
 		var err error
 		body, err = io.ReadAll(io.LimitReader(request.Body, netguard.MaxRequestBytes+1))
 		request.Body.Close()
@@ -78,36 +80,78 @@ func (c *guardedClient) Do(request *http.Request) (*http.Response, error) {
 			return nil, ErrUnavailable
 		}
 	}
-	// 缓存先于限流：相同目录请求在 TTL 内不消耗上游预算。
-	key := c.cache.key(request)
-	if key != "" {
-		if cached, ok := c.cache.get(key); ok {
-			return cached, nil
-		}
-	}
-	host := request.URL.Host
-	if ok, _ := c.limits.take(host); !ok {
-		return nil, errCatalogRateLimited
-	}
-	headers := map[string]string{}
+	headers := make(map[string]string, len(request.Header))
 	for name, values := range request.Header {
+		// 适配器用 no-store 跳过本地原始响应缓存，由适配器验证业务响应再存。
+		// 不改变上游 CDN 的缓存行为。
+		if http.CanonicalHeaderKey(name) == "Cache-Control" && len(values) == 1 && values[0] == "no-store" {
+			continue
+		}
 		if len(values) > 0 {
 			headers[name] = values[0]
 		}
 	}
-	response, err := c.broker.Do(request.Context(), netguard.Request{URL: request.URL.String(), Method: request.Method, Headers: headers, Body: body})
+	upstream := netguard.Request{URL: request.URL.String(), Method: request.Method, Headers: headers, Body: body}
+	ctx := request.Context()
+	host := request.URL.Host
+	// 听书与音乐共用这个专辑接口，可短等本机令牌。
+	waitForToken := host == "wapi.kuwo.cn" && request.URL.Path == "/api/www/album/albumInfo"
+	fetch := func(ctx context.Context) (catalogResponse, error) {
+		return c.fetch(ctx, host, upstream, waitForToken)
+	}
+	var (
+		response catalogResponse
+		err      error
+	)
+	if key := publicCatalogKey(request, upstream.URL); key.url != "" {
+		response, err = c.cache.load(ctx, key, fetch)
+	} else {
+		response, err = fetch(ctx)
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err != nil {
 		return nil, err
 	}
-	out := &http.Response{StatusCode: response.StatusCode, Status: response.StatusMessage, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(response.Body)), Request: request, ContentLength: int64(len(response.Body))}
-	for name, value := range response.Headers {
-		out.Header.Set(name, value)
+	return response.httpResponse(request), nil
+}
+
+func (c *guardedClient) fetch(ctx context.Context, host string, request netguard.Request, waitForToken bool) (catalogResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return catalogResponse{}, err
 	}
-	if delay, blocked := retryAfterDelay(out, time.Now()); blocked {
+	if ok, limited := c.limits.take(host); !ok {
+		if !waitForToken || limited.Upstream || limited.RetryAfter > catalogAlbumTokenWait {
+			return catalogResponse{}, limited
+		}
+		timer := time.NewTimer(limited.RetryAfter)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return catalogResponse{}, ctx.Err()
+		case <-timer.C:
+		}
+		if err := ctx.Err(); err != nil {
+			return catalogResponse{}, err
+		}
+		if ok, limited := c.limits.take(host); !ok {
+			return catalogResponse{}, limited
+		}
+	}
+	response, err := c.broker.Do(ctx, request)
+	if ctx.Err() != nil {
+		return catalogResponse{}, ctx.Err()
+	}
+	if err != nil {
+		return catalogResponse{}, err
+	}
+	header := make(http.Header, len(response.Headers))
+	for name, value := range response.Headers {
+		header.Set(name, value)
+	}
+	if delay, blocked := retryAfterDelay(response.StatusCode, header.Get("Retry-After"), c.limits.now()); blocked {
 		c.limits.block(host, delay)
 	}
-	if key != "" && out.StatusCode == http.StatusOK {
-		c.cache.put(key, out, response.Body)
-	}
-	return out, nil
+	return catalogResponse{statusCode: response.StatusCode, status: response.StatusMessage, header: header, body: response.Body}, nil
 }

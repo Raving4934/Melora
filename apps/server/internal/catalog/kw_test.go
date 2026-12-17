@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"melora/internal/model"
+	"melora/internal/netguard"
 )
 
 type kwTestDoer func(*http.Request) (*http.Response, error)
@@ -53,7 +54,7 @@ func kwTestClient(t *testing.T, respond func(*http.Request) *http.Response) *KW 
 			t.Errorf("unexpected request method/scheme %s %s", r.Method, r.URL.Scheme)
 		}
 		switch r.URL.Host {
-		case "search.kuwo.cn", "qukudata.kuwo.cn", "kbangserver.kuwo.cn", "wapi.kuwo.cn", "nplserver.kuwo.cn", "m.kuwo.cn", "mobileinterfaces.kuwo.cn":
+		case "search.kuwo.cn", "qukudata.kuwo.cn", "kbangserver.kuwo.cn", "wapi.kuwo.cn", "nplserver.kuwo.cn", "m.kuwo.cn", "mobileinterfaces.kuwo.cn", "mlyric.kuwo.cn":
 		default:
 			t.Errorf("unapproved host %s", r.URL.Host)
 		}
@@ -63,7 +64,7 @@ func kwTestClient(t *testing.T, respond func(*http.Request) *http.Response) *KW 
 		if r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" {
 			t.Error("anonymous catalog sent credentials")
 		}
-		if r.Header.Get("Referer") != "https://www.kuwo.cn/" || r.Header.Get("User-Agent") == "" {
+		if r.Header.Get("Referer") != "https://www.kuwo.cn/" || r.UserAgent() != netguard.DefaultUserAgent {
 			t.Error("catalog helper headers missing")
 		}
 		return respond(r), nil
