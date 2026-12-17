@@ -84,6 +84,7 @@ const providers: Provider[] = [
   },
 }))
 const settings: Settings = {
+  downloadMode: 'server',
   downloadRoot: '/vol1/1000/Music/独立验收',
   fileNameFormat: 'title-artist',
   concurrency: 2,
@@ -222,7 +223,8 @@ async function installMock(page: Page, baseURL: string | undefined, info: TestIn
     }
     if (url.origin === demoOrigin && url.pathname.startsWith('/api/v1/') && request.method() === 'GET') {
       let body: unknown
-      if (endpoint === '/auth/session') body = { authenticated: true, required: false }
+      if (endpoint === '/auth/session')
+        body = { authenticated: true, required: false, serverDownloads: true, downloadMode: 'server' }
       else if (endpoint === '/providers') body = providers
       else if (endpoint === '/settings')
         body = harness.legacyCovers ? { ...settings, autoSwitchSource: false } : settings
@@ -244,6 +246,11 @@ async function installMock(page: Page, baseURL: string | undefined, info: TestIn
         }
       } else if (endpoint === '/discovery/new-tracks')
         body = { tracks: [], areas: [{ id: 'all', name: '全部' }], area: 'all', title: '新歌速递' }
+      else if (endpoint === '/audiobooks/home') body = { channels: [], ranks: [] }
+      else if (endpoint === '/audiobooks/ranks/13')
+        body = { tab: { id: '13', name: '推荐' }, tagId: '27', page: 1, pageSize: 20, total: 0, items: [] }
+      else if (endpoint === '/charts/featured')
+        body = { items: collections.slice(0, 2), total: 2, batches: 1, batch: 1, unavailableIds: [] }
       else if (endpoint === '/charts') body = collections.slice(0, 2)
       else if (endpoint.startsWith('/charts/')) body = collections[0]
       else if (endpoint === '/playlist-categories')
@@ -267,6 +274,7 @@ async function installMock(page: Page, baseURL: string | undefined, info: TestIn
       else if (endpoint === '/library/playlists') body = []
       else if (endpoint === '/library/history/entries')
         body = tracks.slice(0, 2).map((track, index) => ({ track, kind: 'track', playedAt: index }))
+      else if (endpoint === '/search/hot') body = { words: [{ term: '海风', source: 'kw' }] }
       else if (endpoint === '/search') {
         const query = Object.fromEntries(url.searchParams)
         harness.searchRequests.push(query)
@@ -429,19 +437,11 @@ async function ready(page: Page, route: string, heading: string) {
   await expect(page.locator('.query-pending:visible')).toHaveCount(0)
   await page.evaluate(() => document.fonts.ready)
 }
-function globalSearchInputs(page: Page) {
-  return page.locator('.header-search input:visible, .global-search-dialog input:visible')
-}
-async function openSearch(page: Page, width: number) {
-  if (width <= 700) {
-    await expect(globalSearchInputs(page)).toHaveCount(0)
-    await page.getByRole('button', { name: '打开搜索', exact: true }).click()
-    await expect(page.getByRole('dialog', { name: '搜索', exact: true })).toBeVisible()
-  }
-  await expect(globalSearchInputs(page)).toHaveCount(1)
+async function openSearch(page: Page) {
+  await page.keyboard.press('Control+k')
   const input = page.getByRole('textbox', { name: '搜索关键词', exact: true })
-  await expect(input).toBeVisible()
-  if (width <= 700) await expect(input).toBeFocused()
+  await expect(input).toHaveCount(1)
+  await expect(input).toBeFocused()
   return input
 }
 async function checkQuery(page: Page, harness: Harness, expected: Record<string, string>) {
@@ -449,7 +449,7 @@ async function checkQuery(page: Page, harness: Harness, expected: Record<string,
   await expect
     .poll(() => harness.searchRequests.at(-1))
     .toMatchObject({ ...expected, page: expected.page || '1' })
-  await expect(page.locator('.search-results')).toHaveAttribute('aria-busy', 'false')
+  await expect(page.locator('.search-result-region')).toHaveAttribute('aria-busy', 'false')
 }
 
 const widths = [320, 390, 768, 1440, 1920]
@@ -464,81 +464,42 @@ for (const width of widths) {
 
     test('设置卡片居中、响应式分栏与控件稳定对齐', async ({ page, polish }) => {
       await ready(page, '/settings', '设置')
-      await expect(page.locator('.lx-source-row')).toHaveCount(3)
-      await expect(page.getByLabel('下载保存目录', { exact: true })).toHaveValue(settings.downloadRoot)
       const inner = await contentBox(page.locator('.content-inner'))
       const content = await box(page.locator('.settings-content'))
-      const source = await contentBox(page.locator('.settings-lx'))
-      const preferences = await box(page.locator('.settings-preferences'))
-      const downloads = await box(page.locator('.settings-downloads'))
-      const playback = await box(page.locator('.settings-playback'))
-      polish.evidence.settings = { inner, content, source, preferences, downloads, playback }
-      expect.soft(content.width, '设置工作台最大宽度应保持可读').toBeLessThanOrEqual(1240)
+      expect.soft(content.width).toBeLessThanOrEqual(1240)
       expect
-        .soft(
-          Math.abs(content.x - (inner.x + (inner.width - content.width) / 2)),
-          '设置工作台应在主内容区水平居中',
-        )
+        .soft(Math.abs(content.x - (inner.x + (inner.width - content.width) / 2)), '设置工作台居中')
         .toBeLessThanOrEqual(2)
-      expect.soft(Math.abs(source.borderBox.width - content.width)).toBeLessThanOrEqual(2)
-      expect.soft(Math.abs(source.borderBox.width - preferences.width)).toBeLessThanOrEqual(2)
-      expect.soft(preferences.y).toBeGreaterThanOrEqual(bottom(source.borderBox))
-      if (width >= 1120) {
-        expect.soft(Math.abs(downloads.y - playback.y), '下载/播放在>=1120视口并列').toBeLessThanOrEqual(1)
-        expect.soft(right(downloads)).toBeLessThanOrEqual(playback.x)
-        expect.soft(Math.abs(downloads.width - playback.width)).toBeLessThanOrEqual(1)
-        expect.soft(Math.abs(right(playback) - right(source.borderBox))).toBeLessThanOrEqual(2)
+      const panes = page.locator('#basic-settings .basic-pane')
+      await expect(panes).toHaveCount(2)
+      const [left, rightPane] = await Promise.all([box(panes.first()), box(panes.last())])
+      expect.soft(Math.abs(left.width - rightPane.width)).toBeLessThanOrEqual(1)
+      if (content.width > 715) {
+        expect.soft(Math.abs(left.y - rightPane.y)).toBeLessThanOrEqual(1)
+        expect.soft(right(left)).toBeLessThanOrEqual(rightPane.x)
       } else {
-        expect.soft(playback.y, '<1120下载/播放必须纵向排列').toBeGreaterThanOrEqual(bottom(downloads))
-        expect.soft(Math.abs(downloads.x - playback.x)).toBeLessThanOrEqual(1)
-        expect.soft(Math.abs(downloads.width - playback.width)).toBeLessThanOrEqual(1)
+        expect.soft(rightPane.y).toBeGreaterThanOrEqual(bottom(left))
+        expect.soft(Math.abs(left.x - rightPane.x)).toBeLessThanOrEqual(1)
       }
-      const controlEvidence = []
-      for (const section of await page.locator('.settings-preferences > section').all()) {
-        const body = await contentBox(section.locator('.settings-card-body'))
-        for (const item of await section.locator('.settings-item').all()) {
-          const label = await box(item.locator('.settings-item-control > :is(label, strong)'))
-          const control = await box(item.locator('.settings-item-control > :is(select, .switch)'))
-          controlEvidence.push({ label, control, section: body })
-          expect.soft(control.height, '设置控件命中高度').toBeGreaterThanOrEqual(40)
-          expect
-            .soft(Math.abs(right(control) - right(body)), '控件应与卡片内容右边对齐')
-            .toBeLessThanOrEqual(2)
-          if (width > 640) {
-            expect.soft(right(label) + 8, '标签不得与控件重叠').toBeLessThanOrEqual(control.x)
-          } else {
-            expect.soft(control.y, '窄屏控件应换行到说明下方').toBeGreaterThanOrEqual(bottom(label))
-          }
-        }
-      }
-      polish.evidence.settingsControls = controlEvidence
+      expect.soft(Math.abs(right(rightPane) - right(content))).toBeLessThanOrEqual(2)
+      await noOverflow(page)
+      await polish.shot('settings-basic')
+      await page.getByRole('link', { name: '自定义源', exact: true }).click()
+      await expect(page.locator('.lx-source-row')).toHaveCount(3)
+      const source = await contentBox(page.locator('.settings-lx'))
+      polish.evidence.settings = { inner, content, left, rightPane, source }
+      expect.soft(Math.abs(source.borderBox.width - content.width)).toBeLessThanOrEqual(2)
       const sourceHeading = await contentBox(page.locator('.settings-lx .section-heading'))
       const importButton = await box(page.getByRole('button', { name: '导入 LX 音源', exact: true }))
-      const importRightEdge = width <= 640 ? right(sourceHeading.borderBox) - 18 : right(sourceHeading)
-      expect.soft(Math.abs(right(importButton) - importRightEdge)).toBeLessThanOrEqual(2)
+      expect.soft(Math.abs(right(importButton) - right(sourceHeading))).toBeLessThanOrEqual(2)
       const sourceActions = []
       for (const row of await page.locator('.lx-source-row').all()) {
         const rowBox = await contentBox(row)
-        const actions = await row.locator('.lx-source-actions button').all()
+        const actions = await row.locator('.lx-source-actions button:visible').all()
         const actionBoxes = await Promise.all(actions.map(box))
-        sourceActions.push({
-          row: rowBox,
-          actionGroup: await contentBox(row.locator('.lx-source-actions')),
-          actions: actionBoxes,
-          buttonSizing: await row.locator('.source-select').evaluate((button) => ({
-            width: getComputedStyle(button).width,
-            minWidth: getComputedStyle(button).minWidth,
-          })),
-        })
-        if (width > 900) {
-          expect
-            .soft(Math.abs(right(actionBoxes.at(-1)!) - right(rowBox)), '宽屏音源操作应靠分区右侧')
-            .toBeLessThanOrEqual(2)
-        } else {
-          expect
-            .soft(Math.abs(actionBoxes[0]!.x - rowBox.x), '窄屏音源操作应从内容左侧开始')
-            .toBeLessThanOrEqual(2)
-        }
+        sourceActions.push({ row: rowBox, actions: actionBoxes })
+        expect(actionBoxes.length).toBeGreaterThan(0)
+        expect.soft(Math.abs(right(actionBoxes.at(-1)!) - right(rowBox))).toBeLessThanOrEqual(2)
         for (const [index, action] of actionBoxes.entries()) {
           expect.soft(action.width).toBeGreaterThanOrEqual(40)
           expect.soft(action.height).toBeGreaterThanOrEqual(40)
@@ -548,18 +509,41 @@ for (const width of widths) {
       polish.evidence.sourceActions = sourceActions
       await noOverflow(page)
       await polish.shot('settings-sources')
-      await page.locator('.settings-downloads').scrollIntoViewIfNeeded()
-      await polish.shot('settings-downloads')
-      await page.locator('.settings-playback').scrollIntoViewIfNeeded()
-      await polish.shot('settings-playback')
+      const controlEvidence = []
+      for (const [tab, selector] of [
+        ['下载设置', '#download-settings'],
+        ['播放设置', '#playback-settings'],
+      ] as const) {
+        await page.getByRole('link', { name: tab, exact: true }).click()
+        const section = page.locator(selector)
+        await expect(section).toBeVisible()
+        if (tab === '下载设置')
+          await expect(page.getByLabel('下载保存目录', { exact: true })).toHaveValue(settings.downloadRoot)
+        const body = await contentBox(section.locator('.settings-card-body'))
+        const items = section.locator('.settings-item-control:has(> :is(.settings-choice,.switch))')
+        await expect(items.first()).toBeVisible()
+        for (const item of await items.all()) {
+          const label = await box(item.locator(':scope > :is(label,strong)'))
+          const control = await box(item.locator(':scope > :is(.settings-choice,.switch)'))
+          controlEvidence.push({ label, control, section: body })
+          expect.soft(control.height).toBeGreaterThanOrEqual(40)
+          expect.soft(Math.abs(right(control) - right(body)), '控件与内容右侧对齐').toBeLessThanOrEqual(2)
+          if (content.width <= 580 && (await item.locator('.settings-choice').count())) {
+            expect.soft(control.y).toBeGreaterThanOrEqual(bottom(label))
+          } else expect.soft(right(label) + 8).toBeLessThanOrEqual(control.x)
+        }
+        await noOverflow(page)
+        await polish.shot(selector.slice(1))
+      }
+      polish.evidence.settingsControls = controlEvidence
     })
 
-    test('所有主页面全局搜索可用，排行榜保留目录检索与更多弹层', async ({ page, polish }) => {
+    test('所有主页面全局搜索可用，侧栏保留设置和下载入口', async ({ page, polish }) => {
       const pages = [
         ['/', '排行榜', 'charts'],
         ['/discover', '发现', 'discover'],
         ['/playlists', '歌单', 'playlists'],
-        ['/library', '我的音乐', 'library'],
+        ['/library', '我的列表', 'library'],
         ['/downloads', '下载任务', 'downloads'],
         ['/settings', '设置', 'settings'],
         ['/search?q=海风&type=track&source=all', '搜索', 'search'],
@@ -567,35 +551,36 @@ for (const width of widths) {
       for (const [route, heading, name] of pages) {
         await ready(page, route!, heading!)
         const before = page.url()
-        await openSearch(page, width)
-        expect.soft(page.url(), '打开手机搜索弹层不能先导航').toBe(before)
+        await openSearch(page)
+        await expect(page).toHaveURL((url) => url.pathname === '/search')
         await polish.shot(`global-search-${name}`)
-        if (width <= 700) {
-          await page.keyboard.press('Escape')
-          await expect(page.getByRole('dialog', { name: '搜索', exact: true })).toHaveCount(0)
-          await expect(page.getByRole('button', { name: '打开搜索', exact: true })).toBeFocused()
-        }
+        if (name !== 'search') {
+          await page.goBack()
+          await expect(page).toHaveURL(before)
+          await expect(page.getByRole('heading', { name: heading!, level: 1, exact: true })).toBeVisible()
+        } else expect(page.url()).toEqual(before)
         await noOverflow(page)
       }
-      const more = page.getByRole('button', { name: '更多', exact: true })
-      await more.click()
-      const menu = page.getByRole('menu', { name: '更多', exact: true })
-      await expect(menu).toBeVisible()
-      await expect(more).toHaveAttribute('aria-expanded', 'true')
-      await expect(menu.getByRole('menuitem', { name: '设置', exact: true })).toBeVisible()
-      await expect(menu.getByRole('menuitem', { name: '下载任务', exact: true })).toBeVisible()
+      const drawer = page.getByRole('button', { name: '打开侧栏' })
+      const compact = await drawer.isVisible()
+      if (compact) await drawer.click()
+      const menu = page.getByRole('navigation', { name: '主导航' })
+      for (const name of ['设置', '下载任务', '搜索'])
+        await expect(menu.getByRole('link', { name, exact: true })).toBeVisible()
       await expect(page.getByRole('button', { name: /头像|用户菜单|账户菜单/ })).toHaveCount(0)
       await expect(page.locator('.avatar, .avatar-button')).toHaveCount(0)
       expect.soft(await menu.innerText()).not.toMatch(/访客|当前用户|本地用户/)
-      await polish.shot('more-menu')
-      await page.keyboard.press('Escape')
-      await expect(menu).toHaveCount(0)
-      await expect(more).toBeFocused()
+      await polish.shot('main-nav')
+      if (compact) {
+        await page.keyboard.press('Escape')
+        await expect(menu).toBeHidden()
+        await expect(drawer).toBeFocused()
+      }
     })
 
     test('搜索提交保留来源类型且各筛选正确重置分页', async ({ page, polish }) => {
       await ready(page, '/search?q=海风&type=album&source=kw&page=3', '搜索')
-      const input = await openSearch(page, width)
+      const input = await openSearch(page)
       await expect(input).toHaveValue('海风')
       await input.fill('夜航')
       await input.press('Enter')
@@ -606,19 +591,18 @@ for (const width of widths) {
       await checkQuery(page, polish, { q: '夜航', type: 'track', source: 'kw' })
       await page.getByRole('button', { name: '下一页', exact: true }).click()
       await checkQuery(page, polish, { q: '夜航', type: 'track', source: 'kw', page: '2' })
-      const sourceFilter =
-        width <= 700
-          ? page.getByRole('combobox', { name: '选择音乐平台', exact: true })
-          : page.getByRole('button', { name: '网抑云', exact: true })
-      if (width <= 700) await sourceFilter.selectOption('wy')
-      else await sourceFilter.click()
+      const sourceFilter = page.getByRole('button', { name: /^选择平台，当前/ })
+      await sourceFilter.click()
+      await page
+        .getByRole('group', { name: '音乐平台筛选' })
+        .getByRole('button', { name: '网易云音乐' })
+        .click()
       await checkQuery(page, polish, { q: '夜航', type: 'track', source: 'wy' })
       await expect(page.getByRole('button', { name: '歌曲', exact: true })).toHaveAttribute(
         'aria-pressed',
         'true',
       )
-      if (width <= 700) await expect(sourceFilter).toHaveValue('wy')
-      else await expect(sourceFilter).toHaveAttribute('aria-pressed', 'true')
+      await expect(sourceFilter).toHaveAccessibleName('选择平台，当前网易云音乐')
       polish.evidence.searchQueries = polish.searchRequests
       await noOverflow(page)
       await polish.shot('search-preserved-filters')
@@ -641,7 +625,7 @@ for (const width of widths) {
 
     test('旧酷沃封面预归一化而非请求坏CDN后回退', async ({ page, polish }) => {
       polish.legacyCovers = true
-      await ready(page, '/library', '我的音乐')
+      await ready(page, '/library?tab=tracks', '我的收藏')
       await expect(page.locator('.track-row')).toHaveCount(oldTracks.length)
       const images = []
       for (const [index, track] of oldTracks.entries()) {
@@ -724,35 +708,39 @@ for (const width of widths) {
       const initial = polish.holdNextDaily()
       await page.goto('/discover')
       await initial.requested
-      const region = page.locator('.daily-track-region')
-      await expect(region).toHaveAttribute('data-loaded', 'false')
+      const region = page.locator('.discover-top')
+      await expect(region.locator('.discover-feature[aria-busy=true]')).toHaveCount(2)
       initial.release()
-      const cards = page.locator('.discovery-hero-card')
+      const cards = page.locator('.discover-feature')
       await expect(cards).toHaveCount(2)
-      await expect(page.locator('.daily-feed')).toHaveAttribute('aria-busy', 'false')
-      await expect(region).toHaveAttribute('data-loaded', 'true')
+      await expect(page.locator('.discover-playlists')).toHaveAttribute('aria-busy', 'false')
+      // 首次请求完成后骨架仍会短暂保留。取真实四张卡片的几何，避免把六张骨架当作内容。
+      await expect(page.locator('.discover-playlists .collection-item')).toHaveCount(collections.length)
+      for (const title of ['每日推荐', '猜你喜欢'])
+        await expect(region.getByRole('link', { name: '查看' + title + '完整清单 1 首' })).toBeVisible()
+      await expect(region.locator('.discover-feature[aria-busy=false]')).toHaveCount(2)
       await page.evaluate(() => document.fonts.ready)
       const first = await cards.first().elementHandle()
       const layout = async () => ({
         trackRegion: await box(region),
         firstCard: await box(cards.first()),
         lastCard: await box(cards.last()),
-        playlists: await box(page.locator('.daily-playlists')),
-        playlistRegion: await box(page.locator('.daily-playlist-region')),
+        playlists: await box(page.locator('.discover-playlists')),
+        playlistRegion: await box(page.locator('.discover-playlists .collection-grid')),
         refresh: await box(page.getByRole('button', { name: '刷新发现推荐', exact: true })),
       })
       const before = await layout()
-      const gap = before.playlists.y - bottom(before.lastCard)
-      expect.soft(gap, '卡片结束到推荐歌单之间应<=40px，不保留巨大空白').toBeLessThanOrEqual(40)
+      const gap = before.playlists.y - bottom(before.trackRegion)
+      expect.soft(gap, '推荐区结束到推荐歌单之间应<=40px，不保留巨大空白').toBeLessThanOrEqual(40)
       expect.soft(gap, '推荐歌单不能覆盖卡片').toBeGreaterThanOrEqual(0)
       await polish.shot('sparse-ready')
       const background = polish.holdNextDaily()
       await page.getByRole('button', { name: '刷新发现推荐', exact: true }).click()
       await background.requested
-      await expect(page.locator('.daily-feed')).toHaveAttribute('aria-busy', 'true')
+      await expect(page.locator('.discover-playlists')).toHaveAttribute('aria-busy', 'true')
       await expect(cards).toHaveCount(2)
       await expect(region.locator('.query-pending')).toHaveCount(0)
-      await expect(region).toHaveAttribute('data-loaded', 'true')
+      await expect(region.locator('.discover-feature[aria-busy=false]')).toHaveCount(2)
       const during = await layout()
       expect.soft(during, '后台刷新必须保留旧数据分区几何').toEqual(before)
       expect
@@ -760,7 +748,7 @@ for (const width of widths) {
         .toBe(true)
       await polish.shot('sparse-background-refresh')
       background.release()
-      await expect(page.locator('.daily-feed')).toHaveAttribute('aria-busy', 'false')
+      await expect(page.locator('.discover-playlists')).toHaveAttribute('aria-busy', 'false')
       expect.soft(await layout(), '相同数据刷新完成后几何不变').toEqual(before)
       expect.soft(await cards.first().evaluate((node, old) => node === old, first)).toBe(true)
       polish.evidence.sparseRecommendations = { before, during, after: await layout(), gap }

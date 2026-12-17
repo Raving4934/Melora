@@ -5,11 +5,20 @@ import { jsonOK, mutationHeaders } from './settings-v5-e2e.helpers'
 const firstTitle = 'Maple Leaf Rag · 1906 年录音'
 const secondTitle = 'The Entertainer · 2007 年键盘演奏'
 const prefixFor = (project: string) => (project.startsWith('fnos-') ? '/app/melora' : '')
+const newPlaylist = (page: Page) =>
+  page.locator('.list-toolbar').getByRole('button', { name: '新建歌单', exact: true })
+
+async function clickSongAction(page: Page, title: string, action: string) {
+  const target = page.getByRole('button', { name: action, exact: true })
+  if (!(await target.isVisible()))
+    await page.getByRole('button', { name: `更多操作 ${title}`, exact: true }).click()
+  await target.click()
+}
 
 async function openFirstChart(page: Page, prefix: string) {
   await expect(page.getByRole('heading', { name: '排行榜', exact: true })).toBeVisible()
-  await expect(page.locator('.chart-panel .track-row').first()).toBeVisible()
-  const card = page.locator('.chart-panel-link').first()
+  await expect(page.locator('.board-peak .board-song[type=button]').first()).toBeVisible()
+  const card = page.locator('.board-peak-head a').first()
   await expect(card).toBeVisible()
   const href = (await card.getAttribute('href'))!
   expect(href.startsWith(`${prefix}/charts/`)).toBe(true)
@@ -21,22 +30,7 @@ async function openFirstChart(page: Page, prefix: string) {
 
 test.beforeEach(async ({ request, baseURL }, testInfo) => {
   const prefix = prefixFor(testInfo.project.name)
-  // APIRequestContext 不经过浏览器 api.ts；网关前置清理必须自行获取并携带令牌。
-  const headers: Record<string, string> = {}
-  if (prefix) {
-    expect(baseURL).toBeTruthy()
-    const origin = new URL(baseURL!).origin
-    const session = await request.get(`${prefix}/api/v1/auth/session`, {
-      headers: { 'X-Melora-Origin': origin },
-    })
-    expect(session.ok()).toBe(true)
-    const state = await session.json()
-    expect(state).toMatchObject({ authenticated: true, required: false, authMode: 'fnos' })
-    expect(state.csrfToken).toEqual(expect.any(String))
-    expect(state.csrfToken.length).toBeGreaterThan(0)
-    headers.Origin = origin
-    headers['X-Melora-CSRF'] = state.csrfToken
-  }
+  const headers = await mutationHeaders(request, prefix, baseURL)
   const demo = await request.patch(`${prefix}/api/v1/providers/demo`, {
     headers,
     data: { enabled: true },
@@ -63,7 +57,7 @@ test('自建歌单创建、添加去重、排序、编辑、刷新持久化与�
   page.on('pageerror', (error) => errors.push(error.message))
   await page.goto(`${prefix}/library?tab=created`)
   // 空态和页头都提供创建入口，限定页头而不是依赖按钮出现顺序。
-  await page.locator('.page-heading').getByRole('button', { name: '新建歌单', exact: true }).click()
+  await newPlaylist(page).click()
   const create = page.getByRole('dialog', { name: '新建歌单', exact: true })
   await create.getByLabel('歌单名称', { exact: true }).fill(title)
   await create.getByLabel('歌单简介', { exact: false }).fill('给每一段旅程留一首歌。')
@@ -80,9 +74,7 @@ test('自建歌单创建、添加去重、排序、编辑、刷新持久化与�
   await openFirstChart(page, prefix)
   // 重复添加第一首，不制造重复项。
   for (const trackTitle of [firstTitle, firstTitle, secondTitle]) {
-    const more = page.getByRole('button', { name: `更多操作 ${trackTitle}`, exact: true })
-    if (await more.isVisible()) await more.click()
-    await page.getByRole('button', { name: `将 ${trackTitle} 添加到歌单`, exact: true }).click()
+    await clickSongAction(page, trackTitle, `将 ${trackTitle} 添加到歌单`)
     const picker = page.getByRole('dialog', { name: '添加到自建歌单' })
     await picker.getByRole('button', { name: `加入歌单 ${title}`, exact: true }).click()
     await expect(picker).toHaveCount(0)
@@ -152,22 +144,27 @@ test('创建歌单期间后退到喜欢，迟到的回执保留当前分类', as
   const prefix = prefixFor(testInfo.project.name)
   const title = '回归 · 延迟创建'
   await page.goto(`${prefix}/library?tab=tracks`)
-  const created = page.getByRole('tab', { name: '自建' })
+  const overview = page.getByRole('link', { name: '返回我的列表', exact: true })
+  const created = page.getByRole('link', { name: '查看全部自建歌单', exact: true })
+  await overview.click()
   await created.click()
   await expect(page).toHaveURL(/library\?tab=created$/)
-  await page.locator('.page-heading').getByRole('button', { name: '新建歌单' }).click()
+  await newPlaylist(page).click()
   await page.getByLabel('歌单名称', { exact: true }).fill(title)
   const pending = await holdPlaylistWrite(page, `${prefix}/api/v1/library/playlists`, 'POST')
   try {
     await page.getByRole('button', { name: '创建歌单', exact: true }).click()
     await pending.waitForSave()
     await page.goBack()
+    await expect(page).toHaveURL(/library$/)
+    await page.goBack()
     await expect(page).toHaveURL(/library\?tab=tracks$/)
   } finally {
     pending.release()
   }
   await expect(page.getByText('新歌单已创建')).toBeVisible()
-  await expect(page.getByRole('tab', { name: '喜欢' })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('tab', { name: /^单曲/ })).toHaveAttribute('aria-selected', 'true')
+  await overview.click()
   await created.click()
   await expect(page.getByRole('link', { name: new RegExp(title) })).toBeVisible()
 })
@@ -204,11 +201,10 @@ test('歌曲弹窗新建并添加，创建失败保留输入且提交按钮不�
   const prefix = prefixFor(testInfo.project.name)
   await page.goto(`${prefix}/`)
   await openFirstChart(page, prefix)
-  const more = page.getByRole('button', { name: `更多操作 ${firstTitle}`, exact: true })
-  if (await more.isVisible()) await more.click()
-  await page.getByRole('button', { name: `将 ${firstTitle} 添加到歌单`, exact: true }).click()
-  const modal = page.getByRole('dialog', { name: '添加到自建歌单' })
-  await modal.getByRole('button', { name: '新建一张歌单' }).click()
+  await clickSongAction(page, firstTitle, `将 ${firstTitle} 添加到歌单`)
+  const picker = page.getByRole('dialog', { name: '添加到自建歌单', exact: true })
+  await picker.getByRole('button', { name: '新建一张歌单' }).click()
+  const modal = page.getByRole('dialog', { name: '新建歌单', exact: true })
   await modal.getByLabel('歌单名称', { exact: true }).fill('回归 · 从歌曲创建')
   let fail = true
   await page.route(`**${prefix}/api/v1/library/playlists`, async (route) => {
@@ -250,6 +246,7 @@ test('内嵌选项自动保存并跨刷新保持，旧独立文件偏好不被�
   const headers = await mutationHeaders(request, prefix, baseURL)
   const previous = await jsonOK<Settings>(await request.get(`${prefix}/api/v1/settings`))
   const restore = {
+    downloadMode: previous.downloadMode,
     downloadRoot: previous.downloadRoot,
     writeLyrics: previous.writeLyrics,
     writeCover: previous.writeCover,
@@ -267,6 +264,7 @@ test('内嵌选项自动保存并跨刷新保持，旧独立文件偏好不被�
       await request.patch(`${prefix}/api/v1/settings`, {
         headers,
         data: {
+          downloadMode: 'server',
           downloadRoot: storage.authorizedRoots.at(-1)!,
           writeLyrics: true,
           writeCover: true,
@@ -277,7 +275,7 @@ test('内嵌选项自动保存并跨刷新保持，旧独立文件偏好不被�
       }),
     )
     expect(seeded).toMatchObject({ writeLyrics: true, writeCover: true, embedTags: false })
-    await page.goto(`${prefix}/settings`)
+    await page.goto(`${prefix}/settings#download-settings`)
     await expect(page.getByRole('region', { name: '存储空间' })).toHaveCount(0)
     await expect(page.getByRole('switch', { name: '保存歌曲信息 JSON', exact: true })).toHaveCount(0)
     await expect(page.getByRole('button', { name: '保存设置', exact: true })).toHaveCount(0)
@@ -320,17 +318,8 @@ test('内嵌选项自动保存并跨刷新保持，旧独立文件偏好不被�
     })
     await page.goto(`${prefix}/`)
     await openFirstChart(page, prefix)
-    const row = page.locator('.track-row').first()
-    const save = row.getByRole('button', { name: `保存 ${firstTitle} 到飞牛`, exact: true })
-    if (await save.isVisible()) await save.click()
-    else {
-      await row.getByRole('button', { name: `更多操作 ${firstTitle}`, exact: true }).click()
-      await page
-        .getByRole('dialog', { name: '歌曲操作', exact: true })
-        .getByRole('button', { name: `保存 ${firstTitle} 到飞牛`, exact: true })
-        .click()
-    }
-    const dialog = page.getByRole('dialog', { name: '保存到飞牛', exact: true })
+    await clickSongAction(page, firstTitle, `下载 ${firstTitle}`)
+    const dialog = page.getByRole('dialog', { name: '下载', exact: true })
     await expect(dialog).toBeVisible()
     await expect(dialog.getByRole('checkbox')).toHaveCount(1)
     await expect(
@@ -344,7 +333,7 @@ test('内嵌选项自动保存并跨刷新保持，旧独立文件偏好不被�
       (request) =>
         new URL(request.url()).pathname === `${prefix}/api/v1/downloads` && request.method() === 'POST',
     )
-    await dialog.getByRole('button', { name: '确认保存', exact: true }).click()
+    await dialog.getByRole('button', { name: '确认下载', exact: true }).click()
     const creation = await submitted
     expect(creation.postDataJSON()).toEqual({
       trackId: 'demo:maple-leaf-rag-1906',

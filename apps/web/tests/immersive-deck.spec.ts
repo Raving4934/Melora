@@ -18,7 +18,7 @@ const lines = Array.from({ length: 24 }, (_, index) => ({
   text: `第${index + 1}行·让旋律陪你慢慢走`,
 }))
 
-// 会话身份和页面资产来自实际Go；只给歌词和浏览器持久化提供离线内容，不播放外部媒体。
+// 页面和身份来自实际 Go。固定测试曲目，避免前一个场景的共享快照改写测试起点。
 async function scene(page: Page, request: APIRequestContext, project: string) {
   const prefix = project.startsWith('fnos-') ? '/app/melora' : ''
   const response = await request.get(`${prefix}/api/v1/auth/session`)
@@ -52,16 +52,32 @@ async function scene(page: Page, request: APIRequestContext, project: string) {
     },
     { identity: dataIdentity, track },
   )
+  await page.route('**/api/v1/client-state', (route) =>
+    route.request().method() === 'GET'
+      ? route.fulfill({
+          json: { preferences: { playerTheme: 'dark', autoPlay: false, rememberProgress: true } },
+        })
+      : route.continue(),
+  )
   await page.route('**/api/v1/tracks/*/lyrics', (route) => route.fulfill({ json: { lines } }))
   await page.goto(`${prefix}/now-playing`)
   await expect(page.locator('.player-deck-meta h1')).toHaveText(track.title)
   await expect(page.locator('.player-lyric-line.current')).toHaveText(lines[4]!.text)
 }
 
-test('双立柱默认歌词、单套控制与换页/刷新稳定，窄屏控制可达', async ({ page, request }, info) => {
+async function openCompactLyrics(page: Page) {
+  const root = page.locator('.player-immersive')
+  if (
+    (await root.getAttribute('data-wide')) === 'false' &&
+    (await root.getAttribute('data-view')) === 'cover'
+  )
+    await root.getByRole('button', { name: '点击封面显示完整歌词', exact: true }).click()
+}
+
+test('双列歌词与信息、窄屏封面滑动、队列和刷新复用一套控制', async ({ page, request }, info) => {
   await scene(page, request, info.project.name)
   const root = page.locator('.player-immersive')
-  const desktop = (page.viewportSize()?.width || 0) >= 900
+  const desktop = (await root.getAttribute('data-wide')) === 'true'
   await expect(page.locator('.player-lyrics-panel'))[desktop ? 'toBeVisible' : 'toBeHidden']()
   const art = await page.locator('.player-art-panel').boundingBox()
   const controls = page.locator('.player-deck-controls')
@@ -77,17 +93,40 @@ test('双立柱默认歌词、单套控制与换页/刷新稳定，窄屏控制�
   await expect(page.locator('.player-bottom-tools .player-seek')).toHaveCount(0)
   const seek = await page.locator('.player-seek').elementHandle()
   const deckTransport = await page.locator('.player-deck-transport').elementHandle()
-  await page
-    .locator('.player-bottom-tools')
-    .getByRole('button', { name: '显示完整歌词', exact: true })
-    .click()
-  await expect(page.locator('.player-art-panel')).toBeHidden()
-  await expect(page.locator('.player-lyrics-panel')).toBeVisible()
+  if (desktop) {
+    await root.getByRole('button', { name: '信息', exact: true }).click()
+    await expect(page.getByRole('region', { name: '音频信息', exact: true })).toBeVisible()
+    await expect(page.locator('.player-art-panel')).toBeVisible()
+    await expect(page.locator('.player-lyrics-panel')).toBeHidden()
+    await root.getByRole('button', { name: '歌词', exact: true }).click()
+  } else {
+    await openCompactLyrics(page)
+    await expect(page.locator('.player-art-panel')).toBeHidden()
+    await expect(page.locator('.player-lyrics-panel')).toBeVisible()
+    await page.keyboard.press('ArrowLeft')
+    await expect(root).toHaveAttribute('data-view', 'cover')
+    await page.keyboard.press('ArrowLeft')
+    await expect(root).toHaveAttribute('data-view', 'info')
+    const infoPanel = await page.locator('.player-info-scroll').boundingBox()
+    expect(infoPanel).toBeTruthy()
+    const { x, y, width, height } = infoPanel!
+    await page.mouse.move(x + width * 0.82, y + height * 0.48)
+    await page.mouse.down()
+    await page.mouse.move(x + width * 0.18, y + height * 0.48, { steps: 7 })
+    await page.mouse.up()
+    await expect(root).toHaveAttribute('data-view', 'cover')
+  }
   expect(await seek!.evaluate((node) => node === document.querySelector('.player-seek'))).toBe(true)
   expect(
     await deckTransport!.evaluate((node) => node === document.querySelector('.player-deck-transport')),
   ).toBe(true)
-  await page.getByRole('button', { name: '显示封面', exact: true }).click()
+  await root.getByRole('button', { name: '播放队列', exact: true }).click()
+  await expect(root.getByRole('region', { name: '播放队列', exact: true })).toBeVisible()
+  await expect(page).toHaveURL(
+    (url) => url.pathname.endsWith('/now-playing') && url.searchParams.get('queue') === '1',
+  )
+  await root.getByRole('button', { name: '收起播放队列', exact: true }).click()
+  await expect(root).toHaveAttribute('data-queue', 'false')
   await page.reload()
   await expect(page.locator('.player-deck-meta h1')).toHaveText(track.title)
   expect(await controls.boundingBox()).toEqual(controlBox)
@@ -97,28 +136,22 @@ test('双立柱默认歌词、单套控制与换页/刷新稳定，窄屏控制�
   await page.screenshot({ path: info.outputPath('new-immersive-deck.png') })
 })
 
-test('歌词支持主动滚动、点击定位与恢复跟随，播放控制保持稳定', async ({ page, request }, info) => {
+test('主动滚动歌词后自动恢复跟随，点击定位时播放控制保持稳定', async ({ page, request }, info) => {
   await scene(page, request, info.project.name)
-  if ((page.viewportSize()?.width || 0) < 900)
-    await page
-      .locator('.player-bottom-tools')
-      .getByRole('button', { name: '显示完整歌词', exact: true })
-      .click()
+  await openCompactLyrics(page)
   const scroller = page.locator('.player-lyrics-scroll')
   const controls = await page.locator('.player-deck-controls').boundingBox()
   await scroller.focus()
+  await expect(scroller).toHaveAttribute('data-following', 'true')
+  const aligned = await scroller.evaluate((node) => node.scrollTop)
   await page.keyboard.press('PageDown')
-  await expect(page.getByRole('button', { name: '回到当前歌词', exact: true })).toBeVisible()
-  await page.getByRole('button', { name: '回到当前歌词', exact: true }).click()
-  await expect(page.getByRole('button', { name: '回到当前歌词', exact: true })).toHaveCount(0)
+  await expect(scroller).toHaveAttribute('data-following', 'false')
+  expect(await scroller.evaluate((node) => node.scrollTop)).toBeGreaterThan(aligned)
+  await expect(scroller).toHaveAttribute('data-following', 'true')
+  await expect.poll(() => scroller.evaluate((node) => node.scrollTop)).toBeCloseTo(aligned, 0)
   await scroller.getByRole('button', { name: lines[5]!.text, exact: true }).click()
   await expect(page.locator('.player-lyric-line.current')).toHaveText(lines[5]!.text)
   expect(await page.locator('.player-deck-controls').boundingBox()).toEqual(controls)
-  const distance = await scroller.evaluate((node) => {
-    const outer = node.getBoundingClientRect(),
-      current = node.querySelector('.current')!.getBoundingClientRect()
-    return Math.abs(current.y + current.height / 2 - outer.y - outer.height / 2)
-  })
   await expect
     .poll(async () =>
       scroller.evaluate((node) => {
@@ -128,7 +161,6 @@ test('歌词支持主动滚动、点击定位与恢复跟随，播放控制保�
       }),
     )
     .toBeLessThan(3)
-  expect(Number.isFinite(distance)).toBe(true)
 })
 
 test('静止会话和减少动态效果模式不持续动画；背景已提色且控制栏尺寸稳定', async ({ page, request }, info) => {
@@ -150,22 +182,21 @@ test('异常歌词响应只降级歌词区，混合null保留有效行且播放�
   await page.route('**/api/v1/tracks/*/lyrics', (route) => route.fulfill({ json: payload }))
   await page.reload()
   await expect(page.locator('.player-deck-meta h1')).toHaveText(track.title)
+  await openCompactLyrics(page)
   await expect(page.locator('.player-lyric-line')).toHaveText('<b>有效歌词</b>')
   await expect(page.locator('.player-lyric-line b')).toHaveCount(0)
   await expect(page.locator('.player-transport.large')).toHaveCount(1)
-  await expect(page.getByRole('button', { name: '播放设置', exact: true })).toBeEnabled()
+  await expect(page.getByRole('button', { name: '播放', exact: true })).toBeEnabled()
   payload = { lines: { unexpected: 'shape' } }
   await page.reload()
   await expect(page.locator('.player-deck-meta h1')).toHaveText(track.title)
+  await openCompactLyrics(page)
   await expect(page.locator('.player-lyrics-panel h2')).toHaveText('暂无歌词')
   await expect(page.locator('.player-transport.large')).toHaveCount(1)
   await expect(page.locator('.player-seek')).toHaveCount(1)
 })
 
-test('真机同尺寸首屏容纳错误态和底部工具，播放设置紧凑不透底且不改播放器', async ({
-  page,
-  request,
-}, info) => {
+test('窄屏错误提示不挤走底部工具，音频抽屉沿用主题且不移动播放控制', async ({ page, request }, info) => {
   await page.setViewportSize({ width: 406, height: 776 })
   await scene(page, request, info.project.name)
   await page.route('**/api/v1/tracks/*/play-info?*', (route) =>
@@ -184,19 +215,25 @@ test('真机同尺寸首屏容纳错误态和底部工具，播放设置紧凑�
   const root = page.locator('.player-immersive')
   const play = root.locator('.player-transport.large').getByRole('button', { name: '播放', exact: true })
   await play.click()
-  await expect(page.locator('.player-feedback [role="alert"]')).toContainText('HTTPS')
+  await expect(page.locator('.player-feedback[role="alert"]')).toContainText('HTTPS')
   const controls = await page.locator('.player-deck-controls').boundingBox()
   const dock = await page.locator('.player-immersive-footer').boundingBox()
   expect(dock!.y + dock!.height).toBeLessThanOrEqual(776)
   expect(await root.evaluate((node) => node.scrollTop)).toBe(0)
   await expect(page.getByRole('button', { name: '播放队列', exact: true })).toBeInViewport()
-  await page.getByRole('button', { name: '播放设置', exact: true }).click()
-  const dialog = page.getByRole('dialog', { name: '播放设置', exact: true })
-  await expect(dialog).toHaveCSS('background-color', 'rgb(24, 27, 33)')
+  await page.getByRole('button', { name: '音频选项', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '音频选项', exact: true })
+  await expect(dialog).toHaveAttribute('data-sheet', '')
+  await expect(dialog).toHaveCSS('color-scheme', 'dark')
   await expect(dialog).toHaveCSS('backdrop-filter', 'none')
-  await expect(dialog.locator('.player-rate-options')).toHaveCount(0)
-  await dialog.getByRole('combobox', { name: '播放速度', exact: true }).selectOption('1.5')
-  await expect(page.locator('.player-rate-select > span')).toHaveText('1.5×')
+  const rate = dialog.getByRole('combobox', { name: '播放速度', exact: true })
+  await rate.click()
+  await dialog.getByRole('option', { name: '1.5×', exact: true }).click()
+  await expect(rate).toHaveText('1.5×')
+  const quality = dialog.getByRole('combobox', { name: '播放音质', exact: true })
+  await quality.click()
+  await expect(dialog.getByRole('option', { name: /320 kbps/ })).toBeVisible()
+  await quality.press('Escape')
   await expect(dialog.getByRole('slider', { name: '音量', exact: true })).toBeInViewport()
   await page.screenshot({ path: info.outputPath('compact-player-settings.png') })
   await dialog.getByRole('button', { name: '关闭', exact: true }).click()
@@ -204,36 +241,33 @@ test('真机同尺寸首屏容纳错误态和底部工具，播放设置紧凑�
   await page.screenshot({ path: info.outputPath('mobile-player-first-viewport.png') })
 })
 
-test('移动搜索输入独占整行，焦点和键盘缩小视口稳定，提交保留筛选且关闭回到入口', async ({ page }, info) => {
+test('移动搜索栏焦点和短视口稳定，清除与提交保留平台和类型筛选', async ({ page }, info) => {
   const prefix = info.project.name.startsWith('fnos-') ? '/app/melora' : ''
   await page.setViewportSize({ width: 406, height: 776 })
   await page.route('**/api/v1/search?*', (route) =>
     route.fulfill({ json: { tracks: [], playlists: [], albums: [], artists: [], total: 0 } }),
   )
   await page.goto(`${prefix}/search?q=旧关键词&type=album&source=kw&page=3`)
-  const trigger = page.getByRole('button', { name: '打开搜索', exact: true })
-  await trigger.click()
-  const dialog = page.getByRole('dialog', { name: '搜索', exact: true })
-  await dialog.evaluate(async (node) => {
-    await Promise.all(node.getAnimations().map((a) => a.finished.catch(() => {})))
-  })
-  const input = dialog.getByRole('textbox', { name: '搜索关键词', exact: true })
+  const search = page.getByRole('search', { name: '全局搜索', exact: true })
+  const input = search.getByRole('textbox', { name: '搜索关键词', exact: true })
+  await search.waitFor()
+  await page.keyboard.press('Control+k')
   await expect(input).toBeFocused()
   await expect(input).toHaveAttribute('enterkeyhint', 'search')
-  expect((await dialog.locator('.sr-only').boundingBox())!.width).toBeLessThanOrEqual(1)
-  expect((await input.boundingBox())!.width).toBeGreaterThan(220)
+  expect((await search.boundingBox())!.width).toBeGreaterThan(350)
+  expect((await input.boundingBox())!.width).toBeGreaterThan(180)
   const before = await input.boundingBox()
-  await dialog.getByRole('button', { name: '清除关键词', exact: true }).click()
+  await search.getByRole('button', { name: '清除关键词', exact: true }).click()
   await expect(input).toBeFocused()
   expect(await input.boundingBox()).toEqual(before)
   await input.fill('新关键词')
   await page.setViewportSize({ width: 406, height: 426 })
   await expect(input).toBeFocused()
   expect(await input.boundingBox()).toEqual(before)
-  await expect(dialog.getByRole('button', { name: '搜索', exact: true })).toBeInViewport()
+  await expect(search.getByRole('button', { name: '开始搜索', exact: true })).toBeInViewport()
   await page.screenshot({ path: info.outputPath('mobile-search-keyboard-viewport.png') })
   await input.press('Enter')
-  await expect(dialog).toHaveCount(0)
+  await expect(input).toBeFocused()
   await expect(page).toHaveURL(
     (url) =>
       url.searchParams.get('q') === '新关键词' &&
@@ -241,12 +275,10 @@ test('移动搜索输入独占整行，焦点和键盘缩小视口稳定，提�
       url.searchParams.get('type') === 'album' &&
       !url.searchParams.has('page'),
   )
-  await trigger.click()
-  await page
-    .getByRole('dialog', { name: '搜索', exact: true })
-    .getByRole('button', { name: '关闭', exact: true })
-    .click()
-  await expect(trigger).toBeFocused()
+  await expect(page.getByRole('button', { name: '专辑', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
 })
 
 test('冷封面进页不运行颜色重绘或大模糊，减少动态效果即时收敛，热进入首帧直接复用色板', async ({

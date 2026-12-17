@@ -22,7 +22,7 @@ test('沉浸冷加载：JS和外部CSS不可用时，实际Go入口已提供深�
   browser,
   baseURL,
 }, info) => {
-  expect(['http://127.0.0.1:3781', 'http://127.0.0.1:3782']).toContain(baseURL)
+  expect(new URL(baseURL!).hostname).toBe('127.0.0.1')
   const context = await browser.newContext({
     baseURL,
     javaScriptEnabled: false,
@@ -168,7 +168,7 @@ test('主内容不绘制滚动条但保留滚轮与键盘滚动，刷新和切�
   expect(await geometry()).toEqual(initial)
 })
 
-test('移动独立窗口将内容避让四边安全区并让页面背景延伸到状态栏', async ({ page }, info) => {
+test('移动独立窗口避让四边安全区，背景铺满到设备边缘', async ({ page }, info) => {
   test.skip(!info.project.name.endsWith('mobile'), '仅移动视口需要状态栏安全区回归')
   const prefix = prefixFor(info.project.name)
   const applySafeArea = () =>
@@ -182,59 +182,30 @@ test('移动独立窗口将内容避让四边安全区并让页面背景延伸�
 
   await page.goto(`${prefix}/settings`)
   await applySafeArea()
-  const shell = await page.evaluate(() => {
-    const style = (selector: string) => getComputedStyle(document.querySelector<HTMLElement>(selector)!)
-    return {
-      headerHeight: style('.app-header').height,
-      headerTop: style('.app-header').paddingTop,
-      headerRight: style('.app-header').paddingRight,
-      headerLeft: style('.app-header').paddingLeft,
-      mainRight: style('.main-content').paddingRight,
-      mainLeft: style('.main-content').paddingLeft,
-      miniHeight: style('.player-mini').height,
-      miniRight: style('.player-mini').paddingRight,
-      miniBottom: style('.player-mini').paddingBottom,
-      miniLeft: style('.player-mini').paddingLeft,
-    }
-  })
-  expect(shell).toEqual({
-    headerHeight: '134px',
-    headerTop: '24px',
-    headerRight: '28px',
-    headerLeft: '26px',
-    mainRight: '28px',
-    mainLeft: '26px',
-    miniHeight: '94px',
-    miniRight: '28px',
-    miniBottom: '22px',
-    miniLeft: '26px',
-  })
+  const { width, height } = page.viewportSize()!
+  const shell = page.locator('.app-shell')
+  const main = page.locator('#main-content')
+  await expect(shell).toHaveCSS('padding-top', '24px')
+  expect(await shell.boundingBox()).toMatchObject({ x: 0, y: 0, width, height })
+  await expect(main).toHaveCSS('padding-right', '28px')
+  await expect(main).toHaveCSS('padding-left', '28px')
+  expect((await main.boundingBox())!.y).toBe(24)
+  const mini = page.locator('.player-mini')
+  await expect(mini).toHaveCSS('padding-right', '28px')
+  await expect(mini).toHaveCSS('padding-left', '26px')
+  await expect(mini).toHaveCSS('padding-bottom', '22px')
 
   await page.goto(`${prefix}/now-playing`)
   await applySafeArea()
-  const immersive = await page.evaluate(() => {
-    const style = (selector: string) => getComputedStyle(document.querySelector<HTMLElement>(selector)!)
-    return {
-      headerTop: style('.player-immersive-header').paddingTop,
-      headerRight: style('.player-immersive-header').paddingRight,
-      headerLeft: style('.player-immersive-header').paddingLeft,
-      stageRight: style('.player-stage').paddingRight,
-      stageLeft: style('.player-stage').paddingLeft,
-      footerRight: style('.player-immersive-footer').paddingRight,
-      footerBottom: style('.player-immersive-footer').paddingBottom,
-      footerLeft: style('.player-immersive-footer').paddingLeft,
-      background: style('.player-immersive').backgroundColor,
-    }
-  })
-  expect(immersive).toEqual({
-    headerTop: '24px',
-    headerRight: '28px',
-    headerLeft: '26px',
-    stageRight: '28px',
-    stageLeft: '26px',
-    footerRight: '28px',
-    footerBottom: '22px',
-    footerLeft: '26px',
-    background: 'rgb(23, 26, 30)',
-  })
+  const player = page.locator('.player-immersive')
+  await expect(player).toHaveCSS('background-color', 'rgb(23, 26, 30)')
+  expect(await player.boundingBox()).toMatchObject({ x: 0, y: 0, width, height })
+  const header = (await player.locator('.player-immersive-header').boundingBox())!
+  const footer = (await player.locator('.player-immersive-footer').boundingBox())!
+  expect(header.y).toBeGreaterThanOrEqual(24)
+  expect(footer.y + footer.height).toBeLessThanOrEqual(height - 22 + 1)
+  for (const control of [header, footer]) {
+    expect(control.x).toBeGreaterThanOrEqual(26)
+    expect(control.x + control.width).toBeLessThanOrEqual(width - 28)
+  }
 })

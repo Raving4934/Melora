@@ -118,7 +118,7 @@ async function stableUI(page: Page) {
       toolbar: box(toolbar),
       button: box(toolbar.querySelector('button')!),
       tabs: box(document.querySelector('.tab-bar')!),
-      heading: box(document.querySelector('.page-heading')!),
+      heading: box(document.querySelector('.downloads-overview')!),
     }
   })
 }

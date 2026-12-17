@@ -10,6 +10,7 @@ interface StorageState {
   path?: string
 }
 interface SavedSettings {
+  downloadMode: 'browser' | 'server'
   downloadRoot: string
   concurrency: number
   writeMetadata: boolean
@@ -23,26 +24,35 @@ function patchResponse(page: Page) {
   )
 }
 const feedback = (page: Page) => page.locator('#setting-downloadRoot-feedback')
-let previous: SavedSettings
+const downloadSettings = '#download-settings'
+let previous: SavedSettings | undefined
 
 test.beforeEach(async ({ request, baseURL }, info) => {
+  previous = undefined
   const prefix = prefixFor(info.project.name)
   fixtureOrigin(baseURL, prefix ? ['3782'] : ['3781'])
   const headers = await mutationHeaders(request, prefix, baseURL)
   previous = await settingsAt(request, prefix)
   await jsonOK(
-    await request.patch(`${prefix}/api/v1/settings`, { headers, data: { downloadRoot: '', concurrency: 1 } }),
+    await request.patch(`${prefix}/api/v1/settings`, {
+      headers,
+      data: { downloadMode: 'server', downloadRoot: '', concurrency: 1 },
+    }),
   )
 })
 test.afterEach(async ({ request, baseURL }, info) => {
   if (!previous) return
   const prefix = prefixFor(info.project.name)
   const headers = await mutationHeaders(request, prefix, baseURL)
-  // 只恢复本spec修改的两项，不整对象覆盖主线并行修改的其它设置。
+  // 只恢复本 spec 改动的项目，允许其它设置独立更新。
   await jsonOK(
     await request.patch(`${prefix}/api/v1/settings`, {
       headers,
-      data: { downloadRoot: previous.downloadRoot, concurrency: previous.concurrency },
+      data: {
+        downloadMode: previous.downloadMode,
+        downloadRoot: previous.downloadRoot,
+        concurrency: previous.concurrency,
+      },
     }),
   )
 })
@@ -68,7 +78,7 @@ test('目录Modal选择即自动PATCH保存，刷新与新浏览器上下文保�
   const directory = listed.directories.find((entry) => entry.name === `回归-${info.project.name}`)
   expect(directory, '必须使用harness预建的项目专用目录').toBeTruthy()
   expect(directory!.path.startsWith(`${root}/`)).toBe(true)
-  await page.goto(`${prefix}/settings`)
+  await page.goto(`${prefix}/settings${downloadSettings}`)
   const field = page.getByRole('textbox', { name: '下载保存目录', exact: true })
   await expect(field).toHaveValue('')
   await expect(page.getByRole('button', { name: /^(保存设置|验证权限|刷新授权)$/ })).toHaveCount(0)
@@ -108,11 +118,17 @@ test('目录Modal选择即自动PATCH保存，刷新与新浏览器上下文保�
   expect((await settingsAt(request, prefix)).downloadRoot).toBe(directory!.path)
   await page.reload()
   await expect(field).toHaveValue(directory!.path)
-  await freshSettings(browser, baseURL, prefix, async (fresh) => {
-    await expect(fresh.getByRole('textbox', { name: '下载保存目录', exact: true })).toHaveValue(
-      directory!.path,
-    )
-  })
+  await freshSettings(
+    browser,
+    baseURL,
+    prefix,
+    async (fresh) => {
+      await expect(fresh.getByRole('textbox', { name: '下载保存目录', exact: true })).toHaveValue(
+        directory!.path,
+      )
+    },
+    downloadSettings,
+  )
   const updated = await jsonOK<StorageState>(await request.get(`${prefix}/api/v1/storage/status`))
   expect(updated).toMatchObject({ authorized: true, configured: true, path: directory!.path })
   // 保留真实验证接口越界拒绝断言；UI不再要求单独点验证按钮。
@@ -122,6 +138,23 @@ test('目录Modal选择即自动PATCH保存，刷新与新浏览器上下文保�
   })
   expect(rejected.status()).toBe(400)
   expect((await settingsAt(request, prefix)).downloadRoot).toBe(directory!.path)
+  const mode = page.getByRole('combobox', { name: '下载方式', exact: true })
+  for (const [value, label] of [
+    ['browser', '浏览器下载'],
+    ['server', '服务器下载'],
+  ] as const) {
+    await mode.click()
+    const changing = patchResponse(page)
+    await page.getByRole('option', { name: label, exact: true }).click()
+    const changed = await changing
+    expect(changed.request().postDataJSON()).toEqual({ downloadMode: value })
+    expect(await jsonOK<SavedSettings>(changed)).toMatchObject({
+      downloadMode: value,
+      downloadRoot: directory!.path,
+    })
+    if (value === 'browser') await expect(field).toHaveCount(0)
+    else await expect(field).toHaveValue(directory!.path)
+  }
   const geometry = await page.evaluate(() => ({
     width: document.documentElement.scrollWidth,
     viewport: innerWidth,
@@ -139,7 +172,7 @@ test('文本目录仅blur时自动保存；目录加载失败可重试，关闭M
   const prefix = prefixFor(info.project.name)
   const storage = await jsonOK<StorageState>(await request.get(`${prefix}/api/v1/storage/status`))
   const root = storage.authorizedRoots.at(-1)!
-  await page.goto(`${prefix}/settings`)
+  await page.goto(`${prefix}/settings${downloadSettings}`)
   const field = page.getByRole('textbox', { name: '下载保存目录', exact: true })
   await expect(field).toHaveValue('')
   const writes: unknown[] = []
@@ -175,9 +208,15 @@ test('文本目录仅blur时自动保存；目录加载失败可重试，关闭M
   expect((await settingsAt(request, prefix)).downloadRoot).toBe(root)
   await page.reload()
   await expect(field).toHaveValue(root)
-  await freshSettings(browser, baseURL, prefix, async (fresh) => {
-    await expect(fresh.getByLabel('下载保存目录', { exact: true })).toHaveValue(root)
-  })
+  await freshSettings(
+    browser,
+    baseURL,
+    prefix,
+    async (fresh) => {
+      await expect(fresh.getByLabel('下载保存目录', { exact: true })).toHaveValue(root)
+    },
+    downloadSettings,
+  )
 })
 
 test('目录确认遭真实API拒绝时保留意图与重试，无关下拉仍可保存，修正路径后恢复', async ({
@@ -186,7 +225,7 @@ test('目录确认遭真实API拒绝时保留意图与重试，无关下拉仍�
 }, info) => {
   const prefix = prefixFor(info.project.name)
   const storage = await jsonOK<StorageState>(await request.get(`${prefix}/api/v1/storage/status`))
-  await page.goto(`${prefix}/settings`)
+  await page.goto(`${prefix}/settings${downloadSettings}`)
   const field = page.getByRole('textbox', { name: '下载保存目录', exact: true })
   await field.fill('/etc')
   const rejected = patchResponse(page)
@@ -205,7 +244,9 @@ test('目录确认遭真实API拒绝时保留意图与重试，无关下拉仍�
   expect((await retried).status()).toBe(400)
   await expect(feedback(page)).toHaveText(reason)
   const otherSave = patchResponse(page)
-  await page.getByLabel('同时下载任务数', { exact: true }).selectOption('2')
+  const concurrency = page.getByRole('combobox', { name: '同时下载任务数', exact: true })
+  await concurrency.click()
+  await page.getByRole('option', { name: /^2/ }).click()
   const other = await otherSave
   expect(other.request().postDataJSON()).toEqual({ concurrency: 2 })
   expect(await jsonOK<SavedSettings>(other)).toMatchObject({ concurrency: 2, downloadRoot: '' })
@@ -218,5 +259,5 @@ test('目录确认遭真实API拒绝时保留意图与重试，无关下拉仍�
   await expect(feedback(page)).toHaveText('已保存')
   await page.reload()
   await expect(field).toHaveValue(valid)
-  await expect(page.getByLabel('同时下载任务数', { exact: true })).toHaveValue('2')
+  await expect(concurrency).toContainText('2')
 })

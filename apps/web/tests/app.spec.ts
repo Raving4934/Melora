@@ -6,11 +6,11 @@ const secondTitle = 'The Entertainer · 2007 年键盘演奏'
 // 必须经过真实卡片点击，避免用深链掩盖首页链接/点击回归。
 async function openFirstChart(page: Page) {
   await expect(page.getByRole('heading', { name: '排行榜', exact: true })).toBeVisible()
-  await expect(page.locator('.chart-panel .track-row').first()).toBeVisible()
-  const card = page.locator('.chart-panel-link').first()
+  await expect(page.locator('.board-peak .board-song[type=button]').first()).toBeVisible()
+  const card = page.locator('.board-peak-head a').first()
   await expect(card).toHaveAttribute('href', /^\/charts\/[^/]+$/)
   const href = (await card.getAttribute('href'))!
-  const chartTitle = (await card.locator('h2').textContent())!
+  const chartTitle = (await card.getByRole('heading').textContent())!
   await card.click()
   await expect(page).toHaveURL((url) => url.pathname === href)
   await expect(page.getByRole('heading', { name: chartTitle, exact: true })).toBeVisible()
@@ -36,6 +36,25 @@ function silentWav() {
   return buffer
 }
 test.beforeEach(async ({ request }) => {
+  // 新浏览器也会恢复服务端队列，先隔离上一用例的播放状态。
+  const { dataIdentity } = await (await request.get('/api/v1/auth/session')).json()
+  const cleared = await request.patch('/api/v1/client-state', {
+    data: {
+      generation: dataIdentity.generation,
+      queueKey: crypto.randomUUID().replaceAll('-', ''),
+      queue: { version: 1, track: null, queue: [] },
+      playback: {
+        version: 1,
+        trackId: null,
+        position: 0,
+        duration: 0,
+        playbackRate: 1,
+        quality: 'standard',
+        mode: 'list',
+      },
+    },
+  })
+  expect(cleared.ok()).toBe(true)
   const demo = await request.patch('/api/v1/providers/demo', { data: { enabled: true } })
   expect(demo.ok()).toBe(true)
   expect(await demo.json()).toMatchObject({ id: 'demo', enabled: true, isDemo: true })
@@ -102,7 +121,8 @@ async function startSlowQualitySwitch(page: Page, paused = false) {
         direct: true,
         trackId: decodeURIComponent(url.pathname.split('/').at(-2)!),
         url: `https://upload.wikimedia.org/quality-${switched ? 'switched' : 'initial'}.wav`,
-        quality: 'flac',
+        resolvedTrack: { id: trackId, providerId: 'demo', title, qualities: ['standard', 'flac'] },
+        quality: switched ? 'flac' : 'standard',
         mimeType: 'audio/wav',
       },
     })
@@ -123,12 +143,32 @@ async function startSlowQualitySwitch(page: Page, paused = false) {
     await page.locator('.player-transport.large').getByRole('button', { name: '暂停', exact: true }).click()
     await expect.poll(async () => (await probe()).paused).toBe(true)
   }
-  await page.getByRole('button', { name: '播放设置', exact: true }).click()
-  const dialog = page.getByRole('dialog', { name: '播放设置' })
-  const quality = dialog.getByRole('combobox', { name: '播放音质' })
-  await quality.selectOption('flac')
+  await expect(page.getByLabel('播放辅助工具')).toBeVisible()
+  const compact = await page.getByRole('button', { name: '音频选项' }).isVisible()
+  const options = page.getByRole('button', { name: '音频选项' })
+  const dialog = page.getByRole('dialog', { name: '音频选项' })
+  const quality = compact
+    ? dialog.getByRole('combobox', { name: '播放音质' })
+    : page.getByRole('button', { name: /^音质切换/ })
+  if (compact) await options.click()
+  await quality.click()
+  await page.getByRole(compact ? 'option' : 'menuitem', { name: '无损', exact: true }).click()
   await expect(quality).toBeDisabled()
-  return { probe, releaseSwitch, requests: () => requests, dialog, quality }
+  const close = async () => {
+    if (compact) await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+  }
+  const checkQuality = async (name: string) => {
+    if (compact) {
+      if (!(await dialog.isVisible())) await options.click()
+      await expect(quality).toContainText(name)
+      await close()
+    } else {
+      await quality.click()
+      await expect(page.getByRole('menuitem', { name, exact: true })).toHaveClass(/active/)
+      await quality.click()
+    }
+  }
+  return { probe, releaseSwitch, requests: () => requests, close, checkQuality }
 }
 
 test('慢网切换音质后从旧音频听到的位置继续播放', async ({ page }) => {
@@ -143,13 +183,13 @@ test('慢网切换音质后从旧音频听到的位置继续播放', async ({ pa
 })
 
 test('慢网取消音质切换后从原音频的实际进度恢复播放', async ({ page }) => {
-  const { probe, releaseSwitch, requests, dialog, quality } = await startSlowQualitySwitch(page)
+  const { probe, releaseSwitch, requests, close, checkQuality } = await startSlowQualitySwitch(page)
   const transport = page.locator('.player-transport.large')
   const before = (await probe()).position
   try {
     await expect.poll(requests).toBe(2)
     await expect.poll(async () => (await probe()).position).toBeGreaterThan(before + 1.5)
-    await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+    await close()
     await transport.getByRole('button', { name: '取消加载', exact: true }).click()
     await expect.poll(async () => (await probe()).paused).toBe(true)
   } finally {
@@ -157,9 +197,7 @@ test('慢网取消音质切换后从原音频的实际进度恢复播放', async
   }
   const paused = await probe()
   expect(paused.position).toBeGreaterThan(before + 1.5)
-  await page.getByRole('button', { name: '播放设置', exact: true }).click()
-  await expect(quality).toHaveValue('standard')
-  await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+  await checkQuality('自动')
   await transport.getByRole('button', { name: '播放', exact: true }).click()
   await expect.poll(async () => (await probe()).position).toBeGreaterThan(paused.position + 0.4)
   expect((await probe()).src).toMatch(/\/quality-initial\.wav$/)
@@ -178,7 +216,7 @@ test('系统媒体继续播放保留正在解析的音质', async ({ page }) => 
       register(action, handler)
     }
   })
-  const { probe, releaseSwitch, requests, quality } = await startSlowQualitySwitch(page, true)
+  const { probe, releaseSwitch, requests, checkQuality } = await startSlowQualitySwitch(page, true)
   try {
     await expect.poll(requests).toBe(2)
     await page.evaluate(() => (window as PlaybackControlsWindow).__resumeFromMediaSession!())
@@ -187,7 +225,7 @@ test('系统媒体继续播放保留正在解析的音质', async ({ page }) => 
   }
   await expect.poll(async () => (await probe()).src).toMatch(/\/quality-switched\.wav$/)
   await expect.poll(async () => (await probe()).paused).toBe(false)
-  await expect(quality).toHaveValue('flac')
+  await checkQuality('无损')
   expect(requests()).toBe(2)
 })
 
@@ -322,8 +360,11 @@ test.describe('会话恢复', () => {
     await page.route('**/api/v1/search?**', (route) =>
       route.fulfill({ status: 401, json: { error: { code: 'unauthorized', message: '会话已过期' } } }),
     )
-    const trigger = page.getByRole('button', { name: '打开搜索', exact: true })
+    await page.goBack()
+    await expect(page.getByRole('heading', { name: '排行榜', exact: true })).toBeVisible()
+    const trigger = page.getByRole('button', { name: '打开侧栏', exact: true })
     if (await trigger.isVisible()) await trigger.click()
+    await page.getByRole('link', { name: '搜索', exact: true }).click()
     const field = page.getByRole('textbox', { name: '搜索关键词' })
     await field.fill('expired-session')
     await field.press('Enter')
@@ -356,7 +397,7 @@ test.describe('会话恢复', () => {
     await expect(page.getByLabel('用户名')).toHaveCount(0)
 
     releaseSession()
-    await expect(page.getByRole('heading', { name: '我的音乐', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '最近播放', exact: true })).toBeVisible()
     await expect(page.locator('.app-boot-shell')).toHaveCount(0)
     await expect(page.locator('.login-page')).toHaveCount(0)
   })
@@ -466,17 +507,21 @@ test.describe('会话恢复', () => {
   })
 })
 
+async function navigateFromSidebar(page: Page, name: string) {
+  const menu = page.getByRole('button', { name: '打开侧栏' })
+  if (await menu.isVisible()) await menu.click()
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('link', { name, exact: true }).click()
+}
+
 test('Demo 目录 API、全部页面与稳定导航', async ({ page, request }, testInfo) => {
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(error.message))
   await page.goto('/')
   await expect(page.getByRole('heading', { name: '排行榜', exact: true })).toBeVisible()
-  await expect(page.locator('.chart-panel .track-row').first()).toBeVisible()
-  await expect(page.locator('.chart-panel-link').first()).toBeVisible()
-  await expect(page.getByRole('navigation', { name: '主导航' }).getByRole('link')).toHaveCount(5)
-  await expect(
-    page.getByRole('navigation', { name: '主导航' }).getByRole('link', { name: '下载' }),
-  ).toHaveCount(0)
+  await expect(page.locator('.board-peak .board-song[type=button]').first()).toBeVisible()
+  await expect(page.locator('.board-peak-head a').first()).toBeVisible()
+  await expect(page.locator('.main-nav a')).toHaveCount(8)
+  await expect(page.locator('.main-nav a[href$="/downloads"]')).toHaveCount(1)
   await expect(page.locator('.page-heading .eyebrow, .chart-copy small, .content-footer')).toHaveCount(0)
   await expect(page.locator('.mini-track')).toContainText('未播放')
   await expect(page.locator('.mini-track')).toContainText('请选择歌曲')
@@ -505,26 +550,23 @@ test('Demo 目录 API、全部页面与稳定导航', async ({ page, request }, 
   expect((await chartResponse.json()).tracks).toHaveLength(2)
   await page.reload()
   await expect(page.locator('.track-row')).toHaveCount(2)
-  await page
-    .getByRole('navigation', { name: '主导航' })
-    .getByRole('link', { name: '排行榜', exact: true })
-    .click()
+  await page.locator('.detail-byline a').click()
   await expect(page).toHaveURL((url) => url.pathname === '/')
-  await expect(page.locator('.chart-panel .track-row').first()).toBeVisible()
+  await expect(page.locator('.board-peak .board-song[type=button]').first()).toBeVisible()
   for (const [name, heading] of [
     ['发现', '发现'],
     ['歌单', '歌单'],
-    ['我的音乐', '我的音乐'],
+    ['我的列表', '我的列表'],
   ]) {
-    await page.getByRole('navigation', { name: '主导航' }).getByRole('link', { name, exact: true }).click()
+    await navigateFromSidebar(page, name)
     await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible()
     if (name === '发现') {
-      await expect(page.getByRole('heading', { name: '猜你喜欢', exact: true })).toBeVisible()
-      await expect(page.locator('.daily-tracks .track-row')).toHaveCount(daily.tracks.length)
-      await expect(page.locator('.daily-playlists .collection-item')).toHaveCount(daily.playlists.length)
+      await expect(page.getByRole('article', { name: '猜你喜欢' })).toBeVisible()
+      await expect(page.locator('.discover-feature')).toHaveCount(daily.tracks.length)
+      await expect(page.locator('.discover-page .collection-item')).toHaveCount(daily.playlists.length)
       await expect(page.getByRole('link', { name: '音源设置', exact: true })).toHaveCount(0)
       await expect(page.getByRole('link', { name: '管理音源', exact: true })).toHaveCount(0)
-      await page.getByRole('link', { name: '进入新碟专区完整列表' }).click()
+      await page.getByRole('link', { name: '新歌推荐' }).click()
       await expect(page.locator('.new-tracks-page .track-row')).toHaveCount(discovery.tracks.length)
       await page.getByRole('link', { name: '返回发现', exact: true }).click()
       await expect(page.locator('.daily-feature, .demo-note')).toHaveCount(0)
@@ -532,21 +574,14 @@ test('Demo 目录 API、全部页面与稳定导航', async ({ page, request }, 
     await expect(page.locator('.mini-player')).toBeVisible()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   }
-  await page.getByRole('button', { name: '更多', exact: true }).click()
-  await page
-    .getByRole('menu', { name: '更多', exact: true })
-    .getByRole('menuitem', { name: '下载任务', exact: true })
-    .click()
+  await navigateFromSidebar(page, '下载任务')
   await expect(page.getByRole('heading', { name: '下载任务', exact: true })).toBeVisible()
   await expect(page.getByText('暂时没有进行中的任务')).toBeVisible()
-  await page.getByRole('button', { name: '更多', exact: true }).click()
-  await page
-    .getByRole('menu', { name: '更多', exact: true })
-    .getByRole('menuitem', { name: '设置', exact: true })
-    .click()
+  await navigateFromSidebar(page, '设置')
   await expect(page.getByRole('heading', { name: '设置', exact: true })).toBeVisible()
-  const sources = page.getByRole('region', { name: 'LX音源管理', exact: true })
-  await expect(sources.getByRole('heading', { name: 'LX 音源配置', exact: true })).toBeVisible()
+  await page.getByRole('link', { name: '自定义源', exact: true }).click()
+  const sources = page.locator('#lx-source-settings')
+  await expect(sources.getByRole('heading', { name: '自定义源管理', exact: true })).toBeVisible()
   await expect(sources.getByText('尚未导入音源', { exact: true })).toBeVisible()
   await expect(sources.getByRole('button', { name: '导入 LX 音源', exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: '音乐目录', exact: true })).toHaveCount(0)
@@ -558,9 +593,13 @@ test('Demo 目录 API、全部页面与稳定导航', async ({ page, request }, 
 test('收藏歌曲、歌单和服务器持久化', async ({ page }) => {
   await page.goto('/')
   await openFirstChart(page)
-  await page.getByRole('button', { name: `收藏 ${title}`, exact: true }).click()
-  await expect(page.getByRole('button', { name: `取消收藏 ${title}`, exact: true })).toBeVisible()
-  await page.goto('/library')
+  const favorite = page.getByRole('button', { name: `收藏 ${title}`, exact: true })
+  const more = page.getByRole('button', { name: `更多操作 ${title}`, exact: true })
+  if (!(await favorite.isVisible())) await more.click()
+  await favorite.click()
+  const remove = page.getByRole('button', { name: `取消收藏 ${title}`, exact: true })
+  await expect(remove).toBeVisible()
+  await page.goto('/library?tab=tracks')
   await expect(page.locator('.track-row')).toHaveCount(1)
   await page.reload()
   await expect(page.getByText(title, { exact: true })).toBeVisible()
@@ -572,8 +611,6 @@ test('收藏歌曲、歌单和服务器持久化', async ({ page }) => {
 })
 test('搜索歌曲/歌手/专辑/歌单与空态', async ({ page }) => {
   async function search(query: string) {
-    const trigger = page.getByRole('button', { name: '打开搜索', exact: true })
-    if (await trigger.isVisible()) await trigger.click()
     const field = page.getByRole('textbox', { name: '搜索关键词' })
     await field.fill(query)
     await field.press('Enter')
@@ -583,7 +620,7 @@ test('搜索歌曲/歌手/专辑/歌单与空态', async ({ page }) => {
   await page.getByRole('button', { name: '歌手', exact: true }).click()
   await expect(page.getByText('没有找到相关内容')).toBeVisible()
   await search('Marine')
-  await expect(page.locator('.artist-grid .collection-item')).toHaveCount(1)
+  await expect(page.locator('.artist-bubble .artist-link')).toHaveCount(1)
   await page.getByRole('button', { name: '专辑', exact: true }).click()
   // Router 的导航可能延后提交；先确认类型确已切换，再从全局入口发下一次查询。
   await expect(page).toHaveURL((url) => url.searchParams.get('type') === 'album')
@@ -623,7 +660,9 @@ test('浏览器实际播放、跨页不断播、沉浸封面歌词切换与队�
   await page.getByRole('button', { name: '播放全部', exact: true }).click()
   await expect(page.locator('.mini-player').getByRole('button', { name: '暂停', exact: true })).toBeVisible()
   expect(directRequests).toBeGreaterThan(0)
-  await page.getByRole('navigation').getByRole('link', { name: '发现', exact: true }).click()
+  await page.locator('.detail-byline a').click()
+  await expect(page.locator('.board-peak').first()).toBeVisible()
+  await navigateFromSidebar(page, '发现')
   await expect(page.getByRole('heading', { name: '发现', exact: true, level: 1 })).toBeVisible()
   await expect(page.locator('.mini-player').getByRole('button', { name: '暂停', exact: true })).toBeVisible()
   await page.getByRole('button', { name: '打开全屏播放器' }).click()
@@ -633,33 +672,41 @@ test('浏览器实际播放、跨页不断播、沉浸封面歌词切换与队�
   await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('now-playing.png') })
   await expect(page.locator('.direct-status')).toHaveCount(0)
-  await page.getByRole('button', { name: '点击封面显示完整歌词', exact: true }).click()
-  await expect(page.getByRole('button', { name: '显示封面', exact: true })).toBeVisible()
+  const coverButton = page.getByRole('button', { name: '点击封面显示完整歌词', exact: true })
+  if (await coverButton.isVisible()) await coverButton.click()
+  else {
+    await page.getByRole('button', { name: '信息', exact: true }).click()
+    await expect(page.getByText('音频信息', { exact: true })).toBeVisible()
+    await page.getByRole('button', { name: '歌词', exact: true }).click()
+  }
   await expect(page.getByRole('dialog', { name: '歌词', exact: true })).toHaveCount(0)
-  await expect(page.getByRole('region', { name: '歌词', exact: true })).toContainText('暂无歌词')
+  await expect(page.locator('.player-lyrics-panel')).toContainText('暂无歌词')
   await page.getByRole('button', { name: '播放队列', exact: true }).click()
-  await expect(page.getByRole('dialog', { name: '播放队列 · 2' })).toBeVisible()
-  await page.getByRole('dialog').getByText(secondTitle, { exact: true }).click()
-  await page.keyboard.press('Escape')
+  const queue = page.getByRole('region', { name: '播放队列', exact: true })
+  await expect(queue.locator('.queue-track')).toHaveCount(2)
+  await queue.locator('.queue-track').filter({ hasText: secondTitle }).click()
+  await queue.getByRole('button', { name: '收起播放队列' }).click()
   await expect(page.getByRole('heading', { name: secondTitle, exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: '暂停', exact: true })).toBeVisible()
   await page.getByRole('button', { name: '暂停', exact: true }).click()
   await page.getByRole('button', { name: '收起播放器' }).click()
-  await page.getByRole('navigation').getByRole('link', { name: '我的音乐', exact: true }).click()
-  await page.getByRole('tab', { name: '播放记录', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '发现', exact: true })).toBeVisible()
+  await navigateFromSidebar(page, '我的列表')
+  await page.getByRole('link', { name: '最近', exact: true }).click()
   await expect(page.locator('.track-row')).toHaveCount(2)
 })
-test('未授权下载不伪造成功，目录自动保存明确报错且其它偏好可保存', async ({ page }) => {
+test('未授权下载不伪造成功，目录自动保存明确报错且其它偏好可保存', async ({ page, request }) => {
+  expect((await request.patch('/api/v1/settings', { data: { downloadMode: 'server' } })).ok()).toBe(true)
   await page.goto('/')
   await openFirstChart(page)
   const row = page.locator('.track-row').first()
-  const save = row.getByRole('button', { name: `保存 ${title} 到飞牛`, exact: true })
+  const save = row.getByRole('button', { name: `下载 ${title}`, exact: true })
   if (await save.isVisible()) await save.click()
   else {
     await row.getByRole('button', { name: `更多操作 ${title}`, exact: true }).click()
     await page
       .getByRole('dialog', { name: '歌曲操作', exact: true })
-      .getByRole('button', { name: `保存 ${title} 到飞牛`, exact: true })
+      .getByRole('button', { name: `下载 ${title}`, exact: true })
       .click()
   }
   await expect(page.getByText('先选择一个音乐保存位置')).toBeVisible()
@@ -807,29 +854,27 @@ test('发现推荐与次级新歌独立，地区切换保留旧歌并显示更�
     })
   })
   await page.goto('/discover')
-  await page.getByRole('link', { name: '进入新碟专区完整列表' }).click()
-  await expect(page.getByRole('heading', { name: '新歌速递', exact: true, level: 1 })).toBeVisible()
+  await page.getByRole('link', { name: '新歌推荐' }).click()
+  await expect(page.getByRole('heading', { name: '新歌推荐', exact: true, level: 1 })).toBeVisible()
   await expect(page.locator('.new-tracks-page .track-row')).toHaveCount(2)
   const filter = page.getByRole('group', { name: '新歌地区', exact: true })
   await expect(filter.getByRole('button')).toHaveText(areas.map((area) => area.name))
   await filter.getByRole('button', { name: '欧美', exact: true }).click()
-  await expect(page.locator('.new-tracks-page .search-update-status')).toContainText(
-    '正在切换地区，暂时保留上次歌曲…',
-  )
+  await expect(filter.getByRole('status')).toContainText('正在切换地区，暂时保留上次歌曲…')
   await expect(page.locator('.new-tracks-page .track-row')).toHaveCount(2)
   await expect.poll(() => requestedAreas.includes('western')).toBe(true)
   await expect(filter.getByRole('button', { name: '欧美', exact: true })).toHaveAttribute(
     'aria-pressed',
     'true',
   )
-  await expect(page.locator('.new-tracks-page .track-row .track-main strong')).toHaveText([
+  await expect(page.locator('.new-tracks-page .track-row .track-title strong')).toHaveText([
     demo.tracks[1].title,
   ])
-  await expect(page.locator('.new-tracks-page .search-update-status')).toContainText('1 首新歌')
+  await expect(filter.getByRole('status')).toContainText('1 首新歌')
   await filter.getByRole('button', { name: '华语', exact: true }).click()
   await expect(page.getByRole('heading', { name: '该地区暂无新歌', exact: true })).toBeVisible()
   await expect(page.locator('.new-tracks-page .track-row')).toHaveCount(0)
-  await expect(page.locator('.new-tracks-page .search-update-status')).toContainText('0 首新歌')
+  await expect(filter.getByRole('status')).toContainText('0 首新歌')
   await filter.getByRole('button', { name: '全部', exact: true }).click()
   await expect(page.locator('.new-tracks-page .track-row')).toHaveCount(2)
   await expect(filter.getByRole('button', { name: '全部', exact: true })).toHaveAttribute(
@@ -838,7 +883,7 @@ test('发现推荐与次级新歌独立，地区切换保留旧歌并显示更�
   )
   expect(requestedAreas).toEqual(expect.arrayContaining(['all', 'western', 'zh']))
   await page.getByRole('link', { name: '返回发现', exact: true }).click()
-  await expect(page.locator('.daily-playlists .collection-item').first()).toBeVisible()
+  await expect(page.locator('.discover-page .collection-item').first()).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })
 
@@ -860,10 +905,10 @@ test('歌单分类来自API，全部仅一个，分类按钮实际切换结果',
   expect(expected.length).toBeLessThanOrEqual(24)
   await page.goto('/playlists')
   await page.getByRole('button', { name: '选择歌单分类', exact: true }).click()
-  const categoryDialog = page.getByRole('dialog', { name: '全部分类', exact: true })
+  const categoryDialog = page.getByRole('dialog', { name: /歌单分类$/ })
   await expect(categoryDialog).toBeVisible()
-  await expect(categoryDialog.getByRole('button', { name: '全部', exact: true })).toHaveCount(1)
-  for (const item of categories) {
+  await expect(categoryDialog.getByRole('button', { name: '全部歌单', exact: true })).toHaveCount(1)
+  for (const item of categories.filter((item) => item.id !== 'all')) {
     await expect(categoryDialog.getByRole('button', { name: item.name, exact: true })).toBeVisible()
   }
   await categoryDialog.getByRole('button', { name: category.name, exact: true }).click()
@@ -875,14 +920,10 @@ test('歌单分类来自API，全部仅一个，分类按钮实际切换结果',
   await expect(page.locator('.collection-grid .collection-copy > strong')).toHaveText(
     expected.map((item) => item.title),
   )
-  const desktopPagination = page.getByRole('navigation', { name: '歌单分页', exact: true })
-  const pagination = (await desktopPagination.count())
-    ? desktopPagination
-    : page.getByRole('navigation', { name: '歌单底部分页', exact: true })
-  await expect(pagination.getByRole('button', { name: '上一页', exact: true })).toBeDisabled()
+  await expect(page.locator('.playlist-more')).toHaveCount(0)
 })
 
-test('歌单24条每页，上下分页可点击且更换分类重置到第一页', async ({ page, request }) => {
+test('歌单按24条追加分页，保留旧卡片且更换分类重置到第一页', async ({ page, request }) => {
   const categoryResponse = await request.get('/api/v1/playlist-categories')
   expect(categoryResponse.ok()).toBe(true)
   const { categories } = (await categoryResponse.json()) as { categories: { id: string; name: string }[] }
@@ -914,38 +955,30 @@ test('歌单24条每页，上下分页可点击且更换分类重置到第一页
     })
   })
   await page.goto('/playlists')
-  const desktopPagination = page.getByRole('navigation', { name: '歌单分页', exact: true })
-  const bottom = page.getByRole('navigation', { name: '歌单底部分页', exact: true })
-  await expect(page.locator('.collection-grid').getByRole('link')).toHaveCount(24)
-  const top = (await desktopPagination.count()) ? desktopPagination : bottom
-  await expect(top.getByRole('button', { name: '上一页', exact: true })).toBeDisabled()
-  await expect(top.getByRole('button', { name: '下一页', exact: true })).toBeEnabled()
-  await bottom.getByRole('button', { name: '下一页', exact: true }).click()
-  await expect(page).toHaveURL((url) => url.searchParams.get('page') === '2')
-  await expect(page.locator('.collection-grid .collection-copy > strong')).toHaveText(['分页夹具 · 25'])
-  await expect(top).toContainText('第 2 页')
-  await expect(bottom).toContainText('第 2 页')
-  await expect(top.getByRole('button', { name: '下一页', exact: true })).toBeDisabled()
-  await expect(bottom.getByRole('button', { name: '下一页', exact: true })).toBeDisabled()
-  await top.getByRole('button', { name: '上一页', exact: true }).click()
-  await expect(page.locator('.collection-grid').getByRole('link')).toHaveCount(24)
-  await top.getByRole('button', { name: '下一页', exact: true }).click()
-  await expect(page.locator('.collection-grid').getByRole('link')).toHaveCount(1)
+  const links = page.locator('.collection-grid .collection-copy')
+  await expect(links.first()).toContainText('分页夹具 · 1')
+  const first = await links.first().elementHandle()
+  await page.locator('.collection-grid').scrollIntoViewIfNeeded()
+  await links.nth(23).scrollIntoViewIfNeeded()
+  await expect(links).toHaveCount(25)
+  await expect(links.last()).toContainText('分页夹具 · 25')
+  expect(await links.first().evaluate((el, prev) => el === prev, first)).toBe(true)
+  await expect(page.locator('.playlist-more')).toHaveCount(0)
   await page.getByRole('button', { name: '选择歌单分类', exact: true }).click()
   await page
-    .getByRole('dialog', { name: '全部分类', exact: true })
+    .getByRole('dialog', { name: /歌单分类$/ })
     .getByRole('button', { name: category.name, exact: true })
     .click()
   await expect(page).toHaveURL(
     (url) => url.searchParams.get('category') === category.id && url.searchParams.get('page') === '1',
   )
   await expect(page.locator('.collection-grid .collection-copy > strong')).toHaveText(['分类夹具 · 第一页'])
-  await expect(top.getByRole('button', { name: '上一页', exact: true })).toBeDisabled()
+  await expect(links).toHaveCount(1)
   expect(queries).toEqual(
     expect.arrayContaining([
-      { page: 1, category: 'all', source: 'all' },
-      { page: 2, category: 'all', source: 'all' },
-      { page: 1, category: category.id, source: 'all' },
+      { page: 1, category: 'all', source: 'demo' },
+      { page: 2, category: 'all', source: 'demo' },
+      { page: 1, category: category.id, source: 'demo' },
     ]),
   )
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
@@ -1094,4 +1127,86 @@ test('MIME纠正后的文件格式真实可见、技术说明按需展开，不�
   }
   expect(errors).toEqual([])
   await page.screenshot({ path: testInfo.outputPath('mime-corrected-formats.png') })
+})
+
+test('大曲库滚动和搜索保留完整的字母索引、选择与队列定位', async ({ page }) => {
+  const count = 2400
+  const tracks = Array.from({ length: count }, (_, i) => {
+    const title = (i < 1200 ? 'A' : 'Z') + String(i + 1).padStart(4, '0')
+    return {
+      id: 'local:' + i.toString(16).padStart(64, '0'),
+      providerId: 'local',
+      title,
+      artist: '本地歌手',
+      album: '测试专辑',
+      duration: 180,
+      coverUrl: '',
+      qualities: ['flac'],
+      fileName: title + '.flac',
+      size: 12000000,
+      modifiedAt: 1,
+    }
+  })
+  await page.route('**/api/v1/auth/session', async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({ response, json: { ...(await response.json()), localMusicEnabled: true } })
+  })
+  await page.route('**/api/v1/local-music?*', async (route) => {
+    const cursor = Number(new URL(route.request().url()).searchParams.get('cursor'))
+    const end = cursor + 200
+    await route.fulfill({
+      json: {
+        configured: true,
+        pending: end < count,
+        cursor: String(end),
+        scanned: end,
+        tracks: tracks.slice(cursor, end),
+      },
+    })
+  })
+  const current = tracks[1200]!
+  const localPath = '**/api/v1/local-music/' + encodeURIComponent(current.id)
+  await page.route(localPath, (route) => route.fulfill({ json: current }))
+  await page.route(localPath + '/audio', (route) =>
+    route.fulfill({ contentType: 'audio/wav', body: silentWav() }),
+  )
+  await page.goto('/local-music')
+  const list = page.getByRole('list', { name: '本地歌曲列表' })
+  await expect(list).toBeVisible({ timeout: 20000 })
+  await expect(page.getByRole('button', { name: '刷新', exact: true })).toBeEnabled({ timeout: 20000 })
+  await expect(list.locator('li').first()).toHaveAttribute('aria-setsize', String(count))
+  expect(await list.locator('li').count()).toBeLessThan(100)
+  await page.getByRole('button', { name: '跳到 Z 组' }).click()
+  await expect(list.getByRole('button', { name: '播放 Z1201' })).toBeInViewport()
+  await list.getByRole('button', { name: '播放 Z1201' }).click()
+  await expect(list.getByRole('button', { name: '暂停 Z1201' })).toBeVisible()
+  await page.getByRole('button', { name: '多选歌曲' }).click()
+  await list.getByRole('button', { name: '选择 Z1201' }).click()
+  await list.evaluate((element) => {
+    element.scrollTop = element.scrollHeight
+  })
+  await expect(list.getByRole('button', { name: '选择 Z2400' })).toBeInViewport()
+  await list.getByRole('button', { name: '选择 Z2400' }).click()
+  await expect(page.getByText('已选中 2 项')).toBeVisible()
+  await page.getByRole('button', { name: '全选', exact: true }).click()
+  await expect(page.getByText('已选中 2400 项')).toBeVisible()
+  await page.getByRole('button', { name: '退出多选' }).click()
+  await page.getByRole('button', { name: '定位当前播放' }).click()
+  await expect(list.locator('li[aria-posinset="1201"][data-current=true]')).toBeInViewport()
+  const search = page.getByRole('searchbox', { name: '搜索本地歌曲' })
+  if (!(await search.isVisible()))
+    await page.getByRole('button', { name: '搜索本地歌曲', exact: true }).click()
+  await search.fill('Z2400')
+  await expect(list.locator('li')).toHaveCount(1)
+  await expect(list.getByRole('button', { name: '播放 Z2400' })).toBeInViewport()
+  const cancel = page.getByRole('button', { name: '取消搜索', exact: true })
+  if (await cancel.isVisible()) await cancel.click()
+  else await page.getByRole('button', { name: '清空本地搜索', exact: true }).click()
+  const playing = list.locator('li[aria-posinset="1201"][data-current=true]')
+  await expect(playing).toBeInViewport()
+  const { width, height } = page.viewportSize()!
+  await page.setViewportSize({ width: width >= 800 ? 390 : 1440, height })
+  await expect(page.locator('.local-music-page')).toHaveAttribute('data-desktop', String(width < 800))
+  await expect(playing).toBeInViewport()
+  await expect(list.locator('li').first()).toHaveAttribute('aria-setsize', String(count))
 })
