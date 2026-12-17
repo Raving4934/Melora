@@ -19,6 +19,7 @@ it.each(['deadline', 'navigation'] as const)('目录请求同时服从超时和�
   vi.stubGlobal('fetch', fetcher)
   const request = api('/search?q=fixture', { signal: navigation.signal })
   const expected = request.catch((error) => error)
+  await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1))
   if (cause === 'deadline') await vi.advanceTimersByTimeAsync(15_000)
   else navigation.abort()
 

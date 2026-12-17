@@ -7,7 +7,7 @@ import {
 } from './data-identity'
 import { useSyncExternalStore } from 'react'
 
-// 只存设备侧显示偏好，不进入播放器引擎或服务端 Settings 合同。
+// 本地保存字号作为冷启动缓存。
 export const LYRIC_FONT_STORAGE_KEY = CLIENT_DATA_KEYS.lyric
 export const lyricFontOptions = [
   { value: 'small', label: '小', scale: 0.8 },
@@ -90,7 +90,7 @@ export function useLyricFontPreference() {
   return useSyncExternalStore(subscribeLyricFont, getLyricFontPreference, () => defaultPreference)
 }
 
-// 只更新当前设备的显示快照，不改服务器/旧数据代际的偏好。
+// 切库时重新读取对应的本地缓存。
 export function reloadLyricFontPreference() {
   publish(readStored())
 }

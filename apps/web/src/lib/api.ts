@@ -4,13 +4,35 @@ import { notify } from '../stores/ui'
 import { apiURL, appBasePath } from './base'
 import { currentDataGeneration, validDataIdentity } from './data-identity'
 import type { Session } from './types'
+
+const bookListTime = 15 * 60_000
+const stableCatalog = /^\/(?:audiobooks|charts|playlists|playlist-categories)(?:[?/]|$)/
+const changingCatalog = /^\/(?:search|recommendations|discovery)(?:[?/]|$)/
+const isCatalog = (path: string) => stableCatalog.test(path) || changingCatalog.test(path)
+const catalogMayRefetch = (error: Error | null) =>
+  !(error instanceof APIError && (error.catalogRetryAt ?? 0) > Date.now())
+
 export const queryClient = new QueryClient({
   queryCache: new QueryCache({
     onError: (error, query) => {
       if (query.state.data !== undefined) notify(`更新失败，已保留现有内容：${error.message}`, 'error')
     },
   }),
-  defaultOptions: { queries: { staleTime: 30_000, retry: 1, refetchOnWindowFocus: false } },
+  defaultOptions: {
+    queries: {
+      staleTime: ({ queryKey: [path] }) => {
+        if (typeof path !== 'string') return 30_000
+        if (path.startsWith('/audiobooks/')) return bookListTime
+        return stableCatalog.test(path) ? 120_000 : 30_000
+      },
+      retry: (count, error) =>
+        count < 1 && !(error instanceof APIError && error.catalogRetryAt !== undefined),
+      retryOnMount: ({ state }) => catalogMayRefetch(state.error),
+      refetchOnMount: ({ state }) => catalogMayRefetch(state.error),
+      refetchOnReconnect: ({ state }) => catalogMayRefetch(state.error),
+      refetchOnWindowFocus: false,
+    },
+  },
 })
 function gatewaySessionLost(message: string) {
   void queryClient.cancelQueries({ predicate: (query) => query.queryKey[0] !== '/auth/session' })
@@ -45,10 +67,25 @@ export class APIError extends Error {
     public status: number,
     public code: string,
     public resolution?: PlaybackFailure,
+    public readonly catalogRetryAt?: number,
   ) {
     super(message)
     this.name = 'APIError'
   }
+}
+function catalogRetryAt(response: Response, code: string, message: string) {
+  // Go 目录还会将限流包成通用 502，保留原始错误码供调用者显示。
+  if (
+    response.status !== 429 &&
+    code !== 'catalog_rate_limited' &&
+    code !== 'rate_limited' &&
+    !(code === 'catalog_unavailable' && message.includes('目录请求频率受限'))
+  )
+    return
+  const value = response.headers.get('Retry-After')?.trim() || ''
+  const now = Date.now()
+  const delay = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - now
+  return now + (Number.isNaN(delay) ? 60_000 : Math.min(600_000, Math.max(0, delay)))
 }
 interface GatewaySession {
   authenticated: boolean
@@ -74,15 +111,22 @@ async function gatewayCSRF(force: boolean, signal: AbortSignal, generation: stri
 }
 export async function api<T>(
   path: string,
-  { signal: owner, timeoutMs = 15_000, ...init }: RequestInit & { timeoutMs?: number } = {},
+  {
+    signal: owner,
+    timeoutMs = path === '/local-music' || path === '/local-music?refresh=1' ? 125_000 : 15_000,
+    readResponse,
+    ...init
+  }: RequestInit & { timeoutMs?: number; readResponse?: (response: Response) => Promise<T> } = {},
 ): Promise<T> {
+  // Strict Mode 会同步卸载后重新订阅。先让已作废的目录读取收到取消信号。
+  if (owner && (init.method || 'GET').toUpperCase() === 'GET' && isCatalog(path)) await Promise.resolve()
   owner?.throwIfAborted()
   const controller = new AbortController()
   const cancel = () => controller.abort(owner?.reason)
   owner?.addEventListener('abort', cancel, { once: true })
   const timer = setTimeout(() => controller.abort(new DOMException('请求超时', 'TimeoutError')), timeoutMs)
   try {
-    return await request<T>(path, init, controller.signal)
+    return await request<T>(path, init, controller.signal, undefined, readResponse)
   } finally {
     clearTimeout(timer)
     owner?.removeEventListener('abort', cancel)
@@ -93,6 +137,7 @@ async function request<T>(
   init: RequestInit,
   signal: AbortSignal,
   csrfRetry?: { generation: string | null },
+  readResponse?: (response: Response) => Promise<T>,
 ): Promise<T> {
   signal.throwIfAborted()
   const method = (init.method || 'GET').toUpperCase()
@@ -127,7 +172,7 @@ async function request<T>(
     if (gatewayWrite && !csrfRetry && response.status === 403 && body?.error?.code === 'csrf_rejected') {
       // 校验失败在写入前返回，允许更新会话后最多重发一次，不重复成功写操作。
       await gatewayCSRF(true, signal, generation)
-      return request<T>(path, init, signal, { generation })
+      return request<T>(path, init, signal, { generation }, readResponse)
     }
     if (
       appBasePath &&
@@ -138,13 +183,20 @@ async function request<T>(
     }
     if (!appBasePath && response.status === 401 && path !== '/auth/session')
       void queryClient.invalidateQueries({ queryKey: ['/auth/session'] })
+    const message =
+      typeof body?.error?.message === 'string' && body.error.message
+        ? body.error.message
+        : `请求失败（${response.status}）`
+    const code = body?.error?.code || 'REQUEST_FAILED'
     throw new APIError(
-      body?.error?.message || `请求失败（${response.status}）`,
+      message,
       response.status,
-      body?.error?.code || 'REQUEST_FAILED',
+      code,
       playbackFailure(path, response.headers),
+      method === 'GET' && isCatalog(path) ? catalogRetryAt(response, code, message) : undefined,
     )
   }
+  if (readResponse) return readResponse(response)
   if (response.status === 204) return undefined as T
   if (!response.headers.get('Content-Type')?.includes('application/json')) {
     if (appBasePath) gatewaySessionLost('飞牛登录已失效或网关尚未就绪，请重新打开应用。')
@@ -199,6 +251,7 @@ export function useAPI<T>(path: string, enabled = true) {
   const query = useQuery<T>({
     queryKey: [path],
     queryFn: ({ signal }) => api<T>(path, { signal }),
+    ...(path.startsWith('/audiobooks/') ? { gcTime: bookListTime } : {}),
     enabled,
     placeholderData: keepPreviousData,
     refetchInterval: appBasePath && path === '/auth/session' ? 30_000 : false,

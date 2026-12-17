@@ -1,0 +1,66 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { getPreferences, setPreference, startupURL, startPreferences } from './preferences'
+
+let stop: () => void
+let media: EventTarget & { matches: boolean }
+beforeEach(() => {
+  media = Object.assign(new EventTarget(), { matches: false })
+  vi.stubGlobal('matchMedia', () => media)
+  stop = startPreferences()
+})
+afterEach(() => {
+  localStorage.clear()
+  window.dispatchEvent(new StorageEvent('storage'))
+  stop()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+it('跟随系统时实时切换，播放界面可独立锁定或跟随全局', () => {
+  const root = document.documentElement
+  expect(root.dataset.theme).toBe('light')
+  media.matches = true
+  media.dispatchEvent(new Event('change'))
+  expect(root.dataset.theme).toBe('dark')
+  setPreference('theme', 'light')
+  expect(root.dataset.playerTheme).toBe('dark')
+  setPreference('playerTheme', 'auto')
+  expect(root.dataset.playerTheme).toBe('light')
+  setPreference('theme', 'dark')
+  expect(root.dataset.playerTheme).toBe('dark')
+})
+it('启动页只在没有深链、查询和锚点的根路径应用', () => {
+  setPreference('startup', '/discover')
+  const start = (path: string) => startupURL(new URL(path, 'http://localhost'))
+  expect(start('/')).toBe('/discover')
+  for (const path of [
+    '/library',
+    '/search?q=alice',
+    '/?type=chart',
+    '/#main-content',
+    '/settings#sync-settings',
+  ])
+    expect(start(path)).toBeNull()
+})
+it('偏好可跨页面恢复，非法值不能启动自动播放或导致外部跳转', () => {
+  setPreference('badge', 'split')
+  window.dispatchEvent(new StorageEvent('storage'))
+  expect(getPreferences().badge).toBe('split')
+  localStorage.setItem(
+    'melora:preferences:v1',
+    JSON.stringify({ autoPlay: 'true', theme: 'unknown', startup: '//example.org', showCovers: false }),
+  )
+  window.dispatchEvent(new StorageEvent('storage'))
+  expect(getPreferences()).toMatchObject({ autoPlay: false, theme: 'auto', startup: '/', showCovers: false })
+})
+it('本地歌曲可设为首页并从持久化偏好恢复', () => {
+  setPreference('startup', '/local-music')
+  window.dispatchEvent(new StorageEvent('storage'))
+  expect(startupURL(new URL('http://localhost/'))).toBe('/local-music')
+})
+it('持久化不可用时仅在内存生效，并报告保存失败', () => {
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    throw new Error('storage unavailable')
+  })
+  expect(setPreference('badge', 'split')).toBe(false)
+  expect(getPreferences().badge).toBe('split')
+})

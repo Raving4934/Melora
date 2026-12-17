@@ -1,0 +1,88 @@
+.settings-choice,
+.settings-choice-menu [role='option'] {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 10px;
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 1.4;
+  text-align: left;
+  font-weight: 500;
+  cursor: pointer;
+}
+.settings-choice {
+  background: var(--surface-subtle);
+}
+.settings-choice > svg {
+  color: var(--text-secondary);
+}
+.settings-choice > span:not(.quality-badge),
+.settings-choice-menu [role='option'] > span:not(.quality-badge) {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.settings-choice:is(:hover, [aria-expanded='true']) {
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+.settings-choice[aria-expanded='true'] > svg {
+  transform: rotate(180deg);
+  color: inherit;
+}
+.settings-choice:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+.settings-choice-menu {
+  position: fixed;
+  padding: 5px;
+  z-index: 90;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  background: var(--surface-float, var(--page));
+  color: var(--text-primary);
+  box-shadow:
+    0 3px 8px #11182b0a,
+    0 12px 34px #11182b1c;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+}
+.settings-choice-menu::-webkit-scrollbar {
+  display: none;
+}
+.settings-choice-menu [role='option']:not([aria-disabled='true']):is(:hover, [data-highlighted='true']) {
+  background: var(--surface-subtle);
+}
+.settings-choice-menu [role='option'][aria-selected='true'] {
+  color: var(--blue);
+  font-weight: 600;
+}
+.settings-choice-menu:not(:hover) [role='option'][data-highlighted='true'],
+.settings-choice-menu [role='option']:not([aria-disabled='true']):hover {
+  background: var(--blue-soft);
+}
+.settings-choice-menu [role='option'][aria-disabled='true'] {
+  color: var(--text-secondary);
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+.settings-choice-menu [role='option'] .quality-badge {
+  margin-left: auto;
+  order: 1;
+}
+.settings-choice-menu [role='option'] > svg {
+  order: 2;
+}
+.settings-choice-menu [role='option']:not([aria-selected='true'])::after {
+  content: '';
+  width: 16px;
+  order: 2;
+}

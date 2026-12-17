@@ -11,7 +11,15 @@ export function isImmersivePath(pathname: string, basename = '/') {
 export function setDocumentSurface(immersive: boolean, doc: Document = document) {
   doc.documentElement.dataset.meloraSurface = immersive ? 'immersive' : 'page'
   const meta = doc.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
-  if (meta) meta.content = immersive ? '#171a1e' : '#ffffff'
+  const { theme, playerTheme } = doc.documentElement.dataset
+  if (meta)
+    meta.content = immersive
+      ? playerTheme === 'light'
+        ? '#fafbfe'
+        : '#171a1e'
+      : theme === 'dark'
+        ? '#15171c'
+        : '#ffffff'
 }
 
 // 由 App 持有，不跟播放器进度重渲染；路由、鉴权和 ErrorBoundary 统一管理生命周期。

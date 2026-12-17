@@ -1,5 +1,7 @@
 import type { DataIdentity } from './data-identity'
 export interface Track {
+  year?: number
+  bookAlbumId?: string
   id: string
   providerId: string
   title: string
@@ -7,6 +9,9 @@ export interface Track {
   album: string
   duration: number
   coverUrl: string
+  /** 平台逐首声明的目录音质。旧缓存缺失时不显示徽标。 */
+  catalogQualities?: string[]
+  /** 音源支持的请求档位，供播放和下载选择。 */
   qualities: string[]
   canDownload: boolean
 }
@@ -19,6 +24,7 @@ export interface Collection {
   coverUrl: string
   trackCount: number
   playCount?: number
+  playCountLabel?: string
   category: string
   tracks?: Track[]
 }
@@ -89,6 +95,12 @@ export interface Provider {
   status: string
   capabilities: Record<'search' | 'charts' | 'playlists' | 'recommendations' | 'play' | 'download', boolean>
 }
+export interface AudioSpec {
+  codec: string
+  bitDepth?: number
+  sampleRate?: number
+  bitrateKbps?: number
+}
 export interface PlayInfo {
   trackId: string
   url: string
@@ -96,11 +108,19 @@ export interface PlayInfo {
   expiresAt?: string
   direct: boolean
   quality?: string
+  qualityReported?: boolean
+  streamId?: string
+  audioSpecId?: string
+  audioSpec?: AudioSpec
+  verifiedTier?: string
   sourceId?: string
   attemptedSources?: string[]
+  pendingSources?: string[]
   resolvedTrack?: Track
 }
+export type DownloadMode = 'browser' | 'server'
 export interface Settings {
+  downloadMode?: DownloadMode
   fileNameFormat?: 'title-artist' | 'artist-title' | 'title'
   embedTags?: boolean
   autoSwitchSource?: boolean
@@ -145,8 +165,20 @@ export interface SearchResult {
   artists: { id: string; name: string; coverUrl: string; trackCount: number }[]
   albums: { id: string; title: string; artist: string; coverUrl: string; trackCount: number }[]
 }
+export interface LyricWord {
+  /** 相对于歌曲起点的秒数。 */
+  time: number
+  end: number
+  text: string
+}
+export interface LyricLine {
+  time: number
+  text: string
+  words?: LyricWord[]
+}
 export interface Lyrics {
-  lines: { time: number; text: string }[]
+  plain?: string
+  lines: LyricLine[]
   source: string
 }
 export interface Session {
@@ -157,6 +189,10 @@ export interface Session {
   username?: string
   loginMethod?: 'token' | 'password'
   deployMode?: 'nas' | 'cloud'
+  downloadMode?: DownloadMode
+  serverDownloads?: boolean
+  localMusicEnabled?: boolean
+  clientState?: boolean
   error?: string
 }
 

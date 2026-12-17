@@ -8,4 +8,5 @@ export function basePathFromDocument(doc: Document = document): string {
 export const appBasePath = basePathFromDocument()
 export const appURL = (path: string) => `${appBasePath}${path.startsWith('/') ? '' : '/'}${path}`
 export const apiURL = (path: string) => appURL(`/api/v1${path}`)
-export const assetURL = (path: string) => (path.startsWith('/covers/') ? appURL(path) : path)
+export const assetURL = (path: string) =>
+  path.startsWith('/covers/') || path.startsWith('/api/v1/local-music/') ? appURL(path) : path
