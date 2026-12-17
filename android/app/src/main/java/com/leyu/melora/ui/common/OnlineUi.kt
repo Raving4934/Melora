@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -42,6 +43,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.foundation.text.BasicTextField
@@ -227,7 +229,12 @@ internal class SongListState(
     val showCovers: State<Boolean>,
     val currentTrack: State<UiTrack?>,
     val advancing: State<Boolean> = mutableStateOf(false),
-)
+    val favorites: State<Set<String>> = mutableStateOf(emptySet()),
+) {
+    // 列表项会在滚出屏幕或分屏重排时卸载，权限回调和歌单选择由列表宿主持有。
+    var playlistTarget by mutableStateOf<OnlineSong?>(null)
+    var downloadTarget by mutableStateOf<Pair<OnlineSong, LocalSong?>?>(null)
+}
 
 internal val LocalSongListState = staticCompositionLocalOf<SongListState> {
     error("SongListStateProvider is required")
@@ -247,14 +254,50 @@ internal fun SongListStateProvider(content: @Composable () -> Unit) {
     }.collectAsStateWithLifecycle(initialValue = initialTrack)
     val advancing = remember { PlaybackController.state.map { it.positionAdvancing }.distinctUntilChanged() }
         .collectAsStateWithLifecycle(initialValue = initiallyAdvancing)
-    val state = remember(songs, covers, currentTrack, advancing) { SongListState(songs, covers, currentTrack, advancing) }
-    CompositionLocalProvider(LocalSongListState provides state, content = content)
+    val favorites = UserLibrary.favoriteUids.collectAsStateWithLifecycle()
+    val state = remember(songs, covers, currentTrack, advancing, favorites) {
+        SongListState(songs, covers, currentTrack, advancing, favorites)
+    }
+    CompositionLocalProvider(LocalSongListState provides state) {
+        content()
+        SongActionHost(state)
+    }
 }
 
 @Composable
 internal fun isWideSongListWindow(): Boolean {
     val window = LocalWindowInfo.current.containerSize
     return with(LocalDensity.current) { window.width.toDp() >= 600.dp && window.height.toDp() >= 480.dp }
+}
+
+@Composable
+private fun SongActionHost(state: SongListState) {
+    state.playlistTarget?.let { song -> AddToPlaylistSheet(song) { state.playlistTarget = null } }
+    val (song, local) = state.downloadTarget ?: return
+    val context = LocalContext.current
+    val permission = when {
+        Build.VERSION.SDK_INT <= Build.VERSION_CODES.P -> Manifest.permission.WRITE_EXTERNAL_STORAGE
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> Manifest.permission.POST_NOTIFICATIONS
+        else -> null
+    }
+    fun start(granted: Boolean) {
+        state.downloadTarget = null
+        when {
+            !granted && permission == Manifest.permission.WRITE_EXTERNAL_STORAGE ->
+                PlaybackController.postMessage(context, "未获得存储权限，无法下载")
+            local != null && !song.isBookChapter -> Downloader.upgrade(context, song, local)
+            else -> {
+                PlaybackController.postMessage(context, "开始下载：${song.name}")
+                Downloader.enqueue(context, song)
+            }
+        }
+    }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission(), ::start)
+    LaunchedEffect(song) {
+        if (permission != null && ContextCompat.checkSelfPermission(context, permission) != PackageManager.PERMISSION_GRANTED) {
+            launcher.launch(permission)
+        } else start(true)
+    }
 }
 
 /** 通用在线歌曲行。 */
@@ -275,6 +318,7 @@ fun OnlineSongRow(
     leadingIndex: Int? = null,
     highlightContainer: Boolean = false,
     inCard: Boolean = false,
+    onRemoveFromPlaylist: (() -> Unit)? = null,
 ) {
     val shared = LocalSongListState.current
     val showCovers by shared.showCovers
@@ -381,16 +425,63 @@ fun OnlineSongRow(
                 )
             }
         }
-        if (isFavorite) {
-            Icon(
-                Icons.Rounded.Favorite,
-                contentDescription = null,
-                tint = AccentRed,
-                modifier = Modifier.size(16.dp),
-            )
+        SongRowActions(
+            selectionMode, selected, onMore, onClick, matchedLocal, isFavorite,
+            chapter = song.isBookChapter, onRemoveFromPlaylist = onRemoveFromPlaylist,
+        ) { song }
+    }
+}
+
+internal val SongActionWidth = 48.dp
+
+// 序号、封面先于权重标题测量。按余下空间判断，给标题、音质徽标和歌手留出随字号增长的宽度。
+@Composable
+internal fun SongActionSlot(count: Int, compact: @Composable () -> Unit, expanded: @Composable () -> Unit) {
+    val required = SongActionWidth * count + 228.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+    if (with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() } < 520.dp) {
+        compact()
+    } else {
+        BoxWithConstraints {
+            if (maxWidth >= required) expanded() else compact()
         }
-        if (onMore != null || selectionMode) {
-            SongRowSelectionAction(selectionMode, selected, onMore, onClick)
+    }
+}
+
+@Composable
+internal fun SongRowActions(
+    selectionMode: Boolean,
+    selected: Boolean,
+    onMore: (() -> Unit)?,
+    onToggle: () -> Unit,
+    local: LocalSong?,
+    isFavorite: Boolean = false,
+    chapter: Boolean = false,
+    onRemoveFromPlaylist: (() -> Unit)? = null,
+    onDeleteLocal: (() -> Unit)? = null,
+    song: () -> OnlineSong,
+) {
+    val compact: @Composable () -> Unit = {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (isFavorite) Icon(Icons.Rounded.Favorite, null, tint = AccentRed, modifier = Modifier.size(16.dp))
+            if (onMore != null || selectionMode) SongRowSelectionAction(selectionMode, selected, onMore, onToggle)
+        }
+    }
+    if (chapter || onMore == null) {
+        if (isFavorite || onMore != null || selectionMode) compact()
+        return
+    }
+    val count = if (onRemoveFromPlaylist != null || onDeleteLocal != null) 5 else 4
+    SongActionSlot(count, compact) {
+        if (selectionMode) {
+            SongRowSelectionAction(true, selected, null, onToggle)
+        } else {
+            val state = LocalSongListState.current
+            val item = remember(song) { song() }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                SongActions(item, local, isFavorite || item.uid in state.favorites.value,
+                    onRemoveFromPlaylist = onRemoveFromPlaylist, onDeleteLocal = onDeleteLocal,
+                    onAdd = { state.playlistTarget = item })
+            }
         }
     }
 }
@@ -554,18 +645,16 @@ fun SongMoreSheet(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val sheetState = rememberMeloraBottomSheetState(skipPartiallyExpanded = true)
     val closeSheet = rememberSheetDismiss(sheetState)
-    val favoriteUids by UserLibrary.favoriteUids.collectAsStateWithLifecycle()
-    val isFavorite = song.uid in favoriteUids
+    val shared = LocalSongListState.current
+    val isFavorite = song.uid in shared.favorites.value
     val isBook = song.isBookChapter
     val book = remember(song) { if (isBook) bookAlbumOf(song) else null }
     val favoriteBooks by UserLibrary.favoritePlaylists.collectAsStateWithLifecycle()
     val isBookFavorite = book != null && favoriteBooks.any { it.id == book.id && it.source == book.source }
     // 本地索引、播放器与抽屉只使用一条实时链路：当前歌曲先复用播放器已解析封面，
     // 文件内嵌封面/本地缓存就绪后再无闪烁地接管，避免抽屉保留点击瞬间的陈旧 LocalSong 快照。
-    val shared = LocalSongListState.current
     val localSongs by shared.localSongs
     val currentTrack by shared.currentTrack
     val explicitLocalId = localCoverSong?.id
@@ -587,34 +676,6 @@ fun SongMoreSheet(
     // 已有低音质本地文件不能挡住升级入口，是否重复由下载器依据真实规格判断。
     val downloadAllowed = allowDownload && (!isBook || (matchedLocal == null && DownloadCenter.saved(song.audioUid) == null))
     var showPlaylistPicker by remember { mutableStateOf(false) }
-    val startDownload: () -> Unit = {
-        val local = matchedLocal
-        if (local != null && !isBook) {
-            // 检查归下载器应用级任务所有，关闭抽屉也能收到结果，不产生一闪而过的下载记录。
-            Downloader.upgrade(context, song, local)
-        } else {
-            PlaybackController.postMessage(context, "开始下载：${song.name}")
-            Downloader.enqueue(context, song)
-        }
-    }
-    val storagePermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        closeSheet {
-            if (granted) startDownload() else PlaybackController.postMessage(context, "未获得存储权限，无法下载")
-            onDismiss()
-        }
-    }
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) {
-        // 无论是否授予通知权限都继续下载（未授予时只是不显示通知栏进度）
-        closeSheet {
-            startDownload()
-            onDismiss()
-        }
-    }
-
     if (showPlaylistPicker) {
         AddToPlaylistSheet(song) { showPlaylistPicker = false; onDismiss() }
         return
@@ -715,101 +776,86 @@ fun SongMoreSheet(
                             closeSheet { submitLibraryWrite { UserLibrary.toggleFavorite(song) }; onDismiss() }
                         }
                     }
-                } else {
-                    SheetAction(
-                        icon = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                        tint = if (isFavorite) sheetAccent else sheetBrand,
-                        label = if (isFavorite) "取消收藏" else "收藏到我的列表",
-                        subtitle = if (isFavorite) "从「我的列表」收藏夹中移除" else "保存到「我的列表」收藏夹",
-                        destructive = isFavorite,
-                    ) {
-                        closeSheet {
-                            submitLibraryWrite { UserLibrary.toggleFavorite(song) }
-                            onDismiss()
-                        }
-                    }
-                    SheetAction(
-                        icon = Icons.AutoMirrored.Outlined.PlaylistPlay,
-                        tint = Color(0xFF0284C7),
-                        label = "下一首播放",
-                        subtitle = "加入当前播放队列的下一顺位",
-                    ) {
-                        closeSheet {
-                            PlaybackController.addToQueueNext(context, UiTrack.fromOnline(song))
-                            onDismiss()
-                        }
-                    }
-                    SheetAction(
-                        icon = Icons.AutoMirrored.Outlined.PlaylistAdd,
-                        tint = Color(0xFF7C3AED),
-                        label = "添加到歌单",
-                        subtitle = "收录到自建歌单中分类管理",
-                        showArrow = true,
-                    ) {
-                        closeSheet { showPlaylistPicker = true }
-                    }
                 }
-                if (onRemoveFromPlaylist != null) {
-                    SheetAction(
-                        icon = Icons.Rounded.RemoveCircleOutline,
-                        tint = sheetAccent,
-                        label = "从歌单移除",
-                        subtitle = "仅从此歌单列表中移除该歌曲",
-                        destructive = true,
-                    ) {
-                        closeSheet {
-                            onRemoveFromPlaylist()
-                            onDismiss()
-                        }
-                    }
-                }
-                if (downloadAllowed) {
-                    SheetAction(
-                        icon = Icons.Outlined.Download,
-                        tint = Color(0xFF1E88E5),
-                        label = if (isBook) "下载本集" else if (matchedLocal != null) "下载更高音质" else "下载音频",
-                        subtitle = if (isBook) null else if (matchedLocal != null) "先检查音质提升，无更优版本不新增记录" else "按下载设置保存",
-                    ) {
-                        val needsStorage = Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
-                            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
-                            PackageManager.PERMISSION_GRANTED
-                        val needsNotification = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-                            PackageManager.PERMISSION_GRANTED
-                        when {
-                            needsStorage -> storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                            needsNotification -> {
-                                // 下载前申请通知权限，用于通知栏展示进度；拒绝也不阻断下载
-                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            }
-                            else -> closeSheet {
-                                startDownload()
-                                onDismiss()
-                            }
-                        }
-                    }
-                }
+                SongActions(
+                    song, matchedLocal, isFavorite, downloadAllowed, onRemoveFromPlaylist, onDeleteLocal,
+                    onAdd = { closeSheet { showPlaylistPicker = true } },
+                    afterClose = { action -> closeSheet { action(); onDismiss() } },
+                )
                 if (isBook && onRemoveRecentProgram != null) {
                     SheetAction(Icons.Rounded.RemoveCircleOutline, sheetAccent, "移除播放记录", destructive = true) {
                         closeSheet { onRemoveRecentProgram(); onDismiss() }
                     }
                 }
-                if (onDeleteLocal != null) {
-                    SheetAction(
-                        icon = Icons.Outlined.DeleteOutline,
-                        tint = sheetAccent,
-                        label = "永久删除",
-                        subtitle = "从设备中删除该音频文件，无法恢复",
-                        destructive = true,
-                    ) {
-                        closeSheet {
-                            onDeleteLocal()
-                            onDismiss()
-                        }
-                    }
-                }
             }
         }
+    }
+}
+
+/** 抽屉和宽行共用同一组操作及可用条件。听书专属操作仍由章节菜单提供。 */
+@Composable
+private fun SongActions(
+    song: OnlineSong,
+    local: LocalSong?,
+    favorite: Boolean,
+    downloadAllowed: Boolean = true,
+    onRemoveFromPlaylist: (() -> Unit)? = null,
+    onDeleteLocal: (() -> Unit)? = null,
+    onAdd: () -> Unit,
+    afterClose: ((() -> Unit) -> Unit)? = null,
+) {
+    val context = LocalContext.current
+    val state = LocalSongListState.current
+    val palette = currentMeloraSheetPalette()
+    @Composable fun Action(
+        icon: androidx.compose.ui.graphics.vector.ImageVector,
+        label: String,
+        subtitle: String?,
+        tint: Color,
+        destructive: Boolean = false,
+        opensPicker: Boolean = false,
+        active: Boolean = false,
+        click: () -> Unit,
+    ) {
+        if (afterClose == null) {
+            IconButton(onClick = click, modifier = Modifier.size(SongActionWidth, 36.dp)) {
+                Icon(icon, label, tint = if (active) AccentRed else TextSub,
+                    modifier = Modifier.size(20.dp))
+            }
+        } else {
+            SheetAction(icon, tint, label, subtitle, showArrow = opensPicker, destructive = destructive) {
+                if (opensPicker) click() else afterClose(click)
+            }
+        }
+    }
+    if (!song.isBookChapter) {
+        Action(
+            if (favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+            if (favorite) "取消收藏" else "收藏到我的列表",
+            if (favorite) "从「我的列表」收藏夹中移除" else "保存到「我的列表」收藏夹",
+            if (favorite) palette.accent else palette.brand, destructive = favorite, active = favorite,
+        ) { submitLibraryWrite { UserLibrary.toggleFavorite(song) } }
+        Action(Icons.AutoMirrored.Outlined.PlaylistPlay, "下一首播放", "加入当前播放队列的下一顺位", Color(0xFF0284C7)) {
+            PlaybackController.addToQueueNext(context, UiTrack.fromOnline(song))
+        }
+        Action(Icons.AutoMirrored.Outlined.PlaylistAdd, "添加到歌单", "收录到自建歌单中分类管理",
+            Color(0xFF7C3AED), opensPicker = true, click = onAdd)
+    }
+    if (onRemoveFromPlaylist != null) {
+        Action(Icons.Rounded.RemoveCircleOutline, "从歌单移除", "仅从此歌单列表中移除该歌曲",
+            palette.accent, destructive = true, click = onRemoveFromPlaylist)
+    }
+    if (downloadAllowed) {
+        Action(
+            Icons.Outlined.Download,
+            if (song.isBookChapter) "下载本集" else if (local != null) "下载更高音质" else "下载音频",
+            if (song.isBookChapter) null else if (local != null) "先检查音质提升，无更优版本不新增记录" else "按下载设置保存",
+            Color(0xFF1E88E5),
+        ) { state.downloadTarget = song to local }
+    }
+    if (onDeleteLocal != null) {
+        Action(Icons.Outlined.DeleteOutline, "永久删除", "从设备中删除该音频文件，无法恢复",
+            palette.accent, destructive = true, click = onDeleteLocal)
     }
 }
 

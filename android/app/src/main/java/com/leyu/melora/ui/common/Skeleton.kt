@@ -141,6 +141,7 @@ fun SkeletonSongList(
     showMore: Boolean = true,
     rowSpacing: Dp = 0.dp,
     showDividers: Boolean = false,
+    chapters: Boolean = false,
 ) = WithSkeletonPulse {
     val showCovers by LocalSongListState.current.showCovers
     Column(
@@ -185,12 +186,19 @@ fun SkeletonSongList(
                     )
                 }
                 if (showMore) {
-                    // 与竖排「更多」图标同形：细长竖条占位，避免加载完跳变
-                    Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
-                        ShimmerBox(
-                            Modifier.size(width = 5.dp, height = 20.dp),
-                            cornerRadius = 2.5.dp,
-                        )
+                    val more: @Composable () -> Unit = {
+                        Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                            ShimmerBox(Modifier.size(5.dp, 20.dp), cornerRadius = 2.5.dp)
+                        }
+                    }
+                    if (chapters) more() else SongActionSlot(4, more) {
+                        Row {
+                            repeat(4) {
+                                Box(Modifier.size(SongActionWidth, 36.dp), contentAlignment = Alignment.Center) {
+                                    ShimmerBox(Modifier.size(16.dp), cornerRadius = 8.dp)
+                                }
+                            }
+                        }
                     }
                 }
             }

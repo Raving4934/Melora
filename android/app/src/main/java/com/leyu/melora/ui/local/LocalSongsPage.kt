@@ -92,7 +92,7 @@ import com.leyu.melora.ui.common.AddToPlaylistSheet
 import com.leyu.melora.ui.common.BadgePill
 import com.leyu.melora.ui.common.QualityBadgeHeight
 import com.leyu.melora.ui.common.BrandBlue
-import com.leyu.melora.ui.common.SongRowSelectionAction
+import com.leyu.melora.ui.common.SongRowActions
 import com.leyu.melora.ui.common.isWideSongListWindow
 import com.leyu.melora.ui.common.ChromeScaffold
 import com.leyu.melora.ui.common.DetailPageHost
@@ -409,7 +409,6 @@ internal fun LocalSongsListContent(
                         selectionMode = selection.active,
                         selected = song.localUid() in selection.selectedUids,
                         isCurrent = song.id == playingLocalId,
-                        hasIndexBar = sections.isNotEmpty(),
                         onClick = {
                             if (selection.active) {
                                 selection.toggle(song.localUid())
@@ -424,6 +423,7 @@ internal fun LocalSongsListContent(
                             }
                         },
                         onMore = { onMore(song) },
+                        onDelete = { onDeleteSelection(listOf(song)) },
                     )
                 }
             }
@@ -587,9 +587,9 @@ internal fun LocalSongRow(
     selectionMode: Boolean,
     selected: Boolean,
     isCurrent: Boolean = false,
-    hasIndexBar: Boolean = false,
     onClick: () -> Unit,
     onMore: (() -> Unit)?,
+    onDelete: (() -> Unit)? = null,
 ) {
     val shared = LocalSongListState.current
     val showCovers by shared.showCovers
@@ -599,10 +599,11 @@ internal fun LocalSongRow(
     val rowModifier = if (isWideSongListWindow()) {
         Modifier
             .fillMaxWidth()
-            .padding(start = 8.dp, end = if (hasIndexBar) 18.dp else 8.dp)
+            // 保留字母索引的触摸区，切换排序时行尾操作不左右跳动。
+            .padding(start = 8.dp, end = 18.dp)
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(start = 8.dp, end = if (hasIndexBar) 0.dp else 2.5.dp, top = 8.dp, bottom = 8.dp)
+            .padding(start = 8.dp, top = 8.dp, bottom = 8.dp)
     } else {
         Modifier
             .fillMaxWidth()
@@ -660,7 +661,9 @@ internal fun LocalSongRow(
             }
         }
 
-        SongRowSelectionAction(selectionMode, selected, onMore, onClick)
+        SongRowActions(selectionMode, selected, onMore, onClick, song, onDeleteLocal = onDelete) {
+            song.toOnlineSong()
+        }
     }
 }
 

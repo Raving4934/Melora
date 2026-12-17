@@ -272,6 +272,7 @@ internal fun LocalSearchPage(
                                     }
                                 },
                                 onMore = { onMore(song) },
+                                onDelete = { onDeleteSelection(listOf(song)) },
                             )
                         }
                     }

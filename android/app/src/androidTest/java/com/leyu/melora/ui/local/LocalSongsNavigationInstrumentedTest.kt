@@ -2,6 +2,11 @@ package com.leyu.melora.ui.local
 
 import com.leyu.melora.ui.awaitStable
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
@@ -66,20 +71,22 @@ class LocalSongsNavigationInstrumentedTest {
     private var refreshes = 0
     private val moreSongs = mutableListOf<String>()
 
-    private fun showPage() {
+    private fun showPage(maxWidth: Dp = Dp.Infinity) {
         compose.setContent {
             list = rememberLazyListState()
             MaterialTheme {
                 CompositionLocalProvider(LocalSongListState provides shared) {
-                val content = rememberLocalSongsContent(songs.value, field.value, ascending = true)
-                SideEffect { published = content }
-                LocalSongsListContent(
-                    content = content,
-                    selection = selection,
-                    listState = list, onOpenDrawer = {}, onOpenSearch = {}, onOpenSortSheet = {},
-                    onMore = { moreSongs += it.id }, onDeleteSelection = {}, onAddToPlaylist = {},
-                    pullEnabled = true, refreshing = false, onRefresh = { refreshes++ },
-                )
+                    Box(Modifier.widthIn(max = maxWidth)) {
+                        val content = rememberLocalSongsContent(songs.value, field.value, ascending = true)
+                        SideEffect { published = content }
+                        LocalSongsListContent(
+                            content = content,
+                            selection = selection,
+                            listState = list, onOpenDrawer = {}, onOpenSearch = {}, onOpenSortSheet = {},
+                            onMore = { moreSongs += it.id }, onDeleteSelection = {}, onAddToPlaylist = {},
+                            pullEnabled = true, refreshing = false, onRefresh = { refreshes++ },
+                        )
+                    }
                 }
             }
         }
@@ -158,7 +165,7 @@ class LocalSongsNavigationInstrumentedTest {
 
     @Test
     fun moreButtonKeepsItsPositionAndReceivesTouchesBesideTheRail() {
-        showPage()
+        showPage(maxWidth = 400.dp)
         val more = compose.onAllNodesWithContentDescription("更多")[3]
         val originalCenter = compose.awaitStable(more).center.x
         val rail = compose.onNodeWithTag("local-song-index").fetchSemanticsNode().boundsInRoot

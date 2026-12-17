@@ -110,6 +110,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -178,6 +179,7 @@ import com.leyu.melora.ui.common.chromeHeaderColor
 import com.leyu.melora.ui.common.BrandBlue
 import com.leyu.melora.ui.common.AccentRed
 import com.leyu.melora.ui.common.CardWhite
+import com.leyu.melora.ui.common.MeloraAlertDialog
 import com.leyu.melora.ui.common.EmptyState
 import com.leyu.melora.ui.common.OnlineSongsPage
 import com.leyu.melora.ui.common.OnlineSongRow
@@ -2707,6 +2709,10 @@ private fun UserPlaylistDetail(
     val context = LocalContext.current
     val playlists by UserLibrary.playlists.collectAsStateWithLifecycle()
     val current = playlists.firstOrNull { it.id == playlist.id } ?: playlist
+    var pendingRemoval by remember(current.id) { mutableStateOf<OnlineSong?>(null) }
+    fun removeSong(song: OnlineSong) {
+        submitLibraryWrite { UserLibrary.removeFromPlaylist(current.id, song.uid) }
+    }
     val songs = current.songs
     val sourceUids = remember(songs) { songs.map(OnlineSong::audioUid) }
     val listState = key(current.id) { rememberLazyListState() }
@@ -2800,6 +2806,7 @@ private fun UserPlaylistDetail(
                         song = song,
                         showAlbum = true,
                         onMore = { moreSong = song },
+                        onRemoveFromPlaylist = { pendingRemoval = song },
                         onClick = {
                             PlaybackController.playFromCollection(
                                 context,
@@ -2833,11 +2840,23 @@ private fun UserPlaylistDetail(
         )
     }
 
+    pendingRemoval?.let { song ->
+        MeloraAlertDialog(
+            onDismissRequest = { pendingRemoval = null },
+            title = { Text("从歌单移除", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = TextMain) },
+            text = { Text("将《${song.name}》从「${current.name}」移除？", fontSize = 14.sp, color = TextSub) },
+            confirmButton = {
+                TextButton(onClick = { pendingRemoval = null; removeSong(song) }) { Text("移除", color = AccentRed) }
+            },
+            dismissButton = { TextButton(onClick = { pendingRemoval = null }) { Text("取消", color = TextSub) } },
+            containerColor = CardWhite,
+        )
+    }
     moreSong?.let { song ->
         SongMoreSheet(
             song,
-             onDismiss = { moreSong = null },
-            onRemoveFromPlaylist = { submitLibraryWrite { UserLibrary.removeFromPlaylist(current.id, song.uid) } },
+            onDismiss = { moreSong = null },
+            onRemoveFromPlaylist = { removeSong(song) },
         )
     }
 }

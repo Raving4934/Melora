@@ -792,7 +792,7 @@ fun PlaylistDetailContent(
                                     verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
                                     bookToolbar()
-                                    SkeletonSongList(modifier = Modifier.weight(1f).then(bodyHazeModifier), rows = 7, rowSpacing = 2.dp)
+                                    SkeletonSongList(modifier = Modifier.weight(1f).then(bodyHazeModifier), rows = 7, rowSpacing = 2.dp, chapters = isBook)
                                 }
                                 songs.isEmpty() -> EmptyState(emptyHint, Modifier.fillMaxSize().padding(top = chromeTopInset))
                                 else -> {
@@ -973,6 +973,7 @@ fun PlaylistDetailContent(
                                         .then(bodyHazeModifier),
                                     rows = 7,
                                     rowSpacing = 2.dp,
+                                    chapters = isBook,
                                 )
                             }
                             songs.isEmpty() -> EmptyState(
