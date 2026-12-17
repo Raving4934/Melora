@@ -95,12 +95,9 @@ class PackageTests(unittest.TestCase):
             self.assertFalse(entry['allUsers'])
             self.assertNotIn('port', entry)
             self.assertIn('MELORA_ACCESS_MODE=gateway', (stage / 'app/config/melora.env.example').read_text())
-            self.assertEqual((stage / 'wizard/config').read_bytes(),
-                             (self.root / 'packaging/fpk/wizard/config').read_bytes())
-            wizard = json.loads((stage / 'wizard/config').read_text())
-            self.assertTrue(wizard[0]['items'])
-            self.assertTrue(all(item['type'] == 'tips' and 'field' not in item
-                                for step in wizard for item in step['items']))
+            self.assertIn('disable_authorization_path=false\n', manifest)
+            self.assertFalse((stage / 'wizard/config').exists())
+            self.assertTrue((stage / 'cmd/config_callback').is_file())
             self.assertFalse((stage / 'wizard/.gitkeep').exists())
             self.assertTrue((stage / 'app/web/index.html').is_file())
             self.assertFalse((stage / 'app/web/ui').exists())
@@ -113,7 +110,7 @@ class PackageTests(unittest.TestCase):
         self.assert_no_fpk()
 
     def test_invalid_or_system_variable_wizard_is_not_staged(self):
-        wizard = self.root / 'packaging/fpk/wizard/config'
+        wizard = self.root / 'packaging/fpk/wizard/uninstall'
         for body in ['not-json', '{}', '[]', '[{"stepTitle":"bad","items":[{"type":"text","field":"TRIM_DATA_ACCESSIBLE_PATHS"}]}]']:
             with self.subTest(body=body):
                 wizard.write_text(body)
@@ -650,6 +647,42 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.pid_file.read_text(), first)
         self.config.write_bytes(before)
         self.run_hook('main', 'status')
+
+    def test_local_music_is_opt_in_and_independent_of_downloads(self):
+        music = self.root / 'music'
+        legacy = f'MELORA_DOWNLOAD_ROOT={music}\n'.encode()
+        self.config.write_bytes(legacy)
+        env = dict(self.env, MELORA_MUSIC_ROOT=str(music))
+        self.run_hook('main', 'start', env=env)
+        captured = self.captured_env()
+        self.assertEqual(captured['MELORA_MUSIC_ROOT'], '')
+        self.assertEqual(captured['MELORA_DOWNLOAD_ROOT'], str(music))
+        self.assertEqual(self.config.read_bytes(), legacy)
+
+    def test_local_music_legacy_root_survives_upgrade_and_permission_change(self):
+        music = self.root / 'music' / '本地 音乐'
+        music.mkdir()
+        song = music / '保留.flac'
+        song.write_bytes(b'LOCAL MUSIC FIXTURE')
+        downloads = self.root / 'downloads'
+        downloads.mkdir()
+        legacy = f'# 原配置\nMELORA_MUSIC_ROOT={music}\nMELORA_DOWNLOAD_ROOT={downloads}\n'.encode()
+        self.config.write_bytes(legacy)
+        self.run_hook('upgrade_init')
+        self.run_hook('upgrade_callback')
+        self.run_hook('main', 'start')
+        self.assertEqual(self.captured_env()['MELORA_MUSIC_ROOT'], str(music))
+        initial_pid = self.pid_file.read_text()
+        # 升级后飞牛可能仍带上旧向导字段。当前授权独立交给服务校验，旧字段不能改写配置。
+        env = dict(self.env, TRIM_DATA_ACCESSIBLE_PATHS='', wizard_music_root_action='clear')
+        self.run_hook('config_callback', env=env)
+        captured = self.captured_env()
+        self.assertNotEqual(self.pid_file.read_text(), initial_pid)
+        self.assertEqual(captured['TRIM_DATA_ACCESSIBLE_PATHS'], '')
+        self.assertEqual(captured['MELORA_MUSIC_ROOT'], str(music))
+        self.assertEqual(captured['MELORA_DOWNLOAD_ROOT'], str(downloads))
+        self.assertEqual(self.config.read_bytes(), legacy)
+        self.assertEqual(song.read_bytes(), b'LOCAL MUSIC FIXTURE')
 
     def test_revoking_grants_restarts_without_dropping_existing_restriction(self):
         music = self.root / 'music'

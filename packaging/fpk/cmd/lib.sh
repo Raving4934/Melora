@@ -185,6 +185,7 @@ load_config() {
     MELORA_ACCESS_MODE=gateway
     MELORA_ADDR=${MELORA_ADDR:-127.0.0.1:3780}
     MELORA_DOWNLOAD_ROOT=${MELORA_DOWNLOAD_ROOT:-}
+    MELORA_MUSIC_ROOT=
     MELORA_AUTH_TOKEN=${MELORA_AUTH_TOKEN:-}
     MELORA_ALLOW_INSECURE_HTTP=0
     local line key value config_fd
@@ -198,6 +199,7 @@ load_config() {
             MELORA_ACCESS_MODE) MELORA_ACCESS_MODE=$value ;;
             MELORA_ADDR) MELORA_ADDR=$value ;;
             MELORA_DOWNLOAD_ROOT) MELORA_DOWNLOAD_ROOT=$value ;;
+            MELORA_MUSIC_ROOT) MELORA_MUSIC_ROOT=$value ;;
             MELORA_AUTH_TOKEN) MELORA_AUTH_TOKEN=$value ;;
             MELORA_ALLOW_INSECURE_HTTP) MELORA_ALLOW_INSECURE_HTTP=$value ;;
             *) fail '配置含不支持的键；数据目录与静态目录由包管理。' ;;
@@ -505,7 +507,8 @@ audit() {
 }
 
 export_service_env() {
-    export MELORA_ACCESS_MODE MELORA_DATA_DIR MELORA_DOWNLOAD_ROOT WEB_DIR
+    # 旧配置目录由 Go 按当前授权校验后迁移，本地音乐设置保存在应用内。
+    export MELORA_ACCESS_MODE MELORA_DATA_DIR MELORA_DOWNLOAD_ROOT MELORA_MUSIC_ROOT WEB_DIR
     export MELORA_SOCKET MELORA_BASE_PATH MELORA_GATEWAY_AUTH
     # FPK 固定 NAS 形态与网关认证，不继承云端模式或管理员凭据。
     export MELORA_DEPLOY_MODE=nas
