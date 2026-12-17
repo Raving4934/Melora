@@ -145,6 +145,9 @@ func TestV18HTTPSProbeRedirectsKeepNoHeadersOrOldQuery(t *testing.T) {
 				t.Errorf("sent %s", name)
 			}
 		}
+		if r.UserAgent() != DefaultUserAgent {
+			t.Error("unexpected User-Agent")
+		}
 		if r.Method != "HEAD" || r.Header.Get("Accept-Encoding") != "identity" || r.URL.Scheme != "https" {
 			t.Fatal("non-HEAD/HTTPS request")
 		}

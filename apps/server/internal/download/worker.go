@@ -371,7 +371,6 @@ func (m *Manager) transferResponse(ctx context.Context, e *entry, root *os.Root,
 	}
 	req.Header.Set("Accept", "audio/*, application/ogg, application/octet-stream;q=0.5")
 	req.Header.Set("Accept-Encoding", "identity")
-	req.Header.Set("User-Agent", "Melora-Download/1")
 	if offset > 0 {
 		req.Header.Set("Range", "bytes="+strconv.FormatInt(offset, 10)+"-")
 		req.Header.Set("If-Range", resumeValidator(*meta))

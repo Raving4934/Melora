@@ -3,10 +3,12 @@ package catalog
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -135,45 +137,65 @@ func TestCoverStoreDeduplicatesConcurrentRequests(t *testing.T) {
 	}
 }
 
-func TestCoverStoreRetriesWhenInflightOwnerIsCancelled(t *testing.T) {
-	var calls atomic.Int32
-	started := make(chan struct{})
-	store := NewCoverStoreWith(func(ctx context.Context, _ string) ([]byte, string, error) {
-		if calls.Add(1) == 1 {
-			close(started)
-			<-ctx.Done()
-			return nil, "", ctx.Err()
+func TestCoverStoreKeepsSharedFetchWhenOwnerLeaves(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		release := make(chan struct{})
+		store := NewCoverStoreWith(func(ctx context.Context, _ string) ([]byte, string, error) {
+			calls.Add(1)
+			select {
+			case <-ctx.Done():
+				return nil, "", ctx.Err()
+			case <-release:
+				return []byte("PNG"), "image/png", nil
+			}
+		}, time.Now)
+		const url = "https://img1.kuwo.cn/cancelled.png"
+		ctx, cancel := context.WithCancel(t.Context())
+		first := make(chan error, 1)
+		go func() { _, _, err := store.Get(ctx, url); first <- err }()
+		synctest.Wait()
+		second := make(chan error, 1)
+		go func() {
+			data, _, err := store.Get(t.Context(), url)
+			if err == nil && string(data) != "PNG" {
+				err = errors.New("waiter received wrong image")
+			}
+			second <- err
+		}()
+		synctest.Wait()
+		cancel()
+		if err := <-first; !errors.Is(err, context.Canceled) {
+			t.Fatalf("owner cancellation lost: %v", err)
 		}
-		return []byte("PNG"), "image/png", nil
-	}, time.Now)
-
-	ownerCtx, cancelOwner := context.WithCancel(context.Background())
-	ownerDone := make(chan error, 1)
-	go func() {
-		_, _, err := store.Get(ownerCtx, "https://img1.kuwo.cn/cancelled.png")
-		ownerDone <- err
-	}()
-	<-started
-
-	waiterDone := make(chan error, 1)
-	go func() {
-		data, _, err := store.Get(context.Background(), "https://img1.kuwo.cn/cancelled.png")
-		if err == nil && string(data) != "PNG" {
-			err = errors.New("waiter received wrong image")
+		close(release)
+		if err := <-second; err != nil || calls.Load() != 1 {
+			t.Fatalf("live waiter: err=%v, upstream=%d", err, calls.Load())
 		}
-		waiterDone <- err
-	}()
-	// 确保第二个调用已经有机会加入 inflight，再模拟首个浏览器请求断开。
-	time.Sleep(20 * time.Millisecond)
-	cancelOwner()
-	if err := <-ownerDone; !errors.Is(err, context.Canceled) {
-		t.Fatalf("owner cancellation lost: %v", err)
+	})
+}
+
+func TestCoverStoreKeepsHotImageAtCapacity(t *testing.T) {
+	clock := newFakeClock()
+	calls := 0
+	store := NewCoverStoreWith(func(context.Context, string) ([]byte, string, error) { calls++; return []byte("PNG"), "image/png", nil }, clock.now)
+	get := func(i int) {
+		clock.advance(time.Second)
+		data, _, err := store.Get(t.Context(), "https://img1.kuwo.cn/"+strconv.Itoa(i)+".png")
+		if err != nil || string(data) != "PNG" {
+			t.Fatalf("cover %d: %q, %v", i, data, err)
+		}
+		data[0] = 'X'
 	}
-	if err := <-waiterDone; err != nil {
-		t.Fatalf("live waiter should retry after owner cancellation: %v", err)
+	for i := 0; i < coverCacheMaxEntries; i++ {
+		get(i)
 	}
-	if calls.Load() != 2 {
-		t.Fatalf("expected one cancelled fetch and one retry, got %d", calls.Load())
+	get(0)
+	get(coverCacheMaxEntries)
+	get(0)
+	get(1)
+	if calls != coverCacheMaxEntries+2 {
+		t.Fatalf("upstream=%d", calls)
 	}
 }
 

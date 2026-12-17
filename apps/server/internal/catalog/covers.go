@@ -3,7 +3,6 @@ package catalog
 import (
 	"context"
 	"errors"
-	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -37,7 +36,7 @@ const (
 	coverCacheTTL        = 6 * time.Hour
 	coverCacheMaxEntries = 256
 	coverCacheMaxBytes   = 32 << 20
-	coverBodyLimit       = 1 << 20
+	coverBodyLimit       = netguard.MaxImageResponseBytes
 )
 
 // CoverTarget 校验并归一化封面地址：仅允许固定图片域、强制 HTTPS、去掉片段，
@@ -106,28 +105,17 @@ func coverMIMEAllowed(value string) bool {
 	}
 }
 
-type coverCacheEntry struct {
-	data    []byte
-	mime    string
-	expires time.Time
-}
-type coverCall struct {
-	done chan struct{}
+type coverImage struct {
 	data []byte
 	mime string
-	err  error
 }
 
 // CoverStore 通过固定白名单与公网 Broker 读取封面并做有界缓存、并发合并与按域限流。
 // 作用：浏览器只访问同源封面代理，避免客户端无法直连平台 CDN 的 DNS/IPv6 故障。
 type CoverStore struct {
 	fetch     func(context.Context, string) ([]byte, string, error)
-	now       func() time.Time
 	limits    *hostLimiter
-	mu        sync.Mutex
-	entries   map[string]coverCacheEntry
-	bytes     int
-	inflight  map[string]*coverCall
+	cache     *sharedCache[string, coverImage]
 	close     func()
 	closeOnce sync.Once
 }
@@ -138,11 +126,9 @@ func NewCoverStoreWith(fetch func(context.Context, string) ([]byte, string, erro
 		now = time.Now
 	}
 	return &CoverStore{
-		fetch:    fetch,
-		now:      now,
-		limits:   newHostLimiter(now),
-		entries:  map[string]coverCacheEntry{},
-		inflight: map[string]*coverCall{},
+		fetch:  fetch,
+		limits: newHostLimiter(now),
+		cache:  newSharedCache[string](now, coverCacheTTL, coverCacheMaxEntries, coverCacheMaxBytes, func(v coverImage) int { return len(v.data) }),
 	}
 }
 
@@ -159,24 +145,14 @@ func NewCoverStore() *CoverStore {
 		}, time.Now)
 	}
 	fetch := func(ctx context.Context, raw string) ([]byte, string, error) {
-		response, err := broker.Do(ctx, netguard.Request{URL: raw, Method: http.MethodGet})
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil, "", ctx.Err()
-			}
-			return nil, "", ErrCoverUnavailable
+		data, mime, err := broker.GetImage(ctx, raw)
+		if err == nil {
+			return data, mime, nil
 		}
-		if response.StatusCode != http.StatusOK {
-			return nil, "", ErrCoverUnavailable
+		if ctx.Err() != nil {
+			return nil, "", ctx.Err()
 		}
-		contentType := ""
-		for name, value := range response.Headers {
-			if strings.EqualFold(name, "Content-Type") {
-				contentType = value
-				break
-			}
-		}
-		return response.Body, contentType, nil
+		return nil, "", ErrCoverUnavailable
 	}
 	store := NewCoverStoreWith(fetch, time.Now)
 	store.close = broker.Close
@@ -195,89 +171,29 @@ func (c *CoverStore) Close() {
 	})
 }
 
-func (c *CoverStore) evictLocked(now time.Time) {
-	for key, entry := range c.entries {
-		if !now.Before(entry.expires) {
-			delete(c.entries, key)
-			c.bytes -= len(entry.data)
-		}
-	}
-}
-
 // Get 读取封面：命中缓存直接返回；同 URL 并发请求只向上游取一次。
 func (c *CoverStore) Get(ctx context.Context, raw string) ([]byte, string, error) {
 	target, ok := CoverTarget(raw)
 	if !ok {
 		return nil, "", ErrCoverTarget
 	}
-	parsed, _ := url.Parse(target)
-	hostName := parsed.Host
-
-	for {
-		c.mu.Lock()
-		now := c.now()
-		if entry, exists := c.entries[target]; exists {
-			if now.Before(entry.expires) {
-				data, mime := append([]byte(nil), entry.data...), entry.mime
-				c.mu.Unlock()
-				return data, mime, nil
-			}
-			delete(c.entries, target)
-			c.bytes -= len(entry.data)
+	image, err := c.cache.load(ctx, target, func(ctx context.Context) (coverImage, error) {
+		parsed, _ := url.Parse(target)
+		if allowed, _ := c.limits.take(parsed.Host); !allowed {
+			return coverImage{}, ErrCoverUnavailable
 		}
-		if call, exists := c.inflight[target]; exists {
-			c.mu.Unlock()
-			select {
-			case <-call.done:
-				if call.err != nil {
-					// 首个请求断开不应污染仍在等待的浏览器请求；重新竞争一次共享取图。
-					if (errors.Is(call.err, context.Canceled) || errors.Is(call.err, context.DeadlineExceeded)) && ctx.Err() == nil {
-						continue
-					}
-					return nil, "", call.err
-				}
-				return append([]byte(nil), call.data...), call.mime, nil
-			case <-ctx.Done():
-				return nil, "", ctx.Err()
-			}
+		data, mime, err := c.fetch(ctx, target)
+		if err != nil {
+			return coverImage{}, err
 		}
-		call := &coverCall{done: make(chan struct{})}
-		c.inflight[target] = call
-		c.mu.Unlock()
-
-		if allowed, _ := c.limits.take(hostName); !allowed {
-			call.err = ErrCoverUnavailable
-		} else {
-			data, mime, err := c.fetch(ctx, target)
-			switch {
-			case err != nil:
-				call.err = err
-			case !coverMIMEAllowed(mime):
-				call.err = ErrCoverUnavailable
-			case len(data) == 0 || len(data) > coverBodyLimit:
-				call.err = ErrCoverUnavailable
-			default:
-				call.data, call.mime = data, mime
-			}
+		if !coverMIMEAllowed(mime) || len(data) == 0 || len(data) > coverBodyLimit {
+			return coverImage{}, ErrCoverUnavailable
 		}
-
-		c.mu.Lock()
-		delete(c.inflight, target)
-		if call.err == nil {
-			c.evictLocked(c.now())
-			if len(c.entries) >= coverCacheMaxEntries || c.bytes+len(call.data) > coverCacheMaxBytes {
-				c.entries = map[string]coverCacheEntry{}
-				c.bytes = 0
-			}
-			c.entries[target] = coverCacheEntry{data: append([]byte(nil), call.data...), mime: call.mime, expires: c.now().Add(coverCacheTTL)}
-			c.bytes += len(call.data)
-		}
-		close(call.done)
-		c.mu.Unlock()
-
-		if call.err != nil {
-			return nil, "", call.err
-		}
-		return append([]byte(nil), call.data...), call.mime, nil
+		return coverImage{data, mime}, nil
+	})
+	if err != nil {
+		return nil, "", err
 	}
+	// 复制放在锁外，每个浏览器拥有自己的图片数据。
+	return append([]byte(nil), image.data...), image.mime, nil
 }

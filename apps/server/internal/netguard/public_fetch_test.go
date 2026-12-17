@@ -11,6 +11,9 @@ import (
 func TestPublicFetchUsesBoundedPublicResponse(t *testing.T) {
 	const body = "// @name fixture\nconst source = true;"
 	b := v10Broker(t, Options{AllowPublicHTTP: true, MaxRequests: 4}, publicLookup, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.UserAgent() != DefaultUserAgent {
+			t.Error("unexpected User-Agent")
+		}
 		response := response(r, http.StatusOK, []byte(body))
 		response.Header.Set("Content-Type", "text/javascript; charset=utf-8")
 		response.Header.Set("Content-Disposition", `attachment; filename="fixture.js"`)

@@ -108,7 +108,6 @@ func (p playbackHTTPSProbe) verify(parent context.Context, raw string) (string, 
 		req.Header = http.Header{
 			"Accept":          {"audio/*, application/ogg"},
 			"Accept-Encoding": {"identity"},
-			"User-Agent":      {"Melora-HTTPS-Check/1"},
 		}
 		resp, err := client.Do(req)
 		if resp != nil && resp.Body != nil {

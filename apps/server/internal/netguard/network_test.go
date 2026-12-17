@@ -140,6 +140,9 @@ func TestRedirectBudgetAndSecretHeaders(t *testing.T) {
 	var calls atomic.Int32
 	client, closeIdle := makeClient(nil, publicLookup, roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		n := calls.Add(1)
+		if n > 1 && r.UserAgent() != DefaultUserAgent {
+			t.Error("redirect has unexpected User-Agent")
+		}
 		if n > 1 {
 			for _, key := range []string{"Authorization", "Cookie", "Referer", "X-Private-Key"} {
 				if r.Header.Get(key) != "" {
@@ -347,5 +350,32 @@ func TestRedirectRefreshesHostInterfacesAndPrivateHTTPIsStillDenied(t *testing.T
 	cancel()
 	if err := ValidateURL(ctx, "https://8.8.8.8/", Options{}); err == nil {
 		t.Fatal("media validation ignored cancellation")
+	}
+}
+
+func TestOutboundUserAgent(t *testing.T) {
+	if !strings.HasPrefix(DefaultUserAgent, "Mozilla/5.0 ") || strings.Contains(strings.ToLower(DefaultUserAgent), "melora") {
+		t.Fatal("expected a generic browser User-Agent")
+	}
+	for _, tc := range []struct{ name, provided, want string }{
+		{"default", "", DefaultUserAgent},
+		{"script", "ExamplePlayer/1", "ExamplePlayer/1"},
+		{"old application header", "Mozilla/5.0 (compatible; MeLoRa/1)", DefaultUserAgent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := v10Broker(t, Options{}, publicLookup, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if got := r.UserAgent(); got != tc.want {
+					t.Errorf("unexpected User-Agent %q", got)
+				}
+				return response(r, 200, []byte("{}")), nil
+			}))
+			req := Request{URL: "https://metadata.example.com/"}
+			if tc.provided != "" {
+				req.Headers = map[string]string{"user-agent": tc.provided}
+			}
+			if _, err := b.Do(t.Context(), req); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

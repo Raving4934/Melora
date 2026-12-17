@@ -139,6 +139,9 @@ func TestDownloadRedirectRevalidationAndLimits(t *testing.T) {
 		return publicLookup(ctx, n, h)
 	}, roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		calls.Add(1)
+		if r.UserAgent() != DefaultUserAgent {
+			t.Error("unexpected User-Agent")
+		}
 		if r.Header.Get("Referer") != "" {
 			t.Error("signed URL leaked as referer")
 		}

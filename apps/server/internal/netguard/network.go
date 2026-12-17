@@ -14,6 +14,9 @@ import (
 	"time"
 )
 
+// DefaultUserAgent 是公开目录和媒体请求的通用桌面 UA。
+const DefaultUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
 var (
 	errUnsafeURL   = errors.New("LX 地址不符合公网安全策略")
 	errDNS         = errors.New("LX 地址 DNS 验证失败")
@@ -266,6 +269,13 @@ func (s *safeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	cloned := req.Clone(context.WithValue(req.Context(), pinKey{}, pin))
+	// 每一跳在副本上处理，保留平台指定的 UA，旧脚本携带的应用标识不外发。
+	if ua := cloned.UserAgent(); strings.TrimSpace(ua) == "" || strings.Contains(strings.ToLower(ua), "melora") {
+		if cloned.Header == nil {
+			cloned.Header = make(http.Header)
+		}
+		cloned.Header.Set("User-Agent", DefaultUserAgent)
+	}
 	if s.download {
 		return s.base.RoundTrip(cloned)
 	}
@@ -380,7 +390,7 @@ func makeClient(hosts map[string]bool, lookup lookupFunc, base http.RoundTripper
 				}
 			}
 			// 不把任何脚本自定义凭据头带到下一跳。
-			req.Header = http.Header{"Accept-Encoding": []string{"identity"}, "Accept": []string{"*/*"}, "User-Agent": []string{"Melora-LX-Metadata/1"}}
+			req.Header = http.Header{"Accept-Encoding": []string{"identity"}, "Accept": []string{"*/*"}}
 			return nil // DNS 检查仍由每次 RoundTrip 执行。
 		},
 	}

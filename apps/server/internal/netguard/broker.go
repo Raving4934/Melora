@@ -19,9 +19,10 @@ import (
 )
 
 const (
-	MaxResponseBytes = 1 << 20
-	MaxRequestBytes  = 64 << 10
-	MaxRequests      = 12
+	MaxResponseBytes      = 1 << 20
+	MaxImageResponseBytes = 4 << 20
+	MaxRequestBytes       = 64 << 10
+	MaxRequests           = 12
 )
 
 type Options struct {
@@ -142,7 +143,25 @@ func newBroker(opts Options, lookup lookupFunc, transport http.RoundTripper) (*B
 }
 func (b *Broker) Close() { b.closeIdle() }
 
+// GetImage 供已校验目标地址的内置封面客户端使用，重用 Broker 的逐跳网络校验和字节限制。
+// 原始请求及其解压结果均受图片上限约束，响应只返回可识别的 JPEG、PNG 或 WebP。
+func (b *Broker) GetImage(ctx context.Context, target string) ([]byte, string, error) {
+	response, err := b.do(ctx, Request{
+		URL:     target,
+		Method:  http.MethodGet,
+		Headers: map[string]string{"Accept": "image/jpeg,image/png,image/webp"},
+	}, true)
+	if err != nil {
+		return nil, "", err
+	}
+	return response.Body, response.Headers["content-type"], nil
+}
+
 func (b *Broker) Do(ctx context.Context, request Request) (Response, error) {
+	return b.do(ctx, request, false)
+}
+
+func (b *Broker) do(ctx context.Context, request Request, imageOnly bool) (Response, error) {
 	if b.requests.Add(1) > b.maxRequests {
 		return Response{}, ErrLimit
 	}
@@ -150,6 +169,9 @@ func (b *Broker) Do(ctx context.Context, request Request) (Response, error) {
 		return Response{}, ErrLimit
 	}
 	responseLimit := MaxResponseBytes
+	if imageOnly {
+		responseLimit = MaxImageResponseBytes
+	}
 	if request.MaxResponseBytes != 0 {
 		if request.MaxResponseBytes < 1 || request.MaxResponseBytes > MaxResponseBytes {
 			return Response{}, ErrLimit
@@ -202,9 +224,6 @@ func (b *Broker) Do(ctx context.Context, request Request) (Response, error) {
 	if req.Header.Get("Accept") == "" {
 		req.Header.Set("Accept", "*/*")
 	}
-	if req.Header.Get("User-Agent") == "" {
-		req.Header.Set("User-Agent", "Melora-LX-Metadata/1")
-	}
 	resp, err := b.client.Do(req)
 	if err != nil {
 		if errors.Is(err, ErrLimit) {
@@ -222,7 +241,17 @@ func (b *Broker) Do(ctx context.Context, request Request) (Response, error) {
 		return Response{}, ErrLimit
 	}
 	kind, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if !request.Binary && (strings.HasPrefix(kind, "audio/") || strings.HasPrefix(kind, "video/") || kind == "application/ogg" || kind == "application/vnd.apple.mpegurl" || kind == "application/x-mpegurl" || kind == "application/dash+xml") {
+	if imageOnly {
+		if resp.StatusCode != http.StatusOK {
+			return Response{}, ErrRequest
+		}
+		if kind == "image/jpg" {
+			kind = "image/jpeg"
+		}
+		if !coverImageType(kind) && kind != "application/octet-stream" {
+			return Response{}, ErrMedia
+		}
+	} else if !request.Binary && (strings.HasPrefix(kind, "audio/") || strings.HasPrefix(kind, "video/") || kind == "application/ogg" || kind == "application/vnd.apple.mpegurl" || kind == "application/x-mpegurl" || kind == "application/dash+xml") {
 		return Response{}, ErrMedia
 	}
 	// 多行 Content-Encoding 同样表示编码链，不能只读取第一项绕过多层拒绝。
@@ -268,11 +297,22 @@ func (b *Broker) Do(ctx context.Context, request Request) (Response, error) {
 		}
 		body = plain
 	}
-	if !request.Binary && mediaBody(body) {
+	if imageOnly {
+		actual := http.DetectContentType(body)
+		if !coverImageType(actual) {
+			return Response{}, ErrMedia
+		}
+		resp.Header.Set("Content-Type", actual)
+	} else if !request.Binary && mediaBody(body) {
 		return Response{}, ErrMedia
 	}
 	return metadataResponse(resp, body, request.Binary), nil
 }
+
+func coverImageType(kind string) bool {
+	return kind == "image/jpeg" || kind == "image/png" || kind == "image/webp"
+}
+
 func metadataResponse(resp *http.Response, body []byte, binary bool) Response {
 	headers := make(map[string]string)
 	for k, v := range resp.Header {
