@@ -10090,6 +10090,19 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
 
   // src/musicSdk/kg/util.js
   var import_buffer6 = __toESM(require_buffer(), 1);
+  function catalogFileQualities(files) {
+    const types = [];
+    const _types = {};
+    for (const [type, value, hash] of files) {
+      if (typeof value !== "number" && typeof value !== "string") continue;
+      const bytes = Number(value);
+      if (!Number.isFinite(bytes) || bytes <= 0) continue;
+      const size = sizeFormate(bytes);
+      types.push({ type, size, hash });
+      _types[type] = { size, hash };
+    }
+    return { types, _types };
+  }
   var enc_key = import_buffer6.Buffer.from([64, 71, 97, 119, 94, 50, 116, 71, 81, 54, 49, 45, 206, 210, 110, 105], "binary");
   var decodeLyric2 = (str) => new Promise((resolve, reject) => {
     if (!str.length) return;
@@ -10777,177 +10790,33 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
       if (/^id_\d+$/.test(id)) return this.getListDetailBySpecialId(id.slice(3), page);
       throw new Error("无法识别酷狗歌单链接或编号");
     },
-    filterData(rawList) {
-      return rawList.map((item) => {
-        const types = [];
-        const _types = {};
-        if (item.filesize !== 0) {
-          let size = sizeFormate(item.filesize);
-          types.push({ type: "128k", size, hash: item.hash });
-          _types["128k"] = {
-            size,
-            hash: item.hash
-          };
-        }
-        if (item.filesize_320 !== 0) {
-          let size = sizeFormate(item.filesize_320);
-          types.push({ type: "320k", size, hash: item.hash_320 });
-          _types["320k"] = {
-            size,
-            hash: item.hash_320
-          };
-        }
-        if (item.filesize_ape !== 0) {
-          let size = sizeFormate(item.filesize_ape);
-          types.push({ type: "ape", size, hash: item.hash_ape });
-          _types.ape = {
-            size,
-            hash: item.hash_ape
-          };
-        }
-        if (item.filesize_flac !== 0) {
-          let size = sizeFormate(item.filesize_flac);
-          types.push({ type: "flac", size, hash: item.hash_flac });
-          _types.flac = {
-            size,
-            hash: item.hash_flac
-          };
-        }
-        return {
-          singer: decodeName(item.singername),
-          name: decodeName(item.songname),
-          albumName: decodeName(item.album_name),
-          albumId: item.album_id,
-          songmid: item.audio_id,
-          source: "kg",
-          interval: formatPlayTime(item.duration / 1e3),
-          img: null,
-          lrc: null,
-          hash: item.hash,
-          types,
-          _types,
-          typeUrl: {}
-        };
-      });
-    },
-    // getSinger(singers) {
-    //   let arr = []
-    //   singers?.forEach(singer => {
-    //     arr.push(singer.name)
-    //   })
-    //   return arr.join('、')
-    // },
-    // v9 API
-    // filterDatav9(rawList) {
-    //   console.log(rawList)
-    //   return rawList.map(item => {
-    //     const types = []
-    //     const _types = {}
-    //     item.relate_goods.forEach(qualityObj => {
-    //       if (qualityObj.level === 2) {
-    //         let size = sizeFormate(qualityObj.size)
-    //         types.push({ type: '128k', size, hash: qualityObj.hash })
-    //         _types['128k'] = {
-    //           size,
-    //           hash: qualityObj.hash,
-    //         }
-    //       } else if (qualityObj.level === 4) {
-    //         let size = sizeFormate(qualityObj.size)
-    //         types.push({ type: '320k', size, hash: qualityObj.hash })
-    //         _types['320k'] = {
-    //           size,
-    //           hash: qualityObj.hash,
-    //         }
-    //       } else if (qualityObj.level === 5) {
-    //         let size = sizeFormate(qualityObj.size)
-    //         types.push({ type: 'flac', size, hash: qualityObj.hash })
-    //         _types.flac = {
-    //           size,
-    //           hash: qualityObj.hash,
-    //         }
-    //       } else if (qualityObj.level === 6) {
-    //         let size = sizeFormate(qualityObj.size)
-    //         types.push({ type: 'flac24bit', size, hash: qualityObj.hash })
-    //         _types.flac24bit = {
-    //           size,
-    //           hash: qualityObj.hash,
-    //         }
-    //       }
-    //     })
-    //     const nameInfo = item.name.split(' - ')
-    //     return {
-    //       singer: this.getSinger(item.singerinfo),
-    //       name: decodeName((nameInfo[1] ?? nameInfo[0]).trim()),
-    //       albumName: decodeName(item.albuminfo.name),
-    //       albumId: item.albuminfo.id,
-    //       songmid: item.audio_id,
-    //       source: 'kg',
-    //       interval: formatPlayTime(item.timelen / 1000),
-    //       img: null,
-    //       lrc: null,
-    //       hash: item.hash,
-    //       types,
-    //       _types,
-    //       typeUrl: {},
-    //     }
-    //   })
-    // },
     // hash list filter
     filterData2(rawList) {
-      let ids = /* @__PURE__ */ new Set();
-      let list = [];
+      const ids = /* @__PURE__ */ new Set();
+      const list = [];
       rawList.forEach((item) => {
         if (!item) return;
-        if (ids.has(item.audio_info.audio_id)) return;
-        ids.add(item.audio_info.audio_id);
-        const types = [];
-        const _types = {};
-        if (item.audio_info.filesize !== "0") {
-          let size = sizeFormate(parseInt(item.audio_info.filesize));
-          types.push({ type: "128k", size, hash: item.audio_info.hash });
-          _types["128k"] = {
-            size,
-            hash: item.audio_info.hash
-          };
-        }
-        if (item.audio_info.filesize_320 !== "0") {
-          let size = sizeFormate(parseInt(item.audio_info.filesize_320));
-          types.push({ type: "320k", size, hash: item.audio_info.hash_320 });
-          _types["320k"] = {
-            size,
-            hash: item.audio_info.hash_320
-          };
-        }
-        if (item.audio_info.filesize_flac !== "0") {
-          let size = sizeFormate(parseInt(item.audio_info.filesize_flac));
-          types.push({ type: "flac", size, hash: item.audio_info.hash_flac });
-          _types.flac = {
-            size,
-            hash: item.audio_info.hash_flac
-          };
-        }
-        if (item.audio_info.filesize_high !== "0") {
-          let size = sizeFormate(parseInt(item.audio_info.filesize_high));
-          types.push({ type: "flac24bit", size, hash: item.audio_info.hash_high });
-          _types.flac24bit = {
-            size,
-            hash: item.audio_info.hash_high
-          };
-        }
+        const audio = item.audio_info;
+        if (ids.has(audio.audio_id)) return;
+        ids.add(audio.audio_id);
         list.push({
           singer: decodeName(item.author_name),
           name: decodeName(item.songname),
           albumName: decodeName(item.album_info.album_name),
           albumId: item.album_info.album_id,
-          songmid: item.audio_info.audio_id,
+          songmid: audio.audio_id,
           source: "kg",
-          interval: formatPlayTime(parseInt(item.audio_info.timelength) / 1e3),
+          interval: formatPlayTime(parseInt(audio.timelength) / 1e3),
           img: null,
           lrc: null,
-          hash: item.audio_info.hash,
+          hash: audio.hash,
           otherSource: null,
-          types,
-          _types,
+          ...catalogFileQualities([
+            ["128k", audio.filesize, audio.hash],
+            ["320k", audio.filesize_320, audio.hash_320],
+            ["flac", audio.filesize_flac, audio.hash_flac],
+            ["flac24bit", audio.filesize_high, audio.hash_high]
+          ]),
           typeUrl: {}
         });
       });
@@ -11118,58 +10987,26 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
       return arr.join("、");
     },
     filterData(rawList) {
-      return rawList.map((item) => {
-        const types = [];
-        const _types = {};
-        if (item.filesize !== 0) {
-          let size = sizeFormate(item.filesize);
-          types.push({ type: "128k", size, hash: item.hash });
-          _types["128k"] = {
-            size,
-            hash: item.hash
-          };
-        }
-        if (item["320filesize"] !== 0) {
-          let size = sizeFormate(item["320filesize"]);
-          types.push({ type: "320k", size, hash: item["320hash"] });
-          _types["320k"] = {
-            size,
-            hash: item["320hash"]
-          };
-        }
-        if (item.sqfilesize !== 0) {
-          let size = sizeFormate(item.sqfilesize);
-          types.push({ type: "flac", size, hash: item.sqhash });
-          _types.flac = {
-            size,
-            hash: item.sqhash
-          };
-        }
-        if (item.filesize_high !== 0) {
-          let size = sizeFormate(item.filesize_high);
-          types.push({ type: "flac24bit", size, hash: item.hash_high });
-          _types.flac24bit = {
-            size,
-            hash: item.hash_high
-          };
-        }
-        return {
-          singer: formatSingerName(item.authors, "author_name"),
-          name: decodeName(item.songname),
-          albumName: decodeName(item.remark),
-          albumId: item.album_id,
-          songmid: item.audio_id,
-          source: "kg",
-          interval: formatPlayTime(item.duration),
-          img: null,
-          lrc: null,
-          hash: item.hash,
-          otherSource: null,
-          types,
-          _types,
-          typeUrl: {}
-        };
-      });
+      return rawList.map((item) => ({
+        singer: formatSingerName(item.authors, "author_name"),
+        name: decodeName(item.songname),
+        albumName: decodeName(item.remark),
+        albumId: item.album_id,
+        songmid: item.audio_id,
+        source: "kg",
+        interval: formatPlayTime(item.duration),
+        img: null,
+        lrc: null,
+        hash: item.hash,
+        otherSource: null,
+        ...catalogFileQualities([
+          ["128k", item.filesize, item.hash],
+          ["320k", item["320filesize"], item["320hash"]],
+          ["flac", item.sqfilesize, item.sqhash],
+          ["flac24bit", item.filesize_high, item.hash_high]
+        ]),
+        typeUrl: {}
+      }));
     },
     filterBoardsData(rawList) {
       let list = [];

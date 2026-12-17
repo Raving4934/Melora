@@ -91,3 +91,35 @@ test('KG playlist detail uses the structured endpoint and maps playable songs', 
   assert.deepEqual(result.list[0].types.map(item => item.type), ['128k', '320k', 'flac'])
   assert.equal(result.list[0]._types['320k'].hash, 'HASH320')
 })
+
+test('Kugou legacy sharing preserves declared formats and raw hashes without inventing missing ones', async () => {
+  const songList = await loadKgSongList()
+  const members = [
+    { audio_id: 42, hash: 'base' },
+    { audio_id: 43, hash: 'unknown' },
+  ]
+  const [basic, unknown] = members
+  songList.createHttp = async url => {
+    if (!url.includes('/album_audio/audio')) return { list: { info: members } }
+    const songMetadata = (fields) => [{
+      author_name: '测试歌手',
+      songname: '测试歌曲',
+      album_info: { album_id: '1', album_name: '专辑' },
+      audio_info: { timelength: 180_000, ...fields },
+    }]
+    return [
+      songMetadata({ ...basic, filesize: '1000', filesize_320: 0, filesize_flac: 2000, hash_flac: 'flac' }),
+      songMetadata({ ...unknown, filesize_320: '0', filesize_flac: '', filesize_high: null }),
+    ]
+  }
+
+  const { list, memberIds } = await songList.getUserListDetailByLink(
+    { info: { '0': { count: members.length, name: '示例歌单' } } },
+    'https://m3ws.kugou.com/zlist/list',
+  )
+  assert.deepEqual(memberIds, [42, 43])
+  assert.deepEqual(list.map(song => Object.keys(song._types)), [['128k', 'flac'], []])
+  assert.deepEqual(list[0].types.map(({ type }) => type), ['128k', 'flac'])
+  assert.deepEqual(list[0]._types.flac, { size: '1.95 KiB', hash: 'flac' })
+  assert.equal(list[1].hash, unknown.hash)
+})

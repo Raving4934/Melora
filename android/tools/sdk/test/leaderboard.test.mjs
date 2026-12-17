@@ -230,6 +230,27 @@ test('leaderboard adapters accept a bounded preview without changing default pag
   assert.doesNotMatch(mgRequests.at(-1), /pageSize=/)
 })
 
+test('Kugou board only reports formats with a positive file size', async () => {
+  const kg = (await loadLeaderboard('kg')).default
+  const [basic, high, unknown] = kgSongs(3)
+  const rows = [
+    { ...basic, '320filesize': '0', sqfilesize: null, filesize_high: undefined },
+    { ...high, '320filesize': 0, sqfilesize: '2000', sqhash: 'lossless', filesize_high: 3000, hash_high: 'hires' },
+    { ...unknown, filesize: undefined },
+  ]
+  kg.getData = async () => ({ body: { errcode: 0, data: { total: rows.length, info: rows } } })
+
+  const { list } = await kg.getList('8888', 1)
+  assert.deepEqual(list.map(song => song.types.map(({ type }) => type)), [
+    ['128k'],
+    ['128k', 'flac', 'flac24bit'],
+    [],
+  ])
+  assert.deepEqual(list[1]._types.flac, { size: '1.95 KiB', hash: 'lossless' })
+  assert.equal(list[1]._types.flac24bit.hash, 'hires')
+  assert.equal(list[2].hash, unknown.hash)
+})
+
 test('boardSongs entry forwards optional limit while preserving the default call shape', async () => {
   const entry = await readFile(path.join(root, 'entry.js'), 'utf8')
   assert.match(entry, /getList\(params\.bangId, params\.page \|\| 1, params\.limit\)/)

@@ -1,7 +1,23 @@
 import { inflate } from 'pako'
 import { Buffer } from 'buffer'
+import { sizeFormate } from '../../index'
 import { toMD5 } from '../utils'
 import { httpFetch } from '../../request'
+
+// 酷狗榜单和旧版歌单用文件大小声明音质，缺省与零值都表示这一档未声明。
+export function catalogFileQualities(files) {
+  const types = []
+  const _types = {}
+  for (const [type, value, hash] of files) {
+    if (typeof value !== 'number' && typeof value !== 'string') continue
+    const bytes = Number(value)
+    if (!Number.isFinite(bytes) || bytes <= 0) continue
+    const size = sizeFormate(bytes)
+    types.push({ type, size, hash })
+    _types[type] = { size, hash }
+  }
+  return { types, _types }
+}
 
 // https://github.com/lyswhut/lx-music-desktop/issues/296#issuecomment-683285784
 const enc_key = Buffer.from([0x40, 0x47, 0x61, 0x77, 0x5e, 0x32, 0x74, 0x47, 0x51, 0x36, 0x31, 0x2d, 0xce, 0xd2, 0x6e, 0x69], 'binary')
