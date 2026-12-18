@@ -101,6 +101,19 @@ it('混合收藏的本地附件可直接下载，线上曲目继续打开下载�
   expect(useUI.getState().downloadTracks).toEqual([tracks[1]])
 })
 
+it('收藏中本地下载超过服务器批量上限时保留勾选，允许缩减范围', () => {
+  const many = Array.from({ length: 101 }, (_, i) => ({
+    ...tracks[0]!,
+    id: 'local:' + i.toString(16).padStart(64, '0'),
+    providerId: 'local',
+  }))
+  show(<DetailList kind="收藏" tracks={many} />)
+  click('多选')
+  click('全选')
+  click('下载所选')
+  expect(screen.getByRole('status')).toHaveTextContent('已选 101')
+})
+
 it('本集合的暂停与继续不重建队列', () => {
   const play = vi.fn()
   const toggle = vi.spyOn(player, 'toggle').mockImplementation(() => {})

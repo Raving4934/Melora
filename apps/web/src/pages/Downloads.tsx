@@ -72,40 +72,60 @@ export function DownloadsPage() {
   useEffect(() => {
     if (requestedTab !== tab) setParams({ tab }, { replace: true })
   }, [requestedTab, setParams, tab])
-  const [live, setLive] = useState<boolean | null>(null)
+  const [live, setLive] = useState<'connecting' | 'live' | 'polling'>('connecting')
   const [clearOpen, setClearOpen] = useState(false)
   const [clearing, setClearing] = useState(false)
   const [clearError, setClearError] = useState('')
   const [clearResult, setClearResult] = useState<ClearRecordsResult | null>(null)
   const clearInFlight = useRef(false)
   const jobs = useAPI<DownloadJob[]>('/downloads')
+  const { refetch } = jobs
   const settings = useAPI<Settings>('/settings')
   useEffect(() => {
-    const source = new EventSource(apiURL('/downloads/events'))
+    const owner = currentDataSignal()
+    let source: EventSource | undefined
+    let received = false
     const receive = (event: MessageEvent<string>) => {
+      if (owner.aborted) return
       try {
         const data: unknown = JSON.parse(event.data)
         if (Array.isArray(data)) {
           // 先同步取消旧读取，再应用权威快照；即使 HTTP 不响应 abort 也不能回流覆盖 SSE。
           void queryClient.cancelQueries({ queryKey: ['/downloads'], exact: true })
           queryClient.setQueryData(['/downloads'], data)
-          setLive(true)
+          received = true
+          setLive('live')
         }
       } catch {
         /* 无效事件不覆盖已有任务。 */
       }
     }
-    source.addEventListener('downloads', receive)
-    source.onopen = () => setLive(true)
-    source.onerror = () => setLive(false)
+    const fallback = () => {
+      received = false
+      setLive('polling')
+    }
+    try {
+      source = new EventSource(apiURL('/downloads/events'))
+      source.addEventListener('downloads', receive)
+      source.onerror = fallback
+    } catch {
+      fallback()
+    }
+    // 网关可能已接通但还在缓冲首份快照。轮询不得打断尚未返回的慢请求。
     const poll = setInterval(() => {
-      if (source.readyState !== EventSource.OPEN) void invalidate('/downloads')
+      if (received || owner.aborted) return
+      setLive('polling')
+      void refetch({ cancelRefetch: false })
     }, 8000)
     return () => {
-      source.close()
+      if (source) {
+        source.removeEventListener('downloads', receive)
+        source.onerror = null
+        source.close()
+      }
       clearInterval(poll)
     }
-  }, [])
+  }, [refetch])
   const counts = {
     active: jobs.data?.filter((job) => active.has(job.state) || job.state === 'paused').length || 0,
     completed: jobs.data?.filter((job) => job.state === 'completed').length || 0,
@@ -209,9 +229,9 @@ export function DownloadsPage() {
           ))}
         </div>
         <div className="download-records-toolbar">
-          <span className={`live-status ${live ? 'connected' : ''}`} role="status">
+          <span className={`live-status ${live === 'live' ? 'connected' : ''}`} role="status">
             <i aria-hidden="true" />
-            <span>{live === null ? '正在连接' : live ? '实时更新' : '正在重连'}</span>
+            <span>{live === 'connecting' ? '正在连接' : live === 'live' ? '实时更新' : '定时更新'}</span>
           </span>
           <span className="download-limit">
             {settings.data && `最多同时下载 ${settings.data.concurrency} 首`}

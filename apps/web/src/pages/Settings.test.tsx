@@ -597,13 +597,18 @@ describe('v5 Settings 字段自动保存界面', () => {
     settings = { ...base, writeMetadata: true, showDirect: true }
     show()
     await ready()
-    fireEvent.click(screen.getByRole('switch', { name: '内嵌元数据（ID3）与封面' }))
-    expect(screen.getByRole('switch', { name: '内嵌元数据（ID3）与封面' })).toHaveAttribute(
-      'aria-checked',
-      'true',
-    )
-    await waitFor(() => expect(settings.embedTags).toBe(true))
+    const delayed = deferred<Response>()
+    override = (path, init) => (path === '/settings' && init.method === 'PATCH' ? delayed.promise : undefined)
+    const toggle = screen.getByRole('switch', { name: '内嵌元数据（ID3）与封面' })
+    expect(toggle).not.toBeChecked()
+    fireEvent.click(toggle)
+    await waitFor(() => expect(patches()).toHaveLength(1))
+    expect(toggle).toBeChecked()
     expect(patches()[0].body).toEqual({ embedTags: true, writeMetadata: false, showDirect: false })
+    override = undefined
+    settings = { ...settings, ...patches()[0].body }
+    await act(async () => delayed.resolve(json(settings)))
+    expect(toggle).toBeChecked()
     choose('文件命名格式', '歌手 - 歌名')
     await waitFor(() => expect(settings.fileNameFormat).toBe('artist-title'))
     expect(patches()[1].body).toEqual({ fileNameFormat: 'artist-title' })

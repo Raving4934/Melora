@@ -19,7 +19,8 @@ import {
 import { queryClient, useDownloadMode } from '../lib/api'
 import { saveFavorites } from '../lib/favorites'
 import { errorMessage, formatPlayCount } from '../lib/format'
-import { downloadLocalMusic } from '../lib/local-music'
+import { downloadLocalMusic, localMusicBatchLimit } from '../lib/local-music'
+import { currentDataSignal } from '../lib/data-identity'
 import { canMatchLocal } from '../lib/local-playback'
 import { guardOnlineOperation } from '../lib/source-state'
 import type { Collection, Track } from '../lib/types'
@@ -292,14 +293,19 @@ export function DetailList({
       notify(n ? '已加入播放队列 · ' + n + (book ? ' 集' : ' 首') : '已在播放队列中', 'success')
     } else if (action === 'playlist') useUI.getState().openPlaylist(picked)
     else {
+      if (localDownloads.length > localMusicBatchLimit) {
+        notify(`每次最多下载 ${localMusicBatchLimit} 首本地歌曲，请减少选择。`, 'error')
+        return
+      }
       const online = picked.filter((track) => track.providerId !== 'local')
       const downloadable = downloadsEnabled && online.find((track) => track.canDownload)
       const canOpenOnline = downloadable && guardOnlineOperation(downloadable, 'download')
       if (!canOpenOnline && !localDownloads.length) return
       if (localDownloads.length) {
-        void downloadLocalMusic(localDownloads.map((track) => track.id)).catch((error) =>
-          notify(errorMessage(error), 'error'),
-        )
+        const owner = currentDataSignal()
+        void downloadLocalMusic(localDownloads.map((track) => track.id)).catch((error) => {
+          if (!owner.aborted) notify(errorMessage(error), 'error')
+        })
       }
       if (canOpenOnline) useUI.getState().openDownload(online)
     }

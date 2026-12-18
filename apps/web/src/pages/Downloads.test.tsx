@@ -54,6 +54,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   queryClient.clear()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 function show(current: DownloadJob) {
@@ -70,6 +71,42 @@ function completedRow() {
   fireEvent.click(screen.getByRole('tab', { name: /^已完成/ }))
   return screen.getByRole('article')
 }
+
+it('事件流没有快照时轮询，跨过下个周期的慢读取不会被反复取消', async () => {
+  vi.useFakeTimers()
+  let finish!: (response: Response) => void
+  const fetcher = vi.fn(() => new Promise<Response>((resolve) => (finish = resolve)))
+  vi.stubGlobal('fetch', fetcher)
+  show(job)
+  const events = DownloadEvents.instances[0]!
+  events.readyState = 0
+  act(() => events.onerror?.())
+  await act(() => vi.advanceTimersByTimeAsync(16_000))
+  expect(fetcher).toHaveBeenCalledTimes(1)
+  const updated = [{ ...job, state: 'downloading' }]
+  await act(async () => finish(Response.json(updated)))
+  expect(queryClient.getQueryData(['/downloads'])).toEqual(updated)
+  events.readyState = DownloadEvents.OPEN
+  act(() => events.emit([job]))
+  await act(() => vi.advanceTimersByTimeAsync(8000))
+  expect(fetcher).toHaveBeenCalledTimes(1)
+})
+
+it('事件流已连接但首份快照被网关缓冲时仍能刷新，退出后的旧事件不会覆盖缓存', async () => {
+  vi.useFakeTimers()
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => Response.json([job])),
+  )
+  const page = show(job)
+  const events = DownloadEvents.instances[0]!
+  act(() => events.onopen?.())
+  await act(() => vi.advanceTimersByTimeAsync(8000))
+  expect(fetch).toHaveBeenCalledTimes(1)
+  page.unmount()
+  events.emit([])
+  expect(queryClient.getQueryData(['/downloads'])).toEqual([job])
+})
 
 describe('下载页请求音质与文件格式', () => {
   it('FLAC 请求、2MB MP3 完成及素材警告并存，不冒称无损文件或失败', () => {

@@ -41,7 +41,7 @@ import { currentDataSignal } from '../lib/data-identity'
 import { errorMessage, formatBytes, formatTime } from '../lib/format'
 import { saveFavorites } from '../lib/favorites'
 import { FnosFileDetailsButton } from '../lib/fnos-file'
-import { downloadLocalMusic } from '../lib/local-music'
+import { downloadLocalMusic, localMusicBatchLimit as batchLimit } from '../lib/local-music'
 import { usePreference } from '../lib/preferences'
 import { player, usePlayer } from '../stores/player'
 import { notify, useUI } from '../stores/ui'
@@ -52,7 +52,6 @@ import { useLocalMusicWindow } from './useLocalMusicWindow'
 import './LocalMusic.css'
 
 type DeletionResult = { deleted: string[]; failed: string[] }
-const batchLimit = 100
 const emptyTracks: LocalTrack[] = []
 const searchKey = (value: string) => value.normalize('NFKC').toLocaleLowerCase()
 const shortDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium' })
@@ -277,13 +276,14 @@ export function LocalMusicPage() {
 
   async function download(items: LocalTrack[]) {
     if (busy) return
+    const owner = currentDataSignal()
     setMenu(null)
     setBusy('download')
     try {
       await downloadLocalMusic(items.map((track) => track.id))
-      notify('已开始浏览器下载', 'success')
+      if (!owner.aborted) notify('已开始浏览器下载', 'success')
     } catch (error) {
-      notify(errorMessage(error), 'error')
+      if (!owner.aborted) notify(errorMessage(error), 'error')
     } finally {
       setBusy(null)
     }

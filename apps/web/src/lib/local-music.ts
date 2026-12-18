@@ -1,6 +1,9 @@
 import { api, idPath } from './api'
 import { apiURL } from './base'
 import { readAttachment, saveAttachment } from './browser-download'
+import { currentDataSignal } from './data-identity'
+
+export const localMusicBatchLimit = 100
 
 export async function downloadLocalMusic(ids: string[]) {
   if (!ids.length || ids.some((id) => !/^local:[0-9a-f]{64}$/.test(id))) throw new Error('请选择本地歌曲')
@@ -16,12 +19,14 @@ export async function downloadLocalMusic(ids: string[]) {
     }
     return
   }
-  saveAttachment(
-    await api('/local-music/download', {
-      method: 'POST',
-      timeoutMs: 30 * 60_000,
-      body: JSON.stringify({ ids }),
-      readResponse: readAttachment,
-    }),
-  )
+  const signal = currentDataSignal()
+  const attachment = await api('/local-music/download', {
+    signal,
+    method: 'POST',
+    timeoutMs: 30 * 60_000,
+    body: JSON.stringify({ ids }),
+    readResponse: readAttachment,
+  })
+  signal.throwIfAborted()
+  saveAttachment(attachment)
 }

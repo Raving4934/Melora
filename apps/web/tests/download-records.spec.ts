@@ -338,10 +338,12 @@ test('P2 SSE 清空后初始旧 GET 迟到不能复活记录，保持已连接�
   fixture.getGate = read.promise
   await page.goto(`${prefix}/downloads`)
   await expect.poll(() => fixture.reads).toBeGreaterThan(0)
-  await expect(page.getByText('实时更新', { exact: true })).toBeVisible()
+  // 连接成功并不代表网关已经放行快照。
+  await expect(page.getByText('正在连接', { exact: true })).toBeVisible()
   const initialReads = fixture.reads
   expect(fixture.readsReleased).toBe(0) // SSE 必须先于仍被闸门阻塞的初始 GET。
   await emitDownloads(page, [])
+  await expect(page.getByText('实时更新', { exact: true })).toBeVisible()
   await expect(page.getByText('暂时没有进行中的任务')).toBeVisible()
   expect(fixture.readsReleased).toBe(0)
   read.release()

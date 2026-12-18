@@ -20,7 +20,8 @@ it('在真正滚动的歌曲列表指定纵向触控，允许侧栏接管横滑'
   expect(scrollers).toContain('touch-action: pan-y pinch-zoom;')
 })
 
-vi.mock('../lib/local-music', () => ({
+vi.mock('../lib/local-music', async (original) => ({
+  ...(await original<typeof import('../lib/local-music')>()),
   downloadLocalMusic: vi.fn(),
 }))
 
