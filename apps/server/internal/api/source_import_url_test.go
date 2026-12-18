@@ -52,8 +52,13 @@ func TestSourceImportURLRequiresSessionAndImportsThroughManager(t *testing.T) {
 		t.Fatalf("fetch calls = %d", calls)
 	}
 	state := manager.List()
-	if len(state.Items) != 1 || state.Items[0].Filename != "remote-source.js" || state.Items[0].Status != "ready" {
+	if len(state.Items) != 1 || state.Items[0].Filename != "remote-source.js" || state.Items[0].Status != "ready" ||
+		!state.Items[0].CanCheckUpdate {
 		t.Fatalf("unexpected imported source: %+v", state.Items)
+	}
+	_, savedURL, ok := manager.UpdateTarget(state.Items[0].ID)
+	if !ok || savedURL != "https://cdn.example.test/path/source" {
+		t.Fatal("verified original URL was not persisted")
 	}
 }
 

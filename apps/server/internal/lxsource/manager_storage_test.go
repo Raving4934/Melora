@@ -62,6 +62,56 @@ func TestRegistryRoundTripPreservesSelectionAndDisabledState(t *testing.T) {
 	}
 }
 
+func TestRegistryPersistsUpdateLinkAcrossRestartAndRemovesItOnDeletion(t *testing.T) {
+	manager, runner, dir := newManager(t)
+	const publishedURL = "https://cdn.example.test/sources/latest.js"
+	code := []byte("// published script")
+	installed, created, err := manager.ImportOnline(t.Context(), "published.js", code, publishedURL)
+	if err != nil || !created || !installed.CanCheckUpdate {
+		t.Fatalf("could not import online source: %+v, %v", installed, err)
+	}
+	duplicate, created, err := manager.ImportOnline(t.Context(), "alternate.js", code, "https://mirror.example.test/sources/latest.js")
+	if err != nil || created || duplicate.ID != installed.ID {
+		t.Fatalf("duplicate import changed installed source: %+v, %v", duplicate, err)
+	}
+	if err = manager.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := newManagerAt(t, dir, runner)
+	source, link, ok := reopened.UpdateTarget(installed.ID)
+	if !ok || link != publishedURL || !source.CanCheckUpdate {
+		t.Fatal("restart lost the original registered link")
+	}
+	if _, err := reopened.Delete(installed.ID); err != nil {
+		t.Fatal(err)
+	}
+	local, created, err := reopened.Import(t.Context(), "local.js", code, nil)
+	if err != nil || !created || local.CanCheckUpdate || local.ID != installed.ID {
+		t.Fatalf("offline import inherited a deleted link: %+v, %v", local, err)
+	}
+	if registry := readFile(t, filepath.Join(dir, "registry.json")); bytes.Contains(registry, []byte(publishedURL)) {
+		t.Fatal("deleted link remained on disk")
+	}
+}
+
+func TestRegistryDoesNotSaveURLsWithQueryOrCredentials(t *testing.T) {
+	for _, raw := range []string{
+		"https://cdn.example.test/source.js?",
+		"https://cdn.example.test/source.js?key=fixture",
+		"https://user:fixture@cdn.example.test/source.js",
+		"https://cdn.example.test/source.js#fixture",
+	} {
+		manager, _, dir := newManager(t)
+		source, _, err := manager.ImportOnline(t.Context(), "temporary.js", []byte("// temporary script"), raw)
+		if err != nil || source.CanCheckUpdate {
+			t.Fatalf("ineligible link was marked as shared: %+v, %v", source, err)
+		}
+		if registry := readFile(t, filepath.Join(dir, "registry.json")); bytes.Contains(registry, []byte("cdn.example.test")) {
+			t.Fatal("ineligible URL remained on disk")
+		}
+	}
+}
+
 func TestRegistryRecoversInterruptedCheckAndUnknownSelection(t *testing.T) {
 	for _, interrupted := range []bool{true, false} {
 		t.Run(fmt.Sprintf("interrupted_%v", interrupted), func(t *testing.T) {

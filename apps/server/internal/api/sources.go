@@ -110,11 +110,11 @@ func (s *Server) sourceImport(w http.ResponseWriter, r *http.Request) {
 		}
 		part.Close()
 	}
-	s.importSource(w, r, filename, code, hosts)
+	source, created, err := s.sources.Import(r.Context(), filename, code, hosts)
+	s.finishSourceImport(w, source, created, err)
 }
 
-func (s *Server) importSource(w http.ResponseWriter, r *http.Request, filename string, code []byte, hosts []string) {
-	source, created, err := s.sources.Import(r.Context(), filename, code, hosts)
+func (s *Server) finishSourceImport(w http.ResponseWriter, source lxsource.Source, created bool, err error) {
 	if err != nil {
 		s.sourceError(w, err)
 		return

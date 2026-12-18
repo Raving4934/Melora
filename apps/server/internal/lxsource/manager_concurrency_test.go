@@ -285,7 +285,7 @@ func TestSourceUpdateRespectsConcurrentSelection(t *testing.T) {
 	})
 	go func() {
 		defer close(finished)
-		source, created, err := manager.Update(t.Context(), previous.ID, []byte(newCode))
+		source, created, err := manager.Update(t.Context(), previous.ID, []byte(newCode), "")
 		result <- sourceResult{source: source, created: created, err: err}
 	}()
 	awaitSignal(t, entered, "source update inspection")
@@ -304,7 +304,7 @@ func TestSourceUpdateRespectsConcurrentSelection(t *testing.T) {
 	if active, _ := manager.Active(); active.ID != other.ID {
 		t.Fatal("update overwrote a concurrent selection")
 	}
-	if original, ok := manager.Lookup(previous.ID); !ok || !reflect.DeepEqual(previous, original) {
+	if original, _, ok := manager.UpdateTarget(previous.ID); !ok || !reflect.DeepEqual(previous, original) {
 		t.Fatal("updated source changed the existing entry")
 	}
 	if err := manager.Select(previous.ID); err != nil {
@@ -312,7 +312,7 @@ func TestSourceUpdateRespectsConcurrentSelection(t *testing.T) {
 	}
 	runner.setInspect(nil)
 	before, _ := runner.calls()
-	existing, created, err := manager.Update(t.Context(), previous.ID, []byte(newCode))
+	existing, created, err := manager.Update(t.Context(), previous.ID, []byte(newCode), "")
 	if err != nil || created || existing.ID != got.source.ID {
 		t.Fatalf("duplicate update failed to reuse the ready source: %+v %v", existing, err)
 	}
@@ -330,7 +330,7 @@ func TestFailedSourceUpdatePreservesCurrentSource(t *testing.T) {
 	runner.setInspect(func(context.Context, string, lxruntime.Options) (lxruntime.Descriptor, error) {
 		return lxruntime.Descriptor{}, lxruntime.ErrScript
 	})
-	failed, created, err := manager.Update(t.Context(), previous.ID, []byte("// broken remote update"))
+	failed, created, err := manager.Update(t.Context(), previous.ID, []byte("// broken remote update"), "")
 	if err != nil || !created || failed.Status != "error" {
 		t.Fatalf("rejected update did not report its initialization status: %+v %v", failed, err)
 	}

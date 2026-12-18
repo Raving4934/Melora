@@ -79,6 +79,9 @@ func TestSourceUpdateStandaloneFlow(t *testing.T) {
 		strings.Contains(response.Body.String(), "cdn.example.test") || !reflect.DeepEqual(before, manager.List()) {
 		t.Fatal("checking for updates exposed or installed the remote source")
 	}
+	if s.sourceUpdates.pending[candidate.Token].url != "" {
+		t.Fatal("temporary query link outlived the fetch")
+	}
 
 	apply := map[string]string{"token": candidate.Token}
 	assertStatus(t, request(s, http.MethodPost, path+"/apply-update", apply, secondSession), http.StatusConflict)
@@ -179,25 +182,94 @@ func TestSourceUpdateGatewaySessionAndCSRF(t *testing.T) {
 	assertStatus(t, requestGateway(http.MethodPost, path+"/apply-update", "1000", csrf, apply), http.StatusCreated)
 }
 
+func TestSourceUpdateMigratesVerifiedLinkAndRestoresItInAnotherSession(t *testing.T) {
+	s, manager, _ := liveSetup(t, "source-url-token-01234567890123456789")
+	previous, _, err := manager.Import(t.Context(), "legacy.js", []byte(sourceUpdateOldScript), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const publishedURL = "https://cdn.example.test/releases/latest.js"
+	script := sourceUpdateOldScript
+	s.fetchSourceURL = func(_ context.Context, raw string) (netguard.PublicFetchResult, error) {
+		if raw != publishedURL {
+			t.Fatalf("fetched URL %q", raw)
+		}
+		return netguard.PublicFetchResult{
+			StatusCode: http.StatusOK, FinalURL: publishedURL + "?temporary=fixture",
+			Body: []byte(script),
+		}, nil
+	}
+	first, second := sourceURLCookie(t, s), sourceURLCookie(t, s)
+	path := "/api/v1/sources/" + previous.ID
+	check := request(s, http.MethodPost, path+"/check-update", map[string]string{"url": publishedURL}, first)
+	assertStatus(t, check, http.StatusOK)
+	if strings.TrimSpace(check.Body.String()) != "null" {
+		t.Fatalf("expected an identical script: %s", check.Body)
+	}
+	_, link, _ := manager.UpdateTarget(previous.ID)
+	if link != publishedURL {
+		t.Fatal("legacy check did not retain the original URL")
+	}
+	list := request(s, http.MethodGet, "/api/v1/sources", nil, second)
+	assertStatus(t, list, http.StatusOK)
+	if strings.Contains(list.Body.String(), "cdn.example.test") || !strings.Contains(list.Body.String(), `"canCheckUpdate":true`) {
+		t.Fatal("source list did not project update availability privately")
+	}
+	script = sourceUpdateNewScript
+	preview := decodeSourceUpdate(t, request(s, http.MethodPost, path+"/check-update", map[string]string{}, second))
+	if preview.OriginURL != "https://cdn.example.test" {
+		t.Fatal("confirmed update preview omitted the saved link origin")
+	}
+	stale := map[string]string{"url": "https://stale.example.test/release.js"}
+	decodeSourceUpdate(t, request(s, http.MethodPost, path+"/check-update", stale, first))
+	apply := request(s, http.MethodPost, path+"/apply-update", map[string]string{"token": preview.Token}, second)
+	assertStatus(t, apply, http.StatusCreated)
+	_, nextLink, _ := manager.UpdateTarget(preview.Digest[:24])
+	if nextLink != publishedURL || strings.Contains(apply.Body.String(), "cdn.example.test") {
+		t.Fatal("updated source did not retain the verified link privately")
+	}
+}
+
+func TestSourceUpdateLegacyChangedContentSavesOnlyAfterConfirmation(t *testing.T) {
+	s, manager, _ := liveSetup(t, "")
+	previous, _, err := manager.Import(t.Context(), "legacy.js", []byte(sourceUpdateOldScript), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const publishedURL = "https://cdn.example.test/releases/latest.js"
+	s.fetchSourceURL = func(context.Context, string) (netguard.PublicFetchResult, error) {
+		return netguard.PublicFetchResult{StatusCode: 200, Body: []byte(sourceUpdateNewScript)}, nil
+	}
+	path := "/api/v1/sources/" + previous.ID
+	check := decodeSourceUpdate(t, request(s, http.MethodPost, path+"/check-update", map[string]string{"url": publishedURL}, nil))
+	if _, link, _ := manager.UpdateTarget(previous.ID); link != "" {
+		t.Fatal("legacy URL was saved before confirming changed content")
+	}
+	assertStatus(t, request(s, http.MethodPost, path+"/apply-update", map[string]string{"token": check.Token}, nil), http.StatusCreated)
+	if _, link, _ := manager.UpdateTarget(check.Digest[:24]); link != publishedURL {
+		t.Fatal("confirmed link was not saved to the new version")
+	}
+}
+
 func TestSourceUpdateCacheExpiryAndLimit(t *testing.T) {
 	var checks sourceUpdateChecks
 	owner := sourceUpdateOwner{uid: "1000"}
-	oldest := checks.issue(owner, "a", []byte("old"))
+	oldest := checks.issue(owner, "a", []byte("old"), "")
 	item := checks.pending[oldest]
 	item.expires = time.Now().Add(-time.Second)
 	checks.pending[oldest] = item
-	if checks.take(owner, "a", oldest) != nil || len(checks.pending) != 0 {
+	if checks.take(owner, "a", oldest).content != nil || len(checks.pending) != 0 {
 		t.Fatal("expired confirmation remained usable")
 	}
 
-	oldest = checks.issue(owner, "a", []byte("old"))
+	oldest = checks.issue(owner, "a", []byte("old"), "")
 	item = checks.pending[oldest]
 	item.expires = time.Now().Add(time.Minute)
 	checks.pending[oldest] = item
 	for i := 0; i < sourceUpdateLimit; i++ {
-		checks.issue(owner, "a", []byte("new"))
+		checks.issue(owner, "a", []byte("new"), "")
 	}
-	if len(checks.pending) != sourceUpdateLimit || checks.take(owner, "a", oldest) != nil {
+	if len(checks.pending) != sourceUpdateLimit || checks.take(owner, "a", oldest).content != nil {
 		t.Fatal("confirmation cache failed to evict the oldest entry")
 	}
 }

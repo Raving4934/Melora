@@ -18,20 +18,29 @@ func (s *Server) sourceImportURL(w http.ResponseWriter, r *http.Request) {
 	if !s.sourceAvailable(w) {
 		return
 	}
-	result, ok := s.fetchOnlineSource(w, r)
-	if ok {
-		s.importSource(w, r, onlineSourceFilename(result), result.Body, nil)
+	raw, ok := readSourceURL(w, r)
+	if !ok {
+		return
 	}
+	result, ok := s.fetchOnlineSource(w, r, raw)
+	if !ok {
+		return
+	}
+	source, created, err := s.sources.ImportOnline(r.Context(), onlineSourceFilename(result), result.Body, raw)
+	s.finishSourceImport(w, source, created, err)
 }
 
-func (s *Server) fetchOnlineSource(w http.ResponseWriter, r *http.Request) (netguard.PublicFetchResult, bool) {
+func readSourceURL(w http.ResponseWriter, r *http.Request) (string, bool) {
 	var body struct {
 		URL string `json:"url"`
 	}
 	if !decode(w, r, &body) {
-		return netguard.PublicFetchResult{}, false
+		return "", false
 	}
-	raw := strings.TrimSpace(body.URL)
+	return strings.TrimSpace(body.URL), true
+}
+
+func (s *Server) fetchOnlineSource(w http.ResponseWriter, r *http.Request, raw string) (netguard.PublicFetchResult, bool) {
 	if raw == "" || len(raw) > 8192 {
 		fail(w, http.StatusBadRequest, "invalid_source_url", "请输入不含凭据或片段的公网 HTTP/HTTPS 音源链接")
 		return netguard.PublicFetchResult{}, false

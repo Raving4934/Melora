@@ -20,7 +20,13 @@ const source: LXSource = {
   allowHTTPHosts: [],
   platforms: {},
 }
-const updatedSource = { ...source, id: 'b'.repeat(24), version: '1.1.0', name: '已更新测试源' }
+const updatedSource = {
+  ...source,
+  id: 'b'.repeat(24),
+  version: '1.1.0',
+  name: '已更新测试源',
+  canCheckUpdate: true,
+}
 let state: SourcesState
 let fetcher: ReturnType<typeof vi.fn>
 let expectedImportURL = 'https://cdn.example.test/source.js'
@@ -68,18 +74,24 @@ beforeEach(() => {
         remoteVersion: '1.1.0',
         token: 'a'.repeat(48),
         digest: 'b'.repeat(64),
+        originUrl: new URL(expectedImportURL).origin,
       })
     if (path === '/sources/' + source.id + '/apply-update') {
       expect(init.method).toBe('POST')
       expect(JSON.parse(String(init.body))).toEqual({ token: 'a'.repeat(48) })
-      state = { ...state, items: [source, updatedSource], activeSourceId: updatedSource.id }
+      state = {
+        ...state,
+        items: [{ ...source, canCheckUpdate: true }, updatedSource],
+        activeSourceId: updatedSource.id,
+      }
       return json(updatedSource, 201)
     }
     if (path === '/sources/import-url') {
       const body = JSON.parse(String(init.body)) as { url: string }
       expect(body.url).toBe(expectedImportURL)
-      state = { ...state, items: [source], activeSourceId: source.id }
-      return json(source, 201)
+      const item = { ...source, canCheckUpdate: !expectedImportURL.includes('?') }
+      state = { ...state, items: [item], activeSourceId: source.id }
+      return json(item, 201)
     }
     throw new Error(`Unexpected ${init.method || 'GET'} ${path}`)
   })
@@ -151,6 +163,17 @@ describe('SourcesPanel 在线 LX 音源导入', () => {
       /\/(import|apply-update|check)$/.test(String(input)),
     )
     expect(writes).toHaveLength(action === '确认更新' ? 1 : 0)
+  })
+  it('浏览器没有历史链接时也能使用服务端保存的更新地址', async () => {
+    state.items = [{ ...source, canCheckUpdate: true }]
+    renderPanel()
+    fireEvent.click(await screen.findByRole('button', { name: '更多操作 在线测试源' }))
+    fireEvent.click(
+      within(screen.getByRole('dialog', { name: source.name })).getByRole('button', { name: '检查更新' }),
+    )
+    expect(await screen.findByRole('dialog', { name: '发现音源更新' })).toHaveTextContent('cdn.example.test')
+    const check = fetcher.mock.calls.find(([path]) => String(path).endsWith('/check-update'))
+    expect(check?.[1]?.body).toBe('{}')
   })
   it('本地源保留切换、检查、导出与删除，不显示网络更新操作', async () => {
     state.items = [source]

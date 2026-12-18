@@ -12,6 +12,7 @@ import (
 	"io"
 	"maps"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -57,10 +58,15 @@ type Source struct {
 	AllowHTTPHosts []string                    `json:"allowHTTPHosts"`
 	ImportedAt     string                      `json:"importedAt"`
 	CheckedAt      string                      `json:"checkedAt,omitempty"`
+	CanCheckUpdate bool                        `json:"canCheckUpdate,omitempty"`
 }
 type State struct {
 	Items    []Source `json:"items"`
 	ActiveID string   `json:"activeSourceId"`
+}
+type registry struct {
+	State
+	UpdateURLs map[string]string `json:"updateUrls,omitempty"`
 }
 type Runner interface {
 	Inspect(context.Context, string, lxruntime.Options) (lxruntime.Descriptor, error)
@@ -69,7 +75,7 @@ type Runner interface {
 type Manager struct {
 	mu       sync.Mutex
 	root     *os.Root
-	state    State
+	state    registry
 	runner   Runner
 	checking map[string]bool
 }
@@ -91,7 +97,7 @@ func New(dir string, runner Runner) (*Manager, error) {
 	if err != nil {
 		return nil, ErrStorage
 	}
-	m := &Manager{root: root, runner: runner, state: State{Items: []Source{}}, checking: map[string]bool{}}
+	m := &Manager{root: root, runner: runner, state: registry{State: State{Items: []Source{}}}, checking: map[string]bool{}}
 	raw, err := m.readPrivate("registry.json", 2<<20)
 	if errors.Is(err, os.ErrNotExist) {
 		if m.runner == nil {
@@ -132,6 +138,11 @@ func New(dir string, runner Runner) (*Manager, error) {
 	if m.state.ActiveID != "" && !seen[m.state.ActiveID] {
 		m.state.ActiveID = ""
 	}
+	for id, raw := range m.state.UpdateURLs {
+		if !seen[id] || persistentUpdateURL(raw) == "" {
+			delete(m.state.UpdateURLs, id)
+		}
+	}
 	// 仅在源目录/注册状态校验成功后创建池，失败的 New 不遗留会话清理 goroutine。
 	if m.runner == nil {
 		m.runner = lxruntime.NewPool()
@@ -159,25 +170,29 @@ func clone(source Source) Source {
 	}
 	return source
 }
+func (m *Manager) summary(source Source) Source {
+	source.CanCheckUpdate = m.state.UpdateURLs[source.ID] != ""
+	return clone(source)
+}
 func (m *Manager) List() State {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := State{Items: make([]Source, 0, len(m.state.Items)), ActiveID: m.state.ActiveID}
 	for _, s := range m.state.Items {
-		out.Items = append(out.Items, clone(s))
+		out.Items = append(out.Items, m.summary(s))
 	}
 	return out
 }
 
-// Lookup 读取单个源的登记信息，无需加载脚本文件。
-func (m *Manager) Lookup(id string) (Source, bool) {
+// UpdateTarget 同时读取已安装的源和私有更新链接，无需加载脚本文件。
+func (m *Manager) UpdateTarget(id string) (Source, string, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	i := m.find(id)
 	if i < 0 {
-		return Source{}, false
+		return Source{}, "", false
 	}
-	return clone(m.state.Items[i]), true
+	return m.summary(m.state.Items[i]), m.state.UpdateURLs[id], true
 }
 
 func (m *Manager) find(id string) int {
@@ -323,19 +338,71 @@ func validateHosts(hosts []string) ([]string, error) {
 	broker.Close()
 	return result, nil
 }
+
+// 更新链接来自已通过公网校验的抓取。持久化只接受不带查询参数的原始链接，
+// 每次检查更新仍会校验 DNS 和跳转后的地址。
+func persistentUpdateURL(raw string) string {
+	if raw == "" || len(raw) > 8192 || strings.ContainsAny(raw, "?#") {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || netguard.ValidateDownloadURLSyntax(u) != nil {
+		return ""
+	}
+	port := u.Port()
+	if strings.HasSuffix(u.Host, ":") || port != "" && (port != "80" || u.Scheme != "http") && (port != "443" || u.Scheme != "https") {
+		return ""
+	}
+	return raw
+}
+
+func (m *Manager) addUpdateURL(id, raw string) bool {
+	if raw == "" || m.state.UpdateURLs[id] != "" {
+		return false
+	}
+	if m.state.UpdateURLs == nil {
+		m.state.UpdateURLs = make(map[string]string)
+	}
+	m.state.UpdateURLs[id] = raw
+	return true
+}
+
+// RememberUpdateURL 只接收已验证与安装文件内容一致的历史链接，保留现有链接。
+func (m *Manager) RememberUpdateURL(id, digest, raw string) error {
+	raw = persistentUpdateURL(raw)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	i := m.find(id)
+	if i < 0 || m.state.Items[i].SHA256 != digest {
+		return ErrMissing
+	}
+	if !m.addUpdateURL(id, raw) {
+		return nil
+	}
+	if err := m.save(); err != nil {
+		delete(m.state.UpdateURLs, id)
+		return err
+	}
+	return nil
+}
+
 func (m *Manager) Import(ctx context.Context, filename string, data []byte, hosts []string) (Source, bool, error) {
-	return m.importScript(ctx, filename, data, hosts, "")
+	return m.importScript(ctx, filename, data, hosts, "", "")
+}
+
+func (m *Manager) ImportOnline(ctx context.Context, filename string, data []byte, raw string) (Source, bool, error) {
+	return m.importScript(ctx, filename, data, nil, "", raw)
 }
 
 // Update 导入已经获用户确认的版本，保留原源及其文件。只有原源仍是当前选择时才切换。
-func (m *Manager) Update(ctx context.Context, previousID string, data []byte) (Source, bool, error) {
+func (m *Manager) Update(ctx context.Context, previousID string, data []byte, raw string) (Source, bool, error) {
 	if !validID(previousID) {
 		return Source{}, false, ErrMissing
 	}
-	return m.importScript(ctx, "", data, nil, previousID)
+	return m.importScript(ctx, "", data, nil, previousID, raw)
 }
 
-func (m *Manager) importScript(ctx context.Context, filename string, data []byte, hosts []string, previousID string) (Source, bool, error) {
+func (m *Manager) importScript(ctx context.Context, filename string, data []byte, hosts []string, previousID, raw string) (Source, bool, error) {
 	data = bytes.TrimPrefix(data, []byte(scriptBOM))
 	if len(data) == 0 || len(data) > MaxScriptBytes || !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 ||
 		(previousID == "" && !strings.EqualFold(filepath.Ext(filename), ".js")) {
@@ -348,6 +415,7 @@ func (m *Manager) importScript(ctx context.Context, filename string, data []byte
 		}
 		hosts = allowed
 	}
+	updateURL := persistentUpdateURL(raw)
 	hash := scriptDigest(data)
 	id := hash[:24]
 	m.mu.Lock()
@@ -365,11 +433,18 @@ func (m *Manager) importScript(ctx context.Context, filename string, data []byte
 		filename, hosts = importableFilename(previous), slices.Clone(previous.AllowHTTPHosts)
 	}
 	if i := m.find(id); i >= 0 {
-		source := clone(m.state.Items[i])
+		source := m.state.Items[i]
+		linked := m.addUpdateURL(id, updateURL)
 		var err error
 		if previousID != "" && previousID == m.state.ActiveID && previousID != id && source.Status == "ready" {
 			err = m.selectLocked(id)
+		} else if linked {
+			err = m.save()
 		}
+		if linked && err != nil {
+			delete(m.state.UpdateURLs, id)
+		}
+		source = m.summary(source)
 		m.mu.Unlock()
 		return source, false, err
 	}
@@ -408,8 +483,10 @@ func (m *Manager) importScript(ctx context.Context, filename string, data []byte
 		source.Name = source.Filename
 	}
 	m.state.Items = append(m.state.Items, source)
+	m.addUpdateURL(id, updateURL)
 	if err = m.save(); err != nil {
 		m.state.Items = m.state.Items[:len(m.state.Items)-1]
+		delete(m.state.UpdateURLs, id)
 		m.mu.Unlock()
 		return Source{}, false, err
 	}
@@ -430,7 +507,7 @@ func (m *Manager) Check(ctx context.Context, id string) (Source, error) {
 		return Source{}, ErrMissing
 	}
 	if m.checking[id] {
-		s := clone(m.state.Items[i])
+		s := m.summary(m.state.Items[i])
 		m.mu.Unlock()
 		return s, nil
 	}
@@ -458,7 +535,7 @@ func (m *Manager) inspect(ctx context.Context, source Source, selectFrom *string
 	if cancelErr := ctx.Err(); cancelErr != nil {
 		// 请求中止只终止本次检查。首次导入还没有结果，需结束 checking 状态。
 		if source.Status != "checking" {
-			return clone(source), cancelErr
+			return m.summary(source), cancelErr
 		}
 		err = cancelErr
 	}
@@ -484,7 +561,7 @@ func (m *Manager) inspect(ctx context.Context, source Source, selectFrom *string
 		m.state.ActiveID = active
 		return Source{}, err
 	}
-	return clone(source), nil
+	return m.summary(source), nil
 }
 
 // publicError 不回显运行器的任意文本；即使短错误也可能包含脚本密钥。
@@ -523,7 +600,7 @@ func (m *Manager) Configure(id string, hosts []string) (Source, error) {
 		m.state.Items[i] = before
 		return Source{}, err
 	}
-	return clone(m.state.Items[i]), nil
+	return m.summary(m.state.Items[i]), nil
 }
 func (m *Manager) Select(id string) error {
 	m.mu.Lock()
@@ -591,13 +668,16 @@ func (m *Manager) Delete(id string) (string, error) {
 		return "", errors.New("音源正在检查，请稍后删除")
 	}
 	before, active := append([]Source(nil), m.state.Items...), m.state.ActiveID
+	updateURL := m.state.UpdateURLs[id]
 	m.state.Items = append(m.state.Items[:i], m.state.Items[i+1:]...)
+	delete(m.state.UpdateURLs, id)
 	if active == id {
 		m.state.ActiveID = ""
 	}
 	if err := m.save(); err != nil {
 		m.state.Items = before
 		m.state.ActiveID = active
+		m.addUpdateURL(id, updateURL)
 		return "", err
 	}
 	if err := m.root.Remove(id + ".js"); err != nil && !errors.Is(err, os.ErrNotExist) {

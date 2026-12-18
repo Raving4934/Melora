@@ -1,7 +1,13 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { api } from './api'
-import { activateDataIdentity } from './data-identity'
-import { applySourceUpdate, checkSourceUpdate, importSourceURL, sourceUpdateURL } from './source-update'
+import { activateDataIdentity, currentDataGeneration } from './data-identity'
+import {
+  applySourceUpdate,
+  canCheckSourceUpdate,
+  checkSourceUpdate,
+  clearMigratedSourceLinks,
+  importSourceURL,
+} from './source-update'
 import type { LXSource } from './source-types'
 
 vi.mock('./api', () => ({ api: vi.fn(), idPath: encodeURIComponent }))
@@ -23,9 +29,12 @@ const previous: LXSource = {
   allowHTTPHosts: ['public.example.org'],
 }
 const updated: LXSource = { ...previous, id: nextID, version: 'v2' }
+const shared = { ...previous, canCheckUpdate: true }
 const summary = { currentVersion: 'v1', remoteVersion: 'v2', digest: nextDigest, token }
 let generation = 0
 const owner = () => new AbortController().signal
+const legacyKey = () => 'melora:lx-source-links:v1:' + currentDataGeneration()
+const originUrl = 'https://sources.example.org'
 
 beforeEach(() => {
   activateDataIdentity({ generation: (++generation).toString(16).padStart(32, '0'), resetLegacy: true })
@@ -34,12 +43,12 @@ beforeEach(() => {
 })
 
 async function linked(input = url) {
-  vi.mocked(api).mockResolvedValueOnce(previous)
+  vi.mocked(api).mockResolvedValueOnce(input.includes('?') ? previous : shared)
   return importSourceURL(input, owner())
 }
 
-it('网链导入继续使用 Go 的原有接口，随后检查只向用户返回版本和站点', async () => {
-  await linked()
+it('普通链接导入由服务端保存，新浏览器可以检查版本', async () => {
+  const source = await linked()
   expect(api).toHaveBeenCalledWith(
     '/sources/import-url',
     expect.objectContaining({
@@ -47,35 +56,37 @@ it('网链导入继续使用 Go 的原有接口，随后检查只向用户返回
       body: JSON.stringify({ url }),
     }),
   )
-  vi.mocked(api).mockResolvedValueOnce(summary)
-  const checked = await checkSourceUpdate(oldID, owner())
+  expect(window.localStorage.getItem(legacyKey())).toBeNull()
+  expect(canCheckSourceUpdate(source)).toBe(true)
+  vi.mocked(api).mockResolvedValueOnce({ ...summary, originUrl })
+  const checked = await checkSourceUpdate(source, owner())
   expect(checked).toEqual({
     currentVersion: 'v1',
     remoteVersion: 'v2',
-    originUrl: 'https://sources.example.org',
+    originUrl,
   })
   expect(api).toHaveBeenLastCalledWith(
     '/sources/' + oldID + '/check-update',
     expect.objectContaining({
       method: 'POST',
-      body: JSON.stringify({ url }),
+      body: '{}',
     }),
   )
   expect(api).toHaveBeenCalledTimes(2)
-  await expect(applySourceUpdate(oldID, { ...checked! }, owner())).rejects.toThrow('重新检查')
+  await expect(applySourceUpdate(source, { ...checked! }, owner())).rejects.toThrow('重新检查')
   expect(api).toHaveBeenCalledTimes(2)
 })
 
 it('带查询参数的链接仅留内存，重新检查仍使用完整链接', async () => {
   const privateURL = url + '?access=example'
-  await linked(privateURL)
-  expect(sourceUpdateURL(oldID)).toBe('https://sources.example.org')
+  const source = await linked(privateURL)
+  expect(canCheckSourceUpdate(source)).toBe(true)
   const stored = Object.entries(window.localStorage)
     .filter(([key]) => key.startsWith('melora:lx-source-links:'))
     .map(([, value]) => value)
-  expect(stored).toEqual(['[]'])
+  expect(stored).toEqual([])
   vi.mocked(api).mockResolvedValueOnce(null)
-  await expect(checkSourceUpdate(oldID, owner())).resolves.toBeNull()
+  await expect(checkSourceUpdate(source, owner())).resolves.toBeNull()
   expect(api).toHaveBeenLastCalledWith(
     '/sources/' + oldID + '/check-update',
     expect.objectContaining({
@@ -84,18 +95,19 @@ it('带查询参数的链接仅留内存，重新检查仍使用完整链接', a
   )
 })
 
-it.each(['ready', 'error'] as const)('确认时只提交一次更新请求，按 %s 状态更新原始链接', async (status) => {
-  await linked()
+it.each(['ready', 'error'] as const)('临时链接在脚本状态 %s 时只移动到可用的新版本', async (status) => {
+  await linked(url + '?access=example')
   vi.mocked(api).mockResolvedValueOnce(summary)
-  const checked = await checkSourceUpdate(oldID, owner())
+  const checked = await checkSourceUpdate(previous, owner())
   vi.mocked(api).mockResolvedValueOnce({ ...updated, status })
   if (status === 'ready') {
-    await expect(applySourceUpdate(oldID, checked!, owner())).resolves.toEqual(updated)
-    expect(sourceUpdateURL(nextID)).toBe('https://sources.example.org')
-    expect(sourceUpdateURL(oldID)).toBeUndefined()
+    await expect(applySourceUpdate(previous, checked!, owner())).resolves.toEqual(updated)
+    expect(canCheckSourceUpdate(updated)).toBe(true)
+    expect(canCheckSourceUpdate(previous)).toBe(false)
   } else {
-    await expect(applySourceUpdate(oldID, checked!, owner())).rejects.toThrow('原音源已保留')
-    expect(sourceUpdateURL(oldID)).toBe('https://sources.example.org')
+    await expect(applySourceUpdate(previous, checked!, owner())).rejects.toThrow('原音源已保留')
+    expect(canCheckSourceUpdate(previous)).toBe(true)
+    expect(canCheckSourceUpdate(updated)).toBe(false)
   }
   expect(api).toHaveBeenCalledTimes(3)
   expect(api).toHaveBeenLastCalledWith(
@@ -104,12 +116,37 @@ it.each(['ready', 'error'] as const)('确认时只提交一次更新请求，按
   )
 })
 
+it('历史链接参与一次检查，已迁移的链接从浏览器清理', async () => {
+  const remaining = [nextID, 'https://mirror.example.org/next.js']
+  window.localStorage.setItem(legacyKey(), JSON.stringify([[oldID, url], remaining]))
+  expect(canCheckSourceUpdate(previous)).toBe(true)
+  vi.mocked(api).mockResolvedValueOnce(null)
+  await expect(checkSourceUpdate(previous, owner())).resolves.toBeNull()
+  expect(api).toHaveBeenLastCalledWith(
+    '/sources/' + oldID + '/check-update',
+    expect.objectContaining({ body: JSON.stringify({ url }) }),
+  )
+  clearMigratedSourceLinks([shared, updated])
+  expect(window.localStorage.getItem(legacyKey())).toBe(JSON.stringify([remaining]))
+})
+
+it('共享链接优先于浏览器遗留的普通链接', async () => {
+  window.localStorage.setItem(legacyKey(), JSON.stringify([[oldID, url]]))
+  vi.mocked(api).mockResolvedValueOnce({ ...summary, originUrl: 'https://mirror.example.org' })
+  const result = await checkSourceUpdate(shared, owner())
+  expect(result?.originUrl).toBe('https://mirror.example.org')
+  expect(api).toHaveBeenLastCalledWith(
+    '/sources/' + oldID + '/check-update',
+    expect.objectContaining({ body: '{}' }),
+  )
+})
+
 it('切换资料库后隐藏旧链接并丢弃已有确认', async () => {
-  await linked()
+  await linked(url + '?access=example')
   vi.mocked(api).mockResolvedValueOnce(summary)
-  const checked = await checkSourceUpdate(oldID, owner())
+  const checked = await checkSourceUpdate(previous, owner())
   activateDataIdentity({ generation: 'f'.repeat(32), resetLegacy: true })
-  expect(sourceUpdateURL(oldID)).toBeUndefined()
-  await expect(applySourceUpdate(oldID, checked!, owner())).rejects.toThrow('资料库')
+  expect(canCheckSourceUpdate(previous)).toBe(false)
+  await expect(applySourceUpdate(previous, checked!, owner())).rejects.toThrow('资料库')
   expect(api).toHaveBeenCalledTimes(2)
 })

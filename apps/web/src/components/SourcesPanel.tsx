@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from 'react'
+import { useEffect, useId, useState, type ReactNode } from 'react'
 import { Check, Download, LoaderCircle, Plus, RefreshCw, Trash2, Ellipsis, CloudDownload } from 'lucide-react'
 import { idPath, invalidate, send, useAPI } from '../lib/api'
 import { currentDataSignal } from '../lib/data-identity'
@@ -9,7 +9,8 @@ import { setPreference, usePreference } from '../lib/preferences'
 import { readSourceExport, saveSourceDownload } from '../lib/source-transfer'
 import {
   forgetSourceUpdateURL,
-  sourceUpdateURL,
+  canCheckSourceUpdate,
+  clearMigratedSourceLinks,
   checkSourceUpdate,
   applySourceUpdate,
   type SourceUpdate,
@@ -30,7 +31,7 @@ function commands(source: LXSource, selected: boolean): SourceCommand[] {
       disabled: selected || source.status !== 'ready',
     },
   ]
-  if (sourceUpdateURL(source.id))
+  if (canCheckSourceUpdate(source))
     actions.push({ action: 'update', title: '检查更新', icon: <CloudDownload size={17} /> })
   actions.push(
     { action: 'check', title: '检查音源', icon: <RefreshCw size={16} /> },
@@ -46,6 +47,9 @@ async function refreshSources(owner: AbortSignal) {
 }
 export function SourcesPanel({ children }: { children?: ReactNode }) {
   const query = useAPI<SourcesState>('/sources')
+  useEffect(() => {
+    if (query.data) clearMigratedSourceLinks(query.data.items)
+  }, [query.data])
   const aliases = usePreference('sourceAliases')
   const namingId = useId()
   const [importing, setImporting] = useState(false)
@@ -67,14 +71,17 @@ export function SourcesPanel({ children }: { children?: ReactNode }) {
     try {
       if (action === 'update') {
         if (!approved) {
-          const update = await checkSourceUpdate(source.id, owner)
+          const update = await checkSourceUpdate(source, owner)
           owner.throwIfAborted()
           if (update) setPendingUpdate({ source, update })
-          else notify('已是最新版本', 'success')
+          else {
+            notify('已是最新版本', 'success')
+            if (!source.canCheckUpdate) await invalidate('/sources')
+          }
           return
         }
         try {
-          const next = await applySourceUpdate(source.id, approved, owner)
+          const next = await applySourceUpdate(source, approved, owner)
           owner.throwIfAborted()
           notify('已更新 ' + next.name, 'success')
         } finally {
