@@ -166,8 +166,7 @@
       padding-left: max(14px, var(--safe-area-left));
     }
     .app-shell footer.mini-player.player-mini {
-      padding: 4px max(20px, var(--safe-area-right)) max(4px, var(--safe-area-bottom))
-        max(20px, var(--safe-area-left));
+      padding-bottom: max(4px, var(--safe-area-bottom));
     }
     .app-shell .local-library-heading {
       padding-right: max(var(--library-inset), calc(var(--fnos-menu-right) - var(--hpad)));
@@ -196,16 +195,9 @@
     }
   }
 
-  @media (max-width: 359px) {
-    .player-immersive.now-playing-page[data-immersed='false'][data-queue='false'] {
-      padding-inline: max(8px, var(--safe-area-left)) max(8px, var(--safe-area-right));
-    }
-  }
-
   @media (max-height: 479px) and (orientation: landscape) and (min-width: 540px) {
     .player-immersive.now-playing-page[data-immersed='false'] {
-      padding: max(4px, var(--safe-area-top)) max(14px, var(--safe-area-right))
-        max(4px, var(--safe-area-bottom)) max(14px, var(--safe-area-left));
+      padding-bottom: max(4px, var(--safe-area-bottom));
     }
     .player-immersive .player-page-tabs {
       padding-inline-start: 0;
@@ -216,7 +208,6 @@
   @media (max-width: 640px) {
     .settings-v5 dialog.modal[open]:not([data-sheet]) {
       inset-block-start: auto;
-      padding-bottom: max(18px, var(--safe-area-bottom));
     }
   }
 

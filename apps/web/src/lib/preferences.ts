@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import { setDocumentSurface } from './document-surface'
+import { syncDocumentTheme } from './document-surface'
 import { appURL } from './base'
 
 export const startupPages = {
@@ -147,7 +147,7 @@ export function startPreferences() {
     if (root.dataset.theme === theme && root.dataset.playerTheme === playerTheme) return
     root.dataset.theme = theme
     root.dataset.playerTheme = playerTheme
-    setDocumentSurface(root.dataset.meloraSurface === 'immersive')
+    syncDocumentTheme()
   }
   const reload = (event: StorageEvent) => {
     if (event.key !== key && event.key !== null) return

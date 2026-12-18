@@ -314,11 +314,11 @@ describe('背景 CSS 性能/可访问性契约（浏览器计算样式另行验�
     expect(styles).not.toMatch(/(?:^|\})\s*(?:html|body|iframe|:root|\.player-immersive)\b/m)
   })
 
-  it('顶部使用沉浸主题色柔和衔接 Android PWA 状态栏', () => {
-    const overlay = styles.match(/\.ambient-canvas::before\s*\{([^}]+)\}/)![1]
-    expect(overlay).toMatch(/linear-gradient\(\s*180deg/)
-    expect(overlay).toContain('#171a1e 0')
-    expect(overlay).toContain('rgb(23 26 30 / 0%) 104px')
+  it('仅顶部状态栏跟随色板淡入，底部保留原背景', () => {
+    const overlay = styles.match(/\.ambient-palette-layer::after\s*\{([^}]+)\}/)![1]
+    expect(overlay).toContain('var(--ambient-dark-top)')
+    expect(overlay).toContain('var(--player-safe-top)')
+    expect(overlay).not.toContain('var(--player-safe-bottom)')
   })
 
   it('三个缓慢循环只动画 transform/opacity，不动画 blur/几何/颜色', () => {

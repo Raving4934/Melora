@@ -38,6 +38,7 @@ async function surface(frame) {
     app: getComputedStyle(document.querySelector('#root')).backgroundColor,
     mode: document.documentElement.dataset.meloraSurface,
     theme: document.querySelector('meta[name="theme-color"]')?.content,
+    topColor: document.querySelector('.ambient-canvas')?.style.getPropertyValue('--ambient-dark-top'),
     width: innerWidth,
     height: innerHeight,
     scrollWidth: document.documentElement.scrollWidth,
@@ -184,7 +185,15 @@ try {
       usePlayer.setState({ track, queue: [track], duration: 120, position: 20, playing: false })
     })
     const name = `${c.width}x${c.height}-dpr${c.dpr}${c.frame ? '-frame' : ''}`
-    await frame.waitForFunction(() => [...document.images].every((img) => img.complete))
+    // 信息页的懒加载缩略图在屏外可一直处于未完成状态。等可见主图和实际取色结果。
+    await frame.waitForFunction(() => {
+      const cover = document.querySelector('.player-album-button img[loading="eager"]')
+      return (
+        cover?.complete &&
+        cover.naturalWidth > 0 &&
+        document.querySelector('.ambient-canvas')?.style.getPropertyValue('--ambient-dark-top') !== '#171a1e'
+      )
+    })
     // 可复现旧背景边界算法，仅用于负向回归，不能作为新实现通过的结果。
     if (process.argv.includes('--legacy-background'))
       await frame.addStyleTag({ content: '.player-atmosphere{position:absolute;inset:0}' })
@@ -199,7 +208,7 @@ try {
       expect(current.root).toBe('rgb(23, 26, 30)')
       expect(current.body).toBe(current.root)
       expect(current.app).toBe(current.root)
-      expect(current.theme).toBe('#171a1e')
+      expect(current.theme).toBe(current.topColor)
       expect(current.playerScroll.scrollWidth).toBe(current.playerScroll.width)
       expect(current.playerScroll.scrollHeight).toBe(current.playerScroll.height)
       for (const band of [normal.relativeRight, normal.relativeBottom]) {

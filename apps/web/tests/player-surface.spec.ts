@@ -165,8 +165,13 @@ test('沉浸反复进出与刷新同步根画布、主题色，不依赖延时�
     const dark = await page.evaluate(() => ({
       background: getComputedStyle(document.documentElement).backgroundColor,
       theme: document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.content,
+      top: document
+        .querySelector<HTMLElement>('.ambient-canvas')
+        ?.style.getPropertyValue('--ambient-dark-top'),
     }))
-    expect(dark).toEqual({ background: 'rgb(23, 26, 30)', theme: '#171a1e' })
+    expect(dark.background).toBe('rgb(23, 26, 30)')
+    expect(dark.top).toMatch(/^#[a-f0-9]{6}$/)
+    expect(dark.theme).toBe(dark.top)
     await page.getByRole('button', { name: '收起播放器' }).click()
     await expect(page.locator('.player-mini')).toBeVisible()
     expect(await page.locator('html').evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(
@@ -297,6 +302,11 @@ test('移动独立窗口避让四边安全区，背景铺满到设备边缘', as
   await expect(mini).toHaveCSS('padding-right', '28px')
   await expect(mini).toHaveCSS('padding-left', '26px')
   await expect(mini).toHaveCSS('padding-bottom', '22px')
+  expect(await mini.boundingBox()).toMatchObject({ y: height - 94, height: 94 })
+  await page.setViewportSize({ width: 844, height: 390 })
+  await expect(mini).toHaveCSS('padding-bottom', '4px')
+  await expect.poll(() => mini.boundingBox()).toMatchObject({ y: 312, height: 78 })
+  await page.setViewportSize({ width, height })
 
   await page.goto(`${prefix}/now-playing`)
   await applySafeArea()

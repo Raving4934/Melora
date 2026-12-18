@@ -177,7 +177,8 @@
     height: min(84dvh, 680px);
     max-height: calc(100dvh - 30px);
     margin: auto auto 0;
-    padding: 0 16px max(18px, var(--safe-area-bottom));
+    padding: 0 max(16px, var(--safe-area-right)) max(18px, var(--safe-area-bottom))
+      max(16px, var(--safe-area-left));
     border-radius: 22px 22px 0 0;
   }
   .sheet-tags button[aria-pressed] {

@@ -7,22 +7,26 @@ export function isImmersivePath(pathname: string, basename = '/') {
   return !!matchRoutes([{ path: '/now-playing' }], { pathname }, basename)
 }
 
-// 与 index.html 首帧画布和 Go 静态入口的固定颜色保持一致，不读取音频/队列。
+// 浏览器只有一个 theme-color，跟随当前页面上沿。直接读色板的内联值，不做布局测量。
+export function syncDocumentTheme(doc: Document = document) {
+  const meta = doc.head.querySelector<HTMLMetaElement>('meta[name="theme-color"]:not([media])')
+  if (!meta) return
+  const { theme, playerTheme, meloraSurface } = doc.documentElement.dataset
+  let color = theme === 'dark' ? '#15171c' : '#f4f5f7'
+  if (meloraSurface === 'immersive') {
+    const light = playerTheme === 'light'
+    const canvas = doc.querySelector<HTMLElement>('.player-immersive .ambient-canvas')
+    color =
+      canvas?.style.getPropertyValue(light ? '--ambient-light-top' : '--ambient-dark-top') ||
+      (light ? '#fafbfe' : '#171a1e')
+  }
+  if (meta.content !== color) meta.content = color
+  doc.head.querySelector('meta[name="theme-color"][media]')?.remove()
+}
+
 export function setDocumentSurface(immersive: boolean, doc: Document = document) {
   doc.documentElement.dataset.meloraSurface = immersive ? 'immersive' : 'page'
-  const meta = doc.head.querySelector<HTMLMetaElement>('meta[name="theme-color"]:not([media])')
-  const { theme, playerTheme } = doc.documentElement.dataset
-  if (meta) {
-    meta.content = immersive
-      ? playerTheme === 'light'
-        ? '#fafbfe'
-        : '#171a1e'
-      : theme === 'dark'
-        ? '#15171c'
-        : '#f4f5f7'
-    // 冷启动的系统深色候选不能覆盖手选主题、飞牛宿主主题或播放器独立主题。
-    doc.head.querySelector('meta[name="theme-color"][media]')?.remove()
-  }
+  syncDocumentTheme(doc)
 }
 
 // 由 App 持有，不跟播放器进度重渲染；路由、鉴权和 ErrorBoundary 统一管理生命周期。

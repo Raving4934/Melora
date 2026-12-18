@@ -1113,8 +1113,9 @@
     width: 100%;
     max-width: 100%;
     margin: 0;
-    max-height: calc(100dvh - max(10px, env(safe-area-inset-top)));
-    padding: 6px 18px max(18px, env(safe-area-inset-bottom));
+    max-height: calc(100dvh - max(10px, var(--safe-area-top)));
+    padding: 6px max(18px, var(--safe-area-right)) max(18px, var(--safe-area-bottom))
+      max(18px, var(--safe-area-left));
     border: 0;
     border-radius: 22px 22px 0 0;
     background: var(--surface-float, var(--settings-surface));

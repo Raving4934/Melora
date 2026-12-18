@@ -5,6 +5,7 @@ import {
   loadCoverPalette,
   type CoverPalette,
 } from '../lib/cover-palette'
+import { syncDocumentTheme } from '../lib/document-surface'
 import './AmbientCanvas.css'
 
 export type AmbientCanvasProps = {
@@ -24,12 +25,33 @@ type Scene = {
 }
 const samePalette = (a: CoverPalette, b: CoverPalette) =>
   a.base === b.base && a.primary === b.primary && a.secondary === b.secondary && a.accent === b.accent
+// 每层用封面主色衔接状态栏，沿用原有的换曲淡入。
+function statusBarTone(rgb: string, light: boolean) {
+  const base = light ? [250, 251, 254] : [23, 26, 30]
+  const weight = light ? 0.16 : 0.38
+  const channels = rgb.match(/[\d.]+/g)!
+  return (
+    '#' +
+    base
+      .map((value, i) =>
+        Math.round(value + (Number(channels[i]) - value) * weight)
+          .toString(16)
+          .padStart(2, '0'),
+      )
+      .join('')
+  )
+}
+
 const paletteStyle = (palette: CoverPalette): CSSProperties =>
   ({
     '--ambient-base': palette.base,
     '--ambient-primary': palette.primary,
     '--ambient-secondary': palette.secondary,
     '--ambient-accent': palette.accent,
+    '--ambient-dark-top':
+      palette === DEFAULT_COVER_PALETTE ? '#171a1e' : statusBarTone(palette.primary, false),
+    '--ambient-light-top':
+      palette === DEFAULT_COVER_PALETTE ? '#fafbfe' : statusBarTone(palette.primary, true),
   }) as CSSProperties
 
 // 两槽色雾使用相同的动画时钟。颜色来自限界提色器的不透明rgb；只在换曲时
@@ -70,8 +92,9 @@ export const AmbientCanvas = memo(function AmbientCanvas({
   const incoming = useRef<HTMLDivElement>(null)
 
   useLayoutEffect(() => {
+    syncDocumentTheme()
     onTintChange?.(palette.primary)
-  }, [onTintChange, palette.primary])
+  }, [onTintChange, palette])
 
   useEffect(() => {
     const updateVisibility = () => setVisible(document.visibilityState !== 'hidden')

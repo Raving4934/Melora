@@ -32,7 +32,8 @@ async function scene(
   const { dataIdentity } = await response.json()
   expect(dataIdentity.generation).toMatch(/^[a-f0-9]{32}$/)
   await page.addInitScript(
-    ({ identity, track }) => {
+    ({ identity, track, playerTheme }) => {
+      localStorage.setItem('melora:preferences:v1', JSON.stringify({ playerTheme, autoPlay: false }))
       const generation = identity.generation
       localStorage.setItem(
         'melora:client-data-identity:v1',
@@ -56,12 +57,12 @@ async function scene(
         }),
       )
     },
-    { identity: dataIdentity, track },
+    { identity: dataIdentity, track, playerTheme },
   )
   await page.route('**/api/v1/client-state', (route) =>
     route.request().method() === 'GET'
       ? route.fulfill({
-          json: { preferences: { playerTheme, autoPlay: false, rememberProgress: true } },
+          json: { preferences: { rememberProgress: true } },
         })
       : route.continue(),
   )
@@ -478,7 +479,12 @@ test('主动滚动歌词后自动恢复跟随，点击定位时播放控制保�
 test('浅色播放页的三层封面色缓慢移动，暂停时保持位置', async ({ page, request }, info) => {
   await scene(page, request, info.project.name, 'light')
   const canvas = page.locator('.ambient-canvas')
-  await expect(canvas).toHaveCSS('opacity', '0.42')
+  await expect(canvas).toHaveCSS('opacity', '1')
+  const shade = await canvas
+    .locator('.ambient-palette-layer')
+    .first()
+    .evaluate((layer) => getComputedStyle(layer, '::after').backgroundImage)
+  expect(shade).toContain('rgba(250, 251, 254, 0.58)')
   const washes = canvas.locator('.ambient-palette-layer').first().locator('.ambient-canvas__wash')
   await expect(washes).toHaveCount(3)
   // 在暂停的时间轴上采样，避免把测试结果绑在渲染帧率或计时器精度上。
@@ -704,4 +710,61 @@ test('冷封面进页不运行颜色重绘或大模糊，减少动态效果即�
   } finally {
     releaseCover()
   }
+})
+
+test.describe('移动端系统栏', () => {
+  test.use({ userAgent: 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Mobile FNAppVer/1.36.0' })
+  test('手机播放和沉浸歌词的顶部跟随封面取色，底部保留原有留白', async ({ page, request }, info) => {
+    test.skip(!info.project.name.endsWith('mobile'), '移动设备')
+    await page.setViewportSize({ width: 393, height: 800 })
+    await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' })
+    await scene(page, request, info.project.name)
+    if (info.project.name === 'fnos-mobile')
+      await expect(page.locator('html')).toHaveAttribute('data-fnos-mobile', 'custom')
+    await page.evaluate(() => {
+      const root = document.documentElement.style
+      root.setProperty('--safe-area-top', '26px')
+      root.setProperty('--safe-area-bottom', '34px')
+    })
+    const theme = page.locator('meta[name="theme-color"]')
+    const canvas = page.locator('.ambient-canvas')
+    const player = page.locator('.player-immersive')
+    const checkTop = async (mode: 'light' | 'dark') => {
+      await expect
+        .poll(() =>
+          canvas.evaluate((el, mode) => {
+            const layer = el.querySelector('[data-role="current"]')
+            if (!layer) return false
+            const edge = getComputedStyle(layer, '::after')
+            const top = el.style.getPropertyValue('--ambient-' + mode + '-top')
+            return (
+              top === document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.content &&
+              top === edge.getPropertyValue('--edge-top').trim() &&
+              edge.backgroundImage.includes('108px')
+            )
+          }, mode),
+        )
+        .toBe(true)
+      const rect = (await canvas.boundingBox())!
+      expect(rect.y).toBeLessThanOrEqual(0)
+      expect(rect.y + rect.height).toBeGreaterThanOrEqual(800)
+    }
+    await expect(theme).not.toHaveAttribute('content', '#171a1e')
+    await checkTop('dark')
+    await page.screenshot({ path: info.outputPath('player-dark.png'), scale: 'css' })
+    await player.locator('.player-album-button').first().click({ button: 'right' })
+    const dialog = page.getByRole('dialog', { name: '封面类型' })
+    await expect(dialog).toHaveCSS('padding-bottom', '34px')
+    await dialog.locator('label').filter({ hasText: '浅色' }).click()
+    await checkTop('light')
+    await dialog.getByRole('button', { name: '进入沉浸模式' }).click()
+    await page.keyboard.press('ArrowRight')
+    await expect(player).toHaveAttribute('data-immersed', 'true')
+    await checkTop('light')
+    await page.screenshot({ path: info.outputPath('lyrics-light.png'), scale: 'css' })
+    await page.keyboard.press('Escape')
+    await player.getByRole('button', { name: '收起播放器' }).click()
+    await expect(theme).toHaveAttribute('content', '#f4f5f7')
+    await expect(page.locator('.mini-player')).toHaveCSS('padding-bottom', '34px')
+  })
 })

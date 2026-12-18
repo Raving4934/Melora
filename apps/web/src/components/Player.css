@@ -1137,8 +1137,11 @@ footer.player-mini.mini-player {
   grid-template-columns: minmax(0, 1fr);
   grid-template-areas: 'heading' 'art' 'controls' 'tools';
   grid-template-rows: auto minmax(154px, 1fr) auto auto;
-  padding: max(10px, var(--player-safe-top)) max(18px, var(--player-safe-right), calc(50vw - 310px))
-    max(12px, var(--player-safe-bottom)) max(18px, var(--player-safe-left), calc(50vw - 310px));
+  --player-gutter: 18px;
+  padding: max(10px, var(--player-safe-top))
+    max(var(--player-gutter), var(--player-safe-right), calc(50vw - 310px))
+    max(12px, var(--player-safe-bottom))
+    max(var(--player-gutter), var(--player-safe-left), calc(50vw - 310px));
   --player-ink: #f9fafc;
   --player-active: #81c3ff;
   --player-glass: rgb(28 33 41 / 78%);
@@ -1227,7 +1230,7 @@ footer.player-mini.mini-player {
 }
 .player-immersive[data-wide='false'] .player-pager {
   /* 让滑出的内容一直移动到屏幕边缘，静止时仍保持原有留白。 */
-  overflow-clip-margin: 18px;
+  overflow-clip-margin: var(--player-gutter);
 }
 .player-pager[data-split='true'],
 .player-pager[data-split='true'] > .player-strip,
@@ -1499,7 +1502,9 @@ footer.player-mini.mini-player {
 }
 @media (max-height: 479px) and (orientation: landscape) and (min-width: 540px) {
   .now-playing-page.player-immersive {
-    padding: 4px 14px;
+    --player-gutter: 14px;
+    padding: max(4px, var(--player-safe-top)) max(var(--player-gutter), var(--player-safe-right)) 4px
+      max(var(--player-gutter), var(--player-safe-left));
     gap: 0 16px;
     grid-template-columns: minmax(240px, 41%) 1fr;
     grid-template-rows: auto minmax(64px, 1fr) auto auto;
@@ -1540,7 +1545,7 @@ footer.player-mini.mini-player {
 }
 @media (max-width: 359px) {
   .now-playing-page.player-immersive {
-    padding-inline: 8px;
+    --player-gutter: 8px;
   }
   .player-immersive .icon-button {
     min-width: 36px;

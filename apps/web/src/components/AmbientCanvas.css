@@ -76,7 +76,7 @@
 }
 /* 两槽共享漂移时钟，不能单独暂停透明槽，否则换色快照的几何会错位。 */
 
-.ambient-canvas::before,
+.ambient-palette-layer::after,
 .ambient-canvas::after {
   content: '';
   position: absolute;
@@ -84,20 +84,16 @@
   pointer-events: none;
 }
 
-.ambient-canvas::before {
+/* 顶部渐变和浏览器主题色保持一致。 */
+.ambient-palette-layer::after {
   z-index: 2;
-  /* Android PWA 的顶部状态栏是独立、不透明的系统区域；先用同一主题色承接，
-     再渐隐到封面氛围色，避免深色播放页出现一条明显的状态栏分界。 */
-  background:
-    linear-gradient(
-      180deg,
-      #171a1e 0,
-      rgb(23 26 30 / 96%) 24px,
-      rgb(23 26 30 / 68%) 52px,
-      rgb(23 26 30 / 0%) 104px
-    ),
+  --edge-top: var(--ambient-dark-top);
+  --ambient-shade:
     linear-gradient(115deg, rgb(18 18 25 / 3%), rgb(18 20 27 / 15%) 62%, rgb(18 20 27 / 24%)),
     linear-gradient(0deg, rgb(18 18 25 / 22%), transparent 54%);
+  background:
+    linear-gradient(to bottom, var(--edge-top) 10px, transparent calc(82px + var(--player-safe-top))),
+    var(--ambient-shade);
 }
 
 .ambient-canvas::after {
