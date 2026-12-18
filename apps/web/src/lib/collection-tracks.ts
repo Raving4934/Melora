@@ -1,5 +1,5 @@
 import { QueryObserver, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
-import { api, idPath } from './api'
+import { api, APIError, idPath } from './api'
 import type { Collection, Track } from './types'
 import { player } from '../stores/player'
 
@@ -21,11 +21,18 @@ function collectionQuery(client: QueryClient, kind: Kind, id: string) {
       const first =
         saved?.nextOffset && !restart
           ? saved
-          : await client.fetchQuery({
-              queryKey: [path],
-              queryFn: ({ signal }) => api<Collection>(path, { signal }),
-              ...(saved || restart ? { staleTime: 0 } : {}),
-            })
+          : await client
+              .fetchQuery({
+                queryKey: [path],
+                queryFn: ({ signal }) => api<Collection>(path, { signal }),
+                ...(saved || restart ? { staleTime: 0 } : {}),
+              })
+              .catch((error: unknown) => {
+                // 首页临时读取失败后，下次继续重读首页。
+                if (restart && !signal.aborted)
+                  throw new ChangedCollection('曲目列表重新加载失败，请重试。', { cause: error })
+                throw error
+              })
       signal.throwIfAborted()
       if (first.id !== id) throw new ChangedCollection('曲目列表已变化，请刷新后重试。')
       if (!first.nextOffset) return first
@@ -60,7 +67,12 @@ function collectionQuery(client: QueryClient, kind: Kind, id: string) {
           page = await api<Collection>(path + '?offset=' + next, { signal })
           signal.throwIfAborted()
         } catch (error) {
-          if (!signal.aborted) publish()
+          if (!signal.aborted) {
+            publish()
+            // 网易云歌单可能缩短至已保存的偏移之前，服务器会拒绝该续页。
+            if (error instanceof APIError && error.code === 'invalid_catalog_request')
+              throw new ChangedCollection('曲目列表已变化，请重新加载。', { cause: error })
+          }
           throw error
         }
       }
