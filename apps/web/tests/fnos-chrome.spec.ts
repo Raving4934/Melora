@@ -118,6 +118,50 @@ test('飞牛手机保留本地曲库操作和侧栏，歌单筛选完整保留',
   )
 })
 
+test('飞牛本地歌曲滚入模糊区，标题与胶囊保持对齐，短窗回退无重叠', async ({ page }, info) => {
+  await page.route('**/api/v1/auth/session', async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({ response, json: { ...(await response.json()), localMusicEnabled: true } })
+  })
+  const tracks = Array.from({ length: 60 }, (_, i) => ({
+    id: 'local:' + i.toString(16).padStart(64, '0'),
+    title: '本地歌曲 ' + (i + 1),
+    fileName: '音乐 ' + (i + 1) + '.flac',
+    providerId: 'local',
+    artist: '本地歌手',
+    duration: 180,
+    qualities: ['flac'],
+  }))
+  await page.route('**/api/v1/local-music?*', (route) =>
+    route.fulfill({ json: { configured: true, tracks } }),
+  )
+  await page.setViewportSize({ width: 411, height: 714 })
+  await page.goto(prefix + '/local-music')
+  await applyInsets(page)
+  const header = page.locator('.local-music-header')
+  const list = page.locator('.local-music-list')
+  await expect(list).toBeVisible()
+  const mask = header.locator('.chrome-backdrop')
+  await expect(mask).toBeVisible()
+  await expect(mask.locator('span').last()).toHaveCSS('backdrop-filter', 'blur(15px)')
+  const bottom = await header.evaluate((node) => node.getBoundingClientRect().bottom)
+  const first = list.locator('li').first()
+  expect((await first.boundingBox())!.y).toBe(bottom)
+  await list.evaluate((node) => (node.scrollTop = 40))
+  expect((await first.boundingBox())!.y).toBe(bottom - 40)
+  expect((await list.boundingBox())!.y).toBeLessThanOrEqual(bottom - 40)
+  await expectMenuCenter(header.getByRole('button', { name: '打开侧栏' }))
+  for (const theme of ['light', 'dark']) {
+    await page.locator('html').evaluate((node, value) => (node.dataset.theme = value), theme)
+    await page.screenshot({ path: info.outputPath('local-' + theme + '.png'), scale: 'css' })
+  }
+  await page.setViewportSize({ width: 411, height: 340 })
+  await expect(mask).toBeHidden()
+  expect((await list.boundingBox())!.y).toBe(
+    await header.evaluate((node) => node.getBoundingClientRect().bottom),
+  )
+})
+
 test('飞牛窄屏的设置分类和清除记录操作避开胶囊', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 600 })
   await page.goto(prefix + '/settings#local-music-settings')

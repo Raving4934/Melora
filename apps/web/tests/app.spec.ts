@@ -1190,8 +1190,16 @@ test('大曲库滚动和搜索保留完整的字母索引、选择与队列定�
   await expect(page.getByRole('button', { name: '刷新', exact: true })).toBeEnabled({ timeout: 20000 })
   await expect(list.locator('li').first()).toHaveAttribute('aria-setsize', String(count))
   expect(await list.locator('li').count()).toBeLessThan(100)
+  const backdrop = page.locator('.local-music-header .chrome-backdrop')
+  await expect(backdrop).toBeVisible()
+  const headerBottom = await backdrop.evaluate((node) => node.getBoundingClientRect().bottom)
+  expect((await list.boundingBox())!.y).toBeLessThan(headerBottom)
+  expect((await list.locator('li').first().boundingBox())!.y).toBeGreaterThanOrEqual(headerBottom)
   await page.getByRole('button', { name: '跳到 Z 组' }).click()
   await expect(list.getByRole('button', { name: '播放 Z1201' })).toBeInViewport()
+  await expect
+    .poll(async () => (await list.locator('li[aria-posinset="1201"]').boundingBox())!.y)
+    .toBeCloseTo(headerBottom, 0)
   await list.getByRole('button', { name: '播放 Z1201' }).click()
   await expect(list.getByRole('button', { name: '暂停 Z1201' })).toBeVisible()
   await page.getByRole('button', { name: '多选歌曲' }).click()
@@ -1207,6 +1215,11 @@ test('大曲库滚动和搜索保留完整的字母索引、选择与队列定�
   await page.getByRole('button', { name: '退出多选' }).click()
   await page.getByRole('button', { name: '定位当前播放' }).click()
   await expect(list.locator('li[aria-posinset="1201"][data-current=true]')).toBeInViewport()
+  const currentBox = (await list.locator('li[aria-posinset="1201"]').boundingBox())!
+  const listBox = (await list.boundingBox())!
+  expect(
+    Math.abs(currentBox.y + currentBox.height / 2 - (headerBottom + listBox.y + listBox.height) / 2),
+  ).toBeLessThan(1)
   const search = page.getByRole('searchbox', { name: '搜索本地歌曲' })
   if (!(await search.isVisible()))
     await page.getByRole('button', { name: '搜索本地歌曲', exact: true }).click()

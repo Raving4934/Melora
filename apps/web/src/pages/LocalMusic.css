@@ -21,7 +21,10 @@
   }
 }
 .local-music-header {
+  position: relative;
+  z-index: 4;
   flex: none;
+  --chrome-fade: 48px;
 }
 .local-title-bar,
 .local-search-bar,
@@ -211,9 +214,12 @@
   touch-action: pan-y pinch-zoom;
 }
 .local-music-list {
-  position: relative;
-  height: 100%;
-  padding: 0 10px 76px 8px;
+  /* 仅列表向上延伸供顶栏取样，索引与定位按钮仍以可见区域为准。 */
+  --overlap: var(--chrome-blur-height, 0px);
+  position: absolute;
+  inset: calc(-1 * var(--overlap)) 0 0;
+  scroll-padding-top: var(--overlap);
+  padding: var(--overlap) 10px 76px 8px;
   margin: 0;
   list-style: none;
   overscroll-behavior-y: contain;
@@ -379,6 +385,7 @@
   gap: 8px;
 }
 .local-music-page[data-desktop='true'] {
+  --chrome-bg: var(--page);
   --library-inset: clamp(20px, 2.2vw, 38px);
   --local-song-index-reserve: 0px;
   margin-block: 16px;
@@ -472,7 +479,7 @@
   align-content: start;
   column-gap: clamp(16px, 3.2vw, 60px);
   row-gap: 3px;
-  padding: 12px calc(var(--library-inset) - 10px) 18px;
+  padding: calc(var(--overlap) + 12px) calc(var(--library-inset) - 10px) 18px;
 }
 .local-music-page[data-desktop='true'] .local-music-list[data-indexed='true'] {
   padding-inline-end: max(48px, var(--library-inset) + 18px);

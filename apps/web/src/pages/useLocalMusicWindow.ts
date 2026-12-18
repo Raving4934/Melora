@@ -69,7 +69,8 @@ export function useLocalMusicWindow({ queue, sections, activeSearch, desktop, sh
     const container = list.current
     if (!container) return
     const offset = offsetFor(index)
-    container.scrollTop = center ? offset - (container.clientHeight - step + gap) / 2 : offset
+    const visibleHeight = container.clientHeight + container.offsetTop
+    container.scrollTop = center ? offset - (visibleHeight - step + gap) / 2 : offset
     updateSection()
     if (desktop)
       requestAnimationFrame(() => {
@@ -135,8 +136,9 @@ export function useLocalMusicWindow({ queue, sections, activeSearch, desktop, sh
         columns,
         gap,
         step: height + gap,
-        top: parseFloat(css.paddingTop) || 0,
-        visible: Math.ceil(container.clientHeight / (height + gap)) + 1,
+        // 列表顶部延伸到模糊栏下，跳转和分组仍以栏底为可见原点。
+        top: (parseFloat(css.paddingTop) || 0) + container.offsetTop,
+        visible: Math.ceil((container.clientHeight + container.offsetTop) / (height + gap)) + 1,
       }
       setLayout((old) =>
         old.columns === columns &&

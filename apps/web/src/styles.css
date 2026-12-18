@@ -3021,7 +3021,7 @@ html[data-host='fnos'] .app-shell {
   }
 }
 
-/* 搜索、排行工具栏和小屏发现页导航共用渐变模糊。 */
+/* 吸顶栏和本地歌曲的固定工具栏共用渐变模糊。 */
 .chrome-strip {
   position: sticky;
   top: calc(-1 * var(--page-inset-top));
@@ -3045,10 +3045,13 @@ html[data-host='fnos'] .app-shell {
   (mask-image: linear-gradient(black, transparent)) {
   @media not (prefers-reduced-transparency: reduce) {
     @media (min-height: 451px) {
+      :root {
+        --chrome-blur-height: 60px;
+      }
       .chrome-strip {
         background: transparent;
       }
-      .chrome-strip > .chrome-backdrop {
+      .chrome-backdrop {
         display: block;
       }
     }
@@ -3061,7 +3064,7 @@ html[data-host='fnos'] .app-shell {
     /* 采样止于栏底。蒙版等距取样 smoothstep(t) = t²(3 - 2t)，让每层两端平滑衔接。 */
     .chrome-backdrop > span {
       position: absolute;
-      inset: max(0px, 100% - 60px) 0 0;
+      inset: max(0px, 100% - var(--chrome-blur-height)) 0 0;
       -webkit-backdrop-filter: blur(var(--radius));
       backdrop-filter: blur(var(--radius));
       mask-image: linear-gradient(
@@ -3096,7 +3099,7 @@ html[data-host='fnos'] .app-shell {
       content: '';
       position: absolute;
       inset: 0;
-      background: var(--tablet-bg);
+      background: var(--chrome-bg, var(--tablet-bg));
       /* 纵向透明度按二次缓入、匀速、二次缓出等距采样，避免深色封面上出现亮度折线。
          t ∈ [0,1]，在 1/4、1/2 处分段，三段斜率相接。横向只在页面留白内收边。 */
       mask-image:

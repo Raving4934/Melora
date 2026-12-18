@@ -34,6 +34,7 @@ import { LocalMetadataEditor } from './LocalMetadataEditor'
 import { LocalSongIndex } from './LocalSongIndex'
 import { LocalSortSheet } from './LocalSortSheet'
 import { DrawerMenu } from '../components/DrawerMenu'
+import { ChromeBackdrop } from '../components/ChromeBackdrop'
 import { Cover, EmptyState, IconButton, Modal, QueryState } from '../components/UI'
 import { queryClient, send } from '../lib/api'
 import { currentDataSignal } from '../lib/data-identity'
@@ -491,6 +492,7 @@ export function LocalMusicPage() {
               )}
             </div>
           ))}
+        <ChromeBackdrop />
       </header>
 
       <div className="local-music-body">
