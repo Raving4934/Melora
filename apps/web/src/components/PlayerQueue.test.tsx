@@ -44,6 +44,24 @@ afterEach(() => {
   })
 })
 
+it('大队列打开时定位当前页，按页访问其余歌曲并保留完整队列', () => {
+  const all = Array.from({ length: 600 }, (_, index) => ({
+    ...first,
+    id: 'queue:' + (index + 1),
+    title: '歌曲 ' + (index + 1),
+  }))
+  usePlayer.setState({ queue: all, track: all[580] })
+  const play = vi.spyOn(player, 'play').mockResolvedValue()
+  render(<PlayerQueue onClose={vi.fn()} />)
+  const list = within(screen.getByRole('list', { name: '待播列表' }))
+  expect(list.getAllByRole('listitem')).toHaveLength(100)
+  expect(list.getByRole('button', { name: /歌曲 581.*当前/ })).toHaveAttribute('aria-current', 'true')
+  fireEvent.change(screen.getByRole('combobox', { name: '跳转页码' }), { target: { value: '0' } })
+  fireEvent.click(list.getByRole('button', { name: '歌曲 1 · 演出者' }))
+  expect(play).toHaveBeenCalledWith(all[0], undefined, { preserveCollection: true })
+  expect(usePlayer.getState().queue).toEqual(all)
+})
+
 it('展示安卓式队列层次和无障碍当前状态', () => {
   const close = vi.fn()
   render(<PlayerQueue onClose={close} />)

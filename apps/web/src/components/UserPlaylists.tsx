@@ -1,9 +1,10 @@
 import { useId, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { Check, ListMusic, LoaderCircle, Plus } from 'lucide-react'
-import { APIError, idPath, invalidate, queryClient, send, useAPI } from '../lib/api'
+import { api, idPath, invalidate, queryClient, send, useAPI } from '../lib/api'
 import { currentDataSignal } from '../lib/data-identity'
 import { errorMessage } from '../lib/format'
+import { playlistWriteTimeout } from '../lib/playlist-import'
 import type { Track, UserPlaylist } from '../lib/types'
 import { notify, useUI } from '../stores/ui'
 import { Cover, EmptyState, Modal, QueryState } from './UI'
@@ -29,7 +30,13 @@ export function usePlaylistNavigation() {
 
 export function cacheUserPlaylist(playlist: UserPlaylist) {
   queryClient.setQueryData([userPlaylistPath(playlist.id)], playlist)
-  const { tracks: _tracks, ...summary } = playlist
+  const {
+    tracks: _tracks,
+    lastSyncedIDs: _synced,
+    excludedImportedIDs: _excluded,
+    locallyAddedIDs: _added,
+    ...summary
+  } = playlist
   queryClient.setQueryData<UserPlaylist[]>([userPlaylistsPath], (current) => {
     if (!current) return [summary]
     return current.some((item) => item.id === playlist.id)
@@ -40,7 +47,7 @@ export function cacheUserPlaylist(playlist: UserPlaylist) {
   void invalidate('/library/summary')
 }
 
-function usePlaylistSheetViewport(content: RefObject<HTMLElement | null>) {
+export function usePlaylistSheetViewport(content: RefObject<HTMLElement | null>) {
   useLayoutEffect(() => {
     const dialog = content.current?.closest('dialog')
     const viewport = window.visualViewport
@@ -212,7 +219,6 @@ function AddToPlaylist({ tracks }: { tracks: Track[] }) {
   const [description, setDescription] = useState('')
   const [pending, setPending] = useState('')
   const [error, setError] = useState('')
-  const completed = useRef(new Map<string, Set<string>>())
   const preview = useRef<HTMLDivElement>(null)
   const createOption = useRef<HTMLButtonElement>(null)
   const restoreCreateFocus = useRef(false)
@@ -247,41 +253,20 @@ function AddToPlaylist({ tracks }: { tracks: Track[] }) {
         setCreating(false)
         setPending(target.id)
       }
-      const path = `${userPlaylistPath(target.id)}/tracks`
-      const members = completed.current.get(target.id) ?? new Set<string>()
-      completed.current.set(target.id, members)
-      let latest: UserPlaylist | undefined
-      let failure = ''
-      // 逐条追加保持顺序，全部完成后用最后一份服务端响应更新歌单。
-      for (const track of tracks) {
-        if (members.has(track.id)) continue
-        try {
-          latest = await send<UserPlaylist>(path, 'POST', { trackId: track.id }, signal)
-          if (!active()) return
-          members.add(track.id)
-        } catch (cause) {
-          if (!active()) return
+      try {
+        const result = await api<UserPlaylist>(`${userPlaylistPath(target.id)}/tracks`, {
+          method: 'POST',
+          body: JSON.stringify(batch ? { trackIds: tracks.map(({ id }) => id) } : { trackId: first.id }),
+          signal,
+          timeoutMs: batch ? playlistWriteTimeout : undefined,
+        })
+        if (!active()) return
+        cacheUserPlaylist(result)
+      } catch (cause) {
+        if (active()) {
           const message = errorMessage(cause)
-          if (
-            cause instanceof APIError &&
-            ([0, 401, 403, 429].includes(cause.status) ||
-              ['data_identity_changed', 'playlist_track_limit'].includes(cause.code))
-          ) {
-            failure = message
-            break
-          }
-          failure ||= batch ? `${track.title}：${message}` : message
+          setError(playlist ? message : `歌单已创建，但歌曲未加入：${message} 请在列表中重试。`)
         }
-      }
-      if (latest) cacheUserPlaylist(latest)
-      if (failure) {
-        setError(
-          batch
-            ? `「${target.title}」已收录 ${members.size}/${tracks.length} 项。${failure}。再次选择该歌单可重试。`
-            : playlist
-              ? failure
-              : `歌单已创建，但歌曲未加入：${failure} 请在列表中重试。`,
-        )
         return
       }
       notify(

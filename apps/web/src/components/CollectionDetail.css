@@ -239,6 +239,9 @@
 .detail-list .track-row {
   --track-tools: calc(5 * var(--track-button));
 }
+.detail-list .track-row:has(.custom-actions) {
+  --track-tools: calc(3 * var(--track-button));
+}
 .detail-list .track-row .icon-button {
   flex: none;
 }
@@ -311,7 +314,7 @@
   .detail-list .track-row {
     --track-tools: calc(2 * var(--track-button));
   }
-  .detail-list .track-actions > button:not(.queue-add, .track-more-button) {
+  .detail-list .track-actions:not(.custom-actions) > button:not(.queue-add, .track-more-button) {
     display: none;
   }
   .detail-list[data-kind='听书'] .track-row {

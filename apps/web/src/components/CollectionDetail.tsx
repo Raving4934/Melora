@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Link } from 'react-router'
 import {
@@ -29,6 +29,7 @@ import { notify, useUI } from '../stores/ui'
 import { BookCover } from './BookCover'
 import { Cover, IconButton, QueryState, SourceName } from './UI'
 import { TrackList, type DetailRows } from './TrackList'
+import { PlaylistPager, playlistPageSize } from './PlaylistPager'
 import { TrackListSkeleton } from './ListSkeleton'
 import './CollectionDetail.css'
 
@@ -178,6 +179,9 @@ export function DetailList({
   emptyTitle,
   emptyContent,
   toolbarHost,
+  paginate = false,
+  rowActions,
+  showTitle = true,
 }: ({ kind: Exclude<Kind, '收藏'>; id: string } | { kind: '收藏'; id?: never }) & {
   tracks: Track[]
   children?: ReactNode
@@ -190,17 +194,24 @@ export function DetailList({
   emptyTitle?: string
   emptyContent?: ReactNode
   toolbarHost?: HTMLElement | null
+  paginate?: boolean
+  rowActions?: (track: Track, index: number) => ReactNode
+  showTitle?: boolean
 }) {
   const book = kind === '听书'
   const removeFavorites = kind === '收藏'
-  const downloadsEnabled = useDownloadMode() !== 'disabled'
+  const downloadMode = useDownloadMode()
+  const downloadsEnabled = downloadMode !== 'disabled'
   const root = useRef<HTMLElement>(null)
   const selectButton = useRef<HTMLButtonElement>(null)
   const selectAll = useRef<HTMLButtonElement>(null)
   const [search, setSearch] = useState('')
+  const [page, setPage] = useState(0)
+  const locate = useRef<string>(undefined)
   const [selected, setSelected] = useState<Map<string, { track: Track; order: number }> | null>(null)
   useEffect(() => {
     setSearch('')
+    setPage(0)
     setSelected(null)
   }, [id])
   const anchor = useRef<string>(undefined)
@@ -216,10 +227,28 @@ export function DetailList({
     })
   }, [book, removeFavorites, tracks])
   const keyword = search.trim().toLowerCase()
-  const visible = keyword
-    ? tracks.filter((t) => [t.title, t.artist, t.album].some((s) => s?.toLowerCase().includes(keyword)))
-    : tracks
-  const numbers = new Map(tracks.map((t, i) => [t.id, i + 1]))
+  const visible = useMemo(
+    () =>
+      keyword
+        ? tracks.filter((t) => [t.title, t.artist, t.album].some((s) => s?.toLowerCase().includes(keyword)))
+        : tracks,
+    [keyword, tracks],
+  )
+  const numbers = useMemo(() => new Map(tracks.map((t, i) => [t.id, i + 1])), [tracks])
+  const pages = paginate ? Math.max(1, Math.ceil(visible.length / playlistPageSize)) : 1
+  const currentPage = Math.min(page, pages - 1)
+  const offset = currentPage * playlistPageSize
+  const rows = useMemo(
+    () => (pages > 1 ? visible.slice(offset, offset + playlistPageSize) : visible),
+    [visible, pages, offset],
+  )
+  // 定位目标可能在其他页，等当页 DOM 更新后再滚动和聚焦。
+  useLayoutEffect(() => {
+    if (locate.current && rows.some((track) => track.id === locate.current)) {
+      focusRow(root.current, locate.current)
+      locate.current = undefined
+    }
+  }, [rows])
   const number = ordinal ?? ((t: Track) => numbers.get(t.id)!)
   const picked =
     selected &&
@@ -298,6 +327,10 @@ export function DetailList({
         return
       }
       const online = picked.filter((track) => track.providerId !== 'local')
+      if (downloadMode === 'browser' && online.length > 500) {
+        notify('浏览器每次最多下载 500 首在线歌曲，请减少选择。', 'error')
+        return
+      }
       const downloadable = downloadsEnabled && online.find((track) => track.canDownload)
       const canOpenOnline = downloadable && guardOnlineOperation(downloadable, 'download')
       if (!canOpenOnline && !localDownloads.length) return
@@ -372,7 +405,7 @@ export function DetailList({
         <>
           {children ?? (
             <>
-              <strong>{kind === '榜单' ? '榜单歌曲' : '歌曲列表'}</strong>
+              {showTitle && <strong>{kind === '榜单' ? '榜单歌曲' : '歌曲列表'}</strong>}
               <label className="detail-search">
                 <Search size={16} />
                 <input
@@ -380,15 +413,26 @@ export function DetailList({
                   placeholder="搜索歌曲、歌手"
                   aria-label="筛选歌曲"
                   value={search}
-                  onChange={(e) => setSearch(e.target.value)}
+                  onChange={(e) => {
+                    setPage(0)
+                    setSearch(e.target.value)
+                  }}
                 />
               </label>
               {current && numbers.has(current) && (
                 <IconButton
                   label="定位当前播放"
                   onClick={() => {
-                    setSearch('')
-                    requestAnimationFrame(() => focusRow(root.current, current))
+                    const targetPage = paginate
+                      ? Math.floor((numbers.get(current)! - 1) / playlistPageSize)
+                      : 0
+                    if (keyword || currentPage !== targetPage) {
+                      locate.current = current
+                      setSearch('')
+                      setPage(targetPage)
+                    } else {
+                      focusRow(root.current, current)
+                    }
                   }}
                 >
                   <LocateFixed size={17} />
@@ -431,16 +475,19 @@ export function DetailList({
       >
         {visible.length || !emptyContent ? (
           <TrackList
-            tracks={visible}
+            tracks={rows}
             collectionId={id}
+            actions={rowActions && ((track) => rowActions(track, numbers.get(track.id)! - 1))}
             detail={{
               kind,
-              ordinal: number,
+              ordinal: (track, index) => number(track, index + offset),
               selected: selected ? new Set(selected.keys()) : undefined,
-              onSelect: toggle,
+              onSelect: (track, index, range) => toggle(track, index + offset, range),
               onPlay:
                 onPlay ??
-                (id && keyword ? (track) => void player.playCollection(id, tracks, track) : undefined),
+                (id && (keyword || pages > 1)
+                  ? (track) => void player.playCollection(id, tracks, track)
+                  : undefined),
               progress,
             }}
           />
@@ -448,6 +495,15 @@ export function DetailList({
           emptyContent
         )}
       </QueryState>
+      <PlaylistPager
+        label="歌曲分页"
+        page={currentPage}
+        pages={pages}
+        onPage={(next) => {
+          setPage(next)
+          root.current?.scrollIntoView?.({ block: 'start' })
+        }}
+      />
     </section>
   )
 }

@@ -58,6 +58,42 @@ it('筛选不改变榜单原排名，点歌保留完整榜单', () => {
   click('播放 山海')
   expect(player.playCollection).toHaveBeenCalledWith(collection.id, tracks, tracks[1])
 })
+it('大歌单按页渲染，末页歌曲可搜索，播放与跨页多选使用完整歌单', () => {
+  const all = Array.from({ length: 10_000 }, (_, i) => ({
+    ...tracks[0]!,
+    id: 'demo:song-' + (i + 1),
+    title: '曲目 ' + (i + 1),
+  }))
+  const { container } = show(<DetailList id="local:large" kind="歌单" tracks={all} paginate />)
+  const rows = () => container.querySelectorAll('.track-row')
+  expect(rows()).toHaveLength(100)
+  click('下一页')
+  expect(rows()[0]).toHaveTextContent('曲目 101')
+  fireEvent.change(screen.getByRole('combobox', { name: '跳转页码' }), { target: { value: '99' } })
+  click('播放 曲目 10000')
+  expect(player.playCollection).toHaveBeenLastCalledWith('local:large', all, all.at(-1))
+  fireEvent.change(screen.getByRole('searchbox', { name: '筛选歌曲' }), { target: { value: '曲目 10000' } })
+  expect(rows()).toHaveLength(1)
+  click('播放 曲目 10000')
+  expect(player.playCollection).toHaveBeenLastCalledWith('local:large', all, all.at(-1))
+  fireEvent.change(screen.getByRole('searchbox', { name: '筛选歌曲' }), { target: { value: '' } })
+  click('多选')
+  click('选择 曲目 99')
+  click('下一页')
+  click('选择 曲目 102', true)
+  expect(screen.getByRole('status')).toHaveTextContent('已选 4')
+  click('添加到歌单')
+  expect(useUI.getState().playlistTracks).toEqual(all.slice(98, 102))
+  act(() => {
+    queryClient.setQueryData(['/auth/session'], { deployMode: 'cloud', downloadMode: 'browser' })
+  })
+  click('多选')
+  click('全选')
+  click('下载所选')
+  expect(screen.getByRole('status')).toHaveTextContent('已选 10000')
+  expect(useUI.getState().downloadTracks).toBeNull()
+  expect(useUI.getState().toast?.message).toMatch('500 首')
+})
 it('按目录顺序范围多选，取消勾选后添加到歌单，行操作不会触发播放', () => {
   show(<DetailList id={collection.id} kind="歌单" tracks={tracks} />)
   click('多选')

@@ -1,0 +1,37 @@
+.playlist-pager {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin-block: var(--space-2);
+  color: var(--player-muted, var(--text-secondary));
+}
+.playlist-pager .icon-button {
+  display: inline-flex;
+  min-height: 44px;
+  min-width: 44px;
+  width: auto;
+  gap: 4px;
+  padding-inline: 8px;
+  border-radius: var(--radius-md);
+}
+.playlist-pager select {
+  width: auto;
+  max-width: 100%;
+  min-height: 44px;
+  padding-inline: var(--space-1);
+  background: var(--player-card, var(--surface-subtle));
+  color: inherit;
+  border-color: var(--player-line, var(--line));
+  font-size: max(16px, var(--font-meta));
+  font-variant-numeric: tabular-nums;
+}
+.player-queue-page .playlist-pager {
+  margin-block: var(--space-1) 0;
+}
+@media (max-width: 360px) {
+  .playlist-pager .icon-button span {
+    display: none;
+  }
+}

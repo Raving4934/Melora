@@ -421,22 +421,23 @@ describe('切换数据库时的自建歌单操作', () => {
     expect(add).toHaveBeenCalledTimes(2)
   })
 
-  it('批量追加按所选顺序去重，保存部分成功并重试未加入的曲目', async () => {
+  it('批量追加按所选顺序去重，一次写入，失败后可重试同批歌曲', async () => {
     const thirdTrack = { ...firstTrack, id: 'kw:3', title: '第三首' }
     const selected = [secondTrack, firstTrack, secondTrack, thirdTrack]
     let target = { ...existing, tracks: [] as Track[] }
     let resolveFirst!: () => void
     const pending = new Promise<void>((resolve) => (resolveFirst = resolve))
-    const requests: string[] = []
+    const requests: string[][] = []
     vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
       if (init.method !== 'POST') return json([target])
       expect(String(url)).toBe(`/api/v1${detailPath}/tracks`)
-      const { trackId } = JSON.parse(String(init.body))
-      requests.push(trackId)
-      if (requests.length === 1) await pending
-      if (requests.length === 2) return json({ error: { message: '目录暂不可用' } }, 503)
-      const track = selected.find((item) => item.id === trackId)!
-      const tracks = [...target.tracks, track]
+      const { trackIds } = JSON.parse(String(init.body))
+      requests.push(trackIds)
+      if (requests.length === 1) {
+        await pending
+        return json({ error: { message: '目录暂不可用' } }, 503)
+      }
+      const tracks = trackIds.map((id: string) => selected.find((item) => item.id === id)!)
       target = { ...target, tracks, trackCount: tracks.length }
       return json(target)
     })
@@ -446,15 +447,16 @@ describe('切换数据库时的自建歌单操作', () => {
     const addButton = await screen.findByRole('button', { name: '加入歌单 甲库歌单' })
     fireEvent.click(addButton)
     expect(addButton).toBeDisabled()
-    expect(requests).toEqual([secondTrack.id])
+    const batch = [secondTrack.id, firstTrack.id, thirdTrack.id]
+    expect(requests).toEqual([batch])
     await act(async () => resolveFirst())
 
-    expect(screen.getByRole('alert')).toHaveTextContent('「甲库歌单」已收录 2/3 项。第一首：目录暂不可用')
-    expect(requests).toEqual([secondTrack.id, firstTrack.id, thirdTrack.id])
-    expect(queryClient.getQueryData([detailPath])).toEqual(target)
+    expect(screen.getByRole('alert')).toHaveTextContent('目录暂不可用')
+    expect(requests).toEqual([batch])
+    expect(queryClient.getQueryData([detailPath])).toBeUndefined()
     fireEvent.click(addButton)
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(requests).toEqual([secondTrack.id, firstTrack.id, thirdTrack.id, firstTrack.id])
+    expect(requests).toEqual([batch, batch])
     expect(queryClient.getQueryData([detailPath])).toEqual(target)
     expect(useUI.getState().toast?.message).toBe('已加入「甲库歌单」 · 3 项')
   })

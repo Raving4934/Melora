@@ -3,6 +3,7 @@ import { ChevronDown, Minus, Repeat, Repeat1, Shuffle } from 'lucide-react'
 import { player, usePlayer } from '../stores/player'
 import { Cover, Modal } from './UI'
 import { TrackTitle } from './TrackList'
+import { PlaylistPager, playlistPageSize } from './PlaylistPager'
 import './PlayerQueue.css'
 
 const modes = {
@@ -26,12 +27,22 @@ export function PlayerQueue({
   const bookQueue = usePlayer((state) => state.bookQueue)
   const { label, Icon } = usePlayer((state) => modes[state.mode])
   const [confirm, setConfirm] = useState(false)
+  const [browsingPage, setBrowsingPage] = useState<number>()
   const list = useRef<HTMLUListElement>(null)
   const close = useRef<HTMLButtonElement>(null)
   const cancel = useRef<HTMLButtonElement>(null)
   const followCurrent = useRef(true)
   const index = queue.findIndex((item) => item.id === track?.id)
+  const pages = Math.max(1, Math.ceil(queue.length / playlistPageSize))
+  const playingPage = Math.floor(Math.max(0, index) / playlistPageSize)
+  const page = Math.min(browsingPage ?? playingPage, pages - 1)
+  const offset = page * playlistPageSize
+  const rows = pages === 1 ? queue : queue.slice(offset, offset + playlistPageSize)
   const canClear = queue.length > (index >= 0 ? 1 : 0) || (index >= 0 && bookQueue === 'window')
+  function pauseFollowing() {
+    followCurrent.current = false
+    if (pages > 1 && browsingPage === undefined) setBrowsingPage(page)
+  }
 
   useLayoutEffect(() => close.current?.focus({ preventScroll: true }), [])
   useLayoutEffect(() => {
@@ -40,7 +51,7 @@ export function PlayerQueue({
     if (followCurrent.current && scroll && current && scroll.scrollHeight > scroll.clientHeight) {
       scroll.scrollTop += current.getBoundingClientRect().top - scroll.getBoundingClientRect().top
     }
-  }, [track?.id])
+  }, [track?.id, page])
 
   return (
     <section className="player-queue-page" aria-label="播放队列" data-beside-transport={besideTransport}>
@@ -87,23 +98,21 @@ export function PlayerQueue({
           aria-label="待播列表"
           className="queue-list"
           ref={list}
-          onWheel={() => {
-            followCurrent.current = false
-          }}
-          onTouchMove={() => {
-            followCurrent.current = false
-          }}
+          onWheel={pauseFollowing}
+          onTouchMove={pauseFollowing}
           onKeyDown={(event) => {
-            if (scrollKeys.has(event.key)) followCurrent.current = false
+            if (scrollKeys.has(event.key)) pauseFollowing()
           }}
         >
-          {queue.map((item) => {
+          {rows.map((item, position) => {
             const current = item.id === track?.id
             return (
               <li
                 className="player-queue-row"
                 data-current={current || undefined}
                 data-playing={current && playing}
+                aria-posinset={pages > 1 ? offset + position + 1 : undefined}
+                aria-setsize={pages > 1 ? queue.length : undefined}
                 key={item.id}
               >
                 <button
@@ -113,6 +122,7 @@ export function PlayerQueue({
                   aria-label={[item.title, item.artist, current ? '当前' : ''].filter(Boolean).join(' · ')}
                   onClick={() => {
                     followCurrent.current = true
+                    setBrowsingPage(undefined)
                     if (current) player.toggle()
                     else void player.play(item, undefined, { preserveCollection: true })
                   }}
@@ -140,6 +150,16 @@ export function PlayerQueue({
         </div>
       )}
 
+      <PlaylistPager
+        label="播放队列分页"
+        page={page}
+        pages={pages}
+        onPage={(next) => {
+          followCurrent.current = false
+          setBrowsingPage(next)
+          if (list.current) list.current.scrollTop = 0
+        }}
+      />
       <footer className="queue-footer">
         <button className="queue-mode" type="button" onClick={player.cycleMode}>
           <Icon size={18} aria-hidden="true" />
