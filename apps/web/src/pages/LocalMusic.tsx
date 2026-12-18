@@ -39,6 +39,7 @@ import { queryClient, send } from '../lib/api'
 import { currentDataSignal } from '../lib/data-identity'
 import { errorMessage, formatBytes, formatTime } from '../lib/format'
 import { saveFavorites } from '../lib/favorites'
+import { FnosFileDetailsButton } from '../lib/fnos-file'
 import { downloadLocalMusic } from '../lib/local-music'
 import { usePreference } from '../lib/preferences'
 import { player, usePlayer } from '../stores/player'
@@ -683,6 +684,7 @@ export function LocalMusicPage() {
             >
               <Pencil size={19} /> 编辑歌曲信息
             </button>
+            <FnosFileDetailsButton track={menu} size={19} onClose={() => setMenu(null)} />
             <button type="button" disabled={busy !== null} onClick={() => void download([menu])}>
               <Download size={19} /> 下载到此设备
             </button>

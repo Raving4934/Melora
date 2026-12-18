@@ -2,7 +2,16 @@ import { getPreferences, startupURL, usePreference } from './lib/preferences'
 import { startDav } from './lib/dav-sync'
 import { BrandMark } from './components/BrandMark'
 import { ClientDataBoundary } from './components/ClientDataBoundary'
-import { Component, lazy, Suspense, useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import {
+  Component,
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from 'react'
 import { AlertCircle, Eye, EyeOff, LoaderCircle, LockKeyhole, UserRound } from 'lucide-react'
 import { Link, Navigate, Route, Routes, useLocation } from 'react-router'
 import { DocumentSurface, isImmersivePath } from './lib/document-surface'
@@ -24,6 +33,7 @@ import {
 import { SourceStateBootstrap } from './lib/source-state'
 import type { Session } from './lib/types'
 import { errorMessage } from './lib/format'
+import { FnosFileLaunch } from './lib/fnos-file'
 import './styles.css'
 import { ChartsPage } from './pages/Leaderboard'
 import { player } from './stores/player'
@@ -125,7 +135,7 @@ function LoginFrame({ children }: { children: ReactNode }) {
   )
 }
 
-export default function App() {
+export default function App({ fileLaunch = null }: { fileLaunch?: string | null }) {
   const home = usePreference('startup')
   const session = useAPI<Session>('/auth/session')
   const location = useLocation()
@@ -138,8 +148,11 @@ export default function App() {
   const downloading = useUI((state) => !!state.downloadTracks)
   const addingToPlaylist = useUI((state) => !!state.playlistTracks)
   const immersiveRoute = isImmersivePath(location.pathname)
+  const [pendingFile, setPendingFile] = useState(fileLaunch)
+  const clearPendingFile = useCallback(() => setPendingFile(null), [])
   useEffect(() => {
     if (accessDenied) {
+      clearPendingFile()
       void queryClient.cancelQueries({ predicate: (query) => query.queryKey[0] !== '/auth/session' })
       queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== '/auth/session' })
       player.stop()
@@ -150,7 +163,7 @@ export default function App() {
         toast: null,
       })
     }
-  }, [accessDenied])
+  }, [accessDenied, clearPendingFile])
   return (
     <ErrorBoundary resetKey={location.key}>
       <DocumentSurface immersive={immersiveRoute && !accessDenied && !session.error} />
@@ -176,7 +189,15 @@ export default function App() {
               <ClientDataBoundary
                 session={session.data}
                 fallback={<SessionPending immersive={immersiveRoute} />}
+                resumeOnMount={fileLaunch === null}
               >
+                {pendingFile !== null && session.data?.authMode === 'fnos' && session.data.authenticated && (
+                  <FnosFileLaunch
+                    path={pendingFile}
+                    enabled={localMusicEnabled}
+                    onHandled={clearPendingFile}
+                  />
+                )}
                 <DavRuntime generation={session.data?.dataIdentity?.generation} />
                 <StartupRoute>
                   <Routes>

@@ -98,6 +98,9 @@ class PackageTests(unittest.TestCase):
                 'navigationStyle': 'custom', 'desktopMode': 'false', 'hideCopyLink': True,
                 'pageOrientation': 'auto',
             })
+            self.assertCountEqual(entry['fileTypes'], [
+                'mp3', 'flac', 'wav', 'wave', 'm4a', 'm4b', 'aac', 'ogg', 'oga', 'opus',
+            ])
             self.assertNotIn('port', entry)
             self.assertIn('MELORA_ACCESS_MODE=gateway', (stage / 'app/config/melora.env.example').read_text())
             self.assertIn('disable_authorization_path=false\n', manifest)

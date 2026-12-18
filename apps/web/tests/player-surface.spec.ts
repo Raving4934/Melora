@@ -2,6 +2,17 @@ import { test, expect } from '@playwright/test'
 
 const prefixFor = (project: string) => (project.startsWith('fnos-') ? '/app/melora' : '')
 
+test('独立部署不探测飞牛宿主或消费文件管理器的路径参数', async ({ page }, info) => {
+  test.skip(!!prefixFor(info.project.name), '仅验证独立部署')
+  const requests: string[] = []
+  page.on('request', (request) => requests.push(request.url()))
+  await page.goto('/?path=/vol1/example.mp3')
+  await expect(page.locator('.app-shell')).toBeVisible()
+  await expect(page).toHaveURL('/?path=/vol1/example.mp3')
+  await expect(page.locator('html')).not.toHaveAttribute('data-host', 'fnos')
+  expect(requests.some((url) => /\/assets\/fnos-|\/local-music\/open-file/.test(url))).toBe(false)
+})
+
 test('普通入口CSS先就绪而JS尚未挂载时，空根画布不透出白底或顶栏', async ({ page }, info) => {
   const prefix = prefixFor(info.project.name)
   await page.route('**/*', (route) =>

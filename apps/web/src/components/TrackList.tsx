@@ -16,6 +16,7 @@ import {
 import { useAPI, useDownloadMode } from '../lib/api'
 import { catalogQualityBadge } from '../lib/quality-badge'
 import { setFavorite } from '../lib/favorites'
+import { FnosFileDetailsButton } from '../lib/fnos-file'
 import { errorMessage, formatTime } from '../lib/format'
 import { downloadLocalMusic } from '../lib/local-music'
 import { guardOnlineOperation } from '../lib/source-state'
@@ -500,6 +501,7 @@ export function TrackActionDialog({
         downloadsEnabled={downloadsEnabled}
         onAction={onClose}
       />
+      <FnosFileDetailsButton track={actionTrack} className="track-menu-action" onClose={onClose} />
     </Modal>
   )
 }

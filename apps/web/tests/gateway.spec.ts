@@ -386,4 +386,48 @@ test.describe('飞牛手机宿主', () => {
     expect(await (await request.get(url)).json()).toEqual(before)
     await page.screenshot({ path: info.outputPath('fnos-settings.png'), scale: 'css' })
   })
+
+  test('文件管理器打开授权歌曲，清理路径并按本地 ID 查询飞牛详情', async ({
+    page,
+    request,
+    baseURL,
+  }, info) => {
+    const headers = await gatewayHeaders(request, baseURL)
+    const music = prefix + '/api/v1/local-music'
+    const { roots } = await (await request.get(music + '/directories')).json()
+    const root = roots.find((item: string) => item.endsWith('/music')) + '/测试专辑'
+    const path = root + '/飞牛 + 乐屿 & 01.mp3'
+    const {
+      enabled,
+      root: oldRoot,
+      excludeSmall,
+      excludeShort,
+    } = await (await request.get(music + '/settings')).json()
+    const save = async (data: object) => {
+      const saved = await request.patch(music + '/settings', { headers, data })
+      expect(saved.ok(), await saved.text()).toBe(true)
+    }
+    await save({ enabled: true, root, excludeSmall: false, excludeShort: false })
+    try {
+      const opened = page.waitForResponse((res) => res.url().endsWith('/local-music/open-file'))
+      await page.goto(prefix + '?path=' + encodeURIComponent(path))
+      await expect(page).toHaveURL(prefix + '/local-music')
+      const response = await opened
+      expect(response.ok(), await response.text()).toBe(true)
+      expect(response.request().postDataJSON()).toEqual({ path })
+      const track = await response.json()
+      expect(JSON.stringify(track)).not.toContain(root)
+      await expect(page.locator('.mini-player')).toContainText(track.title)
+      await expect(page.getByRole('button', { name: track.title + ' 的歌曲操作' })).toBeVisible()
+      await page.screenshot({ path: info.outputPath('fnos-local.png'), scale: 'css' })
+      await page.getByRole('button', { name: track.title + ' 的歌曲操作' }).click()
+      await page.getByRole('button', { name: /文件详情/ }).click()
+      await expect(page.locator('html')).toHaveAttribute(
+        'data-last-call',
+        'showFileDetails' + JSON.stringify({ paths: [path] }),
+      )
+    } finally {
+      await save({ enabled, root: oldRoot || '', excludeSmall, excludeShort })
+    }
+  })
 })

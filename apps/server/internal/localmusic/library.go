@@ -72,6 +72,18 @@ func (l *Library) idFor(rel string, info os.FileInfo) string {
 	return "local:" + l.fileKey(rel, info, fileVersion(info))
 }
 
+func (l *Library) indexedID(rel string, info os.FileInfo) string {
+	id := l.idFor(rel, info)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.edited) > 0 {
+		if stable := l.edited[l.editKey(rel, info)]; stable != "" {
+			return stable
+		}
+	}
+	return id
+}
+
 func ValidID(id string) bool {
 	if len(id) != len("local:")+64 || !strings.HasPrefix(id, "local:") {
 		return false
@@ -152,6 +164,53 @@ func (l *Library) Open(ctx context.Context, id string) (Track, string, *os.File,
 	}
 	file, err := l.open(item)
 	return item.track, item.mime, file, err
+}
+
+// TrackByFile 只查已通过音乐目录授权且符合曲库索引规则的文件。
+func (l *Library) TrackByFile(ctx context.Context, parent *os.Root, name string) (Track, error) {
+	if !filepath.IsLocal(name) || filepath.Base(name) != name || mediaTypes[strings.ToLower(filepath.Ext(name))] == "" {
+		return Track{}, ErrNotFound
+	}
+	rel, err := filepath.Rel(l.root.Name(), filepath.Join(parent.Name(), name))
+	if err != nil || rel == "." || !filepath.IsLocal(rel) {
+		return Track{}, ErrNotFound
+	}
+	info, err := parent.Lstat(name)
+	if err != nil || !safeAudioFile(info) {
+		return Track{}, ErrNotFound
+	}
+	item, err := l.find(ctx, l.indexedID(rel, info))
+	if err != nil {
+		return Track{}, err
+	}
+	if item.rel != rel || !sameRecording(item.info, info) {
+		return Track{}, ErrNotFound
+	}
+	file, err := l.open(item)
+	if err != nil {
+		return Track{}, err
+	}
+	file.Close()
+	return item.track, nil
+}
+
+// FilePath 重新授权并核对当前文件，避免把失效的索引路径交给飞牛。
+func (l *Library) FilePath(ctx context.Context, id string, openParent func(string) (*os.Root, error)) (string, error) {
+	item, err := l.find(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(l.root.Name(), item.rel)
+	parent, err := openParent(filepath.Dir(path))
+	if err != nil {
+		return "", ErrNotFound
+	}
+	defer parent.Close()
+	info, err := parent.Lstat(filepath.Base(path))
+	if err != nil || filepath.Clean(parent.Name()) != filepath.Dir(path) || !sameRecording(item.info, info) || l.ctx.Err() != nil {
+		return "", ErrNotFound
+	}
+	return path, nil
 }
 
 func (l *Library) Cover(ctx context.Context, id string) ([]byte, string, error) {

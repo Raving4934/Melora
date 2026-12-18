@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import http from 'node:http'
 import path from 'node:path'
@@ -16,6 +16,10 @@ mkdirSync(music, { mode: 0o700 })
 const secondMusic = path.join(dir, 'second-music')
 mkdirSync(secondMusic, { mode: 0o700 })
 mkdirSync(path.join(music, '测试专辑'), { mode: 0o700 })
+copyFileSync(
+  path.join(root, 'apps/server/internal/download/testdata/mime-v9/synthetic.mp3'),
+  path.join(music, '测试专辑', '飞牛 + 乐屿 & 01.mp3'),
+)
 mkdirSync(path.join(secondMusic, '另一目录'), { mode: 0o700 })
 for (const project of ['desktop', 'mobile', 'fnos-desktop', 'fnos-mobile']) {
   mkdirSync(path.join(project.startsWith('fnos-') ? secondMusic : music, `回归-${project}`), { mode: 0o700 })

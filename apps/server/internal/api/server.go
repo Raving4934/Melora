@@ -244,16 +244,23 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if s.cfg.BasePath != "" {
-		if r.URL.Path == s.cfg.BasePath {
+		entry := r.URL.Path == s.cfg.BasePath
+		fileEntry := entry && s.gatewayMode() && r.Method == http.MethodGet && r.URL.Query().Has("path")
+		if entry && !fileEntry {
 			http.Redirect(w, r, s.cfg.BasePath+"/", http.StatusPermanentRedirect)
 			return
 		}
-		if !strings.HasPrefix(r.URL.Path, s.cfg.BasePath+"/") {
+		if !fileEntry && !strings.HasPrefix(r.URL.Path, s.cfg.BasePath+"/") {
 			missing(w)
 			return
 		}
 		r = r.Clone(r.Context())
-		r.URL.Path = strings.TrimPrefix(r.URL.Path, s.cfg.BasePath)
+		if fileEntry {
+			// 飞牛在入口 URL 追加文件路径。直接进入鉴权与静态入口，避免重定向丢掉路径。
+			r.URL.Path, r.URL.RawPath = "/", ""
+		} else {
+			r.URL.Path = strings.TrimPrefix(r.URL.Path, s.cfg.BasePath)
+		}
 		if r.URL.RawPath != "" {
 			if !strings.HasPrefix(r.URL.RawPath, s.cfg.BasePath+"/") {
 				missing(w)

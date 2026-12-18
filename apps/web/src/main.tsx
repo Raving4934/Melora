@@ -7,11 +7,13 @@ import App from './App'
 import { queryClient } from './lib/api'
 import { appBasePath } from './lib/base'
 import { startFnos } from './lib/fnos'
+import { readFnosFileLaunch } from './lib/fnos-file'
 import { isImmersivePath, setDocumentSurface } from './lib/document-surface'
 import { startInputModality } from './lib/input-modality'
 import { registerPWA } from './lib/pwa'
 import { PWAUpdatePrompt } from './components/PWAUpdatePrompt'
 import './themes.css'
+const fileLaunch = readFnosFileLaunch()
 const stopPreferences = startPreferences()
 import.meta.hot?.dispose(stopPreferences)
 const stopInputModality = startInputModality()
@@ -27,7 +29,7 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <BrowserRouter basename={appBasePath || '/'}>
-        <App />
+        <App fileLaunch={fileLaunch} />
         <PWAUpdatePrompt />
       </BrowserRouter>
     </QueryClientProvider>

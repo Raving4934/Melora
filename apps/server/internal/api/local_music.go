@@ -28,6 +28,10 @@ func (s *Server) registerLocalMusicRoutes() {
 	s.mux.HandleFunc(localMusicPath+"/{id}/cover", method(s.localMusicCover, http.MethodGet))
 	s.mux.HandleFunc(localMusicPath+"/delete", method(s.deleteLocalMusic, http.MethodPost))
 	s.mux.HandleFunc(localMusicPath+"/download", method(s.downloadLocalMusic, http.MethodPost))
+	if s.gatewayMode() {
+		s.mux.HandleFunc(localMusicPath+"/open-file", method(s.openFNOSMusicFile, http.MethodPost))
+		s.mux.HandleFunc(localMusicPath+"/{id}/file-path", method(s.fnosMusicFilePath, http.MethodGet))
+	}
 }
 
 func localMusicStream(r *http.Request) bool {

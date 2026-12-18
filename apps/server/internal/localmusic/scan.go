@@ -329,14 +329,7 @@ func (l *Library) readTrack(parent *os.Root, relative, ext, mediaType string, pr
 	if l.settings.ExcludeSmall && info.Size() > 0 && info.Size() < 1<<20 {
 		return entry{}, false
 	}
-	id := l.idFor(relative, info)
-	l.mu.Lock()
-	if len(l.edited) > 0 {
-		if stable := l.edited[l.editKey(relative, info)]; stable != "" {
-			id = stable
-		}
-	}
-	l.mu.Unlock()
+	id := l.indexedID(relative, info)
 	if previous != nil {
 		l.mu.Lock()
 		old, ok := previous.entries[id]

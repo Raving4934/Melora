@@ -14,6 +14,7 @@
           "hideCopyLink": true
         }
       },
+      "fileTypes": ["mp3", "flac", "wav", "wave", "m4a", "m4b", "aac", "ogg", "oga", "opus"],
       "allUsers": false,
       "control": {
         "accessPerm": "readonly"

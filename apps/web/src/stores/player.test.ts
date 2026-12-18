@@ -3630,6 +3630,33 @@ it.each(['stop', 'clearSession'] as const)('%s 只清理本机，明确清空待
   }
 })
 
+it('本地歌曲被浏览器阻止自动播放后，点播放沿用选中的本地文件', async () => {
+  const local = { ...liveTrack, providerId: 'local', id: 'local:' + '4'.repeat(64), qualities: [] }
+  vi.mocked(fetch).mockImplementation(async (input) =>
+    String(input).endsWith('/library/history')
+      ? json({ ok: true, historyGeneration: 1 })
+      : json({ ...local, audioSpec: { codec: 'wav', bitDepth: 16, sampleRate: 8000 } }),
+  )
+  player.setRate(1)
+  currentAudio!.play.mockRejectedValueOnce(new DOMException('blocked', 'NotAllowedError'))
+
+  await player.play(local)
+
+  expect(usePlayer.getState()).toMatchObject({
+    track: local,
+    playing: false,
+    loading: false,
+    error: expect.stringContaining('请点击播放继续'),
+  })
+  expect(fetch).toHaveBeenCalledTimes(1)
+  const url = currentAudio!.src
+  await player.retry()
+  expect(usePlayer.getState()).toMatchObject({ track: local, playing: true, error: null })
+  expect(currentAudio!.src).toBe(url)
+  const reads = vi.mocked(fetch).mock.calls.filter(([input]) => String(input).includes('/local-music/'))
+  expect(reads).toHaveLength(1)
+})
+
 it('本地歌曲直连授权文件并写入一次最近播放，不调用在线解析或换源', async () => {
   const local = { ...liveTrack, providerId: 'local', id: 'local:' + '1'.repeat(64), qualities: [] }
   queryClient.setQueryData(['/providers'], [])

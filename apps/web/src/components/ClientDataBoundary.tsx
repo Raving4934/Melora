@@ -13,10 +13,12 @@ export function ClientDataBoundary({
   session,
   children,
   fallback = null,
+  resumeOnMount = true,
 }: {
   session?: Session
   children: ReactNode
   fallback?: ReactNode
+  resumeOnMount?: boolean
 }) {
   const identity =
     session?.authenticated && validDataIdentity(session.dataIdentity) ? session.dataIdentity : null
@@ -26,7 +28,7 @@ export function ClientDataBoundary({
   useLayoutEffect(() => {
     if (!generation) {
       authorizePlayOutcomeDelivery(null)
-      if (session?.authenticated) void player.startupPlayback()
+      if (session?.authenticated && resumeOnMount) void player.startupPlayback()
       return
     }
     if (activateDataIdentity({ generation, resetLegacy })) {
@@ -47,10 +49,10 @@ export function ClientDataBoundary({
     void flushPendingPlayOutcomes()
     // 同标签刷新已在本机确认曲目和播放状态，鉴权通过后即可与偏好同步并行续播。
     const reloading = player.hasReloadSession
-    if (reloading) void player.startupPlayback()
+    if (resumeOnMount && reloading) void player.startupPlayback()
     const finish = (restored: boolean) => {
       if (restored) player.restoreDataSession()
-      if (!reloading) void player.startupPlayback()
+      if (resumeOnMount && !reloading) void player.startupPlayback()
       setReady(generation)
     }
     const stop = session?.clientState ? startClientState(generation, finish, reloading) : undefined
@@ -59,7 +61,7 @@ export function ClientDataBoundary({
       stop?.()
       authorizePlayOutcomeDelivery(null)
     }
-  }, [generation, resetLegacy, session?.authenticated, session?.clientState])
+  }, [generation, resetLegacy, resumeOnMount, session?.authenticated, session?.clientState])
   // 在layout effect中同步准备，浏览器不会画出一次旧队列再清空的中间帧。
   return generation && ready !== generation ? fallback : children
 }
