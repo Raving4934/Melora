@@ -96,9 +96,10 @@ export function readSavedMusic() {
   return readItems()
 }
 
-export function mergeSavedMusic(items: SavedMusic[]): number {
-  if (!items.length) return 0
-  const current = readItems()
+export function mergeSavedMusic(items: SavedMusic[], retain?: (item: SavedMusic) => boolean): number {
+  if (!items.length && !retain) return 0
+  const previous = readItems()
+  const current = retain ? previous.filter(retain) : previous
   const key = (item: SavedMusic) =>
     JSON.stringify([item.kind, item.source, item.title, item.kind === 'album' ? item.artist || '' : ''])
   const names = new Set(current.map(key))
@@ -111,7 +112,7 @@ export function mergeSavedMusic(items: SavedMusic[]): number {
     ids.add(id)
     return true
   })
-  if (!unseen.length) return 0
+  if (!unseen.length && previous.length === current.length) return 0
   if (!writeClientData(storageKey, JSON.stringify([...unseen, ...current])))
     throw new Error('无法保存收藏，请检查浏览器存储空间')
   listeners.forEach((listener) => listener())
@@ -121,11 +122,11 @@ export function mergeSavedMusic(items: SavedMusic[]): number {
 export function toggleSavedMusic(item: SavedMusic): void {
   try {
     const current = readItems()
-    const rest = current.filter(({ id, kind }) => id !== item.id || kind !== item.kind)
-    const removing = rest.length !== current.length
-    if (writeClientData(storageKey, JSON.stringify(removing ? rest : [item, ...rest]))) {
-      listeners.forEach((listener) => listener(removing ? item : undefined))
-      notify(removing ? '已取消收藏' : '已添加到我的收藏', 'success')
+    const removed = current.find(({ id, kind }) => id === item.id && kind === item.kind)
+    const next = removed ? current.filter((entry) => entry !== removed) : [item, ...current]
+    if (writeClientData(storageKey, JSON.stringify(next))) {
+      listeners.forEach((listener) => listener(removed))
+      notify(removed ? '已取消收藏' : '已添加到我的收藏', 'success')
       return
     }
   } catch {

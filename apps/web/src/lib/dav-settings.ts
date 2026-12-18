@@ -1,6 +1,6 @@
 import { api } from './api'
 import type { DavConfig } from './dav-address'
-import type { DavRecordsReply } from './dav-records'
+import type { DavRecordChanges, DavRecordsReply } from './dav-records'
 import type { HistoryEntry } from './types'
 
 export type SharedDavConfig = Omit<DavConfig, 'password'> & { enabled: boolean; hasPassword: boolean }
@@ -37,11 +37,23 @@ export function davAPI(generation: string, signal: AbortSignal) {
     sync: (revision: string) => send<SharedDavView>('sync', 'POST', { revision }),
     records: () => send<DavRecordsReply>('records', 'GET'),
     history: () => api<HistoryEntry[]>('/library/history/entries', { signal }),
-    merge: (revision: string, records: object, keepalive = false) => {
-      const body = JSON.stringify({ revision, ...records })
-      return api<DavRecordsReply>('/dav/records', {
+    merge: (revision: string, changes: DavRecordChanges, keepalive = false) => {
+      const body = JSON.stringify({ revision, ...changes })
+      const headers = new Headers({ 'X-Melora-Data-Generation': generation })
+      if (
+        changes.records.books?.length &&
+        !changes.removed &&
+        !changes.playlistLinks &&
+        !changes.originals &&
+        !changes.records.recents?.length &&
+        !changes.records.recentContainers?.length &&
+        !changes.records.favoriteAlbums?.length &&
+        !changes.records.favoriteArtists?.length
+      )
+        headers.set('Prefer', 'return=minimal')
+      return api<DavRecordsReply | undefined>('/dav/records', {
         method: 'POST',
-        headers: { 'X-Melora-Data-Generation': generation },
+        headers,
         signal,
         body,
         keepalive: keepalive && new TextEncoder().encode(body).length < 60 * 1024,

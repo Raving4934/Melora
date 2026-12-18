@@ -212,7 +212,7 @@ export function SyncBackup() {
               </div>
             ))}
           </dl>
-          <p>保留现有资料，同名歌单只补充缺少的曲目。最近播放和听书断点保存在当前浏览器。</p>
+          <p>保留现有资料，同名歌单只补充缺少的曲目。歌手、专辑收藏和听书断点会保存到当前服务器。</p>
           {preview.payload.skipped > 0 && (
             <p>有 {preview.payload.skipped} 项来自网页暂不支持的平台或设备本地文件，将跳过。</p>
           )}

@@ -169,6 +169,12 @@ func davExtraRow(field string, row davsync.Row) (davsync.Row, int64, bool) {
 			entry["albumId"] = album
 		}
 		if field != "recentContainers" {
+			if artist := davID(row["artistId"]); field == "favoriteArtists" && len(artist) <= 200 && validPlaylistTrackID(artist) {
+				entry["artistId"] = artist
+			}
+			if count := davInt(row["trackCount"]); count > 0 {
+				entry["trackCount"] = min(count, 1_000_000_000)
+			}
 			return entry, 0, true
 		}
 		id := davID(row["id"])

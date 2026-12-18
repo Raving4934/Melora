@@ -165,7 +165,7 @@ func TestDAVSupplementalRecordsPreserveNewerCheckpointAndClearHistory(t *testing
 	record := davTestSong("kw", "MUSIC_901", "旧曲目")
 	record["playedAt"] = int64(1700000000011)
 	album := davsync.Row{"source": "wy", "name": "专辑", "artist": "歌手", "albumId": "1234"}
-	artist := davsync.Row{"source": "wy", "name": "歌手"}
+	artist := davsync.Row{"source": "wy", "name": "歌手", "artistId": "1567", "trackCount": 23}
 	chapter := davBookTestRow("103", 10100, 1700000100000)
 	container := davsync.Row{
 		"source": "kg", "id": "8", "kind": "board", "name": "热歌榜", "updatedAt": int64(1700000200000),
@@ -188,6 +188,9 @@ func TestDAVSupplementalRecordsPreserveNewerCheckpointAndClearHistory(t *testing
 	extras, err := db.DAVExtras(ctx)
 	if err != nil || len(extras["books"]) != 1 || davInt(extras["books"][0]["positionMs"]) != 3000 {
 		t.Fatalf("进度错误 %+v %v", extras["books"], err)
+	}
+	if artists := extras["favoriteArtists"]; len(artists) != 1 || artists[0]["artistId"] != "1567" || davInt(artists[0]["trackCount"]) != 23 {
+		t.Fatalf("歌手标识或作品数丢失 %+v", artists)
 	}
 	for _, field := range []string{"favorites", "favoritePlaylists", "playlists"} {
 		if _, exists := extras[field]; exists {

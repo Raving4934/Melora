@@ -84,13 +84,8 @@ func (s *Server) davConfig(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	saved := d.config
-	if d.configErr != nil {
-		internalError(w)
-		return
-	}
 	if r.Method != http.MethodGet {
-		if d.revision != input.Revision {
-			davRevisionConflict(w)
+		if !d.valid(w, input.Revision) {
 			return
 		}
 		if r.Method == http.MethodPut {
@@ -127,6 +122,11 @@ func (s *Server) davConfig(w http.ResponseWriter, r *http.Request) {
 func (d *davWorker) view() davView {
 	saved := d.config
 	view := davView{Revision: d.revision, Status: d.status}
+	if d.configErr != nil {
+		// 连接凭据不可读时仍提供资料库版本，禁止覆盖原连接。
+		view.Status.Problem, view.Status.Message = true, errDavConfig.Error()
+		return view
+	}
 	if saved != nil {
 		view.Config = &davPublic{
 			Server: saved.Server, Account: saved.Account, Folder: saved.Folder,

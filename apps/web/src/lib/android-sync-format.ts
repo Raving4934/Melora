@@ -23,6 +23,8 @@ export interface AndroidCollection {
   img: string
   artist: string
   albumId?: string
+  artistId?: string
+  trackCount?: number
 }
 
 export interface AndroidPlaylist extends AndroidCollection {
@@ -110,6 +112,8 @@ function parseCollection(value: unknown): AndroidCollection {
     source: provider(row.source),
     img: artwork(row.img),
     artist: str(row.artist || row.author),
+    artistId: identifier(row.artistId) || undefined,
+    trackCount: Math.min(1_000_000_000, backupTime(row.trackCount)) || undefined,
     albumId: identifier(row.albumId) || undefined,
   }
 }
@@ -300,12 +304,13 @@ export function toAndroidPlaylist(row: Collection): AndroidPlaylist | undefined 
 export function toWebSavedMusic(row: AndroidCollection, kind: 'album' | 'artist') {
   if (!row.source) return
   const source = platformSupported(row.source) ? row.source : 'all'
+  const id = kind === 'artist' ? row.artistId : row.albumId
   return {
-    id: row.source + ':' + kind + '_' + (row.albumId || encodeURIComponent(row.name + '\u0000' + row.artist)),
+    id: row.source + ':' + kind + '_' + (id || encodeURIComponent(row.name + '\u0000' + row.artist)),
     title: row.name,
     artist: row.artist,
     coverUrl: row.img,
-    trackCount: 0,
+    trackCount: row.trackCount ?? 0,
     source,
     kind,
   }
@@ -322,6 +327,8 @@ export function toAndroidSavedMusic(item: SavedMusic): AndroidCollection {
     source,
     artist: item.kind === 'album' ? item.artist || '' : '',
     img: artwork(item.coverUrl),
+    trackCount: item.trackCount || undefined,
+    artistId: item.kind === 'artist' && item.id.startsWith(prefix) ? item.id.slice(prefix.length) : undefined,
     albumId: item.kind === 'album' && item.id.startsWith(prefix) ? item.id.slice(prefix.length) : undefined,
   }
 }

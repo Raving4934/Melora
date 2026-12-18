@@ -37,7 +37,7 @@ export interface DavRecordsReply {
   historyGeneration?: number
 }
 
-interface DavRecordChanges {
+export interface DavRecordChanges {
   records: Partial<Rows>
   playlistLinks?: Record<string, string>
   originals?: AndroidSong[]
@@ -131,21 +131,24 @@ function cleanLibrary(rows: Partial<Library>): Library {
   }
 }
 
-function collectLocal(derived: AndroidRecent[]) {
-  const { recents, recentContainers, originals, playlistLinks } = readBackupRecords()
+function collectLocal(derived: AndroidRecent[] | undefined) {
+  const backup = derived ? readBackupRecords() : undefined
   const records = {
     ...cleanLibrary({
       ...exportAndroidSavedMusic(),
-      recents,
-      recentContainers: latest(recentContainers, derived, containerIdentity, (row) => row.updatedAt).rows,
+      recents: backup?.recents,
+      recentContainers:
+        backup && derived
+          ? latest(backup.recentContainers, derived, containerIdentity, (row) => row.updatedAt).rows
+          : [],
     }),
     books: exportBookRecords(),
   }
   // 导出仅补充安卓曾导入的曲目标识，避免重复读取服务端已有的收藏和歌单。
   return {
     records,
-    playlistLinks,
-    originals: originals
+    playlistLinks: backup?.playlistLinks ?? {},
+    originals: (backup?.originals ?? [])
       .map(parseAndroidSong)
       .filter((song) => toWebTrack(song) && ['kg', 'mg'].includes(song.source)),
   }
@@ -153,7 +156,12 @@ function collectLocal(derived: AndroidRecent[]) {
 
 const originalKey = (song: AndroidSong) => 'original:' + songIdentity(song)
 const linkKey = (id: string) => 'link:' + id
-function applyPreview(rows: Rows, playlistLinks: Record<string, string>) {
+function savedFavoriteKey(item: SavedMusic) {
+  const field = item.kind === 'album' ? 'favoriteAlbums' : 'favoriteArtists'
+  return favoriteKey(field, toAndroidSavedMusic(item))
+}
+
+function applyPreview(rows: Rows, playlistLinks: Record<string, string>, removed: Set<string>) {
   mergeBackupRecords({
     recents: rows.recents,
     recentContainers: rows.recentContainers,
@@ -161,10 +169,13 @@ function applyPreview(rows: Rows, playlistLinks: Record<string, string>) {
     playlistLinks,
   })
   mergeBookRecords(rows.books)
-  mergeSavedMusic([
-    ...rows.favoriteAlbums.flatMap((row) => toWebSavedMusic(row, 'album') ?? []),
-    ...rows.favoriteArtists.flatMap((row) => toWebSavedMusic(row, 'artist') ?? []),
-  ])
+  mergeSavedMusic(
+    [
+      ...rows.favoriteAlbums.flatMap((row) => toWebSavedMusic(row, 'album') ?? []),
+      ...rows.favoriteArtists.flatMap((row) => toWebSavedMusic(row, 'artist') ?? []),
+    ],
+    removed.size ? (item) => !removed.has(savedFavoriteKey(item)) : undefined,
+  )
 }
 
 // 发送和应用均只记录成功项，旧响应不会把已移除的收藏重新加回来。
@@ -191,7 +202,7 @@ export function browserDavRecords() {
     save()
   }
 
-  function push(derived: AndroidRecent[], connection: string | undefined) {
+  function push(derived: AndroidRecent[] | undefined, connection: string | undefined) {
     if (persisted) cached = loadMirror(cached)
     const local = collectLocal(derived)
     const records = selectRecords(local.records, (field, row) => unseen(cached.sent, recordMark(field, row)))
@@ -228,14 +239,19 @@ export function browserDavRecords() {
         ...(Object.keys(removed).length ? { removed } : {}),
         historyGeneration: cached.historyGeneration,
       } satisfies DavRecordChanges,
-      accept: (response: DavRecordsReply) => {
+      accept: (response: DavRecordsReply | undefined) => {
         if (persisted) cached = loadMirror(cached)
         observe(cached.sent, records)
         for (const row of originals) cached.sent[originalKey(row)] = row.songmid
         for (const [id, value] of links) cached.sent[linkKey(id)] = value
-        for (const [key, item] of removals)
-          if (cached.removals[key]?.revision === item.revision) delete cached.removals[key]
-        apply(response, connection)
+        for (const [key, item] of removals) {
+          if (cached.removals[key]?.revision !== item.revision) continue
+          delete cached.removals[key]
+          // 删除确认使旧的添加回执失效。期间重新收藏的条目留待下次上传。
+          delete cached.sent[key]
+        }
+        if (response) apply(response, connection)
+        else save()
       },
     }
   }
@@ -261,7 +277,19 @@ export function browserDavRecords() {
       }
       cached.historyGeneration = response.historyGeneration
     }
-    applyPreview(rows, links)
+    // 只清理服务端曾确认、现在已取消的收藏。未上传的旧浏览器记录仍需迁移。
+    const removed = new Set<string>()
+    for (const field of ['favoriteAlbums', 'favoriteArtists'] as const) {
+      if (!Array.isArray(response.records[field])) continue
+      const present = new Set(incoming[field].map((row) => favoriteKey(field, row)))
+      for (const key of Object.keys(cached.seen)) {
+        if (!key.startsWith('["' + field + '",') || present.has(key) || cached.removals[key]) continue
+        if (key in cached.sent) removed.add(key)
+        delete cached.seen[key]
+        delete cached.sent[key]
+      }
+    }
+    applyPreview(rows, links, removed)
     observe(cached.seen, incoming)
     const delivered = selectRecords(incoming, (field, row) => !cached.removals[recordMark(field, row)[0]])
     observe(cached.sent, delivered)

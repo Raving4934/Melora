@@ -430,3 +430,41 @@ test('歌词封面标签的实际结果与警告明确区分，路径弹窗不�
   await expect(dialog.locator('.path-display')).toHaveCount(1)
   await expect(dialog).not.toContainText('/fixture/Singles/music.lrc')
 })
+
+test('未配置 WebDAV 时跨浏览器恢复和取消歌手收藏', async ({ page, browser, request, baseURL }, info) => {
+  const prefix = prefixFor(info.project.name)
+  const { dataIdentity } = await jsonOK<{ dataIdentity: { generation: string } }>(
+    await request.get(prefix + '/api/v1/auth/session'),
+  )
+  const name = '回归歌手' + info.project.name
+  const artist = { kind: 'artist', source: 'all', id: 'kw:artist_123', title: name, trackCount: 19 }
+  const library = prefix + '/library?tab=artists'
+  const savedKey = 'melora:saved-music:v1:data:' + dataIdentity.generation
+  await page.addInitScript(
+    ({ savedKey, artist }) => {
+      if (!localStorage.getItem(savedKey)) localStorage.setItem(savedKey, JSON.stringify([artist]))
+    },
+    { savedKey, artist },
+  )
+  const saved = (client: Page) =>
+    client.waitForResponse(
+      (response) => response.url().endsWith('/api/v1/dav/records') && response.request().method() === 'POST',
+    )
+  const uploaded = saved(page)
+  await page.goto(library)
+  expect((await uploaded).ok()).toBe(true)
+  const other = await browser.newPage({ baseURL })
+  try {
+    await other.goto(library)
+    const remove = other.getByRole('button', { name: '取消收藏 ' + name, exact: true })
+    await expect(remove).toBeVisible()
+    await expect(other.getByText('歌手 · 19 首作品', { exact: true })).toBeVisible()
+    const deleted = saved(other)
+    await remove.click()
+    expect((await deleted).ok()).toBe(true)
+    await page.reload()
+    await expect(page.getByRole('heading', { name: '暂无收藏歌手' })).toBeVisible()
+  } finally {
+    await other.close()
+  }
+})

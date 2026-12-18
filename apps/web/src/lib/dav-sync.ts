@@ -105,10 +105,13 @@ export function startDav(generation: string | null = currentDataGeneration()) {
     }
   }
 
-  async function storeRecords(current: SharedDavView, keepalive = false) {
+  async function storeRecords(current: SharedDavView, includeBackup: boolean, keepalive = false) {
     if (sending) await sending
     signal.throwIfAborted()
-    const pending = records.push(recentSources, current.config ? connectionKey(current.config) : undefined)
+    const pending = records.push(
+      includeBackup ? recentSources : undefined,
+      current.config ? connectionKey(current.config) : undefined,
+    )
     if (!pending) return
     const request = API.merge(current.revision, pending.body, keepalive).then((response) => {
       apply(() => pending.accept(response))
@@ -121,7 +124,7 @@ export function startDav(generation: string | null = currentDataGeneration()) {
     }
   }
 
-  async function exchange(current: SharedDavView, upload: boolean) {
+  async function exchange(current: SharedDavView, includeBackup = !!current.config?.enabled) {
     const version = current.status?.dataVersion ?? ''
     if (!read || readVersion !== version) {
       const response = await API.records()
@@ -130,11 +133,13 @@ export function startDav(generation: string | null = currentDataGeneration()) {
       readVersion = version
       recentSources = []
       sourceVersion = undefined
-      void invalidate('/library')
-      void invalidate('/recommendations')
+      if (current.config) {
+        void invalidate('/library')
+        void invalidate('/recommendations')
+      }
     }
-    if (!upload) return
-    if (sourceVersion !== version) {
+    // 歌手、专辑和听书断点属于当前资料库。只有额外的安卓备份信息需要 WebDAV。
+    if (includeBackup && sourceVersion !== version) {
       const known = librarySources().collections
       // 仅补充浏览器有标题的集合，歌曲播放历史由服务端直接读取。
       if (known.size)
@@ -143,13 +148,13 @@ export function startDav(generation: string | null = currentDataGeneration()) {
           .slice(0, 30)
       sourceVersion = version
     }
-    await storeRecords(current)
+    await storeRecords(current, includeBackup)
   }
 
   async function config() {
     let current = await API.config()
     signal.throwIfAborted()
-    if (!migrated) {
+    if (!migrated && (current.config || !current.status?.problem)) {
       const legacy = await readLegacyDav(identity).catch(() => undefined)
       signal.throwIfAborted()
       if (legacy?.config && !current.revision) {
@@ -203,7 +208,7 @@ export function startDav(generation: string | null = currentDataGeneration()) {
     refreshing = true
     void enqueue(async () => {
       const current = await config()
-      if (current.config) await exchange(current, current.config.enabled)
+      await exchange(current)
       if (!signal.aborted && !actionPending) publish(view(current))
     })
       .catch(failure)
@@ -214,12 +219,12 @@ export function startDav(generation: string | null = currentDataGeneration()) {
   }
 
   function upload() {
+    if (importing || !configuration || signal.aborted) return
     window.clearTimeout(pendingUpload)
-    if (importing || !configuration?.config?.enabled || signal.aborted) return
     pendingUpload = window.setTimeout(() => {
       if (signal.aborted || !navigator.onLine) return
       void enqueue(async () => {
-        if (configuration?.config?.enabled) await exchange(configuration, true)
+        if (configuration) await exchange(configuration)
       }).catch(failure)
     }, 1000)
   }
@@ -276,8 +281,8 @@ export function startDav(generation: string | null = currentDataGeneration()) {
   function flushBeforeHiding() {
     window.clearTimeout(pendingUpload)
     const current = configuration
-    if (!current?.config?.enabled || signal.aborted || !navigator.onLine || sending || !read) return
-    void storeRecords(current, true).catch(failure)
+    if (!current || signal.aborted || !navigator.onLine || sending || !read) return
+    void storeRecords(current, !!current.config?.enabled, true).catch(failure)
   }
 
   const stops = [
@@ -286,7 +291,9 @@ export function startDav(generation: string | null = currentDataGeneration()) {
       upload()
     }),
     subscribeBookProgress(upload),
-    subscribeBackupRecords(upload),
+    subscribeBackupRecords(() => {
+      if (configuration?.config?.enabled) upload()
+    }),
   ]
 
   function stop() {

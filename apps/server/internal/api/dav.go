@@ -124,23 +124,28 @@ func (s *Server) davRecords(w http.ResponseWriter, r *http.Request) {
 	}
 	d := &s.dav
 	d.mu.Lock()
-	if post && !d.valid(w, input.Revision) {
+	// 写入的是当前资料库，不要求 WebDAV 凭据可用。
+	if post && d.revision != input.Revision {
 		d.mu.Unlock()
+		davRevisionConflict(w)
 		return
 	}
-	view, err := s.mergeDavInput(r.Context(), &input, post)
+	minimal := post && r.Header.Get("Prefer") == "return=minimal"
+	view, err := s.mergeDavInput(r.Context(), &input, post, minimal)
 	d.mu.Unlock()
 	switch {
 	case errors.Is(err, store.ErrDAVPlaylistLink), errors.Is(err, store.ErrDAVInputField):
 		fail(w, 400, "invalid_dav_records", "无效的同步记录或歌单关联")
 	case err != nil:
 		s.dbError(w, err)
+	case minimal:
+		w.WriteHeader(http.StatusNoContent)
 	default:
 		writeJSON(w, http.StatusOK, view)
 	}
 }
 
-func (s *Server) mergeDavInput(ctx context.Context, input *davInput, post bool) (davRecordsView, error) {
+func (s *Server) mergeDavInput(ctx context.Context, input *davInput, post, minimal bool) (davRecordsView, error) {
 	var view davRecordsView
 	generation, err := s.store.HistoryGeneration(ctx)
 	if err != nil {
@@ -158,6 +163,10 @@ func (s *Server) mergeDavInput(ctx context.Context, input *davInput, post bool) 
 		}
 		if changed > 0 {
 			s.dav.changed()
+		}
+		// 频繁上报听书断点时只确认写入，避免每次都查询并返回全部收藏。
+		if minimal {
+			return view, nil
 		}
 	}
 	view.Records, err = s.store.DAVExtras(ctx)

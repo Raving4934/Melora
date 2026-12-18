@@ -23,7 +23,7 @@ import (
 
 const davFixturePassword = "fixture-application-password"
 
-func davAPI(t *testing.T, s *Server, method, route, generation string, body any, cookie *http.Cookie, peer string) *httptest.ResponseRecorder {
+func davAPI(t *testing.T, s *Server, method, route, generation string, body any, cookie *http.Cookie, peer string, prefer ...string) *httptest.ResponseRecorder {
 	t.Helper()
 	var raw []byte
 	if body != nil {
@@ -37,6 +37,9 @@ func davAPI(t *testing.T, s *Server, method, route, generation string, body any,
 	r.RemoteAddr = peer
 	r.Header.Set("Origin", "http://127.0.0.1:3780")
 	r.Header.Set(davGenerationHeader, generation)
+	if len(prefer) > 0 {
+		r.Header.Set("Prefer", prefer[0])
+	}
 	if body != nil {
 		r.Header.Set("Content-Type", "application/json")
 	}
@@ -540,5 +543,44 @@ func TestDAVPollOnlyReusesListedImmutableFiles(t *testing.T) {
 	}
 	if gets.Load() != 5 {
 		t.Fatalf("expected one saved transfer, got %d requests", gets.Load())
+	}
+}
+
+func TestBrowserBookCheckpointMinimalReply(t *testing.T) {
+	s, db, _ := setup(t, "")
+	chapter := davsync.Row{"source": "kw", "songmid": "321", "name": "第一章", "albumId": "456", "isBookChapter": true}
+	progress := davsync.Row{"song": chapter, "updatedAt": 1720000000000, "positionMs": 37000, "durationMs": 120000, "completed": false}
+	input := davInput{Records: davsync.Rows{"books": {progress}}}
+	post := func(generation string) *httptest.ResponseRecorder {
+		return davAPI(t, s, "POST", "records", generation, input, nil, davLocal, "return=minimal")
+	}
+	assertStatus(t, post("stale"), 409)
+	w := post(db.DataIdentity().Generation)
+	assertStatus(t, w, 204)
+	if w.Body.Len() != 0 {
+		t.Fatal("断点确认不应返回整份资料库")
+	}
+	records, err := db.DAVExtras(t.Context())
+	if err != nil || len(records["books"]) != 1 || records["books"][0]["positionMs"] != float64(37000) {
+		t.Fatalf("断点未落库 %+v %v", records, err)
+	}
+}
+
+func TestLibraryRecordsSurviveUnreadableDAVConfig(t *testing.T) {
+	s, _, _ := setup(t, "")
+	s.dav.mu.Lock()
+	s.dav.configErr = errDavConfig
+	s.dav.mu.Unlock()
+	initial := davViewAt(t, davCall(t, s, "GET", "config", nil))
+	if !initial.Status.Problem || initial.Config != nil || initial.Status.DataVersion == "" {
+		t.Fatalf("应保留资料库版本并报告连接故障 %+v", initial)
+	}
+	album := davsync.Row{"source": "kw", "name": "专辑"}
+	input := davInput{Records: davsync.Rows{"favoriteAlbums": {album}}}
+	assertStatus(t, davCall(t, s, "POST", "records", input), http.StatusOK)
+	assertStatus(t, davCall(t, s, "DELETE", "config", map[string]string{"revision": ""}), http.StatusInternalServerError)
+	after := davViewAt(t, davCall(t, s, "GET", "config", nil))
+	if after.Status.DataVersion == initial.Status.DataVersion || !after.Status.Problem {
+		t.Fatal("连接配置故障时应独立保存资料库")
 	}
 }

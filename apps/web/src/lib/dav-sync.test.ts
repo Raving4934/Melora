@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { act, renderHook } from '@testing-library/react'
-import type { AndroidCollection, AndroidSong } from './android-sync-format'
+import { toWebSavedMusic, type AndroidCollection, type AndroidSong } from './android-sync-format'
 import { readBookResumePoint, recordSyncedBookProgress } from './android-sync-progress'
 import { clearBackupHistory, readBackupRecords, saveBackupRecords } from './android-sync-records'
 import { queryClient } from './api'
@@ -27,7 +27,14 @@ const song: AndroidSong = {
 const album: AndroidCollection = { source: 'kg', name: '原专辑', artist: '歌手', img: '' }
 const track = { ...song, playedAt: 1720000000000 }
 const config = { server: 'https://dav.example/dav/', folder: 'Melora', account: 'testing', password: '' }
-type Call = { path: string; method: string; body?: any; signal?: AbortSignal; keepalive?: boolean }
+type Call = {
+  prefer?: string | null
+  path: string
+  method: string
+  body?: any
+  signal?: AbortSignal
+  keepalive?: boolean
+}
 let server: SharedDavView
 let response: DavRecordsReply
 let calls: Call[]
@@ -64,6 +71,7 @@ beforeEach(() => {
     'fetch',
     vi.fn(async (url: string, init: RequestInit) => {
       const call = {
+        prefer: new Headers(init.headers).get('Prefer'),
         path: url.replace(/^.*\/dav\//, ''),
         method: init.method ?? 'GET',
         body: init.body ? JSON.parse(String(init.body)) : undefined,
@@ -364,3 +372,110 @@ it('切换资料库后取消请求，旧响应不能修改新资料的浏览器�
   expect(readBackupRecords().recents).toEqual([])
   expect(count('records', 'POST')).toBe(0)
 })
+
+it.each([false, true])('WebDAV 未启用时迁移收藏，跨设备取消后可重新收藏（已配置 %s）', async (configured) => {
+  if (!configured) server = { ...server, config: null, revision: '' }
+  const artist = { kind: 'artist' as const, title: '歌手', id: 'kw:artist_12', source: 'all', trackCount: 18 }
+  toggleSavedMusic(artist)
+  saveBackupRecords({ recents: [track] })
+  response.records = { favoriteAlbums: [album], favoriteArtists: [] }
+  respond = ({ path, method, body }) => {
+    if (path === 'records' && method === 'POST') {
+      response.records.favoriteArtists = body.records.favoriteArtists
+      return ok(response)
+    }
+  }
+  stop = startDav()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(readSavedMusic()).toHaveLength(2)
+  expect(response.records.favoriteArtists).toMatchObject([
+    { source: 'kw', name: '歌手', artistId: '12', trackCount: 18 },
+  ])
+  expect(calls.find(({ method }) => method === 'POST')?.body.records.recents).toEqual([])
+  stop?.()
+  window.localStorage.clear()
+  stop = startDav()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(readSavedMusic()).toContainEqual(expect.objectContaining({ ...artist, source: 'kw' }))
+  expect(count('records', 'POST')).toBe(1)
+  response.records.favoriteArtists = []
+  server.status.dataVersion = 'cancelled'
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(readSavedMusic().map((item) => item.title)).toEqual([album.name])
+  toggleSavedMusic(artist)
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(count('records', 'POST')).toBe(2)
+  expect(response.records.favoriteArtists).toHaveLength(1)
+  expect(count('sync', 'POST')).toBe(0)
+})
+
+it('未配置 WebDAV 也会重试听书断点，收到最小响应后不重复上报', async () => {
+  server = { ...server, config: null, revision: '' }
+  stop = startDav()
+  await vi.advanceTimersByTimeAsync(0)
+  const contextId = 'kw:book_album_456'
+  const chapter = {
+    id: 'kw:321',
+    providerId: 'kw',
+    title: '第一章',
+    artist: '测试',
+    album: '书',
+    duration: 120,
+    coverUrl: '',
+    qualities: [],
+    canDownload: false,
+  }
+  respond = ({ path, method }) => {
+    if (path === 'records' && method === 'POST')
+      return new Response(null, { status: count('records', 'POST') === 1 ? 503 : 204 })
+  }
+  recordSyncedBookProgress(chapter, contextId, 37, 120)
+  await vi.advanceTimersByTimeAsync(1000)
+  window.dispatchEvent(new Event('online'))
+  await vi.advanceTimersByTimeAsync(0)
+  window.dispatchEvent(new Event('pagehide'))
+  await vi.advanceTimersByTimeAsync(0)
+  const sent = calls.filter(({ method }) => method === 'POST')
+  expect(sent).toHaveLength(2)
+  expect(sent[1].prefer).toBe('return=minimal')
+  expect(sent[1].body).toEqual(sent[0].body)
+  expect(sent[1].body.records.books).toMatchObject([{ positionMs: 37000 }])
+})
+
+it.each([false, true])(
+  '删除请求在途时重新收藏，迟到回执保留本地新选择（首次添加在途=%s）',
+  async (additionPending) => {
+    server = { ...server, config: null, revision: '' }
+    response.records.favoriteAlbums = additionPending ? [] : [album]
+    stop = startDav()
+    await vi.advanceTimersByTimeAsync(0)
+    const item = toWebSavedMusic(album, 'album')!
+    let finishAddition!: (response: Response) => void
+    let finishRemoval!: (response: Response) => void
+    respond = ({ method, body }) => {
+      if (method !== 'POST') return
+      if (body.removed)
+        return new Promise((resolve) => {
+          finishRemoval = resolve
+        })
+      if (additionPending && count('records', 'POST') === 1)
+        return new Promise((resolve) => {
+          finishAddition = resolve
+        })
+      return ok({ ...response, records: { favoriteAlbums: [album] } })
+    }
+    if (additionPending) {
+      toggleSavedMusic(item)
+      await vi.advanceTimersByTimeAsync(1000)
+    }
+    toggleSavedMusic(item)
+    if (additionPending) finishAddition(ok({ ...response, records: { favoriteAlbums: [album] } }))
+    await vi.advanceTimersByTimeAsync(1000)
+    toggleSavedMusic(item)
+    finishRemoval(ok({ ...response, records: { favoriteAlbums: [] } }))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(readSavedMusic()).toEqual([item])
+    expect(count('records', 'POST')).toBe(additionPending ? 3 : 2)
+    expect(calls.at(-1)?.body.records.favoriteAlbums).toMatchObject([album])
+  },
+)
