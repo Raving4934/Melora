@@ -263,7 +263,7 @@ export function AppShell({ localMusicEnabled = true }: { localMusicEnabled?: boo
         )}
       </div>
       <ScrollEdgeControls target={mainRef} />
-      <MiniPlayer />
+      <MiniPlayer compact={compact} />
     </div>
   )
 }

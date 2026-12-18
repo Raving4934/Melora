@@ -331,16 +331,6 @@ footer.player-mini.mini-player {
   box-shadow: 0 8px 22px rgb(15 23 42 / 10%);
 }
 
-/* Edge Scrubber：视觉轨道贴边，透明命中区保持 12px；粗细和圆点只在感知到指针时出现。 */
-.player-mini-progress {
-  position: absolute;
-  z-index: 3;
-  top: -6px;
-  inset-inline: 0;
-  height: 12px;
-  --player-progress-color: #2563eb;
-  --player-progress-rail: #e1e7ef;
-}
 .player-progress-input[type='range'] {
   appearance: none;
   -webkit-appearance: none;
@@ -391,9 +381,6 @@ footer.player-mini.mini-player {
   border: 0;
   border-radius: 50%;
   background: var(--player-progress-color);
-}
-.player-mini-progress .player-progress-input {
-  height: 12px;
 }
 .player-mini-progress .player-progress-input::-webkit-slider-runnable-track {
   height: 3px;
@@ -1068,12 +1055,6 @@ footer.player-mini.mini-player {
     display: none;
   }
 }
-@media (max-width: 419px) {
-  .player-mini-meta[data-has-lyrics='true'] .player-time,
-  .player-mini-meta[data-has-lyrics='false'] .player-mini-lyric {
-    display: none;
-  }
-}
 @media (max-width: 359px) {
   footer.player-mini.mini-player {
     padding-right: max(8px, var(--safe-area-right));
@@ -1087,15 +1068,6 @@ footer.player-mini.mini-player {
     width: 32px;
     height: 32px;
     flex-basis: 32px;
-  }
-}
-@media (pointer: coarse) {
-  .player-mini-progress {
-    top: -14px;
-    height: 28px;
-  }
-  .player-mini-progress .player-progress-input {
-    height: 28px;
   }
 }
 @media (prefers-reduced-transparency: reduce) {

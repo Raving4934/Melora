@@ -511,7 +511,7 @@ function MiniSubtitle({ lyric }: { lyric: ReturnType<typeof useTrackLyrics> }) {
   const index = usePlayer((state) => activeLyric(lines, state.position))
   const line = lines[index]
   return (
-    <span className="player-mini-meta" data-has-lyrics={!!lines.length}>
+    <span className="player-mini-meta">
       {line ? (
         <MiniLyric
           key={lyricId + ':' + line.time}
@@ -535,7 +535,7 @@ function MiniSubtitle({ lyric }: { lyric: ReturnType<typeof useTrackLyrics> }) {
   )
 }
 
-export function MiniPlayer() {
+export function MiniPlayer({ compact }: { compact: boolean }) {
   const spinning = usePlayer((state) => state.playing && !state.loading)
   const coverStyle = usePreference('coverStyle')
   const lyric = useTrackLyrics()
@@ -597,7 +597,7 @@ export function MiniPlayer() {
           重试
         </button>
       )}
-      <SeekBar mini />
+      {!compact && <SeekBar mini />}
     </footer>
   )
 }

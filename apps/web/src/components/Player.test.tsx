@@ -23,12 +23,12 @@ const track: Track = {
   qualities: ['standard', '128k', '320k'],
   canDownload: true,
 }
-function mount(path = '/now-playing') {
+function mount(path = '/now-playing', { compact = false } = {}) {
   return render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[path]}>
         <Routes>
-          <Route path="/" element={<MiniPlayer />} />
+          <Route path="/" element={<MiniPlayer compact={compact} />} />
           <Route path="/now-playing" element={<NowPlaying />} />
         </Routes>
       </MemoryRouter>
@@ -104,6 +104,16 @@ it('底栏使用共享短时间格式，没有独立大进度行和直连文案'
   expect(view.container.querySelector('.mini-center, .mini-seek, .direct-status')).toBeNull()
   expect(screen.queryByText(/直连|音频不经过/)).not.toBeInTheDocument()
   expect(screen.queryByRole('button', { name: '歌词' })).not.toBeInTheDocument()
+})
+
+it('小屏底栏保留播放和队列入口，打开全屏播放器后可调整进度', () => {
+  mount('/', { compact: true })
+  const mini = within(screen.getByRole('contentinfo', { name: '音乐播放器' }))
+  expect(mini.queryByRole('slider', { name: '播放进度' })).not.toBeInTheDocument()
+  expect(mini.getByRole('button', { name: '播放' })).toBeEnabled()
+  expect(mini.getByRole('button', { name: '播放队列' })).toBeEnabled()
+  fireEvent.click(mini.getByRole('button', { name: '打开全屏播放器' }))
+  expect(screen.getByRole('slider', { name: '播放进度' })).toHaveAttribute('aria-valuetext', '00:18 / 02:00')
 })
 
 it('底栏把歌手放在歌名之后，第二行跟随播放与跳转更新歌词', async () => {

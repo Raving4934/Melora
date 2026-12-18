@@ -661,8 +661,8 @@ for (const width of [320, 390, 768, 1440, 1920]) {
       await expect(card.locator('.collection-play-count')).toContainText('1.3万')
       await noHorizontalOverflow(page)
     })
-    testWithMock('底栏单行时间、进度和倍速可操作且不显示网络状态', async ({ page }) => {
-      // 小屏有歌词时底栏显示歌词，本用例测量无歌词时的时间布局。
+    testWithMock('底栏时间、响应式进度入口和播放倍速可用', async ({ page }) => {
+      // 无歌词时也保留底栏时间。
       await page.route('**/api/v1/tracks/*/lyrics', (route) => route.fulfill({ json: { lines: [] } }))
       await page.addInitScript(() => {
         window.Audio = new Proxy(window.Audio, {
@@ -678,16 +678,18 @@ for (const width of [320, 390, 768, 1440, 1920]) {
         pages.find((entry) => entry.path === '/discover/daily')!,
       )
       const mini = page.locator('.mini-player')
-      const progress = mini.getByRole('slider', { name: '播放进度', exact: true })
-      await expect(progress).toHaveAttribute('aria-valuetext', '00:00 / 00:00')
+      const miniProgress = mini.getByRole('slider', { name: '播放进度', exact: true })
+      const compact = width < 800
+      if (compact) await expect(miniProgress).toHaveCount(0)
+      else await expect(miniProgress).toHaveAttribute('aria-valuetext', '00:00 / 00:00')
       await expect(mini.locator('.direct-status')).toHaveCount(0)
       await page.locator('.track-row .track-main').first().click()
       const pause = mini.getByRole('button', { name: '暂停', exact: true })
       await expect(pause).toBeVisible()
       await touchable(pause)
       await pause.click()
-      await expect(progress).toHaveAttribute('aria-valuetext', /^\d{2}:\d{2} \/ 00:30$/)
-      if (width < 800) {
+      if (compact) {
+        await expect(miniProgress).toHaveCount(0)
         const time = mini.locator('.player-time')
         await expect(time).toBeVisible()
         await expect(time).toHaveText(/^\d{2}:\d{2}\s*\/\s*00:30$/)
@@ -699,13 +701,17 @@ for (const width of [320, 390, 768, 1440, 1920]) {
         expect(Math.abs(start!.y - end!.y)).toBeLessThanOrEqual(1)
         expect(Math.max(start!.height, end!.height)).toBeLessThanOrEqual(26)
       }
+      const openPlayer = mini.getByRole('button', { name: '打开全屏播放器', exact: true })
+      const player = page.locator('.player-immersive')
+      if (compact) await openPlayer.click()
+      const progress = compact ? player.getByRole('slider', { name: '播放进度', exact: true }) : miniProgress
+      await expect(progress).toHaveAttribute('aria-valuetext', /^\d{2}:\d{2} \/ 00:30$/)
       await expect(progress).toBeEnabled()
       const before = Number(await progress.inputValue())
       await progress.focus()
       await progress.press('ArrowRight')
       await expect.poll(async () => Number(await progress.inputValue())).toBeGreaterThan(before)
-      await mini.getByRole('button', { name: '打开全屏播放器', exact: true }).click()
-      const player = page.locator('.player-immersive')
+      if (!compact) await openPlayer.click()
       if (width < 840) {
         await player.getByRole('button', { name: '音频选项', exact: true }).click()
         const dialog = page.getByRole('dialog', { name: '音频选项', exact: true })

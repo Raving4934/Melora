@@ -342,6 +342,7 @@ for (const mode of ['设备直连', '服务器中转'] as const) {
     await page.goto('/?source=tx')
     const board = page.getByRole('article', { name: '精选测试榜34', exact: true })
     await board.getByRole('button', { name: '播放 精选测试榜34歌曲1', exact: true }).click()
+    await page.getByRole('button', { name: '打开全屏播放器', exact: true }).click()
     const progress = page.getByRole('slider', { name: '播放进度', exact: true })
     await expect.poll(async () => Number(await progress.inputValue())).toBeGreaterThan(0)
     expect(state.playInfoRequests).toEqual(['tx:330'])
@@ -369,7 +370,8 @@ test('自动传输直连失败后复用原音源中转并继续播放', async ({
   const mini = page.getByRole('contentinfo', { name: '音乐播放器' })
   await expect(mini).toContainText('精选测试榜34歌曲1')
   await expect(mini.getByRole('button', { name: '暂停', exact: true })).toBeVisible()
-  const progress = mini.getByRole('slider', { name: '播放进度', exact: true })
+  await mini.getByRole('button', { name: '打开全屏播放器', exact: true }).click()
+  const progress = page.getByRole('slider', { name: '播放进度', exact: true })
   await expect.poll(async () => Number(await progress.inputValue())).toBeGreaterThan(1)
   expect(state.playInfoRequests).toEqual(['tx:330'])
   expect([...new Set(mediaRequests)]).toEqual([

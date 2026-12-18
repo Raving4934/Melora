@@ -1,6 +1,5 @@
 .app-shell .wide-only,
-.nav-symbol,
-.mini-clock {
+.nav-symbol {
   display: none;
 }
 .app-shell .main-nav {
@@ -125,7 +124,7 @@
     padding-bottom: 21px;
   }
   .app-shell .player-mini-progress {
-    position: static;
+    z-index: 3;
     display: flex;
     grid-column: 2;
     grid-row: 1;
@@ -141,7 +140,6 @@
     min-width: 0;
   }
   .app-shell .mini-clock {
-    display: block;
     font-size: 11px;
     color: #5d6570;
     font-variant-numeric: tabular-nums;

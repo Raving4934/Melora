@@ -274,7 +274,22 @@ test('选中新歌后重试解析使用新歌的音质', async ({ page }) => {
   expect(secondQualities).toEqual(['128k', '128k'])
 })
 
+async function monitorSessionAudio(page: Page) {
+  await page.addInitScript(() => {
+    const probe = window as Window & { __sessionAudio?: HTMLAudioElement[] }
+    probe.__sessionAudio = []
+    window.Audio = new Proxy(window.Audio, {
+      construct(target, args) {
+        const audio = Reflect.construct(target, args) as HTMLAudioElement
+        probe.__sessionAudio!.push(audio)
+        return audio
+      },
+    })
+  })
+}
+
 test('播放结局补发请求较慢时，切歌后产生的新结局仍会自动送达', async ({ page }) => {
+  await monitorSessionAudio(page)
   await page.route('https://upload.wikimedia.org/**', (route) =>
     route.fulfill({ contentType: 'audio/wav', body: silentWav() }),
   )
@@ -293,9 +308,16 @@ test('播放结局补发请求较慢时，切歌后产生的新结局仍会自�
   await page.goto('/')
   await openFirstChart(page)
   const miniPlayer = page.locator('.mini-player')
-  const progress = miniPlayer.getByRole('slider', { name: '播放进度', exact: true })
   const waitForListening = () =>
-    expect.poll(async () => Number(await progress.inputValue())).toBeGreaterThan(1.5)
+    expect
+      .poll(() =>
+        page.evaluate(() =>
+          (window as Window & { __sessionAudio?: HTMLAudioElement[] }).__sessionAudio?.some(
+            (audio) => !audio.paused && audio.currentTime > 1.5,
+          ),
+        ),
+      )
+      .toBe(true)
   const playRow = (name: string) => page.getByRole('button', { name: `播放 ${name}`, exact: true }).click()
   try {
     await playRow(title)
@@ -316,17 +338,7 @@ test.describe('会话恢复', () => {
   test.use({ serviceWorkers: 'block' })
 
   test('播放中会话失效会停止真实音频并清除队列，不依赖刷新页面', async ({ page }) => {
-    await page.addInitScript(() => {
-      const probe = window as Window & { __sessionAudio?: HTMLAudioElement[] }
-      probe.__sessionAudio = []
-      window.Audio = new Proxy(window.Audio, {
-        construct(target, args) {
-          const audio = Reflect.construct(target, args) as HTMLAudioElement
-          probe.__sessionAudio!.push(audio)
-          return audio
-        },
-      })
-    })
+    await monitorSessionAudio(page)
     let authenticated = true
     await page.route('**/api/v1/auth/session', (route) =>
       route.fulfill({

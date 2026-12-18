@@ -103,6 +103,7 @@ test('飞牛手机保留本地曲库操作和侧栏，歌单筛选完整保留',
   await expectCapsuleClear(page, bar.getByRole('button'))
   await expect(page.locator('.app-shell')).toHaveCSS('padding-top', `${inset.top}px`)
   await expect(page.locator('.mini-player')).toHaveCSS('padding-bottom', `${inset.bottom}px`)
+  await expect(page.locator('.mini-player .player-mini-progress')).toHaveCount(0)
   await bar.getByRole('button', { name: '搜索本地歌曲' }).click()
   const search = page.getByRole('searchbox', { name: '搜索本地歌曲' })
   await expect(search).toBeFocused()

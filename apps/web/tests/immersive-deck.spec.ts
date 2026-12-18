@@ -390,6 +390,34 @@ test('舞台换句时侧翼不跳位，预告换行或消失不挤动主句', as
   await expect(controls).toHaveCSS('background-image', 'none')
 })
 
+test('小屏底栏长歌词与时间同排，宽屏只显示居中的进度时间', async ({ page, request }, info) => {
+  const prefix = info.project.name.startsWith('fnos-') ? '/app/melora' : ''
+  await scene(page, request, info.project.name)
+  await page.goto(prefix + '/settings#playback-settings')
+  const mini = page.locator('.mini-player')
+  const lyric = mini.locator('.player-mini-lyric')
+  const time = mini.locator('.player-time')
+  await expect(lyric).toHaveText(lines[4]!.text)
+  for (const width of [320, 390, 419, 420, 800]) {
+    await page.setViewportSize({ width, height: 810 })
+    if (width >= 800) {
+      await expect(time).toBeHidden()
+      await expect(mini.locator('.mini-clock:visible')).toHaveText(['00:30', '03:50'])
+      continue
+    }
+    await expect(mini.locator('.player-mini-progress')).toHaveCount(0)
+    await expect(time).toBeVisible()
+    await expect(time).toHaveAccessibleName('播放时间 00:30 / 03:50')
+    const clock = (await time.boundingBox())!
+    const text = (await lyric.boundingBox())!
+    expect(text.width).toBeGreaterThan(50)
+    expect(text.x + text.width).toBeLessThan(clock.x)
+    expect(Math.abs(text.y - clock.y)).toBeLessThan(3)
+    expect(clock.x + clock.width).toBeLessThanOrEqual((await mini.locator('.main-play').boundingBox())!.x)
+    if (width === 390) await mini.screenshot({ path: info.outputPath('mini-clock.png'), scale: 'css' })
+  }
+})
+
 test('模拟逐字歌词从播放设置即时应用到底栏和全屏，逐行模式可关闭高亮', async ({ page, request }, info) => {
   const prefix = info.project.name.startsWith('fnos-') ? '/app/melora' : ''
   await scene(page, request, info.project.name)

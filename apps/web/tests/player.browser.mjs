@@ -107,13 +107,13 @@ async function miniLayout(page) {
           ['play', query('.main-play')],
           ['next', query('.player-next')],
           ['queue', query('[aria-label="播放队列"]')],
-          ['seek', input],
+          ...(input ? [['seek', input]] : []),
         ].map(([name, node]) => [name, box(node)]),
       ),
       css: {
         gridRows: getComputedStyle(footer).gridTemplateRows,
         paddingBottom: getComputedStyle(footer).paddingBottom,
-        rangeHeight: getComputedStyle(input).height,
+        rangeHeight: input && getComputedStyle(input).height,
         timeFont: getComputedStyle(time).fontSize,
         timeGap: getComputedStyle(time).gap,
         nextDisplay: getComputedStyle(query('.player-next')).display,
@@ -139,10 +139,16 @@ async function assertMini(page, width) {
     await expect(mini.getByRole('button', { name: '播放设置', exact: true })).toBeVisible()
   }
   const layout = await miniLayout(page)
-  expect(layout.geometry.seek.height).toBeGreaterThanOrEqual(44)
+  if (width < 800) {
+    await expect(mini.getByRole('slider', { name: '播放进度', exact: true })).toHaveCount(0)
+  } else {
+    const { seek, footer, play } = layout.geometry
+    expect(seek.height).toBeGreaterThan(0)
+    expect(seek.y + seek.height / 2).toBeGreaterThanOrEqual(play.y + play.height)
+    expect(seek.y + seek.height).toBeLessThanOrEqual(footer.y + footer.height)
+  }
   expect(Number.parseFloat(layout.css.timeFont)).toBeGreaterThanOrEqual(12)
   expect(Number.parseFloat(layout.css.timeGap)).toBeGreaterThanOrEqual(4)
-  expect(layout.geometry.seek.y + layout.geometry.seek.height).toBeLessThanOrEqual(layout.geometry.play.y)
   for (const button of layout.visibleButtons) {
     expect(button.width, button.label).toBeGreaterThanOrEqual(44)
     expect(button.height, button.label).toBeGreaterThanOrEqual(44)
@@ -162,6 +168,30 @@ async function assertMini(page, width) {
   expect(await mini.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true)
   return layout
 }
+
+async function exerciseSeek(page, seek, touch) {
+  const box = await seek.boundingBox()
+  // 点击轨道之外、命中区之内的位置，手机用真实触摸事件。
+  const hitX = box.x + box.width * 0.55
+  const hitY = box.y + box.height - 4
+  if (touch) await page.touchscreen.tap(hitX, hitY)
+  else await page.mouse.click(hitX, hitY)
+  await expect.poll(() => page.evaluate(() => window.__playerAudio.currentTime)).toBeGreaterThan(40)
+  const tappedAt = await page.evaluate(() => window.__playerAudio.currentTime)
+  await seek.focus()
+  await seek.press('ArrowRight')
+  await expect.poll(() => page.evaluate(() => window.__playerAudio.currentTime)).toBeGreaterThan(tappedAt)
+  expect(await page.evaluate(() => window.__playerAudio.paused)).toBe(true)
+  expect(await page.evaluate(() => window.__playerAudio.playbackRate)).toBe(1.5)
+  const dragY = box.y + box.height / 2
+  await page.mouse.move(box.x + box.width * 0.55, dragY)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width * 0.3, dragY, { steps: 8 })
+  await page.mouse.up()
+  await expect.poll(() => page.evaluate(() => window.__playerAudio.currentTime)).toBeLessThan(35)
+  expect(await page.evaluate(() => window.__playerAudio.paused)).toBe(true)
+}
+
 const audioBody = wav()
 const reports = []
 try {
@@ -318,7 +348,7 @@ try {
       expect(Math.abs(miniCenter.dx)).toBeLessThanOrEqual(0.5)
       expect(Math.abs(miniCenter.dy)).toBeLessThanOrEqual(0.5)
     }
-    await expect(page.getByRole('slider', { name: '播放进度' })).toBeDisabled()
+    if (width >= 800) await expect(page.getByRole('slider', { name: '播放进度' })).toBeDisabled()
     await expect(page.getByRole('button', { name: '下一首', exact: true })).toBeDisabled()
     await page.screenshot({ path: path.join(output, `empty-mini-${label}.png`) })
     // 五次真刷新：每次重新载入 CSS 与空播放器，比较同一播放器结构，不伪报全站 CLS。
@@ -530,27 +560,7 @@ try {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     const readyMini = await assertMini(page, width)
     expect(readyMini.geometry).toEqual(emptyMini.geometry)
-    const miniSeek = page.getByRole('slider', { name: '播放进度' })
-    const seekBox = await miniSeek.boundingBox()
-    // 在轨道之外、44px 命中区之内点击；手机用真实触摸事件而不是 dispatchEvent。
-    const hitX = seekBox.x + seekBox.width * 0.55
-    const hitY = seekBox.y + seekBox.height - 4
-    if (width <= 700) await page.touchscreen.tap(hitX, hitY)
-    else await page.mouse.click(hitX, hitY)
-    await expect.poll(() => page.evaluate(() => window.__playerAudio.currentTime)).toBeGreaterThan(40)
-    const tappedAt = await page.evaluate(() => window.__playerAudio.currentTime)
-    await miniSeek.focus()
-    await miniSeek.press('ArrowRight')
-    await expect.poll(() => page.evaluate(() => window.__playerAudio.currentTime)).toBeGreaterThan(tappedAt)
-    expect(await page.evaluate(() => window.__playerAudio.paused)).toBe(true)
-    expect(await page.evaluate(() => window.__playerAudio.playbackRate)).toBe(1.5)
-    // 拖动实际 range；保持暂停和倍速，不卸载节点。
-    await page.mouse.move(seekBox.x + seekBox.width * 0.55, seekBox.y + 22)
-    await page.mouse.down()
-    await page.mouse.move(seekBox.x + seekBox.width * 0.3, seekBox.y + 22, { steps: 8 })
-    await page.mouse.up()
-    await expect.poll(() => page.evaluate(() => window.__playerAudio.currentTime)).toBeLessThan(35)
-    expect(await page.evaluate(() => window.__playerAudio.paused)).toBe(true)
+    if (width >= 800) await exerciseSeek(page, page.getByRole('slider', { name: '播放进度' }), false)
     await page.getByRole('button', { name: '播放队列', exact: true }).click()
     await expect(page.getByRole('dialog', { name: '播放队列 · 1' })).toBeVisible()
     await page.getByRole('dialog', { name: '播放队列 · 1' }).getByRole('button', { name: '关闭' }).click()
@@ -631,6 +641,7 @@ try {
     // 全屏轨道同样支持键盘命中，不受全局 range 高度规则覆盖。
     const fullSeek = page.getByRole('slider', { name: '播放进度' })
     expect((await fullSeek.boundingBox()).height).toBe(44)
+    if (width < 800) await exerciseSeek(page, fullSeek, width <= 700)
     await fullSeek.focus()
     await fullSeek.press('Home')
     await expect.poll(() => page.evaluate(() => window.__playerAudio.currentTime)).toBeLessThan(1)
@@ -726,7 +737,7 @@ try {
         readyMini,
         loadingMini,
         stableAcrossFiveReloads: true,
-        miniSeekTouchOrClickKeyboardDrag: true,
+        seekTouchOrClickKeyboardDrag: true,
         directRateAndQualitySelectors: true,
         realNextPreviousAndPause: true,
         safeArea,
