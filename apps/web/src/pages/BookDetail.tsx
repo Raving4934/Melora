@@ -10,7 +10,7 @@ import {
   ListRestart,
 } from 'lucide-react'
 import { useSearchParams } from 'react-router'
-import { useAPI, MAX_CATALOG_PAGE } from '../lib/api'
+import { catalogPage, useAPI, MAX_CATALOG_PAGE } from '../lib/api'
 import { findBookChapter } from '../lib/book-episodes'
 import { playBook } from '../lib/play-book'
 import { bookCheckpointCompleted, useBookResumePoint } from '../lib/android-sync-progress'
@@ -28,12 +28,15 @@ export function BookDetail({
   album,
   refresh,
   refreshing,
+  failedPage,
 }: {
   album: BookAlbum
   refresh: () => unknown
   refreshing: boolean
+  failedPage?: number
 }) {
   const [params, setParams] = useSearchParams()
+  const requestedPage = catalogPage(params.get('page'))
   const desc = params.get('sort') === 'desc'
   const availablePages = album.pageSize > 0 ? Math.max(1, Math.ceil(album.total / album.pageSize)) : 1
   const pages = Math.min(MAX_CATALOG_PAGE, availablePages)
@@ -94,8 +97,9 @@ export function BookDetail({
     setLocating(false)
     setPicker(false)
     setTarget({ page: next, id })
-    if (next !== page || reverse !== desc)
+    if (next !== requestedPage || reverse !== desc)
       setParams({ ...(next > 1 ? { page: String(next) } : {}), ...(reverse ? { sort: 'desc' } : {}) })
+    else if (failedPage === next) void refresh()
   }
   useLayoutEffect(() => {
     if (!target || target.page !== album.page) return
@@ -126,6 +130,8 @@ export function BookDetail({
   const shown = desc ? pages - page + 1 : page
   const count =
     album.total > 0 ? `共 ${album.total} 集 · 第 ${shown} / ${pages} 页` : `本页 ${tracks.length} 集`
+  const failedLabel =
+    failedPage === undefined ? undefined : `第 ${desc ? Math.max(1, pages - failedPage + 1) : failedPage} 页`
   const step = desc ? -1 : 1
   const loading = usePlayer((s) => s.pendingCollectionId === album.id)
   return (
@@ -135,8 +141,9 @@ export function BookDetail({
         kind="听书"
         back="/audiobooks"
         label="返回听书"
-        count={count}
+        count={failedLabel ? failedLabel + '加载失败' : count}
         refresh={refresh}
+        refreshLabel={failedLabel ? '重新加载' + failedLabel : undefined}
         refreshing={refreshing}
         disabled={!tracks.length}
         canResume={!!last}
@@ -226,7 +233,14 @@ export function BookDetail({
             上一页
           </button>
           <span aria-live="polite">
-            第 {shown} / {pages} 页
+            {failedLabel && (
+              <span className="sr-only">
+                {failedLabel}加载失败，仍显示第 {shown} 页。
+              </span>
+            )}
+            <span aria-hidden={!!failedLabel}>
+              第 {shown} / {pages} 页
+            </span>
           </span>
           <button
             className="button secondary small"

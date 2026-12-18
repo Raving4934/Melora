@@ -1,3 +1,4 @@
+import { QueryObserver } from '@tanstack/react-query'
 import { api, APIError, idPath, MAX_CATALOG_PAGE, queryClient } from './api'
 import { readBookChapterPoint } from './android-sync-progress'
 import { currentDataSignal } from './data-identity'
@@ -76,7 +77,7 @@ async function fetchCatalogPage(path: string, signal: AbortSignal) {
   return api<BookAlbum>(path, { signal })
 }
 
-// 取消目录操作时只结束该调用的等待，保留共享的页面请求。
+// 取消目录操作时结束该调用的等待，其他调用仍可共享页面请求。
 async function waitForPage(request: Promise<BookAlbum>, signal?: AbortSignal) {
   if (!signal) return request
   let abort!: () => void
@@ -114,23 +115,29 @@ async function readBookPage(
     throw error
   }
 
-  const request = queryClient.fetchQuery({
+  const options = {
     queryKey,
     retry: false,
     ...(cached !== undefined && !usable ? { staleTime: 0 } : {}),
-    queryFn: async ({ signal }) => {
+    queryFn: async ({ signal }: { signal: AbortSignal }) => {
       const data = await fetchCatalogPage(path, signal)
       if (!isBookPage(data, id, page)) throw new IncompleteBookPage(page)
       return data
     },
-  })
-  const data = await waitForPage(request, signal).catch((error: unknown) => {
+  }
+  // 详情卸载或播放取消后，已经发出的页面请求仍可完成并填充缓存。
+  const observer = new QueryObserver(queryClient, { ...options, enabled: false })
+  const release = observer.subscribe(() => {})
+  const request = queryClient.fetchQuery(options).finally(release)
+  try {
+    const data = await waitForPage(request, signal)
+    if (!isBookPage(data, id, page)) throw new IncompleteBookPage(page)
+    return data
+  } catch (error) {
     signal?.throwIfAborted()
     if (usable && isCoolingDown(error)) return cached
     throw error
-  })
-  if (!isBookPage(data, id, page)) throw new IncompleteBookPage(page)
-  return data
+  }
 }
 
 export async function fetchBookPage(id: string, page: number, signal?: AbortSignal): Promise<BookAlbum> {

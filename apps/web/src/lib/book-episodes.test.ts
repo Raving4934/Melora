@@ -1,5 +1,6 @@
+import { QueryObserver } from '@tanstack/react-query'
 import { afterEach, expect, it, vi } from 'vitest'
-import { idPath, MAX_CATALOG_PAGE, queryClient } from './api'
+import { api, idPath, MAX_CATALOG_PAGE, queryClient } from './api'
 import { recordSyncedBookProgress } from './android-sync-progress'
 import { fetchBookPage, findBookChapter, loadBookEpisodes } from './book-episodes'
 import type { BookAlbum, Track } from './types'
@@ -157,6 +158,32 @@ it('同一页面的并发读取只发一次请求，取消一个扫描不会取�
   await canceled
   release()
   await expect(locate).resolves.toEqual([1, 2, 3, 4].map(chapter))
+  expect(pages).toEqual([2])
+})
+
+it('离开听书详情时，同一页正在被播放目录读取的请求继续完成', async () => {
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const second = album(2, [chapter(3), chapter(4)], 4)
+  const pages = stubPages(async () => {
+    await gate
+    return json(second)
+  })
+  const queryKey = pageKey(2)
+  const detail = new QueryObserver(queryClient, {
+    queryKey,
+    queryFn: ({ signal }) => api<BookAlbum>(queryKey[0]!, { signal }),
+  })
+  const leaveDetail = detail.subscribe(() => {})
+
+  await vi.waitFor(() => expect(pages).toEqual([2]))
+  const playback = loadBookEpisodes(album(1, [chapter(1), chapter(2)], 4))
+  leaveDetail()
+  release()
+
+  await expect(playback).resolves.toEqual([1, 2, 3, 4].map(chapter))
   expect(pages).toEqual([2])
 })
 

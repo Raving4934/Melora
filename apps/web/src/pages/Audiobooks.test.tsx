@@ -767,6 +767,48 @@ describe('听书专辑页', () => {
     expect(screen.queryByText('第101集')).not.toBeInTheDocument()
   })
 
+  it('弱网翻页失败时保留上一页和多选，重试后可按原顺序加入队列', async () => {
+    const first = { ...album, pageSize: 1, total: 2 }
+    const second = {
+      ...first,
+      page: 2,
+      tracks: [{ ...album.tracks![0]!, id: 'kw:193883469', title: '第002集' }],
+    }
+    const endpoint = `/api/v1${albumPath}?page=2`
+    const pages: string[] = []
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const url = String(input)
+      if (url !== endpoint) throw new Error('意外请求 ' + url)
+      pages.push(url)
+      if (pages.length === 1)
+        return Response.json(
+          { error: { code: 'catalog_unavailable', message: '暂时不可用' } },
+          { status: 502 },
+        )
+      return Response.json(second)
+    })
+    queryClient.setQueryData([`${albumPath}?page=1`], first)
+    usePlayer.setState({ queue: [] })
+    renderAlbum()
+    fireEvent.click(screen.getByRole('button', { name: '多选' }))
+    const selected = screen.getByRole('button', { name: '选择 第001集' })
+    fireEvent.click(selected)
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }))
+
+    await waitFor(() => expect(queryClient.getQueryState([`${albumPath}?page=2`])?.status).toBe('error'))
+    expect(screen.queryByRole('button', { name: '选择 第001集' })).toBe(selected)
+    expect(selected).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText('第 2 页加载失败')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }))
+    fireEvent.click(await screen.findByRole('button', { name: '选择 第002集' }))
+    fireEvent.click(screen.getByRole('button', { name: '加入播放队列' }))
+    expect(usePlayer.getState().queue.map(({ id }) => id)).toEqual([
+      first.tracks![0]!.id,
+      second.tracks[0]!.id,
+    ])
+    expect(pages).toEqual([endpoint, endpoint])
+  })
+
   it('听书专辑可收藏，收藏后按钮进入已收藏态', async () => {
     queryClient.setQueryData([`${albumPath}?page=1`], album)
     queryClient.setQueryData(['/library/favorites/playlists'], [])

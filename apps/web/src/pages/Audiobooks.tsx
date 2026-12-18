@@ -668,11 +668,25 @@ export function AudiobookAlbumPage() {
   }, [result.refetch])
   const failure = result.error instanceof APIError ? result.error : undefined
   const limitedUntil = failure?.catalogRetryAt
-  // 默认 query 行为继续保留分页旧页；只有实体 ID 变化时隐藏旧 placeholder，避免专辑内容错位。
+  // 翻页失败时保留同一专辑已校验的一页，章节多选不会因详情卸载而丢失。
   const staleAlbumPlaceholder = result.isPlaceholderData && result.data?.id !== id
-  const album = staleAlbumPlaceholder ? undefined : result.data
+  const currentAlbum = staleAlbumPlaceholder ? undefined : result.data
+  const previousAlbum = useRef<BookAlbum>(undefined)
+  const retainedAlbum =
+    !currentAlbum &&
+    result.error &&
+    (!failure || failure.status === 0 || failure.status >= 500) &&
+    limitedUntil === undefined &&
+    previousAlbum.current?.id === id &&
+    previousAlbum.current.page !== page
+      ? previousAlbum.current
+      : undefined
+  const album = currentAlbum ?? retainedAlbum
   const detailContentRef = useRef<HTMLDivElement>(null)
   const reservedDetailHeight = useRef(0)
+  useLayoutEffect(() => {
+    if (currentAlbum && !result.isPlaceholderData) previousAlbum.current = currentAlbum
+  }, [currentAlbum, result.isPlaceholderData])
   useLayoutEffect(() => {
     if (staleAlbumPlaceholder || !album) return
     const element = detailContentRef.current
@@ -711,7 +725,7 @@ export function AudiobookAlbumPage() {
         <QueryState
           pending={result.isPending || staleAlbumPlaceholder}
           fallback={<CollectionDetailSkeleton book />}
-          error={result.error}
+          error={retainedAlbum ? null : result.error}
           retry={result.refetch}
         >
           {album && (
@@ -720,6 +734,7 @@ export function AudiobookAlbumPage() {
               album={album}
               refresh={() => refreshContent(result)}
               refreshing={result.isFetching}
+              failedPage={retainedAlbum ? page : undefined}
             />
           )}
         </QueryState>
