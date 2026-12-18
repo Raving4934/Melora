@@ -6,6 +6,7 @@ export interface DataIdentity {
 export const CLIENT_DATA_KEYS = {
   queue: 'melora:player-session:v1:queue',
   playback: 'melora:player-session:v1:playback',
+  pendingPreferences: 'melora:client-state:v1:pending-preferences',
   playOutcomes: 'melora:play-outcomes:v1',
   lyric: 'melora:lyric-font:v1',
   savedMusic: 'melora:saved-music:v1',
@@ -19,6 +20,7 @@ export const DATA_IDENTITY_KEY = 'melora:client-data-identity:v1'
 const limits: Record<ClientDataKey, number> = {
   [CLIENT_DATA_KEYS.queue]: 512 * 1024,
   [CLIENT_DATA_KEYS.playback]: 4096,
+  [CLIENT_DATA_KEYS.pendingPreferences]: 2048,
   [CLIENT_DATA_KEYS.playOutcomes]: 32 * 1024,
   [CLIENT_DATA_KEYS.lyric]: 64,
   [CLIENT_DATA_KEYS.savedMusic]: 1024 * 1024,

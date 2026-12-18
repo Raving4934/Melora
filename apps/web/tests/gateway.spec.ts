@@ -349,7 +349,7 @@ test.describe('飞牛手机宿主', () => {
   test.beforeEach(async ({ page }) => {
     // 使用随包发布的官方 SDK，仅替代手机端的 WebView 桥。
     await page.route('**/api/v1/client-state', (route) =>
-      route.fulfill({ json: { preferences: { theme: 'auto' } } }),
+      route.fulfill({ json: { preferences: { rememberProgress: true } } }),
     )
     await page.addInitScript(() => {
       Object.assign(window, {

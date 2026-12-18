@@ -1,7 +1,9 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/json"
+	"maps"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,6 +14,7 @@ import (
 func TestClientStatePersistAndMerge(t *testing.T) {
 	s, db, _ := setup(t, "")
 	path := "/api/v1/client-state"
+	database := filepath.Join(s.cfg.DataDir, "melora.db")
 	generation := db.DataIdentity().Generation
 	patch := func(input map[string]any, status int) {
 		if input["generation"] == nil {
@@ -19,9 +22,25 @@ func TestClientStatePersistAndMerge(t *testing.T) {
 		}
 		assertStatus(t, request(s, "PATCH", path, input, nil), status)
 	}
-	patch(map[string]any{"preferences": map[string]any{"theme": "dark", "lyricsBold": true}}, 204)
+	// 升级前的数据库可能仍有以前共享的设备偏好，或已失效的字段值。
+	legacyDB, err := sql.Open("sqlite", database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer legacyDB.Close()
+	if _, err := legacyDB.ExecContext(t.Context(), "UPDATE client_state SET preferences=? WHERE id=1",
+		`{"theme":"dark","lyricsBold":true,"lyricFont":"large","startup":"/library","wordLyrics":"true","retired":true}`); err != nil {
+		t.Fatal(err)
+	}
+	before := request(s, "GET", path, nil, nil)
+	assertStatus(t, before, 200)
+	var initial store.ClientState
+	if err := json.Unmarshal(before.Body.Bytes(), &initial); err != nil || !maps.Equal(initial.Preferences, map[string]any{"startup": "/library"}) {
+		t.Fatal("legacy preferences leaked", before.Body.String(), err)
+	}
 	patch(map[string]any{"preferences": map[string]any{"simulateWordLyrics": true}}, 204)
 	patch(map[string]any{"preferences": map[string]any{"lyricFont": "large", "theme": "light"}, "seed": true}, 204)
+	patch(map[string]any{"preferences": map[string]any{"startup": "/discover", "wordLyrics": false}, "seed": true}, 204)
 	patch(map[string]any{"preferences": map[string]any{"coverStyle": "vinyl", "sourceAliases": true, "preferMaster": true}}, 204)
 	patch(map[string]any{"generation": "invalid", "preferences": map[string]any{"theme": "light"}}, 409)
 	for _, prefs := range []map[string]any{{"autoPlay": "true"}, {"startup": "https://invalid"}, {"secret": "no"}, {"lyricFont": "12"}, {"simulateWordLyrics": "true"}} {
@@ -50,13 +69,19 @@ func TestClientStatePersistAndMerge(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
-	if result.Preferences["theme"] != "dark" || result.Preferences["lyricFont"] != "large" || result.Preferences["coverStyle"] != "vinyl" || result.Preferences["lyricsBold"] != true || result.Preferences["preferMaster"] != true || result.Preferences["sourceAliases"] != true || result.QueueKey != key || result.Playback.Position != 37 || len(result.Queue.Queue) != 2 {
+	wantPrefs := map[string]any{"startup": "/library", "wordLyrics": false, "simulateWordLyrics": true, "sourceAliases": true, "preferMaster": true}
+	if !maps.Equal(result.Preferences, wantPrefs) || result.QueueKey != key || result.Playback.Position != 37 || len(result.Queue.Queue) != 2 {
 		t.Fatal(w.Body.String())
 	}
-	if result.Preferences["simulateWordLyrics"] != true {
-		t.Fatal("missing simulated word lyrics preference")
+	var persisted string
+	if err := legacyDB.QueryRowContext(t.Context(), "SELECT preferences FROM client_state WHERE id=1").Scan(&persisted); err != nil {
+		t.Fatal(err)
 	}
-	reopened, err := store.Open(filepath.Join(s.cfg.DataDir, "melora.db"))
+	var persistedPrefs map[string]any
+	if err := json.Unmarshal([]byte(persisted), &persistedPrefs); err != nil || !maps.Equal(persistedPrefs, wantPrefs) {
+		t.Fatal("legacy device preferences persisted", persisted, err)
+	}
+	reopened, err := store.Open(database)
 	if err != nil {
 		t.Fatal(err)
 	}

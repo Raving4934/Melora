@@ -107,6 +107,56 @@ test('状态栏跟随页面，手动主题优先于系统，独立播放器退�
   await checkPage(true)
 })
 
+test('同一实例的两个浏览器独立设置主题和自动播放，共享模拟逐字歌词', async ({
+  page,
+  browser,
+  baseURL,
+}, info) => {
+  const settings = `${prefixFor(info.project.name)}/settings`
+  const playback = `${settings}#playback-settings`
+  await page.goto(settings)
+  await page.getByRole('group', { name: '主题模式' }).locator('label').filter({ hasText: '深色模式' }).click()
+  await page.goto(playback)
+  const autoPlay = page.getByRole('switch', { name: '启动后自动播放' })
+  const simulation = page.getByRole('switch', { name: '模拟逐字歌词' })
+  await expect(autoPlay).toHaveAttribute('aria-checked', 'false')
+  await autoPlay.click()
+  await expect(autoPlay).toHaveAttribute('aria-checked', 'true')
+  const previous = (await simulation.getAttribute('aria-checked')) === 'true'
+  const toggleSimulation = async (enabled: boolean) => {
+    const saved = page.waitForResponse(
+      (response) =>
+        response.url().endsWith('/api/v1/client-state') &&
+        response.request().method() === 'PATCH' &&
+        response.request().postDataJSON().preferences?.simulateWordLyrics === enabled,
+    )
+    await simulation.click()
+    expect((await saved).status()).toBe(204)
+  }
+
+  await toggleSimulation(!previous)
+  const other = await browser.newContext({ baseURL, colorScheme: 'light', serviceWorkers: 'block' })
+  try {
+    const second = await other.newPage()
+    await second.goto(playback)
+    await expect(second.locator('html')).toHaveAttribute('data-theme', 'light')
+    await expect(second.getByRole('switch', { name: '启动后自动播放' })).toHaveAttribute(
+      'aria-checked',
+      'false',
+    )
+    await expect(second.getByRole('switch', { name: '模拟逐字歌词' })).toHaveAttribute(
+      'aria-checked',
+      String(!previous),
+    )
+    await page.reload()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+    await expect(autoPlay).toHaveAttribute('aria-checked', 'true')
+  } finally {
+    await other.close()
+    await toggleSimulation(previous)
+  }
+})
+
 test('沉浸反复进出与刷新同步根画布、主题色，不依赖延时修正', async ({ page }, info) => {
   const prefix = prefixFor(info.project.name)
   await page.goto(`${prefix}/now-playing`)

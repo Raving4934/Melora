@@ -1,7 +1,18 @@
 import { api } from './api'
-import { currentDataSignal } from './data-identity'
-import { getPreferences, applyPreferences, listenPreferenceEdits, type Preferences } from './preferences'
-import { getLyricFontPreference, setLyricFont, subscribeLyricFont, type LyricFontSize } from './lyric-font'
+import {
+  CLIENT_DATA_KEYS,
+  currentDataSignal,
+  readClientData,
+  removeClientData,
+  writeClientData,
+} from './data-identity'
+import {
+  getPreferences,
+  applyPreferences,
+  listenPreferenceEdits,
+  sharedPreferences,
+  type SharedPreferences,
+} from './preferences'
 import {
   cacheSharedSession,
   listenSessionEdits,
@@ -9,16 +20,31 @@ import {
   readPlayerSession,
   sharedPlayback,
   type PlaybackSnapshot,
+  type PlayerSession,
   type QueueSnapshot,
 } from './player-session'
 import { notify } from '../stores/ui'
 
-type SharedPreferences = Partial<Preferences> & { lyricFont?: LyricFontSize }
 type Snapshot = {
   preferences?: SharedPreferences
   queue?: QueueSnapshot
   playback?: PlaybackSnapshot
   queueKey?: string
+}
+
+type PreferenceEdit = { id: string; values: SharedPreferences }
+const editsKey = CLIENT_DATA_KEYS.pendingPreferences
+function readPreferenceEdit(): PreferenceEdit | undefined {
+  try {
+    const raw = readClientData(editsKey)
+    if (!raw || raw.length > 1024) return
+    const item = JSON.parse(raw)
+    if (typeof item?.id !== 'string' || !/^[a-f0-9]{32}$/.test(item.id)) return
+    const values = sharedPreferences(item.values ?? {})
+    if (Object.keys(values).length) return { id: item.id, values }
+  } catch {
+    // 浏览器禁用本地存储时，当前页面仍可保存共享偏好。
+  }
 }
 
 function newKey() {
@@ -38,11 +64,14 @@ export function startClientState(
   const signal = controller.signal
   const stop = () => controller.abort()
   owner.addEventListener('abort', stop, { once: true })
-  let unsubscribe: (() => void) | undefined
   let queueKey = ''
-  let pending: Snapshot = {}
+  let pending: Omit<Snapshot, 'preferences'> = {}
+  let preferenceEdit = readPreferenceEdit()
   let migration: Snapshot | undefined
   let writing = false
+  let reconnecting = false
+  let disconnectedPosition: number | undefined
+  let unsentPlayback: PlaybackSnapshot | undefined
   let warned = false
   const warn = () => {
     if (!warned && !signal.aborted) notify('暂时无法同步播放设置和队列，已保留本机状态。', 'error')
@@ -53,28 +82,32 @@ export function startClientState(
     if (writing || signal.aborted) return
     writing = true
     try {
-      if (migration) {
+      while (!signal.aborted && (migration || preferenceEdit || Object.keys(pending).length)) {
+        const seed = migration
+        const patch = seed ?? pending
+        const edit = seed ? undefined : preferenceEdit
+        if (!seed) pending = {}
         try {
+          const body = JSON.stringify({
+            generation,
+            seed: seed ? true : undefined,
+            ...patch,
+            preferences: seed?.preferences ?? edit?.values,
+          })
           await api('/client-state', {
             method: 'PATCH',
-            body: JSON.stringify({ generation, seed: true, ...migration }),
             signal,
+            body,
+            keepalive: !seed && body.length < 16000,
           })
-          migration = undefined
-        } catch {
-          warn()
-          return
-        }
-      }
-      while (Object.keys(pending).length && !signal.aborted) {
-        const patch = pending
-        pending = {}
-        try {
-          const body = JSON.stringify({ generation, ...patch })
-          await api('/client-state', { method: 'PATCH', signal, body, keepalive: body.length < 16000 })
+          if (signal.aborted) return
+          if (seed) migration = undefined
+          if (edit && preferenceEdit === edit) preferenceEdit = undefined
+          // 迟到回执只能清除已确认的版本，保留在此期间保存的新值。
+          if (edit && readPreferenceEdit()?.id === edit.id) removeClientData(editsKey)
           warned = false
         } catch {
-          pending = { ...patch, ...pending, preferences: { ...patch.preferences, ...pending.preferences } }
+          if (!seed) pending = { ...patch, ...pending }
           warn()
           break
         }
@@ -84,7 +117,55 @@ export function startClientState(
     }
   }
   function editPreferences(patch: SharedPreferences) {
-    pending.preferences = { ...pending.preferences, ...patch }
+    if (signal.aborted) return
+    preferenceEdit = {
+      id: newKey(),
+      values: { ...preferenceEdit?.values, ...readPreferenceEdit()?.values, ...patch },
+    }
+    writeClientData(editsKey, JSON.stringify(preferenceEdit))
+    void flush()
+  }
+  function bindQueue(saved: Snapshot, local: PlayerSession, seed: Snapshot, restore: boolean) {
+    if (saved.queue && saved.playback && saved.queueKey) {
+      if (restore) {
+        cacheSharedSession(saved.queue, saved.playback)
+        queueKey = saved.queueKey
+        return true
+      }
+      // 同标签刷新和恢复连接均沿用本机播放。仅在相同队列时补传本机断点。
+      if (JSON.stringify(queueSnapshot(saved.queue)) === JSON.stringify(queueSnapshot(local)))
+        queueKey = saved.queueKey
+    } else if (local.track || local.queue.length) {
+      queueKey = newKey()
+      seed.queueKey = queueKey
+      seed.queue = queueSnapshot(local)
+      seed.playback = sharedPlayback(local)
+    }
+    return false
+  }
+  async function bindAfterReconnect() {
+    if (disconnectedPosition === undefined || queueKey || reconnecting || signal.aborted) return
+    reconnecting = true
+    try {
+      const saved = await api<Snapshot>('/client-state', { signal, timeoutMs: 4000 })
+      if (signal.aborted || queueKey) return
+      const local = readPlayerSession()
+      const seed: Snapshot = {}
+      bindQueue(saved, local, seed, false)
+      disconnectedPosition = undefined
+      if (seed.queue) migration = seed
+      else if (queueKey && unsentPlayback && unsentPlayback.trackId === local.track?.id)
+        pending = { ...pending, queueKey, playback: unsentPlayback }
+      unsentPlayback = undefined
+      void flush()
+    } catch {
+      warn()
+    } finally {
+      reconnecting = false
+    }
+  }
+  function online() {
+    void bindAfterReconnect()
     void flush()
   }
   async function init() {
@@ -92,66 +173,49 @@ export function startClientState(
     try {
       const saved = await api<Snapshot>('/client-state', { signal, timeoutMs: 4000 })
       if (signal.aborted) return
-      const { lyricFont, ...prefs } = saved.preferences ?? {}
-      applyPreferences(prefs)
-      if (lyricFont) setLyricFont(lyricFont)
-      const local = readPlayerSession()
+      const prefs = sharedPreferences(saved.preferences ?? {})
       const seed: Snapshot = {}
-      if (!saved.preferences || !Object.keys(saved.preferences).length) {
-        seed.preferences = { ...getPreferences(), lyricFont: getLyricFontPreference().size }
-      }
-      if (saved.queue && saved.playback && saved.queueKey) {
-        if (!keepPlayback) {
-          queueKey = saved.queueKey
-          cacheSharedSession(saved.queue, saved.playback)
-          restored = true
-        } else if (JSON.stringify(queueSnapshot(saved.queue)) === JSON.stringify(queueSnapshot(local))) {
-          // 刷新沿用本标签页的断点。其他设备已经换队列时，不把本机进度写到那个队列。
-          queueKey = saved.queueKey
-        }
-      } else if (local.track || local.queue.length) {
-        queueKey = newKey()
-        seed.queueKey = queueKey
-        seed.queue = queueSnapshot(local)
-        seed.playback = sharedPlayback(local)
-      }
-      if (Object.keys(seed).length) {
-        migration = seed
-        void flush()
-      }
+      if (Object.keys(prefs).length) applyPreferences({ ...prefs, ...preferenceEdit?.values })
+      else seed.preferences = sharedPreferences(getPreferences())
+      restored = bindQueue(saved, readPlayerSession(), seed, !keepPlayback)
+      if (Object.keys(seed).length) migration = seed
     } catch {
+      if (signal.aborted) return
+      disconnectedPosition = readPlayerSession().position
       warn()
     }
     if (signal.aborted) return
     listenPreferenceEdits(editPreferences)
-    let font = getLyricFontPreference().size
-    unsubscribe = subscribeLyricFont(() => {
-      const size = getLyricFontPreference().size
-      if (size !== font) {
-        font = size
-        editPreferences({ lyricFont: size })
-      }
-    })
     listenSessionEdits((playback, queue) => {
+      if (signal.aborted) return
       if (queue) {
         queueKey = newKey()
         pending.queue = queue
       }
-      if (!queueKey) return
+      if (!queueKey) {
+        // 本页实际产生过新进度才补传，避免重连时回写进入页面前的旧断点。
+        if (
+          disconnectedPosition !== undefined &&
+          (unsentPlayback || playback.position !== disconnectedPosition)
+        )
+          unsentPlayback = playback
+        return
+      }
       pending.queueKey = queueKey
       pending.playback = playback
       void flush()
     })
-    window.addEventListener('online', flush)
+    window.addEventListener('online', online)
+    void flush()
     ready(restored)
   }
+  if (preferenceEdit) applyPreferences(preferenceEdit.values)
   void init()
   return () => {
     stop()
     owner.removeEventListener('abort', stop)
-    unsubscribe?.()
     listenPreferenceEdits()
     listenSessionEdits()
-    window.removeEventListener('online', flush)
+    window.removeEventListener('online', online)
   }
 }

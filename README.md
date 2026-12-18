@@ -157,6 +157,14 @@ Downloads use the browser by default. To enable server downloads on a supported 
 
 To provide a library for **Local Music**, enable `MELORA_MUSIC_ROOT: /music` and the separate `/music` bind mount in `docker-compose.yml`. Replace the example `/srv/melora-music` source with an existing host directory that UID `10001` can read. Run `docker compose up -d`, then manage the folder and filters under **Settings → Local Music**. The read-only (`ro`) mount supports browsing, playback, and downloading copies to the browser. To allow deletion of files from the host music folder, use read-write (`rw`) by setting `read_only: false` and grant UID `10001` write access to the containing directories.
 
+### Storage on the web and fnOS
+
+Browsers connected to the same Melora server share favorites, playlists, the queue, and the latest position in each audiobook without WebDAV. After upgrading, open Melora online in your original browser or fnOS app before clearing site data so it can upload existing favorite artists, albums, and audiobook positions.
+
+Each browser keeps its own themes, cover style, quality badges, lyric size and layout, autoplay on startup, volume, and audio transport. The library shares the startup page and feature switches such as word timing and simulated word timing.
+
+Sources imported from public URLs can be checked for updates in other browsers on the same server. For older imports, use **Check for updates** in the original browser. The server saves the URL once it verifies that the script matches or you approve an update. URLs with query parameters stay in the current page only.
+
 ### Sync records with Android over WebDAV
 
 In **Settings → Sync and Backup → WebDAV Sync**, enter the same WebDAV root URL, account, and subfolder as on Android. The default subfolder is `Melora`. Save the connection and turn on **Sync my records**. Melora adds `records/` to the subfolder automatically.
@@ -165,7 +173,7 @@ For fnOS and network deployments, use a public HTTPS WebDAV endpoint reachable f
 
 While the server is running, it syncs favorites, playlists, recent plays, and audiobook positions even with the browser closed. It checks at startup, when enabled, about every two minutes while idle, and about 15 seconds after local changes. **Sync now** also works with background sync off. Deleting an item on the web leaves Android records intact. Audio files stay on their devices.
 
-After upgrading, open Melora once in your original browser to send any records stored only there. If you previously removed a favorite track or playlist only in the browser, the first merge may restore it from WebDAV.
+If you previously removed a favorite track or playlist only in the browser, the first merge may restore it from WebDAV.
 
 ---
 

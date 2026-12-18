@@ -7,7 +7,7 @@ import {
 } from './data-identity'
 import { useSyncExternalStore } from 'react'
 
-// 本地保存字号作为冷启动缓存。
+// 字号保留在当前浏览器中。
 export const LYRIC_FONT_STORAGE_KEY = CLIENT_DATA_KEYS.lyric
 export const lyricFontOptions = [
   { value: 'small', label: '小', scale: 0.8 },

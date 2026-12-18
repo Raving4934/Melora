@@ -20,7 +20,7 @@ async function useExpiredSession(page: Page) {
   // 已有同步偏好的会话不会在页面加载时自动写入，过期令牌留给目标操作。
   await page.route('**/api/v1/client-state', (route) =>
     route.request().method() === 'GET'
-      ? route.fulfill({ json: { preferences: { autoPlay: false } } })
+      ? route.fulfill({ json: { preferences: { rememberProgress: true } } })
       : route.continue(),
   )
   let replaced = false

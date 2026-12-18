@@ -37,6 +37,17 @@ export type Preferences = { [K in keyof typeof choices]: (typeof choices)[K][num
   SwitchKey,
   boolean
 >
+const sharedFields = [
+  'startup',
+  'lyricsLift',
+  'wordLyrics',
+  'simulateWordLyrics',
+  'preferMaster',
+  'sourceAliases',
+  'rememberProgress',
+  'clearPlayed',
+] as const satisfies readonly (keyof Preferences)[]
+export type SharedPreferences = Partial<Pick<Preferences, (typeof sharedFields)[number]>>
 const defaults: Preferences = {
   theme: 'auto',
   playerTheme: 'dark',
@@ -56,7 +67,7 @@ const defaults: Preferences = {
   rememberProgress: true,
   clearPlayed: false,
 }
-// 冷启动使用本地缓存，认证后按资料库合并偏好。
+// 本机偏好与共享偏好的冷启动缓存共用原有键，保留升级前的设备设置。
 const key = 'melora:preferences:v1'
 function read(): Preferences {
   try {
@@ -65,20 +76,25 @@ function read(): Preferences {
     return { ...defaults }
   }
 }
-function normalize(parsed: Partial<Preferences>): Preferences {
-  const result = { ...defaults }
-
-  for (const name of Object.keys(defaults) as (keyof Preferences)[]) {
-    const value = parsed?.[name]
+function selectPreferences(parsed: Partial<Preferences>, fields: readonly (keyof Preferences)[]) {
+  const result: Partial<Preferences> = {}
+  for (const field of fields) {
+    const value = parsed?.[field]
     const valid =
-      name in choices
+      field in choices
         ? typeof value === 'string' &&
-          (choices[name as keyof typeof choices] as readonly string[]).includes(value)
+          (choices[field as keyof typeof choices] as readonly string[]).includes(value)
         : typeof value === 'boolean'
-    if (valid) Object.assign(result, { [name]: value })
+    if (valid) Object.assign(result, { [field]: value })
   }
-
   return result
+}
+const fields = Object.keys(defaults) as (keyof Preferences)[]
+function normalize(parsed: Partial<Preferences>): Preferences {
+  return { ...defaults, ...selectPreferences(parsed, fields) }
+}
+export function sharedPreferences(parsed: Partial<Preferences>): SharedPreferences {
+  return selectPreferences(parsed, sharedFields)
 }
 let current = read()
 const listeners = new Set<() => void>()
@@ -92,13 +108,15 @@ export const getPreferences = () => current
 export function usePreference<K extends keyof Preferences>(field: K) {
   return useSyncExternalStore(subscribe, () => current[field])
 }
-let onEdit: ((patch: Partial<Preferences>) => void) | undefined
+let onEdit: ((patch: SharedPreferences) => void) | undefined
 export function listenPreferenceEdits(listener?: typeof onEdit) {
   onEdit = listener
 }
 export function setPreference<K extends keyof Preferences>(field: K, value: Preferences[K]) {
-  onEdit?.({ [field]: value })
-  return applyPreferences({ [field]: value })
+  const patch = { [field]: value }
+  const shared = sharedPreferences(patch)
+  if (Object.keys(shared).length) onEdit?.(shared)
+  return applyPreferences(patch)
 }
 export function applyPreferences(values: Partial<Preferences>) {
   current = normalize({ ...current, ...values })

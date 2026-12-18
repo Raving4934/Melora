@@ -3,7 +3,6 @@ package api
 import (
 	"encoding/json"
 	"net/http"
-	"slices"
 	"strings"
 
 	"melora/internal/model"
@@ -32,35 +31,6 @@ type clientPlayback struct {
 	HistoryGeneration *int64  `json:"historyGeneration,omitempty"`
 }
 
-func validPreferences(prefs map[string]any) bool {
-	for key, raw := range prefs {
-		var options []string
-		switch key {
-		case "theme", "playerTheme":
-			options = []string{"auto", "dark", "light"}
-		case "coverStyle":
-			options = []string{"default", "circle", "vinyl"}
-		case "badge":
-			options = []string{"compact", "icon-label", "split"}
-		case "startup":
-			options = []string{"/", "/search", "/discover", "/playlists", "/audiobooks", "/local-music", "/library"}
-		case "lyricFont":
-			options = []string{"small", "standard", "large", "extra-large"}
-		case "lyricsCentered", "lyricsBold", "lyricsBlur", "lyricsLift", "wordLyrics", "simulateWordLyrics",
-			"preferMaster", "sourceAliases", "showCovers", "autoPlay", "rememberProgress", "clearPlayed":
-			if _, ok := raw.(bool); !ok {
-				return false
-			}
-			continue
-		default:
-			return false
-		}
-		if value, ok := raw.(string); !ok || !slices.Contains(options, value) {
-			return false
-		}
-	}
-	return true
-}
 func validClientTrack(t model.Track) bool {
 	return len(t.ID) > 0 && len(t.ID) <= 600 && t.Title != "" && t.Duration >= 0 && len(t.Qualities) <= 16 && len(t.CatalogQualities) <= 16 && !strings.ContainsAny(t.CoverURL, "?#@")
 }
@@ -92,11 +62,12 @@ func (s *Server) clientState(w http.ResponseWriter, r *http.Request) {
 	invalid := func() { fail(w, 400, "invalid_client_state", "偏好或播放队列格式无效") }
 	patch := store.ClientState{QueueKey: input.QueueKey}
 	if len(input.Preferences) > 0 {
-		if !validPreferences(input.Preferences) {
+		var valid bool
+		patch.Preferences, valid = store.SharedClientPreferences(input.Preferences)
+		if !valid {
 			invalid()
 			return
 		}
-		patch.Preferences, _ = json.Marshal(input.Preferences)
 	}
 	if q := input.Queue; q != nil {
 		if q.Version != 1 || len(q.Queue) > 200 || len(q.TrackIDs) > 200 || len(q.NextTrackIDs) > 200 || input.Playback == nil || q.Track != nil && !validClientTrack(*q.Track) {
