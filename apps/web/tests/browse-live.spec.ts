@@ -481,6 +481,7 @@ test('发现消费每日推荐与歌单，刷新失败保留内容，后端未�
   state.failDaily = true
   await refresh.click()
   await expect(refresh).toBeEnabled()
+  await expect(page.locator('.toast')).toHaveText('测试推荐暂不可用')
   await expect(daily).toContainText('推荐歌曲1')
   await expect(cards).toHaveCount(6)
   expect(await first.boundingBox()).toEqual(before)

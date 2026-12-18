@@ -1,4 +1,4 @@
-import { keepPreviousData, QueryCache, QueryClient, useQuery } from '@tanstack/react-query'
+import { keepPreviousData, QueryClient, useQuery } from '@tanstack/react-query'
 import { createContext, createElement, useContext, useSyncExternalStore, type ReactNode } from 'react'
 import { notify } from '../stores/ui'
 import { apiURL, appBasePath } from './base'
@@ -13,11 +13,6 @@ const catalogMayRefetch = (error: Error | null) =>
   !(error instanceof APIError && (error.catalogRetryAt ?? 0) > Date.now())
 
 export const queryClient = new QueryClient({
-  queryCache: new QueryCache({
-    onError: (error, query) => {
-      if (query.state.data !== undefined) notify(`更新失败，已保留现有内容：${error.message}`, 'error')
-    },
-  }),
   defaultOptions: {
     queries: {
       staleTime: ({ queryKey: [path] }) => {
@@ -164,7 +159,7 @@ async function request<T>(
   } catch (error) {
     if (signal.aborted && signal.reason?.name !== 'TimeoutError') signal.throwIfAborted()
     if (error instanceof DOMException && error.name === 'AbortError') throw error
-    throw new APIError('无法连接服务，请确认后端已启动后重试。', 0, 'NETWORK_ERROR')
+    throw new APIError('无法连接服务，请稍后重试。', 0, 'NETWORK_ERROR')
   }
   signal.throwIfAborted()
   if (!response.ok) {
@@ -262,12 +257,25 @@ export function useAPI<T>(path: string, enabled = true) {
     refetchInterval: appBasePath && path === '/auth/session' ? 30_000 : false,
     refetchIntervalInBackground: !!appBasePath && path === '/auth/session',
   })
-  // 后台失败仅通知，不用整块错误占位替换仍可使用的数据。
+  // 后台更新失败时保留内容，目录和下载等需要处理错误的界面可读取 backgroundError。
   return {
     ...query,
     error: query.data !== undefined ? null : query.error,
     backgroundError: query.data !== undefined ? query.error : null,
   }
+}
+// 仅用于用户主动刷新。首次加载失败由页面提供重试，一次操作涉及多个请求时只提示一次。
+export async function refreshContent(
+  ...queries: { refetch(): Promise<{ data: unknown; error: Error | null }> }[]
+) {
+  const results = await Promise.all(queries.map((query) => query.refetch()))
+  const error = results.find((result) => result.data !== undefined && result.error)?.error
+  if (!error) return
+  const message =
+    error instanceof APIError && error.code === 'NETWORK_ERROR'
+      ? '暂时无法连接，已保留当前内容'
+      : error.message
+  notify(message, 'error')
 }
 export function send<T>(path: string, method: string, body?: unknown, owner?: AbortSignal) {
   return api<T>(path, {

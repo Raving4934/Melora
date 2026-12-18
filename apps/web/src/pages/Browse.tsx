@@ -13,7 +13,7 @@ import {
   RefreshCw,
 } from 'lucide-react'
 import { Link, useLocation, useParams } from 'react-router'
-import { useAPI } from '../lib/api'
+import { refreshContent, useAPI } from '../lib/api'
 import { useCollectionDetail } from '../lib/collection-tracks'
 import { useSourceNames } from '../lib/source-names'
 import { setFavorite } from '../lib/favorites'
@@ -243,7 +243,7 @@ export function DiscoverPage() {
             <IconButton
               label="刷新发现推荐"
               disabled={result.isFetching}
-              onClick={() => void result.refetch()}
+              onClick={() => void refreshContent(result)}
             >
               <RefreshCw size={15} className={result.isFetching ? 'spin' : ''} />
             </IconButton>
@@ -265,7 +265,7 @@ export function DiscoverPage() {
                 type="button"
                 className="text-button"
                 disabled={result.isFetching}
-                onClick={() => void result.refetch()}
+                onClick={() => void refreshContent(result)}
               >
                 重试
               </button>
@@ -307,7 +307,7 @@ export function RecommendationPage({ kind }: { kind: RecommendationKind }) {
       pending={base.isPending}
       error={tracks.length ? null : base.error || result.error}
       refreshing={result.isFetching}
-      refresh={result.refetch}
+      refresh={() => refreshContent(result)}
       refreshLabel={warning ? '刷新歌单 · ' + warning : undefined}
       kind="歌单"
       backToDiscover
@@ -354,7 +354,7 @@ export function NewTracksPage() {
         pending={result.isPending}
         error={result.error}
         refreshing={result.isFetching}
-        refresh={result.refetch}
+        refresh={() => refreshContent(result)}
         kind="歌单"
         emptyTitle="该地区暂无新歌"
         filters={
@@ -470,7 +470,7 @@ function CatalogDetail({ kind }: { kind: '歌单' | '榜单' }) {
             pending={false}
             error={null}
             refreshing={result.isFetching}
-            refresh={result.refetch}
+            refresh={() => refreshContent(result)}
             kind={kind}
             filters={
               result.incomplete && (

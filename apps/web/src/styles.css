@@ -1603,12 +1603,10 @@ select {
   bottom: calc(var(--mini-player-height) + 18px);
   left: 50%;
   transform: translateX(-50%);
-  display: flex;
-  align-items: center;
-  gap: 8px;
+  text-align: center;
   max-width: min(480px, calc(100vw - 32px));
   width: max-content;
-  padding: 10px 16px 10px 14px;
+  padding: 10px 16px;
   border: 1px solid rgb(255 255 255 / 68%);
   border-radius: 21px;
   background: rgb(var(--notice-surface));
@@ -1623,11 +1621,8 @@ select {
   animation: toast-in 0.18s ease-out;
   pointer-events: none;
 }
-.toast > span {
-  text-wrap: balance;
-}
 .toast > svg {
-  flex: none;
+  margin-inline-end: 8px;
   color: var(--notice-icon);
 }
 .toast.error {

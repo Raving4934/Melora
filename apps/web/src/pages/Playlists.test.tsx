@@ -3,11 +3,13 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 import { queryClient } from '../lib/api'
+import { useUI } from '../stores/ui'
 import { PlaylistsPage } from './Playlists'
 
 afterEach(() => {
   cleanup()
   queryClient.clear()
+  useUI.setState({ toast: null })
   localStorage.removeItem('melora.playlists')
   vi.unstubAllGlobals()
 })
@@ -102,6 +104,27 @@ it('旧聚合地址仅访问默认平台。切分类与平台保留排序偏好�
   expect(requests.every((q) => q.get('source') !== 'all')).toBe(true)
 })
 
+it('手动刷新遇到弱网只提示一次，原有歌单保持可用', async () => {
+  let offline = false
+  show('/playlists?source=kw', () => {
+    if (offline) throw new TypeError('Failed to fetch')
+    return Response.json([card('首张')])
+  })
+  const first = await screen.findByRole('link', { name: '打开歌单 首张' })
+  const notices: string[] = []
+  const unsubscribe = useUI.subscribe(({ toast }) => {
+    if (toast) notices.push(toast.message)
+  })
+  try {
+    offline = true
+    click('刷新歌单列表')
+    await waitFor(() => expect(notices).toEqual(['暂时无法连接，已保留当前内容']))
+    expect(screen.getByRole('link', { name: '打开歌单 首张' })).toBe(first)
+  } finally {
+    unsubscribe()
+  }
+})
+
 it('按响应头加载短页，下一页失败可局部重试，追加时保留原卡片并去重', async () => {
   let attempts = 0
   const requests = show('/playlists?source=kw&sort=new', (url) => {
@@ -115,7 +138,9 @@ it('按响应头加载短页，下一页失败可局部重试，追加时保留�
   expect(screen.getByLabelText('播放量 429496.7万 次')).toHaveTextContent('42.9亿')
   expect(first.getAttribute('href')).toContain('?source=kw&sort=new')
   click('加载更多')
-  fireEvent.click(await screen.findByRole('button', { name: '加载失败，点击重试' }))
+  const retry = await screen.findByRole('button', { name: '加载失败，点击重试' })
+  expect(useUI.getState().toast).toBeNull()
+  fireEvent.click(retry)
   await screen.findByRole('link', { name: '打开歌单 新歌单' })
   expect(screen.getByRole('link', { name: '打开歌单 首张' })).toBe(first)
   expect(requests.map((q) => [q.get('page'), q.get('sort')])).toEqual([

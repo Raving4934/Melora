@@ -13,7 +13,15 @@ import {
   Search,
 } from 'lucide-react'
 import { Link, useParams, useSearchParams } from 'react-router'
-import { APIError, catalogPage, idPath, MAX_CATALOG_PAGE, queryClient, useAPI } from '../lib/api'
+import {
+  APIError,
+  catalogPage,
+  idPath,
+  MAX_CATALOG_PAGE,
+  queryClient,
+  refreshContent,
+  useAPI,
+} from '../lib/api'
 import { useSyncedHistory } from '../lib/android-sync-records'
 import { useBookResumePoint } from '../lib/android-sync-progress'
 import { usePreference } from '../lib/preferences'
@@ -463,7 +471,7 @@ function BookBrowser({
           <IconButton
             label={sorts ? '刷新书库' : '刷新榜单'}
             disabled={pending}
-            onClick={() => void (metadata || result).refetch()}
+            onClick={() => void refreshContent(metadata || result)}
           >
             <RefreshCw size={16} className={pending ? 'spin' : ''} />
           </IconButton>
@@ -710,7 +718,7 @@ export function AudiobookAlbumPage() {
             <BookDetail
               key={album.id}
               album={album}
-              refresh={result.refetch}
+              refresh={() => refreshContent(result)}
               refreshing={result.isFetching}
             />
           )}

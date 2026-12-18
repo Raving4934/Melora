@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Heart, LoaderCircle, SearchX } from 'lucide-react'
 import { Link, useLocation, useSearchParams } from 'react-router'
 import { ChromeBackdrop } from '../components/ChromeBackdrop'
-import { catalogPage, MAX_CATALOG_PAGE, useAPI } from '../lib/api'
+import { catalogPage, MAX_CATALOG_PAGE, refreshContent, useAPI } from '../lib/api'
 import {
   isSavedMusic,
   savedMusicPath,
@@ -119,7 +119,7 @@ export function SearchPage() {
             rememberSearchPlatform(id)
             update('source', id)
           }}
-          onRepeat={() => void query.refetch()}
+          onRepeat={() => void refreshContent(query)}
         />
         {type === 'book' && (
           <span className="sr-only">
@@ -144,7 +144,7 @@ export function SearchPage() {
               {view.source === 'all' ? aggregateSourceLabel : <SourceName id={view.source} />}
               <span className="sr-only"> · “{view.q}” 的搜索结果</span>
             </span>
-            <CatalogWarnings path={searchPath} retry={query.refetch} busy={query.isFetching} />
+            <CatalogWarnings path={searchPath} retry={() => refreshContent(query)} busy={query.isFetching} />
             <span className="result-count">
               {query.isFetching && <LoaderCircle className="query-activity" size={14} aria-hidden="true" />}
               {query.data ? `${query.data.total.toLocaleString('zh-CN')} 个结果` : '—'}

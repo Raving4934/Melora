@@ -13,7 +13,16 @@ import {
   PageHeader,
   QueryState,
 } from '../components/UI'
-import { api, APIError, catalogPage, catalogHasMore, idPath, MAX_CATALOG_PAGE, useAPI } from '../lib/api'
+import {
+  api,
+  APIError,
+  catalogPage,
+  catalogHasMore,
+  idPath,
+  MAX_CATALOG_PAGE,
+  refreshContent,
+  useAPI,
+} from '../lib/api'
 import { useSourceNames } from '../lib/source-names'
 import type { Collection, Provider } from '../lib/types'
 import './Playlists.css'
@@ -255,9 +264,13 @@ export function PlaylistsPage() {
         actions={
           <div className="playlist-tools">
             {last && !isPlaceholderData && (
-              <CatalogWarnings path={last.path} retry={result.refetch} busy={isFetching} />
+              <CatalogWarnings path={last.path} retry={() => refreshContent(result)} busy={isFetching} />
             )}
-            <IconButton label="刷新歌单列表" disabled={isFetching} onClick={() => void result.refetch()}>
+            <IconButton
+              label="刷新歌单列表"
+              disabled={isFetching}
+              onClick={() => void refreshContent(result)}
+            >
               <RefreshCw size={15} className={isFetching && !result.isFetchingNextPage ? 'spin' : ''} />
             </IconButton>
             {sort && (

@@ -12,7 +12,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { Link, useParams } from 'react-router'
-import { idPath, invalidate, queryClient, send, useAPI } from '../lib/api'
+import { idPath, invalidate, queryClient, refreshContent, send, useAPI } from '../lib/api'
 import { currentDataSignal } from '../lib/data-identity'
 import type { Track, UserPlaylist } from '../lib/types'
 import { errorMessage, formatTime } from '../lib/format'
@@ -133,7 +133,7 @@ function PlaylistDetail({ id }: { id: string }) {
                   label="刷新自建歌单"
                   disabled={query.isFetching || busy}
                   onClick={() => {
-                    void query.refetch()
+                    void refreshContent(query)
                   }}
                 >
                   <RefreshCw size={15} className={query.isFetching ? 'spin' : ''} />

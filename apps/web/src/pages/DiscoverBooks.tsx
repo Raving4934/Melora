@@ -2,7 +2,7 @@ import { useId } from 'react'
 import { ChevronRight, RefreshCw } from 'lucide-react'
 import { Link } from 'react-router'
 import { CollectionPlayButton, IconButton, QueryState } from '../components/UI'
-import { idPath, useAPI } from '../lib/api'
+import { idPath, refreshContent, useAPI } from '../lib/api'
 import { isAudiobookCollection } from '../lib/history-kind'
 import type { BookHome, BookRankResult, Collection } from '../lib/types'
 import { BookCover } from '../components/BookCover'
@@ -85,8 +85,8 @@ export function DiscoverBooks() {
   const loading = !books.length && (rank.isPending || (needsHome && home.isPending))
   const error = rank.error || home.error || rank.backgroundError || home.backgroundError
   const refresh = () => {
-    if (needsHome) void home.refetch()
-    void rank.refetch()
+    if (needsHome) void refreshContent(home, rank)
+    else void refreshContent(rank)
   }
 
   return (

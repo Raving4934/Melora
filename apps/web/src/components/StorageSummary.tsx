@@ -1,5 +1,5 @@
 import { HardDrive, RefreshCw } from 'lucide-react'
-import { useAPI } from '../lib/api'
+import { refreshContent, useAPI } from '../lib/api'
 import { formatBytes } from '../lib/format'
 import type { StorageStatus } from '../lib/types'
 import { IconButton } from './UI'
@@ -39,7 +39,7 @@ export function StorageSummary() {
         label="刷新存储空间"
         disabled={query.isFetching}
         onClick={() => {
-          void query.refetch()
+          void refreshContent(query)
         }}
       >
         <RefreshCw size={14} className={query.isFetching ? 'spin' : ''} />

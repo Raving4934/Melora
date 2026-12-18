@@ -2,7 +2,8 @@ import { QueryClientProvider, useInfiniteQuery } from '@tanstack/react-query'
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { createElement, type ReactNode } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
-import { api, queryClient, useAPI } from './api'
+import { api, queryClient, refreshContent, useAPI } from './api'
+import { useUI } from '../stores/ui'
 
 const albumPath = '/audiobooks/albums/kw%3Abook_album_42?page=1'
 const libraryPath = '/audiobooks/library?classifyId=0&sortId=tsScore&page=1'
@@ -19,7 +20,38 @@ afterEach(() => {
   cleanup()
   queryClient.clear()
   vi.restoreAllMocks()
+  useUI.setState({ toast: null })
   vi.unstubAllGlobals()
+})
+
+it.each([libraryPath, '/auth/session'])(
+  '弱网回访 %s 时保留缓存，后台错误不挤掉用户操作提示',
+  async (path) => {
+    const cached = { value: 42 }
+    queryClient.setQueryData([path], cached, { updatedAt: 1 })
+    const notice = { id: 1, message: '已收藏', kind: 'success' as const }
+    useUI.setState({ toast: notice })
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')))
+    const { result } = renderHook(() => useAPI(path), { wrapper: withQueryClient })
+    await waitFor(() => expect(result.current.backgroundError).toMatchObject({ code: 'NETWORK_ERROR' }), {
+      timeout: 3000,
+    })
+    expect(result.current.error).toBeNull()
+    expect(result.current.data).toEqual(cached)
+    expect(useUI.getState().toast).toBe(notice)
+  },
+)
+
+it('一次主动刷新多组数据只提示一次，首次失败留给页面重试', async () => {
+  const notify = vi.spyOn(useUI.getState(), 'notify').mockImplementation(() => {})
+  const result = (data: unknown) => ({
+    refetch: async () => ({ data, error: new Error('推荐暂不可用') }),
+  })
+  await refreshContent(result(undefined))
+  expect(notify).not.toHaveBeenCalled()
+  await refreshContent(result([]), result({ items: [] }))
+  expect(notify).toHaveBeenCalledTimes(1)
+  expect(notify).toHaveBeenCalledWith('推荐暂不可用', 'error')
 })
 
 it.each([
