@@ -517,3 +517,110 @@ test('重复打开 590 首本地歌曲只读取缓存分页，首屏和翻页不
   }
   expect(cursors).toEqual(['', '200', '400', '', '200', '400'])
 })
+
+test.describe('听书小屏', () => {
+  test.use({ userAgent: 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Mobile FNAppVer/1.36.0' })
+  test('分类抽屉按内容收高，书库标题用足空间，短窗能选末项', async ({ page }, info) => {
+    const prefix = prefixFor(info.project.name)
+    const tags = ['总榜', 'VIP新书榜', '儿童VIP热播', '男频VIP热播榜', '女频VIP热播榜'].map((name, i) => ({
+      id: String(128 + i),
+      name,
+    }))
+    const items = [
+      '全部',
+      '都市传说',
+      '悬疑推理',
+      '玄幻奇幻',
+      '武侠仙侠',
+      '历史军事',
+      '穿越架空',
+      '古代言情',
+      '现代言情',
+      '科幻竞技',
+      '青春校园',
+      '官场商战',
+      '文学名著',
+      '广播剧',
+      '畅销书',
+      '影视原声',
+      '外国文学',
+    ].map((name, i) => ({ id: String(i), name }))
+    const empty = { items: [], page: 1, pageSize: 20, total: 0 }
+    await page.route('**/api/v1/audiobooks/ranks/20?*', (route) =>
+      route.fulfill({ json: { ...empty, tab: { id: '20', name: 'VIP会员榜', tags } } }),
+    )
+    await page.route('**/api/v1/audiobooks/library/categories', (route) => route.fulfill({ json: { items } }))
+    await page.route('**/api/v1/audiobooks/library/sorts?*', (route) =>
+      route.fulfill({
+        json: {
+          items: [
+            { id: 'score', name: '综合排序' },
+            { id: 'date', name: '最新上架' },
+            { id: 'count', name: '按总播放' },
+          ],
+        },
+      }),
+    )
+    await page.route('**/api/v1/audiobooks/library?*', (route) => route.fulfill({ json: empty }))
+    await page.setViewportSize({ width: 393, height: 766 })
+    const dialog = page.getByRole('dialog')
+    const checkHeight = async () => {
+      await expect(dialog).toHaveAttribute('data-sheet', '')
+      await expect
+        .poll(() =>
+          dialog.evaluate((node) => {
+            const rect = node.getBoundingClientRect()
+            const last = node.querySelectorAll('button[aria-pressed]')
+            return Math.round(
+              Math.abs(innerHeight - rect.bottom) +
+                rect.bottom -
+                last[last.length - 1]!.getBoundingClientRect().bottom,
+            )
+          }),
+        )
+        .toBeLessThanOrEqual(36)
+    }
+    await page.goto(prefix + '/audiobooks/ranks/20')
+    await page.getByRole('button', { name: '选择VIP会员榜分类' }).click()
+    await checkHeight()
+    await page.screenshot({ path: info.outputPath('vip.png'), scale: 'css', animations: 'disabled' })
+    await dialog.getByRole('button', { name: '关闭' }).click()
+    await page.goto(prefix + '/audiobooks/library?classifyId=16')
+    const trigger = page.getByRole('button', { name: '选择分类与排序' })
+    await expect(trigger).toHaveText('外国文学 · 综合排序')
+    await expect
+      .poll(() =>
+        trigger.evaluate((button) =>
+          [button, ...button.querySelectorAll('span')].every(
+            (el) => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1,
+          ),
+        ),
+      )
+      .toBe(true)
+    await page.screenshot({ path: info.outputPath('filter.png'), scale: 'css', animations: 'disabled' })
+    await trigger.click()
+    await checkHeight()
+    await page.screenshot({ path: info.outputPath('categories.png'), scale: 'css', animations: 'disabled' })
+    await page.setViewportSize({ width: 300, height: 220 })
+    await page.addStyleTag({ content: '.book-sheet :is(button,h2,h3){font-size: 22px !important}' })
+    await expect
+      .poll(() =>
+        dialog.evaluate(
+          (node) => node.scrollHeight > node.clientHeight && node.scrollWidth <= node.clientWidth + 1,
+        ),
+      )
+      .toBe(true)
+    await dialog.getByRole('button', { name: '外国文学' }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(trigger).toBeFocused()
+    await page.setViewportSize({ width: 320, height: 640 })
+    await page.emulateMedia({ colorScheme: 'dark' })
+    const title = page.locator('.book-browser h2')
+    expect(await title.evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true)
+    await page.screenshot({
+      path: info.outputPath('filter-narrow.png'),
+      scale: 'css',
+      animations: 'disabled',
+    })
+  })
+})

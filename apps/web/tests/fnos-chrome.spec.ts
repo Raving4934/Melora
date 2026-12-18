@@ -367,3 +367,57 @@ test('飞牛平台名称保持单行，歌单分类与平台同排，展开后�
     }
   }
 })
+
+test('飞牛歌单详情吸顶时搜索、多选和批量操作避开胶囊，圆角下没有歌曲穿透', async ({ page }, info) => {
+  const tracks = Array.from({ length: 48 }, (_, i) => ({
+    id: 'demo:song-' + i,
+    providerId: 'demo',
+    title: '测试歌曲' + i,
+    artist: '演唱者',
+    album: '',
+    coverUrl: '',
+    duration: 90,
+    qualities: [],
+    canDownload: false,
+  }))
+  await page.route('**/api/v1/playlists/demo%3Along**', (route) =>
+    route.fulfill({
+      json: {
+        id: 'demo:long',
+        providerId: 'demo',
+        title: '测试歌单',
+        trackCount: tracks.length,
+        coverUrl: '',
+        tracks,
+      },
+    }),
+  )
+  await page.goto(prefix + '/playlists/demo:long')
+  await applyInsets(page)
+  const tools = page.locator('.detail-list > .detail-tools')
+  const filter = tools.getByRole('searchbox', { name: '筛选歌曲' })
+  await expect(filter).toBeVisible()
+  for (const width of [411, 320, 600]) {
+    await page.setViewportSize({ width, height: 714 })
+    await page.locator('.main-content').evaluate((node) => (node.scrollTop = 690))
+    await expect.poll(async () => Math.round((await tools.boundingBox())!.y)).toBe(inset.top)
+    await expectCapsuleClear(page, tools.locator('button, .detail-search'))
+    expect(
+      await tools.evaluate((node) => {
+        const rect = node.getBoundingClientRect()
+        return node.contains(document.elementFromPoint(rect.left + 1, rect.top + 1))
+      }),
+    ).toBe(true)
+    await page.screenshot({
+      path: info.outputPath('detail-' + width + '.png'),
+      scale: 'css',
+      animations: 'disabled',
+    })
+    const select = tools.getByRole('button', { name: '多选', exact: true })
+    expect(await select.evaluate((node) => parseFloat(getComputedStyle(node).fontSize))).toBeGreaterThan(0)
+    await select.click()
+    await expect(tools.getByRole('button', { name: '取消', exact: true })).toBeVisible()
+    await expectCapsuleClear(page, tools.locator('button, .detail-count'))
+    await tools.getByRole('button', { name: '取消', exact: true }).click()
+  }
+})

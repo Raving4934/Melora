@@ -387,8 +387,9 @@ function BookBrowser({
   const [open, setOpen] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
   const data = result.data
-  const selected = categories.find((item) => item.id === category)
+  const categoryName = categories.find((item) => item.id === category)?.name || '全部'
   const sortName = sorts?.find((item) => item.id === sort)?.name
+  const filterSummary = sortName ? categoryName + ' · ' + sortName : categoryName
   const label = sorts ? '分类与排序' : title + '分类'
   const pageCount =
     data && data.pageSize > 0
@@ -446,19 +447,16 @@ function BookBrowser({
           {(categories.length > 1 || sorts) && (
             <button
               type="button"
-              className="catalog-trigger playlist-tags"
+              className="catalog-trigger book-filter-trigger"
               aria-label={'选择' + label}
-              aria-description={selected?.name}
+              aria-description={filterSummary}
               aria-haspopup="dialog"
               aria-expanded={open}
               disabled={categories.length < 2 && !sorts?.length}
               ref={trigger}
               onClick={() => setOpen(true)}
             >
-              <span>
-                {selected?.name || '全部'}
-                {sortName && <span className="book-sort-name"> · {sortName}</span>}
-              </span>
+              <span>{filterSummary}</span>
               <ChevronDown size={15} aria-hidden="true" />
             </button>
           )}
@@ -473,7 +471,7 @@ function BookBrowser({
         <ChromeBackdrop />
       </header>
       {open && (
-        <Modal title={label} className="playlist-sheet book-sheet" onClose={close}>
+        <Modal title={label} className="book-sheet" mobileSheet onClose={close}>
           <div className="sheet-tags">
             {!!sorts?.length && (
               <>

@@ -42,6 +42,54 @@
     padding-right: max(clamp(14px, 2cqw, 24px), calc(var(--fnos-menu-right) - var(--hpad)));
   }
 
+  /* 详情工具栏随列表吸顶。只让首行避开原生胶囊，多选的第二行仍用整行宽度。 */
+  @media (height > 380px) {
+    .detail-list > .detail-tools {
+      min-height: max(58px, var(--fnos-menu-height));
+      border-radius: 0;
+      background: var(--tablet-bg);
+    }
+    .detail-list > .detail-tools::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      border-radius: var(--tile) var(--tile) 0 0;
+      background: var(--tablet-card);
+    }
+    .detail-list > .detail-tools > :is(.detail-select, .detail-cancel) {
+      margin-right: max(0px, calc(var(--fnos-menu-right) - var(--hpad)));
+    }
+    @container page (max-width: 480px) {
+      .detail-list .detail-tools .chapter-title {
+        display: none;
+      }
+      .detail-list .episode-picker {
+        margin-right: auto;
+      }
+    }
+    @container page (max-width: 360px) {
+      .detail-list .detail-select svg,
+      .detail-list .detail-search svg {
+        display: none;
+      }
+      .detail-list .detail-search {
+        padding-inline: 8px;
+      }
+      .detail-search input:placeholder-shown::-webkit-search-cancel-button {
+        display: none;
+      }
+      .detail-search input::placeholder {
+        font-size: 12px;
+        text-overflow: ellipsis;
+      }
+      .detail-list .detail-tools .detail-tool {
+        padding-inline: 3px;
+        gap: 2px;
+      }
+    }
+  }
+
   .app-shell :is(.local-title-bar, .local-search-bar) {
     min-height: var(--fnos-menu-height);
     padding-right: var(--fnos-menu-width);
@@ -257,6 +305,12 @@
   }
 
   @container page (max-width: 350px) {
+    .book-browser .catalog-header {
+      gap: 0;
+    }
+    .book-browser .book-filter-trigger {
+      padding-inline: 0;
+    }
     .board-page .catalog-platforms .catalog-name-suffix {
       display: none;
     }

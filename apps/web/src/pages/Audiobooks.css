@@ -491,43 +491,75 @@ body.dark .book-card-badge {
   font-size: 12px;
   white-space: nowrap;
 }
-.book-browser .catalog-trigger {
-  max-width: 200px;
+.book-browser .book-filter-trigger {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  height: auto;
+  min-block-size: var(--bar-height);
+  padding-block: 4px;
+  font-size: 0.8125rem;
+  line-height: 1.3;
+  text-align: end;
+}
+.book-filter-trigger > span {
+  min-inline-size: 0;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+.book-filter-trigger > svg {
+  flex: none;
 }
 .modal.book-sheet {
-  height: fit-content;
+  background: var(--surface-float, white);
+  overscroll-behavior: contain;
+}
+.modal.book-sheet:not([data-sheet]) {
+  width: min(620px, calc(100vw - 32px));
   max-height: min(80dvh, 660px);
-  overflow-y: auto;
+  padding: 0 24px 24px;
+  border-radius: 22px;
+}
+.book-sheet:not([data-sheet]) > .modal-heading {
+  min-block-size: 60px;
+  margin: 0;
+  padding-block: 14px 6px;
 }
 .book-sheet .sheet-tags {
   min-height: 0;
 }
-.book-sheet .sheet-tags [role='group']:first-child {
-  margin-top: 12px;
+.book-sheet[data-sheet] .sheet-tags > h3:first-child {
+  margin-block-start: 0;
 }
-.book-sheet .sheet-tags button {
+.book-sheet .sheet-tags button[aria-pressed] {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
+  max-inline-size: 100%;
+  font-size: 0.8125rem;
+}
+.book-sheet[data-sheet] .sheet-tags button[aria-pressed] {
+  min-block-size: 44px;
+}
+.book-sheet .sheet-tags button > svg {
+  flex: none;
 }
 @container page (max-width:480px) {
   .book-browser .catalog-header small {
     display: none;
   }
   .book-browser .catalog-header h2 {
-    font-size: 16px;
+    font-size: 1rem;
+  }
+  .book-browser .book-filter-trigger {
+    padding-inline: 4px;
+    gap: 4px;
   }
 }
 @container page (max-width:365px) {
-  .book-browser .book-sort-name {
-    display: none;
-  }
   .book-browser .catalog-header > a {
     width: 32px;
-  }
-  .book-browser .catalog-header .playlist-tags {
-    max-width: 110px;
   }
   .book-browser .browse-pagination {
     gap: 6px;

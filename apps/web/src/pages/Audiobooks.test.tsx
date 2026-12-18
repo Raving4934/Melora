@@ -394,6 +394,30 @@ describe('听书首页', () => {
 })
 
 describe('听书榜单页', () => {
+  it('分类抽屉随视口宽度切换，并在键盘取消后恢复入口焦点', () => {
+    const compact = Object.assign(new EventTarget(), { matches: true })
+    vi.stubGlobal('matchMedia', () => compact)
+    queryClient.setQueryData([rankPath('30')], rankResult)
+    renderRank()
+
+    const choose = screen.getByRole('button', { name: '选择有声小说榜分类' })
+    choose.focus()
+    fireEvent.click(choose)
+    const dialog = screen.getByRole('dialog', { name: '有声小说榜分类' })
+    expect(dialog).toHaveAttribute('data-sheet')
+    expect(dialog).not.toHaveClass('playlist-sheet')
+    compact.matches = false
+    act(() => compact.dispatchEvent(new Event('change')))
+    expect(dialog).not.toHaveAttribute('data-sheet')
+
+    const cancel = new Event('cancel', { cancelable: true })
+    fireEvent(dialog, cancel)
+    expect(cancel.defaultPrevented).toBe(true)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(choose).toHaveAttribute('aria-expanded', 'false')
+    expect(choose).toHaveFocus()
+  })
+
   it('展示子榜切换与专辑列表，专辑链接到章节页', async () => {
     queryClient.setQueryData([rankPath('30')], rankResult)
     renderRank()
@@ -527,6 +551,7 @@ it('书库切换分类重置页码并依分类读取排序，翻页保留排序�
   expect(screen.getByText('新书二')).toBeVisible()
   expect(screen.getByRole('button', { name: '下一页' })).toBeDisabled()
   expect(choose).toHaveTextContent('都市传说 · 最新上架')
+  expect(choose).toHaveAccessibleDescription('都市传说 · 最新上架')
 })
 
 describe('听书专辑页', () => {
