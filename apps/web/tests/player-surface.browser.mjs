@@ -217,8 +217,8 @@ try {
       }
       for (let n = 0; n < 3; n++) {
         await frame.getByRole('button', { name: '收起播放器' }).click()
-        await expect.poll(async () => (await surface(frame)).root).toBe('rgb(255, 255, 255)')
-        expect((await surface(frame)).theme).toBe('#ffffff')
+        await expect.poll(async () => (await surface(frame)).root).toBe('rgb(244, 245, 247)')
+        expect((await surface(frame)).theme).toBe('#f4f5f7')
         await frame.locator('.player-mini-track').click()
         await expect(frame.locator('.player-immersive')).toBeVisible()
         const returned = await surface(frame)
@@ -251,8 +251,8 @@ try {
         await queryClient.invalidateQueries({ queryKey: ['/auth/session'] })
       })
       await expect(frame.getByText('需要飞牛管理员身份', { exact: true })).toBeVisible()
-      expect((await surface(frame)).root).toBe('rgb(255, 255, 255)')
-      expect((await surface(frame)).theme).toBe('#ffffff')
+      expect((await surface(frame)).root).toBe('rgb(244, 245, 247)')
+      expect((await surface(frame)).theme).toBe('#f4f5f7')
       expect(errors).toEqual([])
     }
     await context.close()

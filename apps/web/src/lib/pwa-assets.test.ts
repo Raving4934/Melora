@@ -49,8 +49,8 @@ it('发布相对作用域的 standalone Manifest 和完整安装图标', () => {
     start_url: './',
     scope: './',
     display: 'standalone',
-    theme_color: '#ffffff',
-    background_color: '#ffffff',
+    theme_color: '#f4f5f7',
+    background_color: '#f4f5f7',
   })
   expect(manifest.icons).toEqual(
     expect.arrayContaining([

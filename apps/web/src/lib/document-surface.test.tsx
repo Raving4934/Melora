@@ -12,7 +12,7 @@ afterEach(() => {
 it('沉浸画布和主题色同步；退出恢复page，不修改宿主或改变已有body布局', () => {
   const meta = document.createElement('meta')
   meta.name = 'theme-color'
-  meta.content = '#ffffff'
+  meta.content = '#f4f5f7'
   document.head.append(meta)
   const bodyStyle = document.body.getAttribute('style')
   try {
@@ -30,7 +30,7 @@ it('沉浸画布和主题色同步；退出恢复page，不修改宿主或改变
       </StrictMode>,
     )
     expect(document.documentElement.dataset.meloraSurface).toBe('page')
-    expect(meta.content).toBe('#ffffff')
+    expect(meta.content).toBe('#f4f5f7')
     view.rerender(
       <StrictMode>
         <DocumentSurface immersive />
@@ -38,7 +38,7 @@ it('沉浸画布和主题色同步；退出恢复page，不修改宿主或改变
     )
     view.unmount()
     expect(document.documentElement.dataset.meloraSurface).toBe('page')
-    expect(meta.content).toBe('#ffffff')
+    expect(meta.content).toBe('#f4f5f7')
   } finally {
     meta.remove()
   }

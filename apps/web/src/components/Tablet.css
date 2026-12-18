@@ -98,7 +98,7 @@
     grid-template-rows: minmax(0, 1fr) var(--mini-player-height);
     --hpad: clamp(20px, 2.2vw, 40px);
     grid-template-columns: var(--rail) minmax(0, 1fr);
-    background: #f4f5f7;
+    background: var(--tablet-bg);
   }
   .app-shell .app-header {
     display: contents;
@@ -237,7 +237,6 @@
 .app-shell {
   --tile: 18px;
   --tablet-card: #fff;
-  --tablet-bg: #f4f5f7;
 }
 .app-shell .content-inner {
   container-type: inline-size;
@@ -327,9 +326,10 @@
     .scroll-edge-controls {
     visibility: hidden;
   }
-  .app-shell footer.mini-player.player-mini {
+  .app-shell.practical-shell footer.mini-player.player-mini {
     grid-column: 1;
     grid-row: 2;
+    background: var(--page);
   }
   @media (max-height: 580px) {
     .app-shell .side-column {

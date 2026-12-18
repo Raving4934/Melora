@@ -18,7 +18,11 @@ import (
 
 // 只用合成 HTML 与临时 Web 目录，通过真实 ServeHTTP/static 读取初始文档。
 // 不创建数据库、执行 JS 或监听/请求任何真实网络端口。
-const v11SurfaceIndex = `<!doctype html><html lang="zh-CN" data-melora-surface="page"><head><base href="/" data-melora-base><meta name="theme-color" content="#ffffff" /><title>乐屿 fixture</title><meta name="fixture-color" content="#ffffff" /></head><body><template data-melora-surface="page">fixed fixture</template><meta name="theme-color" content="#ffffff" /><script src="assets/fixture.js"></script></body></html>`
+const v11SurfaceIndex = `<!doctype html><html lang="zh-CN" data-melora-surface="page"><head><base href="/" data-melora-base>
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#15171c" />
+<meta name="theme-color" content="#f4f5f7" />
+<title>乐屿 fixture</title><meta name="fixture-color" content="#ffffff" /></head>
+<body><template data-melora-surface="page">fixed fixture</template><meta name="theme-color" media="(prefers-color-scheme: dark)" content="#15171c" /><meta name="theme-color" content="#f4f5f7" /><script src="assets/fixture.js"></script></body></html>`
 
 func v11SurfaceServer(t *testing.T, gateway bool, index string) *Server {
 	t.Helper()
@@ -67,7 +71,8 @@ func v11SurfaceExpected(index, base string, immersive bool) string {
 	expected := strings.Replace(index, `<base href="/" data-melora-base>`, `<base href="`+base+`/" data-melora-base>`, 1)
 	if immersive {
 		expected = strings.Replace(expected, `data-melora-surface="page"`, `data-melora-surface="immersive"`, 1)
-		expected = strings.Replace(expected, `<meta name="theme-color" content="#ffffff" />`, `<meta name="theme-color" content="#171a1e" />`, 1)
+		expected = strings.Replace(expected, `<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#15171c" />`, "", 1)
+		expected = strings.Replace(expected, `<meta name="theme-color" content="#f4f5f7" />`, `<meta name="theme-color" content="#171a1e" />`, 1)
 	}
 	return expected
 }
@@ -190,8 +195,8 @@ func TestV11StaticSurfacePreservesStaticWhitelistAndRouteSupport(t *testing.T) {
 }
 
 func TestV11StaticSurfaceLeavesAbsentMarkersAlone(t *testing.T) {
-	// 旧 index 或格式不同的标记不做猜测式 HTML 注入，更不追加 inline JS。
-	const legacy = `<!doctype html><html lang="zh-CN"><head><base href="/" data-melora-base><meta name='theme-color' content='#ffffff'></head><body data-example="page">fixture</body></html>`
+	// 旧 index 或格式不同的标记不做猜测式 HTML 注入，更不修改正文中的匹配项。
+	const legacy = `<!doctype html><html lang="zh-CN"><head><base href="/" data-melora-base><meta name='theme-color' content='#ffffff'></head><body data-example="page"><meta name="theme-color" media="(prefers-color-scheme: dark)" content="#15171c" /><meta name="theme-color" content="#f4f5f7" />fixture</body></html>`
 	for _, gateway := range []bool{false, true} {
 		s := v11SurfaceServer(t, gateway, legacy)
 		w := v11SurfaceRequest(s, http.MethodGet, "/now-playing", nil)

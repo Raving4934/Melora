@@ -1,6 +1,7 @@
 :root[data-theme='dark'] {
   color-scheme: dark;
   --page: #202329;
+  --tablet-bg: #15171c;
   --surface-float: #272b33;
   --surface-subtle: #2a2e36;
   --text-primary: #f0f2f6;
@@ -14,12 +15,9 @@
   --danger: #ff939d;
   color: var(--text-primary);
 }
-:root[data-theme='dark'][data-melora-surface='page'],
 :root[data-theme='dark'] .app-shell.practical-shell {
-  --tablet-bg: #15171c;
   --tablet-card: var(--page);
   --nav-accent: var(--blue);
-  background: var(--tablet-bg);
 }
 :root[data-theme='dark'] .app-shell .main-nav {
   --nav-accent: var(--blue);
@@ -99,8 +97,10 @@
   background: var(--blue-soft);
 }
 :root[data-theme='dark'] footer.player-mini.mini-player {
-  background: rgb(32 35 41 / 96%);
   border-top-color: var(--line);
+  @media (min-width: 800px) {
+    background: rgb(32 35 41 / 96%);
+  }
 }
 :root[data-theme='dark'] .player-mini-progress {
   --player-progress-color: var(--text-primary);

@@ -21,7 +21,7 @@ test('普通入口CSS先就绪而JS尚未挂载时，空根画布不透出白底
   await page.goto(`${prefix}/`)
   const root = page.locator('#root')
   await expect(root).toBeEmpty()
-  await expect(root).toHaveCSS('background-color', 'rgb(247, 248, 250)')
+  await expect(root).toHaveCSS('background-color', 'rgb(244, 245, 247)')
   const bounds = await root.boundingBox()
   const viewport = page.viewportSize()!
   expect(bounds).toMatchObject({ x: 0, y: 0, width: viewport.width })
@@ -58,11 +58,53 @@ test('沉浸冷加载：JS和外部CSS不可用时，实际Go入口已提供深�
     await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(23, 26, 30)')
     await page.goto(`${prefix}/settings?next=/now-playing`)
     await expect(page.locator('html')).toHaveAttribute('data-melora-surface', 'page')
-    await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(247, 248, 250)')
-    await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#ffffff')
+    await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(244, 245, 247)')
+    await expect(page.locator('meta[name="theme-color"]:not([media])')).toHaveAttribute('content', '#f4f5f7')
+    await expect(
+      page.locator('meta[name="theme-color"][media="(prefers-color-scheme: dark)"]'),
+    ).toHaveAttribute('content', '#15171c')
+    await page.emulateMedia({ colorScheme: 'dark' })
+    for (const selector of ['html', '#root'])
+      await expect(page.locator(selector)).toHaveCSS('background-color', 'rgb(21, 23, 28)')
   } finally {
     await context.close()
   }
+})
+
+test('状态栏跟随页面，手动主题优先于系统，独立播放器退出后恢复', async ({ page }, info) => {
+  await page.route('**/api/v1/client-state', (route) => route.fulfill({ json: { preferences: {} } }))
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await page.goto(prefixFor(info.project.name) + '/settings')
+  const theme = page.locator('meta[name="theme-color"]')
+  const checkPage = async (dark: boolean) => {
+    await expect(theme).toHaveAttribute('content', dark ? '#15171c' : '#f4f5f7')
+    for (const selector of ['html', '.app-shell'])
+      await expect(page.locator(selector)).toHaveCSS(
+        'background-color',
+        dark ? 'rgb(21, 23, 28)' : 'rgb(244, 245, 247)',
+      )
+    if (info.project.name.endsWith('mobile'))
+      await expect(page.locator('.player-mini')).toHaveCSS(
+        'background-color',
+        dark ? 'rgb(32, 35, 41)' : 'rgb(255, 255, 255)',
+      )
+  }
+  const group = page.getByRole('group', { name: '主题模式' })
+  await expect(group).toBeVisible()
+  await checkPage(true)
+  await page.emulateMedia({ colorScheme: 'light' })
+  await checkPage(false)
+  await group.locator('label').filter({ hasText: '深色模式' }).click()
+  await checkPage(true)
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await group.locator('label').filter({ hasText: '浅色模式' }).click()
+  await checkPage(false)
+  await page.getByRole('button', { name: '打开全屏播放器' }).click()
+  await expect(theme).toHaveAttribute('content', '#171a1e')
+  await page.getByRole('button', { name: '收起播放器' }).click()
+  await checkPage(false)
+  await group.locator('label').filter({ hasText: '跟随系统' }).click()
+  await checkPage(true)
 })
 
 test('沉浸反复进出与刷新同步根画布、主题色，不依赖延时修正', async ({ page }, info) => {
@@ -78,7 +120,7 @@ test('沉浸反复进出与刷新同步根画布、主题色，不依赖延时�
     await page.getByRole('button', { name: '收起播放器' }).click()
     await expect(page.locator('.player-mini')).toBeVisible()
     expect(await page.locator('html').evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(
-      'rgb(255, 255, 255)',
+      'rgb(244, 245, 247)',
     )
     await page.getByRole('button', { name: '打开全屏播放器' }).click()
   }
