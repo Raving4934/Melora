@@ -1,7 +1,9 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useId, useState, type ReactNode } from 'react'
+import { useMutation } from '@tanstack/react-query'
 import { Check, ChevronRight, FolderOpen } from 'lucide-react'
 import { useAPI } from '../lib/api'
 import { errorMessage } from '../lib/format'
+import { openFnosSettings, useFnosHost } from '../lib/fnos'
 import type { StorageDirectories } from '../lib/types'
 import { Modal } from './UI'
 import './DownloadDirectory.css'
@@ -93,6 +95,7 @@ export function DirectoryBrowser({
   emptyRootMessage = '没有可浏览的授权目录。',
   manualEntry = false,
   mobileSheet = false,
+  fnos = false,
 }: {
   title: string
   endpoint: string
@@ -103,8 +106,26 @@ export function DirectoryBrowser({
   emptyRootMessage?: string
   manualEntry?: boolean
   mobileSheet?: boolean
+  fnos?: boolean
 }) {
   const listing = useAPI<StorageDirectories>(`${endpoint}${path ? `?path=${encodeURIComponent(path)}` : ''}`)
+  const { refetch } = listing
+  const hasFnosHost = useFnosHost()
+  const permissionHint = useId()
+  const hostSettings = useMutation({ mutationFn: openFnosSettings, networkMode: 'always' })
+  const watchHostReturn = hostSettings.isPending || hostSettings.isSuccess
+  useEffect(() => {
+    if (!watchHostReturn) return
+    const refresh = () => {
+      if (!document.hidden) void refetch({ cancelRefetch: false })
+    }
+    document.addEventListener('visibilitychange', refresh)
+    window.addEventListener('focus', refresh)
+    return () => {
+      document.removeEventListener('visibilitychange', refresh)
+      window.removeEventListener('focus', refresh)
+    }
+  }, [refetch, watchHostReturn])
   const listingError = listing.error || listing.backgroundError
   const current = listing.data?.path === path && !listing.isPlaceholderData
   const canSelect = current && !listing.isFetching && !listingError
@@ -175,8 +196,34 @@ export function DirectoryBrowser({
             <p className="muted">{path ? '此目录没有可浏览的子目录。' : emptyRootMessage}</p>
           )}
         </div>
+        {fnos && (
+          <p
+            id={permissionHint}
+            className="directory-browser-host-note"
+            data-error={hostSettings.isError}
+            role="status"
+          >
+            {hostSettings.isError
+              ? '请从飞牛应用中心打开乐屿的应用设置，在「可访问文件」中授权。'
+              : '更改权限后可刷新列表。若仍未看到新目录，请在飞牛应用中心重启乐屿。'}
+          </p>
+        )}
         <div className="directory-browser-footer">
-          <span>选择后自动保存。</span>
+          {fnos && hasFnosHost ? (
+            <button
+              type="button"
+              className="text-button directory-browser-host-settings"
+              aria-describedby={permissionHint}
+              aria-disabled={hostSettings.isPending || undefined}
+              onClick={() => {
+                if (!hostSettings.isPending) hostSettings.mutate()
+              }}
+            >
+              飞牛应用设置
+            </button>
+          ) : (
+            <span>选择后自动保存。</span>
+          )}
           <button
             type="button"
             className="button secondary small"

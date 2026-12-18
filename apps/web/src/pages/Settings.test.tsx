@@ -6,9 +6,15 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { QueryClientProvider } from '@tanstack/react-query'
 import { SettingsPage, createSettingsAutosave } from './Settings'
 import { queryClient } from '../lib/api'
+import { openFnosSettings, useFnosHost } from '../lib/fnos'
 import type { Session, Settings } from '../lib/types'
 import type { LocalMusicConfig } from './LocalMusicSettings'
 import type { SourcesState } from '../components/SourcesPanel'
+
+vi.mock('../lib/fnos', () => ({
+  useFnosHost: vi.fn(),
+  openFnosSettings: vi.fn(),
+}))
 
 const base: Settings = {
   fileNameFormat: 'title-artist',
@@ -51,6 +57,8 @@ beforeAll(() => {
   }
 })
 beforeEach(() => {
+  vi.mocked(useFnosHost).mockReset().mockReturnValue(false)
+  vi.mocked(openFnosSettings).mockReset()
   queryClient.clear()
   queryClient.setDefaultOptions({ queries: { retry: false, staleTime: 30_000 } })
   settings = { ...base }
@@ -337,10 +345,13 @@ describe('v5 Settings 字段自动保存界面', () => {
     show(false, 'local-music')
     const selectDirectory = screen.getByRole('button', { name: '选择目录' })
     await waitFor(() => expect(selectDirectory).toBeEnabled())
+    expect(screen.queryByRole('button', { name: '授权目录' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '飞牛应用设置' })).toBeNull()
     expect(screen.queryByRole('textbox')).toBeNull()
     selectDirectory.focus()
     fireEvent.click(selectDirectory)
     const dialog = screen.getByRole('dialog', { name: '选择音乐目录' })
+    expect(within(dialog).queryByRole('button', { name: '飞牛应用设置' })).toBeNull()
     expect(within(dialog).getByRole('button', { name: '选择此目录' })).toBeDisabled()
     const root = await within(dialog).findByRole('button', { name: `打开目录 ${musicRoot}` })
     fireEvent.click(root)
@@ -361,6 +372,65 @@ describe('v5 Settings 字段自动保存界面', () => {
       { root: musicSubfolder },
       { root: '' },
     ])
+  })
+
+  it('飞牛只有一个选择目录入口，返回后刷新授权列表并保留已有配置', async () => {
+    const authorized = '/vol1/新音乐'
+    const native = deferred<void>()
+    vi.mocked(useFnosHost).mockReturnValue(true)
+    vi.mocked(openFnosSettings).mockReturnValue(native.promise)
+    music = { ...music, enabled: true, configured: true, root: musicRoot }
+    let granted = false
+    override = (path) => {
+      if (path !== '/local-music/directories') return
+      return json({
+        path: '',
+        directories: granted ? [{ name: '新音乐', path: authorized }] : [],
+      })
+    }
+    show(false, 'local-music')
+    const selectDirectory = screen.getByRole('button', { name: '选择目录' })
+    await waitFor(() => expect(selectDirectory).toBeEnabled())
+    expect(screen.queryByRole('button', { name: '授权目录' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '飞牛应用设置' })).toBeNull()
+    fireEvent.click(selectDirectory)
+    const dialog = screen.getByRole('dialog', { name: '选择音乐目录' })
+    expect(await within(dialog).findByText(/请先在飞牛应用设置的/)).toBeVisible()
+    const systemSettings = within(dialog).getByRole('button', { name: '飞牛应用设置' })
+    fireEvent.click(systemSettings)
+    await waitFor(() => expect(systemSettings).toHaveAttribute('aria-disabled', 'true'))
+    fireEvent.click(systemSettings)
+    expect(openFnosSettings).toHaveBeenCalledOnce()
+
+    granted = true
+    await act(async () => native.resolve())
+    fireEvent.focus(window)
+    expect(await within(dialog).findByRole('button', { name: `打开目录 ${authorized}` })).toBeVisible()
+    expect(within(dialog).getByText(/若仍未看到新目录/)).toBeVisible()
+    expect(music.root).toBe(musicRoot)
+    expect(calls.filter((call) => call.method === 'PATCH')).toHaveLength(0)
+  })
+
+  it('打开飞牛设置失败后仍可选择目录，独立部署不启用飞牛入口', async () => {
+    vi.mocked(useFnosHost).mockReturnValue(true)
+    vi.mocked(openFnosSettings).mockRejectedValue(new Error('宿主暂不可用'))
+    const view = show(false, 'local-music')
+    const selectDirectory = screen.getByRole('button', { name: '选择目录' })
+    await waitFor(() => expect(selectDirectory).toBeEnabled())
+    fireEvent.click(selectDirectory)
+    const dialog = screen.getByRole('dialog', { name: '选择音乐目录' })
+    fireEvent.click(within(dialog).getByRole('button', { name: '飞牛应用设置' }))
+    expect(await within(dialog).findByText(/请从飞牛应用中心打开/)).toBeVisible()
+    expect(within(dialog).getByRole('button', { name: `打开目录 ${musicRoot}` })).toBeEnabled()
+    expect(calls.filter((call) => call.method === 'PATCH')).toHaveLength(0)
+
+    view.unmount()
+    music.fnos = false
+    queryClient.clear()
+    show(false, 'local-music')
+    await waitFor(() => expect(screen.getByRole('button', { name: '选择目录' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: '选择目录' }))
+    expect(screen.queryByRole('button', { name: '飞牛应用设置' })).toBeNull()
   })
 
   it('保存失败保留已生效的设置并可重试', async () => {

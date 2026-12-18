@@ -21,6 +21,7 @@ type LocalMusicPatch = Partial<
   Pick<LocalMusicConfig, 'enabled' | 'root' | 'excludeShort' | 'excludeSmall' | 'autoComplete'>
 >
 const path = '/local-music/settings'
+const directoriesPath = '/local-music/directories'
 const settingsQuery = { queryKey: [path], exact: true }
 const sessionQuery = { queryKey: ['/auth/session'], exact: true }
 const settingsMutation = { mutationKey: [path], exact: true }
@@ -161,12 +162,13 @@ export function LocalMusicSettings() {
       {directory !== null && (
         <DirectoryBrowser
           title="选择音乐目录"
-          endpoint="/local-music/directories"
+          endpoint={directoriesPath}
           path={directory}
           onBrowse={setDirectory}
           onSelect={(root) => commit({ root })}
           onClose={() => setDirectory(null)}
           emptyRootMessage={directoryHint}
+          fnos={config?.fnos}
           mobileSheet
         />
       )}

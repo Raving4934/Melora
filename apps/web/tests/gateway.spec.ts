@@ -98,6 +98,7 @@ test('飞牛同源 iframe 内打开，所有资源和导航保留网关前缀', 
   await expect(app.locator('.board-peak .board-song[type=button]').first()).toBeVisible()
   await expect(app.locator('.board-peak-head a').first()).toBeVisible()
   await expect(app.locator('html')).toHaveAttribute('data-host', 'fnos')
+  await expect(app.locator('html')).not.toHaveAttribute('data-fnos-mobile', 'custom')
   await expect(app.locator('.app-shell')).toHaveCSS('margin-top', '0px')
   await expect(app.locator('.app-shell')).toHaveCSS('border-top-width', '0px')
   expect(await app.locator('.board-peak-head a img').first().getAttribute('src')).toContain(
@@ -341,4 +342,48 @@ send(EVENT_NAMES.inited, { sources: { wy: { name: '回归测试接口', type: 'm
   expect(state.ok()).toBe(true)
   expect((await state.json()).items.some((item: { name: string }) => item.name === sourceName)).toBe(false)
   expect(errors).toEqual([])
+})
+
+test.describe('飞牛手机宿主', () => {
+  test.use({ userAgent: 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Mobile FNAppVer/1.36.0' })
+  test.beforeEach(async ({ page }) => {
+    // 使用随包发布的官方 SDK，仅替代手机端的 WebView 桥。
+    await page.route('**/api/v1/client-state', (route) =>
+      route.fulfill({ json: { preferences: { theme: 'auto' } } }),
+    )
+    await page.addInitScript(() => {
+      Object.assign(window, {
+        flutter_inappwebview: {
+          _platformReady: true,
+          async callHandler(method: string, params?: string) {
+            const payload: Record<string, unknown> = {
+              getAppMessage: { appApi: 'v1.0' },
+              getPlatformConfig: { theme: 'dark', appVersion: '1.36.0' },
+            }
+            if (method === 'openAppSetting' || method === 'showFileDetails')
+              document.documentElement.dataset.lastCall = method + (params || '')
+            return JSON.stringify({ result: JSON.stringify(payload[method] ?? null) })
+          },
+        },
+      })
+    })
+  })
+
+  test('单一目录选择器可打开飞牛应用设置并刷新服务端授权列表', async ({ page, request }, info) => {
+    const url = prefix + '/api/v1/local-music/settings'
+    const before = await (await request.get(url)).json()
+    await page.goto(prefix + '/settings#local-music-settings')
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+    await expect(page.getByRole('button', { name: '授权目录', exact: true })).toHaveCount(0)
+    await page.getByRole('button', { name: '选择目录', exact: true }).click()
+    const picker = page.getByRole('dialog', { name: '选择音乐目录' })
+    await picker.getByRole('button', { name: '飞牛应用设置' }).click()
+    await expect(page.locator('html')).toHaveAttribute('data-last-call', 'openAppSetting')
+    const roots = page.waitForResponse((response) => response.url().endsWith('/local-music/directories'))
+    await picker.getByRole('button', { name: '刷新列表' }).click()
+    expect((await roots).ok()).toBe(true)
+    await expect(picker.getByRole('button', { name: /打开目录/ }).first()).toBeEnabled()
+    expect(await (await request.get(url)).json()).toEqual(before)
+    await page.screenshot({ path: info.outputPath('fnos-settings.png'), scale: 'css' })
+  })
 })
