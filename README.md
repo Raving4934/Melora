@@ -123,6 +123,18 @@ Self-hosted music streaming service & standalone Android local music player
 4. In Melora, open **Settings → Local Music**, enable Local Music, and select an authorized folder. You can filter audio under 60 seconds or under 1 MiB independently. Turning Local Music off hides its sidebar entry and keeps the files. An existing folder selection carries over on upgrade if Melora still has access.
 5. For server downloads, grant Melora write access to a download folder in fnOS, then select it in Melora under **Settings → Downloads**.
 
+The fnOS edition is limited to administrators who share the existing library and records. On fnOS 1.2.0401 or later, the desktop host and mobile app (1.34.0 or later) let you open **fnOS App Settings** from Melora’s music folder picker. Grant access under **Accessible Files**, then return to the picker and refresh the list. Automatic appearance follows the host theme. Mobile app 1.36.0 or later keeps the fnOS menu above Melora’s own navigation. Older hosts and standalone browsers can still use the steps above.
+
+To open a song from the fnOS file manager, choose a file in the active authorized music folder that passes the library filters. If autoplay is blocked, press Play. The song menu can also open file details in fnOS.
+
+##### Known issues in the fnOS mobile app
+
+The following issues can occur on some devices when opening the FPK edition of Melora inside the fnOS mobile app. No reliable fixes are currently available.
+
+1. **Screen rotation** — Melora may switch between portrait and landscape even when auto-rotate is disabled in the phone’s system settings.
+2. **Background playback** — On near-stock Android and some other operating systems, playback may stop after a few dozen seconds in the background and resume automatically when you return to the fnOS app.
+3. **Gaps along the player edges in dark mode** — When you open the player in dark mode, a thin strip of missing pixels may leave a visible gap along the edge of the page.
+
 #### Option B: Docker Compose
 
 For Synology, QNAP, TrueNAS, Unraid, or general Linux servers:
