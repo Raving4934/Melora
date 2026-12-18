@@ -1162,6 +1162,7 @@ test('保存本地音乐开关时其余开关与目录按钮不闪烁，也不�
     enabled: true,
     root: '/music',
     configured: true,
+    preferLocal: true,
     excludeShort: false,
     excludeSmall: false,
     autoComplete: false,
@@ -1190,7 +1191,8 @@ test('保存本地音乐开关时其余开关与目录按钮不闪烁，也不�
       }),
     )
   const initial = await appearance()
-  expect(initial).toHaveLength(6)
+  await expect(panel.getByRole('switch', { name: '优先播放本地歌曲' })).toBeChecked()
+  expect(initial).toHaveLength(7)
   try {
     await toggle.click()
     await expect(panel).toHaveAttribute('aria-busy', 'true')

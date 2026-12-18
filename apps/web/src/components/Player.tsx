@@ -301,6 +301,7 @@ function PlayerDialog({
 }) {
   const wordLyrics = usePreference('wordLyrics')
   const track = usePlayer((s) => s.track)
+  const localAudio = usePlayer((state) => state.track?.providerId === 'local' || !!state.localPlaybackId)
   const canMatch =
     !!track && !track.bookAlbumId && track.providerId !== 'demo' && track.providerId !== 'local'
   const rate = usePlayer((state) => state.playbackRate)
@@ -331,7 +332,7 @@ function PlayerDialog({
                   {resolvedQuality ? `当前播放 ${qualityName(resolvedQuality)}` : '暂未识别音质'}
                 </small>
               </span>
-              {track?.providerId !== 'local' && (
+              {!localAudio && (
                 <SettingsChoice
                   inline
                   id="player-quality"
@@ -964,6 +965,7 @@ export function NowPlaying() {
   const [localSourceId, setLocalSourceId] = useState('')
   const lyric = useTrackLyrics(localSourceId)
   const track = lyric.track
+  const localAudio = usePlayer((state) => state.track?.providerId === 'local' || !!state.localPlaybackId)
   useEffect(() => setLocalSourceId(''), [track?.id])
   const rate = usePlayer((state) => state.playbackRate)
   const quality = usePlayer((state) => playbackQualityGroup(state.requestedQuality))
@@ -1003,7 +1005,9 @@ export function NowPlaying() {
   const visibleQuality = loading ? null : resolvedQuality
   const qualityTitle = visibleQuality
     ? `当前播放 ${qualityName(visibleQuality)}`
-    : `首选${qualityOptionLabel(quality)}，暂未识别音质`
+    : localAudio
+      ? '暂未识别音质'
+      : `首选${qualityOptionLabel(quality)}，暂未识别音质`
   const atmosphereCover = normalizeCoverURL(track?.coverUrl)
   const [playerTint, setPlayerTint] = useState<string>()
   const toggleLyrics = () => select('lyrics')
@@ -1012,11 +1016,16 @@ export function NowPlaying() {
   const bold = usePreference('lyricsBold')
   const blur = usePreference('lyricsBlur')
   const lift = usePreference('lyricsLift')
-  const [qualityMenuOpen, setQualityMenuOpen] = useState(false)
+  const [showQualityMenu, setQualityMenuOpen] = useState(false)
+  const qualityMenuOpen = !localAudio && showQualityMenu
   const [rateMenuOpen, setRateMenuOpen] = useState(false)
   const qualityMenuRef = useRef<HTMLDivElement>(null)
   const rateMenuRef = useRef<HTMLDivElement>(null)
   const pageRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (localAudio) setQualityMenuOpen(false)
+  }, [localAudio])
 
   useEffect(() => {
     if (!qualityMenuOpen && !rateMenuOpen) return
@@ -1354,10 +1363,10 @@ export function NowPlaying() {
               className={`player-tool-select player-quality-select ${qualityMenuOpen ? 'is-active' : ''}`}
               data-tooltip={qualityTitle}
               aria-label={`音质切换，${qualityTitle}`}
-              disabled={!track || loading || local}
-              data-disabled={!track || loading || local}
+              disabled={!track || loading || localAudio}
+              data-disabled={!track || loading || localAudio}
               onClick={() => {
-                if (!track || loading) return
+                if (!track || loading || localAudio) return
                 setQualityMenuOpen((open) => !open)
                 setRateMenuOpen(false)
               }}
@@ -1372,7 +1381,7 @@ export function NowPlaying() {
                     : visibleQuality.toUpperCase()}
               </span>
             </button>
-            {!local && qualityMenuOpen && (
+            {qualityMenuOpen && (
               <div className="player-tool-popover player-quality-popover" role="menu" aria-label="播放音质">
                 <div className="player-tool-popover-header">播放音质</div>
                 <div className="player-tool-popover-list">

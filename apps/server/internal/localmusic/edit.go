@@ -117,19 +117,11 @@ func (l *Library) Edit(ctx context.Context, id, revision string, changes audiota
 		return Track{}, audiotags.ErrInvalid
 	}
 	updated := l.makeEntry(item.rel, ext, item.mime, id, staged, meta)
-	// 扫描进行时先完成原索引的发布，避免尚未提交的批次覆盖新元数据。
-	for {
-		l.mu.Lock()
-		if l.latest.changed == nil {
-			break
-		}
-		done := l.latest.done
-		l.mu.Unlock()
-		if err := l.waitForScan(ctx, done); err != nil {
-			return Track{}, err
-		}
-	}
+	l.mu.Lock()
 	defer l.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return Track{}, err
+	}
 	if l.ctx.Err() != nil || !l.hasEntryLocked(id) {
 		return Track{}, ErrNotFound
 	}
@@ -165,11 +157,17 @@ func (l *Library) Edit(ctx context.Context, id, revision string, changes audiota
 	}
 	delete(l.edited, l.editKey(item.rel, item.info))
 	l.edited[key] = id
-	for _, index := range []*scanIndex{l.latest, l.complete} {
-		if index != nil {
-			if _, ok := index.entries[id]; ok {
-				index.entries[id] = updated
-			}
+	l.latest.ignoreRecording(id, revision)
+	if _, ok := l.latest.entries[id]; ok || l.latest.changed != nil {
+		l.latest.putEntry(updated)
+		// 正在刷新的索引可能还没扫到此文件。发布已校验的编辑结果，后续批次会按 ID 去重。
+		if !ok {
+			l.latest.order = append(l.latest.order, id)
+		}
+	}
+	if l.complete != nil && l.complete != l.latest {
+		if _, ok := l.complete.entries[id]; ok {
+			l.complete.putEntry(updated)
 		}
 	}
 	if err != nil {

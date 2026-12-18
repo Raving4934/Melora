@@ -20,6 +20,7 @@ import { queryClient, useDownloadMode } from '../lib/api'
 import { saveFavorites } from '../lib/favorites'
 import { errorMessage, formatPlayCount } from '../lib/format'
 import { downloadLocalMusic } from '../lib/local-music'
+import { canMatchLocal } from '../lib/local-playback'
 import { guardOnlineOperation } from '../lib/source-state'
 import type { Collection, Track } from '../lib/types'
 import { player, usePlayer } from '../stores/player'
@@ -283,7 +284,7 @@ export function DetailList({
   function apply(action: 'play' | 'queue' | 'download' | 'playlist') {
     if (!picked?.length) return
     if (action === 'play') {
-      if (!guardOnlineOperation(picked[0]!, 'batch')) return
+      if (!canMatchLocal(picked[0]!) && !guardOnlineOperation(picked[0]!, 'batch')) return
       if (id) void player.playCollection(id, picked)
       else void player.play(picked[0]!, picked)
     } else if (action === 'queue') {

@@ -1,3 +1,4 @@
+import { resetLocalMatches } from '../lib/local-playback'
 import { useQuery } from '@tanstack/react-query'
 import { useRef } from 'react'
 import { api, idPath, queryClient } from '../lib/api'
@@ -92,9 +93,11 @@ export function useLocalMusic() {
     async refresh() {
       rescan.current = true
       const { data } = await query.refetch({ throwOnError: true })
+      resetLocalMatches()
       return data?.tracks ?? []
     },
     removeTracks(ids: string[]) {
+      resetLocalMatches()
       const removed = new Set(ids)
       for (const id of removed) activeDeletion.current?.add(id)
       queryClient.setQueryData<LocalMusic>(queryKey, (current) =>

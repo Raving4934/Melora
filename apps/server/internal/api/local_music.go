@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"melora/internal/localmusic"
+	"melora/internal/model"
 )
 
 const localMusicPath = "/api/v1/local-music"
@@ -21,6 +22,7 @@ func (s *Server) registerLocalMusicRoutes() {
 	s.mux.HandleFunc(localMusicPath+"/settings", method(s.localMusicSettings, http.MethodGet, http.MethodPatch))
 	s.mux.HandleFunc(localMusicPath+"/directories", method(s.musicDirectories, http.MethodGet))
 	s.mux.HandleFunc(localMusicPath, method(s.listLocalMusic, http.MethodGet))
+	s.mux.HandleFunc(localMusicPath+"/matches", method(s.localPlaybackMatches, http.MethodPost))
 	s.mux.HandleFunc(localMusicPath+"/{id}", method(s.getLocalMusic, http.MethodGet))
 	s.mux.HandleFunc(localMusicPath+"/{id}/lyrics", method(s.localLyrics, http.MethodGet))
 	s.mux.HandleFunc(localMusicPath+"/{id}/match", method(s.localMatch, http.MethodGet))
@@ -32,6 +34,54 @@ func (s *Server) registerLocalMusicRoutes() {
 		s.mux.HandleFunc(localMusicPath+"/open-file", method(s.openFNOSMusicFile, http.MethodPost))
 		s.mux.HandleFunc(localMusicPath+"/{id}/file-path", method(s.fnosMusicFilePath, http.MethodGet))
 	}
+}
+
+// 搜索和歌单只需要曲库中的不透明 ID 和实测规格，文件名和目录不随匹配结果返回。
+type localPlaybackMatch struct {
+	ID        string           `json:"id"`
+	AudioSpec *model.AudioSpec `json:"audioSpec,omitempty"`
+}
+
+func (s *Server) localPlaybackMatches(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Tracks []model.Track `json:"tracks"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	if len(body.Tracks) == 0 || len(body.Tracks) > localMusicBatchLimit {
+		fail(w, http.StatusBadRequest, "invalid_tracks", "每次可匹配 1 到 100 首歌曲")
+		return
+	}
+	result := struct {
+		Matches  map[string]localPlaybackMatch `json:"matches"`
+		Scanning bool                          `json:"scanning,omitempty"`
+	}{Matches: make(map[string]localPlaybackMatch)}
+	settings, library := s.musicSnapshot()
+	if library == nil || !settings.Enabled || !settings.PreferLocal {
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
+	if ready, scanning := library.MatchIndexStatus(); !ready {
+		result.Scanning = scanning
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
+	for _, song := range body.Tracks {
+		switch song.ProviderID {
+		case "kw", "kg", "wy", "tx", "mg":
+		default:
+			continue
+		}
+		if song.BookAlbumID != "" || !strings.HasPrefix(song.ID, song.ProviderID+":") ||
+			strings.HasPrefix(song.ID, "kw:book_") || len(song.ID) > 256 || song.Duration < 0 || song.Duration > 86400 {
+			continue
+		}
+		if local, ok := library.MatchSong(song); ok {
+			result.Matches[song.ID] = localPlaybackMatch{ID: local.ID, AudioSpec: local.AudioSpec}
+		}
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func localMusicStream(r *http.Request) bool {

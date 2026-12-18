@@ -256,6 +256,68 @@ async function fixture(
   return state
 }
 
+for (const [url, trackId, count] of [
+  ['/search?q=测试', 'wy:2000', 5],
+  ['/playlists/kw%3A100', 'kw:1234', 1],
+] as const) {
+  test('优先播放本地歌曲：批量标注、无源播放和在线回退 ' + url, async ({ page }, info) => {
+    const search = url.startsWith('/search')
+    const state = await fixture(page, { playable: !search })
+    const localId = 'local:' + 'd'.repeat(64)
+    const batches: string[][] = []
+    await page.route('**/api/v1/auth/session', (route) =>
+      route.fulfill({
+        json: { authenticated: true, required: false, localMusicEnabled: true, localPlaybackEnabled: true },
+      }),
+    )
+    let release!: () => void
+    const ready = new Promise<void>((done) => (release = done))
+    await page.route('**/api/v1/local-music/matches', async (route) => {
+      const { tracks } = route.request().postDataJSON()
+      batches.push(tracks.map((song: { id: string }) => song.id))
+      await ready
+      await route.fulfill({
+        json: {
+          matches: {
+            [trackId]: { id: localId, audioSpec: { codec: 'flac', bitDepth: 24, sampleRate: 48000 } },
+          },
+        },
+      })
+    })
+    let localOpened = false
+    await page.route('**/api/v1/local-music/*/audio', async (route) => {
+      expect(decodeURIComponent(route.request().url())).toContain('/' + localId + '/audio')
+      localOpened = true
+      if (search) await route.fulfill({ contentType: 'audio/wav', body: silentWav() })
+      else await route.fulfill({ status: 404, body: 'unavailable' })
+    })
+    if (info.project.name.endsWith('mobile')) await page.setViewportSize({ width: 320, height: 780 })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.goto(url)
+    const row = page.locator('.track-row').first()
+    await expect.poll(() => batches.length).toBe(1)
+    await row.locator('.track-main').click({ trial: true })
+    const before = await row.boundingBox()
+    release()
+    await expect(row.locator('.track-local-badge')).toBeVisible()
+    await expect(row.locator('.quality-badge')).toBeVisible()
+    expect(await row.boundingBox()).toEqual(before)
+    expect(batches).toHaveLength(1)
+    expect(batches[0]).toHaveLength(count)
+    await expect(page.locator('.track-local-badge')).toHaveCount(1)
+    await row.locator('.track-main').click()
+    await expect.poll(() => localOpened).toBe(true)
+    await expect(row.locator('.track-equalizer')).toBeVisible()
+    await expect(page.locator('.mini-player .player-spinner')).toHaveCount(0)
+    await expect(row.locator('.track-local-badge')).toHaveCount(search ? 1 : 0)
+    expect(state.playInfoRequests).toEqual(search ? [] : [trackId])
+    expect(state.mediaRequests).toBe(search ? 0 : 1)
+    expect(batches).toHaveLength(1)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    await page.screenshot({ path: info.outputPath('local-match.png') })
+  })
+}
+
 test('全局搜索兼容中文输入法组词，提交前不改写查询参数', async ({ page }) => {
   const state = await fixture(page)
   await page.goto('/search')

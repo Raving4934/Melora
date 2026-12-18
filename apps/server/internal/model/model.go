@@ -128,6 +128,7 @@ type DownloadJob struct {
 }
 type LocalMusicSettings struct {
 	AutoComplete bool   `json:"autoComplete"`
+	PreferLocal  bool   `json:"preferLocal"`
 	Enabled      bool   `json:"enabled"`
 	Root         string `json:"root"`
 	ExcludeShort bool   `json:"excludeShort"`

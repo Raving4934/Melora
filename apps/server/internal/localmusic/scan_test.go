@@ -97,10 +97,19 @@ func TestLocalMusicDeletionWhileScanPublishes(t *testing.T) {
 		changed: make(chan struct{}), done: make(chan struct{}),
 	}
 	library.latest = scanning
+	if ready, pending := library.MatchIndexStatus(); !ready || pending {
+		t.Fatal("previous snapshot must remain available during refresh")
+	}
+	if _, ok := library.MatchSong(tracks[0].Track); !ok {
+		t.Fatal("cannot match from the previous snapshot during refresh")
+	}
 	if err := library.Delete(t.Context(), tracks[0].ID); err != nil {
 		t.Fatal(err)
 	}
 	library.publish(scanning, []entry{buffered}, 1)
+	if _, ok := library.MatchSong(tracks[0].Track); ok {
+		t.Fatal("deletion did not remove match from previous snapshot")
+	}
 	page, err := library.Page(t.Context(), scanning.generation+":0", false)
 	if err != nil || len(page.Tracks) != 0 || page.Indexed != 0 || page.Scanned != 1 {
 		t.Fatalf("deleted track was published: %+v %v", page, err)

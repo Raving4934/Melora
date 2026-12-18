@@ -42,19 +42,22 @@ func musicRequest[T any](t *testing.T, s *Server, endpoint string, patch map[str
 func TestLocalMusicSettingsStartDisabled(t *testing.T) {
 	s, _, _ := setup(t, "")
 	cfg := musicRequest[musicResponse](t, s, musicSettingsPath, nil)
-	if cfg.Enabled || cfg.Configured || cfg.Root != "" || !cfg.ExcludeShort || !cfg.ExcludeSmall || cfg.FNOS {
+	if cfg.Enabled || cfg.Configured || cfg.Root != "" || !cfg.PreferLocal || !cfg.ExcludeShort || !cfg.ExcludeSmall || cfg.FNOS {
 		t.Fatal(cfg)
 	}
 	listing := musicRequest[directoryListing](t, s, musicDirectoriesPath, nil)
 	if listing.Directories == nil || len(listing.Directories) != 0 {
 		t.Fatal(listing)
 	}
-	for _, bad := range []map[string]any{{}, {"fnos": true}, {"excludeSmall": nil}, {"root": false}, {"enabled": "true"}, {"root": s.cfg.DownloadRoot}, {"root": s.cfg.DataDir}} {
+	for _, bad := range []map[string]any{{}, {"fnos": true}, {"excludeSmall": nil}, {"preferLocal": nil}, {"preferLocal": "false"}, {"root": false}, {"enabled": "true"}, {"root": s.cfg.DownloadRoot}, {"root": s.cfg.DataDir}} {
 		assertStatus(t, request(s, http.MethodPatch, musicSettingsPath, bad, nil), http.StatusBadRequest)
 	}
 	next := musicRequest[musicResponse](t, s, musicSettingsPath, map[string]any{"enabled": true})
 	if !next.Enabled || next.Configured || next.Root != "" {
 		t.Fatal(next)
+	}
+	if session := musicRequest[map[string]any](t, s, "/api/v1/auth/session", nil); session["localPlaybackEnabled"] != false {
+		t.Fatal("local playback preference requires a configured directory")
 	}
 }
 
@@ -260,4 +263,49 @@ func TestLocalMusicSupplementSwitchKeepsIndex(t *testing.T) {
 	if saved, _ := restarted.musicSnapshot(); !saved.AutoComplete {
 		t.Fatal("not persisted")
 	}
+}
+
+func TestPreferLocalPlaybackPersistsWithoutRebuildingLibrary(t *testing.T) {
+	fixture, db, root := setup(t, "")
+	cfg := fixture.cfg
+	cfg.MusicRoot = root
+	open := func() *Server {
+		t.Helper()
+		server, err := New(cfg, db, fixture.demo, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(server.Close)
+		return server
+	}
+	server := open()
+	checkCapability := func(want bool) {
+		t.Helper()
+		session := musicRequest[map[string]any](t, server, "/api/v1/auth/session", nil)
+		if session["localMusicEnabled"] != true || session["localPlaybackEnabled"] != want {
+			t.Fatalf("session capabilities: localMusicEnabled=%v and localPlaybackEnabled=%v", session["localMusicEnabled"], session["localPlaybackEnabled"])
+		}
+	}
+	checkCapability(true)
+	_, index := server.musicSnapshot()
+	if index == nil {
+		t.Fatal("local library unavailable")
+	}
+	off := musicRequest[musicResponse](t, server, musicSettingsPath, map[string]any{"preferLocal": false})
+	if off.PreferLocal || !off.Enabled || !off.Configured || off.Root != root {
+		t.Fatal(off)
+	}
+	if _, after := server.musicSnapshot(); index != after {
+		t.Fatal("preference change rebuilt the library")
+	}
+	checkCapability(false)
+	server.Close()
+
+	server = open()
+	checkCapability(false)
+	on := musicRequest[musicResponse](t, server, musicSettingsPath, map[string]any{"preferLocal": true})
+	if !on.PreferLocal {
+		t.Fatal(on)
+	}
+	checkCapability(true)
 }

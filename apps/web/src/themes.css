@@ -246,7 +246,8 @@
   .settings-v5 .settings-item .switch::before {
     border: 1px solid ButtonText;
   }
-  .settings-v5 .settings-item .switch > span {
+  .settings-v5 .settings-item .switch[role='switch'] > span {
+    forced-color-adjust: none;
     background: ButtonText;
   }
 }

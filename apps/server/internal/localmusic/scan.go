@@ -27,12 +27,18 @@ const (
 type scanIndex struct {
 	generation string
 	entries    map[string]entry
+	songs      map[songKey][]string
 	order      []string
-	removed    map[string]bool
+	removed    map[removedRecording]bool
 	scanned    int
 	changed    chan struct{}
 	done       chan struct{}
 	err        error
+}
+
+type removedRecording struct {
+	id       string
+	revision string // 为空时是主动删除，整个曲目不应在当前扫描中再次发布。
 }
 
 type Page struct {
@@ -189,16 +195,55 @@ func (l *Library) hasEntryLocked(id string) bool {
 	return false
 }
 
-func (l *Library) removeEntryLocked(id string) {
-	delete(l.latest.entries, id)
-	if l.complete != nil && l.complete != l.latest {
-		delete(l.complete.entries, id)
-	}
-	if l.latest.changed != nil {
-		if l.latest.removed == nil {
-			l.latest.removed = map[string]bool{}
+func (l *Library) removeRecordingLocked(item entry, deleted bool) {
+	id := item.track.ID
+	for _, index := range []*scanIndex{l.latest, l.complete} {
+		if index != nil {
+			if current, ok := index.entries[id]; ok && (deleted || sameRecording(item.info, current.info)) {
+				index.removeEntry(id)
+			}
 		}
-		l.latest.removed[id] = true
+	}
+	var revision string
+	if !deleted {
+		revision = l.idFor(item.rel, item.info)
+	}
+	l.latest.ignoreRecording(id, revision)
+}
+
+func (index *scanIndex) ignoreRecording(id, revision string) {
+	if index.changed == nil {
+		return
+	}
+	if index.removed == nil {
+		index.removed = make(map[removedRecording]bool)
+	}
+	index.removed[removedRecording{id, revision}] = true
+}
+
+func (index *scanIndex) putEntry(item entry) {
+	id := item.track.ID
+	index.removeEntry(id)
+	index.entries[id] = item
+	if key := item.song.key; key.title != "" {
+		if index.songs == nil {
+			index.songs = make(map[songKey][]string)
+		}
+		index.songs[key] = append(index.songs[key], id)
+	}
+}
+
+func (index *scanIndex) removeEntry(id string) {
+	item, ok := index.entries[id]
+	if !ok {
+		return
+	}
+	delete(index.entries, id)
+	key := item.song.key
+	if ids := index.songs[key]; len(ids) <= 1 {
+		delete(index.songs, key)
+	} else if i := slices.Index(ids, id); i >= 0 {
+		index.songs[key] = slices.Delete(ids, i, i+1)
 	}
 }
 
@@ -210,10 +255,14 @@ func (l *Library) publish(index *scanIndex, items []entry, scanned int) {
 	}
 	for _, item := range items {
 		id := item.track.ID
-		if _, exists := index.entries[id]; !exists && !index.removed[id] {
-			index.entries[id] = item
-			index.order = append(index.order, id)
+		if _, exists := index.entries[id]; exists || index.removed[removedRecording{id: id}] {
+			continue
 		}
+		if len(index.removed) > 0 && index.removed[removedRecording{id, l.idFor(item.rel, item.info)}] {
+			continue
+		}
+		index.putEntry(item)
+		index.order = append(index.order, id)
 	}
 	index.scanned += scanned
 	close(index.changed)
@@ -374,5 +423,5 @@ func (l *Library) makeEntry(relative, ext, mediaType, id string, info os.FileInf
 			track.CoverURL += "/" + strconv.FormatInt(info.ModTime().UnixNano(), 36)
 		}
 	}
-	return entry{track: track, rel: relative, info: info, mime: mediaType, cover: meta.cover}
+	return entry{track: track, song: identifySong(track.Track), rel: relative, info: info, mime: mediaType, cover: meta.cover}
 }

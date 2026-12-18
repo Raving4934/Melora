@@ -41,9 +41,9 @@ func (s *Server) openMusicLibrary(settings *model.LocalMusicSettings, selecting 
 
 func (s *Server) loadLocalMusic() error {
 	// 首次使用已有曲库时不改变收录范围。之后即便用户清空了目录，也以数据库为准。
-	initial := model.LocalMusicSettings{ExcludeShort: true, ExcludeSmall: true}
+	initial := model.LocalMusicSettings{PreferLocal: true, ExcludeShort: true, ExcludeSmall: true}
 	if root := s.cfg.MusicRoot; root != "" {
-		initial = model.LocalMusicSettings{Enabled: true, Root: root}
+		initial = model.LocalMusicSettings{PreferLocal: true, Enabled: true, Root: root}
 	}
 	settings, err := s.store.LocalMusicSettings(context.Background(), initial)
 	if err != nil {
@@ -83,14 +83,21 @@ func (s *Server) localMusicSettings(w http.ResponseWriter, r *http.Request) {
 	defer s.musicMu.Unlock()
 	if patch != nil {
 		next := s.musicSettings
-		fields := map[string]any{"autoComplete": &next.AutoComplete, "enabled": &next.Enabled, "root": &next.Root, "excludeSmall": &next.ExcludeSmall, "excludeShort": &next.ExcludeShort}
+		fields := map[string]any{
+			"autoComplete": &next.AutoComplete,
+			"preferLocal":  &next.PreferLocal,
+			"enabled":      &next.Enabled,
+			"root":         &next.Root,
+			"excludeSmall": &next.ExcludeSmall,
+			"excludeShort": &next.ExcludeShort,
+		}
 		for key, value := range patch {
 			if field := fields[key]; field == nil || string(value) == "null" || json.Unmarshal(value, field) != nil {
 				fail(w, 400, "invalid_settings", "本地音乐设置项或值无效")
 				return
 			}
 		}
-		// 联网补全只影响播放展示，不重启正在进行的目录扫描。
+		// 联网补全和优先播放本地歌曲都无需重建目录索引。
 		reindex := patch["root"] != nil || next.Enabled != s.musicSettings.Enabled ||
 			next.ExcludeShort != s.musicSettings.ExcludeShort || next.ExcludeSmall != s.musicSettings.ExcludeSmall
 		var library *localmusic.Library

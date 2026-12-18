@@ -155,3 +155,64 @@ func TestLocalMusicRoutes(t *testing.T) {
 		t.Fatal("unselected music file changed", err)
 	}
 }
+
+func TestLocalPlaybackMatches(t *testing.T) {
+	fixture, db, folder := setup(t, "")
+	cfg := fixture.cfg
+	cfg.MusicRoot = folder
+	if err := os.WriteFile(filepath.Join(folder, "相遇.wav"), musicWave(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(cfg, db, fixture.demo, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	endpoint := localMusicPath + "/matches"
+	match := func(body any, status int) map[string]localPlaybackMatch {
+		t.Helper()
+		w := request(s, http.MethodPost, endpoint, body, nil)
+		assertStatus(t, w, status)
+		if status != 200 {
+			return nil
+		}
+		if strings.Contains(w.Body.String(), folder) || strings.Contains(w.Body.String(), ".wav") {
+			t.Fatal("unexpected file path", w.Body.String())
+		}
+		var response struct{ Matches map[string]localPlaybackMatch }
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		return response.Matches
+	}
+	match(map[string]any{"tracks": []string{}}, 400)
+	match(map[string]any{"tracks": make([]struct{}, 101)}, 400)
+	body := map[string]any{"tracks": []map[string]any{
+		{"id": "wy:1", "providerId": "wy", "title": "相遇", "artist": "歌手", "duration": 1},
+		{"id": "kg:2", "providerId": "kg", "title": "相遇 (Live)", "artist": "歌手", "duration": 1},
+		{"id": "kw:3", "providerId": "kw", "title": "相遇", "artist": "歌手", "bookAlbumId": "42", "duration": 1},
+		{"id": "demo:4", "providerId": "demo", "title": "相遇", "artist": "歌手", "duration": 1},
+		{"id": "tx:5", "providerId": "tx", "title": "相遇", "artist": "歌手", "duration": 30},
+	}}
+	// 首批只预热，扫描完成后无需先打开曲库页面即可命中。
+	match(body, 200)
+	_, library := s.musicSnapshot()
+	if _, err := library.List(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	matches := match(body, 200)
+	hit := matches["wy:1"]
+	if len(matches) != 1 || !localmusic.ValidID(hit.ID) || hit.AudioSpec == nil || hit.AudioSpec.Codec != "wav" {
+		t.Fatalf("unexpected matches: %+v", matches)
+	}
+	play := request(s, http.MethodGet, localMusicPath+"/"+hit.ID+"/audio", nil, nil)
+	assertStatus(t, play, 200)
+	if !bytes.Equal(play.Body.Bytes(), musicWave()) {
+		t.Fatal("wrong audio")
+	}
+	musicRequest[musicResponse](t, s, musicSettingsPath, map[string]any{"preferLocal": false})
+	if matches := match(body, 200); len(matches) != 0 {
+		t.Fatal(matches)
+	}
+	assertStatus(t, request(s, http.MethodGet, localMusicPath+"/"+hit.ID+"/audio", nil, nil), 200)
+}

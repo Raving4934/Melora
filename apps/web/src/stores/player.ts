@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { canMatchLocal, findLocalPlayback, forgetLocalPlayback, type LocalMatch } from '../lib/local-playback'
 import { apiURL } from '../lib/base'
 import { getAudioTransport, type AudioTransport } from '../lib/audio-transport'
 import { api, APIError, idPath, invalidate, queryClient, send } from '../lib/api'
@@ -123,6 +124,8 @@ const startupWait = 6_000
 const bufferingWait = 15_000
 
 interface PlayerState extends PlayerSession {
+  // 仅标记当前音频文件。原平台歌曲仍拥有队列、收藏、歌词及播放历史。
+  localPlaybackId: string | null
   resolvedTrack: Track | null
   pendingCollectionId: string | null
   playing: boolean
@@ -198,6 +201,7 @@ outcomeLifecycleWindow.__meloraDisposeOutcomeLifecycle?.()
 const restoredSession = readRestoredSession()
 let reload = takeReload(restoredSession)
 export const usePlayer = create<PlayerState>(() => ({
+  localPlaybackId: null,
   resolvedTrack: null,
   pendingCollectionId: null,
   playing: false,
@@ -949,6 +953,26 @@ function loadMedia(element: HTMLAudioElement, url: string, ref: MediaStreamRef |
 function recoverMedia(mediaFormatFailure?: MediaFormatFailure) {
   const state = usePlayer.getState()
   if (!state.track || resolving) return
+  if (state.localPlaybackId) {
+    if (!desiredPlaying) return
+    forgetLocalPlayback(state.localPlaybackId)
+    const position = pendingSeek?.value ?? state.position
+    discardMediaAfterFailure(audio)
+    set({ localPlaybackId: null, playing: false, loading: false })
+    // 已经提交的是原平台歌曲，回退只替换媒体，不能再匹配同一个坏文件或重复写历史。
+    if (!guardOnlineOperation(state.track, 'play')) {
+      failPlayback('本地文件不可用，请配置在线音源后重试。')
+      return
+    }
+    void resolveTrack(state.track, {
+      position,
+      autoplay: true,
+      reason: 'retry',
+      fallbackFromLocal: true,
+      sourceGuarded: true,
+    })
+    return
+  }
   if (streamRef?.mode === 'reload') {
     // 临时引用过期不代表原音源或格式失效，按原请求档重新解析一次。
     streamRef = undefined
@@ -1050,6 +1074,7 @@ function restorePreviousSelection(transaction: ResolveTransaction, seek?: Pendin
     track: rollbackState.track,
     historyRecorded: rollbackState.historyRecorded,
     historyGeneration: rollbackState.historyGeneration,
+    localPlaybackId: rollbackState.localPlaybackId,
     resolvedTrack: rollbackState.resolvedTrack,
     requestedQuality: rollbackState.requestedQuality,
     quality: rollbackState.quality,
@@ -1116,6 +1141,7 @@ type ResolveOptions = {
   reason: 'track' | 'quality' | 'retry' | 'recover'
   mediaFormatFailed?: boolean
   sourceGuarded?: boolean
+  fallbackFromLocal?: boolean
   directory?: DirectoryIntent
   rollbackState?: PlayerState
   commitSelection?: CommitSelection
@@ -1214,9 +1240,13 @@ async function localPlayback(track: Track, signal: AbortSignal) {
   const path = '/local-music/' + idPath(track.id)
   const item = await api<Track & { audioSpec?: AudioSpec }>(path, { signal })
   if (item.id !== track.id || item.providerId !== 'local') throw new Error('本地歌曲已经变更，请刷新列表。')
+  return localMedia(track.id, item)
+}
+
+function localMedia(trackId: string, item: LocalMatch) {
   // 同源媒体只允许由可信路由和已核实的文件 ID 构造，不接受外部音源返回的同源地址。
-  const url = new URL(apiURL(path + '/audio'), window.location.origin).href
-  const info: PlayInfo = { trackId: track.id, url, mimeType: '', direct: true, audioSpec: item.audioSpec }
+  const url = new URL(apiURL('/local-music/' + idPath(item.id) + '/audio'), window.location.origin).href
+  const info: PlayInfo = { trackId, url, mimeType: '', direct: true, audioSpec: item.audioSpec }
   return {
     info,
     url,
@@ -1456,7 +1486,11 @@ async function onlinePlayback(
 }
 
 async function resolveTrack(track: Track, options: ResolveOptions): Promise<ResolveResult> {
-  if (!options.sourceGuarded && !guardOnlineOperation(track, 'play')) {
+  const tryLocal =
+    (options.reason === 'track' || options.reason === 'retry') &&
+    !options.fallbackFromLocal &&
+    canMatchLocal(track)
+  if (!tryLocal && !options.sourceGuarded && !guardOnlineOperation(track, 'play')) {
     if (options.reason === 'recover') player.pause()
     return 'source-required'
   }
@@ -1538,6 +1572,7 @@ async function resolveTrack(track: Track, options: ResolveOptions): Promise<Reso
     requestedQuality: options.quality ?? 'standard',
     ...(options.reason === 'track'
       ? {
+          localPlaybackId: null,
           resolvedTrack: null,
           resolvedQuality: null,
           audioSpec: null,
@@ -1563,9 +1598,20 @@ async function resolveTrack(track: Track, options: ResolveOptions): Promise<Reso
       element.pause()
     }
     phase = 'resolve'
-    const transport = track.providerId === 'local' || isDemoTrack(track) ? 'direct' : getAudioTransport()
-    const selected =
-      track.providerId === 'local'
+    const candidate = tryLocal ? await findLocalPlayback(track, controller.signal) : undefined
+    if (version !== requestVersion) return 'cancelled'
+    controller.signal.throwIfAborted()
+    const matched = candidate && canMatchLocal(track) ? candidate : undefined
+    if (tryLocal && !matched && !guardOnlineOperation(track, 'play')) {
+      resolving = false
+      restorePreviousSelection(transaction)
+      return 'source-required'
+    }
+    const transport =
+      matched || track.providerId === 'local' || isDemoTrack(track) ? 'direct' : getAudioTransport()
+    const selected = matched
+      ? localMedia(track.id, matched)
+      : track.providerId === 'local'
         ? await localPlayback(track, controller.signal)
         : await onlinePlayback(track, transport, options, snapshot, controller, version, playbackDeadline)
     if (!selected || version !== requestVersion) return 'cancelled'
@@ -1607,6 +1653,7 @@ async function resolveTrack(track: Track, options: ResolveOptions): Promise<Reso
       mediaRequestQuality: mediaTier,
       resolvedQuality,
       audioSpec: measured?.audioSpec ?? null,
+      localPlaybackId: matched?.id ?? null,
       resolvedTrack: info.resolvedTrack ?? null,
       sourceId: typeof info.sourceId === 'string' ? info.sourceId : null,
       attemptedSources: sourceIDs([...failedSources, ...completedSources(info)]),
@@ -1714,7 +1761,7 @@ async function playCollectionSelection(
     if (startId) notify('未在目录中找到所选条目，请刷新后重试。', 'error')
     return
   }
-  if (!guardOnlineOperation(selected, 'batch')) return
+  if (!canMatchLocal(selected) && !guardOnlineOperation(selected, 'batch')) return
   const state = usePlayer.getState()
   const isBook = isAudiobookCollection(collectionId)
   const bookQueue = isBook && directory?.bookWindow ? 'window' : undefined
@@ -1921,6 +1968,7 @@ function resetPlayback(session?: Partial<PlayerSession>) {
     track: null,
     historyRecorded: false,
     historyGeneration: undefined,
+    localPlaybackId: null,
     resolvedTrack: null,
     queue: [],
     playing: false,
@@ -2107,7 +2155,7 @@ export const player = {
     const directory = options.directory
     if (!directory && !options.automatic) changeDirectoryIntent()
     if (directory && directoryIntent !== directory) return Promise.resolve()
-    if (!guardOnlineOperation(track, 'play')) return Promise.resolve()
+    if (!canMatchLocal(track) && !guardOnlineOperation(track, 'play')) return Promise.resolve()
     const previousState = usePlayer.getState()
     const previousTrack = currentQueueTrack(previousState)
     const requestedQueue =
@@ -2279,7 +2327,7 @@ export const player = {
     const state = usePlayer.getState()
     const option = playbackQualityGroup(quality)
     if (!state.track || !isPlaybackQuality(quality) || !state.availableQualities.includes(option)) return
-    if (state.track.providerId === 'local') return
+    if (state.track.providerId === 'local' || state.localPlaybackId) return
     if (
       option === playbackQualityGroup(state.quality) &&
       !state.error &&

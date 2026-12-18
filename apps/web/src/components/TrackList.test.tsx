@@ -1,6 +1,7 @@
 import { setPreference } from '../lib/preferences'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { LocalMatch } from '../lib/local-playback'
 import type { Track } from '../lib/types'
 import { player, usePlayer } from '../stores/player'
 import { useUI } from '../stores/ui'
@@ -8,6 +9,7 @@ import { TrackActionDialog, TrackList } from './TrackList'
 
 const mocks = vi.hoisted(() => ({
   useAPI: vi.fn(),
+  useLocalMatches: vi.fn<(tracks: Track[]) => ReadonlyMap<string, LocalMatch>>(),
   send: vi.fn(),
   invalidate: vi.fn(),
   coverRender: vi.fn(),
@@ -22,6 +24,8 @@ const mocks = vi.hoisted(() => ({
     cancelQueries: vi.fn().mockResolvedValue(undefined),
   },
 }))
+
+vi.mock('../lib/local-playback', () => ({ useLocalMatches: mocks.useLocalMatches }))
 
 vi.mock('../lib/api', () => ({
   useAPI: mocks.useAPI,
@@ -73,6 +77,7 @@ const tracks: Track[] = [
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.useAPI.mockReturnValue({ data: [tracks[0]], isPending: false })
+  mocks.useLocalMatches.mockReturnValue(new Map())
   mocks.send.mockResolvedValue(undefined)
   mocks.invalidate.mockResolvedValue(undefined)
   mocks.useDownloadMode.mockReturnValue('server')
@@ -178,6 +183,41 @@ describe('TrackList 性能与行为契约', () => {
     expect(screen.getByRole('button', { name: '播放 第一首' })).toHaveAccessibleDescription(
       /目录最高音质 · 母带/,
     )
+  })
+
+  it('异步命中后显示本地标识和实测音质，保留歌曲行与在线平台', () => {
+    const songs = tracks.map((track, i) => ({
+      ...track,
+      providerId: 'tx',
+      id: 'tx:' + (i + 1),
+      catalogQualities: ['master'],
+    }))
+    const play = vi.spyOn(player, 'play').mockResolvedValue(undefined)
+    const renderList = () => <TrackList tracks={songs} showPlatform />
+    const view = render(renderList())
+    const first = screen.getByRole('button', { name: '播放 第一首' })
+    expect(mocks.useLocalMatches).toHaveBeenCalledExactlyOnceWith(songs)
+    expect(within(first).getByText('MASTER')).toBeInTheDocument()
+
+    mocks.useLocalMatches.mockReturnValue(
+      new Map([
+        [songs[0].id, { id: 'local:' + '1'.repeat(64), audioSpec: { codec: 'FLAC', bitDepth: 16 } }],
+        [songs[1].id, { id: 'local:' + '2'.repeat(64) }],
+      ]),
+    )
+    view.rerender(renderList())
+    const second = screen.getByRole('button', { name: '播放 第二首' })
+    expect(screen.getByRole('button', { name: '播放 第一首' })).toBe(first)
+    expect(within(first).getByText('本地')).toBeInTheDocument()
+    expect(within(first).getByText('QQ音乐')).toBeInTheDocument()
+    expect(within(first).getByText('SQ')).toBeInTheDocument()
+    expect(first).toHaveAccessibleDescription(/匹配本地歌曲 · 本地音质 · 无损 · FLAC/)
+    expect(within(second).getByText('本地')).toBeInTheDocument()
+    expect(second.querySelector('.quality-badge')).toBeNull()
+    expect(second).toHaveAccessibleDescription('歌手乙 · 专辑乙 · 匹配本地歌曲')
+    expect(screen.queryByText('MASTER')).not.toBeInTheDocument()
+    fireEvent.click(first)
+    expect(play).toHaveBeenCalledWith(songs[0], songs)
   })
 
   it('播放器无关状态不重渲染歌曲行，切歌时只更新新旧当前行', () => {

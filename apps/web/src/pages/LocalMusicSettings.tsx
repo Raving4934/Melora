@@ -5,10 +5,12 @@ import { SectionHeader } from '../components/UI'
 import { queryClient, send, useAPI } from '../lib/api'
 import { currentDataSignal } from '../lib/data-identity'
 import { errorMessage } from '../lib/format'
+import { resetLocalMatches } from '../lib/local-playback'
 import type { Session } from '../lib/types'
 
 export type LocalMusicConfig = {
   autoComplete: boolean
+  preferLocal: boolean
   enabled: boolean
   root: string
   excludeShort: boolean
@@ -18,7 +20,10 @@ export type LocalMusicConfig = {
 }
 
 type LocalMusicPatch = Partial<
-  Pick<LocalMusicConfig, 'enabled' | 'root' | 'excludeShort' | 'excludeSmall' | 'autoComplete'>
+  Pick<
+    LocalMusicConfig,
+    'enabled' | 'root' | 'excludeShort' | 'excludeSmall' | 'autoComplete' | 'preferLocal'
+  >
 >
 const path = '/local-music/settings'
 const directoriesPath = '/local-music/directories'
@@ -38,14 +43,26 @@ export function LocalMusicSettings() {
       await Promise.all([queryClient.cancelQueries(settingsQuery), queryClient.cancelQueries(sessionQuery)])
       owner.throwIfAborted()
       queryClient.setQueryData(settingsQuery.queryKey, result)
-      queryClient.setQueryData<Session>(sessionQuery.queryKey, (session) =>
-        session ? { ...session, localMusicEnabled: result.enabled } : session,
+      queryClient.setQueryData<Session>(
+        sessionQuery.queryKey,
+        (session) =>
+          session && {
+            ...session,
+            localMusicEnabled: result.enabled,
+            localPlaybackEnabled: result.enabled && result.configured && result.preferLocal,
+          },
       )
-      if (patch.autoComplete === undefined)
+      const libraryChanged =
+        patch.root !== undefined ||
+        patch.enabled !== undefined ||
+        patch.excludeShort !== undefined ||
+        patch.excludeSmall !== undefined
+      if (libraryChanged)
         void queryClient.resetQueries({
           predicate: ({ queryKey: [key] }) =>
             typeof key === 'string' && (key === '/local-music' || key.startsWith('/local-music?')),
         })
+      if (libraryChanged || patch.preferLocal !== undefined) resetLocalMatches()
       return result
     },
   })
@@ -112,6 +129,13 @@ export function LocalMusicSettings() {
             </p>
           )}
         </div>
+        <MusicSwitch
+          label="优先播放本地歌曲"
+          description="搜索和歌单中的歌曲有本地版本时，优先使用音乐目录里的文件。"
+          checked={config?.preferLocal ?? true}
+          disabled={locked}
+          onChange={(preferLocal) => commit({ preferLocal })}
+        />
         <MusicSwitch
           label="排除短音频"
           description="跳过已知时长小于 60 秒的音频"

@@ -70,21 +70,25 @@ export function PlayerInfo({
 }) {
   const label = useSourceNames()
   const source = usePlayer((state) => state.sourceId)
+  const matchedLocal = usePlayer((state) => state.track?.id === track.id && !!state.localPlaybackId)
   const resolvedPlatform = usePlayer((state) => state.resolvedTrack?.providerId)
   const quality = usePlayer((state) => state.resolvedQuality)
   const spec = usePlayer((state) => state.audioSpec)
   const loading = usePlayer((state) => state.loading)
   const autoSwitch = usePlayer((state) => state.autoSwitchSource)
-  const sources = useAPI<SourcesState>('/sources', active && !!source)
+  const local = track.providerId === 'local'
+  const localAudio = local || matchedLocal
+  const sources = useAPI<SourcesState>('/sources', active && !!source && !localAudio)
   const name = sources.isPlaceholderData
     ? undefined
     : sources.data?.items?.find((item) => item.id === source)?.name
-  const local = track.providerId === 'local'
   const platform = local
     ? '本地歌曲'
     : label(track.providerId, undefined, track.providerId === 'demo') || '本地音频'
-  const playbackSource = local
-    ? '本地文件'
+  const playbackSource = localAudio
+    ? local
+      ? '本地文件'
+      : '本地音乐'
     : loading
       ? '正在解析…'
       : [
@@ -135,7 +139,7 @@ export function PlayerInfo({
         <dt>播放源</dt>
         <dd>
           {playbackSource}
-          {!local && !loading && source && autoSwitch && (
+          {!localAudio && !loading && source && autoSwitch && (
             <span className="player-info-switch">
               <span aria-hidden="true"> · </span>已启用自动换源
             </span>

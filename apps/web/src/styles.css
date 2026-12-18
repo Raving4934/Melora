@@ -828,7 +828,8 @@ code {
   font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
 }
-.quality-badge {
+.quality-badge,
+.track-local-badge {
   display: flex;
   flex: none;
   align-items: center;
@@ -840,8 +841,15 @@ code {
   font-weight: 650;
   letter-spacing: 0.05em;
   line-height: 1;
-  color: #757b84;
   background: color-mix(in srgb, currentColor var(--badge-fill, 7.5%), transparent);
+}
+.track-local-badge {
+  color: var(--success);
+  font-size: 10px;
+  letter-spacing: normal;
+}
+.quality-badge {
+  color: #757b84;
 }
 .quality-badge[data-quality='MASTER'] {
   color: #884923;

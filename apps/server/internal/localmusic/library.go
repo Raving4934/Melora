@@ -31,6 +31,7 @@ type Track struct {
 
 type entry struct {
 	track Track
+	song  songIdentity
 	rel   string
 	info  os.FileInfo
 	mime  string
@@ -126,7 +127,7 @@ func (l *Library) find(ctx context.Context, id string) (entry, error) {
 		index = l.startScanLocked()
 	}
 	for {
-		if l.ctx.Err() != nil {
+		if l.ctx.Err() != nil || index.removed[removedRecording{id: id}] {
 			l.mu.Unlock()
 			return entry{}, ErrNotFound
 		}
@@ -265,19 +266,32 @@ func (l *Library) Delete(ctx context.Context, id string) error {
 	if err := unlinkFile(parent, name); err != nil {
 		return err
 	}
-	l.removeEntryLocked(id)
+	l.removeRecordingLocked(item, true)
 	return nil
+}
+
+func (l *Library) forgetRecording(item entry) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.removeRecordingLocked(item, false)
 }
 
 func (l *Library) open(item entry) (*os.File, error) {
 	parent, err := storage.OpenRelativeDirectory(l.root, filepath.Dir(item.rel))
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			l.forgetRecording(item)
+		}
 		return nil, ErrNotFound
 	}
 	defer parent.Close()
 	name := filepath.Base(item.rel)
 	current, err := parent.Lstat(name)
-	if err != nil || !sameRecording(item.info, current) {
+	if err == nil && !sameRecording(item.info, current) || errors.Is(err, os.ErrNotExist) {
+		l.forgetRecording(item)
+		return nil, ErrNotFound
+	}
+	if err != nil {
 		return nil, ErrNotFound
 	}
 	return openRecording(parent, name, item.info)

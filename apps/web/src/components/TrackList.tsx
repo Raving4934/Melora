@@ -19,6 +19,8 @@ import { setFavorite } from '../lib/favorites'
 import { FnosFileDetailsButton } from '../lib/fnos-file'
 import { errorMessage, formatTime } from '../lib/format'
 import { downloadLocalMusic } from '../lib/local-music'
+import { useLocalMatches, type LocalMatch } from '../lib/local-playback'
+import { measuredPlaybackAudio } from '../lib/play-quality'
 import { guardOnlineOperation } from '../lib/source-state'
 import type { SavedMusic } from '../lib/saved-music'
 import type { Track } from '../lib/types'
@@ -211,10 +213,12 @@ export function TrackTitle({
   title,
   playing,
   loading,
+  localMatch,
 }: {
   title: string
   playing: boolean
   loading: boolean
+  localMatch?: boolean
 }) {
   return (
     <span className="track-title">
@@ -228,6 +232,11 @@ export function TrackTitle({
         </span>
       ) : null}
       <strong>{title}</strong>
+      {localMatch && (
+        <span className="track-local-badge" aria-hidden="true">
+          本地
+        </span>
+      )}
     </span>
   )
 }
@@ -244,6 +253,7 @@ export interface DetailRows {
 const TrackRow = memo(function TrackRow({
   showPlatform,
   track,
+  localMatch,
   tracks,
   index,
   liked,
@@ -256,6 +266,7 @@ const TrackRow = memo(function TrackRow({
   downloadsEnabled,
 }: {
   track: Track
+  localMatch?: LocalMatch
   tracks: Track[]
   index: number
   liked: boolean
@@ -270,7 +281,10 @@ const TrackRow = memo(function TrackRow({
 }) {
   const { current, playing, loading } = useTrackPlayback(track.id)
   const showCovers = usePreference('showCovers')
-  const quality = catalogQualityBadge(track.catalogQualities)
+  const measured = measuredPlaybackAudio(localMatch?.audioSpec, null)
+  const quality = localMatch
+    ? measured && catalogQualityBadge([measured.resolvedQuality])
+    : catalogQualityBadge(track.catalogQualities)
   const chapter = detail?.kind === '听书'
   const selected = detail?.selected?.has(track.id)
   const ordinal = detail?.kind === '收藏' ? undefined : detail?.ordinal(track, index)
@@ -305,7 +319,12 @@ const TrackRow = memo(function TrackRow({
         aria-description={
           chapter
             ? [formatTime(track.duration), progress].filter(Boolean).join(' · ')
-            : [track.artist, track.album, quality && `目录最高音质 · ${quality.detail}`]
+            : [
+                track.artist,
+                track.album,
+                localMatch && '匹配本地歌曲',
+                quality && `${localMatch ? '本地音质' : '目录最高音质'} · ${quality.detail}`,
+              ]
                 .filter(Boolean)
                 .join(' · ')
         }
@@ -334,7 +353,7 @@ const TrackRow = memo(function TrackRow({
           </span>
         )}
         <span>
-          <TrackTitle title={track.title} playing={playing} loading={loading} />
+          <TrackTitle title={track.title} playing={playing} loading={loading} localMatch={!!localMatch} />
           {chapter ? (
             <small className="episode-meta">
               {formatTime(track.duration)}
@@ -427,6 +446,7 @@ export function TrackList({
     [music, tracks],
   )
   const members = useMemo(() => new Set(matches), [matches])
+  const localMatches = useLocalMatches(detail?.kind === '听书' ? [] : tracks)
   const [actionTrack, setActionTrack] = useState<Track | null>(null)
   const downloadsEnabled = useDownloadMode() !== 'disabled'
   const favorites = useAPI<Track[]>(favoritesPath, !actions)
@@ -448,6 +468,7 @@ export function TrackList({
           <TrackRow
             key={track.id}
             track={track}
+            localMatch={localMatches.get(track.id)}
             tracks={members.has(track) ? matches : tracks}
             index={index}
             detail={detail}

@@ -160,7 +160,8 @@ func (s *Store) LocalMusicSettings(ctx context.Context, initial model.LocalMusic
 	if errors.Is(err, sql.ErrNoRows) {
 		return initial, nil
 	}
-	var saved model.LocalMusicSettings
+	// 旧记录没有此字段，保留新默认值。已保存的 false 仍会覆盖默认值。
+	saved := model.LocalMusicSettings{PreferLocal: initial.PreferLocal}
 	if err == nil {
 		err = json.Unmarshal([]byte(data), &saved)
 	}

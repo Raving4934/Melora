@@ -195,6 +195,7 @@ export interface Session {
   downloadMode?: DownloadMode
   serverDownloads?: boolean
   localMusicEnabled?: boolean
+  localPlaybackEnabled?: boolean
   clientState?: boolean
   error?: string
 }

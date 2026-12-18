@@ -64,6 +64,7 @@ beforeEach(() => {
   settings = { ...base }
   music = {
     autoComplete: false,
+    preferLocal: true,
     enabled: false,
     root: '',
     excludeShort: true,
@@ -316,6 +317,7 @@ describe('v5 Settings 字段自动保存界面', () => {
       authenticated: true,
       required: false,
       localMusicEnabled: true,
+      localPlaybackEnabled: true,
     })
     queryClient.setQueryData(['/local-music'], { configured: true, tracks: [{ id: 'local:stale' }] })
     show(false, 'local-music')
@@ -329,6 +331,7 @@ describe('v5 Settings 字段自动保存界面', () => {
       expect(queryClient.getQueryData<Session>(['/auth/session'])?.localMusicEnabled).toBe(false),
     )
     expect(queryClient.getQueryData(['/local-music'])).toBeUndefined()
+    expect(queryClient.getQueryData<Session>(['/auth/session'])?.localPlaybackEnabled).toBe(false)
     expect(music.root).toBe(musicRoot)
     expect(screen.getByText(musicRoot)).toBeVisible()
     expect(screen.queryByText('无法读取已选目录，请检查目录的访问权限或重新选择。')).toBeNull()
@@ -339,6 +342,43 @@ describe('v5 Settings 字段自动保存界面', () => {
       { enabled: false },
       { excludeShort: false },
     ])
+  })
+
+  it('本地优先默认开启，保存后立即更新播放能力并清理匹配，保留曲库列表', async () => {
+    music = { ...music, enabled: true, configured: true, root: musicRoot }
+    queryClient.setQueryData<Session>(['/auth/session'], {
+      authenticated: true,
+      required: false,
+      localMusicEnabled: true,
+      localPlaybackEnabled: true,
+    })
+    const listKey = ['/local-music?progressive=1']
+    const matchesKey = ['/local-music/matches', ['kw:track_1']]
+    const previousList = { configured: true, tracks: [{ id: 'local:cached' }] }
+    queryClient.setQueryData(listKey, previousList)
+    queryClient.setQueryData(matchesKey, { 'kw:track_1': { id: 'local:cached' } })
+    const view = show(false, 'local-music')
+    const toggle = await screen.findByRole('switch', { name: '优先播放本地歌曲' })
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-disabled', 'false'))
+    expect(toggle).toHaveAccessibleDescription(/搜索和歌单/)
+    expect(toggle).toBeChecked()
+    fireEvent.click(toggle)
+    await waitFor(() => expect(toggle).not.toBeChecked())
+    expect(queryClient.getQueryData<Session>(['/auth/session'])).toMatchObject({
+      localMusicEnabled: true,
+      localPlaybackEnabled: false,
+    })
+    expect(queryClient.getQueryData(matchesKey)).toBeUndefined()
+    expect(queryClient.getQueryData(listKey)).toEqual(previousList)
+    expect(
+      calls.filter(({ path, method }) => method === 'PATCH' && path === '/local-music/settings'),
+    ).toEqual([{ path: '/local-music/settings', method: 'PATCH', body: { preferLocal: false } }])
+    view.unmount()
+    queryClient.removeQueries({ queryKey: ['/local-music/settings'], exact: true })
+    show(false, 'local-music')
+    const saved = screen.getByRole('switch', { name: '优先播放本地歌曲' })
+    await waitFor(() => expect(saved).toHaveAttribute('aria-disabled', 'false'))
+    expect(saved).not.toBeChecked()
   })
 
   it('从授权根和子目录中选择本地音乐目录，清空仅保存空路径', async () => {

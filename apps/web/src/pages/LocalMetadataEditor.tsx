@@ -1,3 +1,4 @@
+import { resetLocalMatches } from '../lib/local-playback'
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
@@ -79,6 +80,7 @@ async function publishTrack(track: LocalTrack, lyricsChanged: boolean) {
     (current) =>
       current && { ...current, tracks: current.tracks.map((item) => (item.id === track.id ? track : item)) },
   )
+  resetLocalMatches()
   queryClient.setQueryData([root], track)
   if (lyricsChanged) queryClient.setQueryData([root + '/selection'], null)
   void invalidate(root + '/lyrics')

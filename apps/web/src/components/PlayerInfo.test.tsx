@@ -106,6 +106,26 @@ it('只有请求档位时维持未知音质，加载期间隐藏旧播放结果'
   expect(audio.queryByText('MASTER')).toBeNull()
 })
 
+it.each([false, true])('本地命中显示实际播放源并沿用在线歌曲和歌词来源（沉浸=%s）', (immersive) => {
+  queryClient.setQueryData([artistPath(track.artist)], { artists: [] })
+  queryClient.setQueryData(['/sources'], { items: [{ id: 'online', name: '测试音源' }] })
+  usePlayer.setState({
+    localPlaybackId: 'local:' + '1'.repeat(64),
+    audioSpec: { codec: 'FLAC', bitDepth: 24, sampleRate: 96000 },
+    resolvedQuality: 'flac24bit',
+    autoSwitchSource: true,
+  })
+  render(playerInfo(track, immersive))
+  expect(screen.getByText(immersive ? '音乐平台' : '歌曲来源').nextElementSibling).toHaveTextContent('QQ音乐')
+  expect(screen.getByText('播放源').nextElementSibling).toHaveTextContent(/^本地音乐$/)
+  expect(screen.getByText('歌词来源').nextElementSibling).toHaveTextContent(/^测试歌词$/)
+  expect(screen.getByText('24-bit · 96 kHz · FLAC')).toBeInTheDocument()
+  expect(screen.queryByText(/已启用自动换源/)).not.toBeInTheDocument()
+
+  act(() => usePlayer.setState({ localPlaybackId: null, sourceId: 'online' }))
+  expect(screen.getByText('播放源').nextElementSibling).toHaveTextContent('测试音源 · 已启用自动换源')
+})
+
 it('歌手变化或存在同名歧义时使用占位头像', () => {
   queryClient.setQueryData([artistPath(track.artist)], {
     artists: [{ id: 'tx:artist_1', name: track.artist, coverUrl: '/covers/artist.svg' }],

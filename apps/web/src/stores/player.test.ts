@@ -3662,6 +3662,109 @@ it('本地歌曲被浏览器阻止自动播放后，点播放沿用选中的本�
   expect(reads).toHaveLength(1)
 })
 
+describe('在线歌曲优先使用本地录音', () => {
+  const id = 'local:' + 'c'.repeat(64)
+  const audioSpec = { codec: 'flac', bitDepth: 24, sampleRate: 96000 }
+  const matches = { [liveTrack.id]: { id, audioSpec } }
+  const second = { ...liveTrack, id: 'wy:two', title: '第二首' }
+  const queue = [liveTrack, second]
+  function enable(online = true) {
+    queryClient.setQueryData(['/auth/session'], { localPlaybackEnabled: true })
+    queryClient.setQueryData(['/providers'], online ? [liveProvider] : [])
+  }
+  it('未配源的歌单仍能播本地，以原平台身份写入历史，未命中保留当前播放', async () => {
+    enable(false)
+    vi.mocked(fetch).mockResolvedValueOnce(json({ matches }))
+    await player.playCollection('wy:playlist_123', queue, liveTrack)
+    expect(usePlayer.getState()).toMatchObject({
+      track: liveTrack,
+      queue,
+      localPlaybackId: id,
+      sourceId: null,
+      playing: true,
+      audioSpec: { bitDepth: 24 },
+      resolvedQuality: 'flac24bit',
+    })
+    expect(currentAudio!.src).toContain('/local-music/' + encodeURIComponent(id) + '/audio')
+    expect(useUI.getState().sourceGate).toBeNull()
+    expect(playedRequests()).toHaveLength(0)
+    expect(requests.some(({ url }) => url.pathname.endsWith('/settings'))).toBe(false)
+    await vi.waitFor(() =>
+      expect(
+        requests.some(
+          ({ url, init }) =>
+            url.pathname.endsWith('/library/history') &&
+            JSON.parse(String(init?.body)).trackId === liveTrack.id,
+        ),
+      ).toBe(true),
+    )
+    vi.mocked(fetch).mockResolvedValueOnce(json({ matches: {} }))
+    await player.play(second)
+    expect(useUI.getState().sourceGate).toBe('play')
+    expect(usePlayer.getState()).toMatchObject({
+      track: liveTrack,
+      localPlaybackId: id,
+      playing: true,
+      loading: false,
+    })
+    expect(playedRequests()).toHaveLength(0)
+  })
+  it.each([2, 3, 4])('本地媒体错误 %s 仅回退一次在线，保留进度和歌曲身份', async (code) => {
+    enable()
+    vi.mocked(fetch).mockResolvedValueOnce(json({ matches }))
+    await player.play(liveTrack, queue)
+    const element = currentAudio!
+    player.seek(22)
+    element.fail(code)
+    await vi.waitFor(() => expect(element.src).toBe(info.url))
+    expect(usePlayer.getState()).toMatchObject({
+      track: liveTrack,
+      queue,
+      playing: true,
+      loading: false,
+      localPlaybackId: null,
+      sourceId: 'source-a',
+    })
+    expect(element.currentTime).toBe(22)
+    expect(playedRequests()).toHaveLength(1)
+    expect(requests.filter(({ url }) => url.pathname.endsWith('/library/history'))).toHaveLength(1)
+  })
+  it('迟到的本地匹配不能覆盖用户新选的歌曲', async () => {
+    enable()
+    let release!: (response: Response) => void
+    const pending = new Promise<Response>((done) => (release = done))
+    vi.mocked(fetch)
+      .mockReturnValueOnce(pending)
+      .mockResolvedValueOnce(json({ matches: {} }))
+    const delayed = player.play(liveTrack, queue)
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
+    await player.play(second, queue)
+    release(json({ matches }))
+    await delayed
+    expect(usePlayer.getState()).toMatchObject({ track: second, localPlaybackId: null, playing: true })
+    expect(currentAudio!.src).toBe(info.url)
+    expect(playedRequests()).toHaveLength(1)
+  })
+  it.each([{}, { matches: { [liveTrack.id]: { id: '../settings' } } }, { matches: {}, scanning: true }])(
+    '匹配异常、非法 ID 和首次索引均不干扰在线解析 %#',
+    async (data) => {
+      enable()
+      vi.mocked(fetch).mockResolvedValueOnce(json(data))
+      await player.play(liveTrack)
+      expect(usePlayer.getState()).toMatchObject({ track: liveTrack, playing: true, localPlaybackId: null })
+      expect(currentAudio!.src).toBe(info.url)
+    },
+  )
+  it('关闭偏好或播放有声书不查询本地录音', async () => {
+    queryClient.setQueryData(['/auth/session'], { localPlaybackEnabled: false })
+    await player.play(liveTrack)
+    queryClient.setQueryData(['/auth/session'], { localPlaybackEnabled: true })
+    await player.play({ ...liveTrack, id: 'kw:123', providerId: 'kw', bookAlbumId: '42' })
+    expect(playedRequests()).toHaveLength(2)
+    expect(requests.some(({ url }) => url.pathname.endsWith('/local-music/matches'))).toBe(false)
+  })
+})
+
 it('弱网切换本地歌曲时，上一首尚未完成的起播不能在下一首读取期间出声', async () => {
   const first = { ...liveTrack, providerId: 'local', id: 'local:' + '1'.repeat(64), qualities: [] }
   const second = { ...first, id: 'local:' + '2'.repeat(64) }

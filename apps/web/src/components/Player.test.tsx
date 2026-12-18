@@ -269,6 +269,31 @@ it('下载只有图标，仍打开原下载入口', () => {
   expect(useUI.getState().downloadTracks).toEqual([track])
 })
 
+it('命中本地文件后关闭在线音质选择，回退在线时恢复选择', () => {
+  const song = { ...track, id: 'tx:321', providerId: 'tx' }
+  usePlayer.setState({ track: song, queue: [song] })
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }))
+  mount()
+  const quality = screen.getByRole('button', { name: /音质切换/ })
+  fireEvent.click(quality)
+  expect(screen.getByRole('menu', { name: '播放音质' })).toBeInTheDocument()
+
+  act(() => usePlayer.setState({ localPlaybackId: 'local:' + '1'.repeat(64), resolvedQuality: 'flac24bit' }))
+  expect(quality).toBeDisabled()
+  expect(quality).toHaveTextContent('Hi-Res')
+  expect(quality).toHaveAttribute('aria-expanded', 'false')
+  expect(screen.queryByRole('menu', { name: '播放音质' })).not.toBeInTheDocument()
+  clickButton('音频选项')
+  const dialog = within(screen.getByRole('dialog', { name: '音频选项' }))
+  expect(dialog.getByText('当前播放 ' + qualityName('flac24bit'))).toBeInTheDocument()
+  expect(dialog.queryByRole('combobox', { name: '播放音质' })).not.toBeInTheDocument()
+
+  act(() => usePlayer.setState({ localPlaybackId: null, resolvedQuality: '320k' }))
+  expect(dialog.getByRole('combobox', { name: '播放音质' })).toBeEnabled()
+  expect(quality).toBeEnabled()
+  expect(quality).toHaveAttribute('aria-expanded', 'false')
+})
+
 it('自动音质显示解析结果，未知时不冒充母带', () => {
   const item = { ...track, qualities: ['128k', 'master'], catalogQualities: ['flac'] }
   usePlayer.setState({ track: item, queue: [item], requestedQuality: 'standard', resolvedQuality: '320k' })

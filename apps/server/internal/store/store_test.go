@@ -85,3 +85,28 @@ func TestHistoryBoundedAndDeduplicated(t *testing.T) {
 		t.Fatal("history upsert broken")
 	}
 }
+
+func TestLocalMusicSettingsPreserveExplicitPreferenceOnUpgrade(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := t.Context()
+	const oldPayload = `{"enabled":true,"root":"/music","excludeShort":false,"excludeSmall":true,"autoComplete":true}`
+	if _, err := db.db.ExecContext(ctx, "INSERT INTO local_music_settings(id,payload) VALUES(1,?)", oldPayload); err != nil {
+		t.Fatal(err)
+	}
+	initial := model.LocalMusicSettings{PreferLocal: true, ExcludeShort: true, ExcludeSmall: true}
+	saved, err := db.LocalMusicSettings(ctx, initial)
+	if err != nil || !saved.Enabled || saved.Root != "/music" || !saved.AutoComplete || saved.ExcludeShort || !saved.ExcludeSmall || !saved.PreferLocal {
+		t.Fatalf("old settings after upgrade: %+v, %v", saved, err)
+	}
+	saved.PreferLocal = false
+	if err := db.SaveLocalMusicSettings(ctx, saved); err != nil {
+		t.Fatal(err)
+	}
+	if actual, err := db.LocalMusicSettings(ctx, initial); err != nil || actual != saved {
+		t.Fatalf("explicit opt-out after reload: %+v, %v", actual, err)
+	}
+}
