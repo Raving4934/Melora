@@ -48,6 +48,7 @@ function enrich(file: Lyrics, candidate: Lyrics) {
 export function useLocalSong(track: Track | null, wordLyrics: boolean, dialogId: string) {
   const local = track?.providerId === 'local' ? track : null
   const playing = usePlayer((state) => state.playing && state.track?.id === local?.id)
+  const starting = usePlayer((state) => !!local && state.loading && !state.playing)
   const opened = !!local && dialogId === local.id
   const config = useAPI<LocalMusicConfig>('/local-music/settings', !!local)
   const root = '/local-music/' + idPath(local?.id || '_')
@@ -103,6 +104,11 @@ export function useLocalSong(track: Track | null, wordLyrics: boolean, dialogId:
   const source = useLyricSourceName(candidate?.source)
   const merged = !choice && hasLyrics(file) && data !== file
   const busy = match.isFetching || (!!online && (original.isFetching || timed.isFetching))
+  // 文件无歌词时，自动匹配要等曲库设置与起播就绪。期间不提前判为空。
+  const waitingForMatch =
+    needLyrics &&
+    ((playing && config.isPending) ||
+      (starting && !match.isFetched && (config.isPending || !!config.data?.enabled)))
   const displayTrack = useMemo(
     () =>
       local && metadata
@@ -129,7 +135,7 @@ export function useLocalSong(track: Track | null, wordLyrics: boolean, dialogId:
       data,
       error: data ? null : own.error,
       isPlaceholderData: !data && own.isPlaceholderData,
-      isPending: !data && (own.isPending || busy),
+      isPending: !data && !own.error && (own.isPending || busy || waitingForMatch),
       isFetching: own.isFetching || busy,
       isFetched: own.isFetched,
       fetchStatus: own.fetchStatus,

@@ -713,6 +713,10 @@ function getAudio() {
     if (element.paused || element.ended) return
     const transaction = oldMediaTransaction(element)
     if (transaction) {
+      if (transaction.oldMediaInterrupted) {
+        element.pause()
+        return
+      }
       // 解析时仍在响的是旧媒体；缓冲恢复只接续旧会话，不能给待解析的新歌记历史。
       transaction.oldMediaWaiting = false
       const session = transaction.previousOutcome
@@ -773,10 +777,13 @@ function getAudio() {
     }
   })
   element.addEventListener('waiting', () => {
-    stopPlayClock()
+    // 复用同一个 audio，事件送达时新曲可能已经有足够的数据继续播放。
+    if (element.paused || element.ended || element.readyState >= 3) return
     const transaction = oldMediaTransaction(element)
+    if (!transaction && !activeMedia()) return
+    stopPlayClock()
     if (transaction) transaction.oldMediaWaiting = true
-    else if (activeMedia() && desiredPlaying && !localPlaybackDiagnosis) {
+    else if (desiredPlaying && !localPlaybackDiagnosis) {
       set({ loading: true })
       armStallTimer()
     }
@@ -1509,7 +1516,7 @@ async function resolveTrack(track: Track, options: ResolveOptions): Promise<Reso
   resolving = true
   resumeWithoutResolve = false
   mediaVersion = 0
-  // 原音频在解析期间继续播放。优先保留显式拖动或尚未应用的断点。
+  // 优先保留显式拖动或尚未应用的断点。
   pendingSeek = switchingCurrentQuality
     ? pendingSeek && { ...pendingSeek, version }
     : {
@@ -1543,7 +1550,18 @@ async function resolveTrack(track: Track, options: ResolveOptions): Promise<Reso
   })
   try {
     element = getAudio()
-    // 保留当前媒体直到新地址通过校验；无源/后端保底失败时可无缝回到原播放。
+    // 切歌时取消旧曲等待中的起播，避免新地址解析期间旧曲突然出声。
+    // 正常播放和切换音质仍保留原媒体，解析失败时可回退。
+    if (
+      options.reason === 'track' &&
+      previousMediaActive &&
+      rollbackState.track?.id !== track.id &&
+      transaction.oldMediaWaiting &&
+      !transaction.oldMediaInterrupted
+    ) {
+      transaction.oldMediaInterrupted = true
+      element.pause()
+    }
     phase = 'resolve'
     const transport = track.providerId === 'local' || isDemoTrack(track) ? 'direct' : getAudioTransport()
     const selected =

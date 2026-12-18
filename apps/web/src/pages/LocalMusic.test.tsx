@@ -2,12 +2,12 @@ import { MemoryRouter } from 'react-router'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { queryClient } from '../lib/api'
 import * as localCover from '../lib/local-cover'
 import { downloadLocalMusic } from '../lib/local-music'
-import { player } from '../stores/player'
+import { player, usePlayer } from '../stores/player'
 import { useUI } from '../stores/ui'
 import { LocalMusicPage } from './LocalMusic'
 import { orderLocalTracks, type LocalTrack } from './LocalMusicOrdering'
@@ -83,10 +83,27 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   queryClient.clear()
+  usePlayer.setState(usePlayer.getInitialState(), true)
   useUI.setState(useUI.getInitialState())
   vi.clearAllMocks()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+})
+
+it.each([true, false])('本地列表仅当前曲目加载时转圈、播放时跳动，暂停保留选中（小屏=%s）', (compact) => {
+  compactLayout(compact)
+  const { container } = mount()
+  act(() => usePlayer.setState({ track: first, loading: true, playing: false }))
+  expect(screen.getByRole('button', { name: '取消加载 繁體' }).querySelector('.spin')).toBeVisible()
+  act(() => usePlayer.setState({ track: second }))
+  expect(container.querySelectorAll('.local-music-track .spin')).toHaveLength(1)
+  expect(screen.getByRole('button', { name: '取消加载 Éclair' }).querySelector('.spin')).toBeVisible()
+  act(() => usePlayer.setState({ loading: false, playing: true }))
+  expect(container.querySelector('.local-music-track .spin')).toBeNull()
+  expect(screen.getByRole('button', { name: '暂停 Éclair' }).querySelector('.track-equalizer')).toBeVisible()
+  act(() => usePlayer.setState({ playing: false }))
+  expect(container.querySelector('.track-equalizer')).toBeNull()
+  expect(screen.getByRole('button', { name: '播放 Éclair' })).toHaveAttribute('aria-current', 'true')
 })
 
 it('本地曲目可用同一收藏库切换收藏，也能单选和多选加入歌单', async () => {

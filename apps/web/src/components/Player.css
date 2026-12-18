@@ -622,6 +622,16 @@ footer.player-mini.mini-player {
   background: var(--player-card);
   border-radius: 12px;
 }
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) and (update: fast) {
+  .player-lyrics-loading {
+    animation: lyric-status-in 180ms ease-out;
+  }
+}
+@keyframes lyric-status-in {
+  from {
+    opacity: 0;
+  }
+}
 .player-inline-action {
   display: inline-flex;
   justify-content: center;

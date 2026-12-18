@@ -2,7 +2,17 @@ import { LocalLyricSource, useLocalSong } from './LocalLyrics'
 import { SettingsChoice } from './SettingsChoice'
 import { useLyricSourceName } from '../lib/source-names'
 import { usePreference, setPreference } from '../lib/preferences'
-import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import {
+  memo,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react'
 import {
   Check,
   List,
@@ -730,6 +740,22 @@ function StageLyrics({
     </section>
   )
 }
+
+// 只延迟提示。切歌时按曲目重新计时，歌词、空结果或错误到达即替换。
+function PendingLyrics({ label, children }: { label: string; children: ReactNode }) {
+  const [show, setShow] = useState(false)
+  useEffect(() => {
+    const timer = window.setTimeout(() => setShow(true), 600)
+    return () => window.clearTimeout(timer)
+  }, [])
+  return show ? (
+    <div className="player-lyrics-empty player-lyrics-loading" role="status">
+      <p>正在读取{label}…</p>
+      {children}
+    </div>
+  ) : null
+}
+
 function LyricsPanel({
   subtitle = false,
   onSearch,
@@ -842,9 +868,13 @@ function LyricsPanel({
         </div>
       ) : plain ? (
         <div className="player-lyrics-plain">{plain}</div>
+      ) : pending && !lines.length ? (
+        <PendingLyrics key={trackId} label={label}>
+          {searchButton}
+        </PendingLyrics>
       ) : !lines.length ? (
         <div className="player-lyrics-empty" role="status">
-          <h2>{pending ? '正在读取' + label + '…' : '暂无' + label}</h2>
+          <h2>暂无{label}</h2>
           {searchButton}
         </div>
       ) : (

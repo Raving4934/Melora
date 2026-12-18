@@ -194,6 +194,19 @@ export function TrackArtist({
   )
 }
 
+export function useTrackPlayback(trackId: string) {
+  // 使用稳定的数字 selector；播放进度、音量等更新不会让无关歌曲行重渲染。
+  const playbackState = usePlayer((state) => {
+    if (state.track?.id !== trackId) return 0
+    return 1 | (state.playing ? 2 : 0) | (state.loading ? 4 : 0)
+  })
+  return {
+    current: (playbackState & 1) !== 0,
+    playing: (playbackState & 2) !== 0,
+    loading: (playbackState & 4) !== 0,
+  }
+}
+
 export function TrackTitle({
   title,
   playing,
@@ -255,14 +268,7 @@ const TrackRow = memo(function TrackRow({
   onOpenActions: (track: Track) => void
   downloadsEnabled: boolean
 }) {
-  // 使用稳定的数字 selector；播放进度、音量等更新不会让无关歌曲行重渲染。
-  const playbackState = usePlayer((state) => {
-    if (state.track?.id !== track.id) return 0
-    return 1 | (state.playing ? 2 : 0) | (state.loading ? 4 : 0)
-  })
-  const current = (playbackState & 1) !== 0
-  const playing = (playbackState & 2) !== 0
-  const loading = (playbackState & 4) !== 0
+  const { current, playing, loading } = useTrackPlayback(track.id)
   const showCovers = usePreference('showCovers')
   const quality = catalogQualityBadge(track.catalogQualities)
   const chapter = detail?.kind === '听书'

@@ -1776,7 +1776,9 @@ it('跳转后只有进度事件也能结束缓冲，真实的系统暂停会撤�
   element.currentTime = 18.2
   element.dispatchEvent(new Event('timeupdate'))
   expect(usePlayer.getState()).toMatchObject({ playing: true, loading: false, position: 18.2 })
+  element.readyState = 2
   element.dispatchEvent(new Event('waiting'))
+  expect(usePlayer.getState().loading).toBe(true)
   element.pause()
   await vi.advanceTimersByTimeAsync(16_000)
   expect(playedRequests()).toHaveLength(1)
@@ -3658,6 +3660,53 @@ it('本地歌曲被浏览器阻止自动播放后，点播放沿用选中的本�
   expect(currentAudio!.src).toBe(url)
   const reads = vi.mocked(fetch).mock.calls.filter(([input]) => String(input).includes('/local-music/'))
   expect(reads).toHaveLength(1)
+})
+
+it('弱网切换本地歌曲时，上一首尚未完成的起播不能在下一首读取期间出声', async () => {
+  const first = { ...liveTrack, providerId: 'local', id: 'local:' + '1'.repeat(64), qualities: [] }
+  const second = { ...first, id: 'local:' + '2'.repeat(64) }
+  const queue = [first, second]
+  let release!: (response: Response) => void
+  const pending = new Promise<Response>((done) => (release = done))
+  vi.mocked(fetch).mockImplementation(async (input) => {
+    if (String(input).endsWith(encodeURIComponent(second.id))) return pending
+    return json(String(input).endsWith('/library/history') ? { ok: true, historyGeneration: 1 } : first)
+  })
+  player.setRate(1)
+  const element = currentAudio!
+  let started!: () => void
+  element.play.mockImplementationOnce(() => {
+    element.paused = false
+    return new Promise<void>((done) => (started = done))
+  })
+  const initial = player.play(first, queue)
+  await vi.waitFor(() => expect(started).toBeTypeOf('function'))
+  const next = player.play(second, queue)
+  expect(element.paused).toBe(true)
+  element.paused = false
+  element.dispatchEvent(new Event('playing'))
+  started()
+  await initial
+  expect(element.paused).toBe(true)
+  expect(usePlayer.getState()).toMatchObject({ track: second, playing: false, loading: true })
+  release(json(second))
+  await next
+  expect(element.src).toContain(encodeURIComponent(second.id))
+  expect(usePlayer.getState()).toMatchObject({ track: second, playing: true, loading: false })
+})
+
+it('切歌后迟到的 waiting 不让已流畅播放的新曲重新转圈', async () => {
+  const second = { ...track, id: 'demo:two' }
+  await player.play(track, [track, second])
+  await player.next()
+  const element = currentAudio!
+  element.readyState = 4
+  element.dispatchEvent(new Event('waiting'))
+  expect(usePlayer.getState()).toMatchObject({ track: second, playing: true, loading: false })
+  player.pause()
+  element.readyState = 1
+  element.dispatchEvent(new Event('waiting'))
+  expect(usePlayer.getState()).toMatchObject({ playing: false, loading: false })
 })
 
 it('本地歌曲直连授权文件并写入一次最近播放，不调用在线解析或换源', async () => {

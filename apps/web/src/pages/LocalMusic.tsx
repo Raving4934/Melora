@@ -26,7 +26,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { FavoriteButton, TrackTitle } from '../components/TrackList'
+import { FavoriteButton, TrackTitle, useTrackPlayback } from '../components/TrackList'
 import { QualityBadge } from '../components/QualityBadge'
 import { catalogQualityBadge } from '../lib/quality-badge'
 import { measuredPlaybackAudio } from '../lib/play-quality'
@@ -776,13 +776,9 @@ const LocalTrackRow = memo(function LocalTrackRow({
   onMenu: (track: LocalTrack) => void
   onEdit: (track: LocalTrack) => void
 }) {
-  const playback = usePlayer((state) => {
-    if (state.track?.id !== track.id) return undefined
-    return state.playing ? 'playing' : 'paused'
-  })
-
+  const { current, playing, loading } = useTrackPlayback(track.id)
   const mode = usePreference('badge')
-  const command = selected === undefined ? (playback === 'playing' ? '暂停' : '播放') : '选择'
+  const command = selected !== undefined ? '选择' : playing ? '暂停' : loading ? '取消加载' : '播放'
   const audio = measuredPlaybackAudio(track.audioSpec, null)
   const badge = catalogQualityBadge(audio ? [audio.resolvedQuality] : track.catalogQualities)
   const duration = track.duration > 0 ? formatTime(track.duration) : undefined
@@ -801,13 +797,14 @@ const LocalTrackRow = memo(function LocalTrackRow({
       aria-posinset={position}
       aria-setsize={total}
       className="local-music-row"
-      data-current={!!playback}
+      data-current={current}
       data-selected={selected === true}
     >
       <button
         type="button"
         className="local-music-track"
-        onClick={selected === undefined && playback ? player.toggle : () => onPlay(track)}
+        onClick={selected === undefined && current ? player.toggle : () => onPlay(track)}
+        aria-current={current || undefined}
         aria-label={command + ' ' + track.title}
         aria-description={
           desktop
@@ -831,7 +828,7 @@ const LocalTrackRow = memo(function LocalTrackRow({
             ))}
           <span className="local-music-copy">
             <span className="local-track-name">
-              <TrackTitle title={track.title} playing={!!playback} loading={false} />
+              <TrackTitle title={track.title} playing={playing} loading={loading} />
               {desktop && badge && <QualityBadge mode={mode} quality={badge} />}
             </span>
             <span className="local-music-sub">

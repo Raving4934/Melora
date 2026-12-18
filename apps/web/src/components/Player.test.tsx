@@ -1203,6 +1203,51 @@ const onlineMatch = {
   year: 2024,
 }
 const localPath = '/local-music/' + encodeURIComponent(localFile.id)
+
+it('快速切歌不闪加载提示和搜索入口，慢请求按当前歌曲独立计时', () => {
+  vi.useFakeTimers()
+  vi.mocked(fetch).mockImplementation(() => new Promise(() => {}))
+  queryClient.setQueryData(['/local-music/settings'], { enabled: true })
+  queryClient.setQueryData([`/tracks/${encodeURIComponent(track.id)}/lyrics`], {
+    lines: [{ time: 1, text: '上一首的歌词' }],
+  })
+  const { container } = mount('/now-playing?view=lyrics')
+  const panel = screen.getByRole('region', { name: '歌词' })
+  const controls = container.querySelector('.player-transport')
+  expect(panel).toHaveTextContent('上一首的歌词')
+  act(() => usePlayer.setState({ track: localFile }))
+  expect(panel).toHaveAttribute('aria-busy', 'true')
+  expect(panel).toBeEmptyDOMElement()
+  act(() => vi.advanceTimersByTime(400))
+  act(() => usePlayer.setState({ track: { ...localFile, id: 'local:' + 'b'.repeat(64) } }))
+  act(() => vi.advanceTimersByTime(400))
+  expect(panel).toBeEmptyDOMElement()
+  act(() => vi.advanceTimersByTime(200))
+  expect(panel).toHaveTextContent('正在读取歌词')
+  expect(within(panel).getByRole('button', { name: '搜索歌词' })).toBeEnabled()
+  act(() => usePlayer.setState({ track: localFile }))
+  expect(panel).toBeEmptyDOMElement()
+  act(() => usePlayer.setState({ track }))
+  expect(panel).toHaveTextContent('上一首的歌词')
+  expect(panel).toHaveAttribute('aria-busy', 'false')
+  act(() => vi.advanceTimersByTime(1000))
+  expect(panel).not.toHaveTextContent('正在读取歌词')
+  expect(container.querySelector('.player-transport')).toBe(controls)
+})
+
+it('本地歌词为空时，等待起播自动匹配期间不闪暂无歌词，暂停后可手动搜索', () => {
+  usePlayer.setState({ track: localFile, loading: true, playing: false })
+  queryClient.setQueryData(['/local-music/settings'], { enabled: true, autoComplete: false })
+  queryClient.setQueryData([localPath + '/lyrics'], { lines: [] })
+  const { container } = mount('/now-playing?view=lyrics')
+  const panel = container.querySelector('.player-lyrics-panel')
+  expect(panel).toHaveAttribute('aria-busy', 'true')
+  expect(panel).toBeEmptyDOMElement()
+  act(() => usePlayer.setState({ loading: false }))
+  expect(panel).toHaveTextContent('暂无歌词')
+  expect(panel).toHaveTextContent('搜索歌词')
+})
+
 it('本地普通歌词可以模拟，纯文本保持原样', async () => {
   setPreference('simulateWordLyrics', true)
   usePlayer.setState({ track: localFile, queue: [localFile] })
