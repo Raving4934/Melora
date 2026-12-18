@@ -516,23 +516,56 @@ func TestKGCoverHostBoundaryAndConcurrentStatelessCalls(t *testing.T) {
 	wg.Wait()
 }
 
-func TestKGGlobalPlaylistKeepsRealIDButDoesNotInventDetailSupport(t *testing.T) {
-	var calls atomic.Int32
-	k := NewKG(kgTestDoer(func(*http.Request) (*http.Response, error) {
-		calls.Add(1)
-		return kgTestResponse(kgTestAPI(map[string]any{"total": 1, "info": []any{map[string]any{
-			"specialid": 0, "gid": "collection_3_509001524_10_0", "specialname": "全局歌单", "songcount": 16,
-		}}})), nil
+func TestKGGlobalPlaylistKeepsRealIDAndUsesVerifiedPublicSpecialID(t *testing.T) {
+	const global = "collection_3_509001524_10_0"
+	const raw = "kg:playlist_" + global
+	metadataID := global
+	var paging []string
+	k := NewKG(kgTestDoer(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/api/v3/search/special":
+			return kgTestResponse(kgTestAPI(map[string]any{"total": 1, "info": []any{map[string]any{
+				"specialid": 0, "gid": global, "specialname": "全局歌单", "songcount": 201,
+			}}})), nil
+		case "/yy/special/single/" + global + ".html":
+			html := fmt.Sprintf(`<script>var specialInfo = {"id":42,"name":"公开歌单","global_collection_id":%q};</script>`, metadataID)
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(html))}, nil
+		case "/api/v3/special/song":
+			params := r.URL.Query()
+			if params.Get("specialid") != "42" || params.Get("pagesize") != "100" || r.URL.Host != "mobiles.kugou.com" {
+				t.Fatalf("unexpected anonymous playlist route: %s", r.URL)
+			}
+			paging = append(paging, params.Get("page"))
+			page, _ := strconv.Atoi(params.Get("page"))
+			rows := []any{}
+			for i := (page-1)*100 + 1; i <= min(page*100, 201); i++ {
+				rows = append(rows, kgTestSong(i))
+			}
+			if page == 2 {
+				rows[0] = map[string]any{"filename": "已下架歌曲"}
+			}
+			return kgTestResponse(kgTestAPI(map[string]any{"total": 201, "info": rows})), nil
+		default:
+			t.Fatalf("unexpected global playlist request: %s", r.URL)
+			return nil, ErrUnavailable
+		}
 	}))
-	got, err := k.Search(context.Background(), "q", "playlist", 1)
-	if err != nil || len(got.Playlists) != 1 || got.Playlists[0].ID != "kg:playlist_collection_3_509001524_10_0" || !strings.Contains(got.Playlists[0].Description, "详情暂不支持") {
+	got, err := k.Search(t.Context(), "q", "playlist", 1)
+	if err != nil || len(got.Playlists) != 1 || got.Playlists[0].ID != raw {
 		t.Fatal(got, err)
 	}
-	if _, err := k.Playlist(context.Background(), got.Playlists[0].ID, 0); !errors.Is(err, ErrUnsupported) {
-		t.Fatal(err)
+	for i, want := range []struct{ count, next int }{{100, 100}, {99, 200}, {1, 0}} {
+		item, err := k.Playlist(t.Context(), raw, i*100)
+		if err != nil || item.ID != raw || item.TrackCount != 201 || item.NextOffset != want.next || len(item.Tracks) != want.count {
+			t.Fatalf("page %d has wrong count or cursor: %s %d %d %d %v", i+1, item.ID, item.TrackCount, item.NextOffset, len(item.Tracks), err)
+		}
 	}
-	if calls.Load() != 1 {
-		t.Fatal("unsupported detail attempted network access")
+	if !reflect.DeepEqual(paging, []string{"1", "2", "3"}) {
+		t.Fatal("unexpected requests", paging)
+	}
+	metadataID = "collection_3_509001524_11_0"
+	if _, err := k.Playlist(t.Context(), raw, 0); !errors.Is(err, ErrNotFound) || len(paging) != 3 {
+		t.Fatal("redirected detail must not return songs of a different global playlist", err, paging)
 	}
 }
 

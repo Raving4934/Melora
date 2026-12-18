@@ -16,9 +16,9 @@ var catalogHostList = []string{
 	"music.163.com",
 	"u.y.qq.com", "c.y.qq.com",
 	"search.kuwo.cn", "qukudata.kuwo.cn", "kbangserver.kuwo.cn", "wapi.kuwo.cn", kwChartHost, "nplserver.kuwo.cn", "m.kuwo.cn", "mobileinterfaces.kuwo.cn", "mlyric.kuwo.cn", kwBookLibraryHost,
-	"mobiles.kugou.com", "m.kugou.com", "songsearch.kugou.com", "lyrics.kugou.com",
+	"mobiles.kugou.com", "m.kugou.com", "m3ws.kugou.com", "www.kugou.com", "songsearch.kugou.com", "lyrics.kugou.com",
 	"app.c.nf.migu.cn", "c.musicapp.migu.cn", "d.musicapp.migu.cn",
-	"hotword.kuwo.cn", "gateway.kugou.com", "jadeite.migu.cn",
+	"hotword.kuwo.cn", "gateway.kugou.com", "jadeite.migu.cn", kwBodianHost,
 }
 
 var catalogHosts = func() map[string]bool {

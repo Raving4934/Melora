@@ -311,7 +311,7 @@ func kwSong(object kwObject) (model.CatalogMetadata, bool) {
 	if duration > 24*60*60 {
 		duration = 0
 	}
-	cover := kwImage(kwText(object, "pic", "albumpic", "hts_pic"))
+	cover := kwImage(kwText(object, "pic", "albumpic", "albumPic", "hts_pic"))
 	if cover == "" {
 		cover = kwPicture(kwText(object, "web_albumpic_short"), "https://img1.kuwo.cn/star/albumcover/")
 	}
@@ -713,6 +713,9 @@ func (k *KW) playlists(ctx context.Context, category string, page int, order str
 	return items, page < kwMaxPage && page*kwPlaylistPageSize < total, err
 }
 func (k *KW) Playlist(ctx context.Context, raw string, offset int) (model.Collection, error) {
+	if strings.HasPrefix(raw, "kw:playlist_bodian_") {
+		return k.bodianPlaylist(ctx, raw, offset)
+	}
 	rid, err := kwParseID(raw, "playlist_")
 	if err != nil {
 		return model.Collection{}, err

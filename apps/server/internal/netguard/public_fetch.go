@@ -24,23 +24,35 @@ type PublicFetchResult struct {
 // FetchPublic 通过现有 safeTransport 访问公网 HTTP/HTTPS 资源。
 // 它不代理音频，也不接受调用方自定义请求头、HTTP 白名单或私网例外。
 func FetchPublic(ctx context.Context, raw string) (PublicFetchResult, error) {
+	return FetchPublicWithURLPolicy(ctx, raw, nil)
+}
+
+// FetchPublicWithURLPolicy 校验初始 URL 及每个重定向地址，再由 safeTransport 检查公网连接。
+// policy 可以拒绝地址或在读到已能识别的重定向目标时停止继续连接。
+func FetchPublicWithURLPolicy(ctx context.Context, raw string, policy func(*url.URL) (follow bool, err error)) (PublicFetchResult, error) {
 	broker, err := NewBroker(Options{AllowPublicHTTP: true, MaxRequests: 4})
 	if err != nil {
 		return PublicFetchResult{}, ErrPolicy
 	}
 	defer broker.Close()
-	return broker.fetchPublic(ctx, raw, PublicFetchMaxBytes)
+	return broker.fetchPublic(ctx, raw, PublicFetchMaxBytes, policy)
 }
 
 // fetchPublic 保留在 Broker 内部，测试可注入 DNS/Transport 验证安全边界，
 // 生产调用仍只能通过 FetchPublic 使用默认 safeTransport。
-func (b *Broker) fetchPublic(ctx context.Context, raw string, maxBytes int) (PublicFetchResult, error) {
+func (b *Broker) fetchPublic(ctx context.Context, raw string, maxBytes int, policy func(*url.URL) (bool, error)) (PublicFetchResult, error) {
 	if maxBytes < 1 || maxBytes > PublicFetchMaxBytes || len(raw) > 8192 {
 		return PublicFetchResult{}, ErrLimit
 	}
 	u, err := url.Parse(raw)
 	if err != nil || b.client.Transport.(*safeTransport).validateURL(u) != nil {
 		return PublicFetchResult{}, ErrPolicy
+	}
+	if policy != nil {
+		follow, err := policy(u)
+		if err != nil || !follow {
+			return PublicFetchResult{}, ErrPolicy
+		}
 	}
 	if b.requests.Add(1) > b.maxRequests {
 		return PublicFetchResult{}, ErrLimit
@@ -55,7 +67,24 @@ func (b *Broker) fetchPublic(ctx context.Context, raw string, maxBytes int) (Pub
 	// 在线音源可从 HTTP 升级到 HTTPS。一旦使用 HTTPS，后续跳转不能再降级。
 	client := *b.client
 	baseRedirect := client.CheckRedirect
+	var resolved string
 	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		if policy != nil {
+			follow, err := policy(next.URL)
+			if err != nil {
+				return ErrPolicy
+			}
+			if !follow {
+				// 片段只用于解析分享路由，永远不交给实际网络传输。
+				landing := next.URL.String()
+				next.URL.Fragment, next.URL.RawFragment = "", ""
+				if err = baseRedirect(next, via); err != nil {
+					return err
+				}
+				resolved = landing
+				return http.ErrUseLastResponse
+			}
+		}
 		if via[len(via)-1].URL.Scheme == "https" && next.URL.Scheme != "https" {
 			return ErrPolicy
 		}
@@ -76,6 +105,9 @@ func (b *Broker) fetchPublic(ctx context.Context, raw string, maxBytes int) (Pub
 		}
 	}
 	defer response.Body.Close()
+	if resolved != "" {
+		return PublicFetchResult{StatusCode: response.StatusCode, FinalURL: resolved}, nil
+	}
 	if response.ContentLength > int64(maxBytes) {
 		return PublicFetchResult{}, ErrLimit
 	}

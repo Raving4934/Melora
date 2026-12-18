@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"melora/internal/model"
+	"melora/internal/playlistsource"
 )
 
 const (
@@ -119,25 +120,6 @@ func kgTrackHash(raw string) (string, error) {
 		return "", ErrInput
 	}
 	return h, nil
-}
-
-// 部分搜索结果只有公开的全局歌单 gid，没有旧 specialid；保留真实 ID，但不伪造其详情能力。
-func kgGlobalPlaylistID(raw string) bool {
-	parts := strings.Split(raw, "_")
-	if len(raw) > 96 || len(parts) != 5 || parts[0] != "collection" {
-		return false
-	}
-	for _, part := range parts[1:] {
-		if part == "" || len(part) > 20 {
-			return false
-		}
-		for _, c := range part {
-			if c < '0' || c > '9' {
-				return false
-			}
-		}
-	}
-	return true
 }
 
 func kgResourceNumber(raw, kind string) (string, error) {
@@ -307,11 +289,10 @@ func kgCollection(row kgObject, kind string) (model.Collection, bool) {
 	description := kgText(kgString(row, "intro"), 1000)
 	if n <= 0 {
 		gid := kgString(row, "gid", "global_specialid")
-		if kind != "playlist" || !kgGlobalPlaylistID(gid) {
+		if kind != "playlist" || !playlistsource.ValidKugouGlobalID(gid) {
 			return model.Collection{}, false
 		}
 		resourceID = gid
-		description = "公开目录可检索；此类全局歌单的详情暂不支持。" + description
 	}
 	if name == "" {
 		return model.Collection{}, false
@@ -475,15 +456,18 @@ func (k *KG) Playlist(ctx context.Context, raw string, offset int) (model.Collec
 	if offset < 0 || offset%kgDetailPageSize != 0 {
 		return model.Collection{}, ErrInput
 	}
-	if strings.HasPrefix(raw, "kg:playlist_") && kgGlobalPlaylistID(strings.TrimPrefix(raw, "kg:playlist_")) {
-		return model.Collection{}, ErrUnsupported
+	ctx, cancel := context.WithTimeout(ctx, 9*time.Second)
+	defer cancel()
+	if gid, ok := strings.CutPrefix(raw, "kg:playlist_"); ok && playlistsource.ValidKugouGlobalID(gid) {
+		return k.kgGlobalPlaylist(ctx, raw, gid, offset)
+	}
+	if chain, ok := strings.CutPrefix(raw, "kg:playlist_chain_"); ok {
+		return k.kgChainPlaylist(ctx, raw, chain, offset)
 	}
 	n, err := kgResourceNumber(raw, "playlist")
 	if err != nil {
 		return model.Collection{}, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 9*time.Second)
-	defer cancel()
 	root, err := k.kgGet(ctx, "mobiles.kugou.com", "/api/v3/special/info", url.Values{"specialid": {n}})
 	if err != nil {
 		return model.Collection{}, err
