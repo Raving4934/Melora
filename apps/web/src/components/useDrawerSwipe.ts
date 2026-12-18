@@ -138,9 +138,15 @@ export function useDrawerSwipe(
       void spring.finished.then(done, done)
     }
 
+    // 仅在抽屉接管横拖后取消原生滑动，避免移动浏览器把下次点按用来停止惯性滚动。
+    const preventNativeSwipe = (event: TouchEvent) => {
+      if (gesture?.dragging && event.cancelable && event.touches.length === 1) event.preventDefault()
+    }
+
     const reset = () => {
       const previous = gesture
       gesture = null
+      track.removeEventListener('touchmove', preventNativeSwipe, true)
       if (!previous?.dragging) return
       dragClick = { pointerId: previous.pointerId, until: performance.now() + 400 }
       element.removeAttribute('data-dragging')
@@ -192,6 +198,7 @@ export function useDrawerSwipe(
         samples: [{ x: event.clientX, time: event.timeStamp }],
         dragging: false,
       }
+      track.addEventListener('touchmove', preventNativeSwipe, { capture: true, passive: false })
       if (animation) {
         gesture.position = measure()
         stop()
@@ -209,7 +216,8 @@ export function useDrawerSwipe(
       if (!gesture.dragging) {
         const dx = event.clientX - gesture.startX
         const dy = event.clientY - gesture.startY
-        if (Math.max(Math.abs(dx), Math.abs(dy)) < (gesture.position ? 1 : touchSlop)) return
+        // 按住动画只冻结位置，达到正常拖动距离后再接管，避免吞掉导航点按。
+        if (Math.max(Math.abs(dx), Math.abs(dy)) < touchSlop) return
         if (Math.abs(dx) <= Math.abs(dy)) {
           abort()
           return
