@@ -27,7 +27,12 @@ export function DownloadDirectory({
   const [path, setPath] = useState('')
   return (
     <div className="download-directory">
-      <label htmlFor="download-root">下载保存目录</label>
+      <div className="settings-item-title">
+        <label htmlFor="download-root">下载保存目录</label>
+        <div id="download-directory-feedback" className="download-directory-feedback">
+          {feedback}
+        </div>
+      </div>
       {description && <p className="download-directory-description">{description}</p>}
       <div className="download-directory-inputs">
         <div className="download-directory-field">
@@ -66,9 +71,6 @@ export function DownloadDirectory({
           <FolderOpen size={17} aria-hidden="true" />
           <span>浏览</span>
         </button>
-      </div>
-      <div id="download-directory-feedback" className="download-directory-feedback">
-        {feedback}
       </div>
       {open && (
         <DirectoryBrowser

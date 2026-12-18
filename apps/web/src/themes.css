@@ -44,13 +44,7 @@
 }
 :root[data-theme='dark'] .side-column .main-nav a:not(.active),
 :root[data-theme='dark']
-  :is(
-    .playlist-fields label,
-    .download-directory > label,
-    .directory-browser-path,
-    .source-file-input strong,
-    .login-page h1
-  ) {
+  :is(.playlist-fields label, .directory-browser-path, .source-file-input strong, .login-page h1) {
   color: var(--text-primary);
 }
 :root[data-theme='dark']

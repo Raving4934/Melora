@@ -223,6 +223,7 @@ test('设置自动PATCH携带CSRF，旧令牌仅403→200一次重试，越权�
     await page.goto(prefix + '/settings#download-settings')
     const select = page.getByRole('combobox', { name: '文件命名格式', exact: true })
     await expect(select).toHaveText(fileNames[initial.fileNameFormat])
+    const before = await select.boundingBox()
     const saved = page.waitForResponse(
       (response) =>
         response.url().endsWith('/api/v1/settings') &&
@@ -236,7 +237,16 @@ test('设置自动PATCH携带CSRF，旧令牌仅403→200一次重试，越权�
       writeMetadata: false,
       showDirect: false,
     })
-    await expect(page.locator('#setting-fileNameFormat-feedback')).toHaveText('已保存')
+    const feedback = page.locator('#setting-fileNameFormat-feedback')
+    await expect(feedback).toHaveText('已保存')
+    expect(await select.boundingBox()).toEqual(before)
+    const label = (await page.locator('label[for="file-name-format"]').boundingBox())!
+    const receipt = (await feedback.boundingBox())!
+    expect(receipt.x).toBeGreaterThan(label.x + label.width)
+    expect(Math.abs(receipt.y + receipt.height / 2 - label.y - label.height / 2)).toBeLessThan(1)
+    await page.screenshot({ path: test.info().outputPath('saved.png'), scale: 'css' })
+    await expect(feedback).toBeEmpty()
+    expect(await select.boundingBox()).toEqual(before)
     expect(statuses).toEqual([403, 200])
     const expected = {
       fileNameFormat: next,

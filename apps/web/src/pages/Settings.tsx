@@ -3,7 +3,7 @@ import { playbackQualityGroup } from '../lib/play-quality'
 import { DavSettings } from '../components/DavSettings'
 import { SyncBackup } from '../components/SyncBackup'
 import { useEffect, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { LogOut } from 'lucide-react'
+import { Check, LogOut } from 'lucide-react'
 import { BasicSettings, PreferenceSwitch } from './BasicSettings'
 import { ChromeBackdrop } from '../components/ChromeBackdrop'
 import { Link, useLocation } from 'react-router'
@@ -90,6 +90,17 @@ export function createSettingsAutosave(
   }
   const status = (field: SettingField, feedback: Feedback) =>
     publish(snapshot.values, { ...snapshot.feedback, [field]: feedback })
+  const showSaved = (field: SettingField, values = snapshot.values) => {
+    const receipt: Feedback = { state: 'saved' }
+    publish(values, { ...snapshot.feedback, [field]: receipt })
+    // 切回设置页时不重复提示，旧计时器也不能清除新一次保存或报错。
+    setTimeout(() => {
+      if (snapshot.feedback[field] !== receipt) return
+      const feedback = { ...snapshot.feedback }
+      delete feedback[field]
+      publish(snapshot.values, feedback)
+    }, 2400)
+  }
   const drain = async () => {
     if (running) return
     running = true
@@ -117,10 +128,7 @@ export function createSettingsAutosave(
           confirmed = normalize(result)
           uncertain.delete(field)
           if (versions.get(field) === entry.version) {
-            publish(
-              { ...snapshot.values, [field]: confirmed[field] },
-              { ...snapshot.feedback, [field]: { state: 'saved' } },
-            )
+            showSaved(field, { ...snapshot.values, [field]: confirmed[field] })
           }
           saved(result, field)
         } catch (error) {
@@ -147,7 +155,7 @@ export function createSettingsAutosave(
       snapshot.feedback[field]?.state !== 'error'
     ) {
       queue.delete(field)
-      if (snapshot.feedback[field]) status(field, { state: 'saved' })
+      if (snapshot.feedback[field] && snapshot.feedback[field].state !== 'saved') showSaved(field)
       return
     }
     queue.set(field, { value: snapshot.values[field], version })
@@ -475,6 +483,7 @@ function SaveFeedback({
 }) {
   return (
     <div className="settings-inline-feedback" data-state={feedback?.state || 'idle'}>
+      {feedback?.state === 'saved' && <Check size={13} aria-hidden="true" />}
       <span id={`setting-${field}-feedback`} role="status" data-tooltip={feedback?.message}>
         {feedback?.state === 'saving'
           ? '保存中…'
@@ -484,7 +493,7 @@ function SaveFeedback({
               ? feedback.message || '保存失败'
               : feedback?.state === 'dirty'
                 ? '未保存'
-                : '\u00a0'}
+                : null}
       </span>
       <button
         type="button"
@@ -537,7 +546,10 @@ function SettingsEditor({ initial, group }: { initial: Settings; group: Settings
   const toggle = (field: 'embedTags' | 'autoSwitchSource', label: string, description: string) => (
     <div className="settings-item" key={field}>
       <div className="settings-item-control">
-        <strong id={`setting-${field}-label`}>{label}</strong>
+        <div className="settings-item-title">
+          <strong id={`setting-${field}-label`}>{label}</strong>
+          {stateFor(field)}
+        </div>
         <p id={`setting-${field}-description`}>{description}</p>
         <button
           type="button"
@@ -551,7 +563,6 @@ function SettingsEditor({ initial, group }: { initial: Settings; group: Settings
           <span />
         </button>
       </div>
-      {stateFor(field)}
     </div>
   )
   if (group === 'lx-source-settings') return toggle('autoSwitchSource', '自动换源', '播放失败时尝试其他音源')
@@ -560,7 +571,10 @@ function SettingsEditor({ initial, group }: { initial: Settings; group: Settings
       <>
         <div className="settings-item">
           <div className="settings-item-control">
-            <strong>在线播放音质</strong>
+            <div className="settings-item-title">
+              <strong>在线播放音质</strong>
+              {!preferMaster && stateFor('defaultQuality')}
+            </div>
             <p>首选音质不可用时自动降级</p>
             <SettingsChoice
               id="default-quality"
@@ -574,7 +588,6 @@ function SettingsEditor({ initial, group }: { initial: Settings; group: Settings
               }}
             />
           </div>
-          {!preferMaster && stateFor('defaultQuality')}
         </div>
         <PreferenceSwitch
           field="autoPlay"
@@ -602,7 +615,10 @@ function SettingsEditor({ initial, group }: { initial: Settings; group: Settings
     <SettingsCard download>
       <div className="settings-item">
         <div className="settings-item-control">
-          <label htmlFor="download-mode">下载方式</label>
+          <div className="settings-item-title">
+            <label htmlFor="download-mode">下载方式</label>
+            {stateFor('downloadMode')}
+          </div>
           <p id="download-mode-description">
             {values.downloadMode === undefined
               ? '当前服务版本未提供方式切换'
@@ -620,7 +636,6 @@ function SettingsEditor({ initial, group }: { initial: Settings; group: Settings
             onChange={(value) => editor.edit('downloadMode', value as DownloadMode)}
           />
         </div>
-        {stateFor('downloadMode')}
       </div>
       {serverDownloads && (
         <DownloadDirectory
@@ -634,7 +649,10 @@ function SettingsEditor({ initial, group }: { initial: Settings; group: Settings
       )}
       <div className="settings-item">
         <div className="settings-item-control">
-          <label htmlFor="file-name-format">文件命名格式</label>
+          <div className="settings-item-title">
+            <label htmlFor="file-name-format">文件命名格式</label>
+            {stateFor('fileNameFormat')}
+          </div>
           <p>{serverDownloads ? '下载音轨保存时使用的文件命名规则' : '保存位置由浏览器的下载设置决定'}</p>
           <SettingsChoice
             id="file-name-format"
@@ -649,13 +667,15 @@ function SettingsEditor({ initial, group }: { initial: Settings; group: Settings
             onChange={(value) => editor.edit('fileNameFormat', value as Settings['fileNameFormat'])}
           />
         </div>
-        {stateFor('fileNameFormat')}
       </div>
       {serverDownloads && (
         <>
           <div className="settings-item">
             <div className="settings-item-control">
-              <label htmlFor="concurrency">同时下载任务数</label>
+              <div className="settings-item-title">
+                <label htmlFor="concurrency">同时下载任务数</label>
+                {stateFor('concurrency')}
+              </div>
               <p>多线程并发数，过高可能影响检索稳定性</p>
               <SettingsChoice
                 id="concurrency"
@@ -669,7 +689,6 @@ function SettingsEditor({ initial, group }: { initial: Settings; group: Settings
                 onChange={(value) => editor.edit('concurrency', Number(value))}
               />
             </div>
-            {stateFor('concurrency')}
           </div>
           {toggle('embedTags', '内嵌元数据（ID3）与封面', '开启后将歌曲信息、专辑封面及歌词直接写入音频文件')}
         </>

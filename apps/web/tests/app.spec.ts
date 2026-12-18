@@ -1155,6 +1155,61 @@ test('MIME纠正后的文件格式真实可见、技术说明按需展开，不�
   await page.screenshot({ path: testInfo.outputPath('mime-corrected-formats.png') })
 })
 
+test('保存本地音乐开关时其余开关与目录按钮不闪烁，也不重复写入', async ({ page }) => {
+  let finish!: () => void
+  const response = new Promise<void>((resolve) => (finish = resolve))
+  const config = {
+    enabled: true,
+    root: '/music',
+    configured: true,
+    excludeShort: false,
+    excludeSmall: false,
+    autoComplete: false,
+    fnos: false,
+  }
+  const patches: unknown[] = []
+  await page.route('**/api/v1/local-music/settings', async (route) => {
+    if (route.request().method() === 'PATCH') {
+      const patch = route.request().postDataJSON()
+      patches.push(patch)
+      await response
+      Object.assign(config, patch)
+    }
+    await route.fulfill({ json: config })
+  })
+  await page.goto('/settings#local-music-settings')
+  const panel = page.locator('#local-music-settings')
+  const toggle = panel.getByRole('switch', { name: '排除小音频' })
+  const clear = panel.getByRole('button', { name: '取消选择' })
+  await expect(clear).toBeEnabled()
+  const appearance = () =>
+    panel.locator('.switch, .local-music-directory-actions button').evaluateAll((controls) =>
+      controls.map((control) => {
+        const { x, y, width, height } = control.getBoundingClientRect()
+        return { opacity: getComputedStyle(control).opacity, x, y, width, height }
+      }),
+    )
+  const initial = await appearance()
+  expect(initial).toHaveLength(6)
+  try {
+    await toggle.click()
+    await expect(panel).toHaveAttribute('aria-busy', 'true')
+    expect(await appearance()).toEqual(initial)
+    await clear.evaluate((button: HTMLButtonElement) => button.click())
+    await toggle.evaluate((button: HTMLButtonElement) => button.click())
+  } finally {
+    finish()
+  }
+  await expect(toggle).toBeChecked()
+  await expect(panel).toHaveAttribute('aria-busy', 'false')
+  expect(await appearance()).toEqual(initial)
+  expect(patches).toEqual([{ excludeSmall: true }])
+  await expect(clear).toBeEnabled()
+  await clear.click()
+  await expect(clear).toBeDisabled()
+  await expect(panel.getByText('未选择目录')).toBeVisible()
+})
+
 test('大曲库滚动和搜索保留完整的字母索引、选择与队列定位', async ({ page }) => {
   const count = 2400
   const tracks = Array.from({ length: count }, (_, i) => {

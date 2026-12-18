@@ -760,6 +760,26 @@ describe('v5 Settings 字段自动保存界面', () => {
 })
 
 describe('v5 字段队列边界', () => {
+  it('成功提示自动消失，后续的错误提示仍保留', async () => {
+    vi.useFakeTimers()
+    try {
+      const editor = createSettingsAutosave(base, async (patch) => {
+        if (patch.concurrency === 3) throw new Error('保存失败')
+        return { ...base, ...patch }
+      })
+      editor.edit('concurrency', 2)
+      editor.edit('writeLyrics', true)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(editor.getSnapshot().feedback.concurrency?.state).toBe('saved')
+      editor.edit('concurrency', 3)
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(editor.getSnapshot().feedback.concurrency?.state).toBe('error')
+      expect(editor.getSnapshot().feedback.writeLyrics).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('200响应未确认请求字段时不能伪造保存成功', async () => {
     const editor = createSettingsAutosave(base, async () => base)
     editor.edit('writeLyrics', true)

@@ -457,7 +457,8 @@
   grid-template-columns: minmax(0, 1fr) auto;
 }
 .settings-item-control > label,
-.settings-item-control > strong {
+.settings-item-control > strong,
+.settings-item-title {
   grid-column: 1;
   grid-row: 1;
   min-width: 0;
@@ -465,6 +466,18 @@
   font-size: 14px;
   font-weight: 650;
   line-height: 1.5;
+}
+.settings-item-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: 10px;
+}
+.settings-item-title > :is(label, strong) {
+  flex: none;
+  max-width: calc(100% - 70px);
+  font-weight: inherit;
+  overflow-wrap: anywhere;
 }
 .settings-item-control > p {
   grid-column: 1;
@@ -552,39 +565,40 @@
   border-radius: 999px;
 }
 .settings-inline-feedback {
-  position: absolute;
-  right: 0;
-  bottom: 4px;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  width: min(176px, 45%);
+  gap: 3px;
+  flex: 1;
   min-width: 0;
-  height: 18px;
   color: var(--settings-muted);
-  font-size: 11px;
+  font-size: 12px;
+  font-weight: 400;
   line-height: 18px;
-  pointer-events: none;
 }
-.settings-inline-feedback > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.settings-inline-feedback[data-state='saved'] {
+  color: var(--success);
+  animation: settings-saved 200ms ease 2s forwards;
+}
+@keyframes settings-saved {
+  to {
+    opacity: 0;
+  }
 }
 .settings-inline-feedback > button {
   display: none;
-  min-height: 18px;
-  padding: 0;
-  font-size: 11px;
-  pointer-events: auto;
 }
 .settings-inline-feedback[data-state='error'] {
   color: var(--danger);
+  flex-basis: 14em;
+  overflow-wrap: anywhere;
+  gap: 8px;
 }
 .settings-inline-feedback[data-state='error'] > button {
   display: inline-flex;
+  flex: none;
+  min-width: 44px;
+  padding-inline: 8px;
+  font-size: 12px;
 }
 /* LX 音源卡片 */
 .settings-v5 .settings-lx .section-heading {
@@ -1027,7 +1041,8 @@
     margin-top: 8px;
     font-size: 14px;
   }
-  .settings-item-control > :is(label, strong, p):has(~ :is(.settings-choice, .settings-select-skeleton)) {
+  .settings-item-control
+    > :is(label, strong, .settings-item-title, p):has(~ :is(.settings-choice, .settings-select-skeleton)) {
     grid-column: 1 / -1;
   }
   .preference-skeleton .download-directory-inputs > :last-child {
@@ -1036,9 +1051,6 @@
   .settings-v5 .download-directory-inputs input,
   .settings-v5 .settings-source-modal .source-url-input {
     font-size: 16px;
-  }
-  .settings-inline-feedback {
-    width: 100%;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -1232,8 +1244,11 @@
   flex-shrink: 0;
 }
 #local-music-settings :is(.switch, .local-music-directory-actions > button)[aria-disabled='true'] {
-  opacity: 0.6;
   cursor: default;
+}
+/* 保存时仍阻止重复提交，只有首次读取不到配置时才灰显开关。 */
+#local-music-settings[aria-busy='false'] .switch[aria-disabled='true'] {
+  opacity: 0.6;
 }
 @container (max-width: 420px) {
   .local-music-directory {

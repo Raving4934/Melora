@@ -523,7 +523,7 @@ for (const width of widths) {
         const items = section.locator('.settings-item-control:has(> :is(.settings-choice,.switch))')
         await expect(items.first()).toBeVisible()
         for (const item of await items.all()) {
-          const label = await box(item.locator(':scope > :is(label,strong)'))
+          const label = await box(item.locator(':scope > :is(label,strong,.settings-item-title)'))
           const control = await box(item.locator(':scope > :is(.settings-choice,.switch)'))
           controlEvidence.push({ label, control, section: body })
           expect.soft(control.height).toBeGreaterThanOrEqual(40)

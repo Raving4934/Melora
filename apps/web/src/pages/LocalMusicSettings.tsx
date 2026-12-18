@@ -62,7 +62,7 @@ export function LocalMusicSettings() {
   }
 
   return (
-    <section id="local-music-settings" className="settings-section" tabIndex={-1}>
+    <section id="local-music-settings" className="settings-section" tabIndex={-1} aria-busy={saving}>
       <SectionHeader title="本地音乐" />
       <div className="settings-card-body">
         <MusicSwitch
@@ -95,7 +95,8 @@ export function LocalMusicSettings() {
             <button
               type="button"
               className="button secondary small"
-              disabled={locked || !config?.root}
+              disabled={!config?.root}
+              aria-disabled={saving || undefined}
               onClick={() => commit({ root: '' })}
             >
               取消选择
