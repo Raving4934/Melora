@@ -36,12 +36,13 @@ type scanIndex struct {
 }
 
 type Page struct {
-	Tracks  []Track `json:"tracks"`
-	Cursor  string  `json:"cursor"`
-	Pending bool    `json:"pending"`
-	Scanned int     `json:"scanned"`
-	Indexed int     `json:"indexed"`
-	Reset   bool    `json:"reset,omitempty"`
+	Tracks   []Track `json:"tracks"`
+	Cursor   string  `json:"cursor"`
+	Pending  bool    `json:"pending"` // 客户端还需读取下一批，含已完成索引的分页。
+	Scanning bool    `json:"scanning"`
+	Scanned  int     `json:"scanned"`
+	Indexed  int     `json:"indexed"`
+	Reset    bool    `json:"reset,omitempty"`
 }
 
 func (l *Library) startScanLocked() *scanIndex {
@@ -172,7 +173,8 @@ func (l *Library) Page(ctx context.Context, cursor string, refresh bool) (Page, 
 		}
 	}
 	page.Cursor = index.generation + ":" + strconv.Itoa(end)
-	page.Pending = index.changed != nil || end < len(index.order)
+	page.Scanning = index.changed != nil
+	page.Pending = page.Scanning || end < len(index.order)
 	return page, nil
 }
 

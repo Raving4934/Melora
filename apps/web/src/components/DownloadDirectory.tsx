@@ -1,6 +1,6 @@
 import { useEffect, useId, useState, type ReactNode } from 'react'
 import { useMutation } from '@tanstack/react-query'
-import { Check, ChevronRight, FolderOpen } from 'lucide-react'
+import { Check, ChevronRight, FolderOpen, RefreshCw } from 'lucide-react'
 import { useAPI } from '../lib/api'
 import { errorMessage } from '../lib/format'
 import { openFnosSettings, useFnosHost } from '../lib/fnos'
@@ -131,12 +131,15 @@ export function DirectoryBrowser({
   const listingError = listing.error || listing.backgroundError
   const current = listing.data?.path === path && !listing.isPlaceholderData
   const canSelect = current && !listing.isFetching && !listingError
+  const refreshing = listing.isFetching && current
+  const directories = listing.data?.directories ?? []
   return (
     <Modal title={title} className="download-directory-modal" onClose={onClose} mobileSheet={mobileSheet}>
       <section
         className="authorized-directory-browser"
         aria-label="目录浏览器"
         aria-busy={listing.isFetching}
+        data-refreshing={refreshing || undefined}
       >
         <div className="directory-browser-toolbar">
           <button type="button" className="text-button" disabled={!path} onClick={() => onBrowse('')}>
@@ -152,50 +155,58 @@ export function DirectoryBrowser({
           </button>
           <button
             type="button"
-            className="text-button"
+            className="text-button directory-browser-refresh"
             disabled={listing.isFetching}
             onClick={() => void listing.refetch()}
           >
+            <RefreshCw size={14} aria-hidden="true" />
             刷新列表
           </button>
         </div>
         <p className="directory-browser-path">{path || '全部目录'}</p>
-        <div className={`directory-browser-status ${listingError ? 'has-error' : ''}`} role="status">
-          {listingError
-            ? `${errorMessage(listingError)}`
-            : listing.isFetching
-              ? '正在读取目录…'
-              : listing.data?.truncated
-                ? manualEntry
-                  ? '目录较多；可手动填写完整路径。'
-                  : '目录较多，只显示部分子目录。'
-                : '\u00a0'}
-        </div>
-        <div className="directory-browser-list">
-          <ul>
-            {listing.data?.directories.map((directory) => (
-              <li key={directory.path}>
-                <button
-                  type="button"
-                  disabled={!canSelect}
-                  onClick={() => onBrowse(directory.path)}
-                  aria-label={`打开目录 ${directory.path}`}
-                >
-                  <div className="directory-item-icon">
-                    <FolderOpen size={16} />
-                  </div>
-                  <span>
-                    <strong>{directory.name}</strong>
-                    <small>{directory.path}</small>
-                  </span>
-                  <ChevronRight size={16} className="directory-item-chevron" />
-                </button>
-              </li>
-            ))}
-          </ul>
-          {!listing.data && <p className="muted">{listingError ? '请重试读取目录。' : '正在读取目录…'}</p>}
-          {current && !listing.isFetching && !listingError && !listing.data?.directories.length && (
-            <p className="muted">{path ? '此目录没有可浏览的子目录。' : emptyRootMessage}</p>
+        {listing.isFetching && (current || !!directories.length) && (
+          <span className="sr-only" role="status">
+            {refreshing ? '正在刷新目录…' : '正在读取目录…'}
+          </span>
+        )}
+        <div className="directory-browser-list" data-roots={!path || undefined}>
+          {listingError ? (
+            <p className="directory-browser-error" role="alert">
+              {errorMessage(listingError)}
+            </p>
+          ) : !current && !directories.length ? (
+            <p className="directory-browser-loading" role="status">
+              正在读取目录…
+            </p>
+          ) : !directories.length ? (
+            <p>{path ? '此目录没有可浏览的子目录。' : emptyRootMessage}</p>
+          ) : listing.data?.truncated ? (
+            <p role="status">
+              {manualEntry ? '目录较多，可手动填写完整路径。' : '目录较多，只显示部分子目录。'}
+            </p>
+          ) : null}
+          {!!directories.length && (
+            <ul>
+              {directories.map((directory) => (
+                <li key={directory.path}>
+                  <button
+                    type="button"
+                    disabled={!canSelect}
+                    onClick={() => onBrowse(directory.path)}
+                    aria-label={`打开目录 ${directory.path}`}
+                  >
+                    <div className="directory-item-icon">
+                      <FolderOpen size={16} />
+                    </div>
+                    <span>
+                      <strong>{directory.name}</strong>
+                      <small>{directory.path}</small>
+                    </span>
+                    <ChevronRight size={16} className="directory-item-chevron" />
+                  </button>
+                </li>
+              ))}
+            </ul>
           )}
         </div>
         {fnos && (

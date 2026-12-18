@@ -132,6 +132,15 @@
   opacity: 0.45;
   cursor: not-allowed;
 }
+.authorized-directory-browser[data-refreshing] .directory-browser-refresh:disabled,
+.authorized-directory-browser[data-refreshing] .directory-browser-list button:disabled {
+  opacity: 1;
+  cursor: progress;
+}
+.authorized-directory-browser[aria-busy='true'] .directory-browser-refresh svg {
+  color: var(--blue);
+  animation: spin 1s linear 250ms infinite;
+}
 .directory-browser-path {
   padding: 8px 12px;
   background: var(--surface-subtle);
@@ -146,23 +155,6 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.directory-browser-status {
-  min-height: 24px;
-  margin-bottom: 12px;
-  font-size: 12.5px;
-  line-height: 1.5;
-  color: var(--text-secondary);
-  overflow: auto;
-  overflow-wrap: anywhere;
-  border-radius: 8px;
-}
-.directory-browser-status.has-error {
-  padding: 8px 12px;
-  background: var(--surface-subtle);
-  border: 1px solid var(--line);
-  color: var(--danger);
-  font-weight: 500;
 }
 .directory-browser-list {
   height: 250px;
@@ -246,12 +238,27 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  height: 100%;
-  padding: 24px;
+  padding: 12px 16px;
   text-align: center;
   font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
   color: var(--text-secondary);
   margin: 0;
+}
+.directory-browser-list > p:only-child {
+  min-height: 100%;
+}
+.directory-browser-list .directory-browser-error {
+  color: var(--danger);
+}
+.directory-browser-loading {
+  animation: directory-loading-in 150ms ease 300ms backwards;
+}
+@keyframes directory-loading-in {
+  from {
+    opacity: 0;
+  }
 }
 .directory-browser-host-note {
   margin: 12px 0 0;
@@ -288,8 +295,14 @@
   font-weight: 550;
 }
 @media (max-width: 640px) {
+  .directory-browser-list:not([data-roots]) {
+    height: auto;
+    min-height: 68px;
+    overflow: visible;
+  }
   .directory-browser-toolbar .text-button {
     min-height: 44px;
+    padding-inline: 8px;
   }
   .directory-browser-footer {
     align-items: flex-start;
@@ -316,6 +329,22 @@
   }
   .download-directory-inputs > .button span {
     display: none;
+  }
+}
+
+/* 根目录从未授权到授权时保留两行空间，子目录依内容展开，短窗整层滚动。 */
+@media (max-width: 640px) and (height > 480px) {
+  .download-directory-modal .directory-browser-list[data-roots] {
+    height: 114px;
+    overscroll-behavior: auto;
+  }
+  .directory-browser-list[data-roots] ul {
+    min-height: 100%;
+    display: grid;
+    grid-auto-rows: minmax(56px, 1fr);
+  }
+  .directory-browser-list[data-roots] li button {
+    height: 100%;
   }
 }
 

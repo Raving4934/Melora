@@ -1163,11 +1163,6 @@
     width: 100%;
     min-width: 0;
   }
-  .settings-v5 .modal .directory-browser-list {
-    height: auto;
-    max-height: none;
-    overflow: visible;
-  }
   .settings-v5 .modal::backdrop {
     backdrop-filter: blur(4px);
     background: rgb(15 23 42 / 34%);

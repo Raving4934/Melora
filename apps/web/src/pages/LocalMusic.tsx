@@ -118,7 +118,9 @@ export function LocalMusicPage() {
       showCovers,
     })
   const refreshDisabled = busy !== null || library.isFetching
-  const scanning = library.scanning || busy === 'refresh' || library.isPending
+  const scanning = library.scanning || busy === 'refresh'
+  const loading =
+    library.isPending || (!scanning && !tracks.length && library.isFetching && !!library.data?.pending)
   const scanText = busy === 'refresh' ? '正在刷新本地歌曲' : '正在扫描本地歌曲'
 
   useLayoutEffect(() => {
@@ -377,7 +379,7 @@ export function LocalMusicPage() {
           <span>{playLabel}</span>
         </>
       ) : (
-        <span>{library.isPending ? '' : queue.length}</span>
+        <span>{loading ? '' : queue.length}</span>
       )}
     </button>
   )
@@ -398,7 +400,7 @@ export function LocalMusicPage() {
             <div>
               <h1>本地歌曲</h1>
               <span className="local-library-count">
-                {!library.isPending &&
+                {!loading &&
                   (searching ? `${queue.length} / ${tracks.length} 首` : `${tracks.length} 首歌曲`)}
               </span>
             </div>
@@ -497,7 +499,7 @@ export function LocalMusicPage() {
 
       <div className="local-music-body">
         <div className="local-music-viewport">
-          <QueryState pending={false} error={library.error} retry={() => library.refetch()}>
+          <QueryState pending={loading} error={library.error} retry={() => library.refetch()}>
             {scanning && !(desktop ? tracks.length : queue.length) ? (
               <div className="local-scan-status" role="status">
                 <LoaderCircle className="spin" size={24} aria-hidden />

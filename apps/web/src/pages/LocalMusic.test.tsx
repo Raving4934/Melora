@@ -292,6 +292,7 @@ it('刷新只在第一页重扫，保留列表与筛选到末页并按歌曲去�
   mount()
   click('刷新')
   expect(screen.getByRole('button', { name: '刷新' })).toBeDisabled()
+  expect(screen.getByRole('status')).toHaveTextContent('正在刷新本地歌曲')
   click('搜索本地歌曲')
   const search = screen.getByRole('searchbox')
   fireEvent.change(search, { target: { value: '中文' } })
@@ -313,6 +314,32 @@ it('刷新只在第一页重扫，保留列表与筛选到末页并按歌曲去�
   expect(queryClient.getQueryData(['/local-music'])).toMatchObject({ tracks: [first, song(4, '中文新曲')] })
 })
 
+it.each([true, false])('首次请求和已完成索引的分页均不显示扫描或空态（小屏 %s）', async (compact) => {
+  compactLayout(compact)
+  function deferred() {
+    let resolve!: (response: Response) => void
+    const promise = new Promise<Response>((done) => {
+      resolve = done
+    })
+    return { promise, resolve }
+  }
+  const start = deferred()
+  const end = deferred()
+  vi.stubGlobal('fetch', vi.fn().mockReturnValueOnce(start.promise).mockReturnValueOnce(end.promise))
+  mount(null)
+  expect(screen.queryByText(/正在扫描|尚未配置|还没有本地歌曲/)).toBeNull()
+  start.resolve(
+    json({ configured: true, tracks: [first], pending: true, scanning: false, cursor: 'cached:1' }),
+  )
+  const ready = await screen.findByRole('button', { name: '播放 繁體' })
+  expect(screen.queryByText(/正在扫描/)).toBeNull()
+  expect(screen.getByRole('button', { name: '刷新' })).toBeDisabled()
+  end.resolve(json({ configured: true, tracks: [second], pending: false, scanning: false }))
+  expect(await screen.findByRole('button', { name: '播放 Éclair' })).toBeVisible()
+  expect(screen.getByRole('button', { name: '播放 繁體' })).toBe(ready)
+  expect(screen.getByRole('button', { name: '刷新' })).toBeEnabled()
+})
+
 it.each([true, false])('渐进读取空批次时显示扫描状态，首批就能点播（小屏 %s）', async (compact) => {
   compactLayout(compact)
   let finish!: (response: Response) => void
@@ -322,10 +349,17 @@ it.each([true, false])('渐进读取空批次时显示扫描状态，首批就�
   const fetcher = vi
     .fn()
     .mockResolvedValueOnce(
-      json({ configured: true, tracks: [], pending: true, cursor: 'scan:0', scanned: 16 }),
+      json({ configured: true, tracks: [], pending: true, scanning: true, cursor: 'scan:0', scanned: 16 }),
     )
     .mockResolvedValueOnce(
-      json({ configured: true, tracks: [first], pending: true, cursor: 'scan:1', scanned: 24 }),
+      json({
+        configured: true,
+        tracks: [first],
+        pending: true,
+        scanning: true,
+        cursor: 'scan:1',
+        scanned: 24,
+      }),
     )
     .mockReturnValueOnce(tail)
   vi.stubGlobal('fetch', fetcher)
@@ -389,7 +423,7 @@ it('扫描期间删除曲目，在途的旧分页无法把它加回来', async (
     const url = new URL(String(input), window.location.origin)
     if (url.pathname.endsWith('/delete')) return json({ deleted: [first.id], failed: [] })
     if (url.searchParams.has('cursor')) return tail
-    return json({ configured: true, tracks: [first], pending: true, cursor: 'scan:1' })
+    return json({ configured: true, tracks: [first], pending: true, scanning: true, cursor: 'scan:1' })
   })
   vi.stubGlobal('fetch', fetcher)
   mount(null)

@@ -468,3 +468,52 @@ test('未配置 WebDAV 时跨浏览器恢复和取消歌手收藏', async ({ pag
     await other.close()
   }
 })
+
+test('重复打开 590 首本地歌曲只读取缓存分页，首屏和翻页不闪扫描提示', async ({ page }, info) => {
+  const prefix = prefixFor(info.project.name)
+  const tracks = Array.from({ length: 590 }, (_, i) => ({
+    id: 'local:' + i.toString(16).padStart(64, '0'),
+    title: '本地歌曲 ' + i,
+    fileName: i + '.flac',
+    providerId: 'local',
+    artist: '本地歌手',
+    duration: 180,
+    qualities: ['flac'],
+  }))
+  await page.route('**/api/v1/auth/session', async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({ response, json: { ...(await response.json()), localMusicEnabled: true } })
+  })
+  const cursors: string[] = []
+  await page.route('**/api/v1/local-music?*', async (route) => {
+    const params = new URL(route.request().url()).searchParams
+    expect(params.has('refresh')).toBe(false)
+    cursors.push(params.get('cursor') ?? '')
+    const start = Number(params.get('cursor'))
+    const end = start + 200
+    await route.fulfill({
+      json: {
+        configured: true,
+        scanning: false,
+        scanned: 590,
+        pending: end < tracks.length,
+        tracks: tracks.slice(start, end),
+        cursor: String(end),
+      },
+    })
+  })
+  await page.addInitScript(() => {
+    new MutationObserver(() => {
+      if (document.querySelector('.local-scan-status, .local-list-scanning'))
+        document.documentElement.dataset.scanSeen = 'true'
+    }).observe(document, { childList: true, subtree: true })
+  })
+  for (const theme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme: theme })
+    await page.goto(prefix + '/local-music')
+    await expect(page.getByRole('list', { name: '本地歌曲列表' })).toBeVisible()
+    await expect(page.getByRole('button', { name: '刷新', exact: true })).toBeEnabled()
+    await expect(page.locator('html')).not.toHaveAttribute('data-scan-seen', 'true')
+  }
+  expect(cursors).toEqual(['', '200', '400', '', '200', '400'])
+})

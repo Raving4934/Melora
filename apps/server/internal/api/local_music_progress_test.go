@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -94,8 +95,9 @@ func TestLocalMusicProgressivePagesAndRefresh(t *testing.T) {
 	t.Logf("%d songs, first response %s, first track %s, complete %s", songs, firstResponse, firstTrack, time.Since(started))
 
 	first := get("")
-	if len(first.Tracks) != 200 || !first.Pending {
-		t.Fatal("cached scan did not return 200 songs")
+	generation, _, _ := strings.Cut(page.Cursor, ":")
+	if len(first.Tracks) != 200 || !first.Pending || first.Scanning || first.Cursor != generation+":200" {
+		t.Fatal("复用完整索引读取第一页不应触发扫描")
 	}
 	deleted := first.Tracks[0].ID
 	w := request(s, http.MethodPost, localMusicPath+"/delete", map[string][]string{"ids": {deleted}}, nil)
@@ -103,7 +105,7 @@ func TestLocalMusicProgressivePagesAndRefresh(t *testing.T) {
 	next := get(first.Cursor)
 	third := get(next.Cursor)
 	last := get(third.Cursor)
-	if len(next.Tracks) != 200 || len(third.Tracks) != 200 || len(last.Tracks) != songs-600 || last.Pending || last.Indexed != songs-1 {
+	if next.Scanning || third.Scanning || last.Scanning || len(next.Tracks) != 200 || len(third.Tracks) != 200 || len(last.Tracks) != songs-600 || last.Pending || last.Indexed != songs-1 {
 		t.Fatalf("cursor moved after deletion: second=%d last=%d pending=%t", len(next.Tracks), len(last.Tracks), last.Pending)
 	}
 	oldCursor := last.Cursor
@@ -119,7 +121,7 @@ func TestLocalMusicProgressivePagesAndRefresh(t *testing.T) {
 		t.Fatal("stale cursor did not reset after refresh")
 	}
 	assertStatus(t, request(s, http.MethodPatch, musicSettingsPath, map[string]bool{"enabled": false}, nil), http.StatusOK)
-	if disabled := get(oldCursor); disabled.Configured || disabled.Pending || len(disabled.Tracks) != 0 || disabled.Tracks == nil {
+	if disabled := get(oldCursor); disabled.Configured || disabled.Scanning || disabled.Pending || len(disabled.Tracks) != 0 || disabled.Tracks == nil {
 		t.Fatalf("disabled library returned %+v", disabled)
 	}
 }

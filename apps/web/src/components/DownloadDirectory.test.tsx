@@ -148,6 +148,29 @@ describe('v5 下载目录紧凑输入与 Modal', () => {
     expect(screen.getByLabelText('下载保存目录')).toHaveValue('/draft')
     expect(commits).not.toHaveBeenCalled()
   })
+  it('首次读取只提示一次，刷新期间保留原行并禁止提交过期目录', async () => {
+    const first = deferred()
+    override = () => first.promise
+    show()
+    fireEvent.click(screen.getByRole('button', { name: '浏览' }))
+    expect(screen.getByText('正在读取目录…')).toHaveAttribute('role', 'status')
+    const result = { path: '', directories: [{ name: '音乐', path: root }] }
+    await act(async () => first.resolve(json(result)))
+    const row = await screen.findByRole('button', { name: `打开目录 ${root}` })
+    const next = deferred()
+    override = () => next.promise
+    const refresh = screen.getByRole('button', { name: '刷新列表' })
+    fireEvent.click(refresh)
+    await waitFor(() => expect(refresh).toBeDisabled())
+    expect(screen.queryByText('正在读取目录…')).toBeNull()
+    expect(screen.getByText('正在刷新目录…')).toHaveClass('sr-only')
+    expect(row).toBeDisabled()
+    await act(async () => next.resolve(json(result)))
+    await waitFor(() => expect(row).toBeEnabled())
+    expect(screen.getByRole('button', { name: `打开目录 ${root}` })).toBe(row)
+    expect(screen.queryByText('正在刷新目录…')).toBeNull()
+    expect(commits).not.toHaveBeenCalled()
+  })
   it('目录请求失败显示服务真实短错误，可重试，不伪造目录或保存成功', async () => {
     override = () =>
       json({ error: { code: 'directory_unreadable', message: '目录不可访问：请检查挂载权限' } }, 403)

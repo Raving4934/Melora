@@ -56,7 +56,7 @@ func TestLocalMusicPublishedTracksPlayableWhileScanning(t *testing.T) {
 	library.latest = scanning
 	library.publish(scanning, []entry{item}, 1)
 	page, err := library.Page(t.Context(), "", false)
-	if err != nil || !page.Pending || len(page.Tracks) != 1 {
+	if err != nil || !page.Pending || !page.Scanning || len(page.Tracks) != 1 {
 		t.Fatalf("expected one pending track: %+v %v", page, err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)

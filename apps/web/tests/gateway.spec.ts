@@ -387,6 +387,91 @@ test.describe('飞牛手机宿主', () => {
     await page.screenshot({ path: info.outputPath('fnos-settings.png'), scale: 'css' })
   })
 
+  test('飞牛目录抽屉首次授权和再次刷新时保持按钮位置，短窗口可滚动到底部', async ({ page }, info) => {
+    const root = '/vol1/1000/Music'
+    let authorized = false
+    let pendingRead = Promise.resolve()
+    await page.route('**/api/v1/local-music/directories', async (route) => {
+      await pendingRead
+      await route.fulfill({
+        json: {
+          path: '',
+          parent: '',
+          root: '',
+          roots: authorized ? [root] : [],
+          directories: authorized ? [{ name: 'Music', path: root }] : [],
+          truncated: false,
+        },
+      })
+    })
+
+    await page.setViewportSize({ width: 393, height: 800 })
+    if (info.project.name === 'fnos-mobile') {
+      await page.goto(prefix + '/settings')
+      await page
+        .getByRole('group', { name: '主题模式' })
+        .locator('label')
+        .filter({ hasText: '浅色模式' })
+        .click()
+      await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+    }
+    await page.goto(prefix + '/settings#local-music-settings')
+    await page.getByRole('button', { name: '选择目录', exact: true }).click()
+    const picker = page.getByRole('dialog', { name: '选择音乐目录' })
+    const browser = picker.getByRole('region', { name: '目录浏览器' })
+    const refresh = picker.getByRole('button', { name: '刷新列表' })
+    const choose = picker.getByRole('button', { name: '选择此目录' })
+    const directory = picker.getByRole('button', { name: '打开目录 ' + root, exact: true })
+    await expect(picker).toHaveAttribute('data-sheet', '')
+    await expect(browser).toHaveAttribute('aria-busy', 'false')
+    await expect(directory).toHaveCount(0)
+    await picker.evaluate(async (node) => {
+      await Promise.all(node.getAnimations().map((animation) => animation.finished.catch(() => {})))
+    })
+    const positions = () => Promise.all([picker, refresh, choose].map((node) => node.boundingBox()))
+    const initial = await positions()
+    expect(initial.every(Boolean)).toBe(true)
+
+    const refreshAndCompare = async (whileReading?: () => Promise<void>) => {
+      let finishRead!: () => void
+      pendingRead = new Promise<void>((resolve) => (finishRead = resolve))
+      try {
+        await refresh.click()
+        await expect(browser).toHaveAttribute('aria-busy', 'true')
+        expect(await positions()).toEqual(initial)
+        await whileReading?.()
+      } finally {
+        finishRead()
+      }
+      await expect(browser).toHaveAttribute('aria-busy', 'false')
+      expect(await positions()).toEqual(initial)
+      await expect(directory).toBeEnabled()
+    }
+
+    authorized = true
+    await refreshAndCompare()
+    await refreshAndCompare(async () => {
+      await expect(directory).toBeVisible()
+      await expect(directory).toBeDisabled()
+      await page.screenshot({
+        path: info.outputPath('fnos-directory-refresh.png'),
+        scale: 'css',
+        animations: 'disabled',
+      })
+    })
+
+    await page.setViewportSize({ width: 300, height: 220 })
+    await page.addStyleTag({
+      content: '.download-directory-modal :is(button, p, h2) { font-size: 22px !important }',
+    })
+    for (const button of [choose, picker.getByRole('button', { name: '飞牛应用设置' })]) {
+      await button.scrollIntoViewIfNeeded()
+      await expect(button).toBeInViewport({ ratio: 0.95 })
+    }
+    await picker.getByRole('button', { name: '飞牛应用设置' }).click()
+    await expect(page.locator('html')).toHaveAttribute('data-last-call', 'openAppSetting')
+  })
+
   test('文件管理器打开授权歌曲，清理路径并按本地 ID 查询飞牛详情', async ({
     page,
     request,
