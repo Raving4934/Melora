@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"maps"
@@ -12,37 +11,57 @@ import (
 	"unicode"
 
 	"melora/internal/davsync"
+	"melora/internal/model"
 )
 
 type davPlaylistMatch struct {
 	byRemote map[string]string
 	byLocal  map[string]string
 	byTitle  map[string][]string
+	bound    map[string]bool
 }
 
 func newDAVPlaylistMatch(ctx context.Context, tx *sql.Tx) (davPlaylistMatch, error) {
 	rows, err := tx.QueryContext(ctx, `
- SELECT p.id,p.title,COALESCE(l.remote_id,'') FROM user_playlists p
- LEFT JOIN dav_playlist_links l ON l.playlist_id=p.id ORDER BY p.id`)
+ SELECT p.id,p.title,COALESCE(l.remote_id,''),i.playlist_id IS NOT NULL FROM user_playlists p
+ LEFT JOIN dav_playlist_links l ON l.playlist_id=p.id
+ LEFT JOIN user_playlist_imports i ON i.playlist_id=p.id ORDER BY p.id`)
 	if err != nil {
 		return davPlaylistMatch{}, err
 	}
 	defer rows.Close()
 	out := davPlaylistMatch{
 		byRemote: make(map[string]string), byLocal: make(map[string]string), byTitle: make(map[string][]string),
+		bound: make(map[string]bool),
 	}
 	for rows.Next() {
 		var id, title, remote string
-		if err := rows.Scan(&id, &title, &remote); err != nil {
+		var bound bool
+		if err := rows.Scan(&id, &title, &remote, &bound); err != nil {
 			return davPlaylistMatch{}, err
 		}
 		out.byTitle[title] = append(out.byTitle[title], id)
 		out.byLocal[id] = remote
+		out.bound[id] = bound
 		if remote != "" {
 			out.byRemote[remote] = id
 		}
 	}
 	return out, rows.Err()
+}
+
+func (m *davPlaylistMatch) localID(remoteID string) string {
+	if _, exists := m.byLocal[remoteID]; exists {
+		return remoteID
+	}
+	return m.byRemote[remoteID]
+}
+
+func (m *davPlaylistMatch) add(ctx context.Context, tx *sql.Tx, remoteID string, p model.UserPlaylist) error {
+	m.byLocal[p.ID] = ""
+	m.byTitle[p.Title] = append(m.byTitle[p.Title], p.ID)
+	_, err := m.link(ctx, tx, remoteID, p.ID)
+	return err
 }
 
 func (m *davPlaylistMatch) link(ctx context.Context, tx *sql.Tx, remote, local string) (bool, error) {
@@ -128,6 +147,11 @@ func mergeDAVPlaylists(ctx context.Context, tx *sql.Tx, items []davsync.Row) (in
 	if err != nil {
 		return 0, err
 	}
+	davAliases, err := readDAVAliases(ctx, tx)
+	if err != nil {
+		return 0, err
+	}
+	aliases := davPlaylistAliases(davAliases)
 	remoteTitles := make(map[string]int)
 	for _, row := range items {
 		if title, _, err := davTitleAndDescription(row); err == nil {
@@ -145,96 +169,52 @@ func mergeDAVPlaylists(ctx context.Context, tx *sql.Tx, items []davsync.Row) (in
 		if err != nil {
 			continue
 		}
-		id := m.byRemote[remote]
-		if _, exists := m.byLocal[remote]; exists {
-			id = remote
-		}
-		if len(m.byTitle[title]) == 1 && remoteTitles[title] == 1 && id == "" {
+		source := davsync.PlaylistBinding(row)
+		id := m.localID(remote)
+		if source == nil && len(m.byTitle[title]) == 1 && remoteTitles[title] == 1 && id == "" {
 			candidate := m.byTitle[title][0]
-			if m.byLocal[candidate] == "" {
+			if m.byLocal[candidate] == "" && !m.bound[candidate] {
 				id = candidate
 			}
 		}
+		var p model.UserPlaylist
 		if id == "" {
-			if len(m.byLocal) >= MaxUserPlaylists {
-				return 0, ErrUserPlaylistLimit
-			}
-			id = "local:" + rand.Text()
-			now := playlistTimestamp("")
-			if _, err := tx.ExecContext(ctx, "INSERT INTO user_playlists(id,title,description,created_at,updated_at) VALUES(?,?,?,?,?)",
-				id, title, description, now, now); err != nil {
+			p, err = createUserPlaylist(ctx, tx, title, description)
+			if err != nil {
 				return 0, err
 			}
-			m.byLocal[id] = ""
-			m.byTitle[title] = append(m.byTitle[title], id)
+			if err := m.add(ctx, tx, remote, p); err != nil {
+				return 0, err
+			}
 			changed++
+		} else {
+			p, err = readUserPlaylist(ctx, tx, id)
+			if err != nil {
+				return 0, err
+			}
+			if p.ImportSource != nil && source != nil && !davsync.SamePlaylistBinding(p.ImportSource, source) {
+				continue
+			}
+			added, err := m.link(ctx, tx, remote, id)
+			if err != nil {
+				return 0, err
+			}
+			if added {
+				changed++
+			}
 		}
-		added, err := m.link(ctx, tx, remote, id)
+		incoming, err := readDAVPlaylist(ctx, tx, row, aliases)
 		if err != nil {
 			return 0, err
 		}
-		if added {
-			changed++
-		}
-		count, err := addDAVPlaylistSongs(ctx, tx, id, davPlaylistSongs(row))
+		count, err := mergeDAVPlaylistAppends(ctx, tx, &p, incoming)
 		if err != nil {
 			return 0, err
 		}
 		changed += count
+		m.bound[p.ID] = p.ImportSource != nil
 	}
 	return changed, nil
-}
-
-func addDAVPlaylistSongs(ctx context.Context, tx *sql.Tx, id string, songs []davsync.Row) (int, error) {
-	if len(songs) == 0 {
-		return 0, nil
-	}
-	playlist, err := readUserPlaylist(ctx, tx, id)
-	if err != nil {
-		return 0, err
-	}
-	members := make(map[string]bool, len(playlist.Tracks))
-	for _, track := range playlist.Tracks {
-		members[track.ID] = true
-	}
-	position := 0
-	err = tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(position),-1)+1 FROM user_playlist_tracks WHERE playlist_id=?", id).
-		Scan(&position)
-	if err != nil {
-		return 0, err
-	}
-	added := 0
-	for _, row := range songs {
-		track, _, ok := davTrack(row)
-		if !ok {
-			continue
-		}
-		if err := rememberDAVSong(ctx, tx, row); err != nil {
-			return 0, err
-		}
-		if members[track.ID] {
-			continue
-		}
-		if len(members) >= MaxUserPlaylistTracks {
-			return 0, ErrUserPlaylistTrackLimit
-		}
-		payload, err := json.Marshal(track)
-		if err != nil {
-			return 0, err
-		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO user_playlist_tracks(playlist_id,track_id,payload,position) VALUES(?,?,?,?)",
-			id, track.ID, string(payload), position); err != nil {
-			return 0, err
-		}
-		members[track.ID] = true
-		position++
-		added++
-	}
-	if added == 0 {
-		return 0, nil
-	}
-	_, err = tx.ExecContext(ctx, "UPDATE user_playlists SET updated_at=? WHERE id=?", playlistTimestamp(playlist.UpdatedAt), id)
-	return added, err
 }
 
 func mergeDAVFavorites(ctx context.Context, tx *sql.Tx, rows davsync.Rows) (int, error) {
@@ -281,8 +261,8 @@ func mergeDAVFavorites(ctx context.Context, tx *sql.Tx, rows davsync.Rows) (int,
 	return changed, nil
 }
 
-// MergeDAVRecords 应用本轮新观察到的记录。缺项和旧记录不覆盖既有收藏、歌单名称与排序。
-func (s *Store) MergeDAVRecords(ctx context.Context, incoming davsync.Rows) (int, error) {
+// MergeDAVRecords 应用本轮新观察到的记录。已绑定来源的完整歌单更新须与同步前的快照相符。
+func (s *Store) MergeDAVRecords(ctx context.Context, incoming davsync.Rows, updates ...davsync.ImportedPlaylistUpdate) (int, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -296,6 +276,10 @@ func (s *Store) MergeDAVRecords(ctx context.Context, incoming davsync.Rows) (int
 	if err != nil {
 		return 0, err
 	}
+	updated, err := mergeDAVPlaylistUpdates(ctx, tx, updates)
+	if err != nil {
+		return 0, err
+	}
 	extras, err := mergeDAVExtras(ctx, tx, incoming)
 	if err != nil {
 		return 0, err
@@ -303,5 +287,5 @@ func (s *Store) MergeDAVRecords(ctx context.Context, incoming davsync.Rows) (int
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
-	return favorites + playlists + extras, nil
+	return favorites + playlists + updated + extras, nil
 }

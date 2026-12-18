@@ -75,18 +75,18 @@ func TestUserPlaylistCRUDOrderingAndSummary(t *testing.T) {
 		t.Fatalf("no-op metadata changed timestamp: %+v %v", unchanged, err)
 	}
 	first, second, third := playlistTrack("demo:a"), playlistTrack("demo:b"), playlistTrack("demo:c")
-	added, err := db.AddUserPlaylistTrack(ctx, p.ID, first)
+	added, err := db.AddUserPlaylistTracks(ctx, p.ID, []model.Track{first})
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertPlaylistTimeAdvanced(t, p, added)
-	p, err = db.AddUserPlaylistTrack(ctx, p.ID, second)
+	p, err = db.AddUserPlaylistTracks(ctx, p.ID, []model.Track{second})
 	if err != nil || p.TrackCount != 2 || p.CoverURL != first.CoverURL {
 		t.Fatalf("add second: %+v %v", p, err)
 	}
 	forged := first
 	forged.Title = "重复调用不得覆盖快照"
-	duplicate, err := db.AddUserPlaylistTrack(ctx, p.ID, forged)
+	duplicate, err := db.AddUserPlaylistTracks(ctx, p.ID, []model.Track{forged})
 	if err != nil || !reflect.DeepEqual(duplicate, p) {
 		t.Fatalf("duplicate not a no-op: %+v %v", duplicate, err)
 	}
@@ -114,7 +114,7 @@ func TestUserPlaylistCRUDOrderingAndSummary(t *testing.T) {
 	if err != nil || p.TrackCount != 1 || p.CoverURL != first.CoverURL {
 		t.Fatalf("remove: %+v %v", p, err)
 	}
-	p, err = db.AddUserPlaylistTrack(ctx, p.ID, third)
+	p, err = db.AddUserPlaylistTracks(ctx, p.ID, []model.Track{third})
 	if err != nil || p.TrackCount != 2 || p.Tracks[1].ID != third.ID {
 		t.Fatalf("append after position gap: %+v %v", p, err)
 	}
@@ -170,7 +170,7 @@ func TestUserPlaylistInputAndMissing(t *testing.T) {
 		t.Fatalf("rune boundary rejected: %v", err)
 	}
 	for _, id := range []string{"", " ", "a b", "a\x00b", string([]byte{255}), strings.Repeat("x", 1025)} {
-		if _, err := db.AddUserPlaylistTrack(ctx, p.ID, playlistTrack(id)); !errors.Is(err, ErrInvalidUserPlaylistTrack) {
+		if _, err := db.AddUserPlaylistTracks(ctx, p.ID, []model.Track{playlistTrack(id)}); !errors.Is(err, ErrInvalidUserPlaylistTrack) {
 			t.Fatalf("invalid track %q: %v", id, err)
 		}
 		if _, err := db.RemoveUserPlaylistTrack(ctx, p.ID, id); !errors.Is(err, ErrInvalidUserPlaylistTrack) {
@@ -178,10 +178,13 @@ func TestUserPlaylistInputAndMissing(t *testing.T) {
 		}
 	}
 	for name, fn := range map[string]func() error{
-		"get":     func() error { _, err := db.UserPlaylist(ctx, "missing"); return err },
-		"update":  func() error { _, err := db.UpdateUserPlaylist(ctx, "missing", "title", ""); return err },
-		"delete":  func() error { return db.DeleteUserPlaylist(ctx, "missing") },
-		"add":     func() error { _, err := db.AddUserPlaylistTrack(ctx, "missing", playlistTrack("demo:a")); return err },
+		"get":    func() error { _, err := db.UserPlaylist(ctx, "missing"); return err },
+		"update": func() error { _, err := db.UpdateUserPlaylist(ctx, "missing", "title", ""); return err },
+		"delete": func() error { return db.DeleteUserPlaylist(ctx, "missing") },
+		"add": func() error {
+			_, err := db.AddUserPlaylistTracks(ctx, "missing", []model.Track{playlistTrack("demo:a")})
+			return err
+		},
 		"remove":  func() error { _, err := db.RemoveUserPlaylistTrack(ctx, "missing", "demo:a"); return err },
 		"reorder": func() error { _, err := db.ReorderUserPlaylistTracks(ctx, "missing", []string{}); return err },
 	} {
@@ -198,7 +201,7 @@ func TestUserPlaylistRejectsNonPermutationWithoutMutation(t *testing.T) {
 	p := createPlaylist(t, db)
 	for _, id := range []string{"demo:a", "demo:b", "demo:c"} {
 		var err error
-		p, err = db.AddUserPlaylistTrack(ctx, p.ID, playlistTrack(id))
+		p, err = db.AddUserPlaylistTracks(ctx, p.ID, []model.Track{playlistTrack(id)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -248,17 +251,19 @@ func TestUserPlaylistLimitsAndConcurrentWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	createPlaylist(t, db)
-	for i := 0; i < MaxUserPlaylistTracks-1; i++ {
-		if _, err := db.AddUserPlaylistTrack(ctx, p.ID, playlistTrack(fmt.Sprintf("demo:%d", i))); err != nil {
-			t.Fatal(err)
-		}
+	seed := make([]model.Track, MaxUserPlaylistTracks-1)
+	for i := range seed {
+		seed[i] = playlistTrack(fmt.Sprintf("demo:%d", i))
+	}
+	if _, err := db.AddUserPlaylistTracks(ctx, p.ID, seed); err != nil {
+		t.Fatal(err)
 	}
 	results = make(chan error, 12)
 	for i := 0; i < 12; i++ {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			p, err := db.AddUserPlaylistTrack(ctx, p.ID, playlistTrack(fmt.Sprintf("demo:concurrent-%d", i)))
+			p, err := db.AddUserPlaylistTracks(ctx, p.ID, []model.Track{playlistTrack(fmt.Sprintf("demo:concurrent-%d", i))})
 			if err == nil && p.TrackCount != len(p.Tracks) {
 				err = errors.New("inconsistent response snapshot")
 			}
@@ -284,7 +289,7 @@ func TestUserPlaylistLimitsAndConcurrentWrites(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			duplicate, err := db.AddUserPlaylistTrack(ctx, p.ID, playlistTrack("demo:0"))
+			duplicate, err := db.AddUserPlaylistTracks(ctx, p.ID, []model.Track{playlistTrack("demo:0")})
 			if err != nil || !reflect.DeepEqual(duplicate, p) {
 				t.Errorf("concurrent duplicate: %v", err)
 			}
@@ -303,7 +308,7 @@ func TestUserPlaylistLimitsAndConcurrentWrites(t *testing.T) {
 	if _, err := db.RemoveUserPlaylistTrack(ctx, p.ID, "demo:0"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.AddUserPlaylistTrack(ctx, p.ID, playlistTrack("demo:replacement")); err != nil {
+	if _, err := db.AddUserPlaylistTracks(ctx, p.ID, []model.Track{playlistTrack("demo:replacement")}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -313,7 +318,7 @@ func TestUserPlaylistTransactionRollback(t *testing.T) {
 	p := createPlaylist(t, db)
 	for _, id := range []string{"demo:a", "demo:b"} {
 		var err error
-		p, err = db.AddUserPlaylistTrack(ctx, p.ID, playlistTrack(id))
+		p, err = db.AddUserPlaylistTracks(ctx, p.ID, []model.Track{playlistTrack(id)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -322,7 +327,10 @@ func TestUserPlaylistTransactionRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, fn := range map[string]func() error{
-		"add":    func() error { _, err := db.AddUserPlaylistTrack(ctx, p.ID, playlistTrack("demo:c")); return err },
+		"add": func() error {
+			_, err := db.AddUserPlaylistTracks(ctx, p.ID, []model.Track{playlistTrack("demo:c")})
+			return err
+		},
 		"remove": func() error { _, err := db.RemoveUserPlaylistTrack(ctx, p.ID, "demo:a"); return err },
 		"reorder": func() error {
 			_, err := db.ReorderUserPlaylistTracks(ctx, p.ID, []string{"demo:b", "demo:a"})
@@ -347,7 +355,7 @@ func TestUserPlaylistTransactionRollback(t *testing.T) {
 	assertPlaylistUnchanged(t, db, p)
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := db.AddUserPlaylistTrack(cancelled, p.ID, playlistTrack("demo:c")); !errors.Is(err, context.Canceled) {
+	if _, err := db.AddUserPlaylistTracks(cancelled, p.ID, []model.Track{playlistTrack("demo:c")}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled write: %v", err)
 	}
 	assertPlaylistUnchanged(t, db, p)
@@ -408,7 +416,7 @@ func TestUserPlaylistLegacyMigrationPreservesAllData(t *testing.T) {
 	}
 	defer func() { db.Close() }()
 	p := createPlaylist(t, db)
-	p, err = db.AddUserPlaylistTrack(ctx, p.ID, track)
+	p, err = db.AddUserPlaylistTracks(ctx, p.ID, []model.Track{track})
 	if err != nil {
 		t.Fatal(err)
 	}

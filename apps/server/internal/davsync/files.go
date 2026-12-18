@@ -13,6 +13,7 @@ type seenRow struct {
 	Stamp     string   `json:"stamp"`
 	Members   []string `json:"members"`
 	LocalBook string   `json:"localBook,omitempty"`
+	Playlist  string   `json:"playlist,omitempty"`
 	Conflict  bool     `json:"conflict,omitempty"`
 }
 

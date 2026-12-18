@@ -78,21 +78,54 @@ func planPublication(ctx context.Context, device string, dir directory, current 
 	return publication{name, data}, nil
 }
 
-func collectIncoming(view map[rowID]remoteRow, current map[rowID]Row, prior checkout, conflicts map[rowID]bool) (Rows, map[string]seenRow) {
+func collectIncoming(view map[rowID]remoteRow, current map[rowID]Row, prior checkout, conflicts map[rowID]bool) (Rows, []ImportedPlaylistUpdate, map[string]seenRow) {
 	incoming := make(Rows)
+	var updates []ImportedPlaylistUpdate
 	observed := make(map[string]seenRow, len(view))
 	for _, key := range sortedRows(view) {
 		remote, local := view[key], current[key]
 		encodedKey := key.baselineKey()
 		previous := prior.Rows[encodedKey]
-		pulled, conflict := newerRemote(key.field, remote, local, previous)
-		if conflict {
-			conflicts[key] = true
-		}
-		if pulled != nil {
-			incoming[key.field] = append(incoming[key.field], pulled)
-		}
 		state := seenRow{Stamp: remote.stamp}
+		paired := false
+		if key.field == "playlists" && SamePlaylistBinding(PlaylistBinding(local), PlaylistBinding(remote.row)) {
+			currentSignature := ImportedPlaylistSignature(local)
+			nextSignature := ImportedPlaylistSignature(remote.row)
+			switch {
+			case currentSignature == nextSignature:
+				paired = true
+				state.Playlist = currentSignature
+			case previous.Playlist != "":
+				paired = true
+				state.Playlist = previous.Playlist
+				if previous.Stamp != remote.stamp {
+					if currentSignature == previous.Playlist && !playlistMediaConflict(local, remote.row) {
+						updates = append(updates, ImportedPlaylistUpdate{Expected: currentSignature, Next: remote.row})
+						state.Playlist = nextSignature
+					} else {
+						conflicts[key] = true
+						state.Stamp = previous.Stamp
+					}
+				}
+			}
+		}
+		var pulled Row
+		if !paired {
+			var conflict bool
+			pulled, conflict = newerRemote(key.field, remote, local, previous)
+			if conflict {
+				conflicts[key] = true
+			}
+			if pulled != nil {
+				incoming[key.field] = append(incoming[key.field], pulled)
+				if key.field == "playlists" && local == nil {
+					state.Playlist = ImportedPlaylistSignature(pulled)
+				}
+			}
+			if key.field == "playlists" && remote.conflicted {
+				state.Stamp, state.Playlist = previous.Stamp, previous.Playlist
+			}
+		}
 		if key.field == "playlists" && remote.row != nil {
 			members := seenMembers(previous.Members, local, remote.row)
 			state.Members = make([]string, 0, len(members))
@@ -130,7 +163,7 @@ func collectIncoming(view map[rowID]remoteRow, current map[rowID]Row, prior chec
 			incoming[field] = rows[:min(len(rows), limit)]
 		}
 	}
-	return incoming, observed
+	return incoming, updates, observed
 }
 
 // Sync merges portable local rows with the Android records directory and returns
@@ -166,7 +199,7 @@ func Sync(ctx context.Context, files, legacy Files, deviceID string, local Rows,
 	if err != nil {
 		return Result{}, err
 	}
-	incoming, observed := collectIncoming(view, current, prior, conflicts)
+	incoming, updates, observed := collectIncoming(view, current, prior, conflicts)
 	next, err := json.Marshal(checkout{Version: 1, Files: dir.names, Rows: observed})
 	if err != nil {
 		return Result{}, err
@@ -192,5 +225,5 @@ func Sync(ctx context.Context, files, legacy Files, deviceID string, local Rows,
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
-	return Result{Incoming: incoming, Baseline: next, Changed: publish.name != "", Conflicts: len(conflicts)}, nil
+	return Result{Incoming: incoming, PlaylistUpdates: updates, Baseline: next, Changed: publish.name != "", Conflicts: len(conflicts)}, nil
 }

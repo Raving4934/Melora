@@ -389,9 +389,13 @@ func validateRow(field string, row Row, budget *rowBudget) (string, error) {
 			default:
 				return "", invalidRecord
 			}
+			if key == "lastSyncedUids" && len(values) > 10_000 {
+				return "", tooManyRows
+			}
 			seen := make(map[string]bool, len(values))
 			for _, value := range values {
-				if strings.TrimSpace(value) == "" || seen[value] || strings.HasPrefix(value, "local_") {
+				if len(value) > 1024 || value == "" || seen[value] || strings.HasPrefix(value, "local_") ||
+					strings.IndexFunc(value, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
 					return "", invalidRecord
 				}
 				seen[value] = true

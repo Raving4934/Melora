@@ -272,12 +272,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	stream := r.URL.Path == "/api/v1/downloads/events" ||
 		(r.URL.Path == browserDownloadPath && r.Method == http.MethodPost) || localMusicStream(r) || onlineMusicStream(r)
 	editing := r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, localMusicPath+"/") && strings.HasSuffix(r.URL.Path, "/metadata")
+	trackList := (r.Method == http.MethodPost || r.Method == http.MethodPut) &&
+		strings.HasPrefix(r.URL.Path, "/api/v1/library/playlists/") && strings.HasSuffix(r.URL.Path, "/tracks")
 	davTest := r.URL.Path == "/api/v1/dav/test" && r.Method == http.MethodPost
 	requestTimeout, writeTimeout := 15*time.Second, responseWriteTimeout
 	if davTest {
 		requestTimeout, writeTimeout = 30*time.Second, 35*time.Second
-	} else if editing || (r.Method == http.MethodGet && r.URL.Path == localMusicPath) {
-		// 首次建立索引或手动刷新要遍历挂载目录，给机械硬盘和网络挂载留出时间。
+	} else if trackList || editing || (r.Method == http.MethodGet && r.URL.Path == localMusicPath) {
+		// 批量歌单、在线分页和本地索引都可能涉及较长的网络或磁盘读取。
 		requestTimeout, writeTimeout = 2*time.Minute, 125*time.Second
 	}
 	if !stream {
@@ -310,6 +312,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	limit := maxBodyBytes
 	if r.Method == http.MethodPost && r.URL.Path == "/api/v1/sources/import" {
 		limit = lxsource.MaxScriptBytes + (32 << 10) // 文件加 multipart 边界。
+	} else if trackList {
+		limit = playlistIDsLimit
 	} else if editing {
 		limit = 8 << 20 // 4 MiB 封面转 base64，加上歌词及 JSON 转义。
 	} else if r.URL.Path == "/api/v1/dav/records" && r.Method == http.MethodPost {

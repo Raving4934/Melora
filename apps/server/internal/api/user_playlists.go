@@ -6,8 +6,12 @@ import (
 	"net/http"
 	"strings"
 
+	"melora/internal/model"
 	"melora/internal/store"
 )
+
+// 最长的本地 ID 含 64 位十六进制散列，按每首最多 128 字节预留 JSON 空间。
+const playlistIDsLimit int64 = 128*store.MaxUserPlaylistTracks + 1024
 
 func (s *Server) registerUserPlaylistRoutes() {
 	s.mux.HandleFunc("/api/v1/library/playlists", method(s.userPlaylists, "GET", "POST"))
@@ -80,21 +84,41 @@ func (s *Server) userPlaylistTracks(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if r.Method == http.MethodPost {
 		var body struct {
-			TrackID string `json:"trackId"`
+			TrackID  string   `json:"trackId"`
+			TrackIDs []string `json:"trackIds"`
 		}
 		if !decode(w, r, &body) {
 			return
 		}
-		if strings.TrimSpace(body.TrackID) == "" {
-			fail(w, http.StatusBadRequest, "invalid_track", "trackId 不能为空")
+		if body.TrackIDs == nil {
+			body.TrackIDs = []string{body.TrackID}
+		} else if body.TrackID != "" || len(body.TrackIDs) == 0 {
+			fail(w, 400, "invalid_track", "请提供单曲或批量歌曲 ID")
 			return
 		}
-		// 只持久化服务端已知对象；decode 拒绝客户端夹带 Track 元数据。
-		track, exists := s.libraryTrack(w, r, body.TrackID)
-		if !exists {
+		if len(body.TrackIDs) > store.MaxUserPlaylistTracks {
+			s.userPlaylistError(w, store.ErrUserPlaylistTrackLimit)
 			return
 		}
-		playlist, err := s.store.AddUserPlaylistTrack(r.Context(), id, track)
+		// 全部解析成功后才写入，客户端只提交 ID。
+		tracks := make([]model.Track, 0, len(body.TrackIDs))
+		seen := make(map[string]bool)
+		for _, trackID := range body.TrackIDs {
+			if strings.TrimSpace(trackID) == "" {
+				fail(w, 400, "invalid_track", "trackId 不能为空")
+				return
+			}
+			if seen[trackID] {
+				continue
+			}
+			seen[trackID] = true
+			track, exists := s.libraryTrack(w, r, trackID)
+			if !exists {
+				return
+			}
+			tracks = append(tracks, track)
+		}
+		playlist, err := s.store.AddUserPlaylistTracks(r.Context(), id, tracks)
 		if err != nil {
 			s.userPlaylistError(w, err)
 			return
@@ -133,6 +157,10 @@ func (s *Server) userPlaylistError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		missing(w)
+	case errors.Is(err, store.ErrPlaylistConflict):
+		fail(w, 409, "playlist_changed", "歌单已发生变化，请重新预览。")
+	case errors.Is(err, store.ErrInvalidPlaylistImport), errors.Is(err, store.ErrDAVPlaylistLink):
+		fail(w, 400, "invalid_playlist_source", "歌单来源或备份中的更新记录无效。")
 	case errors.Is(err, store.ErrInvalidUserPlaylist):
 		fail(w, http.StatusBadRequest, "invalid_playlist", err.Error())
 	case errors.Is(err, store.ErrInvalidUserPlaylistTrack):

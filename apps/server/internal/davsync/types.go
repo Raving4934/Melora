@@ -17,8 +17,16 @@ type Files interface {
 }
 
 type Result struct {
-	Incoming  Rows
-	Baseline  json.RawMessage
-	Changed   bool
-	Conflicts int
+	Incoming        Rows
+	PlaylistUpdates []ImportedPlaylistUpdate
+	Baseline        json.RawMessage
+	Changed         bool
+	Conflicts       int
+}
+
+// ImportedPlaylistUpdate carries the observed local membership separately from
+// the Android wire record so the store can reject edits that raced with sync.
+type ImportedPlaylistUpdate struct {
+	Expected string
+	Next     Row
 }

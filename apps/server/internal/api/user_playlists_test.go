@@ -268,16 +268,14 @@ func TestUserPlaylistAPILimits(t *testing.T) {
 	}
 	playlistErrorCode(t, request(s, "POST", userPlaylistsPath, map[string]string{"title": "超过上限"}, nil), 409, "playlist_limit")
 	tracks := s.demo.Tracks()
-	if _, err := db.AddUserPlaylistTrack(ctx, p.ID, tracks[0]); err != nil {
-		t.Fatal(err)
+	batch := make([]model.Track, store.MaxUserPlaylistTracks)
+	batch[0] = tracks[0]
+	for i := 1; i < len(batch); i++ {
+		batch[i] = tracks[0]
+		batch[i].ID = fmt.Sprintf("demo:legacy-%d", i)
 	}
-	// 仅在 store 中构造受信任的历史目录快照，不扩展或替换生产 Provider。
-	for i := 1; i < store.MaxUserPlaylistTracks; i++ {
-		track := tracks[0]
-		track.ID = fmt.Sprintf("demo:legacy-%d", i)
-		if _, err := db.AddUserPlaylistTrack(ctx, p.ID, track); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := db.AddUserPlaylistTracks(ctx, p.ID, batch); err != nil {
+		t.Fatal(err)
 	}
 	path := userPlaylistsPath + "/" + p.ID
 	p = playlistResponse(t, request(s, "GET", path, nil, nil), 200)
@@ -308,7 +306,11 @@ func TestUserPlaylistAPIBodyBoundariesAndDBFailure(t *testing.T) {
 		s.ServeHTTP(w, r)
 		playlistErrorCode(t, w, 415, "unsupported_media_type")
 		for _, chunked := range []bool{false, true} {
-			raw := `{"` + strings.Repeat("x", int(maxBodyBytes)) + `":null}`
+			limit := maxBodyBytes
+			if strings.HasSuffix(target.path, "/tracks") {
+				limit = playlistIDsLimit
+			}
+			raw := `{"` + strings.Repeat("x", int(limit)) + `":null}`
 			r = httptest.NewRequest(target.method, "http://127.0.0.1:3780"+target.path, strings.NewReader(raw))
 			r.Header.Set("Content-Type", "application/json")
 			if chunked {

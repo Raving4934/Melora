@@ -39,7 +39,7 @@ func TestDAVMergeNativeLibraryAndRoundTrip(t *testing.T) {
 	local := model.Track{ID: "local:abc", ProviderID: "local", Title: "私有曲目", CoverURL: "file:/private/music.png"}
 	native := model.Track{ID: "mg:60000099", ProviderID: "mg", Title: "本地保留标题", Album: "米咕", Duration: 135}
 	for _, track := range []model.Track{local, native} {
-		if _, err := db.AddUserPlaylistTrack(ctx, playlist.ID, track); err != nil {
+		if _, err := db.AddUserPlaylistTracks(ctx, playlist.ID, []model.Track{track}); err != nil {
 			t.Fatal(err)
 		}
 		if err := db.FavoriteTrack(ctx, track, true); err != nil {

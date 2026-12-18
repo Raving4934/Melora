@@ -84,37 +84,58 @@ func (s *Store) DAVSnapshot(ctx context.Context) (davsync.Rows, error) {
 
 func snapshotDAVPlaylists(ctx context.Context, tx *sql.Tx, aliases map[string]davSongAlias) ([]davsync.Row, error) {
 	rows, err := tx.QueryContext(ctx, `
- SELECT p.id,COALESCE(l.remote_id,p.id),p.title,t.payload FROM user_playlists p
+ SELECT p.id,COALESCE(l.remote_id,p.id),p.title,COALESCE(i.source,''),
+        COALESCE(i.source_value,''),COALESCE(i.source_id,''),COALESCE(i.membership,'')
+ FROM user_playlists p
  LEFT JOIN dav_playlist_links l ON l.playlist_id=p.id
- LEFT JOIN user_playlist_tracks t ON t.playlist_id=p.id
- ORDER BY p.created_at DESC,p.id,t.position`)
+ LEFT JOIN user_playlist_imports i ON i.playlist_id=p.id
+ ORDER BY p.created_at DESC,p.id`)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]davsync.Row, 0)
+	byID := make(map[string]davsync.Row)
+	for rows.Next() {
+		var p model.UserPlaylist
+		var source model.PlaylistSource
+		var linked, membership string
+		if err := rows.Scan(&p.ID, &linked, &p.Title, &source.Source, &source.Value, &source.ID, &membership); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if source.Source != "" {
+			p.ImportSource = &source
+			if err := readPlaylistMembership(membership, &p); err != nil {
+				rows.Close()
+				return nil, err
+			}
+		}
+		item := projectDAVPlaylist(p, linked, aliases)
+		byID[p.ID] = item
+		result = append(result, item)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// 基线只读一次，避免将万首歌单的成员记录复制到每行曲目中。
+	rows, err = tx.QueryContext(ctx, "SELECT playlist_id,payload FROM user_playlist_tracks ORDER BY playlist_id,position")
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	result := make([]davsync.Row, 0)
-	var lastID string
-	var item davsync.Row
 	for rows.Next() {
-		var id, linked, title string
-		var raw sql.NullString
-		if err := rows.Scan(&id, &linked, &title, &raw); err != nil {
+		var id, raw string
+		var track model.Track
+		if err := rows.Scan(&id, &raw); err != nil {
 			return nil, err
 		}
-		if lastID != id {
-			// 安卓 projectPlaylist 只接受同步字段，Web 歌单描述保留在本地。
-			item = davsync.Row{"id": linked, "name": title, "songs": []davsync.Row{}}
-			result = append(result, item)
-			lastID = id
+		if err := json.Unmarshal([]byte(raw), &track); err != nil {
+			return nil, err
 		}
-		if raw.Valid {
-			var track model.Track
-			if err := json.Unmarshal([]byte(raw.String), &track); err != nil {
-				return nil, err
-			}
-			if song := davSong(track, "", aliases[track.ID]); song != nil {
-				item["songs"] = append(item["songs"].([]davsync.Row), song)
-			}
+		if song := davSong(track, "", aliases[track.ID]); song != nil {
+			item := byID[id]
+			item["songs"] = append(item["songs"].([]davsync.Row), song)
 		}
 	}
 	return result, rows.Err()

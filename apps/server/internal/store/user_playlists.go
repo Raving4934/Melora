@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 	"unicode"
@@ -16,13 +17,13 @@ import (
 
 const (
 	MaxUserPlaylists      = 100
-	MaxUserPlaylistTracks = 500
+	MaxUserPlaylistTracks = 10_000
 )
 
 var (
 	ErrInvalidUserPlaylist      = errors.New("标题须为 1–80 个字符，描述最多 300 个字符")
 	ErrUserPlaylistLimit        = errors.New("最多创建 100 个自建歌单")
-	ErrUserPlaylistTrackLimit   = errors.New("每个自建歌单最多包含 500 首歌曲")
+	ErrUserPlaylistTrackLimit   = fmt.Errorf("每个自建歌单最多包含 %d 首歌曲", MaxUserPlaylistTracks)
 	ErrInvalidUserPlaylistTrack = errors.New("歌曲 ID 不能为空或包含无效字符")
 	ErrInvalidUserPlaylistOrder = errors.New("trackIds 必须恰好包含当前歌单的全部歌曲，且不能重复")
 )
@@ -66,12 +67,16 @@ func playlistSummary(p *model.UserPlaylist) {
 	}
 }
 
-// UserPlaylists 不读取每张歌单的全部曲目，不执行逐单查询。
+// 列表只读取摘要与同步状态，成员和同步基线仅在详情中读取。
+const playlistImportHeaders = `COALESCE(i.source,''), COALESCE(i.source_value,''), COALESCE(i.source_id,''),
+  COALESCE(i.last_synced_at,''), COALESCE(i.last_attempt_at,''), COALESCE(i.sync_warning,'')`
+
 func (s *Store) UserPlaylists(ctx context.Context) ([]model.UserPlaylist, error) {
 	rows, err := s.db.QueryContext(ctx, `
  SELECT p.id,p.title,p.description,p.created_at,p.updated_at,
-        COALESCE(c.track_count,0),COALESCE(first.payload,'')
+        COALESCE(c.track_count,0),COALESCE(first.payload,''),`+playlistImportHeaders+`
  FROM user_playlists p
+ LEFT JOIN user_playlist_imports i ON i.playlist_id=p.id
  LEFT JOIN (SELECT playlist_id,COUNT(*) track_count,MIN(position) first_position
             FROM user_playlist_tracks GROUP BY playlist_id) c ON c.playlist_id=p.id
  LEFT JOIN user_playlist_tracks first ON first.playlist_id=p.id AND first.position=c.first_position
@@ -83,9 +88,14 @@ func (s *Store) UserPlaylists(ctx context.Context) ([]model.UserPlaylist, error)
 	result := make([]model.UserPlaylist, 0)
 	for rows.Next() {
 		p := model.UserPlaylist{ProviderID: "local"}
+		var source model.PlaylistSource
 		var first string
-		if err := rows.Scan(&p.ID, &p.Title, &p.Description, &p.CreatedAt, &p.UpdatedAt, &p.TrackCount, &first); err != nil {
+		if err := rows.Scan(&p.ID, &p.Title, &p.Description, &p.CreatedAt, &p.UpdatedAt, &p.TrackCount, &first,
+			&source.Source, &source.Value, &source.ID, &p.LastSyncedAt, &p.LastAttemptAt, &p.SyncWarning); err != nil {
 			return nil, err
+		}
+		if source.Source != "" {
+			p.ImportSource = &source
 		}
 		if first != "" {
 			var track model.Track
@@ -101,10 +111,21 @@ func (s *Store) UserPlaylists(ctx context.Context) ([]model.UserPlaylist, error)
 
 func readUserPlaylist(ctx context.Context, tx *sql.Tx, id string) (model.UserPlaylist, error) {
 	p := model.UserPlaylist{Tracks: make([]model.Track, 0)}
-	err := tx.QueryRowContext(ctx, "SELECT id,title,description,created_at,updated_at FROM user_playlists WHERE id=?", id).
-		Scan(&p.ID, &p.Title, &p.Description, &p.CreatedAt, &p.UpdatedAt)
+	var source model.PlaylistSource
+	var membership string
+	err := tx.QueryRowContext(ctx, `
+ SELECT p.id,p.title,p.description,p.created_at,p.updated_at,`+playlistImportHeaders+`,COALESCE(i.membership,'')
+ FROM user_playlists p LEFT JOIN user_playlist_imports i ON i.playlist_id=p.id WHERE p.id=?`, id).
+		Scan(&p.ID, &p.Title, &p.Description, &p.CreatedAt, &p.UpdatedAt,
+			&source.Source, &source.Value, &source.ID, &p.LastSyncedAt, &p.LastAttemptAt, &p.SyncWarning, &membership)
 	if err != nil {
 		return model.UserPlaylist{}, err
+	}
+	if source.Source != "" {
+		p.ImportSource = &source
+		if err := readPlaylistMembership(membership, &p); err != nil {
+			return model.UserPlaylist{}, err
+		}
 	}
 	rows, err := tx.QueryContext(ctx, "SELECT payload FROM user_playlist_tracks WHERE playlist_id=? ORDER BY position", id)
 	if err != nil {
@@ -155,6 +176,17 @@ func (s *Store) CreateUserPlaylist(ctx context.Context, title, description strin
 		return model.UserPlaylist{}, err
 	}
 	defer tx.Rollback()
+	p, err := createUserPlaylist(ctx, tx, title, description)
+	if err != nil {
+		return model.UserPlaylist{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return model.UserPlaylist{}, err
+	}
+	return p, nil
+}
+
+func createUserPlaylist(ctx context.Context, tx *sql.Tx, title, description string) (model.UserPlaylist, error) {
 	var count int
 	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM user_playlists").Scan(&count); err != nil {
 		return model.UserPlaylist{}, err
@@ -166,9 +198,6 @@ func (s *Store) CreateUserPlaylist(ctx context.Context, title, description strin
 	p := model.UserPlaylist{ID: "local:" + rand.Text(), ProviderID: "local", Title: title, Description: description,
 		Tracks: make([]model.Track, 0), CreatedAt: now, UpdatedAt: now}
 	if _, err := tx.ExecContext(ctx, "INSERT INTO user_playlists(id,title,description,created_at,updated_at) VALUES(?,?,?,?,?)", p.ID, title, description, now, now); err != nil {
-		return model.UserPlaylist{}, err
-	}
-	if err := tx.Commit(); err != nil {
 		return model.UserPlaylist{}, err
 	}
 	return p, nil
@@ -191,8 +220,7 @@ func (s *Store) changeUserPlaylist(ctx context.Context, id string, change func(*
 		return model.UserPlaylist{}, err
 	}
 	if changed {
-		p.UpdatedAt = playlistTimestamp(p.UpdatedAt)
-		if _, err := tx.ExecContext(ctx, "UPDATE user_playlists SET title=?,description=?,updated_at=? WHERE id=?", p.Title, p.Description, p.UpdatedAt, id); err != nil {
+		if err := touchUserPlaylist(ctx, tx, &p); err != nil {
 			return model.UserPlaylist{}, err
 		}
 	}
@@ -201,6 +229,12 @@ func (s *Store) changeUserPlaylist(ctx context.Context, id string, change func(*
 	}
 	playlistSummary(&p)
 	return p, nil
+}
+
+func touchUserPlaylist(ctx context.Context, tx *sql.Tx, p *model.UserPlaylist) error {
+	p.UpdatedAt = playlistTimestamp(p.UpdatedAt)
+	_, err := tx.ExecContext(ctx, "UPDATE user_playlists SET title=?,description=?,updated_at=? WHERE id=?", p.Title, p.Description, p.UpdatedAt, p.ID)
+	return err
 }
 
 func (s *Store) UpdateUserPlaylist(ctx context.Context, id, title, description string) (model.UserPlaylist, error) {
@@ -234,32 +268,81 @@ func validPlaylistTrackID(id string) bool {
 	}) == -1
 }
 
-// track 必须由 API 解析；store 不接受 HTTP 客户端对象。
-func (s *Store) AddUserPlaylistTrack(ctx context.Context, id string, track model.Track) (model.UserPlaylist, error) {
-	if !validPlaylistTrackID(track.ID) {
-		return model.UserPlaylist{}, ErrInvalidUserPlaylistTrack
-	}
-	data, err := json.Marshal(track)
-	if err != nil {
-		return model.UserPlaylist{}, err
+// tracks 由 API 解析。一次提交整个选择，并保留首次出现的顺序。
+func (s *Store) AddUserPlaylistTracks(ctx context.Context, id string, tracks []model.Track) (model.UserPlaylist, error) {
+	for _, track := range tracks {
+		if !validPlaylistTrackID(track.ID) {
+			return model.UserPlaylist{}, ErrInvalidUserPlaylistTrack
+		}
 	}
 	return s.changeUserPlaylist(ctx, id, func(tx *sql.Tx, p *model.UserPlaylist) (bool, error) {
-		for _, existing := range p.Tracks {
-			if existing.ID == track.ID {
-				return false, nil
-			}
-		}
-		if len(p.Tracks) >= MaxUserPlaylistTracks {
-			return false, ErrUserPlaylistTrackLimit
-		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO user_playlist_tracks(playlist_id,track_id,payload,position)
- SELECT ?,?,?,COALESCE(MAX(position),-1)+1 FROM user_playlist_tracks WHERE playlist_id=?`, id, track.ID, string(data), id)
-		if err != nil {
+		added, err := appendUserPlaylistTracks(ctx, tx, p, tracks)
+		if err != nil || len(added) == 0 {
 			return false, err
 		}
-		p.Tracks = append(p.Tracks, track)
-		return true, nil
+		if p.ImportSource != nil {
+			recordManualPlaylistAdditions(p, added)
+			err = writePlaylistImport(ctx, tx, *p)
+		}
+		return true, err
 	})
+}
+
+func appendUserPlaylistTracks(ctx context.Context, tx *sql.Tx, p *model.UserPlaylist, tracks []model.Track) ([]model.Track, error) {
+	members := make(map[string]struct{}, len(p.Tracks)+len(tracks))
+	for _, track := range p.Tracks {
+		members[track.ID] = struct{}{}
+	}
+	added := make([]model.Track, 0, len(tracks))
+	for _, track := range tracks {
+		if _, exists := members[track.ID]; !exists {
+			members[track.ID] = struct{}{}
+			added = append(added, track)
+		}
+	}
+	if len(members) > MaxUserPlaylistTracks {
+		return nil, ErrUserPlaylistTrackLimit
+	}
+	if len(added) == 0 {
+		return nil, nil
+	}
+	var position int
+	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(position),-1)+1 FROM user_playlist_tracks WHERE playlist_id=?", p.ID).Scan(&position); err != nil {
+		return nil, err
+	}
+	if err := writeUserPlaylistTracks(ctx, tx, p.ID, position, added); err != nil {
+		return nil, err
+	}
+	p.Tracks = append(p.Tracks, added...)
+	return added, nil
+}
+
+func writeUserPlaylistTracks(ctx context.Context, tx *sql.Tx, id string, position int, tracks []model.Track) error {
+	if len(tracks) == 0 {
+		return nil
+	}
+	stmt, err := tx.PrepareContext(ctx, "INSERT INTO user_playlist_tracks(playlist_id,track_id,payload,position) VALUES(?,?,?,?)")
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for i, track := range tracks {
+		data, err := json.Marshal(track)
+		if err != nil {
+			return err
+		}
+		if _, err := stmt.ExecContext(ctx, id, track.ID, string(data), position+i); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func replaceUserPlaylistTracks(ctx context.Context, tx *sql.Tx, id string, tracks []model.Track) error {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM user_playlist_tracks WHERE playlist_id=?", id); err != nil {
+		return err
+	}
+	return writeUserPlaylistTracks(ctx, tx, id, 0, tracks)
 }
 
 func (s *Store) RemoveUserPlaylistTrack(ctx context.Context, id, trackID string) (model.UserPlaylist, error) {
@@ -275,6 +358,10 @@ func (s *Store) RemoveUserPlaylistTrack(ctx context.Context, id, trackID string)
 				return false, err
 			}
 			p.Tracks = append(p.Tracks[:i], p.Tracks[i+1:]...)
+			if p.ImportSource != nil {
+				recordPlaylistRemoval(p, trackID)
+				return true, writePlaylistImport(ctx, tx, *p)
+			}
 			return true, nil
 		}
 		return false, sql.ErrNoRows
@@ -308,22 +395,8 @@ func (s *Store) ReorderUserPlaylistTracks(ctx context.Context, id string, trackI
 			return false, nil
 		}
 		// 先完整验证集合，再在同一事务内重建位置，避免唯一位置交换冲突。
-		if _, err := tx.ExecContext(ctx, "DELETE FROM user_playlist_tracks WHERE playlist_id=?", id); err != nil {
+		if err := replaceUserPlaylistTracks(ctx, tx, id, ordered); err != nil {
 			return false, err
-		}
-		stmt, err := tx.PrepareContext(ctx, "INSERT INTO user_playlist_tracks(playlist_id,track_id,payload,position) VALUES(?,?,?,?)")
-		if err != nil {
-			return false, err
-		}
-		defer stmt.Close()
-		for i, track := range ordered {
-			data, err := json.Marshal(track)
-			if err != nil {
-				return false, err
-			}
-			if _, err := stmt.ExecContext(ctx, id, track.ID, string(data), i); err != nil {
-				return false, err
-			}
 		}
 		p.Tracks = ordered
 		return true, nil

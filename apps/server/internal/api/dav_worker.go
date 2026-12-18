@@ -253,9 +253,10 @@ func (s *Server) exchangeDAV(ctx context.Context, cfg davConfig, revision string
 		delete(result.Incoming, "recentContainers")
 	}
 	changed := 0
-	if len(result.Incoming) > 0 {
-		changed, err = s.store.MergeDAVRecords(ctx, result.Incoming)
-		if errors.Is(err, store.ErrUserPlaylistLimit) || errors.Is(err, store.ErrUserPlaylistTrackLimit) {
+	if len(result.Incoming) > 0 || len(result.PlaylistUpdates) > 0 {
+		changed, err = s.store.MergeDAVRecords(ctx, result.Incoming, result.PlaylistUpdates...)
+		if errors.Is(err, store.ErrUserPlaylistLimit) || errors.Is(err, store.ErrUserPlaylistTrackLimit) ||
+			errors.Is(err, store.ErrPlaylistConflict) || errors.Is(err, store.ErrInvalidPlaylistImport) {
 			return "", err
 		}
 		if err != nil {

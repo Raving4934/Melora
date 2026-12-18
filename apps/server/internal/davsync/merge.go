@@ -363,7 +363,7 @@ func localView(rows Rows, remote map[rowID]remoteRow) map[rowID]Row {
 	}
 	remoteNames := make(map[string]rowID)
 	for key, record := range remote {
-		if key.field == "playlists" && record.row != nil {
+		if key.field == "playlists" && record.row != nil && PlaylistBinding(record.row) == nil {
 			name := stringValue(record.row["name"])
 			if _, exists := remoteNames[name]; exists {
 				remoteNames[name] = rowID{}
@@ -376,7 +376,7 @@ func localView(rows Rows, remote map[rowID]remoteRow) map[rowID]Row {
 	for field, rows := range rows {
 		for _, row := range rows {
 			key := rowID{field, CanonicalKey(field, row)}
-			if _, exists := remote[key]; !exists && field == "playlists" {
+			if _, exists := remote[key]; !exists && field == "playlists" && PlaylistBinding(row) == nil {
 				name := stringValue(row["name"])
 				if other := remoteNames[name]; localCounts[name] == 1 && other.id != "" {
 					key = other
@@ -456,6 +456,25 @@ func newerLocal(field string, local Row, remote remoteRow, prior seenRow) (Row, 
 	}
 	switch field {
 	case "playlists":
+		localSource, remoteSource := PlaylistBinding(local), PlaylistBinding(row)
+		sameSource := SamePlaylistBinding(localSource, remoteSource)
+		if localSource != nil && remoteSource != nil && !sameSource {
+			return nil, true
+		}
+		if prior.Playlist != "" && sameSource {
+			signature := ImportedPlaylistSignature(local)
+			if signature == prior.Playlist || signature == ImportedPlaylistSignature(row) {
+				return nil, false
+			}
+			if prior.Stamp != remote.stamp || playlistMediaConflict(local, row) {
+				return nil, true
+			}
+			// The branch was observed at the same complete source snapshot.
+			// Preserve the remote ID and title, as with an ordinary DAV append.
+			next := put(local, "id", row["id"])
+			next["name"] = row["name"]
+			return next, false
+		}
 		if prior.Members != nil {
 			additions := newSongs(local, seenMembers(prior.Members, row))
 			if len(additions) != 0 {
@@ -496,7 +515,7 @@ func newerRemote(field string, remote remoteRow, local Row, prior seenRow) (Row,
 	switch field {
 	case "playlists":
 		songs := newSongs(row, seenMembers(prior.Members, local))
-		if len(songs) != 0 {
+		if len(songs) != 0 || PlaylistBinding(local) == nil && PlaylistBinding(row) != nil {
 			return put(row, "songs", songs), false
 		}
 		return nil, false

@@ -202,6 +202,61 @@ func TestEmptyPlaylistRetainsObservedMembershipAcrossProcessRestart(t *testing.T
 	}
 }
 
+func TestImportedPlaylistSyncPreservesSourceStateAndCommonVersion(t *testing.T) {
+	before := playlist(song(1), song(2), song(4))
+	before["importSource"] = Row{"source": "kw", "value": "https://www.kuwo.cn/playlist_detail/42"}
+	before["lastSyncedUids"] = []string{"kw_1", "kw_2", "kw_3"}
+	before["excludedImportedUids"] = []string{"kw_3"}
+	before["locallyAddedUids"] = []string{"kw_4"}
+	after := put(before, "songs", []Row{song(2), song(5), song(4)})
+	after["lastSyncedUids"] = []string{"kw_2", "kw_5", "kw_3"}
+
+	for _, scenario := range []string{"pull", "publish", "conflict", "media"} {
+		t.Run(scenario, func(t *testing.T) {
+			files := newFiles()
+			install(t, files, replica{device: phone, sequence: 1, edits: []*edit{change(phone, 1, "playlists", before)}})
+			first := run(t, files, Rows{"playlists": {before}}, nil)
+			local := before
+			if scenario == "publish" {
+				local = after
+			} else {
+				remoteRow := after
+				if scenario == "media" {
+					chapter := put(song(2), "isBookChapter", true)
+					chapter["albumId"] = "99"
+					remoteRow = put(after, "songs", []Row{chapter, song(5), song(4)})
+				}
+				remote := change(phone, 2, "playlists", remoteRow)
+				remote.before, remote.ancestor = before, clock{phone: 1}
+				install(t, files, replica{device: phone, sequence: 2, edits: []*edit{remote}})
+				if scenario == "conflict" {
+					local = put(before, "songs", []Row{song(4), song(1), song(2)})
+				}
+			}
+			got := run(t, files, Rows{"playlists": {local}}, first.Baseline)
+			switch scenario {
+			case "pull":
+				if len(got.PlaylistUpdates) != 1 || got.PlaylistUpdates[0].Expected != ImportedPlaylistSignature(before) ||
+					!sameJSON(got.PlaylistUpdates[0].Next, after) || got.Changed || len(got.Incoming) != 0 {
+					t.Fatalf("错误的同步计划 %+v", got)
+				}
+				next := run(t, files, Rows{"playlists": {after}}, got.Baseline)
+				if next.Changed || len(next.PlaylistUpdates) != 0 || len(next.Incoming) != 0 {
+					t.Fatalf("重复同步 %+v", next)
+				}
+			case "publish":
+				if !got.Changed || len(got.PlaylistUpdates) != 0 || !sameJSON(written(t, files).after, after) {
+					t.Fatalf("曲目与来源基线未同时发布 %+v", got)
+				}
+			case "conflict", "media":
+				if got.Conflicts != 1 || got.Changed || len(got.PlaylistUpdates) != 0 || len(got.Incoming) != 0 {
+					t.Fatalf("并发编辑未保留 %+v", got)
+				}
+			}
+		})
+	}
+}
+
 func TestObservedBookCanChangeChapterButConcurrentJumpsRemainConflicts(t *testing.T) {
 	files := newFiles()
 	original := book(1, 28, 100)
@@ -380,6 +435,30 @@ func TestLargePlaylistChoosesCompatibleCompactAndCompressedVersions(t *testing.T
 				t.Fatalf("could not expand v%d ancestor, %v", test.version, err)
 			}
 		})
+	}
+}
+
+func TestImportedPlaylistReplicaCarriesTenThousandSongsAndBaseline(t *testing.T) {
+	songs := make([]Row, 10_000)
+	uids := make([]string, len(songs))
+	for i := range songs {
+		songs[i] = song(i + 1)
+		uids[i] = Key("songs", songs[i])
+	}
+	row := playlist(songs...)
+	row["importSource"] = Row{"source": "kw", "value": "https://www.kuwo.cn/playlist_detail/42"}
+	row["lastSyncedUids"] = uids
+	next := put(row, "songs", slices.Clone(songs))
+	slices.Reverse(next["songs"].([]Row))
+	update := change(server, 2, "playlists", next)
+	update.before, update.ancestor = row, clock{server: 1}
+	filename, body, err := encodeReplica(replica{device: server, sequence: 2, floor: map[string]int64{}, edits: []*edit{update}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, _, err := decodeReplica(filename, body)
+	if err != nil || len(decoded.edits) != 1 || !sameJSON(decoded.edits[0].before, row) || !sameJSON(decoded.edits[0].after, next) {
+		t.Fatal("大歌单同步记录回读不完整", err)
 	}
 }
 

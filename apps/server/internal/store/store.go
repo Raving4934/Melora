@@ -127,6 +127,16 @@ func (s *Store) migrate(ctx context.Context) error {
    track_id TEXT NOT NULL, payload TEXT NOT NULL, position INTEGER NOT NULL CHECK(position>=0),
    PRIMARY KEY(playlist_id,track_id), UNIQUE(playlist_id,position)
  );
+ CREATE TABLE IF NOT EXISTS user_playlist_imports (
+   playlist_id TEXT PRIMARY KEY REFERENCES user_playlists(id) ON DELETE CASCADE,
+   source TEXT NOT NULL, source_value TEXT NOT NULL, source_id TEXT NOT NULL,
+   membership TEXT NOT NULL,
+   last_synced_at TEXT NOT NULL, last_attempt_at TEXT NOT NULL, sync_warning TEXT NOT NULL
+ );
+ CREATE TABLE IF NOT EXISTS playlist_auto_update (
+   id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL CHECK(enabled IN (0,1))
+ );
+ INSERT OR IGNORE INTO playlist_auto_update(id,enabled) VALUES(1,0);
  INSERT INTO providers(id,enabled) VALUES('demo',1) ON CONFLICT(id) DO NOTHING;
  PRAGMA user_version=4;`)
 	if err != nil {

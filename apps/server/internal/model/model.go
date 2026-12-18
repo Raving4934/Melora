@@ -42,6 +42,22 @@ type UserPlaylist struct {
 	Tracks      []Track `json:"tracks,omitempty"`
 	CreatedAt   string  `json:"createdAt"`
 	UpdatedAt   string  `json:"updatedAt"`
+
+	ImportSource        *PlaylistSource `json:"importSource,omitempty"`
+	LastSyncedIDs       []string        `json:"lastSyncedIDs,omitempty"`
+	ExcludedImportedIDs []string        `json:"excludedImportedIDs,omitempty"`
+	LocallyAddedIDs     []string        `json:"locallyAddedIDs,omitempty"`
+	LastSyncedAt        string          `json:"lastSyncedAt,omitempty"`
+	LastAttemptAt       string          `json:"lastAttemptAt,omitempty"`
+	SyncWarning         string          `json:"syncWarning,omitempty"`
+}
+
+// PlaylistSource retains the Android-compatible public link and the resolved
+// catalog ID. Some older synced links need resolving on the first Web update.
+type PlaylistSource struct {
+	Source string `json:"source"`
+	Value  string `json:"value"`
+	ID     string `json:"id,omitempty"`
 }
 
 // AudioSpec 来自实际音频头。零值表示音频头未提供可用信息。
