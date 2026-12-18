@@ -1,0 +1,291 @@
+.settings-groups {
+  display: contents;
+}
+
+/* 飞牛自定义导航隐藏原标题和返回按钮，原生菜单和关闭胶囊仍覆盖在右上角。 */
+:root[data-fnos-mobile='custom'] {
+  --fnos-menu-width: 96px;
+  --fnos-menu-height: 52px;
+  --fnos-menu-right: calc(var(--safe-area-right) + var(--fnos-menu-width));
+  --fnos-menu-bottom: calc(var(--safe-area-top) + var(--fnos-menu-height));
+
+  .app-shell.practical-shell {
+    padding-top: var(--safe-area-top);
+  }
+
+  /* 安全区已由外壳留出。滚动容器和吸顶栏不能再各留一份页边距。 */
+  .app-shell.practical-shell .main-content:has(.chrome-strip) {
+    --page-inset-top: 0px;
+  }
+
+  /* 遮罩、分层模糊与减少透明度时的回退均沿用 Web 端的公共顶栏。 */
+  .app-shell .chrome-strip {
+    padding-top: 0;
+    padding-right: max(var(--hpad), var(--fnos-menu-right));
+  }
+
+  .catalog-name-suffix[data-compact] {
+    display: none;
+  }
+
+  /* 以本地歌曲的 52px 首行为基准，搜索框和筛选工具仍占独立的第二行。 */
+  .chrome-strip > :is(.drawer-menu, .list-toolbar, .catalog-platforms),
+  .book-browser .catalog-header > a {
+    min-height: var(--fnos-menu-height);
+  }
+
+  .catalog-page {
+    --bar-end: calc(var(--fnos-menu-height) + 6px);
+  }
+
+  .app-shell .detail-hero {
+    padding-right: max(clamp(14px, 2cqw, 24px), calc(var(--fnos-menu-right) - var(--hpad)));
+  }
+
+  .app-shell :is(.local-title-bar, .local-search-bar) {
+    min-height: var(--fnos-menu-height);
+    padding-right: var(--fnos-menu-width);
+  }
+
+  .local-title-bar {
+    --local-hit: 44px;
+  }
+
+  .local-title-bar h1 {
+    min-width: 0;
+    padding-inline-start: 0;
+    white-space: nowrap;
+    font-size: 17px;
+  }
+
+  .local-title-bar h1 button {
+    padding-inline: 0;
+    text-overflow: ellipsis;
+    overflow: hidden;
+  }
+
+  .player-immersive[data-embedded='true'] {
+    --player-safe-top: var(--safe-area-top);
+    --player-safe-right: var(--safe-area-right);
+    --player-safe-bottom: var(--safe-area-bottom);
+    --player-safe-left: var(--safe-area-left);
+  }
+
+  .player-immersive[data-wide='false'] .player-immersive-header,
+  .player-immersive[data-wide='true'] .queue-heading {
+    padding-right: var(--fnos-menu-width);
+  }
+
+  .player-immersive[data-wide='true'] .player-collapse {
+    margin-right: var(--fnos-menu-width);
+  }
+
+  .player-immersive .player-page-tabs {
+    /* 收起播放器和飞牛胶囊共用右侧，标签留在阅读区的剩余宽度内。 */
+    padding-inline: 4px calc(var(--fnos-menu-width) + var(--player-touch));
+    gap: clamp(4px, 2vw, 26px);
+  }
+
+  .player-immersive[data-wide='false'] .player-queue-back {
+    justify-self: start;
+    margin-right: var(--fnos-menu-width);
+    min-height: 48px;
+  }
+
+  .now-playing-page[data-immersed='true'] {
+    padding-top: var(--fnos-menu-bottom);
+  }
+
+  dialog.modal:not([data-sheet]) {
+    inset-block-start: var(--fnos-menu-bottom);
+    max-height: calc(100dvh - var(--fnos-menu-bottom) - max(8px, var(--safe-area-bottom)));
+  }
+
+  dialog.modal.player-appearance {
+    inset-block-start: auto;
+  }
+
+  dialog.modal[data-sheet] {
+    max-height: calc(var(--sheet-viewport-height, 100dvh) - var(--fnos-menu-bottom));
+  }
+
+  @media (min-width: 800px) {
+    .app-shell.practical-shell {
+      --hpad: max(clamp(20px, 2.2vw, 40px), var(--safe-area-right));
+      --mini-player-height: calc(78px + var(--safe-area-bottom));
+    }
+    .app-shell .side-column {
+      padding-left: max(14px, var(--safe-area-left));
+    }
+    .app-shell footer.mini-player.player-mini {
+      padding: 4px max(20px, var(--safe-area-right)) max(4px, var(--safe-area-bottom))
+        max(20px, var(--safe-area-left));
+    }
+    .app-shell .local-library-heading {
+      padding-right: max(var(--library-inset), calc(var(--fnos-menu-right) - var(--hpad)));
+    }
+    .app-shell .main-content:has(.content-inner > :is(.discover-page, .audiobooks-home, .list-home)) {
+      --page-inset-top: var(--fnos-menu-height);
+    }
+  }
+
+  @media (width < 800px) {
+    .app-shell.practical-shell {
+      --rail: min(208px, calc(100vw - var(--fnos-menu-right) - 8px));
+    }
+    .app-shell .search-controls {
+      padding-right: var(--hpad);
+    }
+    .search-controls .search-type-tabs {
+      margin-right: max(0px, calc(var(--fnos-menu-right) + 8px - var(--hpad)));
+    }
+  }
+
+  @media (max-height: 320px) {
+    .local-music-page:has(.local-batch-area) .local-selection-header {
+      min-height: var(--fnos-menu-height);
+      padding-right: var(--fnos-menu-width);
+    }
+  }
+
+  @media (max-width: 359px) {
+    .player-immersive.now-playing-page[data-immersed='false'][data-queue='false'] {
+      padding-inline: max(8px, var(--safe-area-left)) max(8px, var(--safe-area-right));
+    }
+  }
+
+  @media (max-height: 479px) and (orientation: landscape) and (min-width: 540px) {
+    .player-immersive.now-playing-page[data-immersed='false'] {
+      padding: max(4px, var(--safe-area-top)) max(14px, var(--safe-area-right))
+        max(4px, var(--safe-area-bottom)) max(14px, var(--safe-area-left));
+    }
+    .player-immersive .player-page-tabs {
+      padding-inline-start: 0;
+      gap: 4px;
+    }
+  }
+
+  @media (max-width: 640px) {
+    .settings-v5 dialog.modal[open]:not([data-sheet]) {
+      inset-block-start: auto;
+      padding-bottom: max(18px, var(--safe-area-bottom));
+    }
+  }
+
+  @container page (max-width: 510px) {
+    .catalog-header .catalog-platforms {
+      justify-content: space-between;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .catalog-platforms button {
+      flex: 1 0 auto;
+      font-size: 11px;
+      line-height: 14px;
+      white-space: nowrap;
+    }
+    .playlists-page {
+      --bar-end: calc(var(--fnos-menu-height) + var(--bar-height) + 6px);
+    }
+    .app-shell .playlists-page .catalog-header {
+      /* 第一行只保留导航，切换平台时第二行原位展开。 */
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      grid-template-rows: minmax(var(--fnos-menu-height), auto) minmax(var(--bar-height), auto);
+      gap: 0;
+      padding-right: var(--hpad);
+    }
+    .playlists-page .catalog-header > .drawer-menu {
+      display: grid;
+    }
+    .playlists-page .catalog-header h2 {
+      display: block;
+      grid-column: 2 / -1;
+      margin-right: var(--fnos-menu-width);
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .playlists-page .catalog-header h2 svg {
+      display: none;
+    }
+    .playlists-page .catalog-header > .catalog-trigger {
+      grid-area: 2 / 3;
+      margin-right: 0;
+    }
+    .playlists-page .catalog-header > .playlist-tools {
+      grid-area: 2 / 1 / auto / 3;
+      margin-left: 0;
+    }
+    .playlist-tools .playlist-tags {
+      margin-left: auto;
+    }
+    .playlists-page .catalog-header > .catalog-platforms {
+      grid-area: 2 / 1 / auto / -1;
+      min-height: var(--bar-height);
+      max-width: none;
+    }
+    .downloads-tabs .tab-count {
+      position: absolute;
+      clip-path: inset(50%);
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+    }
+  }
+
+  @container page (max-width: 415px) {
+    .app-shell .settings-nav {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      grid-template-rows: minmax(var(--fnos-menu-height), auto) auto;
+      padding-right: var(--hpad);
+    }
+    .settings-nav .settings-page-title {
+      position: static;
+      grid-area: 1 / 2;
+      width: auto;
+      height: auto;
+      margin: 0 var(--fnos-menu-width) 0 6px;
+      clip: auto;
+      font-size: 17px;
+      font-weight: 650;
+    }
+    .settings-nav .settings-groups {
+      display: flex;
+      grid-area: 2 / 1 / auto / -1;
+    }
+  }
+
+  @container page (max-width: 350px) {
+    .board-page .catalog-platforms .catalog-name-suffix {
+      display: none;
+    }
+    .board-page .catalog-platforms button {
+      font-size: 12px;
+    }
+    .board-page .catalog-header h2 small {
+      display: none;
+    }
+    .app-shell .downloads-overview {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) max(0px, calc(var(--fnos-menu-right) - var(--hpad)));
+      grid-template-rows: minmax(var(--fnos-menu-height), auto) auto;
+      padding-right: var(--hpad);
+    }
+    .downloads-overview .download-records-toolbar {
+      grid-area: 2 / 1 / auto / -1;
+      justify-content: flex-end;
+      margin-right: 0;
+    }
+    .download-records-toolbar .live-status {
+      position: static;
+      width: auto;
+      height: auto;
+      margin-right: auto;
+      clip-path: none;
+    }
+    .downloads-overview .download-clear-trigger > span {
+      display: inline;
+    }
+  }
+}

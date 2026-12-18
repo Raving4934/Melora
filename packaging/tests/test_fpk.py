@@ -93,6 +93,11 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(entry['gatewaySocket'], 'app.sock')
             self.assertEqual(entry['url'], '/app/melora')
             self.assertFalse(entry['allUsers'])
+            self.assertEqual(entry['control'], {'accessPerm': 'readonly'})
+            self.assertEqual(entry['feature']['app'], {
+                'navigationStyle': 'custom', 'desktopMode': 'false', 'hideCopyLink': True,
+                'pageOrientation': 'auto',
+            })
             self.assertNotIn('port', entry)
             self.assertIn('MELORA_ACCESS_MODE=gateway', (stage / 'app/config/melora.env.example').read_text())
             self.assertIn('disable_authorization_path=false\n', manifest)
@@ -104,6 +109,7 @@ class PackageTests(unittest.TestCase):
             self.assertEqual((stage / 'app/bin/melora').stat().st_mode & 0o777, 0o755)
             self.assertEqual((stage / 'app/web/index.html').stat().st_mtime, 1234567890)
             self.assertEqual(json.loads((stage / 'config/privilege').read_text())['defaults']['run-as'], 'root')
+            self.assertIn('micro_app=true\n', manifest)
             self.assertEqual(json.loads((stage / 'config/resource').read_text()), {})
             self.assertEqual((stage / 'wizard/uninstall').read_bytes(),
                              (self.root / 'packaging/fpk/wizard/uninstall').read_bytes())

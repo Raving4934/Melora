@@ -6,6 +6,14 @@
       "type": "iframe",
       "protocol": "",
       "url": "/app/melora",
+      "feature": {
+        "app": {
+          "navigationStyle": "custom",
+          "pageOrientation": "auto",
+          "desktopMode": "false",
+          "hideCopyLink": true
+        }
+      },
       "allUsers": false,
       "control": {
         "accessPerm": "readonly"

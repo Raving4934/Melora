@@ -121,8 +121,10 @@ def stage(repo, dest, arch, epoch):
     entry = json.loads((dest / 'app/ui/config').read_text()).get('.url', {}).get('melora.main', {})
     expected = {'type': 'iframe', 'protocol': '', 'gatewayPrefix': '/app/melora',
                 'gatewaySocket': 'app.sock', 'url': '/app/melora', 'allUsers': False}
-    require(all(entry.get(key) == value for key, value in expected.items()) and 'port' not in entry,
+    require(all(entry.get(key) == value for key, value in expected.items()) and 'port' not in entry
+            and entry.get('control', {}).get('accessPerm') == 'readonly',
             '桌面入口必须与生命周期的默认管理员网关模式一致。')
+    require(fields.get('micro_app') == 'true', '飞牛应用设置与文件详情需要微应用宿主。')
     require(json.loads((dest / 'config/privilege').read_text()).get('defaults', {}).get('run-as') == 'root',
             '生命周期必须使用 root，并由 cmd/main 降权启动 package 服务。')
     for name, size in [('ICON.PNG', 64), ('ICON_256.PNG', 256),

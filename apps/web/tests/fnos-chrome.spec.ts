@@ -1,0 +1,324 @@
+import { expect, test, type Locator, type Page } from '@playwright/test'
+
+const prefix = '/app/melora'
+const inset = { top: 24, right: 12, bottom: 18, left: 8 }
+const menuSize = { width: 96, height: 52 }
+
+test.use({
+  userAgent: 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Mobile FNAppVer/1.36.0',
+  serviceWorkers: 'block',
+})
+
+async function applyInsets(page: Page) {
+  await page.evaluate((inset) => {
+    const root = document.documentElement.style
+    for (const [edge, size] of Object.entries(inset)) root.setProperty(`--safe-area-${edge}`, `${size}px`)
+  }, inset)
+}
+
+async function expectCapsuleClear(page: Page, controls: Locator) {
+  await expect(controls.first()).toBeVisible()
+  await expect
+    .poll(() =>
+      controls.evaluateAll(
+        (nodes, { inset, menuSize }) => {
+          const left = innerWidth - inset.right - menuSize.width
+          const bottom = inset.top + menuSize.height
+          return nodes
+            .filter((node) => {
+              const rect = node.getBoundingClientRect()
+              return rect.width && rect.height && rect.right > left + 1 && rect.top < bottom - 1
+            })
+            .map((node) => node.getAttribute('aria-label') || node.textContent?.trim())
+        },
+        { inset, menuSize },
+      ),
+    )
+    .toEqual([])
+  expect(await page.locator('html').evaluate((html) => html.scrollWidth)).toBe(page.viewportSize()!.width)
+}
+
+async function expectMenuCenter(control: Locator) {
+  await expect(control).toBeVisible()
+  const box = (await control.boundingBox())!
+  expect(box.y + box.height / 2).toBeCloseTo(inset.top + menuSize.height / 2, 0)
+}
+
+test('飞牛吸顶栏与本地歌曲首行同高，滚动后顶部不露出列表', async ({ page }) => {
+  await page.setViewportSize({ width: 411, height: 714 })
+  for (const path of [
+    '/search',
+    '/discover',
+    '/audiobooks',
+    '/',
+    '/playlists',
+    '/library',
+    '/settings',
+    '/downloads',
+  ]) {
+    await page.goto(prefix + path)
+    await applyInsets(page)
+    const bar = page.locator('.chrome-strip')
+    const menu = bar.getByRole('button', { name: '打开侧栏' })
+    await expectMenuCenter(menu)
+    // 即使测试数据为空也让页面产生真实滚动，检查吸顶时的遮挡。
+    await bar.evaluate((node) => {
+      const spacer = document.createElement('div')
+      spacer.style.height = '150vh'
+      node.parentElement!.append(spacer)
+    })
+    const content = page.locator('.main-content')
+    await content.evaluate((node) => (node.scrollTop = 160))
+    await expect.poll(() => content.evaluate((node) => node.scrollTop)).toBeGreaterThan(0)
+    await expectMenuCenter(menu)
+    expect((await bar.boundingBox())!.y).toBe(inset.top)
+    expect(
+      await bar.evaluate((node) =>
+        node.contains(
+          document.elementFromPoint(20, node.closest('.main-content')!.getBoundingClientRect().top + 1),
+        ),
+      ),
+    ).toBe(true)
+    if (path === '/search') {
+      const tabs = bar.getByRole('group', { name: '搜索类型' })
+      await expectMenuCenter(tabs)
+      await expectCapsuleClear(page, tabs.getByRole('button'))
+    }
+  }
+})
+
+test('飞牛手机保留本地曲库操作和侧栏，歌单筛选完整保留', async ({ page }) => {
+  await page.route('**/api/v1/auth/session', async (route) => {
+    const response = await route.fetch()
+    const session = await response.json()
+    await route.fulfill({ response, json: { ...session, localMusicEnabled: true } })
+  })
+  await page.setViewportSize({ width: 320, height: 600 })
+  await page.goto(prefix + '/local-music')
+  await applyInsets(page)
+  await expect(page.locator('html')).toHaveAttribute('data-fnos-mobile', 'custom')
+  const bar = page.locator('.local-title-bar')
+  await expect(bar.getByRole('heading', { name: '本地歌曲' })).toBeVisible()
+  await expectMenuCenter(bar.getByRole('button', { name: '打开侧栏' }))
+  await expectCapsuleClear(page, bar.getByRole('button'))
+  await expect(page.locator('.app-shell')).toHaveCSS('padding-top', `${inset.top}px`)
+  await expect(page.locator('.mini-player')).toHaveCSS('padding-bottom', `${inset.bottom}px`)
+  await bar.getByRole('button', { name: '搜索本地歌曲' }).click()
+  const search = page.getByRole('searchbox', { name: '搜索本地歌曲' })
+  await expect(search).toBeFocused()
+  await expectCapsuleClear(page, page.getByRole('button', { name: '取消搜索' }))
+  await page.getByRole('button', { name: '取消搜索' }).click()
+  await bar.getByRole('button', { name: '打开侧栏' }).click()
+  const drawer = page.getByRole('navigation', { name: '主导航' })
+  await drawer.getByRole('link', { name: '歌单', exact: true }).click()
+  const catalog = page.locator('.catalog-header')
+  await expectCapsuleClear(page, catalog.getByRole('button'))
+  expect((await catalog.locator('.playlist-tools').boundingBox())!.y).toBeGreaterThanOrEqual(
+    inset.top + menuSize.height,
+  )
+})
+
+test('飞牛窄屏的设置分类和清除记录操作避开胶囊', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 600 })
+  await page.goto(prefix + '/settings#local-music-settings')
+  await applyInsets(page)
+  const nav = page.getByRole('navigation', { name: '设置分类' })
+  await expectCapsuleClear(page, nav.getByRole('link'))
+  await expect(nav.getByRole('heading', { name: '设置' })).toBeVisible()
+  await page.goto(prefix + '/downloads')
+  await applyInsets(page)
+  await expectCapsuleClear(page, page.locator('.downloads-overview button'))
+})
+
+test('飞牛短横窗的筛选抽屉留出胶囊并可滚动关闭', async ({ page }) => {
+  await page.route('**/api/v1/playlist-categories?*', (route) =>
+    route.fulfill({
+      json: {
+        categories: Array.from({ length: 36 }, (_, i) => ({
+          id: String(i + 1),
+          name: '测试分类 ' + (i + 1),
+          group: '曲风',
+        })),
+      },
+    }),
+  )
+  await page.setViewportSize({ width: 640, height: 264 })
+  await page.goto(prefix + '/playlists?source=demo')
+  await applyInsets(page)
+  await page.locator('html').evaluate((html) => (html.style.fontSize = '18px'))
+  const category = page.getByRole('button', { name: '选择歌单分类' })
+  await expect(category).toBeVisible()
+  await category.click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toBeVisible()
+  await expect
+    .poll(async () => (await dialog.boundingBox())!.y)
+    .toBeGreaterThanOrEqual(inset.top + menuSize.height - 1)
+  await expect
+    .poll(async () => {
+      const box = (await dialog.boundingBox())!
+      return box.y + box.height
+    })
+    .toBeLessThanOrEqual(265)
+  await expectCapsuleClear(page, dialog.getByRole('button', { name: '关闭', exact: true }))
+  const lastCategory = dialog.getByRole('button', { name: '测试分类 36', exact: true })
+  await lastCategory.scrollIntoViewIfNeeded()
+  await expect(lastCategory).toBeInViewport()
+  await expect.poll(() => dialog.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(category).toBeFocused()
+})
+
+test('飞牛播放器、队列和沉浸模式避开系统控件', async ({ page, request }) => {
+  const response = await request.get(prefix + '/api/v1/auth/session')
+  expect(response.ok()).toBe(true)
+  const { dataIdentity } = await response.json()
+  const track = {
+    id: 'demo:fnos-player-layout',
+    providerId: 'demo',
+    title: '飞牛播放器回归',
+    album: '测试专辑',
+    artist: '测试歌手',
+    duration: 160,
+    coverUrl: '/covers/dusk.svg',
+    qualities: ['128k'],
+  }
+  await page.addInitScript(
+    ({ identity, track }) => {
+      localStorage.setItem(
+        'melora:client-data-identity:v1',
+        JSON.stringify({ version: 1, generation: identity.generation, legacyFallback: false }),
+      )
+      localStorage.setItem(
+        `melora:player-session:v1:queue:data:${identity.generation}`,
+        JSON.stringify({ version: 1, track, queue: [track] }),
+      )
+    },
+    { identity: dataIdentity, track },
+  )
+  // 只验证当前队列的布局，避免先前的文件打开用例通过共享播放记录替换它。
+  await page.route('**/api/v1/client-state', (route) =>
+    route.fulfill({ json: { preferences: { autoPlay: false } } }),
+  )
+  await page.route('**/api/v1/tracks/*/lyrics', (route) =>
+    route.fulfill({ json: { lines: [{ time: 0, text: '测试歌词' }] } }),
+  )
+  await page.setViewportSize({ width: 320, height: 560 })
+  await page.goto(prefix + '/now-playing')
+  await applyInsets(page)
+  const player = page.locator('.player-immersive')
+  await expect(player).toHaveAttribute('data-title', track.title)
+  await expectCapsuleClear(page, player.locator('.player-immersive-header button'))
+  await player.getByRole('button', { name: '播放队列', exact: true }).click()
+  const queue = player.getByRole('region', { name: '播放队列' })
+  await expectCapsuleClear(page, queue.locator('.queue-heading button'))
+  await queue.getByRole('button', { name: '收起播放队列' }).click()
+  await page.setViewportSize({ width: 640, height: 360 })
+  await expect(player).toHaveAttribute('data-wide', 'true')
+  await expectCapsuleClear(page, player.locator('.player-immersive-header button'))
+  await expectCapsuleClear(page, player.locator('.player-page-tabs button'))
+  await player.getByRole('button', { name: '选择封面类型', exact: true }).click()
+  await player.getByRole('button', { name: '进入沉浸模式' }).click()
+  await expect(player).toHaveAttribute('data-immersed', 'true')
+  await expect(player).toHaveCSS('padding-top', `${inset.top + menuSize.height}px`)
+})
+
+test('飞牛搜索栏使用公共分层模糊，不遮挡热搜标题或结果摘要', async ({ page }, info) => {
+  await page.setViewportSize({ width: 411, height: 714 })
+  await page.route('**/api/v1/providers', (route) =>
+    route.fulfill({
+      json: [
+        { id: 'wy', name: '网易云音乐', enabled: true },
+        { id: 'kw', name: '酷我音乐', enabled: true },
+      ],
+    }),
+  )
+  await page.route('**/api/v1/search/hot?*', (route) =>
+    route.fulfill({
+      json: {
+        words: Array.from({ length: 6 }, (_, i) => ({
+          term: '示例歌曲 ' + (i + 1),
+          source: i % 2 ? 'kw' : 'wy',
+        })),
+      },
+    }),
+  )
+  await page.route('**/api/v1/search?*', (route) => route.fulfill({ json: { tracks: [], total: 0 } }))
+  for (const q of ['', '?q=melora']) {
+    await page.goto(prefix + '/search' + q)
+    const heading = page.locator(q ? '.search-summary' : '.hot-search .starter-heading')
+    await expect(heading).toBeVisible()
+    await expect(page.locator('.search-controls')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+    const mask = page.locator('.search-controls .chrome-backdrop')
+    await expect(mask).toBeVisible()
+    expect(
+      await mask.locator('span').evaluateAll((nodes) => nodes.map((n) => getComputedStyle(n).backdropFilter)),
+    ).toEqual(['blur(2px)', 'blur(6px)', 'blur(15px)'])
+    const bottom = await mask.evaluate((el) => el.getBoundingClientRect().bottom)
+    expect((await heading.boundingBox())!.y).toBeGreaterThanOrEqual(bottom)
+    if (!q) {
+      await expect(page.getByText('示例歌曲 1', { exact: true })).toBeVisible()
+      await page.screenshot({ path: info.outputPath('hot.png'), scale: 'css' })
+    }
+  }
+})
+
+test('飞牛平台名称保持单行，歌单分类与平台同排，展开后列表位置不动', async ({ page }, info) => {
+  const providers = ['kw', 'kg', 'tx', 'wy', 'mg'].map((id) => ({ id, name: id, enabled: true }))
+  await page.route('**/api/v1/providers', (route) => route.fulfill({ json: providers }))
+  await page.route('**/api/v1/charts?*', (route) => route.fulfill({ json: [] }))
+  await page.route('**/api/v1/playlist-categories?*', (route) => route.fulfill({ json: { categories: [] } }))
+  await page.route('**/api/v1/playlists?*', (route) => route.fulfill({ json: { items: [], total: 0 } }))
+  const trigger = page.getByRole('button', { name: /切换平台，当前/ })
+  for (const width of [411, 320]) {
+    await page.setViewportSize({ width, height: 720 })
+    for (const scope of ['榜单', '歌单']) {
+      await page.goto(prefix + (scope === '榜单' ? '/?source=kw' : '/playlists?source=kw'))
+      const header = page.locator('.catalog-header')
+      await expect(trigger).toBeEnabled()
+      const before = (await header.boundingBox())!.height
+      if (scope === '歌单') {
+        const tags = page.getByRole('button', { name: '选择歌单分类' })
+        await expect(tags).toBeVisible()
+        const category = (await tags.boundingBox())!
+        const platform = (await trigger.boundingBox())!
+        expect(category.y).toBeCloseTo(platform.y, 0)
+        expect(category.x + category.width).toBeLessThanOrEqual(platform.x + 1)
+        await expect(header.getByRole('heading', { name: '歌单广场' })).toBeVisible()
+        await page.screenshot({
+          path: info.outputPath('filters' + width + '.png'),
+          scale: 'css',
+          clip: { x: 0, y: 0, width, height: 136 },
+        })
+      }
+      await trigger.click()
+      const options = page.getByRole('group', { name: '选择' + scope + '平台' })
+      const wy = options.getByRole('button', { name: '网易云音乐' })
+      await expect(wy).toBeVisible()
+      expect(await wy.innerText()).toBe('网易云')
+      expect(await options.evaluate((group) => group.scrollWidth <= group.clientWidth + 1)).toBe(true)
+      expect(
+        await options
+          .getByRole('button')
+          .evaluateAll((nodes) =>
+            nodes.every(
+              (n) => n.scrollWidth <= n.clientWidth + 1 && getComputedStyle(n).whiteSpace === 'nowrap',
+            ),
+          ),
+      ).toBe(true)
+      if (scope === '歌单') {
+        await expect(header.getByRole('heading', { name: '歌单广场' })).toBeVisible()
+        expect((await header.boundingBox())!.height).toBe(before)
+      }
+      await page.screenshot({
+        path: info.outputPath(scope + width + '.png'),
+        scale: 'css',
+        clip: { x: 0, y: 0, width, height: 136 },
+      })
+      await wy.click()
+      await expect(trigger).toHaveAccessibleName('切换平台，当前网易云音乐')
+      await expect(trigger).toBeFocused()
+    }
+  }
+})

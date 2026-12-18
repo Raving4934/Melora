@@ -111,10 +111,19 @@ export function applyPreferences(values: Partial<Preferences>) {
   }
 }
 
+// 宿主外观仅用于本次运行的“跟随系统”，不写入用户偏好及同步记录。
+let hostTheme: 'light' | 'dark' | undefined
+export function setHostTheme(theme: typeof hostTheme) {
+  if (hostTheme === theme) return
+  hostTheme = theme
+  listeners.forEach((fn) => fn())
+}
+
 export function startPreferences() {
   const dark = window.matchMedia('(prefers-color-scheme: dark)')
   const apply = () => {
-    const theme = current.theme === 'auto' ? (dark.matches ? 'dark' : 'light') : current.theme
+    const systemTheme = hostTheme ?? (dark.matches ? 'dark' : 'light')
+    const theme = current.theme === 'auto' ? systemTheme : current.theme
     const root = document.documentElement
     const playerTheme = current.playerTheme === 'auto' ? theme : current.playerTheme
     if (root.dataset.theme === theme && root.dataset.playerTheme === playerTheme) return

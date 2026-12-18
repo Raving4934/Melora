@@ -11,6 +11,9 @@
   padding-bottom: 6px;
   margin-bottom: 16px;
 }
+.catalog-header:has(.catalog-platforms) > .drawer-menu {
+  display: none;
+}
 .catalog-page :is(button, a):not(.catalog-header *) {
   scroll-margin-block-start: calc(var(--bar-end) + 4px);
 }

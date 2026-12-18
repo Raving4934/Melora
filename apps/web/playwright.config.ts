@@ -79,6 +79,7 @@ export default defineConfig({
     {
       name: 'fnos-mobile',
       testMatch: [
+        'fnos-chrome.spec.ts',
         'gateway.spec.ts',
         'gateway-writes.spec.ts',
         'library.spec.ts',

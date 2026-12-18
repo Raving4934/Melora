@@ -31,7 +31,7 @@ import {
 } from '../lib/api'
 import type { DownloadMode, Session, Settings } from '../lib/types'
 import { errorMessage, qualityName } from '../lib/format'
-import { PageHeader, QueryState, SectionHeader } from '../components/UI'
+import { QueryState, SectionHeader } from '../components/UI'
 import { DownloadDirectory } from '../components/DownloadDirectory'
 import { SourcesPanel } from '../components/SourcesPanel'
 import { notify } from '../stores/ui'
@@ -278,20 +278,23 @@ function SettingsNav({ downloadsEnabled, active }: { downloadsEnabled: boolean; 
   return (
     <nav className="settings-nav chrome-strip" aria-label="设置分类">
       <DrawerMenu />
+      <h1 className="settings-page-title sr-only">设置</h1>
       <ChromeBackdrop />
-      {settingsGroups
-        .filter(([id]) => downloadsEnabled || id !== 'download-settings')
-        .map(([id, title, short]) => (
-          <Link
-            to={'/settings#' + id}
-            key={id}
-            aria-label={title}
-            aria-current={active === id ? 'page' : undefined}
-          >
-            <span>{title}</span>
-            <span>{short}</span>
-          </Link>
-        ))}
+      <div className="settings-groups">
+        {settingsGroups
+          .filter(([id]) => downloadsEnabled || id !== 'download-settings')
+          .map(([id, title, short]) => (
+            <Link
+              to={'/settings#' + id}
+              key={id}
+              aria-label={title}
+              aria-current={active === id ? 'page' : undefined}
+            >
+              <span>{title}</span>
+              <span>{short}</span>
+            </Link>
+          ))}
+      </div>
     </nav>
   )
 }
@@ -352,7 +355,6 @@ export function SettingsPage({ canLogout = false }: { canLogout?: boolean } = {}
   )
   return (
     <div className="settings-v5">
-      <PageHeader title="设置" />
       <SettingsNav downloadsEnabled={downloadsEnabled} active={group} />
       <div className="settings-content">
         {group === 'basic-settings' ? (

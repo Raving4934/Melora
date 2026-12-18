@@ -15,7 +15,12 @@ export default defineConfig({
   build: {
     rolldownOptions: {
       output: {
-        codeSplitting: { groups: [{ name: 'vendor', test: /[\\/]node_modules[\\/]/ }] },
+        codeSplitting: {
+          groups: [
+            { name: 'fnos', test: /[\\/]@trimjs[\\/]/, priority: 10 },
+            { name: 'vendor', test: /[\\/]node_modules[\\/]/ },
+          ],
+        },
       },
     },
   },

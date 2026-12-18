@@ -12,6 +12,19 @@ const platformColors: Record<string, string> = {
   wy: '#dc2626',
   mg: '#db2777',
 }
+
+function catalogName(name: string) {
+  if (!name.endsWith('音乐') || name.length <= 2) return name
+  return (
+    <span>
+      {name.slice(0, -2)}
+      <span className="catalog-name-suffix" data-compact={name === '网易云音乐' || undefined}>
+        音乐
+      </span>
+    </span>
+  )
+}
+
 export function CatalogHeader({
   title,
   actions,
@@ -56,25 +69,29 @@ export function CatalogHeader({
         }
       }}
     >
-      {!picking && <DrawerMenu />}
+      {(!picking || scope === '歌单') && <DrawerMenu />}
       <h2>{title}</h2>
       {!picking && actions}
       {picking ? (
         <div className="catalog-platforms" role="group" aria-label={'选择' + scope + '平台'}>
-          {platforms.map((p) => (
-            <button
-              type="button"
-              key={p.id}
-              aria-pressed={p.id === source}
-              style={{ color: p.id === source ? platformColors[p.id] : undefined }}
-              onClick={() => {
-                onSelect(p.id)
-                setPicking(false)
-              }}
-            >
-              {displayName(p.id, p.name, p.isDemo)}
-            </button>
-          ))}
+          {platforms.map((p) => {
+            const label = displayName(p.id, p.name, p.isDemo)
+            return (
+              <button
+                type="button"
+                key={p.id}
+                aria-label={label}
+                aria-pressed={p.id === source}
+                style={{ color: p.id === source ? platformColors[p.id] : undefined }}
+                onClick={() => {
+                  onSelect(p.id)
+                  setPicking(false)
+                }}
+              >
+                {catalogName(label)}
+              </button>
+            )
+          })}
         </div>
       ) : (
         <button
@@ -86,7 +103,7 @@ export function CatalogHeader({
           onClick={() => setPicking(true)}
         >
           <i style={{ background: platformColors[source] }} />
-          {name || '平台'}
+          {catalogName(name || '平台')}
           <ChevronDown size={15} aria-hidden="true" />
         </button>
       )}

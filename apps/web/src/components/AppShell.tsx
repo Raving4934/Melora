@@ -22,6 +22,7 @@ import { startupPages, usePreference } from '../lib/preferences'
 import { appURL } from '../lib/base'
 import '../practical-ui.css'
 import './Tablet.css'
+import './FnosMobile.css'
 const navigation = [
   ['/search', '搜索', Search],
   ['/', '排行榜', ChartNoAxesColumn],
