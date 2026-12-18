@@ -134,6 +134,19 @@ describe('设备会话字段白名单', () => {
 })
 
 describe('有界缓存、旧数据和偏好校验', () => {
+  it('没有已保存音量时默认 100%，保留旧会话的 70% 音量', () => {
+    expect(state).toMatchObject({ volume: 1, muted: false, volumeBeforeMute: 1 })
+    seed(null, { version: 1, volume: 0.7 })
+    expect(readPlayerSession()).toMatchObject({ volume: 0.7, muted: false, volumeBeforeMute: 0.7 })
+  })
+
+  it('旧缓存未保存静音前音量时，沿用其有效音量或默认值', () => {
+    seed(null, { version: 1, volume: 0.3, muted: true })
+    expect(readPlayerSession()).toMatchObject({ volume: 0, muted: true, volumeBeforeMute: 0.3 })
+    seed(null, { version: 1, volume: 0 })
+    expect(readPlayerSession()).toMatchObject({ volume: 0, muted: true, volumeBeforeMute: 1 })
+  })
+
   it('听书仅保存连续章节窗口，并区分窗口尾与真正末章', () => {
     const tracks = Array.from({ length: 320 }, (_, i) => ({
       ...track,

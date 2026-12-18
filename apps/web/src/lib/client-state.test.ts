@@ -62,7 +62,7 @@ it('进库先恢复外观和队列，局部改动只提交对应字段和当前�
   const ready = vi.fn()
   stop = startClientState(generation, ready)
   await vi.waitFor(() => expect(ready).toHaveBeenCalledWith(true))
-  expect(readPlayerSession()).toMatchObject({ queue: [track], position: 17, volume: 0.7 })
+  expect(readPlayerSession()).toMatchObject({ queue: [track], position: 17, volume: 1 })
   expect(getPreferences()).toMatchObject({
     theme: 'dark',
     preferMaster: true,

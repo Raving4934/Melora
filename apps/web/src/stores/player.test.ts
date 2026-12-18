@@ -2194,7 +2194,9 @@ describe('v10 本设备会话与真实模块重导入', () => {
       queue: [],
       playing: false,
       playbackRate: 1,
-      volume: 0.7,
+      volume: 1,
+      muted: false,
+      volumeBeforeMute: 1,
     })
     expect(requests.some(({ init }) => init?.method === 'DELETE')).toBe(false)
   })
@@ -2223,9 +2225,10 @@ it('v10 页面存储禁用时重新导入模块及后续用户播放仍可用', 
   vi.resetModules()
   const fresh = await import('./player')
   try {
-    expect(fresh.usePlayer.getState()).toMatchObject({ track: null, queue: [], playing: false, volume: 0.7 })
+    expect(fresh.usePlayer.getState()).toMatchObject({ track: null, queue: [], playing: false, volume: 1 })
     await expect(fresh.player.play(track)).resolves.toBeUndefined()
     expect(fresh.usePlayer.getState().playing).toBe(true)
+    expect(currentAudio).toMatchObject({ volume: 1, muted: false })
     fresh.player.seek(19)
     fresh.player.volume(0.25)
     fresh.player.setRate(1.5)
@@ -2315,7 +2318,7 @@ it('旧解析请求迟到不能在新数据库建立后重新播放旧曲目', a
       queue: [],
       playing: false,
       loading: false,
-      volume: 0.7,
+      volume: 1,
     })
     expect(identity.readClientData(identity.CLIENT_DATA_KEYS.queue)).toBeNull()
   } finally {

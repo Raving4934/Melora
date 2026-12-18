@@ -19,6 +19,7 @@ export const PLAYER_SESSION_KEYS = {
 export const PLAYER_SESSION_QUEUE_LIMIT = 200
 export const PLAYER_SESSION_MAX_BYTES = 512 * 1024
 export const PLAYER_SESSION_PROGRESS_INTERVAL = 5_000
+export const DEFAULT_PLAYER_VOLUME = 1
 const version = 1
 const maxDuration = 7 * 24 * 60 * 60
 
@@ -50,9 +51,9 @@ function defaults(): PlayerSession {
     nextTrackIds: [],
     position: 0,
     duration: 0,
-    volume: 0.7,
+    volume: DEFAULT_PLAYER_VOLUME,
     muted: false,
-    volumeBeforeMute: 0.7,
+    volumeBeforeMute: DEFAULT_PLAYER_VOLUME,
     playbackRate: 1,
     quality: 'standard',
     mode: 'list',
@@ -302,10 +303,15 @@ export function readPlayerSession(onQueueUnavailable?: () => void): PlayerSessio
     result.duration = result.track?.duration ?? 0
     return result
   }
-  result.volume = number(saved.volume, 0, 1, result.volume)
-  result.muted = saved.muted === true || result.volume === 0
-  if (result.muted) result.volume = 0
-  result.volumeBeforeMute = number(saved.volumeBeforeMute, Number.MIN_VALUE, 1, result.volume || 0.7)
+  const volume = number(saved.volume, 0, 1, DEFAULT_PLAYER_VOLUME)
+  result.muted = saved.muted === true || volume === 0
+  result.volume = result.muted ? 0 : volume
+  result.volumeBeforeMute = number(
+    saved.volumeBeforeMute,
+    Number.MIN_VALUE,
+    1,
+    volume || DEFAULT_PLAYER_VOLUME,
+  )
   result.playbackRate = number(saved.playbackRate, 0.5, 2, 1)
   if (isPlaybackQuality(saved.quality)) result.quality = saved.quality
   if (saved.mode === 'list' || saved.mode === 'single' || saved.mode === 'shuffle') result.mode = saved.mode
@@ -323,7 +329,7 @@ export function readPlayerSession(onQueueUnavailable?: () => void): PlayerSessio
   return result
 }
 function playback(state: PlayerSession) {
-  const volume = number(state.volume, 0, 1, 0.7)
+  const volume = number(state.volume, 0, 1, DEFAULT_PLAYER_VOLUME)
   const duration = number(state.duration, 0, maxDuration, 0)
   return {
     version,
@@ -332,7 +338,7 @@ function playback(state: PlayerSession) {
     duration,
     volume,
     muted: state.muted === true || volume === 0,
-    volumeBeforeMute: number(state.volumeBeforeMute, Number.MIN_VALUE, 1, volume || 0.7),
+    volumeBeforeMute: number(state.volumeBeforeMute, Number.MIN_VALUE, 1, volume || DEFAULT_PLAYER_VOLUME),
     playbackRate: number(state.playbackRate, 0.5, 2, 1),
     quality: isPlaybackQuality(state.quality) ? state.quality : 'standard',
     mode: ['list', 'single', 'shuffle'].includes(state.mode) ? state.mode : 'list',

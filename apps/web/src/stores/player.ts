@@ -29,6 +29,7 @@ import {
 } from '../lib/source-state'
 import {
   createPlayerSessionPersistence,
+  DEFAULT_PLAYER_VOLUME,
   PLAYER_SESSION_PROGRESS_INTERVAL,
   PLAYER_SESSION_QUEUE_LIMIT,
   readPlayerSession,
@@ -2026,7 +2027,13 @@ export const player = {
   },
   // 退出登录时一并重置本机的播放偏好。
   clearSession() {
-    clearLocalPlayback({ volume: 0.7, muted: false, volumeBeforeMute: 0.7, playbackRate: 1, mode: 'list' })
+    clearLocalPlayback({
+      volume: DEFAULT_PLAYER_VOLUME,
+      muted: false,
+      volumeBeforeMute: DEFAULT_PLAYER_VOLUME,
+      playbackRate: 1,
+      mode: 'list',
+    })
   },
   // 新数据库不能复活旧媒体/队列；同代际已有快照只恢复为暂停态。
   restoreDataSession() {
