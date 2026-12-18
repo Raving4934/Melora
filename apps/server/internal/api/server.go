@@ -64,6 +64,7 @@ type Downloads interface {
 
 type Server struct {
 	dav                    davWorker
+	imports                playlistImports
 	audioRefs              audioSpecRefs
 	playbackStreams        *playbackStreams
 	browserSlots           chan struct{}
@@ -143,6 +144,7 @@ func New(cfg config.Config, db *store.Store, demo provider.Provider, downloads D
 func (s *Server) Close() {
 	s.closeOnce.Do(func() {
 		close(s.done)
+		s.imports.stop()
 		s.dav.stop()
 		s.covers.Close()
 		s.playbackStreams.closeIdle()
@@ -278,7 +280,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	requestTimeout, writeTimeout := 15*time.Second, responseWriteTimeout
 	if davTest {
 		requestTimeout, writeTimeout = 30*time.Second, 35*time.Second
-	} else if trackList || editing || (r.Method == http.MethodGet && r.URL.Path == localMusicPath) {
+	} else if trackList || strings.HasPrefix(r.URL.Path, importBase+"/") || editing || (r.Method == http.MethodGet && r.URL.Path == localMusicPath) {
 		// 批量歌单、在线分页和本地索引都可能涉及较长的网络或磁盘读取。
 		requestTimeout, writeTimeout = 2*time.Minute, 125*time.Second
 	}
@@ -316,7 +318,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		limit = playlistIDsLimit
 	} else if editing {
 		limit = 8 << 20 // 4 MiB 封面转 base64，加上歌词及 JSON 转义。
-	} else if r.URL.Path == "/api/v1/dav/records" && r.Method == http.MethodPost {
+	} else if (r.URL.Path == "/api/v1/dav/records" || r.URL.Path == importBase+"/restore") && r.Method == http.MethodPost {
 		limit = davFileLimit
 	} else if r.URL.Path == "/api/v1/client-state" && r.Method == http.MethodPatch {
 		limit = 1 << 20

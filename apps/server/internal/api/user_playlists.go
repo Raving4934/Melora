@@ -14,6 +14,7 @@ import (
 const playlistIDsLimit int64 = 128*store.MaxUserPlaylistTracks + 1024
 
 func (s *Server) registerUserPlaylistRoutes() {
+	s.registerPlaylistImports()
 	s.mux.HandleFunc("/api/v1/library/playlists", method(s.userPlaylists, "GET", "POST"))
 	s.mux.HandleFunc("/api/v1/library/playlists/{id}", method(s.userPlaylist, "GET", "PUT", "DELETE"))
 	s.mux.HandleFunc("/api/v1/library/playlists/{id}/tracks", method(s.userPlaylistTracks, "POST", "PUT"))

@@ -23,6 +23,7 @@ func (s *Server) UseLiveSources(sources *lxsource.Manager, live *provider.Live) 
 		live.Catalog.SetMetadataStore(s.store)
 		settings, err := s.store.Settings(context.Background())
 		live.SetAutoSwitch(err == nil && settings.AutoSwitchSource)
+		s.startPlaylistUpdates()
 	}
 }
 func (s *Server) liveError(w http.ResponseWriter, err error) {
