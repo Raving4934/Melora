@@ -44,6 +44,34 @@ export interface AndroidOwnPlaylist {
   name: string
   description: string
   songs: AndroidSong[]
+  importSource?: { source: string; value: string }
+  lastSyncedUids?: string[]
+  excludedImportedUids?: string[]
+  locallyAddedUids?: string[]
+}
+
+function parsePlaylistBinding(row: Record<string, unknown>) {
+  if (row.importSource === undefined) return
+  const link = backupObject(row.importSource)
+  const source = required(provider(link.source))
+  const value = required(str(link.value, 4096))
+  if (!platformSupported(source) || value !== link.value) throw new Error('备份中的歌单来源无效')
+  function uids(raw: unknown) {
+    if (raw === undefined) return
+    if (
+      !Array.isArray(raw) ||
+      raw.length > 10_000 ||
+      !raw.every((id) => typeof id === 'string' && id.length <= 1024 && id.trim())
+    )
+      throw new Error('备份中的歌单更新记录无效')
+    return raw as string[]
+  }
+  return {
+    importSource: { source, value },
+    lastSyncedUids: uids(row.lastSyncedUids),
+    excludedImportedUids: uids(row.excludedImportedUids),
+    locallyAddedUids: uids(row.locallyAddedUids),
+  }
 }
 
 export type AndroidProgress = Record<string, string | number | boolean>
@@ -161,6 +189,7 @@ export function parseAndroidData(root: Record<string, unknown>): AndroidBackup {
           name: required(str(row.name)),
           description: str(row.description),
           songs: rows(row.songs, parseAndroidSong),
+          ...parsePlaylistBinding(row),
         }
       }),
       recents: rows(library.recents, parseAndroidSong),

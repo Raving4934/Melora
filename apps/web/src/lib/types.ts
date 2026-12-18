@@ -39,6 +39,13 @@ export interface UserPlaylist {
   tracks?: Track[]
   createdAt: string
   updatedAt: string
+  importSource?: { id?: string; source: string; value: string }
+  lastSyncedIDs?: string[]
+  excludedImportedIDs?: string[]
+  locallyAddedIDs?: string[]
+  lastSyncedAt?: string
+  lastAttemptAt?: string
+  syncWarning?: string
 }
 export interface LibrarySummary {
   favoriteTracks: number

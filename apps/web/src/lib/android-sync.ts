@@ -16,6 +16,7 @@ import {
   toWebTrack,
   type AndroidBackup,
   type AndroidRecent,
+  type AndroidSong,
 } from './android-sync-format'
 import { exportBookProgress, mergeBookProgress, unpackBookProgress } from './android-sync-progress'
 import {
@@ -171,6 +172,25 @@ export async function importAndroidBackup(
           if (result.stopped) break
           await attempt(row.name, async () => {
             const links = readBackupRecords().playlistLinks
+            if (row.importSource) {
+              const { trackIds: _, ...record } = row
+              const restored = await api<UserPlaylist>('/library/playlist-import/restore', {
+                method: 'POST',
+                signal,
+                timeoutMs: 125_000,
+                body: JSON.stringify({
+                  ...record,
+                  songs: record.songs.map(({ playedAt: _, ...song }) => song),
+                }),
+              })
+              signal.throwIfAborted()
+              const prior = existing.find((item) => item.id === restored.id)
+              result.added += Math.max(0, restored.trackCount - (prior?.trackCount ?? 0)) + (prior ? 0 : 1)
+              if (!prior) existing.push(restored)
+              if (links[row.id] !== restored.id)
+                saveBackupRecords({ playlistLinks: { ...links, [row.id]: restored.id } })
+              return
+            }
             const title = [...row.name].slice(0, 80).join('')
             const known =
               existing.find((item) => item.id === row.id || item.id === links[row.id]) ??
@@ -290,6 +310,26 @@ export function exportRecentContainers(
   })
 }
 
+function playlistBinding(item: UserPlaylist, songs: AndroidSong[]) {
+  if (!item.importSource) return
+  const aliases = new Map(songs.map((song) => [toWebTrack(song)?.id, song.source + '_' + song.songmid]))
+  // 被手动移除的歌曲已不在歌曲列表，仍需把其排除记录带回 Android。
+  function uids(ids: string[] = []) {
+    return ids.flatMap((id) => {
+      const uid = aliases.get(id)
+      if (uid) return uid
+      return /^(kw|kg|wy|tx|mg):/.test(id) ? id.replace(':', '_') : []
+    })
+  }
+  const { source, value } = item.importSource
+  return {
+    importSource: { source, value },
+    lastSyncedUids: uids(item.lastSyncedIDs),
+    excludedImportedUids: uids(item.excludedImportedIDs),
+    locallyAddedUids: uids(item.locallyAddedIDs),
+  }
+}
+
 export async function exportAndroidBackup(signal = currentDataSignal()): Promise<AndroidBackup> {
   const [tracks, collections, history, playlistHeaders] = await Promise.all([
     api<Track[]>(favoriteTracks, { signal }),
@@ -335,12 +375,17 @@ export async function exportAndroidBackup(signal = currentDataSignal()): Promise
         containerIdentity,
         (row) => row.updatedAt,
       ).rows.sort((a, b) => b.updatedAt - a.updatedAt),
-      playlists: playlists.map((item) => ({
-        id: Object.keys(stored.playlistLinks).find((key) => stored.playlistLinks[key] === item.id) || item.id,
-        name: item.title,
-        description: item.description,
-        songs: (item.tracks ?? []).flatMap((track) => androidTrack(track) ?? []),
-      })),
+      playlists: playlists.map((item) => {
+        const songs = (item.tracks ?? []).flatMap((track) => androidTrack(track) ?? [])
+        return {
+          id:
+            Object.keys(stored.playlistLinks).find((key) => stored.playlistLinks[key] === item.id) || item.id,
+          name: item.title,
+          description: item.description,
+          songs,
+          ...playlistBinding(item, songs),
+        }
+      }),
     },
     playbackProgress: exportBookProgress(),
   }

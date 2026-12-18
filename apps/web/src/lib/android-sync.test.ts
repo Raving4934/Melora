@@ -174,3 +174,59 @@ describe('备份导入与导出', () => {
     expect(readSyncedBookProgress(track.id, album.id)).toBe(0)
   })
 })
+
+it('在线歌单备份往返保留来源及已移除的歌曲，恢复时整单入库', async () => {
+  const binding = {
+    importSource: { source: 'wy', value: 'https://music.163.com/playlist?id=999' },
+    lastSyncedUids: ['wy_1', 'wy_2'],
+    excludedImportedUids: ['wy_2'],
+    locallyAddedUids: ['kw_220'],
+  }
+  const input = {
+    id: 'android-playlist',
+    name: '云端歌单',
+    description: '我的说明',
+    ...binding,
+    songs: [
+      { source: 'wy', songmid: '1', name: '原歌单曲目' },
+      { ...chapter, playedAt: undefined },
+    ],
+  }
+  const preview = await previewAndroidImport(jsonFile({ version: 1, library: { playlists: [input] } }))
+  const saved: UserPlaylist = {
+    id: 'local:list',
+    title: input.name,
+    providerId: 'local',
+    trackCount: 2,
+    coverUrl: '',
+    description: input.description,
+    tracks: [{ ...track, id: 'wy:1', providerId: 'wy', title: '原歌单曲目', bookAlbumId: undefined }, track],
+    createdAt: '',
+    updatedAt: '',
+    importSource: { ...binding.importSource, id: 'wy:999' },
+    lastSyncedIDs: ['wy:1', 'wy:2'],
+    excludedImportedIDs: ['wy:2'],
+    locallyAddedIDs: ['kw:220'],
+  }
+  const writes: unknown[] = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, init: RequestInit) => {
+      const path = url.slice(url.indexOf('/library/'))
+      if (path === '/library/playlist-import/restore') {
+        writes.push(JSON.parse(String(init.body)))
+        return Response.json(saved)
+      }
+      if (init.method === 'POST') throw new Error('unexpected mutation')
+      if (path === '/library/playlists' && writes.length) return Response.json([saved])
+      if (path === '/library/playlists/local%3Alist') return Response.json(saved)
+      return Response.json([])
+    }),
+  )
+  const result = await importAndroidBackup(preview)
+  expect(result.errors).toEqual([])
+  expect(writes).toEqual([expect.objectContaining(binding)])
+  const exported = await exportAndroidBackup()
+  expect(exported.library.playlists[0]).toMatchObject({ ...binding, id: input.id })
+  expect(exported.library.playlists[0]!.importSource).not.toHaveProperty('id')
+})
