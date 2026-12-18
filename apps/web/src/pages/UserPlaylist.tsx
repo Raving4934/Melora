@@ -12,12 +12,15 @@ import {
   Trash2,
 } from 'lucide-react'
 import { Link, useParams } from 'react-router'
-import { idPath, invalidate, queryClient, refreshContent, send, useAPI } from '../lib/api'
+import { api, idPath, invalidate, queryClient, refreshContent, send, useAPI } from '../lib/api'
 import { currentDataSignal } from '../lib/data-identity'
 import type { Track, UserPlaylist } from '../lib/types'
 import { errorMessage, formatTime } from '../lib/format'
+import { playlistWriteTimeout } from '../lib/playlist-import'
+import { useSourceNames } from '../lib/source-names'
 import { Cover, EmptyState, IconButton, Modal, QueryState, SectionHeader } from '../components/UI'
-import { TrackList } from '../components/TrackList'
+import { DetailList } from '../components/CollectionDetail'
+import { PlaylistImportDialog } from '../components/PlaylistImportDialog'
 import {
   cacheUserPlaylist,
   PlaylistEditor,
@@ -27,6 +30,7 @@ import {
 } from '../components/UserPlaylists'
 import { player } from '../stores/player'
 import { notify } from '../stores/ui'
+import './UserPlaylist.css'
 
 export function UserPlaylistPage() {
   const { id = '' } = useParams()
@@ -36,19 +40,28 @@ function PlaylistDetail({ id }: { id: string }) {
   const path = userPlaylistPath(id)
   const query = useAPI<UserPlaylist>(path, !!id)
   const [editing, setEditing] = useState(false)
+  const [updating, setUpdating] = useState(false)
   const [managing, setManaging] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [removing, setRemoving] = useState<Track | null>(null)
   const [busy, setBusy] = useState(false)
   const navigate = usePlaylistNavigation()
+  const sourceName = useSourceNames()
   const playlist = query.data
   const tracks = playlist?.tracks || []
+  const lastSync = playlist?.lastSyncedAt ?? ''
+  const lastAttempt = playlist?.lastAttemptAt ?? ''
   const updateTracks = async (method: string, suffix: string, body?: unknown) => {
     if (busy) return
     const signal = currentDataSignal()
     setBusy(true)
     try {
-      const result = await send<UserPlaylist>(`${path}/tracks${suffix}`, method, body, signal)
+      const result = await api<UserPlaylist>(`${path}/tracks${suffix}`, {
+        method,
+        ...(body !== undefined && { body: JSON.stringify(body) }),
+        signal,
+        timeoutMs: method === 'PUT' ? playlistWriteTimeout : undefined,
+      })
       signal.throwIfAborted()
       cacheUserPlaylist(result)
       setRemoving(null)
@@ -105,9 +118,27 @@ function PlaylistDetail({ id }: { id: string }) {
                   <p className="user-playlist-description">{playlist.description}</p>
                 ) : null}
                 <span className="muted">
-                  自建歌单 · {playlist.trackCount} 首歌曲 · 总时长{' '}
+                  {playlist.importSource ? sourceName(playlist.importSource.source) + ' · ' : '自建歌单 · '}
+                  {playlist.trackCount} 首歌曲 · 总时长{' '}
                   {formatTime(tracks.reduce((sum, track) => sum + track.duration, 0))}
                 </span>
+                {playlist.importSource && (
+                  <div className="user-playlist-sync">
+                    {lastSync && (
+                      <span>
+                        上次更新 <time dateTime={lastSync}>{syncDate(lastSync)}</time>
+                      </span>
+                    )}
+                    {lastAttempt && lastAttempt !== lastSync && (
+                      <span>
+                        上次检查 <time dateTime={lastAttempt}>{syncDate(lastAttempt)}</time>
+                      </span>
+                    )}
+                    {playlist.syncWarning && (
+                      <span className="user-playlist-sync-note">{playlist.syncWarning}</span>
+                    )}
+                  </div>
+                )}
                 <div className="detail-actions">
                   <button
                     className="button primary"
@@ -121,6 +152,17 @@ function PlaylistDetail({ id }: { id: string }) {
                     <Pencil size={15} />
                     编辑歌单
                   </button>
+                  {playlist.importSource && (
+                    <button
+                      className="button secondary"
+                      disabled={busy}
+                      aria-haspopup="dialog"
+                      onClick={() => setUpdating(true)}
+                    >
+                      <RefreshCw size={15} />
+                      从原歌单更新
+                    </button>
+                  )}
                   <IconButton label="删除这张歌单" disabled={busy} onClick={() => setDeleting(true)}>
                     <Trash2 size={17} />
                   </IconButton>
@@ -161,10 +203,13 @@ function PlaylistDetail({ id }: { id: string }) {
                 }
               />
             ) : (
-              <TrackList
+              <DetailList
+                kind="歌单"
+                id={playlist.id}
                 tracks={tracks}
-                collectionId={playlist.id}
-                actions={
+                paginate
+                showTitle={false}
+                rowActions={
                   managing
                     ? (track, index) => (
                         <>
@@ -198,6 +243,14 @@ function PlaylistDetail({ id }: { id: string }) {
           </>
         )}
       </QueryState>
+      {updating && playlist && (
+        <PlaylistImportDialog
+          initial={{ playlistId: playlist.id }}
+          heading={playlist}
+          onClose={() => setUpdating(false)}
+          onSaved={() => setUpdating(false)}
+        />
+      )}
       {editing && playlist && (
         <PlaylistEditor
           playlist={playlist}
@@ -249,4 +302,13 @@ function PlaylistDetail({ id }: { id: string }) {
       )}
     </>
   )
+}
+
+function syncDate(value: string) {
+  return new Date(value).toLocaleString('zh-CN', {
+    month: 'numeric',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
 }

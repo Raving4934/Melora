@@ -6,6 +6,7 @@ import {
   Play,
   Pause,
   MoreHorizontal,
+  FileInput,
   Plus,
   Heart,
   ListMusic,
@@ -27,6 +28,7 @@ import {
   userPlaylistPath,
   userPlaylistsPath,
 } from '../components/UserPlaylists'
+import { PlaylistImportDialog } from '../components/PlaylistImportDialog'
 import { CollectionGridSkeleton, TrackListSkeleton } from '../components/ListSkeleton'
 import { TrackList, TrackTitle, TrackActionDialog } from '../components/TrackList'
 import { DetailList } from '../components/CollectionDetail'
@@ -132,7 +134,9 @@ function PreviewSkeleton({ count = 1 }: { count?: number }) {
   )
 }
 
-function LibraryHome({ data, onCreate }: { data: LibraryData; onCreate: () => void }) {
+type LibraryActions = { data: LibraryData; onCreate: () => void; onImport: () => void }
+
+function LibraryHome({ data, onCreate, onImport }: LibraryActions) {
   const serverDownloads = useServerDownloads()
   const jobs = useAPI<DownloadJob[]>('/downloads', serverDownloads)
   const { history, own, saved, tracks, albums, artists, recent, favorites } = data
@@ -202,6 +206,9 @@ function LibraryHome({ data, onCreate }: { data: LibraryData; onCreate: () => vo
       <div className="list-shelves">
         <section aria-label="自建歌单" aria-busy={own.isFetching}>
           <LibrarySectionTitle title="自建歌单" count={ownCount} to="/library?tab=created">
+            <IconButton label="导入在线歌单" aria-haspopup="dialog" onClick={onImport}>
+              <FileInput size={18} />
+            </IconButton>
             <IconButton label="新建歌单" onClick={onCreate}>
               <Plus size={20} />
             </IconButton>
@@ -261,8 +268,13 @@ export function LibraryPage() {
   const [params] = useSearchParams()
   const navigate = usePlaylistNavigation()
 
-  const [creating, setCreating] = useState(false)
-  const create = () => setCreating(true)
+  const [dialog, setDialog] = useState<'create' | 'import'>()
+  const close = () => setDialog(undefined)
+  const actions = { onCreate: () => setDialog('create'), onImport: () => setDialog('import') }
+  const saved = (playlist: UserPlaylist) => {
+    close()
+    navigate(userPlaylistPath(playlist.id))
+  }
   const requested = params.get('tab') || ''
   const tab =
     requested === 'history' || requested === 'created' || favoriteTabs.has(requested) ? requested : ''
@@ -279,20 +291,9 @@ export function LibraryPage() {
   }, [page])
   return (
     <>
-      {tab ? (
-        <LibraryDetails tab={tab} data={data} onCreate={create} />
-      ) : (
-        <LibraryHome data={data} onCreate={create} />
-      )}
-      {creating && (
-        <PlaylistEditor
-          onClose={() => setCreating(false)}
-          onSaved={(playlist) => {
-            setCreating(false)
-            navigate(userPlaylistPath(playlist.id))
-          }}
-        />
-      )}
+      {tab ? <LibraryDetails tab={tab} data={data} {...actions} /> : <LibraryHome data={data} {...actions} />}
+      {dialog === 'create' && <PlaylistEditor onClose={close} onSaved={saved} />}
+      {dialog === 'import' && <PlaylistImportDialog onClose={close} onSaved={saved} />}
     </>
   )
 }
@@ -631,7 +632,7 @@ function LibraryEmpty({ tab, onCreate }: { tab: string; onCreate: () => void }) 
   )
 }
 
-function LibraryDetails({ tab, data, onCreate }: { tab: string; data: LibraryData; onCreate: () => void }) {
+function LibraryDetails({ tab, data, onCreate, onImport }: LibraryActions & { tab: string }) {
   const [params, setParams] = useSearchParams()
   const { history, tracks, saved, own, albums, artists, recent, favorites } = data
   const showingHistory = tab === 'history'
@@ -741,9 +742,14 @@ function LibraryDetails({ tab, data, onCreate }: { tab: string; data: LibraryDat
               </IconButton>
             )}
             {created && (
-              <IconButton label="新建歌单" onClick={onCreate}>
-                <Plus size={20} />
-              </IconButton>
+              <>
+                <IconButton label="导入在线歌单" aria-haspopup="dialog" onClick={onImport}>
+                  <FileInput size={18} />
+                </IconButton>
+                <IconButton label="新建歌单" onClick={onCreate}>
+                  <Plus size={20} />
+                </IconButton>
+              </>
             )}
           </div>
         </div>

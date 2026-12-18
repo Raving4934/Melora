@@ -7,6 +7,7 @@ import {
   ListMusic,
   ChevronLeft,
   ChevronRight,
+  FileInput,
   Heart,
   Pause,
   Play,
@@ -21,6 +22,9 @@ import type { Collection, DiscoveryFeed, Track } from '../lib/types'
 import { CollectionGrid, Cover, IconButton, QueryState } from '../components/UI'
 import { CollectionGridSkeleton } from '../components/ListSkeleton'
 import { DetailHeader, DetailList, CollectionDetailSkeleton } from '../components/CollectionDetail'
+import { PlaylistImportDialog } from '../components/PlaylistImportDialog'
+import { userPlaylistPath, usePlaylistNavigation } from '../components/UserPlaylists'
+import { canImportPlaylist } from '../lib/playlist-import'
 import { player, usePlayer } from '../stores/player'
 import { notify } from '../stores/ui'
 import { errorMessage } from '../lib/format'
@@ -452,6 +456,8 @@ export function PlaylistDetailPage() {
 
 function CatalogDetail({ kind }: { kind: '歌单' | '榜单' }) {
   const { id = '' } = useParams()
+  const [importing, setImporting] = useState('')
+  const navigate = usePlaylistNavigation()
   const result = useCollectionDetail(kind, id)
   const current = result.data
   return (
@@ -489,7 +495,35 @@ function CatalogDetail({ kind }: { kind: '歌单' | '榜单' }) {
                 </div>
               )
             }
-            actions={kind === '歌单' && <PlaylistFavorite current={current} />}
+            actions={
+              kind === '歌单' && (
+                <>
+                  <PlaylistFavorite current={current} />
+                  {canImportPlaylist(current.providerId) && (
+                    <IconButton
+                      className="playlist-import-trigger"
+                      label="导入在线歌单"
+                      aria-haspopup="dialog"
+                      onClick={() => setImporting(id)}
+                    >
+                      <FileInput size={17} />
+                    </IconButton>
+                  )}
+                </>
+              )
+            }
+          />
+        )}
+        {current && importing && importing === id && (
+          <PlaylistImportDialog
+            key={id}
+            initial={{ source: id }}
+            heading={current}
+            onClose={() => setImporting('')}
+            onSaved={(playlist) => {
+              setImporting('')
+              navigate(userPlaylistPath(playlist.id))
+            }}
           />
         )}
       </QueryState>

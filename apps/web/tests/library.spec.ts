@@ -624,3 +624,119 @@ test.describe('听书小屏', () => {
     })
   })
 })
+
+test('在线歌单导入、复核更新与大歌单分页在同一窗口完成', async ({ page }, info) => {
+  if (info.project.name === 'mobile') await page.emulateMedia({ colorScheme: 'dark' })
+  const prefix = prefixFor(info.project.name)
+  const source = { source: 'wy', value: 'https://music.163.com/playlist?id=999', id: 'wy:999' }
+  const id = 'local:import-example'
+  const title = '山间电台'
+  const tracks = Array.from({ length: 201 }, (_, i) => ({
+    id: 'wy:' + (i + 1),
+    providerId: 'wy',
+    title: '山间录音 ' + (i + 1),
+    artist: '演奏者',
+    album: '',
+    duration: 182,
+    coverUrl: '',
+    qualities: [],
+    canDownload: false,
+  }))
+  const changed = [...tracks.slice(1), { ...tracks[0]!, id: 'wy:202', title: '新增曲目' }]
+  let saved = 0
+  const detail = () => ({
+    id,
+    title,
+    description: '我的说明',
+    providerId: 'local',
+    trackCount: 201,
+    coverUrl: '',
+    importSource: source,
+    tracks: saved === 2 ? changed : tracks,
+    createdAt: '2026-11-12T00:00:00Z',
+    updatedAt: '2026-11-12T00:00:00Z',
+    lastSyncedAt: '2026-11-12T00:00:00Z',
+  })
+  await page.route('**/api/v1/library/playlists', (route) => route.fulfill({ json: saved ? [detail()] : [] }))
+  await page.route('**/api/v1/library/playlists/*', (route) => route.fulfill({ json: detail() }))
+  const reads: unknown[] = []
+  await page.route('**/api/v1/library/playlist-import/preview', (route) => {
+    const body = route.request().postDataJSON()
+    reads.push(body)
+    const update = body.playlistId === id
+    return route.fulfill({
+      json: {
+        token: update ? 'update' : 'import',
+        source,
+        title,
+        coverUrl: '',
+        total: 201,
+        tracks: tracks.slice(0, 30),
+        added: update ? changed.slice(-1) : tracks.slice(0, 100),
+        removed: update ? [tracks[0]] : [],
+        addedCount: update ? 1 : 201,
+        removedCount: update ? 1 : 0,
+        duplicates: saved && !update ? [{ id, title }] : [],
+        partial: false,
+        changed: true,
+      },
+    })
+  })
+  const writes: unknown[] = []
+  await page.route('**/api/v1/library/playlist-import/commit', (route) => {
+    writes.push(route.request().postDataJSON())
+    saved++
+    return route.fulfill({ json: detail() })
+  })
+  await page.goto(prefix + '/library?tab=created')
+  await page.getByRole('button', { name: '导入在线歌单' }).click()
+  const dialog = page.getByRole('dialog')
+  const text = '来自网易云的歌单 ' + source.value
+  await dialog.getByLabel('歌单分享链接或文本').fill(text)
+  await dialog.getByRole('button', { name: '读取歌单' }).click()
+  await expect(dialog.getByText(title, { exact: true })).toBeVisible()
+  await expect(dialog.getByRole('region', { name: '歌单预览' })).toBeVisible()
+  expect(writes).toHaveLength(0)
+  await page.screenshot({ path: info.outputPath('import-review.png'), animations: 'disabled' })
+  await dialog.getByRole('button', { name: '导入歌单', exact: true }).click()
+  await expect(page.getByRole('heading', { name: title })).toBeVisible()
+  await expect(page.locator('.track-row')).toHaveCount(100)
+  await page.getByLabel('跳转页码').selectOption('2')
+  await expect(page.locator('.track-row')).toHaveCount(1)
+  await expect(page.locator('.track-row')).toContainText('山间录音 201')
+  await page.getByRole('button', { name: '从原歌单更新' }).click()
+  await expect(dialog.getByText('新增 1 首')).toBeVisible()
+  await expect(dialog.getByText('移除 1 首')).toBeVisible()
+  await page.screenshot({ path: info.outputPath('update-review.png'), animations: 'disabled' })
+  await dialog.getByRole('button', { name: '确认更新' }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(reads).toEqual([{ source: text }, { playlistId: id }])
+  expect(writes).toEqual([{ token: 'import' }, { token: 'update' }])
+  await page.reload()
+  await expect(page.locator('.track-row').first()).toContainText('山间录音 2')
+  await page.goto(prefix + '/library?tab=created')
+  await page.getByRole('button', { name: '导入在线歌单' }).click()
+  await dialog.getByLabel('歌单分享链接或文本').fill(text)
+  await dialog.getByRole('button', { name: '读取歌单' }).click()
+  await expect(dialog.getByRole('button', { name: '另存为副本' })).toBeEnabled()
+  await page.setViewportSize({ width: 320, height: 240 })
+  await dialog.evaluate((el) => ((el as HTMLElement).style.fontSize = '22px'))
+  await dialog.getByRole('button', { name: '更新已有歌单' }).click()
+  await expect(dialog.getByText('新增 1 首')).toBeVisible()
+  await dialog.getByRole('button', { name: '取消' }).click()
+  expect(writes).toHaveLength(2)
+})
+
+test('在线歌单自动更新在服务器保存，重新打开设置后仍然生效', async ({ page }, info) => {
+  const prefix = prefixFor(info.project.name)
+  await page.goto(prefix + '/settings#sync-settings')
+  const toggle = page.getByRole('switch', { name: '自动更新在线歌单' })
+  await expect(toggle).toBeEnabled()
+  await expect(toggle).not.toBeChecked()
+  await toggle.click()
+  await expect(toggle).toBeChecked()
+  await page.reload()
+  await expect(toggle).toBeChecked()
+  await toggle.click()
+  await expect(toggle).not.toBeChecked()
+})

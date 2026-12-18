@@ -1,6 +1,7 @@
 import { DrawerMenu } from '../components/DrawerMenu'
 import { playbackQualityGroup } from '../lib/play-quality'
 import { DavSettings } from '../components/DavSettings'
+import { PlaylistAutoUpdateSetting } from '../components/PlaylistAutoUpdateSetting'
 import { SyncBackup } from '../components/SyncBackup'
 import { useEffect, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Check, LogOut } from 'lucide-react'
@@ -380,6 +381,7 @@ export function SettingsPage({ canLogout = false }: { canLogout?: boolean } = {}
           <LocalMusicSettings />
         ) : group === 'sync-settings' ? (
           <>
+            <PlaylistAutoUpdateSetting />
             <DavSettings />
             <section className="settings-section" id="sync-settings" tabIndex={-1}>
               <SectionHeader title="本地备份" />

@@ -421,3 +421,24 @@ test('飞牛歌单详情吸顶时搜索、多选和批量操作避开胶囊，�
     await tools.getByRole('button', { name: '取消', exact: true }).click()
   }
 })
+
+test('飞牛在线歌单抽屉避开胶囊，短窗和大字号下仍可操作', async ({ page }) => {
+  for (const size of [
+    { width: 320, height: 600 },
+    { width: 300, height: 220 },
+  ]) {
+    await page.setViewportSize(size)
+    await page.goto(prefix + '/library?tab=created')
+    await applyInsets(page)
+    if (size.height === 220) await page.evaluate(() => (document.documentElement.style.fontSize = '22px'))
+    await expectCapsuleClear(page, page.locator('.list-toolbar .list-tools button'))
+    await page.getByRole('button', { name: '导入在线歌单' }).click()
+    const dialog = page.getByRole('dialog')
+    const close = dialog.getByRole('button', { name: '关闭' })
+    await expectCapsuleClear(page, close)
+    await dialog.getByLabel('歌单分享链接或文本').fill('https://music.163.com/playlist?id=999')
+    await dialog.getByRole('button', { name: '读取歌单' }).click({ trial: true })
+    await close.click()
+    await expect(dialog).not.toBeVisible()
+  }
+})

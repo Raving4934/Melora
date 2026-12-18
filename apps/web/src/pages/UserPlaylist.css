@@ -1,0 +1,21 @@
+.user-playlist-sync {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  min-width: 0;
+  margin-top: var(--space-1);
+  color: var(--text-secondary);
+  font-size: var(--font-meta);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.user-playlist-sync-note {
+  flex-basis: 100%;
+  color: var(--danger);
+}
+.user-playlist-heading .detail-actions:has([aria-haspopup='dialog']) .button {
+  min-height: 44px;
+  height: auto;
+  padding-block: var(--space-1);
+  white-space: normal;
+}

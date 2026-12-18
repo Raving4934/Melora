@@ -158,6 +158,7 @@ beforeEach(() => {
         })
       }
       if (path === '/providers') return json([])
+      if (path === '/library/playlist-import/settings') return json({ enabled: false })
       throw new Error(`Unexpected ${method} ${path}`)
     }),
   )
@@ -1164,7 +1165,7 @@ it('安卓备份先预览再合并，关闭预览或停止导入都不会继续�
   const first = await open()
   expect(first).toHaveTextContent('收藏2')
   fireEvent.click(within(first).getByRole('button', { name: '取消' }))
-  expect(calls.filter((call) => call.path.startsWith('/library'))).toHaveLength(0)
+  expect(calls.filter((call) => call.path.startsWith('/library') && call.method !== 'GET')).toHaveLength(0)
   const second = await open()
   fireEvent.click(within(second).getByRole('button', { name: '合并导入' }))
   const stop = await screen.findByRole('button', { name: '停止导入' })

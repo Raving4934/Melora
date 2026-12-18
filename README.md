@@ -165,13 +165,19 @@ Each browser keeps its own themes, cover style, quality badges, lyric size and l
 
 Sources imported from public URLs can be checked for updates in other browsers on the same server. For older imports, use **Check for updates** in the original browser. The server saves the URL once it verifies that the script matches or you approve an update. URLs with query parameters stay in the current page only.
 
+### Import and update online playlists
+
+In **My Library → Import online playlist**, paste a public playlist link or share text from Kuwo, Kugou, NetEase Cloud Music, QQ Music or Migu. You can also import from an online playlist’s detail page. Review the tracks before saving. If you already imported the same source, choose to update an existing playlist or save a copy. Each playlist holds up to 10,000 tracks. Importing saves metadata only.
+
+Choose **Update from original playlist** to review changes. Updates keep songs you added and skip songs you removed. If the service returns only part of a playlist, Melora shows a warning and preserves existing tracks and their order. **Settings → Sync and Backup → Automatically update online playlists** is off by default. When enabled, the server checks about every 24 hours, even with the browser closed.
+
 ### Sync records with Android over WebDAV
 
 In **Settings → Sync and Backup → WebDAV Sync**, enter the same WebDAV root URL, account, and subfolder as on Android. The default subfolder is `Melora`. Save the connection and turn on **Sync my records**. Melora adds `records/` to the subfolder automatically.
 
 For fnOS and network deployments, use a public HTTPS WebDAV endpoint reachable from the server. Private IP addresses are supported only when the standalone server listens on loopback and you connect locally. The connection test checks read access to the root. Sync also needs permission to create and write to `records/` in the selected subfolder.
 
-While the server is running, it syncs favorites, playlists, recent plays, and audiobook positions even with the browser closed. It checks at startup, when enabled, about every two minutes while idle, and about 15 seconds after local changes. **Sync now** also works with background sync off. Deleting an item on the web leaves Android records intact. Audio files stay on their devices.
+While the server is running, it syncs favorites, playlists, recent plays, and audiobook positions even with the browser closed. It checks at startup, when enabled, about every two minutes while idle, and about 15 seconds after local changes. **Sync now** also works with background sync off. Deleting a whole playlist on the web leaves the Android playlist intact. Audio files stay on their devices. For previously synced playlists imported from the same source, track membership and order sync in both directions. Concurrent edits preserve each side’s version.
 
 If you previously removed a favorite track or playlist only in the browser, the first merge may restore it from WebDAV.
 
