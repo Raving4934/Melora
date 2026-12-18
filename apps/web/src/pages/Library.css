@@ -493,7 +493,14 @@
   }
 }
 @container page (max-width: 395px) {
-  .list-filters small {
+  .list-header[data-history] .list-filters {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .list-header[data-history] .list-filters button {
+    flex-shrink: 0;
+  }
+  .list-header[data-favorites] .list-filters small {
     position: absolute;
     clip-path: inset(50%);
     width: 1px;

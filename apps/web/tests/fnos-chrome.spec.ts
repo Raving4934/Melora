@@ -442,3 +442,127 @@ test('飞牛在线歌单抽屉避开胶囊，短窗和大字号下仍可操作',
     await expect(dialog).not.toBeVisible()
   }
 })
+
+test('飞牛歌单操作在胶囊下方保持单行，收藏前后刷新按钮不跳位', async ({ page }, info) => {
+  const id = 'kg:playlist_987'
+  const item = {
+    id,
+    providerId: 'kg',
+    title: '公路音乐精选：日落前最后一程',
+    trackCount: 2,
+    coverUrl: '',
+    tracks: [1, 2].map((i) => ({
+      id: 'kg:' + i,
+      providerId: 'kg',
+      title: '歌曲' + i,
+      artist: '歌手',
+      duration: 100,
+      coverUrl: '',
+      qualities: [],
+    })),
+  }
+  await page.route('**/api/v1/playlists/kg%3Aplaylist_987**', (route) => route.fulfill({ json: item }))
+  let liked = false
+  await page.route('**/api/v1/library/favorites/playlists', (route) =>
+    route.fulfill({ json: liked ? [item] : [] }),
+  )
+  await page.route('**/api/v1/library/favorites/playlists/kg%3Aplaylist_987', (route) => {
+    liked = route.request().method() === 'POST'
+    return route.fulfill({ json: { ok: true } })
+  })
+  await page.goto(prefix + '/playlists/' + id)
+  await applyInsets(page)
+  const hero = page.locator('.detail-hero')
+  const actions = hero.getByRole('button')
+  await expect(actions).toHaveCount(4)
+  const refresh = hero.getByRole('button', { name: '刷新歌单' })
+  const favorite = hero.getByRole('button', { name: '收藏歌单' })
+  await expect(favorite).toBeEnabled()
+  for (const width of [390, 300, 320, 360, 411, 600]) {
+    await page.setViewportSize({ width, height: 740 })
+    await expectCapsuleClear(page, hero.locator('.detail-byline a, .detail-byline span, h1, button'))
+    await expect(refresh).toBeInViewport({ ratio: 1 })
+    if (width === 300)
+      await page.screenshot({
+        path: info.outputPath('playlist-narrow.png'),
+        scale: 'css',
+        animations: 'disabled',
+      })
+    const centers = await actions.evaluateAll((nodes) =>
+      nodes.map((node) => {
+        const rect = node.getBoundingClientRect()
+        return rect.top + rect.height / 2
+      }),
+    )
+    expect(Math.max(...centers) - Math.min(...centers)).toBeLessThan(1)
+  }
+  await page.setViewportSize({ width: 390, height: 740 })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  const initial = await refresh.boundingBox()
+  await favorite.click()
+  await expect(hero.getByRole('button', { name: '已收藏' })).toBeEnabled()
+  await expect(hero.getByRole('button', { name: '导入为自建歌单' })).toBeVisible()
+  expect(await refresh.boundingBox()).toEqual(initial)
+  await page.screenshot({ path: info.outputPath('playlist.png'), scale: 'css', animations: 'disabled' })
+})
+
+test('飞牛最近播放分类整行展示数量，清空按钮保留在胶囊左边', async ({ page }, info) => {
+  const entries = Array.from({ length: 2 }, (_, i) => ({
+    track: {
+      id: 'kg:' + i,
+      providerId: 'kg',
+      title: '歌曲' + i,
+      artist: '歌手',
+      duration: 100,
+      coverUrl: '',
+      qualities: [],
+    },
+    kind: i ? 'playlist' : 'track',
+    contextId: i ? 'kg:playlist_123' : undefined,
+    playedAt: 100 + i,
+  }))
+  await page.route('**/api/v1/library/history/entries', (route) => route.fulfill({ json: entries }))
+  await page.goto(prefix + '/library?tab=history')
+  await applyInsets(page)
+  const tabs = page.getByRole('tablist', { name: '播放记录筛选' })
+  const counts = tabs.locator('small')
+  await expect(counts).toHaveText(['3', '2', '1', '0', '0'])
+  for (const width of [390, 300, 320, 360, 411, 600]) {
+    await page.setViewportSize({ width, height: 740 })
+    await expectCapsuleClear(page, page.locator('.list-header button'))
+    await expect(page.getByRole('button', { name: '清空记录' })).toBeEnabled()
+    const dimensions = await counts.evaluateAll((nodes) =>
+      nodes.map((node) => {
+        const rect = node.getBoundingClientRect()
+        return (
+          rect.width >= node.scrollWidth - 1 &&
+          rect.height >= 10 &&
+          getComputedStyle(node).clipPath === 'none'
+        )
+      }),
+    )
+    expect(dimensions.every(Boolean)).toBe(true)
+    const row = (await tabs.boundingBox())!
+    expect(Math.abs(width - row.x - row.width - row.x)).toBeLessThanOrEqual(1)
+    expect(await tabs.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+  }
+  await page.setViewportSize({ width: 390, height: 740 })
+  await page.screenshot({ path: info.outputPath('history.png'), scale: 'css', animations: 'disabled' })
+  await page.setViewportSize({ width: 320, height: 740 })
+  await tabs.getByRole('tab', { name: /^单曲/ }).click()
+  await expect(counts).toHaveText(['3', '2', '1', '0', '0'])
+  await expectCapsuleClear(page, page.locator('.list-header button'))
+  const before = await tabs.boundingBox()
+  entries.push(
+    ...Array.from({ length: 98 }, (_, index) => ({
+      ...entries[0]!,
+      track: { ...entries[0]!.track, id: 'kg:' + (index + 2) },
+    })),
+  )
+  await page.reload()
+  await applyInsets(page)
+  await expect(counts).toHaveText(['101', '100', '1', '0', '0'])
+  await expect(tabs).toBeInViewport({ ratio: 1 })
+  expect(await tabs.boundingBox()).toEqual(before)
+  expect(await tabs.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+})

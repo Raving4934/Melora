@@ -38,8 +38,24 @@
     --bar-end: calc(var(--fnos-menu-height) + 6px);
   }
 
-  .app-shell .detail-hero {
-    padding-right: max(clamp(14px, 2cqw, 24px), calc(var(--fnos-menu-right) - var(--hpad)));
+  /* 仅首行避让胶囊，分类和封面下方的操作可以使用完整行宽。 */
+  .app-shell .list-header[data-history] {
+    padding-right: var(--hpad);
+  }
+  .list-header[data-history] > .list-toolbar {
+    padding-right: max(0px, calc(var(--fnos-menu-right) - var(--hpad)));
+  }
+  .detail-hero .detail-byline {
+    margin-right: max(0px, calc(var(--fnos-menu-right) - var(--hpad) - var(--detail-inset)));
+    min-height: max(0px, calc(var(--fnos-menu-height) - var(--page-inset-top, 0px) - var(--detail-inset)));
+  }
+  /* 更窄时平台名和返回链接一起排到胶囊下方，避免单字断行。 */
+  @container page (max-width: 320px) {
+    .detail-hero .detail-byline {
+      margin-right: 0;
+      min-height: 0;
+      padding-top: calc(var(--fnos-menu-height) - var(--detail-inset));
+    }
   }
 
   /* 详情工具栏随列表吸顶。只让首行避开原生胶囊，多选的第二行仍用整行宽度。 */

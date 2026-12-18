@@ -502,7 +502,7 @@ function CatalogDetail({ kind }: { kind: '歌单' | '榜单' }) {
                   {canImportPlaylist(current.providerId) && (
                     <IconButton
                       className="playlist-import-trigger"
-                      label="导入在线歌单"
+                      label="导入为自建歌单"
                       aria-haspopup="dialog"
                       onClick={() => setImporting(id)}
                     >

@@ -717,6 +717,7 @@ function LibraryDetails({ tab, data, onCreate, onImport }: LibraryActions & { ta
     <div className="list-details">
       <header
         className="chrome-strip list-header"
+        data-history={showingHistory || undefined}
         data-favorites={(!created && !showingHistory) || undefined}
       >
         <div className="list-toolbar">

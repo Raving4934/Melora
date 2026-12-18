@@ -1,9 +1,6 @@
 .modal.playlist-import-dialog:not([data-sheet]) {
   width: min(500px, calc(100vw - 24px));
 }
-.detail-buttons:has(.playlist-import-trigger) {
-  flex-wrap: wrap;
-}
 .playlist-import-dialog .playlist-import-form textarea,
 .playlist-import-dialog .playlist-import-duplicates select {
   min-height: 44px;

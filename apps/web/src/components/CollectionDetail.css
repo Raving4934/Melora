@@ -6,11 +6,12 @@
 }
 .detail-hero {
   --art: clamp(128px, 17cqw, 168px);
+  --detail-inset: clamp(14px, 2cqw, 24px);
   display: grid;
   align-items: center;
   grid-template-columns: var(--art) minmax(0, 1fr);
   gap: 10px clamp(18px, 2.6cqw, 32px);
-  padding: clamp(14px, 2cqw, 24px);
+  padding: var(--detail-inset);
   border-radius: var(--tile);
   background: linear-gradient(
     115deg,
@@ -359,6 +360,7 @@
     align-self: center;
   }
   .detail-copy h1 {
+    text-wrap: balance;
     font-size: 17px;
     margin: 5px 0;
   }
@@ -373,6 +375,9 @@
   }
   .detail-buttons .button.primary {
     min-width: 100px;
+  }
+  .detail-buttons .playlist-import-trigger {
+    margin-inline-start: auto;
   }
   .detail-meta,
   .detail-byline {
@@ -579,6 +584,9 @@
   }
 }
 @container page (max-width:320px) {
+  .detail-hero {
+    --detail-inset: 10px;
+  }
   .detail-buttons .button.secondary span {
     display: none;
   }
