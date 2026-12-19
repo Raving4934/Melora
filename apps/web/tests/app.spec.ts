@@ -595,6 +595,7 @@ test('Demo 目录 API、全部页面与稳定导航', async ({ page, request }, 
       await page.getByRole('link', { name: '新歌推荐' }).click()
       await expect(page.locator('.new-tracks-page .track-row')).toHaveCount(discovery.tracks.length)
       await page.getByRole('link', { name: '返回发现', exact: true }).click()
+      await expect(page.getByRole('heading', { name: '发现', exact: true, level: 1 })).toBeVisible()
       await expect(page.locator('.daily-feature, .demo-note')).toHaveCount(0)
     }
     await expect(page.locator('.mini-player')).toBeVisible()

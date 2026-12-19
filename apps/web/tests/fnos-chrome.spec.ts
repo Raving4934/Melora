@@ -565,4 +565,15 @@ test('飞牛最近播放分类整行展示数量，清空按钮保留在胶囊�
   await expect(tabs).toBeInViewport({ ratio: 1 })
   expect(await tabs.boundingBox()).toEqual(before)
   expect(await tabs.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+
+  // 不同系统的等宽数字字宽不同，窄屏也要放得下三位计数。
+  await page.addStyleTag({ content: '.list-filters small { font-family: "DejaVu Sans", monospace }' })
+  await page.setViewportSize({ width: 300, height: 740 })
+  const sizes = await tabs.evaluate((el) => ({
+    width: el.clientWidth,
+    content: el.scrollWidth,
+    targets: Array.from(el.querySelectorAll('button'), (button) => button.getBoundingClientRect().width),
+  }))
+  expect(sizes.content).toBeLessThanOrEqual(sizes.width + 1)
+  expect(Math.min(...sizes.targets)).toBeGreaterThanOrEqual(44)
 })

@@ -508,6 +508,13 @@
     overflow: hidden;
   }
 }
+@container page (max-width: 320px) {
+  /* 给较宽的三位数字留出空间，计数变化时保持按钮宽度。 */
+  .list-header[data-history] .list-filters button {
+    gap: 2px;
+    font-size: 12px;
+  }
+}
 @container page (max-width: 266px) {
   .list-filters button {
     min-width: 0;
