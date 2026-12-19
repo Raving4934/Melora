@@ -108,22 +108,18 @@ func davBookAlbumID(id string) string {
 	return ""
 }
 
-type davSongAlias struct {
-	mid, album string
-}
-
-func davTrack(row davsync.Row) (model.Track, davSongAlias, bool) {
+func davTrack(row davsync.Row) (model.Track, string, bool) {
 	source, mid := davString(row["source"]), davID(row["songmid"])
 	key := davsync.CanonicalKey("songs", row)
 	id, canonical := strings.CutPrefix(key, source+":")
 	if !canonical || !davPlatform(source) || !davPlatformID.MatchString(mid) {
-		return model.Track{}, davSongAlias{}, false
+		return model.Track{}, "", false
 	}
 	albumID := ""
 	if row["isBookChapter"] == true {
 		albumID = davBookAlbumID(davID(row["albumId"]))
 		if source != "kw" || albumID == "" || !davNumberID.MatchString(id) {
-			return model.Track{}, davSongAlias{}, false
+			return model.Track{}, "", false
 		}
 	}
 	title := davDisplay(row["name"], 500)
@@ -152,10 +148,10 @@ func davTrack(row davsync.Row) (model.Track, davSongAlias, bool) {
 		CoverURL: davCover(row["img"]), Duration: min(duration, 86400), Qualities: []string{},
 		BookAlbumID: albumID,
 	}
-	return track, davSongAlias{mid: mid, album: albumID}, true
+	return track, mid, true
 }
 
-func davSong(track model.Track, fallbackAlbum string, alias davSongAlias) davsync.Row {
+func davSong(track model.Track, fallbackAlbum, originalMid string) davsync.Row {
 	source := track.ProviderID
 	raw, hasSource := strings.CutPrefix(track.ID, source+":")
 	if !hasSource || !davPlatform(source) || !davPlatformID.MatchString(raw) {
@@ -165,8 +161,8 @@ func davSong(track model.Track, fallbackAlbum string, alias davSongAlias) davsyn
 		return nil
 	}
 	mid := raw
-	if alias.mid != "" {
-		mid = alias.mid
+	if originalMid != "" {
+		mid = originalMid
 	}
 	duration := min(max(track.Duration, 0), 86400)
 	row := davsync.Row{
@@ -179,7 +175,8 @@ func davSong(track model.Track, fallbackAlbum string, alias davSongAlias) davsyn
 	}
 	switch source {
 	case "kw":
-		for _, album := range [...]string{fallbackAlbum, track.BookAlbumID, alias.album} {
+		// 同一编号也可能用于普通歌曲。章节归属以当前曲目或播放语境为准。
+		for _, album := range [...]string{fallbackAlbum, track.BookAlbumID} {
 			if book := davBookAlbumID(album); book != "" {
 				row["albumId"], row["isBookChapter"] = book, true
 				break

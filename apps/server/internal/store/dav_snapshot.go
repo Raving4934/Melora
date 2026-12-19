@@ -82,7 +82,7 @@ func (s *Store) DAVSnapshot(ctx context.Context) (davsync.Rows, error) {
 	return out, nil
 }
 
-func snapshotDAVPlaylists(ctx context.Context, tx *sql.Tx, aliases map[string]davSongAlias) ([]davsync.Row, error) {
+func snapshotDAVPlaylists(ctx context.Context, tx *sql.Tx, aliases map[string]string) ([]davsync.Row, error) {
 	rows, err := tx.QueryContext(ctx, `
  SELECT p.id,COALESCE(l.remote_id,p.id),p.title,COALESCE(i.source,''),
         COALESCE(i.source_value,''),COALESCE(i.source_id,''),COALESCE(i.membership,'')
@@ -141,7 +141,7 @@ func snapshotDAVPlaylists(ctx context.Context, tx *sql.Tx, aliases map[string]da
 	return result, rows.Err()
 }
 
-func snapshotDAVHistory(ctx context.Context, tx *sql.Tx, collections map[string]model.Collection, aliases map[string]davSongAlias) ([]davsync.Row, []davsync.Row, error) {
+func snapshotDAVHistory(ctx context.Context, tx *sql.Tx, collections map[string]model.Collection, aliases map[string]string) ([]davsync.Row, []davsync.Row, error) {
 	rows, err := tx.QueryContext(ctx, "SELECT payload,played_at,kind,context_id FROM play_history ORDER BY played_at DESC,id")
 	if err != nil {
 		return nil, nil, err
@@ -165,12 +165,7 @@ func snapshotDAVHistory(ctx context.Context, tx *sql.Tx, collections map[string]
 		if entry.Kind == model.HistoryKindAudiobook {
 			fallbackAlbum = entry.ContextID
 		}
-		// 已核实的另一语境可以采用同一音源的编号，但不继承其听书标志。
-		alias := aliases[entry.Track.ID]
-		if entry.Kind != model.HistoryKindAudiobook {
-			alias.album = ""
-		}
-		if song := davSong(entry.Track, fallbackAlbum, alias); song != nil {
+		if song := davSong(entry.Track, fallbackAlbum, aliases[entry.Track.ID]); song != nil {
 			song["playedAt"] = entry.PlayedAt
 			recents = append(recents, song)
 		}

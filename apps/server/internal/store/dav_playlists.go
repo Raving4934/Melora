@@ -11,18 +11,18 @@ import (
 	"melora/internal/model"
 )
 
-func davPlaylistUID(id string, aliases map[string]davSongAlias) string {
+func davPlaylistUID(id string, aliases map[string]string) string {
 	platform, mid, ok := strings.Cut(id, ":")
 	if !ok || !davPlatform(platform) || !davPlatformID.MatchString(mid) {
 		return ""
 	}
-	if alias := aliases[id]; alias.mid != "" {
-		mid = alias.mid
+	if originalMid := aliases[id]; originalMid != "" {
+		mid = originalMid
 	}
 	return platform + "_" + mid
 }
 
-func projectDAVPlaylist(p model.UserPlaylist, remoteID string, aliases map[string]davSongAlias) davsync.Row {
+func projectDAVPlaylist(p model.UserPlaylist, remoteID string, aliases map[string]string) davsync.Row {
 	row := davsync.Row{"id": remoteID, "name": p.Title, "songs": []davsync.Row{}}
 	if source := p.ImportSource; source != nil {
 		row["importSource"] = davsync.Row{"source": source.Source, "value": source.Value}
@@ -137,7 +137,7 @@ func readDAVPlaylist(ctx context.Context, tx *sql.Tx, row davsync.Row, aliases m
 	return result, nil
 }
 
-func davPlaylistAliases(aliases map[string]davSongAlias) map[string]string {
+func davPlaylistAliases(aliases map[string]string) map[string]string {
 	ids := make(map[string]string, len(aliases))
 	for id := range aliases {
 		if uid := davPlaylistUID(id, aliases); uid != "" {
@@ -268,7 +268,7 @@ func (s *Store) RestoreImportedPlaylist(ctx context.Context, row davsync.Row) (m
 	return p, nil
 }
 
-func replaceDAVPlaylist(ctx context.Context, tx *sql.Tx, p *model.UserPlaylist, remote model.UserPlaylist, aliases map[string]davSongAlias) error {
+func replaceDAVPlaylist(ctx context.Context, tx *sql.Tx, p *model.UserPlaylist, remote model.UserPlaylist, aliases map[string]string) error {
 	online := make(map[string]model.Track, len(p.Tracks))
 	for _, t := range p.Tracks {
 		online[t.ID] = t

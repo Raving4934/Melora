@@ -96,49 +96,49 @@ func (s *Store) DAVPlaylistLinks(ctx context.Context) (map[string]string, error)
 	return readDAVPlaylistLinks(ctx, s.db)
 }
 
-func readDAVAliases(ctx context.Context, db davQueryer) (map[string]davSongAlias, error) {
-	rows, err := db.QueryContext(ctx, "SELECT track_id,song_mid,book_album FROM dav_song_aliases")
+func readDAVAliases(ctx context.Context, db davQueryer) (map[string]string, error) {
+	rows, err := db.QueryContext(ctx, "SELECT track_id,song_mid FROM dav_song_aliases")
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	result := make(map[string]davSongAlias)
+	result := make(map[string]string)
 	for rows.Next() {
-		var id string
-		var alias davSongAlias
-		if err := rows.Scan(&id, &alias.mid, &alias.album); err != nil {
+		var id, mid string
+		if err := rows.Scan(&id, &mid); err != nil {
 			return nil, err
 		}
-		result[id] = alias
+		result[id] = mid
 	}
 	return result, rows.Err()
 }
 
 func rememberDAVSong(ctx context.Context, tx *sql.Tx, row davsync.Row) error {
-	track, alias, ok := davTrack(row)
-	if !ok || alias.mid == strings.TrimPrefix(track.ID, track.ProviderID+":") && alias.album == "" {
+	track, mid, ok := davTrack(row)
+	if !ok || mid == strings.TrimPrefix(track.ID, track.ProviderID+":") && track.BookAlbumID == "" {
 		return nil
 	}
 	// 为同一曲目保留首个安卓编号，避免服务端的规范编号分裂远端收藏。
+	// 旧版本也读取 book_album，继续保存该字段供降级使用。
 	_, err := tx.ExecContext(ctx, "INSERT INTO dav_song_aliases(track_id,song_mid,book_album) VALUES(?,?,?) ON CONFLICT(track_id) DO NOTHING",
-		track.ID, alias.mid, alias.album)
+		track.ID, mid, track.BookAlbumID)
 	return err
 }
 
 func davExtraRow(field string, row davsync.Row) (davsync.Row, int64, bool) {
 	switch field {
 	case "recents":
-		track, alias, ok := davTrack(row)
+		track, mid, ok := davTrack(row)
 		if !ok {
 			return nil, 0, false
 		}
-		song := davSong(track, "", alias)
+		song := davSong(track, "", mid)
 		stamp := davTimestamp(row["playedAt"])
 		song["playedAt"] = stamp
 		return song, stamp, true
 	case "books":
 		raw, _ := row["song"].(map[string]any)
-		track, alias, ok := davTrack(raw)
+		track, mid, ok := davTrack(raw)
 		if !ok || track.BookAlbumID == "" {
 			return nil, 0, false
 		}
@@ -154,7 +154,7 @@ func davExtraRow(field string, row davsync.Row) (davsync.Row, int64, bool) {
 		}
 		stamp := davTimestamp(row["updatedAt"])
 		return davsync.Row{
-			"song": davSong(track, "", alias), "positionMs": position, "durationMs": dur,
+			"song": davSong(track, "", mid), "positionMs": position, "durationMs": dur,
 			"completed": completed, "updatedAt": stamp,
 		}, stamp, true
 	case "favoriteArtists", "favoriteAlbums", "recentContainers":

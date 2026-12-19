@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -320,6 +321,62 @@ func TestDAVConcurrentMergesKeepSameTitlePlaylistsSeparate(t *testing.T) {
 			if len(songs) != 1 || songs[0]["songmid"] != expected {
 				t.Fatalf("歌曲跨歌单 %+v", row)
 			}
+		}
+	}
+}
+
+func TestDAVSnapshotKeepsSameNumberSongAndChapterTypes(t *testing.T) {
+	ctx, db := t.Context(), playlistStore(t)
+	song := model.Track{ID: "kw:81", ProviderID: "kw", Title: "普通歌曲"}
+	other := model.Track{ID: "kw:82", ProviderID: "kw", Title: "另一首歌曲"}
+	music, err := db.SavePlaylistImport(ctx, model.UserPlaylist{
+		Title:         "在线歌单",
+		ImportSource:  &model.PlaylistSource{Source: "kw", Value: "https://www.kuwo.cn/playlist_detail/42", ID: "kw:playlist_42"},
+		Tracks:        []model.Track{song, other},
+		LastSyncedIDs: []string{song.ID, other.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.FavoriteTrack(ctx, song, true); err != nil {
+		t.Fatal(err)
+	}
+	chapter := davTestSong("kw", "MUSIC_81", "同号听书章节")
+	chapter["albumId"], chapter["isBookChapter"] = "99", true
+	recent := maps.Clone(chapter)
+	recent["playedAt"] = int64(1720000000000)
+	const bookListID = "phone-chapters"
+	if _, err := db.MergeDAVRecords(ctx, davsync.Rows{
+		"recents":   {recent},
+		"playlists": {{"id": bookListID, "name": "章节歌单", "songs": []davsync.Row{chapter}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.DAVSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	playlists := make(map[string]davsync.Row)
+	for _, row := range rows["playlists"] {
+		playlists[davID(row["id"])] = row
+	}
+	tracks := davPlaylistSongs(playlists[music.ID])
+	baseline, _ := playlists[music.ID]["lastSyncedUids"].([]string)
+	if len(tracks) != 2 || tracks[0]["name"] != song.Title || tracks[1]["name"] != other.Title ||
+		!slices.Equal(baseline, []string{"kw_MUSIC_81", "kw_82"}) {
+		t.Fatalf("在线歌单曲序或基线变化: %v", playlists[music.ID])
+	}
+	if len(rows["favorites"]) != 1 {
+		t.Fatalf("收藏数量变化: %v", rows["favorites"])
+	}
+	for field, row := range map[string]davsync.Row{"playlists": tracks[0], "favorites": rows["favorites"][0]} {
+		if row["name"] != song.Title || row["isBookChapter"] != nil || row["albumId"] != nil {
+			t.Errorf("%s 中的普通歌曲被改成听书章节: %v", field, row)
+		}
+	}
+	for field, exported := range map[string][]davsync.Row{"playlists": davPlaylistSongs(playlists[bookListID]), "recents": rows["recents"]} {
+		if len(exported) != 1 || exported[0]["songmid"] != "MUSIC_81" || exported[0]["albumId"] != "99" || exported[0]["isBookChapter"] != true {
+			t.Errorf("%s 中的章节类型、专辑或原始编号变化: %v", field, exported)
 		}
 	}
 }
