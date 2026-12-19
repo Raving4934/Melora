@@ -7,10 +7,10 @@ import argparse
 import json
 import os
 from pathlib import Path
-from typing import BinaryIO, TextIO
 import re
 import subprocess
 import time
+from uuid import uuid4
 import xml.etree.ElementTree as ET
 
 
@@ -19,7 +19,9 @@ ACTIVITY = PACKAGE + "/com.leyu.melora.MainActivity"
 TRACK_TITLE = "Melora upgrade fixture"
 HIERARCHY_PATH = "/data/local/tmp/melora-upgrade-window.xml"
 ANIMATOR_SCALE = "animator_duration_scale"
-FRAME_LOG = re.compile(r"\s(\d+)\s+\d+\s+I\s+MeloraStartup\s*:\s+应用内容首帧已(?:提交|绘制)$", re.MULTILINE)
+STARTUP_TAG = "MeloraStartup"
+STARTUP_LOG = re.compile(rf"^\S+ +\S+ +(\d+) +\d+ +I +{STARTUP_TAG} *: (.+)$", re.MULTILINE)
+FIRST_FRAME_MESSAGES = {"应用内容首帧已提交", "应用内容首帧已绘制"}
 
 
 def adb(serial: str, *args: str, timeout: float = 15) -> str:
@@ -38,8 +40,10 @@ def require_emulator(serial: str) -> None:
         raise RuntimeError("Cold-start verification is restricted to the CI emulator")
 
 
-def cold_launch(serial: str, log_path: Path, label: str) -> str:
+def cold_launch(serial: str, log_path: Path, label: str, *, marker: str | None = None) -> str:
     adb(serial, "shell", "am", "force-stop", PACKAGE)
+    if marker is not None:
+        adb(serial, "shell", "log", "-p", "i", "-t", STARTUP_TAG, marker)
     launch = adb(serial, "shell", "am", "start", "-W", "-n", ACTIVITY, timeout=60)
     log_path.write_text(launch)
     properties = dict(line.split(": ", 1) for line in launch.splitlines() if ": " in line)
@@ -115,19 +119,14 @@ def verify_upgraded_cold_starts(serial: str, log_dir: Path) -> None:
             adb(serial, *setting, "put", "global", ANIMATOR_SCALE, original)
 
 
-def read_first_frame(source: BinaryIO, evidence: TextIO, pid: str) -> bool:
-    while True:
-        offset = source.tell()
-        line = source.readline()
-        if not line.endswith(b"\n"):
-            source.seek(offset)  # logcat 仍可能在追加这一行。
-            return False
-        if b"MeloraStartup" in line:
-            text = line.decode("utf-8", errors="replace")
-            evidence.write(text)
-            match = FRAME_LOG.search(text)
-            if match and match[1] == pid:
-                return True
+def has_first_app_frame(log: str, pid: str, marker: str) -> bool:
+    marker_seen = False
+    for log_pid, message in STARTUP_LOG.findall(log):
+        if message == marker:
+            marker_seen = True
+        elif marker_seen and log_pid == pid and message in FIRST_FRAME_MESSAGES:
+            return True
+    return False
 
 
 def verify_cold_starts(
@@ -136,24 +135,29 @@ def verify_cold_starts(
 ) -> None:
     require_emulator(serial)
     log_dir.mkdir(parents=True, exist_ok=True)
-    device_log = Path(os.environ.get("ANDROID_DEVICE_LOGCAT", log_dir / "logcat.log"))
     previous_pid = None
     for attempt in (1, 2):
-        start_offset = device_log.stat().st_size
-        pid = cold_launch(serial, log_dir / f"cold-start-{attempt}-activity.log", f"Cold start {attempt}")
+        marker = f"melora-ci-cold-start-{uuid4().hex}"
+        label = f"Cold start {attempt}"
+        pid = cold_launch(serial, log_dir / f"cold-start-{attempt}-activity.log", label, marker=marker)
         if pid == previous_pid:
-            raise RuntimeError(f"Cold start {attempt} reused process {pid}")
+            raise RuntimeError(f"{label} reused process {pid}")
         previous_pid = pid
 
+        # 直接读取设备日志，持续采集进程中断时仍可验证本轮启动。
         deadline = time.monotonic() + frame_timeout
-        with device_log.open("rb") as source, (log_dir / f"cold-start-{attempt}-frames.log").open("w") as evidence:
-            source.seek(start_offset)
-            while not read_first_frame(source, evidence, pid):
-                if running_pid(serial) != pid:
-                    raise RuntimeError(f"Cold start {attempt} changed process before its first frame")
-                if time.monotonic() >= deadline:
-                    raise RuntimeError(f"Cold start {attempt} never drew an app frame in process {pid}")
-                time.sleep(1)
+        frames_path = log_dir / f"cold-start-{attempt}-frames.log"
+        while (remaining := deadline - time.monotonic()) > 0:
+            log = adb(serial, "logcat", "-d", "-b", "main", "-v", "threadtime", "-s", f"{STARTUP_TAG}:I",
+                      timeout=min(15, remaining))
+            frames_path.write_text(log)
+            if has_first_app_frame(log, pid, marker):
+                break
+            if running_pid(serial) != pid:
+                raise RuntimeError(f"{label} changed process before its first frame")
+            time.sleep(max(0, min(1, deadline - time.monotonic())))
+        else:
+            raise RuntimeError(f"{label} did not capture the first-frame log for process {pid}")
 
         if expect_queue:
             verify_paused_queue(serial, pid, log_dir / f"cold-start-{attempt}-window.xml")
@@ -161,8 +165,8 @@ def verify_cold_starts(
         # 首帧后的播放服务等仍在启动，短时观察同一进程，拦住绘制后立即崩溃。
         time.sleep(settle_seconds)
         if running_pid(serial) != pid:
-            raise RuntimeError(f"Cold start {attempt} changed process after its first frame")
-        print(f"Verified cold start {attempt}: current process {pid} drew app content and stayed alive", flush=True)
+            raise RuntimeError(f"{label} changed process after its first frame")
+        print(f"Verified {label.lower()}: current process {pid} drew app content and stayed alive", flush=True)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,3 @@
-import io
 import json
 import subprocess
 import tempfile
@@ -6,6 +5,7 @@ import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest.mock import call, patch
+from uuid import UUID
 
 import verify_android_cold_start as smoke
 
@@ -19,77 +19,97 @@ def frame(pid: str, message: str = "应用内容首帧已提交") -> str:
     return f"11-30 20:44:05.385  {pid}  {pid} I MeloraStartup: {message}\n"
 
 
+def launch_marker(attempt: int) -> str:
+    return f"melora-ci-cold-start-{UUID(int=attempt).hex}"
+
+
+def launch_log(attempt: int) -> str:
+    return frame("355", launch_marker(attempt))
+
+
 class StartupSmokeTest(unittest.TestCase):
-    def run_smoke(self, outputs, launch_logs=(), *, expect_queue=False, previous_log=""):
+    def run_smoke(self, outputs, *, expect_queue=False, frame_timeout=1, stopped_collector_log=None):
         with tempfile.TemporaryDirectory() as directory:
             log_dir = Path(directory)
-            logcat = log_dir / "logcat.log"
-            logcat.write_text(previous_log)
-            responses = iter(outputs)
-            streams = iter(launch_logs)
+            if stopped_collector_log is not None:
+                (log_dir / "logcat.log").write_text(stopped_collector_log)
+            elapsed = 0.0
 
-            def respond(serial, *args, **kwargs):
-                if args[:3] == ("shell", "am", "start"):
-                    with logcat.open("a") as out:
-                        out.write(next(streams, ""))
-                response = next(responses)
-                if isinstance(response, Exception):
-                    raise response
-                return response
+            def advance(seconds):
+                nonlocal elapsed
+                elapsed += seconds
 
-            with patch.object(smoke, "adb", side_effect=respond) as adb:
-                smoke.verify_cold_starts(SERIAL, log_dir, frame_timeout=0, settle_seconds=0, expect_queue=expect_queue)
+            with patch.object(smoke, "adb", side_effect=outputs) as adb, patch.object(
+                smoke, "uuid4", side_effect=[UUID(int=1), UUID(int=2)],
+            ), patch.object(smoke.time, "monotonic", side_effect=lambda: elapsed), patch.object(
+                smoke.time, "sleep", side_effect=advance,
+            ):
+                smoke.verify_cold_starts(
+                    SERIAL, log_dir, frame_timeout=frame_timeout, settle_seconds=0, expect_queue=expect_queue,
+                )
             return adb.call_args_list, {file.name: file.read_text() for file in log_dir.iterdir()}
 
-    def test_launches_twice_without_clearing_state_and_matches_process(self) -> None:
+    def test_launches_twice_using_device_logs_when_the_collector_stopped(self) -> None:
+        stale_log = frame("147")
         calls, logs = self.run_smoke([
-            "", LEGACY_LAUNCH, "1513", "1513",
-            "", LAUNCH, "1581", "1581",
-        ], [frame("1513") + "system noise\n" * 2000, frame("1513") + frame("1581", "应用内容首帧已绘制")])
-        expected_launch = [
-            call(SERIAL, "shell", "am", "force-stop", smoke.PACKAGE),
-            call(SERIAL, "shell", "am", "start", "-W", "-n", smoke.ACTIVITY, timeout=60),
-            call(SERIAL, "shell", "pidof", smoke.PACKAGE),
-            call(SERIAL, "shell", "pidof", smoke.PACKAGE),
-        ]
-        self.assertEqual(calls, expected_launch * 2)
+            "", "", LEGACY_LAUNCH, "1513", launch_log(1) + frame("1513"), "1513",
+            "", "", LAUNCH, "1581", frame("1513") + launch_log(2) + frame("1581", "应用内容首帧已绘制"), "1581",
+        ], stopped_collector_log=stale_log)
+        expected = []
+        for attempt in (1, 2):
+            expected.extend([
+                call(SERIAL, "shell", "am", "force-stop", smoke.PACKAGE),
+                call(SERIAL, "shell", "log", "-p", "i", "-t", smoke.STARTUP_TAG, launch_marker(attempt)),
+                call(SERIAL, "shell", "am", "start", "-W", "-n", smoke.ACTIVITY, timeout=60),
+                call(SERIAL, "shell", "pidof", smoke.PACKAGE),
+                call(SERIAL, "logcat", "-d", "-b", "main", "-v", "threadtime", "-s", f"{smoke.STARTUP_TAG}:I",
+                     timeout=1),
+                call(SERIAL, "shell", "pidof", smoke.PACKAGE),
+            ])
+        self.assertEqual(calls, expected)
+        self.assertEqual(logs["logcat.log"], stale_log)
         self.assertEqual(logs["cold-start-1-activity.log"], LEGACY_LAUNCH)
         self.assertIn("1581", logs["cold-start-2-frames.log"])
 
     def test_upgrade_checks_both_restored_queues_after_their_first_frames(self) -> None:
         with patch.object(smoke, "verify_paused_queue") as queue:
-            self.run_smoke(["", LAUNCH, "1513", "1513", "", LAUNCH, "1581", "1581"],
-                           [frame("1513"), frame("1581")], expect_queue=True)
+            self.run_smoke([
+                "", "", LAUNCH, "1513", launch_log(1) + frame("1513"), "1513",
+                "", "", LAUNCH, "1581", launch_log(2) + frame("1581"), "1581",
+            ], expect_queue=True)
             self.assertEqual([(c.args[0], c.args[1], c.args[2].name) for c in queue.call_args_list], [
                 (SERIAL, "1513", "cold-start-1-window.xml"), (SERIAL, "1581", "cold-start-2-window.xml"),
             ])
 
-    def test_finishes_a_partially_written_log_line_on_the_next_poll(self) -> None:
-        marker = frame("1513").encode()
-        source = io.BytesIO(marker[:-3])
-        evidence = io.StringIO()
-        self.assertFalse(smoke.read_first_frame(source, evidence, "1513"))
-        self.assertEqual(source.tell(), 0)
-        source.seek(0, 2)
-        source.write(marker[-3:])
-        source.seek(0)
-        self.assertTrue(smoke.read_first_frame(source, evidence, "1513"))
-        self.assertEqual(evidence.getvalue(), frame("1513"))
+    def test_polls_device_logs_until_the_first_frame_arrives(self) -> None:
+        evidence = launch_log(1) + frame("1513")
+        _, logs = self.run_smoke([
+            "", "", LAUNCH, "1513", launch_log(1), "1513", evidence, "1513",
+            "", "", LAUNCH, "1581", launch_log(2) + frame("1581"), "1581",
+        ], frame_timeout=2)
+        self.assertEqual(logs["cold-start-1-frames.log"], evidence)
 
-    def test_rejects_frame_from_stale_process(self) -> None:
-        with self.assertRaisesRegex(RuntimeError, "never drew an app frame in process 1513"):
-            self.run_smoke(["", LAUNCH, "1513", "1513"], [frame("1499")], previous_log=frame("1513"))
+    def test_requires_a_frame_from_this_launch_and_process(self) -> None:
+        for log in (frame("1513"), frame("1513") + launch_log(1), launch_log(1) + frame("1499")):
+            with self.subTest(log=log), self.assertRaisesRegex(RuntimeError, "first-frame log for process 1513"):
+                self.run_smoke(["", "", LAUNCH, "1513", log, "1513"])
+
+    def test_reports_a_failed_device_log_read(self) -> None:
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_smoke(["", "", LAUNCH, "1513", subprocess.CalledProcessError(1, "logcat")])
 
     def test_rejects_crash_after_first_frame(self) -> None:
         with self.assertRaises(subprocess.CalledProcessError):
-            self.run_smoke(["", LAUNCH, "1513", subprocess.CalledProcessError(1, "pidof")], [frame("1513")])
+            self.run_smoke([
+                "", "", LAUNCH, "1513", launch_log(1) + frame("1513"), subprocess.CalledProcessError(1, "pidof"),
+            ])
         with self.assertRaisesRegex(RuntimeError, "changed process after its first frame"):
-            self.run_smoke(["", LAUNCH, "1513", "1514"], [frame("1513")])
+            self.run_smoke(["", "", LAUNCH, "1513", launch_log(1) + frame("1513"), "1514"])
 
     def test_rejects_timeout_or_warm_launch(self) -> None:
         for launch in ("Status: timeout\n", LAUNCH.replace("COLD", "HOT")):
             with self.subTest(launch=launch), self.assertRaisesRegex(RuntimeError, "Cold start 1 failed"):
-                self.run_smoke(["", launch])
+                self.run_smoke(["", "", launch])
 
     def test_seed_installs_old_format_queue_and_checks_real_old_ui(self) -> None:
         with tempfile.TemporaryDirectory() as directory, patch.object(smoke, "adb") as adb, patch.object(
