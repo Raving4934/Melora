@@ -7,6 +7,7 @@ import android.provider.MediaStore
 import com.leyu.melora.playback.local.LocalMediaStore
 import com.leyu.melora.playback.local.LocalTagReader
 import com.leyu.melora.playback.local.LocalSong
+import com.leyu.melora.playback.local.readSidecarLyrics
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.FlightFencedException
 import com.leyu.melora.playback.sdk.SingleFlight
@@ -53,19 +54,23 @@ object LyricRepository {
         val app = context.applicationContext
         val choice = if (local == null) LyricChoice() else choices(app).read(track.audioUid)
         val mode = choice.mode
-        val embedded = local?.let { readEmbedded(app, track, it) }
-        if (mode != LyricSourceMode.Auto || embedded?.lines?.any { it.words.isNotEmpty() } == true) {
-            emit(chooseLyric(track, embedded, choice.lyric, mode))
+        val localLyric = local?.let { file ->
+            val sidecar = if (mode == LyricSourceMode.Auto && !track.isBookChapter) readSidecarLyrics(app, file) else null
+            if (sidecar != null) PlayerLyric(track.audioUid, track.title, track.artist, sidecar, "外挂歌词")
+            else readEmbedded(app, track, file)
+        }
+        if (mode != LyricSourceMode.Auto || localLyric?.lines?.any { it.words.isNotEmpty() } == true) {
+            emit(chooseLyric(track, localLyric, choice.lyric, mode))
             return@flow
         }
         val version = matchedVersion(app, local)
         val snapshot = cache.peek(File(app.cacheDir, "lyrics"), track.audioUid, version)
         val cached = snapshot?.lyric
-        val initial = chooseLyric(track, embedded, cached, mode)
+        val initial = chooseLyric(track, localLyric, cached, mode)
         if (initial != null) emit(initial)
         if (snapshot?.fresh == true) return@flow
-        val matched = loadCandidate(app, track, local, version, force = false, background = background || embedded != null)
-        val resolved = chooseLyric(track, embedded, matched ?: cached, mode)
+        val matched = loadCandidate(app, track, local, version, force = false, background = background || localLyric != null)
+        val resolved = chooseLyric(track, localLyric, matched ?: cached, mode)
         if (resolved != null || initial == null) emit(resolved)
     }.flowOn(Dispatchers.IO).distinctUntilChanged()
 

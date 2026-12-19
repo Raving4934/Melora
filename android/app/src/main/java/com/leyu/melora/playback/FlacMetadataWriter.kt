@@ -1,17 +1,22 @@
 package com.leyu.melora.playback
 
+import com.leyu.melora.playback.local.LocalTagReader
+import com.leyu.melora.playback.local.writeMp4Lyrics
+import com.leyu.melora.playback.local.writeOggLyrics
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.Locale
 
-/** 下载文件的唯一元数据写入口；不同音频容器只在这里分派。 */
+/** 下载与本地文件共用写入口。只支持歌词的容器不触发其它标签自动补写。 */
 internal object DownloadMetadataWriter {
-    fun supports(extension: String): Boolean = when (extension.lowercase(Locale.ROOT)) {
-        ".mp3", ".flac" -> true
-        else -> false
-    }
+    fun supportsMetadata(extension: String): Boolean = extension.lowercase(Locale.ROOT) in fullTagExtensions
+
+    fun supportsLyrics(extension: String): Boolean = extension.lowercase(Locale.ROOT) in lyricExtensions
+
+    private val fullTagExtensions = setOf(".mp3", ".flac")
+    private val lyricExtensions = fullTagExtensions + setOf(".m4a", ".mp4", ".ogg", ".opus")
 
     fun write(
         file: File,
@@ -26,6 +31,22 @@ internal object DownloadMetadataWriter {
         when (extension.lowercase(Locale.ROOT)) {
             ".mp3" -> Id3Writer.write(file, title, artist, album, cover, lyric, year)
             ".flac" -> FlacMetadataWriter.write(file, title, artist, album, cover, lyric, year)
+            ".m4a", ".mp4" -> if (lyric != null) rewriteLyrics(file, lyric, ::writeMp4Lyrics)
+            ".ogg", ".opus" -> if (lyric != null) rewriteLyrics(file, lyric, ::writeOggLyrics)
+        }
+    }
+
+    private inline fun rewriteLyrics(file: File, lyric: EmbeddedLyrics, write: (File, File, EmbeddedLyrics) -> Unit) {
+        require(!lyric.isBlank) { "没有可写入的歌词" }
+        val temp = File.createTempFile(".melora-", ".tag", file.absoluteFile.parentFile)
+        try {
+            write(file, temp, lyric)
+            check(temp.inputStream().use(LocalTagReader::readEmbeddedLyrics) == lyric) {
+                "歌词回读校验失败，原文件未修改"
+            }
+            replaceFile(temp, file, requireAtomicMove = true)
+        } finally {
+            temp.delete()
         }
     }
 }

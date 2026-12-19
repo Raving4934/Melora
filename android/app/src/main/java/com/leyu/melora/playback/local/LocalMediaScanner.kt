@@ -388,6 +388,9 @@ object LocalMediaScanner {
             val (directoryId, folderName) = queue.removeFirst()
             if (!visited.add(directoryId)) continue
             val children = DocumentsContract.buildChildDocumentsUriUsingTree(root.uri, directoryId)
+            val firstSong = result.size
+            val stems = mutableListOf<String>()
+            val lyrics = mutableMapOf<String, String>()
             // DocumentFile.listFiles会吞查询异常并返回空数组；直接查询才能区别“空目录”和“扫描失败”。
             query(context, children, projection).use {
                 // 任一目录返回部分结果或错误时，整棵树保留扫描前的索引。
@@ -401,10 +404,18 @@ object LocalMediaScanner {
                         queue.add(id to name)
                         continue
                     }
-                    val extension = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
                     val address = DocumentsContract.buildDocumentUriUsingTree(root.uri, id).toString()
                     observed += address
+                    val extension = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                    val stem = name.substringBeforeLast('.')
+                    if (extension in LYRIC_EXTENSIONS) {
+                        // 同一目录存在重名条目时跳过歧义项，不按 provider 返回顺序猜测。
+                        val key = "$stem.$extension"
+                        lyrics[key] = if (key in lyrics) "" else id
+                        continue
+                    }
                     if (!mime.startsWith("audio") && extension !in AUDIO_EXTENSIONS) continue
+                    stems += stem
                     val modifiedAt = it.getLong(4)
                     val sizeBytes = it.getLong(3)
                     val contentType = mime.ifBlank { "audio/${extension.ifBlank { "unknown" }}" }
@@ -418,7 +429,6 @@ object LocalMediaScanner {
                     }
                     val tag = LocalTagReader.read(context, address)
                     currentCoroutineContext().ensureActive()
-                    val stem = name.substringBeforeLast('.')
                     val (title, artist) = restoreFromFileName(tag?.title?.ifBlank { null } ?: stem, tag?.artist.orEmpty(), stem)
                     result += LocalSong(
                         id = LocalMediaStore.idForUri(address, idsByUri[address]),
@@ -435,6 +445,13 @@ object LocalMediaScanner {
                         probedDocumentName = name.takeIf { tag?.retrieverSucceeded == true && it.isNotBlank() },
                     )
                 }
+            }
+            // 文档 ID 可能完全不含路径。复用本轮目录枚举，音频标签命中缓存时也要刷新关联。
+            stems.forEachIndexed { index, stem ->
+                val song = result[firstSong + index]
+                if (lyrics.isEmpty() && song.lyricDocumentIds.isEmpty()) return@forEachIndexed
+                val ids = LYRIC_EXTENSIONS.mapNotNull { lyrics["$stem.$it"]?.takeIf(String::isNotBlank) }
+                if (ids != song.lyricDocumentIds) result[firstSong + index] = song.copy(lyricDocumentIds = ids)
             }
         }
         return SourceIndex(result, observed)
@@ -596,6 +613,9 @@ internal fun mergeScannedSong(
     if (baseline == null) return current
     if (baseline.sameFileVersion(current) && !baseline.sameFileVersion(scanned)) return scanned
     if (current == baseline) return preserveLocalEnrichment(scanned, baseline)
+    if (baseline.sameFileVersion(current) && baseline.lyricDocumentIds == current.lyricDocumentIds &&
+        scanned.lyricDocumentIds != current.lyricDocumentIds
+    ) return current.copy(lyricDocumentIds = scanned.lyricDocumentIds)
     // 当前条目已经被并发更新；即使 stamp 相同，也不能让扫描值复写 artist/cover 的删除。
     return current
 }

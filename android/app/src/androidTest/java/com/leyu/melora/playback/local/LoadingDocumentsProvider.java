@@ -7,6 +7,7 @@ import android.os.CancellationSignal;
 import android.os.ParcelFileDescriptor;
 import android.provider.DocumentsContract;
 import android.provider.DocumentsProvider;
+import java.io.File;
 import java.io.FileNotFoundException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -44,6 +45,7 @@ public final class LoadingDocumentsProvider extends DocumentsProvider {
     }
 
     private final Map<String, Listing> listings = new LinkedHashMap<>();
+    public final Map<String, File> files = new LinkedHashMap<>();
     public final List<String> childQueries = new ArrayList<>();
     public final List<MatrixCursor> cursors = new ArrayList<>();
     public String emptyDocumentId;
@@ -111,6 +113,8 @@ public final class LoadingDocumentsProvider extends DocumentsProvider {
 
     @Override public ParcelFileDescriptor openDocument(String documentId, String mode, CancellationSignal signal)
             throws FileNotFoundException {
+        File file = files.get(documentId);
+        if (file != null && "r".equals(mode)) return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
         throw new FileNotFoundException("夹具没有媒体内容：" + documentId);
     }
 

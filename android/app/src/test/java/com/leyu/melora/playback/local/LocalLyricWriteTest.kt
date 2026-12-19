@@ -1,6 +1,7 @@
 package com.leyu.melora.playback.local
 
 import android.content.ContextWrapper
+import com.leyu.melora.playback.DownloadMetadataWriter
 import com.leyu.melora.playback.EmbeddedLyrics
 import com.leyu.melora.playback.LyricLine
 import com.leyu.melora.playback.LyricWord
@@ -52,8 +53,8 @@ class LocalLyricWriteTest {
     }
 
     @Test
-    fun requestRejectsNonMp3FlacLocalFile() {
-        LocalMediaStore.replaceAll(listOf(localSong(mimeType = "audio/aac", uri = "file:///Music/test.m4a")))
+    fun requestRejectsRawAacOutsideMp4() {
+        LocalMediaStore.replaceAll(listOf(localSong(mimeType = "audio/aac", uri = "file:///Music/test.aac")))
 
         val message = LocalTagFiller.requestLyricWrite(
             context = ContextWrapper(null),
@@ -62,7 +63,26 @@ class LocalLyricWriteTest {
             song = LocalMediaStore.find("ms_1"),
         )
 
-        assertEquals("仅支持写入本地 MP3/FLAC 文件", message)
+        assertEquals("此文件暂不支持写入歌词", message)
+    }
+
+    @Test
+    fun malformedContainersNeverReplaceSourceOrLeakTemporaryFiles() {
+        val dir = Files.createTempDirectory("lyric-write").toFile()
+        try {
+            for (ext in listOf(".m4a", ".mp4", ".opus", ".ogg")) {
+                val file = File(dir, "broken$ext").apply { writeText("original") }
+                val failure = runCatching {
+                    DownloadMetadataWriter.write(file, ext, "", "", "", null, EmbeddedLyrics("[00:00]新歌词"))
+                }
+                assertTrue(failure.isFailure)
+                assertEquals("original", file.readText())
+                assertEquals(listOf(file), dir.listFiles()!!.toList())
+                assertTrue(file.delete())
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test

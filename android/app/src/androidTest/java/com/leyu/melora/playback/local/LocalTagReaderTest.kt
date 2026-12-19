@@ -8,6 +8,7 @@ import com.leyu.melora.playback.PlaybackNotice
 import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.playback.PlayerLyric
 import com.leyu.melora.playback.LyricLine
+import com.leyu.melora.playback.LyricWord
 import com.leyu.melora.playback.LyricRepository
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.AudioSpecification
@@ -73,6 +74,51 @@ class LocalTagReaderTest {
         resetIndex()
         cacheRoot.deleteRecursively()
         filesRoot.deleteRecursively()
+    }
+
+    @Test fun newContainersDeferWriteUntilPlaybackMovesAndPreserveAudio() = runBlocking {
+        for ((fixture, mime) in listOf("fixture-lyrics.m4a" to "audio/mp4", "fixture-lyrics.opus" to "audio/opus",
+            "scheduling-short-blocks.ogg" to "audio/vorbis")) {
+            withTagWriteFixture(fixture, mime) { file, song, player ->
+                val track = requireNotNull(player.value.current)
+                val before = file.readBytes()
+                val line = LyricLine(0, "逐字", translation = "Test", endMs = 200,
+                    words = listOf(LyricWord("逐", 0, 100), LyricWord("字", 100, 200)))
+                val lyric = PlayerLyric(track.audioUid, song.title, song.artist, listOf(line), "local")
+                val message = LocalTagFiller.requestLyricWrite(context, track, lyric, song)
+                assertTrue(message, message.contains("排队"))
+                awaitTagJobs()
+                assertArrayEquals(before, file.readBytes())
+                flushTagWrites(player)
+                val saved = requireNotNull(LocalMediaStore.find(song.id))
+                assertEquals(file.length(), saved.sizeBytes)
+                assertEquals(fixture, lyric.lines, LocalTagReader.embeddedLyrics(context, saved.uri)?.parse())
+                assertEquals(fixture, detectAudioExtension(file), saved.tagExtension())
+                assertTrue(fixture, audioSamples(before, fixture).contentEquals(audioSamples(file.readBytes(), fixture)))
+            }
+        }
+    }
+
+    private fun audioSamples(bytes: ByteArray, fixture: String): ByteArray {
+        val input = File(filesRoot, fixture).apply { writeBytes(bytes) }
+        val extractor = android.media.MediaExtractor()
+        try {
+            extractor.setDataSource(input.absolutePath)
+            extractor.selectTrack(0)
+            val output = ByteArrayOutputStream()
+            val sample = ByteBuffer.allocate(64 * 1024)
+            while (true) {
+                sample.clear()
+                val count = extractor.readSampleData(sample, 0)
+                if (count < 0) break
+                output.write(sample.array(), 0, count)
+                if (!extractor.advance()) break
+            }
+            assertTrue(output.size() > 0)
+            return output.toByteArray()
+        } finally {
+            extractor.release()
+        }
     }
 
     @Test fun queuedLyricWriteRejectsReplacedFileWithOrWithoutRescan() = runBlocking {
@@ -512,15 +558,19 @@ class LocalTagReaderTest {
     }
 
     @Suppress("UNCHECKED_CAST")
-    private suspend fun withTagWriteFixture(block: suspend (File, LocalSong, MutableStateFlow<PlayerUiState>) -> Unit) {
+    private suspend fun withTagWriteFixture(
+        fixture: String = "fixture-128.mp3",
+        mime: String = "audio/mpeg",
+        block: suspend (File, LocalSong, MutableStateFlow<PlayerUiState>) -> Unit,
+    ) {
         val player = PlaybackController.javaClass.getDeclaredField("_state").apply { isAccessible = true }
             .get(PlaybackController) as MutableStateFlow<PlayerUiState>
         val before = player.value
         val auto = MeloraSettings.localAutoFillInfo.value
-        val file = File(filesRoot, "tag-boundary.mp3")
-        InstrumentationRegistry.getInstrumentation().context.assets.open("audio/fixture-128.mp3")
+        val file = File(filesRoot, "tag-boundary." + fixture.substringAfterLast('.'))
+        InstrumentationRegistry.getInstrumentation().context.assets.open("audio/$fixture")
             .use { input -> file.outputStream().use(input::copyTo) }
-        val song = testSong("boundary").copy(uri = file.toURI().toString(), sizeBytes = file.length(),
+        val song = testSong("boundary").copy(uri = file.toURI().toString(), sizeBytes = file.length(), mimeType = mime,
             modifiedAt = file.lastModified(), folder = file.parent.orEmpty())
         LocalMediaStore.replaceAll(listOf(song))
         MeloraSettings.localAutoFillInfo.value = false

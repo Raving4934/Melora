@@ -9,8 +9,12 @@ import org.w3c.dom.Element
 import org.w3c.dom.Node
 import org.xml.sax.InputSource
 
-/** 统一歌词解析入口：LRC、增强/LX 逐字歌词与 Apple/AMLL 风格 TTML。 */
+/** 统一歌词解析入口：LRC、逐字时序文本与 Apple/AMLL 风格 TTML。 */
 object LyricParser {
+    private val millisLine = Regex("""\[(\d{1,10}),\d{1,10}]""")
+    private val krcWord = Regex("""<(\d{1,10}),(\d{1,10}),\d+>""")
+    private val yrcWord = Regex("""\((\d{1,10}),(\d{1,10}),\d+\)""")
+    private val qrcWord = Regex("""\((\d{1,10}),(\d{1,10})\)""")
     private val ttmlDeclarations = Regex("""(?is)<!\s*(?:DOCTYPE|ENTITY)\b""")
     private val roleDelimiter = Regex("[\\s,]+")
     private val timeWithUnit = Regex("""^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(ms|s|m|h)$""")
@@ -75,7 +79,18 @@ object LyricParser {
         raw.lineSequence().forEach { rawLine ->
             val line = rawLine.removePrefix("\uFEFF")
             val matches = lrcTimeTag.findAll(line).toList()
-            if (matches.isEmpty()) return@forEach
+            if (matches.isEmpty()) {
+                val row = line.trimStart()
+                val header = millisLine.matchAt(row, 0) ?: return@forEach
+                val start = header.groupValues[1].toLong()
+                val body = row.substring(header.range.last + 1).trim()
+                val timing = normalizeWordTiming(body, start) ?: return@forEach
+                val (text, words) = parseWordBody(timing, start, offset)
+                if (text.isNotBlank() && words.isNotEmpty()) {
+                    entries += LrcEntry(order++, (start - offset).coerceAtLeast(0), text.trim(), words)
+                }
+                return@forEach
+            }
 
             val body = line.replace(lrcTimeTag, "")
             matches.forEach { match ->
@@ -117,6 +132,24 @@ object LyricParser {
             if (group.all { it.words.isEmpty() }) listOf(group.first().copy(text = group.map { it.text }.distinct().joinToString("\n")))
             else group
         }
+    /** 毫秒时序文本统一转为 LX 的字前相对时间，保留词间空格和停顿。 */
+    private fun normalizeWordTiming(body: String, start: Long): String? {
+        fun absolute(tag: MatchResult): String {
+            val relative = (tag.groupValues[1].toLong() - start).coerceAtLeast(0L)
+            return "<$relative,${tag.groupValues[2]}>"
+        }
+        if (krcWord.matchesAt(body, 0)) return krcWord.replace(body) { "<${it.groupValues[1]},${it.groupValues[2]}>" }
+        if (yrcWord.matchesAt(body, 0)) return yrcWord.replace(body, ::absolute)
+        // QRC 的时间跟在对应的词后面。
+        val normalized = StringBuilder()
+        var cursor = 0
+        for (tag in qrcWord.findAll(body)) {
+            normalized.append(absolute(tag)).append(body, cursor, tag.range.first)
+            cursor = tag.range.last + 1
+        }
+        return normalized.toString().takeIf { cursor > 0 && cursor == body.length }
+    }
+
     /** 绝对时间标签与 LX 的相对偏移/持续时间共用词种子，LX 不用下一字起点猜结束时间。 */
     private fun parseWordBody(body: String, lineStartMs: Long, offset: Long): Pair<String, List<LrcWordSeed>> {
         val matches = wordTag.findAll(body).toList()
@@ -292,6 +325,13 @@ object LyricParser {
 
     private fun parseXml(raw: String): List<LyricLine> = runCatching {
         val document = secureDocument(raw)
+        if (localName(document.documentElement).equals("QrcInfos", ignoreCase = true)) {
+            val content = documentElements(document.documentElement)
+                .firstNotNullOfOrNull { attribute(it, "LyricContent")?.takeIf(String::isNotBlank) }
+                ?: return@runCatching emptyList()
+            // XML 属性中的换行可能被规范化为空格，按行时间戳恢复边界。
+            return@runCatching parseLrc(millisLine.replace(content) { "\n" + it.value }, findOffset(content))
+        }
         val candidates = mutableListOf<TtmlCandidate>()
         val translations = linkedMapOf<String, String>()
         val romanizations = linkedMapOf<String, String>()

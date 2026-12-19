@@ -135,7 +135,8 @@ object LocalMediaStore {
                     }
                     return@synchronized null
                 }
-                val updated = song.copy(mimeType = latest.mimeType, sampleRate = latest.sampleRate,
+                val updated = song.copy(lyricDocumentIds = latest.lyricDocumentIds,
+                    mimeType = latest.mimeType, sampleRate = latest.sampleRate,
                     bitrate = latest.bitrate, bitDepth = latest.bitDepth, channelCount = latest.channelCount)
                 if (updated != latest) commitLocked(_songs.value.map { if (it.id == expected.id) updated else it })
                 else if (retry) UserLibrary.refreshLocalSongs(byId)
@@ -454,6 +455,7 @@ object LocalMediaStore {
             year = existing.year.takeIf { it > 0 } ?: downloaded.year,
             coverUri = existing.coverUri,
             infoFilled = existing.infoFilled,
+            lyricDocumentIds = existing.lyricDocumentIds,
         )
     }
 

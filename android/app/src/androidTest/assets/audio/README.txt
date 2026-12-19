@@ -5,6 +5,10 @@ ffmpeg -f lavfi -i anullsrc=r=44100:cl=mono -t 1 -c:a libmp3lame -b:a 128k fixtu
 All files include metadata: title=Fixture, artist=Test Artist, album=Fixture Album.
 Used only in the instrumentation APK for actual format/deduplication/publication tests.
 
+Generated 660 Hz tones for embedded lyrics write and readback tests.
+ffmpeg -f lavfi -i sine=frequency=660:sample_rate=48000:duration=0.25 -metadata title=Melora -c:a aac -movflags +faststart -b:a 48k fixture-lyrics.m4a
+ffmpeg -f lavfi -i sine=frequency=660:sample_rate=48000:duration=0.25 -metadata title=Melora -c:a libopus -b:a 48k fixture-lyrics.opus
+
 fixture-320.mp3: 1 second of generated stereo silence, MP3 CBR 320kbps.
 Generated locally with ffmpeg lavfi anullsrc and libmp3lame; no third-party audio.
 

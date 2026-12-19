@@ -23,8 +23,12 @@ import com.leyu.melora.playback.BackupManager
 import com.leyu.melora.playback.BackupRestoreTransaction
 import com.leyu.melora.playback.BackupStateLock
 import com.leyu.melora.playback.DeletedLocalFiles
+import com.leyu.melora.playback.LocalPlaybackFile
+import com.leyu.melora.playback.LyricRepository
+import com.leyu.melora.playback.LyricSourceMode
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlaybackController
+import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.releaseAudioCacheFixture
 import com.leyu.melora.ui.local.LocalDeletionAttempt
@@ -602,6 +606,55 @@ class LocalMediaScannerInstrumentedTest {
         val renamed = requireNotNull(LocalMediaStore.find(original.id))
         assertEquals("renamed", renamed.title)
         assertNull(renamed.probedDocumentName)
+    }
+
+    @Test
+    fun sidecarsFollowDirectoryAndRescanWithoutReplacingManualChoices() = runBlocking {
+        val original = song("healthy", "healthy/audio").copy(
+            sizeBytes = 2_000_000L, modifiedAt = 2_000L, probedDocumentName = "同名.mp3",
+        )
+        seed(listOf(original))
+        MeloraSettings.localFolders.value = listOf(treeUri("healthy").toString())
+        val audio = LoadingDocumentsProvider.Document("healthy/audio", "同名.mp3")
+        val lyric = LoadingDocumentsProvider.Document("healthy/1", "同名.LRC")
+        val rich = LoadingDocumentsProvider.Document("healthy/2", "同名.ttml")
+        val folder = LoadingDocumentsProvider.Document("healthy/sub", "sub", true)
+        provider.setChildren("healthy", listOf(lyric, audio, folder, rich), false)
+        provider.setChildren("healthy/sub", listOf(LoadingDocumentsProvider.Document("healthy/sub/3", "同名.lrc")), false)
+        provider.files[lyric.id] = File(context.filesDir, "fallback").apply { writeText("[00:01]<0,500>原文") }
+        provider.files[rich.id] = File(context.filesDir, "rich").apply {
+            writeText("""<tt><body><div><p begin="1s" end="2s"><span begin="1s" end="2s">逐字</span></p></div></body></tt>""")
+        }
+        LocalMediaScanner.scan(context)
+        LocalMediaStore.init(context)
+        val indexed = LocalMediaStore.snapshot().single()
+        assertEquals(listOf(rich.id, lyric.id), indexed.lyricDocumentIds)
+        val file = LocalPlaybackFile(indexed.uri, indexed)
+        val track = UiTrack(indexed.localUid(), indexed.title, indexed.artist, indexed.album, LocalSong.SOURCE)
+        val selected = requireNotNull(LyricRepository.observe(context, track, file).first())
+        assertEquals("逐字", selected.lines.single().text)
+        provider.files[rich.id]!!.writeText("无效歌词")
+        assertEquals("原文", readSidecarLyrics(context, file)!!.single().text)
+        LyricRepository.chooseSource(context, track.audioUid, LyricSourceMode.Embedded)
+        assertNull(LyricRepository.observe(context, track, file).first())
+        LyricRepository.chooseSource(context, track.audioUid, LyricSourceMode.Matched, selected)
+        assertEquals(selected, LyricRepository.observe(context, track, file).first())
+        provider.setChildren("healthy", listOf(audio, folder), false)
+        LocalMediaScanner.scan(context)
+        assertTrue(LocalMediaStore.snapshot().single().lyricDocumentIds.isEmpty())
+        assertNull(readSidecarLyrics(context, file))
+    }
+
+    @Test
+    fun mediaStoreAndFileLyricsUseFilenameDespiteDifferentTitle() = runBlocking {
+        context.useMediaStore(listOf(42), context.filesDir.absolutePath)
+        val lyric = File(context.filesDir, "song-42.lrc").apply { writeText("[00:01]同名歌词") }
+        val file = File(context.filesDir, "song-42.mp3").apply { createNewFile() }
+        for (uri in listOf("content://media/external/audio/media/42", Uri.fromFile(file).toString())) {
+            assertEquals("同名歌词", readSidecarLyrics(context, LocalPlaybackFile(uri, null))!!.single().text)
+        }
+        assertTrue(lyric.delete())
+        assertNull(readSidecarLyrics(context, LocalPlaybackFile(Uri.fromFile(file).toString(), null)))
     }
 
     @Test

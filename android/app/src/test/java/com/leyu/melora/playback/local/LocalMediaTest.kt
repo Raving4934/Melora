@@ -839,13 +839,22 @@ class LocalMediaTest {
 
     @Test
     fun tagExtensionOnlyAllowsWritableContainers() {
-        assertEquals(".mp3", tagExtension("audio/mpeg", "content://media/1"))
-        assertEquals(".mp3", tagExtension("", "file:///a.mp3"))
-        assertEquals(".flac", tagExtension("audio/flac", "file:///a.flac"))
-        assertNull(tagExtension("audio/mp4", "file:///a.m4a"))
-        assertTrue(DownloadMetadataWriter.supports(".mp3"))
-        assertTrue(DownloadMetadataWriter.supports(".flac"))
-        assertFalse(DownloadMetadataWriter.supports(".m4a"))
+        fun extension(mime: String, uri: String) = localSong(mimeType = mime, uri = uri).tagExtension()
+        assertEquals(".mp3", extension("audio/mpeg", "content://media/1"))
+        assertEquals(".mp3", extension("", "file:///a.mp3"))
+        assertEquals(".flac", extension("audio/flac", "file:///a.flac"))
+        assertEquals(".m4a", extension("audio/mp4", "file:///a.m4a"))
+        assertEquals(".m4a", extension("audio/alac", "content://media/1"))
+        assertEquals(".ogg", extension("audio/opus", "content://media/2"))
+        assertEquals(".ogg", extension("audio/vorbis", "file:///a.OGG"))
+        assertNull(extension("audio/mp4a-latm", "file:///a.aac"))
+        assertNull(extension("audio/opus", "file:///a.webm"))
+        assertTrue(DownloadMetadataWriter.supportsMetadata(".mp3"))
+        assertTrue(DownloadMetadataWriter.supportsMetadata(".flac"))
+        for (ext in listOf(".m4a", ".mp4", ".ogg", ".opus")) {
+            assertTrue(DownloadMetadataWriter.supportsLyrics(ext))
+            assertFalse(DownloadMetadataWriter.supportsMetadata(ext))
+        }
     }
 
     @Test
@@ -955,6 +964,18 @@ class LocalMediaTest {
     }
 
     private fun OnlineSong.copyRaw(interval: String): OnlineSong = OnlineSong(JSONObject(raw.toString()).put("interval", interval))
+
+    @Test fun sidecarLinksStayLocalAndSurviveConcurrentMetadataUpdates() = runBlocking {
+        val original = localSong()
+        val scanned = original.copy(lyricDocumentIds = listOf("tree/1", "tree/2"))
+        val updated = original.copy(artist = "新歌手")
+        assertEquals(scanned, LocalSong.fromJson(scanned.toJson()))
+        assertEquals(original, LocalSong.fromJson(original.toJson()))
+        assertFalse(scanned.toOnlineSong().raw.has("lyricDocumentIds"))
+        assertEquals(scanned.copy(artist = updated.artist), mergeScannedSong(scanned, original, updated))
+        LocalMediaStore.replaceAll(listOf(scanned))
+        assertEquals(scanned.lyricDocumentIds, LocalMediaStore.updateMetadata(original, updated)?.lyricDocumentIds)
+    }
 
     private fun localSong(
         id: String = "ms_1",

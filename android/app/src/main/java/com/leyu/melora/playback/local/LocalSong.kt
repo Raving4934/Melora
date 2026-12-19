@@ -5,6 +5,7 @@ import com.leyu.melora.playback.AudioQualityBadge
 import com.leyu.melora.playback.sdk.OnlineSong
 import java.text.Normalizer
 import java.util.Locale
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** 本地媒体歌曲：索引自 MediaStore 或自定义文件夹，播放时由本地文件直接接管。 */
@@ -30,6 +31,8 @@ data class LocalSong(
     val channelCount: Int = -1,
     /** SAF 探测成功时的原始文件名，用来判断目录条目的标签结果能否复用。 */
     internal val probedDocumentName: String? = null,
+    /** 仅保存在设备曲库中，使用音频所在的 SAF 授权树打开同目录歌词。 */
+    internal val lyricDocumentIds: List<String> = emptyList(),
 ) {
     internal fun localUid(): String = "${SOURCE}_$id"
 
@@ -98,6 +101,7 @@ data class LocalSong(
         put("channelCount", channelCount)
         coverUri?.let { put("coverUri", it) }
         probedDocumentName?.let { put("probedDocumentName", it) }
+        if (lyricDocumentIds.isNotEmpty()) put("lyricDocumentIds", JSONArray(lyricDocumentIds))
         if (infoFilled) put("infoFilled", true)
     }
 
@@ -126,6 +130,9 @@ data class LocalSong(
                 bitDepth = json.optInt("bitDepth", -1).takeIf { it > 0 } ?: -1,
                 channelCount = json.optInt("channelCount", -1).takeIf { it > 0 } ?: -1,
                 probedDocumentName = json.optString("probedDocumentName").takeIf(String::isNotBlank),
+                lyricDocumentIds = json.optJSONArray("lyricDocumentIds")?.let { ids ->
+                    List(minOf(ids.length(), LYRIC_EXTENSIONS.size)) { ids.optString(it) }.filter(String::isNotBlank)
+                }.orEmpty(),
             )
         }
 

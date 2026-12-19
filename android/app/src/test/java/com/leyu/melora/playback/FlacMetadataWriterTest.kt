@@ -285,9 +285,9 @@ class FlacMetadataWriterTest {
 
     @Test
     fun flacAnd24BitFlacUseTheSameMetadataContainer() {
-        assertTrue(DownloadMetadataWriter.supports(".flac"))
-        assertTrue(DownloadMetadataWriter.supports(".FLAC"))
-        assertFalse(DownloadMetadataWriter.supports(".m4a"))
+        assertTrue(DownloadMetadataWriter.supportsMetadata(".flac"))
+        assertTrue(DownloadMetadataWriter.supportsMetadata(".FLAC"))
+        assertFalse(DownloadMetadataWriter.supportsMetadata(".m4a"))
     }
 
     @Test

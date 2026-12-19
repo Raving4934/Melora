@@ -316,8 +316,16 @@ object LocalTagReader {
                 }
                 stream.skipId3Bytes(tag.footerSize)
             }
-            // 旧文件的 ID3 歌词仍可读取，FLAC 本身写有歌词时优先使用它的评论块。
-            readFlacLyrics(stream) ?: id3Lyrics
+            // 根据容器签名读取原生标签，保留旧文件前置 ID3 的回退路径。
+            stream.mark(8)
+            val header = stream.readExact(8) ?: return id3Lyrics
+            stream.reset()
+            when {
+                String(header, 0, 4, Charsets.US_ASCII) == "fLaC" -> readFlacLyrics(stream)
+                String(header, 0, 4, Charsets.US_ASCII) == "OggS" -> readOggLyrics(stream)
+                String(header, 4, 4, Charsets.US_ASCII) == "ftyp" -> readMp4Lyrics(stream)
+                else -> null
+            } ?: id3Lyrics
         } catch (_: EOFException) {
             id3Lyrics
         }
@@ -418,8 +426,7 @@ object LocalTagReader {
     // --- FLAC: VORBIS_COMMENT ---
 
     private fun readFlacLyrics(input: InputStream): EmbeddedLyrics? {
-        val magic = input.readExact(4) ?: return null
-        if (String(magic, Charsets.US_ASCII) != "fLaC") return null
+        if (!input.skipExact(4)) return null
         var plain = ""
         var ttml = ""
         var blockCount = 0
@@ -446,7 +453,7 @@ object LocalTagReader {
         return EmbeddedLyrics(plain = plain, ttml = ttml).takeUnless { it.isBlank }
     }
 
-    private fun readVorbisComment(bytes: ByteArray): EmbeddedLyrics {
+    internal fun readVorbisComment(bytes: ByteArray): EmbeddedLyrics {
         val buffer = ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
         if (buffer.remaining() < 4) return EmbeddedLyrics()
         val vendorLength = buffer.int

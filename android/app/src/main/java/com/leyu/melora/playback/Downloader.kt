@@ -504,11 +504,12 @@ object Downloader {
             }
             val note = audio.spec.verifiedQuality?.let { downloadQualityNote(request.quality, it, input.sourceQuality) }
                 ?: "（实际音质尚未识别）"
-            if (DownloadMetadataWriter.supports(extension)) {
-                val fallback = if (shouldLookupDownloadMetadata(input.completeCacheHit, song)) {
+            val fullTags = DownloadMetadataWriter.supportsMetadata(extension)
+            if (fullTags || request.embedLyric && DownloadMetadataWriter.supportsLyrics(extension)) {
+                val fallback = if (fullTags && shouldLookupDownloadMetadata(input.completeCacheHit, song)) {
                     recoverableOrNull { SourceResolver.matchOnline(context, song, background = true) }
                 } else null
-                val cover = if (request.embedCover) recoverableOrNull { fetchCover(context, recordId, song) } else null
+                val cover = if (fullTags && request.embedCover) recoverableOrNull { fetchCover(context, recordId, song) } else null
                 val lyric = if (request.embedLyric) recoverableOrNull {
                     val lyricSong = if (input.sourceIdentity == song.uid) song else {
                         recoverableOrNull {

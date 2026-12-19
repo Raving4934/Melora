@@ -71,7 +71,7 @@ internal fun LyricsSourceSheet(track: UiTrack, localFile: LocalPlaybackFile?, on
         embedded = LyricRepository.embedded(context, track, localFile)
         findCandidate(false)
     }
-    val canWrite = local != null && tagExtension(local.mimeType, local.uri) != null &&
+    val canWrite = local?.tagExtension() != null &&
         current?.let { it.uid == audioUid && it.lines.isNotEmpty() } == true
     MeloraBottomSheet(
         onDismissRequest = onDismiss,
@@ -135,9 +135,9 @@ internal fun LyricsSourceSheet(track: UiTrack, localFile: LocalPlaybackFile?, on
                 }
                 Text(when {
                     local == null -> "将当前文件加入本地曲库后即可写入歌词。"
-                    tagExtension(local.mimeType, local.uri) == null -> "此格式暂不支持写入，仅支持 MP3 / FLAC。"
+                    local.tagExtension() == null -> "支持写入 MP3、FLAC、M4A/MP4 和 Ogg（Vorbis、Opus）。"
                     !canWrite -> "当前歌曲有可用歌词后，即可写入文件。"
-                    mode == LyricSourceMode.Auto -> "优先内嵌歌词，仅为同句同时间补充逐字信息。"
+                    mode == LyricSourceMode.Auto -> "优先同名外挂歌词，其次内嵌歌词，仅为同句同时间补充逐字。"
                     mode == LyricSourceMode.Embedded -> "只使用歌曲文件里的歌词，不使用匹配结果。"
                     else -> "重查不会替换已固定的歌词，点选「匹配逐字」可更新。"
                 }, color = colors.textSecondary, fontSize = 12.sp, lineHeight = 18.sp, minLines = 2, maxLines = 2,

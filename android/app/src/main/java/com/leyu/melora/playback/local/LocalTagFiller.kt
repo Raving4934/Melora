@@ -18,6 +18,7 @@ import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.PlayerLyric
 import com.leyu.melora.playback.UiTrack
+import com.leyu.melora.playback.audioExtensionFromContentType
 import com.leyu.melora.playback.recoverableOrNull
 import com.leyu.melora.playback.sdk.CoverLoader
 import com.leyu.melora.playback.sdk.OnlineSong
@@ -155,7 +156,8 @@ object LocalTagFiller {
         if (!canFill(local.id) || !shouldFillLocalInfo(local)) return
         val existingCover = LocalTagReader.bestCoverUri(context, LocalPlaybackFile(local.uri, local))
         val existingLyric = LocalTagReader.embeddedLyrics(context, local.uri)
-        val gaps = localInfoGaps(local, existingCover != null, existingLyric?.isBlank == false)
+        val hasLyrics = existingLyric?.isBlank == false || readSidecarLyrics(context, LocalPlaybackFile(local.uri, local)) != null
+        val gaps = localInfoGaps(local, existingCover != null, hasLyrics)
         if (!gaps.any) {
             val complete = local.copy(coverUri = existingCover, infoFilled = true)
             if (LocalMediaStore.updateMetadata(local, complete) != null && existingCover != null) {
@@ -210,10 +212,10 @@ object LocalTagFiller {
         val remaining = localInfoGaps(
             song = enriched,
             hasCover = coverUri != null,
-            hasLyric = lyric?.isBlank == false,
+            hasLyric = hasLyrics || lyric?.isBlank == false,
         )
         val resolved = !remaining.unresolvedRequired
-        val writeFile = remaining != gaps && tagExtension(local.mimeType, local.uri)?.let(DownloadMetadataWriter::supports) == true
+        val writeFile = remaining != gaps && local.tagExtension()?.let(DownloadMetadataWriter::supportsMetadata) == true
         val updated = LocalMediaStore.updateMetadata(local, enriched.copy(infoFilled = resolved && !writeFile)) ?: return
         coverUri?.let { PlaybackController.publishFilledArtwork(trackUid, local, it) }
         if (!writeFile) {
@@ -727,7 +729,7 @@ object LocalTagFiller {
         val resolved: Boolean,
         val manual: Boolean = false,
     ) {
-        val extension = tagExtension(local.mimeType, local.uri)
+        val extension = local.tagExtension()
     }
 }
 
@@ -872,9 +874,8 @@ internal fun manualLyricWriteRejection(
 ): String? = when {
     trackUid != lyricUid -> "歌词与当前歌曲不匹配，未写入"
     lyric == null || lyric.isBlank -> "没有可写入的歌词"
-    local == null -> "仅支持写入本地 MP3/FLAC 文件"
-    tagExtension(local.mimeType, local.uri)?.let { DownloadMetadataWriter.supports(it) } != true ->
-        "仅支持写入本地 MP3/FLAC 文件"
+    local == null -> "请先将歌曲加入本地曲库"
+    local.tagExtension() == null -> "此文件暂不支持写入歌词"
     else -> null
 }
 
@@ -907,12 +908,18 @@ internal fun mergeLocalInfo(local: LocalSong, online: OnlineSong, coverUri: Stri
     coverUri = local.coverUri ?: coverUri,
 )
 
-internal fun tagExtension(mimeType: String, uri: String): String? {
-    val mime = mimeType.lowercase(Locale.ROOT)
-    val path = uri.lowercase(Locale.ROOT)
-    return when {
-        mime.contains("flac") || path.endsWith(".flac") -> ".flac"
-        mime.contains("mpeg") || mime.contains("mp3") || path.endsWith(".mp3") -> ".mp3"
-        else -> null
+internal fun LocalSong.tagExtension(): String? {
+    val name = probedDocumentName ?: uri.substringBefore('?').substringBefore('#')
+    return when (name.substringAfterLast('.', "").lowercase(Locale.ROOT)) {
+        "m4a", "mp4" -> ".m4a"
+        "ogg", "opus" -> ".ogg"
+        "mp3" -> ".mp3"
+        "flac" -> ".flac"
+        "aac", "webm", "mka" -> null
+        else -> when (val mime = mimeType.lowercase(Locale.ROOT)) {
+            "audio/vorbis", "audio/opus" -> ".ogg"
+            "audio/alac", "audio/mp4a-latm" -> ".m4a"
+            else -> audioExtensionFromContentType(mime)?.takeIf(DownloadMetadataWriter::supportsLyrics)
+        }
     }
 }
