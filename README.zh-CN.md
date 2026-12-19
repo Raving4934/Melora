@@ -57,6 +57,7 @@
 ## 🌟 主要功能
 
 ### 📱 Android 客户端
+- **本地播放**：MP3、FLAC、AAC、Vorbis、Opus 等沿用 Media3 和系统解码器。可定位的本地文件另支持 APE、ALAC、WMA、DSF 和 DFF，DSD 转为 PCM 播放。扩展解码仅用于本地音频，不接管网络流。
 - **本地音乐管理**：支持扫描手机本地音频文件、过滤短音频与提示音，读取歌曲标签和内嵌封面。支持在 MP3、FLAC、常规 M4A/MP4、单流 Ogg Vorbis 和 Ogg Opus 中读写时序歌词。在播放页确认写入后，当前曲目会等到切歌或清空队列再写入。分片 MP4、串接或多流 Ogg 暂不支持写入。
 - **播放与界面**：基于 Jetpack Compose 开发，支持封面/黑胶播放页、双语滚动歌词、桌面浮窗歌词，以及系统通知栏和锁屏媒体控制；
 - **原生时序歌词**：全屏与 mini 共用渲染器，支持增强 LRC、Apple/AMLL 风格 TTML 的逐词填充、翻译/音译、对唱元数据及背景人声，按页面设置统一对齐。全屏采用中性黑白灰字内填充，手动浏览后约 3 秒恢复弹性跟随。普通 LRC 默认按行高亮，可在播放设置中开启模拟逐字。
@@ -230,7 +231,7 @@ go build -o melora-server ./cmd/melora
 
 ### Android 客户端构建
 
-- 环境要求：JDK 17，以及 `android/app/build.gradle.kts` 中指定的 Android SDK 与 NDK。
+- 在 Linux x86-64 上使用 JDK 17 和 `android/app/build.gradle.kts` 指定的 Android SDK、NDK。构建扩展解码库需要 Bash、curl、GNU Make、XZ、GNU coreutils 和 flock。首次构建会下载并校验 FFmpeg 源码，离线预置和重编步骤见[音频库说明](android/tools/audio/README.md)。
 - 编译 Debug 版本：
   ```bash
   cd android

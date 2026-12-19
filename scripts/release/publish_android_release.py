@@ -4,7 +4,7 @@
 The publisher reconciles an existing ``android-vX.Y.Z`` tag in the same
 repository that produced it.  It never creates or moves tags: the push-tag and
 workflow-dispatch paths both pass an existing tag, which makes rebuilding
-``android-v0.1.0`` idempotent.  It uploads only the APK and checksum, verifies
+``android-v0.1.0`` idempotent.  It uploads the APK, checksum and FFmpeg source, verifies
 the remote bytes, and publishes the draft.  Existing assets are never
 overwritten: a same-name asset with different bytes is an error, not a clobber
 opportunity.
@@ -29,6 +29,7 @@ except ImportError:  # pragma: no cover - permits direct module execution from a
 
 TAG_RE = re.compile(r"^android-v([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?)$")
 HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+FFMPEG_SHA256 = "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433"
 
 
 class ReleaseError(RuntimeError):
@@ -52,6 +53,7 @@ class ReleasePlan:
     expected_commit: str
     apk: AssetFile
     checksum: AssetFile
+    ffmpeg: AssetFile
     notes: str
 
     @property
@@ -60,7 +62,7 @@ class ReleasePlan:
 
     @property
     def assets(self) -> tuple[AssetFile, ...]:
-        return (self.apk, self.checksum)
+        return (self.apk, self.checksum, self.ffmpeg)
 
 
 class ReleasePublisher:
@@ -282,6 +284,9 @@ def build_plan(args: argparse.Namespace) -> ReleasePlan:
     apk = _read_asset(Path(args.apk), apk_name, "application/vnd.android.package-archive")
     checksum = _read_asset(Path(args.checksum), checksum_name, "text/plain; charset=utf-8")
     _validate_checksum_file(checksum.content, apk.name, apk.sha256)
+    ffmpeg = _read_asset(Path(args.ffmpeg), "ffmpeg-9.1.tar.xz", "application/x-xz")
+    if ffmpeg.sha256 != FFMPEG_SHA256:
+        raise ReleaseError("FFmpeg source does not match the Android decoder build")
     try:
         notes = Path(args.notes).read_text(encoding="utf-8")
     except OSError as error:
@@ -296,6 +301,7 @@ def build_plan(args: argparse.Namespace) -> ReleasePlan:
         expected_commit=args.expected_commit,
         apk=apk,
         checksum=checksum,
+        ffmpeg=ffmpeg,
         notes=notes,
     )
 
@@ -308,6 +314,7 @@ def parse_args(argv: Iterable[str]) -> argparse.Namespace:
     parser.add_argument("--expected-commit", required=True)
     parser.add_argument("--apk", required=True)
     parser.add_argument("--checksum", required=True)
+    parser.add_argument("--ffmpeg", required=True)
     parser.add_argument("--notes", required=True)
     parser.add_argument("--token-env", default="GITHUB_TOKEN")
     return parser.parse_args(list(argv))

@@ -11,6 +11,7 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.ResolvingDataSource
 import com.leyu.melora.playback.local.LocalMediaIoCoordinator
 import com.leyu.melora.playback.local.LocalMediaStore
+import com.leyu.melora.playback.local.LocalPlaybackDataSource
 import com.leyu.melora.playback.local.LocalSong
 import com.leyu.melora.playback.sdk.LxScriptPool
 import com.leyu.melora.playback.sdk.OnlineSong
@@ -49,6 +50,7 @@ object TrackRegistry {
         val itemUri: Uri? = null,
     ) {
         val localUri: String? get() = downloadUri ?: localFile?.uri
+        @Volatile var decodedSource: AudioSpecification? = null
     }
     internal class Entry {
         @Volatile var track: UiTrack? = null
@@ -161,10 +163,12 @@ object TrackRegistry {
         downloadUri: String? = null, sourceQuality: String? = null, networkPlayback: NetworkPlayback? = null,
         cacheResource: AudioCacheResource? = null, itemUri: Uri? = null,
         entry: Entry = entries.computeIfAbsent(uid) { Entry() },
-    ) {
-        entry.resolution.set(Resolution(quality, resourceId, requestedQuality, platform, fromCompleteCache,
-            localFile, downloadUri, sourceQuality, networkPlayback, cacheResource, itemUri))
+    ): Resolution {
+        val resolved = Resolution(quality, resourceId, requestedQuality, platform, fromCompleteCache,
+            localFile, downloadUri, sourceQuality, networkPlayback, cacheResource, itemUri)
+        entry.resolution.set(resolved)
         if (entries[uid] === entry) resolvedListeners.forEach { it(uid) }
+        return resolved
     }
 
     // 队列可以重复出现同一首歌，每次建项单独标记，以区分实际播放与另一项预读。
@@ -198,7 +202,7 @@ class MeloraDataSourceFactory(context: Context, base: DataSource.Factory) : Data
         val resolving = ResolvingDataSource(
             // 本地 file/content 读租约覆盖 open→close；http 仍直接走网络缓存链路。
             LocalMediaIoCoordinator.wrap(
-                DefaultDataSource(appContext, baseFactory.createDataSource()),
+                LocalPlaybackDataSource(appContext, DefaultDataSource(appContext, baseFactory.createDataSource())),
                 appContext,
             ),
         ) { dataSpec -> resolve(dataSpec).also(diagnostics::resolved) }
@@ -222,9 +226,9 @@ class MeloraDataSourceFactory(context: Context, base: DataSource.Factory) : Data
             val local = LocalMediaStore.matchTrack(track)
             val localUri = track.explicitLocalResourceUri(local)
                 ?: throw FileNotFoundException("本地文件不存在或索引已失效")
-            TrackRegistry.notifyResolved(uid, local?.playbackQuality ?: "local", "localmedia",
+            val resolution = TrackRegistry.notifyResolved(uid, local?.playbackQuality ?: "local", "localmedia",
                 localFile = local, itemUri = uri, entry = entry)
-            return dataSpec.buildUpon().setUri(localUri.toUri()).setKey(null).build()
+            return dataSpec.buildUpon().setUri(localUri.toUri()).setKey(null).setCustomData(resolution).build()
         }
 
         val song = OnlineSong.from(track.raw) ?: throw IOException("曲目信息缺失")
@@ -252,8 +256,8 @@ class MeloraDataSourceFactory(context: Context, base: DataSource.Factory) : Data
             }
         }
         if (localMatch != null) {
-            TrackRegistry.notifyResolved(uid, localMatch.playbackQuality, "localmedia", localFile = localMatch, itemUri = uri, entry = entry)
-            return dataSpec.buildUpon().setUri(localMatch.uri.toUri()).setKey(null).build()
+            val resolution = TrackRegistry.notifyResolved(uid, localMatch.playbackQuality, "localmedia", localFile = localMatch, itemUri = uri, entry = entry)
+            return dataSpec.buildUpon().setUri(localMatch.uri.toUri()).setKey(null).setCustomData(resolution).build()
         }
         // 兼容旧队列的q参数，但不再让它覆盖用户当前设置。
         val preferredQuality = NetworkState.playQuality(appContext)
@@ -289,8 +293,8 @@ class MeloraDataSourceFactory(context: Context, base: DataSource.Factory) : Data
         spec: DataSpec, uid: String, entry: TrackRegistry.Entry, uri: Uri, sourceQuality: String?,
     ): DataSpec {
         val address = uri.toString()
-        TrackRegistry.notifyResolved(uid, "local", "local", localFile = LocalMediaStore.findByUri(address),
+        val resolution = TrackRegistry.notifyResolved(uid, "local", "local", localFile = LocalMediaStore.findByUri(address),
             downloadUri = address, sourceQuality = sourceQuality, itemUri = spec.uri, entry = entry)
-        return spec.buildUpon().setUri(uri).setKey(null).build()
+        return spec.buildUpon().setUri(uri).setKey(null).setCustomData(resolution).build()
     }
 }

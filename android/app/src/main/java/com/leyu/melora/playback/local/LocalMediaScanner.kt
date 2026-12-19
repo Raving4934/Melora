@@ -40,7 +40,7 @@ internal data class LocalMediaReference(val id: String, val uri: String, val fol
 object LocalMediaScanner {
     private const val SHORT_THRESHOLD_MS = 60_000L
     private const val SMALL_THRESHOLD_BYTES = 1_048_576L
-    private val AUDIO_EXTENSIONS = setOf("mp3", "flac", "wav", "ape", "aac", "m4a", "ogg", "opus", "wma", "dsf", "dff", "mp4")
+    private val AUDIO_EXTENSIONS = setOf("mp3", "flac", "wav", "ape", "aac", "m4a", "alac", "ogg", "opus", "wma", "dsf", "dff", "mp4")
     private val scanMutex = Mutex()
 
     private data class SourceIndex(
@@ -424,10 +424,11 @@ object LocalMediaScanner {
                         previous.modifiedAt == modifiedAt && previous.sizeBytes == sizeBytes &&
                         previous.probedDocumentName == name && previous.folder == folderName
                     ) {
-                        result += if (previous.mimeType == contentType) previous else previous.copy(mimeType = contentType)
+                        val type = measuredLocalMimeType(contentType, previous.mimeType)
+                        result += if (previous.mimeType == type) previous else previous.copy(mimeType = type)
                         continue
                     }
-                    val tag = LocalTagReader.read(context, address)
+                    val tag = LocalTagReader.read(context, address, contentType, name)
                     currentCoroutineContext().ensureActive()
                     val (title, artist) = restoreFromFileName(tag?.title?.ifBlank { null } ?: stem, tag?.artist.orEmpty(), stem)
                     result += LocalSong(

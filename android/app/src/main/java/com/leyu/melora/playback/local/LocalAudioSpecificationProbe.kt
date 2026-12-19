@@ -34,7 +34,7 @@ internal object LocalAudioSpecificationProbe {
             }.getOrNull()
             if (header != null) return mergeLocalAudioSpecification(header.spec, known)
         }
-        return LocalTagReader.read(context, song.uri)?.let { tag ->
+        return LocalTagReader.read(context, song.uri, song.mimeType, song.probedDocumentName)?.let { tag ->
             AudioSpecification(tag.mimeType, tag.sampleRate, tag.bitrate, tag.bitDepth, tag.channelCount)
         }
     }

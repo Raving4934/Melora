@@ -340,6 +340,8 @@ data class AudioSpecification(
         internal fun codecLabelForMime(mime: String?): String? = when (mime?.trim()?.lowercase(Locale.ROOT)) {
             "audio/flac", "audio/x-flac" -> "FLAC"
             "audio/alac" -> "ALAC"
+            "audio/x-ms-wma", "audio/wma" -> "WMA"
+            "audio/wma-lossless" -> "WMA Lossless"
             "audio/ape", "audio/x-ape" -> "APE"
             "audio/raw" -> "PCM"
             "audio/wav", "audio/x-wav" -> "WAV"
@@ -403,11 +405,11 @@ data class AudioSpecification(
             "dsd" to "audio/dsd", "dsf" to "audio/dsd", "dff" to "audio/dsd",
             "flac" to "audio/flac", "alac" to "audio/alac", "ape" to "audio/ape",
             "wav" to "audio/wav", "wave" to "audio/wav", "mp3" to "audio/mpeg",
-            "aac" to "audio/aac", "opus" to "audio/opus",
+            "aac" to "audio/aac", "opus" to "audio/opus", "wma" to "audio/x-ms-wma",
         )
         private val LOSSLESS_MIME_TYPES = setOf(
             "audio/flac", "audio/x-flac", "audio/alac", "audio/ape", "audio/x-ape", "audio/raw", "audio/wav", "audio/x-wav",
-            *DSD_MIME_TYPES.toTypedArray(),
+            "audio/wma-lossless", *DSD_MIME_TYPES.toTypedArray(),
         )
     }
 }

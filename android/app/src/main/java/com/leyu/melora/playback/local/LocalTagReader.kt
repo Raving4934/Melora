@@ -82,17 +82,20 @@ object LocalTagReader {
         }
     }
 
-    fun read(context: Context, uri: String): Tag? = runCatching {
+    fun read(context: Context, uri: String, mime: String? = null, name: String? = null): Tag? = runCatching {
         val parsed = uri.toUri()
         LocalMediaIoCoordinator.withRead(context, parsed) {
             val tag = readTagUnderReadLease(context, parsed)
             val known = tag?.let {
                 AudioSpecification.fromLocal(it.mimeType, uri, it.sampleRate, it.bitrate, it.bitDepth, it.channelCount)
             }
-            if (!needsLocalAudioSpecification(known, requireSampleRate = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)) {
+            val native = if (needsNativeProbe(parsed, mime ?: tag?.mimeType, name)) {
+                DecodedAudio.open(context, parsed, playback = false)?.use { it.metadata }
+            } else null
+            if (native == null && !needsLocalAudioSpecification(known, requireSampleRate = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)) {
                 return@withRead tag
             }
-            val probed = LocalAudioSpecificationProbe.readMetadataUnderReadLease(context, parsed, known)
+            val probed = native ?: LocalAudioSpecificationProbe.readMetadataUnderReadLease(context, parsed, known)
                 ?: return@withRead tag
             val original = tag ?: Tag("", "", "", 0L, 0, 0, 0, retrieverSucceeded = false)
             original.copy(

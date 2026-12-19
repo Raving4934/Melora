@@ -356,11 +356,13 @@ object PlaybackController {
 
     /** 只展示实际选中的音频轨，不误把未选中的第一个格式当成播放规格。 */
     @androidx.annotation.OptIn(UnstableApi::class)
-    private fun readAudioSpec(player: Player): AudioSpecification? {
+    private fun readAudioSpec(player: Player, resolution: TrackRegistry.Resolution?): AudioSpecification? {
         val group = player.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
             ?: return null
         val index = (0 until group.length).firstOrNull(group::isTrackSelected) ?: return null
-        return AudioSpecification.fromFormat(group.getTrackFormat(index))
+        val selected = AudioSpecification.fromFormat(group.getTrackFormat(index))
+        // 扩展解码器给 Media3 的是 PCM，文件音质必须来自实际打开的源音轨。
+        return if (selected.mimeType == "audio/raw") resolution?.decodedSource ?: selected else selected
     }
 
     /** 多音轨文件的文件级规格不能归到其中任何一条，播放器仍展示选中音轨自身的字段。 */
@@ -376,7 +378,7 @@ object PlaybackController {
         val item = player.currentMediaItem ?: return
         val uid = item.mediaId
         val resolution = TrackRegistry.resolved(uid, item.localConfiguration?.uri)
-        val audioSpec = readAudioSpec(player)
+        val audioSpec = readAudioSpec(player, resolution)
         val resourceId = resolution?.resourceId
         if (resourceId in TrackRegistry.LOCAL_RESOURCE_IDS && audioSpec != null) {
             if (!hasSingleFileAudioTrack(player)) return
@@ -471,7 +473,7 @@ object PlaybackController {
             TrackRegistry.localArtwork(track.audioUid, localPlaybackFile?.uri)
                 ?.takeIf { it != track.artwork }?.let { track.copy(artwork = it) } ?: track
         }
-        val selectedSpec = readAudioSpec(player)
+        val selectedSpec = readAudioSpec(player, resolution)
         val fileSpec = when {
             selectedSpec == null || resolution?.resourceId !in TrackRegistry.LOCAL_RESOURCE_IDS ||
                 !hasSingleFileAudioTrack(player) -> null
@@ -582,7 +584,7 @@ object PlaybackController {
                 val item = window.item
                 val song = TrackRegistry.get(item.mediaId)?.raw?.let(OnlineSong::from) ?: return
                 val previousResource = resolution?.resourceId ?: return
-                val actual = readAudioSpec(player)?.verifiedStreamQuality(resolution.sourceQuality ?: resolution.quality) ?: resolution.quality
+                val actual = readAudioSpec(player, resolution)?.verifiedStreamQuality(resolution.sourceQuality ?: resolution.quality) ?: resolution.quality
                 val quality = SourceResolver.effectiveQuality(actual, resolution.sourceQuality)
                 val preference = NetworkState.playQuality(context)
                 val generation = recoveryGeneration

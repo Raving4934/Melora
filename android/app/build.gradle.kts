@@ -1,5 +1,17 @@
 import groovy.json.JsonSlurper
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
+import org.gradle.process.ExecOperations
+import javax.inject.Inject
 
 plugins {
     alias(libs.plugins.android.application)
@@ -11,6 +23,7 @@ val meloraDebugAbi = providers.gradleProperty("melora.debugAbi").orNull
 require(meloraDebugAbi == null || meloraDebugAbi == "x86_64") {
     "melora.debugAbi currently supports only x86_64."
 }
+fun meloraAbiFor(buildType: String?) = if (buildType == "debug") meloraDebugAbi ?: "arm64-v8a" else "arm64-v8a"
 
 android {
     namespace = "com.leyu.melora"
@@ -56,7 +69,7 @@ android {
 
     // defaultConfig 与 buildType 的 ABI 会合并；在同一层选择，避免模拟器包混入 ARM 库。
     buildTypes.configureEach {
-        ndk.abiFilters += if (name == "debug") meloraDebugAbi ?: "arm64-v8a" else "arm64-v8a"
+        ndk.abiFilters += meloraAbiFor(name)
     }
 
     compileOptions {
@@ -92,6 +105,73 @@ androidComponents.finalizeDsl { extension ->
         java.directories.add("src/benchmarkRelease/java")
         manifest.srcFile("src/benchmarkRelease/AndroidManifest.xml")
     }
+}
+
+abstract class BuildMeloraAudio @Inject constructor(private val execOperations: ExecOperations) : DefaultTask() {
+    @get:Input
+    abstract val abi: Property<String>
+
+    @get:Input
+    abstract val minApi: Property<Int>
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val ndkInfo: RegularFileProperty
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val buildScript: RegularFileProperty
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val jniSource: RegularFileProperty
+
+    @get:Internal
+    abstract val cacheDirectory: DirectoryProperty
+
+    @get:Internal
+    abstract val offline: Property<Boolean>
+
+    @get:OutputDirectory
+    abstract val jniLibsDirectory: DirectoryProperty
+
+    @TaskAction
+    fun build() {
+        execOperations.exec {
+            commandLine(
+                "bash",
+                buildScript.get().asFile.absolutePath,
+                ndkInfo.get().asFile.parentFile.absolutePath,
+                abi.get(),
+                minApi.get(),
+                cacheDirectory.get().asFile.absolutePath,
+                jniSource.get().asFile.absolutePath,
+                jniLibsDirectory.get().asFile.absolutePath,
+                offline.get(),
+            )
+        }
+    }
+}
+
+val ffmpegCacheDirectory = providers.gradleProperty("melora.ffmpegCacheDir")
+    .map { rootProject.file(it) }
+    .orElse(gradle.gradleUserHomeDir.resolve("caches/melora-ffmpeg"))
+val offlineBuild = gradle.startParameter.isOffline
+val androidNdkInfo = androidComponents.sdkComponents.ndkDirectory.map { it.file("source.properties") }
+androidComponents.onVariants { variant ->
+    val variantAbi = meloraAbiFor(variant.buildType)
+    val variantName = variant.name
+    val buildAudio = tasks.register<BuildMeloraAudio>("build${variantName.replaceFirstChar(Char::uppercaseChar)}MeloraAudio") {
+        abi.set(variantAbi)
+        minApi.set(variant.minSdk.apiLevel)
+        ndkInfo.set(androidNdkInfo)
+        buildScript.set(rootProject.layout.projectDirectory.file("tools/audio/build-android.sh"))
+        jniSource.set(layout.projectDirectory.file("src/main/cpp/melora_audio.c"))
+        cacheDirectory.fileProvider(ffmpegCacheDirectory)
+        offline.set(offlineBuild)
+        jniLibsDirectory.set(layout.buildDirectory.dir("generated/meloraAudio/$variantName/$variantAbi"))
+    }
+    variant.sources.jniLibs?.addGeneratedSourceDirectory(buildAudio, BuildMeloraAudio::jniLibsDirectory)
 }
 
 dependencies {

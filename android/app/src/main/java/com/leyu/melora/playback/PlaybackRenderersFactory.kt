@@ -56,7 +56,7 @@ internal class PlaybackRenderersFactory(
         val audioCodecFactory = if (Build.VERSION.SDK_INT == 30) {
             DefaultMediaCodecAdapterFactory(context).forceEnableAsynchronous()
         } else getCodecAdapterFactory()
-        // 应用只使用平台音频解码器，与原factory默认的EXTENSION_RENDERER_MODE_OFF一致。
+        // 扩展格式由本地数据源输出 PCM，渲染层保持平台默认解码与音效链。
         val renderer = object : MediaCodecAudioRenderer(
             context, audioCodecFactory, mediaCodecSelector, enableDecoderFallback,
             eventHandler, eventListener, audioSink,

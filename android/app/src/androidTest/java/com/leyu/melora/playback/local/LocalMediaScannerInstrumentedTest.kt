@@ -609,6 +609,34 @@ class LocalMediaScannerInstrumentedTest {
     }
 
     @Test
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun opaqueSafFileUsesScannedCodecAndPreservesOriginalAudioSpec() = runBlocking {
+        MeloraSettings.localFolders.value = listOf(treeUri("healthy").toString())
+        val audio = LoadingDocumentsProvider.Document("healthy/409", "曲目.m4a")
+        provider.setChildren("healthy", listOf(audio), false)
+        provider.files[audio.id] = File(context.filesDir, "audio").apply {
+            InstrumentationRegistry.getInstrumentation().context.assets.open("audio/fixture-alac.m4a")
+                .use { input -> outputStream().use(input::copyTo) }
+        }
+        LocalMediaScanner.scan(context)
+        val indexed = LocalMediaStore.snapshot().single()
+        assertEquals("ALAC", indexed.audioSpecification.codecLabel)
+        assertEquals(24, indexed.bitDepth)
+        assertEquals(44100, indexed.sampleRate)
+        LocalMediaScanner.scan(context)
+        assertEquals("ALAC", LocalMediaStore.snapshot().single().audioSpecification.codecLabel)
+        val source = LocalPlaybackDataSource(context, androidx.media3.datasource.DefaultDataSource.Factory(context).createDataSource())
+        try {
+            assertEquals(44L + 44100 * 4, source.open(androidx.media3.datasource.DataSpec(Uri.parse(indexed.uri))))
+            val header = ByteArray(4)
+            assertEquals(4, source.read(header, 0, header.size))
+            assertEquals("RIFF", String(header, Charsets.US_ASCII))
+        } finally {
+            source.close()
+        }
+    }
+
+    @Test
     fun sidecarsFollowDirectoryAndRescanWithoutReplacingManualChoices() = runBlocking {
         val original = song("healthy", "healthy/audio").copy(
             sizeBytes = 2_000_000L, modifiedAt = 2_000L, probedDocumentName = "同名.mp3",

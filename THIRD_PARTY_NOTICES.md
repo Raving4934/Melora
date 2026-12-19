@@ -62,7 +62,17 @@ all copies or substantial portions of the Software.
 
 ---
 
-## 4. React & TypeScript Ecosystem
+## 4. FFmpeg 9.1 (Android)
+
+Melora for Android uses [FFmpeg 9.1](https://ffmpeg.org/download.html) under the [GNU Lesser General Public License, version 2.1 or later](https://github.com/FFmpeg/FFmpeg/blob/n9.1/COPYING.LGPLv2.1). Copyright and attribution notices remain in the corresponding FFmpeg source files. The complete LGPL text is available in the Android app under About → Open Source Licenses.
+
+The APK packages FFmpeg as `libmelora_av.so`. Melora’s JNI library `libmelora_audio.so` links to it dynamically. The [Android audio build instructions](android/tools/audio/README.md) explain how to rebuild FFmpeg and use an interface-compatible replacement. Each Android release containing this library provides the matching FFmpeg source archive alongside the APK. The [unmodified upstream 9.1 archive](https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz) is also available directly from FFmpeg.
+
+Melora’s non-commercial terms apply to Melora’s own software. FFmpeg retains its LGPL terms, including the rights to use, modify and redistribute it. Users may substitute a compatible build for their own use and reverse engineer the combined work to debug such modifications as permitted by LGPL section 6.
+
+---
+
+## 5. React & TypeScript Ecosystem
 
 - **React**: Copyright (c) Meta Platforms, Inc. and affiliates. MIT License.
 - **TypeScript**: Copyright (c) Microsoft Corporation. Apache License 2.0.

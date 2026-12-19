@@ -784,6 +784,7 @@ jobs:
           apk_name="melora-android-v${RELEASE_VERSION}-arm64-v8a.apk"
           checksum_name="${apk_name}.sha256"
           cp -- "${{ steps.apk.outputs.path }}" "$artifact_dir/$apk_name"
+          cp -- "${GRADLE_USER_HOME:-$HOME/.gradle}/caches/melora-ffmpeg/downloads/ffmpeg-9.1.tar.xz" "$artifact_dir/"
           (cd "$artifact_dir" && sha256sum "$apk_name" > "$checksum_name")
           printf 'dir=%s\napk=%s\nchecksum=%s\nnotes=%s\n' \
             "$artifact_dir" "$artifact_dir/$apk_name" "$artifact_dir/$checksum_name" \
@@ -894,6 +895,7 @@ jobs:
             --version "$RELEASE_VERSION" \
             --apk "$artifact_dir/$apk_name" \
             --checksum "$artifact_dir/$apk_name.sha256" \
+            --ffmpeg "$artifact_dir/ffmpeg-9.1.tar.xz" \
             --notes "$artifact_dir/RELEASE_NOTES.md" \
             --expected-commit "$EXPECTED_COMMIT" \
             --token-env GITHUB_TOKEN

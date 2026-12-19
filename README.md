@@ -57,6 +57,7 @@ Self-hosted music streaming service & standalone Android local music player
 ## 🌟 Key Features
 
 ### 📱 Android Client
+- **Local playback** — MP3, FLAC, AAC, Vorbis, and Opus continue to use Media3 and Android decoders. Seekable local files also support APE, ALAC, WMA, DSF, and DFF. DSD is converted to PCM. The additional decoders only handle local audio.
 - **Local Library Management** — Scan device audio, filter short clips and notifications, and read tags and artwork. Melora reads and writes timed lyrics in MP3, FLAC, standard M4A/MP4, and single-stream Ogg Vorbis and Opus files. When you confirm a write for the current track, Melora waits until you switch tracks or clear the queue. Writing to fragmented MP4 or chained or multiplexed Ogg files is unsupported.
 - **Playback & UI**: Built with Jetpack Compose, featuring cover/vinyl playback views, scrolling synchronized lyrics, desktop floating lyrics, and native media notifications/lock-screen controls.
 - **Native Timed Lyrics** — Full-screen and mini players share one renderer for enhanced LRC and Apple/AMLL-style TTML, with word highlighting, translations, romanization, duets, and background vocals. Lines share the page’s selected alignment, and full-screen word fill uses neutral monochrome text without glow. Manual browsing resumes spring following after about three seconds. Plain LRC uses line timing by default. Simulated word timing is optional in playback settings.
@@ -230,7 +231,7 @@ go build -o melora-server ./cmd/melora
 
 ### Android Client
 
-- Requirements: JDK 17, and the Android SDK / NDK specified in `android/app/build.gradle.kts`.
+- On x86-64 Linux, use JDK 17 and the Android SDK and NDK specified in `android/app/build.gradle.kts`. Building the audio libraries requires Bash, curl, GNU Make, XZ, GNU coreutils, and flock. The first build downloads and verifies the FFmpeg source. See the [audio build guide](android/tools/audio/README.md) for offline setup and rebuild instructions.
 - Build Debug APK:
   ```bash
   cd android

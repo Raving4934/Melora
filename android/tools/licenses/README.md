@@ -7,6 +7,7 @@
 - `scripts/release/test_licenses.py` 校验 manifest、Android 声明依赖、JS `package-lock.json`、bundle asset 和打包排除策略。
 - `android/tools/sdk/build.mjs` 从 esbuild metafile 提取实际进入 `music-sdk.js` 的 `node_modules` 包，并拒绝未在 manifest 中覆盖的包。
 - APK 的 `META-INF/{AL2.0,LGPL2.1}` 通用资源排除不承担许可归档职责；完整正文和声明随 `assets/licenses/manifest.json` 进入 APK。SDK bundle 的 `legalComments: none` 同样不影响这份离线归档。
+- FFmpeg 是单独编译和动态链接的 Android 原生组件。它的 LGPL 正文和来源随同一清单归档，源码压缩包随对应 APK 在发布页单独提供。重编、替换和发布说明见 [Android FFmpeg 音频库](../audio/README.md)。
 
 ## 更新步骤
 

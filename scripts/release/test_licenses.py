@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import json
 import re
 import unittest
@@ -54,6 +55,29 @@ class LicenseManifestTest(unittest.TestCase):
 
         self.assertTrue(MANIFEST_PATH.is_file())
         self.assertTrue((ASSET_ROOT / "sdk/music-sdk.js").is_file())
+
+    def test_ffmpeg_notice_keeps_upstream_license_and_corresponding_source(self) -> None:
+        entry = self.by_id["ffmpeg"]
+        self.assertTrue(entry["showInAbout"])
+        self.assertEqual(entry["scope"], "android-runtime")
+        self.assertEqual(entry["licenseIds"], ["LGPL-2.1-or-later"])
+        self.assertEqual(entry["sourceUrl"], "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz")
+
+        text = self.manifest["licenseTexts"]["LGPL-2.1-or-later"]["text"]
+        # FFmpeg 9.1's COPYING.LGPLv2.1, including whitespace and the final newline.
+        self.assertEqual(
+            hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            "246041b6ecf9bc32d718a62c57877c78b5eb397b6467e74ed7ae2626ab189c30",
+        )
+        notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+        instructions = (ROOT / "android/tools/audio/README.md").read_text(encoding="utf-8")
+        for library in ("libmelora_av.so", "libmelora_audio.so"):
+            self.assertIn(library, entry["description"])
+            self.assertIn(library, notices)
+            self.assertIn(library, instructions)
+        self.assertIn(entry["sourceUrl"], notices)
+        self.assertIn(entry["sourceUrl"], instructions)
+        self.assertIn("1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433", instructions)
 
     def test_about_page_reads_manifest_without_a_second_static_license_list(self) -> None:
         source = ABOUT.read_text(encoding="utf-8")

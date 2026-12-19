@@ -106,6 +106,10 @@ class PublishAndroidReleaseTest(unittest.TestCase):
         self.apk_path = root / "input.apk"
         self.apk_path.write_bytes(b"signed-release-apk")
         self.apk_digest = hashlib.sha256(self.apk_path.read_bytes()).hexdigest()
+        self.ffmpeg_path = root / "ffmpeg-9.1.tar.xz"
+        self.ffmpeg_path.write_bytes(b"fixture-source")
+        digest = hashlib.sha256(self.ffmpeg_path.read_bytes()).hexdigest()
+        self.enterContext(patch("publish_android_release.FFMPEG_SHA256", digest))
         self.checksum_path = root / "input.sha256"
         self.checksum_path.write_text(f"{self.apk_digest}  melora-android-v0.1.0-arm64-v8a.apk\n", encoding="utf-8")
         self.notes_path = root / "notes.md"
@@ -118,13 +122,19 @@ class PublishAndroidReleaseTest(unittest.TestCase):
         return SimpleNamespace(
             tag="android-v0.1.0", version="0.1.0", expected_commit="a" * 40,
             apk=str(self.apk_path), checksum=str(self.checksum_path), notes=str(self.notes_path),
+            ffmpeg=str(self.ffmpeg_path),
             repository="owner/Melora",
         )
 
     def plan(self) -> ReleasePlan:
         return build_plan(self.args())
 
-    def test_same_repository_release_uploads_only_apk_and_checksum(self) -> None:
+    def test_wrong_decoder_source_is_rejected_before_upload(self) -> None:
+        self.ffmpeg_path.write_bytes(b"unexpected")
+        with self.assertRaisesRegex(ReleaseError, "FFmpeg source"):
+            self.plan()
+
+    def test_same_repository_release_uploads_apk_checksum_and_decoder_source(self) -> None:
         api = FakeApi()
         release = ReleasePublisher(
             api,
@@ -133,7 +143,7 @@ class PublishAndroidReleaseTest(unittest.TestCase):
         self.assertFalse(release["draft"])
         self.assertEqual(
             api.uploaded,
-            ["melora-android-v0.1.0-arm64-v8a.apk", "melora-android-v0.1.0-arm64-v8a.apk.sha256"],
+            ["melora-android-v0.1.0-arm64-v8a.apk", "melora-android-v0.1.0-arm64-v8a.apk.sha256", "ffmpeg-9.1.tar.xz"],
         )
 
     def test_missing_android_tag_never_creates_a_release(self) -> None:
@@ -188,7 +198,7 @@ class PublishAndroidReleaseTest(unittest.TestCase):
         plan = self.plan()
         ReleasePublisher(api, plan).run()
         ReleasePublisher(api, plan).run()
-        self.assertEqual(len(api.uploaded), 2)
+        self.assertEqual(len(api.uploaded), 3)
         self.assertEqual(len(api.posts), 1)
         self.assertNotIn("target_commitish", api.posts[0])
         self.assertEqual(api.posts[0]["tag_name"], plan.tag)
@@ -206,7 +216,7 @@ class PublishAndroidReleaseTest(unittest.TestCase):
         self.assertFalse(published["draft"])
         ReleasePublisher(api, plan).run()
         self.assertEqual(len(api.posts), 1)
-        self.assertEqual(api.uploaded, [plan.apk.name, plan.checksum.name])
+        self.assertEqual(api.uploaded, [plan.apk.name, plan.checksum.name, plan.ffmpeg.name])
         self.assertEqual(len(api.patches), 1)
 
     def test_release_list_failure_is_not_treated_as_missing_release(self) -> None:
@@ -258,7 +268,7 @@ class PublishAndroidReleaseTest(unittest.TestCase):
         api.release["assets"].pop()
         with self.assertRaisesRegex(ReleaseError, "published.*missing assets"):
             ReleasePublisher(api, self.plan()).run()
-        self.assertEqual(len(api.uploaded), 2)
+        self.assertEqual(len(api.uploaded), 3)
 
     def test_existing_approved_notes_and_channel_are_not_overwritten(self) -> None:
         for key, value, message in (("body", "old notes", "notes differ"),
