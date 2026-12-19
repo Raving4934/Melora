@@ -61,6 +61,7 @@ import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
@@ -576,14 +577,21 @@ class SyncSettingsPageInstrumentedTest {
             compose.onNode(hasContentDescription("隐藏密码")).performClick()
             checkPasswordDisplay(masked)
 
-            compose.onNodeWithText("测试配置").assertIsEnabled().performClick()
+            // 横屏软键盘会把操作栏挤出可视区域，先用表单的“完成”收键盘再点击。
+            fun submit(label: String) {
+                field("密码").performImeAction()
+                val button = compose.onNodeWithText(label).assertIsEnabled()
+                compose.awaitStable(button)
+                button.performClick()
+            }
+            submit("测试配置")
             val accountError = compose.onNodeWithText("请输入 WebDAV 账号")
             compose.waitUntil(5_000) { accountError.isDisplayed() }
 
             field("子文件夹名称").performScrollTo().performTextReplacement("invalid/folder")
             field("账号").performScrollTo().performTextReplacement("test-user")
             accountError.assertDoesNotExist()
-            compose.onNodeWithText("保存配置").assertIsEnabled().performClick()
+            submit("保存配置")
             compose.waitUntil(5_000) {
                 compose.onNodeWithText("子文件夹名称须为单个目录名，最多 64 个字符").isDisplayed()
             }
