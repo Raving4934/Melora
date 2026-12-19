@@ -29,11 +29,19 @@ const (
 type KG struct {
 	http     HTTPDoer
 	metadata metadataMemory
+	specials *sharedCache[string, kgSpecialInfo]
 }
 
 var _ Adapter = (*KG)(nil)
 
-func NewKG(client HTTPDoer) *KG { return &KG{http: client} }
+func NewKG(client HTTPDoer) *KG {
+	return &KG{
+		http: client,
+		specials: newSharedCache[string](time.Now, 5*time.Minute, 64, catalogCacheMaxBytes, func(info kgSpecialInfo) int {
+			return info.bytes
+		}),
+	}
+}
 
 type kgObject map[string]json.RawMessage
 
@@ -141,7 +149,11 @@ func kgResourceNumber(raw, kind string) (string, error) {
 
 // 每个公开方法共用一个 9 秒预算；多次调用 catalogRequest 不能把单次操作扩张成 N×9 秒。
 func (k *KG) kgGet(ctx context.Context, host, path string, query url.Values) (kgObject, error) {
-	data, err := catalogRequest(ctx, k.http, http.MethodGet, "https://"+host+path+"?"+query.Encode(), http.Header{"Accept": {"application/json"}}, nil)
+	scheme := "https://"
+	if host == kgSpecialHost {
+		scheme = "http://"
+	}
+	data, err := catalogRequest(ctx, k.http, http.MethodGet, scheme+host+path+"?"+query.Encode(), http.Header{"Accept": {"application/json"}}, nil)
 	if err != nil {
 		return nil, catalogIssueError(err)
 	}
@@ -297,9 +309,18 @@ func kgCollection(row kgObject, kind string) (model.Collection, bool) {
 	if name == "" {
 		return model.Collection{}, false
 	}
-	return model.Collection{ID: "kg:" + kind + "_" + resourceID, ProviderID: "kg", Title: name,
-		Description: description, CoverURL: kgCover(kgString(row, "imgurl")), PlayCount: rawPlayCount(row, "playcount", "play_count"),
-		TrackCount: int(min(kgNumber(row, "songcount"), int64(1_000_000_000)))}, true
+	item := model.Collection{
+		ID: "kg:" + kind + "_" + resourceID, ProviderID: "kg", Title: name,
+		Description: description, Artist: kgText(kgString(row, "nickname"), 200),
+		CoverURL:   kgCover(kgString(row, "imgurl", "img")),
+		TrackCount: int(min(kgNumber(row, "songcount", "song_count"), int64(1_000_000_000))),
+	}
+	if label := kgString(row, "total_play_count"); kgCountLabel.MatchString(label) {
+		item.PlayCountLabel = label
+	} else {
+		item.PlayCount = rawPlayCount(row, "total_play_count", "playcount", "play_count")
+	}
+	return item, true
 }
 func kgCollections(rows []kgObject, kind string, limit int) ([]model.Collection, error) {
 	out := []model.Collection{}
@@ -506,14 +527,9 @@ func (k *KG) kgCollectionTracks(ctx context.Context, out model.Collection, kind,
 }
 
 func (k *KG) Playlists(ctx context.Context, category string, page int) ([]model.Collection, bool, error) {
-	if page < 1 || page > 50 {
-		return nil, false, ErrInput
-	}
-	if category != "" && category != "all" {
-		return nil, false, ErrUnsupported
-	}
-	ctx, cancel := context.WithTimeout(ctx, 9*time.Second)
-	defer cancel()
+	return k.playlists(ctx, category, page, "recommend")
+}
+func (k *KG) recommendedPlaylists(ctx context.Context, page int) ([]model.Collection, bool, error) {
 	start := (page - 1) * kgPageSize
 	remotePage := start/kgMobilePageSize + 1
 	offset := start % kgMobilePageSize
@@ -539,7 +555,7 @@ func (k *KG) Playlists(ctx context.Context, category string, page int) ([]model.
 		if start >= total {
 			return out, false, nil
 		}
-		more = start+kgPageSize < total
+		more = page < 50 && start+kgPageSize < total
 		end := min(len(rows), offset+kgPageSize-len(out))
 		for _, row := range rows[min(offset, len(rows)):end] {
 			item, valid := kgCollection(row, "playlist")
@@ -565,11 +581,6 @@ func (k *KG) Playlists(ctx context.Context, category string, page int) ([]model.
 		return nil, false, kgRemoteError{}
 	}
 	return out, more, nil
-}
-func (k *KG) PlaylistCategories(context.Context) ([]PlaylistCategory, error) {
-	// 公开标签端点只返回无 children 的门户分组；对应可分页过滤的 special/list 实网明确拒绝访问。
-	// 不把无效分类选项展示给用户，也不绕过拒绝/借热门歌单标签伪造分类目录。
-	return nil, ErrUnsupported
 }
 func (k *KG) kgTrackInfo(ctx context.Context, raw string) (model.Track, map[string]any, error) {
 	hash, err := kgTrackHash(raw)

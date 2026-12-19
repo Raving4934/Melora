@@ -1,9 +1,10 @@
 import { keepPreviousData, useInfiniteQuery } from '@tanstack/react-query'
 import { ChevronDown, ListMusic, RefreshCw } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { CatalogHeader } from '../components/CatalogHeader'
 import { CollectionGridSkeleton } from '../components/ListSkeleton'
+import { SettingsChoice } from '../components/SettingsChoice'
 import {
   CatalogWarnings,
   CollectionGrid,
@@ -29,7 +30,15 @@ import './Playlists.css'
 
 type Tag = { id: string; name: string; group: string }
 const preferenceKey = 'melora.playlists'
-type Sort = 'hot' | 'new'
+const kwSorts = [
+  { value: 'hot', label: '最热' },
+  { value: 'new', label: '最新' },
+] as const
+const kgSorts = [
+  { value: 'recommend', label: '推荐' },
+  ...kwSorts,
+  { value: 'hot_collect', label: '热藏' },
+] as const
 
 function readPreference() {
   try {
@@ -39,25 +48,39 @@ function readPreference() {
   }
 }
 
-function supportsSorting(source: string, category: string) {
-  return source === 'kw' && category === 'all'
+function sortOptions(source: string) {
+  if (source === 'kg') return kgSorts
+  if (source === 'kw') return kwSorts
+  return []
+}
+
+function sortPreference(source: string, requested: string | null, saved: URLSearchParams) {
+  const options = sortOptions(source)
+  const stored = saved.get('sort.' + source) ?? (source === 'kw' ? saved.get('sort') : null)
+  return (
+    options.find((option) => option.value === requested)?.value ??
+    options.find((option) => option.value === stored)?.value ??
+    options[0]?.value ??
+    null
+  )
 }
 
 function categoryGroups(tags: Tag[]) {
   const groups = new Map<string, Tag[]>()
   const seen = new Set<string>()
   for (const tag of tags) {
+    const group = tag.group || '分类'
+    const key = group + '\0' + tag.id
     if (
       !tag.id ||
       !tag.name ||
       tag.id.toLowerCase() === 'all' ||
       tag.id === '全部' ||
       tag.name === '全部' ||
-      seen.has(tag.id)
+      seen.has(key)
     )
       continue
-    seen.add(tag.id)
-    const group = tag.group || '分类'
+    seen.add(key)
     if (!groups.has(group)) groups.set(group, [])
     groups.get(group)!.push(tag)
   }
@@ -130,7 +153,7 @@ function PlaylistSheet({
 async function fetchPlaylists(
   source: string,
   category: string,
-  sort: Sort | null,
+  sort: string | null,
   page: number,
   signal: AbortSignal,
 ) {
@@ -164,10 +187,21 @@ export function PlaylistsPage() {
       : !requested && source === saved.get('source')
         ? saved.get('category') || 'all'
         : 'all'
-  const preference: Sort = (params.get('sort') ?? saved.get('sort')) === 'new' ? 'new' : 'hot'
-  const sort = supportsSorting(source, category) ? preference : null
+  const preference = sortPreference(
+    source,
+    !requested || requested === source ? params.get('sort') : null,
+    saved,
+  )
+  const sort = source === 'kw' && category !== 'all' ? null : preference
   const start = requested && requested !== source ? 1 : catalogPage(params.get('page'))
-  const detailSearch = params.size ? '?' + params : ''
+  const detailParams = new URLSearchParams(params)
+  if (source === 'kg' && sort) {
+    detailParams.set('source', source)
+    detailParams.set('category', category)
+    detailParams.set('sort', sort)
+  }
+  const detailSearch = detailParams.size ? '?' + detailParams : ''
+  const sortId = useId()
   const [open, setOpen] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
   const wasOpen = useRef(false)
@@ -177,7 +211,8 @@ export function PlaylistsPage() {
   }, [open])
   const more = useRef<HTMLButtonElement>(null)
   const tags = useAPI<{ categories: Tag[] }>('/playlist-categories?source=' + idPath(source), !!source)
-  const unsupported = tags.error instanceof APIError && tags.error.code === 'catalog_capability_unsupported'
+  const unsupported =
+    source !== 'kg' && tags.error instanceof APIError && tags.error.code === 'catalog_capability_unsupported'
   useEffect(() => {
     if (source && requested && requested !== source)
       setParams({ source, category: 'all', page: '1' }, { replace: true })
@@ -229,17 +264,25 @@ export function PlaylistsPage() {
   function close() {
     setOpen(false)
   }
-  function select(nextSource: string, nextCategory: string, nextSort: Sort = preference) {
+  function select(nextSource: string, nextCategory: string, order?: string) {
     close()
+    const nextSort = sortPreference(nextSource, order ?? (nextSource === source ? preference : null), saved)
     const next = new URLSearchParams({
       source: nextSource,
       category: nextCategory,
       page: '1',
-      sort: nextSort,
     })
-    setSaved(next)
+    if (nextSort && (nextSource === 'kg' || nextCategory === 'all')) next.set('sort', nextSort)
+    const nextSaved = new URLSearchParams(saved)
+    nextSaved.set('source', nextSource)
+    nextSaved.set('category', nextCategory)
+    if (preference) nextSaved.set('sort.' + source, preference)
+    if (nextSort) nextSaved.set('sort.' + nextSource, nextSort)
+    if (source === 'kg') nextSaved.set('category.kg', category)
+    if (nextSource === 'kg') nextSaved.set('category.kg', nextCategory)
+    setSaved(nextSaved)
     try {
-      localStorage.setItem(preferenceKey, next.toString())
+      localStorage.setItem(preferenceKey, nextSaved.toString())
     } catch {
       /* 禁用持久存储时仍可切换。 */
     }
@@ -259,7 +302,7 @@ export function PlaylistsPage() {
         platforms={platforms}
         source={source}
         onSelect={(id) => {
-          if (id !== source) select(id, 'all')
+          if (id !== source) select(id, id === 'kg' ? saved.get('category.kg') || 'all' : 'all')
         }}
         actions={
           <div className="playlist-tools">
@@ -273,18 +316,27 @@ export function PlaylistsPage() {
             >
               <RefreshCw size={15} className={isFetching && !result.isFetchingNextPage ? 'spin' : ''} />
             </IconButton>
-            {sort && (
+            {sort && source === 'kg' && (
+              <SettingsChoice
+                id={sortId}
+                label="歌单排序"
+                value={sort}
+                options={kgSorts}
+                onChange={(order) => select(source, category, order)}
+              />
+            )}
+            {sort && source === 'kw' && (
               <div className="playlist-sort" role="group" aria-label="歌单排序">
-                {(['hot', 'new'] as const).map((key) => (
+                {kwSorts.map(({ value, label }) => (
                   <button
-                    key={key}
+                    key={value}
                     type="button"
-                    aria-pressed={sort === key}
+                    aria-pressed={sort === value}
                     onClick={() => {
-                      if (key !== sort) select(source, category, key)
+                      if (value !== sort) select(source, category, value)
                     }}
                   >
-                    {key === 'hot' ? '最热' : '最新'}
+                    {label}
                   </button>
                 ))}
               </div>
@@ -314,7 +366,10 @@ export function PlaylistsPage() {
           tags={tags}
           category={category}
           onClose={close}
-          onSelect={(tag) => select(source, tag)}
+          onSelect={(tag) => {
+            const fallback = source === 'kg' && tag === 'all' && tags.error ? 'recommend' : undefined
+            select(source, tag, fallback)
+          }}
         />
       )}
       {providers.error && (

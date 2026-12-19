@@ -80,11 +80,10 @@ func TestKGConstructorAndInvalidResourceIDsNeverUseNetwork(t *testing.T) {
 			t.Fatal(offset, err)
 		}
 	}
-	if _, err := k.PlaylistCategories(context.Background()); !errors.Is(err, ErrUnsupported) {
-		t.Fatal(err)
-	}
-	if _, _, err := k.Playlists(context.Background(), "2005", 1); !errors.Is(err, ErrUnsupported) {
-		t.Fatal(err)
+	for _, category := range []string{"2005", "kg:category_0", "kg:category_01", "kw:category_12", "kg:category_3&t=5"} {
+		if _, _, err := k.Playlists(t.Context(), category, 1); !errors.Is(err, ErrInput) {
+			t.Fatal(category, err)
+		}
 	}
 	for _, page := range []int{0, 51} {
 		if _, _, err := k.Playlists(context.Background(), "all", page); !errors.Is(err, ErrInput) {
@@ -656,4 +655,72 @@ func TestKGLivePublicCatalog(t *testing.T) {
 		}
 		t.Logf("track=%s songmid=%v seconds=%d metadata_qualities=%d canDownload=%t", track.ID, info["songmid"], track.Duration, len(info["_types"].(map[string]any)), track.CanDownload)
 	})
+}
+
+func TestKGLiveCategoryPaging(t *testing.T) {
+	if os.Getenv("MELORA_KG_LIVE") != "1" {
+		t.Skip("set MELORA_KG_LIVE=1 for explicit real-network metadata evidence")
+	}
+	k := NewKG(GuardedClient())
+	tags, err := k.PlaylistCategories(t.Context())
+	if err != nil || len(tags) == 0 {
+		t.Fatal(len(tags), err)
+	}
+	groups := map[string]int{}
+	for _, tag := range tags {
+		groups[tag.Group]++
+	}
+	t.Log(groups)
+	const tag = "1079"
+	info, err := k.specialInfo(t.Context(), tag, "5")
+	if err != nil || info.total <= info.size {
+		t.Fatal(info, err)
+	}
+	last := min(50, (info.total+info.size-1)/info.size)
+	seen := map[string]bool{}
+	for _, page := range []int{1, 2, last} {
+		items, more, err := k.Playlists(t.Context(), "kg:category_"+tag, page)
+		t.Logf("page=%d count=%d total=%d more=%t", page, len(items), info.total, more)
+		if err != nil || len(items) == 0 || more != (page < last) {
+			t.Fatal(err)
+		}
+		for _, item := range items {
+			if seen[item.ID] {
+				t.Fatal("repeated ID", item.ID)
+			}
+			seen[item.ID] = true
+		}
+	}
+}
+
+func TestKGCategoryFailureDoesNotPoisonMenuOrRecommendations(t *testing.T) {
+	calls := 0
+	k := NewKG(kgTestDoer(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "m.kugou.com" && r.URL.Path == "/plist/index" {
+			return kgTestResponse(map[string]any{"plist": map[string]any{"pagesize": 30, "list": map[string]any{"total": 1, "info": []any{kgTestPlaylist(1)}}}}), nil
+		}
+		calls++
+		if calls == 1 {
+			return kgTestResponse(kgTestAPI(map[string]any{"tagids": nil})), nil
+		}
+		return kgTestResponse(kgTestAPI(map[string]any{"tagids": map[string]any{"风格": map[string]any{
+			"data": []any{map[string]any{"id": 1079, "name": "后摇"}},
+		}}})), nil
+	}))
+	if _, err := k.PlaylistCategories(t.Context()); !errors.Is(err, ErrUnavailable) {
+		t.Fatal(err)
+	}
+	if items, more, err := k.playlists(t.Context(), "all", 1, "recommend"); err != nil || more || len(items) != 1 {
+		t.Fatal(items, more, err)
+	}
+	for range 2 {
+		tags, err := k.PlaylistCategories(t.Context())
+		if err != nil || len(tags) != 1 || tags[0].Name != "后摇" {
+			t.Fatal(tags, err)
+		}
+		tags[0].Name = "修改返回值"
+	}
+	if calls != 2 {
+		t.Fatal("unexpected menu requests", calls)
+	}
 }

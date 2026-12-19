@@ -31,6 +31,8 @@ type Collection struct {
 	PlayCount   *int64  `json:"playCount,omitempty"`
 	Category    string  `json:"category"`
 	Tracks      []Track `json:"tracks,omitempty"`
+	// 部分目录仅提供缩写总播放量，保留原始精度用于展示。
+	PlayCountLabel string `json:"playCountLabel,omitempty"`
 }
 type UserPlaylist struct {
 	ID          string  `json:"id"`

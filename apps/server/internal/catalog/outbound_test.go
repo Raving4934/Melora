@@ -420,8 +420,13 @@ func TestGuardedClientRejectsBeforeBroker(t *testing.T) {
 	client := &guardedClient{broker: stub, limits: newHostLimiter(nil), cache: newResponseCache(nil)}
 	requests := []*http.Request{
 		catalogTestRequest(t, "http://search.kuwo.cn/r.s"),
+		catalogTestRequest(t, "http://"+kgSpecialHost+"/other"),
+		catalogTestRequest(t, "http://"+kgSpecialHost+":80"+kgSpecialPath),
 		catalogTestRequest(t, "https://evil.example/r.s"),
 	}
+	private := catalogTestRequest(t, "http://"+kgSpecialHost+kgSpecialPath)
+	private.Header.Set("Cookie", "session=private")
+	requests = append(requests, private)
 	post, _ := http.NewRequest(http.MethodPost, "https://search.kuwo.cn/r.s", nil)
 	requests = append(requests, post)
 	for _, request := range requests {

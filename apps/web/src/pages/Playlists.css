@@ -14,6 +14,23 @@
   max-width: 152px;
   font-size: 13px;
 }
+.playlist-tools .settings-choice {
+  flex: none;
+  height: var(--bar-height);
+  gap: 4px;
+  padding-inline: 8px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  background: transparent;
+}
+.playlist-tools .settings-choice[aria-expanded='true'] {
+  color: var(--blue);
+}
+.playlist-tools .settings-choice svg {
+  flex: none;
+  width: 15px;
+  opacity: 0.7;
+}
 .playlist-tags span {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -182,7 +199,7 @@
     border-radius: 22px 22px 0 0;
   }
   .sheet-tags button[aria-pressed] {
-    min-height: 40px;
+    min-height: 44px;
     padding-inline: 13px;
   }
 }
@@ -221,6 +238,16 @@
 }
 
 @container page (max-width:405px) {
+  :root:not([data-fnos-mobile='custom']) .playlists-page .catalog-header:has(.settings-choice) h2 {
+    display: none;
+  }
+  .playlist-tools:has(.settings-choice) {
+    flex: 1;
+  }
+  .playlist-tools .settings-choice {
+    padding-inline: 4px;
+    font-size: 12px;
+  }
   .playlist-sort {
     gap: 0;
     margin-inline: 0;

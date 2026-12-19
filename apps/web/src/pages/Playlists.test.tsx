@@ -14,7 +14,14 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function show(path: string, read: (url: URL) => Response) {
+function show(
+  path: string,
+  read: (url: URL) => Response,
+  readCategories = (source: string) => {
+    const tag = { id: source + ':category_12', name: '经典', group: '主题' }
+    return Response.json({ categories: source === 'kg' ? [{ ...tag, group: '热门' }, tag] : [tag] })
+  },
+) {
   HTMLDialogElement.prototype.showModal = function () {
     this.setAttribute('open', '')
   }
@@ -32,8 +39,7 @@ function show(path: string, read: (url: URL) => Response) {
     vi.fn(async (value: string) => {
       const url = new URL(value, 'http://localhost')
       if (url.pathname === '/api/v1/playlist-categories') {
-        const source = url.searchParams.get('source')
-        return Response.json({ categories: [{ id: source + ':category_12', name: '经典', group: '主题' }] })
+        return readCategories(url.searchParams.get('source') || '')
       }
       requests.push(url.searchParams)
       return read(url)
@@ -87,11 +93,26 @@ it('旧聚合地址仅访问默认平台。切分类与平台保留排序偏好�
   click('切换平台，当前酷我音乐')
   expect(screen.queryByRole('button', { name: '聚合' })).toBeNull()
   click('酷狗音乐')
-  await expectLast('kg', 'all', null)
-  expect(screen.queryByRole('group', { name: '歌单排序' })).toBeNull()
+  await expectLast('kg', 'all', 'recommend')
+  const kgSort = screen.getByRole('combobox', { name: '歌单排序' })
+  expect(kgSort).toHaveTextContent('推荐')
+  fireEvent.keyDown(kgSort, { key: 'ArrowDown' })
+  expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([
+    '推荐',
+    '最热',
+    '最新',
+    '热藏',
+  ])
+  fireEvent.keyDown(kgSort, { key: 'End' })
+  fireEvent.keyDown(kgSort, { key: 'Enter' })
+  await expectLast('kg', 'all', 'hot_collect')
   click('选择歌单分类')
-  fireEvent.click(await screen.findByRole('button', { name: '经典' }))
-  await expectLast('kg', 'kg:category_12', null)
+  const hot = await screen.findByRole('group', { name: '热门推荐' })
+  expect(within(hot).getByRole('button', { name: '经典' })).toBeVisible()
+  fireEvent.click(
+    within(await screen.findByRole('group', { name: '主题' })).getByRole('button', { name: '经典' }),
+  )
+  await expectLast('kg', 'kg:category_12', 'hot_collect')
   click('切换平台，当前酷狗音乐')
   click('咪咕音乐')
   await expectLast('mg', 'all', null)
@@ -101,7 +122,34 @@ it('旧聚合地址仅访问默认平台。切分类与平台保留排序偏好�
   expect(button('最新')).toHaveAttribute('aria-pressed', 'true')
   click('最热')
   expect(button('最热')).toHaveAttribute('aria-pressed', 'true')
+  click('切换平台，当前酷我音乐')
+  click('酷狗音乐')
+  expect(screen.getByRole('combobox', { name: '歌单排序' })).toHaveTextContent('热藏')
+  expect(button('选择歌单分类')).toHaveTextContent('经典')
   expect(requests.every((q) => q.get('source') !== 'all')).toBe(true)
+})
+
+it('酷狗分类加载失败时可回到全部歌单，详情链接保留当前排序与分类', async () => {
+  localStorage.setItem('melora.playlists', 'source=kg&category=kg%3Acategory_12&sort.kg=hot_collect')
+  const requests = show(
+    '/playlists',
+    (url) => Response.json([card(url.searchParams.get('category') === 'all' ? '全部' : '已选')]),
+    () => Response.json({}, { status: 503 }),
+  )
+  const selected = await screen.findByRole('link', { name: '打开歌单 已选' })
+  expect(selected.getAttribute('href')).toContain('?source=kg&category=kg%3Acategory_12&sort=hot_collect')
+  click('选择歌单分类')
+  const sheet = within(screen.getByRole('dialog', { name: '酷狗音乐歌单分类' }))
+  await sheet.findByRole('button', { name: '重新加载' })
+  fireEvent.click(sheet.getByRole('button', { name: '全部歌单' }))
+  await screen.findByRole('link', { name: '打开歌单 全部' })
+  expect(screen.getByRole('combobox', { name: '歌单排序' })).toHaveTextContent('推荐')
+  expect(Object.fromEntries(requests.at(-1) ?? [])).toEqual({
+    source: 'kg',
+    category: 'all',
+    page: '1',
+    sort: 'recommend',
+  })
 })
 
 it('手动刷新遇到弱网只提示一次，原有歌单保持可用', async () => {

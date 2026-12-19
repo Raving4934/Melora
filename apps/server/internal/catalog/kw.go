@@ -668,6 +668,9 @@ func (k *KW) playlists(ctx context.Context, category string, page int, order str
 		if order == "" {
 			order = "hot"
 		}
+		if order != "hot" && order != "new" {
+			return nil, false, ErrUnsupported
+		}
 		params.Set("order", order)
 	} else {
 		if order != "" || strings.HasPrefix(category, "kw:zone_") {

@@ -43,6 +43,7 @@ func GuardedClient() HTTPDoer {
 	broker, err := netguard.NewBroker(netguard.Options{
 		MaxRequests:          catalogBrokerRequests,
 		KeepAlive:            true,
+		AllowHTTPHosts:       []string{kgSpecialHost},
 		AllowedRedirectHosts: catalogHostList,
 	})
 	if err != nil {
@@ -68,10 +69,16 @@ type unavailableDoer struct{}
 func (unavailableDoer) Do(*http.Request) (*http.Response, error) { return nil, ErrUnavailable }
 
 func (c *guardedClient) Do(request *http.Request) (*http.Response, error) {
-	if request == nil || request.URL == nil || request.URL.Scheme != "https" || !catalogHosts[request.URL.Host] || request.URL.User != nil {
+	if request == nil || request.URL == nil || request.URL.User != nil || request.Method != http.MethodGet {
 		return nil, ErrUnavailable
 	}
-	if request.Method != http.MethodGet {
+	u := request.URL
+	// 酷狗旧版公开歌单仅有 HTTP。只准匿名请求固定路径，不将其加入重定向目标。
+	if u.Scheme == "http" && u.Host == kgSpecialHost && u.EscapedPath() == kgSpecialPath {
+		if publicCatalogKey(request, u.String()).url == "" {
+			return nil, ErrUnavailable
+		}
+	} else if u.Scheme != "https" || !catalogHosts[u.Host] {
 		return nil, ErrUnavailable
 	}
 	var body []byte

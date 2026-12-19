@@ -154,12 +154,14 @@ func (r *Registry) PlaylistsFor(ctx context.Context, source, category string, pa
 	}
 	switch order {
 	case "":
-	case "hot", "new":
-		kw, ok := r.adapters[source].(*KW)
+	case "hot", "new", "recommend", "hot_collect":
+		sorted, ok := r.adapters[source].(interface {
+			playlists(context.Context, string, int, string) ([]model.Collection, bool, error)
+		})
 		if !ok {
 			return nil, false, ErrUnsupported
 		}
-		return kw.playlists(ctx, category, page, order)
+		return sorted.playlists(ctx, category, page, order)
 	default:
 		return nil, false, ErrInput
 	}

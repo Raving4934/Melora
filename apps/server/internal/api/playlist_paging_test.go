@@ -153,6 +153,7 @@ func TestPlaylistSortingUsesKuwoOrderAndPage(t *testing.T) {
 	}{
 		{"source=kw&sort=new&page=51", http.StatusBadRequest},
 		{"source=kw&sort=invalid", http.StatusBadRequest},
+		{"source=kw&sort=hot_collect", http.StatusUnprocessableEntity},
 		{"source=kw&category=kw:category_42&sort=new", http.StatusUnprocessableEntity},
 		{"source=kg&sort=new", http.StatusUnprocessableEntity},
 	} {
@@ -160,5 +161,86 @@ func TestPlaylistSortingUsesKuwoOrderAndPage(t *testing.T) {
 	}
 	if got := strings.Join(orders, ","); got != "hot,hot,new,new,new,new" {
 		t.Fatalf("sorting was lost before the upstream request: %s", got)
+	}
+}
+
+func TestKugouPlaylistCategoriesSortAndCursor(t *testing.T) {
+	s, _, _ := liveSetup(t, "")
+	var cursors []string
+	client := catalog.NewKG(playlistPageFixture(func(r *http.Request) (*http.Response, error) {
+		q := r.URL.Query()
+		if r.URL.Host != "www2.kugou.kugou.com" || r.URL.Path != "/yueku/v9/special/getSpecial" || r.Method != "GET" {
+			t.Errorf("unexpected catalog request: %s", r.URL)
+			return nil, catalog.ErrUnavailable
+		}
+		var payload string
+		switch {
+		case q.Get("is_smarty") == "1":
+			payload = fmt.Sprintf(`{"status":1,"data":{
+				"hotTag":{"status":1,"data":{"10":{"special_name":"粤语","special_id":"19"},"2":{"special_name":"经典","special_id":"12"}}},
+				"tagids":{"主题":{"data":[{"id":12,"name":"经典"},{"id":12,"name":"重复"},{"id":0,"name":"无效"}]}},
+				"params":{"c":%q,"t":%q,"pagesize":3,"total":7}}}`, q.Get("c"), q.Get("t"))
+		case q.Get("is_ajax") == "1" && q.Get("cdn") == "cdn":
+			p := q.Get("p")
+			cursors = append(cursors, q.Get("c")+":"+q.Get("t")+":"+p)
+			rows := `{"specialid":` + p + `,"specialname":"歌曲合辑","nickname":"编辑","img":"http://c1.kgimg.com/custom/240/test.jpg","song_count":32,"play_count":0,"total_play_count":"1724.9万"}`
+			if p != "3" {
+				rows += `,{"specialid":` + p + `,"specialname":"重复"},{"specialid":7,"specialname":""}`
+			}
+			payload = `{"status":1,"special_db":[` + rows + `]}`
+		default:
+			t.Errorf("unexpected parameters %q", q)
+			return nil, catalog.ErrUnavailable
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(payload))}, nil
+	}))
+	s.live.Catalog = catalog.NewRegistry(map[string]catalog.Adapter{"kg": client})
+	w := request(s, "GET", "/api/v1/playlist-categories?source=kg", nil, nil)
+	assertStatus(t, w, 200)
+	var menu struct{ Categories []catalog.PlaylistCategory }
+	if err := json.Unmarshal(w.Body.Bytes(), &menu); err != nil {
+		t.Fatal(err)
+	}
+	tags := menu.Categories
+	if len(tags) != 3 || tags[0].Group != "热门" || tags[0].ID != "kg:category_12" || tags[1].Name != "粤语" || tags[2].ID != tags[0].ID || tags[2].Group != "主题" {
+		t.Fatal(tags)
+	}
+	for _, tc := range []struct {
+		category, order string
+		page            int
+		more            bool
+	}{
+		{"kg:category_12", "recommend", 1, true},
+		{"kg:category_12", "recommend", 2, true},
+		{"kg:category_12", "recommend", 3, false},
+		{"kg:category_12", "recommend", 4, false},
+		{"kg:category_12", "hot", 1, true},
+		{"kg:category_12", "new", 1, true},
+		{"kg:category_12", "hot_collect", 1, true},
+		{"all", "new", 1, true},
+	} {
+		w := request(s, "GET", fmt.Sprintf("/api/v1/playlists?source=kg&category=%s&sort=%s&page=%d", tc.category, tc.order, tc.page), nil, nil)
+		assertStatus(t, w, 200)
+		var items []model.Collection
+		if err := json.Unmarshal(w.Body.Bytes(), &items); err != nil || w.Header().Get("X-Melora-Has-More") != strconv.FormatBool(tc.more) {
+			t.Fatal(tc, w.Body.String(), err)
+		}
+		if tc.page == 4 {
+			if len(items) != 0 {
+				t.Fatal(items)
+			}
+			continue
+		}
+		if len(items) != 1 || items[0].ID != "kg:playlist_"+strconv.Itoa(tc.page) ||
+			items[0].Artist != "编辑" || items[0].TrackCount != 32 || items[0].CoverURL != "https://c1.kgimg.com/custom/240/test.jpg" ||
+			items[0].PlayCount != nil || items[0].PlayCountLabel != "1724.9万" {
+			t.Fatal(tc, items)
+		}
+	}
+	for _, q := range []string{"category=kg:category_777", "category=kw:category_12", "sort=invalid", "sort=new&page=51"} {
+		assertStatus(t, request(s, "GET", "/api/v1/playlists?source=kg&"+q, nil, nil), 400)
+	}
+	if got := strings.Join(cursors, ","); got != "12:5:1,12:5:2,12:5:3,12:6:1,12:7:1,12:3:1,:7:1" {
+		t.Fatal(got)
 	}
 }
