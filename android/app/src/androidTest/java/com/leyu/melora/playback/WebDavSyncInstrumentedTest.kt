@@ -1,9 +1,13 @@
 package com.leyu.melora.playback
 
+import android.Manifest
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.Closeable
 import java.io.File
@@ -30,6 +34,28 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class WebDavSyncInstrumentedTest {
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.CINNAMON_BUN)
+    fun revokedLanPermissionRetainsSyncConsentAndDoesNotReportSuccess() = runBlocking<Unit> {
+        withSyncFixture { context ->
+            val config = WebDavSync.saveConfig(context, WebDavConfig("https://nas.local/"))
+            context.lanPermission = PackageManager.PERMISSION_GRANTED
+            assertFalse(config.needsLocalPermission(context))
+            WebDavConfigStore.setEnabledScope(context, config.scopeKey)
+            context.lanPermission = PackageManager.PERMISSION_DENIED
+            assertFalse(WebDavSync.syncNow(context))
+            assertTrue(WebDavSync.status.value, WebDavSync.status.value.contains(WEB_DAV_PERMISSION_HINT))
+            assertTrue(WebDavSync.enabled.value)
+            assertEquals(config.scopeKey, WebDavConfigStore.enabledScope(context))
+            assertFalse(WebDavConfig("https://127.0.0.1").needsLocalPermission(context))
+            assertFalse(WebDavConfig("https://203.0.113.1").needsLocalPermission(context))
+            WebDavSync.setEnabled(context, false)
+            val failure = runCatching { WebDavSync.setEnabled(context, true) }.exceptionOrNull()
+            assertEquals(WEB_DAV_PERMISSION_HINT, failure?.message)
+            assertFalse(WebDavSync.enabled.value)
+        }
+    }
+
     @Test
     fun interruptedTargetSwitchCannotResumeThePreviouslyEnabledDestination() = runBlocking<Unit> {
         withSyncFixture { context ->
@@ -297,6 +323,11 @@ class WebDavSyncInstrumentedTest {
     private class SyncFixtureContext(base: Context, private val root: File) : ContextWrapper(base) {
         private val preferenceNames = ConcurrentHashMap.newKeySet<String>()
         var rejectedCommitsRemaining = 0
+        var lanPermission: Int? = null
+        override fun checkSelfPermission(permission: String): Int {
+            if (permission == Manifest.permission.ACCESS_LOCAL_NETWORK) lanPermission?.let { return it }
+            return super.checkSelfPermission(permission)
+        }
         val syncPrefs get() = getSharedPreferences("webdav-sync", Context.MODE_PRIVATE)
         override fun getApplicationContext(): Context = this
         override fun getFilesDir() = root

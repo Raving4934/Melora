@@ -114,6 +114,7 @@ internal fun BackupDestinationSheet(
     onChoose: (BackupDestination) -> Unit,
 ) {
     val sheetState = rememberMeloraBottomSheetState(skipPartiallyExpanded = true)
+    val requestAccess = rememberWebDavAccess()
     val scope = rememberCoroutineScope()
     val chooseDestination by rememberUpdatedState(onChoose)
     val chooseNetworkBackup by rememberUpdatedState(onSelectNetworkBackup)
@@ -134,6 +135,7 @@ internal fun BackupDestinationSheet(
             }
             try {
                 val result = runCatchingCancellable {
+                    requestAccess(networkRestoreConfig)
                     NetworkBackupListing(networkRestoreConfig, WebDavBackup.list(networkRestoreConfig))
                 }
                 if (showProgress) indicator.join() else indicator.cancel()

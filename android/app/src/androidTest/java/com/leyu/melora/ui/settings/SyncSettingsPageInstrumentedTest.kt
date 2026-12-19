@@ -1,10 +1,13 @@
 package com.leyu.melora.ui.settings
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.view.View
 import android.view.autofill.AutofillManager
 import androidx.activity.compose.LocalActivityResultRegistryOwner
@@ -31,6 +34,7 @@ import com.leyu.melora.playback.BackupSection
 import com.leyu.melora.playback.RecordConflict
 import com.leyu.melora.playback.WebDavConfig
 import com.leyu.melora.playback.WebDavConfigStore
+import com.leyu.melora.playback.WEB_DAV_PERMISSION_HINT
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
@@ -63,6 +67,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.core.app.ActivityOptionsCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.theme.MeloraTheme
@@ -437,6 +442,35 @@ class SyncSettingsPageInstrumentedTest {
         val notice = "这份备份中的内容均已跳过，未恢复数据。"
         compose.waitUntil(5_000) { compose.onAllNodes(hasText(notice)).fetchSemanticsNodes().isNotEmpty() }
         compose.onAllNodes(isDialog()).assertCountEquals(0)
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.CINNAMON_BUN)
+    fun lanSyncAsksOnlyOnEnableAndDenialLeavesSwitchOff() = withSettingsFixture { fixture ->
+        val denied = object : ContextWrapper(fixture) {
+            override fun checkSelfPermission(permission: String): Int =
+                if (permission == Manifest.permission.ACCESS_LOCAL_NETWORK) PackageManager.PERMISSION_DENIED
+                else super.checkSelfPermission(permission)
+        }
+        WebDavConfigStore.save(fixture, WebDavConfig("https://nas.local/"))
+        var launches = 0
+        val picker = object : ActivityResultRegistry(), ActivityResultRegistryOwner {
+            override val activityResultRegistry: ActivityResultRegistry get() = this
+            override fun <I, O> onLaunch(
+                requestCode: Int, contract: ActivityResultContract<I, O>, input: I, options: ActivityOptionsCompat?,
+            ) {
+                assertEquals(Manifest.permission.ACCESS_LOCAL_NETWORK, input)
+                launches++
+                dispatchResult(requestCode, false)
+            }
+        }
+        openPage(denied, picker)
+        assertEquals(0, launches)
+        val toggle = compose.onNode(hasContentDescription("同步我的记录"))
+        toggle.assertIsOff().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText(WEB_DAV_PERMISSION_HINT)).fetchSemanticsNodes().isNotEmpty() }
+        toggle.assertIsOff().assertIsEnabled()
+        assertEquals(1, launches)
     }
 
     @Test

@@ -77,7 +77,7 @@ internal object BackupSchedule {
             val directory = requireNotNull(current.directory) { "请先选择本地备份目录" }
             LocalBackup.writableDirectory(context.contentResolver, directory)
         }
-        if (destination.network) loadWebDav(context)
+        if (destination.network) loadWebDav(context).requireNetworkAccess(context)
         restartSchedule(context, destination)
         try {
             prefs.commitOrRestore(SAVE_ERROR) {
@@ -214,7 +214,9 @@ internal object BackupSchedule {
                 val tree = requireNotNull(settings.directory) { "请先选择本地备份目录" }
                 LocalBackup.write(context, tree, checkNotNull(snapshot), settings.keepLatest)
             } else {
-                WebDavBackup.upload(requireNotNull(remote).getOrThrow(), checkNotNull(snapshot))
+                val config = requireNotNull(remote).getOrThrow()
+                config.requireNetworkAccess(context)
+                WebDavBackup.upload(config, checkNotNull(snapshot))
                 "网络已备份"
             }
             onSuccess(target)

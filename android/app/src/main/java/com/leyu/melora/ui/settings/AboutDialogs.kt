@@ -325,7 +325,7 @@ private fun PrivacyPolicyContent() {
         )
         PolicySection(
             title = "4. 设备权限的透明使用",
-            content = "• 前台服务与媒体通知（FOREGROUND_SERVICE）：仅用于保证后台切歌播放不断流与通知栏控制器响应；\n• 本地存储写入（WRITE_EXTERNAL_STORAGE，针对低版本系统）：仅在您主动发起音频离线下载时，用于保存音频文件至公共下载目录；\n• 系统通知（POST_NOTIFICATIONS）：仅用于展示当前正在播放的曲目状态与下载任务进度。",
+            content = "• 附近的设备（ACCESS_LOCAL_NETWORK，Android 17 及以上）：连接局域网 WebDAV 服务器时，用于测试配置、同步记录、备份与恢复。\n• 前台服务与媒体通知（FOREGROUND_SERVICE）：仅用于保证后台切歌播放不断流与通知栏控制器响应；\n• 本地存储写入（WRITE_EXTERNAL_STORAGE，针对低版本系统）：仅在您主动发起音频离线下载时，用于保存音频文件至公共下载目录；\n• 系统通知（POST_NOTIFICATIONS）：仅用于展示当前正在播放的曲目状态与下载任务进度。",
         )
         PolicySection(
             title = "5. 本地数据管理",

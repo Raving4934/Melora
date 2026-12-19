@@ -1,5 +1,9 @@
 package com.leyu.melora.ui.settings
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -66,7 +70,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.leyu.melora.playback.WebDavBackup
 import com.leyu.melora.playback.WebDavConfig
+import com.leyu.melora.playback.WebDavException
 import com.leyu.melora.playback.WebDavSync
+import com.leyu.melora.playback.WEB_DAV_PERMISSION_HINT
+import com.leyu.melora.playback.needsLocalPermission
 import com.leyu.melora.ui.common.MeloraBottomSheet
 import com.leyu.melora.ui.common.MeloraSheetForm
 import com.leyu.melora.ui.common.MeloraSheetActionBar
@@ -76,7 +83,33 @@ import com.leyu.melora.ui.common.runCatchingCancellable
 import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.currentMeloraSheetPalette
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
+
+/** 仅由用户发起的网络操作调用。关闭页面取消等待，不在授权回调中重放旧操作。 */
+@Composable
+internal fun rememberWebDavAccess(): suspend (WebDavConfig) -> Unit {
+    val context = LocalContext.current.applicationContext
+    var pending by remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        pending?.complete(granted)
+        pending = null
+    }
+    return { config ->
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN && config.needsLocalPermission(context)) {
+            val result = pending ?: CompletableDeferred<Boolean>().also {
+                pending = it
+                try {
+                    launcher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+                } catch (error: RuntimeException) {
+                    pending = null
+                    throw error
+                }
+            }
+            if (!result.await()) throw WebDavException(WEB_DAV_PERMISSION_HINT)
+        }
+    }
+}
 
 @Composable
 internal fun WebDavConnectionEntry(
@@ -117,6 +150,7 @@ private fun WebDavConnectionEditor(
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     val savedCallback by rememberUpdatedState(onSaved)
+    val requestAccess = rememberWebDavAccess()
     // 口令只保留在当前编辑窗口，避免写入 Activity 的恢复状态。
     val server = remember { TextFieldState(config?.server.orEmpty()) }
     val folder = remember { TextFieldState(config?.folder ?: WebDavConfig.DEFAULT_FOLDER) }
@@ -157,6 +191,7 @@ private fun WebDavConnectionEditor(
                 runCatchingCancellable {
                     when (next) {
                         ConnectionAction.Test -> {
+                            requestAccess(submitted)
                             val result = WebDavBackup.testStorage(submitted)
                             feedback = ConnectionFeedback(submitted, result.message, result.failed)
                         }

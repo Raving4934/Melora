@@ -89,6 +89,7 @@ internal object WebDavSync {
         operations.withLock {
             val key = if (value) {
                 val config = requireNotNull(WebDavConfigStore.load(context)) { "请先保存 WebDAV 配置" }
+                config.requireNetworkAccess(context)
                 WebDavBackup.test(config, childFolder = WebDavDataFolder.Records.path)
                 config.scopeKey
             } else null
@@ -148,6 +149,7 @@ internal object WebDavSync {
     }
 
     private suspend fun synchronize(context: Context, config: WebDavConfig, choices: Map<String, Boolean>) {
+        config.requireNetworkAccess(context)
         val client = WebDavClient(config, childFolder = WebDavDataFolder.Records.path)
         client.ensureFolder()
         // 手动同步包含已提交但尚未落盘的页面操作。

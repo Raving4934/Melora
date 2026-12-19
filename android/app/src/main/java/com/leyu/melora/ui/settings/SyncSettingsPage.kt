@@ -84,6 +84,7 @@ import com.leyu.melora.playback.BackupSection
 import com.leyu.melora.playback.WebDavBackup
 import com.leyu.melora.playback.WebDavConfig
 import com.leyu.melora.playback.WebDavConfigStore
+import com.leyu.melora.playback.WebDavException
 import com.leyu.melora.playback.WebDavSync
 import com.leyu.melora.ui.common.enumNameSaver
 import com.leyu.melora.ui.common.MeloraBottomSheet
@@ -149,6 +150,7 @@ private class CreateBackupRecoveryDocument : ActivityResultContracts.CreateDocum
 @Composable
 internal fun SyncSettingsSubPage(onBack: () -> Unit) {
     val context = LocalContext.current.applicationContext
+    val requestAccess = rememberWebDavAccess()
     val scope = rememberCoroutineScope()
     val preferences by BackupSchedule.settings.collectAsStateWithLifecycle()
     val lastAutomatic by BackupSchedule.lastAutomaticResult.collectAsStateWithLifecycle()
@@ -204,6 +206,15 @@ internal fun SyncSettingsSubPage(onBack: () -> Unit) {
     }
 
     suspend fun applyTarget(target: BackupDestination, automatic: Boolean): String {
+        if (target.network) {
+            val config = requireNotNull(saved) { "请先保存 WebDAV 配置" }
+            try {
+                requestAccess(config)
+            } catch (denied: WebDavException) {
+                // 手动双份备份独立报告结果，拒绝网络权限也要保留本地副本。
+                if (automatic || !target.local) throw denied
+            }
+        }
         if (!automatic) return BackupSchedule.backupNow(context, target)
         BackupSchedule.setAutomatic(context, target)
         return if (target == BackupDestination.OFF) "自动备份已关闭" else "已开启每日备份至${target.label}"
@@ -293,6 +304,7 @@ internal fun SyncSettingsSubPage(onBack: () -> Unit) {
                 SwitchItem("同步我的记录", "同步收藏、歌单、最近播放和听书断点",
                     syncEnabled, enabled = recordsAvailable && (syncEnabled || saved != null)) { value ->
                     runAction("", FeedbackArea.RECORDS) {
+                        if (value) saved?.let { requestAccess(it) }
                         WebDavSync.setEnabled(context, value)
                         ""
                     }
@@ -303,6 +315,7 @@ internal fun SyncSettingsSubPage(onBack: () -> Unit) {
                         syncStatus.ifBlank { "等待同步" },
                         enabled = recordsAvailable && saved != null) {
                         runAction("", FeedbackArea.RECORDS) {
+                            saved?.let { requestAccess(it) }
                             WebDavSync.syncNow(context)
                             ""
                         }
@@ -390,6 +403,7 @@ internal fun SyncSettingsSubPage(onBack: () -> Unit) {
 
     if (showConflicts && syncEnabled) {
         RecordConflictSheet(syncConflicts, onDismiss = { showConflicts = false }) { choices ->
+            saved?.let { requestAccess(it) }
             WebDavSync.resolve(context, choices)
         }
     }
@@ -412,7 +426,10 @@ internal fun SyncSettingsSubPage(onBack: () -> Unit) {
             recordsSyncEnabled = syncEnabled,
             onSelectNetworkBackup = { config, entry ->
                 menu = null
-                runAction("正在恢复备份…") { WebDavBackup.restore(context, config, entry) }
+                runAction("正在恢复备份…") {
+                    requestAccess(config)
+                    WebDavBackup.restore(context, config, entry)
+                }
             },
         ) { target ->
             menu = null

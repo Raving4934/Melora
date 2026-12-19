@@ -4,7 +4,9 @@ import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import java.io.EOFException
 import java.io.File
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.UnknownHostException
 import java.security.cert.CertificateException
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
@@ -31,6 +33,22 @@ import org.junit.rules.TemporaryFolder
 
 class WebDavClientTest {
     @get:Rule val temporary = TemporaryFolder()
+
+    @Test
+    fun localPermissionIsLimitedToLanDestinations() {
+        for (host in listOf("10.0.0.1", "172.16.0.1", "192.168.1.4", "169.254.1.1", "fe80::2", "fc00::2", "fd42::1")) {
+            assertTrue(host, isLocalDavHost(host))
+        }
+        for (host in listOf("127.0.0.1", "::1", "172.32.0.1", "100.64.0.8", "2001:db8::2")) {
+            assertFalse(host, isLocalDavHost(host))
+        }
+        assertTrue(isLocalDavHost("nas.LOCAL.") { error("授权前不能解析 mDNS") })
+        val lan = InetAddress.getByName("192.168.1.2")
+        val public = InetAddress.getByName("203.0.113.1")
+        assertTrue(isLocalDavHost("nas.example") { arrayOf(lan) })
+        assertFalse(isLocalDavHost("dav.example") { arrayOf(lan, public) })
+        assertFalse(isLocalDavHost("dav.example") { throw UnknownHostException() })
+    }
 
     @Test
     fun configurationUsesFolderAsOneEncodedPathSegment() {
