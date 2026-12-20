@@ -731,6 +731,9 @@ object PlaybackController {
             val previous = TrackRegistry.get(song.localUid()) ?: return@launch
             if (previous.source != LocalSong.SOURCE || previous.raw?.optString("localUri") != song.uri) return@launch
             TrackRegistry.register(UiTrack.fromOnline(song.toOnlineSong()))
+            if (song.coverUri != null || song.manualFields and LocalFillFields.COVER != 0) {
+                TrackRegistry.updateLocalArtwork(song.localUid(), song.uri, null)
+            }
             publish()
             saveQueue(force = true)
         }

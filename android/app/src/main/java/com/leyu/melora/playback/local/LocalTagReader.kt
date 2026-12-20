@@ -1,21 +1,24 @@
 package com.leyu.melora.playback.local
 
-import com.leyu.melora.playback.writeCacheFile
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
+import android.os.SystemClock
 import androidx.core.net.toUri
 import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.playback.EmbeddedLyrics
 import com.leyu.melora.playback.FlacAudioMetadata
+import com.leyu.melora.playback.Id3Writer
 import com.leyu.melora.playback.LocalPlaybackFile
 import com.leyu.melora.playback.LocalTagPatch
-import com.leyu.melora.playback.decodeFlacPicture
+import com.leyu.melora.playback.readFlacPicture
 import com.leyu.melora.playback.parseFlacAudioMetadata
 import com.leyu.melora.playback.readId3Prefix
+import com.leyu.melora.playback.sdk.SingleFlight
 import com.leyu.melora.playback.sha256Hex
 import com.leyu.melora.playback.skipId3Bytes
-import android.os.Build
+import com.leyu.melora.playback.writeCacheFile
 import java.io.ByteArrayInputStream
 import java.io.EOFException
 import java.io.File
@@ -25,11 +28,23 @@ import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.attribute.BasicFileAttributes
 import java.util.LinkedHashMap
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 /** 本地音频文件标签读取：基础元数据、内嵌封面（缓存为本地文件）与内嵌歌词。 */
 internal const val LOCAL_COVER_CACHE_DIR = "local_covers"
+
+internal enum class FlacRead { TAGS, FULL, LYRICS, COVER }
 
 object LocalTagReader {
 
@@ -51,7 +66,23 @@ object LocalTagReader {
     private const val MAX_MEMORY_COVERS = 256
     private const val MAX_DISK_COVERS = 512
     private const val MAX_DISK_COVER_BYTES = 64L * 1024L * 1024L
-    private val UNSAFE_ID_REGEX = Regex("[^A-Za-z0-9_.-]")
+    private const val MAX_THUMBNAILS = 4096
+    private const val MAX_THUMBNAIL_BYTES = 32L * 1024 * 1024
+    private const val MISSING_TTL_MS = 5 * 60_000L
+    // 限制解码线程数量，避免在整个 IO 线程池上积累解码缓冲；离开曲库后回收空闲线程。
+    private val coverWorkers = ThreadPoolExecutor(
+        2, 2, 30L, TimeUnit.SECONDS, LinkedBlockingQueue(),
+    ) { task -> Thread(task, "local-cover").apply { isDaemon = true } }.apply { allowCoreThreadTimeOut(true) }
+    private val coverScope = CoroutineScope(SupervisorJob() + coverWorkers.asCoroutineDispatcher())
+    // 提取与编码之间会挂起，限制等待编码的大图数量。
+    private val thumbnailSlots = Semaphore(2)
+    private class Picture(val bytes: ByteArray?)
+    private class Cover(val uri: String?)
+    private val pictures = SingleFlight<String, Picture>(coverScope)
+    private val thumbnails = SingleFlight<String, Cover>(coverScope)
+    private val missing = object : LinkedHashMap<String, Long>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?) = size > 2048
+    }
     private val coverLock = ReentrantLock()
     private val coverCache = object : LinkedHashMap<String, String>(MAX_MEMORY_COVERS + 1, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
@@ -59,8 +90,9 @@ object LocalTagReader {
     }
     private var coverGeneration = 0L
     private var diskCovers: DiskCoverIndex? = null
+    private var diskThumbnails: DiskCoverIndex? = null
 
-    private data class DiskCoverEntry(val sizeBytes: Long, val lastModified: Long)
+    private class DiskCoverEntry(val sizeBytes: Long, var lastModified: Long)
 
     private class DiskCoverIndex(val directory: File) {
         var directoryModified = directory.lastModified()
@@ -92,7 +124,7 @@ object LocalTagReader {
             val system = readTagUnderReadLease(context, parsed)
             val extension = tagExtension(name ?: uri, mime ?: system?.mimeType.orEmpty())
             if (extension == ".flac") {
-                val flac = readFlacUnderLease(context, parsed, includeCover = false)
+                val flac = readFlacUnderLease(context, parsed, FlacRead.TAGS)
                 val audio = flac?.audio
                 if (audio != null) {
                     val spec = audio.spec
@@ -171,38 +203,77 @@ object LocalTagReader {
         }
     }.getOrNull()
 
-    fun embeddedPicture(context: Context, uri: String): ByteArray? = runCatching {
-        LocalMediaIoCoordinator.withRead(context, uri.toUri()) {
-            val retriever = MediaMetadataRetriever()
-            try {
-                retriever.setDataSource(context, uri.toUri())
-                retriever.embeddedPicture
-            } finally {
-                runCatching { retriever.release() }
-            }
+    private fun retrievePicture(context: Context, uri: Uri): ByteArray? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(context, uri)
+            retriever.embeddedPicture?.takeIf { it.isNotEmpty() }
+        } finally {
+            val _ = runCatching { retriever.release() }
         }
-    }.getOrNull()?.takeIf { it.isNotEmpty() }
+    }
 
-    /** 内嵌封面：解出后落到 cacheDir/local_covers，返回 file:// 地址供 Coil 渲染。 */
-    fun coverUri(context: Context, song: LocalSong): String? {
+    fun embeddedPicture(context: Context, uri: String): ByteArray? = runCatching {
+        val parsed = uri.toUri()
+        LocalMediaIoCoordinator.withRead(context, parsed) { retrievePicture(context, parsed) }
+    }.getOrNull()
+
+    // 播放器与列表可同时请求同一个文件。只共享正在提取的字节，不常驻保留原图。
+    private suspend fun readPicture(context: Context, song: LocalSong, key: String, generation: Long): ByteArray? {
+        return pictures.run("$generation:$key") {
+            coverLock.withLock {
+                if (generation != coverGeneration ||
+                    (missing[key] ?: 0L) > SystemClock.elapsedRealtime()) return@run Picture(null)
+            }
+            val uri = song.uri.toUri()
+            var readable = false
+            val bytes = LocalMediaIoCoordinator.withCoverRead(context, uri) {
+                val extension = tagExtension(song.probedDocumentName ?: uri.lastPathSegment.orEmpty(), song.mimeType)
+                // 只需要封面时直接读常见容器的标签，复杂标签再交给系统提取器。
+                val tagged = when (extension) {
+                    ".mp3" -> runCatching {
+                        context.contentResolver.openInputStream(uri)?.buffered()?.use(Id3Writer::readFrontCover)
+                    }.getOrNull()
+                    ".flac" -> readFlacUnderLease(context, uri, FlacRead.COVER)?.tags?.cover
+                    else -> null
+                }
+                tagged ?: runCatching { retrievePicture(context, uri).also { readable = true } }.getOrNull()
+                    ?: context.additionalTags(uri, extension)?.cover
+            }
+            currentCoroutineContext().ensureActive()
+            // 读取失败（例如授权暂时失效）不记作无图，文件版本变化也会立即重试。
+            if (readable && bytes == null) coverLock.withLock {
+                if (generation == coverGeneration) missing[key] = SystemClock.elapsedRealtime() + MISSING_TTL_MS
+            }
+            Picture(bytes)
+        }.bytes
+    }
+
+    private fun cachedCover(context: Context, key: String, small: Boolean): String? {
+        val dir = if (small) thumbnailDir(context) else coverDir(context)
+        val file = File(dir, "$key.img")
+        if (!file.isFile || file.length() == 0L) {
+            if (!small) coverCache.remove(key)
+            return null
+        }
+        val now = System.currentTimeMillis()
+        val index = if (small) diskThumbnails else diskCovers
+        // 在内存中更新访问时间；同一文件至多每小时触碰一次磁盘时间戳。
+        if (now - file.lastModified() >= 3_600_000L) file.setLastModified(now)
+        index?.entries?.get(file)?.lastModified = now
+        if (small) return Uri.fromFile(file).toString()
+        return coverCache.getOrPut(key) { Uri.fromFile(file).toString() }
+    }
+
+    internal suspend fun coverUri(context: Context, song: LocalSong): String? {
         val key = coverCacheKey(song)
-        val cached = File(coverDir(context), "$key.img")
         val generation = coverLock.withLock {
-            coverCache[key]?.let { value ->
-                if (isUsableCoverUri(value)) return value
-                coverCache.remove(key)
-            }
-            if (cached.isFile && cached.length() > 0L) {
-                return Uri.fromFile(cached).toString().also { coverCache[key] = it }
-            }
+            cachedCover(context, key, small = false)?.let { return it }
+            if ((missing[key] ?: 0L) > SystemClock.elapsedRealtime()) return null
             coverGeneration
         }
-
-        // 读取媒体可能较慢，不能阻塞清理与其它缓存提交。
-        val bytes = embeddedPicture(context, song.uri) ?: LocalMediaIoCoordinator.withRead(context, song.uri.toUri()) {
-            if (song.tagExtension() == ".flac") readFlacUnderLease(context, song.uri.toUri(), includeCover = true)?.tags?.cover
-            else context.additionalTags(song.uri.toUri(), song.tagExtension())?.cover
-        } ?: return null
+        val bytes = readPicture(context, song, key, generation) ?: return null
+        currentCoroutineContext().ensureActive()
         return commitCover(context, key, generation, bytes)
     }
 
@@ -213,15 +284,49 @@ object LocalTagReader {
         bytes: ByteArray,
     ): String? = coverLock.withLock {
         if (generation != coverGeneration) return@withLock null
-        writeCoverLocked(context, key, bytes)
+        cachedCover(context, key, small = false) ?: writeCoverLocked(context, key, bytes)
     }
 
+    /** 列表派生图与原图使用独立容量，派生地址永不回写曲库或播放器。 */
+    internal suspend fun listCoverUri(context: Context, song: LocalSong): String? {
+        val indexed = song.coverUri?.takeIf(::isUsableCoverUri)
+        if (indexed != null && !indexed.startsWith("file:")) return indexed
+        if (Build.VERSION.SDK_INT < 28) return indexed ?: coverUri(context, song)
+        val key = coverCacheKey(song)
+        val smallKey = if (indexed == null) key else "$key-${indexed.sha256Hex(8)}"
+        val generation = coverLock.withLock {
+            if (indexed == null && (missing[key] ?: 0L) > SystemClock.elapsedRealtime()) return null
+            cachedCover(context, smallKey, small = true)?.let { return it }
+            coverGeneration
+        }
+        return thumbnails.run("$generation:$smallKey") {
+            thumbnailSlots.withPermit {
+                val original = coverLock.withLock {
+                    if (generation != coverGeneration) return@withPermit Cover(null)
+                    cachedCover(context, smallKey, small = true)?.let { return@withPermit Cover(it) }
+                    indexed ?: cachedCover(context, key, small = false)
+                }
+                val bytes = if (original != null) {
+                    val file = original.toUri().path?.let(::File) ?: return@withPermit Cover(original)
+                    if (file.length() > 16 * 1024 * 1024) return@withPermit Cover(original)
+                    try { file.readBytes() } catch (_: IOException) { null }
+                } else null
+                val input = bytes ?: readPicture(context, song, key, generation) ?: return@withPermit Cover(null)
+                currentCoroutineContext().ensureActive()
+                val thumbnail = localThumbnail(input)
+                currentCoroutineContext().ensureActive()
+                coverLock.withLock {
+                    if (generation != coverGeneration) return@withLock Cover(null)
+                    if (thumbnail == null && bytes != null) return@withLock Cover(original)
+                    val small = thumbnail ?: input.takeIf { it.size <= 64 * 1024 }
+                    Cover(small?.let { writeCoverLocked(context, smallKey, it, small = true) }
+                        ?: original?.takeIf(::isUsableCoverUri) ?: writeCoverLocked(context, key, input))
+                }
+            }
+        }.uri
+    }
 
-    /** 索引封面、已缓存内嵌封面和文件内嵌封面的统一入口；失效的 file:// 不会继续占位。 */
-    fun bestCoverUri(context: Context, song: LocalSong): String? =
-        song.coverUri?.takeIf(::isUsableCoverUri) ?: coverUri(context, song)
-
-    internal fun bestCoverUri(context: Context, file: LocalPlaybackFile): String? {
+    internal suspend fun bestCoverUri(context: Context, file: LocalPlaybackFile): String? {
         file.song?.takeIf { it.uri == file.uri }?.let { song ->
             return coverUri(context, song) ?: song.coverUri?.takeIf(::isUsableCoverUri)
         }
@@ -242,14 +347,18 @@ object LocalTagReader {
         if (bytes.isEmpty()) return null
         val key = coverCacheKey(song)
         return coverLock.withLock {
-            writeCoverLocked(context, key, bytes, previousVersionPrefix = "${safeId(song.id)}-")
+            missing.remove(key)
+            val prefix = key.substringBefore('-') + "-"
+            diskThumbnails?.let { index ->
+                index.entries.keys.filter { it.name.startsWith(prefix) }.forEach { removeCoverLocked(index, it) }
+            }
+            writeCoverLocked(context, key, bytes, previousVersionPrefix = prefix)
         }
     }
 
-    private fun coverCacheKey(song: LocalSong): String =
-        "${safeId(song.id)}-${song.modifiedAt}" + (song.tagEditId?.let { "-$it" } ?: "")
-
-    private fun safeId(value: String): String = value.replace(UNSAFE_ID_REGEX, "_")
+    // CUE 的多个曲目共用同一物理文件，标签编辑和同秒变长的替换都产生新的版本。
+    internal fun coverCacheKey(song: LocalSong): String =
+        "${song.uri.sha256Hex(16)}-${song.modifiedAt}-${song.sizeBytes}" + (song.tagEditId?.let { "-${it.sha256Hex(8)}" } ?: "")
 
     fun clearCoverCache(context: Context) {
         val directory = coverDir(context)
@@ -257,6 +366,8 @@ object LocalTagReader {
             coverGeneration++
             coverCache.clear()
             diskCovers = null
+            diskThumbnails = null
+            missing.clear()
             var failure: Throwable? = null
             try {
                 if (directory.exists() && (!directory.deleteRecursively() || directory.exists())) {
@@ -281,14 +392,16 @@ object LocalTagReader {
         key: String,
         bytes: ByteArray,
         previousVersionPrefix: String? = null,
+        small: Boolean = false,
     ): String? = runCatching {
-        val dir = coverDir(context)
+        val dir = if (small) thumbnailDir(context) else coverDir(context)
         if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) {
             throw IOException("无法创建本地封面缓存目录：${dir.absolutePath}")
         }
         // 系统清理缓存或切换目录时重新盘点。平时通过本次写入、删除增量维护。
-        val index = diskCovers?.takeIf { it.directory == dir && it.directoryModified == dir.lastModified() }
-            ?: DiskCoverIndex(dir).also { diskCovers = it }
+        val existing = if (small) diskThumbnails else diskCovers
+        val index = existing?.takeIf { it.directory == dir && it.directoryModified == dir.lastModified() }
+            ?: DiskCoverIndex(dir).also { if (small) diskThumbnails = it else diskCovers = it }
         val cached = writeCacheFile(File(dir, "$key.img"), bytes)
         index.put(cached, bytes.size.toLong(), cached.lastModified())
         if (previousVersionPrefix != null) {
@@ -296,27 +409,36 @@ object LocalTagReader {
                 .forEach { removeCoverLocked(index, it) }
         }
         val uri = Uri.fromFile(cached).toString()
-        coverCache[key] = uri
-        trimDiskCacheLocked(index, cached)
+        if (!small) coverCache[key] = uri
+        trimDiskCacheLocked(index, cached, small)
         index.directoryModified = dir.lastModified()
         uri
     }.getOrNull()
 
-    private fun trimDiskCacheLocked(index: DiskCoverIndex, keep: File) {
-        fun fits() = index.entries.size <= MAX_DISK_COVERS && index.totalBytes <= MAX_DISK_COVER_BYTES
+    private fun trimDiskCacheLocked(index: DiskCoverIndex, keep: File, small: Boolean) {
+        val count = if (small) MAX_THUMBNAILS else MAX_DISK_COVERS
+        val bytes = if (small) MAX_THUMBNAIL_BYTES else MAX_DISK_COVER_BYTES
+        fun fits() = index.entries.size <= count && index.totalBytes <= bytes
         if (fits()) return
-        for ((file, _) in index.entries.entries.sortedBy { it.value.lastModified }) {
-            if (fits()) break
-            if (file != keep) removeCoverLocked(index, file)
+        // 通常只需淘汰一张，避免大曲库每插入一张就重新排序整个索引。
+        val oldest = index.entries.minByOrNull { if (it.key == keep) Long.MAX_VALUE else it.value.lastModified }?.key
+        if (oldest != null && oldest != keep) removeCoverLocked(index, oldest)
+        if (!fits()) {
+            for ((file, _) in index.entries.entries.sortedBy { it.value.lastModified }) {
+                if (fits()) break
+                if (file != keep) removeCoverLocked(index, file)
+            }
         }
     }
 
     private fun removeCoverLocked(index: DiskCoverIndex, file: File) {
         if (file.delete() || !file.exists()) {
             index.remove(file)
-            coverCache.remove(file.name.removeSuffix(".img"))
+            if (index === diskCovers) coverCache.remove(file.name.removeSuffix(".img"))
         }
     }
+
+    private fun thumbnailDir(context: Context) = File(coverDir(context), "thumbs")
 
     private fun coverDir(context: Context): File =
         File(context.cacheDir, LOCAL_COVER_CACHE_DIR)
@@ -365,7 +487,7 @@ object LocalTagReader {
                 channel != null && String(header, 0, 4, Charsets.US_ASCII) == "RIFF" -> readWavLyrics(channel)
                 channel != null && String(header, 0, 4, Charsets.US_ASCII) == "DSD " -> readDsfLyrics(channel)
                 channel != null && header[0] == 0x30.toByte() && header[1] == 0x26.toByte() -> readAsfLyrics(channel)
-                String(header, 0, 4, Charsets.US_ASCII) == "fLaC" -> readFlac(stream, includeCover = false, lyricsOnly = true)?.lyrics
+                String(header, 0, 4, Charsets.US_ASCII) == "fLaC" -> readFlac(stream, FlacRead.LYRICS)?.lyrics
                 String(header, 0, 4, Charsets.US_ASCII) == "OggS" -> readOggLyrics(stream)
                 String(header, 4, 4, Charsets.US_ASCII) == "ftyp" -> readMp4Lyrics(stream)
                 else -> null
@@ -476,13 +598,16 @@ object LocalTagReader {
         val hasComments: Boolean,
     )
 
-    internal fun readFlacUnderLease(context: Context, uri: Uri, includeCover: Boolean): FlacMetadata? =
+    internal fun readFlacUnderLease(context: Context, uri: Uri, mode: FlacRead): FlacMetadata? =
         runCatching {
-            context.contentResolver.openInputStream(uri)?.buffered()?.use { readFlac(it, includeCover) }
+            context.contentResolver.openInputStream(uri)?.buffered()?.use { readFlac(it, mode) }
         }.getOrNull()
 
     /** 系统媒体库可能只认出文件名。扫描、编辑和写后校验共用同一套原生标签读取。 */
-    internal fun readFlac(input: InputStream, includeCover: Boolean, lyricsOnly: Boolean = false): FlacMetadata? {
+    internal fun readFlac(input: InputStream, mode: FlacRead): FlacMetadata? {
+        val includeCover = mode == FlacRead.FULL || mode == FlacRead.COVER
+        val readTags = mode == FlacRead.FULL || mode == FlacRead.TAGS
+        var deferredComments: ByteArray? = null
         val marker = input.readExact(4) ?: return null
         if (marker.decodeToString() != "fLaC") return null
         var audio: FlacAudioMetadata? = null
@@ -498,28 +623,38 @@ object LocalTagReader {
             val type = first and 0x7F
             val length = beInt(header, 1, 3)
             when {
-                type == 0 && length == 34 && blockCount == 1 && !lyricsOnly -> {
+                type == 0 && length == 34 && blockCount == 1 && readTags -> {
                     val body = input.readExact(length) ?: return null
                     audio = parseFlacAudioMetadata(marker + header + body)
                 }
+                // 常规封面来自 PICTURE。无原生图片时才解析 Vorbis 的内嵌图片。
+                type == 4 && mode == FlacRead.COVER -> {
+                    if (deferredComments == null && picture == null && length <= MAX_TAG_BYTES) {
+                        deferredComments = input.readExact(length) ?: return null
+                    } else if (!input.skipExact(length.toLong())) return null
+                }
                 type == 4 && length <= MAX_TAG_BYTES -> {
                     val body = input.readExact(length) ?: return null
-                    if (!lyricsOnly && tags == null) tags = readVorbisTags(body, includeCover)
+                    if (readTags && tags == null) tags = readVorbisTags(body, includeCover)
                     val found = readVorbisComment(body)
                     if (plain.isBlank()) plain = found.plain
                     if (ttml.isBlank()) ttml = found.ttml
                 }
                 type == 6 && includeCover && !foundFront && length <= MAX_TAG_BYTES -> {
-                    val decoded = decodeFlacPicture(input.readExact(length) ?: return null)
+                    val decoded = try { readFlacPicture(input, length) } catch (_: EOFException) { return null }
                     if (decoded != null) {
                         foundFront = decoded.type == 3
                         if (picture == null || foundFront) picture = decoded.bytes
+                        if (mode == FlacRead.COVER && foundFront) {
+                            return FlacMetadata(null, LocalTagPatch(cover = picture), null, false)
+                        }
                     }
                 }
                 !input.skipExact(length.toLong()) -> return null
             }
             if (first and 0x80 != 0) {
                 val lyrics = EmbeddedLyrics(plain, ttml).takeUnless { it.isBlank }
+                if (picture == null) deferredComments?.let { picture = readVorbisTags(it, includeCover = true)?.cover }
                 val fields = tags ?: LocalTagPatch()
                 return FlacMetadata(audio, fields.copy(cover = picture ?: fields.cover, lyrics = plain.ifBlank { ttml }),
                     lyrics, tags != null)

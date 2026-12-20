@@ -1151,6 +1151,38 @@ internal object Id3Writer {
 
     internal fun readTags(tag: ByteArray): LocalTagPatch = readBlob(tag, editing = false).metadata()
 
+    /** 列表仅读取标准 ID3v2.3/4 正面图片，跳过歌词和其它帧，避免复制整个标签。 */
+    internal fun readFrontCover(input: java.io.BufferedInputStream): ByteArray? {
+        val tag = input.readId3Prefix() ?: return null
+        val major = tag.header[3].toInt()
+        if (major !in 3..4 || tag.header[5].toInt() != 0 || tag.bodySize > MAX_TAG_SIZE) return null
+        val header = ByteArray(10)
+        val data = java.io.DataInputStream(input)
+        var remaining = tag.bodySize
+        while (remaining >= header.size) {
+            data.readFully(header)
+            if (header[0].toInt() == 0) return null
+            val length = if (major == 4) syncSafe(header, 4) else beInt(header, 4)
+            remaining -= header.size
+            if (length !in 1..remaining) return null
+            if (beInt(header, 0) == 0x41504943 /* APIC */ && header[9].toInt() == 0 && length <= MAX_EMBEDDED_COVER_BYTES) {
+                val start = ByteArray(minOf(length, 256))
+                input.mark(start.size)
+                data.readFully(start)
+                val offset = pictureOffset(start)
+                if (pictureType(start) == 3 && offset != null && length > offset) {
+                    input.reset()
+                    input.skipId3Bytes(offset)
+                    return ByteArray(length - offset).also { data.readFully(it) }
+                }
+                return null
+            }
+            input.skipId3Bytes(length)
+            remaining -= length
+        }
+        return null
+    }
+
     internal fun readMp3Tags(input: InputStream): LocalTagPatch? =
         readExistingTag(input, Long.MAX_VALUE).takeIf { it.audioOffset > 0L }?.metadata()
 
@@ -1303,6 +1335,12 @@ internal object Id3Writer {
     }
 
     private fun decodePicture(payload: ByteArray): ByteArray? {
+        val start = pictureOffset(payload) ?: return null
+        if (payload.size - start !in 1..MAX_EMBEDDED_COVER_BYTES) return null
+        return payload.copyOfRange(start, payload.size)
+    }
+
+    private fun pictureOffset(payload: ByteArray): Int? {
         val mimeEnd = (1 until payload.size).firstOrNull { payload[it] == 0.toByte() } ?: return null
         val stride = when (payload.first().toInt()) {
             0, 3 -> 1
@@ -1311,10 +1349,7 @@ internal object Id3Writer {
         }
         for (offset in mimeEnd + 2..payload.size - stride step stride) {
             if ((offset until offset + stride).all { payload[it] == 0.toByte() }) {
-                val start = offset + stride
-                return if (payload.size - start in 1..MAX_EMBEDDED_COVER_BYTES) {
-                    payload.copyOfRange(start, payload.size)
-                } else null
+                return offset + stride
             }
         }
         return null

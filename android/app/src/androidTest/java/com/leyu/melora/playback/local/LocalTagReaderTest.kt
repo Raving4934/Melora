@@ -106,7 +106,7 @@ class LocalTagReaderTest {
             assertEquals(patch.album, draft.local.album)
             assertEquals(patch.copy(cover = null), draft.tags.copy(cover = null))
             assertArrayEquals(cover, draft.tags.cover)
-            val actual = requireNotNull(file.inputStream().use { LocalTagReader.readFlac(it, true) })
+            val actual = requireNotNull(file.inputStream().use { LocalTagReader.readFlac(it, FlacRead.FULL) })
             for (wrong in listOf(LocalTagPatch(title = "错误"), LocalTagPatch(artist = ""), LocalTagPatch(album = ""),
                 LocalTagPatch(year = 0), LocalTagPatch(lyrics = ""), LocalTagPatch(cover = byteArrayOf()))) {
                 assertTrue(runCatching { verifyFlacChanges(wrong, actual) }.isFailure)
@@ -1178,7 +1178,7 @@ class LocalTagReaderTest {
     }
 
     @Test
-    fun memoryCoverCacheIsBoundedAndUsesLeastRecentlyUsedEviction() {
+    fun memoryCoverCacheIsBoundedAndUsesLeastRecentlyUsedEviction() = runBlocking {
         val songs = (0..256).map { testSong("song-$it") }
         songs.dropLast(1).forEach { song ->
             assertNotNull(LocalTagReader.cacheCover(context, song, byteArrayOf(1)))
@@ -1189,8 +1189,62 @@ class LocalTagReaderTest {
 
         val cache = coverCache()
         assertEquals(256, cache.size)
-        assertTrue(cache.containsKey("song-0-1"))
-        assertFalse(cache.containsKey("song-1-1"))
+        assertTrue(cache.containsKey(LocalTagReader.coverCacheKey(songs[0])))
+        assertFalse(cache.containsKey(LocalTagReader.coverCacheKey(songs[1])))
+    }
+
+    @Test
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 28)
+    fun listThumbnailIsSharedAcrossTracksAndDoesNotReplaceEditableArtwork() = runBlocking {
+        withTagWriteFixture { file, song, _ ->
+            val image = android.graphics.Bitmap.createBitmap(920, 920, android.graphics.Bitmap.Config.ARGB_8888)
+            val cover = ByteArrayOutputStream().use {
+                image.eraseColor(android.graphics.Color.BLUE)
+                image.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, it)
+                image.recycle()
+                it.toByteArray()
+            }
+            DownloadMetadataWriter.write(file, ".mp3", song.title, song.artist, song.album, cover, null)
+            val track = song.copy(sizeBytes = file.length(), modifiedAt = file.lastModified())
+            val list = requireNotNull(LocalTagReader.listCoverUri(context, track))
+            assertEquals(list, LocalTagReader.listCoverUri(context, track.copy(id = "cue-2")))
+            val small = File(requireNotNull(Uri.parse(list).path))
+            assertEquals(160, android.graphics.BitmapFactory.decodeFile(small.path).width)
+            val original = requireNotNull(LocalTagReader.bestCoverUri(context, LocalPlaybackFile(track.uri, track)))
+            assertTrue(original != list)
+            assertArrayEquals(cover, File(requireNotNull(Uri.parse(original).path)).readBytes())
+            val revised = track.copy(tagEditId = "updated")
+            assertTrue(list != LocalTagReader.listCoverUri(context, revised))
+            val filled = saveLibraryPatch(context, track, LocalTagPatch(cover = cover))
+            val persistent = File(requireNotNull(Uri.parse(filled.coverUri).path))
+            val fromLibrary = requireNotNull(LocalTagReader.listCoverUri(context, filled))
+            assertTrue(fromLibrary != list && fromLibrary != filled.coverUri)
+            LocalTagReader.clearCoverCache(context)
+            assertFalse(small.exists())
+            assertFalse(LocalTagReader.isUsableCoverUri(fromLibrary))
+            assertArrayEquals(cover, persistent.readBytes())
+        }
+    }
+
+    @Test
+    fun recentlyReadCoverSurvivesEvictionAndOldestUnusedIsRemoved() = runBlocking {
+        val song = testSong("hot")
+        val directory = File(cacheRoot, LOCAL_COVER_CACHE_DIR).apply { mkdirs() }
+        val time = System.currentTimeMillis() - 7_200_000
+        val hot = File(directory, LocalTagReader.coverCacheKey(song) + ".img").apply {
+            writeBytes(byteArrayOf(1))
+            assertTrue(setLastModified(time))
+        }
+        val cold = File(directory, "cold.img").apply {
+            writeBytes(byteArrayOf(1))
+            assertTrue(setLastModified(time + 2000))
+        }
+        assertNotNull(LocalTagReader.coverUri(context, song))
+        val next = File(directory, "large.img")
+        RandomAccessFile(next, "rw").use { it.setLength(64L * 1024 * 1024 - 2) }
+        assertNotNull(LocalTagReader.cacheCover(context, testSong("insert"), byteArrayOf(1)))
+        assertTrue(hot.exists())
+        assertFalse(cold.exists())
     }
 
     @Test
@@ -1210,14 +1264,14 @@ class LocalTagReaderTest {
         val unrelated = File(cacheRoot, "$LOCAL_COVER_CACHE_DIR/unrelated.img")
 
         assertNotNull(LocalTagReader.cacheCover(context, oldSong, byteArrayOf(1)))
-        assertNotNull(coverCache()["versioned-1"])
+        assertNotNull(coverCache()[LocalTagReader.coverCacheKey(oldSong)])
         unrelated.writeBytes(byteArrayOf(9))
 
         assertNotNull(LocalTagReader.cacheCover(context, newSong, byteArrayOf(2)))
 
-        assertNull(coverCache()["versioned-1"])
-        assertNotNull(coverCache()["versioned-2"])
-        assertFalse(File(cacheRoot, "$LOCAL_COVER_CACHE_DIR/versioned-1.img").exists())
+        assertNull(coverCache()[LocalTagReader.coverCacheKey(oldSong)])
+        assertNotNull(coverCache()[LocalTagReader.coverCacheKey(newSong)])
+        assertFalse(File(cacheRoot, "$LOCAL_COVER_CACHE_DIR/${LocalTagReader.coverCacheKey(oldSong)}.img").exists())
         assertTrue(unrelated.exists())
     }
 
@@ -1266,10 +1320,10 @@ class LocalTagReaderTest {
         assertTrue(oversized.setLastModified(oldTime))
         assertTrue(directory.setLastModified(oldTime))
 
-        assertNotNull(LocalTagReader.cacheCover(context, testSong("current"), byteArrayOf(2)))
+        val current = requireNotNull(LocalTagReader.cacheCover(context, testSong("current"), byteArrayOf(2)))
 
         assertFalse(oversized.exists())
-        assertTrue(File(directory, "current-1.img").isFile)
+        assertTrue(File(requireNotNull(Uri.parse(current).path)).isFile)
     }
 
     @Test

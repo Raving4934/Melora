@@ -185,8 +185,9 @@ internal fun rememberLocalSongArtwork(song: LocalSong?, playbackCover: String?):
     val context = LocalContext.current
     // 同一首歌复查期间保留已读到的封面；换文件后从新曲目的索引开始。
     val cover = key(song.id, song.uri) {
-        produceState(song.coverUri, song.coverUri, song.modifiedAt, song.sizeBytes) {
-            value = withContext(Dispatchers.IO) { LocalTagReader.bestCoverUri(context, song) }
+        val initial = song.coverUri?.takeUnless { it.startsWith("file:") }
+        produceState(initial, song.coverUri, song.modifiedAt, song.sizeBytes, song.tagEditId) {
+            value = withContext(Dispatchers.IO) { LocalTagReader.listCoverUri(context, song) }
         }.value
     }
     return preferredLocalArtwork(cover, playbackCover)
@@ -318,7 +319,9 @@ fun OnlineSongRow(
     val qualityBadge = remember(song, matchedLocal) {
         if (matchedLocal != null) matchedLocal.qualityBadge else song.bestQualityBadge
     }
-    val artwork = rememberOnlineSongCover(song, enabled = showCovers)
+    val artwork = if (showCovers && song.source == LocalSong.SOURCE && matchedLocal != null) {
+        rememberLocalSongArtwork(matchedLocal, null)
+    } else rememberOnlineSongCover(song, enabled = showCovers)
     val highlighted = isCurrent ?: isCurrentListSong(song)
     val rowBg = if (highlightContainer && highlighted) {
         BrandBlue.copy(alpha = if (com.leyu.melora.ui.theme.MeloraAppearance.isDark) 0.16f else 0.08f)

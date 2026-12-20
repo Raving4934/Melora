@@ -61,7 +61,7 @@ internal suspend fun readLocalMetadata(context: Context, song: LocalSong): Local
     LocalMediaIoCoordinator.withRead(context, uri) {
         val revision = LocalTagFiller.readRevision(context, song)
         if (extension == ".flac") {
-            val flac = LocalTagReader.readFlacUnderLease(context, uri, includeCover = true)
+            val flac = LocalTagReader.readFlacUnderLease(context, uri, FlacRead.FULL)
             if (flac?.audio != null) {
                 val duration = flac.audio.durationMs.takeIf { it > 0L } ?: song.durationMs
                 val tags = flac.tags
@@ -138,7 +138,7 @@ internal fun patchLocalTags(file: File, extension: String, patch: LocalTagPatch)
     }
     check(detectAudioExtension(file) == extension) { "写入后音频格式校验失败" }
     if (extension == ".flac") {
-        val result = file.inputStream().buffered().use { LocalTagReader.readFlac(it, includeCover = patch.cover != null) }
+        val result = file.inputStream().buffered().use { LocalTagReader.readFlac(it, if (patch.cover != null) FlacRead.FULL else FlacRead.TAGS) }
         checkNotNull(result) { "FLAC 标签回读失败" }
         verifyFlacChanges(patch, result)
         return

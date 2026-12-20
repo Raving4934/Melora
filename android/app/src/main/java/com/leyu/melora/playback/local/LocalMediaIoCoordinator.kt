@@ -30,6 +30,19 @@ internal object LocalMediaIoCoordinator {
     private val changed = state.newCondition()
     private val entries = mutableMapOf<String, Entry>()
 
+    // 只在写操作与短读重叠时才需要判断 MediaStore URI 与 file URI 是否为同一文件。
+    private class CoverRead(val uri: Uri)
+    private val coverReads = mutableSetOf<CoverRead>()
+    private var writers = 0
+
+    internal fun <T> withCoverRead(context: Context, uri: Uri, block: () -> T): T {
+        if (uri.scheme != "content" || uri.authority != MediaStore.AUTHORITY) return withRead(context, uri, block)
+        val read = state.withLock {
+            if (writers == 0) CoverRead(uri).also(coverReads::add) else null
+        } ?: return withRead(context, uri, block)
+        return try { block() } finally { state.withLock { coverReads.remove(read) } }
+    }
+
     internal fun <T> withRead(context: Context, uri: Uri, block: () -> T): T {
         val lease = acquireRead(context, uri)
         return try { block() } finally { lease.close() }
@@ -44,8 +57,15 @@ internal object LocalMediaIoCoordinator {
     ): T = withContext(Dispatchers.IO) {
         val key = resourceKey(context, uri) ?: return@withContext block()
         val entry = retain(key)
+        // 先登记写请求，后来的读取改用常规路径租约。锁外解析既有短读，避免阻塞其它文件。
+        val active = state.withLock {
+            writers++
+            if (allowOpenReaders) emptyList() else coverReads.toList()
+        }
         var acquired = false
         try {
+            val conflicts = active.filter { it.uri == uri || resourceKey(context, it.uri) == key }
+            while (state.withLock { conflicts.any(coverReads::contains) }) delay(WAIT_SLICE_MS)
             while (!acquireWriter(entry, allowOpenReaders)) {
                 currentCoroutineContext().ensureActive()
                 delay(WAIT_SLICE_MS)
@@ -55,6 +75,7 @@ internal object LocalMediaIoCoordinator {
             block()
         } finally {
             if (acquired) releaseWriter(key, entry) else release(key, entry)
+            state.withLock { writers-- }
         }
     }
 

@@ -8,6 +8,7 @@ import com.leyu.melora.playback.local.writeWavLyrics
 import com.leyu.melora.playback.local.writeMp4Lyrics
 import com.leyu.melora.playback.local.writeOggLyrics
 import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -372,22 +373,36 @@ internal object FlacMetadataWriter {
 /** FLAC 原生 PICTURE 与 Ogg 的 METADATA_BLOCK_PICTURE 使用相同布局。 */
 internal data class FlacPicture(val type: Int, val mime: String, val bytes: ByteArray)
 
-internal fun decodeFlacPicture(block: ByteArray): FlacPicture? {
-    val input = ByteBuffer.wrap(block)
-    if (input.remaining() < 8) return null
-    val type = input.int
-    val mimeSize = input.int
-    if (mimeSize !in 1..minOf(128, input.remaining())) return null
-    val mime = String(block, input.position(), mimeSize, Charsets.US_ASCII)
-    if (!mime.startsWith("image/")) return null
-    input.position(input.position() + mimeSize)
-    if (input.remaining() < 24) return null
-    val descriptionSize = input.int
-    if (descriptionSize !in 0..input.remaining() - 20) return null
-    input.position(input.position() + descriptionSize + 16) // 宽高、位深和调色板。
-    val length = input.int
-    if (length <= 0 || length != input.remaining()) return null
-    return FlacPicture(type, mime, block.copyOfRange(input.position(), block.size))
+internal fun decodeFlacPicture(block: ByteArray): FlacPicture? =
+    readFlacPicture(block.inputStream(), block.size)
+
+/** 只分配最终图片。无效字段也必须停在本块末尾，后面可能还有正面封面。 */
+internal fun readFlacPicture(stream: InputStream, blockSize: Int): FlacPicture? {
+    val input = DataInputStream(stream)
+    fun skip(count: Int) {
+        var left = count
+        while (left > 0) {
+            val n = input.skipBytes(left)
+            if (n == 0) input.readByte()
+            left -= maxOf(1, n)
+        }
+    }
+    fun reject(remaining: Int): FlacPicture? {
+        skip(remaining)
+        return null
+    }
+    if (blockSize < 33) return reject(blockSize)
+    val type = input.readInt()
+    val mimeSize = input.readInt()
+    if (mimeSize !in 1..minOf(128, blockSize - 32)) return reject(blockSize - 8)
+    val mime = String(ByteArray(mimeSize).also(input::readFully), Charsets.US_ASCII)
+    val descriptionSize = input.readInt()
+    val available = blockSize - 32 - mimeSize
+    if (!mime.startsWith("image/") || descriptionSize !in 0..available) return reject(available + 20)
+    skip(descriptionSize + 16) // 描述、宽高、位深和调色板。
+    val length = input.readInt()
+    if (length <= 0 || length != available - descriptionSize) return reject(available - descriptionSize)
+    return FlacPicture(type, mime, ByteArray(length).also(input::readFully))
 }
 
 internal fun embeddedCoverMime(cover: ByteArray): String = when {
