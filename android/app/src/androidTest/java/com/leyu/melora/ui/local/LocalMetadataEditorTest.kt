@@ -17,11 +17,14 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
 import com.leyu.melora.playback.LocalTagPatch
+import com.leyu.melora.playback.local.LocalInfoGaps
 import com.leyu.melora.playback.local.LocalMetadataSnapshot
 import com.leyu.melora.playback.local.LocalSong
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.theme.MeloraTheme
 import com.leyu.melora.ui.withDialogViewport
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -66,6 +69,65 @@ class LocalMetadataEditorTest {
         draft.year.setTextAndPlaceCursorAtEnd("2020")
         draft.title.setTextAndPlaceCursorAtEnd(" ")
         assertTrue(runCatching { draft.patch() }.isFailure)
+    }
+
+    @Test fun suggestionKeepsExistingOrClearedTagsAndSidecarLyrics() {
+        val editable = MetadataDraft(LocalMetadataSnapshot(song, "test",
+            LocalTagPatch(title = song.title, artist = song.artist, cover = byteArrayOf(1)), true))
+        editable.artist.setTextAndPlaceCursorAtEnd("")
+        editable.apply(LocalSearchMetadata(album = "手选专辑"), coverOnly = false)
+        editable.album.setTextAndPlaceCursorAtEnd("")
+        val fields = editable.applySuggestion(LocalTagPatch(
+            title = "错误标题", artist = "候选歌手", album = "候选专辑",
+            year = 2023, lyrics = "[00:01]候选歌词", cover = byteArrayOf(2),
+        ))
+        assertEquals(listOf("年份"), fields)
+        assertEquals(LocalTagPatch(artist = "", year = 2023), editable.patch())
+    }
+
+    @Test fun smartFillShowsPreviewWithoutWritingAndFitsShortWindow() {
+        val local = song.copy(album = "")
+        val editable = MetadataDraft(LocalMetadataSnapshot(local, "test",
+            LocalTagPatch(title = local.title, artist = local.artist, year = local.year), false))
+        val model = MetadataEditorModel().also { it.open(local); it.draft = editable }
+        val requested = AtomicReference<Pair<LocalSong, LocalInfoGaps>>()
+        val result = CompletableDeferred<LocalTagPatch?>()
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.4f)) {
+                MeloraTheme {
+                    LocalMetadataEditor(local, model) { _, target, gaps ->
+                        requested.set(target to gaps)
+                        result.await()
+                    }
+                }
+            }
+        }
+        val fill = compose.onNodeWithText("智能补全")
+        compose.awaitStable(fill)
+        compose.withDialogViewport(widthDp = 300, heightDp = 220) {
+            compose.onNodeWithText("联网搜索").performScrollTo().assertIsDisplayed()
+            fill.performScrollTo().assertIsDisplayed()
+            val size = fill.fetchSemanticsNode().size
+            fill.performClick()
+            compose.waitUntil(5_000) { requested.get() != null }
+            fill.assertIsNotEnabled()
+            assertEquals(size, fill.fetchSemanticsNode().size)
+            assertEquals(local, requested.get().first)
+            assertEquals(
+                LocalInfoGaps(artist = false, album = true, cover = true, lyric = true, year = false),
+                requested.get().second,
+            )
+            compose.runOnIdle { editable.lyrics.setTextAndPlaceCursorAtEnd("手填歌词") }
+            result.complete(LocalTagPatch(album = "补全专辑", lyrics = "候选歌词"))
+            compose.waitUntil(5_000) { editable.album.text.toString() == "补全专辑" }
+            compose.onNodeWithContentDescription("歌词").performScrollTo().assertTextContains("手填歌词")
+            compose.onNodeWithText("确认写入原文件").assertDoesNotExist()
+            compose.onNodeWithText("写入歌曲").performScrollTo().performClick()
+            compose.onNodeWithText("补全专辑").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("确认写入").performScrollTo().assertIsEnabled()
+            compose.onNodeWithText("返回编辑").performScrollTo().performClick()
+            assertEquals(local, model.song)
+        }
     }
 
     @Test fun localMenuReachesConfirmationAndWritesTheSelectedFile() {

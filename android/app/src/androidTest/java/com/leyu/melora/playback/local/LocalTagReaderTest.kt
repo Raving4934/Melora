@@ -1,6 +1,8 @@
 package com.leyu.melora.playback.local
 
 import com.leyu.melora.playback.FlacMetadataWriter
+import com.leyu.melora.playback.LocalFillFields
+import com.leyu.melora.playback.PlatformSource
 import com.leyu.melora.playback.LocalTagPatch
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.EmbeddedLyrics
@@ -18,12 +20,15 @@ import com.leyu.melora.playback.DownloadMetadataWriter
 import com.leyu.melora.playback.detectAudioExtension
 import com.leyu.melora.playback.inspectDownloadAudio
 import com.leyu.melora.playback.sameDownloadedBytes
+import com.leyu.melora.playback.sdk.OnlineLyric
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.SourceResolver
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import android.content.Context
@@ -496,6 +501,202 @@ class LocalTagReaderTest {
         }
     }
 
+    @Test fun libraryFillSurvivesReloadAndLeavesAudioAndUnselectedFieldsAlone() = runBlocking {
+        withTagWriteFixture { file, song, player ->
+            val local = song.copy(album = "", year = 0)
+            val original = file.readBytes()
+            LocalMediaStore.replaceAll(listOf(local))
+            val track = UiTrack.fromOnline(local.toOnlineSong())
+            player.value = PlayerUiState(current = track, localPlaybackFile = LocalPlaybackFile(local.uri, local))
+            MeloraSettings.localAutoFillInfo.value = true
+            MeloraSettings.localFillFields.value = LocalFillFields.ALBUM
+            withAlbumMatch(local) {
+                LocalTagFiller.consider(context, track, local)
+                awaitTagJobs()
+                val enriched = LocalMediaStore.find(local.id)!!
+                assertEquals("目录专辑", enriched.album)
+                assertEquals(0, enriched.year)
+                assertTrue(enriched.infoFilled)
+                assertFalse(queuedTagWrites().containsKey(local.id))
+                val reloaded = LocalSong.fromJson(enriched.toJson())!!
+                assertEquals("目录专辑", preserveLocalEnrichment(local, reloaded).album)
+                assertFalse(shouldFillLocalInfo(reloaded))
+                assertTrue(shouldFillLocalInfo(reloaded, LocalFillOptions(writeFile = true)))
+                flushTagWrites(player)
+                assertArrayEquals(original, file.readBytes())
+            }
+        }
+    }
+
+    @Test fun libraryArtworkAndTimedLyricsSurviveCacheClearingButNotAnAudioReplacement() = runBlocking {
+        withTagWriteFixture { file, song, _ ->
+            file.writeBytes(audioAfterId3(file.readBytes()))
+            val local = song.copy(sizeBytes = file.length(), modifiedAt = file.lastModified())
+            val text = "[00:00.000]<00:00.000>时<00:00.300>间<00:00.600>"
+            val patch = LocalTagPatch(cover = pngCover(android.graphics.Color.BLUE), lyrics = text)
+            val result = saveLibraryPatch(context, local, patch)
+            val reloaded = LocalSong.fromJson(result.toJson())!!
+            LocalMediaStore.replaceAll(listOf(reloaded))
+            LocalTagReader.clearCoverCache(context)
+            LyricRepository.clear(context)
+            assertEquals(text, reloaded.libraryLyricText(context))
+            assertTrue(LocalTagReader.isUsableCoverUri(requireNotNull(reloaded.coverUri)))
+            val track = UiTrack.fromOnline(local.toOnlineSong())
+            val lyric = LyricRepository.observe(context, track, LocalPlaybackFile(local.uri, local)).first()
+            assertEquals("曲库补全", lyric?.source)
+            assertEquals(2, requireNotNull(lyric).lines.first().words.size)
+            val replacement = preserveLocalEnrichment(local.copy(modifiedAt = local.modifiedAt + 1), reloaded)
+            assertNull(replacement.libraryLyrics)
+            assertNull(replacement.coverUri)
+        }
+    }
+
+    @Test fun quickSkipAndDisabledWritingDoNotChangeTheFile() = runBlocking {
+        withTagWriteFixture { file, song, player ->
+            val original = file.readBytes()
+            val local = song.copy(album = "")
+            LocalMediaStore.replaceAll(listOf(local))
+            val track = UiTrack.fromOnline(local.toOnlineSong())
+            player.value = PlayerUiState(current = track, localPlaybackFile = LocalPlaybackFile(local.uri, local))
+            MeloraSettings.localAutoFillInfo.value = true
+            MeloraSettings.localFillFields.value = LocalFillFields.ALBUM
+            withAlbumMatch(local) {
+                LocalTagFiller.consider(context, track, local)
+                flushTagWrites(player)
+                assertEquals("", LocalMediaStore.find(local.id)?.album)
+                player.value = PlayerUiState(current = track, localPlaybackFile = LocalPlaybackFile(local.uri, local))
+                queueAutomaticWrite(local.copy(album = "未确认"), lyricOnly = false)
+                assertTrue(queuedTagWrites().containsKey(local.id))
+                MeloraSettings.localFillWriteFile.value = false
+                flushTagWrites(player)
+                assertFalse(queuedTagWrites().containsKey(local.id))
+                assertArrayEquals(original, file.readBytes())
+            }
+        }
+    }
+
+    @Test fun fileModeFillsOnlyAfterPlaybackMovesAndKeepsManualBlanks() = runBlocking {
+        withTagWriteFixture { file, song, player ->
+            val original = id3Tag(id3Frame("TPE1", byteArrayOf(3) + "测试歌手".toByteArray())) + audioAfterId3(file.readBytes())
+            file.writeBytes(original)
+            val local = song.copy(album = "", sizeBytes = file.length(), modifiedAt = file.lastModified(),
+                tagEditId = "0123456789abcdef", manualFields = LocalFillFields.YEAR)
+            LocalMediaStore.replaceAll(listOf(local))
+            val track = UiTrack.fromOnline(local.toOnlineSong())
+            player.value = PlayerUiState(current = track, localPlaybackFile = LocalPlaybackFile(local.uri, local))
+            MeloraSettings.localAutoFillInfo.value = true
+            MeloraSettings.localFillWriteFile.value = true
+            MeloraSettings.localFillFields.value = LocalFillFields.ALBUM or LocalFillFields.YEAR
+            withAlbumMatch(readLocalMetadata(context, local).local) {
+                LocalTagFiller.consider(context, track, local)
+                awaitTagJobs()
+                assertTrue(queuedTagWrites().containsKey(local.id))
+                assertArrayEquals(original, file.readBytes())
+                flushTagWrites(player)
+                assertEquals("目录专辑", LocalTagReader.read(context, local.uri)?.album)
+                val saved = requireNotNull(LocalMediaStore.find(local.id))
+                assertEquals(0, saved.year)
+                assertEquals(LocalFillFields.YEAR, saved.manualFields)
+                assertArrayEquals(audioAfterId3(original), audioAfterId3(file.readBytes()))
+            }
+        }
+    }
+
+    @Test fun wordPreferenceWorksWithoutAutoFillAndDoesNotReuseTheOtherMatchingPolicy() = runBlocking {
+        withTagWriteFixture { file, song, _ ->
+            val original = audioAfterId3(file.readBytes())
+            file.writeBytes(original)
+            val local = song.copy(sizeBytes = file.length(), modifiedAt = file.lastModified())
+            LocalMediaStore.replaceAll(listOf(local))
+            val track = UiTrack.fromOnline(local.toOnlineSong())
+            val playback = LocalPlaybackFile(local.uri, local)
+            MeloraSettings.localFillFields.value = LocalFillFields.ALBUM
+            withLyricMatches(local) {
+                val gaps = localInfoGaps(local, hasCover = true, hasLyric = false, fields = LocalFillFields.LYRICS)
+                for (enabled in listOf(false, true, false)) {
+                    MeloraSettings.localFillWordLyrics.value = enabled
+                    val lyric = requireNotNull(LyricRepository.observe(context, track, playback).last())
+                    assertEquals(enabled, lyric.lines.single().words.isNotEmpty())
+                    assertEquals(lyric, LyricRepository.candidate(context, track, playback))
+                    val draft = requireNotNull(LocalTagFiller.suggest(context, local, gaps)?.lyrics)
+                    assertEquals(enabled, com.leyu.melora.playback.LyricParser.parse(draft).single().words.isNotEmpty())
+                }
+                assertFalse(MeloraSettings.localAutoFillInfo.value)
+                assertEquals(local, LocalMediaStore.find(local.id))
+                assertArrayEquals(original, file.readBytes())
+            }
+        }
+    }
+
+    @Test fun ordinaryLibraryLyricsCanGainTimingForPlaybackWithoutChangingTheSavedText() = runBlocking {
+        withTagWriteFixture { file, song, player ->
+            val original = audioAfterId3(file.readBytes())
+            file.writeBytes(original)
+            val local = song.copy(sizeBytes = file.length(), modifiedAt = file.lastModified())
+            val track = UiTrack.fromOnline(local.toOnlineSong())
+            val playback = LocalPlaybackFile(local.uri, local)
+            LocalMediaStore.replaceAll(listOf(local))
+            player.value = PlayerUiState(current = track, localPlaybackFile = playback)
+            MeloraSettings.localFillFields.value = LocalFillFields.LYRICS
+            MeloraSettings.localAutoFillInfo.value = true
+            MeloraSettings.localFillWordLyrics.value = false
+            withLyricMatches(local) {
+                LocalTagFiller.consider(context, track, local)
+                awaitTagJobs()
+                val filled = requireNotNull(LocalMediaStore.find(local.id))
+                val saved = requireNotNull(filled.libraryLyricText(context))
+                assertFalse(saved.contains('<'))
+                for (enabled in listOf(false, true, false)) {
+                    MeloraSettings.localFillWordLyrics.value = enabled
+                    val lyric = requireNotNull(LyricRepository.observe(context, track, playback).last())
+                    assertEquals("时间", lyric.lines.single().text)
+                    assertEquals(enabled, lyric.lines.single().words.isNotEmpty())
+                    assertEquals(saved, filled.libraryLyricText(context))
+                }
+                assertArrayEquals(original, file.readBytes())
+            }
+        }
+    }
+
+    /** 主平台只有普通歌词，其他平台提供同一首的逐字时间。全部命中测试缓存。 */
+    private suspend fun withLyricMatches(local: LocalSong, block: suspend () -> Unit) {
+        val song = local.toOnlineSong()
+        val base = OnlineSong(JSONObject(song.raw.toString()).put("source", "kw"))
+        val keys = mutableListOf<String>()
+        LyricRepository.clear(context)
+        try {
+            for (source in PlatformSource.musicIds) {
+                val match = SourceResolver.matchingCacheKey(song, source, "local:")
+                keys += match
+                OnlineCache.put(match, listOf(base))
+                val candidate = OnlineSong(JSONObject(base.raw.toString()).put("source", source))
+                val key = SourceResolver.matchingCacheKey(base, source)
+                keys += key
+                OnlineCache.put(key, listOf(candidate))
+                OnlineCache.put(SourceResolver.LYRIC_LOOKUP_PREFIX + candidate.audioUid, OnlineLyric(
+                    lyric = "[00:01.00]时间", source = source, song = candidate,
+                    lxlyric = if (source == "kw") "" else "[00:01.00]<0,300>时<300,300>间",
+                ))
+            }
+            block()
+        } finally {
+            keys.forEach { OnlineCache.clear(it) }
+            LyricRepository.clear(context)
+        }
+    }
+
+    private suspend fun withAlbumMatch(local: LocalSong, block: suspend () -> Unit) {
+        val song = local.toOnlineSong()
+        val keys = PlatformSource.musicIds.map { source ->
+            SourceResolver.matchingCacheKey(song, source, "local:").also { key ->
+                val result = JSONObject(song.raw.toString()).put("source", source)
+                    .put("albumName", "目录专辑").put("releaseDate", "2016-05-01")
+                OnlineCache.put(key, listOf(OnlineSong(result)))
+            }
+        }
+        try { block() } finally { keys.forEach { OnlineCache.clear(it) } }
+    }
+
     @Test fun replayKeepsEmbeddedCoverAndSkipsWritingWhenNoMissingTagCanBeFilled() = runBlocking {
         for (year in listOf(0, 2001)) withTagWriteFixture { file, song, player ->
             val original = id3Tag(id3Frame("APIC", apicBody(3, "front", 0xFF336699.toInt())),
@@ -505,8 +706,11 @@ class LocalTagReaderTest {
             val local = song.copy(year = year, sizeBytes = file.length(), modifiedAt = file.lastModified())
             LocalMediaStore.replaceAll(listOf(local))
             val track = UiTrack.fromOnline(local.toOnlineSong())
-            val key = SourceResolver.matchingCacheKey(local.toOnlineSong(), "kw", "local:")
-            OnlineCache.put(key, listOf(OnlineSong(JSONObject(local.toOnlineSong().raw.toString()).put("source", "kw"))))
+            val keys = PlatformSource.musicIds.map { source ->
+                SourceResolver.matchingCacheKey(local.toOnlineSong(), source, "local:").also { key ->
+                    OnlineCache.put(key, listOf(OnlineSong(JSONObject(local.toOnlineSong().raw.toString()).put("source", source).put("albumName", ""))))
+                }
+            }
             MeloraSettings.localAutoFillInfo.value = true
             try {
                 repeat(2) {
@@ -521,7 +725,7 @@ class LocalTagReaderTest {
                 assertTrue(LocalTagReader.isUsableCoverUri(requireNotNull(indexed.coverUri)))
                 assertEquals(local.modifiedAt, file.lastModified())
                 assertArrayEquals(original, file.readBytes())
-            } finally { OnlineCache.clear(key) }
+            } finally { keys.forEach { OnlineCache.clear(it) } }
         }
     }
 
@@ -696,15 +900,14 @@ class LocalTagReaderTest {
             @Suppress("UNCHECKED_CAST")
             val declined = LocalTagFiller.javaClass.getDeclaredField("authorizationDeclined")
                 .apply { isAccessible = true }.get(LocalTagFiller) as MutableSet<String>
-            @Suppress("UNCHECKED_CAST")
-            val inFlight = LocalTagFiller.javaClass.getDeclaredField("inFlight")
-                .apply { isAccessible = true }.get(LocalTagFiller) as Set<String>
+            val job = LocalTagFiller.javaClass.getDeclaredField("filling").apply { isAccessible = true }
             MeloraSettings.localAutoFillInfo.value = true
+            MeloraSettings.localFillWriteFile.value = true
             declined += song.id
             try {
                 LocalMediaIoCoordinator.withWrite(context, android.net.Uri.fromFile(file)) {
                     LocalTagFiller.consider(context, requireNotNull(player.value.current), song)
-                    assertFalse("已拒绝授权的自动请求不能再次进入标签读取/网络匹配", song.id in inFlight)
+                    assertFalse("已拒绝授权的自动请求不能再次进入标签读取/网络匹配", job.get(LocalTagFiller) != null)
                 }
                 val track = requireNotNull(player.value.current)
                 LocalTagFiller.requestLyricWrite(context, track, PlayerLyric(track.uid, song.title, song.artist,
@@ -731,6 +934,11 @@ class LocalTagReaderTest {
             .get(PlaybackController) as MutableStateFlow<PlayerUiState>
         val before = player.value
         val auto = MeloraSettings.localAutoFillInfo.value
+        val wordLyrics = MeloraSettings.localFillWordLyrics.value
+        val options = LocalFillOptions()
+        MeloraSettings.localFillFields.value = LocalFillFields.ALL
+        MeloraSettings.localFillWriteFile.value = false
+        MeloraSettings.localFillWifiOnly.value = false
         val file = File(filesRoot, "tag-boundary." + fixture.substringAfterLast('.'))
         if (bytes != null) file.writeBytes(bytes)
         else InstrumentationRegistry.getInstrumentation().context.assets.open("audio/$fixture")
@@ -755,6 +963,10 @@ class LocalTagReaderTest {
             }
             player.value = before
             MeloraSettings.localAutoFillInfo.value = auto
+            MeloraSettings.localFillWordLyrics.value = wordLyrics
+            MeloraSettings.localFillFields.value = options.fields
+            MeloraSettings.localFillWriteFile.value = options.writeFile
+            MeloraSettings.localFillWifiOnly.value = options.wifiOnly
         }
     }
 
@@ -798,14 +1010,11 @@ class LocalTagReaderTest {
     }
 
     private fun queueAutomaticWrite(song: LocalSong, lyricOnly: Boolean) {
-        // 注入在线匹配后的待写请求，实际提交仍完整经过队列、版本校验和文件写入链路，不访问网络。
-        val requestClass = LocalTagFiller.javaClass.declaredClasses.single { it.simpleName == "PendingTagWrite" }
-        val constructor = requestClass.declaredConstructors.single { it.parameterCount == 7 }.apply { isAccessible = true }
-        val request = constructor.newInstance(song,
-            LocalInfoGaps(artist = false, album = !lyricOnly, cover = false, lyric = lyricOnly, year = false),
-            null, EmbeddedLyrics.fromLines(listOf(LyricLine(0, if (lyricOnly) "新增歌词" else "原有歌词"))), true, false, null)
-        queuedTagWrites()[song.id] = request
         MeloraSettings.localAutoFillInfo.value = true
+        MeloraSettings.localFillWriteFile.value = true
+        val patch = if (lyricOnly) LocalTagPatch(lyrics = "[00:00.000]新增歌词") else LocalTagPatch(album = song.album)
+        val edit = LocalMetadataEdit(LocalTagFiller.readRevision(context, song), patch)
+        LocalTagFiller.queueAutomaticWrite(song, edit, LocalFillOptions(), resolved = true)
     }
 
     @Suppress("UNCHECKED_CAST")

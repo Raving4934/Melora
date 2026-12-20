@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.local
 
+import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -19,14 +20,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -37,8 +41,10 @@ import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import coil3.compose.AsyncImage
+import com.leyu.melora.playback.LocalFillFields
 import com.leyu.melora.playback.LocalTagPatch
 import com.leyu.melora.playback.PlaybackController
+import com.leyu.melora.playback.local.LocalInfoGaps
 import com.leyu.melora.playback.local.LocalMetadataSnapshot
 import com.leyu.melora.playback.local.LocalSong
 import com.leyu.melora.playback.local.LocalTagFiller
@@ -48,10 +54,18 @@ import com.leyu.melora.ui.common.MeloraBottomSheet
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.MeloraSheetActionBar
 import com.leyu.melora.ui.common.MeloraSheetForm
+import com.leyu.melora.ui.common.MeloraWaitingIndicator
+import com.leyu.melora.ui.common.lineIcon
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
 import com.leyu.melora.ui.common.rememberSheetDismiss
 import com.leyu.melora.ui.common.runCatchingCancellable
 import com.leyu.melora.ui.theme.currentMeloraSheetPalette
+import kotlinx.coroutines.delay
+
+private val MetadataFillIcon = lineIcon(
+    "MetadataFill",
+    "M10 3 Q10 11 2 12 Q10 13 10 21 Q11 13 18 12 Q11 11 10 3Z M19 2V8 M16 5H22",
+)
 
 /** 不把封面和整份歌词放进系统 Bundle。转屏和系统选图时保留同一个文件快照。 */
 internal class MetadataEditorModel : ViewModel() {
@@ -76,12 +90,14 @@ internal class MetadataDraft(val snapshot: LocalMetadataSnapshot) {
     var manualCover by mutableStateOf(false)
     data class CoverRequest(val uri: Uri, val manual: Boolean)
     var coverRequest by mutableStateOf<CoverRequest?>(null)
+    private var filledFields by mutableIntStateOf(0)
 
     fun finishCover(request: CoverRequest, bytes: ByteArray?) {
         if (coverRequest !== request) return
         if (bytes != null) {
             cover = bytes
             manualCover = request.manual
+            retainDraftFields(LocalFillFields.COVER)
         }
         coverRequest = null
     }
@@ -97,6 +113,54 @@ internal class MetadataDraft(val snapshot: LocalMetadataSnapshot) {
         if (result.coverUrl.isNotBlank() && (coverOnly || !manualCover)) {
             coverRequest = CoverRequest(result.coverUrl.toUri(), manual = coverOnly)
         }
+        retainDraftFields(draftFieldMask)
+    }
+
+    val draftFieldMask: Int
+        get() = (if (artist.text.isNotBlank()) LocalFillFields.ARTIST else 0) or
+            (if (album.text.isNotBlank()) LocalFillFields.ALBUM else 0) or
+            (if (year.text.isNotBlank()) LocalFillFields.YEAR else 0) or
+            (if (lyrics.text.isNotBlank()) LocalFillFields.LYRICS else 0) or
+            (if (cover?.isNotEmpty() == true) LocalFillFields.COVER else 0)
+
+    // 草稿里已经填过、后来清空的字段由用户决定是否恢复。
+    fun retainDraftFields(mask: Int) {
+        filledFields = filledFields or mask
+    }
+
+    fun missingFields(): LocalInfoGaps {
+        val present = filledFields or draftFieldMask
+        return LocalInfoGaps(
+            artist = tags.artist.isNullOrBlank() && present and LocalFillFields.ARTIST == 0,
+            album = tags.album.isNullOrBlank() && present and LocalFillFields.ALBUM == 0,
+            year = originalYear.isEmpty() && present and LocalFillFields.YEAR == 0,
+            cover = tags.cover == null && !manualCover && coverRequest == null && present and LocalFillFields.COVER == 0,
+            lyric = tags.lyrics.isNullOrBlank() && !snapshot.sidecar && present and LocalFillFields.LYRICS == 0,
+        )
+    }
+
+    fun songForFill(): LocalSong = snapshot.local.copy(
+        title = title.text.toString().trim(),
+        artist = artist.text.toString().trim(),
+        album = album.text.toString().trim(),
+    )
+
+    fun applySuggestion(suggestion: LocalTagPatch): List<String> {
+        val gaps = missingFields()
+        val patch = LocalTagPatch(
+            artist = suggestion.artist?.takeIf { gaps.artist && it.isNotBlank() },
+            album = suggestion.album?.takeIf { gaps.album && it.isNotBlank() },
+            year = suggestion.year?.takeIf { gaps.year && it in 1000..9999 },
+            cover = suggestion.cover?.takeIf { gaps.cover && it.isNotEmpty() },
+            lyrics = suggestion.lyrics?.takeIf { gaps.lyric && it.isNotBlank() },
+        )
+        patch.artist?.let(artist::setTextAndPlaceCursorAtEnd)
+        patch.album?.let(album::setTextAndPlaceCursorAtEnd)
+        patch.year?.let { year.setTextAndPlaceCursorAtEnd(it.toString()) }
+        patch.cover?.let { cover = it }
+        patch.lyrics?.let(lyrics::setTextAndPlaceCursorAtEnd)
+        retainDraftFields(draftFieldMask)
+        return patch.fields
     }
 
     fun patch(): LocalTagPatch {
@@ -125,9 +189,15 @@ internal class MetadataDraft(val snapshot: LocalMetadataSnapshot) {
         lyrics.text.toString() != tags.lyrics.orEmpty() || cover != null
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+private data class MetadataFillRequest(val song: LocalSong, val gaps: LocalInfoGaps)
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-internal fun LocalMetadataEditor(song: LocalSong, model: MetadataEditorModel) {
+internal fun LocalMetadataEditor(
+    song: LocalSong,
+    model: MetadataEditorModel,
+    suggest: suspend (Context, LocalSong, LocalInfoGaps) -> LocalTagPatch? = LocalTagFiller::suggest,
+) {
     val context = LocalContext.current
     val sheet = rememberMeloraBottomSheetState(skipPartiallyExpanded = true)
     val close = rememberSheetDismiss(sheet)
@@ -137,6 +207,10 @@ internal fun LocalMetadataEditor(song: LocalSong, model: MetadataEditorModel) {
     var confirm by remember { mutableStateOf<LocalTagPatch?>(null) }
     var submitted by remember { mutableStateOf(false) }
     val draft = model.draft
+    var fillRequest by remember(draft) { mutableStateOf<MetadataFillRequest?>(null) }
+    var fillStatus by remember(draft) { mutableStateOf<String?>(null) }
+    var fillProgress by remember(fillRequest) { mutableStateOf(false) }
+    val canFill by remember(draft) { derivedStateOf { draft != null && draft.title.text.isNotBlank() && draft.missingFields().any } }
     val choose = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) model.draft?.coverRequest = MetadataDraft.CoverRequest(uri, manual = true)
     }
@@ -156,7 +230,41 @@ internal fun LocalMetadataEditor(song: LocalSong, model: MetadataEditorModel) {
             .onFailure { error = "无法读取这张封面，已保留原选择" }.getOrNull()
         draft.finishCover(coverRequest, bytes)
     }
-    fun dismiss() = close { model.open(null) }
+    LaunchedEffect(draft) {
+        if (draft != null) snapshotFlow { draft.draftFieldMask }.collect(draft::retainDraftFields)
+    }
+    LaunchedEffect(fillRequest) {
+        if (fillRequest == null) return@LaunchedEffect
+        delay(300)
+        fillProgress = true
+    }
+    LaunchedEffect(draft, fillRequest) {
+        val request = fillRequest ?: return@LaunchedEffect
+        if (draft == null) return@LaunchedEffect
+        try {
+            val result = runCatchingCancellable { suggest(context, request.song, request.gaps) }
+            if (draft !== model.draft || fillRequest !== request) return@LaunchedEffect
+            fillStatus = when {
+                result.isFailure -> "暂时无法补全，可稍后重试"
+                draft.songForFill() != request.song -> "歌曲信息有改动，请重新补全"
+                else -> {
+                    val fields = result.getOrNull()?.let(draft::applySuggestion).orEmpty()
+                    if (fields.isEmpty()) "未找到可补全的信息，可试试联网搜索"
+                    else "已填入${fields.joinToString("、")}，可检查后写入"
+                }
+            }
+        } finally {
+            if (fillRequest === request) fillRequest = null
+        }
+    }
+    fun stopFill() {
+        fillRequest = null
+        fillStatus = null
+    }
+    fun dismiss() = close {
+        stopFill()
+        model.open(null)
+    }
     MeloraBottomSheet(onDismissRequest = { model.open(null) }, sheetState = sheet) {
         val palette = currentMeloraSheetPalette()
         val focus = LocalFocusManager.current
@@ -178,6 +286,7 @@ internal fun LocalMetadataEditor(song: LocalSong, model: MetadataEditorModel) {
         fun submit() {
             if (submitted || draft == null || coverRequest != null) return
             focus.clearFocus()
+            stopFill()
             try {
                 if (pending == null) {
                     confirm = draft.patch()
@@ -195,14 +304,34 @@ internal fun LocalMetadataEditor(song: LocalSong, model: MetadataEditorModel) {
                 .testTag("metadata-editor").padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
             fillBody = true,
             header = {
-                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (pending == null) "编辑歌曲信息" else "确认写入原文件", Modifier.weight(1f).semantics { heading() },
+                FlowRow(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(if (pending == null) "编辑歌曲信息" else "确认写入原文件", Modifier.semantics { heading() },
                         fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = palette.textMain)
-                    if (pending == null && draft != null) {
-                        TextButton(onClick = { focus.clearFocus(); searchCover = false }, enabled = coverRequest == null) {
-                            Icon(MeloraIcons.Search, null, Modifier.size(16.dp), tint = palette.brand)
-                            Spacer(Modifier.width(5.dp))
-                            Text("联网搜索", fontSize = 13.sp, color = palette.brand)
+                    if (pending == null) {
+                        FlowRow(horizontalArrangement = Arrangement.End) {
+                            MetadataLookupButton("联网搜索", MeloraIcons.Search, enabled = draft != null && coverRequest == null) {
+                                focus.clearFocus()
+                                stopFill()
+                                searchCover = false
+                            }
+                            MetadataLookupButton("智能补全", MetadataFillIcon,
+                                enabled = canFill && coverRequest == null && fillRequest == null,
+                                working = fillProgress,
+                            ) {
+                                if (draft != null && fillRequest == null) {
+                                    val gaps = draft.missingFields()
+                                    if (gaps.any && draft.title.text.isNotBlank()) {
+                                        focus.clearFocus()
+                                        error = null
+                                        fillStatus = null
+                                        fillRequest = MetadataFillRequest(draft.songForFill(), gaps)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -213,7 +342,7 @@ internal fun LocalMetadataEditor(song: LocalSong, model: MetadataEditorModel) {
                         if (error != null) TextButton(onClick = { attempt++ }) { Text("重新读取", color = palette.brand) }
                     } else if (pending != null) {
                         Text(song.title, fontWeight = FontWeight.Medium, fontSize = 16.sp, color = palette.textMain)
-                        Text("仅修改以下标签。写入后，此文件版本不再自动补全。", fontSize = 13.sp, color = palette.textSub)
+                        Text("仅写入以下标签。自动补全会保留这次手动修改的字段。", fontSize = 13.sp, color = palette.textSub)
                         val entries = listOf("歌曲名" to pending.title, "歌手" to pending.artist, "专辑" to pending.album,
                             "年份" to pending.year?.let { if (it == 0) "" else it.toString() },
                             "歌词" to pending.lyrics, "封面" to pending.cover?.let { if (it.isEmpty()) "" else "替换封面" })
@@ -228,8 +357,8 @@ internal fun LocalMetadataEditor(song: LocalSong, model: MetadataEditorModel) {
                             fontSize = 12.sp, color = palette.textSub)
                     } else {
                         CoverEditor(draft, enabled = coverRequest == null,
-                            onChoose = { choose.launch(arrayOf("image/*")) },
-                            onSearch = { focus.clearFocus(); searchCover = true })
+                            onChoose = { stopFill(); choose.launch(arrayOf("image/*")) },
+                            onSearch = { focus.clearFocus(); stopFill(); searchCover = true })
                         TagField("歌曲名", draft.title)
                         TagField("歌手", draft.artist)
                         BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -259,10 +388,13 @@ internal fun LocalMetadataEditor(song: LocalSong, model: MetadataEditorModel) {
                     draft == null -> "正在读取文件标签…"
                     coverRequest != null -> "正在读取封面…"
                     pending != null -> "若正在播放此文件，将在切歌后写入"
+                    fillProgress -> "正在匹配歌曲信息…"
+                    fillStatus != null -> fillStatus.orEmpty()
                     else -> "仅写入修改过的标签，不重命名文件"
                 }
-                Text(hint, Modifier.padding(vertical = 9.dp), color = if (error != null) palette.accent else palette.textSub,
-                    fontSize = 12.sp, lineHeight = 17.sp)
+                Text(hint, Modifier.padding(vertical = 9.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                    color = if (error != null) palette.accent else palette.textSub,
+                    fontSize = 12.sp, lineHeight = 17.sp, minLines = 2)
                 MeloraSheetActionBar(
                     secondaryText = if (pending == null) "取消" else "返回编辑",
                     onSecondary = { if (pending == null) dismiss() else { confirm = null; error = null } },
@@ -272,6 +404,20 @@ internal fun LocalMetadataEditor(song: LocalSong, model: MetadataEditorModel) {
                 )
             },
         )
+    }
+}
+
+@Composable
+private fun MetadataLookupButton(
+    label: String, icon: ImageVector, enabled: Boolean, working: Boolean = false, onClick: () -> Unit,
+) {
+    val palette = currentMeloraSheetPalette()
+    val color = if (enabled || working) palette.brand else palette.textMuted
+    TextButton(onClick = onClick, enabled = enabled, modifier = Modifier.heightIn(min = 48.dp)) {
+        if (working) MeloraWaitingIndicator(Modifier.size(16.dp), color, 1.8.dp)
+        else Icon(icon, null, Modifier.size(16.dp), tint = color)
+        Spacer(Modifier.width(5.dp))
+        Text(label, fontSize = 13.sp, color = color)
     }
 }
 

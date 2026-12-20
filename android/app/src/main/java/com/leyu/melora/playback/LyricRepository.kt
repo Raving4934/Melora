@@ -5,6 +5,8 @@ import androidx.core.net.toUri
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import com.leyu.melora.playback.local.LocalMediaStore
+import com.leyu.melora.playback.local.libraryLyricText
+import com.leyu.melora.playback.local.deferLocalLookup
 import com.leyu.melora.playback.local.LocalTagReader
 import com.leyu.melora.playback.local.LocalSong
 import com.leyu.melora.playback.local.readSidecarLyrics
@@ -54,24 +56,46 @@ object LyricRepository {
         val app = context.applicationContext
         val choice = if (local == null) LyricChoice() else choices(app).read(track.audioUid)
         val mode = choice.mode
-        val localLyric = local?.let { file ->
+        val embedded = local?.let { file ->
             val sidecar = if (mode == LyricSourceMode.Auto && !track.isBookChapter) {
                 readSidecarLyrics(app, file)?.let { file.cue?.relativeLyrics(it) ?: it }?.takeIf { it.isNotEmpty() }
             } else null
             if (sidecar != null) PlayerLyric(track.audioUid, track.title, track.artist, sidecar, "外挂歌词")
             else readEmbedded(app, track, file)
         }
-        if (mode != LyricSourceMode.Auto || localLyric?.lines?.any { it.words.isNotEmpty() } == true) {
-            emit(chooseLyric(track, localLyric, choice.lyric, mode))
+        if (mode != LyricSourceMode.Auto) {
+            emit(chooseLyric(track, embedded, choice.lyric, mode))
             return@flow
         }
-        val version = matchedVersion(app, local)
-        val snapshot = cache.peek(File(app.cacheDir, "lyrics"), track.audioUid, version)
-        val cached = snapshot?.lyric
+        val song = local?.song?.takeUnless { track.isBookChapter || it.cue != null }
+        val localLyric = embedded ?: song?.let {
+            val current = LocalMediaStore.find(it.id)?.takeIf(it::sameTagVersion) ?: it
+            current.libraryLyricText(app)?.let { text -> LyricParser.parse(text) }
+                ?.takeIf { lines -> lines.isNotEmpty() }
+                ?.let { lines -> PlayerLyric(track.audioUid, track.title, track.artist, lines, "曲库补全") }
+        }
+        val preferWords = preferWordTimings(track, local)
+        // 已有正文时，只有开启偏好且缺少逐字时间才需要额外匹配。
+        if (localLyric != null && (!preferWords || localLyric.lines.any { it.words.isNotEmpty() })) {
+            emit(localLyric)
+            return@flow
+        }
+        val identity = matchedVersion(app, local)
+        val version = identity.forWordPreference(preferWords)
+        val directory = File(app.cacheDir, "lyrics")
+        val snapshot = cache.peek(directory, track.audioUid, version)
+        // 离线切换偏好时保留同一文件的可用歌词，旧策略的缓存不能阻止本次匹配。
+        val cached = snapshot?.lyric ?: if (local != null && localLyric == null) {
+            cache.peek(directory, track.audioUid, identity.forWordPreference(!preferWords))?.lyric
+        } else null
         val initial = chooseLyric(track, localLyric, cached, mode)
         if (initial != null) emit(initial)
+        if (song.deferLocalLookup(app, LocalFillFields.LYRICS, missing = localLyric == null)) {
+            if (initial == null) emit(null)
+            return@flow
+        }
         if (snapshot?.fresh == true) return@flow
-        val matched = loadCandidate(app, track, local, version, force = false, background = background || localLyric != null)
+        val matched = loadCandidate(app, track, local, version, preferWords, force = false, background = background || localLyric != null)
         val resolved = chooseLyric(track, localLyric, matched ?: cached, mode)
         if (resolved != null || initial == null) emit(resolved)
     }.flowOn(Dispatchers.IO).distinctUntilChanged()
@@ -84,11 +108,16 @@ object LyricRepository {
     suspend fun candidate(context: Context, track: UiTrack, local: LocalPlaybackFile?, force: Boolean = false): PlayerLyric? =
         withContext(Dispatchers.IO) {
             val app = context.applicationContext
-            loadCandidate(app, track, local, matchedVersion(app, local), force, background = false)
+            val preferWords = preferWordTimings(track, local)
+            loadCandidate(app, track, local, matchedVersion(app, local).forWordPreference(preferWords), preferWords, force, background = false)
         }
 
+    private fun preferWordTimings(track: UiTrack, local: LocalPlaybackFile?): Boolean =
+        local != null && (track.isBookChapter || MeloraSettings.localFillWordLyrics.value)
+
     private suspend fun loadCandidate(
-        app: Context, track: UiTrack, local: LocalPlaybackFile?, version: String, force: Boolean, background: Boolean,
+        app: Context, track: UiTrack, local: LocalPlaybackFile?, version: String,
+        preferWords: Boolean, force: Boolean, background: Boolean,
     ): PlayerLyric? {
         val directory = File(app.cacheDir, "lyrics")
         while (true) {
@@ -99,7 +128,7 @@ object LyricRepository {
                         // 下载文件只提供内嵌歌词，听书章节仍按目录身份查询，不能转为本地歌曲匹配。
                         val song = local?.song?.takeUnless { track.isBookChapter }
                             ?.toOnlineSong() ?: OnlineSong.from(track.raw)
-                        val remote = song?.let { SourceResolver.lyric(app, it, background, preferWordTimings = local != null, force = force) }
+                        val remote = song?.let { SourceResolver.lyric(app, it, background, preferWordTimings = preferWords, force = force) }
                         val lines = remote?.let { LyricParser.parse(it.lyric, it.tlyric, it.rlyric, wordByWord = it.lxlyric) }.orEmpty()
                         if (lines.isEmpty()) null else PlayerLyric(track.audioUid,
                             remote?.song?.name ?: track.title, remote?.song?.singer ?: track.artist, lines, remote!!.source)
@@ -127,6 +156,10 @@ object LyricRepository {
         val lines = local.cue?.relativeLyrics(source) ?: source
         return lines.takeIf { it.isNotEmpty() }?.let { PlayerLyric(track.audioUid, track.title, track.artist, it, "本地文件") }
     }
+
+    // 旧版本地歌词缓存均按逐字优先获取，保留其身份。纯在线曲目沿用空版本。
+    private fun String.forWordPreference(preferWords: Boolean): String =
+        if (isEmpty() || preferWords) this else this + "\u0000first"
 
     private fun matchedVersion(context: Context, local: LocalPlaybackFile?): String {
         if (local == null) return ""

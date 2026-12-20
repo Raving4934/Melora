@@ -68,7 +68,6 @@ internal fun LocalMusicSettingsSubPage(onBack: () -> Unit) {
     val folders by MeloraSettings.localFolders.collectAsStateWithLifecycle()
     val excludeShort by MeloraSettings.localExcludeShort.collectAsStateWithLifecycle()
     val excludeSmall by MeloraSettings.localExcludeSmall.collectAsStateWithLifecycle()
-    val autoFillInfo by MeloraSettings.localAutoFillInfo.collectAsStateWithLifecycle()
     val scanState by LocalMediaScanTasks.state.collectAsStateWithLifecycle()
     val songs by LocalMediaStore.songs.collectAsStateWithLifecycle()
     var hasAllFilesAccess by remember { mutableStateOf(isAllFilesAccessGranted()) }
@@ -264,16 +263,24 @@ internal fun LocalMusicSettingsSubPage(onBack: () -> Unit) {
                     MeloraSettings.updateLocalExcludeSmall(it)
                     requestScan(rescanIfRunning = true)
                 }
-                SettingsDivider(Modifier.padding(horizontal = 14.dp))
-                SwitchItem(
-                    "播放时补全缺失信息",
-                    "首次播放时补全缺失的歌手、专辑、年份、封面和歌词；MP3/FLAC 在权限允许时写入文件",
-                    autoFillInfo,
-                ) {
-                    MeloraSettings.updateLocalAutoFillInfo(it)
-                }
             }
         }
+
+        item { SectionCaption("歌词匹配") }
+        item("local-lyrics-preference") {
+            val wordLyrics by MeloraSettings.localFillWordLyrics.collectAsStateWithLifecycle()
+            SettingsCard(contentPadding = PaddingValues(vertical = 4.dp)) {
+                SwitchItem(
+                    title = "优先获取逐字歌词",
+                    subtitle = "播放和补全时优先匹配逐字歌词，找不到时用普通歌词",
+                    checked = wordLyrics,
+                    onCheckedChange = MeloraSettings::updateLocalFillWordLyrics,
+                )
+            }
+        }
+
+        item { SectionCaption("信息补全") }
+        item("local-fill-settings") { LocalFillSettingsCard() }
 
         item {
             SectionCaption("自定义扫描目录")

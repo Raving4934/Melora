@@ -1,6 +1,13 @@
 package com.leyu.melora.playback.local
 
-import com.leyu.melora.playback.sharedNetworkClient
+import com.leyu.melora.playback.LocalFillFields
+import com.leyu.melora.playback.toEditorLrc
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import android.app.RecoverableSecurityException
 import android.content.Context
 import android.net.Uri
@@ -24,8 +31,11 @@ import com.leyu.melora.playback.PlayerLyric
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.audioExtensionFromContentType
 import com.leyu.melora.playback.recoverableOrNull
+import com.leyu.melora.playback.sdk.CatalogMetadata
 import com.leyu.melora.playback.sdk.CoverLoader
-import com.leyu.melora.playback.sdk.OnlineSong
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 import com.leyu.melora.playback.sdk.SourceResolver
 import com.leyu.melora.playback.sha256Hex
 import java.io.Closeable
@@ -40,7 +50,6 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -64,7 +73,7 @@ internal data class LocalTagWriteAuthorization(
  */
 object LocalTagFiller {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val inFlight = ConcurrentHashMap.newKeySet<String>()
+    private var filling: Job? = null
     private val pendingWrites = ConcurrentHashMap<String, PendingTagWrite>()
     // 从入队到授权、写盘结束都持有请求；取出 pendingWrites 后仍要防止歌词写入覆盖整份编辑。
     private val manualWrites = ConcurrentHashMap<String, PendingTagWrite>()
@@ -79,36 +88,27 @@ object LocalTagFiller {
     private val retryAfter = ConcurrentHashMap<String, Long>()
     private const val TAG = "LocalTagFiller"
     private const val RETRY_COOLDOWN_MS = 30 * 60 * 1000L  // 30 min
-    private val client by lazy {
-        sharedNetworkClient.newBuilder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .build()
-    }
-
+    @Synchronized
     fun consider(context: Context, track: UiTrack?, activeLocal: LocalSong? = null) {
+        filling?.cancel()
+        filling = null
         val app = context.applicationContext
-        if (!MeloraSettings.localAutoFillInfo.value) {
-            clearAutomaticRequests()
-            scope.launch { flushPendingWrites(app, activeLocal?.id, manualOnly = true) }
-            return
-        }
+        val options = LocalFillOptions()
+        if (!MeloraSettings.localAutoFillInfo.value || !options.writeFile) clearAutomaticRequests()
         scope.launch { flushPendingWrites(app, activeLocal?.id) }
-        if (track == null) return
-        if (track.isBookChapter) return
-        val local = activeLocal ?: return
-        if (!shouldFillLocalInfo(local) || !canFill(local.id)) return
-        val cooldown = retryAfter[local.id]
-        if (cooldown != null && System.currentTimeMillis() < cooldown) return
-        if (pendingWrites.containsKey(local.id) || !inFlight.add(local.id)) return
-        scope.launch {
+        if (track == null || track.isBookChapter || activeLocal == null) return
+        val id = activeLocal.id
+        if (!canFill(id) || !shouldFillLocalInfo(activeLocal, options) || pendingWrites.containsKey(id)) return
+        if ((retryAfter[id] ?: 0L) > System.currentTimeMillis()) return
+        filling = scope.launch {
             try {
-                fill(app, track.uid, local)
-            } catch (error: IOException) {
-                retryAfter[local.id] = System.currentTimeMillis() + RETRY_COOLDOWN_MS
-                Log.e(TAG, "保存本地补全信息失败", error)
-            } finally {
-                inFlight.remove(local.id)
+                delay(1200L)
+                fill(app, track.uid, activeLocal, options)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                retryAfter[id] = System.currentTimeMillis() + RETRY_COOLDOWN_MS
+                Log.w(TAG, "本地补全暂未完成", error)
             }
         }
     }
@@ -117,7 +117,7 @@ object LocalTagFiller {
     internal fun readRevision(context: Context, local: LocalSong): String {
         check(local.sameTagVersion(LocalMediaStore.find(local.id))) { "歌曲已变化，请刷新曲库" }
         checkStorageState(context, local)
-        val revision = context.contentResolver.openInputStream(local.uri.toUri())?.use(::sha256)
+        val revision = context.contentResolver.openInputStream(local.uri.toUri())?.use { sha256(it) }
             ?: error("无法读取音频文件")
         checkStorageState(context, local)
         return revision
@@ -128,10 +128,7 @@ object LocalTagFiller {
         require(song.cue == null && song.tagExtension() != null) { "不支持编辑此文件" }
         patch.validate()
         check(song.sameTagVersion(LocalMediaStore.find(song.id))) { "歌曲已变化，请重新编辑" }
-        val request = PendingTagWrite(
-            song, LocalInfoGaps(false, false, false, false, false), null, null,
-            resolved = false, manual = true, edit = LocalMetadataEdit(snapshot.revision, patch),
-        )
+        val request = PendingTagWrite(song, edit = LocalMetadataEdit(snapshot.revision, patch))
         synchronized(authorizationLock) {
             check(!hasManualWrite(song.id)) { "此文件已在等待写入，请稍后再试" }
             manualWrites[song.id] = request
@@ -150,14 +147,7 @@ object LocalTagFiller {
         manualLyricWriteRejection(track.audioUid, lyric.uid, embedded, song)?.let { return it }
         val acceptedLyrics = checkNotNull(embedded)
         val acceptedSong = checkNotNull(song)
-        val request = PendingTagWrite(
-            local = acceptedSong,
-            gaps = LocalInfoGaps(artist = false, album = false, cover = false, lyric = true, year = false),
-            coverBytes = null,
-            lyric = acceptedLyrics,
-            resolved = false,
-            manual = true,
-        )
+        val request = PendingTagWrite(acceptedSong, lyric = acceptedLyrics)
         synchronized(authorizationLock) {
             if (manualWrites[acceptedSong.id]?.edit != null) return "歌曲信息正在等待写入，请稍后再试"
             manualWrites[acceptedSong.id] = request
@@ -188,83 +178,94 @@ object LocalTagFiller {
         }
     }
 
-    private suspend fun fill(context: Context, trackUid: String, original: LocalSong) {
-        val local = LocalMediaStore.find(original.id)?.takeIf(original::sameTagVersion) ?: return
-        if (!canFill(local.id) || !shouldFillLocalInfo(local)) return
-        val existingCover = LocalTagReader.bestCoverUri(context, LocalPlaybackFile(local.uri, local))
-        val existingLyric = LocalTagReader.embeddedLyrics(context, local.uri)
-        val hasLyrics = existingLyric?.isBlank == false || readSidecarLyrics(context, LocalPlaybackFile(local.uri, local)) != null
-        val gaps = localInfoGaps(local, existingCover != null, hasLyrics)
-        if (!gaps.any) {
-            val complete = local.copy(coverUri = existingCover, infoFilled = true)
-            if (LocalMediaStore.updateMetadata(local, complete) != null && existingCover != null) {
-                PlaybackController.publishFilledArtwork(trackUid, local, existingCover)
-            }
-            return
-        }
-        val matched = try {
-            SourceResolver.matchOnline(context, local.toOnlineSong(), background = true)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Throwable) {
-            null
-        }
-        if (!canFill(local.id)) return
-        if (matched == null) {
-            retryAfter[local.id] = System.currentTimeMillis() + RETRY_COOLDOWN_MS
-            // 在线匹配失败仍保留已提取的内嵌封面
-            if (existingCover != null && local.coverUri.isNullOrBlank()) {
-                val patched = local.copy(coverUri = existingCover)
-                if (LocalMediaStore.updateMetadata(local, patched) != null) {
-                    PlaybackController.publishFilledArtwork(trackUid, local, existingCover)
-                }
-            }
-            return
-        }
+    /** 智能补全只返回草稿，明确预览不受自动开关和自动写入权限影响。 */
+    internal suspend fun suggest(context: Context, song: LocalSong, gaps: LocalInfoGaps): LocalTagPatch? =
+        withContext(Dispatchers.IO) { lookup(context.applicationContext, song, gaps, null) }
 
-        val coverBytes = if (gaps.cover) recoverableOrNull { fetchCover(context, matched) } else null
-        val lyric = if (gaps.lyric) {
-            recoverableOrNull {
-                SourceResolver.lyric(context, matched, background = true)?.let { source ->
-                    EmbeddedLyrics.fromLines(
-                        LyricParser.parse(
-                            raw = source.lyric,
-                            translation = source.tlyric,
-                            romanization = source.rlyric,
-                            wordByWord = source.lxlyric,
-                        ),
-                    )
+    private suspend fun lookup(
+        context: Context, song: LocalSong, gaps: LocalInfoGaps, options: LocalFillOptions?,
+    ): LocalTagPatch? {
+        fun allowed() = options == null || (canFill(song.id) && options == LocalFillOptions() && options.permitsNetwork(context))
+        if (!gaps.any || song.cue != null || !allowed()) return null
+        val matched = SourceResolver.matchLocalInfo(context, song.toOnlineSong(), background = options != null) ?: return null
+        fun String.validText() = trim().takeIf { it.isNotEmpty() && it != "null" && '\u0000' !in it && it.toByteArray().size <= 512 }
+        val album = matched.albumName.validText()
+        val artist = matched.singer.validText()
+        return coroutineScope {
+            val year = async {
+                if (!gaps.year) null else matched.year ?: if (album != null && artist != null && allowed()) {
+                    withTimeoutOrNull(5000L) { CatalogMetadata.album(album, artist)?.verifiedReleaseYear }
+                } else null
+            }
+            val cover = async {
+                if (!gaps.cover || !allowed()) null else withTimeoutOrNull(12_000L) {
+                    recoverableOrNull {
+                        CoverLoader.resolve(context, matched)?.let { loadMetadataCover(context, it.toUri()) }
+                    }
                 }
-            }?.takeUnless { it.isBlank }
-        } else {
-            existingLyric
+            }
+            val lyrics = if (!gaps.lyric || !allowed()) null else withTimeoutOrNull(18_000L) {
+                recoverableOrNull {
+                    SourceResolver.lyric(
+                        context, matched, background = options != null,
+                        preferWordTimings = MeloraSettings.localFillWordLyrics.value,
+                    )?.toEditorLrc()?.takeIf { it.isNotBlank() && LyricParser.parse(it).isNotEmpty() }
+                }
+            }
+            LocalTagPatch(
+                artist = artist.takeIf { gaps.artist }, album = album.takeIf { gaps.album },
+                year = year.await(), cover = cover.await(), lyrics = lyrics,
+            ).takeIf { it.fields.isNotEmpty() }?.also { it.validate() }
         }
-        if (!canFill(local.id)) return
-        val coverUri = when {
-            existingCover != null -> existingCover
-            coverBytes != null -> LocalTagReader.cacheCover(context, local, coverBytes)
-            else -> null
-        }
-        val enriched = mergeLocalInfo(local, matched, coverUri)
-        val remaining = localInfoGaps(
-            song = enriched,
-            hasCover = coverUri != null,
-            hasLyric = hasLyrics || lyric?.isBlank == false,
+    }
+
+    private suspend fun fill(context: Context, trackUid: String, original: LocalSong, options: LocalFillOptions) {
+        val local = LocalMediaStore.find(original.id)?.takeIf(original::sameTagVersion) ?: return
+        fun active() = canFill(local.id) && isCurrentLocal(local) && options == LocalFillOptions()
+        if (!active() || !shouldFillLocalInfo(local, options)) return
+        val fields = options.enabledFor(local)
+        val file = LocalPlaybackFile(local.uri, local)
+        val existingCover = if (fields and LocalFillFields.COVER != 0) LocalTagReader.bestCoverUri(context, file) else local.coverUri
+        val checkLyrics = fields and LocalFillFields.LYRICS != 0
+        val hasLyrics = checkLyrics && (local.libraryLyricText(context) != null ||
+            LocalTagReader.embeddedLyrics(context, local.uri)?.isBlank == false || readSidecarLyrics(context, file) != null)
+        val libraryGaps = localInfoGaps(local, existingCover != null, hasLyrics, fields)
+        // 仅在用户选择写文件时读取真实标签和摘要，不能把曲库里的显示值当成已写入的标签。
+        val snapshot = if (options.writeFile && local.tagExtension() != null) readLocalMetadata(context, local) else null
+        val gaps = if (snapshot == null) libraryGaps else snapshot.fileGaps(fields)
+        if (!active()) return
+        if (gaps.any && !options.permitsNetwork(context)) return
+        val patch = if (gaps.any) lookup(context, snapshot?.local ?: local, gaps, options) ?: LocalTagPatch() else LocalTagPatch()
+        currentCoroutineContext().ensureActive()
+        if (!active()) return
+        val resolved = !gaps.remaining(patch).unresolvedRequired
+        val write = snapshot != null && patch.fields.isNotEmpty()
+        val display = patch.copy(
+            cover = patch.cover.takeIf { libraryGaps.cover },
+            lyrics = patch.lyrics.takeIf { libraryGaps.lyric },
         )
-        val resolved = !remaining.unresolvedRequired
-        val writeFile = remaining != gaps && local.tagExtension()?.let(DownloadMetadataWriter::supportsMetadata) == true
-        val updated = LocalMediaStore.updateMetadata(local, enriched.copy(infoFilled = resolved && !writeFile)) ?: return
-        coverUri?.let { PlaybackController.publishFilledArtwork(trackUid, local, it) }
-        if (!writeFile) {
+        // 一旦开始提交索引就完成入队，切歌不能留下只更新了一半的记录。
+        withContext(NonCancellable) {
+            if (!active()) return@withContext
+            val enriched = saveLibraryPatch(context, local.copy(coverUri = existingCover), display)
+            val updated = LocalMediaStore.updateMetadata(local, enriched.copy(
+                infoFilled = resolved && !write, fillProfile = options.profile,
+            )) ?: return@withContext
+            if (updated.artist != local.artist || updated.album != local.album || updated.year != local.year) {
+                PlaybackController.refreshEditedSong(updated)
+            }
+            updated.coverUri?.takeIf { it != local.coverUri }?.let { PlaybackController.publishFilledArtwork(trackUid, updated, it) }
+            if (display.lyrics != null) PlaybackController.refreshFilledLyrics(trackUid, updated)
             if (!resolved) retryAfter[local.id] = System.currentTimeMillis() + RETRY_COOLDOWN_MS
-            return
+            if (write) {
+                queueAutomaticWrite(updated, LocalMetadataEdit(checkNotNull(snapshot).revision, patch), options, resolved)
+                if (!isCurrentLocal(updated)) flushPendingWrites(context, currentLocalId())
+            }
         }
-        val request = PendingTagWrite(updated, gaps, coverBytes, lyric, resolved)
-        if (isCurrentLocal(updated)) {
-            enqueuePendingWrite(request)
-            return
-        }
-        handleWriteOutcome(context, request, writeTagsNow(context, request))
+    }
+
+    internal fun queueAutomaticWrite(song: LocalSong, edit: LocalMetadataEdit, options: LocalFillOptions, resolved: Boolean) {
+        enqueuePendingWrite(PendingTagWrite(song, edit = edit, automatic = options, resolved = resolved))
     }
 
     /** Activity 的系统授权回调：授权只代表可以重试，只有第二次物理写入成功才更新索引。 */
@@ -295,9 +296,9 @@ object LocalTagFiller {
                 flushPendingWrites(app, currentLocalId())
                 return@launch
             }
-            if (!request.manual && !MeloraSettings.localAutoFillInfo.value) {
+            if (!request.permitted) {
                 pendingWrites.remove(request.local.id, request)
-                PlaybackController.postMessage(app, "自动补全已关闭，未写入《${request.local.title}》文件")
+                PlaybackController.postMessage(app, "补全设置已更改，未写入《${request.local.title}》文件")
                 flushPendingWrites(app, currentLocalId())
                 return@launch
             }
@@ -309,11 +310,10 @@ object LocalTagFiller {
     private suspend fun flushPendingWrites(
         context: Context,
         activeLocalId: String?,
-        manualOnly: Boolean = false,
     ) {
         pendingWrites.entries.toList().sortedBy { !it.value.manual }.forEach { (id, request) ->
-            if ((manualOnly && !request.manual) || id == activeLocalId || isCurrentLocal(request.local)) return@forEach
-            if (!pendingWrites.remove(id, request)) return@forEach
+            if (id == activeLocalId || isCurrentLocal(request.local)) return@forEach
+            if (!pendingWrites.remove(id, request) || !request.permitted) return@forEach
             try {
                 handleWriteOutcome(context, request, writeTagsNow(context, request))
             } catch (cancelled: CancellationException) {
@@ -345,13 +345,18 @@ object LocalTagFiller {
                             album = patch.album ?: request.local.album,
                             year = patch.year ?: request.local.year,
                             tagEditId = edit.revision.take(16),
+                            manualFields = request.local.manualFields or (if (request.manual) patch.fieldMask() else 0),
+                            infoFilled = !request.manual && request.resolved,
+                            libraryLyrics = request.local.libraryLyrics.takeIf { patch.lyrics == null },
                         )
                         if (patch.cover == null) song else song.copy(coverUri = LocalTagReader.cacheCover(context, song, patch.cover))
-                    } else outcome.song.copy(infoFilled = request.resolved || outcome.song.infoFilled)
+                    } else outcome.song.copy(
+                        manualFields = request.local.manualFields or LocalFillFields.LYRICS, libraryLyrics = null,
+                    )
                     val saved = LocalMediaStore.updateMetadata(request.local, written)
                     if (edit != null && saved != null) {
                         PlaybackController.refreshEditedSong(saved)
-                        if (edit.patch.lyrics != null) LyricRepository.chooseSource(context, saved.localUid(), LyricSourceMode.Auto)
+                        if (request.manual && edit.patch.lyrics != null) LyricRepository.chooseSource(context, saved.localUid(), LyricSourceMode.Auto)
                     }
                     if (request.manual) {
                         val suffix = if (saved == null) "，请重新扫描曲库" else ""
@@ -383,7 +388,7 @@ object LocalTagFiller {
 
     private fun shouldDeferWrite(request: PendingTagWrite): Boolean {
         val queued = pendingWrites[request.local.id]
-        return isCurrentLocal(request.local) || shouldDeferTagWriteForQueuedManual(
+        return !request.permitted || isCurrentLocal(request.local) || shouldDeferTagWriteForQueuedManual(
             request.manual, queued?.manual == true, queued === request,
         ) || hasOtherAuthorization(request.local.id, request) || (!request.manual && !canFill(request.local.id))
     }
@@ -409,12 +414,12 @@ object LocalTagFiller {
                             checkStorageState(context, local)
                             val file = uri.path?.let(::File)?.takeIf { it.isFile && it.canWrite() }
                                 ?: error("文件不存在或不可写")
-                            if (request.edit == null) writeMetadata(file, extension, local, request)
+                            if (request.edit == null) writeMetadata(file, extension, request)
                             else {
                                 val staged = File.createTempFile(".melora-", extension, file.parentFile)
                                 try {
                                     file.inputStream().use { input -> staged.outputStream().use { input.copyTo(it) } }
-                                    writeMetadata(staged, extension, local, request)
+                                    writeMetadata(staged, extension, request)
                                     checkStorageState(context, local)
                                     if (file.inputStream().use(::sha256) != request.edit.revision) throw ChangedTagFile()
                                     replaceFile(staged, file, requireAtomicMove = true)
@@ -484,7 +489,7 @@ object LocalTagFiller {
                 }
             }
             transaction.original.copyTo(transaction.rewritten)
-            writeMetadata(transaction.rewritten, extension, local, request)
+            writeMetadata(transaction.rewritten, extension, request)
             transaction.overwrite(uri.toString(), { readTarget(uri.toString()) }) { writeTarget(uri.toString()) }
             val actual = checkNotNull(writtenVersion)
             return TagWriteOutcome.Written(local.copy(sizeBytes = actual.sizeBytes ?: local.sizeBytes,
@@ -526,7 +531,6 @@ object LocalTagFiller {
     private fun writeMetadata(
         file: File,
         extension: String,
-        local: LocalSong,
         request: PendingTagWrite,
     ) {
         request.edit?.let {
@@ -534,17 +538,8 @@ object LocalTagFiller {
             patchLocalTags(file, extension, it.patch)
             return
         }
-        DownloadMetadataWriter.write(
-            file = file,
-            extension = extension,
-            title = "",
-            artist = if (request.gaps.artist) local.artist else "",
-            album = if (request.gaps.album) local.album else "",
-            // null 表示不修改；不要把已有内容解码后重写，否则会丢失 APIC 类型/描述及其他原始帧。
-            cover = if (request.gaps.cover) request.coverBytes else null,
-            lyric = if (request.gaps.lyric) request.lyric else null,
-            year = local.year.takeIf { request.gaps.year && it in 1900..2100 },
-        )
+        DownloadMetadataWriter.write(file, extension, title = "", artist = "", album = "", cover = null,
+            lyric = checkNotNull(request.lyric))
     }
 
     private fun requestWriteAuthorization(
@@ -584,7 +579,7 @@ object LocalTagFiller {
         }
         if (created == null) return true // 已有系统授权流程，当前请求留在队列中。
         Log.i(TAG, "等待媒体写入授权: ${request.local.id} ${request.local.title}")
-        val target = if (request.manual) request.description else "封面和歌词"
+        val target = request.edit?.patch?.fields?.joinToString("、") ?: request.description
         PlaybackController.postMessage(context, "需要系统授权才能写入《${request.local.title}》的$target")
         return true
     }
@@ -622,7 +617,7 @@ object LocalTagFiller {
             error is ContentUriRestoreConflict ->
                 "《${request.local.title}》文件已变化，备份保留在 ${error.backup.absolutePath}"
             backup != null -> "《${request.local.title}》写入失败且原文件恢复失败；备份保留在 ${backup.absolutePath}"
-            request.edit != null -> when (error) {
+            request.manual && request.edit != null -> when (error) {
                 is SecurityException -> "未获得文件写入权限，请检查音乐目录读写授权"
                 is IllegalArgumentException, is IllegalStateException -> "未写入：${error.message.orEmpty().take(90)}"
                 else -> "歌曲信息写入失败，请检查文件和可用空间"
@@ -761,11 +756,6 @@ object LocalTagFiller {
         } finally { ready.delete() }
     }
 
-    private suspend fun fetchCover(context: Context, song: OnlineSong): ByteArray? {
-        val url = CoverLoader.resolve(context, song) ?: return null
-        return CoverLoader.fetchBytes(url, client)
-    }
-
     private fun isCurrentLocal(local: LocalSong): Boolean =
         PlaybackController.state.value.localPlaybackFile?.let { it.song?.id == local.id || it.uri == local.uri } == true
 
@@ -786,7 +776,7 @@ object LocalTagFiller {
 
     private fun enqueuePendingWrite(request: PendingTagWrite) {
         val id = request.local.id
-        if (!request.manual && !canFill(id)) return
+        if (!request.permitted || (!request.manual && !canFill(id))) return
         pendingWrites.compute(id) { _, current ->
             when {
                 request.manual && current?.manual == true && current !== request -> current
@@ -799,13 +789,16 @@ object LocalTagFiller {
 
     private data class PendingTagWrite(
         val local: LocalSong,
-        val gaps: LocalInfoGaps,
-        val coverBytes: ByteArray?,
-        val lyric: EmbeddedLyrics?,
-        val resolved: Boolean,
-        val manual: Boolean = false,
         val edit: LocalMetadataEdit? = null,
+        val lyric: EmbeddedLyrics? = null,
+        val automatic: LocalFillOptions? = null,
+        val resolved: Boolean = false,
     ) {
+        val manual get() = automatic == null
+        val permitted get() = automatic == null || (
+            MeloraSettings.localAutoFillInfo.value && automatic.writeFile && automatic == LocalFillOptions() &&
+                edit != null && edit.patch.fieldMask() and automatic.enabledFor(local) == edit.patch.fieldMask()
+            )
         val description get() = if (edit != null) "歌曲信息" else "歌词"
         val extension = local.tagExtension()
     }
@@ -957,35 +950,6 @@ internal fun manualLyricWriteRejection(
     local.tagExtension() == null -> "此文件暂不支持写入歌词"
     else -> null
 }
-
-internal fun shouldFillLocalInfo(song: LocalSong): Boolean =
-    song.cue == null && song.tagEditId == null && (!song.infoFilled || song.coverUri.isNullOrBlank())
-
-internal data class LocalInfoGaps(
-    val artist: Boolean,
-    val album: Boolean,
-    val cover: Boolean,
-    val lyric: Boolean,
-    val year: Boolean,
-) {
-    val any: Boolean get() = artist || album || cover || lyric || year
-    val unresolvedRequired: Boolean get() = artist || album || cover || lyric
-}
-
-internal fun localInfoGaps(song: LocalSong, hasCover: Boolean, hasLyric: Boolean) = LocalInfoGaps(
-    artist = song.artist.isBlank(),
-    album = song.album.isBlank(),
-    cover = !hasCover,
-    lyric = !hasLyric,
-    year = song.year !in 1900..2100,
-)
-
-internal fun mergeLocalInfo(local: LocalSong, online: OnlineSong, coverUri: String?): LocalSong = local.copy(
-    artist = local.artist.ifBlank { online.singer },
-    album = local.album.ifBlank { online.albumName },
-    year = local.year.takeIf { it in 1900..2100 } ?: online.year ?: 0,
-    coverUri = local.coverUri ?: coverUri,
-)
 
 internal fun LocalSong.tagExtension(): String? {
     if (cue != null) return null

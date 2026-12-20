@@ -120,17 +120,26 @@ class PersistenceCompatibilityTest {
         val originalFolders = MeloraSettings.localFolders.value.toSet()
         val granted = "content://documents/tree/music"
         val revoked = "content://documents/tree/old-phone"
+        val selectedFields = LocalFillFields.ARTIST or LocalFillFields.COVER
         try {
             MeloraSettings.updateLocalUseMediaStore(false)
             MeloraSettings.updateLocalExcludeShort(false)
             MeloraSettings.updateLocalExcludeSmall(false)
             MeloraSettings.updateLocalAutoFillInfo(true)
+            MeloraSettings.updateLocalFillFields(selectedFields)
+            MeloraSettings.updateLocalFillWriteFile(true)
+            MeloraSettings.updateLocalFillWordLyrics(false)
+            MeloraSettings.updateLocalFillWifiOnly(true)
             MeloraSettings.updateLocalSortField(LocalSortField.ModifiedAt)
             MeloraSettings.updateLocalSortAscending(false)
             MeloraSettings.updateLocalFolders(listOf(granted, revoked))
             val backup = BackupSettings.collect()
             MeloraSettings.updateLocalUseMediaStore(true)
             MeloraSettings.updateLocalAutoFillInfo(false)
+            MeloraSettings.updateLocalFillFields(LocalFillFields.ALL)
+            MeloraSettings.updateLocalFillWriteFile(false)
+            MeloraSettings.updateLocalFillWordLyrics(true)
+            MeloraSettings.updateLocalFillWifiOnly(false)
             MeloraSettings.updateLocalSortField(LocalSortField.FileName)
             MeloraSettings.updateLocalSortAscending(true)
             val notice = applyBackupSettings(backup, setOf(granted), emptySet())
@@ -138,6 +147,10 @@ class PersistenceCompatibilityTest {
             assertEquals(false, MeloraSettings.localExcludeShort.value)
             assertEquals(false, MeloraSettings.localExcludeSmall.value)
             assertEquals(true, MeloraSettings.localAutoFillInfo.value)
+            assertEquals(selectedFields, MeloraSettings.localFillFields.value)
+            assertEquals(true, MeloraSettings.localFillWriteFile.value)
+            assertEquals(false, MeloraSettings.localFillWordLyrics.value)
+            assertEquals(true, MeloraSettings.localFillWifiOnly.value)
             assertEquals(LocalSortField.ModifiedAt, MeloraSettings.localSortField.value)
             assertEquals(false, MeloraSettings.localSortAscending.value)
             assertEquals(listOf(granted), MeloraSettings.localFolders.value)
@@ -147,8 +160,29 @@ class PersistenceCompatibilityTest {
             applyBackupSettings(JSONObject(), setOf(granted), emptySet())
             assertEquals(listOf(granted), MeloraSettings.localFolders.value)
             assertEquals(true, MeloraSettings.localAutoFillInfo.value)
+            assertEquals(selectedFields, MeloraSettings.localFillFields.value)
+            assertEquals(true, MeloraSettings.localFillWriteFile.value)
+
+            // 旧备份只有补全开关，不能因此赋予自动写文件的授权。
+            MeloraSettings.updateLocalFillWriteFile(false)
+            MeloraSettings.updateLocalAutoFillInfo(false)
+            applyBackupSettings(JSONObject().put("localAutoFillInfo", true), emptySet(), emptySet())
+            assertEquals(true, MeloraSettings.localAutoFillInfo.value)
+            assertEquals(false, MeloraSettings.localFillWriteFile.value)
+            assertEquals(selectedFields, MeloraSettings.localFillFields.value)
         } finally {
             applyBackupSettings(original, originalFolders, setOf(original.getString("downloadPath")))
+        }
+    }
+
+    @Test
+    fun localFillFieldsInBackupMustBeAnIntegerMask() {
+        val emptySelection = BackupSettings.normalize(JSONObject().put("localFillFields", 0))
+        assertEquals(0, emptySelection.getInt("localFillFields"))
+        for (bad in listOf(-1, 32, 1.5, true)) {
+            org.junit.Assert.assertThrows(RuntimeException::class.java) {
+                BackupSettings.normalize(JSONObject().put("localFillFields", bad))
+            }
         }
     }
 

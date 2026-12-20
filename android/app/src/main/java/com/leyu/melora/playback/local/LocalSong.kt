@@ -1,5 +1,6 @@
 package com.leyu.melora.playback.local
 
+import com.leyu.melora.playback.LocalFillFields
 import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.playback.AudioQualityBadge
 import com.leyu.melora.playback.sdk.OnlineSong
@@ -36,6 +37,9 @@ data class LocalSong(
     val cue: CueTrack? = null,
     /** 同一文件版本内以用户写入为准，避免自动补全重新填入刚清空的字段。 */
     internal val tagEditId: String? = null,
+    internal val manualFields: Int = if (tagEditId == null) 0 else LocalFillFields.ALL,
+    internal val fillProfile: Int = 0,
+    internal val libraryLyrics: String? = null,
 ) {
     internal fun localUid(): String = "${SOURCE}_$id"
 
@@ -112,6 +116,9 @@ data class LocalSong(
         probedDocumentName?.let { put("probedDocumentName", it) }
         if (lyricDocumentIds.isNotEmpty()) put("lyricDocumentIds", JSONArray(lyricDocumentIds))
         tagEditId?.let { put("tagEditId", it) }
+        if (tagEditId != null || manualFields != 0) put("manualFields", manualFields)
+        if (fillProfile != 0) put("fillProfile", fillProfile)
+        libraryLyrics?.let { put("libraryLyrics", it) }
         if (infoFilled) put("infoFilled", true)
     }
 
@@ -122,6 +129,7 @@ data class LocalSong(
             val uri = json.optString("uri").takeIf { it.isNotBlank() } ?: return null
             val cue = CueTrack.fromJson(json)
             if (id.startsWith("cue_") && cue == null) return null
+            val edit = json.optString("tagEditId").takeIf { it.length == 16 && it.all { c -> c in "0123456789abcdef" } }
             return LocalSong(
                 cue = cue,
                 id = id,
@@ -140,7 +148,10 @@ data class LocalSong(
                 folder = json.optString("folder"),
                 coverUri = json.optString("coverUri").takeIf { it.isNotBlank() },
                 infoFilled = json.optBoolean("infoFilled"),
-                tagEditId = json.optString("tagEditId").takeIf { it.length == 16 && it.all { c -> c in "0123456789abcdef" } },
+                tagEditId = edit,
+                manualFields = json.optInt("manualFields", if (edit == null) 0 else LocalFillFields.ALL) and LocalFillFields.ALL,
+                fillProfile = json.optInt("fillProfile") and 64.inv(), // 旧索引中的逐字偏好不再触发补全
+                libraryLyrics = json.optString("libraryLyrics").takeIf { it.length == 64 && it.all { c -> c in "0123456789abcdef" } },
                 bitDepth = json.optInt("bitDepth", -1).takeIf { it > 0 } ?: -1,
                 channelCount = json.optInt("channelCount", -1).takeIf { it > 0 } ?: -1,
                 probedDocumentName = json.optString("probedDocumentName").takeIf(String::isNotBlank),

@@ -39,6 +39,7 @@ import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.local.LocalMediaStore
 import com.leyu.melora.playback.local.CueTrack
 import com.leyu.melora.playback.local.LocalTagFiller
+import com.leyu.melora.playback.local.deferLocalLookup
 import com.leyu.melora.playback.local.LocalTagReader
 import com.leyu.melora.playback.sdk.SourceResolver
 import kotlinx.coroutines.CancellationException
@@ -52,6 +53,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -139,7 +142,7 @@ object PlaybackController {
             if (local != null) {
                 val localCover = withContext(Dispatchers.IO) { LocalTagReader.bestCoverUri(context, local) }
                 TrackRegistry.updateLocalArtwork(track.audioUid, local.uri, localCover)
-                if (localCover != null) return@launch
+                if (localCover != null || (!track.isBookChapter && local.song.deferLocalLookup(context, LocalFillFields.COVER))) return@launch
             }
             if (TrackRegistry.get(track.audioUid)?.artwork?.let(LocalTagReader::isUsableCoverUri) == true) return@launch
             recoverableOrNull {
@@ -533,15 +536,22 @@ object PlaybackController {
             localPlaybackFile = localPlaybackFile,
         )
         if (currentTrack == null) {
+            if (detailLocalUri != null) appContext?.let { LocalTagFiller.consider(it, null) }
             clearCurrentTrackLyrics()
             ensureCurrentArtwork()
             return
         }
-        if (currentTrack.audioUid != detailUid || localPlaybackFile?.uri != detailLocalUri) {
+        val changed = currentTrack.audioUid != detailUid || localPlaybackFile?.uri != detailLocalUri
+        // 恢复暂停队列或仍在缓冲时只处理上一首待写请求，实际起播后再开始补全。
+        if (changed || (localPlaybackFile?.song != null && previous.positionAdvancing != player.isPlaying)) {
+            appContext?.let {
+                LocalTagFiller.consider(it, currentTrack.takeIf { player.isPlaying }, localPlaybackFile?.song)
+            }
+        }
+        if (changed) {
             detailUid = currentTrack.audioUid
             detailLocalUri = localPlaybackFile?.uri
             ensureCurrentArtwork()
-            appContext?.let { LocalTagFiller.consider(it, currentTrack, localPlaybackFile?.song) }
             _lyric.value = null
             refreshLyrics(currentTrack.audioUid)
         }
@@ -663,13 +673,16 @@ object PlaybackController {
         val context = appContext ?: return
         lyricJob?.cancel()
         lyricJob = scope.launch {
-            recoverableOrNull {
-                LyricRepository.observe(context, track, localFile)
-                    .forPlayback(track, _state.map { it.durationMs })
-                    .collect { value ->
-                        val current = _state.value
-                        if (current.current?.audioUid == uid && current.localPlaybackFile?.uri == localFile?.uri) _lyric.value = value
-                    }
+            val preferences = if (localFile != null && !track.isBookChapter) MeloraSettings.localFillWordLyrics else flowOf(false)
+            preferences.collectLatest {
+                recoverableOrNull {
+                    LyricRepository.observe(context, track, localFile)
+                        .forPlayback(track, _state.map { it.durationMs })
+                        .collect { value ->
+                            val current = _state.value
+                            if (current.current?.audioUid == uid && current.localPlaybackFile?.uri == localFile?.uri) _lyric.value = value
+                        }
+                }
             }
         }
     }
@@ -705,6 +718,12 @@ object PlaybackController {
         if (current.artwork != track.artwork) return null
         TrackRegistry.updateArtwork(track.audioUid, url)
         return url
+    }
+
+    internal fun refreshFilledLyrics(uid: String, file: LocalSong) {
+        scope.launch {
+            if (_state.value.localPlaybackFile?.uri == file.uri) refreshLyrics(uid)
+        }
     }
 
     internal fun refreshEditedSong(song: LocalSong) {

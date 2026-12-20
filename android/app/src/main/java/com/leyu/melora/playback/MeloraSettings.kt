@@ -9,6 +9,15 @@ import com.leyu.melora.startup.StartupPage
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
 
+internal object LocalFillFields {
+    const val ARTIST = 1
+    const val ALBUM = 1 shl 1
+    const val YEAR = 1 shl 2
+    const val COVER = 1 shl 3
+    const val LYRICS = 1 shl 4
+    const val ALL = ARTIST or ALBUM or YEAR or COVER or LYRICS
+}
+
 /**
  * 全局设置中心：所有设置项持久化于 SharedPreferences 并以 StateFlow 暴露给 UI 与播放层。
  * 替代各页面零散的 remember 状态，保证设置真正生效且重启保留。
@@ -156,6 +165,10 @@ object MeloraSettings {
     val localExcludeShort = MutableStateFlow(true)
     val localExcludeSmall = MutableStateFlow(true)
     val localAutoFillInfo = MutableStateFlow(false)
+    internal val localFillFields = MutableStateFlow(LocalFillFields.ALL)
+    internal val localFillWriteFile = MutableStateFlow(false)
+    internal val localFillWordLyrics = MutableStateFlow(true)
+    internal val localFillWifiOnly = MutableStateFlow(false)
     internal val localSortField = MutableStateFlow(LocalSortField.FileName)
     internal val localSortAscending = MutableStateFlow(true)
 
@@ -254,6 +267,11 @@ object MeloraSettings {
         }.getOrElse { emptyList() }
         localExcludeShort.value = boolean(KEY_LOCAL_EXCLUDE_SHORT, true)
         localExcludeSmall.value = boolean(KEY_LOCAL_EXCLUDE_SMALL, true)
+        localFillFields.value = int(KEY_LOCAL_FILL_FIELDS, LocalFillFields.ALL).and(LocalFillFields.ALL)
+        // 旧版本的补全开关不代表用户已允许新版本自动修改文件。
+        localFillWriteFile.value = boolean(KEY_LOCAL_FILL_WRITE_FILE, false)
+        localFillWordLyrics.value = boolean(KEY_LOCAL_FILL_WORD_LYRICS, true)
+        localFillWifiOnly.value = boolean(KEY_LOCAL_FILL_WIFI_ONLY, false)
         localAutoFillInfo.value = boolean(KEY_LOCAL_AUTO_FILL, false)
         localSortField.value = LocalSortField.restore(string(KEY_LOCAL_SORT_FIELD, null))
         localSortAscending.value = boolean(KEY_LOCAL_SORT_ASCENDING, true)
@@ -363,6 +381,23 @@ object MeloraSettings {
     fun updateLocalExcludeShort(value: Boolean) = update { localExcludeShort.value = value; persist { putBoolean(KEY_LOCAL_EXCLUDE_SHORT, value) } }
     fun updateLocalExcludeSmall(value: Boolean) = update { localExcludeSmall.value = value; persist { putBoolean(KEY_LOCAL_EXCLUDE_SMALL, value) } }
     fun updateLocalAutoFillInfo(value: Boolean) = update { localAutoFillInfo.value = value; persist { putBoolean(KEY_LOCAL_AUTO_FILL, value) } }
+    internal fun updateLocalFillFields(value: Int) = update {
+        val fields = value and LocalFillFields.ALL
+        localFillFields.value = fields
+        persist { putInt(KEY_LOCAL_FILL_FIELDS, fields) }
+    }
+    internal fun updateLocalFillWriteFile(value: Boolean) = update {
+        localFillWriteFile.value = value
+        persist { putBoolean(KEY_LOCAL_FILL_WRITE_FILE, value) }
+    }
+    internal fun updateLocalFillWordLyrics(value: Boolean) = update {
+        localFillWordLyrics.value = value
+        persist { putBoolean(KEY_LOCAL_FILL_WORD_LYRICS, value) }
+    }
+    internal fun updateLocalFillWifiOnly(value: Boolean) = update {
+        localFillWifiOnly.value = value
+        persist { putBoolean(KEY_LOCAL_FILL_WIFI_ONLY, value) }
+    }
     internal fun updateLocalSortField(value: LocalSortField) = update { localSortField.value = value; persist { putString(KEY_LOCAL_SORT_FIELD, value.storageValue) } }
     internal fun updateLocalSortAscending(value: Boolean) = update { localSortAscending.value = value; persist { putBoolean(KEY_LOCAL_SORT_ASCENDING, value) } }
 
@@ -500,6 +535,10 @@ object MeloraSettings {
     internal const val KEY_LOCAL_EXCLUDE_SHORT = "local.excludeShort"
     internal const val KEY_LOCAL_EXCLUDE_SMALL = "local.excludeSmall"
     internal const val KEY_LOCAL_AUTO_FILL = "local.autoFillInfo"
+    internal const val KEY_LOCAL_FILL_FIELDS = "local.fillFields"
+    internal const val KEY_LOCAL_FILL_WRITE_FILE = "local.fillWriteFile"
+    internal const val KEY_LOCAL_FILL_WORD_LYRICS = "local.fillWordLyrics"
+    internal const val KEY_LOCAL_FILL_WIFI_ONLY = "local.fillWifiOnly"
     internal const val KEY_LOCAL_SORT_FIELD = "local.sortField"
     internal const val KEY_LOCAL_SORT_ASCENDING = "local.sortAscending"
 }

@@ -83,6 +83,12 @@ internal object BackupSettings {
         field("localFolders", MeloraSettings.KEY_LOCAL_FOLDERS, MeloraSettings.localFolders, ::backupFolders, { JSONArray(it) }),
         field("localExcludeShort", MeloraSettings.KEY_LOCAL_EXCLUDE_SHORT, MeloraSettings.localExcludeShort, ::backupBoolean),
         field("localExcludeSmall", MeloraSettings.KEY_LOCAL_EXCLUDE_SMALL, MeloraSettings.localExcludeSmall, ::backupBoolean),
+        field("localFillFields", MeloraSettings.KEY_LOCAL_FILL_FIELDS, MeloraSettings.localFillFields, {
+            backupNumber("localFillFields", it).toInt()
+        }),
+        field("localFillWriteFile", MeloraSettings.KEY_LOCAL_FILL_WRITE_FILE, MeloraSettings.localFillWriteFile, ::backupBoolean),
+        field("localFillWordLyrics", MeloraSettings.KEY_LOCAL_FILL_WORD_LYRICS, MeloraSettings.localFillWordLyrics, ::backupBoolean),
+        field("localFillWifiOnly", MeloraSettings.KEY_LOCAL_FILL_WIFI_ONLY, MeloraSettings.localFillWifiOnly, ::backupBoolean),
         field("localAutoFillInfo", MeloraSettings.KEY_LOCAL_AUTO_FILL, MeloraSettings.localAutoFillInfo, ::backupBoolean),
         field("localSortField", MeloraSettings.KEY_LOCAL_SORT_FIELD, MeloraSettings.localSortField, { LocalSortField.restore(backupEnumText(it)) }, LocalSortField::storageValue),
         field("localSortAscending", MeloraSettings.KEY_LOCAL_SORT_ASCENDING, MeloraSettings.localSortAscending, ::backupBoolean),
@@ -195,6 +201,7 @@ private fun backupNumber(name: String, value: Any): Number {
         "playlistSort" -> 0.0..1.0
         "downloadConcurrentTasks" -> 1.0..5.0
         "maxCacheMb" -> 0.0..Int.MAX_VALUE.toDouble()
+        "localFillFields" -> 0.0..LocalFillFields.ALL.toDouble()
         "lyricFontSize" -> 8.0..100.0
         "lyricAlpha" -> 0.0..100.0
         "lyricMaxLines" -> 1.0..20.0

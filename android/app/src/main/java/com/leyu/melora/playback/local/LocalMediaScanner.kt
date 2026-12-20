@@ -666,6 +666,9 @@ internal fun preserveLocalEnrichment(scanned: LocalSong, previous: LocalSong?): 
         AudioSpecification.codecLabelForMime(scanned.mimeType) == null && AudioSpecification.codecLabelForMime(previous.mimeType) != null
     return scanned.copy(
         tagEditId = edited?.tagEditId,
+        manualFields = if (sameVersion) previous.manualFields else 0,
+        fillProfile = if (sameVersion) previous.fillProfile else 0,
+        libraryLyrics = if (sameVersion) previous.libraryLyrics else null,
         title = edited?.title ?: scanned.title,
         artist = edited?.artist ?: scanned.artist.ifBlank { previous.artist },
         album = edited?.album ?: scanned.album.ifBlank { previous.album },

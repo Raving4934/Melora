@@ -14,6 +14,13 @@ internal val sharedNetworkClient by lazy { okhttp3.OkHttpClient() }
 
 /** 网络类型感知：按当前链路（WiFi/移动网络）自动选择播放音质。 */
 object NetworkState {
+    fun isWifi(context: Context): Boolean {
+        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false
+        val caps = manager.getNetworkCapabilities(manager.activeNetwork ?: return false) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
     fun isCellular(context: Context): Boolean {
         val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false
         val network = manager.activeNetwork ?: return false

@@ -1,5 +1,8 @@
 package com.leyu.melora.playback.local
 
+import com.leyu.melora.playback.LocalFillFields
+import com.leyu.melora.playback.LocalTagPatch
+
 import android.content.Context
 import android.content.ContextWrapper
 import com.leyu.melora.playback.AudioSpecification
@@ -841,7 +844,7 @@ class LocalMediaTest {
     fun mergeFillsBlanksWithoutOverwritingExisting() {
         val merged = mergeLocalInfo(
             localSong(artist = "", album = "已有专辑", coverUri = null),
-            online(singer = "周杰伦", album = "网络专辑"),
+            LocalTagPatch(artist = "周杰伦", album = "网络专辑"),
             coverUri = "file:///cover.jpg",
         )
         assertEquals("周杰伦", merged.artist)
@@ -849,7 +852,7 @@ class LocalMediaTest {
         assertEquals("file:///cover.jpg", merged.coverUri)
         val keptCover = mergeLocalInfo(
             localSong(coverUri = "file:///old.jpg", bitDepth = 24),
-            online(),
+            LocalTagPatch(year = 2005),
             coverUri = "file:///new.jpg",
         )
         assertEquals("file:///old.jpg", keptCover.coverUri)
@@ -857,12 +860,45 @@ class LocalMediaTest {
 
         val filledYear = mergeLocalInfo(
             localSong(year = 0),
-            online().let { OnlineSong(JSONObject(it.raw.toString()).put("releaseDate", "2005-11-01")) },
+            LocalTagPatch(year = 2005),
             coverUri = null,
         )
         assertEquals(2005, filledYear.year)
-        val keptYear = mergeLocalInfo(localSong(year = 1999), online(), coverUri = null)
+        val keptYear = mergeLocalInfo(localSong(year = 1999), LocalTagPatch(year = 2005), coverUri = null)
         assertEquals(1999, keptYear.year)
+    }
+
+    @Test
+    fun manuallyClearedFieldsSurviveRescanAndLegacyEditsRemainProtected() {
+        val patch = LocalTagPatch(artist = "", year = 0, cover = byteArrayOf())
+        val old = localSong(artist = "", album = "", year = 0).copy(
+            tagEditId = "0123456789abcdef", manualFields = patch.fieldMask(),
+        )
+        val reloaded = LocalSong.fromJson(old.toJson())!!
+        val options = LocalFillOptions(fields = LocalFillFields.ALL)
+        val rescanned = preserveLocalEnrichment(localSong(artist = "错误回填"), reloaded)
+        val gaps = localInfoGaps(rescanned, false, false, options.enabledFor(rescanned))
+        assertTrue(gaps.album && gaps.lyric)
+        assertFalse(gaps.year || gaps.cover || gaps.artist)
+        assertEquals("", rescanned.artist)
+        assertTrue(shouldFillLocalInfo(rescanned, options))
+        val legacy = LocalSong.fromJson(old.toJson().apply { remove("manualFields") })!!
+        assertFalse(shouldFillLocalInfo(legacy, options))
+        val replacement = preserveLocalEnrichment(localSong().copy(modifiedAt = old.modifiedAt + 100), reloaded)
+        assertEquals(0, replacement.manualFields)
+    }
+
+    @Test
+    fun changingFillOptionsRechecksTheFileWithoutDroppingManualProtection() {
+        val chosen = LocalFillOptions(fields = LocalFillFields.ALBUM, writeFile = false)
+        val done = localSong(infoFilled = true, coverUri = null).copy(fillProfile = chosen.profile)
+        assertFalse(shouldFillLocalInfo(done, chosen))
+        val old = LocalSong.fromJson(done.toJson().put("fillProfile", chosen.profile or 64))!!
+        assertFalse(shouldFillLocalInfo(old, chosen))
+        assertTrue(shouldFillLocalInfo(done, chosen.copy(writeFile = true)))
+        assertTrue(shouldFillLocalInfo(done, chosen.copy(fields = LocalFillFields.ALL)))
+        assertFalse(shouldFillLocalInfo(done, chosen.copy(fields = 0)))
+        assertFalse(shouldFillLocalInfo(done.copy(manualFields = LocalFillFields.ALBUM), chosen.copy(writeFile = true)))
     }
 
     @Test

@@ -215,6 +215,7 @@ object LocalMediaStore {
             DeletedLocalFiles(deleted.mapTo(hashSetOf(), LocalMediaReference::id), deleted.mapTo(hashSetOf(), LocalMediaReference::uri))
         }
         commitLocked(merged, confirmed)
+        appContext?.let { pruneLocalFillFiles(it, _songs.value) }
     }
 
     internal fun publishScannedSpecifications(baseline: List<LocalSong>, scanned: List<LocalSong>) = synchronized(lock) {
@@ -451,6 +452,7 @@ object LocalMediaStore {
         if (existing == null) return downloaded
 
         // 下载注册只刷新这个 URI 的物理文件信息；已有联网补全、年份和封面不能被新快照抹掉。
+        val sameVersion = downloaded.sameFileVersion(existing)
         return downloaded.copy(
             artist = existing.artist.ifBlank { downloaded.artist },
             album = existing.album.ifBlank { downloaded.album },
@@ -458,6 +460,10 @@ object LocalMediaStore {
             coverUri = existing.coverUri,
             infoFilled = existing.infoFilled,
             lyricDocumentIds = existing.lyricDocumentIds,
+            tagEditId = existing.tagEditId.takeIf { sameVersion },
+            manualFields = if (sameVersion) existing.manualFields else 0,
+            fillProfile = if (sameVersion) existing.fillProfile else 0,
+            libraryLyrics = existing.libraryLyrics.takeIf { sameVersion },
         )
     }
 
