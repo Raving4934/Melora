@@ -42,9 +42,11 @@ class Mp4TagPatchTest {
         val tracks = tracksAt(mediaStart + 8)
         val file = makeFile(fileType + movie(allTags, tracks = tracks) + mediaData)
         val longerTitle = "更长的歌曲名".repeat(24)
+        val audio = mp4AudioDigest(file)
 
         patchMp4Tags(file, LocalTagPatch(title = longerTitle))
 
+        assertArrayEquals(audio, mp4AudioDigest(file))
         val result = file.readBytes()
         assertEquals("free", String(result, fileType.size + 4, 4, Charsets.US_ASCII))
         assertArrayEquals(mediaData, result.copyOfRange(mediaStart, mediaStart + mediaData.size))
@@ -53,6 +55,26 @@ class Mp4TagPatchTest {
         for (part in listOf(tracks, artist, album, date, lyric, ttml, cover, composer, catalogId)) {
             assertTrue(result.containsAtom(part))
         }
+    }
+
+    @Test
+    fun audioDigestCoversEachMdatAndIgnoresPaddingAndBoxHeaderSizes() {
+        val payload = ByteArray(80_000) { (it * 5).toByte() }
+        val file = makeFile(fileType + movie(title) + mediaData + atom("mdat", payload))
+        val original = mp4AudioDigest(file)
+        val extendedMdat = int32(1) + "mdat".toByteArray() + ByteBuffer.allocate(8).putLong(payload.size + 16L).array()
+        file.writeBytes(fileType + mediaData + atom("free", ByteArray(57)) + extendedMdat + payload + movie(artist))
+
+        assertArrayEquals(original, mp4AudioDigest(file))
+        val openEndedMdat = int32(0) + "mdat".toByteArray() + payload
+        file.writeBytes(fileType + movie(album) + mediaData + openEndedMdat)
+        assertArrayEquals(original, mp4AudioDigest(file))
+
+        payload[payload.lastIndex] = 17
+        file.writeBytes(fileType + movie(title) + mediaData + atom("mdat", payload))
+        assertFalse(original.contentEquals(mp4AudioDigest(file)))
+        file.writeBytes(fileType + movie(title) + mediaData + extendedMdat + payload.copyOf(payload.size - 1))
+        assertThrows(IllegalArgumentException::class.java) { mp4AudioDigest(file) }
     }
 
     @Test

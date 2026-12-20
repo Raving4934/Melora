@@ -13,6 +13,7 @@ import java.nio.ByteOrder
 import java.nio.channels.FileChannel
 import java.nio.channels.SeekableByteChannel
 import java.nio.file.Files
+import java.security.MessageDigest
 
 private const val ID3_HEADER_BYTES = 10
 private const val MAX_ID3_BODY_BYTES = 8 * 1024 * 1024
@@ -24,6 +25,25 @@ private const val MAX_WAV_INFO_BYTES = 64 * 1024
 private const val DSF_HEADER_BYTES = 28
 private const val DSF_FORMAT_BYTES = 52
 private const val DSF_CHUNK_HEADER_BYTES = 12
+
+internal fun wavAudioDigest(file: File): ByteArray = file.inputStream().channel.use { input ->
+    val layout = input.wavLayout()
+    require(layout.end == input.size()) { "WAV 在 RIFF 块后有附加数据" }
+    val digest = MessageDigest.getInstance("SHA-256")
+    // 每块带类型与长度。多个 data 块按原顺序校验，wavl 同时保留 slnt 等播放信息。
+    layout.audio.forEach { chunk ->
+        digest.update(file.audioRangeDigest(chunk.start, chunk.payloadEnd - chunk.start))
+    }
+    digest.digest()
+}
+
+internal fun dsfAudioDigest(file: File): ByteArray = file.inputStream().channel.use { input ->
+    val layout = input.dsfLayout()
+    require(layout.end == input.size()) { "DSF 文件长度与头部声明不一致" }
+    val end = layout.id3Offset.takeIf { it != 0L } ?: layout.end
+    // 文件长度和标签指针可变。fmt 块、data 块与此前的填充保持原样。
+    file.audioRangeDigest(DSF_HEADER_BYTES.toLong(), end - DSF_HEADER_BYTES)
+}
 
 internal fun readWavLyrics(input: SeekableByteChannel): EmbeddedLyrics? = readId3Container {
     input.wavLayout().id3?.let { chunk ->
@@ -169,7 +189,13 @@ private data class WavChunk(val id: String, val start: Long, val size: Long) {
     val end get() = payloadStart + wordAligned(size)
 }
 
-private data class WavLayout(val header: ByteArray, val end: Long, val id3: WavChunk?, val info: List<WavChunk>)
+private data class WavLayout(
+    val header: ByteArray,
+    val end: Long,
+    val id3: WavChunk?,
+    val info: List<WavChunk>,
+    val audio: List<WavChunk>,
+)
 
 private fun SeekableByteChannel.wavLayout(): WavLayout {
     val header = readAt(0L, WAV_HEADER_BYTES)
@@ -178,6 +204,7 @@ private fun SeekableByteChannel.wavLayout(): WavLayout {
     require(end in WAV_HEADER_BYTES.toLong()..size()) { "WAV RIFF 块长度无效" }
     var id3: WavChunk? = null
     val info = mutableListOf<WavChunk>()
+    val audio = mutableListOf<WavChunk>()
     var foundFormat = false
     var foundAudio = false
     var offset = WAV_HEADER_BYTES.toLong()
@@ -190,23 +217,34 @@ private fun SeekableByteChannel.wavLayout(): WavLayout {
         val payload = offset + RIFF_CHUNK_HEADER_BYTES
         val next = payload + wordAligned(length)
         require(next <= end) { "WAV 块超出 RIFF 边界" }
+        val chunk = WavChunk(name, offset, length)
         when {
-            name == "fmt " -> foundFormat = length >= 16
-            name == "data" -> foundAudio = true
+            name == "fmt " -> {
+                foundFormat = length >= 16
+                audio += chunk
+            }
+            name == "data" -> {
+                foundAudio = true
+                audio += chunk
+            }
+            name == "fact" -> audio += chunk
             name == "LIST" && length >= 4 -> when (readAt(payload, 4).fourCc()) {
-                "wavl" -> foundAudio = true
-                "INFO" -> info += WavChunk(name, offset, length)
+                "wavl" -> {
+                    foundAudio = true
+                    audio += chunk
+                }
+                "INFO" -> info += chunk
                 else -> Unit
             }
             name.equals("id3 ", ignoreCase = true) -> {
                 require(id3 == null) { "WAV 含有多个 ID3 块" }
-                id3 = WavChunk(name, offset, length)
+                id3 = chunk
             }
         }
         offset = next
     }
     require(foundFormat && foundAudio) { "WAV 缺少格式块或音频块" }
-    return WavLayout(header, end, id3, info)
+    return WavLayout(header, end, id3, info, audio)
 }
 
 private fun SeekableByteChannel.wavInfoFields(info: WavChunk): List<WavChunk> {

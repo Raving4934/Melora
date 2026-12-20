@@ -168,7 +168,10 @@ class LocalLyricWriteTest {
             transaction.original.writeText("old audio")
             transaction.rewritten.writeText("new tags")
             val target = java.io.ByteArrayOutputStream()
-            transaction.overwrite("content://fixture/audio", transaction.original::inputStream) { target }
+            transaction.original.inputStream().use { it.copyTo(target) }
+            transaction.overwrite("content://fixture/audio", { target.toByteArray().inputStream() }) {
+                target.apply { reset() }
+            }
             assertFalse(transaction.pending)
             // 故意不close，模拟成功提交后、清理事务目录前进程退出。
             ContentTagWrite(directory).use { it.recover({ error("committed write must not be read for recovery") }) { error("committed write must not be restored") } }
@@ -201,13 +204,110 @@ class LocalLyricWriteTest {
             assertTrue(transaction.original.exists())
             assertTrue(transaction.pending)
             val output = java.io.ByteArrayOutputStream()
-            ContentTagWrite(root).use { it.recover({ byteArrayOf().inputStream() }) { uri ->
+            ContentTagWrite(root).use { it.recover({ output.toByteArray().inputStream() }) { uri ->
                 assertEquals("content://fixture/audio", uri)
                 output
             } }
             assertEquals("original audio", output.toString("UTF-8"))
             assertFalse(root.exists())
         } finally { root.deleteRecursively() }
+    }
+
+    @Test fun silentShortWritesCannotPublishAndIncompleteRestoreRetainsBackup() {
+        for (shortRestore in listOf(false, true)) {
+            val root = Files.createTempDirectory("tag-silent-short").toFile()
+            try {
+                val target = File(root, "audio").apply { writeText("original audio") }
+                val transaction = ContentTagWrite(File(root, "write").apply { mkdir() },
+                    onWritten = { _, _ -> error("短写不能提交") })
+                transaction.original.writeBytes(target.readBytes())
+                transaction.rewritten.writeText("edited audio")
+                var writes = 0
+                org.junit.Assert.assertThrows(IOException::class.java) {
+                    transaction.overwrite("content://fixture/audio", target::inputStream) {
+                        val truncate = ++writes == 1 || shortRestore
+                        object : java.io.ByteArrayOutputStream() {
+                            override fun close() {
+                                target.writeBytes(if (truncate) toByteArray().copyOf(3) else toByteArray())
+                            }
+                        }
+                    }
+                }
+                assertEquals(2, writes)
+                transaction.close()
+                assertEquals(shortRestore, transaction.pending)
+                if (shortRestore) {
+                    assertEquals("original audio", transaction.original.readText())
+                    transaction.use { it.recover({ target.inputStream() }) { target.outputStream() } }
+                }
+                assertEquals("original audio", target.readText())
+                assertFalse(transaction.original.exists())
+            } finally { root.deleteRecursively() }
+        }
+    }
+
+    @Test fun replacementBeforeReadbackIsPreservedAndBackupRemainsDiscoverable() {
+        val directory = Files.createTempDirectory("tag-replaced").toFile()
+        try {
+            val transaction = ContentTagWrite(directory)
+            transaction.original.writeText("original audio")
+            transaction.rewritten.writeText("new tags")
+            var target = "original audio"
+            var opens = 0
+            org.junit.Assert.assertThrows(IOException::class.java) {
+                transaction.overwrite("content://fixture/audio", { target.byteInputStream() }) {
+                    opens++
+                    object : java.io.ByteArrayOutputStream() {
+                        override fun close() { target = "external replacement" }
+                    }
+                }
+            }
+            transaction.close()
+            assertEquals(1, opens)
+            assertEquals("external replacement", target)
+            assertFalse(transaction.pending)
+            assertEquals("original audio", transaction.retainedBackup?.readText())
+        } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun spaceBudgetCountsTransientCopiesAndRejectsOverflow() {
+        checkTagSpace(210L, 100L, 10L, backup = false)
+        checkTagSpace(310L, 100L, 10L, backup = true)
+        for (backup in listOf(false, true)) {
+            org.junit.Assert.assertThrows(TagSpaceException::class.java) {
+                checkTagSpace(if (backup) 309L else 209L, 100L, 10L, backup)
+            }
+            org.junit.Assert.assertThrows(TagSpaceException::class.java) {
+                checkTagSpace(Long.MAX_VALUE, Long.MAX_VALUE, 10L, backup)
+            }
+        }
+    }
+
+    @Test fun mp3AndFlacIgnoreTagsButDetectFrameAndStreamInfoChanges() {
+        val file = File.createTempFile("audio-integrity", ".tmp")
+        try {
+            val audio = ByteArray(130000) { it.toByte() }
+            file.writeBytes(audio)
+            val mp3 = file.audioDigest(".mp3")
+            val id3 = "ID3".toByteArray() + byteArrayOf(4, 0, 0, 0, 0, 0, 1, 0)
+            file.writeBytes(id3 + audio + "TAG".toByteArray() + ByteArray(125))
+            assertTrue(mp3.contentEquals(file.audioDigest(".mp3")))
+            file.writeBytes(id3 + audio.copyOf(audio.size - 1))
+            assertFalse(mp3.contentEquals(file.audioDigest(".mp3")))
+
+            val header = "fLaC".toByteArray() + byteArrayOf(0, 0, 0, 34) + ByteArray(34)
+            val comment = byteArrayOf(0x84.toByte(), 0, 0, 1, 0)
+            file.writeBytes(header + comment + audio)
+            val flac = file.audioDigest(".flac")
+            comment[4] = 1
+            file.writeBytes(header + comment + audio)
+            assertTrue(flac.contentEquals(file.audioDigest(".flac")))
+            file.writeBytes(header + comment + audio + 1.toByte())
+            assertFalse(flac.contentEquals(file.audioDigest(".flac")))
+            header[12] = 1
+            file.writeBytes(header + comment + audio)
+            assertFalse(flac.contentEquals(file.audioDigest(".flac")))
+        } finally { file.delete() }
     }
 
     @Test fun failedOpenRetiresOnlyAnUnchangedOriginal() {
@@ -327,7 +427,7 @@ class LocalLyricWriteTest {
                 receipts++
             })
             transaction.use {
-                it.recover({ byteArrayOf().inputStream() }) { output }
+                it.recover({ output.toByteArray().inputStream() }) { output }
                 it.recover({ error("已恢复的事务不应再次读取") }) { error("已恢复的事务不应再次申请写流") }
             }
             assertEquals(1, receipts)
@@ -348,14 +448,13 @@ class LocalLyricWriteTest {
                         receipts++
                         throw java.io.IOException("receipt unavailable")
                     }).use { transaction ->
-                        transaction.recover({ byteArrayOf().inputStream() }) {
-                            object : java.io.ByteArrayOutputStream() {
-                                override fun close() {
-                                    if (failClose) throw java.io.IOException("close failed")
-                                    super.close()
-                                }
+                        val output = object : java.io.ByteArrayOutputStream() {
+                            override fun close() {
+                                if (failClose) throw java.io.IOException("close failed")
+                                super.close()
                             }
                         }
+                        transaction.recover({ output.toByteArray().inputStream() }) { output }
                     }
                 }
                 assertEquals(if (failClose) 0 else 1, receipts)

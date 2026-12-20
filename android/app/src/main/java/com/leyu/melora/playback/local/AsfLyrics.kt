@@ -10,8 +10,11 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
 import java.nio.channels.SeekableByteChannel
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
+
+internal fun asfAudioDigest(file: File): ByteArray = file.inputStream().channel.use { AsfFile(it).audioDigest(file) }
 
 internal fun readAsfLyrics(input: SeekableByteChannel): EmbeddedLyrics? = readAsf(input, AsfFile::readLyrics)
 
@@ -145,7 +148,8 @@ private class AsfFile(private val input: SeekableByteChannel) {
         }
         readObjects(dataStart, it.end)
     }.orEmpty()
-    private val streams = (children + extended).filter { it.kind == AsfKind.StreamProperties }.map {
+    private val streamProperties = (children + extended).filter { it.kind == AsfKind.StreamProperties }
+    private val streams = streamProperties.map {
         require(it.size >= 78) { "WMA 音频流信息不完整" }
         val info = input.readAt(it.body, 50).littleEndian()
         val streamType = info.array().copyOf(16)
@@ -153,9 +157,11 @@ private class AsfFile(private val input: SeekableByteChannel) {
         flags to streamType.contentEquals(audioMedia)
     }
     private val audioStream = streams.filter { it.second }.singleOrNull()?.first?.and(0x7F)
-    private val descriptors = (children + extended).filter {
-        it.kind == AsfKind.ExtendedContent || it.kind == AsfKind.Metadata || it.kind == AsfKind.MetadataLibrary
-    }.associateWith(::readDescriptors)
+    private val descriptors by lazy {
+        (children + extended).filter {
+            it.kind == AsfKind.ExtendedContent || it.kind == AsfKind.Metadata || it.kind == AsfKind.MetadataLibrary
+        }.associateWith(::readDescriptors)
+    }
     private val selectedRecords get() = sequence {
         for (stream in listOfNotNull(0, audioStream).distinct()) {
             for (records in descriptors.values) yieldAll(records.asSequence().filter { it.stream == stream })
@@ -246,15 +252,7 @@ private class AsfFile(private val input: SeekableByteChannel) {
         require((children + extended).none { it.kind in protectedKinds } && streams.none { it.first and 0x8000 != 0 }) {
             "WMA 文件受保护，无法改写标签"
         }
-        val properties = requireNotNull(children.unique(AsfKind.FileProperties)) { "WMA 缺少文件属性" }
-        require(properties.size >= 104 && streams.any { it.second }) { "无法确认 WMA 音频流" }
-        val props = input.readAt(properties.body, 68).littleEndian()
-        val previousId = props.array().copyOf(16)
-        require(props.getLong(16) == length && props.getInt(64) and 1 == 0) { "WMA 文件不完整或属于广播流" }
-        val data = readObject(header.end, length)
-        require(data.kind == AsfKind.Data && data.size >= 50 && input.readAt(data.body, 16).contentEquals(previousId) &&
-            input.readAt(data.body + 16, 8).littleEndian().long == props.getLong(32)
-        ) { "WMA 音频数据无效" }
+        val (properties, previousId, data) = audioLayout()
         val indexes = readObjects(data.end, length)
         for (index in indexes) {
             when (index.kind) {
@@ -303,6 +301,33 @@ private class AsfFile(private val input: SeekableByteChannel) {
             }
             check(out.position() == fileSize) { "WMA 写入长度不符" }
         }
+    }
+
+    private data class AudioLayout(val properties: AsfObject, val id: ByteArray, val data: AsfObject)
+
+    private fun audioLayout(): AudioLayout {
+        val properties = requireNotNull(children.unique(AsfKind.FileProperties)) { "WMA 缺少文件属性" }
+        require(properties.size >= 104 && streams.any { it.second }) { "无法确认 WMA 音频流" }
+        val props = input.readAt(properties.body, 68).littleEndian()
+        val id = props.array().copyOf(16)
+        require(props.getLong(16) == length && props.getInt(64) and 1 == 0) { "WMA 文件不完整或属于广播流" }
+        val data = readObject(header.end, length)
+        require(data.kind == AsfKind.Data && data.size >= 50 && input.readAt(data.body, 16).contentEquals(id) &&
+            input.readAt(data.body + 16, 8).littleEndian().long == props.getLong(32)
+        ) { "WMA 音频数据无效" }
+        return AudioLayout(properties, id, data)
+    }
+
+    fun audioDigest(file: File): ByteArray {
+        val (properties, _, data) = audioLayout()
+        val digest = MessageDigest.getInstance("SHA-256")
+        // 写标签会更新文件 ID 和长度，流属性、包数量和原始数据包需要保留。
+        val fixedProperties = properties.body + 24
+        digest.update(file.audioRangeDigest(fixedProperties, properties.end - fixedProperties))
+        streamProperties.forEach { digest.update(file.audioRangeDigest(it.start, it.size)) }
+        val packets = data.body + 16
+        digest.update(file.audioRangeDigest(packets, data.end - packets))
+        return digest.digest()
     }
 
     private fun editMetadata(main: List<AsfObject>, changes: Map<AsfField, ByteArray>): MutableList<Part> {

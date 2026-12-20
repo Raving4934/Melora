@@ -30,6 +30,19 @@ class ApeLyricsTest {
     private val id3v1 = "TAG".toByteArray() + ByteArray(125) { (it * 11).toByte() }
     private val lyric = EmbeddedLyrics("[00:01.00]新词", """<tt><body><p begin="1s">新词</p></body></tt>""")
 
+    @Test fun apeAudioDigestIgnoresDifferentTagsButDetectsAlteredAudio() {
+        val original = file("before.ape", id3v2 + ape + tag(text("Artist", "旧歌手")) + id3v1)
+        val target = folder.newFile("after.ape")
+        val digest = original.audioDigest(".ape")
+        writeApeTag(original, target, LocalTagPatch(artist = "新歌手", lyrics = lyric.plain))
+        assertArrayEquals(digest, target.audioDigest(".ape"))
+
+        val bytes = target.readBytes()
+        bytes[id3v2.size + descriptor.size + 24 + 4 + 19] = 0
+        target.writeBytes(bytes)
+        assertFalse(digest.contentEquals(target.audioDigest(".ape")))
+    }
+
     @Test fun patchesFieldsAndClearsOnlySelectedTagsAndLegacyFallbacks() {
         val original = file("original.ape", ape + tag(text("Date", "2001-09"), text("Genre", "Rock")) + id3v1)
         val target = folder.newFile("new.ape")

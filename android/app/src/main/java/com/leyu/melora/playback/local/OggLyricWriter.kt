@@ -12,6 +12,7 @@ import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
+import java.security.MessageDigest
 import java.util.Base64
 
 private val oggLyricFields = setOf("LYRICS", EmbeddedLyrics.TTML_FIELD, "UNSYNCEDLYRICS", "UNSYNCED LYRICS")
@@ -72,40 +73,55 @@ private fun writeOggComments(source: File, target: File, keys: Set<String>, entr
 
 private val vorbisSetupPrefix = "\u0005vorbis".toByteArray(Charsets.US_ASCII)
 
-private class OggCommentRewrite(private val input: DataInputStream, private val output: OutputStream) {
-    private val page = OggPage()
-    private val originalPage = ByteBuffer.wrap(page.bytes).order(ByteOrder.LITTLE_ENDIAN)
-    private val newPage = ByteBuffer.allocate(OGG_MAX_PAGE_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+/** 摘要保留编解码头与音频包，注释内容和页边界不参与比较。 */
+internal fun oggAudioDigest(file: File): ByteArray = DataInputStream(file.inputStream().buffered()).use { input ->
+    val stream = OggSingleStream(input)
+    val page = stream.page
+    stream.readPage()
+    val codec = page.identificationCodec()
+    val firstAudioPacket = if (codec == OggAudioCodec.Vorbis) 3L else 2L
+    val digest = MessageDigest.getInstance("SHA-256")
+    var packet = 0L
+    var startsPacket = true
+    var endGranule = -1L
+    while (true) {
+        var offset = 0
+        for (segment in 0 until page.segmentCount) {
+            val size = page.segmentSize(segment)
+            if (startsPacket) {
+                when {
+                    packet == 1L -> require(page.payloadStartsWith(codec.commentPrefix, size, offset)) { "Ogg 注释包缺失" }
+                    packet == 2L && codec == OggAudioCodec.Vorbis ->
+                        require(page.payloadStartsWith(vorbisSetupPrefix, size, offset)) { "Vorbis 设置包缺失" }
+                }
+            }
+            if (packet != 1L) {
+                // 包长的 lacing 编码固定。保留它可区分字节相同而包切分不同的录音。
+                digest.update(size.toByte())
+                digest.update(page.bytes, page.payloadOffset + offset, size)
+            }
+            offset += size
+            startsPacket = size < OGG_SEGMENT_LIMIT
+            if (startsPacket) packet++
+        }
+        if (packet > firstAudioPacket && page.granule >= 0) endGranule = page.granule
+        if (page.last) break
+        stream.readPage()
+    }
+    stream.requireEnd()
+    require(packet >= firstAudioPacket) { "Ogg 编解码头不完整" }
+    // EOS 的采样位置决定最后一个音频包的有效长度。
+    digest.update(ByteBuffer.allocate(Long.SIZE_BYTES).putLong(endGranule).array())
+    digest.digest()
+}
+
+private class OggSingleStream(private val input: DataInputStream) {
+    val page = OggPage()
     private var serial = 0
     private var inputSequence = 0L
-    private var outputSequence = 0
     private var packetContinues = false
 
-    fun write(keys: Set<String>, entries: List<String>) {
-        readPage()
-        val identification = page.packetPart()
-        val codec = requireNotNull(OggAudioCodec.entries.firstOrNull { it.identifies(page, identification) }) {
-            "仅支持改写 Ogg Vorbis 和 Opus 标签"
-        }
-        require(identification.endSegment == page.segmentCount) { "Ogg 识别包必须独占首页" }
-        requireHeaderPage(identification)
-        writeOriginalPage()
-
-        val (oldComment, commentEnd) = readComment(codec)
-        if (codec == OggAudioCodec.Opus) {
-            require(commentEnd.endSegment == page.segmentCount) { "Opus 注释与音频不能共用一页" }
-        }
-        writeCommentPages(rewriteComment(oldComment, codec, keys, entries))
-        if (codec == OggAudioCodec.Vorbis) writeVorbisSetup(commentEnd)
-
-        do {
-            readPage()
-            writeOriginalPage()
-        } while (!page.last)
-        require(input.read() == -1) { "暂不支持写入串接的 Ogg 文件" }
-    }
-
-    private fun readPage() {
+    fun readPage() {
         require(page.read(input)) { "Ogg 页缺失或损坏" }
         require(oggChecksum(page.bytes, page.size) == page.checksum) { "Ogg 页校验失败" }
         if (inputSequence == 0L) serial = page.serial
@@ -119,6 +135,47 @@ private class OggCommentRewrite(private val input: DataInputStream, private val 
         inputSequence++
     }
 
+    fun requireEnd() {
+        require(input.read() == -1) { "暂不支持写入串接的 Ogg 文件" }
+    }
+}
+
+private fun OggPage.identificationCodec(): OggAudioCodec {
+    val identification = packetPart()
+    val codec = requireNotNull(OggAudioCodec.entries.firstOrNull { it.identifies(this, identification) }) {
+        "仅支持改写 Ogg Vorbis 和 Opus 标签"
+    }
+    require(identification.endSegment == segmentCount) { "Ogg 识别包必须独占首页" }
+    return codec
+}
+
+private class OggCommentRewrite(input: DataInputStream, private val output: OutputStream) {
+    private val stream = OggSingleStream(input)
+    private val page = stream.page
+    private val originalPage = ByteBuffer.wrap(page.bytes).order(ByteOrder.LITTLE_ENDIAN)
+    private val newPage = ByteBuffer.allocate(OGG_MAX_PAGE_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+    private var outputSequence = 0
+
+    fun write(keys: Set<String>, entries: List<String>) {
+        stream.readPage()
+        val codec = page.identificationCodec()
+        requireHeaderPage(page.packetPart())
+        writeOriginalPage()
+
+        val (oldComment, commentEnd) = readComment(codec)
+        if (codec == OggAudioCodec.Opus) {
+            require(commentEnd.endSegment == page.segmentCount) { "Opus 注释与音频不能共用一页" }
+        }
+        writeCommentPages(rewriteComment(oldComment, codec, keys, entries))
+        if (codec == OggAudioCodec.Vorbis) writeVorbisSetup(commentEnd)
+
+        do {
+            stream.readPage()
+            writeOriginalPage()
+        } while (!page.last)
+        stream.requireEnd()
+    }
+
     private fun requireHeaderPage(part: OggPacketPart) {
         require(!page.last && (page.granule == 0L || (!part.complete && page.granule == -1L))) { "Ogg 头部时间戳无效" }
     }
@@ -127,7 +184,7 @@ private class OggCommentRewrite(private val input: DataInputStream, private val 
         val packet = ByteArrayOutputStream()
         val prefix = codec.commentPrefix
         repeat(MAX_OGG_HEADER_PAGES) { index ->
-            readPage()
+            stream.readPage()
             val part = page.packetPart()
             requireHeaderPage(part)
             require(index != 0 || page.payloadStartsWith(prefix, part.byteCount)) { "Ogg 注释包缺失" }
@@ -156,7 +213,7 @@ private class OggCommentRewrite(private val input: DataInputStream, private val 
 
     private fun writeVorbisSetup(commentEnd: OggPacketPart) {
         val sharedPage = commentEnd.endSegment < page.segmentCount
-        if (!sharedPage) readPage()
+        if (!sharedPage) stream.readPage()
         val firstSegment = if (sharedPage) commentEnd.endSegment else 0
         val firstByte = if (sharedPage) commentEnd.byteCount else 0
         var part = page.packetPart(firstSegment)
@@ -172,7 +229,7 @@ private class OggCommentRewrite(private val input: DataInputStream, private val 
                 writeOriginalPage()
             }
             if (part.complete) return
-            readPage()
+            stream.readPage()
             part = page.packetPart()
         }
         error("Vorbis 设置页过多")
@@ -193,7 +250,7 @@ private class OggCommentRewrite(private val input: DataInputStream, private val 
         newPage.put(0)
         newPage.put(flags.toByte())
         newPage.putLong(granule)
-        newPage.putInt(serial)
+        newPage.putInt(page.serial)
         newPage.putInt(outputSequence++)
         newPage.putInt(0)
         newPage.put(lacing.size.toByte())

@@ -414,17 +414,15 @@ object LocalTagFiller {
                             checkStorageState(context, local)
                             val file = uri.path?.let(::File)?.takeIf { it.isFile && it.canWrite() }
                                 ?: error("文件不存在或不可写")
-                            if (request.edit == null) writeMetadata(file, extension, request)
-                            else {
-                                val staged = File.createTempFile(".melora-", extension, file.parentFile)
-                                try {
-                                    file.inputStream().use { input -> staged.outputStream().use { input.copyTo(it) } }
-                                    writeMetadata(staged, extension, request)
-                                    checkStorageState(context, local)
-                                    if (file.inputStream().use(::sha256) != request.edit.revision) throw ChangedTagFile()
-                                    replaceFile(staged, file, requireAtomicMove = true)
-                                } finally { staged.delete() }
-                            }
+                            val parent = checkNotNull(file.parentFile)
+                            val staged = File.createTempFile(".melora-", ".tmp", parent)
+                            try {
+                                val revision = prepareTagCopy(file, staged, extension, request)
+                                checkStorageState(context, local)
+                                if (file.inputStream().use { sha256(it) } != revision) throw ChangedTagFile()
+                                if (shouldDeferWrite(request)) return@withWrite TagWriteOutcome.Deferred
+                                replaceFile(staged, file, requireAtomicMove = true)
+                            } finally { staged.delete() }
                             TagWriteOutcome.Written(refreshStorageState(context, local))
                         }
                         "content" -> writeContentTags(context, local, uri, extension, request, allowAuthorization)
@@ -460,16 +458,12 @@ object LocalTagFiller {
             ContentTagWrite.recover(root, uri.toString(), onRestored = { target, original ->
                 recordRestoredVersion(context, target, original)
             }, readTarget = readTarget, writeTarget = writeTarget)
-            checkStorageState(context, local)
+            val version = checkStorageState(context, local)
             root.mkdirs()
+            checkTagSpace(root.usableSpace, version.sizeBytes ?: local.sizeBytes, request.tagGrowth, backup = true)
             ContentTagWrite(Files.createTempDirectory(root.toPath(), "write-").toFile(),
                 onRestored = { target, original -> recordRestoredVersion(context, target, original) },
                 onWritten = { target, rewritten ->
-                    if (request.edit != null) {
-                        check(readTarget(target).use(::sha256) == rewritten.inputStream().use(::sha256)) {
-                            "写入后文件校验失败"
-                        }
-                    }
                     val actual = storageVersion(context, target.toUri())
                     if (actual.modifiedAt == null && local.modifiedAt > 0L) {
                         recordRestoredVersion(context, target, rewritten, actual)
@@ -488,19 +482,19 @@ object LocalTagFiller {
                     output.fd.sync()
                 }
             }
-            transaction.original.copyTo(transaction.rewritten)
-            writeMetadata(transaction.rewritten, extension, request)
+            prepareTagCopy(transaction.original, transaction.rewritten, extension, request)
+            if (shouldDeferWrite(request)) return TagWriteOutcome.Deferred
             transaction.overwrite(uri.toString(), { readTarget(uri.toString()) }) { writeTarget(uri.toString()) }
             val actual = checkNotNull(writtenVersion)
             return TagWriteOutcome.Written(local.copy(sizeBytes = actual.sizeBytes ?: local.sizeBytes,
                 modifiedAt = actual.modifiedAt ?: local.modifiedAt))
         } catch (error: Throwable) {
+            val backup = transaction.retainedBackup
             if (error is CancellationException) {
-                if (transaction.pending) PlaybackController.postMessage(context,
-                    "本地标签写入取消且原文件恢复失败；原始备份保留在 ${transaction.original.absolutePath}")
+                if (backup != null) PlaybackController.postMessage(context,
+                    "本地标签写入取消且原文件恢复失败；原始备份保留在 ${backup.absolutePath}")
                 throw error
             }
-            val backup = transaction.original.takeIf { transaction.pending }
             return if (error is SecurityException && allowAuthorization) TagWriteOutcome.NeedsAuthorization(error, backup)
             else TagWriteOutcome.Failed(error, backup)
         } finally {
@@ -528,18 +522,32 @@ object LocalTagFiller {
         }
     }
 
-    private fun writeMetadata(
-        file: File,
+    private fun prepareTagCopy(
+        source: File,
+        staged: File,
         extension: String,
         request: PendingTagWrite,
-    ) {
-        request.edit?.let {
-            if (file.inputStream().use(::sha256) != it.revision) throw ChangedTagFile()
-            patchLocalTags(file, extension, it.patch)
-            return
+    ): String {
+        // 提供器可能不报告文件大小，拿到原件后按实际字节数复核。
+        checkTagSpace(checkNotNull(staged.parentFile).usableSpace, source.length(), request.tagGrowth, backup = false)
+        val revision = source.inputStream().use { input ->
+            staged.outputStream().use { output -> sha256(input, output) }
         }
-        DownloadMetadataWriter.write(file, extension, title = "", artist = "", album = "", cover = null,
-            lyric = checkNotNull(request.lyric))
+        val edit = request.edit
+        if (edit != null && revision != edit.revision) throw ChangedTagFile()
+        val audio = source.audioDigest(extension)
+        if (edit != null) {
+            patchLocalTags(staged, extension, edit.patch)
+        } else {
+            val lyric = checkNotNull(request.lyric)
+            DownloadMetadataWriter.write(staged, extension, title = "", artist = "", album = "", cover = null, lyric = lyric)
+            val result = staged.inputStream().use(LocalTagReader::readEmbeddedLyrics)
+            check(result?.plain.orEmpty().trim() == lyric.plain.trim() &&
+                result?.ttml.orEmpty().trim() == lyric.ttml.trim()) { "歌词回读校验失败" }
+        }
+        check(audio.contentEquals(staged.audioDigest(extension))) { "音频内容校验失败，已取消写入" }
+        java.io.RandomAccessFile(staged, "rw").use { it.fd.sync() }
+        return revision
     }
 
     private fun requestWriteAuthorization(
@@ -617,6 +625,8 @@ object LocalTagFiller {
             error is ContentUriRestoreConflict ->
                 "《${request.local.title}》文件已变化，备份保留在 ${error.backup.absolutePath}"
             backup != null -> "《${request.local.title}》写入失败且原文件恢复失败；备份保留在 ${backup.absolutePath}"
+            request.manual && error is TagSpaceException -> "未写入：${error.message}"
+            request.manual && error is java.nio.file.AtomicMoveNotSupportedException -> "未写入：存储位置不支持原子替换"
             request.manual && request.edit != null -> when (error) {
                 is SecurityException -> "未获得文件写入权限，请检查音乐目录读写授权"
                 is IllegalArgumentException, is IllegalStateException -> "未写入：${error.message.orEmpty().take(90)}"
@@ -647,7 +657,7 @@ object LocalTagFiller {
 
     private fun currentLocalId(): String? = PlaybackController.state.value.localPlaybackFile?.song?.id
 
-    private fun checkStorageState(context: Context, song: LocalSong) {
+    private fun checkStorageState(context: Context, song: LocalSong): StorageVersion {
         val actual = storageVersion(context, song.uri.toUri())
         val receiptFile = restoredVersionFile(context, song.uri)
         val restored = readRestoredVersion(receiptFile, song.uri)
@@ -672,6 +682,7 @@ object LocalTagFiller {
         val sizeChanged = song.sizeBytes > 0L && actual.sizeBytes != null && song.sizeBytes != actual.sizeBytes
         val timeChanged = song.modifiedAt > 0L && actual.modifiedAt != null && song.modifiedAt != actual.modifiedAt && !ownRestore
         if (sizeChanged || timeChanged) throw ChangedTagFile()
+        return actual
     }
 
     private fun refreshStorageState(context: Context, song: LocalSong): LocalSong {
@@ -731,12 +742,13 @@ object LocalTagFiller {
         writeRestoredVersion(receipt, uri, RestoredVersion(actual, hash))
     }
 
-    private fun sha256(input: InputStream): String {
+    private fun sha256(input: InputStream, copy: OutputStream? = null): String {
         val digest = MessageDigest.getInstance("SHA-256")
         val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
         while (true) {
             val count = input.read(buffer)
             if (count < 0) break
+            copy?.write(buffer, 0, count)
             digest.update(buffer, 0, count)
         }
         return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xFF) }
@@ -801,6 +813,9 @@ object LocalTagFiller {
             )
         val description get() = if (edit != null) "歌曲信息" else "歌词"
         val extension = local.tagExtension()
+        // 为图片的 Base64 表示、歌词编码和容器头预留空间。
+        val tagGrowth = 1024L * 1024 + 2L * (edit?.patch?.cover?.size ?: 0) +
+            4L * (edit?.patch?.lyrics ?: lyric?.plain).orEmpty().length + 4L * lyric?.ttml.orEmpty().length
     }
 }
 
@@ -822,25 +837,25 @@ internal class ContentTagWrite(
     private val journal = File(directory, "pending")
     private val conflict = File(directory, "conflict")
     val pending: Boolean get() = journal.exists()
+    val retainedBackup: File? get() = original.takeIf { pending || conflict.exists() }
 
     fun overwrite(uri: String, readTarget: () -> InputStream, writeTarget: () -> OutputStream) {
         // 重启时必须还能识别写入中断前已复制的所有内容。
         if (!rewritten.isFile) throw IOException("缺少待写入的媒体文件")
-        java.io.RandomAccessFile(rewritten, "rw").use { it.fd.sync() }
         val ready = File(directory, "ready")
         ready.outputStream().use { output ->
             output.write(uri.toByteArray(Charsets.UTF_8))
             output.fd.sync()
         }
         // 编辑临时副本期间，外部应用仍可在同一 URI 下替换音频。
-        if (targetVersion(readTarget, editedFile = null) != TargetVersion.ORIGINAL) preserveConflict(ready)
+        if (targetVersion(readTarget, original) != TargetVersion.EXACT) preserveConflict(ready)
         Files.move(ready.toPath(), journal.toPath(), StandardCopyOption.ATOMIC_MOVE)
         val output = try {
             writeTarget()
         } catch (error: Throwable) {
             // 提供器可能在返回写流前截断文件。只有确认字节未变化才能撤销恢复日志。
             if (error is Exception && error !is CancellationException &&
-                runCatching { targetVersion(readTarget, editedFile = null) == TargetVersion.ORIGINAL }.getOrDefault(false)
+                runCatching { targetVersion(readTarget, original) == TargetVersion.EXACT }.getOrDefault(false)
             ) {
                 try { Files.delete(journal.toPath()) } catch (cleanup: Exception) { error.addSuppressed(cleanup) }
             }
@@ -848,6 +863,9 @@ internal class ContentTagWrite(
         }
         try {
             output.use { target -> rewritten.inputStream().use { it.copyTo(target) } }
+            if (targetVersion(readTarget, rewritten) != TargetVersion.EXACT) {
+                throw IOException("写入后文件校验失败")
+            }
             // 版本凭据与文件同属一次提交；发布失败仍沿统一恢复路径回滚原件。
             onWritten(uri, rewritten)
             Files.delete(journal.toPath())
@@ -864,10 +882,13 @@ internal class ContentTagWrite(
     fun recover(readTarget: (String) -> InputStream, writeTarget: (String) -> OutputStream) {
         if (!pending) return
         val uri = journal.readText()
-        when (targetVersion({ readTarget(uri) })) {
-            TargetVersion.ORIGINAL -> Unit
-            TargetVersion.INTERRUPTED -> original.inputStream().use { input ->
-                writeTarget(uri).use { target -> input.copyTo(target) }
+        when (targetVersion({ readTarget(uri) }, original, rewritten)) {
+            TargetVersion.EXACT -> Unit
+            TargetVersion.INTERRUPTED -> {
+                original.inputStream().use { input -> writeTarget(uri).use { target -> input.copyTo(target) } }
+                if (targetVersion({ readTarget(uri) }, original) != TargetVersion.EXACT) {
+                    throw IOException("原文件恢复后校验失败")
+                }
             }
             TargetVersion.CHANGED -> preserveConflict(journal)
         }
@@ -876,7 +897,7 @@ internal class ContentTagWrite(
     }
 
     override fun close() {
-        if (!pending && !conflict.exists()) directory.deleteRecursively()
+        if (retainedBackup == null) directory.deleteRecursively()
     }
 
     private fun preserveConflict(marker: File): Nothing {
@@ -885,24 +906,28 @@ internal class ContentTagWrite(
         throw ContentUriRestoreConflict(original)
     }
 
-    private enum class TargetVersion { ORIGINAL, INTERRUPTED, CHANGED }
+    private enum class TargetVersion { EXACT, INTERRUPTED, CHANGED }
 
-    private fun targetVersion(readTarget: () -> InputStream, editedFile: File? = rewritten): TargetVersion =
-        DataInputStream(original.inputStream().buffered()).use { before ->
+    private fun targetVersion(
+        readTarget: () -> InputStream,
+        expectedFile: File,
+        editedFile: File? = null,
+    ): TargetVersion =
+        DataInputStream(expectedFile.inputStream().buffered()).use { before ->
             val edited = editedFile?.takeIf(File::isFile)?.let { DataInputStream(it.inputStream().buffered()) }
             edited.use { after ->
                 readTarget().use { current ->
                     val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
                     val expected = ByteArray(buffer.size)
-                    var matchesOriginal = true
+                    var matchesExpected = true
                     var matchesEdited = after != null
-                    while (matchesOriginal || matchesEdited) {
+                    while (matchesExpected || matchesEdited) {
                         val count = current.read(buffer)
                         if (count < 0) {
-                            return if (matchesOriginal && before.read() == -1) TargetVersion.ORIGINAL
+                            return if (matchesExpected && before.read() == -1) TargetVersion.EXACT
                             else TargetVersion.INTERRUPTED
                         }
-                        matchesOriginal = matchesOriginal && before.matches(buffer, expected, count)
+                        matchesExpected = matchesExpected && before.matches(buffer, expected, count)
                         matchesEdited = matchesEdited && checkNotNull(after).matches(buffer, expected, count)
                     }
                     TargetVersion.CHANGED
@@ -913,7 +938,8 @@ internal class ContentTagWrite(
     // 部分新文件和恢复中断后的原件前缀都可以继续回滚。没有临时副本的旧事务仍可恢复空文件或原件前缀。
     private fun DataInputStream.matches(actual: ByteArray, scratch: ByteArray, count: Int): Boolean = try {
         readFully(scratch, 0, count)
-        (0 until count).all { actual[it] == scratch[it] }
+        if (count == actual.size) actual.contentEquals(scratch)
+        else (0 until count).all { actual[it] == scratch[it] }
     } catch (_: EOFException) { false }
 
     companion object {

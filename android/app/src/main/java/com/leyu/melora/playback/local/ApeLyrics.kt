@@ -14,6 +14,12 @@ import java.nio.charset.CharacterCodingException
 import java.nio.file.Files
 import java.util.Locale
 
+internal fun apeAudioDigest(file: File): ByteArray = file.inputStream().channel.use { input ->
+    val tagEnd = input.tagEnd(input.size())
+    val audio = input.audioRangeBeforeTag(readTailTag(input, tagEnd)?.start ?: tagEnd)
+    file.audioRangeDigest(audio.start, audio.end - audio.start)
+}
+
 /** APEv2 尾部标签可以位于末尾的 ID3v1 标签之前。 */
 internal fun readApeLyrics(input: SeekableByteChannel): EmbeddedLyrics? {
     val position = input.position()
@@ -80,7 +86,7 @@ internal fun writeApeTag(source: File, target: File, patch: LocalTagPatch, ttml:
         val oldEnd = input.tagEnd(length)
         val oldTag = readTailTag(input, oldEnd)
         val tagStart = oldTag?.start ?: oldEnd
-        input.checkAudioBeforeTag(tagStart)
+        input.audioRangeBeforeTag(tagStart)
         require(oldTag?.flags?.and(READ_ONLY) != READ_ONLY) { "APE 标签为只读" }
 
         val kept = oldTag?.items.orEmpty().filter { item ->
@@ -203,14 +209,16 @@ private fun SeekableByteChannel.tagEnd(length: Long): Long =
         length - ID3V1_BYTES
     } else length
 
-private fun SeekableByteChannel.checkAudioBeforeTag(end: Long) {
+private data class ApeAudioRange(val start: Long, val end: Long)
+
+private fun SeekableByteChannel.audioRangeBeforeTag(end: Long): ApeAudioRange {
     val start = Channels.newInputStream(position(0)).buffered().skipId3Prefix()
     require(end - start >= 32) { "APE 音频头不完整" }
     val header = readAt(start, 6)
     require(header.startsWith(apeMagic)) { "不是可写入的 APE 文件" }
     val version = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN).getShort(4).toInt()
     require(version in 3800..3990) { "不支持此 APE 音频版本" }
-    if (version < 3980) return
+    if (version < 3980) return ApeAudioRange(start, end)
 
     // 新版 APE 描述符带完整的音频区长度。不能按损坏的标签长度截掉一部分音频。
     require(end - start >= 52) { "APE 音频描述符不完整" }
@@ -231,6 +239,7 @@ private fun SeekableByteChannel.checkAudioBeforeTag(end: Long) {
     require(audioEnd == end ||
         end - audioEnd == ID3V1_BYTES && readAt(audioEnd, id3v1Magic.size).contentEquals(id3v1Magic)
     ) { "APE 音频后存在无法确认的尾部数据" }
+    return ApeAudioRange(start, audioEnd)
 }
 
 private fun FileChannel.copyTo(output: FileChannel, start: Long, end: Long) {

@@ -10,6 +10,7 @@ import java.nio.ByteOrder
 import java.util.Base64
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -138,6 +139,27 @@ class OggLyricWriterTest {
         assertEquals(listOf(-1L, 1234L), pages.takeLast(2).map { it.granule })
         assertEquals(listOf(0, 5), pages.takeLast(2).map { it.flags })
         assertEquals(-1L, pages[3].granule) // 从注释页分离出来的 setup 仍需跨页。
+        assertArrayEquals(audioDigest(source), audioDigest(rewritten))
+    }
+
+    @Test
+    fun opusDigestIgnoresPagePackingButDetectsAudioPacketAndTrimChanges() {
+        val headers = page(opusId, 0, flags = 2) + page(comment("OpusTags", unrelated), 1)
+        val secondPacket = byteArrayOf(7, 9, 11)
+        val payload = audio + secondPacket
+        val split = headers + page(audio.copyOf(255), 2, granule = -1, lacing = intArrayOf(255)) +
+            page(audio.copyOfRange(255, audio.size) + secondPacket, 3, flags = 5, granule = 1234, lacing = intArrayOf(25, 3))
+        fun packed(bytes: ByteArray, granule: Long = 1234, lacing: IntArray = intArrayOf(255, 25, 3)): ByteArray =
+            headers + page(bytes, 2, flags = 4, granule = granule, lacing = lacing)
+        val digest = audioDigest(split)
+
+        assertArrayEquals(digest, audioDigest(packed(payload)))
+        val changedPayload = payload.copyOf().apply { this[lastIndex] = 12 }
+        assertFalse(digest.contentEquals(audioDigest(packed(changedPayload))))
+        assertFalse(digest.contentEquals(audioDigest(packed(payload, lacing = intArrayOf(245, 35, 3)))))
+        assertFalse(digest.contentEquals(audioDigest(packed(payload, granule = 1235))))
+        val damagedPage = packed(payload).apply { this[lastIndex] = 12 }
+        assertThrows(IllegalArgumentException::class.java) { audioDigest(damagedPage) }
     }
 
     @Test
@@ -200,6 +222,9 @@ class OggLyricWriterTest {
         assertArrayEquals(bytes, source.readBytes())
         return target.readBytes()
     }
+
+    private fun audioDigest(bytes: ByteArray): ByteArray =
+        oggAudioDigest(files.newFile().apply { writeBytes(bytes) })
 
     private fun assertRejected(bytes: ByteArray) {
         val source = files.newFile().apply { writeBytes(bytes) }

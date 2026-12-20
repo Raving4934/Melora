@@ -27,6 +27,22 @@ class AsfLyricsTest {
     private val indexEntries = le(6) { putInt(0); putShort(1) }
 
     @Test
+    fun asfAudioDigestSurvivesHeaderGrowthButDetectsAlteredPackets() {
+        val source = file("before.wma", asf(index = true))
+        val target = folder.newFile("after.wma")
+        val digest = source.audioDigest(".wma")
+        writeAsfLyrics(source, target, EmbeddedLyrics("[00:01]校验音频"))
+        assertArrayEquals(digest, target.audioDigest(".wma"))
+
+        val bytes = target.readBytes()
+        assertTrue(bytes.littleEndian().getLong(16) > source.readBytes().littleEndian().getLong(16))
+        val audioStart = bytes.littleEndian().getLong(16).toInt() + 50
+        bytes[audioStart] = (bytes[audioStart].toInt() xor 1).toByte()
+        target.writeBytes(bytes)
+        assertFalse(digest.contentEquals(target.audioDigest(".wma")))
+    }
+
+    @Test
     fun readsExtendedContentAndStreamMetadata() {
         val extendedContent = descriptions(CONTENT, content("WM/Lyrics", lyric))
         val metadata = descriptions(METADATA, record("WM/Lyrics_TTML", ttml, stream = 1))

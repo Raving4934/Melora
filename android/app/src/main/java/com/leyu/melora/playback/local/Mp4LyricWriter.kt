@@ -6,7 +6,9 @@ import com.leyu.melora.playback.embeddedCoverMime
 import com.leyu.melora.playback.replaceFile
 import java.io.File
 import java.io.RandomAccessFile
+import java.nio.ByteBuffer
 import java.nio.charset.Charset
+import java.security.MessageDigest
 import java.util.Locale
 
 private const val LYRICS_ATOM = "\u00a9lyr"
@@ -21,7 +23,7 @@ internal fun writeMp4Lyrics(source: File, target: File, lyric: EmbeddedLyrics) {
     require(!lyric.isBlank && plain.size.toLong() + ttml.size <= 8 * 1024 * 1024) { "M4A 歌词为空或过大" }
 
     RandomAccessFile(source, "r").use {
-        Mp4TagWriter(it).write(target, mapOf(LYRICS_ATOM to plain), richLyrics = ttml)
+        Mp4TagFile(it).write(target, mapOf(LYRICS_ATOM to plain), richLyrics = ttml)
     }
 }
 
@@ -39,7 +41,7 @@ internal fun patchMp4Tags(file: File, patch: LocalTagPatch) {
     val temp = File.createTempFile(".melora-", ".tag", file.absoluteFile.parentFile)
     try {
         RandomAccessFile(file, "r").use {
-            Mp4TagWriter(it).write(target = temp, text = text, cover = patch.cover, removeLegacyLyrics = true)
+            Mp4TagFile(it).write(target = temp, text = text, cover = patch.cover, removeLegacyLyrics = true)
         }
         replaceFile(temp, file, requireAtomicMove = true)
     } finally {
@@ -47,7 +49,10 @@ internal fun patchMp4Tags(file: File, patch: LocalTagPatch) {
     }
 }
 
-private class Mp4TagWriter(private val input: RandomAccessFile) {
+/** 比较所有媒体数据 box 的载荷，允许 moov 标签与填充空间改变。 */
+internal fun mp4AudioDigest(file: File): ByteArray = RandomAccessFile(file, "r").use { Mp4TagFile(it).audioDigest() }
+
+private class Mp4TagFile(private val input: RandomAccessFile) {
     private data class Box(
         val type: String,
         val start: Long,
@@ -70,6 +75,24 @@ private class Mp4TagWriter(private val input: RandomAccessFile) {
 
     private val copyBuffer = ByteArray(64 * 1024)
 
+    private fun topLevelBoxes(length: Long): List<Box> = readBoxes(0, length, allowOpenEnd = true).also { boxes ->
+        require(boxes.firstOrNull()?.type == "ftyp" && boxes.any { it.type == "mdat" && it.body < it.end }) {
+            "不是有效的 M4A/MP4 文件"
+        }
+    }
+
+    fun audioDigest(): ByteArray {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val length = ByteBuffer.allocate(Long.SIZE_BYTES)
+        for (box in topLevelBoxes(input.length())) {
+            if (box.type != "mdat") continue
+            length.putLong(0, box.end - box.body)
+            digest.update(length.array())
+            readRange(box.body, box.end) { buffer, count -> digest.update(buffer, 0, count) }
+        }
+        return digest.digest()
+    }
+
     fun write(
         target: File,
         text: Map<String, ByteArray>,
@@ -78,10 +101,7 @@ private class Mp4TagWriter(private val input: RandomAccessFile) {
         removeLegacyLyrics: Boolean = false,
     ) {
         val length = input.length()
-        val boxes = readBoxes(0, length, allowOpenEnd = true)
-        require(boxes.firstOrNull()?.type == "ftyp" && boxes.any { it.type == "mdat" && it.body < it.end }) {
-            "不是有效的 M4A/MP4 文件"
-        }
+        val boxes = topLevelBoxes(length)
         val unsupported = setOf("moof", "mfra", "sidx", "ssix", "meta")
         require(boxes.none { it.type in unsupported }) { "不支持改写此 MP4 布局" }
         val movie = requireNotNull(boxes.uniqueBox("moov")) { "M4A 缺少媒体索引" }
@@ -286,13 +306,16 @@ private class Mp4TagWriter(private val input: RandomAccessFile) {
         seek(end)
     }
 
-    private fun copyRange(start: Long, end: Long, output: RandomAccessFile) {
+    private fun copyRange(start: Long, end: Long, output: RandomAccessFile) =
+        readRange(start, end) { buffer, count -> output.write(buffer, 0, count) }
+
+    private inline fun readRange(start: Long, end: Long, consume: (ByteArray, Int) -> Unit) {
         input.seek(start)
         var remaining = end - start
         while (remaining > 0) {
             val count = minOf(remaining, copyBuffer.size.toLong()).toInt()
             input.readFully(copyBuffer, 0, count)
-            output.write(copyBuffer, 0, count)
+            consume(copyBuffer, count)
             remaining -= count
         }
     }

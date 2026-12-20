@@ -9,6 +9,7 @@ import java.nio.channels.NonWritableChannelException
 import java.nio.channels.SeekableByteChannel
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -27,6 +28,37 @@ class Id3ContainerLyricsTest {
         .putShort(1).putShort(1).putInt(8_000).putInt(8_000).putShort(1).putShort(8).array())
     private val wavAudio = wavChunk("data", ByteArray(1_027) { it.toByte() })
     private val wavExtra = wavChunk("bext", byteArrayOf(7, 9, 6))
+
+    @Test
+    fun wavAudioDigestKeepsTrackOfAudioBlocksAfterChangingTags() {
+        val silence = wavChunk("slnt", little(4).putInt(12).array())
+        val wavl = wavChunk("LIST", "wavl".toByteArray() + silence + wavChunk("data", byteArrayOf(5, 1, 3)))
+        val prefix = 12 + wavFormat.size + wavAudio.size + wavExtra.size
+        val source = files.newFile("before.wav").apply { writeBytes(wav(wavFormat, wavAudio, wavExtra, wavl)) }
+        val written = files.newFile("after.wav")
+        val digest = source.audioDigest(".wav")
+        writeWavLyrics(source, written, new)
+        assertArrayEquals(digest, written.audioDigest(".wav"))
+
+        val bytes = written.readBytes()
+        bytes[prefix + 8 + 4 + silence.size + 8] = 7
+        written.writeBytes(bytes)
+        assertFalse(digest.contentEquals(written.audioDigest(".wav")))
+    }
+
+    @Test
+    fun dsfAudioDigestExcludesTagOffsetButDetectsAlteredAudio() {
+        val source = files.newFile("before.dsf").apply { writeBytes(dsf()) }
+        val written = files.newFile("after.dsf")
+        val digest = source.audioDigest(".dsf")
+        writeDsfLyrics(source, written, new)
+        assertArrayEquals(digest, written.audioDigest(".dsf"))
+
+        val bytes = written.readBytes()
+        bytes[28 + 52 + 12 + 101] = 0
+        written.writeBytes(bytes)
+        assertFalse(digest.contentEquals(written.audioDigest(".dsf")))
+    }
 
     @Test
     fun appendsWavId3AfterExistingBlocksAndKeepsOddChunkPadding() {
