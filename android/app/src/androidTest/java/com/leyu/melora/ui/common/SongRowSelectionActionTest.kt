@@ -4,8 +4,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.WindowInfo
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.Density
 import com.leyu.melora.playback.local.LocalSong
 import com.leyu.melora.playback.sdk.OnlineSong
@@ -34,12 +38,13 @@ class SongRowSelectionActionTest {
         val fontScale = mutableStateOf(1f)
         val selection = mutableStateOf(false)
         val song = OnlineSong(JSONObject().put("source", "kw").put("songmid", "row-actions")
-            .put("name", "很长的歌曲标题".repeat(6)).put("singer", "测试歌手").put("img", "file:///fixture.jpg"))
+            .put("interval", "04:31").put("name", "很长的歌曲标题".repeat(6)).put("singer", "测试歌手").put("img", "file:///fixture.jpg"))
         var played = 0
         var more = 0
         var removed = 0
         compose.setContent {
-            CompositionLocalProvider(LocalDensity provides Density(1f, fontScale.value)) {
+            val window = object : WindowInfo by LocalWindowInfo.current { override val containerSize = IntSize(900, 640) }
+            CompositionLocalProvider(LocalDensity provides Density(1f, fontScale.value), LocalWindowInfo provides window) {
                 MeloraTheme {
                     SongListStateProvider {
                         Box(Modifier.width(width.value)) {
@@ -52,15 +57,23 @@ class SongRowSelectionActionTest {
         }
         fun action(label: String) = compose.onNodeWithContentDescription(label)
         val rowHeight = compose.awaitStable(compose.onNodeWithText(song.name)).height
-        for (label in listOf("收藏到我的列表", "下一首播放", "添加到歌单", "下载音频", "从歌单移除")) {
+        for (label in listOf("收藏到我的列表", "下一首播放", "更多")) {
             action(label).assertIsDisplayed().assertHasClickAction()
         }
-        action("更多").assertDoesNotExist()
-        action("从歌单移除").performTouchInput { click() }
+        compose.onNodeWithText("04:31").assertIsDisplayed()
+        action("从歌单移除").assertDoesNotExist()
+        action("更多").performClick()
+        compose.awaitStable(compose.onNodeWithText("从歌单移除"))
+        compose.onNodeWithText("下载音频").assertIsDisplayed()
+        compose.onNodeWithText("下一首播放").assertDoesNotExist()
+        compose.onNodeWithText("从歌单移除").performTouchInput { click() }
         assertEquals(1, removed)
         compose.runOnIdle { selection.value = true }
         action("下一首播放").assertDoesNotExist()
         action("选择歌曲").assertIsDisplayed()
+        action("更多").assertDoesNotExist()
+        action("收藏到我的列表").assertDoesNotExist()
+        compose.onNodeWithText("04:31").assertDoesNotExist()
         compose.runOnIdle {
             selection.value = false
             width.value = 352.dp
@@ -71,11 +84,19 @@ class SongRowSelectionActionTest {
         assertEquals(rowHeight, compose.onNodeWithText(song.name).fetchSemanticsNode().boundsInRoot.height, 1f)
         compose.runOnIdle {
             width.value = 560.dp
-            fontScale.value = 1.6f
+            fontScale.value = 1.4f
         }
+        // 无论是否显示封面，先让出时长列，再在更大字号下收起快捷操作。
+        action("下一首播放").assertIsDisplayed()
+        compose.onNodeWithText("04:31").assertDoesNotExist()
+        compose.runOnIdle { fontScale.value = 1.8f }
         action("更多").assertIsDisplayed()
+        action("下一首播放").assertDoesNotExist()
+        compose.onNodeWithText("04:31").assertDoesNotExist()
         compose.runOnIdle { fontScale.value = 1f }
-        action("添加到歌单").performTouchInput { click() }
+        action("更多").performTouchInput { click() }
+        compose.awaitStable(compose.onNodeWithText("添加到歌单"))
+        compose.onNodeWithText("添加到歌单").performClick()
         compose.awaitStable(compose.onNodeWithText("添加到歌单"))
         compose.onNodeWithText("下一首播放").assertDoesNotExist()
         assertEquals(0, played)
@@ -90,7 +111,10 @@ class SongRowSelectionActionTest {
             favorites = mutableStateOf(setOf(file.localUid())))
         var deleted = 0
         compose.setContent {
-            CompositionLocalProvider(LocalDensity provides Density(1f), LocalSongListState provides shared) {
+            val window = object : WindowInfo by LocalWindowInfo.current { override val containerSize = IntSize(900, 640) }
+            CompositionLocalProvider(
+                LocalDensity provides Density(1f), LocalWindowInfo provides window, LocalSongListState provides shared,
+            ) {
                 MaterialTheme {
                     Box(Modifier.width(560.dp)) {
                         LocalSongRow(file, selectionMode = false, selected = false,
@@ -100,12 +124,56 @@ class SongRowSelectionActionTest {
                 }
             }
         }
-        compose.onNodeWithContentDescription("取消收藏").assertIsDisplayed()
-        compose.onNodeWithContentDescription("下载更高音质").performTouchInput { click() }
+        compose.awaitStable(compose.onNodeWithContentDescription("取消收藏"))
+        compose.onNodeWithText("02:00").assertIsDisplayed()
+        compose.onNodeWithContentDescription("永久删除").assertDoesNotExist()
+        compose.onNodeWithContentDescription("更多").performClick()
+        compose.awaitStable(compose.onNodeWithText("下载更高音质"))
+        compose.onNodeWithText("编辑歌曲信息").assertIsDisplayed()
+        compose.onNodeWithText("下载更高音质").performTouchInput { click() }
         assertEquals(file, shared.downloadTarget?.second)
         assertEquals(file.localUid(), shared.downloadTarget?.first?.uid)
-        compose.onNodeWithContentDescription("永久删除").performTouchInput { click() }
+        compose.onNodeWithContentDescription("更多").performClick()
+        compose.awaitStable(compose.onNodeWithText("永久删除"))
+        compose.onNodeWithText("永久删除").performTouchInput { click() }
         assertEquals(1, deleted)
+    }
+
+    @Test fun landscapeUsesThreeActionsAndKeepsPhoneSheetAcrossResizing() {
+        val size = mutableStateOf(IntSize(800, 360))
+        val open = mutableStateOf(false)
+        val selection = mutableStateOf(false)
+        val song = OnlineSong(JSONObject().put("source", "kw").put("songmid", "phone-actions")
+            .put("name", "横屏歌曲").put("singer", "测试歌手").put("interval", "03:17"))
+        compose.setContent {
+            val host = LocalWindowInfo.current
+            val window = object : WindowInfo by host { override val containerSize = size.value }
+            CompositionLocalProvider(LocalDensity provides Density(1f), LocalWindowInfo provides window) {
+                MeloraTheme {
+                    SongListStateProvider {
+                        Column(Modifier.width(size.value.width.dp)) {
+                            OnlineSongRow(song, selectionMode = selection.value, isFavorite = true,
+                                onMore = { open.value = true }, onClick = { error("不应触发播放") })
+                        }
+                        if (open.value) SongMoreSheet(song, onDismiss = { open.value = false })
+                    }
+                }
+            }
+        }
+        fun action(label: String) = compose.onNodeWithContentDescription(label)
+        compose.awaitStable(action("取消收藏"))
+        action("下一首播放").assertIsDisplayed()
+        action("下载音频").assertDoesNotExist()
+        compose.onNodeWithText("03:17").assertDoesNotExist()
+        action("更多").performClick()
+        compose.awaitStable(compose.onNodeWithText("添加到歌单"))
+        compose.onNode(isDialog()).assertExists()
+        compose.runOnIdle { open.value = false; size.value = IntSize(360, 800) }
+        action("下一首播放").assertDoesNotExist()
+        action("更多").assertIsDisplayed()
+        compose.runOnIdle { selection.value = true }
+        action("选择歌曲").assertIsDisplayed()
+        action("更多").assertDoesNotExist()
     }
 
     @Test fun interruptedCrossfadeKeepsTheSlotAndNeverClicksThroughToMore() {

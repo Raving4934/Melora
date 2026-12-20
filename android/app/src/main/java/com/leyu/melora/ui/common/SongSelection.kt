@@ -84,7 +84,7 @@ internal fun SongRowSelectionAction(
         if (selectionMode || onMore != null) {
             IconButton(
                 onClick = { if (selectionMode) onToggle() else onMore?.invoke() },
-                modifier = Modifier.size(36.dp).semantics {
+                modifier = Modifier.fillMaxSize().semantics {
                     contentDescription = if (selectionMode) "选择歌曲" else "更多"
                 },
             ) { glyphs() }

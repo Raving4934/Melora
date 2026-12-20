@@ -3,7 +3,6 @@ package com.leyu.melora.ui.common
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.leyu.melora.ui.local.LocalMetadataEditor
 import com.leyu.melora.ui.local.MetadataEditorModel
-import com.leyu.melora.playback.local.tagExtension
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -14,7 +13,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -37,7 +35,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.foundation.text.BasicTextField
@@ -47,7 +44,6 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material3.Surface
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -423,66 +419,6 @@ fun OnlineSongRow(
     }
 }
 
-internal val SongActionWidth = 48.dp
-
-// 序号、封面先于权重标题测量。按余下空间判断，给标题、音质徽标和歌手留出随字号增长的宽度。
-@Composable
-internal fun SongActionSlot(count: Int, compact: @Composable () -> Unit, expanded: @Composable () -> Unit) {
-    val required = SongActionWidth * count + 228.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
-    if (with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() } < 520.dp) {
-        compact()
-    } else {
-        BoxWithConstraints {
-            if (maxWidth >= required) expanded() else compact()
-        }
-    }
-}
-
-@Composable
-internal fun SongRowActions(
-    selectionMode: Boolean,
-    selected: Boolean,
-    onMore: (() -> Unit)?,
-    onToggle: () -> Unit,
-    local: LocalSong?,
-    isFavorite: Boolean = false,
-    chapter: Boolean = false,
-    onRemoveFromPlaylist: (() -> Unit)? = null,
-    onDeleteLocal: (() -> Unit)? = null,
-    song: () -> OnlineSong,
-) {
-    val compact: @Composable () -> Unit = {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (isFavorite) {
-                Icon(
-                    MeloraIcons.HeartFilled, null, Modifier.padding(end = 6.dp).size(14.dp),
-                    tint = if (MeloraAppearance.isEInk) AccentRed else AccentRed.copy(alpha = 0.82f),
-                )
-            }
-            if (onMore != null || selectionMode) SongRowSelectionAction(selectionMode, selected, onMore, onToggle)
-        }
-    }
-    if (chapter || onMore == null) {
-        if (isFavorite || onMore != null || selectionMode) compact()
-        return
-    }
-    val count = 4 + listOfNotNull(onRemoveFromPlaylist, onDeleteLocal).size +
-        if (onDeleteLocal != null && local?.tagExtension() != null) 1 else 0
-    SongActionSlot(count, compact) {
-        if (selectionMode) {
-            SongRowSelectionAction(true, selected, null, onToggle)
-        } else {
-            val state = LocalSongListState.current
-            val item = remember(song) { song() }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                SongActions(item, local, isFavorite || item.uid in state.favorites.value,
-                    onRemoveFromPlaylist = onRemoveFromPlaylist, onDeleteLocal = onDeleteLocal,
-                    onAdd = { state.playlistTarget = item })
-            }
-        }
-    }
-}
-
 /** 多选歌曲加入歌单（单曲调用方保持原签名）。 */
 @Composable
 fun AddToPlaylistSheet(song: OnlineSong, onDismiss: () -> Unit) =
@@ -735,74 +671,6 @@ fun SongMoreSheet(
                 closeSheet { onRemoveRecentProgram(); onDismiss() }
             }
         }
-    }
-}
-
-/** 歌曲、下载记录与宽行共用操作入口。章节菜单由上层单独提供收藏和续听。 */
-@Composable
-internal fun SongActions(
-    song: OnlineSong,
-    local: LocalSong?,
-    favorite: Boolean,
-    downloadAllowed: Boolean = true,
-    includeLibraryActions: Boolean = !song.isBookChapter,
-    onRemoveFromPlaylist: (() -> Unit)? = null,
-    onDeleteLocal: (() -> Unit)? = null,
-    onAdd: () -> Unit,
-    afterClose: ((() -> Unit) -> Unit)? = null,
-) {
-    val context = LocalContext.current
-    @Composable fun Action(
-        icon: ImageVector,
-        label: String,
-        subtitle: String? = null,
-        destructive: Boolean = false,
-        opensPicker: Boolean = false,
-        active: Boolean = false,
-        click: () -> Unit,
-    ) {
-        if (afterClose == null) {
-            IconButton(onClick = click, modifier = Modifier.size(SongActionWidth, 36.dp)) {
-                Icon(icon, label, tint = if (active) AccentRed else TextSub, modifier = Modifier.size(20.dp))
-            }
-        } else {
-            SheetAction(icon, label, subtitle, showArrow = opensPicker, active = active, destructive = destructive) {
-                if (opensPicker) click() else afterClose(click)
-            }
-        }
-    }
-    if (includeLibraryActions) {
-        Action(
-            if (favorite) MeloraIcons.HeartFilled else MeloraIcons.Heart,
-            if (favorite) "取消收藏" else "收藏到我的列表",
-            active = favorite,
-        ) { submitLibraryWrite { UserLibrary.toggleFavorite(song) } }
-        Action(MeloraIcons.NextInQueue, "下一首播放") {
-            PlaybackController.addToQueueNext(context, UiTrack.fromOnline(song))
-        }
-        Action(MeloraIcons.PlaylistAdd, "添加到歌单", opensPicker = true, click = onAdd)
-    }
-    if (downloadAllowed) {
-        val state = LocalSongListState.current
-        val upgrade = !song.isBookChapter && local != null
-        Action(
-            MeloraIcons.Download,
-            if (song.isBookChapter) "下载本集" else if (upgrade) "下载更高音质" else "下载音频",
-            if (upgrade) "先检查音质提升，无更优版本不新增记录" else null,
-        ) { state.downloadTarget = song to local }
-    }
-    if (onDeleteLocal != null && local != null && local.tagExtension() != null) {
-        val editor = LocalSongListState.current.editor
-        Action(MeloraIcons.Rename, "编辑歌曲信息", "修改音频文件中的标签、歌词和封面") { editor.open(local) }
-    }
-    if (afterClose != null && (onRemoveFromPlaylist != null || onDeleteLocal != null)) SheetActionDivider()
-    if (onRemoveFromPlaylist != null) {
-        Action(MeloraIcons.Remove, "从歌单移除", "仅从此歌单列表中移除该歌曲",
-            destructive = true, click = onRemoveFromPlaylist)
-    }
-    if (onDeleteLocal != null) {
-        Action(MeloraIcons.Trash, "永久删除", "从设备中删除该音频文件，无法恢复",
-            destructive = true, click = onDeleteLocal)
     }
 }
 

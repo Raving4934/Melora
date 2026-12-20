@@ -5,6 +5,7 @@ import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.boundsInSameFrame
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
@@ -17,7 +18,11 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
@@ -30,6 +35,9 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.IntSize
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.leyu.melora.playback.LocalPlaybackFile
 import com.leyu.melora.playback.MeloraSettings
@@ -76,12 +84,28 @@ class LocalSongsNavigationInstrumentedTest {
     private var refreshes = 0
     private val moreSongs = mutableListOf<String>()
 
-    private fun showPage(maxWidth: Dp = Dp.Infinity, onSort: () -> Unit = {}) {
+    private fun showPage(maxWidth: Dp = Dp.Infinity, viewport: DpSize? = null, onSort: () -> Unit = {}) {
         compose.setContent {
             list = rememberLazyListState()
+            val host = LocalWindowInfo.current
+            val deviceDensity = LocalDensity.current
+            val density = if (viewport == null) deviceDensity else Density(
+                minOf(host.containerSize.width / viewport.width.value, host.containerSize.height / viewport.height.value)
+                    .coerceAtLeast(0.1f),
+                deviceDensity.fontScale,
+            )
+            val window = remember(host, viewport, density) {
+                if (viewport == null) host else object : WindowInfo by host {
+                    override val containerSize = with(density) {
+                        IntSize(viewport.width.roundToPx(), viewport.height.roundToPx())
+                    }
+                }
+            }
             MaterialTheme {
-                CompositionLocalProvider(LocalSongListState provides shared) {
-                    Box(Modifier.widthIn(max = maxWidth)) {
+                CompositionLocalProvider(LocalSongListState provides shared, LocalWindowInfo provides window,
+                    LocalDensity provides density) {
+                    Box(Modifier.widthIn(max = minOf(maxWidth, viewport?.width ?: Dp.Infinity))
+                        .heightIn(max = viewport?.height ?: Dp.Infinity)) {
                         val content = rememberLocalSongsContent(songs.value, field.value, ascending = true)
                         SideEffect { published = content }
                         LocalSongsListContent(
@@ -96,6 +120,75 @@ class LocalSongsNavigationInstrumentedTest {
             }
         }
         compose.awaitStable("local-song-index")
+    }
+
+    @Test
+    fun wideShortWindowLocatesTheActualFileFromTheToolbarWithoutCoveringRowCommands() {
+        val target = songs.value[LocalSongIndexLabels.indexOf("T") * 5]
+        @Suppress("UNCHECKED_CAST")
+        val playback = PlaybackController.javaClass.getDeclaredField("_state").apply { isAccessible = true }
+            .get(PlaybackController) as MutableStateFlow<PlayerUiState>
+        val previousPlayback = playback.value
+        try {
+            playback.value = PlayerUiState(
+                current = UiTrack.fromOnline(songs.value.first().toOnlineSong()),
+                localPlaybackFile = LocalPlaybackFile(target.uri, null),
+            )
+            showPage(viewport = DpSize(680.dp, 350.dp))
+            val locate = compose.onNodeWithContentDescription("定位当前播放")
+            val sort = compose.onNodeWithContentDescription("排序方式")
+            val batch = compose.onNodeWithContentDescription("批量管理")
+            val more = compose.onAllNodesWithContentDescription("更多")[0]
+            val rail = compose.onNodeWithTag("local-song-index")
+            val (locateBounds, sortBounds, batchBounds, moreBounds, railBounds) =
+                compose.boundsInSameFrame(locate, sort, batch, more, rail)
+            assertTrue(locateBounds.right <= sortBounds.left)
+            assertEquals(locateBounds.center.y, sortBounds.center.y, 1f)
+            assertEquals(locateBounds.width, sortBounds.width, 1f)
+            assertTrue(sortBounds.right <= batchBounds.left)
+            assertTrue(locateBounds.bottom <= moreBounds.top)
+            assertTrue(moreBounds.right <= railBounds.left + 1f)
+            more.performTouchInput { click(center) }
+            compose.runOnIdle { assertEquals(listOf(songs.value.first().id), moreSongs) }
+
+            locate.performTouchInput { click(center) }
+            compose.awaitStable(compose.onNodeWithText(target.title))
+            batch.performClick()
+            locate.assertDoesNotExist()
+            compose.onNodeWithText("全选").assertIsDisplayed()
+        } finally {
+            playback.value = previousPlayback
+        }
+    }
+
+    @Test
+    fun tabletDeleteMenuStillRequiresConfirmationAndCanBeCancelled() {
+        val target = songs.value.first()
+        compose.setContent {
+            val window = object : WindowInfo by LocalWindowInfo.current { override val containerSize = IntSize(800, 620) }
+            MaterialTheme {
+                CompositionLocalProvider(
+                    LocalSongListState provides shared, LocalWindowInfo provides window, LocalDensity provides Density(1f),
+                ) {
+                    Box(Modifier.widthIn(max = 800.dp).heightIn(max = 620.dp)) {
+                        val content = rememberLocalSongsContent(listOf(target), field.value, ascending = true)
+                        LocalSongsPage(content = content, deletion = rememberLocalSongDeletion(), onOpenDrawer = {})
+                    }
+                }
+            }
+        }
+        val more = compose.onNodeWithContentDescription("更多")
+        compose.awaitStable(more)
+        more.performClick()
+        val delete = compose.onNodeWithText("永久删除")
+        compose.awaitStable(delete)
+        delete.performClick()
+        val warning = compose.onNodeWithText("将从设备中删除 1 个音频文件，且无法恢复。")
+        compose.awaitStable(warning)
+        compose.onNodeWithText("取消").performClick()
+        compose.awaitStable(more)
+        warning.assertDoesNotExist()
+        compose.onNodeWithText(target.title).assertIsDisplayed()
     }
 
     @Test

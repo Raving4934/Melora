@@ -39,6 +39,7 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -73,6 +74,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import com.leyu.melora.playback.LocalPlaybackFile
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.UiTrack
@@ -91,6 +93,7 @@ import com.leyu.melora.ui.common.BadgePill
 import com.leyu.melora.ui.common.QualityBadgeHeight
 import com.leyu.melora.ui.common.BrandBlue
 import com.leyu.melora.ui.common.SongRowActions
+import com.leyu.melora.ui.common.hasWideSongActions
 import com.leyu.melora.ui.common.isWideSongListWindow
 import com.leyu.melora.ui.common.ChromeScaffold
 import com.leyu.melora.ui.common.DetailPageHost
@@ -309,10 +312,24 @@ internal fun LocalSongsListContent(
 ) {
     val context = LocalContext.current
     val songs = content?.songs.orEmpty()
+    val scope = rememberCoroutineScope()
     val sourceUids = content?.songUids.orEmpty()
     val sections = content?.sections.orEmpty()
     val scrollToTop = rememberFastScrollToTop(listState)
     val playingLocalId = rememberPlayingLocalId(songs)
+    val locateInToolbar = hasWideSongActions()
+    val onLocatePlaying: () -> Unit = {
+        val playback = PlaybackController.state.value
+        val openedFile = playback.localPlaybackFile
+        val targetId = if (openedFile != null) openedFile.indexedSongId(songs)
+            else playback.current?.let(LocalMediaStore::matchTrack)?.id
+        val index = songs.indexOfFirst { it.id == targetId }
+        if (index >= 0) {
+            scope.launch { listState.animateScrollToItem(index) }
+        } else {
+            PlaybackController.postMessage(context, "当前没有正在播放的本地歌曲")
+        }
+    }
     val currentSection by remember(sections, listState) {
         derivedStateOf {
             sections.entries.lastOrNull { it.value <= listState.firstVisibleItemIndex }?.key
@@ -379,6 +396,7 @@ internal fun LocalSongsListContent(
                             },
                             onOpenSortSheet = onOpenSortSheet,
                             onStartSelection = { selection.start() },
+                            onLocatePlaying = onLocatePlaying.takeIf { locateInToolbar },
                         )
                     }
                 }
@@ -445,13 +463,14 @@ internal fun LocalSongsListContent(
                     )
                 }
             }
-            LocateLocalPlayingButton(
-                songs = songs,
-                listState = listState,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 6.5.dp, bottom = 26.dp),
-            )
+            if (!locateInToolbar) {
+                LocatePlayingButton(
+                    onClick = onLocatePlaying,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 6.5.dp, bottom = 26.dp),
+                )
+            }
         }
     }
 }
@@ -483,6 +502,7 @@ internal fun LocalListHeader(
     onPlayShuffle: () -> Unit,
     onOpenSortSheet: () -> Unit,
     onStartSelection: () -> Unit,
+    onLocatePlaying: (() -> Unit)? = null,
 ) {
     // 批量态与普通态在同一条表头内切换：全选 / 已选中 N 项 / 取消
     if (selection.active) {
@@ -556,6 +576,11 @@ internal fun LocalListHeader(
             color = TextSub,
         )
         Spacer(Modifier.weight(1f))
+        if (onLocatePlaying != null) {
+            IconButton(onClick = onLocatePlaying, modifier = Modifier.size(LocalListActionsHeight)) {
+                Icon(Icons.Rounded.MyLocation, "定位当前播放", tint = TextSub, modifier = Modifier.size(19.dp))
+            }
+        }
         val ascending by MeloraSettings.localSortAscending.collectAsStateWithLifecycle()
         IconButton(
             onClick = onOpenSortSheet,
@@ -589,11 +614,13 @@ internal fun LocalSongRow(
     val playbackCover by remember(isCurrent, shared.currentTrack) {
         derivedStateOf { shared.currentTrack.value?.artwork?.takeIf { isCurrent } }
     }
-    val rowModifier = if (isWideSongListWindow()) {
+    val indexGutter = 18.dp
+    val wideWindow = isWideSongListWindow()
+    val rowModifier = if (wideWindow) {
         Modifier
             .fillMaxWidth()
             // 保留字母索引的触摸区，切换排序时行尾操作不左右跳动。
-            .padding(start = 8.dp, end = 18.dp)
+            .padding(start = 8.dp, end = indexGutter)
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(start = 8.dp, top = 8.dp, bottom = 8.dp)
@@ -601,7 +628,7 @@ internal fun LocalSongRow(
         Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(start = 16.dp, end = 10.5.dp, top = 8.dp, bottom = 8.dp)
+            .padding(start = 16.dp, end = if (hasWideSongActions()) indexGutter else 10.5.dp, top = 8.dp, bottom = 8.dp)
     }
     Row(
         modifier = rowModifier,
@@ -648,7 +675,7 @@ internal fun LocalSongRow(
                             if (isNotEmpty()) append(" - ")
                             append(song.album)
                         }
-                        if (isEmpty()) append(LocalSong.formatDuration(song.durationMs / 1000))
+                        if (isEmpty()) append(if (wideWindow) "未知歌手" else LocalSong.formatDuration(song.durationMs / 1000))
                     },
                     fontSize = 12.sp,
                     color = if (isCurrent) BrandBlue.copy(alpha = 0.75f) else TextSub,
@@ -658,7 +685,10 @@ internal fun LocalSongRow(
             }
         }
 
-        SongRowActions(selectionMode, selected, onMore, onClick, song, onDeleteLocal = onDelete.takeIf { song.cue == null }) {
+        SongRowActions(
+            selectionMode, selected, onMore, onClick, song,
+            onDeleteLocal = onDelete.takeIf { song.cue == null },
+        ) {
             song.toOnlineSong()
         }
     }
@@ -695,29 +725,6 @@ internal fun LocalSongArtwork(
             Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = TextMuted, modifier = Modifier.size(18.dp))
         }
     }
-}
-
-@Composable
-private fun LocateLocalPlayingButton(
-    songs: List<LocalSong>,
-    listState: LazyListState,
-    modifier: Modifier = Modifier,
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    LocatePlayingButton(
-        modifier = modifier,
-        onClick = {
-            // 快速定位当前播放的本地歌曲：本地曲目直接按 id，网络曲目按标题/歌手匹配本地文件
-            val target = PlaybackController.state.value.current?.let(LocalMediaStore::matchTrack)
-            val index = target?.let { song -> songs.indexOfFirst { it.id == song.id } } ?: -1
-            if (index >= 0) {
-                scope.launch { listState.animateScrollToItem(index) }
-            } else {
-                PlaybackController.postMessage(context, "当前没有正在播放的本地歌曲")
-            }
-        },
-    )
 }
 
 /** 批量操作条：收藏 / 永久删除 / 添加到歌单 / 播放选中队列。列表页与搜索页共用。 */
@@ -768,5 +775,8 @@ internal fun rememberPlayingLocalId(songs: List<LocalSong>): String? {
     val playing by remember {
         PlaybackController.state.map { it.localPlaybackFile }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = null)
-    return remember(playing, songs) { playing?.let { it.song?.id ?: LocalMediaStore.findByUri(it.uri)?.id } }
+    return remember(playing, songs) { playing?.indexedSongId(songs) }
 }
+
+private fun LocalPlaybackFile.indexedSongId(songs: List<LocalSong>): String? =
+    song?.id ?: songs.firstOrNull { it.uri == uri && it.cue == cue }?.id

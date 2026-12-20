@@ -240,11 +240,16 @@ fun SkeletonSongList(
                             ShimmerBox(Modifier.size(5.dp, 20.dp), cornerRadius = 2.5.dp)
                         }
                     }
-                    if (chapters) more() else SongActionSlot(4, more) {
-                        Row {
-                            repeat(4) {
-                                Box(Modifier.size(SongActionWidth, 36.dp), contentAlignment = Alignment.Center) {
-                                    ShimmerBox(Modifier.size(16.dp), cornerRadius = 8.dp)
+                    if (chapters) more() else SongActionSlot(more) { durationWidth ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (durationWidth > 0.dp) {
+                                Box(Modifier.width(durationWidth), contentAlignment = Alignment.Center) {
+                                    ShimmerBox(Modifier.size(34.dp, 10.dp), cornerRadius = 5.dp)
+                                }
+                            }
+                            repeat(3) { action ->
+                                Box(Modifier.size(SongActionWidth, 42.dp), contentAlignment = Alignment.Center) {
+                                    if (action == 2) more() else ShimmerBox(Modifier.size(16.dp), cornerRadius = 8.dp)
                                 }
                             }
                         }
