@@ -325,18 +325,26 @@ class AdaptiveNavigationInstrumentedTest {
         val search = compose.onNodeWithTag("main-navigation-item-0")
         val local = compose.onNodeWithTag("main-navigation-item-5")
 
-        fun highestColorDifference(item: SemanticsNodeInteraction): Float {
+        fun iconColorDifference(item: SemanticsNodeInteraction, drawer: Boolean = true): Float {
             item.performScrollTo()
             compose.awaitStable(item)
             val pixels = item.captureToImage().toPixelMap()
-            val background = if (item === local && MeloraAppearance.isEInk) {
-                MeloraAppearance.segmentTrack
-            } else MeloraAppearance.card
-            assertEquals("仅墨水屏选中项保留底色", background.toArgb(),
-                pixels[pixels.width * 9 / 10, pixels.height / 2].toArgb())
+            if (drawer) {
+                val background = if (item === local && MeloraAppearance.isEInk) {
+                    MeloraAppearance.segmentTrack
+                } else MeloraAppearance.card
+                assertEquals("仅墨水屏选中项保留整行底色", background.toArgb(),
+                    pixels[pixels.width * 9 / 10, pixels.height / 2].toArgb())
+            }
+            // 普通主题只测左侧图标，避免选中标题的品牌色掩盖线稿丢色。墨水屏检查整行。
+            val end = when {
+                MeloraAppearance.isEInk -> pixels.width
+                drawer -> pixels.width * 3 / 10
+                else -> minOf(pixels.height, pixels.width)
+            }
             var difference = 0f
             for (y in 0 until pixels.height) {
-                for (x in 0 until pixels.width) {
+                for (x in 0 until end) {
                     val pixel = pixels[x, y]
                     val brightest = maxOf(pixel.red, pixel.green, pixel.blue)
                     val darkest = minOf(pixel.red, pixel.green, pixel.blue)
@@ -350,19 +358,19 @@ class AdaptiveNavigationInstrumentedTest {
             MeloraSettings.themeMode.value = ThemeMode.Light
             MeloraSettings.eInkMode.value = false
             showApp()
-            assertTrue("未选中项仅使用中性色", highestColorDifference(search) < 0.12f)
-            assertTrue("浅色侧栏用主题色提示选中项", highestColorDifference(local) > 0.20f)
+            assertTrue("浅色未选中入口应保留分类色", iconColorDifference(search) > 0.20f)
+            assertTrue("浅色选中入口保留分类色", iconColorDifference(local) > 0.20f)
             compose.runOnIdle { MeloraSettings.themeMode.value = ThemeMode.Dark }
             compose.waitUntil(5_000) { MeloraAppearance.isDark }
-            assertTrue("深色侧栏用主题色提示选中项", highestColorDifference(local) > 0.20f)
+            assertTrue("深色选中入口保留分类色", iconColorDifference(local) > 0.20f)
             compose.runOnIdle { MeloraSettings.themeMode.value = ThemeMode.Light }
             compose.waitUntil(5_000) { !MeloraAppearance.isDark }
 
             compose.runOnIdle { MeloraSettings.eInkMode.value = true }
             compose.waitUntil(5_000) { MeloraAppearance.isEInk }
             local.assertIsSelected()
-            assertTrue("常驻侧栏中未选中项应为灰阶", highestColorDifference(search) < 0.02f)
-            assertTrue("常驻侧栏中选中项应为灰阶", highestColorDifference(local) < 0.02f)
+            assertTrue("常驻侧栏中未选中项应为灰阶", iconColorDifference(search) < 0.02f)
+            assertTrue("常驻侧栏中选中项应为灰阶", iconColorDifference(local) < 0.02f)
 
             compose.runOnIdle { viewport.value = portrait }
             val openDrawer = compose.onNodeWithContentDescription("打开侧栏")
@@ -370,13 +378,24 @@ class AdaptiveNavigationInstrumentedTest {
             openDrawer.performClick()
             compose.awaitStable(compose.onNodeWithText("乐屿 Melora"))
             local.assertIsSelected()
-            assertTrue("竖屏侧栏中未选中项应为灰阶", highestColorDifference(search) < 0.02f)
-            assertTrue("竖屏侧栏中选中项应为灰阶", highestColorDifference(local) < 0.02f)
+            assertTrue("竖屏侧栏中未选中项应为灰阶", iconColorDifference(search) < 0.02f)
+            assertTrue("竖屏侧栏中选中项应为灰阶", iconColorDifference(local) < 0.02f)
 
             compose.runOnIdle { MeloraSettings.eInkMode.value = false }
             compose.waitUntil(5_000) { !MeloraAppearance.isEInk }
-            assertTrue("退出墨水屏模式后选中项应恢复主题色", highestColorDifference(local) > 0.20f)
-            assertTrue("未选中项应保持中性色", highestColorDifference(search) < 0.12f)
+            assertTrue("退出墨水屏后选中项恢复分类色", iconColorDifference(local) > 0.20f)
+            assertTrue("退出墨水屏后未选中项恢复分类色", iconColorDifference(search) > 0.20f)
+
+            compose.onNodeWithTag("main-navigation-item-7").performScrollTo().performClick()
+            val basic = compose.onNodeWithText("基本设置")
+            compose.awaitStable(basic)
+            assertTrue("设置首页使用分类色", iconColorDifference(basic, drawer = false) > 0.20f)
+            compose.runOnIdle { MeloraSettings.themeMode.value = ThemeMode.Dark }
+            compose.waitUntil(5_000) { MeloraAppearance.isDark }
+            assertTrue("深色设置首页使用分类色", iconColorDifference(basic, drawer = false) > 0.20f)
+            compose.runOnIdle { MeloraSettings.eInkMode.value = true }
+            compose.waitUntil(5_000) { MeloraAppearance.isEInk }
+            assertTrue("墨水屏设置入口应为灰阶", iconColorDifference(basic, drawer = false) < 0.02f)
         } finally {
             MeloraSettings.eInkMode.value = previousEInk
             MeloraSettings.themeMode.value = previousTheme

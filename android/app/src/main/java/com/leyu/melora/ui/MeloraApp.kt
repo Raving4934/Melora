@@ -147,6 +147,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.common.MeloraIcons
+import com.leyu.melora.ui.common.MenuIcon
+import com.leyu.melora.ui.common.MenuTone
 
 private val PrimaryTopBarHeight = 64.dp
 // 统一全局背景底色：高端暖灰画布 (0xFFF4F5F7)
@@ -172,17 +174,18 @@ private fun DrawerSurface(modifier: Modifier = Modifier, content: @Composable ()
 private data class MainTabItem(
     val label: String,
     val icon: ImageVector,
+    val tone: MenuTone,
 )
 
 private val tabs = listOf(
-    MainTabItem("搜索", MeloraIcons.Search),
-    MainTabItem("排行榜", MeloraIcons.Charts),
-    MainTabItem("发现", MeloraIcons.Discover),
-    MainTabItem("歌单", MeloraIcons.Playlist),
-    MainTabItem("听书", MeloraIcons.Headphones),
-    MainTabItem("本地歌曲", MeloraIcons.Local),
-    MainTabItem("我的列表", MeloraIcons.Heart),
-    MainTabItem("设置", MeloraIcons.Settings),
+    MainTabItem("搜索", MeloraIcons.Search, MenuTone.Blue),
+    MainTabItem("排行榜", MeloraIcons.Charts, MenuTone.Coral),
+    MainTabItem("发现", MeloraIcons.Discover, MenuTone.Amber),
+    MainTabItem("歌单", MeloraIcons.Playlist, MenuTone.Teal),
+    MainTabItem("听书", MeloraIcons.Headphones, MenuTone.Violet),
+    MainTabItem("本地歌曲", MeloraIcons.Local, MenuTone.Green),
+    MainTabItem("我的列表", MeloraIcons.Heart, MenuTone.Indigo),
+    MainTabItem("设置", MeloraIcons.Settings, MenuTone.Slate),
 )
 
 internal val StartupPage.navigationIcon: ImageVector get() = tabs[tab].icon
@@ -866,20 +869,11 @@ private fun DrawerItemEntry(item: MainTabItem, selected: Boolean, modifier: Modi
             .background(if (eInk && selected) MeloraAppearance.segmentTrack else Color.Transparent)
             .selectable(selected = selected, role = Role.Tab, onClick = onClick)
             .heightIn(min = 50.dp)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(start = 8.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            item.icon,
-            contentDescription = null,
-            tint = lerp(TextGray, accent, emphasis),
-            // 保持布局尺寸，图标从中心放大到 23dp，文字从左侧放大到 15sp。
-            modifier = Modifier.size(21.dp).graphicsLayer {
-                scaleX = 1f + emphasis * (2f / 21f)
-                scaleY = scaleX
-            },
-        )
-        Spacer(Modifier.width(16.dp))
+        MenuIcon(item.icon, item.tone, emphasis)
+        Spacer(Modifier.width(11.dp))
         Text(
             text = item.label,
             modifier = Modifier.graphicsLayer {

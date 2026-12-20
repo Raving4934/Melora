@@ -58,6 +58,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.leyu.melora.ui.common.ChromeScaffold
 import com.leyu.melora.ui.common.MeloraIcons
+import com.leyu.melora.ui.common.MenuIcon
+import com.leyu.melora.ui.common.MenuTone
 import com.leyu.melora.ui.common.chromeContentPadding
 import com.leyu.melora.BuildConfig
 import com.leyu.melora.playback.QualityBadgeMode
@@ -191,6 +193,7 @@ internal fun SectionCaption(text: String, modifier: Modifier = Modifier) {
 
 private data class SettingsMenuEntry(
     val icon: ImageVector,
+    val tone: MenuTone,
     val title: String,
     val description: String,
     val destination: SettingsSubPage,
@@ -203,17 +206,17 @@ internal fun SettingsMainMenu(
     onNavigate: (SettingsSubPage) -> Unit,
 ) {
     val primaryEntries = listOf(
-        SettingsMenuEntry(SettingsIcons.Tune, "基本设置", "主题、音质徽标、播放界面与行为", SettingsSubPage.Basic),
-        SettingsMenuEntry(SettingsIcons.AudioSource, "自定义源", "管理音源脚本、离线源导入与导出", SettingsSubPage.CustomSource),
-        SettingsMenuEntry(SettingsIcons.Playback, "播放设置", "启动播放、播放进度、音质偏好", SettingsSubPage.Playback),
-        SettingsMenuEntry(MeloraIcons.Download, "下载设置", "下载路径、音质、命名与嵌入标签", SettingsSubPage.Download),
-        SettingsMenuEntry(SettingsIcons.Lyrics, "桌面歌词", "悬浮窗歌词、字体、透明度与排版", SettingsSubPage.DesktopLyrics),
+        SettingsMenuEntry(SettingsIcons.Tune, MenuTone.Blue, "基本设置", "主题、音质徽标、播放界面与行为", SettingsSubPage.Basic),
+        SettingsMenuEntry(SettingsIcons.AudioSource, MenuTone.Teal, "自定义源", "管理音源脚本、离线源导入与导出", SettingsSubPage.CustomSource),
+        SettingsMenuEntry(SettingsIcons.Playback, MenuTone.Amber, "播放设置", "启动播放、播放进度、音质偏好", SettingsSubPage.Playback),
+        SettingsMenuEntry(MeloraIcons.Download, MenuTone.Teal, "下载设置", "下载路径、音质、命名与嵌入标签", SettingsSubPage.Download),
+        SettingsMenuEntry(SettingsIcons.Lyrics, MenuTone.Violet, "桌面歌词", "悬浮窗歌词、字体、透明度与排版", SettingsSubPage.DesktopLyrics),
     )
     val secondaryEntries = listOf(
-        SettingsMenuEntry(MeloraIcons.Local, "本地歌曲", "媒体库扫描、自定义文件夹与排除规则", SettingsSubPage.LocalMusic),
-        SettingsMenuEntry(SettingsIcons.Sync, "同步与备份", "本地与网络备份、恢复与多设备记录同步", SettingsSubPage.Sync),
-        SettingsMenuEntry(SettingsIcons.MoreSettings, "其他设置", "墨水屏模式、自动更新与缓存管理", SettingsSubPage.Others),
-        SettingsMenuEntry(SettingsIcons.Info, "关于乐屿", "版本 v${BuildConfig.VERSION_NAME} · Media3 播放引擎", SettingsSubPage.About),
+        SettingsMenuEntry(MeloraIcons.Local, MenuTone.Green, "本地歌曲", "媒体库扫描、自定义文件夹与排除规则", SettingsSubPage.LocalMusic),
+        SettingsMenuEntry(SettingsIcons.Sync, MenuTone.Indigo, "同步与备份", "本地与网络备份、恢复与多设备记录同步", SettingsSubPage.Sync),
+        SettingsMenuEntry(SettingsIcons.MoreSettings, MenuTone.Slate, "其他设置", "墨水屏模式、自动更新与缓存管理", SettingsSubPage.Others),
+        SettingsMenuEntry(SettingsIcons.Info, MenuTone.Blue, "关于乐屿", "版本 v${BuildConfig.VERSION_NAME} · Media3 播放引擎", SettingsSubPage.About),
     )
 
     ChromeScaffold(expectedTopBarHeight = 64.dp, topBar = {
@@ -261,7 +264,7 @@ private fun SettingsMenuGroup(
                 icon = entry.icon,
                 title = entry.title,
                 desc = entry.description,
-                compact = true,
+                menuTone = entry.tone,
                 onClick = { onNavigate(entry.destination) },
             )
             if (index < entries.lastIndex) {
@@ -293,9 +296,10 @@ internal fun SettingsEntryItem(
     desc: String? = null,
     enabled: Boolean = true,
     status: String? = null,
-    compact: Boolean = false,
+    menuTone: MenuTone? = null,
     onClick: () -> Unit,
 ) {
+    val compact = menuTone != null
     val chevronTint = when {
         MeloraAppearance.isDark || (compact && MeloraAppearance.isEInk) -> MeloraAppearance.textMuted
         compact -> SettingsTextSub.copy(alpha = 0.80f)
@@ -310,7 +314,7 @@ internal fun SettingsEntryItem(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
-            SettingsRowIcon(icon, enabled = enabled, iconSize = if (compact) 24.dp else 22.dp)
+            if (menuTone != null) MenuIcon(icon, menuTone) else SettingsRowIcon(icon, enabled = enabled)
             Spacer(Modifier.width(12.dp))
         }
         Column(modifier = Modifier.weight(1f)) {
@@ -334,13 +338,13 @@ internal fun SettingsEntryItem(
 }
 
 @Composable
-internal fun SettingsRowIcon(icon: ImageVector, slot: Dp = 32.dp, enabled: Boolean = true, iconSize: Dp = 22.dp) {
+internal fun SettingsRowIcon(icon: ImageVector, slot: Dp = 32.dp, enabled: Boolean = true) {
     Box(modifier = Modifier.size(slot), contentAlignment = Alignment.Center) {
         Icon(
             icon,
             contentDescription = null,
             tint = if (enabled) SettingsTextSub else MeloraAppearance.textMuted,
-            modifier = Modifier.size(iconSize),
+            modifier = Modifier.size(22.dp),
         )
     }
 }
