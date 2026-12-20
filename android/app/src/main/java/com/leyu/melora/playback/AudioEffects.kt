@@ -18,27 +18,27 @@ internal object AudioEffects {
 
     val presets = listOf(
         Preset(OFF, "原声直出", "不附加均衡、低音与混响处理"),
-        Preset("pop", "流行音乐", "饱满节奏与明亮高频", listOf(
+        Preset("pop", "流行音乐", "节奏饱满，高频明亮", listOf(
             31f to 1.5f, 62f to 2f, 125f to 2.4f, 250f to 0.7f, 500f to -1.2f,
             1000f to -1f, 2000f to 0.5f, 4000f to 2.4f, 8000f to 3f, 16000f to 1f,
         )),
-        Preset("vocal", "清澈人声", "减轻低频遮蔽，突出人声细节", listOf(
+        Preset("vocal", "清澈人声", "减轻低频遮蔽", listOf(
             31f to -3.5f, 62f to -3f, 125f to -2.5f, 250f to -1f, 500f to 1f,
             1000f to 2.8f, 2000f to 3.8f, 4000f to 2.6f, 8000f to -0.8f, 16000f to -2f,
         )),
-        Preset("speech", "听书增强", "削减低频轰鸣，突出清晰对白", listOf(
+        Preset("speech", "听书增强", "减少轰鸣，突出对白", listOf(
             31f to -12f, 62f to -11f, 125f to -8f, 250f to -3f, 500f to 1f,
             1000f to 4.5f, 2000f to 3f, 4000f to -2.5f, 8000f to -8f, 16000f to -10f,
         )),
-        Preset("rock", "摇滚重音", "强化鼓点冲击与吉他存在感", listOf(
+        Preset("rock", "摇滚重音", "突出鼓点和吉他", listOf(
             31f to 1f, 62f to 2f, 125f to 3.5f, 250f to 1f, 500f to 2.5f,
             1000f to 5.5f, 2000f to 1f, 4000f to 5f, 8000f to 1f, 16000f to -2f,
         )),
-        Preset("concert", "现场大厅", "保留清晰原声，增添大厅空间感", listOf(
+        Preset("concert", "现场大厅", "增加大厅空间感", listOf(
             31f to -2f, 62f to -1.5f, 125f to -1f, 250f to -0.5f, 500f to 0f,
             1000f to 0.5f, 2000f to 0.5f, 4000f to 0f, 8000f to -0.5f, 16000f to -1.5f,
         ), concert = true),
-        Preset("bass", "震撼重低音", "强化低频厚度与鼓点量感", listOf(
+        Preset("bass", "震撼重低音", "增强低频力度", listOf(
             31f to 2f, 62f to 4.5f, 125f to 6f, 250f to 5.5f, 500f to 1.5f,
             1000f to -2f, 2000f to -3f, 4000f to -1.5f, 8000f to -1f, 16000f to -2f,
         )),
@@ -55,14 +55,15 @@ internal object AudioEffects {
     }
     private val mutableState = MutableStateFlow(State())
     val state = mutableState.asStateFlow()
-    fun statusText(selected: String, result: State): String = when {
+    fun statusText(selected: String, result: State, playing: Boolean): String = when {
         result.presetId != selected -> "等待应用所选预设"
         result.phase == Phase.Idle -> if (selected == OFF) "未启用音效，点击卡片开启" else "开始播放后应用"
         result.phase == Phase.Applying -> "正在应用…"
         result.phase == Phase.Failed -> result.message ?: "未能启用，请关闭后重试"
         result.message != null -> "已启用 · ${result.message}"
         selected == OFF -> "未启用音效，点击卡片开启"
-        else -> "已启用，再次点击当前卡片关闭"
+        playing -> "已启用，再点当前预设恢复原声"
+        else -> "音效已就绪，再点当前预设恢复原声"
     }
 
     internal fun report(state: State) { mutableState.value = state }

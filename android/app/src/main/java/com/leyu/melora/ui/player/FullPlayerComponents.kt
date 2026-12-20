@@ -43,7 +43,7 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.Timer
+import com.leyu.melora.ui.common.MeloraIcons
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
@@ -473,7 +473,7 @@ internal fun FullPlayerSecondaryControls(
         }
         IconButton(onClick = onShowTimer, modifier = buttonModifier) {
             Icon(
-                Icons.Outlined.Timer,
+                MeloraIcons.Timer,
                 contentDescription = "定时与播放设置",
                 tint = mutedTint,
                 modifier = Modifier.size(iconSize),

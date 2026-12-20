@@ -53,8 +53,11 @@ class AudioEffectsSupportTest {
         }
         assertTrue(AudioEffects.State("speech", AudioEffects.Phase.Applied).active)
         assertFalse(AudioEffects.State("off", AudioEffects.Phase.Applied).active)
-        assertTrue(AudioEffects.statusText("speech", AudioEffects.State("pop", AudioEffects.Phase.Applied)).contains("等待"))
-        assertTrue(AudioEffects.statusText("speech", AudioEffects.State("speech", AudioEffects.Phase.Failed)).contains("重试"))
+        val applied = AudioEffects.State("speech", AudioEffects.Phase.Applied)
+        assertTrue(AudioEffects.statusText("speech", applied, playing = false).contains("已就绪"))
+        assertTrue(AudioEffects.statusText("speech", applied, playing = true).contains("已启用"))
+        assertTrue(AudioEffects.statusText("speech", AudioEffects.State("pop", AudioEffects.Phase.Applied), playing = false).contains("等待"))
+        assertTrue(AudioEffects.statusText("speech", AudioEffects.State("speech", AudioEffects.Phase.Failed), playing = true).contains("重试"))
     }
 
     @Test

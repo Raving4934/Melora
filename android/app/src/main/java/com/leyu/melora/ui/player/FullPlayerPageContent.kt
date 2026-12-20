@@ -25,8 +25,6 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Remove
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -39,6 +37,10 @@ import com.leyu.melora.ui.audiobook.BookAuthorPage
 import com.leyu.melora.ui.common.PageBackHandler as BackHandler
 import com.leyu.melora.ui.common.DetailPageHost
 import com.leyu.melora.ui.common.MeloraBottomSheet
+import com.leyu.melora.ui.common.MeloraIcons
+import com.leyu.melora.ui.common.lineIcon
+import com.leyu.melora.ui.common.SheetActionDivider
+import com.leyu.melora.ui.common.SheetActionTitle
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
 import com.leyu.melora.playback.AudioSpecification
 
@@ -97,6 +99,10 @@ import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.selection.toggleable
 import android.content.Context
 import android.content.Intent
 import android.media.MediaRouter2
@@ -116,13 +122,6 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.StartOffset
-import androidx.compose.animation.core.StartOffsetType
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -167,22 +166,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import com.leyu.melora.ui.common.rememberDesktopLyricsToggle
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.MenuBook
-import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Sensors
-import androidx.compose.material.icons.outlined.Speaker
-import androidx.compose.material.icons.outlined.SurroundSound
-import androidx.compose.material.icons.outlined.Timer
-import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.FormatAlignCenter
 import androidx.compose.material.icons.automirrored.rounded.FormatAlignLeft
 import androidx.compose.material.icons.rounded.FormatBold
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Animation
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -225,14 +216,15 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Size
-import androidx.compose.foundation.Canvas
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -2458,10 +2450,9 @@ private fun LyricsToolButton(
     }
 }
 
-// 睡眠定时与播放倍速设置底部抽屉：完全统一全应用抽屉规范
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TimerSettingsBottomSheet(
+internal fun TimerSettingsBottomSheet(
     speedRow: @Composable () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -2470,7 +2461,6 @@ private fun TimerSettingsBottomSheet(
     val timerState = remember { SliderState(value = sleepTimer.configuredMinutes.toFloat(), steps = 16, trackRange = 5f..90f) }
     var extendToFinishTrack by remember { mutableStateOf(sleepTimer.extendToFinishTrack) }
     val sleepRemaining by PlaybackController.sleepRemaining.collectAsStateWithLifecycle()
-    val sleepTimerEnabled = sleepRemaining != null
 
     val colors = LocalPlayerColors.current
 
@@ -2487,160 +2477,89 @@ private fun TimerSettingsBottomSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(bottom = 28.dp),
+                    .padding(start = 8.dp, end = 8.dp, bottom = 20.dp),
             ) {
-                // 统一头部卡片：44dp 质感图标 + 标题 + 副标题
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (palette.isDark) DarkGlass.icon else palette.brand.copy(alpha = 0.12f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Outlined.Timer,
-                            contentDescription = null,
-                            tint = palette.brand,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                    Spacer(Modifier.width(14.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "睡眠与播放设置",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = palette.textMain,
-                        )
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            text = if (sleepRemaining == 0) {
-                                "播完当前歌曲后停止"
-                            } else if (sleepTimerEnabled) {
-                                val minutes = sleepRemaining?.div(60) ?: 0
-                                val seconds = sleepRemaining?.rem(60) ?: 0
-                                "定时中 · 剩余 %d 分 %d 秒后停止".format(minutes, seconds)
-                            } else {
-                                "播放倍速与定时停止"
+                SheetActionTitle(MeloraIcons.Timer, "睡眠与播放设置", Modifier.padding(horizontal = 12.dp))
+                SheetActionDivider()
+                Box(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) { speedRow() }
+                TimerSwitchRow(
+                    title = "睡眠定时",
+                    description = when (val remaining = sleepRemaining) {
+                        null -> "到期自动暂停播放"
+                        0 -> "播完当前歌曲后停止"
+                        else -> "剩余 " + formatClock(remaining * 1_000L)
+                    },
+                    checked = sleepRemaining != null,
+                ) { enabled ->
+                    if (enabled) PlaybackController.setSleepTimer(timerState.value.toInt(), extendToFinishTrack)
+                    else PlaybackController.cancelSleepTimer()
+                }
+                if (sleepRemaining != null) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+                        val duration = timerState.value.toInt().toString() + " 分钟"
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("定时时长", Modifier.weight(1f), fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium, color = palette.textMain)
+                            Text(duration, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = palette.brand)
+                        }
+                        Slider(
+                            state = timerState,
+                            modifier = Modifier.semantics {
+                                contentDescription = "定时时长"
+                                stateDescription = duration
                             },
-                            fontSize = 12.sp,
-                            color = palette.textSub,
+                            onValueChange = { timerState.value = it },
+                            onValueChangeFinished = {
+                                PlaybackController.setSleepTimer(timerState.value.toInt(), extendToFinishTrack)
+                            },
+                            thumb = {
+                                Box(Modifier.size(16.dp).clip(CircleShape).background(palette.brand))
+                            },
+                            colors = SliderDefaults.colors(
+                                activeTrackColor = palette.brand,
+                                inactiveTrackColor = palette.softFill,
+                            ),
                         )
                     }
                 }
-
-                Spacer(Modifier.height(22.dp))
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp),
-                ) {
-                    speedRow()
-
-                    Spacer(Modifier.height(16.dp))
-
-                    // 2. 睡眠定时开关
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text("睡眠定时", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.textMain)
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                if (sleepRemaining == 0) {
-                                    "播完当前歌曲后停止"
-                                } else if (sleepTimerEnabled) {
-                                    val minutes = sleepRemaining?.div(60) ?: 0
-                                    val seconds = sleepRemaining?.rem(60) ?: 0
-                                    "剩余 %d 分 %d 秒后自动停止播放".format(minutes, seconds)
-                                } else {
-                                    "到期自动暂停播放"
-                                },
-                                fontSize = 12.sp,
-                                color = palette.textSub,
-                            )
-                        }
-                        Switch(
-                            checked = sleepTimerEnabled,
-                            onCheckedChange = { enabled ->
-                                if (enabled) PlaybackController.setSleepTimer(timerState.value.toInt(), extendToFinishTrack)
-                                else PlaybackController.cancelSleepTimer()
-                            },
-                            colors = meloraSwitchColors(),
-                        )
-                    }
-
-                    if (sleepTimerEnabled) {
-                        Spacer(Modifier.height(14.dp))
-                        // 3. 定时时长调节滑块
-                        Column {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text("定时时长", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.textMain)
-                                Text("${timerState.value.toInt()} 分钟", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = palette.brand)
-                            }
-                            Slider(
-                                state = timerState,
-                                onValueChange = { timerState.value = it },
-                                onValueChangeFinished = {
-                                    PlaybackController.setSleepTimer(timerState.value.toInt(), extendToFinishTrack)
-                                },
-                                thumb = {
-                                    Box(
-                                        Modifier
-                                            .size(16.dp)
-                                            .clip(CircleShape)
-                                            .background(palette.brand),
-                                    )
-                                },
-                                colors = SliderDefaults.colors(
-                                    activeTrackColor = palette.brand,
-                                    inactiveTrackColor = palette.softFill,
-                                ),
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.height(14.dp))
-
-                    // 4. 自动延长到整首歌播完开关
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text("播完当前歌曲后再停止", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.textMain)
-                            Spacer(Modifier.height(2.dp))
-                            Text("倒计时结束后，等当前歌曲播完再暂停", fontSize = 12.sp, color = palette.textSub)
-                        }
-                        Switch(
-                            checked = extendToFinishTrack,
-                            onCheckedChange = { value ->
-                                extendToFinishTrack = value
-                                sleepTimer.updateExtendToFinishTrack(value)
-                            },
-                            colors = meloraSwitchColors(),
-                        )
-                    }
+                TimerSwitchRow(
+                    title = "播完当前歌曲后再停止",
+                    description = "倒计时结束后，等当前歌曲播完再暂停",
+                    checked = extendToFinishTrack,
+                ) { value ->
+                    extendToFinishTrack = value
+                    sleepTimer.updateExtendToFinishTrack(value)
                 }
             }
         }
     }
 }
 
+@Composable
+private fun TimerSwitchRow(
+    title: String,
+    description: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val palette = currentMeloraSheetPalette()
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
+            .heightIn(min = 68.dp).padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.textMain)
+            Text(description, fontSize = 12.sp, lineHeight = 18.sp, color = palette.textSub,
+                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"))
+        }
+        Switch(checked = checked, onCheckedChange = null, colors = meloraSwitchColors())
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PlaybackSpeedRow(
     currentSpeed: Float,
@@ -2654,25 +2573,37 @@ internal fun PlaybackSpeedRow(
         if (changed) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         return changed
     }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            "播放倍速",
-            modifier = Modifier.weight(1f),
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Medium,
-            color = palette.textMain,
-        )
-        SpeedStepButton(Icons.Rounded.Remove, "降低 $PLAYBACK_SPEED_STEP 倍速", currentSpeed > MIN_PLAYBACK_SPEED) { step(-PLAYBACK_SPEED_STEP) }
-        Box(
-            modifier = Modifier.width(54.dp).heightIn(min = 48.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .clickable(role = Role.Button, onClickLabel = "恢复 1 倍速") { val _ = onSpeedChange { 1f } },
-            contentAlignment = Alignment.Center,
+    // 给小数倍速预留相同宽度，窄窗大字号下整组换行，连按时保持触点不动。
+    val speedWidth = maxOf(54.dp, with(LocalDensity.current) { 44.sp.toDp() })
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        itemVerticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text("播放倍速", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.textMain)
+        Row(
+            Modifier.clip(CircleShape)
+                .background(if (palette.isEInk) palette.card else palette.textMain.copy(alpha = 0.055f))
+                .then(if (palette.isEInk) Modifier.border(1.dp, palette.textSub, CircleShape) else Modifier),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(speedText, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = palette.textMain,
-                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"), maxLines = 1)
+            SpeedStepButton(MeloraIcons.Minus, "降低 $PLAYBACK_SPEED_STEP 倍速", currentSpeed > MIN_PLAYBACK_SPEED) {
+                step(-PLAYBACK_SPEED_STEP)
+            }
+            Box(
+                modifier = Modifier.width(speedWidth).heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(role = Role.Button, onClickLabel = "恢复 1 倍速") { val _ = onSpeedChange { 1f } },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(speedText, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = palette.textMain,
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"), maxLines = 1)
+            }
+            SpeedStepButton(MeloraIcons.Add, "提高 $PLAYBACK_SPEED_STEP 倍速", currentSpeed < MAX_PLAYBACK_SPEED) {
+                step(PLAYBACK_SPEED_STEP)
+            }
         }
-        SpeedStepButton(Icons.Rounded.Add, "提高 $PLAYBACK_SPEED_STEP 倍速", currentSpeed < MAX_PLAYBACK_SPEED) { step(PLAYBACK_SPEED_STEP) }
     }
 }
 
@@ -2704,31 +2635,27 @@ private fun SpeedStepButton(icon: ImageVector, label: String, enabled: Boolean, 
         },
         enabled = enabled, interactionSource = interactions, modifier = Modifier.size(48.dp),
     ) {
-        Box(
-            modifier = Modifier.size(30.dp)
-                .background(palette.textMain.copy(alpha = if (enabled) 0.075f else 0.035f), CircleShape)
-                .then(if (palette.isEInk) Modifier.border(1.dp, palette.textSub, CircleShape) else Modifier),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, label, Modifier.size(18.dp), tint = if (enabled) palette.textMain else palette.textMuted)
-        }
+        Icon(icon, label, Modifier.size(21.dp), tint = if (enabled) palette.textMain else palette.textMuted)
     }
 }
 
-private fun audioEffectIcon(id: String): ImageVector = when (id) {
-    "pop" -> Icons.Outlined.MusicNote
-    "vocal" -> Icons.Outlined.Mic
-    "speech" -> Icons.AutoMirrored.Outlined.MenuBook
-    "rock" -> Icons.Rounded.GraphicEq
-    "concert" -> Icons.Outlined.SurroundSound
-    "bass" -> Icons.Outlined.Speaker
-    else -> Icons.Outlined.Tune
+private val audioEffectIcons by lazy {
+    mapOf(
+        "pop" to MeloraIcons.Song,
+        "vocal" to lineIcon("Vocal", "M9 6a3 3 0 1 1 6 0v5a3 3 0 0 1-6 0ZM5 10v1a7 7 0 0 0 14 0v-1M12 18v3M9 21h6"),
+        "speech" to MeloraIcons.Book,
+        "rock" to lineIcon("Rock", "M3 10v4M7.5 6v12M12 3v18M16.5 7v10M21 10v4"),
+        "concert" to lineIcon("Concert", "M4 6q-4 6 0 12M8 8q-3 4 0 8M16 8q3 4 0 8M20 6q4 6 0 12M12 10v4"),
+        "bass" to lineIcon(
+            "Bass",
+            "M7 3h10q2 0 2 2v14q0 2-2 2H7q-2 0-2-2V5q0-2 2-2ZM15.5 14a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0M12 6.6h.01",
+        ),
+    )
 }
 
-// 音效设置底部抽屉：与 SongMoreSheet / LxSource 完全统一的规范设计
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AudioEffectsBottomSheet(
+internal fun AudioEffectsBottomSheet(
     current: String,
     playing: Boolean,
     onToggle: (String) -> Unit,
@@ -2738,236 +2665,150 @@ private fun AudioEffectsBottomSheet(
     val selectedPreset = AudioEffects.preset(current)
     val effectState by AudioEffects.state.collectAsStateWithLifecycle()
     val colors = LocalPlayerColors.current
-    val eInk = MeloraAppearance.isEInk
-    val accent = when {
-        eInk -> Color.Black
-        colors.isDark -> DarkGlass.selectedText
-        else -> LightSheetFrost.blue
-    }
+    val currentStatus = effectState.presetId == current
+    val statusText = AudioEffects.statusText(current, effectState, playing)
 
-    MeloraBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = colors.sheetBackground,
-        lightFrostTint = LightSheetFrost.tint,
-        dragHandle = { MeloraSheetHandle(color = colors.sheetTextMuted.copy(alpha = 0.25f)) },
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(bottom = 28.dp),
+    WithMeloraSheetTheme(darkTheme = colors.isDark) {
+        val palette = currentMeloraSheetPalette()
+        MeloraBottomSheet(
+            onDismissRequest = onDismiss,
+            sheetState = sheetState,
+            containerColor = colors.sheetBackground,
+            lightFrostTint = if (palette.isDark) Color.Unspecified else LightSheetFrost.tint,
         ) {
-            // 预设选择与实际状态分开展示；跳动条只是播放指示，不冒充频谱分析。
-            Row(
-                modifier = Modifier
+            BoxWithConstraints(
+                Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
             ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
+                // 以最长的五字预设标题计宽，给图标、勾选和内边距预留固定空间。
+                val titleWidth = with(LocalDensity.current) { 15.sp.toDp() * 5 }
+                val cardWidth = titleWidth + 62.dp
+                val gap = 8.dp
+                val columns = ((maxWidth + gap) / (cardWidth + gap)).toInt().coerceIn(1, 3)
+                val cards = remember(columns) { AudioEffects.effectPresets.chunked(columns) }
+                val statusWidth = with(LocalDensity.current) { 12.sp.toDp() * 18 }
+                val statusLines = if (maxWidth < statusWidth) 2 else 1
+
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(gap),
                 ) {
-                    Text(
-                        text = "声学调音",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = colors.sheetText,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Surface(
-                        shape = RoundedCornerShape(7.dp),
-                        color = when {
-                            eInk -> Color(0xFFE8E8E8)
-                            colors.isDark -> DarkGlass.selectedFill.copy(alpha = 0.18f)
-                            else -> accent.copy(alpha = 0.11f)
-                        },
-                        border = when {
-                            eInk -> BorderStroke(1.dp, Color.Black)
-                            colors.isDark -> BorderStroke(0.5.dp, DarkGlass.selectedEdge.copy(alpha = 0.28f))
-                            else -> null
-                        },
-                    ) {
+                    Column(Modifier.padding(vertical = 4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "声学调音",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.textMain,
+                                modifier = Modifier.weight(1f).semantics { heading() },
+                            )
+                            Text(
+                                text = selectedPreset.label,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.textSub,
+                            )
+                        }
                         Text(
-                            text = selectedPreset.label,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = accent,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            text = statusText,
+                            color = if (currentStatus && effectState.phase == AudioEffects.Phase.Failed) {
+                                palette.accent
+                            } else palette.textSub,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            minLines = statusLines,
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+                                .semantics { liveRegion = LiveRegionMode.Polite },
                         )
                     }
-                }
-                AudioVisualizerBars(
-                    active = playing && effectState.active,
-                    color = if (effectState.active) accent else colors.sheetTextMuted.copy(alpha = 0.30f),
-                )
-            }
-
-            Text(
-                text = AudioEffects.statusText(current, effectState),
-                color = if (effectState.phase == AudioEffects.Phase.Failed) {
-                    if (colors.isDark) Color(0xFFF2635C) else FullPlayerSheetAccentRed
-                } else colors.sheetTextMuted,
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(36.dp),
-            )
-
-            // 双列微质感预设卡片
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                AudioEffects.effectPresets.chunked(2).forEach { rowItems ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        rowItems.forEach { item ->
-                            val isSelected = current == item.id
-                            val selectedDark = !eInk && colors.isDark && isSelected
-                            val labelColor = when {
-                                eInk -> Color.Black
-                                selectedDark -> Color(0xFFC7DBFF)
-                                isSelected -> LightSheetFrost.activeText
-                                else -> colors.sheetText
+                    cards.forEach { row ->
+                        Row(
+                            Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                            horizontalArrangement = Arrangement.spacedBy(gap),
+                        ) {
+                            row.forEach { preset ->
+                                AudioEffectCard(
+                                    preset = preset,
+                                    selected = preset.id == current,
+                                    onClick = { onToggle(preset.id) },
+                                    modifier = Modifier.weight(1f).heightIn(min = 70.dp).fillMaxHeight(),
+                                )
                             }
-
-                            Surface(
-                                onClick = { onToggle(item.id) },
-                                shape = RoundedCornerShape(17.dp),
-                                color = when {
-                                    eInk -> if (isSelected) Color(0xFFE8E8E8) else Color.White
-                                    selectedDark -> DarkGlass.selectedFill
-                                    colors.isDark -> DarkGlass.card
-                                    isSelected -> LightSheetFrost.activeCard
-                                    else -> LightSheetFrost.card
-                                },
-                                border = when {
-                                    eInk -> BorderStroke(if (isSelected) 1.5.dp else 1.dp, Color.Black)
-                                    selectedDark -> BorderStroke(0.5.dp, DarkGlass.selectedEdge.copy(alpha = 0.36f))
-                                    colors.isDark -> BorderStroke(0.5.dp, DarkGlass.border)
-                                    isSelected -> LightSheetFrost.activeBorder
-                                    else -> LightSheetFrost.cardBorder
-                                },
-                                shadowElevation = 0.dp,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(98.dp)
-                                    .semantics { selected = isSelected },
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(horizontal = 13.dp, vertical = 11.dp),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(30.dp)
-                                                .clip(RoundedCornerShape(9.dp))
-                                                .background(
-                                                    when {
-                                                        eInk -> if (isSelected) Color.Black else Color(0xFFF2F2F2)
-                                                        selectedDark -> DarkGlass.selectedEdge.copy(alpha = 0.22f)
-                                                        colors.isDark -> DarkGlass.icon
-                                                        isSelected -> LightSheetFrost.blue
-                                                        else -> LightSheetFrost.iconWell
-                                                    },
-                                                ),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Icon(
-                                                imageVector = audioEffectIcon(item.id),
-                                                contentDescription = null,
-                                                tint = when {
-                                                    eInk -> if (isSelected) Color.White else Color.Black
-                                                    selectedDark -> Color(0xFFB4CEFF)
-                                                    isSelected -> Color.White
-                                                    else -> colors.sheetText
-                                                },
-                                                modifier = Modifier.size(17.dp),
-                                            )
-                                        }
-                                        Spacer(Modifier.width(10.dp))
-                                        Text(
-                                            text = item.label,
-                                            fontSize = 14.5.sp,
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                                            color = labelColor,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        // 保留勾选位，开关音效时标题不换行、不跳动。
-                                        Box(Modifier.size(18.dp)) {
-                                            if (isSelected) Icon(
-                                                imageVector = Icons.Rounded.Check,
-                                                contentDescription = null,
-                                                tint = accent,
-                                                modifier = Modifier.fillMaxSize(),
-                                            )
-                                        }
-                                    }
-                                    Spacer(Modifier.height(7.dp))
-                                    Text(
-                                        text = item.hint,
-                                        fontSize = 11.sp,
-                                        lineHeight = 14.sp,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        color = if (selectedDark) labelColor.copy(alpha = 0.72f) else colors.sheetTextMuted,
-                                    )
-                                }
-                            }
+                            if (row.size < columns) Spacer(Modifier.weight(1f))
                         }
-                        if (rowItems.size == 1) Spacer(Modifier.weight(1f))
                     }
                 }
             }
-
         }
     }
 }
 
 @Composable
-private fun AudioVisualizerBars(active: Boolean, color: Color) {
-    val animatedHeights = if (active && !MeloraAppearance.isEInk) {
-        val transition = rememberInfiniteTransition(label = "audio-visualizer")
-        List(6) { index ->
-            transition.animateFloat(
-                initialValue = 6f + (index % 3) * 2f,
-                targetValue = 19f - kotlin.math.abs(index - 2.5f) * 2.2f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(
-                        durationMillis = 360 + index * 45,
-                        easing = FastOutSlowInEasing,
-                    ),
-                    repeatMode = RepeatMode.Reverse,
-                    initialStartOffset = StartOffset(index * 55, StartOffsetType.Delay),
-                ),
-                label = "bar-$index",
-            )
-        }
-    } else null
-    Canvas(Modifier.size(width = 42.dp, height = 22.dp)) {
-        val width = 4.dp.roundToPx().toFloat()
-        val step = width + 3.dp.roundToPx()
-        repeat(6) { index ->
-            val height = (animatedHeights?.get(index)?.value ?: (6f + (index % 3) * 2f)).dp.roundToPx().toFloat()
-            val start = step * index
-            val left = if (layoutDirection == LayoutDirection.Rtl) size.width - start - width else start
-            drawRoundRect(
-                color = color,
-                topLeft = Offset(left, size.height - height),
-                size = Size(width, height),
-                cornerRadius = CornerRadius(2.dp.toPx()),
+private fun AudioEffectCard(
+    preset: AudioEffects.Preset,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier,
+) {
+    val palette = currentMeloraSheetPalette()
+    val icon = audioEffectIcons[preset.id] ?: MeloraIcons.Song
+    val tint = when {
+        !selected -> palette.textMain
+        palette.isEInk -> palette.textMain
+        palette.isDark -> DarkGlass.selectedText
+        else -> LightSheetFrost.activeText
+    }
+    Surface(
+        selected = selected,
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = when {
+            palette.isEInk -> if (selected) palette.tintBlue else palette.card
+            palette.isDark -> if (selected) DarkGlass.selectedFill else DarkGlass.card
+            selected -> LightSheetFrost.activeCard
+            else -> LightSheetFrost.card
+        },
+        border = when {
+            palette.isEInk && selected -> BorderStroke(1.5.dp, palette.textMain)
+            palette.isEInk -> palette.cardBorder
+            palette.isDark && selected -> BorderStroke(1.dp, DarkGlass.selectedEdge)
+            palette.isDark -> BorderStroke(0.5.dp, DarkGlass.border)
+            selected -> LightSheetFrost.activeBorder
+            else -> LightSheetFrost.cardBorder
+        },
+        modifier = modifier.semantics { role = Role.Button },
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Icon(icon, null, Modifier.size(18.dp), tint = if (selected) tint else palette.textSub)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    preset.label,
+                    Modifier.weight(1f),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = tint,
+                )
+                Spacer(Modifier.width(4.dp))
+                Box(Modifier.size(14.dp)) {
+                    if (selected) Icon(MeloraIcons.Check, null, Modifier.fillMaxSize(), tint = tint)
+                }
+            }
+            Text(
+                preset.hint,
+                modifier = Modifier.fillMaxWidth().padding(top = 5.dp),
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+                color = palette.textSub,
             )
         }
     }
