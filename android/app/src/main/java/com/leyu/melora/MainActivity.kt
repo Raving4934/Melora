@@ -36,10 +36,14 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.doOnPreDraw
+import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import coil3.SingletonImageLoader
+import coil3.memory.MemoryCache
 import com.leyu.melora.playback.ApkUpdatePhase
 import com.leyu.melora.playback.ApkUpdater
 import com.leyu.melora.playback.BackupRestoreTransaction
@@ -93,6 +97,27 @@ internal fun compatibleSavedUiState(state: Bundle?, apkPath: String): Bundle? = 
     // 解包失败也可能留下部分已读取字段，框架随后仍会恢复同一个 Bundle。
     state?.clear()
     null
+}
+
+/** 播放服务运行时系统可能不发 UI_HIDDEN。跨 Activity 重建保留原预算，冷启动不预热加载器。 */
+internal object CoverCacheLifecycle : DefaultLifecycleObserver {
+    private var trimmed: MemoryCache? = null
+    private var foregroundBytes = 0L
+
+    override fun onStop(owner: LifecycleOwner) {
+        val activity = owner as Activity
+        if (activity.isChangingConfigurations || trimmed != null) return
+        val cache = SingletonImageLoader.get(activity.applicationContext).memoryCache ?: return
+        foregroundBytes = cache.maxSize
+        // 后台保留近期缩略图。播放栏持有的当前封面和磁盘原图不受影响。
+        cache.maxSize = foregroundBytes / 8
+        trimmed = cache
+    }
+
+    override fun onStart(owner: LifecycleOwner) {
+        trimmed?.maxSize = foregroundBytes
+        trimmed = null
+    }
 }
 
 class MainActivity : ComponentActivity() {
@@ -159,6 +184,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val savedUiState = compatibleSavedUiState(savedInstanceState, applicationInfo.sourceDir)
         super.onCreate(savedUiState)
+        lifecycle.addObserver(CoverCacheLifecycle)
         desktopLyricPermissionPending = savedUiState?.getBoolean(DESKTOP_LYRIC_PERMISSION_PENDING) == true
         // 使用公开的 Window.Callback，不覆盖 AndroidX 限制访问的 dispatchKeyEvent。
         // onUserInteraction 也会收到 BACK/触摸 DOWN，不能用它重置二次返回。

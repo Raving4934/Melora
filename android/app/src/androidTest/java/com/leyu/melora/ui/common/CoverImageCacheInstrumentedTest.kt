@@ -3,6 +3,7 @@ package com.leyu.melora.ui.common
 import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
+import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
@@ -12,10 +13,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import coil3.EventListener
@@ -26,6 +28,7 @@ import coil3.decode.DataSource
 import coil3.disk.DiskCache
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
+import com.leyu.melora.CoverCacheLifecycle
 import com.leyu.melora.MeloraApplication
 import com.leyu.melora.playback.sdk.CoverLoader
 import com.leyu.melora.playback.sharedNetworkClient
@@ -55,7 +58,7 @@ import org.junit.runner.RunWith
 @OptIn(DelicateCoilApi::class)
 @RunWith(AndroidJUnit4::class)
 class CoverImageCacheInstrumentedTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test fun memoryDiskAndReopenedLoaderDoNotDownloadStableUrlsAgain(): Unit = runBlocking {
@@ -81,6 +84,37 @@ class CoverImageCacheInstrumentedTest {
             assertEquals(DataSource.NETWORK, load(urls.first() + "?token=changed"))
             assertEquals(17, fixture.server.requests.get())
             Log.i(TAG, "changed-url-same-bytes=NETWORK; extra-http=1 (URL cache key)")
+        }
+    }
+
+    @Test fun hiddenUiShrinksCacheAndRestartRestoresBudgetWithoutRedownloading(): Unit = runBlocking {
+        Fixture(context).use { fixture ->
+            val request = ImageRequest.Builder(context).data(fixture.server.url(1)).size(84).build()
+            val first = fixture.loader.execute(request) as SuccessResult
+            assertEquals(DataSource.NETWORK, first.dataSource)
+            val cache = checkNotNull(fixture.loader.memoryCache)
+            val foreground = cache.maxSize
+            val scenario = compose.activityRule.scenario
+            val previous = SingletonImageLoader.get(context)
+            try {
+                SingletonImageLoader.setUnsafe(fixture.loader)
+                scenario.onActivity { it.lifecycle.addObserver(CoverCacheLifecycle) }
+                repeat(2) {
+                    scenario.moveToState(Lifecycle.State.STARTED)
+                    assertEquals("可见但失焦时不缩减缓存", foreground, cache.maxSize)
+                    scenario.moveToState(Lifecycle.State.CREATED)
+                    assertEquals(foreground / 8, cache.maxSize)
+                    scenario.moveToState(Lifecycle.State.RESUMED)
+                    assertEquals(foreground, cache.maxSize)
+                    val resumed = fixture.loader.execute(request) as SuccessResult
+                    assertEquals(DataSource.MEMORY_CACHE, resumed.dataSource)
+                }
+            } finally {
+                SingletonImageLoader.setUnsafe(previous)
+                scenario.moveToState(Lifecycle.State.RESUMED)
+                scenario.onActivity { it.lifecycle.removeObserver(CoverCacheLifecycle) }
+            }
+            assertEquals(1, fixture.server.requests.get())
         }
     }
 
