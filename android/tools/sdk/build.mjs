@@ -29,7 +29,7 @@ const result = await build({
   charset: 'utf8',
   // The APK ships the full license/notice manifest separately; bundle comments are not the source of truth.
   legalComments: 'none',
-  minify: false,
+  minify: true,
   alias: {
     'react-native-quick-md5': path.join(root, 'compat/quick-md5.js'),
     'react-native-quick-base64': path.join(root, 'compat/quick-base64.js'),
