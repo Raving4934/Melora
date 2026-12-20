@@ -180,10 +180,10 @@ internal fun SongSelectionTopBar(
 @Composable
 internal fun SongSelectionButton(
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    modifier: Modifier = Modifier.size(34.dp),
 ) {
-    IconButton(onClick = onClick, enabled = enabled, modifier = modifier) {
+    IconButton(onClick = onClick, enabled = enabled, modifier = modifier.size(34.dp)) {
         Icon(MeloraIcons.MultiSelect, "批量管理", tint = if (enabled) TextSub else TextMuted, modifier = Modifier.size(19.dp))
     }
 }
