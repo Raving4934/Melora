@@ -1273,6 +1273,35 @@ class PlaybackQueueAppendInstrumentedTest {
         } finally { main { MeloraSettings.rememberProgress.value = rememberProgress } }
     }
 
+    @Test fun pausedRestoreDefersOnlyNextLyricsUntilPlaybackStarts() = withPlayer(empty = true, listen = true) { player, controller ->
+        val audio = silentWav()
+        val selected = fileTrack(audio, "selected")
+        val next = track("next")
+        val prefetch = field("lyricPrefetchUid")
+        try {
+            writeQueueSnapshot(listOf(selected, next), index = 0, positionMs = 0L)
+            restoreQueue(controller, autoPlay = false)
+            await { PlaybackController.state.value.current?.uid == selected.uid }
+            main {
+                assertEquals(Player.STATE_IDLE, controller.playbackState)
+                assertEquals(selected.uid, field("detailUid").get(PlaybackController))
+                assertNull(prefetch.get(PlaybackController))
+                PlaybackController.toggle()
+            }
+            await { player.isPlaying && prefetch.get(PlaybackController) == next.uid }
+            main { PlaybackController.toggle() }
+            await { !player.playWhenReady && !controller.playWhenReady }
+            main {
+                assertEquals("普通暂停应保留已发出的预取", next.uid, prefetch.get(PlaybackController))
+                controller.clearMediaItems()
+            }
+            await { PlaybackController.state.value.current == null && prefetch.get(PlaybackController) == null }
+        } finally {
+            main { player.pause() }
+            audio.delete()
+        }
+    }
+
     @Test fun restoreQueueAutoPlayTruePreparesSavedLocalTrack() = withPlayer(empty = true) { player, controller ->
         val audio = silentWav()
         val previousRememberProgress = main {

@@ -496,11 +496,13 @@ object PlaybackController {
             else -> null
         }
         val audioSpec = selectedSpec?.withKnownFileFields(fileSpec)
-        val isPlayingIntent = player.playWhenReady &&
-            (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING)
+        val playWhenReady = player.playWhenReady
+        val playbackState = player.playbackState
+        val buffering = playbackState == Player.STATE_BUFFERING
+        val isPlayingIntent = playWhenReady && (playbackState == Player.STATE_READY || buffering)
         val sameTrack = currentTrack != null && previous.current?.audioUid == currentTrack.audioUid
-        val failed = sameTrack && player.playerError != null && !player.playWhenReady
-        val recovering = sameTrack && player.playWhenReady && !player.isPlaying && player.playbackState != Player.STATE_ENDED
+        val failed = sameTrack && player.playerError != null && !playWhenReady
+        val recovering = sameTrack && playWhenReady && !player.isPlaying && playbackState != Player.STATE_ENDED
         _state.value = previous.samplePosition(
             positionMs = player.currentPosition.coerceAtLeast(0),
             nowMs = SystemClock.elapsedRealtime(),
@@ -519,11 +521,11 @@ object PlaybackController {
             queueOrder = if (refreshOrder || !reuseQueue) player.playbackQueueOrder() else previous.queueOrder,
             currentIndex = if (index in queue.indices) index else -1,
             playing = isPlayingIntent && hasItems,
-            buffering = hasItems && player.playbackState == Player.STATE_BUFFERING,
+            buffering = hasItems && buffering,
             // 在线曲目缓冲中且尚未拿到解析结果 = 正在解析音源
             resolving = currentTrack?.isOnline == true &&
                 resolution == null && DownloadCenter.saved(currentTrack.audioUid) == null &&
-                player.playbackState == Player.STATE_BUFFERING,
+                buffering,
             durationMs = player.duration.takeIf { it > 0 } ?: 0,
             mode = player.playMode(),
             speed = if (speedJob?.isActive == true) previous.speed else player.playbackParameters.speed,
@@ -554,6 +556,11 @@ object PlaybackController {
             ensureCurrentArtwork()
             _lyric.value = null
             refreshLyrics(currentTrack.audioUid)
+        }
+        // 恢复后尚未准备的暂停队列只需当前歌词。发起播放即预取，不等待音频缓冲结束。
+        if (!playWhenReady && playbackState == Player.STATE_IDLE) {
+            prefetchLyrics(null)
+            return
         }
         // 自然连播使用引擎实序，且尊重单曲循环。队列编辑或播放模式变化也会更新后继。
         val next = player.currentTimeline.getNextWindowIndex(index, player.repeatMode, player.shuffleModeEnabled)
