@@ -1,3 +1,4 @@
+import { CLIENT_DATA_KEYS, removeClientData, readClientData } from '../lib/data-identity'
 import { setPreference } from '../lib/preferences'
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClientProvider } from '@tanstack/react-query'
@@ -81,6 +82,9 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  removeClientData(CLIENT_DATA_KEYS.localLyricPicks)
+  setPreference('localLyricMode', 'words')
+  setPreference('wordLyrics', true)
   setPreference('simulateWordLyrics', false)
   queryClient.clear()
   vi.useRealTimers()
@@ -1263,7 +1267,7 @@ it('快速切歌不闪加载提示和搜索入口，慢请求按当前歌曲独�
 it('本地歌词为空时，等待起播自动匹配期间不闪暂无歌词，暂停后可手动搜索', () => {
   usePlayer.setState({ track: localFile, loading: true, playing: false })
   queryClient.setQueryData(['/local-music/settings'], { enabled: true, autoComplete: false })
-  queryClient.setQueryData([localPath + '/lyrics'], { lines: [] })
+  queryClient.setQueryData([localPath + '/lyrics?prefer=words'], { lines: [] })
   const { container } = mount('/now-playing?view=lyrics')
   const panel = container.querySelector('.player-lyrics-panel')
   expect(panel).toHaveAttribute('aria-busy', 'true')
@@ -1277,7 +1281,7 @@ it('本地普通歌词可以模拟，纯文本保持原样', async () => {
   setPreference('simulateWordLyrics', true)
   usePlayer.setState({ track: localFile, queue: [localFile] })
   queryClient.setQueryData(['/local-music/settings'], { enabled: false })
-  const key = [localPath + '/lyrics']
+  const key = [localPath + '/lyrics?prefer=words']
   queryClient.setQueryData(key, { source: '内嵌歌词', lines: [{ time: 18, text: '山风' }] })
   const { container } = mount('/now-playing?view=lyrics')
   expect(container.querySelectorAll('.timed-lyric-word')).toHaveLength(2)
@@ -1290,7 +1294,7 @@ it('本地普通歌词可以模拟，纯文本保持原样', async () => {
 it('本地文件无歌词可搜索选用某一版本，不切换音频或改写队列', async () => {
   usePlayer.setState({ track: localFile, queue: [localFile], playing: true })
   queryClient.setQueryData(['/local-music/settings'], { enabled: true, autoComplete: false })
-  queryClient.setQueryData([localPath + '/lyrics'], { lines: [], source: '' })
+  queryClient.setQueryData([localPath + '/lyrics?prefer=words'], { lines: [], source: '' })
   queryClient.setQueryData(
     ['/search?q=' + encodeURIComponent(localFile.title) + '&type=track&source=all&page=1'],
     { tracks: [onlineMatch] },
@@ -1310,13 +1314,42 @@ it('本地文件无歌词可搜索选用某一版本，不切换音频或改写�
   expect(await screen.findByText('手动搜索选用的歌词')).toBeInTheDocument()
   expect(usePlayer.getState().track).toEqual(localFile)
   expect(usePlayer.getState().queue).toEqual([localFile])
+  const stored = readClientData(CLIENT_DATA_KEYS.localLyricPicks)
+  expect(stored).toContain(onlineMatch.id)
+  expect(stored).not.toContain('手动搜索选用的歌词')
+  cleanup()
+  queryClient.clear()
+  queryClient.setQueryData(['/local-music/settings'], { enabled: true })
+  queryClient.setQueryData([localPath + '/lyrics?prefer=words'], { lines: [{ time: 0, text: '本地歌词' }] })
+  vi.mocked(fetch).mockImplementation(async (url) =>
+    Response.json(
+      String(url).endsWith('/tracks/wy%3A123/lyrics')
+        ? { lines: [{ time: 1, text: '重新取得手选歌词' }] }
+        : [],
+    ),
+  )
+  mount('/now-playing?view=lyrics')
+  expect(await screen.findByText('重新取得手选歌词')).toBeInTheDocument()
+  const another = { ...localFile, id: 'local:' + 'b'.repeat(64) }
+  queryClient.setQueryData(['/local-music/' + encodeURIComponent(another.id) + '/lyrics?prefer=words'], {
+    lines: [wordsLine],
+  })
+  act(() => usePlayer.setState({ track: another }))
+  expect(screen.queryByText('重新取得手选歌词')).toBeNull()
+  act(() => usePlayer.setState({ track: localFile }))
+  expect(await screen.findByText('重新取得手选歌词')).toBeInTheDocument()
+  clickButton('展开歌词设置')
+  clickButton('歌词来源')
+  clickButton('清除本曲手选版本')
+  expect(await screen.findByText('本地歌词')).toBeInTheDocument()
+  expect(readClientData(CLIENT_DATA_KEYS.localLyricPicks)).not.toContain(onlineMatch.id)
 })
 
 it('本地播放自动补全只填空缺，原有歌词优先且保留歌曲身份', async () => {
   const original = { ...localFile, artist: '已有歌手' }
   usePlayer.setState({ track: original, queue: [original], playing: true })
   queryClient.setQueryData(['/local-music/settings'], { enabled: true, autoComplete: true })
-  queryClient.setQueryData([localPath + '/lyrics'], {
+  queryClient.setQueryData([localPath + '/lyrics?prefer=words'], {
     lines: [{ time: 1, text: '文件中的歌词' }],
     source: '内嵌歌词',
   })
@@ -1342,7 +1375,9 @@ const wordsLine = {
 function localLyricsFixture(lines: { time: number; text: string }[], duration = 120) {
   usePlayer.setState({ track: localFile, queue: [localFile], playing: true, position: 10 })
   queryClient.setQueryData(['/local-music/settings'], { enabled: true, autoComplete: false })
-  queryClient.setQueryData([localPath + '/lyrics'], { source: lines.length ? '内嵌歌词' : '', lines })
+  for (const path of ['/lyrics', '/lyrics?prefer=words']) {
+    queryClient.setQueryData([localPath + path], { source: lines.length ? '内嵌歌词' : '', lines })
+  }
   queryClient.setQueryData([localPath + '/match?purpose=lyrics'], { ...onlineMatch, duration })
   queryClient.setQueryData(['/tracks/wy%3A123/lyrics'], { source: 'wy', lines: [{ time: 10, text: '原文' }] })
   vi.mocked(fetch).mockImplementation(async (url) =>
@@ -1360,15 +1395,15 @@ it('关闭资料补全也能自动跨平台找逐字，且不会给在线歌曲�
   clickButton('展开歌词设置')
   clickButton('歌词来源')
   const dlg = within(screen.getByRole('dialog', { name: '歌词来源' }))
-  expect(dlg.getByRole('button', { name: '自动' })).toHaveAttribute('aria-pressed', 'true')
+  expect(dlg.getByRole('button', { name: '逐字优先' })).toHaveAttribute('aria-pressed', 'true')
   expect(dlg.getByRole('status')).toHaveTextContent('逐字歌词')
-  expect(dlg.getByRole('button', { name: '本地' })).toBeDisabled()
+  expect(dlg.getByRole('button', { name: '仅本地' })).toBeEnabled()
   expect(dlg.queryByRole('searchbox')).toBeNull()
   clickButton('手动搜索')
   clickButton('清空搜索')
   expect(screen.getByRole('searchbox')).toHaveValue('')
   clickButton('返回歌词来源')
-  clickButton('匹配逐字')
+  clickButton('逐字优先')
   expect(page.querySelectorAll('.timed-lyric-word')).toHaveLength(2)
   expect(usePlayer.getState().position).toBe(10)
 })
@@ -1380,6 +1415,7 @@ it('已有内嵌逐字时直接显示，不联网搜索歌词', async () => {
 })
 
 it('自动模式只补时间和正文同时一致的行，可切回内嵌', async () => {
+  setPreference('localLyricMode', 'auto')
   const page = localLyricsFixture([
     { time: 10, text: '同步' },
     { time: 12, text: '原有结尾' },
@@ -1388,23 +1424,26 @@ it('自动模式只补时间和正文同时一致的行，可切回内嵌', asyn
   expect(page).toHaveTextContent('原有结尾')
   clickButton('展开歌词设置')
   clickButton('歌词来源')
-  clickButton('内嵌')
+  clickButton('仅本地')
   await waitFor(() => expect(page.querySelectorAll('.timed-lyric-word')).toHaveLength(0))
   expect(page).toHaveTextContent('同步')
   expect(page).toHaveTextContent('原有结尾')
 })
 
 it('同文不同时或正文不同均不覆盖，可主动选用匹配的整版逐字', async () => {
+  setPreference('localLyricMode', 'auto')
   const page = localLyricsFixture([
     { time: 9, text: '同步' },
     { time: 10, text: '本地原句' },
   ])
   clickButton('展开歌词设置')
   clickButton('歌词来源')
-  await waitFor(() => expect(screen.getByRole('button', { name: '匹配逐字' })).toBeEnabled())
+  await waitFor(() =>
+    expect(queryClient.getQueryData(['/tracks/wy%3A123/lyrics?match=words', 'local'])).toBeTruthy(),
+  )
   expect(page.querySelectorAll('.timed-lyric-word')).toHaveLength(0)
   expect(page).toHaveTextContent('本地原句')
-  clickButton('匹配逐字')
+  clickButton('逐字优先')
   await waitFor(() => expect(page.querySelectorAll('.timed-lyric-word')).toHaveLength(2))
   expect(page).not.toHaveTextContent('本地原句')
 })
@@ -1413,4 +1452,78 @@ it('跨版本时长差过大不拿来自动配词', async () => {
   const page = localLyricsFixture([], 123)
   expect(page).toHaveTextContent('暂无歌词')
   expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/lyrics'))).toBe(false)
+})
+
+it('逐字优先切歌后仍使用同版本完整逐字，本地逐行保留为回退', async () => {
+  setPreference('localLyricMode', 'auto')
+  const page = localLyricsFixture([{ time: 8, text: '旧的普通歌词' }])
+  clickButton('展开歌词设置')
+  clickButton('歌词来源')
+  clickButton('逐字优先')
+  await waitFor(() => expect(page.querySelectorAll('.timed-lyric-word')).toHaveLength(2))
+  const second = { ...localFile, id: 'local:' + 'c'.repeat(64) }
+  const root = '/local-music/' + encodeURIComponent(second.id)
+  for (const path of ['/lyrics', '/lyrics?prefer=words']) {
+    queryClient.setQueryData([root + path], { lines: [{ time: 10, text: '第二首本地歌词' }] })
+  }
+  queryClient.setQueryData([root + '/match?purpose=lyrics'], { ...onlineMatch, id: 'wy:456' })
+  queryClient.setQueryData(['/tracks/wy%3A456/lyrics'], {
+    lines: [
+      {
+        ...wordsLine,
+        text: '新曲',
+        words: [
+          { time: 10, end: 11, text: '新' },
+          { time: 11, end: 12, text: '曲' },
+        ],
+      },
+    ],
+  })
+  act(() => usePlayer.setState({ track: second }))
+  expect(page).toHaveTextContent('新曲')
+  expect(page).not.toHaveTextContent('第二首本地歌词')
+  clickButton('歌词来源')
+  expect(screen.getByRole('button', { name: '逐字优先' })).toHaveAttribute('aria-pressed', 'true')
+  clickButton('仅本地')
+  await waitFor(() => expect(page).toHaveTextContent('第二首本地歌词'))
+  act(() => usePlayer.setState({ track: localFile }))
+  expect(page).toHaveTextContent('旧的普通歌词')
+})
+
+it('仅本地即使打开弹窗或重新查找也不请求在线歌词', async () => {
+  setPreference('localLyricMode', 'file')
+  localLyricsFixture([])
+  clickButton('展开歌词设置')
+  clickButton('歌词来源')
+  expect(screen.getByRole('button', { name: '仅本地' })).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.getByRole('button', { name: /手动搜索/ })).toBeDisabled()
+  clickButton('重新查找')
+  await waitFor(() => expect(screen.getByRole('button', { name: '重新查找' })).toBeEnabled())
+  expect(vi.mocked(fetch).mock.calls.some(([url]) => /\/match|\/tracks\//.test(String(url)))).toBe(false)
+})
+
+it('远端只有普通歌词或逐字时间轴损坏时不替换本地歌词', async () => {
+  queryClient.setQueryData(['/tracks/wy%3A123/lyrics?match=words', 'local'], {
+    lines: [{ ...wordsLine, text: '不匹配' }],
+  })
+  const page = localLyricsFixture([{ time: 10, text: '保留普通歌词' }])
+  expect(page).toHaveTextContent('保留普通歌词')
+  expect(page.querySelector('.timed-lyric-word')).toBeNull()
+})
+
+it('逐字匹配请求失败时继续使用普通本地歌词', async () => {
+  const page = localLyricsFixture([{ time: 10, text: '原有歌词' }])
+  // 单独换到没有逐字缓存的曲目，模拟匹配源暂时不可用。
+  const next = { ...localFile, id: 'local:' + 'e'.repeat(64) }
+  const root = '/local-music/' + encodeURIComponent(next.id)
+  queryClient.setQueryData([root + '/lyrics?prefer=words'], { lines: [{ time: 10, text: '仍然可见' }] })
+  queryClient.setQueryData([root + '/match?purpose=lyrics'], { ...onlineMatch, id: 'wy:987' })
+  queryClient.setQueryData(['/tracks/wy%3A987/lyrics'], { lines: [{ time: 10, text: '远端普通歌词' }] })
+  vi.mocked(fetch).mockImplementation(async () => new Response('', { status: 503 }))
+  act(() => usePlayer.setState({ track: next }))
+  await waitFor(() =>
+    expect(queryClient.getQueryState(['/tracks/wy%3A987/lyrics?match=words', 'local'])?.status).toBe('error'),
+  )
+  expect(page).toHaveTextContent('仍然可见')
+  expect(page).not.toHaveTextContent('远端普通歌词')
 })

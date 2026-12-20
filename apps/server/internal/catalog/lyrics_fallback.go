@@ -225,7 +225,7 @@ func (r *Registry) fallbackLyrics(ctx context.Context, source string, want model
 	if err != nil {
 		return Lyrics{}, err
 	}
-	if len(out.Lines) == 0 || matchWords && !hasTimedWords(out.Lines) {
+	if len(out.Lines) == 0 || matchWords && !HasTimedWords(out.Lines) {
 		return Lyrics{}, ErrNotFound
 	}
 	return out, nil

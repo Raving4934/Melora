@@ -61,8 +61,8 @@ dialog.modal.player-dialog.local-lyric-dialog {
   width: 100%;
   min-height: 48px;
   margin-top: 10px;
+  border-top: 1px solid var(--line);
   padding-inline: 8px;
-  border-radius: 12px;
   font-size: 14px;
 }
 .local-lyric-manual span {
@@ -213,4 +213,24 @@ dialog.local-lyric-dialog button:focus-visible {
 .player-lyrics-empty .local-lyric-search {
   gap: 7px;
   color: var(--player-ink);
+}
+.local-lyric-label {
+  margin: 0 2px 8px;
+  font-weight: 550;
+  font-size: 14px;
+}
+.local-lyric-hint {
+  margin: 8px 2px 0;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.local-lyric-manual svg {
+  flex: none;
+}
+.local-lyric-reset {
+  min-height: 44px;
+  width: 100%;
+  color: var(--accent);
+  font-size: 14px;
 }

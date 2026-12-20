@@ -229,7 +229,8 @@ func ParseLRC(raw string) []LyricLine {
 	return lines
 }
 
-func hasTimedWords(lines []LyricLine) bool {
+// HasTimedWords 判断歌词是否含有解析成功的逐字时间。
+func HasTimedWords(lines []LyricLine) bool {
 	for _, line := range lines {
 		if len(line.Words) > 0 {
 			return true

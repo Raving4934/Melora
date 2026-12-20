@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"net/http"
-	"strings"
 	"time"
 
 	"melora/internal/catalog"
@@ -15,23 +14,12 @@ func (s *Server) localLyrics(w http.ResponseWriter, r *http.Request) {
 		missing(w)
 		return
 	}
-	raw, timed, source, err := library.Lyrics(r.Context(), r.PathValue("id"))
+	lyrics, err := library.Lyrics(r.Context(), r.PathValue("id"), r.URL.Query().Get("prefer") == "words")
 	if err != nil {
 		localMusicFailure(w, err)
 		return
 	}
-	lines := catalog.ParseLocalLyrics(timed)
-	if len(lines) == 0 {
-		lines = catalog.ParseLocalLyrics(raw)
-	}
-	plain := ""
-	if len(lines) == 0 {
-		plain = strings.TrimSpace(strings.TrimPrefix(raw, "\ufeff"))
-	}
-	writeJSON(w, 200, struct {
-		catalog.Lyrics
-		Plain string `json:"plain,omitempty"`
-	}{catalog.Lyrics{Lines: lines, Source: source}, plain})
+	writeJSON(w, 200, lyrics)
 }
 
 func (s *Server) localMatch(w http.ResponseWriter, r *http.Request) {

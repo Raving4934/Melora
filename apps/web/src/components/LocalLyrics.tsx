@@ -1,5 +1,9 @@
 import { useQuery } from '@tanstack/react-query'
-import { setPreference } from '../lib/preferences'
+import { setPreference, usePreference, type Preferences } from '../lib/preferences'
+import { currentDataSignal } from '../lib/data-identity'
+import { lyricPickKey, readLyricPick, saveLyricPick, type LyricPick } from '../lib/local-lyric-picks'
+import { notify } from '../stores/ui'
+import { alignedWords } from './TimedLyricText'
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { ArrowLeft, ChevronRight, LoaderCircle, RefreshCw, Search, X } from 'lucide-react'
 import { api, idPath, queryClient, useAPI } from '../lib/api'
@@ -22,16 +26,21 @@ function wordQuery(path: string) {
   }
 }
 const hasWords = (lyrics?: Lyrics) =>
-  Array.isArray(lyrics?.lines) && lyrics.lines.some((line) => line?.words?.length)
+  Array.isArray(lyrics?.lines) &&
+  lyrics.lines.some((line) => line?.words?.length && typeof line.text === 'string' && alignedWords(line))
 const hasLyrics = (lyrics?: Lyrics) => !!(lyrics?.lines?.length || lyrics?.plain)
-type Choice = 'file' | { mode: 'words' | 'manual'; track: Track; lyrics: Lyrics } | null
+const modes = [
+  ['auto', '自动', '保留本地歌词，只给完全匹配的歌词行补充逐字时间。'],
+  ['words', '逐字优先', '优先使用本地或同版本的在线逐字歌词，找不到时显示普通歌词。'],
+  ['file', '仅本地', '只读取同名歌词文件或内嵌歌词，暂停使用手选版本。'],
+] as const
 
 // 与 Android LyricParser.enrich 一致：本地正文不可替换，时间、文字和候选唯一性必须同时满足。
 function enrich(file: Lyrics, candidate: Lyrics) {
   const key = (line: LyricLine) => Math.round(line.time * 1000) + ':' + line.text
   const unique = new Map<string, LyricLine | null>()
   for (const line of candidate.lines) {
-    if (!line?.words?.length) continue
+    if (!line?.words?.length || typeof line.text !== 'string' || !alignedWords(line)) continue
     const id = key(line)
     unique.set(id, unique.has(id) ? null : line)
   }
@@ -52,18 +61,33 @@ export function useLocalSong(track: Track | null, wordLyrics: boolean, dialogId:
   const opened = !!local && dialogId === local.id
   const config = useAPI<LocalMusicConfig>('/local-music/settings', !!local)
   const root = '/local-music/' + idPath(local?.id || '_')
-  const own = useAPI<Lyrics>(root + '/lyrics', !!local)
-  const selected = useAPI<Choice>(root + '/selection', false)
-  const choice = selected.isPlaceholderData ? null : selected.data || null
-  const file = own.isPlaceholderData ? undefined : own.data
+  const mode = usePreference('localLyricMode')
+  const preferWords = mode === 'words' && wordLyrics
+  const filePath = root + '/lyrics'
+  const own = useAPI<Lyrics>(preferWords ? filePath + '?prefer=words' : filePath, !!local)
+  const readPick = () => (local ? readLyricPick(local.id) : null)
+  const { data: pick } = useQuery({
+    queryKey: lyricPickKey(local?.id || '_'),
+    queryFn: readPick,
+    initialData: readPick,
+    enabled: false,
+  })
+  const localOnly = mode === 'file'
+  const pinned = localOnly ? null : pick
+  // 切换偏好时只暂用同一首歌的本地缓存，不能沿用上一首的占位数据。
+  const file =
+    own.isPlaceholderData || own.isPending
+      ? queryClient.getQueryData<Lyrics>([preferWords ? filePath : filePath + '?prefer=words'])
+      : own.data
   const fill = !!local && !!config.data?.enabled && !!config.data.autoComplete
   const missing = local && (!local.year || !local.album || !local.artist || !local.coverUrl)
   const needLyrics =
-    !choice &&
+    !localOnly &&
+    !pinned &&
     !own.isPending &&
     !own.isPlaceholderData &&
     (!hasLyrics(file) || (wordLyrics && !hasWords(file)))
-  const lookup = !!local && !!config.data?.enabled && (opened || (playing && needLyrics))
+  const lookup = !!local && !!config.data?.enabled && (opened || playing) && needLyrics
   const match = useAPI<Track | null>(
     root + (fill ? '/match' : '/match?purpose=lyrics'),
     lookup || (fill && playing && !!missing),
@@ -71,39 +95,39 @@ export function useLocalSong(track: Track | null, wordLyrics: boolean, dialogId:
   const found = match.isPlaceholderData ? null : match.data
   const metadata = fill ? found : null
   // 歌曲资料可以容忍片头的少量差异，逐字时间轴只用相差两秒以内的同一录音。
-  const online =
+  const sameRecording =
     local &&
     found?.id &&
     (!local.duration || (found.duration > 0 && Math.abs(found.duration - local.duration) <= 2))
-      ? found
-      : null
+  const online = pinned ?? (needLyrics && sameRecording ? found : null)
   const path = lyricsPath(online?.id || '_')
-  const original = useAPI<Lyrics>(path, !!online && lookup)
+  const fetchOnline = !!online && (lookup || !!pinned)
+  const original = useAPI<Lyrics>(path, fetchOnline)
   const base = online && !original.isPlaceholderData ? original.data : undefined
   const timed = useQuery({
     ...wordQuery(path),
     enabled:
-      !!online &&
-      lookup &&
-      (wordLyrics || opened) &&
+      fetchOnline &&
+      (wordLyrics || !!pinned) &&
       !original.isPending &&
       !original.isPlaceholderData &&
       !hasWords(base),
   })
-  const words = online && hasWords(timed.data) ? timed.data : undefined
+  const words = online && !hasWords(base) && hasWords(timed.data) ? timed.data : undefined
   const candidate = words ?? (hasLyrics(base) ? base : undefined)
-  const pinned = choice && choice !== 'file' ? choice : null
   const data = useMemo(() => {
-    if (pinned) return pinned.lyrics
-    if (choice === 'file') return file
+    if (pinned) return candidate ?? file
     if (!hasLyrics(file)) return candidate
-    if (file?.lines?.length && candidate && hasWords(candidate) && !hasWords(file))
-      return enrich(file, candidate)
-    return file
-  }, [pinned, choice, file, candidate])
-  const source = useLyricSourceName(candidate?.source)
-  const merged = !choice && hasLyrics(file) && data !== file
-  const busy = match.isFetching || (!!online && (original.isFetching || timed.isFetching))
+    if (!candidate || !wordLyrics || !hasWords(candidate)) return file
+    if (mode === 'words') return candidate
+    return file?.lines?.length ? enrich(file, candidate) : file
+  }, [pinned, file, candidate, mode, wordLyrics])
+  const source = useLyricSourceName(data?.source)
+  const extraSource = useLyricSourceName(candidate?.source)
+  const merged = data && data !== file && data !== candidate
+  const origin = merged ? [source, extraSource && extraSource + '逐字'].filter(Boolean).join(' · ') : source
+  const busy =
+    own.isFetching || (lookup && match.isFetching) || (!!online && (original.isFetching || timed.isFetching))
   // 文件无歌词时，自动匹配要等曲库设置与起播就绪。期间不提前判为空。
   const waitingForMatch =
     needLyrics &&
@@ -123,10 +147,15 @@ export function useLocalSong(track: Track | null, wordLyrics: boolean, dialogId:
     [local, metadata, track],
   )
   async function refresh() {
-    const next = await match.refetch()
-    if (online && next.data?.id === online.id && usePlayer.getState().track?.id === local?.id) {
+    if (!pinned && !needLyrics) {
+      await own.refetch()
+      return
+    }
+    const next = pinned ?? (await match.refetch()).data
+    if (online && next?.id === online.id && usePlayer.getState().track?.id === local?.id) {
       const result = await original.refetch()
-      if (!hasWords(result.data) && usePlayer.getState().track?.id === local?.id) await timed.refetch()
+      if ((wordLyrics || pinned) && !hasWords(result.data) && usePlayer.getState().track?.id === local?.id)
+        await timed.refetch()
     }
   }
   return {
@@ -141,17 +170,15 @@ export function useLocalSong(track: Track | null, wordLyrics: boolean, dialogId:
       fetchStatus: own.fetchStatus,
       refetch: own.refetch,
     },
-    source: merged ? file?.source + ' · ' + source + '逐字' : undefined,
-    choice,
-    online,
-    candidate,
-    file,
+    source: origin,
+    mode,
+    pick,
     busy,
     refresh,
-    failed: !!match.error || (!!online && !candidate && !!original.error),
-    choose(value: Choice) {
-      if (local && usePlayer.getState().track?.id === local.id)
-        queryClient.setQueryData([root + '/selection'], value)
+    failed: !!(lookup && match.error) || (!!online && !candidate && !!original.error),
+    choose(value: LyricPick | null) {
+      if (!local || usePlayer.getState().track?.id !== local.id) return
+      if (!saveLyricPick(local.id, value)) notify('无法保存手选版本，本次播放仍然生效', 'error')
     },
   }
 }
@@ -168,28 +195,37 @@ export function LocalLyricSource({
   onClose: () => void
 }) {
   const [searching, setSearching] = useState(false)
-  const { choice, online, candidate, file, busy, failed } = song
-  const mode = choice === 'file' ? 'file' : choice?.mode || 'auto'
-  const source = useLyricSourceName(candidate?.source)
-  const display = online || track
-  const select = (next: Choice) => {
-    if (next && next !== 'file' && next.mode === 'words') setPreference('wordLyrics', true)
-    song.choose(next)
+  const { mode, pick, busy, failed, source, lyrics } = song
+  const owner = currentDataSignal()
+  const wordsEnabled = usePreference('wordLyrics')
+  const selectMode = (next: Preferences['localLyricMode']) => {
+    if (next === 'words' && !wordsEnabled) setPreference('wordLyrics', true)
+    if (!setPreference('localLyricMode', next)) notify('浏览器未能保存歌词偏好', 'error')
     onClose()
   }
-  if (searching)
+  const selectVersion = ({ id, title, artist }: Track) => {
+    if (owner.aborted || usePlayer.getState().track?.id !== track.id) return
+    song.choose({ id, title, artist })
+    onClose()
+  }
+  if (searching && mode !== 'file')
     return (
-      <LocalLyricSearch track={track} onSelect={select} back={() => setSearching(false)} onClose={onClose} />
+      <LocalLyricSearch
+        track={track}
+        onSelect={selectVersion}
+        back={() => setSearching(false)}
+        onClose={onClose}
+      />
     )
   return (
     <Modal title="歌词来源" playerTheme className="local-lyric-dialog" onClose={onClose}>
       <div className="local-lyric-summary">
-        <Cover src={display.coverUrl} />
+        <Cover src={track.coverUrl} />
         <div>
-          <strong>{display.title}</strong>
+          <strong>{track.title}</strong>
           <small role="status">
-            {candidate
-              ? [source, hasWords(candidate) ? '逐字歌词' : '逐行歌词'].filter(Boolean).join(' · ')
+            {hasLyrics(lyrics.data)
+              ? [source, hasWords(lyrics.data) ? '逐字歌词' : '逐行歌词'].filter(Boolean).join(' · ')
               : busy
                 ? '正在匹配歌词…'
                 : failed
@@ -202,42 +238,44 @@ export function LocalLyricSource({
           重新查找
         </button>
       </div>
-      <div className="local-lyric-modes" role="group" aria-label="选择歌词来源">
-        <button type="button" aria-pressed={mode === 'auto'} onClick={() => select(null)}>
-          自动
-        </button>
-        <button
-          type="button"
-          aria-pressed={mode === 'file'}
-          disabled={!hasLyrics(file)}
-          onClick={() => select('file')}
-        >
-          {file?.source === '内嵌歌词' ? '内嵌' : '本地'}
-        </button>
-        <button
-          type="button"
-          aria-pressed={mode === 'words'}
-          disabled={!online || !hasWords(candidate)}
-          onClick={() => online && candidate && select({ mode: 'words', track: online, lyrics: candidate })}
-        >
-          匹配逐字
-        </button>
+      <div className="local-lyric-label">所有本地歌曲</div>
+      <div
+        className="local-lyric-modes"
+        role="group"
+        aria-label="选择歌词来源"
+        aria-describedby="lyric-mode-hint"
+      >
+        {modes.map(([value, label]) => (
+          <button key={value} type="button" aria-pressed={mode === value} onClick={() => selectMode(value)}>
+            {label}
+          </button>
+        ))}
       </div>
+      <p className="local-lyric-hint" id="lyric-mode-hint">
+        {mode === 'words' && !wordsEnabled
+          ? '逐字显示已关闭。再次选择「逐字优先」即可开启。'
+          : modes.find(([value]) => value === mode)?.[2]}
+      </p>
       <button
         type="button"
         className="local-lyric-manual"
-        aria-pressed={mode === 'manual'}
+        aria-label="手动搜索"
+        aria-describedby="lyric-picked-version"
+        disabled={mode === 'file'}
         onClick={() => setSearching(true)}
       >
         <Search size={17} />
         手动搜索
-        {choice && choice !== 'file' && choice.mode === 'manual' && (
-          <span>
-            {choice.track.title} · {choice.track.artist}
-          </span>
-        )}
+        <span id="lyric-picked-version">
+          {pick ? [pick.title, pick.artist].filter(Boolean).join(' · ') : '仅此歌曲'}
+        </span>
         <ChevronRight size={16} />
       </button>
+      {pick && (
+        <button type="button" className="local-lyric-reset" onClick={() => song.choose(null)}>
+          清除本曲手选版本
+        </button>
+      )}
     </Modal>
   )
 }
@@ -257,7 +295,7 @@ function LocalLyricSearch({
   onClose,
 }: {
   track: Track
-  onSelect: (choice: Choice) => void
+  onSelect: (item: Track) => void
   back: () => void
   onClose: () => void
 }) {
@@ -310,7 +348,7 @@ function LocalLyricSearch({
         setError('这首歌没有可用歌词，请试试其他版本。')
         return
       }
-      onSelect({ mode: 'manual', track: item, lyrics })
+      onSelect(item)
     } catch (err) {
       if (active.current) setError(errorMessage(err))
     } finally {

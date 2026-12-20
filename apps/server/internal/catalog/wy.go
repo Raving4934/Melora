@@ -793,7 +793,7 @@ func (c *WY) Lyrics(ctx context.Context, raw string) (Lyrics, error) {
 	// 逐字是可选字段，坏数据仍可用同一响应里的 LRC。
 	_ = json.Unmarshal(response.YRC, &yrc)
 	timed := parseMillisecondLyrics(yrc.Lyric, yrcWord, false)
-	if hasTimedWords(timed) {
+	if HasTimedWords(timed) {
 		out.Lines = timed
 		return out, nil
 	}

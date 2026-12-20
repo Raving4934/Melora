@@ -926,7 +926,7 @@ func (k *KW) Lyrics(ctx context.Context, raw string) (Lyrics, error) {
 		timedCtx, stop := context.WithTimeout(ctx, 3*time.Second)
 		lines := k.kwTimedLyrics(timedCtx, rid)
 		stop()
-		if hasTimedWords(lines) {
+		if HasTimedWords(lines) {
 			out.Lines = lines
 			return out, nil
 		}

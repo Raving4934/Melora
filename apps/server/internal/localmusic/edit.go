@@ -54,8 +54,14 @@ func (l *Library) Metadata(ctx context.Context, id string) (Metadata, error) {
 		return Metadata{}, ErrNotFound
 	}
 	defer parent.Close()
+	name := filepath.Base(item.rel)
+	hasSidecar := false
+	for range sidecarLyrics(parent, name) {
+		hasSidecar = true
+		break
+	}
 	return Metadata{Track: item.track, Revision: l.idFor(item.rel, item.info), Lyrics: raw,
-		Sidecar: sidecarLyrics(parent, filepath.Base(item.rel)) != "", Writable: storage.CheckWritableDirectory(parent) == nil && canWriteRecording(parent, filepath.Base(item.rel), item.info)}, nil
+		Sidecar: hasSidecar, Writable: storage.CheckWritableDirectory(parent) == nil && canWriteRecording(parent, name, item.info)}, nil
 }
 
 type EditCommit func(context.Context, string, model.Track, func() error) error

@@ -139,6 +139,7 @@ it('旧服务只有设备字段或无效偏好时，仅迁移本机共享偏好'
         startup: '/library',
         lyricsLift: true,
         wordLyrics: true,
+        localLyricMode: 'words',
         simulateWordLyrics: true,
         preferMaster: false,
         sourceAliases: false,
@@ -395,4 +396,15 @@ it.each([
   } finally {
     storage.dispose()
   }
+})
+
+it('本地歌词来源跨浏览器同步，只提交模式', async () => {
+  activateDataIdentity({ generation, resetLegacy: true })
+  mock.mockResolvedValueOnce({ preferences: { localLyricMode: 'auto' } })
+  const ready = vi.fn()
+  stop = startClientState(generation, ready)
+  await vi.waitFor(() => expect(ready).toHaveBeenCalledWith(false))
+  expect(getPreferences().localLyricMode).toBe('auto')
+  setPreference('localLyricMode', 'file')
+  await vi.waitFor(() => expect(patches()).toEqual([{ generation, preferences: { localLyricMode: 'file' } }]))
 })

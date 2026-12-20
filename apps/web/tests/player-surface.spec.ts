@@ -322,3 +322,78 @@ test('移动独立窗口避让四边安全区，背景铺满到设备边缘', as
     expect(control.x + control.width).toBeLessThanOrEqual(width - 28)
   }
 })
+
+test('本地歌词来源刷新后保持，短窗可以滚动到全部操作', async ({ page, request }, info) => {
+  const prefix = prefixFor(info.project.name)
+  const { dataIdentity } = await (await request.get(prefix + '/api/v1/auth/session')).json()
+  await page.addInitScript(({ generation }) => {
+    const track = {
+      id: 'local:' + 'c'.repeat(64),
+      providerId: 'local',
+      title: '月光下的慢舞',
+      artist: '远山',
+      album: '夜色',
+      duration: 180,
+      coverUrl: '',
+      qualities: ['128k'],
+      canDownload: false,
+    }
+    localStorage.setItem(
+      'melora:client-data-identity:v1',
+      JSON.stringify({ version: 1, generation, legacyFallback: false }),
+    )
+    localStorage.setItem(
+      'melora:player-session:v1:queue:data:' + generation,
+      JSON.stringify({ version: 1, track, queue: [track] }),
+    )
+    localStorage.setItem(
+      'melora:player-session:v1:playback:data:' + generation,
+      JSON.stringify({
+        version: 1,
+        trackId: track.id,
+        position: 12,
+        duration: 180,
+        quality: '128k',
+        mode: 'list',
+      }),
+    )
+  }, dataIdentity)
+  await page.route('**/api/v1/client-state', (route) =>
+    route.fulfill(
+      route.request().method() === 'GET'
+        ? { json: { preferences: { rememberProgress: true } } }
+        : { status: 204 },
+    ),
+  )
+  await page.route('**/api/v1/local-music/*/lyrics*', (route) =>
+    route.fulfill({ json: { source: '内嵌歌词', lines: [{ time: 1, text: '本地原文' }] } }),
+  )
+  await page.route('**/api/v1/local-music/*/match*', (route) =>
+    route.fulfill({ body: 'null', contentType: 'application/json' }),
+  )
+  await page.goto(prefix + '/now-playing?view=lyrics')
+  const dialog = page.getByRole('dialog', { name: '歌词来源' })
+  const open = async () => {
+    await page.getByRole('button', { name: '展开歌词设置' }).click()
+    await page.getByRole('button', { name: '歌词来源' }).click()
+    await expect(dialog).toBeVisible()
+  }
+  await open()
+  await expect(dialog.getByRole('button', { name: '逐字优先' })).toHaveAttribute('aria-pressed', 'true')
+  await dialog.screenshot({ path: info.outputPath('local-lyric-source.png') })
+  await dialog.getByRole('button', { name: '仅本地' }).click()
+  await expect(dialog).toBeHidden()
+  await page.reload()
+  await open()
+  await expect(dialog.getByRole('button', { name: '仅本地' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(dialog.getByRole('button', { name: '手动搜索' })).toBeDisabled()
+  await page.setViewportSize({ width: 300, height: 220 })
+  await page.addStyleTag({ content: 'html { font-size: 24px !important; }' })
+  await expect(dialog).toBeVisible()
+  await expect.poll(() => dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+  const search = dialog.getByRole('button', { name: '手动搜索' })
+  await search.scrollIntoViewIfNeeded()
+  await expect(search).toBeInViewport()
+  await dialog.getByRole('button', { name: '逐字优先' }).click()
+  await expect(dialog).toBeHidden()
+})

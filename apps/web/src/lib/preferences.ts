@@ -14,6 +14,7 @@ export const startupPages = {
 
 export const coverStyles = { default: '默认方形', circle: '圆形裁切', vinyl: '黑胶唱片' }
 const choices = {
+  localLyricMode: ['auto', 'words', 'file'],
   theme: ['auto', 'light', 'dark'],
   playerTheme: ['auto', 'light', 'dark'],
   coverStyle: Object.keys(coverStyles) as (keyof typeof coverStyles)[],
@@ -38,6 +39,7 @@ export type Preferences = { [K in keyof typeof choices]: (typeof choices)[K][num
   boolean
 >
 const sharedFields = [
+  'localLyricMode',
   'startup',
   'lyricsLift',
   'wordLyrics',
@@ -49,6 +51,7 @@ const sharedFields = [
 ] as const satisfies readonly (keyof Preferences)[]
 export type SharedPreferences = Partial<Pick<Preferences, (typeof sharedFields)[number]>>
 const defaults: Preferences = {
+  localLyricMode: 'words',
   theme: 'auto',
   playerTheme: 'dark',
   coverStyle: 'default',

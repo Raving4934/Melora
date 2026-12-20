@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"unicode/utf16"
@@ -28,6 +29,9 @@ func TestLocalMusicLyricSources(t *testing.T) {
 	frames = append(frames, lyricID3Frame("TXXX", rich)...)
 	frames = append(frames, mp3[10:10+length]...)
 	data := append(lyricID3Tag(frames), mp3[10+length:]...)
+	if raw, timed := embeddedLyrics(bytes.NewReader(data), int64(len(data)), ".mp3"); raw != text || timed != timedLyricFixture {
+		t.Fatalf("got text=%q timed=%q", raw, timed)
+	}
 	writeMusicFixture(t, filepath.Join(folder, "歌曲.mp3"), data)
 	scope, err := os.OpenRoot(folder)
 	if err != nil {
@@ -39,11 +43,12 @@ func TestLocalMusicLyricSources(t *testing.T) {
 	if err != nil || len(tracks) != 1 {
 		t.Fatal(err)
 	}
-	check := func(want, timed, source string) {
+	check := func(raw, timed, source string) {
 		t.Helper()
-		got, rich, src, err := lib.Lyrics(t.Context(), tracks[0].ID)
-		if err != nil || got != want || rich != timed || src != source {
-			t.Fatalf("got text=%q timed=%q source=%q err=%v", got, rich, src, err)
+		got, err := lib.Lyrics(t.Context(), tracks[0].ID, false)
+		want := parseLyrics(raw, timed, source, false)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("got %+v, want %+v: %v", got, want, err)
 		}
 	}
 	check(text, timedLyricFixture, "内嵌歌词")
@@ -92,13 +97,17 @@ func TestLocalMusicFLACReadsNativeTTMLAndAssociatedPlainText(t *testing.T) {
 			if err != nil || len(tracks) != 1 {
 				t.Fatalf("index FLAC: %+v %v", tracks, err)
 			}
-			plain, timed, source, err := lib.Lyrics(t.Context(), tracks[0].ID)
-			if err != nil || plain != tc.plain || timed != tc.timed || source != "内嵌歌词" {
-				t.Fatalf("got lyrics sizes %d/%d, source %q, err %v", len(plain), len(timed), source, err)
+			got, err := lib.Lyrics(t.Context(), tracks[0].ID, false)
+			want := parseLyrics(tc.plain, tc.timed, "内嵌歌词", false)
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("got %+v, want %+v: %v", got, want, err)
 			}
 			after, err := os.ReadFile(path)
 			if err != nil || !bytes.Equal(after, blob) {
 				t.Fatal("lyric reading changed the fixture", err)
+			}
+			if plain, timed := embeddedLyrics(bytes.NewReader(after), int64(len(after)), ".flac"); plain != tc.plain || timed != tc.timed {
+				t.Fatalf("got lyric sizes %d/%d", len(plain), len(timed))
 			}
 		})
 	}

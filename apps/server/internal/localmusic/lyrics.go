@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/binary"
 	"io"
+	"iter"
 	"os"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
+	"melora/internal/catalog"
 	"melora/internal/storage"
 )
 
@@ -18,30 +20,59 @@ const (
 	ttmlLyricsField    = "LYRICS_TTML"
 )
 
+type Lyrics struct {
+	catalog.Lyrics
+	Plain string `json:"plain,omitempty"`
+}
+
 // 取词时才读取正文，扫描曲库不持有歌词文本。
-func (l *Library) Lyrics(ctx context.Context, id string) (text, timed, source string, err error) {
+func (l *Library) Lyrics(ctx context.Context, id string, preferWords bool) (Lyrics, error) {
 	item, err := l.find(ctx, id)
 	if err != nil {
-		return "", "", "", err
+		return Lyrics{}, err
 	}
 	file, err := l.open(item)
 	if err != nil {
-		return "", "", "", err
+		return Lyrics{}, err
 	}
 	defer file.Close()
 	base := filepath.Base(item.rel)
-	ext := filepath.Ext(base)
+	var sidecar Lyrics
 	if dir, err := storage.OpenRelativeDirectory(l.root, filepath.Dir(item.rel)); err == nil {
 		defer dir.Close()
-		if value := sidecarLyrics(dir, base); value != "" {
-			return value, "", "同名歌词文件", nil
+		for raw := range sidecarLyrics(dir, base) {
+			candidate := parseLyrics(raw, "", "同名歌词文件", false)
+			if !preferWords || catalog.HasTimedWords(candidate.Lines) {
+				return candidate, nil
+			}
+			if sidecar.Source == "" {
+				sidecar = candidate
+			}
 		}
 	}
-	text, timed = embeddedLyrics(file, item.info.Size(), strings.ToLower(ext))
-	if text != "" || timed != "" {
-		return text, timed, "内嵌歌词", nil
+	raw, timed := embeddedLyrics(file, item.info.Size(), strings.ToLower(filepath.Ext(base)))
+	embedded := parseLyrics(raw, timed, "内嵌歌词", preferWords)
+	if sidecar.Source != "" && !catalog.HasTimedWords(embedded.Lines) {
+		return sidecar, nil
 	}
-	return "", "", "", nil
+	return embedded, nil
+}
+
+func parseLyrics(raw, timed, source string, preferWords bool) Lyrics {
+	lines := catalog.ParseLocalLyrics(timed)
+	if len(lines) == 0 || preferWords && !catalog.HasTimedWords(lines) {
+		if fallback := catalog.ParseLocalLyrics(raw); len(lines) == 0 || catalog.HasTimedWords(fallback) {
+			lines = fallback
+		}
+	}
+	if raw == "" && timed == "" {
+		source = ""
+	}
+	result := Lyrics{Lyrics: catalog.Lyrics{Lines: lines, Source: source}}
+	if len(lines) == 0 {
+		result.Plain = strings.TrimSpace(strings.TrimPrefix(raw, "\ufeff"))
+	}
+	return result
 }
 
 func validLyricsText(value string) bool {
@@ -152,23 +183,24 @@ func embeddedLyrics(file io.ReaderAt, size int64, ext string) (text, timed strin
 	return meta.lyrics, meta.timedLyrics
 }
 
-func sidecarLyrics(dir *os.Root, base string) string {
+func sidecarLyrics(dir *os.Root, base string) iter.Seq[string] {
 	ext := filepath.Ext(base)
 	stem := strings.TrimSuffix(base, ext)
-	for _, name := range []string{stem + ".lrc", stem + ".LRC", base + ".lrc"} {
-		info, err := dir.Lstat(name)
-		if err != nil || !safeAudioFile(info) || info.Size() > maxLyricsBytes {
-			continue
-		}
-		lyrics, err := openRecording(dir, name, info)
-		if err != nil {
-			continue
-		}
-		data, err := io.ReadAll(io.LimitReader(lyrics, maxLyricsBytes+1))
-		lyrics.Close()
-		if value := string(data); err == nil && validLyricsText(value) {
-			return value
+	return func(yield func(string) bool) {
+		for _, name := range []string{stem + ".lrc", stem + ".LRC", base + ".lrc"} {
+			info, err := dir.Lstat(name)
+			if err != nil || !safeAudioFile(info) || info.Size() > maxLyricsBytes {
+				continue
+			}
+			lyrics, err := openRecording(dir, name, info)
+			if err != nil {
+				continue
+			}
+			data, err := io.ReadAll(io.LimitReader(lyrics, maxLyricsBytes+1))
+			lyrics.Close()
+			if value := string(data); err == nil && validLyricsText(value) && !yield(value) {
+				return
+			}
 		}
 	}
-	return ""
 }

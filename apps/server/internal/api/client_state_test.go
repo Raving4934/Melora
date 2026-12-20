@@ -39,11 +39,23 @@ func TestClientStatePersistAndMerge(t *testing.T) {
 		t.Fatal("legacy preferences leaked", before.Body.String(), err)
 	}
 	patch(map[string]any{"preferences": map[string]any{"simulateWordLyrics": true}}, 204)
+	for _, mode := range []string{"auto", "words", "file"} {
+		patch(map[string]any{"preferences": map[string]any{"localLyricMode": mode}}, 204)
+		saved := request(s, "GET", path, nil, nil)
+		assertStatus(t, saved, 200)
+		var state store.ClientState
+		if err := json.Unmarshal(saved.Body.Bytes(), &state); err != nil || state.Preferences["localLyricMode"] != mode {
+			t.Fatalf("localLyricMode %q not returned: %s (%v)", mode, saved.Body.String(), err)
+		}
+	}
 	patch(map[string]any{"preferences": map[string]any{"lyricFont": "large", "theme": "light"}, "seed": true}, 204)
-	patch(map[string]any{"preferences": map[string]any{"startup": "/discover", "wordLyrics": false}, "seed": true}, 204)
+	patch(map[string]any{"preferences": map[string]any{"startup": "/discover", "wordLyrics": false, "localLyricMode": "words"}, "seed": true}, 204)
 	patch(map[string]any{"preferences": map[string]any{"coverStyle": "vinyl", "sourceAliases": true, "preferMaster": true}}, 204)
 	patch(map[string]any{"generation": "invalid", "preferences": map[string]any{"theme": "light"}}, 409)
-	for _, prefs := range []map[string]any{{"autoPlay": "true"}, {"startup": "https://invalid"}, {"secret": "no"}, {"lyricFont": "12"}, {"simulateWordLyrics": "true"}} {
+	for _, prefs := range []map[string]any{
+		{"autoPlay": "true"}, {"startup": "https://invalid"}, {"secret": "no"}, {"lyricFont": "12"},
+		{"simulateWordLyrics": "true"}, {"localLyricMode": "manual"}, {"localLyricMode": true}, {"localLyricMode": nil},
+	} {
 		patch(map[string]any{"preferences": prefs}, 400)
 	}
 	track := s.demo.Tracks()[0]
@@ -69,7 +81,10 @@ func TestClientStatePersistAndMerge(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
-	wantPrefs := map[string]any{"startup": "/library", "wordLyrics": false, "simulateWordLyrics": true, "sourceAliases": true, "preferMaster": true}
+	wantPrefs := map[string]any{
+		"startup": "/library", "wordLyrics": false, "simulateWordLyrics": true, "sourceAliases": true,
+		"preferMaster": true, "localLyricMode": "file",
+	}
 	if !maps.Equal(result.Preferences, wantPrefs) || result.QueueKey != key || result.Playback.Position != 37 || len(result.Queue.Queue) != 2 {
 		t.Fatal(w.Body.String())
 	}
@@ -87,7 +102,7 @@ func TestClientStatePersistAndMerge(t *testing.T) {
 	}
 	defer reopened.Close()
 	state, err := reopened.ClientState(t.Context())
-	if err != nil || state.QueueKey != key {
+	if err != nil || state.QueueKey != key || !maps.Equal(state.Preferences, wantPrefs) {
 		t.Fatal("not persisted", err)
 	}
 	protected, _, _ := setup(t, strings.Repeat("z", 32))

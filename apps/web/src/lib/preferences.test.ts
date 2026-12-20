@@ -73,3 +73,15 @@ it('持久化不可用时仅在内存生效，并报告保存失败', () => {
   expect(setPreference('badge', 'split')).toBe(false)
   expect(getPreferences().badge).toBe('split')
 })
+
+it('本地歌词默认逐字优先，跨页面恢复选择，非法来源回退默认值', () => {
+  expect(getPreferences().localLyricMode).toBe('words')
+  for (const mode of ['file', 'auto', 'words'] as const) {
+    expect(setPreference('localLyricMode', mode)).toBe(true)
+    window.dispatchEvent(new StorageEvent('storage'))
+    expect(getPreferences().localLyricMode).toBe(mode)
+  }
+  localStorage.setItem('melora:preferences:v1', JSON.stringify({ localLyricMode: 'bad', wordLyrics: false }))
+  window.dispatchEvent(new StorageEvent('storage'))
+  expect(getPreferences()).toMatchObject({ localLyricMode: 'words', wordLyrics: false })
+})

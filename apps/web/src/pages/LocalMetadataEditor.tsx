@@ -1,3 +1,4 @@
+import { saveLyricPick } from '../lib/local-lyric-picks'
 import { resetLocalMatches } from '../lib/local-playback'
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -82,7 +83,7 @@ async function publishTrack(track: LocalTrack, lyricsChanged: boolean) {
   )
   resetLocalMatches()
   queryClient.setQueryData([root], track)
-  if (lyricsChanged) queryClient.setQueryData([root + '/selection'], null)
+  if (lyricsChanged && !saveLyricPick(track.id, null)) notify('未能清除本曲手选歌词版本', 'error')
   void invalidate(root + '/lyrics')
   void invalidate(root + '/match')
   void invalidate('/library/')

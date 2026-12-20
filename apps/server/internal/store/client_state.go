@@ -37,6 +37,8 @@ func clientPreference(key string, raw any) (shared, valid bool) {
 	switch key {
 	case "startup":
 		return true, clientPreferenceOption(raw, "/", "/search", "/discover", "/playlists", "/audiobooks", "/local-music", "/library")
+	case "localLyricMode":
+		return true, clientPreferenceOption(raw, "auto", "words", "file")
 	case "lyricsLift", "wordLyrics", "simulateWordLyrics", "preferMaster", "sourceAliases", "rememberProgress", "clearPlayed":
 		_, ok := raw.(bool)
 		return true, ok
