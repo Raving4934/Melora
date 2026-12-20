@@ -707,6 +707,16 @@ object PlaybackController {
         return url
     }
 
+    internal fun refreshEditedSong(song: LocalSong) {
+        scope.launch {
+            val previous = TrackRegistry.get(song.localUid()) ?: return@launch
+            if (previous.source != LocalSong.SOURCE || previous.raw?.optString("localUri") != song.uri) return@launch
+            TrackRegistry.register(UiTrack.fromOnline(song.toOnlineSong()))
+            publish()
+            saveQueue(force = true)
+        }
+    }
+
     internal fun publishFilledArtwork(uid: String, file: LocalSong, cover: String) {
         if (uid == file.localUid()) {
             TrackRegistry.updateArtwork(uid, cover)

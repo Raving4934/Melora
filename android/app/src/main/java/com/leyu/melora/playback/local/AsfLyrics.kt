@@ -1,6 +1,9 @@
 package com.leyu.melora.playback.local
 
 import com.leyu.melora.playback.EmbeddedLyrics
+import com.leyu.melora.playback.LocalTagPatch
+import com.leyu.melora.playback.MAX_EMBEDDED_COVER_BYTES
+import com.leyu.melora.playback.replaceFile
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -10,8 +13,12 @@ import java.nio.channels.SeekableByteChannel
 import java.util.Locale
 import java.util.UUID
 
-internal fun readAsfLyrics(input: SeekableByteChannel): EmbeddedLyrics? = try {
-    AsfFile(input).readLyrics()
+internal fun readAsfLyrics(input: SeekableByteChannel): EmbeddedLyrics? = readAsf(input, AsfFile::readLyrics)
+
+internal fun readAsfTags(input: SeekableByteChannel): LocalTagPatch? = readAsf(input, AsfFile::readTags)
+
+private inline fun <T> readAsf(input: SeekableByteChannel, read: (AsfFile) -> T): T? = try {
+    read(AsfFile(input))
 } catch (_: IOException) {
     null
 } catch (_: IllegalArgumentException) {
@@ -22,13 +29,39 @@ internal fun readAsfLyrics(input: SeekableByteChannel): EmbeddedLyrics? = try {
 internal fun writeAsfLyrics(source: File, target: File, lyric: EmbeddedLyrics) {
     require(source.canonicalFile != target.canonicalFile) { "WMA 歌词需写入临时文件" }
     require(!lyric.isBlank) { "WMA 歌词为空" }
-    source.inputStream().use { AsfFile(it.channel).writeLyrics(target, lyric) }
+    val changes = mapOf(AsfField.Plain to lyric.plain.asfValue(), AsfField.Ttml to lyric.ttml.asfValue())
+    source.inputStream().use { AsfFile(it.channel).writeTags(target, changes) }
+}
+
+/** 仅接收应用私有的工作副本，提交原媒体文件由调用方负责。 */
+internal fun patchAsfTags(file: File, patch: LocalTagPatch) {
+    patch.validate()
+    val changes = buildMap {
+        patch.title?.let { put(AsfField.Title, it.asfValue()) }
+        patch.artist?.let { put(AsfField.Artist, it.asfValue()) }
+        patch.album?.let { put(AsfField.Album, it.asfValue()) }
+        patch.year?.let { put(AsfField.Year, if (it == 0) ByteArray(0) else it.toString().toAsfText()) }
+        patch.lyrics?.let {
+            put(AsfField.Plain, it.asfValue())
+            put(AsfField.Ttml, ByteArray(0))
+        }
+        patch.cover?.let { put(AsfField.Cover, if (it.isEmpty()) it else asfPicture(it)) }
+    }
+    val target = File.createTempFile(".melora-wma-", ".tmp", file.absoluteFile.parentFile)
+    try {
+        file.inputStream().use { AsfFile(it.channel).writeTags(target, changes) }
+        replaceFile(target, file, requireAtomicMove = true)
+    } finally {
+        target.delete()
+    }
 }
 
 private const val OBJECT_HEADER = 24
 private const val HEADER_PREFIX = 30
 private const val EXTENSION_PREFIX = 22
 private const val MAX_LYRIC_BYTES = 8 * 1024 * 1024
+private const val ASF_BINARY = 1
+private const val FRONT_COVER = 3
 private val audioMedia = guid("F8699E40-5B4D-11CF-A8FD-00805F5C442B")
 private val extensionReserved = guid("ABD3D211-A9BA-11CF-8EE6-00C00C205365")
 
@@ -48,6 +81,7 @@ private enum class AsfKind(id: String) {
     FileProperties("8CABDCA1-A947-11CF-8EE4-00C00C205365"),
     StreamProperties("B7DC0791-A9B7-11CF-8EE6-00C00C205365"),
     HeaderExtension("5FBF03B5-A92E-11CF-8EE3-00C00C205365"),
+    ContentDescription("75B22633-668E-11CF-A6D9-00AA0062CE6C"),
     ExtendedContent("D2D0A440-E307-11D2-97F0-00A0C95EA850"),
     Metadata("C5F8CBEA-5BAF-4877-8467-AA8C44FA4CCA"),
     MetadataLibrary("44231C94-9498-49D1-A141-1D134E457054"),
@@ -69,10 +103,18 @@ private data class AsfObject(val kind: AsfKind?, val start: Long, val size: Long
     val end: Long get() = start + size
 }
 
-private enum class LyricField { Plain, Ttml }
+private enum class AsfField(val key: String, val type: Int = 0) {
+    Title("Title"),
+    Artist("Author"),
+    Album("WM/AlbumTitle"),
+    Year("WM/Year"),
+    Plain("WM/Lyrics"),
+    Ttml(EmbeddedLyrics.TTML_FIELD),
+    Cover("WM/Picture", ASF_BINARY),
+}
 
 private data class AsfDescriptor(
-    val field: LyricField?,
+    val field: AsfField?,
     val stream: Int,
     val type: Int,
     val start: Long,
@@ -114,33 +156,95 @@ private class AsfFile(private val input: SeekableByteChannel) {
     private val descriptors = (children + extended).filter {
         it.kind == AsfKind.ExtendedContent || it.kind == AsfKind.Metadata || it.kind == AsfKind.MetadataLibrary
     }.associateWith(::readDescriptors)
+    private val selectedRecords get() = sequence {
+        for (stream in listOfNotNull(0, audioStream).distinct()) {
+            for (records in descriptors.values) yieldAll(records.asSequence().filter { it.stream == stream })
+        }
+    }
+    private val description by lazy { children.unique(AsfKind.ContentDescription) }
     private val copyBuffer by lazy { ByteBuffer.allocate(64 * 1024) }
 
     fun readLyrics(): EmbeddedLyrics? {
         var plain = ""
         var ttml = ""
         var bytesLeft = MAX_LYRIC_BYTES
-        for (stream in listOfNotNull(0, audioStream).distinct()) {
-            for (records in descriptors.values) for (record in records) {
-                val field = record.field ?: continue
-                if (record.stream != stream || record.type != 0 || record.size <= 0 ||
-                    record.size > bytesLeft || record.size % 2 != 0L
-                ) continue
-                if (field == LyricField.Plain && plain.isNotBlank() || field == LyricField.Ttml && ttml.isNotBlank()) continue
-                bytesLeft -= record.size.toInt()
-                val text = input.readAt(record.value, record.size.toInt()).asfText()
-                if (field == LyricField.Plain) plain = text else ttml = text
-                if (plain.isNotBlank() && ttml.isNotBlank()) return EmbeddedLyrics(plain, ttml)
-            }
+        for (record in selectedRecords) {
+            val field = record.field
+            if (field != AsfField.Plain && field != AsfField.Ttml) continue
+            if (field == AsfField.Plain && plain.isNotBlank() || field == AsfField.Ttml && ttml.isNotBlank()) continue
+            val text = readText(record, bytesLeft) ?: continue
+            bytesLeft -= record.size.toInt()
+            if (field == AsfField.Plain) plain = text else ttml = text
+            if (plain.isNotBlank() && ttml.isNotBlank()) break
         }
         return EmbeddedLyrics(plain, ttml).takeUnless { it.isBlank }
     }
 
-    fun writeLyrics(target: File, lyric: EmbeddedLyrics) {
+    fun readTags(): LocalTagPatch? {
+        val basic = description?.let(::readDescription)
+        fun tag(field: AsfField): String? = selectedRecords.firstNotNullOfOrNull { record ->
+            if (record.field == field) readText(record, 0xFFFF)?.takeIf(String::isNotBlank) else null
+        }
+        val title = basic?.get(0)?.asfText()?.takeIf(String::isNotBlank) ?: tag(AsfField.Title)
+        val artist = basic?.get(1)?.asfText()?.takeIf(String::isNotBlank) ?: tag(AsfField.Artist)
+        val year = selectedRecords.firstNotNullOfOrNull { if (it.field == AsfField.Year) readYear(it) else null }
+        val picture = selectedRecords.mapNotNull { if (it.field == AsfField.Cover) picture(it) else null }
+            .maxByOrNull { if (it.type == FRONT_COVER) 1 else 0 }
+        return LocalTagPatch(title, artist, tag(AsfField.Album), year,
+            cover = picture?.let { input.readAt(it.offset, it.size) }).takeIf { it.fields.isNotEmpty() }
+    }
+
+    private fun readText(record: AsfDescriptor, limit: Int): String? =
+        if (record.type == 0 && record.size in 2..limit.toLong() && record.size % 2 == 0L) {
+            input.readAt(record.value, record.size.toInt()).asfText()
+        } else null
+
+    private fun readYear(record: AsfDescriptor): Int? {
+        val year = when {
+            record.type == 0 -> readText(record, 32)?.trim()?.take(4)?.toLongOrNull()
+            record.type == 3 && record.size == 4L -> input.readAt(record.value, 4).littleEndian().uint()
+            record.type == 4 && record.size == 8L -> input.readAt(record.value, 8).littleEndian().long
+            record.type == 5 && record.size == 2L -> input.readAt(record.value, 2).littleEndian().ushort().toLong()
+            else -> null
+        }
+        return year?.takeIf { it in 1000..9999 }?.toInt()
+    }
+
+    private data class Picture(val type: Int, val offset: Long, val size: Int)
+
+    private fun picture(record: AsfDescriptor): Picture? {
+        if (record.type != ASF_BINARY || record.size < 9) return null
+        val prefix = input.readAt(record.value, 5).littleEndian()
+        val type = prefix.get().toInt() and 0xFF
+        val imageSize = prefix.uint()
+        val stringBytes = record.size - imageSize - 5
+        if (imageSize !in 1..MAX_EMBEDDED_COVER_BYTES.toLong() || stringBytes !in 4..0xFFFFL * 2L ||
+            stringBytes % 2 != 0L
+        ) return null
+        val names = input.readAt(record.value + 5, stringBytes.toInt()).littleEndian()
+        var terminated = 0
+        while (names.hasRemaining() && terminated < 2) {
+            if (names.short == 0.toShort()) terminated++
+        }
+        if (terminated != 2 || names.hasRemaining()) return null
+        return Picture(type, record.value + 5 + stringBytes, imageSize.toInt())
+    }
+
+    private fun readDescription(obj: AsfObject): List<ByteArray> {
+        val cursor = Cursor(input, obj.body, obj.end)
+        val sizes = cursor.take(10).littleEndian()
+        return List(5) {
+            val size = sizes.ushort()
+            require(size % 2 == 0) { "WMA 内容描述长度无效" }
+            cursor.take(size)
+        }.also { require(cursor.position == obj.end) { "WMA 内容描述长度不符" } }
+    }
+
+    fun writeTags(target: File, changes: Map<AsfField, ByteArray>) {
         val protectedKinds = setOf(AsfKind.ContentEncryption, AsfKind.ExtendedEncryption,
             AsfKind.AdvancedEncryption, AsfKind.DigitalSignature)
         require((children + extended).none { it.kind in protectedKinds } && streams.none { it.first and 0x8000 != 0 }) {
-            "WMA 文件受保护，无法改写歌词"
+            "WMA 文件受保护，无法改写标签"
         }
         val properties = requireNotNull(children.unique(AsfKind.FileProperties)) { "WMA 缺少文件属性" }
         require(properties.size >= 104 && streams.any { it.second }) { "无法确认 WMA 音频流" }
@@ -169,7 +273,7 @@ private class AsfFile(private val input: SeekableByteChannel) {
         }
 
         val main = children.filterNot { it.kind == AsfKind.Padding }
-        val parts = editMetadata(main, lyric)
+        val parts = editMetadata(main, changes)
         val remaining = header.size - HEADER_PREFIX - parts.sumOf { it.size }
         if (remaining >= OBJECT_HEADER) {
             val padding = Part(remaining - OBJECT_HEADER) { it.position(it.position() + remaining - OBJECT_HEADER) }
@@ -201,18 +305,40 @@ private class AsfFile(private val input: SeekableByteChannel) {
         }
     }
 
-    private fun editMetadata(main: List<AsfObject>, lyric: EmbeddedLyrics): MutableList<Part> {
-        val values = listOf("WM/Lyrics" to lyric.plain, EmbeddedLyrics.TTML_FIELD to lyric.ttml)
-            .filter { it.second.isNotEmpty() }.map { (name, value) -> name.toAsfText() to value.toAsfText() }
-        require(values.sumOf { it.second.size.toLong() } <= MAX_LYRIC_BYTES) { "WMA 歌词过大" }
-        val (short, long) = values.partition { it.second.size <= 0xFFFF }
+    private fun editMetadata(main: List<AsfObject>, changes: Map<AsfField, ByteArray>): MutableList<Part> {
+        require(changes.keys.filter { it == AsfField.Plain || it == AsfField.Ttml }
+            .sumOf { changes.getValue(it).size.toLong() } <= MAX_LYRIC_BYTES) { "WMA 歌词过大" }
+        if (AsfField.Cover in changes) {
+            val pictures = selectedRecords.filter { it.field == AsfField.Cover }.toList()
+            require(pictures.size <= 1 && pictures.all { picture(it)?.type in setOf(0, FRONT_COVER) }) {
+                "WMA 含多张或特殊用途的内嵌图片，请保留原封面后写入其他信息"
+            }
+        }
+        val values = changes.entries.filter { (field, value) ->
+            field != AsfField.Title && field != AsfField.Artist && value.isNotEmpty()
+        }
+        val (short, long) = values.partition { it.value.size <= 0xFFFF }
+        val descriptionPart = if (AsfField.Title in changes || AsfField.Artist in changes) {
+            val previous = description?.let(::readDescription)
+            val fields = List(5) { index ->
+                val changed = when (index) {
+                    0 -> changes[AsfField.Title]
+                    1 -> changes[AsfField.Artist]
+                    else -> null
+                }
+                changed ?: previous?.get(index) ?: ByteArray(0)
+            }
+            objectPart(AsfKind.ContentDescription, listOf(bytes(leBytes(10) {
+                fields.forEach { putShort(it.size.toShort()) }
+            })) + fields.map(::bytes))
+        } else null
         val content = main.unique(AsfKind.ExtendedContent)
         val library = extended.unique(AsfKind.MetadataLibrary)
         val extParts = extended.map { item ->
-            if (item == library) editDescriptors(item, AsfKind.MetadataLibrary, long)
-            else editDescriptors(item)
+            if (item == library) editDescriptors(item, changes.keys, AsfKind.MetadataLibrary, long)
+            else editDescriptors(item, changes.keys)
         }.toMutableList()
-        if (library == null && long.isNotEmpty()) extParts += editDescriptors(null, AsfKind.MetadataLibrary, long)
+        if (library == null && long.isNotEmpty()) extParts += editDescriptors(null, changes.keys, AsfKind.MetadataLibrary, long)
         val extPart = if (extension != null || extParts.isNotEmpty()) {
             val size = extParts.sumOf { it.size }
             require(size <= 0xFFFF_FFFFL) { "WMA 扩展文件头过大" }
@@ -222,34 +348,37 @@ private class AsfFile(private val input: SeekableByteChannel) {
         return main.map { item ->
             when (item) {
                 extension -> checkNotNull(extPart)
-                content -> editDescriptors(item, AsfKind.ExtendedContent, short)
-                else -> editDescriptors(item)
+                content -> editDescriptors(item, changes.keys, AsfKind.ExtendedContent, short)
+                else -> if (descriptionPart != null && item == description) descriptionPart else editDescriptors(item, changes.keys)
             }
         }.toMutableList().apply {
             if (extension == null && extPart != null) add(extPart)
-            if (content == null && short.isNotEmpty()) add(editDescriptors(null, AsfKind.ExtendedContent, short))
+            if (descriptionPart != null && description == null) add(descriptionPart)
+            if (content == null && short.isNotEmpty()) add(editDescriptors(null, changes.keys, AsfKind.ExtendedContent, short))
         }
     }
 
     private fun editDescriptors(
         obj: AsfObject?,
+        changed: Set<AsfField>,
         kind: AsfKind? = obj?.kind,
-        values: List<Pair<ByteArray, ByteArray>> = emptyList(),
+        values: List<Map.Entry<AsfField, ByteArray>> = emptyList(),
     ): Part {
         val previous = descriptors[obj]
-        val kept = previous.orEmpty().filter { it.field == null || it.stream != 0 && it.stream != audioStream }
+        val kept = previous.orEmpty().filter { it.field !in changed || it.stream != 0 && it.stream != audioStream }
         if (obj != null && previous.orEmpty().size == kept.size && values.isEmpty()) return original(obj)
         val count = kept.size + values.size
         require(count <= 0xFFFF && kind != null) { "WMA 标签数量异常" }
-        val replacement = values.map { (name, value) ->
+        val replacement = values.map { (field, value) ->
+            val name = field.key.toAsfText()
             val descriptor = if (kind == AsfKind.ExtendedContent) {
                 leBytes(2) { putShort(name.size.toShort()) } + name +
-                    leBytes(4) { putShort(0); putShort(value.size.toShort()) }
+                    leBytes(4) { putShort(field.type.toShort()); putShort(value.size.toShort()) }
             } else {
                 leBytes(12) {
                     putInt(0) // Language List Index, Stream Number
                     putShort(name.size.toShort())
-                    putShort(0)
+                    putShort(field.type.toShort())
                     putInt(value.size)
                 } + name
             }
@@ -343,15 +472,20 @@ private class Cursor(private val input: SeekableByteChannel, var position: Long,
         return start
     }
 
-    fun readName(size: Int): LyricField? {
+    fun readName(size: Int): AsfField? {
         require(size % 2 == 0) { "WMA 标签名称长度异常" }
         if (size > 256) {
             skip(size.toLong())
             return null
         }
         return when (take(size).asfText().lowercase(Locale.ROOT)) {
-            "wm/lyrics", "lyrics", "unsyncedlyrics", "unsynced lyrics" -> LyricField.Plain
-            "lyrics_ttml", "wm/lyrics_ttml" -> LyricField.Ttml
+            "wm/lyrics", "lyrics", "unsyncedlyrics", "unsynced lyrics" -> AsfField.Plain
+            "lyrics_ttml", "wm/lyrics_ttml" -> AsfField.Ttml
+            "title", "wm/title" -> AsfField.Title
+            "author", "wm/author", "artist", "wm/artist" -> AsfField.Artist
+            "wm/albumtitle", "album", "albumtitle" -> AsfField.Album
+            "wm/year", "year" -> AsfField.Year
+            "wm/picture" -> AsfField.Cover
             else -> null
         }
     }
@@ -365,6 +499,13 @@ private fun List<AsfObject>.unique(kind: AsfKind): AsfObject? {
 
 private fun ByteArray.asfText(): String = toString(Charsets.UTF_16LE).trimStart('\uFEFF').trimEnd('\u0000')
 private fun String.toAsfText(): ByteArray = toByteArray(Charsets.UTF_16LE) + byteArrayOf(0, 0)
+private fun String.asfValue(): ByteArray = if (isEmpty()) ByteArray(0) else toAsfText()
+
+private fun asfPicture(image: ByteArray): ByteArray {
+    val mime = if (image[0] == 0x89.toByte()) "image/png" else "image/jpeg"
+    return leBytes(5) { put(FRONT_COVER.toByte()); putInt(image.size) } +
+        mime.toAsfText() + "".toAsfText() + image
+}
 private fun ByteArray.littleEndian(): ByteBuffer = ByteBuffer.wrap(this).order(ByteOrder.LITTLE_ENDIAN)
 private fun ByteBuffer.ushort(): Int = short.toInt() and 0xFFFF
 private fun ByteBuffer.uint(): Long = int.toLong() and 0xFFFF_FFFFL

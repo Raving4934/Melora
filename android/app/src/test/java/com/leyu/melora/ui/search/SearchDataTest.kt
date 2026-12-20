@@ -120,6 +120,26 @@ class SearchDataTest {
         assertEquals(listOf(entries[0], entries[2], entries[4]), result.songs)
     }
 
+    @Test fun metadataSearchKeepsSameTitleAndArtistVersionsInProgressiveResults() = runBlocking {
+        fun song(source: String, id: String, album: String, duration: String) = OnlineSong(JSONObject()
+            .put("source", source).put("songmid", id).put("name", "同一首歌").put("singer", "同一位歌手")
+            .put("albumName", album).put("interval", duration))
+        val studio = song("kg", "1", "首发专辑", "04:31")
+        val edit = song("kg", "2", "精选专辑", "03:24")
+        val live = song("kw", "3", "演出专辑", "05:02")
+        PlatformSource.musicIds.forEach { cache(it, 1, 0, 0, 1) }
+        OnlineCache.put(songSearchCacheKey("kg", keyword, 1), SongPage(listOf(studio, edit, studio), 3, 1, 1))
+        OnlineCache.put(songSearchCacheKey("kw", keyword, 1), SongPage(listOf(live), 1, 1, 1))
+
+        assertEquals(listOf(studio), loadSongs(PlatformSource.Kugou, keyword, 1).songs)
+        val updates = mutableListOf<SearchResults>()
+        val result = searchResultPage(context, SearchCategory.Song, PlatformSource.All, keyword, 1,
+            onUpdate = { updates += it }, keepSongVersions = true)
+        assertEquals(3, result.songs.size)
+        assertEquals(setOf(studio, edit, live), result.songs.toSet())
+        assertEquals(result.songs, updates.last().songs)
+    }
+
     @Test fun refreshedSourceReplacesOldSongsInsteadOfAppendingThem() = runBlocking {
         val key = songSearchCacheKey("kw", keyword, 1)
         cache("kw", 1, 2, 60, 2)

@@ -1,5 +1,6 @@
 package com.leyu.melora.playback.local
 
+import com.leyu.melora.playback.LocalTagPatch
 import com.leyu.melora.playback.EmbeddedLyrics
 import java.io.File
 import java.nio.ByteBuffer
@@ -28,6 +29,26 @@ class ApeLyricsTest {
     private val id3v2 = byteArrayOf(73, 68, 51, 3, 0, 0, 0, 0, 0, 4, 1, 2, 3, 4)
     private val id3v1 = "TAG".toByteArray() + ByteArray(125) { (it * 11).toByte() }
     private val lyric = EmbeddedLyrics("[00:01.00]新词", """<tt><body><p begin="1s">新词</p></body></tt>""")
+
+    @Test fun patchesFieldsAndClearsOnlySelectedTagsAndLegacyFallbacks() {
+        val original = file("original.ape", ape + tag(text("Date", "2001-09"), text("Genre", "Rock")) + id3v1)
+        val target = folder.newFile("new.ape")
+        val cleared = folder.newFile("partial.ape")
+        val image = byteArrayOf(-1, -40, 3, 4, 5, 6, 7, 8)
+        val patch = LocalTagPatch("标题", "歌手", "专辑", 2025, lyric.plain, image)
+        writeApeTag(original, target, patch)
+        val tags = requireNotNull(target.inputStream().channel.use(::readApeTags))
+        assertEquals(patch.copy(lyrics = null, cover = null), tags.copy(cover = null))
+        assertArrayEquals(image, tags.cover)
+        assertEquals(lyric.plain, read(target)?.plain)
+        writeApeTag(target, cleared, LocalTagPatch(artist = "", cover = byteArrayOf(), year = 0))
+        assertEquals(LocalTagPatch(title = "标题", album = "专辑"), cleared.inputStream().channel.use(::readApeTags))
+        assertEquals(lyric.plain, read(cleared)?.plain)
+        val bytes = cleared.readBytes()
+        assertArrayEquals(ape, bytes.copyOf(ape.size))
+        assertTrue(bytes.decodeToString().contains("Rock"))
+        assertArrayEquals(id3v1.copyOf().apply { fill(0, 3, 97) }, bytes.copyOfRange(bytes.size - 128, bytes.size))
+    }
 
     @Test
     fun readsFooterOnlyTagBeforeId3v1WithoutOwningChannel() {

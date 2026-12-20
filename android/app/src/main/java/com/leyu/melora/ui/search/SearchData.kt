@@ -82,6 +82,7 @@ internal suspend fun searchResultPage(
     page: Int,
     onUpdate: ((SearchResults) -> Unit)? = null,
     sourcePages: Map<String, Int>? = null,
+    keepSongVersions: Boolean = false,
 ): SearchResults {
     val sources = if (category == SearchCategory.Audiobook) listOf(PlatformSource.Kuwo.id) else platform.searchSources
     val requested = sourcePages ?: sources.associateWith { page }
@@ -95,8 +96,9 @@ internal suspend fun searchResultPage(
         val titlesAndSingers = hashSetOf<Pair<String, String>>()
         val songs = buildList {
             for (song in pages.asSequence().flatMap { it.songs }) {
-                // 只有进入结果的歌曲才占用两个键，跳过的同名记录仍可能有可展示的别名。
-                if (song.uid in uids || !titlesAndSingers.add(song.name to song.singer)) continue
+                if (song.uid in uids) continue
+                // 歌曲信息编辑要对照时长和专辑，需保留同名歌手的各个目录条目。
+                if (!keepSongVersions && !titlesAndSingers.add(song.name to song.singer)) continue
                 uids.add(song.uid)
                 add(song)
             }

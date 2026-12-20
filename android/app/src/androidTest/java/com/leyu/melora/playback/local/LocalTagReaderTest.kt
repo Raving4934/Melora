@@ -1,5 +1,7 @@
 package com.leyu.melora.playback.local
 
+import com.leyu.melora.playback.FlacMetadataWriter
+import com.leyu.melora.playback.LocalTagPatch
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.EmbeddedLyrics
 import com.leyu.melora.playback.PlaybackController
@@ -74,6 +76,167 @@ class LocalTagReaderTest {
         resetIndex()
         cacheRoot.deleteRecursively()
         filesRoot.deleteRecursively()
+    }
+
+    @Test fun editAndRescanMp3() = editAndRescan("fixture-128.mp3", "audio/mpeg")
+    @Test fun editAndRescanFlac() = editAndRescan("fixture-24.flac", "audio/flac")
+    @Test fun editAndRescanAac() = editAndRescan("fixture-lyrics.m4a", "audio/mp4")
+    @Test fun editAndRescanAlac() = editAndRescan("fixture-alac.m4a", "audio/mp4")
+    @Test fun editAndRescanOpus() = editAndRescan("fixture-lyrics.opus", "audio/opus")
+    @Test fun editAndRescanVorbis() = editAndRescan("scheduling-short-blocks.ogg", "audio/vorbis")
+    @Test fun editAndRescanWma() = editAndRescan("fixture-v2.wma", "audio/x-ms-wma")
+
+    @Test fun flacEditorUsesPhysicalTagsAndDurationInsteadOfStaleIndex() = runBlocking {
+        withTagWriteFixture("fixture-24.flac", "audio/flac") { file, song, player ->
+            val cover = pngCover(android.graphics.Color.BLUE)
+            val patch = LocalTagPatch("真实歌名", "文件歌手", "文件专辑", 2023, "[00:01]文件歌词", cover)
+            patchLocalTags(file, ".flac", patch)
+            val stale = song.copy(title = "错误标题", artist = "", album = "", durationMs = 0,
+                sizeBytes = file.length(), modifiedAt = file.lastModified())
+            LocalMediaStore.replaceAll(listOf(stale))
+            val draft = readLocalMetadata(context, stale)
+            assertTrue(draft.local.durationMs > 0)
+            assertEquals(patch.title, draft.local.title)
+            assertEquals(patch.artist, draft.local.artist)
+            assertEquals(patch.album, draft.local.album)
+            assertEquals(patch.copy(cover = null), draft.tags.copy(cover = null))
+            assertArrayEquals(cover, draft.tags.cover)
+            val actual = requireNotNull(file.inputStream().use { LocalTagReader.readFlac(it, true) })
+            for (wrong in listOf(LocalTagPatch(title = "错误"), LocalTagPatch(artist = ""), LocalTagPatch(album = ""),
+                LocalTagPatch(year = 0), LocalTagPatch(lyrics = ""), LocalTagPatch(cover = byteArrayOf()))) {
+                assertTrue(runCatching { verifyFlacChanges(wrong, actual) }.isFailure)
+            }
+            LocalTagFiller.requestMetadataWrite(context, draft, LocalTagPatch(year = 2025))
+            flushTagWrites(player)
+            val saved = requireNotNull(LocalMediaStore.find(song.id))
+            assertEquals(2025, saved.year)
+            assertEquals(patch.title, saved.title)
+            assertEquals(patch.artist, saved.artist)
+            assertEquals(patch.album, saved.album)
+            assertEquals(draft.local.durationMs, saved.durationMs)
+            assertEquals(saved, preserveLocalEnrichment(saved.copy(artist = "", album = "", tagEditId = null), saved))
+        }
+    }
+
+    @Test fun editHighResolutionFlacWithUnspecifiedPictureType() {
+        val original = InstrumentationRegistry.getInstrumentation().context.assets
+            .open("audio/fixture-24.flac").use { it.readBytes() }
+        val picture = FlacMetadataWriter.buildPicture(pngCover(android.graphics.Color.BLUE)).apply { fill(-1, 0, 4) }
+        val block = ByteBuffer.allocate(picture.size + 4).putInt((6 shl 24) or picture.size).put(picture).array()
+        // 插入到 STREAMINFO 后面，保留样本的评论、音频和末块标志。
+        val bytes = original.copyOf(42) + block + original.copyOfRange(42, original.size)
+        editAndRescan("unknown-cover-24.flac", "audio/flac", bytes)
+    }
+
+    @Test fun editAndRescanWav() {
+        val wav = littleBuffer(44 + 512)
+            .put("RIFF".encodeToByteArray()).putInt(36 + 512).put("WAVEfmt ".encodeToByteArray()).putInt(16)
+            .putShort(1).putShort(1).putInt(8000).putInt(8000).putShort(1).putShort(8)
+            .put("data".encodeToByteArray()).putInt(512).array()
+        editAndRescan("sample.wav", "audio/wav", wav)
+    }
+
+    @Test fun editAndRescanDsf() {
+        val size = 28 + 52 + 12 + 4096
+        val dsf = littleBuffer(size).put("DSD ".encodeToByteArray()).putLong(28).putLong(size.toLong()).putLong(0)
+            .put("fmt ".encodeToByteArray()).putLong(52).putInt(1).putInt(0).putInt(1).putInt(1).putInt(2_822_400)
+            .putInt(1).putLong(4096 * 8L).putInt(4096).putInt(0)
+            .put("data".encodeToByteArray()).putLong(12 + 4096L).put(ByteArray(4096) { 0x69 }).array()
+        editAndRescan("sample.dsf", "audio/dsf", dsf)
+    }
+
+    @Test fun editAndRescanApe() {
+        // 合成 APE 描述块只用于标签边界验证，无需可解码的音频帧。
+        val ape = littleBuffer(52 + 24 + 4 + 600).put("MAC ".encodeToByteArray()).putShort(3990).putShort(0)
+            .putInt(52).putInt(24).putInt(4).putInt(0).putInt(600).putInt(0).putInt(0).array()
+        editAndRescan("sample.ape", "audio/ape", ape)
+    }
+
+    private fun littleBuffer(size: Int) = ByteBuffer.allocate(size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+
+    private fun editAndRescan(fixture: String, mime: String, bytes: ByteArray? = null) = runBlocking {
+        val cover = pngCover(android.graphics.Color.RED)
+        val change = LocalTagPatch("测试标题", "测试歌手", "测试专辑", 2025, "[00:01.00]测试歌词", cover)
+        withTagWriteFixture(fixture, mime, bytes) { file, song, player ->
+            val before = readLocalMetadata(context, song)
+            val message = LocalTagFiller.requestMetadataWrite(context, before, change)
+            assertTrue(message, message.contains("排队"))
+            awaitTagJobs()
+            assertEquals(fixture, before.revision, LocalTagFiller.readRevision(context, song))
+            flushTagWrites(player)
+            val saved = requireNotNull(LocalMediaStore.find(song.id))
+            assertEquals(fixture, change.title, saved.title)
+            val tag = requireNotNull(LocalTagReader.read(context, saved.uri, mime, file.name)) { fixture }
+            assertEquals(fixture, change.title, tag.title)
+            assertEquals(fixture, change.artist, tag.artist)
+            assertEquals(fixture, change.album, tag.album)
+            assertEquals(fixture, change.year, tag.year)
+            val after = readLocalMetadata(context, saved)
+            assertEquals(fixture, change.lyrics, after.tags.lyrics)
+            assertArrayEquals(fixture, cover, after.tags.cover)
+            LocalTagFiller.requestMetadataWrite(context, after, LocalTagPatch(album = "另一张专辑"))
+            awaitTagJobs()
+            val partial = readLocalMetadata(context, requireNotNull(LocalMediaStore.find(song.id))).tags
+            assertEquals(fixture, "另一张专辑", partial.album)
+            assertEquals(fixture, change.lyrics, partial.lyrics)
+            assertArrayEquals(fixture, cover, partial.cover)
+            val edited = requireNotNull(LocalMediaStore.find(song.id))
+            val staleScan = edited.copy(title = "旧索引", tagEditId = null)
+            assertEquals(edited, preserveLocalEnrichment(staleScan, edited))
+            LocalTagFiller.requestMetadataWrite(context, readLocalMetadata(context, edited),
+                LocalTagPatch(artist = "", album = "", year = 0, lyrics = "", cover = byteArrayOf()))
+            awaitTagJobs()
+            val cleared = readLocalMetadata(context, requireNotNull(LocalMediaStore.find(song.id))).tags
+            assertEquals(fixture, LocalTagPatch(title = change.title, artist = "", album = "", year = 0, lyrics = ""), cleared)
+        }
+    }
+
+    @Test fun metadataWriteRetainsPriorityWhileWaitingForExclusiveAccess() = runBlocking {
+        withTagWriteFixture { _, song, player ->
+            val track = requireNotNull(player.value.current)
+            val draft = readLocalMetadata(context, song)
+            val lease = LocalMediaIoCoordinator.acquireRead(context, Uri.parse(song.uri))
+            try {
+                player.value = PlayerUiState()
+                LocalTagFiller.requestMetadataWrite(context, draft, LocalTagPatch(title = "保留修改"))
+                withTimeout(5_000) {
+                    while (queuedTagWrites().containsKey(song.id)) kotlinx.coroutines.delay(10)
+                }
+                val lyric = PlayerLyric(track.audioUid, song.title, song.artist, listOf(LyricLine(0, "新歌词")), "local")
+                val message = LocalTagFiller.requestLyricWrite(context, track, lyric, song)
+                assertTrue(message, message.contains("歌曲信息正在等待写入"))
+            } finally {
+                lease.close()
+            }
+            awaitTagJobs()
+            assertEquals("保留修改", LocalMediaStore.find(song.id)?.title)
+        }
+    }
+
+    @Test fun queuedEditRejectsReplacementWithSameLengthAndTimestamp() = runBlocking {
+        withTagWriteFixture { file, song, player ->
+            val draft = readLocalMetadata(context, song)
+            LocalTagFiller.requestMetadataWrite(context, draft, LocalTagPatch(title = "不应写入"))
+            awaitTagJobs()
+            val replacement = file.readBytes().apply { this[lastIndex] = (last() + 1).toByte() }
+            file.writeBytes(replacement)
+            assertTrue(file.setLastModified(song.modifiedAt))
+            flushTagWrites(player)
+            assertArrayEquals(replacement, file.readBytes())
+            assertEquals(song.title, LocalMediaStore.find(song.id)?.title)
+        }
+    }
+
+    @Test fun metadataEditWritesBackToDocumentProvider() = runBlocking {
+        withTagWriteFixture { file, song, player ->
+            withProviderSong(file, song, player) { uri, local ->
+                val draft = readLocalMetadata(context, local)
+                LocalTagFiller.requestMetadataWrite(context, draft, LocalTagPatch(artist = "文档歌手"))
+                flushTagWrites(player)
+                assertEquals("文档歌手", LocalMediaStore.find(song.id)?.artist)
+                assertEquals("文档歌手", LocalTagReader.read(context, uri.toString(), song.mimeType, file.name)?.artist)
+            }
+        }
     }
 
     @Test fun newContainersDeferWriteUntilPlaybackMovesAndPreserveAudio() = runBlocking {
@@ -561,6 +724,7 @@ class LocalTagReaderTest {
     private suspend fun withTagWriteFixture(
         fixture: String = "fixture-128.mp3",
         mime: String = "audio/mpeg",
+        bytes: ByteArray? = null,
         block: suspend (File, LocalSong, MutableStateFlow<PlayerUiState>) -> Unit,
     ) {
         val player = PlaybackController.javaClass.getDeclaredField("_state").apply { isAccessible = true }
@@ -568,7 +732,8 @@ class LocalTagReaderTest {
         val before = player.value
         val auto = MeloraSettings.localAutoFillInfo.value
         val file = File(filesRoot, "tag-boundary." + fixture.substringAfterLast('.'))
-        InstrumentationRegistry.getInstrumentation().context.assets.open("audio/$fixture")
+        if (bytes != null) file.writeBytes(bytes)
+        else InstrumentationRegistry.getInstrumentation().context.assets.open("audio/$fixture")
             .use { input -> file.outputStream().use(input::copyTo) }
         val song = testSong("boundary").copy(uri = file.toURI().toString(), sizeBytes = file.length(), mimeType = mime,
             modifiedAt = file.lastModified(), folder = file.parent.orEmpty())
@@ -581,7 +746,7 @@ class LocalTagReaderTest {
             jobs.forEach { it.cancel() }
             withTimeout(5_000) { jobs.forEach { it.join() } }
             // 写入失败或断言提前退出时，不把本例的延迟请求泄漏到下一例。
-            for (name in listOf("pendingWrites", "manualWriteIds", "authorizationDeclined", "writeFailureNotified", "retryAfter")) {
+            for (name in listOf("pendingWrites", "manualWrites", "authorizationDeclined", "writeFailureNotified", "retryAfter")) {
                 val value = LocalTagFiller.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(LocalTagFiller)
                 when (value) {
                     is MutableMap<*, *> -> value.remove(song.id)
@@ -635,10 +800,10 @@ class LocalTagReaderTest {
     private fun queueAutomaticWrite(song: LocalSong, lyricOnly: Boolean) {
         // 注入在线匹配后的待写请求，实际提交仍完整经过队列、版本校验和文件写入链路，不访问网络。
         val requestClass = LocalTagFiller.javaClass.declaredClasses.single { it.simpleName == "PendingTagWrite" }
-        val constructor = requestClass.declaredConstructors.single { it.parameterCount == 6 }.apply { isAccessible = true }
+        val constructor = requestClass.declaredConstructors.single { it.parameterCount == 7 }.apply { isAccessible = true }
         val request = constructor.newInstance(song,
             LocalInfoGaps(artist = false, album = !lyricOnly, cover = false, lyric = lyricOnly, year = false),
-            null, EmbeddedLyrics.fromLines(listOf(LyricLine(0, if (lyricOnly) "新增歌词" else "原有歌词"))), true, false)
+            null, EmbeddedLyrics.fromLines(listOf(LyricLine(0, if (lyricOnly) "新增歌词" else "原有歌词"))), true, false, null)
         queuedTagWrites()[song.id] = request
         MeloraSettings.localAutoFillInfo.value = true
     }

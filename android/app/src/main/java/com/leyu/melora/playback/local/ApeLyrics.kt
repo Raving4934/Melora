@@ -1,6 +1,7 @@
 package com.leyu.melora.playback.local
 
 import com.leyu.melora.playback.EmbeddedLyrics
+import com.leyu.melora.playback.LocalTagPatch
 import com.leyu.melora.playback.skipId3Prefix
 import java.io.File
 import java.io.IOException
@@ -32,12 +33,47 @@ internal fun writeApeLyrics(source: File, target: File, lyric: EmbeddedLyrics) {
         (!target.exists() || !Files.isSameFile(source.toPath(), target.toPath()))
     ) { "APE 歌词需写入临时文件" }
     require(!lyric.isBlank && '\u0000' !in lyric.plain && '\u0000' !in lyric.ttml) { "APE 歌词为空或含无效字符" }
-    val additions = buildList {
-        if (lyric.plain.isNotEmpty()) add("LYRICS" to lyric.plain.encodeToByteArray())
-        if (lyric.ttml.isNotEmpty()) add(EmbeddedLyrics.TTML_FIELD to lyric.ttml.encodeToByteArray())
+    writeApeTag(source, target, LocalTagPatch(lyrics = lyric.plain), lyric.ttml)
+}
+
+private const val FRONT = "COVER ART (FRONT)"
+
+internal fun readApeTags(input: SeekableByteChannel): LocalTagPatch? {
+    val tag = readTailTag(input, input.tagEnd(input.size())) ?: return null
+    fun text(key: String): String? {
+        val item = tag.items.firstOrNull { it.key == key && it.flags and ITEM_TYPE == 0 } ?: return null
+        return tag.body.decodeToString(item.value, item.end).substringBefore('\u0000')
     }
+    val cover = tag.items.firstOrNull { it.key == FRONT && it.flags and ITEM_TYPE == 2 }?.let { item ->
+        val first = (item.value until item.end).firstOrNull { tag.body[it] == 0.toByte() } ?: return@let null
+        tag.body.copyOfRange(first + 1, item.end)
+    }
+    return LocalTagPatch(text("TITLE"), text("ARTIST"), text("ALBUM"),
+        (text("YEAR") ?: text("DATE"))?.take(4)?.toIntOrNull(), cover = cover)
+}
+
+internal fun writeApeTag(source: File, target: File, patch: LocalTagPatch, ttml: String = "") {
+    val changes = buildMap<String, ByteArray> {
+        patch.title?.let { put("TITLE", it.encodeToByteArray()) }
+        patch.artist?.let { put("ARTIST", it.encodeToByteArray()) }
+        patch.album?.let { put("ALBUM", it.encodeToByteArray()) }
+        patch.year?.let {
+            put("YEAR", if (it == 0) byteArrayOf() else it.toString().encodeToByteArray())
+            put("DATE", byteArrayOf())
+        }
+        patch.lyrics?.let {
+            for (alias in plainFields) put(alias, byteArrayOf())
+            put("LYRICS", it.encodeToByteArray())
+            put(EmbeddedLyrics.TTML_FIELD, ttml.encodeToByteArray())
+        }
+        patch.cover?.let {
+            val name = if (it.firstOrNull() == 0x89.toByte()) "cover.png" else "cover.jpg"
+            put(FRONT, if (it.isEmpty()) it else (name + "\u0000").encodeToByteArray() + it)
+        }
+    }
+    val additions = changes.filterValues { it.isNotEmpty() }.entries
     val newBytes = additions.sumOf { (key, value) -> 9L + key.length + value.size }
-    require(newBytes < MAX_TAG_BYTES) { "APE 歌词过大" }
+    require(newBytes < MAX_TAG_BYTES) { "APE 标签过大" }
 
     source.inputStream().channel.use { input ->
         val length = input.size()
@@ -48,9 +84,9 @@ internal fun writeApeLyrics(source: File, target: File, lyric: EmbeddedLyrics) {
         require(oldTag?.flags?.and(READ_ONLY) != READ_ONLY) { "APE 标签为只读" }
 
         val kept = oldTag?.items.orEmpty().filter { item ->
-            val isLyric = item.isLyric()
-            require(!isLyric || item.flags and READ_ONLY == 0) { "APE 歌词项为只读" }
-            !isLyric
+            val replace = item.key in changes
+            require(!replace || item.flags and READ_ONLY == 0) { "APE 标签项为只读" }
+            !replace
         }
         val count = kept.size + additions.size
         val size = BLOCK_SIZE + kept.sumOf { (it.end - it.start).toLong() } + newBytes
@@ -66,12 +102,21 @@ internal fun writeApeLyrics(source: File, target: File, lyric: EmbeddedLyrics) {
                 output.writeFully(ByteBuffer.wrap(checkNotNull(oldTag).body, item.start, item.end - item.start))
             }
             additions.forEach { (key, value) ->
-                output.writeFully(littleEndian(9 + key.length)
-                    .putInt(value.size).putInt(0).put(key.toByteArray(Charsets.US_ASCII)).put(0).apply { flip() })
+                val name = if (key == FRONT) "Cover Art (Front)" else key
+                output.writeFully(littleEndian(9 + name.length)
+                    .putInt(value.size).putInt(if (key == FRONT) 2 else 0).put(name.toByteArray(Charsets.US_ASCII)).put(0).apply { flip() })
                 output.writeFully(ByteBuffer.wrap(value))
             }
             output.writeFully(tagBlock(size.toInt(), count, footerFlags))
-            input.copyTo(output, oldEnd, length)
+            if (oldEnd != length) {
+                // 删除旧版 ID3v1 中对应的回退值，保留备注、流派和未修改字段。
+                val legacy = input.readAt(oldEnd, ID3V1_BYTES.toInt())
+                if (patch.title != null) legacy.fill(0, 3, 33)
+                if (patch.artist != null) legacy.fill(0, 33, 63)
+                if (patch.album != null) legacy.fill(0, 63, 93)
+                if (patch.year != null) legacy.fill(0, 93, 97)
+                output.writeFully(ByteBuffer.wrap(legacy))
+            }
         }
     }
 }

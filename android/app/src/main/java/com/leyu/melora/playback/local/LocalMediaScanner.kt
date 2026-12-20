@@ -128,7 +128,9 @@ object LocalMediaScanner {
                             it.mediaStoreVolume != AGGREGATE_MEDIA_VOLUME && it.mediaStoreVolume != INTERNAL_MEDIA_VOLUME
                         }
                         val readableBefore = mediaStoreCoverage(appContext, folders, hasNamedVolumes)
-                        val mediaStore = readableBefore?.let { scanSource { scanMediaStore(appContext) } }
+                        val mediaStore = readableBefore?.let {
+                            scanSource { scanMediaStore(appContext, previousById = baselineById) }
+                        }
                         // 无权限时查询可能只返回自有文件。只有查询前后均有权限且已挂载的卷能确认缺失。
                         val readableAfter = readableBefore?.let { mediaStoreCoverage(appContext, folders, hasNamedVolumes) }
                         collect(mediaStore?.takeIf { readableAfter != null }, previous) {
@@ -272,6 +274,7 @@ object LocalMediaScanner {
     private suspend fun scanMediaStore(
         context: Context,
         uri: Uri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+        previousById: Map<String, LocalSong> = emptyMap(),
     ): SourceIndex {
         val bitrateColumn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) MediaStore.MediaColumns.BITRATE else null
         val projection = arrayOf(
@@ -350,8 +353,8 @@ object LocalMediaScanner {
                 }
         }
         // 只在全库扫描时读取可见的同目录 CUE。分区存储下不可读的文本可改用 SAF 目录授权。
+        val split = mutableMapOf<String, List<LocalSong>>()
         if (uri == MediaStore.Audio.Media.EXTERNAL_CONTENT_URI) {
-            val split = mutableMapOf<String, List<LocalSong>>()
             for ((folder, indices) in result.indices.groupBy { result[it].folder }) {
                 currentCoroutineContext().ensureActive()
                 if (!folder.startsWith('/')) continue
@@ -362,9 +365,17 @@ object LocalMediaScanner {
                 }
                 split.putAll(expanded.filter { it.cue != null }.groupBy(LocalSong::uri))
             }
-            if (split.isNotEmpty()) return SourceIndex(result.flatMap { split[it.uri] ?: listOf(it) }, observed)
         }
-        return SourceIndex(result, observed)
+        for (index in result.indices) {
+            val song = result[index]
+            if (song.uri in split) continue
+            val name = names[index]
+            result[index] = readIncompleteMediaStoreFlac(song, previousById[song.id], name) {
+                LocalTagReader.read(context, song.uri, song.mimeType, name)
+            }
+        }
+        val songs = if (split.isEmpty()) result else result.flatMap { split[it.uri] ?: listOf(it) }
+        return SourceIndex(songs, observed)
     }
 
     /** 把扫描协程取消传给provider，信号生命周期覆盖查询和游标遍历。 */
@@ -519,6 +530,36 @@ object LocalMediaScanner {
         if (album.isNotBlank() && album == folderName) "" else album
 }
 
+/** 部分系统无法索引高采样率 FLAC，时长为零时读取原文件，已识别的同一版本继续复用。 */
+internal suspend fun readIncompleteMediaStoreFlac(
+    song: LocalSong,
+    previous: LocalSong?,
+    fileName: String,
+    readTags: () -> LocalTagReader.Tag?,
+): LocalSong {
+    currentCoroutineContext().ensureActive()
+    if (song.durationMs > 0L || song.cue != null || tagExtension(fileName, song.mimeType) != ".flac") return song
+    if (previous != null && song.modifiedAt > 0L && song.sizeBytes > 0L &&
+        song.sameFileVersion(previous) && previous.durationMs > 0L
+    ) return previous.copy(addedAt = song.addedAt, folder = song.folder)
+
+    val tags = readTags()
+    currentCoroutineContext().ensureActive()
+    if (tags == null) return song
+    return song.copy(
+        title = tags.title.ifBlank { song.title },
+        artist = if (tags.retrieverSucceeded) tags.artist else song.artist,
+        album = if (tags.retrieverSucceeded) tags.album else song.album,
+        year = if (tags.retrieverSucceeded) tags.year else song.year,
+        durationMs = tags.durationMs.takeIf { it > 0L } ?: song.durationMs,
+        mimeType = measuredLocalMimeType(song.mimeType, tags.mimeType),
+        sampleRate = tags.sampleRate.takeIf { it > 0 } ?: song.sampleRate,
+        bitrate = tags.bitrate.takeIf { it > 0 } ?: song.bitrate,
+        bitDepth = tags.bitDepth.takeIf { it > 0 } ?: song.bitDepth,
+        channelCount = tags.channelCount.takeIf { it > 0 } ?: song.channelCount,
+    )
+}
+
 /** 有徽标的既有曲目换了文件版本，先读新规格再发布，未变文件继续由扫描合并复用。 */
 internal suspend fun readChangedLocalSpecifications(
     scanned: LocalSong,
@@ -620,11 +661,14 @@ internal fun preserveLocalEnrichment(scanned: LocalSong, previous: LocalSong?): 
         return scanned
     }
     val sameVersion = scanned.sameFileVersion(previous)
+    val edited = previous.takeIf { sameVersion && it.tagEditId != null }
     val keepDetectedCodec = sameVersion && scanned.mimeType != previous.mimeType &&
         AudioSpecification.codecLabelForMime(scanned.mimeType) == null && AudioSpecification.codecLabelForMime(previous.mimeType) != null
     return scanned.copy(
-        artist = scanned.artist.ifBlank { previous.artist },
-        album = scanned.album.ifBlank { previous.album },
+        tagEditId = edited?.tagEditId,
+        title = edited?.title ?: scanned.title,
+        artist = edited?.artist ?: scanned.artist.ifBlank { previous.artist },
+        album = edited?.album ?: scanned.album.ifBlank { previous.album },
         mimeType = if (keepDetectedCodec) previous.mimeType else scanned.mimeType,
         sampleRate = if (scanned.sampleRate > 0) scanned.sampleRate else previous.sampleRate,
         bitrate = if (scanned.bitrate > 0) scanned.bitrate else previous.bitrate,
@@ -632,7 +676,7 @@ internal fun preserveLocalEnrichment(scanned: LocalSong, previous: LocalSong?): 
         channelCount = if (scanned.channelCount > 0 || !sameVersion) {
             scanned.channelCount
         } else previous.channelCount,
-        year = if (scanned.year > 0) scanned.year else previous.year,
+        year = edited?.year ?: if (scanned.year > 0) scanned.year else previous.year,
         coverUri = scanned.coverUri ?: previous.coverUri,
         infoFilled = previous.infoFilled,
     )

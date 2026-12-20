@@ -35,6 +35,7 @@ import java.io.InputStream
 import java.io.ByteArrayInputStream
 import java.io.SequenceInputStream
 import java.io.OutputStream
+import java.io.RandomAccessFile
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
@@ -1075,6 +1076,11 @@ private object DownloadNotifications {
     }
 }
 
+internal fun patchMp3Tags(file: File, patch: LocalTagPatch) = Id3Writer.write(
+    file, patch.title, patch.artist, patch.album, patch.cover,
+    patch.lyrics?.let { EmbeddedLyrics(plain = it) }, patch.year, editing = true,
+)
+
 /** ID3 标签写入：保留未更新的既有帧，容器负责写回标签和音频。 */
 internal object Id3Writer {
     private const val MAX_TAG_SIZE = 32 * 1024 * 1024
@@ -1085,19 +1091,30 @@ internal object Id3Writer {
 
     fun write(
         file: File,
-        title: String,
-        artist: String,
-        album: String,
+        title: String?,
+        artist: String?,
+        album: String?,
         cover: ByteArray?,
         lyric: EmbeddedLyrics?,
         year: Int? = null,
+        editing: Boolean = false,
     ) {
-        val existing = file.inputStream().buffered().use { readExistingTag(it, file.length()) }
-        val frames = updateFrames(existing, title, artist, album, cover, lyric, year)
-        if (frames.isEmpty()) return
+        val existing = file.inputStream().buffered().use { input ->
+            if (editing) input.mark(10)
+            readExistingTag(input, file.length(), validatePadding = editing, editing = editing).also {
+                if (editing) {
+                    if (it.audioOffset == 0L) input.reset()
+                    requireMp3Header(input)
+                }
+            }
+        }
+        val frames = updateFrames(
+            existing, title, artist, album, cover, lyric, year, editing,
+        )
+        if (!editing && frames.isEmpty()) return
 
         val tag = buildTag(frames, existing.major)
-        val temp = File(file.parentFile, file.name + ".tag")
+        val temp = File.createTempFile(".melora-", ".tag", file.absoluteFile.parentFile)
         try {
             file.inputStream().use { input ->
                 check(existing.audioOffset <= file.length()) { "原有 ID3 标签长度无效，音频文件未修改" }
@@ -1107,6 +1124,9 @@ internal object Id3Writer {
                     input.copyTo(output, AUDIO_TRANSFER_BUFFER_BYTES)
                 }
             }
+            if (editing && (title != null || artist != null || album != null || year != null)) {
+                clearLegacyFields(temp, tag.size, title != null, artist != null, album != null, year != null)
+            }
             moveFileAtomically(temp, file)
         } finally {
             val _ = runCatching { if (temp.exists()) temp.delete() }
@@ -1115,43 +1135,83 @@ internal object Id3Writer {
 
     /** 在已有 ID3v2 标签上仅替换歌词，也可为容器生成新的标签。 */
     internal fun rewriteLyrics(tag: ByteArray?, lyric: EmbeddedLyrics, minimumBytes: Int = 0): ByteArray {
-        val existing = if (tag == null) {
-            ExistingTag()
-        } else {
-            ByteArrayInputStream(tag).use { readExistingTag(it, tag.size.toLong(), validatePadding = true) }.also {
-                require(it.audioOffset > 0L && it.audioOffset == tag.size.toLong()) { "ID3 标签边界无效" }
-            }
-        }
-        val frames = updateFrames(existing, "", "", "", null, lyric, null)
+        val existing = tag?.let { readBlob(it, editing = false) } ?: ExistingTag()
+        val frames = updateFrames(existing, null, null, null, null, lyric, null)
         return buildTag(frames, existing.major, minimumBytes)
     }
 
+    internal fun rewriteTags(tag: ByteArray?, patch: LocalTagPatch, minimumBytes: Int = 0): ByteArray {
+        val existing = tag?.let { readBlob(it, editing = true) } ?: ExistingTag()
+        val frames = updateFrames(
+            existing, patch.title, patch.artist, patch.album, patch.cover,
+            patch.lyrics?.let { EmbeddedLyrics(plain = it) }, patch.year, editing = true,
+        )
+        return buildTag(frames, existing.major, minimumBytes)
+    }
+
+    internal fun readTags(tag: ByteArray): LocalTagPatch = readBlob(tag, editing = false).metadata()
+
+    internal fun readMp3Tags(input: InputStream): LocalTagPatch? =
+        readExistingTag(input, Long.MAX_VALUE).takeIf { it.audioOffset > 0L }?.metadata()
+
+    private fun ExistingTag.metadata(): LocalTagPatch {
+        val frames = this.frames.filter { it.flags[1] == 0.toByte() }
+        fun text(id: String): String? = frames.firstNotNullOfOrNull {
+            if (it.id == id) decodeText(it.payload) else null
+        }
+        val pictures = frames.filter { it.id == "APIC" }
+        val cover = pictures.firstOrNull { pictureType(it.payload) == 3 } ?: pictures.firstOrNull()
+        return LocalTagPatch(
+            title = text("TIT2"),
+            artist = text("TPE1"),
+            album = text("TALB"),
+            year = (text("TDRC") ?: text("TYER"))?.take(4)?.toIntOrNull(),
+            cover = cover?.let { decodePicture(it.payload) },
+        )
+    }
+
+    private fun readBlob(tag: ByteArray, editing: Boolean): ExistingTag =
+        ByteArrayInputStream(tag).use {
+            readExistingTag(it, tag.size.toLong(), validatePadding = true, editing = editing)
+        }.also {
+            require(it.audioOffset > 0L && it.audioOffset == tag.size.toLong()) { "ID3 标签边界无效" }
+        }
+
     private fun updateFrames(
         existing: ExistingTag,
-        title: String,
-        artist: String,
-        album: String,
+        title: String?,
+        artist: String?,
+        album: String?,
         cover: ByteArray?,
         lyric: EmbeddedLyrics?,
         year: Int?,
+        editing: Boolean = false,
     ): List<Frame> {
-        val validYear = year?.takeIf { it in 1900..2100 }
+        if (editing && cover != null) {
+            val pictures = existing.frames.filter { it.id == "APIC" }
+            require(pictures.size <= 1 && pictures.all { pictureType(it.payload) in setOf(0, 3) }) {
+                "此文件含有多张或特殊用途的内嵌图片，无法修改封面"
+            }
+        }
+        val yearRange = if (editing) 1000..9999 else 1900..2100
+        val validYear = year?.takeIf { it in yearRange }
         val usableCover = cover?.takeIf { it.isNotEmpty() }
         val usableLyric = lyric?.plain?.takeIf { it.isNotBlank() }
         val usableTtml = lyric?.ttml?.takeIf { it.isNotBlank() }
         val replacedFrameIds = buildSet {
-            if (title.isNotBlank()) add("TIT2")
-            if (artist.isNotBlank()) add("TPE1")
-            if (album.isNotBlank()) add("TALB")
-            if (validYear != null) addAll(listOf("TYER", "TDRC"))
-            if (lyric != null) add("USLT")
+            if (!title.isNullOrBlank() || editing && title != null) add("TIT2")
+            if (!artist.isNullOrBlank() || editing && artist != null) add("TPE1")
+            if (!album.isNullOrBlank() || editing && album != null) add("TALB")
+            if (validYear != null || editing && year == 0) addAll(listOf("TYER", "TDRC"))
+            if (lyric != null) {
+                add("USLT")
+                if (editing) add("SYLT")
+            }
         }
         val frames = existing.frames.filterNot { frame ->
             frame.id in replacedFrameIds ||
-                (usableCover != null && frame.id == "APIC" && isFrontCover(frame.payload)) ||
-                (lyric != null && frame.id == "TXXX" && LocalTagReader.decodeId3Fields(
-                    frame.payload, 0, frame.payload.size, prefixLength = 1, readValue = false,
-                )?.first.equals(EmbeddedLyrics.TTML_FIELD, ignoreCase = true))
+                (frame.id == "APIC" && (editing && cover != null || usableCover != null && pictureType(frame.payload) == 3)) ||
+                (lyric != null && frame.id == "TXXX" && isReplacedLyricField(frame.payload, editing))
         }.toMutableList()
         addText(frames, "TIT2", title)
         addText(frames, "TPE1", artist)
@@ -1163,7 +1223,12 @@ internal object Id3Writer {
         return frames
     }
 
-    private fun readExistingTag(input: InputStream, fileSize: Long, validatePadding: Boolean = false): ExistingTag {
+    private fun readExistingTag(
+        input: InputStream,
+        fileSize: Long,
+        validatePadding: Boolean = false,
+        editing: Boolean = false,
+    ): ExistingTag {
         val header = input.readNBytesCompat(10)
         if (header.size < 10 || String(header, 0, 3, Charsets.US_ASCII) != "ID3") {
             return ExistingTag()
@@ -1172,6 +1237,9 @@ internal object Id3Writer {
         require(major == 3 || major == 4) { "暂不支持 ID3v2.$major，音频文件未修改" }
         val headerFlags = header[5].toInt() and 0xFF
         require(headerFlags and 0x80 == 0) { "暂不支持 ID3 全局去同步，音频文件未修改" }
+        if (editing) {
+            require(header[4] == 0.toByte() && headerFlags == 0) { "此 ID3 标签使用扩展头或页脚，暂不支持编辑" }
+        }
         val size = syncSafe(header, 6)
         val footer = if (major == 4 && headerFlags and 0x10 != 0) 10L else 0L
         val audioOffset = 10L + size + footer
@@ -1179,7 +1247,13 @@ internal object Id3Writer {
         val body = input.readNBytesCompat(size)
         require(body.size == size) { "原有 ID3 标签不完整，音频文件未修改" }
         val start = extendedHeaderSize(body, major, headerFlags)
-        return ExistingTag(major, audioOffset, parseFrames(body, start, major, validatePadding))
+        val frames = parseFrames(body, start, major, validatePadding)
+        if (editing) {
+            require(frames.all { it.flags.contentEquals(ZERO_FLAGS) && it.payload.isNotEmpty() }) {
+                "此 ID3 标签含有损坏或特殊编码的字段，暂不支持编辑"
+            }
+        }
+        return ExistingTag(major, audioOffset, frames)
     }
 
     private fun extendedHeaderSize(body: ByteArray, major: Int, headerFlags: Int): Int {
@@ -1214,8 +1288,8 @@ internal object Id3Writer {
         return result
     }
 
-    private fun addText(frames: MutableList<Frame>, id: String, value: String) {
-        if (value.isBlank()) return
+    private fun addText(frames: MutableList<Frame>, id: String, value: String?) {
+        if (value.isNullOrBlank()) return
         frames += Frame(
             id = id,
             flags = ZERO_FLAGS,
@@ -1223,9 +1297,74 @@ internal object Id3Writer {
         )
     }
 
-    private fun isFrontCover(payload: ByteArray): Boolean {
-        val mimeEnd = (1 until payload.size).firstOrNull { payload[it] == 0.toByte() } ?: return false
-        return payload.getOrNull(mimeEnd + 1) == 3.toByte()
+    private fun pictureType(payload: ByteArray): Int? {
+        val mimeEnd = (1 until payload.size).firstOrNull { payload[it] == 0.toByte() } ?: return null
+        return payload.getOrNull(mimeEnd + 1)?.toInt()
+    }
+
+    private fun decodePicture(payload: ByteArray): ByteArray? {
+        val mimeEnd = (1 until payload.size).firstOrNull { payload[it] == 0.toByte() } ?: return null
+        val stride = when (payload.first().toInt()) {
+            0, 3 -> 1
+            1, 2 -> 2
+            else -> return null
+        }
+        for (offset in mimeEnd + 2..payload.size - stride step stride) {
+            if ((offset until offset + stride).all { payload[it] == 0.toByte() }) {
+                val start = offset + stride
+                return if (payload.size - start in 1..MAX_EMBEDDED_COVER_BYTES) {
+                    payload.copyOfRange(start, payload.size)
+                } else null
+            }
+        }
+        return null
+    }
+
+    private fun decodeText(payload: ByteArray): String? {
+        val encoding = when (payload.firstOrNull()?.toInt()) {
+            0 -> Charsets.ISO_8859_1
+            1 -> Charsets.UTF_16
+            2 -> Charsets.UTF_16BE
+            3 -> Charsets.UTF_8
+            else -> return null
+        }
+        return String(payload, 1, payload.size - 1, encoding)
+            .trim('\uFEFF', '\u0000', ' ', '\r', '\n', '\t').takeIf(String::isNotEmpty)
+    }
+
+    private fun isReplacedLyricField(payload: ByteArray, editing: Boolean): Boolean {
+        val name = LocalTagReader.decodeId3Fields(
+            payload, 0, payload.size, prefixLength = 1, readValue = false,
+        )?.first ?: return false
+        return if (editing) isEditableLyricTag(name) else name.equals(EmbeddedLyrics.TTML_FIELD, true)
+    }
+
+    private fun requireMp3Header(input: InputStream) {
+        val header = input.readNBytesCompat(4)
+        require(header.size == 4) { "MP3 音频缺失或损坏" }
+        val sync = header[0].toInt() and 0xFF
+        val flags = header[1].toInt() and 0xFF
+        val rate = header[2].toInt() and 0xFF
+        require(sync == 0xFF && flags and 0xE0 == 0xE0 && flags and 6 != 0 && flags and 0x18 != 8 &&
+            rate ushr 4 in 1..14 && (rate ushr 2) and 3 != 3) { "不是有效的 MP3 音频" }
+    }
+
+    private fun clearLegacyFields(
+        file: File, audioStart: Int, title: Boolean, artist: Boolean, album: Boolean, year: Boolean,
+    ) = RandomAccessFile(file, "rw").use { output ->
+        // ID3v1 存在时只清理被编辑的字段，避免读取端在清空 ID3v2 后回退到旧值。
+        val start = output.length() - 128
+        if (start < audioStart + 4L) return@use
+        output.seek(start)
+        val tag = ByteArray(128)
+        output.readFully(tag)
+        if (String(tag, 0, 3, Charsets.US_ASCII) != "TAG") return@use
+        if (title) tag.fill(0, 3, 33)
+        if (artist) tag.fill(0, 33, 63)
+        if (album) tag.fill(0, 63, 93)
+        if (year) tag.fill(0, 93, 97)
+        output.seek(start)
+        output.write(tag)
     }
 
     private fun txxxPayload(description: String, value: String): ByteArray =

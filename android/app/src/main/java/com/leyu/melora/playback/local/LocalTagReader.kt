@@ -7,7 +7,11 @@ import android.net.Uri
 import androidx.core.net.toUri
 import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.playback.EmbeddedLyrics
+import com.leyu.melora.playback.FlacAudioMetadata
 import com.leyu.melora.playback.LocalPlaybackFile
+import com.leyu.melora.playback.LocalTagPatch
+import com.leyu.melora.playback.decodeFlacPicture
+import com.leyu.melora.playback.parseFlacAudioMetadata
 import com.leyu.melora.playback.readId3Prefix
 import com.leyu.melora.playback.sha256Hex
 import com.leyu.melora.playback.skipId3Bytes
@@ -85,7 +89,31 @@ object LocalTagReader {
     fun read(context: Context, uri: String, mime: String? = null, name: String? = null): Tag? = runCatching {
         val parsed = uri.toUri()
         LocalMediaIoCoordinator.withRead(context, parsed) {
-            val tag = readTagUnderReadLease(context, parsed)
+            val system = readTagUnderReadLease(context, parsed)
+            val extension = tagExtension(name ?: uri, mime ?: system?.mimeType.orEmpty())
+            if (extension == ".flac") {
+                val flac = readFlacUnderLease(context, parsed, includeCover = false)
+                val audio = flac?.audio
+                if (audio != null) {
+                    val spec = audio.spec
+                    return@withRead Tag(
+                        title = flac.tags.title ?: system?.title.orEmpty(),
+                        artist = flac.tags.artist ?: system?.artist.orEmpty(),
+                        album = flac.tags.album ?: system?.album.orEmpty(),
+                        year = flac.tags.year ?: system?.year ?: 0,
+                        durationMs = audio.durationMs.takeIf { it > 0 } ?: system?.durationMs ?: 0,
+                        sampleRate = spec.sampleRate, bitrate = system?.bitrate ?: 0,
+                        bitDepth = spec.bitDepth, mimeType = spec.mimeType, channelCount = spec.channelCount,
+                        retrieverSucceeded = system != null || flac.hasComments,
+                    )
+                }
+            }
+            val extra = context.additionalTags(parsed, extension)
+            val tag = if (extra == null) system else {
+                val base = system ?: Tag("", "", "", 0L, 0, 0, 0)
+                base.copy(title = extra.title ?: base.title, artist = extra.artist ?: base.artist,
+                    album = extra.album ?: base.album, year = extra.year ?: base.year)
+            }
             val known = tag?.let {
                 AudioSpecification.fromLocal(it.mimeType, uri, it.sampleRate, it.bitrate, it.bitDepth, it.channelCount)
             }
@@ -114,8 +142,9 @@ object LocalTagReader {
         val retriever = MediaMetadataRetriever()
         try {
             retriever.setDataSource(context, uri)
+            val mime = retriever.string(MediaMetadataRetriever.METADATA_KEY_MIMETYPE)
             Tag(
-                mimeType = retriever.string(MediaMetadataRetriever.METADATA_KEY_MIMETYPE).ifBlank { null },
+                mimeType = mime.ifBlank { null },
                 title = retriever.string(MediaMetadataRetriever.METADATA_KEY_TITLE),
                 artist = retriever.string(MediaMetadataRetriever.METADATA_KEY_ARTIST),
                 album = retriever.string(MediaMetadataRetriever.METADATA_KEY_ALBUM),
@@ -124,7 +153,10 @@ object LocalTagReader {
                     retriever.string(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE).toIntOrNull() ?: 0
                 } else 0,
                 bitrate = retriever.string(MediaMetadataRetriever.METADATA_KEY_BITRATE).toIntOrNull() ?: 0,
-                year = retriever.string(MediaMetadataRetriever.METADATA_KEY_YEAR).toIntOrNull() ?: 0,
+                // FLAC 的 Vorbis DATE 是发行日期。MP4 的 DATE 则可能只是容器创建时间（默认 1904 年）。
+                year = retriever.string(MediaMetadataRetriever.METADATA_KEY_YEAR).take(4).toIntOrNull()
+                    ?: if (mime == "audio/flac") retriever.string(MediaMetadataRetriever.METADATA_KEY_DATE)
+                        .take(4).toIntOrNull() ?: 0 else 0,
                 bitDepth = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     retriever.string(MediaMetadataRetriever.METADATA_KEY_BITS_PER_SAMPLE)
                         .toIntOrNull()
@@ -167,7 +199,10 @@ object LocalTagReader {
         }
 
         // 读取媒体可能较慢，不能阻塞清理与其它缓存提交。
-        val bytes = embeddedPicture(context, song.uri) ?: return null
+        val bytes = embeddedPicture(context, song.uri) ?: LocalMediaIoCoordinator.withRead(context, song.uri.toUri()) {
+            if (song.tagExtension() == ".flac") readFlacUnderLease(context, song.uri.toUri(), includeCover = true)?.tags?.cover
+            else context.additionalTags(song.uri.toUri(), song.tagExtension())?.cover
+        } ?: return null
         return commitCover(context, key, generation, bytes)
     }
 
@@ -211,7 +246,8 @@ object LocalTagReader {
         }
     }
 
-    private fun coverCacheKey(song: LocalSong): String = "${safeId(song.id)}-${song.modifiedAt}"
+    private fun coverCacheKey(song: LocalSong): String =
+        "${safeId(song.id)}-${song.modifiedAt}" + (song.tagEditId?.let { "-$it" } ?: "")
 
     private fun safeId(value: String): String = value.replace(UNSAFE_ID_REGEX, "_")
 
@@ -329,7 +365,7 @@ object LocalTagReader {
                 channel != null && String(header, 0, 4, Charsets.US_ASCII) == "RIFF" -> readWavLyrics(channel)
                 channel != null && String(header, 0, 4, Charsets.US_ASCII) == "DSD " -> readDsfLyrics(channel)
                 channel != null && header[0] == 0x30.toByte() && header[1] == 0x26.toByte() -> readAsfLyrics(channel)
-                String(header, 0, 4, Charsets.US_ASCII) == "fLaC" -> readFlacLyrics(stream)
+                String(header, 0, 4, Charsets.US_ASCII) == "fLaC" -> readFlac(stream, includeCover = false, lyricsOnly = true)?.lyrics
                 String(header, 0, 4, Charsets.US_ASCII) == "OggS" -> readOggLyrics(stream)
                 String(header, 4, 4, Charsets.US_ASCII) == "ftyp" -> readMp4Lyrics(stream)
                 else -> null
@@ -433,32 +469,63 @@ object LocalTagReader {
 
     // --- FLAC: VORBIS_COMMENT ---
 
-    private fun readFlacLyrics(input: InputStream): EmbeddedLyrics? {
-        if (!input.skipExact(4)) return null
+    internal data class FlacMetadata(
+        val audio: FlacAudioMetadata?,
+        val tags: LocalTagPatch,
+        val lyrics: EmbeddedLyrics?,
+        val hasComments: Boolean,
+    )
+
+    internal fun readFlacUnderLease(context: Context, uri: Uri, includeCover: Boolean): FlacMetadata? =
+        runCatching {
+            context.contentResolver.openInputStream(uri)?.buffered()?.use { readFlac(it, includeCover) }
+        }.getOrNull()
+
+    /** 系统媒体库可能只认出文件名。扫描、编辑和写后校验共用同一套原生标签读取。 */
+    internal fun readFlac(input: InputStream, includeCover: Boolean, lyricsOnly: Boolean = false): FlacMetadata? {
+        val marker = input.readExact(4) ?: return null
+        if (marker.decodeToString() != "fLaC") return null
+        var audio: FlacAudioMetadata? = null
+        var tags: LocalTagPatch? = null
+        var picture: ByteArray? = null
+        var foundFront = false
         var plain = ""
         var ttml = ""
         var blockCount = 0
         while (blockCount++ < MAX_FLAC_BLOCKS) {
-            val header = input.readExact(4) ?: break
+            val header = input.readExact(4) ?: return null
             val first = header[0].toInt() and 0xFF
-            val isLast = first and 0x80 != 0
             val type = first and 0x7F
             val length = beInt(header, 1, 3)
-            if (type == 4) {
-                if (length > MAX_TAG_BYTES) {
-                    if (!input.skipExact(length.toLong())) break
-                } else {
-                    val body = input.readExact(length) ?: break
-                    val found = readVorbisComment(body)
-                    if (plain.isBlank() && found.plain.isNotBlank()) plain = found.plain
-                    if (ttml.isBlank() && found.ttml.isNotBlank()) ttml = found.ttml
+            when {
+                type == 0 && length == 34 && blockCount == 1 && !lyricsOnly -> {
+                    val body = input.readExact(length) ?: return null
+                    audio = parseFlacAudioMetadata(marker + header + body)
                 }
-            } else if (!input.skipExact(length.toLong())) {
-                break
+                type == 4 && length <= MAX_TAG_BYTES -> {
+                    val body = input.readExact(length) ?: return null
+                    if (!lyricsOnly && tags == null) tags = readVorbisTags(body, includeCover)
+                    val found = readVorbisComment(body)
+                    if (plain.isBlank()) plain = found.plain
+                    if (ttml.isBlank()) ttml = found.ttml
+                }
+                type == 6 && includeCover && !foundFront && length <= MAX_TAG_BYTES -> {
+                    val decoded = decodeFlacPicture(input.readExact(length) ?: return null)
+                    if (decoded != null) {
+                        foundFront = decoded.type == 3
+                        if (picture == null || foundFront) picture = decoded.bytes
+                    }
+                }
+                !input.skipExact(length.toLong()) -> return null
             }
-            if (isLast) break
+            if (first and 0x80 != 0) {
+                val lyrics = EmbeddedLyrics(plain, ttml).takeUnless { it.isBlank }
+                val fields = tags ?: LocalTagPatch()
+                return FlacMetadata(audio, fields.copy(cover = picture ?: fields.cover, lyrics = plain.ifBlank { ttml }),
+                    lyrics, tags != null)
+            }
         }
-        return EmbeddedLyrics(plain = plain, ttml = ttml).takeUnless { it.isBlank }
+        return null
     }
 
     internal fun readVorbisComment(bytes: ByteArray): EmbeddedLyrics {

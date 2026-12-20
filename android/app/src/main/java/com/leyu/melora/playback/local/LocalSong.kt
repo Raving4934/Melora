@@ -34,12 +34,18 @@ data class LocalSong(
     /** 仅保存在设备曲库中，使用音频所在的 SAF 授权树打开同目录歌词。 */
     internal val lyricDocumentIds: List<String> = emptyList(),
     val cue: CueTrack? = null,
+    /** 同一文件版本内以用户写入为准，避免自动补全重新填入刚清空的字段。 */
+    internal val tagEditId: String? = null,
 ) {
     internal fun localUid(): String = "${SOURCE}_$id"
 
     /** 异步结果只属于读取时的那一版文件；描述信息和播放测得规格不参与版本判断。 */
     internal fun sameFileVersion(other: LocalSong?): Boolean = other != null &&
         id == other.id && uri == other.uri && modifiedAt == other.modifiedAt && sizeBytes == other.sizeBytes && cue == other.cue
+
+    // 媒体库的修改时间只有秒精度，等长标签编辑可能不改变系统文件版本。
+    internal fun sameTagVersion(other: LocalSong?): Boolean =
+        sameFileVersion(other) && tagEditId == other?.tagEditId
 
     /** 本地索引与播放页共用同一实际音频规格映射。 */
     val audioSpecification: AudioSpecification
@@ -105,6 +111,7 @@ data class LocalSong(
         coverUri?.let { put("coverUri", it) }
         probedDocumentName?.let { put("probedDocumentName", it) }
         if (lyricDocumentIds.isNotEmpty()) put("lyricDocumentIds", JSONArray(lyricDocumentIds))
+        tagEditId?.let { put("tagEditId", it) }
         if (infoFilled) put("infoFilled", true)
     }
 
@@ -133,6 +140,7 @@ data class LocalSong(
                 folder = json.optString("folder"),
                 coverUri = json.optString("coverUri").takeIf { it.isNotBlank() },
                 infoFilled = json.optBoolean("infoFilled"),
+                tagEditId = json.optString("tagEditId").takeIf { it.length == 16 && it.all { c -> c in "0123456789abcdef" } },
                 bitDepth = json.optInt("bitDepth", -1).takeIf { it > 0 } ?: -1,
                 channelCount = json.optInt("channelCount", -1).takeIf { it > 0 } ?: -1,
                 probedDocumentName = json.optString("probedDocumentName").takeIf(String::isNotBlank),

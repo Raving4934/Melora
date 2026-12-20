@@ -127,9 +127,9 @@ object LocalMediaStore {
         return retryIndexWrite { retry ->
             synchronized(lock) {
                 val latest = byId[expected.id]
-                if (latest == null || !expected.sameFileVersion(latest)) {
+                if (latest == null || !expected.sameTagVersion(latest)) {
                     // 索引可能已提交，失败的是后续用户库保存。重试只能刷新已提交版本的引用。
-                    if (retry && song.sameFileVersion(latest)) {
+                    if (retry && song.sameTagVersion(latest)) {
                         UserLibrary.refreshLocalSongs(byId)
                         return@synchronized latest
                     }

@@ -196,6 +196,7 @@ class LocalMediaTest {
         for (replacement in listOf(
             observed.copy(title = "替换后", modifiedAt = 11),
             observed.copy(title = "替换后", sizeBytes = 101),
+            observed.copy(title = "等长修改", tagEditId = "0123456789abcdef"),
         )) {
             LocalMediaStore.replaceAll(listOf(replacement))
             val snapshot = LocalMediaStore.songs.value
@@ -473,6 +474,40 @@ class LocalMediaTest {
         assertTrue(job.isCancelled)
         assertEquals(listOf(first.id, second.id), reads)
         assertEquals(listOf(first.copy(sampleRate = 48_000, bitrate = 192_000), second, third), persisted)
+    }
+
+    @Test
+    fun mediaStoreFlacWithoutDurationRecoversNativeTagsAndReusesTheSameFile() = runBlocking {
+        val row = localSong(id = "ms_5801", uri = "content://media/external/audio/media/5801",
+            title = "旧文件名", artist = "", album = "", mimeType = "audio/flac", durationMs = 0,
+            sampleRate = 0, bitrate = 0, year = 0)
+        val tags = LocalTagReader.Tag("新歌名", "歌手", "专辑", 271_232, 192_000, 0, 2025,
+            bitDepth = 24, mimeType = "audio/flac", channelCount = 2)
+        val read = readIncompleteMediaStoreFlac(row, row, "旧文件名.flac") { tags }
+        assertEquals(row.copy(title = tags.title, artist = tags.artist, album = tags.album, year = tags.year,
+            durationMs = tags.durationMs, sampleRate = tags.sampleRate, bitDepth = tags.bitDepth,
+            channelCount = tags.channelCount), read)
+
+        val edited = read.copy(artist = "", album = "", year = 0, tagEditId = "0123456789abcdef")
+        assertEquals(edited, readIncompleteMediaStoreFlac(row, edited, "旧文件名.flac") { error("同版本不重复读标签") })
+        val legacyEdit = edited.copy(durationMs = 0)
+        val recoveredEdit = readIncompleteMediaStoreFlac(row, legacyEdit, "旧文件名.flac") { tags }
+        assertEquals(edited, preserveLocalEnrichment(recoveredEdit, legacyEdit))
+
+        val replacement = row.copy(modifiedAt = row.modifiedAt + 2_000)
+        val replacedTags = tags.copy(title = "替换的歌曲", artist = "另一位歌手", durationMs = 220_000)
+        assertEquals("替换的歌曲", readIncompleteMediaStoreFlac(replacement, edited, "旧文件名.flac") { replacedTags }.title)
+        assertEquals(replacement, readIncompleteMediaStoreFlac(replacement, edited, "旧文件名.flac") { null })
+    }
+
+    @Test
+    fun mediaStoreFlacFallbackSkipsCompleteRowsCueTracksAndOtherFormats() = runBlocking {
+        val complete = localSong(mimeType = "audio/flac")
+        val cue = complete.copy(durationMs = 0, cue = CueTrack(1, 0, null))
+        val mp3 = complete.copy(durationMs = 0, mimeType = "audio/mpeg")
+        assertEquals(complete, readIncompleteMediaStoreFlac(complete, null, "song.flac") { error("时长已齐全") })
+        assertEquals(cue, readIncompleteMediaStoreFlac(cue, null, "song.flac") { error("CUE 不使用整曲标签") })
+        assertEquals(mp3, readIncompleteMediaStoreFlac(mp3, null, "song.mp3") { error("MP3 保留常规扫描流程") })
     }
 
     @Test

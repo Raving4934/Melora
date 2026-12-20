@@ -1,9 +1,17 @@
 package com.leyu.melora.playback.local
 
 import com.leyu.melora.playback.EmbeddedLyrics
+import com.leyu.melora.playback.LocalTagPatch
+import com.leyu.melora.playback.embeddedCoverMime
+import com.leyu.melora.playback.replaceFile
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.charset.Charset
+import java.util.Locale
+
+private const val LYRICS_ATOM = "\u00a9lyr"
+private const val COVER_ATOM = "covr"
+private val LEGACY_LYRIC_NAMES = setOf("LYRICS", "SYNCEDLYRICS", "UNSYNCEDLYRICS", "UNSYNCED LYRICS")
 
 /** 只改写 iTunes 歌词项，源文件保持只读。 */
 internal fun writeMp4Lyrics(source: File, target: File, lyric: EmbeddedLyrics) {
@@ -12,10 +20,34 @@ internal fun writeMp4Lyrics(source: File, target: File, lyric: EmbeddedLyrics) {
     val ttml = lyric.ttml.toByteArray()
     require(!lyric.isBlank && plain.size.toLong() + ttml.size <= 8 * 1024 * 1024) { "M4A 歌词为空或过大" }
 
-    RandomAccessFile(source, "r").use { Mp4LyricWriter(it).write(target, plain, ttml) }
+    RandomAccessFile(source, "r").use {
+        Mp4TagWriter(it).write(target, mapOf(LYRICS_ATOM to plain), richLyrics = ttml)
+    }
 }
 
-private class Mp4LyricWriter(private val input: RandomAccessFile) {
+/** 对待写入的私有文件副本修改 iTunes 标签，未选字段原样保留。 */
+internal fun patchMp4Tags(file: File, patch: LocalTagPatch) {
+    val text = buildMap {
+        patch.title?.let { put("\u00a9nam", it.toByteArray()) }
+        patch.artist?.let { put("\u00a9ART", it.toByteArray()) }
+        patch.album?.let { put("\u00a9alb", it.toByteArray()) }
+        patch.year?.let { put("\u00a9day", if (it == 0) ByteArray(0) else it.toString().toByteArray()) }
+        patch.lyrics?.let { put(LYRICS_ATOM, it.toByteArray()) }
+    }
+    if (text.isEmpty() && patch.cover == null) return
+
+    val temp = File.createTempFile(".melora-", ".tag", file.absoluteFile.parentFile)
+    try {
+        RandomAccessFile(file, "r").use {
+            Mp4TagWriter(it).write(target = temp, text = text, cover = patch.cover, removeLegacyLyrics = true)
+        }
+        replaceFile(temp, file, requireAtomicMove = true)
+    } finally {
+        temp.delete()
+    }
+}
+
+private class Mp4TagWriter(private val input: RandomAccessFile) {
     private data class Box(
         val type: String,
         val start: Long,
@@ -30,29 +62,57 @@ private class Mp4LyricWriter(private val input: RandomAccessFile) {
 
     private data class Part(val size: Long, val write: (RandomAccessFile) -> Unit)
 
+    private data class Edit(
+        val replacements: Map<String, Part?>,
+        val richLyrics: Part?,
+        val removeLegacyLyrics: Boolean,
+    )
+
     private val copyBuffer = ByteArray(64 * 1024)
 
-    fun write(target: File, plain: ByteArray, ttml: ByteArray) {
+    fun write(
+        target: File,
+        text: Map<String, ByteArray>,
+        cover: ByteArray? = null,
+        richLyrics: ByteArray = ByteArray(0),
+        removeLegacyLyrics: Boolean = false,
+    ) {
         val length = input.length()
         val boxes = readBoxes(0, length, allowOpenEnd = true)
-        require(boxes.firstOrNull()?.type == "ftyp" && boxes.any { it.type == "mdat" }) { "不是有效的 M4A/MP4 文件" }
+        require(boxes.firstOrNull()?.type == "ftyp" && boxes.any { it.type == "mdat" && it.body < it.end }) {
+            "不是有效的 M4A/MP4 文件"
+        }
         val unsupported = setOf("moof", "mfra", "sidx", "ssix", "meta")
         require(boxes.none { it.type in unsupported }) { "不支持改写此 MP4 布局" }
         val movie = requireNotNull(boxes.uniqueBox("moov")) { "M4A 缺少媒体索引" }
-        val items = buildList {
-            if (plain.isNotEmpty()) add(box("\u00a9lyr", listOf(textData(plain))))
-            if (ttml.isNotEmpty()) add(box("----", listOf(
+        val replacements = buildMap {
+            text.forEach { (type, value) ->
+                put(type, value.takeIf { it.isNotEmpty() }?.let { tag(type, 1, it) })
+            }
+            cover?.let { value ->
+                put(COVER_ATOM, value.takeIf { it.isNotEmpty() }?.let {
+                    val type = when (embeddedCoverMime(it)) {
+                        "image/png" -> 14
+                        "image/jpeg" -> 13
+                        else -> throw IllegalArgumentException("M4A 封面需要 JPEG 或 PNG")
+                    }
+                    tag(COVER_ATOM, type, it)
+                })
+            }
+        }
+        val ttmlItem = richLyrics.takeIf { it.isNotEmpty() }?.let {
+            box("----", listOf(
                 box("mean", listOf(bytes(ByteArray(4) + "com.apple.iTunes".toByteArray()))),
                 box("name", listOf(bytes(ByteArray(4) + EmbeddedLyrics.TTML_FIELD.toByteArray()))),
-                textData(ttml),
-            )))
+                data(1, it),
+            ))
         }
-        val editedMovie = editMovie(movie, items)
+        val editedMovie = editMovie(movie, Edit(replacements, ttmlItem, removeLegacyLyrics))
         val padding = boxes.getOrNull(boxes.indexOf(movie) + 1)?.takeIf { it.type == "free" }
         val reserved = listOfNotNull(movie.size, padding?.let { movie.size + it.size }).firstOrNull {
             it == editedMovie.size || it - editedMovie.size >= 8
         }
-        require(movie.end == length || reserved != null || !boxes.last().extendsToEnd) { "M4A 文件没有可安全写入歌词的空间" }
+        require(movie.end == length || reserved != null || !boxes.last().extendsToEnd) { "M4A 文件没有可安全改写标签的空间" }
 
         RandomAccessFile(target, "rw").use { output ->
             output.setLength(0)
@@ -75,7 +135,7 @@ private class Mp4LyricWriter(private val input: RandomAccessFile) {
         }
     }
 
-    private fun editMovie(movie: Box, items: List<Part>): Part {
+    private fun editMovie(movie: Box, edit: Edit): Part {
         val movieChildren = children(movie)
         require(movieChildren.none { it.type == "mvex" || it.type == "cmov" }) { "不支持改写此 MP4 媒体索引" }
         var trackBoxes = movieChildren
@@ -91,10 +151,10 @@ private class Mp4LyricWriter(private val input: RandomAccessFile) {
         require(directMeta?.isItunes != true || userMeta?.isItunes != true) { "M4A 含重复的 iTunes 元数据" }
 
         if (directMeta?.isItunes == true) {
-            return box("moov", replaceChild(movieChildren, directMeta.box, editMetadata(directMeta, items)))
+            return box("moov", replaceChild(movieChildren, directMeta.box, editMetadata(directMeta, edit)))
         }
-        require(userMeta == null || userMeta.isItunes) { "不支持将歌词写入此 MP4 元数据类型" }
-        val editedUserData = box("udta", replaceChild(userChildren, userMeta?.box, editMetadata(userMeta, items)))
+        require(userMeta == null || userMeta.isItunes) { "不支持改写此 MP4 元数据类型" }
+        val editedUserData = box("udta", replaceChild(userChildren, userMeta?.box, editMetadata(userMeta, edit)))
         return box("moov", replaceChild(movieChildren, userData, editedUserData))
     }
 
@@ -114,11 +174,22 @@ private class Mp4LyricWriter(private val input: RandomAccessFile) {
         return Metadata(meta, parts, handlerType == "mdir" || (handler == null && hasUnkeyedItems))
     }
 
-    private fun editMetadata(meta: Metadata?, items: List<Part>): Part {
+    private fun editMetadata(meta: Metadata?, edit: Edit): Part {
         val parts = meta?.children.orEmpty()
         val list = parts.uniqueBox("ilst")
-        val keptItems = list?.let(::children).orEmpty().filterNot { it.type == "\u00a9lyr" || isTtmlField(it) }
-        val updated = box("ilst", keptItems.map(::original) + items)
+        val items = list?.let(::children).orEmpty()
+        if (COVER_ATOM in edit.replacements) {
+            val pictures = items.filter { it.type == COVER_ATOM }
+            require(pictures.size <= 1 && pictures.all { children(it).singleOrNull()?.type == "data" }) {
+                "M4A 含多张或无法识别的内嵌图片，请保留原封面后写入其他信息"
+            }
+        }
+        val keptItems = items.filterNot { item ->
+            item.type in edit.replacements ||
+                (LYRICS_ATOM in edit.replacements && isFreeformLyric(item, edit.removeLegacyLyrics))
+        }
+        val updatedItems = keptItems.map(::original) + edit.replacements.values.filterNotNull() + listOfNotNull(edit.richLyrics)
+        val updated = box("ilst", updatedItems)
         val header = meta?.let { range(it.box.body, it.box.body + 4) } ?: bytes(ByteArray(4))
         val handler = if (parts.none { it.type == "hdlr" }) {
             box("hdlr", listOf(bytes(ByteArray(8) + "mdirappl".toByteArray() + ByteArray(9))))
@@ -126,13 +197,14 @@ private class Mp4LyricWriter(private val input: RandomAccessFile) {
         return box("meta", listOfNotNull(header, handler) + replaceChild(parts, list, updated))
     }
 
-    private fun isTtmlField(box: Box): Boolean {
+    private fun isFreeformLyric(box: Box, removeLegacyLyrics: Boolean): Boolean {
         if (box.type != "----") return false
         val name = children(box).uniqueBox("name") ?: return false
         val size = name.end - name.body - 4
         if (size !in 1L..128L) return false
         input.seek(name.body + 4)
-        return readText(size.toInt(), Charsets.UTF_8).trimEnd('\u0000').equals(EmbeddedLyrics.TTML_FIELD, ignoreCase = true)
+        val key = readText(size.toInt(), Charsets.UTF_8).trimEnd('\u0000').trim().uppercase(Locale.ROOT)
+        return key == EmbeddedLyrics.TTML_FIELD || (removeLegacyLyrics && key in LEGACY_LYRIC_NAMES)
     }
 
     private fun children(box: Box): List<Box> = readBoxes(box.body, box.end, allowTerminator = box.type == "udta")
@@ -180,8 +252,10 @@ private class Mp4LyricWriter(private val input: RandomAccessFile) {
     private fun replaceChild(boxes: List<Box>, old: Box?, updated: Part): List<Part> =
         boxes.map { if (it == old) updated else original(it) } + listOfNotNull(updated.takeIf { old == null })
 
-    private fun textData(value: ByteArray): Part =
-        box("data", listOf(bytes(byteArrayOf(0, 0, 0, 1, 0, 0, 0, 0)), bytes(value)))
+    private fun tag(name: String, type: Int, value: ByteArray): Part = box(name, listOf(data(type, value)))
+
+    private fun data(type: Int, value: ByteArray): Part =
+        box("data", listOf(bytes(byteArrayOf(0, 0, 0, type.toByte(), 0, 0, 0, 0)), bytes(value)))
 
     private fun original(box: Box): Part = range(box.start, box.end)
 

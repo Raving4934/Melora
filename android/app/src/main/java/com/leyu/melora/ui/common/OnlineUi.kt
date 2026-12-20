@@ -1,5 +1,9 @@
 package com.leyu.melora.ui.common
 
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.leyu.melora.ui.local.LocalMetadataEditor
+import com.leyu.melora.ui.local.MetadataEditorModel
+import com.leyu.melora.playback.local.tagExtension
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -214,6 +218,7 @@ internal class SongListState(
     val currentTrack: State<UiTrack?>,
     val advancing: State<Boolean> = mutableStateOf(false),
     val favorites: State<Set<String>> = mutableStateOf(emptySet()),
+    val editor: MetadataEditorModel = MetadataEditorModel(),
 ) {
     // 列表项会在滚出屏幕或分屏重排时卸载，权限回调和歌单选择由列表宿主持有。
     var playlistTarget by mutableStateOf<OnlineSong?>(null)
@@ -239,8 +244,9 @@ internal fun SongListStateProvider(content: @Composable () -> Unit) {
     val advancing = remember { PlaybackController.state.map { it.positionAdvancing }.distinctUntilChanged() }
         .collectAsStateWithLifecycle(initialValue = initiallyAdvancing)
     val favorites = UserLibrary.favoriteUids.collectAsStateWithLifecycle()
-    val state = remember(songs, covers, currentTrack, advancing, favorites) {
-        SongListState(songs, covers, currentTrack, advancing, favorites)
+    val editor: MetadataEditorModel = viewModel()
+    val state = remember(songs, covers, currentTrack, advancing, favorites, editor) {
+        SongListState(songs, covers, currentTrack, advancing, favorites, editor)
     }
     CompositionLocalProvider(LocalSongListState provides state) {
         content()
@@ -256,6 +262,7 @@ internal fun isWideSongListWindow(): Boolean {
 
 @Composable
 private fun SongActionHost(state: SongListState) {
+    state.editor.song?.let { LocalMetadataEditor(it, state.editor) }
     state.playlistTarget?.let { song -> AddToPlaylistSheet(song) { state.playlistTarget = null } }
     val (song, local) = state.downloadTarget ?: return
     val context = LocalContext.current
@@ -459,7 +466,8 @@ internal fun SongRowActions(
         if (isFavorite || onMore != null || selectionMode) compact()
         return
     }
-    val count = if (onRemoveFromPlaylist != null || onDeleteLocal != null) 5 else 4
+    val count = 4 + listOfNotNull(onRemoveFromPlaylist, onDeleteLocal).size +
+        if (onDeleteLocal != null && local?.tagExtension() != null) 1 else 0
     SongActionSlot(count, compact) {
         if (selectionMode) {
             SongRowSelectionAction(true, selected, null, onToggle)
@@ -782,6 +790,10 @@ internal fun SongActions(
             if (song.isBookChapter) "下载本集" else if (upgrade) "下载更高音质" else "下载音频",
             if (upgrade) "先检查音质提升，无更优版本不新增记录" else null,
         ) { state.downloadTarget = song to local }
+    }
+    if (onDeleteLocal != null && local != null && local.tagExtension() != null) {
+        val editor = LocalSongListState.current.editor
+        Action(MeloraIcons.Rename, "编辑歌曲信息", "修改音频文件中的标签、歌词和封面") { editor.open(local) }
     }
     if (afterClose != null && (onRemoveFromPlaylist != null || onDeleteLocal != null)) SheetActionDivider()
     if (onRemoveFromPlaylist != null) {

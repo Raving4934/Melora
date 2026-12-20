@@ -1,12 +1,16 @@
 package com.leyu.melora.playback.local
 
 import com.leyu.melora.playback.EmbeddedLyrics
+import com.leyu.melora.playback.FlacMetadataWriter
+import com.leyu.melora.playback.LocalTagPatch
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Base64
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -21,6 +25,92 @@ class OggLyricWriterTest {
     private val oldLyrics = listOf("Lyrics=旧", "unsynced lyrics=旧", "UNSYNCEDLYRICS=旧", "lyrics_ttml=<tt/>")
     private val replacement = EmbeddedLyrics("[00:01.000]新歌词", "<tt><body><div><p begin=\"1s\">新歌词</p></div></body></tt>")
     private val audio = ByteArray(280) { (it * 3).toByte() }
+
+    @Test
+    fun editsAndClearsAllSixFieldsInVorbisAndOpusWithoutChangingAudio() {
+        val originalCover = byteArrayOf(1, 3, 5, 7)
+        val png = Base64.getDecoder().decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+tmioAAAAASUVORK5CYII=",
+        )
+        val extra = listOf("ALBUMARTIST=专辑艺人", "CUSTOM=第一条", "CUSTOM=第二条")
+        val originalTags = extra + listOf(
+            "title=原曲名", "ARTIST=原歌手", "Album=原专辑", "date=2003-02-01", "YEAR=2002",
+            "CoverArt=${Base64.getEncoder().encodeToString(originalCover)}", "COVERARTMIME=image/png",
+            "LYRICS=[00:01.00]原歌词", "LYRICS_TTML=旧逐字歌词",
+        )
+        val lyrics = "[00:03.00]新歌词"
+        for (codec in OggAudioCodec.entries) {
+            val before = taggedAudio(codec, originalTags)
+            val file = files.newFile().apply { writeBytes(before) }
+            patchOggTags(file, LocalTagPatch(title = "第一次修改"))
+            val partial = requireNotNull(file.inputStream().use(::readOggTags))
+            assertEquals("第一次修改", partial.title)
+            assertEquals("原歌手", partial.artist)
+            assertEquals(2003, partial.year)
+            assertArrayEquals(originalCover, partial.cover)
+            assertEquals(EmbeddedLyrics("[00:01.00]原歌词", "旧逐字歌词"), file.inputStream().use(::readOggLyrics))
+
+            patchOggTags(file, LocalTagPatch("新曲名", "新歌手", "新专辑", 2042, lyrics, png))
+            val after = requireNotNull(file.inputStream().use(::readOggTags))
+            assertEquals("新曲名", after.title)
+            assertEquals("新歌手", after.artist)
+            assertEquals("新专辑", after.album)
+            assertEquals(2042, after.year)
+            assertArrayEquals(png, after.cover)
+            assertEquals(EmbeddedLyrics(lyrics), file.inputStream().use(::readOggLyrics))
+            val afterPages = verifiedPages(file.readBytes())
+            assertEquals(24_000, afterPages.last().granule.toInt())
+            assertArrayEquals(audio, packets(afterPages).last())
+
+            patchOggTags(file, LocalTagPatch(artist = "", album = "", year = 0, lyrics = "", cover = ByteArray(0)))
+            assertEquals(LocalTagPatch(title = "新曲名"), file.inputStream().use(::readOggTags))
+            assertNull(file.inputStream().use(::readOggLyrics))
+            assertArrayEquals(taggedAudio(codec, extra + "TITLE=新曲名"), file.readBytes())
+        }
+    }
+
+    @Test
+    fun invalidAudioPagePreventsMetadataReplacement() {
+        val before = taggedAudio(OggAudioCodec.Opus, listOf("TITLE=原曲名")).apply {
+            this[lastIndex] = (this[lastIndex].toInt() xor 1).toByte()
+        }
+        val file = files.newFile().apply { writeBytes(before) }
+
+        assertThrows(IllegalArgumentException::class.java) { patchOggTags(file, LocalTagPatch(title = "新曲名")) }
+
+        assertArrayEquals(before, file.readBytes())
+        assertEquals(listOf(file.name), files.root.list()?.toList())
+    }
+
+    @Test
+    fun rejectsReplacingOtherPicturesAndPreservesThemWhenEditingText() {
+        val jpeg = byteArrayOf(-1, -40, -1, -32, 0, 2, -1, -39)
+        val front = FlacMetadataWriter.buildPicture(jpeg)
+        val back = front.copyOf().also { ByteBuffer.wrap(it).putInt(4) }
+        fun comment(block: ByteArray) = "$OGG_PICTURE=${Base64.getEncoder().encodeToString(block)}"
+        val file = files.newFile()
+        for (codec in OggAudioCodec.entries) {
+            for (pictures in listOf(listOf(comment(back)), listOf(comment(front), comment(back)))) {
+                val original = taggedAudio(codec, pictures + "TITLE=原曲名")
+                file.writeBytes(original)
+                assertThrows(IllegalArgumentException::class.java) {
+                    patchOggTags(file, LocalTagPatch(cover = jpeg))
+                }
+                assertArrayEquals(original, file.readBytes())
+
+                patchOggTags(file, LocalTagPatch(title = "新曲名"))
+                assertArrayEquals(taggedAudio(codec, pictures + "TITLE=新曲名"), file.readBytes())
+            }
+        }
+    }
+
+    private fun taggedAudio(codec: OggAudioCodec, fields: List<String>): ByteArray = when (codec) {
+        OggAudioCodec.Opus -> page(opusId, 0, flags = 2) + page(comment("OpusTags", fields), 1) +
+            page(audio, 2, flags = 4, granule = 24_000)
+        OggAudioCodec.Vorbis -> page(vorbisId, 0, flags = 2) +
+            page(comment("\u0003vorbis", fields, byteArrayOf(1)), 1) +
+            page("\u0005vorbis".toByteArray(), 2) + page(audio, 3, flags = 4, granule = 24_000)
+    }
 
     @Test
     fun growsVorbisCommentAndPreservesSetupAndAudioPacketsAcrossPages() {

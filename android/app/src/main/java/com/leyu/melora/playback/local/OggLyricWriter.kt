@@ -1,6 +1,10 @@
 package com.leyu.melora.playback.local
 
 import com.leyu.melora.playback.EmbeddedLyrics
+import com.leyu.melora.playback.FlacMetadataWriter
+import com.leyu.melora.playback.LocalTagPatch
+import com.leyu.melora.playback.decodeFlacPicture
+import com.leyu.melora.playback.replaceFile
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.File
@@ -8,21 +12,67 @@ import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
-import java.util.Locale
+import java.util.Base64
+
+private val oggLyricFields = setOf("LYRICS", EmbeddedLyrics.TTML_FIELD, "UNSYNCEDLYRICS", "UNSYNCED LYRICS")
 
 /** 把单逻辑流的 Ogg Vorbis 或 Opus 写到临时文件，音频包和时间戳保持原样。 */
 internal fun writeOggLyrics(source: File, target: File, lyric: EmbeddedLyrics) {
+    val entries = listOfNotNull(
+        lyric.plain.takeIf(String::isNotBlank)?.let { "LYRICS=$it" },
+        lyric.ttml.takeIf(String::isNotBlank)?.let { "${EmbeddedLyrics.TTML_FIELD}=$it" },
+    )
+    writeOggComments(source, target, oggLyricFields, entries)
+}
+
+/** 对待写入的私有文件副本修改 Vorbis Comment，适用于 Ogg Vorbis 与 Opus。 */
+internal fun patchOggTags(file: File, patch: LocalTagPatch) {
+    val values = buildMap {
+        patch.title?.let { put("TITLE", it) }
+        patch.artist?.let { put("ARTIST", it) }
+        patch.album?.let { put("ALBUM", it) }
+        patch.year?.let { put("DATE", if (it == 0) "" else it.toString()) }
+        patch.lyrics?.let { put("LYRICS", it) }
+        patch.cover?.let { cover ->
+            val picture = if (cover.isEmpty()) "" else Base64.getEncoder().encodeToString(FlacMetadataWriter.buildPicture(cover))
+            put(OGG_PICTURE, picture)
+        }
+    }
+    if (values.isEmpty()) return
+    val removed = buildSet {
+        addAll(values.keys)
+        if (patch.year != null) add("YEAR")
+        if (patch.lyrics != null) {
+            addAll(oggLyricFields)
+            add("SYNCEDLYRICS")
+        }
+        if (patch.cover != null) {
+            add("COVERART")
+            add("COVERARTMIME")
+        }
+    }
+    val entries = values.mapNotNull { (name, value) -> value.takeIf(String::isNotEmpty)?.let { "$name=$it" } }
+    val temp = File.createTempFile(".melora-", ".tag", file.absoluteFile.parentFile)
+    try {
+        writeOggComments(file, temp, removed, entries)
+        replaceFile(temp, file, requireAtomicMove = true)
+    } finally {
+        temp.delete()
+    }
+}
+
+private fun writeOggComments(source: File, target: File, keys: Set<String>, entries: List<String>) {
     require(!target.exists() || !Files.isSameFile(source.toPath(), target.toPath())) { "Ogg 输出必须使用临时文件" }
     DataInputStream(source.inputStream().buffered()).use { input ->
         target.outputStream().buffered().use { output ->
-            OggLyricRewrite(input, output).write(lyric)
+            OggCommentRewrite(input, output).write(keys, entries)
         }
     }
 }
 
 private val vorbisSetupPrefix = "\u0005vorbis".toByteArray(Charsets.US_ASCII)
 
-private class OggLyricRewrite(private val input: DataInputStream, private val output: OutputStream) {
+private class OggCommentRewrite(private val input: DataInputStream, private val output: OutputStream) {
     private val page = OggPage()
     private val originalPage = ByteBuffer.wrap(page.bytes).order(ByteOrder.LITTLE_ENDIAN)
     private val newPage = ByteBuffer.allocate(OGG_MAX_PAGE_BYTES).order(ByteOrder.LITTLE_ENDIAN)
@@ -31,11 +81,11 @@ private class OggLyricRewrite(private val input: DataInputStream, private val ou
     private var outputSequence = 0
     private var packetContinues = false
 
-    fun write(lyric: EmbeddedLyrics) {
+    fun write(keys: Set<String>, entries: List<String>) {
         readPage()
         val identification = page.packetPart()
         val codec = requireNotNull(OggAudioCodec.entries.firstOrNull { it.identifies(page, identification) }) {
-            "仅支持写入 Ogg Vorbis 和 Opus 的歌词"
+            "仅支持改写 Ogg Vorbis 和 Opus 标签"
         }
         require(identification.endSegment == page.segmentCount) { "Ogg 识别包必须独占首页" }
         requireHeaderPage(identification)
@@ -45,7 +95,7 @@ private class OggLyricRewrite(private val input: DataInputStream, private val ou
         if (codec == OggAudioCodec.Opus) {
             require(commentEnd.endSegment == page.segmentCount) { "Opus 注释与音频不能共用一页" }
         }
-        writeCommentPages(rewriteComment(oldComment, codec, lyric))
+        writeCommentPages(rewriteComment(oldComment, codec, keys, entries))
         if (codec == OggAudioCodec.Vorbis) writeVorbisSetup(commentEnd)
 
         do {
@@ -156,42 +206,29 @@ private class OggLyricRewrite(private val input: DataInputStream, private val ou
     }
 }
 
-private const val MAX_OGG_COMMENT_FIELDS = 10_000
-private val oggLyricFields = setOf("LYRICS", EmbeddedLyrics.TTML_FIELD, "UNSYNCEDLYRICS", "UNSYNCED LYRICS")
-
-private fun rewriteComment(packet: ByteArray, codec: OggAudioCodec, lyric: EmbeddedLyrics): ByteArray {
-    val fields = ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN)
-    fields.position(codec.commentPrefix.size)
-    fields.skipCommentField()
-    val vendorEnd = fields.position()
-    require(fields.remaining() >= 4) { "Ogg 注释数量缺失" }
-    val count = fields.int
-    require(count in 0..minOf(MAX_OGG_COMMENT_FIELDS, fields.remaining() / 4)) { "Ogg 注释数量无效" }
-    val retained = mutableListOf<IntRange>()
-    repeat(count) {
-        val start = fields.position()
-        fields.skipCommentField()
-        val end = fields.position()
-        val separator = (start + 4 until end).firstOrNull { packet[it] == '='.code.toByte() }
-        val name = separator?.let { String(packet, start + 4, it - start - 4, Charsets.US_ASCII).trim().uppercase(Locale.ROOT) }
-        if (name !in oggLyricFields) retained += start until end
+private fun rewriteComment(packet: ByteArray, codec: OggAudioCodec, keys: Set<String>, entries: List<String>): ByteArray {
+    val (vendorEnd, suffixStart, fields) = parseOggCommentTable(packet, codec.commentPrefix.size)
+    if (OGG_PICTURE in keys) {
+        val pictures = fields.filter { it.name == OGG_PICTURE || it.name == "COVERART" }
+        require(pictures.size <= 1) { "Ogg 含多张内嵌图片，请保留原封面后写入其他信息" }
+        pictures.singleOrNull()?.takeIf { it.name == OGG_PICTURE }?.let { picture ->
+            val type = decodeOggBase64(picture.valueIn(packet))?.let(::decodeFlacPicture)?.type
+            require(type == 0 || type == 3) { "Ogg 图片用途特殊或数据异常，请保留原封面后写入其他信息" }
+        }
     }
-    val suffixStart = fields.position()
+    val retained = fields.filterNot { it.name in keys }
     if (codec == OggAudioCodec.Vorbis) {
-        require(fields.hasRemaining() && packet[suffixStart].toInt() and 1 != 0) { "Vorbis 注释结束标记无效" }
+        require(suffixStart < packet.size && packet[suffixStart].toInt() and 1 != 0) { "Vorbis 注释结束标记无效" }
     }
-    val additions = listOfNotNull(
-        lyric.plain.takeIf(String::isNotBlank)?.let { "LYRICS=$it".toByteArray(Charsets.UTF_8) },
-        lyric.ttml.takeIf(String::isNotBlank)?.let { "${EmbeddedLyrics.TTML_FIELD}=$it".toByteArray(Charsets.UTF_8) },
-    )
+    val additions = entries.map { it.toByteArray(Charsets.UTF_8) }
     val resultSize = vendorEnd + 4L + packet.size - suffixStart +
-        retained.sumOf { it.last - it.first + 1 } + additions.sumOf { it.size + 4L }
+        retained.sumOf { it.end - it.start } + additions.sumOf { it.size + 4L }
     require(resultSize <= codec.commentPrefix.size + MAX_OGG_COMMENT_BYTES &&
-        retained.size + additions.size <= MAX_OGG_COMMENT_FIELDS) { "Ogg 歌词或注释过大" }
+        retained.size + additions.size <= MAX_OGG_COMMENT_FIELDS) { "Ogg 标签或注释过大" }
     return ByteArrayOutputStream(resultSize.toInt()).apply {
         write(packet, 0, vendorEnd)
         writeLeInt(retained.size + additions.size)
-        retained.forEach { write(packet, it.first, it.last - it.first + 1) }
+        retained.forEach { write(packet, it.start, it.end - it.start) }
         additions.forEach {
             writeLeInt(it.size)
             write(it)
@@ -199,13 +236,6 @@ private fun rewriteComment(packet: ByteArray, codec: OggAudioCodec, lyric: Embed
         // 保留 Vorbis 的结束位以及 Opus 注释列表后的扩展数据。
         write(packet, suffixStart, packet.size - suffixStart)
     }.toByteArray()
-}
-
-private fun ByteBuffer.skipCommentField() {
-    require(remaining() >= 4) { "Ogg 注释字段长度缺失" }
-    val size = int
-    require(size in 0..remaining()) { "Ogg 注释字段长度无效" }
-    position(position() + size)
 }
 
 private fun ByteArrayOutputStream.writeLeInt(value: Int) {
