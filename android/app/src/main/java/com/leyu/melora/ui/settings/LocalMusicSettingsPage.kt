@@ -7,26 +7,16 @@ import android.provider.Settings as AndroidSettings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CreateNewFolder
-import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -57,6 +47,7 @@ import com.leyu.melora.playback.local.LocalMediaScanPhase
 import com.leyu.melora.playback.local.LocalMediaScanTasks
 import com.leyu.melora.ui.common.runCatchingCancellable
 import com.leyu.melora.playback.local.LocalMediaStore
+import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.theme.MeloraAppearance
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
@@ -176,20 +167,7 @@ internal fun LocalMusicSettingsSubPage(onBack: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF16A34A).copy(alpha = 0.12f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Outlined.MusicNote,
-                            contentDescription = null,
-                            tint = Color(0xFF16A34A),
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
+                    SettingsRowIcon(MeloraIcons.Local)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
@@ -242,8 +220,7 @@ internal fun LocalMusicSettingsSubPage(onBack: () -> Unit) {
             item {
                 SettingsCard(contentPadding = PaddingValues(0.dp)) {
                     SettingsEntryItem(
-                        icon = Icons.Outlined.FolderOpen,
-                        iconTint = MeloraAppearance.brand,
+                        icon = SettingsIcons.Folder,
                         title = "管理所有文件",
                         desc = if (hasAllFilesAccess) {
                             "已授权；便于删除本地媒体及写入歌曲信息"
@@ -335,7 +312,7 @@ internal fun LocalMusicSettingsSubPage(onBack: () -> Unit) {
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(
-                                Icons.Outlined.CreateNewFolder,
+                                SettingsIcons.AddFolder,
                                 contentDescription = null,
                                 tint = SettingsBrandBlue,
                                 modifier = Modifier.size(15.dp),
@@ -363,20 +340,7 @@ internal fun LocalMusicSettingsSubPage(onBack: () -> Unit) {
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(30.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(SettingsBrandBlue.copy(alpha = 0.12f)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        Icons.Outlined.Folder,
-                                        contentDescription = null,
-                                        tint = SettingsBrandBlue,
-                                        modifier = Modifier.size(17.dp),
-                                    )
-                                }
+                                SettingsRowIcon(SettingsIcons.Folder, slot = 30.dp)
                                 Spacer(Modifier.width(10.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(

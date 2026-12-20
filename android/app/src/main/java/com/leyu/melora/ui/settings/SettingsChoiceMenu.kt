@@ -20,9 +20,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.UnfoldMore
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -60,6 +57,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.LocalPageActive
 import com.leyu.melora.ui.common.glassBackdropSource
 import com.leyu.melora.ui.common.glassPanel
@@ -112,7 +110,7 @@ internal fun <T> SettingsChoiceMenu(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            Icon(Icons.Outlined.UnfoldMore, null, tint = SettingsTextSub, modifier = Modifier.size(18.dp))
+            Icon(SettingsIcons.Expand, null, tint = SettingsTextSub, modifier = Modifier.size(18.dp))
         }
     }
     val row = if (expanded) anchor else null
@@ -157,7 +155,7 @@ internal fun <T> SettingsChoiceMenu(
                                 Box(Modifier.clearAndSetSemantics {}) { optionPreview(option) }
                             }
                             Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) {
-                                if (selected) Icon(Icons.Outlined.Check, null, tint = SettingsBrandBlue)
+                                if (selected) Icon(MeloraIcons.Check, null, tint = SettingsBrandBlue)
                             }
                         }
                     }

@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.leyu.melora.playback.ThemeMode
 
 internal class MeloraThemePalette(val isDark: Boolean, val isEInk: Boolean = false) {
     val canvas: Color = when {
@@ -112,8 +113,8 @@ object MeloraAppearance {
     private val darkPalette = MeloraThemePalette(isDark = true)
     private val eInkPalette = MeloraThemePalette(isDark = false, isEInk = true)
 
-    private data class Mode(val dark: Boolean = false, val eInk: Boolean = false)
-    private var mode by mutableStateOf(Mode())
+    internal data class Mode(val themeMode: ThemeMode, val dark: Boolean, val eInk: Boolean)
+    internal var mode by mutableStateOf(Mode(ThemeMode.Auto, dark = false, eInk = false))
 
     var isDark: Boolean
         get() = mode.dark
@@ -123,7 +124,9 @@ object MeloraAppearance {
         get() = mode.eInk
         internal set(value) { mode = mode.copy(eInk = value) }
 
-    internal fun update(dark: Boolean, eInk: Boolean) { mode = Mode(dark, eInk) }
+    internal fun update(themeMode: ThemeMode, systemDark: Boolean, eInk: Boolean) {
+        mode = Mode(themeMode, dark = !eInk && themeMode.isDark(systemDark), eInk = eInk)
+    }
 
     internal fun palette(dark: Boolean, eInk: Boolean = isEInk): MeloraThemePalette = when {
         eInk -> eInkPalette

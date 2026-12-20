@@ -17,8 +17,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -46,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.leyu.melora.playback.formatCacheBytes
+import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.MeloraAlertDialog
 import com.leyu.melora.ui.theme.MeloraAppearance
 import java.math.BigDecimal
@@ -108,7 +107,7 @@ internal fun AudioCacheSizeSetting(maxCacheMb: Int, usedBytes: Long?, onSave: (I
                 overflow = TextOverflow.Ellipsis,
             )
             Icon(
-                Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                MeloraIcons.ChevronRight,
                 contentDescription = null,
                 tint = SettingsTextSub,
                 modifier = Modifier.size(20.dp),

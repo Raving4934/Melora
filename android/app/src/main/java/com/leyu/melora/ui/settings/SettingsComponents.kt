@@ -25,19 +25,6 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.CleaningServices
-import androidx.compose.material.icons.outlined.Sync
-import androidx.compose.material.icons.outlined.Code
-import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.MusicNote
-import androidx.compose.material.icons.outlined.PlayCircle
-import androidx.compose.material.icons.outlined.Subtitles
-import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -57,7 +44,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
@@ -71,6 +57,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.leyu.melora.ui.common.ChromeScaffold
+import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.chromeContentPadding
 import com.leyu.melora.BuildConfig
 import com.leyu.melora.playback.QualityBadgeMode
@@ -204,7 +191,6 @@ internal fun SectionCaption(text: String, modifier: Modifier = Modifier) {
 
 private data class SettingsMenuEntry(
     val icon: ImageVector,
-    val iconTint: Color,
     val title: String,
     val description: String,
     val destination: SettingsSubPage,
@@ -217,17 +203,17 @@ internal fun SettingsMainMenu(
     onNavigate: (SettingsSubPage) -> Unit,
 ) {
     val primaryEntries = listOf(
-        SettingsMenuEntry(Icons.Outlined.Tune, Color(0xFF2563EB), "基本设置", "主题、音质徽标、播放界面与行为", SettingsSubPage.Basic),
-        SettingsMenuEntry(Icons.Outlined.Code, Color(0xFF059669), "自定义源", "管理音源脚本、离线源导入与导出", SettingsSubPage.CustomSource),
-        SettingsMenuEntry(Icons.Outlined.PlayCircle, Color(0xFFD97706), "播放设置", "启动播放、播放进度、音质偏好", SettingsSubPage.Playback),
-        SettingsMenuEntry(Icons.Outlined.Download, Color(0xFF0D9488), "下载设置", "下载路径、音质、命名与嵌入标签", SettingsSubPage.Download),
-        SettingsMenuEntry(Icons.Outlined.Subtitles, Color(0xFF7C3AED), "桌面歌词", "悬浮窗歌词、字体、透明度与排版", SettingsSubPage.DesktopLyrics),
+        SettingsMenuEntry(SettingsIcons.Tune, "基本设置", "主题、音质徽标、播放界面与行为", SettingsSubPage.Basic),
+        SettingsMenuEntry(SettingsIcons.AudioSource, "自定义源", "管理音源脚本、离线源导入与导出", SettingsSubPage.CustomSource),
+        SettingsMenuEntry(SettingsIcons.Playback, "播放设置", "启动播放、播放进度、音质偏好", SettingsSubPage.Playback),
+        SettingsMenuEntry(MeloraIcons.Download, "下载设置", "下载路径、音质、命名与嵌入标签", SettingsSubPage.Download),
+        SettingsMenuEntry(SettingsIcons.Lyrics, "桌面歌词", "悬浮窗歌词、字体、透明度与排版", SettingsSubPage.DesktopLyrics),
     )
     val secondaryEntries = listOf(
-        SettingsMenuEntry(Icons.Outlined.MusicNote, Color(0xFF16A34A), "本地歌曲", "媒体库扫描、自定义文件夹与排除规则", SettingsSubPage.LocalMusic),
-        SettingsMenuEntry(Icons.Outlined.Sync, SettingsBrandBlue, "同步与备份", "本地与网络备份、恢复与多设备记录同步", SettingsSubPage.Sync),
-        SettingsMenuEntry(Icons.Outlined.CleaningServices, Color(0xFF0284C7), "其他设置", "墨水屏模式、自动更新与缓存管理", SettingsSubPage.Others),
-        SettingsMenuEntry(Icons.Outlined.Info, Color(0xFF4B5563), "关于乐屿", "版本 v${BuildConfig.VERSION_NAME} · Media3 播放引擎", SettingsSubPage.About),
+        SettingsMenuEntry(MeloraIcons.Local, "本地歌曲", "媒体库扫描、自定义文件夹与排除规则", SettingsSubPage.LocalMusic),
+        SettingsMenuEntry(SettingsIcons.Sync, "同步与备份", "本地与网络备份、恢复与多设备记录同步", SettingsSubPage.Sync),
+        SettingsMenuEntry(SettingsIcons.MoreSettings, "其他设置", "墨水屏模式、自动更新与缓存管理", SettingsSubPage.Others),
+        SettingsMenuEntry(SettingsIcons.Info, "关于乐屿", "版本 v${BuildConfig.VERSION_NAME} · Media3 播放引擎", SettingsSubPage.About),
     )
 
     ChromeScaffold(expectedTopBarHeight = 64.dp, topBar = {
@@ -237,7 +223,7 @@ internal fun SettingsMainMenu(
             navigationIcon = {
                 if (onOpenDrawer != null) {
                     IconButton(onClick = onOpenDrawer) {
-                        Icon(Icons.Rounded.Menu, contentDescription = "打开侧栏", tint = SettingsTextMain)
+                        Icon(MeloraIcons.Menu, contentDescription = "打开侧栏", tint = SettingsTextMain)
                     }
                 }
             },
@@ -273,13 +259,13 @@ private fun SettingsMenuGroup(
         entries.forEachIndexed { index, entry ->
             SettingsEntryItem(
                 icon = entry.icon,
-                iconTint = entry.iconTint,
                 title = entry.title,
                 desc = entry.description,
+                compact = true,
                 onClick = { onNavigate(entry.destination) },
             )
             if (index < entries.lastIndex) {
-                SettingsDivider(Modifier.padding(start = 66.dp))
+                SettingsDivider(Modifier.padding(start = 60.dp))
             }
         }
     }
@@ -293,7 +279,7 @@ internal fun SubPageTopBar(title: String, onBack: () -> Unit) {
         colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
         navigationIcon = {
             IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回", tint = SettingsTextMain)
+                Icon(MeloraIcons.Back, contentDescription = "返回", tint = SettingsTextMain)
             }
         },
         title = { Text(title, fontSize = 19.sp, fontWeight = FontWeight.Medium, color = SettingsTextMain) },
@@ -303,25 +289,29 @@ internal fun SubPageTopBar(title: String, onBack: () -> Unit) {
 @Composable
 internal fun SettingsEntryItem(
     icon: ImageVector? = null,
-    iconTint: Color = SettingsBrandBlue,
     title: String,
     desc: String? = null,
     enabled: Boolean = true,
     status: String? = null,
+    compact: Boolean = false,
     onClick: () -> Unit,
 ) {
-    val chevronTint = if (MeloraAppearance.isDark) MeloraAppearance.textMuted else SettingsTextSub
+    val chevronTint = when {
+        MeloraAppearance.isDark || (compact && MeloraAppearance.isEInk) -> MeloraAppearance.textMuted
+        compact -> SettingsTextSub.copy(alpha = 0.80f)
+        else -> SettingsTextSub
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = if (compact) 12.dp else 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
-            SettingsRowIcon(icon, iconTint, containerSize = 36.dp, iconSize = 20.dp, shape = CircleShape)
-            Spacer(Modifier.width(14.dp))
+            SettingsRowIcon(icon, enabled = enabled, iconSize = if (compact) 24.dp else 22.dp)
+            Spacer(Modifier.width(12.dp))
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = SettingsTextMain)
@@ -339,25 +329,19 @@ internal fun SettingsEntryItem(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = chevronTint, modifier = Modifier.size(20.dp))
+        Icon(MeloraIcons.ChevronRight, contentDescription = null, tint = chevronTint, modifier = Modifier.size(18.dp))
     }
 }
 
 @Composable
-private fun SettingsRowIcon(icon: ImageVector, tint: Color, containerSize: Dp, iconSize: Dp, shape: Shape) {
-    val dark = MeloraAppearance.isDark
-    val eInk = MeloraAppearance.isEInk
-    val background = if (dark || eInk) MeloraAppearance.softFill else tint.copy(alpha = 0.12f)
-    val foreground = when {
-        eInk -> SettingsTextMain
-        dark -> SettingsTextMain.copy(alpha = 0.85f)
-        else -> tint
-    }
-    Box(
-        modifier = Modifier.size(containerSize).background(background, shape),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(icon, contentDescription = null, tint = foreground, modifier = Modifier.size(iconSize))
+internal fun SettingsRowIcon(icon: ImageVector, slot: Dp = 32.dp, enabled: Boolean = true, iconSize: Dp = 22.dp) {
+    Box(modifier = Modifier.size(slot), contentAlignment = Alignment.Center) {
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = if (enabled) SettingsTextSub else MeloraAppearance.textMuted,
+            modifier = Modifier.size(iconSize),
+        )
     }
 }
 
@@ -449,7 +433,6 @@ internal fun SettingsChoiceRow(
 @Composable
 internal fun CacheClearRow(
     icon: ImageVector,
-    iconTint: Color,
     label: String,
     sizeText: String,
     enabled: Boolean = true,
@@ -461,7 +444,7 @@ internal fun CacheClearRow(
             .height(44.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        SettingsRowIcon(icon, iconTint, containerSize = 30.dp, iconSize = 16.dp, shape = RoundedCornerShape(8.dp))
+        SettingsRowIcon(icon, slot = 30.dp, enabled = enabled)
         Spacer(Modifier.width(12.dp))
         Text(
             text = label,

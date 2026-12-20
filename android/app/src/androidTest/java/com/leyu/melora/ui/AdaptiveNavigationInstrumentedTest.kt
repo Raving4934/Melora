@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -156,8 +157,8 @@ class AdaptiveNavigationInstrumentedTest {
                 if (visible.value) NavigationHost()
             }
             compose.awaitStable("main-navigation-content")
-            compose.onNodeWithText("乐屿 · Melora").assertIsDisplayed()
-            compose.onNodeWithText("沉浸式音乐与听书体验").assertIsDisplayed()
+            compose.onNodeWithText("乐屿 Melora").assertIsDisplayed()
+            compose.onNodeWithText("沉浸式音乐与听书体验").assertDoesNotExist()
             compose.onNodeWithTag("main-navigation-item-5").assertIsSelected()
 
             compose.runOnIdle { viewport.value = portrait }
@@ -181,7 +182,7 @@ class AdaptiveNavigationInstrumentedTest {
                 Espresso.pressBack()
                 compose.awaitStable(mini)
                 compose.onNodeWithTag("main-navigation-content").assertIsDisplayed()
-                compose.onNodeWithText("乐屿 · Melora").assertIsDisplayed()
+                compose.onNodeWithText("乐屿 Melora").assertIsDisplayed()
                 compose.onNodeWithTag("main-navigation-item-5").assertIsSelected()
             }
 
@@ -189,7 +190,7 @@ class AdaptiveNavigationInstrumentedTest {
             compose.onNodeWithTag("main-navigation-item-7").assertIsSelected()
             compose.onNodeWithTag("main-navigation-item-5").performScrollTo().performClick()
             compose.onNodeWithTag("main-navigation-item-5").assertIsSelected()
-            compose.onNodeWithText("乐屿 · Melora").assertIsDisplayed()
+            compose.onNodeWithText("乐屿 Melora").assertIsDisplayed()
         } finally {
             try {
                 compose.runOnIdle { visible.value = false }
@@ -205,7 +206,7 @@ class AdaptiveNavigationInstrumentedTest {
 
     @Test fun navigationKeepsSelectionAcrossCompactAndExpandedWindows() {
         val drawer = compose.onNodeWithTag("main-navigation-drawer")
-        val brand = compose.onNodeWithText("乐屿 · Melora")
+        val brand = compose.onNodeWithText("乐屿 Melora")
         val openDrawer = compose.onNodeWithContentDescription("打开侧栏")
         val settings = compose.onNodeWithTag("main-navigation-item-7")
         val settingsContent = compose.onNodeWithText("基本设置")
@@ -214,7 +215,7 @@ class AdaptiveNavigationInstrumentedTest {
             compose.awaitStable(drawer)
             drawer.assertIsDisplayed()
             compose.awaitStable(brand)
-            compose.onNodeWithText("沉浸式音乐与听书体验").assertIsDisplayed()
+            compose.onNodeWithText("沉浸式音乐与听书体验").assertDoesNotExist()
             openDrawer.assertDoesNotExist()
         }
 
@@ -222,9 +223,13 @@ class AdaptiveNavigationInstrumentedTest {
         awaitExpandedDrawer()
         settings.performScrollTo()
         compose.awaitStable(settings)
+        val local = compose.onNodeWithTag("main-navigation-item-5")
+        val before = compose.boundsInSameFrame(local, settings)
         settings.performClick()
         compose.awaitStable(settingsContent)
         settings.assertIsSelected()
+        local.assertIsNotSelected()
+        assertEquals("切换选中项不应移动导航行", before, compose.boundsInSameFrame(local, settings))
 
         // 平板竖屏释放侧栏，侧滑与返回仍作用于抽屉。
         compose.runOnIdle { viewport.value = portrait }
@@ -324,6 +329,11 @@ class AdaptiveNavigationInstrumentedTest {
             item.performScrollTo()
             compose.awaitStable(item)
             val pixels = item.captureToImage().toPixelMap()
+            val background = if (item === local && MeloraAppearance.isEInk) {
+                MeloraAppearance.segmentTrack
+            } else MeloraAppearance.card
+            assertEquals("仅墨水屏选中项保留底色", background.toArgb(),
+                pixels[pixels.width * 9 / 10, pixels.height / 2].toArgb())
             var difference = 0f
             for (y in 0 until pixels.height) {
                 for (x in 0 until pixels.width) {
@@ -340,7 +350,13 @@ class AdaptiveNavigationInstrumentedTest {
             MeloraSettings.themeMode.value = ThemeMode.Light
             MeloraSettings.eInkMode.value = false
             showApp()
-            assertTrue("浅色侧栏应显示蓝色搜索图标", highestColorDifference(search) > 0.20f)
+            assertTrue("未选中项仅使用中性色", highestColorDifference(search) < 0.12f)
+            assertTrue("浅色侧栏用主题色提示选中项", highestColorDifference(local) > 0.20f)
+            compose.runOnIdle { MeloraSettings.themeMode.value = ThemeMode.Dark }
+            compose.waitUntil(5_000) { MeloraAppearance.isDark }
+            assertTrue("深色侧栏用主题色提示选中项", highestColorDifference(local) > 0.20f)
+            compose.runOnIdle { MeloraSettings.themeMode.value = ThemeMode.Light }
+            compose.waitUntil(5_000) { !MeloraAppearance.isDark }
 
             compose.runOnIdle { MeloraSettings.eInkMode.value = true }
             compose.waitUntil(5_000) { MeloraAppearance.isEInk }
@@ -352,14 +368,15 @@ class AdaptiveNavigationInstrumentedTest {
             val openDrawer = compose.onNodeWithContentDescription("打开侧栏")
             compose.awaitStable(openDrawer)
             openDrawer.performClick()
-            compose.awaitStable(compose.onNodeWithText("乐屿 · Melora"))
+            compose.awaitStable(compose.onNodeWithText("乐屿 Melora"))
             local.assertIsSelected()
             assertTrue("竖屏侧栏中未选中项应为灰阶", highestColorDifference(search) < 0.02f)
             assertTrue("竖屏侧栏中选中项应为灰阶", highestColorDifference(local) < 0.02f)
 
             compose.runOnIdle { MeloraSettings.eInkMode.value = false }
             compose.waitUntil(5_000) { !MeloraAppearance.isEInk }
-            assertTrue("退出墨水屏模式后应恢复彩色图标", highestColorDifference(search) > 0.20f)
+            assertTrue("退出墨水屏模式后选中项应恢复主题色", highestColorDifference(local) > 0.20f)
+            assertTrue("未选中项应保持中性色", highestColorDifference(search) < 0.12f)
         } finally {
             MeloraSettings.eInkMode.value = previousEInk
             MeloraSettings.themeMode.value = previousTheme

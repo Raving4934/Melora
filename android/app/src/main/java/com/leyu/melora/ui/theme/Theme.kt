@@ -32,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -45,7 +46,10 @@ import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -54,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogWindowProvider
 import com.leyu.melora.playback.ComponentBlurMode
 import com.leyu.melora.playback.MeloraSettings
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 private val LightColors = lightColorScheme(
@@ -244,9 +249,18 @@ fun MeloraTheme(
     dynamicColor: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val themeMode by MeloraSettings.themeMode.collectAsStateWithLifecycle()
-    val eInkMode by MeloraSettings.eInkMode.collectAsStateWithLifecycle()
-    val darkTheme = !eInkMode && themeMode.isDark(isSystemInDarkTheme())
+    // 在重组前一次发布选项和配色，避免 LazyColumn 子项在布局期间读到另一套主题。
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val systemDark = isSystemInDarkTheme()
+    LaunchedEffect(lifecycle, systemDark) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            combine(MeloraSettings.themeMode, MeloraSettings.eInkMode, ::Pair).collect { (theme, ink) ->
+                MeloraAppearance.update(theme, systemDark, ink)
+            }
+        }
+    }
+    val darkTheme = MeloraAppearance.isDark
+    val eInkMode = MeloraAppearance.isEInk
 
     val colorScheme = when {
         eInkMode -> EInkColors
@@ -257,9 +271,6 @@ fun MeloraTheme(
         darkTheme -> DarkColors
         else -> LightColors
     }
-
-    // 旧的全局颜色入口仍接收提交后的外观，抽屉和 Material 调色板在当前布局立即生效。
-    SideEffect { MeloraAppearance.update(darkTheme, eInkMode) }
 
     val blurMode by MeloraSettings.componentBlurMode.collectAsStateWithLifecycle()
     val badgeMode = MeloraSettings.qualityBadgeMode.collectAsStateWithLifecycle()

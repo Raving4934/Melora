@@ -42,7 +42,6 @@ import androidx.core.graphics.scale
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.SingletonImageLoader
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
@@ -50,7 +49,7 @@ import coil3.request.SuccessResult
 import coil3.request.allowConversionToBitmap
 import coil3.request.allowHardware
 import coil3.toBitmap
-import com.leyu.melora.playback.MeloraSettings
+import com.leyu.melora.ui.theme.MeloraAppearance
 import java.util.LinkedHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -147,13 +146,12 @@ internal fun rememberPlayerMotionEnabled(isVisible: Boolean): Boolean {
         }
     }
 
-    val eInkMode by MeloraSettings.eInkMode.collectAsStateWithLifecycle()
     return playerMotionEnabled(
         isVisible = isVisible,
         lifecycleResumed = lifecycleResumed.value,
         powerSaveMode = powerSaveMode.value,
         animationsEnabled = animationsEnabled.value,
-        eInkMode = eInkMode,
+        eInkMode = MeloraAppearance.isEInk,
     )
 }
 

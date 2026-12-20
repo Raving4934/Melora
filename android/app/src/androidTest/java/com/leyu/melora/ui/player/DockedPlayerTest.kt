@@ -88,8 +88,7 @@ class DockedPlayerTest {
         val previous = lyricFlow.value
         val width = mutableStateOf(720.dp)
         val ink = MeloraSettings.eInkMode.value
-        val wasDark = MeloraAppearance.isDark
-        val wasInk = MeloraAppearance.isEInk
+        val previousAppearance = MeloraAppearance.mode
         try {
             MeloraSettings.eInkMode.value = false
             lyricFlow.value = PlayerLyric(track.uid, track.title, track.artist, lines, "test")
@@ -162,7 +161,7 @@ class DockedPlayerTest {
             MeloraSettings.eInkMode.value = ink
             lyricFlow.value = previous
             compose.waitForIdle()
-            MeloraAppearance.update(wasDark, wasInk)
+            MeloraAppearance.mode = previousAppearance
         }
     }
 

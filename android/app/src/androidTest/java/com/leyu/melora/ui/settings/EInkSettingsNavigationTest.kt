@@ -7,8 +7,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -142,7 +140,7 @@ class EInkSettingsNavigationTest {
                             Modifier.size(48.dp).testTag("before-settings-row")
                                 .focusRequester(beforeRow).focusable(),
                         )
-                        SettingsEntryItem(Icons.Outlined.Tune, Color.Black, "测试设置", onClick = {})
+                        SettingsEntryItem(SettingsIcons.Tune, "测试设置", onClick = {})
                     }
                 }
             }

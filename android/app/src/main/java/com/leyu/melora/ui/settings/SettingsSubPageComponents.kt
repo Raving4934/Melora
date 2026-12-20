@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.settings
 
+import com.leyu.melora.ui.common.MeloraIcons
 import androidx.compose.foundation.border
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -29,16 +30,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.BugReport
-import androidx.compose.material.icons.outlined.Code
-import androidx.compose.material.icons.outlined.Gavel
-import androidx.compose.material.icons.automirrored.outlined.HelpOutline
-import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.MusicNote
-import androidx.compose.material.icons.outlined.Security
-import androidx.compose.material.icons.outlined.Subtitles
-import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -95,7 +86,6 @@ import com.leyu.melora.playback.withPersistableTreeAccess
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun BasicSettingsSubPage(onBack: () -> Unit) {
-    val themeMode by MeloraSettings.themeMode.collectAsStateWithLifecycle()
     val hideStatusBar by MeloraSettings.hideStatusBar.collectAsStateWithLifecycle()
     val blurMode by MeloraSettings.componentBlurMode.collectAsStateWithLifecycle()
     val showSongCovers by MeloraSettings.showSongCovers.collectAsStateWithLifecycle()
@@ -123,7 +113,7 @@ internal fun BasicSettingsSubPage(onBack: () -> Unit) {
                     modifier = Modifier.padding(top = 2.dp, bottom = 12.dp),
                 )
                 ThemeModeVisualSelector(
-                    selected = themeMode,
+                    selected = MeloraAppearance.mode.themeMode,
                     onSelect = { MeloraSettings.updateThemeMode(it) },
                 )
             }
@@ -675,7 +665,6 @@ internal fun OtherSettingsSubPage(onBack: () -> Unit) {
     val context = LocalContext.current
     val updatePlaylists by MeloraSettings.playlistAutoUpdate.collectAsStateWithLifecycle()
     val checkAppUpdates by MeloraSettings.autoCheckAppUpdates.collectAsStateWithLifecycle()
-    val eInkMode by MeloraSettings.eInkMode.collectAsStateWithLifecycle()
     val diagnosticLog by MeloraSettings.diagnosticLog.collectAsStateWithLifecycle()
     val diagnosticStoragePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) MeloraSettings.updateDiagnosticLog(context, true)
@@ -732,7 +721,7 @@ internal fun OtherSettingsSubPage(onBack: () -> Unit) {
         item { SectionCaption("显示适配") }
         item {
             SettingsCard(contentPadding = PaddingValues(vertical = 4.dp)) {
-                SwitchItem("墨水屏模式", "黑白高对比界面，减少动效，关闭模糊与逐字刷新", eInkMode) {
+                SwitchItem("墨水屏模式", "黑白高对比界面，减少动效，关闭模糊与逐字刷新", MeloraAppearance.isEInk) {
                     MeloraSettings.updateEInkMode(it)
                 }
             }
@@ -802,8 +791,7 @@ internal fun OtherSettingsSubPage(onBack: () -> Unit) {
                 SettingsDivider(Modifier.padding(vertical = 10.dp))
 
                 CacheClearRow(
-                    icon = Icons.Outlined.MusicNote,
-                    iconTint = Color(0xFFD97706),
+                    icon = MeloraIcons.Song,
                     label = "音频缓存",
                     sizeText = formatCacheBytes(cacheStats.audioBytes),
                     enabled = cacheStats.audioBytes > 0L && !cacheBusy,
@@ -813,8 +801,7 @@ internal fun OtherSettingsSubPage(onBack: () -> Unit) {
                 SettingsDivider(Modifier.padding(horizontal = 4.dp))
 
                 CacheClearRow(
-                    icon = Icons.Outlined.Image,
-                    iconTint = Color(0xFF059669),
+                    icon = SettingsIcons.Image,
                     label = "封面缓存",
                     sizeText = formatCacheBytes(cacheStats.imageBytes),
                     enabled = cacheStats.imageBytes > 0L && !cacheBusy,
@@ -824,8 +811,7 @@ internal fun OtherSettingsSubPage(onBack: () -> Unit) {
                 SettingsDivider(Modifier.padding(horizontal = 4.dp))
 
                 CacheClearRow(
-                    icon = Icons.Outlined.Subtitles,
-                    iconTint = Color(0xFF7C3AED),
+                    icon = SettingsIcons.Lyrics,
                     label = "歌词缓存",
                     sizeText = formatCacheBytes(cacheStats.lyricBytes),
                     enabled = cacheStats.lyricBytes > 0L && !cacheBusy,
@@ -876,22 +862,19 @@ internal fun AboutSubPage(onBack: () -> Unit) {
             item {
                 SettingsCard {
                     SettingsEntryItem(
-                        icon = Icons.Outlined.SystemUpdate,
-                        iconTint = Color(0xFF2563EB),
+                        icon = SettingsIcons.Update,
                         title = "检测更新",
                         onClick = updater::checkForUpdates,
                     )
                     SettingsDivider(Modifier.padding(start = 56.dp))
                     SettingsEntryItem(
-                        icon = Icons.Outlined.BugReport,
-                        iconTint = Color(0xFFEA580C),
+                        icon = SettingsIcons.Diagnostics,
                         title = "崩溃日志",
                         onClick = { modal = AboutModal.CrashLog },
                     )
                     SettingsDivider(Modifier.padding(start = 56.dp))
                     SettingsEntryItem(
-                        icon = Icons.AutoMirrored.Outlined.HelpOutline,
-                        iconTint = Color(0xFF0284C7),
+                        icon = SettingsIcons.Help,
                         title = "常见问题",
                         onClick = { modal = AboutModal.Faq },
                     )
@@ -902,22 +885,19 @@ internal fun AboutSubPage(onBack: () -> Unit) {
             item {
                 SettingsCard {
                     SettingsEntryItem(
-                        icon = Icons.Outlined.Security,
-                        iconTint = Color(0xFF0D9488),
+                        icon = SettingsIcons.Shield,
                         title = "用户隐私协议",
                         onClick = { modal = AboutModal.Privacy },
                     )
                     SettingsDivider(Modifier.padding(start = 56.dp))
                     SettingsEntryItem(
-                        icon = Icons.Outlined.Code,
-                        iconTint = Color(0xFF7C3AED),
+                        icon = SettingsIcons.Code,
                         title = "开源许可",
                         onClick = { modal = AboutModal.Licenses },
                     )
                     SettingsDivider(Modifier.padding(start = 56.dp))
                     SettingsEntryItem(
-                        icon = Icons.Outlined.Gavel,
-                        iconTint = Color(0xFFE11D48),
+                        icon = SettingsIcons.License,
                         title = "免责声明",
                         onClick = { modal = AboutModal.Disclaimer },
                     )

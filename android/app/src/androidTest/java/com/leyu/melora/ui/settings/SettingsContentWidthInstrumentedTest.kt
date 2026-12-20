@@ -23,8 +23,10 @@ import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -88,7 +90,8 @@ class SettingsContentWidthInstrumentedTest {
     }
 
     private fun assertGeometry(subPage: SettingsSubPage) {
-        val scroll = compose.onNode(hasScrollAction())
+        // 弹层也有滚动语义，宽度断言只测量设置页视口内的正文。
+        val scroll = compose.onNode(hasScrollAction() and hasAnyAncestor(hasTestTag("settings-test-viewport")))
         val nav = compose.onNodeWithContentDescription(if (subPage == SettingsSubPage.None) "打开侧栏" else "返回")
         compose.awaitStable(scroll)
         compose.awaitStable(nav)

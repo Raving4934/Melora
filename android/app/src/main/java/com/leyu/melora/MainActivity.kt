@@ -203,8 +203,7 @@ class MainActivity : ComponentActivity() {
             )
             val systemDark = resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
                 android.content.res.Configuration.UI_MODE_NIGHT_YES
-            val eInk = MeloraSettings.eInkMode.value
-            MeloraAppearance.update(!eInk && MeloraSettings.themeMode.value.isDark(systemDark), eInk)
+            MeloraAppearance.update(MeloraSettings.themeMode.value, systemDark, MeloraSettings.eInkMode.value)
             setContent {
                 AdaptiveDisplay {
                     MeloraTheme {

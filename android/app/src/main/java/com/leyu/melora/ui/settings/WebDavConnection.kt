@@ -1,5 +1,7 @@
 package com.leyu.melora.ui.settings
 
+import com.leyu.melora.ui.common.MeloraIcons
+
 import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -23,16 +25,6 @@ import androidx.compose.foundation.text.input.TextFieldDecorator
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.CloudQueue
-import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.Link
-import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -81,7 +73,6 @@ import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
 import com.leyu.melora.ui.common.rememberSheetDismiss
 import com.leyu.melora.ui.common.runCatchingCancellable
 import com.leyu.melora.ui.theme.MeloraAppearance
-import com.leyu.melora.ui.theme.currentMeloraSheetPalette
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
@@ -120,8 +111,7 @@ internal fun WebDavConnectionEntry(
 ) {
     var editing by remember { mutableStateOf(false) }
     SettingsEntryItem(
-        icon = Icons.Outlined.CloudQueue,
-        iconTint = SettingsBrandBlue,
+        icon = SettingsIcons.Cloud,
         title = "配置",
         desc = when {
             !ready -> "正在读取连接配置…"
@@ -228,7 +218,7 @@ private fun WebDavConnectionEditor(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    WebDavIcon()
+                    SettingsRowIcon(SettingsIcons.Cloud, slot = 32.dp)
                     Text(
                         "WebDAV 配置",
                         fontSize = 19.sp,
@@ -271,7 +261,7 @@ private fun WebDavConnectionEditor(
                         state = server,
                         label = "服务器地址",
                         placeholder = "https://nas.example.com/dav/",
-                        icon = Icons.Outlined.Link,
+                        icon = MeloraIcons.Link,
                         enabled = !busy,
                         keyboardType = KeyboardType.Uri,
                     )
@@ -280,7 +270,7 @@ private fun WebDavConnectionEditor(
                         state = folder,
                         label = "子文件夹名称",
                         placeholder = WebDavConfig.DEFAULT_FOLDER,
-                        icon = Icons.Outlined.Folder,
+                        icon = SettingsIcons.Folder,
                         enabled = !busy,
                     )
                 }
@@ -289,7 +279,7 @@ private fun WebDavConnectionEditor(
                         state = account,
                         label = "账号",
                         placeholder = "服务器要求登录时填写",
-                        icon = Icons.Outlined.Person,
+                        icon = MeloraIcons.Account,
                         enabled = !busy,
                     )
                     SettingsDivider(Modifier.padding(start = 48.dp))
@@ -297,7 +287,7 @@ private fun WebDavConnectionEditor(
                         state = password,
                         label = "密码",
                         placeholder = "密码或应用专用密码",
-                        icon = Icons.Outlined.Lock,
+                        icon = SettingsIcons.Lock,
                         enabled = !busy,
                         passwordObfuscation = if (visiblePassword) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
                         trailingContent = {
@@ -306,7 +296,7 @@ private fun WebDavConnectionEditor(
                                 onClick = { visiblePassword = !visiblePassword },
                             ) {
                                 Icon(
-                                    if (visiblePassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    if (visiblePassword) SettingsIcons.EyeOff else SettingsIcons.Eye,
                                     if (visiblePassword) "隐藏密码" else "显示密码",
                                     modifier = Modifier.size(20.dp),
                                 )
@@ -316,18 +306,6 @@ private fun WebDavConnectionEditor(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun WebDavIcon() {
-    val palette = currentMeloraSheetPalette()
-    Box(
-        modifier = Modifier.size(40.dp).clip(RoundedCornerShape(12.dp))
-            .background(palette.iconWell(palette.tintBlue)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(Icons.Outlined.CloudQueue, null, tint = palette.brand, modifier = Modifier.size(22.dp))
     }
 }
 
@@ -448,7 +426,7 @@ private fun WebDavFeedback(feedback: ConnectionFeedback?, action: ConnectionActi
     ) {
         if (feedback != null) {
             Icon(
-                if (failed) Icons.Outlined.ErrorOutline else Icons.Outlined.CheckCircle,
+                if (failed) SettingsIcons.Error else SettingsIcons.Success,
                 null,
                 tint = color,
                 modifier = Modifier.size(16.dp),

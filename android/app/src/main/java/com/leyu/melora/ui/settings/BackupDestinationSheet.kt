@@ -3,7 +3,6 @@ package com.leyu.melora.ui.settings
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,11 +18,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Cloud
-import androidx.compose.material.icons.outlined.DeviceHub
-import androidx.compose.material.icons.outlined.HourglassEmpty
-import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -253,7 +247,7 @@ private fun DestinationOptions(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             DestinationCard(
                 label = if (restore) "本地恢复" else "备份至本地",
-                icon = Icons.Outlined.PhoneAndroid,
+                icon = SettingsIcons.Phone,
                 available = true,
                 canChoose = canChoose,
                 modifier = Modifier.weight(1f),
@@ -261,7 +255,7 @@ private fun DestinationOptions(
             )
             DestinationCard(
                 label = if (restore) "网络恢复" else "备份至网络",
-                icon = Icons.Outlined.Cloud,
+                icon = SettingsIcons.Cloud,
                 available = networkReady,
                 canChoose = canChoose && !reading,
                 modifier = Modifier.weight(1f),
@@ -272,7 +266,7 @@ private fun DestinationOptions(
         if (!restore) {
             DestinationCard(
                 label = "备份至本地与网络",
-                icon = Icons.Outlined.DeviceHub,
+                icon = SettingsIcons.Devices,
                 available = networkReady,
                 canChoose = canChoose,
                 modifier = Modifier.fillMaxWidth(),
@@ -349,7 +343,7 @@ private fun NetworkRestoreNotice(
 private fun NetworkBackupProgress(modifier: Modifier) {
     val label = "正在读取网络备份"
     if (MeloraAppearance.isEInk) {
-        Icon(Icons.Outlined.HourglassEmpty, contentDescription = label, modifier = modifier, tint = backupSheetAccent)
+        Icon(SettingsIcons.Hourglass, contentDescription = label, modifier = modifier, tint = backupSheetAccent)
     } else {
         CircularProgressIndicator(
             modifier = modifier.semantics { contentDescription = label },
@@ -371,7 +365,6 @@ private fun DestinationCard(
 ) {
     val eInk = MeloraAppearance.isEInk
     val dark = MeloraAppearance.isDark
-    val accent = backupSheetAccent
     Surface(
         onClick = onClick,
         enabled = available && canChoose,
@@ -394,27 +387,15 @@ private fun DestinationCard(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(
-                        when {
-                            eInk -> MeloraAppearance.softFill
-                            dark -> DarkGlass.icon
-                            else -> LightSheetFrost.iconWell
-                        },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
+            Box(modifier = Modifier.size(36.dp), contentAlignment = Alignment.Center) {
                 if (showProgress) {
                     NetworkBackupProgress(Modifier.size(20.dp))
                 } else {
                     Icon(
                         icon,
                         contentDescription = null,
-                        tint = if (available) accent else accent.copy(alpha = 0.42f),
-                        modifier = Modifier.size(20.dp),
+                        tint = if (available && canChoose) SettingsTextSub else MeloraAppearance.textMuted,
+                        modifier = Modifier.size(22.dp),
                     )
                 }
             }

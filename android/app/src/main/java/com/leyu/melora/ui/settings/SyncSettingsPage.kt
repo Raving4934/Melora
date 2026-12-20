@@ -27,21 +27,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.MenuBook
-import androidx.compose.material.icons.automirrored.outlined.QueueMusic
-import androidx.compose.material.icons.outlined.Backup
-import androidx.compose.material.icons.outlined.FavoriteBorder
-import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.HourglassEmpty
-import androidx.compose.material.icons.outlined.Restore
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Sync
-import androidx.compose.material.icons.outlined.SyncProblem
-import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -86,6 +71,7 @@ import com.leyu.melora.playback.WebDavConfig
 import com.leyu.melora.playback.WebDavConfigStore
 import com.leyu.melora.playback.WebDavException
 import com.leyu.melora.playback.WebDavSync
+import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.enumNameSaver
 import com.leyu.melora.ui.common.MeloraBottomSheet
 import com.leyu.melora.ui.common.MeloraSheetActionBar
@@ -280,7 +266,7 @@ internal fun SyncSettingsSubPage(onBack: () -> Unit) {
                     if (recordsBusy) {
                         val label = "正在处理 WebDAV 同步"
                         if (MeloraAppearance.isEInk) {
-                            Icon(Icons.Outlined.HourglassEmpty, contentDescription = label, tint = SettingsTextMain)
+                            Icon(SettingsIcons.Hourglass, contentDescription = label, tint = SettingsTextMain)
                         } else {
                             CircularProgressIndicator(
                                 modifier = Modifier.semantics { contentDescription = label },
@@ -311,7 +297,7 @@ internal fun SyncSettingsSubPage(onBack: () -> Unit) {
                 }
                 if (syncEnabled) {
                     SettingsDivider()
-                    SettingsEntryItem(Icons.Outlined.Sync, SettingsBrandBlue, "立即同步",
+                    SettingsEntryItem(SettingsIcons.Sync, "立即同步",
                         syncStatus.ifBlank { "等待同步" },
                         enabled = recordsAvailable && saved != null) {
                         runAction("", FeedbackArea.RECORDS) {
@@ -323,8 +309,7 @@ internal fun SyncSettingsSubPage(onBack: () -> Unit) {
                     if (syncConflicts.isNotEmpty()) {
                         SettingsDivider()
                         SettingsEntryItem(
-                            icon = Icons.Outlined.SyncProblem,
-                            iconTint = SettingsBrandBlue,
+                            icon = SettingsIcons.Sync,
                             title = "处理同步冲突",
                             desc = "${syncConflicts.size} 项记录需要你选择",
                             enabled = recordsAvailable && saved != null,
@@ -378,17 +363,17 @@ internal fun SyncSettingsSubPage(onBack: () -> Unit) {
         item { SectionCaption("备份与恢复") }
         item {
             SettingsCard(contentPadding = PaddingValues(0.dp)) {
-                SettingsEntryItem(Icons.Outlined.FolderOpen, SettingsBrandBlue, "本地备份目录",
+                SettingsEntryItem(SettingsIcons.Folder, "本地备份目录",
                     directoryLabel ?: "选择保存备份的文件夹", enabled = backupsAvailable) {
                     openSystemPicker { directoryPicker.launch(preferences.directory) }
                 }
                 SettingsDivider()
-                SettingsEntryItem(Icons.Outlined.Backup, SettingsBrandBlue, "备份", "按备份设置保存 ZIP 文件", enabled = backupsAvailable) { menu = BackupMenu.BACKUP }
+                SettingsEntryItem(SettingsIcons.Backup, "备份", "按备份设置保存 ZIP 文件", enabled = backupsAvailable) { menu = BackupMenu.BACKUP }
                 SettingsDivider()
-                SettingsEntryItem(Icons.Outlined.Restore, SettingsBrandBlue, "恢复", "从本地或网络备份按跳过配置恢复", enabled = backupsAvailable) { menu = BackupMenu.RESTORE }
+                SettingsEntryItem(SettingsIcons.Restore, "恢复", "从本地或网络备份按跳过配置恢复", enabled = backupsAvailable) { menu = BackupMenu.RESTORE }
                 if (recoveryAvailable) {
                     SettingsDivider()
-                    SettingsEntryItem(Icons.Outlined.FolderOpen, SettingsBrandBlue, "另存上次保留的原文件副本", enabled = backupsAvailable) {
+                    SettingsEntryItem(SettingsIcons.Folder, "另存上次保留的原文件副本", enabled = backupsAvailable) {
                         scope.launch {
                             runCatchingCancellable { BackupManager.recoveryFileName(context) }
                                 .onSuccess { name -> openSystemPicker { recoveryPicker.launch(name) } }
@@ -582,13 +567,13 @@ private fun BackupIgnoreSheet(
 }
 
 private val BackupSection.icon get() = when (this) {
-    BackupSection.SETTINGS -> Icons.Outlined.Tune
-    BackupSection.FAVORITES -> Icons.Outlined.FavoriteBorder
-    BackupSection.PLAYLISTS -> Icons.AutoMirrored.Outlined.QueueMusic
-    BackupSection.RECENT_PLAYS -> Icons.Outlined.History
-    BackupSection.SEARCH_HISTORY -> Icons.Outlined.Search
-    BackupSection.PLAYBACK_PROGRESS -> Icons.AutoMirrored.Outlined.MenuBook
-    BackupSection.SOURCES -> Icons.Rounded.Extension
+    BackupSection.SETTINGS -> SettingsIcons.Tune
+    BackupSection.FAVORITES -> MeloraIcons.Heart
+    BackupSection.PLAYLISTS -> MeloraIcons.Playlist
+    BackupSection.RECENT_PLAYS -> MeloraIcons.History
+    BackupSection.SEARCH_HISTORY -> MeloraIcons.Search
+    BackupSection.PLAYBACK_PROGRESS -> MeloraIcons.Book
+    BackupSection.SOURCES -> SettingsIcons.AudioSource
 }
 
 @Composable
@@ -610,20 +595,6 @@ private fun BackupSectionRows(
             dark -> DarkGlass.selectedFill.copy(alpha = 0.40f)
             else -> SettingsBrandBlue.copy(alpha = 0.055f)
         }
-        val iconBg = when {
-            checked && !eInk -> SettingsBrandBlue.copy(alpha = if (dark) 0.24f else 0.13f)
-            eInk -> Color.Transparent
-            dark -> DarkGlass.icon
-            else -> LightSheetFrost.iconWell
-        }
-        val iconWellModifier = Modifier
-            .size(30.dp)
-            .clip(RoundedCornerShape(9.dp))
-            .background(iconBg)
-            .then(
-                if (eInk) Modifier.border(1.dp, MeloraAppearance.textSub.copy(alpha = 0.4f), RoundedCornerShape(9.dp))
-                else Modifier,
-            )
         val focusOutline = if (enabled && focused && keyboardInput) {
             Modifier.border(1.dp, SettingsBrandBlue.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
         } else Modifier
@@ -646,14 +617,7 @@ private fun BackupSectionRows(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Box(modifier = iconWellModifier, contentAlignment = Alignment.Center) {
-                Icon(
-                    section.icon,
-                    contentDescription = null,
-                    tint = if (checked && enabled) SettingsBrandBlue else SettingsTextSub,
-                    modifier = Modifier.size(17.dp),
-                )
-            }
+            SettingsRowIcon(section.icon, slot = 30.dp, enabled = enabled)
             Text(
                 section.label,
                 modifier = Modifier.weight(1f),
@@ -694,7 +658,7 @@ private fun BackupSectionRows(
             ) {
                 if (checked) {
                     Icon(
-                        Icons.Rounded.Check,
+                        MeloraIcons.Check,
                         contentDescription = null,
                         tint = Color.White,
                         modifier = Modifier.size(14.dp),

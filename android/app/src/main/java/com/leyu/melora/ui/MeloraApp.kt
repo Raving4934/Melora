@@ -5,6 +5,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -12,6 +13,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -35,29 +37,20 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.Explore
-import androidx.compose.material.icons.outlined.FavoriteBorder
-import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Leaderboard
-import androidx.compose.material.icons.outlined.MusicNote
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.QueueMusic
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -85,20 +78,29 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.LayerOutsets
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.leyu.melora.R
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlatformSource
 import com.leyu.melora.playback.PlaybackController
@@ -144,16 +146,13 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import com.leyu.melora.ui.theme.MeloraAppearance
-import com.leyu.melora.ui.theme.currentMeloraSheetPalette
+import com.leyu.melora.ui.common.MeloraIcons
 
 private val PrimaryTopBarHeight = 64.dp
 // 统一全局背景底色：高端暖灰画布 (0xFFF4F5F7)
 private val CanvasBackground: Color get() = MeloraAppearance.canvas
 private val TextDark: Color get() = MeloraAppearance.textMain
 private val TextGray: Color get() = MeloraAppearance.textSub
-
-// 侧栏便当卡片：统一使用发丝微描边，彻底消除单向物理阴影带来的发脏不均
-private val DrawerCardColor: Color get() = if (MeloraAppearance.isDark) MeloraAppearance.card else Color.White
 
 internal fun shouldUsePersistentDrawer(windowWidth: Dp, windowHeight: Dp): Boolean =
     windowWidth > windowHeight && windowWidth >= 600.dp && windowHeight >= 480.dp
@@ -162,7 +161,7 @@ internal fun shouldUsePersistentDrawer(windowWidth: Dp, windowHeight: Dp): Boole
 private fun DrawerSurface(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Surface(
         shape = RoundedCornerShape(20.dp),
-        color = DrawerCardColor,
+        color = MeloraAppearance.card,
         shadowElevation = 0.dp,
         border = MeloraAppearance.cardBorder,
         modifier = modifier,
@@ -173,19 +172,17 @@ private fun DrawerSurface(modifier: Modifier = Modifier, content: @Composable ()
 private data class MainTabItem(
     val label: String,
     val icon: ImageVector,
-    val color: Color,
 )
 
-// 按照用户需求定制的侧栏完整选项序列：搜索、排行榜、发现、歌单、听书、本地歌曲、我的列表、设置
 private val tabs = listOf(
-    MainTabItem("搜索", Icons.Outlined.Search, Color(0xFF1E88E5)),
-    MainTabItem("排行榜", Icons.Outlined.Leaderboard, Color(0xFFE53935)),
-    MainTabItem("发现", Icons.Outlined.Explore, Color(0xFFFB8C00)),
-    MainTabItem("歌单", Icons.AutoMirrored.Outlined.QueueMusic, Color(0xFF00897B)),
-    MainTabItem("听书", Icons.Outlined.Headphones, Color(0xFF8E24AA)),
-    MainTabItem("本地歌曲", Icons.Outlined.MusicNote, Color(0xFF16A34A)),
-    MainTabItem("我的列表", Icons.Outlined.FavoriteBorder, Color(0xFF3949AB)),
-    MainTabItem("设置", Icons.Outlined.Settings, Color(0xFF546E7A)),
+    MainTabItem("搜索", MeloraIcons.Search),
+    MainTabItem("排行榜", MeloraIcons.Charts),
+    MainTabItem("发现", MeloraIcons.Discover),
+    MainTabItem("歌单", MeloraIcons.Playlist),
+    MainTabItem("听书", MeloraIcons.Headphones),
+    MainTabItem("本地歌曲", MeloraIcons.Local),
+    MainTabItem("我的列表", MeloraIcons.Heart),
+    MainTabItem("设置", MeloraIcons.Settings),
 )
 
 internal val StartupPage.navigationIcon: ImageVector get() = tabs[tab].icon
@@ -265,7 +262,7 @@ private fun MainPageHeader(
                 1 -> LeaderboardPlatformFilter(onOpenPlatformPicker = { platformPickerOpen = true })
                 3 -> PlaylistTopBarFilter(onOpenPlatformPicker = { platformPickerOpen = true })
                 4 -> IconButton(onClick = onSearch) {
-                    Icon(Icons.Outlined.Search, contentDescription = "搜索听书", tint = TextDark)
+                    Icon(MeloraIcons.Search, contentDescription = "搜索听书", tint = TextDark)
                 }
                 else -> Unit
             }
@@ -419,7 +416,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                 .fillMaxSize()
                 .background(CanvasBackground),
         ) {
-        // --- 1. 左侧抽屉 Bento 便当卡片群（质感白卡 + 柔和阴影，高级质感） ---
+        // 抽屉与宽屏常驻栏共用同一套导航。
         Column(
             modifier = Modifier
                 .width(drawerWidth)
@@ -439,34 +436,39 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                 .padding(
                     start = 12.dp,
                     end = 12.dp,
-                    top = if (isCompactLandscape) WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 8.dp else 36.dp,
+                    top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 10.dp,
                 )
                 .navigationBarsPadding()
                 .padding(bottom = miniBarHeight + 20.dp),
             verticalArrangement = Arrangement.spacedBy(if (isCompactLandscape) 8.dp else 12.dp),
         ) {
-            // Bento Card 1: 顶部项目品牌卡片
             DrawerSurface(Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(
-                            horizontal = if (isCompactLandscape) 14.dp else 18.dp,
-                            vertical = if (isCompactLandscape) 12.dp else 18.dp,
-                        ),
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .heightIn(min = if (isCompactLandscape) 48.dp else 62.dp)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "乐屿 · Melora",
-                        fontSize = if (isCompactLandscape) 17.sp else 19.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = TextDark,
+                    Image(
+                        painterResource(R.drawable.ic_melora_logo),
+                        contentDescription = null,
+                        modifier = Modifier.size(24.dp),
+                        colorFilter = if (MeloraAppearance.isEInk) {
+                            ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+                        } else null,
                     )
+                    Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "沉浸式音乐与听书体验",
-                        fontSize = if (isCompactLandscape) 11.sp else 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = TextGray,
-                        modifier = Modifier.padding(top = 4.dp),
+                        text = buildAnnotatedString {
+                            append("乐屿 ")
+                            withStyle(SpanStyle(color = TextGray, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)) {
+                                append("Melora")
+                            }
+                        },
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextDark,
                     )
                 }
             }
@@ -505,17 +507,18 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("main-navigation-exit")
-                            .clickable(onClick = exitApp)
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                            .clickable(role = Role.Button, onClick = exitApp)
+                            .heightIn(min = 48.dp)
+                            .padding(horizontal = 22.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
-                            Icons.Outlined.Info,
+                            MeloraIcons.Exit,
                             contentDescription = null,
-                            tint = MeloraAppearance.accent,
-                            modifier = Modifier.size(18.dp),
+                            tint = TextGray,
+                            modifier = Modifier.size(21.dp),
                         )
-                        Spacer(Modifier.width(12.dp))
+                        Spacer(Modifier.width(16.dp))
                         Text(
                             text = "退出乐屿",
                             fontSize = 14.sp,
@@ -579,7 +582,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                                         scope.launch {
                                             drawerOffset.animateTo(if (drawerOffset.value > 10f) 0f else drawerWidthPx, drawerSpring)
                                         }
-                                    }) { Icon(Icons.Rounded.Menu, contentDescription = "打开侧栏", tint = TextDark) }
+                                    }) { Icon(MeloraIcons.Menu, contentDescription = "打开侧栏", tint = TextDark) }
                                 }
                             }
                             val primaryHeader: @Composable () -> Unit = {
@@ -610,7 +613,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                                             var scrollRequest by remember { mutableIntStateOf(0) }
                                             val backIcon: @Composable () -> Unit = {
                                                 IconButton(onClick = { catalog = null }) {
-                                                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回发现", tint = TextDark)
+                                                    Icon(MeloraIcons.Back, contentDescription = "返回发现", tint = TextDark)
                                                 }
                                             }
                                             val header: @Composable () -> Unit = {
@@ -821,13 +824,21 @@ private fun LeaderboardPlatformFilter(onOpenPlatformPicker: () -> Unit) {
                     modifier = Modifier
                         .size(7.dp)
                         .clip(CircleShape)
-                        .background(platform.dotColor.copy(alpha = 0.55f)),
+                        .background(if (MeloraAppearance.isEInk) TextGray else platform.dotColor.copy(alpha = 0.55f)),
                 )
                 Spacer(Modifier.width(6.dp))
-                Text(sourceAliasDisplay(platform.id, platform.boardLabel), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TextDark)
+                Text(
+                    sourceAliasDisplay(platform.id, platform.boardLabel),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextDark,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 104.dp),
+                )
                 Spacer(Modifier.width(2.dp))
                 Icon(
-                    Icons.Rounded.KeyboardArrowDown,
+                    MeloraIcons.ChevronDown,
                     contentDescription = "切换平台",
                     tint = TextGray,
                     modifier = Modifier.size(15.dp),
@@ -837,58 +848,48 @@ private fun LeaderboardPlatformFilter(onOpenPlatformPicker: () -> Unit) {
     }
 }
 
-// 侧栏列表项：精致微徽标设计
 @Composable
 private fun DrawerItemEntry(item: MainTabItem, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val palette = currentMeloraSheetPalette()
-    val dark = palette.isDark
-    val iconBg = when {
-        palette.isEInk -> if (selected) palette.segmentTrack else palette.softFill
-        dark && selected -> palette.brand.copy(alpha = 0.16f)
-        else -> palette.iconWell(item.color.copy(alpha = 0.12f))
-    }
-    val iconTint = when {
-        palette.isEInk -> palette.textMain
-        dark && selected -> palette.brand
-        dark -> palette.textSub
-        else -> item.color
-    }
-    val labelColor = when {
-        selected && dark -> palette.brand
-        selected -> palette.brand.copy(alpha = 0.75f)
-        else -> palette.textMain
-    }
-    val rowColor = if (dark) Color(0xFF242428) else palette.softFill
+    val eInk = MeloraAppearance.isEInk
+    val target = if (selected) 1f else 0f
+    val emphasis = if (eInk) target else animateFloatAsState(
+        targetValue = target,
+        animationSpec = tween(180),
+        label = "drawerSelection",
+    ).value
+    val accent = MeloraAppearance.brand
     Row(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 2.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) rowColor else Color.Transparent)
+            .background(if (eInk && selected) MeloraAppearance.segmentTrack else Color.Transparent)
             .selectable(selected = selected, role = Role.Tab, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .heightIn(min = 50.dp)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(CircleShape)
-                .background(iconBg),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                item.icon,
-                contentDescription = null,
-                tint = iconTint,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-        Spacer(Modifier.width(12.dp))
+        Icon(
+            item.icon,
+            contentDescription = null,
+            tint = lerp(TextGray, accent, emphasis),
+            // 保持布局尺寸，图标从中心放大到 23dp，文字从左侧放大到 15sp。
+            modifier = Modifier.size(21.dp).graphicsLayer {
+                scaleX = 1f + emphasis * (2f / 21f)
+                scaleY = scaleX
+            },
+        )
+        Spacer(Modifier.width(16.dp))
         Text(
             text = item.label,
+            modifier = Modifier.graphicsLayer {
+                transformOrigin = TransformOrigin(0f, 0.5f)
+                scaleX = 1f + emphasis / 14f
+                scaleY = scaleX
+            },
             fontSize = 14.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = labelColor,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = lerp(TextDark, accent, emphasis),
         )
     }
 }

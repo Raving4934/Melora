@@ -1,5 +1,7 @@
 package com.leyu.melora.ui.settings
 
+import com.leyu.melora.ui.common.MeloraIcons
+
 import com.leyu.melora.ui.common.MeloraBottomSheet
 import com.leyu.melora.ui.common.MeloraWaitingIndicator
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
@@ -27,13 +29,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.Update
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -74,7 +69,6 @@ import com.leyu.melora.playback.formatCacheBytes
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.ui.text.style.TextOverflow
 import com.leyu.melora.ui.theme.MeloraAppearance
 import kotlinx.coroutines.Dispatchers
@@ -136,7 +130,7 @@ internal fun AboutModalSheet(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        Icons.Rounded.Close,
+                        SettingsIcons.Close,
                         contentDescription = "关闭",
                         tint = SettingsTextSub,
                         modifier = Modifier.size(17.dp),
@@ -229,9 +223,9 @@ internal fun ApkUpdatePanel(
             } else {
                 Icon(
                     when {
-                        phase == ApkUpdatePhase.Failed -> Icons.Rounded.ErrorOutline
-                        hasUpdate -> Icons.Rounded.Update
-                        else -> Icons.Rounded.CheckCircle
+                        phase == ApkUpdatePhase.Failed -> SettingsIcons.Error
+                        hasUpdate -> SettingsIcons.Update
+                        else -> SettingsIcons.Success
                     },
                     contentDescription = null, tint = SettingsBrandBlue, modifier = Modifier.size(32.dp),
                 )
@@ -608,7 +602,7 @@ private fun CrashLogContent() {
                     shape = CircleShape,
                     modifier = Modifier.weight(1f).heightIn(min = 44.dp),
                 ) {
-                    Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Icon(MeloraIcons.Trash, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("清空日志", fontSize = 13.sp)
                 }
@@ -623,7 +617,7 @@ private fun CrashLogContent() {
                     colors = ButtonDefaults.buttonColors(containerColor = SettingsBrandBlue),
                     modifier = Modifier.weight(1f).heightIn(min = 44.dp),
                 ) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Icon(SettingsIcons.Copy, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("复制日志", fontSize = 13.sp)
                 }
@@ -642,7 +636,7 @@ private fun CrashLogContent() {
                         .background(Color(0xFF10B981).copy(alpha = 0.12f)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = Color(0xFF10B981), modifier = Modifier.size(30.dp))
+                    Icon(SettingsIcons.Success, contentDescription = null, tint = Color(0xFF10B981), modifier = Modifier.size(30.dp))
                 }
                 Spacer(Modifier.height(12.dp))
                 Text("暂无崩溃记录", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = SettingsTextMain)
@@ -672,7 +666,7 @@ private fun CrashLogContent() {
                     shape = CircleShape,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
                 ) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(SettingsIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("复制设备环境信息", fontSize = 13.sp)
                 }
@@ -727,7 +721,7 @@ private fun FaqContent() {
             colors = ButtonDefaults.buttonColors(containerColor = SettingsBrandBlue),
             modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
         ) {
-            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+            Icon(SettingsIcons.ExternalLink, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
             Text("前往 GitHub 提交 Issue", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
         }

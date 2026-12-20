@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.settings
 
+import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.MeloraBottomSheet
 import com.leyu.melora.ui.common.MeloraWaitingIndicator
 import com.leyu.melora.ui.common.MeloraSheetForm
@@ -27,12 +28,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.PlatformTextStyle
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.material.icons.outlined.Link
-import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
@@ -49,16 +45,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Build
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Extension
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -107,7 +93,6 @@ import com.leyu.melora.playback.lx.LxScriptStore
 import com.leyu.melora.playback.sdk.LxScriptPool
 import com.leyu.melora.playback.sdk.SourceResolver
 import com.leyu.melora.ui.theme.MeloraAppearance
-import com.leyu.melora.ui.theme.DarkGlass
 import com.leyu.melora.ui.theme.meloraSwitchColors
 import com.leyu.melora.ui.common.runCatchingCancellable
 import com.leyu.melora.ui.common.sourceAliasDisplay
@@ -386,7 +371,7 @@ fun LxSourceScreen(modifier: Modifier = Modifier) {
                 SettingsCard(contentPadding = PaddingValues(0.dp)) {
                     scripts.forEachIndexed { index, script ->
                         key(script.id) {
-                            if (index > 0) SettingsDivider(Modifier.padding(start = 68.dp, end = 16.dp))
+                            if (index > 0) SettingsDivider(Modifier.padding(start = 64.dp, end = 16.dp))
                             SourceRow(
                                 script = script,
                                 enabled = !busy,
@@ -460,21 +445,19 @@ fun LxSourceScreen(modifier: Modifier = Modifier) {
         item { SectionCaption("导入与导出") }
         item {
             SettingsCard(contentPadding = PaddingValues(0.dp)) {
-                ActionRow(
-                    icon = Icons.Rounded.Add,
-                    label = "导入音源脚本",
+                SourceGroupActionRow(
+                    icon = MeloraIcons.Download,
+                    title = "导入音源脚本",
                     subtitle = "支持本地文件与 HTTP/HTTPS 直链导入",
-                    tint = Color(0xFF1E88E5),
                     enabled = !busy,
                 ) {
                     importChooserOpen = true
                 }
-                SettingsDivider(Modifier.padding(start = 68.dp, end = 16.dp))
-                ActionRow(
-                    icon = Icons.Rounded.Upload,
-                    label = if (scripts.isEmpty()) "导出全部音源" else "导出全部音源（${scripts.size} 个）",
+                SettingsDivider(Modifier.padding(start = 64.dp, end = 16.dp))
+                SourceGroupActionRow(
+                    icon = SettingsIcons.Backup,
+                    title = if (scripts.isEmpty()) "导出全部音源" else "导出全部音源（${scripts.size} 个）",
                     subtitle = "导出 .json 合集，保留音源更新链接",
-                    tint = Color(0xFF7C3AED),
                     enabled = scripts.isNotEmpty() && !busy,
                 ) {
                     context.launchSystemFilePicker {
@@ -482,12 +465,11 @@ fun LxSourceScreen(modifier: Modifier = Modifier) {
                         bundleExporter.launch("melora-sources-$timestamp.json")
                     }
                 }
-                SettingsDivider(Modifier.padding(start = 68.dp, end = 16.dp))
-                ActionRow(
-                    icon = Icons.Rounded.Refresh,
-                    label = "重新加载音源",
+                SettingsDivider(Modifier.padding(start = 64.dp, end = 16.dp))
+                SourceGroupActionRow(
+                    icon = MeloraIcons.Refresh,
+                    title = "重新加载音源",
                     subtitle = "清空解析缓存并重新初始化脚本引擎",
-                    tint = Color(0xFF0284C7),
                     enabled = !busy,
                 ) {
                     refreshSources("已清空解析缓存")
@@ -560,15 +542,10 @@ private fun SourceModalSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                    .padding(start = 30.dp, end = 20.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SourceIcon(
-                    icon = icon, tint = BrandBlue,
-                    background = if (MeloraAppearance.isDark) DarkGlass.icon else BrandBlue.copy(alpha = 0.12f),
-                    size = 44.dp, iconSize = 22.dp, radius = 12.dp,
-                )
-                Spacer(Modifier.width(12.dp))
+                SourceLeadingIcon(icon)
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = title,
@@ -608,14 +585,12 @@ internal fun ImportSourceSheet(
 ) {
     SourceModalSheet(
         onDismiss = onDismiss,
-        icon = Icons.Outlined.FolderOpen,
+        icon = SettingsIcons.SourceScript,
         title = "导入音源脚本",
         subtitle = "选择从本地文件选取或从网络链接导入兼容 JS 音源",
     ) { closeSheet ->
         SourceSheetAction(
-            icon = Icons.Outlined.FolderOpen,
-            iconTint = BrandBlue,
-            iconBg = BrandBlue.copy(alpha = 0.12f),
+            icon = SettingsIcons.Folder,
             title = "选择 JS 文件",
             subtitle = "仅选择设备存储中的 .js 音源脚本",
             titleColor = TextMain,
@@ -626,18 +601,14 @@ internal fun ImportSourceSheet(
             },
         )
         SourceSheetAction(
-            icon = Icons.Outlined.Link,
-            iconTint = Color(0xFF059669),
-            iconBg = Color(0xFF059669).copy(alpha = 0.12f),
+            icon = MeloraIcons.Link,
             title = "从链接导入",
             subtitle = "粘贴 HTTP/HTTPS 音源脚本直链",
             titleColor = TextMain,
             onClick = { closeSheet(onOnlineUrl) },
         )
         SourceSheetAction(
-            icon = Icons.Rounded.Refresh,
-            iconTint = Color(0xFF7C3AED),
-            iconBg = Color(0xFF7C3AED).copy(alpha = 0.12f),
+            icon = SettingsIcons.Restore,
             title = "恢复音源备份",
             subtitle = "选择此前导出的 .json 音源合集",
             titleColor = TextMain,
@@ -673,7 +644,7 @@ private fun OnlineSourceImportSheet(
 
     SourceModalSheet(
         onDismiss = onDismiss,
-        icon = Icons.Outlined.Link,
+        icon = MeloraIcons.Link,
         title = "从链接导入",
         subtitle = "支持 HTTP/HTTPS 直链；HTTP 会显示明文传输警告",
         canDismiss = { !busy || imported },
@@ -697,7 +668,7 @@ private fun OnlineSourceImportSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    Icons.Outlined.Link,
+                    MeloraIcons.Link,
                     contentDescription = null,
                     tint = if (errorMessage != null || isCleartextHttp) MeloraAppearance.accent else BrandBlue,
                     modifier = Modifier.size(20.dp),
@@ -744,7 +715,7 @@ private fun OnlineSourceImportSheet(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            Icons.Rounded.Close,
+                            SettingsIcons.Close,
                             contentDescription = "清空",
                             tint = MeloraAppearance.textMuted,
                             modifier = Modifier.size(13.dp),
@@ -766,7 +737,7 @@ private fun OnlineSourceImportSheet(
             if (helperMessage.isNotBlank()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        Icons.Outlined.ErrorOutline,
+                        SettingsIcons.Error,
                         contentDescription = null,
                         tint = MeloraAppearance.accent,
                         modifier = Modifier.size(13.dp),
@@ -828,11 +799,10 @@ private fun SourceRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+            .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        SourceIcon(Icons.Rounded.Extension, BrandBlue, size = 40.dp, iconSize = 22.dp, radius = 12.dp)
-        Spacer(Modifier.width(12.dp))
+        SourceLeadingIcon(SettingsIcons.SourceScript)
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = script.name,
@@ -870,7 +840,7 @@ private fun SourceRow(
             modifier = Modifier.size(36.dp),
         ) {
             Icon(
-                Icons.Rounded.MoreVert,
+                SettingsIcons.More,
                 contentDescription = "更多操作",
                 tint = TextSub,
                 modifier = Modifier.size(20.dp),
@@ -903,15 +873,10 @@ private fun SourceRow(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 6.dp),
+                        .padding(start = 30.dp, end = 20.dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    SourceIcon(
-                        icon = Icons.Rounded.Extension, tint = BrandBlue,
-                        background = if (MeloraAppearance.isDark) DarkGlass.icon else BrandBlue.copy(alpha = 0.12f),
-                        size = 44.dp, iconSize = 22.dp, radius = 12.dp,
-                    )
-                    Spacer(Modifier.width(12.dp))
+                    SourceLeadingIcon(SettingsIcons.SourceScript)
                     Column(modifier = Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
@@ -981,9 +946,7 @@ private fun SourceRow(
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             SourceGroupActionRow(
-                                icon = Icons.Rounded.Build,
-                                iconTint = BrandBlue,
-                                iconBg = if (dark) DarkGlass.icon else BrandBlue.copy(alpha = 0.10f),
+                                icon = SettingsIcons.Pulse,
                                 title = "有效性测试",
                                 subtitle = "检查脚本协议，逐平台验证播放链接",
                                 titleColor = TextMain,
@@ -1008,9 +971,7 @@ private fun SourceRow(
                                 )
                             }
                             SourceGroupActionRow(
-                                icon = Icons.Rounded.Upload,
-                                iconTint = TextMain.copy(alpha = 0.78f),
-                                iconBg = MeloraAppearance.softFill,
+                                icon = SettingsIcons.Backup,
                                 title = "导出此源",
                                 subtitle = if (script.originUrl != null) "导出 .js 文件，包含原更新链接" else "导出为独立 .js 脚本文件到本地存储",
                                 titleColor = TextMain,
@@ -1033,10 +994,7 @@ private fun SourceRow(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         SourceGroupActionRow(
-                            icon = Icons.Outlined.DeleteOutline,
-                            iconTint = deleteColor,
-                            iconBg = MeloraAppearance.tintRed,
-                            destructive = true,
+                            icon = MeloraIcons.Trash,
                             title = "删除此源",
                             subtitle = "从本地沙箱完全移除此音源脚本",
                             titleColor = deleteColor,
@@ -1079,9 +1037,7 @@ private fun LinkedSourceUpdateAction(
         else -> "与导入链接中的脚本比较"
     }
     SourceGroupActionRow(
-        icon = Icons.Rounded.Refresh,
-        iconTint = BrandBlue,
-        iconBg = if (MeloraAppearance.isDark) DarkGlass.icon else BrandBlue.copy(alpha = 0.10f),
+        icon = MeloraIcons.Refresh,
         title = if (update == null) "检查更新" else "应用更新",
         subtitle = subtitle,
         titleColor = TextMain,
@@ -1363,13 +1319,13 @@ private fun ValidityProtocolBanner(snapshot: LxInspector.ValidityTest?, protocol
                 ) {
                     when (protocolStatus) {
                         LinkStatus.VALID -> Icon(
-                            Icons.Rounded.CheckCircle,
+                            SettingsIcons.Success,
                             contentDescription = null,
                             tint = protocolStatus.textColor,
                             modifier = Modifier.size(15.dp),
                         )
                         LinkStatus.INVALID -> Icon(
-                            Icons.Outlined.ErrorOutline,
+                            SettingsIcons.Error,
                             contentDescription = null,
                             tint = protocolStatus.textColor,
                             modifier = Modifier.size(15.dp),
@@ -1464,13 +1420,13 @@ private fun PlaybackTestRow(test: LxInspector.PlatformTest, running: Boolean, ac
         ) {
             when {
                 result?.status == LinkStatus.VALID -> Icon(
-                    Icons.Rounded.CheckCircle,
+                    SettingsIcons.Success,
                     contentDescription = null,
                     tint = LinkStatus.VALID.textColor,
                     modifier = Modifier.size(16.dp),
                 )
                 result?.status == LinkStatus.INVALID -> Icon(
-                    Icons.Outlined.ErrorOutline,
+                    SettingsIcons.Error,
                     contentDescription = null,
                     tint = LinkStatus.INVALID.textColor,
                     modifier = Modifier.size(16.dp),
@@ -1605,13 +1561,13 @@ private fun SourceStatusSummary(
                             color = statusColor,
                         )
                         actionStatus?.result == LinkStatus.VALID -> Icon(
-                            Icons.Rounded.CheckCircle,
+                            SettingsIcons.Success,
                             contentDescription = null,
                             tint = statusColor,
                             modifier = Modifier.size(15.dp),
                         )
                         actionStatus?.result == LinkStatus.INVALID -> Icon(
-                            Icons.Outlined.ErrorOutline,
+                            SettingsIcons.Error,
                             contentDescription = null,
                             tint = statusColor,
                             modifier = Modifier.size(15.dp),
@@ -1648,47 +1604,18 @@ private fun SourceStatusSummary(
 }
 
 @Composable
-private fun SourceIcon(
-    icon: ImageVector,
-    tint: Color,
-    size: Dp,
-    iconSize: Dp,
-    radius: Dp,
-    background: Color = tint.copy(alpha = 0.12f),
-    enabled: Boolean = true,
-    destructive: Boolean = false,
-) {
-    val ink = MeloraAppearance.isEInk
-    val reverse = ink && destructive && enabled
-    val fill = when {
-        reverse -> TextMain
-        ink -> MeloraAppearance.softFill
-        else -> background
-    }
-    val foreground = when {
-        !enabled -> if (ink) MeloraAppearance.textMuted else TextSub
-        reverse -> CardBg
-        ink -> TextMain
-        else -> tint
-    }
-    Box(
-        modifier = Modifier.size(size).background(fill, RoundedCornerShape(radius)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(icon, contentDescription = null, tint = foreground, modifier = Modifier.size(iconSize))
-    }
+private fun SourceLeadingIcon(icon: ImageVector, enabled: Boolean = true) {
+    SettingsRowIcon(icon, slot = 36.dp, enabled = enabled)
+    Spacer(Modifier.width(14.dp))
 }
 
 @Composable
 private fun SourceGroupActionRow(
     icon: ImageVector,
-    iconTint: Color,
-    iconBg: Color,
     title: String,
     subtitle: String,
-    titleColor: Color,
+    titleColor: Color = TextMain,
     enabled: Boolean = true,
-    destructive: Boolean = false,
     onClick: () -> Unit,
 ) {
     Surface(
@@ -1703,11 +1630,7 @@ private fun SourceGroupActionRow(
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            SourceIcon(
-                icon, iconTint, size = 36.dp, iconSize = 19.dp, radius = 10.dp,
-                background = iconBg, enabled = enabled, destructive = destructive,
-            )
-            Spacer(Modifier.width(14.dp))
+            SourceLeadingIcon(icon, enabled)
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
@@ -1725,7 +1648,7 @@ private fun SourceGroupActionRow(
                 )
             }
             Icon(
-                Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                MeloraIcons.ChevronRight,
                 contentDescription = null,
                 tint = TextSub.copy(alpha = 0.45f),
                 modifier = Modifier.size(18.dp),
@@ -1738,17 +1661,12 @@ private fun SourceGroupActionRow(
 @Composable
 private fun SourceSheetAction(
     icon: ImageVector,
-    iconTint: Color,
-    iconBg: Color,
     title: String,
     subtitle: String,
     titleColor: Color,
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    val dark = MeloraAppearance.isDark
-    val resolvedIconBg = if (dark) DarkGlass.icon else iconBg
-    val resolvedIconTint = if (dark) MeloraAppearance.textMain.copy(alpha = 0.86f) else iconTint
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = CardBg,
@@ -1757,68 +1675,12 @@ private fun SourceSheetAction(
     ) {
         SourceGroupActionRow(
             icon = icon,
-            iconTint = resolvedIconTint,
-            iconBg = resolvedIconBg,
             title = title,
             subtitle = subtitle,
             titleColor = titleColor,
             enabled = enabled,
             onClick = onClick,
         )
-    }
-}
-
-@Composable
-private fun ActionRow(
-    icon: ImageVector,
-    label: String,
-    subtitle: String? = null,
-    tint: Color,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-) {
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        color = Color.Transparent,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SourceIcon(
-                icon, tint = if (enabled) tint else TextSub,
-                size = 38.dp, iconSize = 20.dp, radius = 11.dp, enabled = enabled,
-            )
-            Spacer(Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = label,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = if (enabled) TextMain else TextSub,
-                )
-                if (!subtitle.isNullOrBlank()) {
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = subtitle,
-                        fontSize = 12.sp,
-                        color = TextSub,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            Icon(
-                Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                contentDescription = null,
-                tint = TextSub.copy(alpha = 0.4f),
-                modifier = Modifier.size(18.dp),
-            )
-        }
     }
 }
 

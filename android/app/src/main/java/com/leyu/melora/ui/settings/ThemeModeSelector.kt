@@ -1,6 +1,7 @@
 package com.leyu.melora.ui.settings
 
-import androidx.compose.animation.animateColorAsState
+import com.leyu.melora.ui.common.MeloraIcons
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.BorderStroke
@@ -20,21 +21,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Album
-import androidx.compose.material.icons.outlined.MusicNote
-import androidx.compose.material.icons.rounded.BrightnessAuto
-import androidx.compose.material.icons.rounded.DarkMode
-import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -62,22 +59,26 @@ internal fun <T> VisualChoiceCards(
     ) {
         options.forEach { item ->
             val isSelected = selected == item.value
-            val targetBg = if (isSelected) MeloraAppearance.tintBlue else MeloraAppearance.softFill
-            val targetBorder = if (isSelected) BorderStroke(1.5.dp, MeloraAppearance.brand) else MeloraAppearance.chipBorder
-            val targetTint = if (isSelected) MeloraAppearance.brand else MeloraAppearance.textSub
-            val targetTextColor = if (isSelected) MeloraAppearance.brand else MeloraAppearance.textMain
-
-            val animationSpec = if (MeloraAppearance.isEInk) snap<Color>() else tween(180)
-            val bg by animateColorAsState(targetBg, animationSpec = animationSpec, label = "choiceBg")
-            val tint by animateColorAsState(targetTint, animationSpec = animationSpec, label = "choiceTint")
-            val textColor by animateColorAsState(targetTextColor, animationSpec = animationSpec, label = "choiceText")
+            // 只对选中进度做动画，换主题时所有颜色与外层 SettingsCard 同帧切换。
+            val selection by key(MeloraAppearance.mode) {
+                animateFloatAsState(
+                    targetValue = if (isSelected) 1f else 0f,
+                    animationSpec = if (MeloraAppearance.isEInk) snap() else tween(180),
+                    label = "choiceSelection",
+                )
+            }
+            val accent = MeloraAppearance.brand
+            val bg = lerp(MeloraAppearance.softFill, MeloraAppearance.tintBlue, selection)
+            val tint = lerp(MeloraAppearance.textSub, accent, selection)
+            val textColor = lerp(MeloraAppearance.textMain, accent, selection)
+            val border = if (isSelected) BorderStroke(1.5.dp, accent) else MeloraAppearance.chipBorder
 
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(14.dp))
                     .background(bg)
-                    .border(targetBorder, RoundedCornerShape(14.dp))
+                    .border(border, RoundedCornerShape(14.dp))
                     .selectable(
                         selected = isSelected,
                         interactionSource = remember { MutableInteractionSource() },
@@ -122,26 +123,26 @@ internal fun ThemeModeVisualSelector(
         listOf(
             VisualChoiceItem(ThemeMode.Auto, "跟随系统") { _, tint ->
                 Icon(
-                    imageVector = Icons.Rounded.BrightnessAuto,
+                    imageVector = SettingsIcons.SystemTheme,
                     contentDescription = null,
                     tint = tint,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(25.dp),
                 )
             },
             VisualChoiceItem(ThemeMode.Light, "浅色模式") { _, tint ->
                 Icon(
-                    imageVector = Icons.Rounded.LightMode,
+                    imageVector = SettingsIcons.Sun,
                     contentDescription = null,
                     tint = tint,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(25.dp),
                 )
             },
             VisualChoiceItem(ThemeMode.Dark, "深色模式") { _, tint ->
                 Icon(
-                    imageVector = Icons.Rounded.DarkMode,
+                    imageVector = SettingsIcons.Moon,
                     contentDescription = null,
                     tint = tint,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(25.dp),
                 )
             },
         )
@@ -172,7 +173,7 @@ internal fun CoverStyleVisualSelector(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.MusicNote,
+                        imageVector = MeloraIcons.Song,
                         contentDescription = null,
                         tint = tint,
                         modifier = Modifier.size(13.dp),
@@ -198,7 +199,7 @@ internal fun CoverStyleVisualSelector(
             },
             VisualChoiceItem(PlayerCoverStyle.Vinyl, "黑胶唱片") { _, tint ->
                 Icon(
-                    imageVector = Icons.Outlined.Album,
+                    imageVector = SettingsIcons.Vinyl,
                     contentDescription = null,
                     tint = tint,
                     modifier = Modifier.size(25.dp),

@@ -9,7 +9,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.rememberSplineBasedDecay
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -116,14 +115,13 @@ internal fun ContinuousPlayerSheet(
     // loading 保留上一幅环境背景；loader 统一发布新图+色调，失败/无封面才清空。
     var playerBackdropEntry by remember { mutableStateOf<PlayerBackdropCacheEntry?>(null) }
     var immersive by rememberSaveable { mutableStateOf(false) }
-    val rootThemeMode by MeloraSettings.themeMode.collectAsStateWithLifecycle()
     val playerThemeMode by MeloraSettings.playerThemeMode.collectAsStateWithLifecycle()
-    val eInkMode by MeloraSettings.eInkMode.collectAsStateWithLifecycle()
+    val eInkMode = MeloraAppearance.isEInk
     val keepScreenAwake by MeloraSettings.keepScreenAwake.collectAsStateWithLifecycle()
     val playerCoverStyle by MeloraSettings.playerCoverStyle.collectAsStateWithLifecycle()
     val playerMotionEnabled = rememberPlayerMotionEnabled(isVisible = true)
     val vinylRotation = rememberVinylRotation(state.playing && playerMotionEnabled, playerCoverStyle)
-    val playerIsDark = !eInkMode && playerThemeMode.isDark(rootThemeMode.isDark(isSystemInDarkTheme()))
+    val playerIsDark = !eInkMode && playerThemeMode.isDark(MeloraAppearance.isDark)
     // 迷你条属于普通页面，全屏页面主题不能改变其底色、前景和系统栏。
     val miniColors = MaterialTheme.colorScheme
     val context = LocalContext.current
