@@ -55,7 +55,9 @@ object LyricRepository {
         val choice = if (local == null) LyricChoice() else choices(app).read(track.audioUid)
         val mode = choice.mode
         val localLyric = local?.let { file ->
-            val sidecar = if (mode == LyricSourceMode.Auto && !track.isBookChapter) readSidecarLyrics(app, file) else null
+            val sidecar = if (mode == LyricSourceMode.Auto && !track.isBookChapter) {
+                readSidecarLyrics(app, file)?.let { file.cue?.relativeLyrics(it) ?: it }?.takeIf { it.isNotEmpty() }
+            } else null
             if (sidecar != null) PlayerLyric(track.audioUid, track.title, track.artist, sidecar, "外挂歌词")
             else readEmbedded(app, track, file)
         }
@@ -121,7 +123,8 @@ object LyricRepository {
     }
 
     private fun readEmbedded(context: Context, track: UiTrack, local: LocalPlaybackFile): PlayerLyric? {
-        val lines = LocalTagReader.embeddedLyrics(context, local.uri)?.parse().orEmpty()
+        val source = LocalTagReader.embeddedLyrics(context, local.uri)?.parse().orEmpty()
+        val lines = local.cue?.relativeLyrics(source) ?: source
         return lines.takeIf { it.isNotEmpty() }?.let { PlayerLyric(track.audioUid, track.title, track.artist, it, "本地文件") }
     }
 

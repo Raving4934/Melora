@@ -637,6 +637,62 @@ class LocalMediaScannerInstrumentedTest {
     }
 
     @Test
+    fun cueTracksSurviveRescanAndRemainIndependentFavorites() = runBlocking {
+        MeloraSettings.localFolders.value = listOf(treeUri("healthy").toString())
+        val audio = LoadingDocumentsProvider.Document("healthy/501", "整轨.m4a")
+        val cue = LoadingDocumentsProvider.Document("healthy/502", "专辑.CUE")
+        val lrc = LoadingDocumentsProvider.Document("healthy/503", "整轨.lrc")
+        provider.setChildren("healthy", listOf(cue, audio, lrc), false)
+        provider.files[audio.id] = File(context.filesDir, "audio").apply {
+            InstrumentationRegistry.getInstrumentation().context.assets.open("audio/fixture-alac.m4a")
+                .use { input -> outputStream().use(input::copyTo) }
+        }
+        provider.files[cue.id] = File(context.filesDir, "cue").apply {
+            writeText("""
+                TITLE "整张"
+                FILE "整轨.m4a" WAVE
+                TRACK 01 AUDIO
+                TITLE "Zulu"
+                INDEX 01 00:00:00
+                TRACK 02 AUDIO
+                TITLE "Alpha"
+                INDEX 01 00:00:30
+            """.trimIndent())
+        }
+        provider.files[lrc.id] = File(context.filesDir, "lyrics").apply {
+            writeText("[00:00.10]<0,120>甲\n[00:00.50]<0,120>乙")
+        }
+        LocalMediaScanner.scan(context)
+        val songs = LocalMediaStore.snapshot()
+        assertEquals(2, songs.size)
+        assertEquals(listOf("Zulu", "Alpha"), sortLocalSongs(songs, LocalSortField.FileName, true).songs.map { it.title })
+        assertEquals(listOf(400L, 600L), songs.map { it.durationMs })
+        assertNull(LocalMediaStore.findByUri(songs.first().uri))
+        assertNull(LocalMediaStore.match("Zulu", songs.first().artist, "整张"))
+        UserLibrary.setFavorites(songs.map(LocalSong::toOnlineSong), true)
+        assertEquals(2, UserLibrary.favorites.value.size)
+        LocalMediaStore.init(context)
+        LocalMediaScanner.scan(context)
+        assertEquals(songs.map { it.id }, LocalMediaStore.snapshot().map { it.id })
+        val second = LocalMediaStore.snapshot().last()
+        val file = LocalPlaybackFile(second.uri, second)
+        val lyric = requireNotNull(LyricRepository.observe(context, UiTrack.fromOnline(second.toOnlineSong()), file).first())
+        assertEquals("乙", lyric.lines.single().text)
+        assertEquals(100L, lyric.lines.single().startMs)
+        assertEquals(100L, lyric.lines.single().words.single().startMs)
+        provider.setChildren("healthy", listOf(audio, cue), true)
+        assertEquals(1, LocalMediaScanner.scan(context).failedSources)
+        assertEquals(songs.map { it.id }, LocalMediaStore.snapshot().map { it.id })
+        provider.setChildren("healthy", listOf(audio), false)
+        LocalMediaScanner.scan(context)
+        val whole = LocalMediaStore.snapshot().single()
+        assertNull(whole.cue)
+        assertFalse(whole.id.startsWith("cue_"))
+        assertEquals(2, UserLibrary.favorites.value.size)
+        assertEquals(setOf(0L, 400L), UserLibrary.favorites.value.map { CueTrack.fromJson(it.raw)?.startMs }.toSet())
+    }
+
+    @Test
     fun sidecarsFollowDirectoryAndRescanWithoutReplacingManualChoices() = runBlocking {
         val original = song("healthy", "healthy/audio").copy(
             sizeBytes = 2_000_000L, modifiedAt = 2_000L, probedDocumentName = "同名.mp3",

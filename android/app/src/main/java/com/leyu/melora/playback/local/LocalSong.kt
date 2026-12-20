@@ -33,12 +33,13 @@ data class LocalSong(
     internal val probedDocumentName: String? = null,
     /** 仅保存在设备曲库中，使用音频所在的 SAF 授权树打开同目录歌词。 */
     internal val lyricDocumentIds: List<String> = emptyList(),
+    val cue: CueTrack? = null,
 ) {
     internal fun localUid(): String = "${SOURCE}_$id"
 
     /** 异步结果只属于读取时的那一版文件；描述信息和播放测得规格不参与版本判断。 */
     internal fun sameFileVersion(other: LocalSong?): Boolean = other != null &&
-        id == other.id && uri == other.uri && modifiedAt == other.modifiedAt && sizeBytes == other.sizeBytes
+        id == other.id && uri == other.uri && modifiedAt == other.modifiedAt && sizeBytes == other.sizeBytes && cue == other.cue
 
     /** 本地索引与播放页共用同一实际音频规格映射。 */
     val audioSpecification: AudioSpecification
@@ -75,6 +76,7 @@ data class LocalSong(
         put("songmid", id)
         put("localUri", uri)
         put("localFolder", folder)
+        cue?.let { put("cue", it.toJson()) }
         put("name", title)
         put("singer", artist)
         put("albumName", album)
@@ -99,6 +101,7 @@ data class LocalSong(
         put("folder", folder)
         put("bitDepth", bitDepth)
         put("channelCount", channelCount)
+        cue?.let { put("cue", it.toJson()) }
         coverUri?.let { put("coverUri", it) }
         probedDocumentName?.let { put("probedDocumentName", it) }
         if (lyricDocumentIds.isNotEmpty()) put("lyricDocumentIds", JSONArray(lyricDocumentIds))
@@ -110,7 +113,10 @@ data class LocalSong(
         fun fromJson(json: JSONObject): LocalSong? {
             val id = json.optString("id").takeIf { it.isNotBlank() } ?: return null
             val uri = json.optString("uri").takeIf { it.isNotBlank() } ?: return null
+            val cue = CueTrack.fromJson(json)
+            if (id.startsWith("cue_") && cue == null) return null
             return LocalSong(
+                cue = cue,
                 id = id,
                 uri = uri,
                 title = json.optString("title").ifBlank { "未知歌曲" },

@@ -37,6 +37,7 @@ import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineRepository
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.local.LocalMediaStore
+import com.leyu.melora.playback.local.CueTrack
 import com.leyu.melora.playback.local.LocalTagFiller
 import com.leyu.melora.playback.local.LocalTagReader
 import com.leyu.melora.playback.sdk.SourceResolver
@@ -467,7 +468,14 @@ object PlaybackController {
         val resolution = currentTrack?.let { TrackRegistry.resolved(it.audioUid, itemUri) }
         val localPlaybackFile = currentTrack?.let { track ->
             val uri = resolution?.localUri ?: track.explicitLocalResourceUri()
-            uri?.let { LocalPlaybackFile(it, resolution?.localFile ?: LocalMediaStore.findByUri(it)) }
+            uri?.let {
+                val opened = resolution?.localFile
+                if (track.source == LocalSong.SOURCE) {
+                    val local = opened ?: LocalMediaStore.matchTrack(track)
+                    // 旧收藏可能仍有分轨边界，不能按共用 URI 把整轨关联为可写文件。
+                    LocalPlaybackFile(it, local, local?.cue ?: CueTrack.fromJson(track.raw))
+                } else LocalPlaybackFile(it, opened ?: LocalMediaStore.findByUri(it))
+            }
         }
         val presentedTrack = currentTrack?.let { track ->
             TrackRegistry.localArtwork(track.audioUid, localPlaybackFile?.uri)
@@ -479,7 +487,7 @@ object PlaybackController {
                 !hasSingleFileAudioTrack(player) -> null
             resolution?.localFile != null -> {
                 val opened = resolution.localFile
-                LocalMediaStore.findByUri(opened.uri)?.takeIf(opened::sameFileVersion)?.audioSpecification
+                LocalMediaStore.find(opened.id)?.takeIf(opened::sameFileVersion)?.audioSpecification
             }
             resolution?.downloadUri != null -> DownloadCenter.savedFile(currentTrack.audioUid, resolution.downloadUri)?.audioSpec
             else -> null
@@ -819,14 +827,17 @@ object PlaybackController {
         }
     }
 
-    private fun buildItem(track: UiTrack): MediaItem {
+    internal fun buildItem(track: UiTrack): MediaItem {
+        var cue: CueTrack? = null
         if (track.source == LocalSong.SOURCE) {
+            cue = CueTrack.fromJson(track.raw)
             LocalMediaStore.matchTrack(track)?.let { local ->
                 val raw = track.raw
-                if (raw?.optString("localUri") != local.uri || raw.optString("localFolder") != local.folder) {
+                if (raw?.optString("localUri") != local.uri || raw.optString("localFolder") != local.folder || cue != local.cue) {
                     TrackRegistry.register(track.copy(raw = JSONObject(raw?.toString() ?: "{}")
-                        .put("localUri", local.uri).put("localFolder", local.folder)))
+                        .put("localUri", local.uri).put("localFolder", local.folder).put("cue", local.cue?.toJson())))
                 }
+                cue = local.cue
             }
         }
         val metadata = MediaMetadata.Builder()
@@ -845,6 +856,13 @@ object PlaybackController {
             .setMediaId(track.audioUid)
             .setUri(uri)
             .setMediaMetadata(metadata)
+            .apply {
+                cue?.let { clip ->
+                    val range = MediaItem.ClippingConfiguration.Builder().setStartPositionMs(clip.startMs)
+                    clip.endMs?.let { range.setEndPositionMs(it) }
+                    setClippingConfiguration(range.build())
+                }
+            }
             .build()
     }
 

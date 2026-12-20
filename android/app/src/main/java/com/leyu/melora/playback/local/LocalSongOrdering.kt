@@ -84,8 +84,13 @@ private fun sortLocalSongsByName(
 ): LocalSongsContent {
     val keys = HashMap<String, CollationKey>()
     val entries = songs.map { song ->
-        val primary = if (field == LocalSortField.FileName) song.title else song.artist
-        val secondary = if (field == LocalSortField.FileName) song.artist else song.title
+        val cue = song.cue
+        val primary = if (field == LocalSortField.Artist) song.artist else if (cue != null) song.album else song.title
+        val secondary = when {
+            cue != null -> song.album + cue.number.toString().padStart(2, '0')
+            field == LocalSortField.FileName -> song.artist
+            else -> song.title
+        }
         val primaryValue = primary.trimStart()
         val secondaryValue = secondary.trimStart()
         LocalTextSortEntry(

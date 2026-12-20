@@ -851,7 +851,12 @@ class LocalMediaTest {
         assertNull(extension("audio/opus", "file:///a.webm"))
         assertTrue(DownloadMetadataWriter.supportsMetadata(".mp3"))
         assertTrue(DownloadMetadataWriter.supportsMetadata(".flac"))
-        for (ext in listOf(".m4a", ".mp4", ".ogg", ".opus")) {
+        assertEquals(".wav", extension("audio/raw", "file:///song.WAV"))
+        assertEquals(".wma", extension("audio/wma-lossless", "content://media/4"))
+        assertEquals(".ape", extension("audio/ape", "content://media/5"))
+        assertEquals(".dsf", extension("audio/dsd", "file:///song.dsf"))
+        assertNull(extension("audio/dsd", "file:///song.dff"))
+        for (ext in listOf(".m4a", ".mp4", ".ogg", ".opus", ".wav", ".wma", ".ape", ".dsf")) {
             assertTrue(DownloadMetadataWriter.supportsLyrics(ext))
             assertFalse(DownloadMetadataWriter.supportsMetadata(ext))
         }

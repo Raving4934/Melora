@@ -15,6 +15,7 @@ import androidx.documentfile.provider.DocumentFile
 import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.UserLibrary
+import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -69,7 +70,8 @@ object LocalMediaScanner {
                 val appContext = context.applicationContext
                 LocalMediaStore.withScanning {
                     val baseline = LocalMediaStore.snapshot()
-                    val baselineByUri = baseline.associateBy(LocalSong::uri)
+                    val baselineByUri = baseline.filter { it.cue == null }.associateBy(LocalSong::uri)
+                    val baselineById = baseline.associateBy(LocalSong::id)
                     val references = UserLibrary.localMediaReferences()
                     val priorFiles = (baseline.asSequence().map { LocalMediaReference(it.id, it.uri, it.folder) } + references)
                         .distinctBy { it.id to it.uri }.toList()
@@ -93,7 +95,7 @@ object LocalMediaScanner {
                             if (index != null && canRemove(song)) {
                                 missing += song
                             } else {
-                                baselineByUri[song.uri]?.let(failed::add)
+                                baselineById[song.id]?.takeIf { it.uri == song.uri }?.let(failed::add)
                                 // 旧聚合 URI 没有原卷信息，单条引用无法确认不代表来源读取失败。
                                 incomplete = incomplete || when (song.mediaStoreVolume) {
                                     AGGREGATE_MEDIA_VOLUME -> song.folder.isNotBlank()
@@ -155,7 +157,6 @@ object LocalMediaScanner {
                         scannedById.putIfAbsent(song.id, song)
                     }
                     val deleted = missing.filterNot { it.observationKey() in observed }
-                    val baselineById = baseline.associateBy(LocalSong::id)
                     val scanned = scannedById.values.map { song ->
                         readChangedLocalSpecifications(song, baselineById[song.id], Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             LocalAudioSpecificationProbe.readForIndex(appContext, it)
@@ -172,11 +173,13 @@ object LocalMediaScanner {
 
     private fun documentIds(baseline: List<LocalSong>, references: List<LocalMediaReference>): Map<String, String> {
         val usedIds = baseline.mapTo(hashSetOf(), LocalSong::id)
-        val saved = references.filterNot { it.id in usedIds }.distinctBy { it.id to it.uri }
+        val saved = references.filterNot { it.id in usedIds || it.id.startsWith("cue_") }.distinctBy { it.id to it.uri }
         // 旧哈希 ID 仅在本机记录能唯一确定地址和身份时复用。
         val retained = saved.groupBy(LocalMediaReference::id).values.mapNotNull { it.singleOrNull() }
             .groupBy(LocalMediaReference::uri).values.mapNotNull { it.singleOrNull() }
-        return retained.associate { it.uri to it.id } + baseline.associate { it.uri to it.id }
+        return retained.associate { it.uri to it.id } + baseline.associate {
+            it.uri to if (it.cue == null) it.id else it.id.substringAfter("cue_${it.cue.number}_")
+        }
     }
 
     /** 后台补全媒体库条目的实测采样率、码率与位深。 */
@@ -243,7 +246,7 @@ object LocalMediaScanner {
     }
 
     private fun keep(song: LocalSong): Boolean {
-        if (MeloraSettings.localExcludeShort.value && song.durationMs in 1 until SHORT_THRESHOLD_MS) return false
+        if (song.cue == null && MeloraSettings.localExcludeShort.value && song.durationMs in 1 until SHORT_THRESHOLD_MS) return false
         if (MeloraSettings.localExcludeSmall.value && song.sizeBytes in 1 until SMALL_THRESHOLD_BYTES) return false
         return true
     }
@@ -286,6 +289,7 @@ object LocalMediaScanner {
             MediaStore.Audio.Media.IS_MUSIC,
         )
         val result = mutableListOf<LocalSong>()
+        val names = mutableListOf<String>()
         val observed = hashSetOf<String>()
         val cursor = if (bitrateColumn == null) query(context, uri, projection) else try {
             query(context, uri, projection + bitrateColumn)
@@ -316,6 +320,7 @@ object LocalMediaScanner {
                     if (it.getInt(musicIndex) == 0) continue
                     val path = it.getString(pathIndex).orEmpty()
                     val folder = path.substringBeforeLast('/', "")
+                    names += path.substringAfterLast('/')
                     val stem = path.substringAfterLast('/').substringBeforeLast('.')
                     val rawTitle = it.getString(titleIndex).orEmpty().ifBlank { stem }
                     val (title, artist) = restoreFromFileName(
@@ -343,6 +348,21 @@ object LocalMediaScanner {
                         folder = folder,
                     )
                 }
+        }
+        // 只在全库扫描时读取可见的同目录 CUE。分区存储下不可读的文本可改用 SAF 目录授权。
+        if (uri == MediaStore.Audio.Media.EXTERNAL_CONTENT_URI) {
+            val split = mutableMapOf<String, List<LocalSong>>()
+            for ((folder, indices) in result.indices.groupBy { result[it].folder }) {
+                currentCoroutineContext().ensureActive()
+                if (!folder.startsWith('/')) continue
+                val sheets = runCatching { File(folder).list { _, name -> name.endsWith(".cue", true) } }.getOrNull()
+                if (sheets.isNullOrEmpty()) continue
+                val expanded = expandCueSheets(indices.map(result::get), indices.map(names::get), sheets.asList()) {
+                    File(folder, it).inputStream()
+                }
+                split.putAll(expanded.filter { it.cue != null }.groupBy(LocalSong::uri))
+            }
+            if (split.isNotEmpty()) return SourceIndex(result.flatMap { split[it.uri] ?: listOf(it) }, observed)
         }
         return SourceIndex(result, observed)
     }
@@ -389,7 +409,8 @@ object LocalMediaScanner {
             if (!visited.add(directoryId)) continue
             val children = DocumentsContract.buildChildDocumentsUriUsingTree(root.uri, directoryId)
             val firstSong = result.size
-            val stems = mutableListOf<String>()
+            val names = mutableListOf<String>()
+            val cues = mutableListOf<String>()
             val lyrics = mutableMapOf<String, String>()
             // DocumentFile.listFiles会吞查询异常并返回空数组；直接查询才能区别“空目录”和“扫描失败”。
             query(context, children, projection).use {
@@ -408,6 +429,10 @@ object LocalMediaScanner {
                     observed += address
                     val extension = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
                     val stem = name.substringBeforeLast('.')
+                    if (extension == "cue") {
+                        cues += id
+                        continue
+                    }
                     if (extension in LYRIC_EXTENSIONS) {
                         // 同一目录存在重名条目时跳过歧义项，不按 provider 返回顺序猜测。
                         val key = "$stem.$extension"
@@ -415,7 +440,7 @@ object LocalMediaScanner {
                         continue
                     }
                     if (!mime.startsWith("audio") && extension !in AUDIO_EXTENSIONS) continue
-                    stems += stem
+                    names += name
                     val modifiedAt = it.getLong(4)
                     val sizeBytes = it.getLong(3)
                     val contentType = mime.ifBlank { "audio/${extension.ifBlank { "unknown" }}" }
@@ -448,11 +473,20 @@ object LocalMediaScanner {
                 }
             }
             // 文档 ID 可能完全不含路径。复用本轮目录枚举，音频标签命中缓存时也要刷新关联。
-            stems.forEachIndexed { index, stem ->
+            names.forEachIndexed { index, name ->
                 val song = result[firstSong + index]
                 if (lyrics.isEmpty() && song.lyricDocumentIds.isEmpty()) return@forEachIndexed
+                val stem = name.substringBeforeLast('.')
                 val ids = LYRIC_EXTENSIONS.mapNotNull { lyrics["$stem.$it"]?.takeIf(String::isNotBlank) }
                 if (ids != song.lyricDocumentIds) result[firstSong + index] = song.copy(lyricDocumentIds = ids)
+            }
+            if (cues.isNotEmpty() && names.isNotEmpty()) {
+                val directory = result.subList(firstSong, result.size)
+                val expanded = expandCueSheets(directory, names, cues) { id ->
+                    context.contentResolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(root.uri, id))
+                }
+                directory.clear()
+                result.addAll(expanded)
             }
         }
         return SourceIndex(result, observed)

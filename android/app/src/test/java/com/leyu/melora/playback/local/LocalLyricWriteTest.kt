@@ -70,7 +70,7 @@ class LocalLyricWriteTest {
     fun malformedContainersNeverReplaceSourceOrLeakTemporaryFiles() {
         val dir = Files.createTempDirectory("lyric-write").toFile()
         try {
-            for (ext in listOf(".m4a", ".mp4", ".opus", ".ogg")) {
+            for (ext in listOf(".m4a", ".mp4", ".opus", ".ogg", ".ape", ".wav", ".wma", ".dsf")) {
                 val file = File(dir, "broken$ext").apply { writeText("original") }
                 val failure = runCatching {
                     DownloadMetadataWriter.write(file, ext, "", "", "", null, EmbeddedLyrics("[00:00]新歌词"))

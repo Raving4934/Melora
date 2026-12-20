@@ -37,8 +37,9 @@ internal class DecodedAudio private constructor(private var handle: Long, info: 
                 1 -> "audio/ape"
                 2 -> "audio/alac"
                 3 -> "audio/x-ms-wma"
-                4 -> "audio/dsd"
+                4 -> "audio/dsf"
                 5 -> "audio/wma-lossless"
+                6 -> "audio/dff"
                 else -> error("未知扩展音频编码")
             },
             sampleRate = info[3].toInt(), bitrate = info[6].toInt().takeIf { it > 0 } ?: -1,
@@ -108,7 +109,7 @@ internal class DecodedAudio private constructor(private var handle: Long, info: 
             }
             if (handle == 0L) return null
             if (info[0] !in 1L..768_000L || info[1] !in 1L..2L || info[2] !in 1L..Long.MAX_VALUE / 1000 ||
-                info[7] !in 1L..5L || (info[8] != 2L && info[8] != 4L)
+                info[7] !in 1L..6L || (info[8] != 2L && info[8] != 4L)
             ) {
                 NativeAudio.close(handle)
                 return null

@@ -1,6 +1,8 @@
 package com.leyu.melora.ui.local
 
+import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.awaitStable
+import com.leyu.melora.ui.boundsInSameFrame
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.widthIn
@@ -16,6 +18,8 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -28,6 +32,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.leyu.melora.playback.LocalPlaybackFile
+import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.playback.UiTrack
@@ -71,7 +76,7 @@ class LocalSongsNavigationInstrumentedTest {
     private var refreshes = 0
     private val moreSongs = mutableListOf<String>()
 
-    private fun showPage(maxWidth: Dp = Dp.Infinity) {
+    private fun showPage(maxWidth: Dp = Dp.Infinity, onSort: () -> Unit = {}) {
         compose.setContent {
             list = rememberLazyListState()
             MaterialTheme {
@@ -82,7 +87,7 @@ class LocalSongsNavigationInstrumentedTest {
                         LocalSongsListContent(
                             content = content,
                             selection = selection,
-                            listState = list, onOpenDrawer = {}, onOpenSearch = {}, onOpenSortSheet = {},
+                            listState = list, onOpenDrawer = {}, onOpenSearch = {}, onOpenSortSheet = onSort,
                             onMore = { moreSongs += it.id }, onDeleteSelection = {}, onAddToPlaylist = {},
                             pullEnabled = true, refreshing = false, onRefresh = { refreshes++ },
                         )
@@ -124,6 +129,54 @@ class LocalSongsNavigationInstrumentedTest {
             playback.value = previousPlayback
             LocalMediaStore.replaceAll(previousSongs)
             indexContext.set(LocalMediaStore, previousContext)
+        }
+    }
+
+    @Test
+    fun compactHeaderSeparatesSortAndBatchTouchTargets() {
+        var sortOpens = 0
+        showPage(300.dp) { sortOpens++ }
+        val sort = compose.onNodeWithContentDescription("排序方式")
+        val batch = compose.onNodeWithContentDescription("批量管理")
+        val (left, right, search) = compose.boundsInSameFrame(
+            sort, batch, compose.onNodeWithContentDescription("搜索本地歌曲"),
+        )
+        assertTrue(left.right <= right.left)
+        assertEquals(left.center.y, right.center.y, 1f)
+        assertEquals(search.center.x, right.center.x, 1f)
+        assertEquals(left.width, right.width, 1f)
+        assertTrue(left.width >= with(compose.density) { 48.dp.roundToPx() } - 1)
+        sort.performTouchInput { click(center) }
+        compose.runOnIdle {
+            assertEquals(1, sortOpens)
+            assertTrue(!selection.active)
+        }
+        batch.performTouchInput { click(center) }
+        compose.onNodeWithText("全选").assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals(1, sortOpens)
+            assertTrue(selection.active)
+        }
+    }
+
+    @Test
+    fun changingSortDirectionKeepsTheToolbarTargetsInPlace() {
+        val previous = MeloraSettings.localSortAscending.value
+        try {
+            MeloraSettings.localSortAscending.value = true
+            showPage(300.dp)
+            val sort = compose.onNodeWithContentDescription("排序方式")
+            val batch = compose.onNodeWithContentDescription("批量管理")
+            val before = compose.boundsInSameFrame(sort, batch)
+            for (ascending in listOf(true, false, true)) {
+                compose.runOnIdle { MeloraSettings.localSortAscending.value = ascending }
+                val label = if (ascending) "升序" else "降序"
+                assertEquals(if (ascending) "Melora.SortUpAZ" else "Melora.SortDownAZ", MeloraIcons.sortAZ(ascending).name)
+                compose.awaitStable(compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, label)))
+                assertEquals(before, compose.boundsInSameFrame(sort, batch))
+            }
+        } finally {
+            MeloraSettings.localSortAscending.value = previous
         }
     }
 

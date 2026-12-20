@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.local
 
+import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.LocatePlayingButton
 import com.leyu.melora.ui.common.SongBatchActionRow
 import com.leyu.melora.ui.common.BatchAction
@@ -29,7 +30,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material.icons.Icons
@@ -37,17 +37,13 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.SortByAlpha
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -62,6 +58,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -152,8 +150,6 @@ internal fun LocalSongsPage(
 ) {
     val context = LocalContext.current
 
-    val sortField by MeloraSettings.localSortField.collectAsStateWithLifecycle()
-    val ascending by MeloraSettings.localSortAscending.collectAsStateWithLifecycle()
     var searchQuery by rememberSaveable(stateSaver = LocalSearchQuerySaver) {
         mutableStateOf<TextFieldState?>(null)
     }
@@ -175,6 +171,7 @@ internal fun LocalSongsPage(
 
     fun requestDeleteConfirmation(songsToDelete: List<LocalSong>) {
         if (deletionStep.inProgress || pendingDelete != null) return
+        if (songsToDelete.any { it.cue != null }) return
         val uniqueTargets = distinctLocalDeletionTargets(songsToDelete.map(LocalSong::toLocalDeletionTarget))
         if (uniqueTargets.isNotEmpty()) pendingDelete = uniqueTargets
     }
@@ -244,6 +241,8 @@ internal fun LocalSongsPage(
     )
 
     if (showSortSheet) {
+        val sortField by MeloraSettings.localSortField.collectAsStateWithLifecycle()
+        val ascending by MeloraSettings.localSortAscending.collectAsStateWithLifecycle()
         LocalSortSheet(
             field = sortField,
             ascending = ascending,
@@ -257,10 +256,10 @@ internal fun LocalSongsPage(
         SongMoreSheet(
             song = song.toOnlineSong(),
             localCoverSong = song,
-            onDeleteLocal = {
+            onDeleteLocal = if (song.cue != null) null else ({
                 requestDeleteConfirmation(listOf(song))
                 moreSong = null
-            },
+            }),
             onDismiss = { moreSong = null },
         )
     }
@@ -289,6 +288,9 @@ internal fun LocalSongsPage(
         )
     }
 }
+
+internal val LocalListActionsHeight = 48.dp
+
 @Composable
 internal fun LocalSongsListContent(
     content: LocalSongsContent?,
@@ -318,7 +320,7 @@ internal fun LocalSongsListContent(
     }
 
     ChromeScaffold(
-        expectedTopBarHeight = 110.dp,
+        expectedTopBarHeight = 64.dp + LocalListActionsHeight,
         hasSecondaryRow = true,
         topBar = {
             Column(
@@ -339,7 +341,7 @@ internal fun LocalSongsListContent(
                         }
                     } else if (onOpenDrawer != null) {
                         IconButton(onClick = onOpenDrawer) {
-                            Icon(Icons.Rounded.Menu, contentDescription = "打开侧栏", tint = TextMain)
+                            Icon(MeloraIcons.Menu, contentDescription = "打开侧栏", tint = TextMain)
                         }
                     }
                     Spacer(Modifier.width(12.dp))
@@ -358,10 +360,10 @@ internal fun LocalSongsListContent(
                         )
                     }
                     IconButton(onClick = onOpenSearch) {
-                        Icon(Icons.Outlined.Search, contentDescription = "搜索本地歌曲", tint = TextMain)
+                        Icon(MeloraIcons.Search, contentDescription = "搜索本地歌曲", tint = TextMain)
                     }
                 }
-                Box(Modifier.fillMaxWidth().height(46.dp)) {
+                Box(Modifier.fillMaxWidth().height(LocalListActionsHeight)) {
                     if (songs.isNotEmpty()) {
                         LocalListHeader(
                             count = songs.size,
@@ -488,7 +490,7 @@ internal fun LocalListHeader(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(46.dp)
+                .height(LocalListActionsHeight)
                 .padding(start = 16.dp, end = 11.5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -535,21 +537,11 @@ internal fun LocalListHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(46.dp)
-            .padding(start = 9.dp, end = 11.5.dp),
+            .height(LocalListActionsHeight)
+            .padding(start = 0.5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(CircleShape)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = ripple(bounded = true),
-                    onClick = onPlayShuffle,
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
+        IconButton(onClick = onPlayShuffle, modifier = Modifier.size(LocalListActionsHeight)) {
             Icon(
                 imageVector = MusicShuffleIcon,
                 contentDescription = "随机播放全部",
@@ -557,7 +549,6 @@ internal fun LocalListHeader(
                 modifier = Modifier.size(20.dp),
             )
         }
-        Spacer(Modifier.width(6.dp))
         Text(
             text = count.toString(),
             fontSize = 13.sp,
@@ -565,19 +556,21 @@ internal fun LocalListHeader(
             color = TextSub,
         )
         Spacer(Modifier.weight(1f))
+        val ascending by MeloraSettings.localSortAscending.collectAsStateWithLifecycle()
         IconButton(
             onClick = onOpenSortSheet,
-            modifier = Modifier.size(34.dp),
+            modifier = Modifier.size(LocalListActionsHeight).semantics {
+                stateDescription = if (ascending) "升序" else "降序"
+            },
         ) {
             Icon(
-                Icons.Rounded.SortByAlpha,
+                MeloraIcons.sortAZ(ascending),
                 contentDescription = "排序方式",
                 tint = TextSub,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(18.dp),
             )
         }
-        Spacer(Modifier.width(4.dp))
-        SongSelectionButton(onClick = onStartSelection)
+        SongSelectionButton(onClick = onStartSelection, modifier = Modifier.size(LocalListActionsHeight))
     }
 }
 
@@ -646,7 +639,11 @@ internal fun LocalSongRow(
                 }
                 Text(
                     text = buildString {
-                        if (song.artist.isNotBlank()) append(song.artist)
+                        song.cue?.let { append("CUE ").append(it.number.toString().padStart(2, '0')) }
+                        if (song.artist.isNotBlank()) {
+                            if (isNotEmpty()) append(" · ")
+                            append(song.artist)
+                        }
                         if (song.album.isNotBlank()) {
                             if (isNotEmpty()) append(" - ")
                             append(song.album)
@@ -661,7 +658,7 @@ internal fun LocalSongRow(
             }
         }
 
-        SongRowActions(selectionMode, selected, onMore, onClick, song, onDeleteLocal = onDelete) {
+        SongRowActions(selectionMode, selected, onMore, onClick, song, onDeleteLocal = onDelete.takeIf { song.cue == null }) {
             song.toOnlineSong()
         }
     }
@@ -754,7 +751,7 @@ internal fun LocalBatchActionsBar(
                 UserLibrary.setFavorites(selected.map { it.toOnlineSong() }, favorite = true)
             }
         }
-        BatchAction(Icons.Outlined.DeleteOutline, "永久删除", enabled) { onDelete(selected) }
+        BatchAction(Icons.Outlined.DeleteOutline, "永久删除", enabled && selected.none { it.cue != null }) { onDelete(selected) }
         BatchAction(Icons.AutoMirrored.Outlined.PlaylistAdd, "添加到歌单", enabled) {
             onAddToPlaylist(selected.map { it.toOnlineSong() })
         }
@@ -768,8 +765,8 @@ internal fun LocalBatchActionsBar(
 /** 只高亮播放器选中的那份文件，换源到同曲另一份文件时也要更新。 */
 @Composable
 internal fun rememberPlayingLocalId(songs: List<LocalSong>): String? {
-    val uri by remember {
-        PlaybackController.state.map { it.localPlaybackFile?.uri }.distinctUntilChanged()
+    val playing by remember {
+        PlaybackController.state.map { it.localPlaybackFile }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = null)
-    return remember(uri, songs) { uri?.let { LocalMediaStore.findByUri(it)?.id } }
+    return remember(playing, songs) { playing?.let { it.song?.id ?: LocalMediaStore.findByUri(it.uri)?.id } }
 }

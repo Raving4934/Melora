@@ -5,6 +5,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import com.leyu.melora.playback.local.CueTrack
 import com.leyu.melora.playback.local.LocalMediaStore
 import com.leyu.melora.playback.local.LocalSong
 import com.leyu.melora.playback.sdk.OnlineSong
@@ -111,7 +112,7 @@ internal fun playableArtworkUri(value: String?, enabled: Boolean = true): String
 
 private val ARTWORK_SCHEMES = setOf("http", "https", "file", "content")
 
-data class LocalPlaybackFile(val uri: String, val song: LocalSong?)
+data class LocalPlaybackFile(val uri: String, val song: LocalSong?, val cue: CueTrack? = song?.cue)
 
 internal fun PlayerUiState.isCurrentDownload(record: DownloadCenter.Record): Boolean =
     record.savedUri != null && localPlaybackFile?.uri == record.savedUri

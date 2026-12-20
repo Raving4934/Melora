@@ -341,7 +341,7 @@ class LocalEmptyAndInputLayoutTest {
         var minimumPadding = 0
         compose.setContent {
             list = rememberLazyListState()
-            minimumPadding = with(LocalDensity.current) { (110.dp + 24.dp).roundToPx() }
+            minimumPadding = with(LocalDensity.current) { (112.dp + 24.dp).roundToPx() }
             MeloraTheme {
                 CompositionLocalProvider(LocalSongListState provides shared) {
                     LocalSongsListContent(

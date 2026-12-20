@@ -1,6 +1,10 @@
 package com.leyu.melora.playback
 
 import com.leyu.melora.playback.local.LocalTagReader
+import com.leyu.melora.playback.local.writeApeLyrics
+import com.leyu.melora.playback.local.writeAsfLyrics
+import com.leyu.melora.playback.local.writeDsfLyrics
+import com.leyu.melora.playback.local.writeWavLyrics
 import com.leyu.melora.playback.local.writeMp4Lyrics
 import com.leyu.melora.playback.local.writeOggLyrics
 import java.io.ByteArrayOutputStream
@@ -16,7 +20,7 @@ internal object DownloadMetadataWriter {
     fun supportsLyrics(extension: String): Boolean = extension.lowercase(Locale.ROOT) in lyricExtensions
 
     private val fullTagExtensions = setOf(".mp3", ".flac")
-    private val lyricExtensions = fullTagExtensions + setOf(".m4a", ".mp4", ".ogg", ".opus")
+    private val lyricExtensions = fullTagExtensions + setOf(".m4a", ".mp4", ".ogg", ".opus", ".ape", ".wav", ".wma", ".dsf")
 
     fun write(
         file: File,
@@ -33,6 +37,10 @@ internal object DownloadMetadataWriter {
             ".flac" -> FlacMetadataWriter.write(file, title, artist, album, cover, lyric, year)
             ".m4a", ".mp4" -> if (lyric != null) rewriteLyrics(file, lyric, ::writeMp4Lyrics)
             ".ogg", ".opus" -> if (lyric != null) rewriteLyrics(file, lyric, ::writeOggLyrics)
+            ".ape" -> if (lyric != null) rewriteLyrics(file, lyric, ::writeApeLyrics)
+            ".wav" -> if (lyric != null) rewriteLyrics(file, lyric, ::writeWavLyrics)
+            ".wma" -> if (lyric != null) rewriteLyrics(file, lyric, ::writeAsfLyrics)
+            ".dsf" -> if (lyric != null) rewriteLyrics(file, lyric, ::writeDsfLyrics)
         }
     }
 

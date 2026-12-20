@@ -875,12 +875,13 @@ internal fun manualLyricWriteRejection(
     trackUid != lyricUid -> "歌词与当前歌曲不匹配，未写入"
     lyric == null || lyric.isBlank -> "没有可写入的歌词"
     local == null -> "请先将歌曲加入本地曲库"
+    local.cue != null -> "CUE 分轨共用音频文件，无法单独写入歌词"
     local.tagExtension() == null -> "此文件暂不支持写入歌词"
     else -> null
 }
 
 internal fun shouldFillLocalInfo(song: LocalSong): Boolean =
-    !song.infoFilled || song.coverUri.isNullOrBlank()
+    song.cue == null && (!song.infoFilled || song.coverUri.isNullOrBlank())
 
 internal data class LocalInfoGaps(
     val artist: Boolean,
@@ -909,13 +910,18 @@ internal fun mergeLocalInfo(local: LocalSong, online: OnlineSong, coverUri: Stri
 )
 
 internal fun LocalSong.tagExtension(): String? {
+    if (cue != null) return null
     val name = probedDocumentName ?: uri.substringBefore('?').substringBefore('#')
     return when (name.substringAfterLast('.', "").lowercase(Locale.ROOT)) {
         "m4a", "mp4" -> ".m4a"
         "ogg", "opus" -> ".ogg"
         "mp3" -> ".mp3"
         "flac" -> ".flac"
-        "aac", "webm", "mka" -> null
+        "wav", "wave" -> ".wav"
+        "ape" -> ".ape"
+        "wma" -> ".wma"
+        "dsf" -> ".dsf"
+        "aac", "webm", "mka", "dff" -> null
         else -> when (val mime = mimeType.lowercase(Locale.ROOT)) {
             "audio/vorbis", "audio/opus" -> ".ogg"
             "audio/alac", "audio/mp4a-latm" -> ".m4a"

@@ -24,7 +24,8 @@ internal suspend fun readSidecarLyrics(context: Context, file: LocalPlaybackFile
     val uri = file.uri.toUri()
     val resolver = context.contentResolver
     if (uri.scheme == "content" && DocumentsContract.isTreeUri(uri)) {
-        val song = LocalMediaStore.findByUri(file.uri) ?: file.song
+        val song = file.song?.let { LocalMediaStore.find(it.id)?.takeIf { current -> current.uri == file.uri } }
+            ?: LocalMediaStore.findByUri(file.uri) ?: file.song
         return@recoverableOrNull firstReadableLyrics(song?.lyricDocumentIds.orEmpty()) { id ->
             resolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(uri, id))
         }
@@ -53,20 +54,22 @@ internal suspend fun firstReadableLyrics(ids: List<String>, open: (String) -> In
         val lines = recoverableOrNull {
             val bytes = open(id)?.use { it.readBoundedBytes(MAX_LYRIC_BYTES) } ?: return@recoverableOrNull null
             currentCoroutineContext().ensureActive()
-            val text = when (if (bytes.size >= 2) ByteBuffer.wrap(bytes).char.code else 0) {
-                0xFEFF, 0xFFFE -> String(bytes, Charsets.UTF_16)
-                else -> try {
-                    if (0.toByte() in bytes || (bytes.size >= 4 && String(bytes, 0, 4, Charsets.US_ASCII) == "krc1")) {
-                        return@recoverableOrNull null
-                    }
-                    Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
-                } catch (_: CharacterCodingException) {
-                    charset("GB18030").newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
-                }
-            }
-            LyricParser.parse(text)
+            if (bytes.size >= 4 && String(bytes, 0, 4, Charsets.US_ASCII) == "krc1") return@recoverableOrNull null
+            LyricParser.parse(decodeLocalText(bytes) ?: return@recoverableOrNull null)
         }
         if (!lines.isNullOrEmpty()) return lines
     }
     return null
+}
+
+internal fun decodeLocalText(bytes: ByteArray): String? {
+    return when (if (bytes.size >= 2) ByteBuffer.wrap(bytes).char.code else 0) {
+        0xFEFF, 0xFFFE -> String(bytes, Charsets.UTF_16)
+        else -> try {
+            if (0.toByte() in bytes) return null
+            Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString().removePrefix("\uFEFF")
+        } catch (_: CharacterCodingException) {
+            charset("GB18030").newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
+        }
+    }
 }

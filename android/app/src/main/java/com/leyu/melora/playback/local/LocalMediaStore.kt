@@ -385,11 +385,13 @@ object LocalMediaStore {
         val unique = prepared.songs
         val titleIndex = LinkedHashMap<String, MutableList<IndexedSong>>()
         unique.forEach { song ->
+            // 在线曲目打开文件时才做匹配，此时不能再指定分轨边界。
+            if (song.cue != null) return@forEach
             titleIndex.getOrPut(LocalSong.titleKeyOf(song.title)) { mutableListOf() }
                 .add(IndexedSong(song, LocalSong.artistKeyOf(song.artist)))
         }
         byId = prepared.byId
-        byUri = unique.associateBy(LocalSong::uri)
+        byUri = unique.asSequence().filter { it.cue == null }.associateBy(LocalSong::uri)
         byTitle = titleIndex
         _songs.value = unique
     }

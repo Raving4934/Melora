@@ -13,6 +13,7 @@
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/avstring.h>
+#include <libavutil/intreadwrite.h>
 #include <libavutil/mathematics.h>
 #include <libavutil/mem.h>
 #include <libavutil/time.h>
@@ -31,8 +32,9 @@ enum MeloraCodec {
     CODEC_APE = 1,
     CODEC_ALAC,
     CODEC_WMA,
-    CODEC_DSD,
+    CODEC_DSF,
     CODEC_WMA_LOSSLESS,
+    CODEC_DFF,
 };
 
 typedef struct MeloraAudio {
@@ -149,7 +151,7 @@ static enum MeloraCodec supported_codec(const char *container, enum AVCodecID id
         case AV_CODEC_ID_DSD_LSBF_PLANAR:
         case AV_CODEC_ID_DSD_MSBF_PLANAR:
         case AV_CODEC_ID_DST:
-            return CODEC_DSD;
+            return strcmp(container, "dsf") == 0 ? CODEC_DSF : CODEC_DFF;
         default:
             return 0;
         }
@@ -207,9 +209,14 @@ static AVCodecContext *open_decoder(const AVStream *stream)
     return decoder;
 }
 
+static bool is_dsd(const MeloraAudio *audio)
+{
+    return audio->codec == CODEC_DSF || audio->codec == CODEC_DFF;
+}
+
 static int source_bit_depth(const MeloraAudio *audio)
 {
-    if (audio->codec == CODEC_DSD)
+    if (is_dsd(audio))
         return 1;
     if (audio->codec == CODEC_WMA)
         return 0;
@@ -223,6 +230,16 @@ static int source_bit_depth(const MeloraAudio *audio)
 static int64_t duration_frames(const MeloraAudio *audio)
 {
     const AVRational output_time_base = {1, audio->output_rate};
+    /* DSF 的 fmt 块从第 28 字节开始，偏移 64 为每声道的 DSD 采样数。
+     * 按文件长度估算会把尾部 ID3 也算作声音，改写歌词后时长会变化。 */
+    if (audio->codec == CODEC_DSF && audio->length >= 92) {
+        uint8_t count[8];
+        if (pread(audio->fd, count, sizeof(count), audio->start_offset + 64) == sizeof(count)) {
+            const uint64_t samples = AV_RL64(count) / 8;
+            if (samples > 0 && samples <= (uint64_t)(audio->length - 92) / audio->decoder->ch_layout.nb_channels)
+                return av_rescale_rnd(samples, audio->output_rate, audio->decoder->sample_rate, AV_ROUND_UP);
+        }
+    }
     int64_t frames = -1;
     if (audio->stream->duration > 0)
         frames = av_rescale_q(audio->stream->duration, audio->stream->time_base, output_time_base);
@@ -474,11 +491,11 @@ static MeloraAudio *open_audio(int fd, int64_t start_offset, int64_t length)
         goto failed;
 
     const int source_rate = audio->decoder->sample_rate;
-    audio->output_rate = audio->codec == CODEC_DSD ? (source_rate % 44100 == 0 ? 88200 : 96000) : source_rate;
+    audio->output_rate = is_dsd(audio) ? (source_rate % 44100 == 0 ? 88200 : 96000) : source_rate;
     audio->output_channels = FFMIN(2, audio->decoder->ch_layout.nb_channels);
     const int bit_depth = source_bit_depth(audio);
     const enum AVSampleFormat packed_format = av_get_packed_sample_fmt(audio->decoder->sample_fmt);
-    const bool wide_output = audio->codec == CODEC_DSD || bit_depth > 16 ||
+    const bool wide_output = is_dsd(audio) || bit_depth > 16 ||
         (audio->codec != CODEC_WMA && bit_depth == 0 && packed_format == AV_SAMPLE_FMT_S32);
     audio->output_format = wide_output ? AV_SAMPLE_FMT_S32 : AV_SAMPLE_FMT_S16;
     audio->frame_bytes = av_get_bytes_per_sample(audio->output_format) * audio->output_channels;
@@ -531,7 +548,7 @@ JNIEXPORT jlong JNICALL Java_com_leyu_melora_playback_local_NativeAudio_open(
         audio->total_frames = frames;
     }
 
-    const int64_t source_rate = (int64_t)audio->decoder->sample_rate * (audio->codec == CODEC_DSD ? 8 : 1);
+    const int64_t source_rate = (int64_t)audio->decoder->sample_rate * (is_dsd(audio) ? 8 : 1);
     const int64_t declared_bitrate = audio->stream->codecpar->bit_rate;
     const jlong values[INFO_SIZE] = {
         audio->output_rate,

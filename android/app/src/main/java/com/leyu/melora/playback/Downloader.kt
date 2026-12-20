@@ -1075,13 +1075,13 @@ private object DownloadNotifications {
     }
 }
 
-/** MP3 标签写入：保留未管理的既有帧，仅更新标题/艺术家/专辑/年份/封面/歌词。 */
+/** ID3 标签写入：保留未更新的既有帧，容器负责写回标签和音频。 */
 internal object Id3Writer {
     private const val MAX_TAG_SIZE = 32 * 1024 * 1024
     private val frameIdPattern = Regex("[A-Z0-9]{4}")
 
     private data class Frame(val id: String, val flags: ByteArray, val payload: ByteArray)
-    private data class ExistingTag(val major: Int, val audioOffset: Long, val frames: List<Frame>)
+    private data class ExistingTag(val major: Int = 3, val audioOffset: Long = 0L, val frames: List<Frame> = emptyList())
 
     fun write(
         file: File,
@@ -1092,7 +1092,49 @@ internal object Id3Writer {
         lyric: EmbeddedLyrics?,
         year: Int? = null,
     ) {
-        val existing = readExistingTag(file)
+        val existing = file.inputStream().buffered().use { readExistingTag(it, file.length()) }
+        val frames = updateFrames(existing, title, artist, album, cover, lyric, year)
+        if (frames.isEmpty()) return
+
+        val tag = buildTag(frames, existing.major)
+        val temp = File(file.parentFile, file.name + ".tag")
+        try {
+            file.inputStream().use { input ->
+                check(existing.audioOffset <= file.length()) { "原有 ID3 标签长度无效，音频文件未修改" }
+                input.channel.position(existing.audioOffset)
+                temp.outputStream().use { output ->
+                    output.write(tag)
+                    input.copyTo(output, AUDIO_TRANSFER_BUFFER_BYTES)
+                }
+            }
+            moveFileAtomically(temp, file)
+        } finally {
+            val _ = runCatching { if (temp.exists()) temp.delete() }
+        }
+    }
+
+    /** 在已有 ID3v2 标签上仅替换歌词，也可为容器生成新的标签。 */
+    internal fun rewriteLyrics(tag: ByteArray?, lyric: EmbeddedLyrics, minimumBytes: Int = 0): ByteArray {
+        val existing = if (tag == null) {
+            ExistingTag()
+        } else {
+            ByteArrayInputStream(tag).use { readExistingTag(it, tag.size.toLong(), validatePadding = true) }.also {
+                require(it.audioOffset > 0L && it.audioOffset == tag.size.toLong()) { "ID3 标签边界无效" }
+            }
+        }
+        val frames = updateFrames(existing, "", "", "", null, lyric, null)
+        return buildTag(frames, existing.major, minimumBytes)
+    }
+
+    private fun updateFrames(
+        existing: ExistingTag,
+        title: String,
+        artist: String,
+        album: String,
+        cover: ByteArray?,
+        lyric: EmbeddedLyrics?,
+        year: Int?,
+    ): List<Frame> {
         val validYear = year?.takeIf { it in 1900..2100 }
         val usableCover = cover?.takeIf { it.isNotEmpty() }
         val usableLyric = lyric?.plain?.takeIf { it.isNotBlank() }
@@ -1118,47 +1160,26 @@ internal object Id3Writer {
         usableCover?.let { frames += Frame("APIC", ZERO_FLAGS, apicPayload(it)) }
         usableLyric?.let { frames += Frame("USLT", ZERO_FLAGS, usltPayload(it)) }
         usableTtml?.let { frames += Frame("TXXX", ZERO_FLAGS, txxxPayload(EmbeddedLyrics.TTML_FIELD, it)) }
-        if (frames.isEmpty()) return
-
-        val tag = buildTag(frames, existing.major)
-        val temp = File(file.parentFile, file.name + ".tag")
-        try {
-            file.inputStream().use { input ->
-                check(existing.audioOffset <= file.length()) { "原有 ID3 标签长度无效，音频文件未修改" }
-                input.channel.position(existing.audioOffset)
-                temp.outputStream().use { output ->
-                    output.write(tag)
-                    input.copyTo(output, AUDIO_TRANSFER_BUFFER_BYTES)
-                }
-            }
-            moveFileAtomically(temp, file)
-        } finally {
-            val _ = runCatching { if (temp.exists()) temp.delete() }
-        }
+        return frames
     }
 
-    private fun readExistingTag(file: File): ExistingTag {
-        if (file.length() < 10L) return ExistingTag(3, 0L, emptyList())
-        return file.inputStream().buffered().use { input ->
-            val header = input.readNBytesCompat(10)
-            if (header.size < 10 || header[0] != 'I'.code.toByte() || header[1] != 'D'.code.toByte() || header[2] != '3'.code.toByte()) {
-                return@use ExistingTag(3, 0L, emptyList())
-            }
-            val major = header[3].toInt() and 0xFF
-            require(major == 3 || major == 4) { "暂不支持 ID3v2.$major，音频文件未修改" }
-            val headerFlags = header[5].toInt() and 0xFF
-            require(headerFlags and 0x80 == 0) { "暂不支持 ID3 全局去同步，音频文件未修改" }
-            val size = syncSafeSize(header)
-            require(size in 0..MAX_TAG_SIZE && 10L + size <= file.length()) { "原有 ID3 标签长度无效，音频文件未修改" }
-            val body = input.readNBytesCompat(size)
-            require(body.size == size) { "原有 ID3 标签不完整，音频文件未修改" }
-            val start = extendedHeaderSize(body, major, headerFlags)
-            val frames = parseFrames(body, start, major)
-            val footer = if (major == 4 && headerFlags and 0x10 != 0) 10L else 0L
-            val audioOffset = 10L + size + footer
-            require(audioOffset <= file.length()) { "原有 ID3 标签长度无效，音频文件未修改" }
-            ExistingTag(major, audioOffset, frames)
+    private fun readExistingTag(input: InputStream, fileSize: Long, validatePadding: Boolean = false): ExistingTag {
+        val header = input.readNBytesCompat(10)
+        if (header.size < 10 || String(header, 0, 3, Charsets.US_ASCII) != "ID3") {
+            return ExistingTag()
         }
+        val major = header[3].toInt() and 0xFF
+        require(major == 3 || major == 4) { "暂不支持 ID3v2.$major，音频文件未修改" }
+        val headerFlags = header[5].toInt() and 0xFF
+        require(headerFlags and 0x80 == 0) { "暂不支持 ID3 全局去同步，音频文件未修改" }
+        val size = syncSafe(header, 6)
+        val footer = if (major == 4 && headerFlags and 0x10 != 0) 10L else 0L
+        val audioOffset = 10L + size + footer
+        require(size <= MAX_TAG_SIZE && audioOffset <= fileSize) { "原有 ID3 标签长度无效，音频文件未修改" }
+        val body = input.readNBytesCompat(size)
+        require(body.size == size) { "原有 ID3 标签不完整，音频文件未修改" }
+        val start = extendedHeaderSize(body, major, headerFlags)
+        return ExistingTag(major, audioOffset, parseFrames(body, start, major, validatePadding))
     }
 
     private fun extendedHeaderSize(body: ByteArray, major: Int, headerFlags: Int): Int {
@@ -1170,7 +1191,7 @@ internal object Id3Writer {
         return total
     }
 
-    private fun parseFrames(body: ByteArray, start: Int, major: Int): List<Frame> {
+    private fun parseFrames(body: ByteArray, start: Int, major: Int, validatePadding: Boolean): List<Frame> {
         val result = mutableListOf<Frame>()
         var offset = start
         while (offset + 10 <= body.size) {
@@ -1186,6 +1207,9 @@ internal object Id3Writer {
                 payload = body.copyOfRange(offset + 10, offset + 10 + size),
             )
             offset += 10 + size
+        }
+        if (validatePadding) {
+            require((offset until body.size).all { body[it] == 0.toByte() }) { "ID3 标签填充无效，音频文件未修改" }
         }
         return result
     }
@@ -1243,7 +1267,7 @@ internal object Id3Writer {
         return out.toByteArray()
     }
 
-    private fun buildTag(frames: List<Frame>, major: Int): ByteArray {
+    private fun buildTag(frames: List<Frame>, major: Int, minimumBytes: Int = 0): ByteArray {
         val body = java.io.ByteArrayOutputStream()
         frames.forEach { frame ->
             body.write(frame.id.toByteArray(Charsets.US_ASCII))
@@ -1252,15 +1276,14 @@ internal object Id3Writer {
             body.write(frame.payload)
         }
         val content = body.toByteArray()
-        require(content.size <= MAX_TAG_SIZE) { "ID3 标签过大，音频文件未修改" }
-        return java.io.ByteArrayOutputStream().apply {
-            write("ID3".toByteArray(Charsets.US_ASCII))
-            write(major)
-            write(0)
-            write(0)
-            write(syncSafe(content.size))
-            write(content)
-        }.toByteArray()
+        val paddedSize = maxOf(content.size, minimumBytes - 10)
+        require(paddedSize <= MAX_TAG_SIZE) { "ID3 标签过大，音频文件未修改" }
+        return ByteArray(10 + paddedSize).apply {
+            "ID3".toByteArray(Charsets.US_ASCII).copyInto(this)
+            this[3] = major.toByte()
+            syncSafe(paddedSize).copyInto(this, 6)
+            content.copyInto(this, 10)
+        }
     }
 
     private fun InputStream.readNBytesCompat(size: Int): ByteArray {
@@ -1283,11 +1306,11 @@ internal object Id3Writer {
             ((bytes[offset + 2].toInt() and 0xFF) shl 8) or
             (bytes[offset + 3].toInt() and 0xFF)
 
-    private fun syncSafe(bytes: ByteArray, offset: Int): Int =
-        ((bytes[offset].toInt() and 0x7F) shl 21) or
-            ((bytes[offset + 1].toInt() and 0x7F) shl 14) or
-            ((bytes[offset + 2].toInt() and 0x7F) shl 7) or
-            (bytes[offset + 3].toInt() and 0x7F)
+    private fun syncSafe(bytes: ByteArray, offset: Int): Int {
+        require((offset until offset + 4).all { bytes[it] >= 0 }) { "ID3 标签长度无效，音频文件未修改" }
+        return (bytes[offset].toInt() shl 21) or (bytes[offset + 1].toInt() shl 14) or
+            (bytes[offset + 2].toInt() shl 7) or bytes[offset + 3].toInt()
+    }
 
     private fun be32(value: Int): ByteArray = byteArrayOf(
         (value ushr 24).toByte(), (value ushr 16).toByte(), (value ushr 8).toByte(), value.toByte(),
@@ -1299,8 +1322,6 @@ internal object Id3Writer {
         ((value ushr 7) and 0x7F).toByte(),
         (value and 0x7F).toByte(),
     )
-
-    private fun syncSafeSize(header: ByteArray): Int = syncSafe(header, 6)
 
     private val ZERO_FLAGS = byteArrayOf(0, 0)
 }
@@ -1327,6 +1348,8 @@ private val DOWNLOAD_FILE_EXTENSIONS = setOf(
     ".m4a",
     ".wav",
     ".ape",
+    ".wma",
+    ".dsf",
     ".ogg",
     ".aac",
     ".mp3",
@@ -1402,6 +1425,8 @@ internal fun detectAudioExtension(file: File): String? {
         count >= 4 && ascii(0, 4) == "OggS" -> ".ogg"
         count >= 8 && ascii(4, 8) == "ftyp" -> ".m4a"
         count >= 4 && ascii(0, 4) == "MAC " -> ".ape"
+        count >= 4 && ascii(0, 4) == "DSD " -> ".dsf"
+        count >= 8 && header.copyOf(8).contentEquals(byteArrayOf(0x30, 0x26, 0xb2.toByte(), 0x75, 0x8e.toByte(), 0x66, 0xcf.toByte(), 0x11)) -> ".wma"
         else -> null
     }
 }

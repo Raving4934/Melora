@@ -292,7 +292,7 @@ object LocalTagReader {
     fun embeddedLyrics(context: Context, uri: String): EmbeddedLyrics? {
         return runCatching {
             LocalMediaIoCoordinator.withRead(context, uri.toUri()) {
-                context.contentResolver.openInputStream(uri.toUri())?.buffered()?.use { input ->
+                context.contentResolver.openInputStream(uri.toUri())?.use { input ->
                     readEmbeddedLyrics(input)
                 }
             }
@@ -306,6 +306,7 @@ object LocalTagReader {
 
     /** 生产与 JVM 测试共用的流入口；调用方负责关闭输入流。 */
     internal fun readEmbeddedLyrics(input: InputStream): EmbeddedLyrics? {
+        val channel = input.lyricChannel()
         val stream = input.buffered()
         var id3Lyrics: EmbeddedLyrics? = null
         return try {
@@ -324,6 +325,10 @@ object LocalTagReader {
             val header = stream.readExact(8) ?: return id3Lyrics
             stream.reset()
             when {
+                channel != null && String(header, 0, 4, Charsets.US_ASCII) == "MAC " -> readApeLyrics(channel)
+                channel != null && String(header, 0, 4, Charsets.US_ASCII) == "RIFF" -> readWavLyrics(channel)
+                channel != null && String(header, 0, 4, Charsets.US_ASCII) == "DSD " -> readDsfLyrics(channel)
+                channel != null && header[0] == 0x30.toByte() && header[1] == 0x26.toByte() -> readAsfLyrics(channel)
                 String(header, 0, 4, Charsets.US_ASCII) == "fLaC" -> readFlacLyrics(stream)
                 String(header, 0, 4, Charsets.US_ASCII) == "OggS" -> readOggLyrics(stream)
                 String(header, 4, 4, Charsets.US_ASCII) == "ftyp" -> readMp4Lyrics(stream)

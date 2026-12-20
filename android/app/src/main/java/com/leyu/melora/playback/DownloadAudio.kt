@@ -35,6 +35,8 @@ private val audioContainerTypes = mapOf(
     "aac" to listOf("audio/aac", "audio/x-aac"),
     "wav" to listOf("audio/wav", "audio/x-wav", "audio/wave"),
     "ape" to listOf("audio/ape", "audio/x-ape", "audio/monkeys-audio"),
+    "wma" to listOf("audio/x-ms-wma", "audio/wma", "audio/wma-lossless"),
+    "dsf" to listOf("audio/dsf", "audio/x-dsf"),
     "ogg" to listOf("audio/ogg", "application/ogg"),
     "mp3" to listOf("audio/mpeg", "audio/mp3"),
 )

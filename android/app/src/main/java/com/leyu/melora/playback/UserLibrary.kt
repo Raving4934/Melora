@@ -2,6 +2,7 @@ package com.leyu.melora.playback
 
 import android.content.Context
 import com.leyu.melora.playback.local.LocalMediaReference
+import com.leyu.melora.playback.local.CueTrack
 import com.leyu.melora.playback.local.LocalMediaStore
 import com.leyu.melora.playback.local.LocalSong
 import com.leyu.melora.playback.sdk.OnlinePlaylist
@@ -435,13 +436,15 @@ object UserLibrary {
         val image = local.coverUri?.takeIf { it.isNotBlank() }
         val imageUnchanged = img == image && (image != null || !raw.has("img"))
         if (this.name == name && singer == this.singer && albumName == this.albumName && interval == this.interval &&
-            imageUnchanged && raw.optString("localUri") == local.uri && raw.optString("localFolder") == local.folder
+            imageUnchanged && raw.optString("localUri") == local.uri && raw.optString("localFolder") == local.folder &&
+            CueTrack.fromJson(raw) == local.cue
         ) {
             return this
         }
         return OnlineSong(JSONObject(raw.toString()).apply {
             put("localUri", local.uri)
             put("localFolder", local.folder)
+            put("cue", local.cue?.toJson())
             put("name", name)
             put("singer", singer)
             put("albumName", albumName)

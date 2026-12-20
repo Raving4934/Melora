@@ -134,8 +134,9 @@ internal fun LyricsSourceSheet(track: UiTrack, localFile: LocalPlaybackFile?, on
                     }
                 }
                 Text(when {
+                    localFile.cue != null -> "CUE 分轨共用音频文件，无法单独写入歌词。"
                     local == null -> "将当前文件加入本地曲库后即可写入歌词。"
-                    local.tagExtension() == null -> "支持写入 MP3、FLAC、M4A/MP4 和 Ogg（Vorbis、Opus）。"
+                    local.tagExtension() == null -> "支持 MP3、FLAC、M4A/MP4、Ogg、APE、WAV、WMA 和 DSF。"
                     !canWrite -> "当前歌曲有可用歌词后，即可写入文件。"
                     mode == LyricSourceMode.Auto -> "优先同名外挂歌词，其次内嵌歌词，仅为同句同时间补充逐字。"
                     mode == LyricSourceMode.Embedded -> "只使用歌曲文件里的歌词，不使用匹配结果。"

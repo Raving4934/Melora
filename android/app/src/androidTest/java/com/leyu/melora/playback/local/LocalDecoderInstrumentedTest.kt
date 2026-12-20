@@ -12,6 +12,9 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.playback.MeloraDataSourceFactory
+import com.leyu.melora.playback.PlaybackController
+import com.leyu.melora.playback.DownloadMetadataWriter
+import com.leyu.melora.playback.EmbeddedLyrics
 import com.leyu.melora.playback.PcmEffectsAudioProcessor
 import com.leyu.melora.playback.PlaybackRenderersFactory
 import com.leyu.melora.playback.TrackRegistry
@@ -71,6 +74,90 @@ class LocalDecoderInstrumentedTest {
         assertEquals(44 + 21 * 2048 * 2, all.size)
         assertEquals(all.size - 44, java.nio.ByteBuffer.wrap(all).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(40))
         assertArrayEquals(all.takeLast(17).toByteArray(), read(spec.subrange(all.size - 17L)))
+    }
+
+    @Test fun cueQueueSeeksInsideEachClipAndStopsAtItsBoundary() {
+        val file = fixture("audio/fixture-alac.m4a")
+        val song = LocalSong(root.name, Uri.fromFile(file).toString(), "专辑", "", "", 1000L,
+            file.length(), "audio/alac", 44100, 0, 1, 1, folder = root.name)
+        val sheet = "FILE \"fixture-alac.m4a\" WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n" +
+            "TRACK 02 AUDIO\nINDEX 01 00:00:30"
+        val songs = requireNotNull(parseCueSheet(sheet, mapOf(file.name to song))).values.single()
+        val items = songs.map { local ->
+            val track = UiTrack.fromOnline(local.toOnlineSong())
+            TrackRegistry.register(track)
+            PlaybackController.buildItem(track)
+        }
+        val done = CountDownLatch(1)
+        val durations = linkedMapOf<Int, Long>()
+        val order = mutableListOf<Int>()
+        var seekAt = -1L
+        var failure: PlaybackException? = null
+        lateinit var player: ExoPlayer
+        try {
+            instrumentation.runOnMainSync {
+                player = ExoPlayer.Builder(context, PlaybackRenderersFactory(context, PcmEffectsAudioProcessor()))
+                    .setMediaSourceFactory(DefaultMediaSourceFactory(factory)).build()
+                player.volume = 0f
+                player.addListener(object : Player.Listener {
+                    override fun onPlayerError(error: PlaybackException) { failure = error; done.countDown() }
+                    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                        if (mediaItem != null) order += player.currentMediaItemIndex
+                    }
+                    override fun onEvents(player: Player, events: Player.Events) {
+                        if (player.playbackState == Player.STATE_READY) {
+                            val index = player.currentMediaItemIndex
+                            durations[index] = player.duration
+                            if (index == 1 && seekAt < 0) {
+                                player.seekTo(180)
+                                seekAt = player.currentPosition
+                            }
+                        }
+                        if (player.playbackState == Player.STATE_ENDED) done.countDown()
+                    }
+                })
+                player.setMediaItems(items)
+                player.prepare()
+                player.play()
+            }
+            assertTrue(done.await(15, TimeUnit.SECONDS))
+            failure?.let { throw it }
+            assertEquals(listOf(0, 1), order)
+            assertEquals(mapOf(0 to 400L, 1 to 600L), durations)
+            assertTrue("seek=$seekAt", seekAt in 180..200)
+        } finally {
+            instrumentation.runOnMainSync { player.release() }
+            TrackRegistry.forget(items.map { it.mediaId })
+        }
+    }
+
+    @Test fun dsfTagSizeDoesNotChangePcmDurationOrSamples() {
+        val file = File(root, "block.dsf")
+        val size = 92 + 8192
+        file.writeBytes(java.nio.ByteBuffer.allocate(size).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+            put("DSD ".toByteArray()).putLong(28).putLong(size.toLong()).putLong(0)
+            put("fmt ".toByteArray()).putLong(52).putInt(1).putInt(0).putInt(2).putInt(2)
+            putInt(2822400).putInt(1).putLong(32768).putInt(4096).putInt(0)
+            put("data".toByteArray()).putLong(8204).put(ByteArray(8192) { 0x55 })
+        }.array())
+        val spec = DataSpec(Uri.fromFile(file))
+        val before = read(spec)
+        assertEquals(44 + 1024 * 8, before.size)
+        val lyric = EmbeddedLyrics("[00:00.00]" + "测试".repeat(1500))
+        DownloadMetadataWriter.write(file, ".dsf", "", "", "", null, lyric)
+        assertEquals(lyric, LocalTagReader.embeddedLyrics(context, spec.uri.toString()))
+        assertArrayEquals(before, read(spec))
+    }
+
+    @Test fun rewrittenWmaKeepsPcmAndSeekRanges() {
+        val file = fixture("audio/fixture-v2.wma")
+        val spec = DataSpec(Uri.fromFile(file))
+        val before = read(spec)
+        val lyric = EmbeddedLyrics("[00:00.00]原文", "<tt><body><p begin=\"0s\" end=\"1s\">原文</p></body></tt>")
+        DownloadMetadataWriter.write(file, ".wma", "", "", "", null, lyric)
+        assertEquals(lyric, LocalTagReader.embeddedLyrics(context, spec.uri.toString()))
+        assertArrayEquals(before, read(spec))
+        assertArrayEquals(before.copyOfRange(54321, 54832), read(spec.subrange(54321, 511)))
     }
 
     private fun read(spec: DataSpec): ByteArray {
