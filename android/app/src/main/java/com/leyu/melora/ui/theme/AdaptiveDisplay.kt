@@ -6,7 +6,38 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
+
+internal enum class WindowLayout(val hasSidebar: Boolean, val wideContent: Boolean) {
+    Compact(false, false),
+    Medium(false, true),
+    SmallLandscape(true, false),
+    Expanded(true, true),
+}
+
+internal fun isShortWindow(height: Dp) = height.value.roundToInt() < 480
+
+// 用整 dp 判断分档，防止非整数密度下 640dp 往返像素变为 639.9dp。
+// 窗口尺寸不含键盘、播放条或侧栏造成的内容区变化。
+internal fun windowLayout(width: Dp, height: Dp): WindowLayout {
+    val w = width.value.roundToInt()
+    val h = height.value.roundToInt()
+    return when {
+        isShortWindow(height) || w < 600 -> WindowLayout.Compact
+        w > h && w >= 960 && h >= 640 -> WindowLayout.Expanded
+        w > h && w >= 840 -> WindowLayout.SmallLandscape
+        else -> WindowLayout.Medium
+    }
+}
+
+@Composable
+internal fun currentWindowLayout(): WindowLayout = with(LocalDensity.current) {
+    val size = LocalWindowInfo.current.containerSize
+    windowLayout(size.width.toDp(), size.height.toDp())
+}
 
 /**
  * 只在可用窗口的短边超过常规平板的 800dp 时提升 UI 尺寸。

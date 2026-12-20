@@ -5,6 +5,7 @@ import coil3.SingletonImageLoader
 import com.leyu.melora.playback.local.LOCAL_COVER_CACHE_DIR
 import com.leyu.melora.playback.local.LocalTagReader
 import com.leyu.melora.playback.sdk.CoverLoader
+import com.leyu.melora.playback.sdk.CoverRefresh
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.SNAPSHOT_DIRECTORY
 import com.leyu.melora.playback.sdk.SourceResolver
@@ -46,7 +47,7 @@ private fun formatCacheUnit(value: Double, unit: String): String {
 /** 缓存管理：统计与清理图片、音频、歌词、URL 解析与临时文件缓存。 */
 object CacheManager {
     // Coil 3 默认磁盘缓存目录；统计口径必须与真实 ImageLoader 保持一致。
-    private const val IMAGE_DIR = "coil3_disk_cache"
+    internal const val IMAGE_DIR = "coil3_disk_cache"
     private const val AUDIO_DIR = "audio_cache"
     private const val LYRIC_DIR = "lyrics"
 
@@ -87,6 +88,7 @@ object CacheManager {
     suspend fun clearImages(context: Context) = withContext(Dispatchers.IO) {
         invalidateCachedStats()
         CoverLoader.clear()
+        CoverRefresh.shared.clear()
         val loader = SingletonImageLoader.get(context)
         clearCacheGroups(
             "图片内存" to { loader.memoryCache?.clear() },

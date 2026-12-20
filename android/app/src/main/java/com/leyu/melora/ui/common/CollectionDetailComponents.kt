@@ -1,6 +1,11 @@
 package com.leyu.melora.ui.common
 
+import com.leyu.melora.ui.theme.currentWindowLayout
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -15,6 +20,8 @@ import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -23,6 +30,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -40,12 +49,200 @@ import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.playback.bookAlbumRef
 import com.leyu.melora.playback.sdk.AlbumProfile
 import com.leyu.melora.playback.sdk.ArtistProfile
+import com.leyu.melora.playback.sdk.CoverKind
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.ui.theme.MeloraAppearance
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+
+internal val CollectionDetailMaxWidth = 1160.dp
+internal val CollectionDetailSidePadding = 16.dp
+
+/** 使用扣除导航栏后的正文约束，为长标题和放大的文字预留空间。 */
+@Composable
+internal fun usesWideCollectionDetail(width: Dp, height: Dp, fontScale: Float): Boolean {
+    val extraScale = fontScale.coerceAtLeast(1f) - 1f
+    return currentWindowLayout().wideContent &&
+        width >= 600.dp + 224.dp * extraScale && height >= 420.dp + 112.dp * extraScale
+}
+
+@Composable
+internal fun CollectionDetailBanner(
+    image: String?,
+    title: String,
+    section: String,
+    contextLine: String,
+    summary: String,
+    description: String,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    reserveDescription: Boolean = false,
+    coverKind: CoverKind = CoverKind.Song,
+    actions: @Composable () -> Unit,
+) {
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val artworkSize = (maxWidth * 0.16f).coerceIn(128.dp, 144.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(22.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CollectionHeroArtwork(image, artist = false, size = artworkSize, cornerRadius = 16, coverKind = coverKind)
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                            .clickable(role = Role.Button, onClick = onBack)
+                            .heightIn(min = 36.dp).padding(end = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(MeloraIcons.ChevronRight, "返回", tint = BrandBlue,
+                            modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = 180f })
+                        Text(section, color = BrandBlue, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    }
+                    if (contextLine.isNotBlank()) {
+                        Text("·   $contextLine", color = TextSub, fontSize = 13.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    }
+                }
+                Text(
+                    title,
+                    fontSize = 24.sp,
+                    lineHeight = 28.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TextMain,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                // 数量异步返回时保留一行，不让播放按钮和首行歌曲向下跳。
+                Text(
+                    summary,
+                    fontSize = 12.5.sp,
+                    color = TextSub,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+                if (description.isNotBlank() || reserveDescription) {
+                    Text(
+                        description,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        color = TextSub,
+                        minLines = if (reserveDescription) 2 else 1,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+                Box(Modifier.padding(top = 10.dp), contentAlignment = Alignment.CenterStart) {
+                    actions()
+                }
+            }
+        }
+    }
+}
+
+/** 非听书列表直接从第一首歌开始，顶部圆角和行内留白连续。 */
+@Composable
+internal fun CollectionPanelTop() {
+    Spacer(
+        Modifier.fillMaxWidth().height(16.dp)
+            .background(MeloraAppearance.card, RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)),
+    )
+}
+
+@Composable
+internal fun CollectionDetailListHeader(
+    title: String,
+    count: String,
+    onScrollToTop: () -> Unit,
+    modifier: Modifier = Modifier,
+    onBack: (() -> Unit)? = null,
+    actions: @Composable RowScope.() -> Unit,
+) {
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        // 最长的书名也要给选集、排序、定位和多选留出空间。
+        val titleWidth = maxWidth * 0.44f
+        Row(
+            modifier = Modifier.fillMaxSize().padding(start = if (onBack != null) 0.dp else 18.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (onBack != null) {
+                IconButton(onClick = onBack) {
+                    Icon(MeloraIcons.Back, "返回", tint = TextMain, modifier = Modifier.size(20.dp))
+                }
+            }
+            Row(
+                Modifier.widthIn(max = titleWidth).fillMaxHeight().titleScrollToTop(onScrollToTop),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
+                )
+                if (count.isNotBlank()) {
+                    Text(
+                        count, fontSize = 12.sp, color = TextSub, maxLines = 1,
+                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                        modifier = Modifier.padding(start = 8.dp),
+                    )
+                }
+            }
+            actions()
+        }
+    }
+}
+
+/** 榜单和推荐详情使用与歌单相同的系统栏、吸顶材质及滚动坐标。 */
+@Composable
+internal fun CollectionTrackList(
+    state: LazyListState,
+    wide: Boolean,
+    title: String,
+    count: String,
+    source: HazeState,
+    onBack: () -> Unit,
+    onScrollToTop: () -> Unit,
+    onPlay: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    banner: @Composable () -> Unit,
+    tracks: LazyListScope.() -> Unit,
+) {
+    val inset = LocalChromeTopInset.current
+    val pinned by remember(state, wide) {
+        derivedStateOf { wide && state.firstVisibleItemIndex > 0 }
+    }
+    val sample = if (wide && componentHeadersBlurred()) Modifier.hazeSource(source) else Modifier
+    Box(modifier) {
+        LazyColumn(
+            state = state, modifier = Modifier.fillMaxSize().then(sample),
+            contentPadding = chromeContentPadding(PaddingValues(bottom = 24.dp)),
+        ) {
+            if (wide) {
+                item(key = "detailHeader") { banner() }
+                item(key = "panelTop") { CollectionPanelTop() }
+            }
+            tracks()
+        }
+        if (pinned) {
+            ChromeFloatingBar(
+                state = source,
+                topOffset = inset,
+                height = 54.dp,
+                pinned = true,
+                modifier = Modifier.fillMaxWidth().padding(top = inset).testTag("track-pinned-controls"),
+            ) {
+                CollectionDetailListHeader(title, count, onScrollToTop, onBack = onBack) {
+                    Spacer(Modifier.weight(1f))
+                    if (onPlay != null) PlayAllPill(onClick = onPlay, filled = true)
+                }
+            }
+        }
+    }
+}
 
 @Composable
 internal fun LocatePlayingButton(
@@ -106,13 +303,37 @@ internal fun CollectionTwoPane(
 internal fun PlayAllPill(
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
+    enabled: Boolean = true,
+    filled: Boolean = false,
+    label: String = "播放全部",
+    pause: Boolean = false,
     onClick: () -> Unit,
 ) {
-    ChromeActionSurface(onClick = onClick, shape = RoundedCornerShape(16.dp), modifier = modifier) {
+    if (filled) {
+        val colors = MaterialTheme.colorScheme
+        val foreground = if (enabled) colors.onPrimary else TextMuted
+        Surface(
+            onClick = onClick,
+            enabled = enabled,
+            shape = CircleShape,
+            color = if (enabled) colors.primary else MeloraAppearance.softFill,
+            modifier = modifier.heightIn(min = 40.dp),
+        ) {
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(if (pause) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null,
+                    tint = foreground, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = foreground, maxLines = 1)
+            }
+        }
+        return
+    }
+    val color = if (enabled) BrandBlue else TextMuted
+    ChromeActionSurface(onClick = onClick, shape = RoundedCornerShape(16.dp), modifier = modifier, enabled = enabled) {
         Row(Modifier.padding(contentPadding), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.PlayArrow, null, tint = BrandBlue, modifier = Modifier.size(15.dp))
+            Icon(Icons.Rounded.PlayArrow, null, tint = color, modifier = Modifier.size(15.dp))
             Spacer(Modifier.width(3.dp))
-            Text("播放全部", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = BrandBlue)
+            Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = color)
         }
     }
 }
@@ -126,6 +347,7 @@ internal fun CollectionInfoHeader(
     modifier: Modifier = Modifier,
     artist: Boolean = false,
     primaryMaxLines: Int = 1,
+    coverKind: CoverKind = CoverKind.Song,
 ) {
     Row(
         modifier = modifier.fillMaxWidth().heightIn(min = 76.dp).padding(horizontal = 16.dp, vertical = 6.dp),
@@ -143,7 +365,7 @@ internal fun CollectionInfoHeader(
                     )
                 }
             }
-        } else SongArtwork(image, Modifier.size(64.dp), cornerRadius = 12)
+        } else SongArtwork(image, Modifier.size(64.dp), cornerRadius = 12, kind = coverKind)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(primary, fontSize = 13.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium,
@@ -162,6 +384,7 @@ internal fun CollectionHeroArtwork(
     artist: Boolean,
     size: Dp,
     cornerRadius: Int,
+    coverKind: CoverKind = CoverKind.Song,
 ) {
     if (artist) {
         var failed by remember(image) { mutableStateOf(false) }
@@ -193,12 +416,57 @@ internal fun CollectionHeroArtwork(
                 .clip(shape)
                 .border(0.6.dp, MeloraAppearance.divider.copy(alpha = 0.7f), shape),
         ) {
-            SongArtwork(image, Modifier.fillMaxSize(), cornerRadius = cornerRadius)
+            SongArtwork(image, Modifier.fillMaxSize(), cornerRadius = cornerRadius, kind = coverKind)
         }
     }
 }
 
-/** 大屏双栏左展示区共用的操作按钮组：播放全部 + 收藏 + 批量管理。 */
+@Composable
+internal fun CollectionBannerActions(
+    enabled: Boolean,
+    playLabel: String,
+    pause: Boolean,
+    onPlay: () -> Unit,
+    favorite: Boolean,
+    favoriteLabel: String,
+    allowFavorite: Boolean,
+    onFavorite: () -> Unit,
+    onSelect: (() -> Unit)?,
+    canSelect: Boolean,
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val withLabel = maxWidth >= (if (onSelect == null) 274.dp else 330.dp) * LocalDensity.current.fontScale.coerceAtLeast(1f)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            PlayAllPill(enabled = enabled, filled = true, label = playLabel, pause = pause, onClick = onPlay)
+            Surface(
+                onClick = onFavorite, enabled = allowFavorite, shape = CircleShape,
+                color = MeloraAppearance.card, border = MeloraAppearance.cardBorder,
+                modifier = Modifier.heightIn(min = 40.dp),
+            ) {
+                val tint = when {
+                    !allowFavorite -> TextMuted
+                    favorite -> MeloraAppearance.accent
+                    else -> TextSub
+                }
+                Row(
+                    Modifier.padding(horizontal = if (withLabel) 14.dp else 11.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(if (favorite) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                        if (favorite) "取消收藏" else "收藏", tint = tint, modifier = Modifier.size(18.dp))
+                    if (withLabel) {
+                        Spacer(Modifier.width(5.dp))
+                        Text(if (favorite) "已收藏" else favoriteLabel, fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium, color = tint, maxLines = 1)
+                    }
+                }
+            }
+            if (onSelect != null) SongSelectionButton(onClick = onSelect, enabled = canSelect)
+        }
+    }
+}
+
+/** 集合信息区共用的播放和收藏动作，批量选择可放在列表工具栏上。 */
 @Composable
 internal fun CollectionShowcaseActions(
     canPlay: Boolean,
@@ -207,7 +475,7 @@ internal fun CollectionShowcaseActions(
     selectionActive: Boolean,
     onPlay: () -> Unit,
     onFavorite: (() -> Unit)?,
-    onSelect: () -> Unit,
+    onSelect: (() -> Unit)? = null,
     loading: Boolean = false,
     playLabel: String = "播放全部",
     playPause: Boolean = false,
@@ -256,20 +524,22 @@ internal fun CollectionShowcaseActions(
                 )
             }
         }
-        Surface(
-            onClick = onSelect,
-            enabled = activeBatch,
-            shape = CircleShape,
-            color = MeloraAppearance.softFill,
-            modifier = Modifier.size(40.dp),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    MeloraIcons.MultiSelect,
-                    "批量管理",
-                    tint = if (activeBatch) MeloraAppearance.textSub else MeloraAppearance.textMuted,
-                    modifier = Modifier.size(19.dp),
-                )
+        if (onSelect != null) {
+            Surface(
+                onClick = onSelect,
+                enabled = activeBatch,
+                shape = CircleShape,
+                color = MeloraAppearance.softFill,
+                modifier = Modifier.size(40.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        MeloraIcons.MultiSelect,
+                        "批量管理",
+                        tint = if (activeBatch) MeloraAppearance.textSub else MeloraAppearance.textMuted,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
             }
         }
     }

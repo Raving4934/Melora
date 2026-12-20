@@ -37,19 +37,23 @@ internal fun hasWideSongActions(): Boolean =
 
 /** 先扣掉序号、封面和行内边距，再按实际栏宽与字号决定快捷操作和时长列。 */
 @Composable
-internal fun SongActionSlot(compact: @Composable () -> Unit, expanded: @Composable (Dp) -> Unit) {
+internal fun SongActionSlot(
+    compact: @Composable () -> Unit,
+    moreOnly: Boolean = false,
+    expanded: @Composable (Dp) -> Unit,
+) {
     if (!hasWideSongActions()) {
         compact()
         return
     }
     val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
-    val required = SongActionWidth * 3 + 228.dp * scale
+    val required = if (moreOnly) SongActionWidth + 172.dp * scale else SongActionWidth * 3 + 228.dp * scale
     BoxWithConstraints {
         if (maxWidth < required) {
             compact()
         } else {
             val durationWidth = 52.dp * scale + 16.dp
-            expanded(if (isWideSongListWindow() && maxWidth >= required + durationWidth) durationWidth else 0.dp)
+            expanded(if ((moreOnly || isWideSongListWindow()) && maxWidth >= required + durationWidth) durationWidth else 0.dp)
         }
     }
 }
@@ -62,7 +66,7 @@ internal fun SongRowActions(
     onToggle: () -> Unit,
     local: LocalSong?,
     isFavorite: Boolean = false,
-    chapter: Boolean = false,
+    compactWithDuration: Boolean = false,
     onRemoveFromPlaylist: (() -> Unit)? = null,
     onDeleteLocal: (() -> Unit)? = null,
     song: () -> OnlineSong,
@@ -78,16 +82,17 @@ internal fun SongRowActions(
             if (onMore != null || selectionMode) SongRowSelectionAction(selectionMode, selected, onMore, onToggle)
         }
     }
-    if (chapter || onMore == null) {
-        if (isFavorite || onMore != null || selectionMode) compact()
+    if (onMore == null || (compactWithDuration && local == null && !isWideSongListWindow())) {
+        compact()
         return
     }
-    SongActionSlot(compact) { durationWidth ->
+    SongActionSlot(compact, moreOnly = compactWithDuration) { durationWidth ->
         val item = remember(song) { song() }
         val state = LocalSongListState.current
-        val tablet = isWideSongListWindow()
+        // 双列曲库和听书沿用各自的完整菜单，避免收起快捷按钮后丢失操作。
+        val usePopup = isWideSongListWindow() && !compactWithDuration
         val favorite = isFavorite || item.uid in state.favorites.value
-        var open by remember(item.uid, local?.uri, selectionMode, tablet) { mutableStateOf(false) }
+        var open by remember(item.uid, local?.uri, selectionMode, usePopup) { mutableStateOf(false) }
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (!selectionMode) {
                 if (durationWidth > 0.dp) {
@@ -102,14 +107,15 @@ internal fun SongRowActions(
                         fontSize = 12.sp, color = TextSub, textAlign = TextAlign.End, maxLines = 1,
                     )
                 }
-                SongQuickActions(item, favorite)
+                if (!compactWithDuration) SongQuickActions(item, favorite)
             }
             Box {
                 SongRowSelectionAction(
-                    selectionMode, selected, if (tablet) ({ open = true }) else onMore, onToggle,
+                    selectionMode, selected, if (usePopup) ({ open = true }) else onMore, onToggle,
                     modifier = Modifier.size(SongActionWidth, 42.dp),
+                    horizontalMore = compactWithDuration && local != null,
                 )
-                if (tablet && !selectionMode) {
+                if (usePopup && !selectionMode) {
                     val shape = RoundedCornerShape(16.dp)
                     val contentDensity = LocalDensity.current
                     DropdownMenu(

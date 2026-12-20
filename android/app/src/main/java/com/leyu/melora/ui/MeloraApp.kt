@@ -1,5 +1,7 @@
 package com.leyu.melora.ui
 
+import com.leyu.melora.ui.theme.WindowLayout
+import com.leyu.melora.ui.theme.windowLayout
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
@@ -30,6 +32,7 @@ import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -47,8 +50,16 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Leaderboard
+import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -96,7 +107,6 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -156,9 +166,6 @@ private val CanvasBackground: Color get() = MeloraAppearance.canvas
 private val TextDark: Color get() = MeloraAppearance.textMain
 private val TextGray: Color get() = MeloraAppearance.textSub
 
-internal fun shouldUsePersistentDrawer(windowWidth: Dp, windowHeight: Dp): Boolean =
-    windowWidth > windowHeight && windowWidth >= 600.dp && windowHeight >= 480.dp
-
 @Composable
 private fun DrawerSurface(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Surface(
@@ -178,14 +185,14 @@ private data class MainTabItem(
 )
 
 private val tabs = listOf(
-    MainTabItem("搜索", MeloraIcons.Search, MenuTone.Blue),
-    MainTabItem("排行榜", MeloraIcons.Charts, MenuTone.Coral),
-    MainTabItem("发现", MeloraIcons.Discover, MenuTone.Amber),
-    MainTabItem("歌单", MeloraIcons.Playlist, MenuTone.Teal),
-    MainTabItem("听书", MeloraIcons.Headphones, MenuTone.Violet),
-    MainTabItem("本地歌曲", MeloraIcons.Local, MenuTone.Green),
-    MainTabItem("我的列表", MeloraIcons.Heart, MenuTone.Indigo),
-    MainTabItem("设置", MeloraIcons.Settings, MenuTone.Slate),
+    MainTabItem("搜索", Icons.Outlined.Search, MenuTone.Blue),
+    MainTabItem("排行榜", Icons.Outlined.Leaderboard, MenuTone.Coral),
+    MainTabItem("发现", Icons.Outlined.Explore, MenuTone.Amber),
+    MainTabItem("歌单", Icons.AutoMirrored.Outlined.QueueMusic, MenuTone.Teal),
+    MainTabItem("听书", Icons.Outlined.Headphones, MenuTone.Violet),
+    MainTabItem("本地歌曲", Icons.Outlined.MusicNote, MenuTone.Green),
+    MainTabItem("我的列表", Icons.Outlined.FavoriteBorder, MenuTone.Indigo),
+    MainTabItem("设置", Icons.Outlined.Settings, MenuTone.Slate),
 )
 
 internal val StartupPage.navigationIcon: ImageVector get() = tabs[tab].icon
@@ -207,6 +214,7 @@ private fun MainPageHeader(
     navigationIcon: @Composable () -> Unit,
     onSearch: () -> Unit = {},
     titleContent: (@Composable () -> Unit)? = null,
+    wide: Boolean = false,
 ) {
     var platformPickerOpen by remember(tab) { mutableStateOf(false) }
     // 顶栏：普通态（侧栏 + 标题 + 平台）⇄ 平台选择态（取消 + 五个平台下划线）
@@ -250,7 +258,13 @@ private fun MainPageHeader(
                         .titleScrollToTop(onTitleClick),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    if (titleContent != null) titleContent() else Text(
+                    if (titleContent != null) titleContent() else if (wide && tab == 3) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(MeloraIcons.Playlist, null, tint = MeloraAppearance.brand, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("歌单广场", fontWeight = FontWeight.SemiBold, fontSize = 18.sp, color = TextDark)
+                        }
+                    } else Text(
                         tabs[tab].label,
                         fontWeight = FontWeight.Medium,
                         fontSize = 19.sp,
@@ -262,8 +276,8 @@ private fun MainPageHeader(
         navigationIcon = { if (!picking) navigationIcon() },
         actions = {
             if (!picking) when (tab) {
-                1 -> LeaderboardPlatformFilter(onOpenPlatformPicker = { platformPickerOpen = true })
-                3 -> PlaylistTopBarFilter(onOpenPlatformPicker = { platformPickerOpen = true })
+                1 -> LeaderboardPlatformFilter(wide, onOpenPlatformPicker = { platformPickerOpen = true })
+                3 -> PlaylistTopBarFilter(wide = wide, onOpenPlatformPicker = { platformPickerOpen = true })
                 4 -> IconButton(onClick = onSearch) {
                     Icon(MeloraIcons.Search, contentDescription = "搜索听书", tint = TextDark)
                 }
@@ -353,9 +367,11 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
     val windowSize = LocalWindowInfo.current.containerSize
     val windowWidth = with(density) { windowSize.width.toDp() }
     val windowHeight = with(density) { windowSize.height.toDp() }
-    val isPersistentDrawer = shouldUsePersistentDrawer(windowWidth, windowHeight)
-    val isCompactLandscape = windowSize.width > windowSize.height &&
-        windowHeight < 600.dp
+    val layout = windowLayout(windowWidth, windowHeight)
+    val isPersistentDrawer = layout.hasSidebar
+    // 横屏短窗和大字号优先保留可滚动的导航区域。
+    val smallPane = layout == WindowLayout.SmallLandscape
+    val compactHeader = smallPane || windowHeight < 600.dp || density.fontScale > 1.3f
 
     // 侧栏横向位移：0f=关闭，drawerWidthPx=完全拉出
     val drawerOffset = remember { Animatable(0f) }
@@ -385,6 +401,9 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
     fun prepareTabNavigation(index: Int) {
         if (index == 7) {
             settingsNavSeq++
+        } else if (isPersistentDrawer && index == currentTab && index in 1..4) {
+            // 发现与听书在宽屏不再单独显示标题，重新点击当前入口即可回顶。
+            primaryScrollToTopRequest++
         }
     }
     val openDrawer: (() -> Unit)? = if (isPersistentDrawer) null else {
@@ -401,6 +420,10 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
     val miniBarHeight = if (playerUsesDesktopMiniBar(windowWidth.value, windowHeight.value)) {
         DesktopMiniPlayerHeight
     } else MiniPlayerContentHeight
+    val drawerTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 10.dp
+    val drawerBottom = if (hasActivePlayback) miniBarHeight + 20.dp else 10.dp
+    // 放不下标题、退出卡片和至少两行导航时，整个侧栏共用一个滚动区域。
+    val scrollWholeDrawer = smallPane || windowHeight - drawerTop - drawerBottom - playerNavigationInset < 224.dp
 
     // 记住停留页面：下次启动回到上次的 Tab（搜索/发现/歌单…）
     androidx.compose.runtime.LaunchedEffect(currentTab) {
@@ -439,52 +462,65 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                 .padding(
                     start = 12.dp,
                     end = 12.dp,
-                    top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 10.dp,
+                    top = drawerTop,
                 )
                 .navigationBarsPadding()
-                .padding(bottom = miniBarHeight + 20.dp),
-            verticalArrangement = Arrangement.spacedBy(if (isCompactLandscape) 8.dp else 12.dp),
+                .padding(bottom = drawerBottom)
+                .then(if (scrollWholeDrawer) Modifier.verticalScroll(rememberScrollState()) else Modifier),
+            verticalArrangement = Arrangement.spacedBy(if (compactHeader) 8.dp else 12.dp),
         ) {
             DrawerSurface(Modifier.fillMaxWidth()) {
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth()
-                        .heightIn(min = if (isCompactLandscape) 48.dp else 62.dp)
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
+                        .heightIn(min = if (compactHeader) 48.dp else 82.dp)
+                        .padding(horizontal = 10.dp, vertical = if (compactHeader) 6.dp else 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
                 ) {
-                    Image(
-                        painterResource(R.drawable.ic_melora_logo),
-                        contentDescription = null,
-                        modifier = Modifier.size(24.dp),
-                        colorFilter = if (MeloraAppearance.isEInk) {
-                            ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
-                        } else null,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = buildAnnotatedString {
-                            append("乐屿 ")
-                            withStyle(SpanStyle(color = TextGray, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)) {
-                                append("Melora")
-                            }
-                        },
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = TextDark,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Image(
+                            painterResource(R.drawable.ic_melora_logo),
+                            contentDescription = null,
+                            modifier = Modifier.size(24.dp),
+                            colorFilter = if (MeloraAppearance.isEInk) {
+                                ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+                            } else null,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = buildAnnotatedString {
+                                append("乐屿 ")
+                                withStyle(SpanStyle(color = TextGray, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)) {
+                                    append("Melora")
+                                }
+                            },
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TextDark,
+                        )
+                    }
+                    if (!compactHeader) {
+                        Text(
+                            text = "沉浸式音乐 & 听书",
+                            modifier = Modifier.padding(top = 5.dp),
+                            fontSize = 12.sp,
+                            color = TextGray,
+                        )
+                    }
                 }
             }
 
-            // 同一份导航始终可滚动：卡片按内容包裹，剩余空白留在卡片外。
-            // 横屏/大字体时以剩余高度为上限，不再把后面的入口挤到屏幕外。
-            Box(Modifier.weight(1f).fillMaxWidth()) {
+            // 整栏滚动时让菜单自然展开，避免在无限高度内嵌套纵向滚动。
+            val menuBounds = if (scrollWholeDrawer) Modifier else Modifier.weight(1f)
+            val menuScroll = if (scrollWholeDrawer) Modifier else Modifier.verticalScroll(rememberScrollState())
+            Box(menuBounds.fillMaxWidth()) {
                 DrawerSurface(Modifier.fillMaxWidth()) {
-                    Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
+                    Column(menuScroll.padding(vertical = 6.dp)) {
                         tabs.forEachIndexed { index, item ->
                             DrawerItemEntry(
                                 item = item,
                                 modifier = Modifier.testTag("main-navigation-item-$index"),
+                                compact = smallPane,
                                 selected = currentTab == index,
                                 onClick = {
                                     prepareTabNavigation(index)
@@ -518,7 +554,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                         Icon(
                             MeloraIcons.Exit,
                             contentDescription = null,
-                            tint = TextGray,
+                            tint = MeloraAppearance.accent,
                             modifier = Modifier.size(21.dp),
                         )
                         Spacer(Modifier.width(16.dp))
@@ -567,11 +603,13 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                     { Spacer(Modifier.navigationBarsPadding().height(miniBarHeight)) }
                 } else null,
             ) {
-                Box(
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
                         .testTag("main-navigation-content"),
                 ) {
+                    // 以扣除常驻侧栏后的可用空间计算，分屏和大字号仍保留完整操作入口。
+                    val wideRoot = layout == WindowLayout.Expanded && maxWidth >= 640.dp * density.fontScale.coerceAtLeast(1f)
                     // 底页可能晚于 mini 播放器注册返回，不能依赖 dispatcher 的注册顺序。
                     // 同级切换由抽屉收回提供唯一运动，不再叠加横移/交叉淡化。
                     key(currentTab) {
@@ -591,18 +629,20 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                             val primaryHeader: @Composable () -> Unit = {
                                 MainPageHeader(
                                     tab = visibleTab,
+                                    wide = wideRoot,
                                     onTitleClick = { primaryScrollToTopRequest++ },
                                     navigationIcon = menuIcon,
                                 )
                             }
                             when (visibleTab) {
                                 0 -> SearchScreen(
+                                    wideRoot = wideRoot,
                                     category = searchCategory,
                                     onCategoryChange = { searchCategory = it },
                                     navigationIcon = menuIcon,
                                 )
                                 1 -> LeaderboardScreen(scrollToTopRequest = primaryScrollToTopRequest) { title ->
-                                    MainPageHeader(1, { primaryScrollToTopRequest++ }, menuIcon, titleContent = title)
+                                    MainPageHeader(1, { primaryScrollToTopRequest++ }, menuIcon, titleContent = title, wide = wideRoot)
                                 }
                                 2 -> {
                                     var catalog by rememberSaveable(
@@ -622,6 +662,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                                             val header: @Composable () -> Unit = {
                                                 MainPageHeader(
                                                     tab = destination.tab,
+                                                    wide = wideRoot,
                                                     onTitleClick = { scrollRequest++ },
                                                     navigationIcon = backIcon,
                                                 )
@@ -629,7 +670,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                                             when (destination) {
                                                 DiscoverCatalog.Playlists -> PlaylistsScreen(primaryHeader = header, scrollToTopRequest = scrollRequest)
                                                 DiscoverCatalog.Leaderboards -> LeaderboardScreen(scrollToTopRequest = scrollRequest) { title ->
-                                                    MainPageHeader(destination.tab, { scrollRequest++ }, backIcon, titleContent = title)
+                                                    MainPageHeader(destination.tab, { scrollRequest++ }, backIcon, titleContent = title, wide = wideRoot)
                                                 }
                                                 DiscoverCatalog.Audiobooks -> AudiobooksScreen(
                                                     scrollToTopRequest = scrollRequest,
@@ -641,6 +682,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                                         },
                                     ) {
                                         DiscoverScreen(
+                                            wideRoot = wideRoot,
                                             primaryHeader = primaryHeader,
                                             onNavigateToTab = { target ->
                                                 val destination = DiscoverCatalog.fromTab(target)
@@ -652,6 +694,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                                 }
                                 3 -> PlaylistsScreen(primaryHeader = primaryHeader, scrollToTopRequest = primaryScrollToTopRequest)
                                 4 -> AudiobooksScreen(
+                                    wideRoot = wideRoot,
                                     scrollToTopRequest = primaryScrollToTopRequest,
                                     primaryHeader = { onSearch ->
                                         MainPageHeader(4, { primaryScrollToTopRequest++ }, menuIcon, onSearch)
@@ -807,7 +850,7 @@ private fun PlaybackMessage(playback: State<PlayerUiState>, modifier: Modifier) 
 }
 
 @Composable
-private fun LeaderboardPlatformFilter(onOpenPlatformPicker: () -> Unit) {
+private fun LeaderboardPlatformFilter(wide: Boolean, onOpenPlatformPicker: () -> Unit) {
     val currentId by MeloraSettings.leaderboardPlatform.collectAsStateWithLifecycle()
     val platform = PlatformSource.musicPlatform(currentId) ?: PlatformSource.Kuwo
 
@@ -832,7 +875,7 @@ private fun LeaderboardPlatformFilter(onOpenPlatformPicker: () -> Unit) {
                 Spacer(Modifier.width(6.dp))
                 Text(
                     sourceAliasDisplay(platform.id, platform.boardLabel),
-                    fontSize = 12.sp,
+                    fontSize = if (wide) 14.sp else 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = TextDark,
                     maxLines = 1,
@@ -852,7 +895,13 @@ private fun LeaderboardPlatformFilter(onOpenPlatformPicker: () -> Unit) {
 }
 
 @Composable
-private fun DrawerItemEntry(item: MainTabItem, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun DrawerItemEntry(
+    item: MainTabItem,
+    selected: Boolean,
+    compact: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
     val eInk = MeloraAppearance.isEInk
     val target = if (selected) 1f else 0f
     val emphasis = if (eInk) target else animateFloatAsState(
@@ -861,18 +910,23 @@ private fun DrawerItemEntry(item: MainTabItem, selected: Boolean, modifier: Modi
         label = "drawerSelection",
     ).value
     val accent = MeloraAppearance.brand
+    val selectedFill = when {
+        eInk -> MeloraAppearance.segmentTrack
+        MeloraAppearance.isDark -> MeloraAppearance.tintBlue
+        else -> MeloraAppearance.softFill
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 2.dp)
+            .padding(horizontal = 8.dp, vertical = if (compact) 0.dp else 2.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(if (eInk && selected) MeloraAppearance.segmentTrack else Color.Transparent)
+            .background(lerp(MeloraAppearance.card, selectedFill, emphasis))
             .selectable(selected = selected, role = Role.Tab, onClick = onClick)
-            .heightIn(min = 50.dp)
-            .padding(start = 8.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
+            .heightIn(min = 48.dp)
+            .padding(start = 8.dp, end = 14.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        MenuIcon(item.icon, item.tone, emphasis)
+        MenuIcon(item.icon, item.tone, emphasis, navigation = true)
         Spacer(Modifier.width(11.dp))
         Text(
             text = item.label,

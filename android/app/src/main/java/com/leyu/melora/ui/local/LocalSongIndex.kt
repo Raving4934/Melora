@@ -5,11 +5,12 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -41,8 +42,9 @@ import com.leyu.melora.ui.common.BrandBlue
 import com.leyu.melora.ui.common.TextMuted
 import com.leyu.melora.ui.common.TextSub
 import com.leyu.melora.ui.theme.MeloraAppearance
+import kotlin.math.ceil
 
-/** 紧凑视觉与连续触摸共享同一等分坐标，不为每个字母叠加会互相抢占的点击区域。 */
+/** 短窗减少可见字母，拖动坐标与无障碍动作仍覆盖所有分组。 */
 @Composable
 internal fun LocalSongIndex(
     sections: Map<String, Int>,
@@ -63,18 +65,31 @@ internal fun LocalSongIndex(
     BoxWithConstraints(
         modifier.width(76.dp).heightIn(max = 448.dp).fillMaxHeight(),
     ) {
-        val cellHeight = maxHeight / LocalSongIndexLabels.size
-        val fontSize = with(LocalDensity.current) { (cellHeight * 0.72f).toSp() }
-            .let { if (it < 11.sp) it else 11.sp }
-        Column(
+        if (maxHeight <= 0.dp) return@BoxWithConstraints
+        val lastIndex = LocalSongIndexLabels.lastIndex
+        val labelCount = LocalSongIndexLabels.size
+        val density = LocalDensity.current
+        val fontSize = with(density) { minOf(11.sp.toDp(), 14.dp).toSp() }
+        val labelHeight = with(density) { fontSize.toDp() } + 2.dp
+        val markerSpacing = labelHeight + 2.dp
+        val fitsEndpoints = maxHeight >= labelHeight + markerSpacing
+        // 让首尾的文字完整显示，拖动刻度和无障碍槽都使用同一组内边距。
+        val edgeInset = if (fitsEndpoints) {
+            (labelHeight - maxHeight / labelCount).coerceAtLeast(0.dp) * (labelCount / (2f * lastIndex))
+        } else 0.dp
+        val cellHeight = (maxHeight - edgeInset * 2) / labelCount
+        val labelStride = ceil(markerSpacing / cellHeight).toInt().coerceAtLeast(1)
+        Box(
             Modifier.align(Alignment.CenterEnd).width(18.dp).fillMaxHeight()
                 .testTag("local-song-index")
-                .pointerInput(sections) {
+                .pointerInput(sections, edgeInset) {
                     awaitEachGesture {
                         val down = awaitFirstDown()
                         down.consume()
+                        val insetPx = edgeInset.toPx()
+                        val trackHeight = size.height - insetPx * 2
                         fun moveTo(y: Float) {
-                            val slot = (y / size.height * LocalSongIndexLabels.size).toInt()
+                            val slot = ((y - insetPx) / trackHeight * labelCount).toInt()
                                 .coerceIn(LocalSongIndexLabels.indices)
                             val label = LocalSongIndexLabels[slot]
                             if (label != pressed) {
@@ -97,37 +112,51 @@ internal fun LocalSongIndex(
                     }
                 },
         ) {
-            LocalSongIndexLabels.forEach { label ->
+            LocalSongIndexLabels.forEachIndexed { index, label ->
                 val highlighted = label == (pressed ?: currentSection)
                 Box(
-                    Modifier.fillMaxWidth().weight(1f).semantics(mergeDescendants = true) {
-                        contentDescription = "跳转到 $label"
-                        role = Role.Button
-                        selected = highlighted
-                        onClick {
-                            chooseLatest(label)
-                            true
-                        }
-                    },
+                    Modifier.offset(y = edgeInset + cellHeight * index)
+                        .fillMaxWidth().height(cellHeight).semantics(mergeDescendants = true) {
+                            contentDescription = "跳转到 $label"
+                            role = Role.Button
+                            selected = highlighted
+                            onClick {
+                                chooseLatest(label)
+                                true
+                            }
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        label,
-                        fontSize = fontSize,
-                        lineHeight = fontSize,
-                        fontWeight = if (highlighted) FontWeight.Bold else FontWeight.Medium,
-                        color = when {
-                            highlighted -> BrandBlue
-                            label in sections -> TextSub
-                            else -> TextMuted
-                        },
-                        maxLines = 1,
-                    )
+                    val visible = when {
+                        this@BoxWithConstraints.maxHeight < labelHeight -> false
+                        !fitsEndpoints -> index == labelCount / 2
+                        index == 0 || index == lastIndex -> true
+                        else -> index % labelStride == 0 && lastIndex - index >= labelStride
+                    }
+                    if (visible) {
+                        Box(
+                            Modifier.requiredHeight(labelHeight),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                label,
+                                fontSize = fontSize,
+                                lineHeight = fontSize,
+                                fontWeight = if (highlighted) FontWeight.Bold else FontWeight.Medium,
+                                color = when {
+                                    highlighted -> BrandBlue
+                                    label in sections -> TextSub
+                                    else -> TextMuted
+                                },
+                                maxLines = 1,
+                            )
+                        }
+                    }
                 }
             }
         }
         pressed?.let { label ->
-            val center = cellHeight * (LocalSongIndexLabels.indexOf(label) + 0.5f)
+            val center = edgeInset + cellHeight * (LocalSongIndexLabels.indexOf(label) + 0.5f)
             val bubbleSize = minOf(44.dp, maxHeight)
             Box(
                 Modifier.offset(y = (center - bubbleSize / 2).coerceIn(0.dp, maxHeight - bubbleSize))

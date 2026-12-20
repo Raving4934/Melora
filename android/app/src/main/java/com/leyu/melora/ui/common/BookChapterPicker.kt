@@ -221,6 +221,7 @@ internal fun RowScope.BookChapterActions(
     label: String,
     spacing: CollectionActionSpacing,
     placeholder: Boolean,
+    alignEnd: Boolean = false,
 ) {
     val blurred = chromeHeaderBlurred()
     val pillBg = if (blurred) {
@@ -230,7 +231,7 @@ internal fun RowScope.BookChapterActions(
     val pillIcon = if (blurred) TextMain.copy(alpha = 0.56f) else TextMuted
     // 弹性空白留在按钮外，按压反馈只覆盖文字，不铺满到排序图标。
     Spacer(Modifier.width(spacing.chapterGap))
-    Box(Modifier.weight(1f)) {
+    Box(Modifier.weight(1f), contentAlignment = if (alignEnd) Alignment.CenterEnd else Alignment.TopStart) {
         Surface(
             onClick = controls.onPick,
             enabled = !placeholder,

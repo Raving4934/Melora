@@ -5,13 +5,14 @@ import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.boundsInSameFrame
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
@@ -20,19 +21,27 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.Density
@@ -54,6 +63,7 @@ import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.ui.common.SongSelectionState
 import com.leyu.melora.ui.common.SongListState
 import com.leyu.melora.ui.common.LocalSongListState
+import com.leyu.melora.ui.theme.MeloraAppearance
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
 import org.junit.Assert.assertSame
@@ -66,7 +76,7 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class LocalSongsNavigationInstrumentedTest {
     @get:Rule val compose = createComposeRule()
-    private lateinit var list: LazyListState
+    private lateinit var list: LazyGridState
     private val selection = SongSelectionState()
     private val field = mutableStateOf(LocalSortField.FileName)
     private val songs = mutableStateOf(LocalSongIndexLabels.flatMap { label ->
@@ -86,7 +96,7 @@ class LocalSongsNavigationInstrumentedTest {
 
     private fun showPage(maxWidth: Dp = Dp.Infinity, viewport: DpSize? = null, onSort: () -> Unit = {}) {
         compose.setContent {
-            list = rememberLazyListState()
+            list = rememberLazyGridState()
             val host = LocalWindowInfo.current
             val deviceDensity = LocalDensity.current
             val density = if (viewport == null) deviceDensity else Density(
@@ -159,6 +169,91 @@ class LocalSongsNavigationInstrumentedTest {
         } finally {
             playback.value = previousPlayback
         }
+    }
+
+    @Test
+    fun wideGridKeepsTheSearchAndSelectionWhenTheContentPaneNarrows() {
+        val ready = sortLocalSongs(songs.value, LocalSortField.FileName, ascending = true)
+        val shown = mutableStateOf(LocalSongsContent())
+        val width = mutableStateOf(1040.dp)
+        val height = mutableStateOf(640.dp)
+        compose.setContent {
+            val host = LocalWindowInfo.current
+            val density = Density(minOf(host.containerSize.width / 1040f, host.containerSize.height / 640f), 1f)
+            val window = remember(host, density) {
+                object : WindowInfo by host {
+                    override val containerSize = with(density) { IntSize(1040.dp.roundToPx(), 640.dp.roundToPx()) }
+                }
+            }
+            MaterialTheme {
+                CompositionLocalProvider(
+                    LocalSongListState provides shared,
+                    LocalWindowInfo provides window,
+                    LocalDensity provides density,
+                ) {
+                    Box(Modifier.size(width.value, height.value)) {
+                        LocalSongsPage(content = shown.value, deletion = rememberLocalSongDeletion(), onOpenDrawer = null)
+                    }
+                }
+            }
+        }
+
+        val input = compose.onNode(hasSetTextAction())
+        compose.awaitStable(input)
+        val panel = compose.onNodeWithTag("local-song-panel")
+        compose.awaitStable(compose.onNodeWithText("还没有本地歌曲"))
+        val playAll = compose.onNodeWithText("播放全部")
+        playAll.assertDoesNotExist()
+        val (searchBounds, emptyPanelBounds) = compose.boundsInSameFrame(input, panel)
+        assertTrue(searchBounds.bottom < emptyPanelBounds.top)
+        val pixels = panel.captureToImage().toPixelMap()
+        val cardColor = MeloraAppearance.card.toArgb()
+        assertEquals(cardColor, pixels[pixels.width / 4, pixels.height / 16].toArgb())
+        assertEquals(cardColor, pixels[pixels.width / 2, pixels.height - 24].toArgb())
+
+        compose.runOnIdle { shown.value = ready }
+        compose.awaitStable(playAll)
+        val (actionsBounds, panelBounds) = compose.boundsInSameFrame(playAll, panel)
+        assertTrue(actionsBounds.bottom < panelBounds.top)
+        val first = compose.onNodeWithText(ready.songs[0].title)
+        val second = compose.onNodeWithText(ready.songs[1].title)
+        val (left, right) = compose.boundsInSameFrame(first, second)
+        assertEquals(left.center.y, right.center.y, 1f)
+        assertTrue(left.right <= right.left)
+
+        val section = compose.onNodeWithContentDescription("跳转到 #")
+        val indexed = compose.onNodeWithText(ready.songs[ready.sections.getValue("#")].title)
+        section.performClick()
+        compose.awaitStable(indexed)
+        section.assertIsSelected()
+
+        val query = "z SONG 2"
+        val result = compose.onNodeWithText("Z song 2")
+        input.performTextInput(query)
+        compose.awaitStable(result)
+        compose.onNodeWithTag("local-song-index").assertDoesNotExist()
+        compose.onNodeWithContentDescription("清空").performClick()
+        compose.awaitStable(indexed)
+
+        input.performTextInput(query)
+        compose.awaitStable(result)
+        compose.onNodeWithContentDescription("批量管理").performClick()
+        input.assertIsNotFocused()
+        result.performClick()
+        compose.onNodeWithText("已选中 1 项").assertIsDisplayed()
+        // 键盘压低可用高度时仍停留在就地搜索，等内容宽度变化再切换布局。
+        compose.runOnIdle { height.value = 260.dp }
+        compose.awaitStable(compose.onNodeWithContentDescription("搜索本地歌曲"))
+        input.assertTextContains(query)
+        compose.runOnIdle {
+            height.value = 640.dp
+            width.value = 390.dp
+        }
+        compose.awaitStable(compose.onNodeWithContentDescription("在 ${ready.songs.size} 首歌曲中搜索"))
+        input.assertTextContains(query)
+        result.assertIsDisplayed()
+        compose.onNodeWithText("已选中 1 项").assertIsDisplayed()
+        panel.assertDoesNotExist()
     }
 
     @Test
@@ -433,7 +528,7 @@ class LocalSongsNavigationInstrumentedTest {
         var deleted = emptyList<LocalSong>()
         val known = songs.value.take(2)
         compose.setContent {
-            list = rememberLazyListState()
+            list = rememberLazyGridState()
             MaterialTheme {
                 CompositionLocalProvider(LocalSongListState provides shared) {
                     LocalSongsListContent(

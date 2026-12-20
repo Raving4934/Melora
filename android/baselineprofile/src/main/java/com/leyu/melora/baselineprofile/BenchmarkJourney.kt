@@ -13,7 +13,7 @@ internal val MAIN_PAGES = listOf("排行榜", "发现", "歌单", "听书", "我
 internal fun MacrobenchmarkScope.openMainPage(label: String) {
     clickStable(By.desc("打开侧栏"))
     clickStable(By.text(label))
-    check(device.wait(Until.gone(By.text("乐屿 · Melora")), UI_TIMEOUT_MS)) { "侧栏未收回：$label" }
+    check(device.wait(Until.gone(By.text("乐屿 Melora")), UI_TIMEOUT_MS)) { "侧栏未收回：$label" }
     check(device.wait(Until.hasObject(By.desc("打开侧栏")), UI_TIMEOUT_MS)) { "未返回主页面：$label" }
     device.waitForIdle()
 }

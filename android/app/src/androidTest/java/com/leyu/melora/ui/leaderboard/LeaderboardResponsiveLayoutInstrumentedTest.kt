@@ -165,7 +165,7 @@ class LeaderboardResponsiveLayoutInstrumentedTest {
         }
     }
 
-    @Test fun genrePosterIsReadableWithoutDuplicateTextAndFailedCoversKeepTheirTitle() {
+    @Test fun genrePostersAndFailedCoversKeepTheSameBottomTitle() {
         val cache = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
         val poster = File.createTempFile("genre-art", ".png", cache)
         try {
@@ -179,14 +179,16 @@ class LeaderboardResponsiveLayoutInstrumentedTest {
             paneWidth.value = 392.dp
             show(paneHeight = 800.dp, boardItems = items, density = 1f)
             compose.onNode(hasScrollToIndexAction()).performScrollToIndex(4)
-            val card = compose.onNode(hasClickAction() and hasContentDescription(items[3].name))
+            val card = genreCard(3)
             compose.awaitStable(card)
             compose.waitUntil(5_000) {
                 val pixels = card.captureToImage().toPixelMap()
-                val middle = pixels[pixels.width / 2, pixels.height / 2]
+                val middle = pixels[pixels.width / 2, pixels.height / 3]
                 middle.red > 0.9f && middle.green < 0.1f
             }
-            compose.onNodeWithText(items[3].name, useUnmergedTree = true).assertDoesNotExist()
+            val title = compose.onNodeWithText(items[3].name, useUnmergedTree = true).layoutBoundsInRootPx()
+            val bounds = card.layoutBoundsInRootPx()
+            assertTrue("榜名应在海报下方", title.center.y > bounds.center.y && title.bottom <= bounds.bottom)
             val missing = compose.awaitStable(genreCard(4))
             assertEquals(card.layoutBoundsInRootPx().height, missing.height, 1f)
             assertEquals(missing.height, genreCard(5).layoutBoundsInRootPx().height, 1f)

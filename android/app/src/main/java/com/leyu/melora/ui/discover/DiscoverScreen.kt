@@ -15,14 +15,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -34,7 +39,6 @@ import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.Leaderboard
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Whatshot
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -71,6 +75,7 @@ import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineRepository
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.Recommender
+import com.leyu.melora.playback.sdk.coverKind
 import com.leyu.melora.ui.common.CardPlayButton
 import com.leyu.melora.ui.common.ChromeScaffold
 import com.leyu.melora.ui.common.DetailPageHost
@@ -81,7 +86,6 @@ import com.leyu.melora.ui.common.OnlineSongsPage
 import com.leyu.melora.ui.common.PlaylistDetailContent
 import com.leyu.melora.ui.common.PullRefreshContainer
 import com.leyu.melora.ui.common.RecommendationSongs
-import com.leyu.melora.ui.common.ShimmerBox
 import com.leyu.melora.ui.common.SkeletonCrossfade
 import com.leyu.melora.ui.common.SongArtwork
 import com.leyu.melora.ui.common.playOnlinePlaylist
@@ -131,6 +135,7 @@ fun DiscoverScreen(
     modifier: Modifier = Modifier,
     onNavigateToTab: (Int) -> Unit = {},
     scrollToTopRequest: Int = 0,
+    wideRoot: Boolean = false,
     primaryHeader: @Composable () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -349,8 +354,8 @@ fun DiscoverScreen(
             ) {
                 ChromeScaffold(
                     modifier = Modifier.fillMaxSize(),
-                    expectedTopBarHeight = 64.dp,
-                    topBar = primaryHeader,
+                    expectedTopBarHeight = if (wideRoot) 0.dp else 64.dp,
+                    topBar = { if (!wideRoot) primaryHeader() },
                 ) {
                     PullRefreshContainer(
                         enabled = pullEnabled,
@@ -362,12 +367,20 @@ fun DiscoverScreen(
                         BoxWithConstraints(
                             modifier = Modifier
                                 .fillMaxSize()
+                                .then(
+                                    if (wideRoot) Modifier.windowInsetsPadding(
+                                        WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
+                                    ) else Modifier,
+                                )
                                 .padding(horizontal = 16.dp),
                         ) {
                             val window = LocalWindowInfo.current.containerSize
                             val expanded = with(LocalDensity.current) {
-                                usesWideDiscoverLayout(maxWidth, window.width.toDp(), window.height.toDp())
+                                usesWideDiscoverLayout(maxWidth, window.width.toDp(), window.height.toDp(), fontScale)
                             }
+                            val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+                            val expandTop = expanded || wideRoot && maxWidth >= DiscoverTopMinWidth * fontScale
+                            val bookColumns = discoverBookColumns(maxWidth, fontScale, wideRoot)
                             val playlistCardWidth = if (expanded) {
                                 (maxWidth - DiscoverPlaylistGap * (DISCOVER_PLAYLIST_COLUMNS - 1)) /
                                     DISCOVER_PLAYLIST_COLUMNS
@@ -376,18 +389,20 @@ fun DiscoverScreen(
                                 state = listState,
                                 modifier = Modifier.fillMaxSize(),
                                 verticalArrangement = Arrangement.spacedBy(20.dp),
-                                contentPadding = chromeContentPadding(PaddingValues(bottom = 36.dp)),
+                                contentPadding = chromeContentPadding(
+                                    PaddingValues(top = if (wideRoot) 6.dp else 0.dp, bottom = 36.dp),
+                                ),
                             ) {
                                 item {
-                                    val scroll = if (expanded) Modifier else Modifier.horizontalScroll(rememberScrollState())
+                                    val scroll = if (expandTop) Modifier else Modifier.horizontalScroll(rememberScrollState())
                                     Row(
                                         modifier = Modifier.fillMaxWidth().testTag("discover-top-cards")
                                             .then(scroll).padding(vertical = 4.dp),
                                         horizontalArrangement = Arrangement.spacedBy(DISCOVER_TOP_HORIZONTAL_GAP_DP.dp),
                                     ) {
-                                        val recommendation = if (expanded) Modifier.weight(1.2f)
+                                        val recommendation = if (expandTop) Modifier.weight(1.2f)
                                             else Modifier.width(DISCOVER_TOP_PRIMARY_CARD_WIDTH_DP.dp)
-                                        val shortcutStack = (if (expanded) Modifier.weight(1f)
+                                        val shortcutStack = (if (expandTop) Modifier.weight(1f)
                                             else Modifier.width(DISCOVER_TOP_STACK_WIDTH_DP.dp))
                                             .height(DISCOVER_TOP_CARD_HEIGHT_DP.dp)
                                         DailyRecommendCard(
@@ -547,7 +562,10 @@ fun DiscoverScreen(
                                                             .aspectRatio(1f)
                                                             .clip(RoundedCornerShape(18.dp)),
                                                     ) {
-                                                        SongArtwork(pl.img, Modifier.fillMaxSize(), cornerRadius = 18)
+                                                        SongArtwork(
+                                                            pl.img, Modifier.fillMaxSize(), cornerRadius = 18,
+                                                            kind = pl.coverKind,
+                                                        )
 
                                                         // 底部渐变遮罩：保证白色文字可读
                                                         Box(
@@ -661,107 +679,14 @@ fun DiscoverScreen(
 
                                         Spacer(Modifier.height(12.dp))
 
-                                        Surface(
-                                            shape = RoundedCornerShape(20.dp),
-                                            color = CardBg,
-                                            shadowElevation = 0.dp,
-                                            border = MeloraAppearance.cardBorder,
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) {
-                                            SkeletonCrossfade(
-                                                visible = audiobooks.isEmpty() && audiobooksLoading && !refreshing,
-                                                skeleton = {
-                                                    Column {
-                                                        repeat(6) { index ->
-                                                            Row(
-                                                                modifier = Modifier
-                                                                    .fillMaxWidth()
-                                                                    .padding(horizontal = 14.dp, vertical = 11.dp),
-                                                                verticalAlignment = Alignment.CenterVertically,
-                                                            ) {
-                                                                ShimmerBox(Modifier.size(48.dp), cornerRadius = 8.dp)
-                                                                Column(
-                                                                    modifier = Modifier
-                                                                        .weight(1f)
-                                                                        .padding(horizontal = 12.dp),
-                                                                ) {
-                                                                    ShimmerBox(Modifier.fillMaxWidth(0.52f).height(13.dp), cornerRadius = 6.dp)
-                                                                    Spacer(Modifier.height(7.dp))
-                                                                    ShimmerBox(Modifier.fillMaxWidth(0.34f).height(11.dp), cornerRadius = 5.dp)
-                                                                }
-                                                                Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
-                                                                    ShimmerBox(Modifier.size(18.dp), cornerRadius = 9.dp)
-                                                                }
-                                                            }
-                                                            if (index < 5) {
-                                                                HorizontalDivider(
-                                                                    color = DividerSoft,
-                                                                    thickness = 0.6.dp,
-                                                                    modifier = Modifier.padding(horizontal = 14.dp),
-                                                                )
-                                                            }
-                                                        }
-                                                    }
-                                                },
-                                            ) {
-                                            Column {
-                                                if (visibleBooks.isEmpty()) {
-                                                    ErrorState("暂未获取听书推荐", onRetry = refresh, retrying = refreshing)
-                                                }
-                                                visibleBooks.forEachIndexed { index, book ->
-                                                    Row(
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .clickable { openedPlaylist = book }
-                                                            .padding(horizontal = 14.dp, vertical = 11.dp),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                    ) {
-                                                        SongArtwork(book.img, Modifier.size(48.dp), cornerRadius = 8)
-                                                        Column(
-                                                            modifier = Modifier
-                                                                .weight(1f)
-                                                                .padding(horizontal = 12.dp),
-                                                        ) {
-                                                            Text(
-                                                                text = book.name,
-                                                                fontSize = 14.sp,
-                                                                fontWeight = FontWeight.Medium,
-                                                                color = TextMain,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                            )
-                                                            Text(
-                                                                text = listOfNotNull(
-                                                                    book.author.takeIf { it.isNotBlank() },
-                                                                    book.total.takeIf { it > 0 }?.let { "$it 集" },
-                                                                ).joinToString(" · ").ifBlank { "有声专辑" },
-                                                                fontSize = 12.sp,
-                                                                color = TextSub,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                                modifier = Modifier.padding(top = 2.dp),
-                                                            )
-                                                        }
-                                                        CardPlayButton(
-                                                            queueId = collectionQueueId(book.source, book.id, isBook = true),
-                                                            onPlay = { playOnlinePlaylist(context, book) },
-                                                            size = 32.dp,
-                                                            iconSize = 18.dp,
-                                                            background = Color.Transparent,
-                                                            tint = BrandBlue,
-                                                        )
-                                                    }
-                                                    if (index < visibleBooks.lastIndex) {
-                                                        HorizontalDivider(
-                                                            color = DividerSoft,
-                                                            thickness = 0.6.dp,
-                                                            modifier = Modifier.padding(horizontal = 14.dp),
-                                                        )
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
+                                        DiscoverAudiobookPanel(
+                                            books = visibleBooks,
+                                            columns = bookColumns,
+                                            loading = audiobooks.isEmpty() && audiobooksLoading && !refreshing,
+                                            refreshing = refreshing,
+                                            onOpen = { openedPlaylist = it },
+                                            onRefresh = refresh,
+                                        )
                                     }
                                 }
                             }

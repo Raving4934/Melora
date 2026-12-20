@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,6 +15,8 @@ import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -299,7 +302,9 @@ class LocalEmptyAndInputLayoutTest {
         restoration.setContent {
             MeloraTheme {
                 CompositionLocalProvider(LocalSongListState provides shared) {
-                    LocalSongsPage(content = LocalSongsContent(), deletion = rememberLocalSongDeletion(), onOpenDrawer = {})
+                    Box(Modifier.widthIn(max = 390.dp)) {
+                        LocalSongsPage(content = LocalSongsContent(), deletion = rememberLocalSongDeletion(), onOpenDrawer = {})
+                    }
                 }
             }
         }
@@ -323,7 +328,9 @@ class LocalEmptyAndInputLayoutTest {
         compose.setContent {
             MeloraTheme {
                 CompositionLocalProvider(LocalSongListState provides shared) {
-                    LocalSongsPage(content = content.value, deletion = rememberLocalSongDeletion(), onOpenDrawer = {})
+                    Box(Modifier.widthIn(max = 390.dp)) {
+                        LocalSongsPage(content = content.value, deletion = rememberLocalSongDeletion(), onOpenDrawer = {})
+                    }
                 }
             }
         }
@@ -337,10 +344,10 @@ class LocalEmptyAndInputLayoutTest {
     }
 
     @Test fun emptyStateIsBelowTheWholeFixedHeaderWithAndWithoutBlur() {
-        lateinit var list: LazyListState
+        lateinit var list: LazyGridState
         var minimumPadding = 0
         compose.setContent {
-            list = rememberLazyListState()
+            list = rememberLazyGridState()
             minimumPadding = with(LocalDensity.current) { (112.dp + 24.dp).roundToPx() }
             MeloraTheme {
                 CompositionLocalProvider(LocalSongListState provides shared) {

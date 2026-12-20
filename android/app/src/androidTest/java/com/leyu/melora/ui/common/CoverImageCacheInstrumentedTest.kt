@@ -12,7 +12,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performScrollToIndex
@@ -30,7 +32,9 @@ import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import com.leyu.melora.CoverCacheLifecycle
 import com.leyu.melora.MeloraApplication
+import com.leyu.melora.playback.sdk.CoverKind
 import com.leyu.melora.playback.sdk.CoverLoader
+import com.leyu.melora.playback.sdk.CoverRefresh
 import com.leyu.melora.playback.sharedNetworkClient
 import com.leyu.melora.ui.theme.MeloraTheme
 import java.io.ByteArrayOutputStream
@@ -40,15 +44,20 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okio.Path.Companion.toOkioPath
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -148,6 +157,166 @@ class CoverImageCacheInstrumentedTest {
         }
     }
 
+    @Test fun eachCoverKindRefreshesAfterItsOwnIntervalFromTheWriteTime(): Unit = runBlocking {
+        Fixture(context).use { fixture ->
+            val intervals = mapOf(
+                CoverKind.Board to TimeUnit.HOURS.toMillis(12),
+                CoverKind.Playlist to TimeUnit.DAYS.toMillis(7),
+                CoverKind.Song to TimeUnit.DAYS.toMillis(90),
+                CoverKind.Book to TimeUnit.DAYS.toMillis(90),
+            )
+            intervals.entries.forEachIndexed { index, (kind, interval) ->
+                val url = fixture.server.url(index)
+                val request = ImageRequest.Builder(context).data(url).size(64).build()
+                assertEquals(DataSource.NETWORK, fixture.load(request).dataSource)
+                fixture.loader.memoryCache!!.clear()
+                val cached = fixture.load(request)
+                assertEquals(DataSource.DISK, cached.dataSource)
+
+                var now = System.currentTimeMillis()
+                val refresh = CoverRefresh { now }
+                fixture.setCoverWriteTime(url, now - interval + TimeUnit.MINUTES.toMillis(1))
+                val before = fixture.server.requests.get()
+                assertFalse("$kind 尚未过期", refresh.refreshIfStale(fixture.loader, cached, kind))
+                assertEquals(before, fixture.server.requests.get())
+
+                now += TimeUnit.MINUTES.toMillis(2)
+                assertTrue("$kind 超过更新周期后应重新下载", refresh.refreshIfStale(fixture.loader, cached, kind))
+                val updated = fixture.load(request)
+                assertEquals(DataSource.DISK, updated.dataSource)
+                assertFalse(refresh.refreshIfStale(fixture.loader, updated, kind))
+                assertEquals(before + 1, fixture.server.requests.get())
+            }
+        }
+    }
+
+    @Test fun delayedRefreshSharesOneDownloadAndKeepsOldBytesUntilReplacement(): Unit = runBlocking {
+        Fixture(context).use { fixture ->
+            val previous = SingletonImageLoader.get(context)
+            try {
+                SingletonImageLoader.setUnsafe(fixture.loader)
+                val url = fixture.server.url(1)
+                val requests = listOf(24, 64).map { size ->
+                    ImageRequest.Builder(context).data(url).size(size)
+                        .memoryCacheKeyExtra("test-size", size.toString()).build()
+                }
+                requests.forEach { fixture.load(it) }
+                fixture.setCoverWriteTime(url, System.currentTimeMillis() - TimeUnit.HOURS.toMillis(13))
+                val cached = requests.map { fixture.load(it) }
+                cached.forEach { assertEquals(DataSource.MEMORY_CACHE, it.dataSource) }
+                assertEquals(1, fixture.server.requests.get())
+
+                val newPng = fixture.server.replacementPng
+                val received = CompletableDeferred<Unit>()
+                val release = CountDownLatch(1)
+                fixture.server.response = ImageServer.Response(newPng, beforeSend = {
+                    received.complete(Unit)
+                    if (!release.await(8, TimeUnit.SECONDS)) {
+                        throw java.net.SocketTimeoutException("测试未释放封面响应")
+                    }
+                })
+                val refresh = CoverRefresh()
+                val checks = List(6) { index ->
+                    async {
+                        refresh.refreshIfStale(fixture.loader, cached[index % cached.size], CoverKind.Board)
+                    }
+                }
+                try {
+                    withTimeout(5_000) { received.await() }
+                    requests.forEach { assertEquals(DataSource.MEMORY_CACHE, fixture.load(it).dataSource) }
+                    assertArrayEquals(fixture.server.png, CoverLoader.fetchBytes(context, url, sharedNetworkClient))
+                } finally {
+                    release.countDown()
+                }
+                assertTrue(withTimeout(10_000) { checks.awaitAll() }.any { it })
+                requests.forEach { assertEquals(DataSource.DISK, fixture.load(it).dataSource) }
+                assertArrayEquals(newPng, CoverLoader.fetchBytes(context, url, sharedNetworkClient))
+                fixture.reopen()
+                val cachedAfterRestart = fixture.load(requests.last())
+                assertEquals(DataSource.DISK, cachedAfterRestart.dataSource)
+                assertFalse(CoverRefresh().refreshIfStale(fixture.loader, cachedAfterRestart, CoverKind.Board))
+                assertEquals("并发校验只下载一次新图", 2, fixture.server.requests.get())
+            } finally {
+                SingletonImageLoader.setUnsafe(previous)
+            }
+        }
+    }
+
+    @Test fun corruptImageAndHttpErrorKeepTheOriginalCover(): Unit = runBlocking {
+        Fixture(context).use { fixture ->
+            val previous = SingletonImageLoader.get(context)
+            try {
+                SingletonImageLoader.setUnsafe(fixture.loader)
+                val failures = listOf(
+                    ImageServer.Response(ByteArray(512) { it.toByte() }),
+                    ImageServer.Response(byteArrayOf(), status = "503 Service Unavailable"),
+                )
+                failures.forEachIndexed { index, failure ->
+                    val url = fixture.server.url(index)
+                    val request = ImageRequest.Builder(context).data(url).size(64).build()
+                    fixture.server.response = ImageServer.Response(fixture.server.png)
+                    fixture.load(request)
+                    fixture.setCoverWriteTime(url, System.currentTimeMillis() - TimeUnit.HOURS.toMillis(13))
+                    val cached = fixture.load(request)
+
+                    val refresh = CoverRefresh()
+                    val before = fixture.server.requests.get()
+                    fixture.server.response = failure
+                    assertFalse(refresh.refreshIfStale(fixture.loader, cached, CoverKind.Board))
+                    assertEquals(DataSource.MEMORY_CACHE, fixture.load(request).dataSource)
+                    fixture.loader.memoryCache!!.clear()
+                    val fromDisk = fixture.load(request)
+                    assertEquals(DataSource.DISK, fromDisk.dataSource)
+                    assertArrayEquals(fixture.server.png, CoverLoader.fetchBytes(context, url, sharedNetworkClient))
+                    assertFalse("失败后应先冷却", refresh.refreshIfStale(fixture.loader, fromDisk, CoverKind.Board))
+                    assertEquals(before + 1, fixture.server.requests.get())
+                }
+            } finally {
+                SingletonImageLoader.setUnsafe(previous)
+            }
+        }
+    }
+
+    @Test fun visibleBookRetainsItsOldImageUntilValidatedReplacementArrives() {
+        Fixture(context).use { fixture ->
+            val previous = SingletonImageLoader.get(context)
+            val release = CountDownLatch(1)
+            val visible = mutableStateOf(true)
+            try {
+                SingletonImageLoader.setUnsafe(fixture.loader)
+                val url = fixture.server.url(90)
+                runBlocking { fixture.load(ImageRequest.Builder(context).data(url).size(64).build()) }
+                fixture.setCoverWriteTime(url, System.currentTimeMillis() - TimeUnit.DAYS.toMillis(91))
+                fixture.server.response = ImageServer.Response(fixture.server.replacementPng, beforeSend = {
+                    if (!release.await(10, TimeUnit.SECONDS)) throw java.net.SocketTimeoutException()
+                })
+                compose.setContent {
+                    if (visible.value) CoverImage(url, CoverKind.Book, Modifier.size(64.dp).testTag("book"))
+                }
+                val book = compose.onNodeWithTag("book")
+                fun oldImageVisible(): Boolean {
+                    val pixels = book.captureToImage().toPixelMap()
+                    val sample = pixels[pixels.width / 2, pixels.height / 4]
+                    return sample.blue > sample.red
+                }
+                compose.waitUntil(5_000) { fixture.server.requests.get() == 2 }
+                assertTrue("刷新期间保留原蓝色封面", oldImageVisible())
+                release.countDown()
+                compose.waitUntil(5_000) {
+                    val pixels = book.captureToImage().toPixelMap()
+                    val sample = pixels[pixels.width / 2, pixels.height / 4]
+                    sample.red > 0.7f && sample.blue < 0.25f
+                }
+                assertEquals(2, fixture.server.requests.get())
+            } finally {
+                release.countDown()
+                compose.runOnIdle { visible.value = false }
+                compose.waitForIdle()
+                SingletonImageLoader.setUnsafe(previous)
+            }
+        }
+    }
+
     @Test fun scrollingRealArtworkRowsBackAndForthReusesCachedImages() {
         Fixture(context).use { fixture ->
             val previous = SingletonImageLoader.get(context)
@@ -212,6 +381,19 @@ class CoverImageCacheInstrumentedTest {
                     loaded.add(request.data.toString())
                 }
             }).build()
+
+        suspend fun load(request: ImageRequest): SuccessResult {
+            val result = loader.execute(request)
+            check(result is SuccessResult) { "图片加载失败：$result" }
+            return result
+        }
+
+        fun setCoverWriteTime(url: String, writtenAt: Long) {
+            val response = checkNotNull(loader.diskCache?.openSnapshot(url))
+            val file = response.use { File(it.data.toString()) }
+            assertTrue(file.setLastModified(writtenAt))
+        }
+
         fun reopen() {
             loader.shutdown()
             loader.diskCache!!.shutdown()
@@ -226,12 +408,22 @@ class CoverImageCacheInstrumentedTest {
     }
 
     private class ImageServer : Closeable {
+        data class Response(
+            val body: ByteArray,
+            val status: String = "200 OK",
+            val beforeSend: () -> Unit = {},
+        )
+
         private val server = ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
         val requests = AtomicInteger()
         val bytes = AtomicInteger()
-        val png = ByteArrayOutputStream().use { output ->
+        val png = renderPng(0xff4679ab.toInt())
+        val replacementPng = renderPng(0xffdc721a.toInt())
+        @Volatile var response = Response(png)
+
+        private fun renderPng(color: Int) = ByteArrayOutputStream().use { output ->
             val bitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
-            bitmap.eraseColor(0xff4679ab.toInt())
+            bitmap.eraseColor(color)
             // 防止高压缩率的纯色小图低于写入音频要求的 200 字节下限。
             for (i in 0 until 64) bitmap.setPixel(i, i, 0xff000000.toInt() or (i * 19137))
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
@@ -247,11 +439,15 @@ class CoverImageCacheInstrumentedTest {
                         reader.readLine() ?: return@use
                         while (!reader.readLine().isNullOrEmpty()) { }
                         requests.incrementAndGet()
+                        val reply = response
+                        reply.beforeSend()
                         val output = socket.getOutputStream()
-                        output.write("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: ${png.size}\r\nCache-Control: max-age=3600\r\nConnection: close\r\n\r\n".toByteArray())
-                        output.write(png)
+                        output.write(("HTTP/1.1 ${reply.status}\r\nContent-Type: image/png\r\n" +
+                            "Content-Length: ${reply.body.size}\r\nCache-Control: max-age=3600\r\n" +
+                            "Connection: close\r\n\r\n").toByteArray())
+                        output.write(reply.body)
                         output.flush()
-                        bytes.addAndGet(png.size)
+                        bytes.addAndGet(reply.body.size)
                     }
                 } catch (error: java.io.IOException) {
                     if (!server.isClosed) Log.w(TAG, "fixture connection ended", error)

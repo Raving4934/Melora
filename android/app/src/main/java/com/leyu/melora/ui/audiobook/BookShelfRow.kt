@@ -18,7 +18,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -27,9 +26,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
-import coil3.request.crossfade
+import com.leyu.melora.playback.sdk.CoverKind
+import com.leyu.melora.ui.common.CoverImage
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.ui.common.*
 import com.leyu.melora.ui.theme.MeloraAppearance
@@ -104,15 +102,15 @@ private fun BookShelfCard(
             .border(MeloraAppearance.cardBorder, BookCoverShape)
             .clickable(enabled = ready, role = Role.Button) { onOpen(book) },
     ) {
-        if (missing) {
+        if (missing || url == null) {
             Icon(MeloraIcons.Book, null, Modifier.align(Alignment.TopCenter).padding(top = 12.dp)
                 .fillMaxSize(0.30f), tint = TextMuted)
         } else {
-            AsyncImage(
-                model = remember(context, url) { ImageRequest.Builder(context).data(url).crossfade(false).build() },
+            CoverImage(
+                url = url,
+                kind = CoverKind.Book,
                 contentDescription = if (ready) null else book.name,
                 modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
                 onSuccess = { loading = false },
                 onError = { missing = true; loading = false },
             )

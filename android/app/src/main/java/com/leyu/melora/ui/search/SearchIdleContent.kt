@@ -62,10 +62,6 @@ import com.leyu.melora.ui.common.responsiveGridColumns
 import com.leyu.melora.ui.common.sourceAliasDisplay
 import com.leyu.melora.ui.theme.MeloraAppearance
 
-private val SearchHotIcon = lineIcon(
-    "SearchHot",
-    "M13 2 Q14 8 9 11 Q7 12 6 8 Q2 13 4.5 18 A8 8 0 0 0 19 10 Q19 13 16 14 Q17 7 13 2Z",
-)
 private val RecommendationIcon = lineIcon(
     "Recommendation",
     "M10 3 Q10 11 2 12 Q10 13 10 21 Q11 13 18 12 Q11 11 10 3Z M19 2V8 M16 5H22",
@@ -79,6 +75,7 @@ internal fun SearchIdleContent(
     selectedPlatform: PlatformSource,
     searchHistory: List<String>,
     hotWords: List<String>,
+    wide: Boolean = false,
     hotLoading: Boolean,
     hotPlaylists: List<OnlinePlaylist>,
     hotPlaylistsLoading: Boolean,
@@ -171,7 +168,7 @@ internal fun SearchIdleContent(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
-                            if (category == SearchCategory.Audiobook) MeloraIcons.Search else SearchHotIcon,
+                            if (category == SearchCategory.Audiobook) MeloraIcons.Search else MeloraIcons.Hot,
                             contentDescription = null,
                             tint = if (category == SearchCategory.Audiobook) TextSub else AccentRed,
                             modifier = Modifier.size(16.dp),
@@ -225,66 +222,7 @@ internal fun SearchIdleContent(
                             PlaylistStripRow(hotPlaylists, onOpenPlaylist)
                         }
                     } else {
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = CardWhite,
-                        shadowElevation = 0.dp,
-                        border = MeloraAppearance.cardBorder,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        SkeletonCrossfade(
-                            visible = hotWords.isEmpty() && hotLoading,
-                            skeleton = {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 8.dp),
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        repeat(3) { SkeletonHotRow() }
-                                    }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        repeat(3) { SkeletonHotRow() }
-                                    }
-                                }
-                            },
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(IntrinsicSize.Min)
-                                    .padding(vertical = 8.dp),
-                            ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                hotWords.take(3).forEachIndexed { index, word ->
-                                    HotSearchRowItem(
-                                        rank = index + 1,
-                                        title = word,
-                                        tag = if (index == 0) "热" else "",
-                                        onClick = { onSubmit(word) },
-                                    )
-                                }
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxHeight()
-                                    .padding(vertical = 8.dp)
-                                    .width(0.6.dp)
-                                    .background(DividerSoft),
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                hotWords.drop(3).take(3).forEachIndexed { index, word ->
-                                    HotSearchRowItem(
-                                        rank = index + 4,
-                                        title = word,
-                                        tag = "",
-                                        onClick = { onSubmit(word) },
-                                    )
-                                }
-                            }
-                        }
-                        }
-                    }
+                        HotSearchGrid(hotWords, hotLoading, wide, onSubmit)
                     }
                 }
             }
@@ -346,6 +284,45 @@ internal fun SearchIdleContent(
                                 recommendedCollections.chunked(columns).forEach { row ->
                                     SearchPlaylistRow(row, columns, onOpenPlaylist)
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HotSearchGrid(words: List<String>, loading: Boolean, wide: Boolean, onSubmit: (String) -> Unit) {
+    val columns = if (wide) 3 else 2
+    val rows = 6 / columns
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = CardWhite,
+        border = MeloraAppearance.cardBorder,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        SkeletonCrossfade(
+            visible = words.isEmpty() && loading,
+            skeleton = {
+                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                    repeat(columns) {
+                        Column(Modifier.weight(1f)) { repeat(rows) { SkeletonHotRow() } }
+                    }
+                }
+            },
+        ) {
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(vertical = 8.dp)) {
+                repeat(columns) { column ->
+                    if (column > 0) {
+                        Box(Modifier.fillMaxHeight().padding(vertical = 8.dp).width(0.6.dp).background(DividerSoft))
+                    }
+                    Column(Modifier.weight(1f)) {
+                        repeat(rows) { row ->
+                            val index = column * rows + row
+                            words.getOrNull(index)?.let { word ->
+                                HotSearchRowItem(index + 1, word, if (index == 0) "热" else "") { onSubmit(word) }
                             }
                         }
                     }

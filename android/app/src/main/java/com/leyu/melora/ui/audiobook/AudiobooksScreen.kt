@@ -106,6 +106,7 @@ internal val BookBrowseSaver = listSaver<BookBrowse?, String>(
 fun AudiobooksScreen(
     modifier: Modifier = Modifier,
     scrollToTopRequest: Int = 0,
+    wideRoot: Boolean = false,
     primaryHeader: @Composable (onSearch: () -> Unit) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -118,6 +119,7 @@ fun AudiobooksScreen(
     var detail by rememberSaveable(stateSaver = BookDetailSaver) { mutableStateOf<BookDetail?>(null) }
     val shelves = remember { BookShelves() }
     val openAlbum: (OnlinePlaylist) -> Unit = { detail = BookDetail.Album(it) }
+    val openSearch: () -> Unit = { detail = BookDetail.Search() }
     val openRank: (String) -> Unit = { id ->
         browsePage = BookBrowse.Rank(ranks.firstOrNull { it.id == id } ?: DefaultRanks.first { it.id == id })
     }
@@ -184,10 +186,11 @@ fun AudiobooksScreen(
                 shelves = shelves,
                 pullEnabled = pullEnabled,
                 scrollToTopRequest = scrollToTopRequest,
-                primaryHeader = { primaryHeader { detail = BookDetail.Search() } },
+                primaryHeader = { primaryHeader(openSearch) },
                 onOpen = openAlbum,
                 onShowAll = { browsePage = BookBrowse.Shelf(it) },
-            ) {
+                wideRoot = wideRoot,
+            ) { searchInCards ->
                 BookBento(
                     recent = recentPlaylist,
                     chapter = recentChapter,
@@ -195,6 +198,7 @@ fun AudiobooksScreen(
                     onRecentPlay = { recentChapter?.let { PlaybackController.playTrack(context, UiTrack.fromOnline(it)) } },
                     onLibrary = { browsePage = BookBrowse.Library },
                     onRank = openRank,
+                    onSearch = if (searchInCards) openSearch else null,
                 )
             }
         }

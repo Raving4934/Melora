@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.player
 
+import com.leyu.melora.ui.theme.windowLayout
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -90,7 +91,7 @@ internal fun playerSheetShape(progress: Float, offset: Dp): RoundedCornerShape {
 }
 
 internal fun playerUsesDesktopMiniBar(widthDp: Float, heightDp: Float): Boolean =
-    widthDp >= 600f && heightDp >= 480f
+    windowLayout(widthDp.dp, heightDp.dp).wideContent
 
 /** 两个端点都在Sheet局部坐标中；整层位移与封面插值合成一条连续轨迹。 */
 internal fun playerArtworkBounds(mini: Rect, full: Rect, progress: Float): Rect =

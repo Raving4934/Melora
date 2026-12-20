@@ -2,9 +2,18 @@ package com.leyu.melora.ui.audiobook
 
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BookBentoLayoutTest {
+    @Test fun searchAndLibraryShareOneSlotWhenThePaneFitsBoth() {
+        assertFalse(supportsBookSearchCard(659.dp, 1f))
+        assertTrue(supportsBookSearchCard(660.dp, 1f))
+        assertFalse(supportsBookSearchCard(920.dp, 1.5f))
+        assertTrue(supportsBookSearchCard(990.dp, 1.5f))
+    }
+
     @Test fun shortcutsFollowTheAvailablePaneWidth() {
         assertEquals(2, bookShortcutColumns(328.dp, 1f))
         assertEquals(2, bookShortcutColumns(559.dp, 1f))

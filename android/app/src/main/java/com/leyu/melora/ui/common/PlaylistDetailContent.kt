@@ -24,8 +24,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -33,12 +31,11 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.LocalTextStyle
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import com.leyu.melora.ui.theme.MeloraAppearance
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -52,10 +49,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -72,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leyu.melora.playback.PlaybackController
+import com.leyu.melora.playback.PlatformSource
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.bookAlbumRef
@@ -84,6 +82,7 @@ import com.leyu.melora.playback.sdk.OnlineRepository
 import com.leyu.melora.playback.sdk.formatPlayCountLabel
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.SongPage
+import com.leyu.melora.playback.sdk.coverKind
 import com.leyu.melora.ui.search.SearchCategory
 import com.leyu.melora.ui.search.SearchScreen
 import dev.chrisbanes.haze.ExperimentalHazeApi
@@ -194,16 +193,12 @@ private fun PlaylistDetailPage(
     // 同 ID 跨平台不是同一详情；同时重建状态并取消旧页面的分页协程。
     key(playlist.source, playlist.id, playlist.isBookAlbum) {
         BoxWithConstraints(modifier.fillMaxSize()) {
-            val paneWidth = maxWidth
-            val paneHeight = maxHeight
-            val twoPane = standalone && paneWidth >= 840.dp && paneHeight >= 480.dp
-            val currentTwoPane by rememberUpdatedState(twoPane)
-            val largeSinglePane = standalone && !twoPane && paneWidth >= 600.dp && paneHeight >= 480.dp
-            val isLargeStandalone = twoPane || largeSinglePane
-            val selectionBarModifier = when {
-                twoPane -> Modifier.widthIn(max = 1160.dp).padding(horizontal = 16.dp)
-                largeSinglePane -> Modifier.widthIn(max = 720.dp)
-                else -> Modifier
+            val expanded = usesWideCollectionDetail(maxWidth, maxHeight, LocalDensity.current.fontScale)
+            val stageModifier = if (expanded) {
+                Modifier.widthIn(max = CollectionDetailMaxWidth).fillMaxWidth()
+                    .padding(horizontal = CollectionDetailSidePadding)
+            } else {
+                Modifier.fillMaxWidth()
             }
 
             val context = LocalContext.current
@@ -275,7 +270,7 @@ private fun PlaylistDetailPage(
             var loading by remember(detailCacheKey) { mutableStateOf(songs.isEmpty()) }
             var error by remember(detailCacheKey) { mutableStateOf<PlaylistLoadError?>(null) }
             var loadingMore by remember(detailCacheKey) { mutableStateOf(false) }
-            val controlBarHeight = PlaylistControlsHeight
+            val controlBarHeight = if (expanded) 54.dp else PlaylistControlsHeight
             val bookScrollInsetPx = with(LocalDensity.current) { (controlBarHeight + 8.dp).roundToPx() }
             val bookIntro = bookSnapshot?.metadata?.description?.takeIf(String::isNotBlank) ?: playlist.description
             val bookHeat = bookSnapshot?.metadata?.playCount?.takeIf { it > 0 }
@@ -361,15 +356,11 @@ private fun PlaylistDetailPage(
                     if (targetUid == null) {
                         // 排序只替换目录。页头还可见时保留原位置；已吸顶时保持操作栏原位，
                         // 从新窗口首章开始。与数据一起交给下一次布局，避免先跳页再纠正的闪动。
-                        if (currentTwoPane) {
-                            listState.requestScrollToItem(0)
-                        } else {
-                            val index = listState.firstVisibleItemIndex
-                            listState.requestScrollToItem(
-                                index = index.coerceAtMost(1),
-                                scrollOffset = if (index <= 1) listState.firstVisibleItemScrollOffset else 0,
-                            )
-                        }
+                        val index = listState.firstVisibleItemIndex
+                        listState.requestScrollToItem(
+                            index = index.coerceAtMost(1),
+                            scrollOffset = if (index <= 1) listState.firstVisibleItemScrollOffset else 0,
+                        )
                     }
                 }
             }
@@ -526,7 +517,7 @@ private fun PlaylistDetailPage(
                 locationUid,
                 selection.active,
                 bookDescending,
-                twoPane,
+                bookScrollInsetPx,
             ) {
                 if (locationUid == null || !bookCatalog.isCurrentRequest(locationGeneration)) return@LaunchedEffect
                 val itemIndex = displaySongs.indexOfFirst { it.uid == locationUid }
@@ -535,8 +526,8 @@ private fun PlaylistDetailPage(
                     pendingBookUid = null
                     return@LaunchedEffect
                 }
-                // 单栏保留信息和操作栏两项，定位时让开覆盖式吸顶栏。双栏工具栏在列表外。
-                val hasInlineHeaders = !twoPane && !selection.active
+                // 列表开头有资料卡和工具栏两项，定位时让开吸顶工具栏。
+                val hasInlineHeaders = !selection.active
                 listState.scrollToItem(
                     index = itemIndex + if (hasInlineHeaders) 2 else 0,
                     scrollOffset = if (hasInlineHeaders) -bookScrollInsetPx else 0,
@@ -606,72 +597,30 @@ private fun PlaylistDetailPage(
                     primaryMaxLines = 1,
                 )
             }
-            val showCollapsedTitle by remember(listState) {
-                derivedStateOf { listState.firstVisibleItemIndex > 0 }
-            }
 
             ChromeScaffold(
                 modifier = Modifier.fillMaxSize(),
                 contentSource = controlBarHazeState,
-                expectedTopBarHeight = 64.dp,
+                expectedTopBarHeight = if (expanded && !selection.active) 0.dp else 64.dp,
                 topBar = {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(chromeHeaderColor()),
-                    ) {
-                        // 顶栏：普通态（返回 + 标题）⇄ 编辑态（全选 / 已选中 X 项 / 关闭）平滑切换
-                        SongSelectionTopBar(selection, songs, modifier = selectionBarModifier) {
-                            val topBarRow: @Composable (Modifier, String, androidx.compose.ui.graphics.Color, FontWeight) -> Unit = { barModifier, titleText, titleTint, titleWeight ->
-                                Row(
-                                    modifier = barModifier.height(64.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+                    if (!expanded || selection.active) {
+                        SongSelectionTopBar(selection, songs, modifier = stageModifier) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().height(64.dp)
+                                    .background(chromeHeaderColor()).padding(horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                IconButton(onClick = onBack) {
+                                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回", tint = TextMain)
+                                }
+                                Box(
+                                    modifier = Modifier.weight(1f).fillMaxHeight().padding(end = 16.dp)
+                                        .titleScrollToTop(scrollToTop),
+                                    contentAlignment = Alignment.CenterStart,
                                 ) {
-                                    IconButton(onClick = onBack) {
-                                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回", tint = TextMain)
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxHeight()
-                                            .padding(end = 16.dp)
-                                            .titleScrollToTop(scrollToTop),
-                                        contentAlignment = Alignment.CenterStart,
-                                    ) {
-                                        Text(
-                                            text = titleText,
-                                            fontSize = if (twoPane) 15.sp else 17.sp,
-                                            fontWeight = titleWeight,
-                                            color = titleTint,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
+                                    Text(playlist.name, fontSize = 17.sp, fontWeight = FontWeight.Medium,
+                                        color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
-                            }
-                            when {
-                                twoPane -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                    topBarRow(
-                                        Modifier.widthIn(max = 1160.dp).fillMaxWidth().padding(horizontal = 16.dp),
-                                        if (isBook) "有声专辑" else "歌单",
-                                        TextSub,
-                                        FontWeight.Medium,
-                                    )
-                                }
-                                largeSinglePane -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                    topBarRow(
-                                        Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = 4.dp),
-                                        if (showCollapsedTitle) playlist.name else if (isBook) "有声专辑" else "歌单",
-                                        if (showCollapsedTitle) TextMain else TextSub,
-                                        if (showCollapsedTitle) FontWeight.SemiBold else FontWeight.Medium,
-                                    )
-                                }
-                                else -> topBarRow(
-                                    Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                                    playlist.name,
-                                    TextMain,
-                                    FontWeight.Medium,
-                                )
                             }
                         }
                     }
@@ -700,6 +649,14 @@ private fun PlaylistDetailPage(
                     songs.isNotEmpty() || playButton.intent != CollectionPlayIntent.PlayAll
                 }
                 val paginationFooterKey = "loadMore:${songs.size}"
+                val cardRows = expanded && !selection.active
+                val trackPanel = if (cardRows) Modifier.background(MeloraAppearance.card) else Modifier
+                val trackPanelEnd = if (cardRows) {
+                    Modifier.clip(RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp))
+                        .then(trackPanel)
+                } else {
+                    Modifier
+                }
 
                 fun LazyListScope.playlistSongItems() {
                     itemsIndexed(displaySongs, key = { _, song -> song.uid }) { index, song ->
@@ -708,6 +665,7 @@ private fun PlaylistDetailPage(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .then(bodyHazeModifier)
+                                .then(if (!hasMore && index == displaySongs.lastIndex) trackPanelEnd else trackPanel)
                                 .bookChapterHighlight(highlight),
                         ) {
                             OnlineSongRow(
@@ -716,7 +674,8 @@ private fun PlaylistDetailPage(
                                 onMore = { moreSong = song },
                                 selectionMode = selection.active,
                                 selected = song.uid in selection.selectedUids,
-                                highlightContainer = isLargeStandalone,
+                                showAlbum = expanded && !isBook,
+                                highlightContainer = expanded,
                                 onClick = {
                                     if (selection.active) {
                                         selection.toggle(song.uid)
@@ -745,6 +704,7 @@ private fun PlaylistDetailPage(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .then(bodyHazeModifier)
+                                    .then(trackPanelEnd)
                                     .padding(vertical = 16.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -765,393 +725,230 @@ private fun PlaylistDetailPage(
                     }
                 }
 
-                if (twoPane) {
-                    val bookToolbar: @Composable () -> Unit = {
-                        if (bookControls != null) {
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .then(bodyHazeModifier)
-                                    .padding(start = 8.dp, end = 12.dp, top = 4.dp, bottom = 8.dp)
-                                    .testTag("book-chapter-toolbar"),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "章节目录",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = TextSub,
-                                    modifier = Modifier.padding(start = 8.dp),
+                val showHeader = !selection.active && (expanded || loadError == null && (loading || songs.isNotEmpty()))
+                // 读取本页的 inset，吸顶工具栏与状态栏及返回栏共用坐标。
+                val chromeTopInsetPx = with(LocalDensity.current) { chromeTopInset.roundToPx() }
+                val controlBarPinned by remember(listState, chromeTopInsetPx, showHeader) {
+                    derivedStateOf { showHeader && listState.playlistControlsPinned(chromeTopInsetPx) }
+                }
+                val dividerAlpha by animateFloatAsState(
+                    targetValue = if (controlBarPinned && !blurEnabled) 1f else 0f,
+                    animationSpec = tween(durationMillis = 200),
+                    label = "stuckDivider",
+                )
+                val onFavorite: () -> Unit = { submitLibraryWrite { UserLibrary.toggleFavoritePlaylist(detailPlaylist) } }
+                val count = maxOf(totalCount.takeIf { it > 0 } ?: playlist.total, songs.size)
+                val countLabel = if (count > 0) if (isBook) "$count 章" else "$count 首" else ""
+                val collectionDescription = if (isBook) bookIntro else playlist.description
+                val collectionHeat = if (isBook) bookHeat else playlist.playCountLabel
+                val platform = PlatformSource.musicPlatform(playlist.source)
+                val sourceLabel = platform?.let { sourceAliasDisplayMusic(it.id, it.officialLabel.orEmpty()) }.orEmpty()
+                val collectionContext = listOf(
+                    sourceLabel, collectionHeat.takeIf(String::isNotBlank)?.let { "$it 次播放" }.orEmpty(),
+                ).filter(String::isNotBlank).joinToString("  ·  ")
+                val author = if (isBook) bookSnapshot?.metadata?.author.orEmpty().ifBlank { playlist.author } else playlist.author
+                val collectionSummary = listOf(
+                    if (isBook && author.isNotBlank()) "演播：$author" else author,
+                    if (count > 0) (if (isBook) "共 $count 集" else "$count 首歌曲") else "",
+                ).filter(String::isNotBlank).joinToString("  ·  ")
+                val readyToSelect = songs.isNotEmpty() && loadError == null
+
+                val controlBar: @Composable (Boolean) -> Unit = { pinned ->
+                    ChromeFloatingBar(
+                        state = controlBarHazeState,
+                        topOffset = chromeTopInset,
+                        height = controlBarHeight,
+                        pinned = pinned,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        if (expanded) {
+                            val panel = if (pinned) Modifier else Modifier.clip(
+                                RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+                            )
+                            val background = if (pinned) Modifier else Modifier.background(MeloraAppearance.card)
+                            Column(Modifier.fillMaxSize().then(panel).then(background)) {
+                                CollectionDetailListHeader(
+                                    title = if (pinned) playlist.name else "章节目录",
+                                    count = if (pinned) countLabel else "",
+                                    onBack = if (pinned) onBack else null,
+                                    onScrollToTop = scrollToTop,
+                                    modifier = Modifier.weight(1f)
+                                        .then(if (isBook) Modifier.testTag("book-chapter-toolbar") else Modifier),
+                                ) {
+                                    if (bookControls != null && loadError == null) {
+                                        BookChapterActions(
+                                            bookControls,
+                                            bookControls.label,
+                                            CollectionActionSpacing.Regular,
+                                            placeholder = loading && songs.isEmpty(),
+                                            alignEnd = true,
+                                        )
+                                    } else {
+                                        Spacer(Modifier.weight(1f))
+                                    }
+                                    if (!isBook) {
+                                        PlayAllPill(
+                                            enabled = canPlayPlaylist, label = playButton.label, pause = playButton.pause,
+                                            filled = true, onClick = onPlayButton,
+                                        )
+                                    } else if (loadError == null) {
+                                        LocatePlayingButton(
+                                            onClick = ::locateCurrentBookChapter,
+                                            enabled = currentBookSong != null && !bookPageLoading,
+                                            modifier = Modifier.padding(start = 8.dp),
+                                        )
+                                    }
+                                    SongSelectionButton(
+                                        onClick = selection::start,
+                                        enabled = readyToSelect,
+                                        modifier = Modifier.padding(start = 6.dp),
+                                    )
+                                }
+                                HorizontalDivider(thickness = 0.6.dp, color = DividerSoft)
+                            }
+                        } else {
+                            Column(Modifier.fillMaxWidth().background(chromeHeaderColor())) {
+                                CollectionActionsRow(
+                                    canPlay = canPlayPlaylist,
+                                    favorite = isFav,
+                                    onPlay = onPlayButton,
+                                    playLabel = playButton.label,
+                                    playPause = playButton.pause,
+                                    onFavorite = onFavorite,
+                                    onSelect = selection::start,
+                                    loading = loading && songs.isEmpty(),
+                                    modifier = if (isBook) Modifier.testTag("book-chapter-toolbar") else Modifier,
+                                    bookChapters = bookControls,
                                 )
-                                BookChapterActions(
-                                    bookControls,
-                                    bookControls.label,
-                                    CollectionActionSpacing.Regular,
-                                    placeholder = loading && songs.isEmpty(),
+                                HorizontalDivider(
+                                    modifier = Modifier.alpha(dividerAlpha),
+                                    thickness = 0.6.dp,
+                                    color = DividerSoft,
                                 )
                             }
                         }
                     }
-                    CollectionTwoPane(
-                        topInset = chromeTopInset,
-                        tagPrefix = "playlist",
-                        showcaseHaze = controlBarHazeState.takeIf { blurEnabled },
-                        showcase = {
-                            CollectionHeroArtwork(
-                                image = playlist.img,
-                                artist = false,
-                                size = 196.dp,
-                                cornerRadius = 18,
-                            )
-                            Spacer(Modifier.height(20.dp))
-                            Text(
-                                text = playlist.name,
-                                fontSize = 22.sp,
-                                lineHeight = 28.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = TextMain,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            Text(
-                                text = header.primary,
-                                fontSize = 13.5.sp,
-                                lineHeight = 20.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = TextSub,
-                                maxLines = 4,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (header.secondary.isNotBlank()) {
-                                Text(
-                                    text = header.secondary,
-                                    fontSize = 12.5.sp,
-                                    lineHeight = 18.sp,
-                                    color = TextMuted,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(top = 6.dp),
-                                )
-                            }
-                            Spacer(Modifier.height(22.dp))
-                            CollectionShowcaseActions(
-                                canPlay = canPlayPlaylist,
-                                canSelect = songs.isNotEmpty() && !bookUnavailable,
-                                favorite = isFav,
-                                favoriteEnabled = true,
-                                selectionActive = selection.active,
-                                loading = loading && songs.isEmpty(),
-                                playLabel = playButton.label,
-                                playPause = playButton.pause,
-                                onPlay = onPlayButton,
-                                onFavorite = { submitLibraryWrite { UserLibrary.toggleFavoritePlaylist(detailPlaylist) } },
-                                onSelect = selection::start,
-                            )
-                        },
+                }
+
+                if (loadError == null && songs.isNotEmpty()) {
+                    LoadMoreOnScroll(
+                        listState,
+                        enabled = hasMore && pendingBookUid == null,
+                        contentCount = songs.size,
+                        footerKey = paginationFooterKey,
+                        loading = loadingMore || bookPageLoading,
+                        onLoadMore = ::loadMore,
+                    )
+                }
+                Box(
+                    Modifier.fillMaxSize()
+                        .then(if (expanded) Modifier.testTag("playlist-wide-detail") else Modifier),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = stageModifier.fillMaxHeight().testTag("collection-song-list"),
+                        contentPadding = chromeContentPadding(PaddingValues(bottom = 24.dp)),
+                        verticalArrangement = Arrangement.spacedBy(if (expanded) 0.dp else 2.dp),
                     ) {
-                        Box(Modifier.weight(1f).fillMaxHeight().testTag("playlist-tracklist-pane")) {
-                            when {
-                                loadError != null -> PlaylistLoadErrorState(
+                        if (showHeader) {
+                            item(key = "detailHeader") {
+                                if (expanded) {
+                                    CollectionDetailBanner(
+                                        image = bookSnapshot?.metadata?.artwork ?: playlist.img,
+                                        title = playlist.name,
+                                        section = if (isBook) "听书" else "歌单",
+                                        contextLine = collectionContext,
+                                        onBack = onBack,
+                                        summary = collectionSummary,
+                                        description = collectionDescription,
+                                        modifier = Modifier.padding(top = 12.dp, bottom = 18.dp)
+                                            .then(bodyHazeModifier)
+                                            .testTag("playlist-detail-banner"),
+                                        reserveDescription = isBook,
+                                        coverKind = playlist.coverKind,
+                                    ) {
+                                        CollectionBannerActions(
+                                            enabled = canPlayPlaylist && !(loading && songs.isEmpty()),
+                                            playLabel = playButton.label,
+                                            pause = playButton.pause,
+                                            onPlay = onPlayButton,
+                                            favorite = isFav,
+                                            favoriteLabel = if (isBook) "收藏专辑" else "收藏歌单",
+                                            allowFavorite = !loading || songs.isNotEmpty(),
+                                            onFavorite = onFavorite,
+                                            onSelect = if (isBook) null else selection::start,
+                                            canSelect = readyToSelect,
+                                        )
+                                    }
+                                } else {
+                                    CollectionInfoHeader(
+                                        image = playlist.img,
+                                        primary = header.primary,
+                                        secondary = header.secondary,
+                                        primaryMaxLines = header.primaryMaxLines,
+                                        modifier = bodyHazeModifier,
+                                        coverKind = playlist.coverKind,
+                                    )
+                                }
+                            }
+                            item(key = "controlBar", contentType = "controls") {
+                                if (expanded && !isBook) {
+                                    CollectionPanelTop()
+                                } else {
+                                    Box(Modifier.fillMaxWidth().height(controlBarHeight)) {
+                                        if (!controlBarPinned) controlBar(false)
+                                    }
+                                }
+                            }
+                        }
+                        when {
+                            loadError != null -> item(key = "detailError") {
+                                PlaylistLoadErrorState(
                                     loadError,
                                     onRetry = retry,
                                     onSearchVersions = onSearchVersions,
                                     retrying = loading,
-                                    modifier = Modifier.fillMaxSize().padding(top = chromeTopInset),
-                                )
-                                loading && songs.isEmpty() -> Column(
-                                    modifier = Modifier.fillMaxSize().padding(top = chromeTopInset + 10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    bookToolbar()
-                                    SkeletonSongList(modifier = Modifier.weight(1f).then(bodyHazeModifier), rows = 7, rowSpacing = 2.dp, chapters = isBook)
-                                }
-                                songs.isEmpty() -> EmptyState(emptyHint, Modifier.fillMaxSize().padding(top = chromeTopInset))
-                                else -> {
-                                    LoadMoreOnScroll(
-                                        listState,
-                                        enabled = hasMore && pendingBookUid == null,
-                                        loading = loadingMore || bookPageLoading,
-                                        contentCount = songs.size,
-                                        footerKey = paginationFooterKey,
-                                        onLoadMore = ::loadMore,
-                                    )
-                                    Column(
-                                        Modifier.fillMaxSize()
-                                            .padding(top = if (isBook) chromeTopInset + 10.dp else 0.dp),
-                                    ) {
-                                        if (isBook && !selection.active) bookToolbar()
-                                        LazyColumn(
-                                            state = listState,
-                                            modifier = Modifier.fillMaxWidth().weight(1f).testTag("collection-song-list"),
-                                            contentPadding = if (isBook) PaddingValues(bottom = 28.dp)
-                                                else chromeContentPadding(PaddingValues(top = 10.dp, bottom = 28.dp)),
-                                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                                        ) {
-                                            if (!isBook && !selection.active) {
-                                                item(key = "tracklistHeader") {
-                                                    Row(
-                                                        Modifier.fillMaxWidth().then(bodyHazeModifier).padding(horizontal = 16.dp, vertical = 6.dp),
-                                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                    ) {
-                                                        Text("歌曲列表", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = TextSub)
-                                                        Text(
-                                                            "${maxOf(totalCount, songs.size)} 首",
-                                                            fontSize = 12.sp,
-                                                            color = TextMuted,
-                                                            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                            playlistSongItems()
-                                        }
-                                    }
-                                    if (isBook && !selection.active) {
-                                        LocatePlayingButton(
-                                            onClick = ::locateCurrentBookChapter,
-                                            enabled = currentBookSong != null && !bookPageLoading,
-                                            modifier = Modifier
-                                                .align(Alignment.BottomEnd)
-                                                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
-                                                .padding(end = 6.5.dp, bottom = 26.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    // 必须读取本页 ChromeScaffold 提供的累计 inset；函数顶部只能看到父级 inset。
-                    val density = LocalDensity.current
-                    val chromeTopInsetPx = with(density) { chromeTopInset.roundToPx() }
-                    val controlBarPinned by remember(listState, chromeTopInsetPx) {
-                        derivedStateOf {
-                            !selection.active && listState.playlistControlsPinned(chromeTopInsetPx)
-                        }
-                    }
-                    val dividerAlpha by animateFloatAsState(
-                        targetValue = if (controlBarPinned && !blurEnabled) 1f else 0f,
-                        animationSpec = tween(durationMillis = 200),
-                        label = "stuckDivider",
-                    )
-                    // 初次加载与真实内容使用同一行布局，避免维护另一套失配的操作栏骨架。
-                    val collectionActions: @Composable () -> Unit = {
-                        CollectionActionsRow(
-                            canPlay = canPlayPlaylist,
-                            favorite = isFav,
-                            onPlay = onPlayButton,
-                            playLabel = playButton.label,
-                            playPause = playButton.pause,
-                            onFavorite = { submitLibraryWrite { UserLibrary.toggleFavoritePlaylist(detailPlaylist) } },
-                            onSelect = selection::start,
-                            loading = loading && songs.isEmpty(),
-                            modifier = if (isBook) Modifier.testTag("book-chapter-toolbar") else Modifier,
-                            bookChapters = bookControls,
-                        )
-                    }
-                    // 同一个操作栏实现只显示在一个位置：原位或覆盖层；原位始终等高占位。
-                    val controlBar: @Composable (Boolean) -> Unit = { pinned ->
-                        ChromeFloatingBar(
-                            state = controlBarHazeState,
-                            topOffset = chromeTopInset,
-                            height = controlBarHeight,
-                            pinned = pinned,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(chromeHeaderColor()),
-                            ) {
-                                collectionActions()
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(0.6.dp)
-                                        .alpha(dividerAlpha)
-                                        .background(DividerSoft),
+                                    modifier = trackPanelEnd.then(bodyHazeModifier),
                                 )
                             }
-                        }
-                    }
-                    val stageModifier = if (largeSinglePane) {
-                        Modifier.widthIn(max = 720.dp).fillMaxWidth().testTag("playlist-large-single-pane")
-                    } else {
-                        Modifier.fillMaxWidth()
-                    }
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-                        when {
-                            loadError != null -> PlaylistLoadErrorState(
-                                loadError,
-                                onRetry = retry,
-                                onSearchVersions = onSearchVersions,
-                                retrying = loading,
-                                modifier = Modifier.then(stageModifier).fillMaxHeight().padding(top = chromeTopInset),
-                            )
-                            loading && songs.isEmpty() -> Column(
-                                modifier = Modifier
-                                    .then(stageModifier)
-                                    .fillMaxHeight()
-                                    .padding(top = chromeTopInset),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                if (largeSinglePane) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .then(bodyHazeModifier)
-                                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        ShimmerBox(Modifier.size(120.dp), cornerRadius = 16.dp)
-                                        Spacer(Modifier.width(20.dp))
-                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            ShimmerBox(Modifier.fillMaxWidth(0.55f).height(20.dp), cornerRadius = 6.dp)
-                                            ShimmerBox(Modifier.fillMaxWidth(0.75f).height(14.dp), cornerRadius = 6.dp)
-                                            ShimmerBox(Modifier.fillMaxWidth(0.45f).height(12.dp), cornerRadius = 5.dp)
-                                        }
-                                    }
-                                } else {
-                                    // 头部骨架：封面 + 两行文字
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .then(bodyHazeModifier)
-                                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        ShimmerBox(Modifier.size(64.dp), cornerRadius = 12.dp)
-                                        Spacer(Modifier.width(14.dp))
-                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                                            ShimmerBox(Modifier.fillMaxWidth(0.42f).height(13.dp), cornerRadius = 6.dp)
-                                            ShimmerBox(Modifier.fillMaxWidth(0.62f).height(11.dp), cornerRadius = 5.dp)
-                                        }
-                                    }
-                                }
-                                Column(Modifier.height(controlBarHeight)) {
-                                    collectionActions()
-                                    Spacer(Modifier.height(0.6.dp))
-                                }
+                            loading && songs.isEmpty() -> item(key = "detailSkeleton") {
                                 SkeletonSongList(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .then(bodyHazeModifier),
+                                    modifier = trackPanelEnd.then(bodyHazeModifier),
                                     rows = 7,
-                                    rowSpacing = 2.dp,
+                                    rowSpacing = if (expanded) 0.dp else 2.dp,
                                     chapters = isBook,
                                 )
                             }
-                            songs.isEmpty() -> EmptyState(
-                                emptyHint,
-                                Modifier.then(stageModifier).fillMaxHeight().padding(top = chromeTopInset),
-                            )
-                            else -> {
-                                LoadMoreOnScroll(listState,
-                                    enabled = hasMore && pendingBookUid == null,
-                                    contentCount = songs.size,
-                                    footerKey = paginationFooterKey,
-                                    loading = loadingMore || bookPageLoading, onLoadMore = ::loadMore)
-                                LazyColumn(
-                                    state = listState,
-                                    modifier = Modifier.then(stageModifier).fillMaxHeight().testTag("collection-song-list"),
-                                    contentPadding = chromeContentPadding(PaddingValues(bottom = 24.dp)),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    if (!selection.active) {
-                                        item(key = "detailHeader") {
-                                            if (largeSinglePane) {
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .then(bodyHazeModifier)
-                                                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                ) {
-                                                    CollectionHeroArtwork(
-                                                        image = playlist.img,
-                                                        artist = false,
-                                                        size = 120.dp,
-                                                        cornerRadius = 16,
-                                                    )
-                                                    Spacer(Modifier.width(20.dp))
-                                                    Column(Modifier.weight(1f)) {
-                                                        Text(
-                                                            text = playlist.name,
-                                                            fontSize = 21.sp,
-                                                            lineHeight = 27.sp,
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = TextMain,
-                                                            maxLines = 2,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                        )
-                                                        Spacer(Modifier.height(6.dp))
-                                                        Text(
-                                                            text = header.primary,
-                                                            fontSize = 13.5.sp,
-                                                            lineHeight = 19.sp,
-                                                            fontWeight = FontWeight.Medium,
-                                                            color = TextSub,
-                                                            maxLines = 2,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                        )
-                                                        if (header.secondary.isNotBlank()) {
-                                                            Text(
-                                                                text = header.secondary,
-                                                                fontSize = 12.5.sp,
-                                                                lineHeight = 17.sp,
-                                                                color = TextMuted,
-                                                                maxLines = 2,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                                modifier = Modifier.padding(top = 4.dp),
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            } else {
-                                                CollectionInfoHeader(
-                                                    image = playlist.img,
-                                                    primary = header.primary,
-                                                    secondary = header.secondary,
-                                                    primaryMaxLines = header.primaryMaxLines,
-                                                    modifier = bodyHazeModifier,
-                                                )
-                                            }
-                                        }
-                                        item(key = "controlBar", contentType = "controls") {
-                                            Box(Modifier.fillMaxWidth().height(controlBarHeight)) {
-                                                if (!controlBarPinned) controlBar(false)
-                                            }
-                                        }
-                                    }
-                                    playlistSongItems()
-                                }
-                                if (controlBarPinned && !selection.active) {
-                                    Box(
-                                        Modifier.then(stageModifier).align(Alignment.TopCenter)
-                                            .padding(top = chromeTopInset).testTag("playlist-pinned-controls"),
-                                    ) {
-                                        controlBar(true)
-                                    }
-                                }
-                                if (isBook && !selection.active) {
-                                    Box(Modifier.then(stageModifier).fillMaxHeight()) {
-                                        LocatePlayingButton(
-                                            onClick = ::locateCurrentBookChapter,
-                                            enabled = currentBookSong != null && !bookPageLoading,
-                                            modifier = Modifier
-                                                .align(Alignment.BottomEnd)
-                                                .then(
-                                                    if (standalone) Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
-                                                    else Modifier
-                                                )
-                                                .padding(end = 6.5.dp, bottom = 26.dp),
-                                        )
-                                    }
-                                }
+                            songs.isEmpty() -> item(key = "detailEmpty") {
+                                EmptyState(
+                                    emptyHint,
+                                    trackPanelEnd.then(if (expanded) Modifier else Modifier.fillParentMaxHeight()),
+                                )
                             }
+                            else -> playlistSongItems()
                         }
+                    }
+                    if (controlBarPinned) {
+                        Box(
+                            stageModifier.align(Alignment.TopCenter)
+                                .padding(top = chromeTopInset).testTag("playlist-pinned-controls"),
+                        ) {
+                            controlBar(true)
+                        }
+                    }
+                    if (isBook && !expanded && !selection.active && loadError == null && songs.isNotEmpty()) {
+                        LocatePlayingButton(
+                            onClick = ::locateCurrentBookChapter,
+                            enabled = currentBookSong != null && !bookPageLoading,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .then(
+                                    if (standalone) Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+                                    else Modifier
+                                )
+                                .padding(end = 6.5.dp, bottom = 26.dp),
+                        )
                     }
                 }
             }
@@ -1203,7 +1000,7 @@ private fun PlaylistLoadErrorState(
         return
     }
     Column(
-        modifier = modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+        modifier = modifier.fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

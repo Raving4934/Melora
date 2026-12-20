@@ -4,6 +4,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.performClick
+import com.leyu.melora.ui.awaitStable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -20,6 +27,40 @@ import org.junit.Test
 
 class SearchRecommendationLayoutTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun expandedSearchKeepsTabsBesideTheFieldAsSuggestionsOpen() {
+        val suggestions = mutableStateOf(emptyList<String>())
+        val category = mutableStateOf(SearchCategory.Song)
+        var scrolled = false
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(0.5f)) {
+                MeloraTheme {
+                    Box(Modifier.size(850.dp, 380.dp)) {
+                        SearchTopBar({}, category.value, { category.value = it }, { scrolled = true }, wide = true) {
+                            SearchInputSection(
+                                category.value, rememberTextFieldState(), PlatformSource.All, false, suggestions.value,
+                                onSubmit = {}, onClear = {}, onPlatformMenuExpandedChange = {}, onPlatformChange = {},
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        val field = compose.onNode(hasSetTextAction())
+        val input = compose.awaitStable(field)
+        val tab = compose.onNodeWithText("听书")
+        val before = compose.awaitStable(tab)
+        assertEquals(input.center.y, before.center.y, 1.5f)
+        assertFalse(before.right > input.left)
+        compose.runOnIdle { suggestions.value = listOf("第一条联想", "第二条联想") }
+        compose.awaitStable(compose.onNodeWithText("第二条联想"))
+        assertEquals(before, compose.awaitStable(tab))
+        assertEquals(input, compose.awaitStable(field))
+        tab.performClick()
+        compose.runOnIdle { assertEquals(SearchCategory.Audiobook, category.value) }
+        tab.performClick()
+        compose.runOnIdle { assertEquals(true, scrolled) }
+    }
 
     @Test fun collectionRecommendationsAppendOnlyTheRowsActuallyAvailable() {
         val six = (1..6).map { OnlinePlaylist(JSONObject().put("id", it.toString()).put("name", "推荐 $it")) }

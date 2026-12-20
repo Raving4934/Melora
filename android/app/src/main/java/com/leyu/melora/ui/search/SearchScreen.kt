@@ -4,14 +4,10 @@ import com.leyu.melora.ui.common.submitLibraryWrite
 import com.leyu.melora.ui.common.ChromeScaffold
 import com.leyu.melora.ui.common.DetailPageHost
 import com.leyu.melora.ui.common.rememberFastScrollToTop
-import com.leyu.melora.ui.common.chromeHeaderColor
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.input.clearText
@@ -53,8 +49,11 @@ internal val SearchChromeHeaderHeight =
         SearchInputSectionBottomSpacing +
         SearchInputContainerBottomPadding
 
-internal fun searchExpectedTopBarHeight(suggestionsVisible: Boolean) =
-    if (suggestionsVisible) null else SearchChromeHeaderHeight
+internal fun searchExpectedTopBarHeight(suggestionsVisible: Boolean, wide: Boolean = false) = when {
+    suggestionsVisible -> null
+    wide -> SearchChromeHeaderHeight - SearchTopBarHeight
+    else -> SearchChromeHeaderHeight
+}
 
 private data class SearchPageRequest(val page: Int, val error: String? = null)
 
@@ -67,6 +66,7 @@ fun SearchScreen(
     modifier: Modifier = Modifier,
     initialQuery: String = "",
     excludedKuwoBookId: String? = null,
+    wideRoot: Boolean = false,
 ) {
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -240,49 +240,39 @@ fun SearchScreen(
         content = {
             ChromeScaffold(
                 modifier = Modifier.fillMaxSize(),
-                expectedTopBarHeight = searchExpectedTopBarHeight(suggestions.isNotEmpty()),
+                expectedTopBarHeight = searchExpectedTopBarHeight(suggestions.isNotEmpty(), wideRoot),
                 topBar = {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(chromeHeaderColor()),
+                    SearchTopBar(
+                        navigationIcon = navigationIcon,
+                        selectedCategory = category,
+                        onCategoryChange = onCategoryChange,
+                        onTitleClick = scrollToTop,
+                        wide = wideRoot,
                     ) {
-                        SearchTopBar(
-                            navigationIcon = navigationIcon,
-                            selectedCategory = category,
-                            onCategoryChange = onCategoryChange,
-                            onTitleClick = scrollToTop,
+                        SearchInputSection(
+                            category = category,
+                            queryState = queryState,
+                            selectedPlatform = selectedPlatform,
+                            platformMenuExpanded = platformMenuExpanded,
+                            suggestions = suggestions,
+                            onSubmit = { submit(it) },
+                            onClear = {
+                                queryState.clearText()
+                                submitted = ""
+                            },
+                            onPlatformMenuExpandedChange = { platformMenuExpanded = it },
+                            onPlatformChange = { platform ->
+                                MeloraSettings.updateSearchPlatform(platform.id)
+                                platformMenuExpanded = false
+                            },
                         )
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp)
-                                .padding(bottom = SearchInputContainerBottomPadding),
-                        ) {
-                            SearchInputSection(
-                                category = category,
-                                queryState = queryState,
-                                selectedPlatform = selectedPlatform,
-                                platformMenuExpanded = platformMenuExpanded,
-                                suggestions = suggestions,
-                                onSubmit = { submit(it) },
-                                onClear = {
-                                    queryState.clearText()
-                                    submitted = ""
-                                },
-                                onPlatformMenuExpandedChange = { platformMenuExpanded = it },
-                                onPlatformChange = { platform ->
-                                    MeloraSettings.updateSearchPlatform(platform.id)
-                                    platformMenuExpanded = false
-                                },
-                            )
-                        }
                     }
                 },
             ) {
                 Box(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
                     if (!searching) {
                         SearchIdleContent(
+                            wide = wideRoot,
                             listState = idleListState,
                             category = category,
                             selectedPlatform = selectedPlatform,

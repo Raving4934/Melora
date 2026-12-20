@@ -68,7 +68,10 @@ class AdaptiveNavigationInstrumentedTest {
     private fun NavigationHost() {
         val host = LocalWindowInfo.current
         val size = viewport.value
-        val density = Density(minOf(host.containerSize.width, host.containerSize.height) / 1280f, 1f)
+        val density = Density(
+            minOf(host.containerSize.width / size.width.value, host.containerSize.height / size.height.value),
+            1f,
+        )
         val window = remember(host, size, density) {
             object : WindowInfo by host {
                 override val containerSize = with(density) { IntSize(size.width.roundToPx(), size.height.roundToPx()) }
@@ -158,7 +161,7 @@ class AdaptiveNavigationInstrumentedTest {
             }
             compose.awaitStable("main-navigation-content")
             compose.onNodeWithText("乐屿 Melora").assertIsDisplayed()
-            compose.onNodeWithText("沉浸式音乐与听书体验").assertDoesNotExist()
+            compose.onNodeWithText("沉浸式音乐 & 听书").assertIsDisplayed()
             compose.onNodeWithTag("main-navigation-item-5").assertIsSelected()
 
             compose.runOnIdle { viewport.value = portrait }
@@ -215,7 +218,7 @@ class AdaptiveNavigationInstrumentedTest {
             compose.awaitStable(drawer)
             drawer.assertIsDisplayed()
             compose.awaitStable(brand)
-            compose.onNodeWithText("沉浸式音乐与听书体验").assertDoesNotExist()
+            compose.onNodeWithText("沉浸式音乐 & 听书").assertIsDisplayed()
             openDrawer.assertDoesNotExist()
         }
 
@@ -248,6 +251,7 @@ class AdaptiveNavigationInstrumentedTest {
         openDrawer.assertIsDisplayed()
         openDrawer.performClick()
         compose.awaitStable(brand)
+        compose.onNodeWithText("沉浸式音乐 & 听书").assertIsDisplayed()
         settings.performScrollTo()
         compose.awaitStable(settings)
         settings.assertIsSelected()
@@ -261,6 +265,55 @@ class AdaptiveNavigationInstrumentedTest {
         compose.awaitStable(settings)
         settings.assertIsSelected()
         compose.awaitStable(settingsContent)
+    }
+
+    @Test fun floatingWindowRetainsNavigationAndSplitScreenUsesOneRow() {
+        viewport.value = DpSize(960.dp, 600.dp)
+        showApp()
+        val drawer = compose.onNodeWithTag("main-navigation-drawer")
+        val menu = compose.onNodeWithContentDescription("打开侧栏")
+        val search = compose.onNodeWithContentDescription("搜索本地歌曲")
+        val sort = compose.onNodeWithContentDescription("排序方式")
+        val batch = compose.onNodeWithContentDescription("批量管理")
+        for (size in listOf(viewport.value, DpSize(792.dp, 410.dp), landscape)) {
+            compose.runOnIdle { viewport.value = size }
+            if (size.height < 480.dp) {
+                compose.awaitStable(menu)
+                drawer.assertDoesNotExist()
+            } else {
+                compose.awaitStable(drawer)
+                menu.assertDoesNotExist()
+            }
+            if (size == landscape) {
+                compose.awaitStable("local-song-panel")
+                compose.onNode(hasSetTextAction()).assertIsDisplayed()
+            } else {
+                compose.awaitStable(sort)
+                compose.onNodeWithTag("local-song-panel").assertDoesNotExist()
+                compose.onNode(hasSetTextAction()).assertDoesNotExist()
+                val (first, middle, last) = compose.boundsInSameFrame(search, sort, batch)
+                assertEquals(first.center.y, middle.center.y, 1f)
+                assertEquals(first.center.y, last.center.y, 1f)
+                assertTrue(first.right <= middle.left && middle.right <= last.left)
+            }
+        }
+    }
+
+    @Test fun compactDrawerKeepsBrandAndLastItemReachable() {
+        viewport.value = DpSize(300.dp, 220.dp)
+        MeloraSettings.showExitButton.value = true
+        showApp()
+        compose.onNodeWithContentDescription("打开侧栏").performClick()
+        compose.awaitStable(compose.onNodeWithText("乐屿 Melora"))
+        compose.onNodeWithText("沉浸式音乐 & 听书").assertDoesNotExist()
+        val settings = compose.onNodeWithTag("main-navigation-item-7")
+        val exit = compose.onNodeWithTag("main-navigation-exit")
+        exit.performScrollTo()
+        compose.awaitStable(exit)
+        settings.performScrollTo()
+        compose.awaitStable(settings)
+        settings.performClick()
+        compose.awaitStable(compose.onNodeWithText("基本设置"))
     }
 
     @Test fun configuredExitActionRemainsReachableInTheDrawer() {
@@ -330,10 +383,13 @@ class AdaptiveNavigationInstrumentedTest {
             compose.awaitStable(item)
             val pixels = item.captureToImage().toPixelMap()
             if (drawer) {
-                val background = if (item === local && MeloraAppearance.isEInk) {
-                    MeloraAppearance.segmentTrack
-                } else MeloraAppearance.card
-                assertEquals("仅墨水屏选中项保留整行底色", background.toArgb(),
+                val background = when {
+                    item !== local -> MeloraAppearance.card
+                    MeloraAppearance.isEInk -> MeloraAppearance.segmentTrack
+                    MeloraAppearance.isDark -> MeloraAppearance.tintBlue
+                    else -> MeloraAppearance.softFill
+                }
+                assertEquals("各主题只为选中项显示整行底色", background.toArgb(),
                     pixels[pixels.width * 9 / 10, pixels.height / 2].toArgb())
             }
             // 普通主题只测左侧图标，避免选中标题的品牌色掩盖线稿丢色。墨水屏检查整行。

@@ -1,5 +1,7 @@
 package com.leyu.melora.ui.common
 
+import com.leyu.melora.ui.theme.WindowLayout
+import com.leyu.melora.ui.theme.currentWindowLayout
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.leyu.melora.ui.local.LocalMetadataEditor
 import com.leyu.melora.ui.local.MetadataEditorModel
@@ -13,6 +15,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -25,6 +29,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -65,7 +70,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -74,7 +78,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.graphics.painter.Painter
+import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
+import com.leyu.melora.playback.sdk.CoverKind
+import com.leyu.melora.playback.sdk.CoverRefresh
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import coil3.request.ImageRequest
@@ -132,6 +140,7 @@ fun SongArtwork(
     modifier: Modifier = Modifier,
     cornerRadius: Int = 10,
     crossfade: Boolean = true,
+    kind: CoverKind = CoverKind.Song,
 ) {
     if (url.isNullOrBlank() || !isLoadableArtworkUri(url)) {
         val shape = if (cornerRadius >= 500) CircleShape else RoundedCornerShape(cornerRadius.dp)
@@ -145,10 +154,6 @@ fun SongArtwork(
         }
         return
     }
-    val context = LocalContext.current
-    val model = remember(url, crossfade, context) {
-        if (crossfade) url else ImageRequest.Builder(context).data(url).crossfade(false).build()
-    }
     val shape = RoundedCornerShape(cornerRadius.dp)
     val borderModifier = if (cornerRadius > 0) {
         Modifier.border(
@@ -159,12 +164,46 @@ fun SongArtwork(
     } else {
         Modifier
     }
-    key(url) {
+    CoverImage(url, kind, modifier.clip(shape).then(borderModifier), crossfade = crossfade)
+}
+
+/** 第一次命中仍直接绘制。后台已验证替换时，旧图留到新图解码后再释放。 */
+@Composable
+internal fun CoverImage(
+    url: String,
+    kind: CoverKind,
+    modifier: Modifier,
+    contentDescription: String? = null,
+    crossfade: Boolean = false,
+    onSuccess: () -> Unit = {},
+    onError: () -> Unit = {},
+) = key(url, kind) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var replaced by remember { mutableStateOf(false) }
+    var previous by remember { mutableStateOf<Painter?>(null) }
+    val model = remember(context, crossfade) {
+        if (crossfade) url else ImageRequest.Builder(context).data(url).crossfade(false).build()
+    }
+    key(replaced) {
         AsyncImage(
             model = model,
-            contentDescription = null,
+            contentDescription = contentDescription,
             contentScale = ContentScale.Crop,
-            modifier = modifier.clip(shape).then(borderModifier),
+            modifier = modifier,
+            placeholder = previous,
+            error = previous,
+            onSuccess = { state ->
+                onSuccess()
+                previous = null
+                if (!replaced) scope.launch {
+                    if (CoverRefresh.shared.refreshIfStale(SingletonImageLoader.get(context), state.result, kind)) {
+                        previous = state.painter
+                        replaced = true
+                    }
+                }
+            },
+            onError = { if (previous == null) onError() },
         )
     }
 }
@@ -251,10 +290,7 @@ internal fun SongListStateProvider(content: @Composable () -> Unit) {
 }
 
 @Composable
-internal fun isWideSongListWindow(): Boolean {
-    val window = LocalWindowInfo.current.containerSize
-    return with(LocalDensity.current) { window.width.toDp() >= 600.dp && window.height.toDp() >= 480.dp }
-}
+internal fun isWideSongListWindow(): Boolean = currentWindowLayout() != WindowLayout.Compact
 
 @Composable
 private fun SongActionHost(state: SongListState) {
@@ -355,7 +391,8 @@ fun OnlineSongRow(
                 color = if (highlighted) BrandBlue.copy(alpha = 0.85f) else TextMuted,
                 style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
                 textAlign = TextAlign.Center,
-                modifier = Modifier.width(26.dp).padding(end = 8.dp),
+                maxLines = 1,
+                modifier = Modifier.widthIn(min = 26.dp).padding(end = 8.dp),
             )
         }
         // 关闭单曲封面时整个封面位移除，文字左移，左边缘与表头严格对齐
@@ -363,60 +400,81 @@ fun OnlineSongRow(
             SongArtwork(artwork, Modifier.size(42.dp), cornerRadius = 10)
             Spacer(Modifier.width(12.dp))
         }
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 12.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                SongPlaybackPrefix(highlighted)
-                Text(
-                    text = song.name,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = if (highlighted) BrandBlue.copy(alpha = 0.75f) else TextMain,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                platformDotColor?.let { color ->
-                    Spacer(Modifier.width(5.dp))
-                    Box(
-                        modifier = Modifier
-                            .size(5.dp)
-                            .clip(CircleShape)
-                            .background(color.copy(alpha = 0.72f)),
+        val metadata: @Composable RowScope.(Boolean) -> Unit = { albumColumn ->
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 12.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SongPlaybackPrefix(highlighted)
+                    Text(
+                        text = song.name,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (highlighted) BrandBlue.copy(alpha = 0.75f) else TextMain,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    platformDotColor?.let { color ->
+                        Spacer(Modifier.width(5.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(color.copy(alpha = 0.72f)),
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(top = 2.dp).heightIn(min = QualityBadgeHeight),
+                ) {
+                    if (showLocalBadge) {
+                        LocalBadgePill()
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    qualityBadge?.let { quality ->
+                        BadgePill(quality)
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(
+                        text = buildString {
+                            subtitlePrefix?.let { append(it).append(" · ") }
+                            append(song.singer)
+                            if (showAlbum && !albumColumn && song.albumName.isNotBlank()) append(" · ").append(song.albumName)
+                        },
+                        fontSize = 12.sp,
+                        color = if (highlighted) BrandBlue.copy(alpha = 0.75f) else TextSub,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(top = 2.dp).heightIn(min = QualityBadgeHeight),
-            ) {
-                if (showLocalBadge) {
-                    LocalBadgePill()
-                    Spacer(Modifier.width(6.dp))
-                }
-                qualityBadge?.let { quality ->
-                    BadgePill(quality)
-                    Spacer(Modifier.width(6.dp))
-                }
+            if (albumColumn) {
                 Text(
-                    text = buildString {
-                        subtitlePrefix?.let { append(it).append(" · ") }
-                        append(song.singer)
-                        if (showAlbum && song.albumName.isNotBlank()) append(" · ").append(song.albumName)
-                    },
-                    fontSize = 12.sp,
-                    color = if (highlighted) BrandBlue.copy(alpha = 0.75f) else TextSub,
+                    text = song.albumName,
+                    fontSize = 13.sp,
+                    color = TextSub,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(0.62f).padding(end = 16.dp),
                 )
             }
         }
+        if (!song.isBookChapter && isWideSongListWindow()) {
+            // 操作区、封面和序号扣除后再分栏，空专辑也占同样的列宽。
+            BoxWithConstraints(Modifier.weight(1f)) {
+                val split = maxWidth >= 460.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { metadata(split) }
+            }
+        } else {
+            metadata(false)
+        }
         SongRowActions(
             selectionMode, selected, onMore, onClick, matchedLocal, isFavorite,
-            chapter = song.isBookChapter, onRemoveFromPlaylist = onRemoveFromPlaylist,
+            compactWithDuration = song.isBookChapter, onRemoveFromPlaylist = onRemoveFromPlaylist,
         ) { song }
     }
 }

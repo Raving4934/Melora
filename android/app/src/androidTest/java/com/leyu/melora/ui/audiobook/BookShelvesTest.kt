@@ -1,13 +1,16 @@
 package com.leyu.melora.ui.audiobook
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.requiredWidth
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
@@ -59,10 +62,14 @@ class BookShelvesTest {
         backups.forEach { (key, data) -> if (data == null) OnlineCache.clear(key) else OnlineCache.put(key, data) }
     }
 
-    private fun show() {
+    private fun cacheShelves() {
         OnlineCache.put(KwBookApi.HOME_SECTIONS_KEY, sections.reversed())
         OnlineCache.put(ranksKey, listOf(KwBookApi.BookRankTab("13", "热播榜", listOf(KwBookApi.BookTag("27", "总榜")))))
         OnlineCache.put(rankKey, BookCatalogSnapshot(listOf(sections.last().items.last()), 1))
+    }
+
+    private fun show() {
+        cacheShelves()
         compose.setContent {
             if (visible.value) MeloraTheme {
                 SongListStateProvider {
@@ -71,6 +78,61 @@ class BookShelvesTest {
             }
         }
         compose.awaitStable(compose.onNodeWithText("作品1"))
+    }
+
+    @Test fun wideHomeKeepsSearchAndLibraryInTheSecondRowAndRestoresToolbarWhenNeeded() {
+        cacheShelves()
+        val width = mutableStateOf(1040.dp)
+        val font = mutableStateOf(1f)
+        compose.setContent {
+            if (visible.value) {
+                val widthPx = LocalWindowInfo.current.containerSize.width.toFloat()
+                CompositionLocalProvider(LocalDensity provides Density(widthPx / 1120f, font.value)) {
+                    MeloraTheme {
+                        SongListStateProvider {
+                            AudiobooksScreen(
+                                modifier = Modifier.requiredWidth(width.value),
+                                wideRoot = true,
+                                primaryHeader = { onSearch ->
+                                    TextButton(onClick = onSearch, modifier = Modifier.height(64.dp)) {
+                                        Text("标题栏搜索")
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        val search = compose.onNodeWithTag("book-shortcut-search")
+        val library = compose.onNodeWithTag("book-shortcut-library")
+        val firstRank = compose.onNodeWithTag("book-shortcut-13")
+        val lastRank = compose.onNodeWithTag("book-shortcut-1")
+        val recent = compose.onNodeWithTag("book-recent")
+        val toolbar = compose.onNodeWithText("标题栏搜索")
+        compose.awaitStable(search)
+        toolbar.assertDoesNotExist()
+        val bounds = compose.boundsInSameFrame(recent, firstRank, lastRank, library, search)
+        assertEquals(bounds[0].top, bounds[1].top, 1f)
+        assertTrue(bounds[2].bottom < bounds[3].top)
+        assertEquals(bounds[2].left, bounds[3].left, 1f)
+        assertEquals(bounds[3].top, bounds[4].top, 1f)
+        assertEquals(bounds[2].right, bounds[4].right, 2f)
+        assertEquals(bounds[0].bottom, bounds[4].bottom, 2f)
+
+        search.performClick()
+        val back = compose.onNodeWithContentDescription("返回听书")
+        compose.awaitStable(back)
+        back.performClick()
+        compose.awaitStable(search)
+
+        compose.runOnIdle { width.value = 560.dp }
+        compose.awaitStable(toolbar)
+        search.assertDoesNotExist()
+        compose.runOnIdle { width.value = 1040.dp; font.value = 1.8f }
+        compose.awaitStable(toolbar)
+        search.assertDoesNotExist()
     }
 
     @Test fun hotRankIsAnIndependentShortcutAndEachShelfOpensItsOwnFullList() {

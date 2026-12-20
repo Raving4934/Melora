@@ -40,6 +40,7 @@ import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineRepository
 import com.leyu.melora.playback.sdk.SongPage
+import com.leyu.melora.playback.sdk.coverKind
 import com.leyu.melora.ui.theme.MeloraAppearance
 
 internal val CatalogGridSpacing = 10.dp
@@ -120,7 +121,7 @@ fun OnlinePlaylistCard(
                 .aspectRatio(1f)
                 .clip(RoundedCornerShape(18.dp)),
         ) {
-            SongArtwork(playlist.img, Modifier.fillMaxSize(), cornerRadius = 18)
+            SongArtwork(playlist.img, Modifier.fillMaxSize(), cornerRadius = 18, kind = playlist.coverKind)
 
             // 底部渐变遮罩：保证白色文字在任意封面上可读
             Box(

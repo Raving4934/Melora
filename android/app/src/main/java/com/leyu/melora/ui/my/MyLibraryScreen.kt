@@ -149,12 +149,14 @@ import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.isCurrentDownload
 import com.leyu.melora.playback.sdk.CoverLoader
+import com.leyu.melora.playback.sdk.CoverKind
 import com.leyu.melora.playback.sdk.musicOnly
 import com.leyu.melora.playback.sdk.BoardItem
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.SongPage
+import com.leyu.melora.playback.sdk.coverKind
 import com.leyu.melora.ui.common.SongBatchActionsBar
 import com.leyu.melora.ui.common.SongSelectionButton
 import com.leyu.melora.ui.common.SongSelectionTopBar
@@ -604,6 +606,7 @@ private fun MyHubPage(
                                 name = container.name,
                                 label = containerLabel(container.kind),
                                 cover = cover,
+                                coverKind = if (cover != null && cover == derived) CoverKind.Song else container.coverKind,
                                 onClick = { onOpenContainer(container) },
                             )
                         }
@@ -616,6 +619,7 @@ private fun MyHubPage(
                                     "续听 · ${com.leyu.melora.playback.local.LocalSong.formatDuration(progress.positionMs / 1000)}"
                                 } else chapterTitle(progress.song),
                                 cover = cover ?: progress.song.img,
+                                coverKind = CoverKind.Book,
                                 program = true,
                                 onClick = { onResumeProgram(progress.song) },
                             )
@@ -831,6 +835,7 @@ private fun RecentContainerCard(
     name: String,
     label: String,
     cover: String?,
+    coverKind: CoverKind,
     program: Boolean = false,
     onClick: () -> Unit,
 ) {
@@ -840,7 +845,7 @@ private fun RecentContainerCard(
     ) {
         Box(Modifier.fillMaxSize().background(MeloraAppearance.segmentTrack), contentAlignment = Alignment.Center) {
             if (!cover.isNullOrBlank()) {
-                SongArtwork(cover, Modifier.fillMaxSize(), cornerRadius = 0)
+                SongArtwork(cover, Modifier.fillMaxSize(), cornerRadius = 0, kind = coverKind)
             } else {
                 val icon = when {
                     program || label == "听书" -> MeloraIcons.Headphones
@@ -904,6 +909,14 @@ private fun containerLabel(kind: String): String = when (kind) {
     else -> "歌单"
 }
 
+private val UserLibrary.RecentContainer.coverKind: CoverKind
+    get() = when (kind) {
+        "book" -> CoverKind.Book
+        "board" -> CoverKind.Board
+        "playlist" -> CoverKind.Playlist
+        else -> CoverKind.Song
+    }
+
 /** 推荐位/榜单类容器的封面兜底：取该容器缓存列表的第一首歌（在线缓存未命中则返回 null）。 */
 private fun containerCoverSong(container: UserLibrary.RecentContainer): OnlineSong? = when (container.kind) {
     "board" -> OnlineCache.peek<SongPage>("boardSongsPage.${container.source}.${container.id}")?.list?.firstOrNull()
@@ -937,6 +950,7 @@ private fun PlaylistListRow(
     titlePrefix: @Composable () -> Unit = {},
     trailing: (@Composable () -> Unit)? = null,
     preview: Boolean = false,
+    coverKind: CoverKind = CoverKind.Song,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
@@ -954,7 +968,7 @@ private fun PlaylistListRow(
             contentAlignment = Alignment.Center,
         ) {
             if (!img.isNullOrBlank() && isLoadableArtworkUri(img)) {
-                SongArtwork(img, Modifier.fillMaxSize(), cornerRadius = 10, crossfade = false)
+                SongArtwork(img, Modifier.fillMaxSize(), cornerRadius = 10, crossfade = false, kind = coverKind)
             } else {
                 Icon(
                     fallback, contentDescription = null,
@@ -1294,6 +1308,7 @@ private fun FavoritePlaylistRow(
         name = playlist.name,
         meta = meta,
         img = playlist.img,
+        coverKind = playlist.coverKind,
         fallback = when {
             playlist.isBookAlbum -> MeloraIcons.Headphones
             preview -> MeloraIcons.Vinyl
@@ -1473,6 +1488,7 @@ private fun RecentContainerRow(
             rememberBookAlbumSubtitle(container.source, container.id, container.artist)
         } else containerLabel(container.kind),
         img = container.img,
+        coverKind = container.coverKind,
         fallback = if (container.kind == "book") Icons.Outlined.Headphones else Icons.AutoMirrored.Rounded.QueueMusic,
         onClick = { onOpen(container) },
     )
@@ -1492,6 +1508,7 @@ private fun BookProgramRow(
         name = title,
         meta = subtitle,
         img = cover ?: song.img,
+        coverKind = CoverKind.Book,
         fallback = Icons.Outlined.Headphones,
         onClick = onClick,
         titlePrefix = { SongPlaybackPrefix(isCurrentListSong(song)) },

@@ -23,5 +23,7 @@ class SearchLayoutTest {
     @Test
     fun suggestionPanelUsesTheMeasuredHeaderHeight() {
         assertNull(searchExpectedTopBarHeight(suggestionsVisible = true))
+        assertNull(searchExpectedTopBarHeight(suggestionsVisible = true, wide = true))
+        assertEquals(70.dp, searchExpectedTopBarHeight(suggestionsVisible = false, wide = true))
     }
 }

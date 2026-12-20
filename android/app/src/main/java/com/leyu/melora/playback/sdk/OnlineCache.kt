@@ -57,6 +57,20 @@ object OnlineCache {
     @Suppress("UNCHECKED_CAST")
     fun <T : Any> peek(key: String): T? = synchronized(lock) { store[key]?.value as? T }
 
+    /** 同一目录的不同分页快照可比较写入时间，同毫秒优先第一个 key。 */
+    @Suppress("UNCHECKED_CAST")
+    internal fun <T : Any> newest(
+        key: String,
+        otherKey: String,
+        ttlMs: Long = Long.MAX_VALUE,
+        accept: (T) -> Boolean,
+    ): T? = synchronized(lock) {
+        val now = System.currentTimeMillis()
+        listOfNotNull(store[key], store[otherKey])
+            .filter { now - it.time <= ttlMs && accept(it.value as T) }
+            .maxByOrNull(Entry::time)?.value as? T
+    }
+
     internal fun cachedBookChapterPages(detailCacheKey: String): MutableMap<Int, KwBookApi.BookChapters> = synchronized(lock) {
         val prefix = bookCatalogPagePrefix(detailCacheKey)
         val now = System.currentTimeMillis()
@@ -197,6 +211,7 @@ object OnlineCache {
         force: Boolean = false,
         cancelWhenUnobserved: Boolean = false,
         acceptCached: (T) -> Boolean = { true },
+        cacheResult: (T) -> Boolean = { true },
         load: suspend () -> T,
     ): T {
         var previous: Entry? = null
@@ -214,7 +229,7 @@ object OnlineCache {
             val task = currentCoroutineContext()[Job]
             synchronized(lock) {
                 if (refreshing.pending(key) === task && store[key] === previous &&
-                    (value !is Collection<*> || value.isNotEmpty())) {
+                    (value !is Collection<*> || value.isNotEmpty()) && cacheResult(value)) {
                     put(key, value)
                 }
             }

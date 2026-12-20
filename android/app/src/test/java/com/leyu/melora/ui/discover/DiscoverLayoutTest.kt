@@ -24,6 +24,16 @@ class DiscoverLayoutTest {
         assertFalse(usesWideDiscoverLayout(875.dp, 1115.dp, 800.dp))
         assertFalse(usesWideDiscoverLayout(1040.dp, 1280.dp, 480.dp))
         assertFalse(usesWideDiscoverLayout(1040.dp, 1280.dp, 1600.dp))
+        assertFalse(usesWideDiscoverLayout(1040.dp, 1280.dp, 800.dp, fontScale = 1.5f))
+    }
+
+    @Test
+    fun featuredBooksOnlySplitWhenBothColumnsHaveEnoughRoom() {
+        assertEquals(2, discoverBookColumns(640.dp, 1f, wideRoot = true))
+        assertEquals(1, discoverBookColumns(639.dp, 1f, wideRoot = true))
+        assertEquals(1, discoverBookColumns(800.dp, 1.5f, wideRoot = true))
+        assertEquals(2, discoverBookColumns(960.dp, 1.5f, wideRoot = true))
+        assertEquals(1, discoverBookColumns(960.dp, 1f, wideRoot = false))
     }
 
     @Test

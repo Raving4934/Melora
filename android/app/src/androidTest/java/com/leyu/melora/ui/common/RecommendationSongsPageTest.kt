@@ -11,11 +11,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.leyu.melora.playback.sdk.OnlineSong
 import java.util.concurrent.atomic.AtomicInteger
@@ -97,7 +98,7 @@ class RecommendationSongsPageTest {
     }
 
     private fun assertLastSongWithoutPagination() {
-        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(rows.lastIndex)
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("推荐曲目 30"))
         compose.onNodeWithText("推荐曲目 30").assertIsDisplayed()
         compose.onAllNodesWithText("上滑加载更多").assertCountEquals(0)
         compose.onAllNodesWithText("正在加载…").assertCountEquals(0)

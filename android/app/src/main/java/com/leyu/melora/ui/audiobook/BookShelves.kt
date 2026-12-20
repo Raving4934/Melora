@@ -18,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -96,29 +97,41 @@ internal fun BookHomePage(
     primaryHeader: @Composable () -> Unit,
     onOpen: (OnlinePlaylist) -> Unit,
     onShowAll: (String) -> Unit,
-    shortcuts: @Composable () -> Unit,
+    wideRoot: Boolean = false,
+    shortcuts: @Composable (searchInCards: Boolean) -> Unit,
 ) {
     val list = rememberLazyListState()
     FastScrollToTopEffect(scrollToTopRequest, list)
     val fontScale = LocalDensity.current.fontScale
     val exclusions by KwBookAvailability.exclusions.collectAsStateWithLifecycle()
-    ShelfScaffold(shelves, pullEnabled, list, primaryHeader, margin = ShelfMargin - ShelfGutter) { width, refresh ->
-        val columns = bookPreviewColumns(width, fontScale)
-        item("bento") { Box(Modifier.padding(horizontal = ShelfGutter)) { shortcuts() } }
-        if (shelves.failed && shelves.books.isEmpty()) {
-            item("error") { ErrorState("听书推荐加载失败", onRetry = refresh, retrying = shelves.refreshing) }
-        } else {
-            BookShelfTitles.forEach { title ->
-                val books = shelves.books[title]?.let { KwBookAvailability.visible(it, exclusions) }
-                item(title, contentType = "book-shelf") {
-                    Column(Modifier.fillMaxWidth().testTag("book-shelf-$title")) {
-                        ShelfHeading(title, !books.isNullOrEmpty()) { onShowAll(title) }
-                        when {
-                            books != null && books.isEmpty() -> Text(
-                                "本栏暂无可用作品", Modifier.padding(horizontal = ShelfGutter), color = TextSub,
-                            )
-                            books != null || shelves.books.isEmpty() -> BookShelfRow(books, columns, onOpen, title)
-                            else -> ErrorState("该栏目暂时不可用", onRetry = refresh, retrying = shelves.refreshing)
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val safe = WindowInsets.safeDrawing.asPaddingValues()
+        val direction = LocalLayoutDirection.current
+        val paneWidth = maxWidth - safe.calculateLeftPadding(direction) - safe.calculateRightPadding(direction) - ShelfMargin * 2
+        val searchInCards = wideRoot && supportsBookSearchCard(paneWidth, fontScale)
+        ShelfScaffold(
+            shelves, pullEnabled, list,
+            header = { if (!searchInCards) primaryHeader() },
+            margin = ShelfMargin - ShelfGutter,
+            topBarHeight = if (searchInCards) 0.dp else 64.dp,
+        ) { width, refresh ->
+            val columns = bookPreviewColumns(width, fontScale)
+            item("bento") { Box(Modifier.padding(horizontal = ShelfGutter)) { shortcuts(searchInCards) } }
+            if (shelves.failed && shelves.books.isEmpty()) {
+                item("error") { ErrorState("听书推荐加载失败", onRetry = refresh, retrying = shelves.refreshing) }
+            } else {
+                BookShelfTitles.forEach { title ->
+                    val books = shelves.books[title]?.let { KwBookAvailability.visible(it, exclusions) }
+                    item(title, contentType = "book-shelf") {
+                        Column(Modifier.fillMaxWidth().testTag("book-shelf-$title")) {
+                            ShelfHeading(title, !books.isNullOrEmpty()) { onShowAll(title) }
+                            when {
+                                books != null && books.isEmpty() -> Text(
+                                    "本栏暂无可用作品", Modifier.padding(horizontal = ShelfGutter), color = TextSub,
+                                )
+                                books != null || shelves.books.isEmpty() -> BookShelfRow(books, columns, onOpen, title)
+                                else -> ErrorState("该栏目暂时不可用", onRetry = refresh, retrying = shelves.refreshing)
+                            }
                         }
                     }
                 }
@@ -197,23 +210,32 @@ private fun ShelfScaffold(
     list: LazyListState,
     header: @Composable () -> Unit,
     margin: Dp = ShelfMargin,
+    topBarHeight: Dp = 64.dp,
     content: LazyListScope.(Dp, () -> Unit) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val refresh: () -> Unit = { scope.launch { shelves.load(refresh = true) } }
-    ChromeScaffold(modifier = Modifier.fillMaxSize(), expectedTopBarHeight = 64.dp, topBar = header) {
+    ChromeScaffold(modifier = Modifier.fillMaxSize(), expectedTopBarHeight = topBarHeight, topBar = header) {
         PullRefreshContainer(
             enabled = pullEnabled,
             refreshing = shelves.refreshing && shelves.books.isNotEmpty(),
+            canPull = !list.canScrollBackward,
             onRefresh = refresh,
             modifier = Modifier.fillMaxSize(),
         ) {
-            BoxWithConstraints(Modifier.fillMaxSize()) {
+            val headerless = topBarHeight == 0.dp
+            val bodyModifier = Modifier.fillMaxSize().then(
+                if (headerless) Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                else Modifier,
+            )
+            BoxWithConstraints(bodyModifier) {
                 val width = maxWidth - ShelfMargin * 2
                 LazyColumn(
                     state = list,
                     modifier = Modifier.fillMaxSize().testTag("book-shelf-list"),
-                    contentPadding = chromeContentPadding(PaddingValues(margin, 0.dp, margin, 24.dp)),
+                    contentPadding = chromeContentPadding(
+                        PaddingValues(margin, if (headerless) 10.dp else 0.dp, margin, 24.dp),
+                    ),
                     verticalArrangement = Arrangement.spacedBy(CatalogGridSpacing),
                 ) { content(width, refresh) }
             }

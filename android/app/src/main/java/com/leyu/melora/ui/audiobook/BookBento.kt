@@ -1,18 +1,29 @@
 package com.leyu.melora.ui.audiobook
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -22,6 +33,7 @@ import com.leyu.melora.ui.common.CatalogGridSpacing
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.lineIcon
 import com.leyu.melora.ui.discover.WatermarkGradientCard
+import com.leyu.melora.ui.theme.MeloraAppearance
 
 private data class BookShortcut(
     val rankId: String?,
@@ -49,6 +61,12 @@ private val BookShortcuts = listOf(
         Brush.linearGradient(listOf(Color(0xFF5E73A5), Color(0xFF454C80)))),
 )
 
+private val BookSearchGradient = Brush.linearGradient(listOf(Color(0xFF4C6091), Color(0xFF3B4370)))
+
+// 最近收听与三列榜单共用一行。放大字号时也为书库和搜索入口各留足宽度。
+internal fun supportsBookSearchCard(contentWidth: Dp, fontScale: Float): Boolean =
+    contentWidth >= 660.dp * fontScale.coerceAtLeast(1f)
+
 internal fun bookShortcutColumns(contentWidth: Dp, fontScale: Float): Int {
     val textAdjustedWidth = contentWidth / fontScale.coerceAtLeast(1f)
     return when {
@@ -67,11 +85,12 @@ internal fun BookBento(
     onRecentPlay: () -> Unit,
     onLibrary: () -> Unit,
     onRank: (String) -> Unit,
+    onSearch: (() -> Unit)? = null,
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val density = LocalDensity.current
         val fontScale = density.fontScale.coerceAtLeast(1f)
-        val columns = bookShortcutColumns(maxWidth, fontScale)
+        val columns = bookShortcutColumns(maxWidth, fontScale).coerceAtMost(if (onSearch == null) 6 else 3)
         val stackRecent = maxWidth < 232.dp * fontScale
         val rowsOfText = when {
             maxWidth < 136.dp * fontScale -> 2
@@ -93,13 +112,18 @@ internal fun BookBento(
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(spacing)) {
                 RecentCard(recent, chapter, onRecent, onRecentPlay,
                     Modifier.fillMaxWidth().height(with(density) { 72.dp + 64.sp.toDp() }))
-                BookShortcutGrid(columns, rowHeight, spacing, onLibrary, onRank)
+                BookShortcutGrid(columns, rowHeight, spacing, onLibrary, onRank, onSearch)
             }
         } else {
             val height = rowHeight * rows + spacing * (rows - 1)
+            val recentWeight = when {
+                onSearch != null -> 1.04f
+                narrow -> 1.25f
+                else -> 1.35f
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(spacing)) {
-                RecentCard(recent, chapter, onRecent, onRecentPlay, Modifier.weight(if (narrow) 1.25f else 1.35f).height(height))
-                BookShortcutGrid(columns, rowHeight, spacing, onLibrary, onRank, Modifier.weight(columns.toFloat()))
+                RecentCard(recent, chapter, onRecent, onRecentPlay, Modifier.weight(recentWeight).height(height))
+                BookShortcutGrid(columns, rowHeight, spacing, onLibrary, onRank, onSearch, Modifier.weight(columns.toFloat()))
             }
         }
     }
@@ -112,6 +136,7 @@ private fun BookShortcutGrid(
     spacing: Dp,
     onLibrary: () -> Unit,
     onRank: (String) -> Unit,
+    onSearch: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(spacing)) {
@@ -119,16 +144,61 @@ private fun BookShortcutGrid(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(spacing)) {
                 row.forEach { shortcut ->
                     val rankId = shortcut.rankId
-                    WatermarkGradientCard(
-                        title = shortcut.title,
-                        icon = shortcut.icon,
-                        gradient = shortcut.gradient,
-                        onClick = if (rankId == null) onLibrary else ({ onRank(rankId) }),
-                        modifier = Modifier.weight(1f).height(rowHeight).testTag("book-shortcut-${rankId ?: "library"}"),
-                        compact = columns <= 2,
-                    )
+                    val slot = Modifier.weight(1f).height(rowHeight)
+                    if (rankId == null && onSearch != null) {
+                        Row(slot, horizontalArrangement = Arrangement.spacedBy(spacing)) {
+                            BookAccessCard(
+                                shortcut.title, shortcut.icon, shortcut.gradient, onLibrary,
+                                Modifier.weight(1f).testTag("book-shortcut-library"),
+                            )
+                            BookAccessCard(
+                                "搜索听书", MeloraIcons.Search, BookSearchGradient, onSearch,
+                                Modifier.weight(1f).testTag("book-shortcut-search"),
+                            )
+                        }
+                    } else {
+                        WatermarkGradientCard(
+                            title = shortcut.title,
+                            icon = shortcut.icon,
+                            gradient = shortcut.gradient,
+                            onClick = if (rankId == null) onLibrary else ({ onRank(rankId) }),
+                            modifier = slot.testTag("book-shortcut-${rankId ?: "library"}"),
+                            compact = columns <= 2,
+                        )
+                    }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun BookAccessCard(
+    title: String,
+    icon: ImageVector,
+    gradient: Brush,
+    onClick: () -> Unit,
+    modifier: Modifier,
+) {
+    val ink = MeloraAppearance.isEInk
+    val foreground = if (ink) MeloraAppearance.textMain else Color.White
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        color = if (ink) MeloraAppearance.card else Color.Transparent,
+        border = if (ink) MeloraAppearance.cardBorder else null,
+    ) {
+        Column(
+            Modifier.fillMaxSize().then(if (ink) Modifier else Modifier.background(gradient)).padding(horizontal = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
+        ) {
+            Icon(icon, contentDescription = null, tint = foreground, modifier = Modifier.size(22.dp))
+            Text(
+                title, color = foreground, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

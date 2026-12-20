@@ -61,6 +61,8 @@ import coil3.SingletonImageLoader
 import coil3.compose.asPainter
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
+import com.leyu.melora.playback.sdk.CoverKind
+import com.leyu.melora.playback.sdk.CoverRefresh
 import coil3.size.Precision
 import coil3.size.Scale
 import com.leyu.melora.playback.PlayerCoverStyle
@@ -354,8 +356,13 @@ internal fun rememberPlayerArtwork(
     val retryDelay = artworkRetryDelayMs(attempt)
     LaunchedEffect(request, attempt) {
         if (request == null) return@LaunchedEffect
-        val loaded = SingletonImageLoader.get(context).execute(request) as? SuccessResult
+        val loader = SingletonImageLoader.get(context)
+        val loaded = loader.execute(request) as? SuccessResult
         result.value = PlayerArtwork.Layer(loaded?.image)
+        if (loaded != null && CoverRefresh.shared.refreshIfStale(loader, loaded, CoverKind.Song)) {
+            val fresh = loader.execute(request) as? SuccessResult ?: return@LaunchedEffect
+            result.value = PlayerArtwork.Layer(fresh.image)
+        }
     }
     if (retryOnError && request != null) {
         LaunchedEffect(request, uid) {

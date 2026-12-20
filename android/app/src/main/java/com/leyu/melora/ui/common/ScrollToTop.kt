@@ -2,8 +2,10 @@ package com.leyu.melora.ui.common
 
 import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -19,27 +21,46 @@ private const val SmoothTopWindowItems = 3
 internal fun fastScrollAnchor(firstVisibleItemIndex: Int): Int? =
     if (firstVisibleItemIndex > SmoothTopWindowItems) SmoothTopWindowItems else null
 
-internal suspend fun LazyListState.fastScrollToTop() {
+private suspend fun ScrollableState.fastScrollToTop(
+    visibleIndex: () -> Int,
+    scrollTo: suspend (Int) -> Unit,
+    animateToTop: suspend () -> Unit,
+) {
     if (!canScrollBackward) return
     // 先以最高优先级抢占手势/fling，避免第一次点击只负责取消惯性、第二次才真正回顶。
     scroll(MutatePriority.PreventUserInput) { }
-    fastScrollAnchor(firstVisibleItemIndex)?.let { scrollToItem(it) }
-    animateScrollToItem(0)
+    fastScrollAnchor(visibleIndex())?.let { scrollTo(it) }
+    animateToTop()
 }
+
+internal suspend fun LazyListState.fastScrollToTop() =
+    fastScrollToTop({ firstVisibleItemIndex }, { scrollToItem(it) }, { animateScrollToItem(0) })
 
 private class ScrollToTopLaunchState(var job: Job? = null)
 
+@Composable
+internal fun rememberFastScrollToTop(listState: LazyListState): () -> Unit =
+    rememberScrollToTop(listState) { listState.fastScrollToTop() }
+
+@Composable
+internal fun rememberFastScrollToTop(gridState: LazyGridState): () -> Unit =
+    rememberScrollToTop(gridState) {
+        gridState.fastScrollToTop(
+            { gridState.firstVisibleItemIndex },
+            { gridState.scrollToItem(it) },
+            { gridState.animateScrollToItem(0) },
+        )
+    }
+
 /** 双击后立即抢占当前 fling；重复触发只保留最后一个回顶任务。 */
 @Composable
-internal fun rememberFastScrollToTop(listState: LazyListState): () -> Unit {
+private fun rememberScrollToTop(state: ScrollableState, action: suspend () -> Unit): () -> Unit {
     val scope = rememberCoroutineScope()
-    val launchState = remember(listState) { ScrollToTopLaunchState() }
-    return remember(listState, scope, launchState) {
+    val launchState = remember(state) { ScrollToTopLaunchState() }
+    return remember(state, scope, launchState) {
         {
             launchState.job?.cancel()
-            launchState.job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                listState.fastScrollToTop()
-            }
+            launchState.job = scope.launch(start = CoroutineStart.UNDISPATCHED) { action() }
         }
     }
 }

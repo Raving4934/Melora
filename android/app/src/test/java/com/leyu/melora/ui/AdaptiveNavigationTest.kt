@@ -1,23 +1,29 @@
 package com.leyu.melora.ui
 
 import androidx.compose.ui.unit.dp
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
+import com.leyu.melora.ui.theme.WindowLayout
+import com.leyu.melora.ui.theme.windowLayout
+import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class AdaptiveNavigationTest {
     @Test
-    fun persistentDrawerRequiresLandscapeAndBothSizeThresholds() {
-        assertTrue(shouldUsePersistentDrawer(windowWidth = 600.dp, windowHeight = 480.dp))
-        assertTrue(shouldUsePersistentDrawer(windowWidth = 720.dp, windowHeight = 600.dp))
-        assertTrue(shouldUsePersistentDrawer(1280.dp, 800.dp))
-        assertFalse(shouldUsePersistentDrawer(800.dp, 1280.dp))
-        assertFalse(shouldUsePersistentDrawer(1024.dp, 1366.dp))
-        assertFalse(shouldUsePersistentDrawer(800.dp, 800.dp))
+    fun smallLandscapeKeepsNavigationButUsesSingleColumnContent() {
+        assertEquals(WindowLayout.Expanded, windowLayout(960.dp, 640.dp))
+        assertEquals(WindowLayout.Expanded, windowLayout(1040.dp, 639.9.dp))
+        assertEquals(WindowLayout.Expanded, windowLayout(1280.dp, 800.dp))
+        for ((width, height) in listOf(959 to 640, 960 to 639, 960 to 600, 840 to 480)) {
+            assertEquals(WindowLayout.SmallLandscape, windowLayout(width.dp, height.dp))
+        }
+        for ((width, height) in listOf(839 to 600, 600 to 480, 800 to 1280, 1024 to 1366, 1000 to 1000)) {
+            assertEquals(WindowLayout.Medium, windowLayout(width.dp, height.dp))
+        }
+    }
 
-        assertFalse(shouldUsePersistentDrawer(windowWidth = 599.dp, windowHeight = 480.dp))
-        assertFalse(shouldUsePersistentDrawer(windowWidth = 600.dp, windowHeight = 479.dp))
-        assertFalse(shouldUsePersistentDrawer(windowWidth = 599.dp, windowHeight = 479.dp))
-        assertFalse(shouldUsePersistentDrawer(windowWidth = 500.dp, windowHeight = 800.dp))
+    @Test
+    fun splitAndPhoneWindowsStayCompactEvenWhenWide() {
+        for ((width, height) in listOf(1280 to 479, 792 to 410, 680 to 350, 599 to 800, 300 to 220)) {
+            assertEquals(WindowLayout.Compact, windowLayout(width.dp, height.dp))
+        }
     }
 }

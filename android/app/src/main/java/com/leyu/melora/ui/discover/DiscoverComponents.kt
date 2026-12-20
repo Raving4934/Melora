@@ -1,5 +1,7 @@
 package com.leyu.melora.ui.discover
 
+import com.leyu.melora.ui.theme.WindowLayout
+import com.leyu.melora.ui.theme.windowLayout
 import com.leyu.melora.ui.common.playlistGridItems
 import com.leyu.melora.ui.common.PageBackHandler as BackHandler
 import androidx.compose.animation.core.animateFloatAsState
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,6 +29,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
@@ -33,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -54,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineRepository
+import com.leyu.melora.playback.sdk.coverKind
 import com.leyu.melora.ui.common.CardPlayButton
 import com.leyu.melora.ui.common.ChromeScaffold
 import com.leyu.melora.ui.common.LocalChromeTopInset
@@ -65,9 +71,12 @@ import com.leyu.melora.ui.common.rememberFastScrollToTop
 import com.leyu.melora.ui.common.responsiveGridColumns
 import com.leyu.melora.ui.common.titleScrollToTop
 import com.leyu.melora.ui.common.LoadMoreOnScroll
+import com.leyu.melora.ui.common.SkeletonCrossfade
 import com.leyu.melora.ui.common.ShimmerBox
 import com.leyu.melora.ui.common.LoadingState
 import com.leyu.melora.ui.common.SongArtwork
+import com.leyu.melora.ui.common.collectionQueueId
+import com.leyu.melora.ui.common.playOnlinePlaylist
 import com.leyu.melora.ui.common.runCatchingCancellable
 import com.leyu.melora.ui.theme.MeloraAppearance
 import kotlinx.coroutines.delay
@@ -85,6 +94,8 @@ internal const val DISCOVER_TOP_PRIMARY_CARD_WIDTH_DP = 138
 internal const val DISCOVER_TOP_STACK_WIDTH_DP = 116
 internal const val DISCOVER_TOP_HORIZONTAL_GAP_DP = 10
 internal const val DISCOVER_TOP_STACK_GAP_DP = 9
+internal val DiscoverTopMinWidth =
+    (2 * (DISCOVER_TOP_PRIMARY_CARD_WIDTH_DP + DISCOVER_TOP_STACK_WIDTH_DP) + 3 * DISCOVER_TOP_HORIZONTAL_GAP_DP).dp
 
 internal fun discoverStackCardHeightDp(): Int =
     (DISCOVER_TOP_CARD_HEIGHT_DP - DISCOVER_TOP_STACK_GAP_DP) / 2
@@ -93,10 +104,13 @@ internal const val DISCOVER_PLAYLIST_COLUMNS = 6
 internal val DiscoverPlaylistCardWidth = 136.dp
 internal val DiscoverPlaylistGap = 12.dp
 
-internal fun usesWideDiscoverLayout(contentWidth: Dp, windowWidth: Dp, windowHeight: Dp): Boolean =
-    windowWidth > windowHeight && windowHeight >= 600.dp &&
-        contentWidth >= DiscoverPlaylistCardWidth * DISCOVER_PLAYLIST_COLUMNS +
+internal fun usesWideDiscoverLayout(contentWidth: Dp, windowWidth: Dp, windowHeight: Dp, fontScale: Float = 1f): Boolean =
+    windowLayout(windowWidth, windowHeight) == WindowLayout.Expanded &&
+        contentWidth >= DiscoverPlaylistCardWidth * DISCOVER_PLAYLIST_COLUMNS * fontScale.coerceAtLeast(1f) +
             DiscoverPlaylistGap * (DISCOVER_PLAYLIST_COLUMNS - 1)
+
+internal fun discoverBookColumns(contentWidth: Dp, fontScale: Float, wideRoot: Boolean): Int =
+    if (wideRoot && contentWidth >= 640.dp * fontScale.coerceAtLeast(1f)) 2 else 1
 
 // 推荐歌单加载占位和成品卡片共用宽度及方形比例。
 @Composable
@@ -113,6 +127,108 @@ internal fun SkeletonDiscoverPlaylistCard(width: Dp) {
                 .clip(RoundedCornerShape(18.dp)),
         ) {
             ShimmerBox(Modifier.fillMaxSize(), cornerRadius = 18.dp)
+        }
+    }
+}
+
+@Composable
+internal fun DiscoverAudiobookPanel(
+    books: List<OnlinePlaylist>,
+    columns: Int,
+    loading: Boolean,
+    refreshing: Boolean,
+    onOpen: (OnlinePlaylist) -> Unit,
+    onRefresh: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = CardBg,
+        border = MeloraAppearance.cardBorder,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        SkeletonCrossfade(
+            visible = loading,
+            skeleton = { DiscoverAudiobookRows(List(6) { null }, columns, onOpen) },
+        ) {
+            if (books.isEmpty()) {
+                ErrorState("暂未获取听书推荐", onRetry = onRefresh, retrying = refreshing)
+            } else {
+                DiscoverAudiobookRows(books, columns, onOpen)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiscoverAudiobookRows(
+    books: List<OnlinePlaylist?>,
+    columns: Int,
+    onOpen: (OnlinePlaylist) -> Unit,
+) {
+    val context = LocalContext.current
+    val height = with(LocalDensity.current) { maxOf(48.dp, 20.sp.toDp() + 16.sp.toDp() + 2.dp) }
+    val rows = books.chunked(columns)
+    Column {
+        rows.forEachIndexed { rowIndex, row ->
+            Row(Modifier.fillMaxWidth()) {
+                row.forEachIndexed { columnIndex, book ->
+                    key(book?.source, book?.id ?: columnIndex) {
+                        Row(
+                            modifier = Modifier.weight(1f)
+                                .then(if (book == null) Modifier else Modifier.clickable { onOpen(book) })
+                                .padding(horizontal = 14.dp, vertical = 11.dp)
+                                .heightIn(min = height),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (book == null) {
+                                ShimmerBox(Modifier.size(48.dp), cornerRadius = 8.dp)
+                            } else {
+                                SongArtwork(book.img, Modifier.size(48.dp), cornerRadius = 8, kind = book.coverKind)
+                            }
+                            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                                if (book == null) {
+                                    ShimmerBox(Modifier.fillMaxWidth(0.52f).height(13.dp), cornerRadius = 6.dp)
+                                    Spacer(Modifier.height(7.dp))
+                                    ShimmerBox(Modifier.fillMaxWidth(0.34f).height(11.dp), cornerRadius = 5.dp)
+                                } else {
+                                    Text(
+                                        book.name, fontSize = 14.sp, lineHeight = 20.sp,
+                                        fontWeight = FontWeight.Medium, color = TextMain,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        listOfNotNull(
+                                            book.author.takeIf { it.isNotBlank() },
+                                            book.total.takeIf { it > 0 }?.let { "$it 集" },
+                                        ).joinToString(" · ").ifBlank { "有声专辑" },
+                                        modifier = Modifier.padding(top = 2.dp),
+                                        fontSize = 12.sp, lineHeight = 16.sp, color = TextSub,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (book == null) {
+                                Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+                                    ShimmerBox(Modifier.size(18.dp), cornerRadius = 9.dp)
+                                }
+                            } else {
+                                CardPlayButton(
+                                    queueId = collectionQueueId(book.source, book.id, isBook = true),
+                                    onPlay = { playOnlinePlaylist(context, book) },
+                                    size = 32.dp,
+                                    iconSize = 18.dp,
+                                    background = Color.Transparent,
+                                    tint = BrandBlue,
+                                )
+                            }
+                        }
+                    }
+                }
+                if (row.size < columns) Spacer(Modifier.weight(1f))
+            }
+            if (rowIndex < rows.lastIndex) {
+                HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = DividerSoft, thickness = 0.6.dp)
+            }
         }
     }
 }

@@ -9,9 +9,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.TouchInjectionScope
@@ -154,6 +156,40 @@ class LocalSongIndexInstrumentedTest {
 
         assertEquals(listOf(0, INDEX_LABELS.lastIndex), selected)
         assertEquals(2, haptics.calls.size)
+    }
+
+    @Test
+    fun shortRailSkipsVisibleLettersButPreservesTheirActionsAndDragPositions() {
+        val haptics = RecordingHapticFeedback()
+        val selected = mutableListOf<Int>()
+        setIndex(
+            sections = INDEX_LABELS.withIndex().associate { it.value to it.index },
+            haptics = haptics,
+            height = 132.dp,
+            onSelect = { selected += it },
+        )
+
+        val first = composeRule.onNodeWithText("0").assertIsDisplayed()
+        val last = composeRule.onNodeWithText("Z").assertIsDisplayed()
+        composeRule.onNodeWithText("#").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("跳转到 #").performClick()
+        first.performTouchInput { click(center) }
+        last.performTouchInput { click(center) }
+
+        val rail = composeRule.onNodeWithTag(RAIL_TAG)
+        val railTop = rail.fetchSemanticsNode().boundsInRoot.top
+        val firstCenter = first.fetchSemanticsNode().boundsInRoot.center.y - railTop
+        val lastCenter = last.fetchSemanticsNode().boundsInRoot.center.y - railTop
+        val step = (lastCenter - firstCenter) / INDEX_LABELS.lastIndex
+        rail.performTouchInput {
+            down(Offset(centerX, firstCenter))
+            moveTo(Offset(centerX, firstCenter + step))
+            moveTo(Offset(centerX, firstCenter + step * 2))
+            up()
+        }
+
+        assertEquals(listOf(1, 0, INDEX_LABELS.lastIndex, 0, 1, 2), selected)
+        assertEquals(List(6) { HapticFeedbackType.TextHandleMove }, haptics.calls)
     }
 
     @Test

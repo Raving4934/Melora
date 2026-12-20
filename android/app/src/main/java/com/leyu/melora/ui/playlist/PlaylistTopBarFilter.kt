@@ -83,7 +83,8 @@ private val AllPlaylists = Tag("", "全部歌单")
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PlaylistTopBarFilter(onOpenPlatformPicker: () -> Unit) {
+fun PlaylistTopBarFilter(wide: Boolean = false, onOpenPlatformPicker: () -> Unit) {
+    val labelSize = if (wide) 14.sp else 11.sp
     val platformId by MeloraSettings.playlistPlatform.collectAsStateWithLifecycle()
     val platform = PlatformSource.musicPlatform(platformId) ?: PlatformSource.Kuwo
     val tagName by MeloraSettings.playlistTagName.collectAsStateWithLifecycle()
@@ -132,7 +133,7 @@ fun PlaylistTopBarFilter(onOpenPlatformPicker: () -> Unit) {
                             ) {
                                 Text(
                                     text = option.label,
-                                    fontSize = 11.sp,
+                                    fontSize = labelSize,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                     color = if (isSelected) MeloraAppearance.brand else MeloraAppearance.textSub,
                                     modifier = Modifier.padding(horizontal = 8.dp),
@@ -159,12 +160,12 @@ fun PlaylistTopBarFilter(onOpenPlatformPicker: () -> Unit) {
             ) {
                 Text(
                     text = tagName,
-                    fontSize = 11.sp,
+                    fontSize = labelSize,
                     fontWeight = FontWeight.SemiBold,
                     color = MeloraAppearance.textMain,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 86.dp),
+                    modifier = Modifier.widthIn(max = if (wide) 142.dp else 86.dp),
                 )
                 Icon(
                     Icons.Rounded.KeyboardArrowDown,
@@ -195,20 +196,23 @@ fun PlaylistTopBarFilter(onOpenPlatformPicker: () -> Unit) {
                     modifier = Modifier
                         .size(7.dp)
                         .clip(CircleShape)
-                        .background(platform.dotColor.copy(alpha = 0.55f)),
+                        .background(if (MeloraAppearance.isEInk) MeloraAppearance.textSub else platform.dotColor.copy(alpha = 0.55f)),
                 )
                 Spacer(Modifier.width(5.dp))
                 Text(
                     text = sourceAliasDisplay(platform.id, platform.label),
-                    fontSize = 11.sp,
+                    fontSize = labelSize,
                     fontWeight = FontWeight.SemiBold,
                     color = MeloraAppearance.textMain,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = if (wide) 130.dp else 90.dp),
                 )
                 Icon(
                     Icons.Rounded.KeyboardArrowDown,
                     contentDescription = "切换平台",
                     tint = MeloraAppearance.textSub,
-                    modifier = Modifier.size(14.dp),
+                    modifier = Modifier.size(if (wide) 18.dp else 14.dp),
                 )
             }
         }

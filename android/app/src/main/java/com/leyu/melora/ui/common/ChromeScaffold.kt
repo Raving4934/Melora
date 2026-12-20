@@ -255,7 +255,8 @@ internal fun ChromeScaffold(
     val root = inheritedGeometry == null
     // 无页面标题的外壳只提供安全区/底栏，整块状态栏+标题材质由内容页拥有。
     // 并行进出的两页各自保有一份连续渐变，不能在固定状态栏上抢用目标页的采样源。
-    val delegatesHeader = root && expectedTopBarHeight == 0.dp
+    // 带吸顶栏的详情页即使没有固定标题，也需要自己的栏位坐标和模糊采样源。
+    val delegatesHeader = root && expectedTopBarHeight == 0.dp && contentSource == null
     val stableSystemTopPx = remember(view, orientation) { intArrayOf(view.context.statusBarHeightPx()) }
     val systemTop = if (root) with(density) {
         val stableTypes = WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout()

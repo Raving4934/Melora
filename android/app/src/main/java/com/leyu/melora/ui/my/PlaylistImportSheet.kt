@@ -50,6 +50,7 @@ import com.leyu.melora.playback.sdk.identity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.StateFlow
 import com.leyu.melora.playback.sdk.PlaylistImportProgress
+import com.leyu.melora.playback.sdk.CoverKind
 import com.leyu.melora.playback.sdk.PlaylistImportResult
 import com.leyu.melora.playback.sdk.PlaylistImporter
 import com.leyu.melora.ui.common.BrandBlue
@@ -344,8 +345,11 @@ internal fun PlaylistImportSheet(
                             val ready = result
                             if (ready != null) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    SongArtwork(ready.cover ?: ready.songs.firstOrNull()?.img,
-                                        modifier = Modifier.size(52.dp).clip(RoundedCornerShape(12.dp)))
+                                    SongArtwork(
+                                        ready.cover ?: ready.songs.firstOrNull()?.img,
+                                        modifier = Modifier.size(52.dp).clip(RoundedCornerShape(12.dp)),
+                                        kind = if (ready.cover != null) CoverKind.Playlist else CoverKind.Song,
+                                    )
                                     Spacer(Modifier.width(12.dp))
                                     Column(Modifier.weight(1f)) {
                                         Text(if (duplicate) "副本名称 · 可修改" else "歌单名称 · 可修改", fontSize = 11.sp, color = TextSub)

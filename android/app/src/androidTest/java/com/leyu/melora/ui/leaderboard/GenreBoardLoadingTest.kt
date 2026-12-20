@@ -11,18 +11,18 @@ import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.leyu.melora.playback.MeloraSettings
+import com.leyu.melora.playback.ThemeMode
 import com.leyu.melora.playback.sdk.BoardItem
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlineSong
@@ -51,8 +51,10 @@ import org.junit.runner.RunWith
 class GenreBoardLoadingTest {
     @get:Rule val compose = createComposeRule()
 
-    @Test fun delayedPosterUsesSameSizeSkeletonUntilItLoads() {
+    @Test fun delayedPosterKeepsTheTitleBackgroundAndPlayTargetInPlace() {
         DelayedPoster().use { poster ->
+            val previousTheme = MeloraSettings.themeMode.value
+            val previousInk = MeloraSettings.eInkMode.value
             val previousPlatform = MeloraSettings.leaderboardPlatform.value
             val previousBoards = OnlineCache.peek<List<BoardItem>>("boards.kw")
             val fixturePrefix = "genre-loading-${System.nanoTime()}"
@@ -80,33 +82,43 @@ class GenreBoardLoadingTest {
                 }
 
                 assertTrue("应开始请求垂类榜单封面", poster.requested.await(5, TimeUnit.SECONDS))
-                val boardLabel = hasContentDescription(genre.name)
+                val boardLabel = hasText(genre.name) and hasClickAction()
                 val card = compose.onNode(boardLabel)
-                val skeleton = compose.onNodeWithTag("genre-skeleton-${genre.bangid}", useUnmergedTree = true)
                 val title = compose.onNodeWithText(genre.name, useUnmergedTree = true)
                 val play = compose.onNode(hasAnyAncestor(boardLabel) and hasClickAction() and hasContentDescription("播放"))
                 val before = compose.awaitStable(card)
-                card.assertIsNotEnabled()
-                title.assertDoesNotExist()
-                play.assertDoesNotExist()
+                val buttonBefore = compose.awaitStable(play)
+                val titleBefore = compose.awaitStable(title)
                 assertEquals(before.width, before.height, 1f)
-                assertEquals("骨架应与封面卡片占用同一位置和尺寸", before, compose.awaitStable(skeleton))
-                val canvas = compose.runOnIdle { MeloraAppearance.canvas.toArgb() }
-                val waiting = skeleton.captureToImage().toPixelMap()
-                assertNotEquals("慢网时应绘制骨架", canvas, waiting[waiting.width / 2, waiting.height / 2].toArgb())
+                for ((theme, ink) in listOf(ThemeMode.Dark to false, ThemeMode.Light to true, ThemeMode.Light to false)) {
+                    compose.runOnIdle {
+                        MeloraSettings.themeMode.value = theme
+                        MeloraSettings.eInkMode.value = ink
+                    }
+                    compose.waitUntil(3_000) {
+                        MeloraAppearance.isEInk == ink && MeloraAppearance.isDark == (theme == ThemeMode.Dark)
+                    }
+                    card.assertIsEnabled()
+                    title.assertIsDisplayed()
+                    play.assertIsDisplayed().assertIsEnabled()
+                    val pixels = card.captureToImage().toPixelMap()
+                    val center = pixels[pixels.width / 2, pixels.height / 3]
+                    assertNotEquals("慢网时不能露出画布", MeloraAppearance.canvas.toArgb(), center.toArgb())
+                    assertTrue("慢网时应有渐变衬底", center.red < 0.9f)
+                    if (ink) assertEquals(center.blue, center.red, 0.02f)
+                }
 
                 poster.release()
                 compose.waitUntil(5_000) {
                     val pixels = card.captureToImage().toPixelMap()
-                    val center = pixels[pixels.width / 2, pixels.height / 2]
+                    val center = pixels[pixels.width / 2, pixels.height / 3]
                     center.red > 0.9f && center.green < 0.1f
                 }
-                val loadedCard = compose.onNode(boardLabel and hasClickAction())
-                loadedCard.assertIsEnabled()
+                card.assertIsEnabled()
                 play.assertIsDisplayed().assertIsEnabled()
-                skeleton.assertDoesNotExist()
-                title.assertDoesNotExist()
-                val after = compose.awaitStable(loadedCard)
+                assertEquals(buttonBefore, compose.awaitStable(play))
+                assertEquals(titleBefore, compose.awaitStable(title))
+                val after = compose.awaitStable(card)
                 assertEquals("封面到达后卡片的位置和尺寸保持一致", before, after)
             } finally {
                 compose.runOnIdle { visible.value = false }
@@ -115,12 +127,14 @@ class GenreBoardLoadingTest {
                 if (previousBoards == null) OnlineCache.clear("boards.kw")
                 else OnlineCache.put("boards.kw", previousBoards)
                 MeloraSettings.leaderboardPlatform.value = previousPlatform
+                MeloraSettings.themeMode.value = previousTheme
+                MeloraSettings.eInkMode.value = previousInk
             }
         }
     }
 
     private class DelayedPoster : Closeable {
-        private val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        private val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         private val responseGate = CountDownLatch(1)
         val requested = CountDownLatch(1)
         val url = "http://127.0.0.1:${server.localPort}/${System.nanoTime()}.png"
@@ -135,22 +149,25 @@ class GenreBoardLoadingTest {
             }
         }
         private val worker = thread(name = "genre-loading-cover", isDaemon = true) {
-            try {
-                server.accept().use { socket ->
-                    socket.soTimeout = 5_000
-                    val reader = socket.getInputStream().bufferedReader(Charsets.US_ASCII)
-                    while (!reader.readLine().isNullOrEmpty()) { }
-                    requested.countDown()
-                    responseGate.await()
-                    socket.getOutputStream().apply {
-                        write(("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n" +
-                            "Content-Length: ${png.size}\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
-                        write(png)
-                        flush()
+            // 墨水屏切换会改变淡入配置，图片请求可能被取消并重新连接。
+            while (!server.isClosed) {
+                try {
+                    server.accept().use { socket ->
+                        socket.soTimeout = 5_000
+                        val reader = socket.getInputStream().bufferedReader(Charsets.US_ASCII)
+                        while (!reader.readLine().isNullOrEmpty()) { }
+                        requested.countDown()
+                        responseGate.await()
+                        socket.getOutputStream().apply {
+                            write(("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n" +
+                                "Content-Length: ${png.size}\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
+                            write(png)
+                            flush()
+                        }
                     }
+                } catch (_: IOException) {
+                    // 旧连接关闭后继续响应仍在等待的请求。
                 }
-            } catch (_: IOException) {
-                // 用例失败或退出页面时，客户端可能在释放响应前关闭连接。
             }
         }
 

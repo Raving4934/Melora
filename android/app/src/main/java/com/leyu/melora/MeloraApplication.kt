@@ -10,6 +10,9 @@ import android.content.Intent
 import android.util.Log
 import androidx.core.content.edit
 import coil3.ImageLoader
+import coil3.disk.DiskCache
+import okio.Path.Companion.toOkioPath
+import com.leyu.melora.playback.CacheManager
 import coil3.annotation.ExperimentalCoilApi
 import coil3.network.DeDupeConcurrentRequestStrategy
 import coil3.PlatformContext
@@ -198,6 +201,12 @@ class MeloraApplication : Application(), SingletonImageLoader.Factory {
     @OptIn(ExperimentalCoilApi::class)
     override fun newImageLoader(context: PlatformContext): ImageLoader =
         ImageLoader.Builder(context)
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(context.cacheDir.resolve(CacheManager.IMAGE_DIR).toOkioPath())
+                    .maximumMaxSizeBytes(512L * 1024 * 1024)
+                    .build()
+            }
             .components {
                 add(OkHttpNetworkFetcherFactory(concurrentRequestStrategy = { DeDupeConcurrentRequestStrategy() }))
             }

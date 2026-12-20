@@ -58,10 +58,10 @@ internal suspend fun finishSkeleton(since: Long) {
     delay((300L - (SystemClock.uptimeMillis() - since)).coerceAtLeast(0L))
 }
 
-/** 封面命中缓存时直接出图；仅慢请求显示占位，首排可以接续整页骨架。 */
+/** 封面命中缓存时直接出图；仅慢请求显示占位。 */
 @Composable
-internal fun rememberCoverSkeleton(url: String?, loading: Boolean, initialSince: Long? = null): Boolean {
-    var since by remember(url) { mutableStateOf(initialSince) }
+internal fun rememberCoverSkeleton(url: String?, loading: Boolean): Boolean {
+    var since by remember(url) { mutableStateOf<Long?>(null) }
     LaunchedEffect(url, loading) {
         if (loading && since == null) {
             delay(COVER_SKELETON_DELAY_MS)
@@ -240,16 +240,16 @@ fun SkeletonSongList(
                             ShimmerBox(Modifier.size(5.dp, 20.dp), cornerRadius = 2.5.dp)
                         }
                     }
-                    if (chapters) more() else SongActionSlot(more) { durationWidth ->
+                    if (chapters && !isWideSongListWindow()) more() else SongActionSlot(more, moreOnly = chapters) { durationWidth ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (durationWidth > 0.dp) {
                                 Box(Modifier.width(durationWidth), contentAlignment = Alignment.Center) {
                                     ShimmerBox(Modifier.size(34.dp, 10.dp), cornerRadius = 5.dp)
                                 }
                             }
-                            repeat(3) { action ->
+                            repeat(if (chapters) 1 else 3) { action ->
                                 Box(Modifier.size(SongActionWidth, 42.dp), contentAlignment = Alignment.Center) {
-                                    if (action == 2) more() else ShimmerBox(Modifier.size(16.dp), cornerRadius = 8.dp)
+                                    if (chapters || action == 2) more() else ShimmerBox(Modifier.size(16.dp), cornerRadius = 8.dp)
                                 }
                             }
                         }

@@ -58,13 +58,17 @@ internal fun SongRowSelectionAction(
     onMore: (() -> Unit)?,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
+    horizontalMore: Boolean = false,
 ) {
     val progress = animateFloatAsState(if (selectionMode) 1f else 0f, tween(180), label = "songRowSelection")
     val showSelection by remember(progress) { derivedStateOf { progress.value > 0.01f } }
     val glyphs: @Composable () -> Unit = {
         if (onMore != null) {
             Icon(Icons.Outlined.MoreVert, null, tint = TextMuted,
-                modifier = Modifier.size(20.dp).graphicsLayer { alpha = 1f - progress.value })
+                modifier = Modifier.size(20.dp).graphicsLayer {
+                    alpha = 1f - progress.value
+                    rotationZ = if (horizontalMore) 90f else 0f
+                })
         }
         if (showSelection) {
             val colors = MaterialTheme.colorScheme

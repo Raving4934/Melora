@@ -571,6 +571,7 @@ class PlayerSheetMotionTest {
     fun desktopMiniBarMatchesTabletWindowDimensions() {
         assertTrue(playerUsesDesktopMiniBar(1280f, 800f))
         assertTrue(playerUsesDesktopMiniBar(600f, 480f))
+        assertFalse(playerUsesDesktopMiniBar(960f, 600f))
         assertFalse(playerUsesDesktopMiniBar(599f, 800f))
         assertFalse(playerUsesDesktopMiniBar(800f, 440f))
     }

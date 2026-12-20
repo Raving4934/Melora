@@ -31,10 +31,9 @@ internal fun lineIcon(name: String, path: String, autoMirror: Boolean = false, f
 internal object MeloraIcons {
     val Menu = lineIcon("Menu", "M4 5.5H20 M4 12H20 M4 18.5H20")
     val Search = lineIcon("Search", "M18 10.6a7.4 7.4 0 1 1 -14.8 0a7.4 7.4 0 1 1 14.8 0 M16 16l4.8 4.8")
-    val Charts = lineIcon("Charts", "M5 20V13.5 M12 20V3.5 M19 20V8.5")
-    val Discover = lineIcon(
-        "Discover",
-        "M21.3 12a9.3 9.3 0 1 1 -18.6 0a9.3 9.3 0 1 1 18.6 0Z M16.2 7.8l-2.4 6-6 2.4 2.4-6Z",
+    val Hot = lineIcon(
+        "Hot",
+        "M13 2 Q14 8 9 11 Q7 12 6 8 Q2 13 4.5 18 A8 8 0 0 0 19 10 Q19 13 16 14 Q17 7 13 2Z",
     )
     val Playlist = lineIcon(
         "Playlist",
@@ -53,14 +52,6 @@ internal object MeloraIcons {
     private const val HeartPath = "M12 20.7C10.2 19.2 2.5 13.8 2.5 8.9C2.5 3.7 8.6 1.7 12 6.3C15.4 1.7 21.5 3.7 21.5 8.9C21.5 13.8 13.8 19.2 12 20.7Z"
     val Heart = lineIcon("Heart", HeartPath)
     val HeartFilled = lineIcon("HeartFilled", HeartPath, filled = true)
-    val Settings = lineIcon(
-        "Settings",
-        "M10 3Q10.2 2.5 11 2.5H13Q13.8 2.5 14 3L14.7 5L16.5 6L18.5 5.7Q19.2 5.5 19.6 6.3L20.8 8.4" +
-            "Q21.2 9.1 20.7 9.7L19.4 11.1V12.9L20.7 14.3Q21.2 14.9 20.8 15.6L19.6 17.7Q19.2 18.5 18.5 18.3" +
-            "L16.5 18L14.7 19L14 21Q13.8 21.5 13 21.5H11Q10.2 21.5 10 21L9.3 19L7.5 18L5.5 18.3Q4.8 18.5 4.4 17.7" +
-            "L3.2 15.6Q2.8 14.9 3.3 14.3L4.6 12.9V11.1L3.3 9.7Q2.8 9.1 3.2 8.4L4.4 6.3Q4.8 5.5 5.5 5.7L7.5 6L9.3 5Z " +
-            "M15.1 12a3.1 3.1 0 1 1 -6.2 0a3.1 3.1 0 1 1 6.2 0Z",
-    )
     val Exit = lineIcon("Exit", "M12 2.7V11.6 M6.7 5.6a8.7 8.7 0 1 0 10.6 0")
     val Download = lineIcon("Download", "M12 3V15 M7 10l5 5 5-5 M3.5 15.5V18Q3.5 20.5 6 20.5H18Q20.5 20.5 20.5 18V15.5")
     val ChevronDown = lineIcon("ChevronDown", "M5 9l7 7 7-7")

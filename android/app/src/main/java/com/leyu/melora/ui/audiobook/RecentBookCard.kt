@@ -27,8 +27,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -37,9 +35,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
-import coil3.request.crossfade
+import com.leyu.melora.playback.sdk.CoverKind
+import com.leyu.melora.ui.common.CoverImage
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.ui.common.CardPlayButton
@@ -93,14 +90,9 @@ internal fun RecentCard(
         Box(Modifier.fillMaxSize()) {
             if (!eInk) Box(Modifier.matchParentSize().background(if (dark) RecentDark else RecentLight))
             if (artwork != null) {
-                val context = LocalContext.current
-                val request = remember(context, artwork) {
-                    ImageRequest.Builder(context).data(artwork).crossfade(false).build()
-                }
-                AsyncImage(
-                    model = request,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
+                CoverImage(
+                    url = artwork,
+                    kind = CoverKind.Book,
                     modifier = Modifier.matchParentSize(),
                     onSuccess = { hasArtwork = true },
                     onError = { hasArtwork = false },

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
@@ -60,7 +61,9 @@ class BookCatalogNavigationTest {
 
     private fun show(
         total: Int = 1500,
-        viewport: @Composable (@Composable () -> Unit) -> Unit = { it() },
+        viewport: @Composable (@Composable () -> Unit) -> Unit = { content ->
+            Box(Modifier.widthIn(max = 440.dp).fillMaxSize()) { content() }
+        },
         standalone: Boolean = false,
         waitForPicker: Boolean = true,
         load: suspend (Int) -> KwBookApi.BookChapters = ::page,
@@ -160,7 +163,9 @@ class BookCatalogNavigationTest {
     @Test fun restrictedBookKeepsSearchActionReachableInTabletDetail() {
         val failure = KwBookUnavailableException(restricted = true)
         show(viewport = { TabletViewport(it) }, standalone = true, waitForPicker = false) { throw failure }
-        compose.awaitStable(compose.onNodeWithTag("playlist-tracklist-pane"))
+        compose.awaitStable(compose.onNodeWithTag("playlist-wide-detail"))
+        val list = compose.onNodeWithTag("collection-song-list")
+        list.performScrollToNode(hasText("搜索其他版本"))
         compose.onNodeWithText(checkNotNull(failure.message)).assertIsDisplayed()
         compose.onNodeWithText("搜索其他版本").assertIsDisplayed().assertHasClickAction()
         compose.onNodeWithText("点击重试").assertDoesNotExist()
@@ -486,7 +491,7 @@ class BookCatalogNavigationTest {
         } finally { state.value = original }
     }
 
-    @Test fun standaloneTabletKeepsChapterControlsAndAnchorsTheHighlightedChapter() {
+    @Test fun expandedDetailPinsChapterControlsAndAnchorsTheHighlightedChapter() {
         @Suppress("UNCHECKED_CAST")
         val state = PlaybackController.javaClass.getDeclaredField("_state").apply { isAccessible = true }
             .get(PlaybackController) as MutableStateFlow<PlayerUiState>
@@ -495,14 +500,23 @@ class BookCatalogNavigationTest {
         val clock = compose.mainClock
         try {
             state.value = original.copy(current = UiTrack.fromOnline(chapter))
-            show(viewport = { TabletViewport(it) }, standalone = true)
-            compose.onNodeWithTag("playlist-two-pane").assertIsDisplayed()
+            // 主页面内打开的详情也使用横向封面，不依赖播放器的独立入口。
+            show(viewport = { TabletViewport(it) })
+            compose.onNodeWithTag("playlist-wide-detail").assertIsDisplayed()
             val toolbar = compose.onNodeWithTag("book-chapter-toolbar")
             val list = compose.onNodeWithTag("collection-song-list")
-            val initialToolbar = compose.awaitStable(toolbar)
+            val (bannerBounds, initialToolbar) = compose.boundsInSameFrame(
+                compose.onNodeWithTag("playlist-detail-banner"), toolbar,
+            )
+            assertTrue(bannerBounds.bottom <= initialToolbar.top)
+            val back = compose.onNodeWithContentDescription("返回")
+            assertTrue("返回入口应在封面信息区内", bannerBounds.contains(compose.awaitStable(back).center))
             list.performScrollToIndex(22)
             awaitChapter(23)
-            assertEquals(initialToolbar, compose.awaitStable(toolbar))
+            val pinnedToolbar = compose.awaitStable(toolbar)
+            assertTrue(pinnedToolbar.top < initialToolbar.top)
+            assertTrue("滚动后返回入口随目录栏吸顶", pinnedToolbar.contains(compose.awaitStable(back).center))
+            compose.onNodeWithTag("playlist-pinned-controls").assertIsDisplayed()
 
             val locate = compose.onNodeWithContentDescription("定位当前播放")
             val located = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "已定位章节")
@@ -519,15 +533,15 @@ class BookCatalogNavigationTest {
                 target.isDisplayed()
             }
             highlighted.assertCountEquals(1)
-            val (barBounds, listBounds, rowBounds) = compose.boundsInSameFrame(toolbar, list, row)
-            assertTrue("工具栏必须位于列表上方，工具栏=$barBounds，列表=$listBounds", barBounds.bottom <= listBounds.top)
-            assertEquals("定位章必须是列表的第一行", listBounds.top, rowBounds.top, 1f)
+            val (barBounds, rowBounds) = compose.boundsInSameFrame(toolbar, row)
+            assertTrue("定位章必须紧跟吸顶工具栏，工具栏=$barBounds，章节=$rowBounds",
+                rowBounds.top in (barBounds.bottom - 1f)..(barBounds.bottom + 16f))
             assertEquals(chapter.uid, state.value.current?.uid)
             clock.autoAdvance = true
 
             compose.onNodeWithContentDescription("切换为倒序").performClick()
             awaitChapter(1500)
-            assertEquals(initialToolbar, compose.awaitStable(toolbar))
+            assertEquals(pinnedToolbar, compose.awaitStable(toolbar))
             jump(1432)
             awaitChapter(1432)
             compose.onNodeWithTag("book-chapter-picker-trigger").assertIsDisplayed()

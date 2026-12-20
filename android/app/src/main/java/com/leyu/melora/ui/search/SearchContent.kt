@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.sp
 import com.leyu.melora.playback.PlatformSource
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineSong
+import com.leyu.melora.playback.sdk.coverKind
 import com.leyu.melora.ui.common.CardWhite
 import com.leyu.melora.ui.common.EmptyState
 import com.leyu.melora.ui.common.ErrorState
@@ -316,7 +317,7 @@ internal fun PlaylistStripCard(
                 .padding(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            SongArtwork(playlist.img, Modifier.size(56.dp), cornerRadius = 12)
+            SongArtwork(playlist.img, Modifier.size(56.dp), cornerRadius = 12, kind = playlist.coverKind)
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(

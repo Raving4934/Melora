@@ -4,6 +4,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class LeaderboardLayoutTest {
+    @Test fun shortWindowKeepsReadableCardsWithoutTheLargeHeader() {
+        assertEquals(FeaturedBoardLayout.CompactGrid, leaderboardFeaturedLayout(960f, compact = true))
+        assertEquals(FeaturedBoardLayout.List, leaderboardFeaturedLayout(480f, compact = true))
+    }
+
     @Test
     fun phoneAndNarrowPaneKeepFeaturedBoardsInOneColumn() {
         listOf(-40f, 0f, 288f, 328f, 430f, 539f).forEach { width ->

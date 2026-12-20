@@ -33,6 +33,38 @@ import org.junit.runner.RunWith
 class SongRowSelectionActionTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun wideSongsSeparateTheAlbumAndChaptersKeepTheirOwnMenu() {
+        val raw = JSONObject().put("source", "kw").put("songmid", "wide-row").put("interval", "04:31")
+            .put("name", "歌曲").put("singer", "歌手").put("albumName", "首张专辑")
+        val song = OnlineSong(raw)
+        val chapter = OnlineSong(JSONObject(raw.toString()).put("isBookChapter", true))
+        val width = mutableStateOf(940.dp)
+        val item = mutableStateOf(song)
+        var menuOpened = false
+        compose.setContent {
+            val window = object : WindowInfo by LocalWindowInfo.current { override val containerSize = IntSize(550, 420) }
+            CompositionLocalProvider(LocalDensity provides Density(0.5f), LocalWindowInfo provides window) {
+                MeloraTheme {
+                    SongListStateProvider {
+                        Box(Modifier.width(width.value)) {
+                            OnlineSongRow(item.value, showAlbum = true, onClick = {}, onMore = { menuOpened = true })
+                        }
+                    }
+                }
+            }
+        }
+        compose.awaitStable(compose.onNodeWithText("首张专辑"))
+        compose.onNodeWithText("歌手").assertIsDisplayed()
+        compose.onNodeWithContentDescription("下一首播放").assertIsDisplayed()
+        compose.runOnIdle { width.value = 490.dp }
+        compose.onNodeWithText("歌手 · 首张专辑").assertIsDisplayed()
+        compose.runOnIdle { item.value = chapter }
+        compose.onNodeWithText("04:31").assertIsDisplayed()
+        compose.onNodeWithContentDescription("下一首播放").assertDoesNotExist()
+        compose.onNodeWithContentDescription("更多").performClick()
+        assertEquals(true, menuOpened)
+    }
+
     @Test fun songCommandsFollowTheActualPaneAndOnlyOpenTheRequestedPicker() {
         val width = mutableStateOf(560.dp)
         val fontScale = mutableStateOf(1f)

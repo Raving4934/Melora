@@ -29,9 +29,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,10 +58,12 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.leyu.melora.playback.PlaybackController
@@ -86,6 +86,71 @@ import com.leyu.melora.ui.common.chromeHeaderColor
 import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.currentMeloraSheetPalette
 
+@Composable
+internal fun rememberLocalSearchResults(songs: List<LocalSong>, query: String): List<LocalSong> =
+    remember(songs, query) { if (query.isBlank()) songs else songs.filter { it.matches(query) } }
+
+@Composable
+internal fun LocalSearchInput(
+    queryState: TextFieldState,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    containerColor: Color = MeloraAppearance.softFill,
+    onClear: () -> Unit = { queryState.clearText() },
+) {
+    val empty = queryState.text.isEmpty()
+    val inputStyle = LocalTextStyle.current.copy(
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        color = TextMain,
+        platformStyle = PlatformTextStyle(includeFontPadding = false),
+    )
+    Row(
+        modifier = modifier.height(42.dp)
+            .clip(RoundedCornerShape(21.dp)).background(containerColor)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Outlined.Search, contentDescription = null, tint = TextSub, modifier = Modifier.size(17.dp))
+        Spacer(Modifier.width(8.dp))
+        BasicTextField(
+            state = queryState,
+            lineLimits = TextFieldLineLimits.SingleLine,
+            textStyle = inputStyle,
+            cursorBrush = SolidColor(BrandBlue),
+            modifier = Modifier.weight(1f).semantics { contentDescription = placeholder },
+            decorator = { field ->
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+                    if (empty) Text(
+                        placeholder,
+                        style = inputStyle.copy(color = TextSub),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    field()
+                }
+            },
+        )
+        if (!empty) {
+            Box(
+                modifier = Modifier
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .background(MeloraAppearance.chipBorderColor)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        role = Role.Button,
+                        onClick = onClear,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Close, contentDescription = "清空", tint = TextSub, modifier = Modifier.size(12.dp))
+            }
+        }
+    }
+}
+
 /** 本地搜索页：搜索框 + 结果列表；排序与列表页共用。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -101,10 +166,9 @@ internal fun LocalSearchPage(
 ) {
     val songs = content?.songs.orEmpty()
     val context = LocalContext.current
-    val playingLocalId = rememberPlayingLocalId(songs)
-    val listState = rememberLazyListState()
+    val listState = rememberLazyGridState()
     val query = queryState.text.toString()
-    val filtered = remember(songs, query) { if (query.isBlank()) songs else songs.filter { it.matches(query) } }
+    val filtered = rememberLocalSearchResults(songs, query)
 
     val hasActions = query.isNotBlank() && filtered.isNotEmpty()
     ChromeScaffold(
@@ -123,58 +187,11 @@ internal fun LocalSearchPage(
                         .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(42.dp)
-                            .clip(RoundedCornerShape(21.dp))
-                            .background(MeloraAppearance.softFill)
-                            .padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Outlined.Search, contentDescription = null, tint = TextSub, modifier = Modifier.size(17.dp))
-                        Spacer(Modifier.width(8.dp))
-                        val inputStyle = LocalTextStyle.current.copy(
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp,
-                            color = TextMain,
-                            platformStyle = PlatformTextStyle(includeFontPadding = false),
-                        )
-                        BasicTextField(
-                            state = queryState,
-                            lineLimits = TextFieldLineLimits.SingleLine,
-                            textStyle = inputStyle,
-                            cursorBrush = SolidColor(BrandBlue),
-                            modifier = Modifier.weight(1f),
-                            decorator = { field ->
-                                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
-                                    if (query.isEmpty()) {
-                                        Text(
-                                            if (content == null) "搜索本地歌曲" else "在 ${songs.size} 首歌曲中搜索",
-                                            style = inputStyle.copy(color = TextSub),
-                                            maxLines = 1,
-                                        )
-                                    }
-                                    field()
-                                }
-                            },
-                        )
-                        if (query.isNotEmpty()) {
-                            Box(
-                                modifier = Modifier
-                                    .size(18.dp)
-                                    .clip(CircleShape)
-                                    .background(MeloraAppearance.chipBorderColor)
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                    ) { queryState.clearText() },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.Rounded.Close, contentDescription = "清空", tint = TextSub, modifier = Modifier.size(12.dp))
-                            }
-                        }
-                    }
+                    LocalSearchInput(
+                        queryState = queryState,
+                        placeholder = if (content == null) "搜索本地歌曲" else "在 ${songs.size} 首歌曲中搜索",
+                        modifier = Modifier.weight(1f),
+                    )
                     Spacer(Modifier.width(10.dp))
                     Text(
                         "取消",
@@ -192,7 +209,6 @@ internal fun LocalSearchPage(
                 }
                 if (hasActions) {
                     LocalListHeader(
-                        count = filtered.size,
                         songs = filtered,
                         selection = selection,
                         onPlayShuffle = {
@@ -200,11 +216,10 @@ internal fun LocalSearchPage(
                                 context,
                                 filtered.shuffled().map { it.toOnlineSong() }.toUiTracks(),
                                 0,
-                                "local.search",
+                                LOCAL_SEARCH_QUEUE_ID,
                             )
                         },
                         onOpenSortSheet = onOpenSortSheet,
-                        onStartSelection = { selection.start() },
                     )
                 }
             }
@@ -249,34 +264,15 @@ internal fun LocalSearchPage(
                     Text("未找到与「$query」相关的歌曲", fontSize = 13.sp, color = TextSub)
                 }
             }
-            else -> {
-                Box(Modifier.fillMaxSize()) {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize(),
-                        // 与本地歌曲页完全一致的列表内边距；字母索引条悬浮覆盖，不挤占行宽
-                        contentPadding = chromeContentPadding(PaddingValues(bottom = 24.dp)),
-                    ) {
-                        itemsIndexed(filtered, key = { _, song -> song.id }) { index, song ->
-                            LocalSongRow(
-                                song = song,
-                                selectionMode = selection.active,
-                                selected = song.localUid() in selection.selectedUids,
-                                isCurrent = song.id == playingLocalId,
-                                onClick = {
-                                    if (selection.active) {
-                                        selection.toggle(song.localUid())
-                                    } else {
-                                        PlaybackController.playTrack(context, UiTrack.fromOnline(song.toOnlineSong()))
-                                    }
-                                },
-                                onMore = { onMore(song) },
-                                onDelete = { onDeleteSelection(listOf(song)) },
-                            )
-                        }
-                    }
-                }
-            }
+            else -> LocalSongGrid(
+                songs = filtered,
+                state = listState,
+                selection = selection,
+                contentPadding = chromeContentPadding(PaddingValues(bottom = 24.dp)),
+                onSongClick = { _, song -> PlaybackController.playTrack(context, UiTrack.fromOnline(song.toOnlineSong())) },
+                onMore = onMore,
+                onDelete = onDeleteSelection,
+            )
         }
     }
 }
