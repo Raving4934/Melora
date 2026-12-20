@@ -109,6 +109,7 @@ fun TextTabs(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
     counts: List<Int>? = null,
+    horizontalArrangement: Arrangement.Horizontal = Arrangement.SpaceEvenly,
 ) {
     val requesters = remember(labels.size) { List(labels.size) { BringIntoViewRequester() } }
     LaunchedEffect(selected, labels, counts) {
@@ -123,7 +124,7 @@ fun TextTabs(
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceEvenly,
+        horizontalArrangement = horizontalArrangement,
     ) {
         labels.forEachIndexed { index, label ->
             TextTabItem(

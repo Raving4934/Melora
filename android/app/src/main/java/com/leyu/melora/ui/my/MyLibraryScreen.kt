@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.my
 
+import com.leyu.melora.ui.common.MusicShuffleIcon
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.isLoadableArtworkUri
 import com.leyu.melora.ui.common.submitLibraryWrite
@@ -44,16 +45,18 @@ import com.leyu.melora.ui.common.enumNameSaver
 import com.leyu.melora.ui.common.DetailPageHost
 import com.leyu.melora.ui.common.RecommendationSongs
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -63,6 +66,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
@@ -78,7 +82,6 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.outlined.Link
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Album
@@ -90,9 +93,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -118,13 +119,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -146,6 +148,8 @@ import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.isCurrentDownload
+import com.leyu.melora.playback.sdk.CoverLoader
+import com.leyu.melora.playback.sdk.musicOnly
 import com.leyu.melora.playback.sdk.BoardItem
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
@@ -472,7 +476,6 @@ fun MyLibraryScreen(
             ) {
                 MyHubPage(
                     modifier = Modifier,
-                    favoriteSongs = favoriteSongs,
                     favoriteTotal = favoriteSongs.size + favoritePlaylists.size + favoriteAlbums.size + favoriteArtists.size,
                     recentSongs = recentSongs,
                     recentContainers = recentContainers,
@@ -495,10 +498,10 @@ fun MyLibraryScreen(
 
 // ---------- 目录页 ----------
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MyHubPage(
     modifier: Modifier,
-    favoriteSongs: List<OnlineSong>,
     favoriteTotal: Int,
     recentSongs: List<OnlineSong>,
     recentContainers: List<UserLibrary.RecentContainer>,
@@ -516,46 +519,38 @@ private fun MyHubPage(
 ) {
     val context = LocalContext.current
     val downloads by DownloadCenter.records.collectAsStateWithLifecycle()
-    // 聚合卡封面：最近容器封面 → 最近单曲封面（缺图时 CoverLoader 异步补拉）
-    val latestSong = recentSongs.firstOrNull()
-    val latestSongCover = rememberOnlineSongCover(latestSong, enabled = true)
-    val aggregateCover = recentContainers.firstOrNull()?.img?.takeIf(String::isNotBlank)
-        ?: latestSongCover
-        ?: latestSong?.img
+    // 首页的计数、顺序播放和随机播放都取自「最近播放 → 单曲」。
+    val music = remember(recentSongs) { recentSongs.musicOnly() }
     // 最近节目卡：按平台与听书专辑去重，点击续听最后章节。
     val recentPrograms = recentSongs
         .filter { it.isBookChapter }
         .distinctBy { BookListeningProgress.bookIdentity(it) ?: (it.source to it.uid) }
         .take(3)
     val recentTotal = recentEntryCount(recentSongs, recentContainers)
+    val containers = recentContainers.take(12)
+    val previewCount = containers.size + recentPrograms.size + if (music.isEmpty()) 0 else 1
     LazyColumn(
         state = listState,
         modifier = modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
         contentPadding = chromeContentPadding(PaddingValues(top = 6.dp, bottom = 24.dp)),
     ) {
         item {
-            // 收藏、最近、自建歌单和下载共用入口样式。
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = CardWhite,
-                shadowElevation = 0.dp,
-                border = MeloraAppearance.cardBorder,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(modifier = Modifier.padding(vertical = 12.dp)) {
-                    // 「收藏」数字 = 收藏页五类合计（单曲/歌单/专辑/听书专辑/听书节目），
-                    // 只算单曲会与「收藏歌单」等区块对不上
-                    QuickEntry(
-                        MeloraIcons.Heart,
-                        "收藏",
-                        favoriteTotal,
-                    ) { onOpenFavoritesTab(0) }
-                    QuickEntry(MeloraIcons.History, "最近", recentTotal) { onOpenPage(MyPage.Recents) }
-                    QuickEntry(MeloraIcons.Playlist, "自建歌单", userPlaylists.size) { onOpenPage(MyPage.UserPlaylists) }
-                    QuickEntry(MeloraIcons.Download, "下载", downloads.size) { onOpenPage(MyPage.Downloads) }
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                // 大字号下整组切换为上下排布，避免单个入口挤掉数量。
+                val stacked = maxWidth < 312.dp * LocalDensity.current.fontScale
+                Row(
+                    Modifier.testTag("library-shortcuts")
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(CardWhite.copy(alpha = 0.64f))
+                        .padding(vertical = 3.dp),
+                ) {
+                    QuickEntry(MeloraIcons.Heart, "收藏", favoriteTotal, stacked) { onOpenFavoritesTab(0) }
+                    QuickEntry(MeloraIcons.History, "最近", recentTotal, stacked) { onOpenPage(MyPage.Recents) }
+                    QuickEntry(MeloraIcons.Playlist, "自建歌单", userPlaylists.size, stacked) { onOpenPage(MyPage.UserPlaylists) }
+                    QuickEntry(MeloraIcons.Download, "下载", downloads.size, stacked) { onOpenPage(MyPage.Downloads) }
                 }
             }
         }
@@ -566,41 +561,29 @@ private fun MyHubPage(
                     SectionHeader(
                         title = "最近播放",
                         count = recentTotal,
+                        showMore = recentTotal > previewCount,
                         onMore = { onOpenPage(MyPage.Recents) },
                         trailing = {
-                            val pool = favoriteSongs.ifEmpty { recentSongs }
-                            if (pool.isNotEmpty()) {
-                                IconButton(
-                                    onClick = {
-                                        PlaybackController.playQueue(context, pool.shuffled().toUiTracks(), 0)
-                                    },
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.Shuffle,
-                                        contentDescription = "全随机播放",
-                                        tint = BrandBlue,
-                                        modifier = Modifier.size(18.dp),
-                                    )
+                            if (music.isNotEmpty()) {
+                                IconButton(onClick = {
+                                    PlaybackController.playQueue(context, music.shuffled().toUiTracks(), 0)
+                                }) {
+                                    Icon(MusicShuffleIcon, "随机播放最近单曲", Modifier.size(20.dp), tint = TextSub)
                                 }
                             }
                         },
                     )
-                    Spacer(Modifier.height(8.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        item {
-                            // 聚合卡：点封面进最近播放页，右下角按钮直接播放
-                            RecentAggregateCard(
-                                songCount = recentSongs.size,
-                                cover = aggregateCover,
-                                onOpenRecents = { onOpenPage(MyPage.Recents) },
-                                onPlay = {
-                                    if (recentSongs.isNotEmpty()) {
-                                        PlaybackController.playQueue(context, recentSongs.toUiTracks(), 0)
-                                    }
-                                },
-                            )
+                        if (music.isNotEmpty()) {
+                            item(key = "recent-songs") {
+                                RecentAggregateCard(
+                                    songs = music,
+                                    onOpenRecents = { onOpenPage(MyPage.Recents) },
+                                    onPlay = { PlaybackController.playQueue(context, music.toUiTracks(), 0) },
+                                )
+                            }
                         }
-                        itemsIndexed(recentContainers.take(12), key = { _, item -> item.key }) { _, container ->
+                        itemsIndexed(containers, key = { _, item -> item.key }) { _, container ->
                             // 推荐/榜单类容器本身没有封面或只有品牌色图：优先用容器第一首歌的封面，并回写持久化
                             val derivedSong = remember(container.key, container.img) { containerCoverSong(container) }
                             val derivedCover = rememberOnlineSongCover(derivedSong, enabled = true)
@@ -621,7 +604,6 @@ private fun MyHubPage(
                                 name = container.name,
                                 label = containerLabel(container.kind),
                                 cover = cover,
-                                seed = container.key,
                                 onClick = { onOpenContainer(container) },
                             )
                         }
@@ -634,7 +616,7 @@ private fun MyHubPage(
                                     "续听 · ${com.leyu.melora.playback.local.LocalSong.formatDuration(progress.positionMs / 1000)}"
                                 } else chapterTitle(progress.song),
                                 cover = cover ?: progress.song.img,
-                                seed = "program:${song.uid}",
+                                program = true,
                                 onClick = { onResumeProgram(progress.song) },
                             )
                         }
@@ -643,131 +625,90 @@ private fun MyHubPage(
             }
         }
 
-        item {
-            // 自建歌单：预览 3 行，更多进子页
-            Column {
-                SectionHeader(
-                    title = "自建歌单",
-                    count = userPlaylists.size,
-                    onMore = { onOpenPage(MyPage.UserPlaylists) },
-                    trailing = {
-                        IconButton(onClick = onCreatePlaylist) {
-                            Icon(Icons.Outlined.Add, contentDescription = "新建歌单", tint = BrandBlue, modifier = Modifier.size(20.dp))
-                        }
-                    },
-                )
-                Spacer(Modifier.height(8.dp))
-                if (userPlaylists.isEmpty()) {
-                    Surface(
-                        onClick = onCreatePlaylist,
-                        shape = RoundedCornerShape(16.dp),
-                        color = CardWhite,
-                        shadowElevation = 0.dp,
-                        border = MeloraAppearance.cardBorder,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(MeloraAppearance.tintBlue),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.Outlined.Add, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(20.dp))
-                            }
-                            Spacer(Modifier.width(13.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("新建歌单", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = TextMain)
-                                Text("创建专属歌单，收藏心动旋律", fontSize = 11.5.sp, color = TextSub, modifier = Modifier.padding(top = 1.dp))
-                            }
-                            Icon(
-                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = TextMuted,
-                                modifier = Modifier.size(18.dp),
-                            )
+        item("library-sections") {
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val minWidth = 304.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    maxItemsInEachRow = (maxWidth / minWidth).toInt().coerceIn(1, 3),
+                    horizontalArrangement = Arrangement.spacedBy(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    val section = Modifier.weight(1f)
+                    CreatedPlaylistPreview(section, userPlaylists, onCreatePlaylist, onOpenUserPlaylist) {
+                        onOpenPage(MyPage.UserPlaylists)
+                    }
+                    if (favoriteCollections.isNotEmpty()) {
+                        FavoritePreview(section.testTag("library-playlists"), "收藏歌单", favoriteCollections, onOpenPlaylist) {
+                            onOpenFavoritesTab(1)
                         }
                     }
-                } else {
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = CardWhite,
-                        shadowElevation = 0.dp,
-                        border = MeloraAppearance.cardBorder,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column {
-                            userPlaylists.take(3).forEachIndexed { index, playlist ->
-                                val first = playlist.songs.firstOrNull()
-                                val cover = rememberOnlineSongCover(first, enabled = true)
-                                PlaylistListRow(
-                                    name = playlist.name,
-                                    meta = "${playlist.songs.size} 首歌曲",
-                                    img = cover ?: first?.img,
-                                    fallback = Icons.AutoMirrored.Rounded.QueueMusic,
-                                    inCard = true,
-                                    onClick = { onOpenUserPlaylist(playlist) },
-                                )
-                                if (index < minOf(userPlaylists.size, 3) - 1) {
-                                    HorizontalDivider(
-                                        color = MeloraAppearance.divider,
-                                        thickness = 0.6.dp,
-                                        modifier = Modifier.padding(start = 68.dp),
-                                    )
-                                }
-                            }
+                    if (favoriteBooks.isNotEmpty()) {
+                        FavoritePreview(section.testTag("library-books"), "收藏听书", favoriteBooks, onOpenPlaylist) {
+                            onOpenFavoritesTab(3)
                         }
                     }
                 }
             }
         }
+    }
+}
 
-        if (favoriteCollections.isNotEmpty() || favoriteBooks.isNotEmpty()) {
-            item {
-                Column {
-                    SectionHeader(
-                        title = "收藏歌单",
-                        count = favoriteCollections.size + favoriteBooks.size,
-                        onMore = { onOpenFavoritesTab(1) },
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = CardWhite,
-                        shadowElevation = 0.dp,
-                        border = MeloraAppearance.cardBorder,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column {
-                            val previews: List<OnlinePlaylist> = (favoriteCollections + favoriteBooks).take(3)
-                            previews.forEachIndexed { index, playlist ->
-                                PlaylistListRow(
-                                    name = playlist.name,
-                                    meta = listOfNotNull(
-                                        playlist.author.takeIf { it.isNotBlank() },
-                                        playlist.total.takeIf { it > 0 }?.let { "$it 首" },
-                                    ).joinToString(" · ").ifBlank { "歌单" },
-                                    img = playlist.img,
-                                    fallback = if (playlist.isBookAlbum) Icons.Outlined.Headphones else Icons.AutoMirrored.Rounded.QueueMusic,
-                                    inCard = true,
-                                    onClick = { onOpenPlaylist(playlist) },
-                                )
-                                if (index < previews.lastIndex) {
-                                    HorizontalDivider(
-                                        color = MeloraAppearance.divider,
-                                        thickness = 0.6.dp,
-                                        modifier = Modifier.padding(start = 68.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
+private const val LibraryPreviewLimit = 3
+
+@Composable
+private fun CreatedPlaylistPreview(
+    modifier: Modifier,
+    playlists: List<UserLibrary.UserPlaylist>,
+    onCreatePlaylist: () -> Unit,
+    onOpen: (UserLibrary.UserPlaylist) -> Unit,
+    onMore: () -> Unit,
+) {
+    Column(modifier.testTag("library-created")) {
+        SectionHeader(
+            title = "自建歌单",
+            count = playlists.size,
+            onMore = onMore,
+            trailing = {
+                IconButton(onClick = onCreatePlaylist) {
+                    Icon(MeloraIcons.Add, "新建歌单", Modifier.size(21.dp), tint = TextSub)
                 }
+            },
+        )
+        if (playlists.isEmpty()) {
+            PlaylistListRow(
+                name = "新建歌单", meta = "创建专属歌单，收藏心动旋律",
+                img = null, fallback = MeloraIcons.Add, preview = true, onClick = onCreatePlaylist,
+            )
+        } else {
+            playlists.take(LibraryPreviewLimit).forEach { playlist ->
+                val first = playlist.songs.firstOrNull()
+                val cover = rememberOnlineSongCover(first, enabled = true)
+                PlaylistListRow(
+                    name = playlist.name,
+                    meta = "${playlist.songs.size} 首歌曲",
+                    img = cover ?: first?.img,
+                    fallback = MeloraIcons.Vinyl,
+                    preview = true,
+                    onClick = { onOpen(playlist) },
+                )
             }
+        }
+    }
+}
+
+@Composable
+private fun FavoritePreview(
+    modifier: Modifier,
+    title: String,
+    playlists: List<OnlinePlaylist>,
+    onOpen: (OnlinePlaylist) -> Unit,
+    onMore: () -> Unit,
+) {
+    Column(modifier) {
+        SectionHeader(title, playlists.size, onMore)
+        playlists.take(LibraryPreviewLimit).forEach { playlist ->
+            FavoritePlaylistRow(playlist, onOpen, preview = true)
         }
     }
 }
@@ -777,20 +718,23 @@ private fun androidx.compose.foundation.layout.RowScope.QuickEntry(
     icon: ImageVector,
     label: String,
     count: Int,
+    stacked: Boolean,
     onClick: () -> Unit,
 ) {
     Column(
-        modifier = Modifier
-            .weight(1f)
-            .clip(RoundedCornerShape(14.dp))
+        modifier = Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 2.dp, vertical = 6.dp),
+            .padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Icon(icon, contentDescription = null, tint = TextSub, modifier = Modifier.size(23.dp))
-        Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TextMain, textAlign = TextAlign.Center)
-        Text(count.toString(), fontSize = 11.sp, color = TextSub, textAlign = TextAlign.Center)
+        Icon(icon, null, Modifier.size(24.dp), tint = if (MeloraAppearance.isEInk) TextMain else TextMain.copy(alpha = 0.79f))
+        Spacer(Modifier.height(4.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(label, Modifier.padding(top = 2.dp), fontSize = 12.sp, lineHeight = 17.sp,
+                fontWeight = FontWeight.Medium, color = TextMain, textAlign = TextAlign.Center)
+            if (!stacked) Text("$count", fontSize = 10.sp, lineHeight = 13.sp, color = TextSub)
+        }
+        if (stacked) Text("$count", fontSize = 11.sp, lineHeight = 15.sp, color = TextSub)
     }
 }
 
@@ -798,107 +742,86 @@ private fun androidx.compose.foundation.layout.RowScope.QuickEntry(
 private fun SectionHeader(
     title: String,
     count: Int,
-    onMore: (() -> Unit)? = null,
-    trailing: (@Composable () -> Unit)? = null,
+    onMore: () -> Unit,
+    showMore: Boolean = count > LibraryPreviewLimit,
+    trailing: @Composable () -> Unit = {},
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = TextMain)
-        Spacer(Modifier.width(5.dp))
-        Text("$count", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = TextMuted)
-        Spacer(Modifier.weight(1f))
-        trailing?.invoke()
-        if (onMore != null) {
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onMore)
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+    val open = Modifier.clip(RoundedCornerShape(10.dp))
+        .clickable(role = Role.Button, onClickLabel = "查看全部$title", onClick = onMore)
+        .heightIn(min = 48.dp)
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).then(if (showMore) Modifier else open),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f, fill = false), fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                color = TextMain)
+            Spacer(Modifier.width(6.dp))
+            Text("$count", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = TextSub)
+        }
+        trailing()
+        if (showMore) {
+            Row(open.padding(start = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("更多", fontSize = 12.sp, color = TextSub)
-                Icon(
-                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = TextSub,
-                    modifier = Modifier.size(16.dp),
-                )
+                Icon(MeloraIcons.ChevronRight, null, Modifier.size(15.dp), tint = TextSub)
             }
         }
     }
 }
 
+private val RecentCoverSize = 96.dp
+
+// 只读取最近单曲已有的封面和本地缓存，不为叠放封面发起一批网络请求。
+internal fun recentSongCovers(songs: List<OnlineSong>): List<String> = songs.asSequence()
+    .mapNotNull(CoverLoader::cachedUrl)
+    .filter(::isLoadableArtworkUri)
+    .distinct()
+    .take(3)
+    .toList()
+
 @Composable
 private fun RecentAggregateCard(
-    songCount: Int,
-    cover: String?,
+    songs: List<OnlineSong>,
     onOpenRecents: () -> Unit,
     onPlay: () -> Unit,
 ) {
-    Column(
-        modifier = Modifier
-            .width(96.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onOpenRecents),
-    ) {
+    val covers = remember(songs) { recentSongCovers(songs) }
+    val step = 12.dp
+    val shrink = 10.dp
+    val width = RecentCoverSize + step * covers.lastIndex.coerceAtLeast(0)
+    RecentCard("已播歌曲", "${songs.size} 首", onOpenRecents, Modifier.testTag("library-recent-songs"), width) {
+        if (covers.isEmpty()) {
+            val cover = rememberOnlineSongCover(songs.first(), enabled = true)
+            if (cover != null) SongArtwork(cover, Modifier.fillMaxSize(), cornerRadius = 12)
+            else Icon(MeloraIcons.Song, null, Modifier.size(28.dp), tint = TextSub)
+        }
+        // 前景保留完整的方形封面，叠放的后两张逐级缩小。
+        for (index in covers.indices.reversed()) {
+            val side = RecentCoverSize - shrink * index
+            SongArtwork(
+                covers[index],
+                Modifier.align(Alignment.CenterStart)
+                    .offset(x = (step + shrink) * index)
+                    .size(side)
+                    .background(MeloraAppearance.card, RoundedCornerShape(12.dp))
+                    .border(1.dp, MeloraAppearance.canvas, RoundedCornerShape(12.dp)),
+                cornerRadius = 12, crossfade = false,
+            )
+        }
         Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f)
-                .clip(RoundedCornerShape(14.dp))
-                .background(Color(0xFF1C1C20)),
+            Modifier.align(Alignment.BottomStart).padding(start = RecentCoverSize - 48.dp).size(48.dp)
+                .clickable(role = Role.Button, interactionSource = remember { MutableInteractionSource() },
+                    indication = null, onClick = onPlay)
+                .padding(6.dp),
+            contentAlignment = Alignment.BottomEnd,
         ) {
-            if (!cover.isNullOrBlank()) {
-                SongArtwork(cover, Modifier.fillMaxSize(), cornerRadius = 14)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.BottomCenter)
-                        .height(34.dp)
-                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0x99000000)))),
-                )
-            }
             Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(6.dp)
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.5f))
-                    .border(0.8.dp, Color.White.copy(alpha = 0.35f), CircleShape)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onPlay,
-                    ),
+                Modifier.size(24.dp).background(
+                    if (MeloraAppearance.isEInk) Color.Black else Color.Black.copy(alpha = 0.45f), CircleShape,
+                ),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    Icons.Rounded.PlayArrow,
-                    contentDescription = "播放全部",
-                    tint = Color.White,
-                    modifier = Modifier.size(17.dp),
-                )
+                Icon(Icons.Rounded.PlayArrow, "播放全部", Modifier.size(14.dp), tint = Color.White)
             }
         }
-        Text(
-            text = "已播歌曲",
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = TextMain,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 6.dp),
-        )
-        Text(
-            text = "$songCount 首",
-            fontSize = 9.5.sp,
-            color = TextMuted,
-            maxLines = 1,
-            modifier = Modifier.padding(top = 1.dp),
-        )
     }
 }
 
@@ -908,52 +831,60 @@ private fun RecentContainerCard(
     name: String,
     label: String,
     cover: String?,
-    seed: String,
+    program: Boolean = false,
     onClick: () -> Unit,
 ) {
-    val fallbackIcon = when {
-        seed.startsWith("program:") || label == "听书" || label == "节目" -> Icons.Outlined.Headphones
-        label == "专辑" -> Icons.Outlined.Album
-        else -> Icons.AutoMirrored.Rounded.QueueMusic
-    }
-    Column(
-        modifier = Modifier
-            .width(96.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick),
+    RecentCard(
+        name, if (program) label else null, onClick,
+        modifier = if (program) Modifier else Modifier.semantics { stateDescription = label },
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f)
-                .clip(RoundedCornerShape(14.dp))
-                .background(MeloraAppearance.tintBlue),
-            contentAlignment = Alignment.Center,
-        ) {
+        Box(Modifier.fillMaxSize().background(MeloraAppearance.segmentTrack), contentAlignment = Alignment.Center) {
             if (!cover.isNullOrBlank()) {
-                SongArtwork(cover, Modifier.fillMaxSize(), cornerRadius = 14)
+                SongArtwork(cover, Modifier.fillMaxSize(), cornerRadius = 0)
             } else {
-                Icon(
-                    fallbackIcon,
-                    contentDescription = null,
-                    tint = BrandBlue,
-                    modifier = Modifier.size(24.dp),
-                )
+                val icon = when {
+                    program || label == "听书" -> MeloraIcons.Headphones
+                    label == "专辑" -> MeloraIcons.Vinyl
+                    else -> MeloraIcons.Playlist
+                }
+                Icon(icon, null, Modifier.size(26.dp), tint = TextSub)
             }
         }
+    }
+}
+
+@Composable
+private fun RecentCard(
+    name: String,
+    label: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    width: Dp = RecentCoverSize,
+    artwork: @Composable BoxScope.() -> Unit,
+) {
+    Column(
+        modifier.width(width).clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+            .clickable(role = Role.Button, onClick = onClick),
+    ) {
+        Box(
+            Modifier.fillMaxWidth().height(RecentCoverSize).clip(RoundedCornerShape(12.dp)),
+            contentAlignment = Alignment.Center,
+            content = artwork,
+        )
         Text(
             text = name,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
+            fontSize = 12.sp, lineHeight = 17.sp,
+            fontWeight = FontWeight.Medium,
             color = TextMain,
-            maxLines = 1,
+            minLines = if (label == null) 2 else 1,
+            maxLines = if (label == null) 2 else 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 6.dp),
         )
-        Text(
+        if (label != null) Text(
             text = label,
-            fontSize = 9.5.sp,
-            color = TextMuted,
+            fontSize = 11.sp, lineHeight = 16.sp,
+            color = TextSub,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 1.dp),
@@ -1005,27 +936,31 @@ private fun PlaylistListRow(
     onClick: () -> Unit,
     titlePrefix: @Composable () -> Unit = {},
     trailing: (@Composable () -> Unit)? = null,
-    inCard: Boolean = false,
+    preview: Boolean = false,
 ) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(if (inCard) Modifier else Modifier.clip(RoundedCornerShape(12.dp)))
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(start = 12.dp, end = 8.dp, top = 9.dp, bottom = 9.dp),
+            .padding(
+                if (preview) PaddingValues(vertical = 6.dp)
+                else PaddingValues(start = 12.dp, end = 8.dp, top = 9.dp, bottom = 9.dp),
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            modifier = Modifier
-                .size(48.dp)
+            modifier = Modifier.size(if (preview) 50.dp else 48.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(MeloraAppearance.tintBlue),
+                .background(if (preview) MeloraAppearance.segmentTrack else MeloraAppearance.tintBlue),
             contentAlignment = Alignment.Center,
         ) {
-            if (!img.isNullOrBlank()) {
+            if (!img.isNullOrBlank() && isLoadableArtworkUri(img)) {
                 SongArtwork(img, Modifier.fillMaxSize(), cornerRadius = 10, crossfade = false)
             } else {
-                Icon(fallback, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(21.dp))
+                Icon(
+                    fallback, contentDescription = null,
+                    tint = if (preview) TextSub else BrandBlue,
+                    modifier = Modifier.size(if (preview) 26.dp else 21.dp),
+                )
             }
         }
         Spacer(Modifier.width(12.dp))
@@ -1051,7 +986,7 @@ private fun PlaylistListRow(
             )
         }
         if (trailing != null) trailing() else Icon(
-            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            MeloraIcons.ChevronRight,
             contentDescription = null,
             tint = TextMuted,
             modifier = Modifier.size(18.dp),
@@ -1162,6 +1097,8 @@ internal fun FavoritesPage(
         topBarContent = {
             TextTabs(
                 labels = listOf("单曲", "歌单", "专辑", "听书", "节目", "歌手"),
+                modifier = Modifier.widthIn(max = 600.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 counts = listOf(
                     singleSongs.size,
                     favoriteCollections.size,
@@ -1177,14 +1114,14 @@ internal fun FavoritesPage(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 16.dp, end = 11.5.dp, top = 6.dp, bottom = 6.dp),
+                        .padding(start = 16.dp, end = 6.5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    PlayAllPill(contentPadding = libraryPlayAllPadding) {
+                    PlayAllPill(modifier = Modifier.heightIn(min = 44.dp), contentPadding = libraryPlayAllPadding) {
                         PlaybackController.playQueue(context, singleSongs.toUiTracks(), 0, "library.favorites")
                     }
                     Spacer(Modifier.weight(1f))
-                    SongSelectionButton(onClick = selection::start)
+                    SongSelectionButton(onClick = selection::start, modifier = Modifier.size(44.dp))
                 }
             }
         },
@@ -1335,20 +1272,36 @@ private fun PlaylistListColumn(
         contentPadding = chromeContentPadding(PaddingValues(horizontal = 16.dp, vertical = 6.dp)),
     ) {
         itemsIndexed(playlists, key = { _, item -> "${item.source}_${item.id}" }) { _, playlist ->
-            PlaylistListRow(
-                name = playlist.name,
-                meta = if (playlist.isBookAlbum) {
-                    rememberBookAlbumSubtitle(playlist.source, playlist.id, playlist.author, playlist.total)
-                } else listOfNotNull(
-                    playlist.author.takeIf { it.isNotBlank() },
-                    playlist.total.takeIf { it > 0 }?.let { "$it 首" },
-                ).joinToString(" · ").ifBlank { "歌单" },
-                img = playlist.img,
-                fallback = if (playlist.isBookAlbum) Icons.Outlined.Headphones else Icons.AutoMirrored.Rounded.QueueMusic,
-                onClick = { onOpen(playlist) },
-            )
+            FavoritePlaylistRow(playlist, onOpen)
         }
     }
+}
+
+@Composable
+private fun FavoritePlaylistRow(
+    playlist: OnlinePlaylist,
+    onOpen: (OnlinePlaylist) -> Unit,
+    preview: Boolean = false,
+) {
+    val meta = if (playlist.isBookAlbum) {
+        val subtitle = rememberBookAlbumSubtitle(playlist.source, playlist.id, playlist.author, playlist.total)
+        if (preview && playlist.total > 0) "$subtitle · ${playlist.total} 集" else subtitle
+    } else listOfNotNull(
+        playlist.author.takeIf { it.isNotBlank() },
+        playlist.total.takeIf { it > 0 }?.let { "$it 首" },
+    ).joinToString(" · ").ifBlank { "歌单" }
+    PlaylistListRow(
+        name = playlist.name,
+        meta = meta,
+        img = playlist.img,
+        fallback = when {
+            playlist.isBookAlbum -> MeloraIcons.Headphones
+            preview -> MeloraIcons.Vinyl
+            else -> MeloraIcons.Playlist
+        },
+        preview = preview,
+        onClick = { onOpen(playlist) },
+    )
 }
 
 // ---------- 最近播放子页 ----------
@@ -1385,7 +1338,7 @@ internal fun RecentsPage(
     )
     val listState = listStates[tab]
     val scrollToTop = rememberFastScrollToTop(listState)
-    val songs = recentSongs.filterNot { it.isBookChapter }
+    val songs = remember(recentSongs) { recentSongs.musicOnly() }
     val chapters = recentChapters(recentSongs)
     // 容器按类型分流：歌单/榜单/推荐 与 听书专辑
     val collectionContainers = recentContainers.filter { it.kind != "book" }

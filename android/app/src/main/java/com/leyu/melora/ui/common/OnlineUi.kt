@@ -28,7 +28,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.MusicNote
-import androidx.compose.material.icons.rounded.Favorite
 
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -447,7 +446,12 @@ internal fun SongRowActions(
 ) {
     val compact: @Composable () -> Unit = {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (isFavorite) Icon(Icons.Rounded.Favorite, null, tint = AccentRed, modifier = Modifier.size(16.dp))
+            if (isFavorite) {
+                Icon(
+                    MeloraIcons.HeartFilled, null, Modifier.padding(end = 6.dp).size(14.dp),
+                    tint = if (MeloraAppearance.isEInk) AccentRed else AccentRed.copy(alpha = 0.82f),
+                )
+            }
             if (onMore != null || selectionMode) SongRowSelectionAction(selectionMode, selected, onMore, onToggle)
         }
     }

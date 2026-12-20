@@ -67,6 +67,9 @@ internal object MeloraIcons {
     val ChevronRight = lineIcon("ChevronRight", "M9 5.5l6.5 6.5L9 18.5", autoMirror = true)
     val Back = lineIcon("Back", "M20 12H4 M11 5l-7 7 7 7", autoMirror = true)
 
+    val Vinyl by lazy {
+        lineIcon("Vinyl", "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-7 0a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm-8.2-1.5a6.5 6.5 0 0 1 4.7-4.7m7.7 7.7a6.5 6.5 0 0 1-4.7 4.7")
+    }
     val Song by lazy {
         lineIcon("Song", "M10 17V5l8-2v4l-8 2m0 8c0 1.7-1.6 3-3.4 3S3.5 19 3.5 17.5 5 15 6.9 15c1.6 0 3.1.8 3.1 2Z")
     }

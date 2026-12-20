@@ -8,6 +8,7 @@ import com.leyu.melora.playback.BookResumePoint
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineSong
+import com.leyu.melora.playback.sdk.musicOnly
 import com.leyu.melora.ui.common.bookAlbumOf
 import com.leyu.melora.ui.common.countedTabLabel
 import org.json.JSONObject
@@ -15,6 +16,24 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LibraryTabsTest {
+    @Test
+    fun recentMusicExcludesChaptersAndStacksThreeDifferentCoversInOrder() {
+        fun track(id: Int, image: String, chapter: Boolean = false) = OnlineSong(
+            JSONObject().put("source", "kw").put("songmid", id.toString())
+                .put("img", image).put("isBookChapter", chapter),
+        )
+        val chapter = track(1, "https://example.org/book", chapter = true)
+        val images = listOf("content://media/1", "file:///2.jpg", "https://example.org/3", "https://example.org/4")
+        val songs = listOf(chapter, track(2, images.first()), track(3, "invalid")) +
+            images.mapIndexed { index, url -> track(index + 4, url) } + track(8, "https://example.org/5")
+        val music = songs.musicOnly()
+        assertEquals(7, music.size)
+        assertEquals(images.take(3), recentSongCovers(music))
+        assertEquals(images.take(2), recentSongCovers(music.take(4)))
+        assertEquals(images.take(1), recentSongCovers(music.take(3)))
+        assertTrue(recentSongCovers(listOf(chapter).musicOnly()).isEmpty())
+    }
+
     @Test
     fun multiDigitCountsStayInTheSameLabelWithoutDroppingDigits() {
         for (label in listOf("全部", "单曲", "歌单", "专辑", "歌单专辑", "听书", "节目")) {

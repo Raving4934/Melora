@@ -199,7 +199,7 @@ internal fun CoverStyleVisualSelector(
             },
             VisualChoiceItem(PlayerCoverStyle.Vinyl, "黑胶唱片") { _, tint ->
                 Icon(
-                    imageVector = SettingsIcons.Vinyl,
+                    imageVector = MeloraIcons.Vinyl,
                     contentDescription = null,
                     tint = tint,
                     modifier = Modifier.size(25.dp),

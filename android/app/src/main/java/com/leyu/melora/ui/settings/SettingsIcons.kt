@@ -108,9 +108,6 @@ internal object SettingsIcons {
                 "M17 3.5Q17.2 6.8 20.5 7Q17.2 7.2 17 10.5Q16.8 7.2 13.5 7Q16.8 6.8 17 3.5Z",
         )
     }
-    val Vinyl by lazy {
-        lineIcon("Vinyl", "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-7 0a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm-8.2-1.5a6.5 6.5 0 0 1 4.7-4.7m7.7 7.7a6.5 6.5 0 0 1-4.7 4.7")
-    }
     val Success by lazy { lineIcon("Success", "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Z M8 12l2.7 2.8L16 9") }
     val Error by lazy { lineIcon("Error", "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Z M12 7.5v5.4 M12 16.5h.01") }
     val Hourglass by lazy {

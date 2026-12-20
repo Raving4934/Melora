@@ -56,6 +56,61 @@ class LibraryPresentationTest {
         compose.awaitStable(compose.onNodeWithText("最近收听"))
     }
 
+    @Test fun homeSeparatesBookFavoritesAndShowsPlayActionsOnlyForRecentMusic() {
+        val previousRecents = UserLibrary.recents.value
+        val previousContainers = UserLibrary.recentContainers.value
+        val previousCollections = UserLibrary.favoritePlaylists.value
+        val visible = androidx.compose.runtime.mutableStateOf(true)
+        try {
+            UserLibrary.recents.value = listOf(chapter)
+            UserLibrary.recentContainers.value = emptyList()
+            UserLibrary.favoritePlaylists.value = listOf(playlistFromContainer(playlist), playlistFromContainer(book))
+            compose.setContent {
+                if (visible.value) MeloraTheme { SongListStateProvider { MyLibraryScreen() } }
+            }
+            compose.awaitStable("library-shortcuts")
+            compose.onNodeWithTag("library-recent-songs").assertDoesNotExist()
+            compose.onNodeWithContentDescription("随机播放最近单曲").assertDoesNotExist()
+            compose.runOnIdle { UserLibrary.recents.value = listOf(chapter, song) }
+            compose.awaitStable("library-recent-songs")
+            compose.onNodeWithContentDescription("随机播放最近单曲").assertIsDisplayed()
+            compose.onNode(hasText("1 首") and hasTestTag("library-recent-songs")).assertIsDisplayed()
+            for ((tag, expectedTab) in listOf("library-playlists" to "歌单 1", "library-books" to "听书 1")) {
+                val section = hasAnyAncestor(hasTestTag(tag))
+                val header = compose.onNode(hasText("收藏" + expectedTab.substringBefore(" ")) and section)
+                compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
+                    .performScrollToNode(hasTestTag(tag))
+                compose.awaitStable(header)
+                compose.onNode(hasText("更多") and section).assertDoesNotExist()
+                header.assertHasClickAction().performClick()
+                compose.awaitStable(compose.onNodeWithText(expectedTab))
+                compose.onNodeWithText(expectedTab).assertIsSelected()
+                compose.onNodeWithContentDescription("返回").performClick()
+                compose.awaitStable(compose.onNodeWithText("我的列表"))
+            }
+            compose.runOnIdle {
+                UserLibrary.favoritePlaylists.value = (1..4).map {
+                    playlistFromContainer(playlist.copy(id = "$id-$it", name = "列表$it"))
+                }
+            }
+            val section = hasAnyAncestor(hasTestTag("library-playlists"))
+            val more = compose.onNode(hasText("更多") and section)
+            compose.awaitStable(more)
+            compose.onNode(hasText("列表3") and section).assertExists()
+            compose.onNode(hasText("列表4") and section).assertDoesNotExist()
+            more.performScrollTo().performClick()
+            compose.awaitStable(compose.onNodeWithText("歌单 4"))
+            compose.onNodeWithText("歌单 4").assertIsSelected()
+        } finally {
+            compose.runOnIdle {
+                visible.value = false
+                UserLibrary.recents.value = previousRecents
+                UserLibrary.recentContainers.value = previousContainers
+                UserLibrary.favoritePlaylists.value = previousCollections
+            }
+        }
+    }
+
     @Test fun recentSummaryStaysAtTheSamePositionAndCategoriesUseTheSameFlatRows() {
         showRecents()
         val summary = compose.onNodeWithText("最近收听").fetchSemanticsNode().boundsInRoot
