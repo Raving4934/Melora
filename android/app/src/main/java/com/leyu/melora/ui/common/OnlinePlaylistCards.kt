@@ -56,7 +56,9 @@ internal fun LazyListScope.playlistGridItems(
         contentType = { "playlist-grid-row" },
     ) { row ->
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(spacing)) {
-            row.forEach { playlist -> OnlinePlaylistCard(playlist, { onOpen(playlist) }, Modifier.weight(1f)) }
+            row.forEach { playlist ->
+                OnlinePlaylistCard(playlist, { onOpen(playlist) }, Modifier.weight(1f))
+            }
             repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
         }
     }
@@ -166,11 +168,7 @@ fun OnlinePlaylistCard(
             CardPlayButton(
                 queueId = queueId,
                 onPlay = { playOnlinePlaylist(context, playlist) },
-                modifier = Modifier
-                    .padding(6.dp)
-                    .align(Alignment.BottomEnd),
-                size = 28.dp,
-                iconSize = 18.dp,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
             )
 
             // 标题/作者叠在封面底部，右侧留出直放按钮空间
@@ -190,18 +188,20 @@ fun OnlinePlaylistCard(
                     lineHeight = 17.sp,
                 )
 
-                Spacer(Modifier.height(3.dp))
-
-                Text(
-                    text = listOfNotNull(
-                        playlist.author.takeIf { it.isNotBlank() },
-                        playlist.total.takeIf { it > 0 }?.let { if (isBook) "$it 集" else "$it 首" },
-                    ).joinToString(" · ").ifBlank { if (isBook) "乐屿精选有声" else "乐屿精选" },
-                    fontSize = 11.sp,
-                    color = Color.White.copy(alpha = 0.82f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                val subtitle = listOfNotNull(
+                    playlist.author.takeIf { it.isNotBlank() },
+                    playlist.total.takeIf { it > 0 }?.let { if (isBook) "$it 集" else "$it 首" },
+                ).joinToString(" · ").ifBlank { if (isBook) "乐屿精选有声" else "乐屿精选" }
+                if (subtitle.isNotEmpty()) {
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = subtitle,
+                        fontSize = 11.sp,
+                        color = Color.White.copy(alpha = 0.82f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }

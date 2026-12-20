@@ -1,6 +1,10 @@
 package com.leyu.melora.ui.common
 
+import android.os.SystemClock
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -8,6 +12,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,9 +30,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,6 +50,46 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.leyu.melora.ui.theme.MeloraAppearance
+import kotlinx.coroutines.delay
+
+internal const val COVER_SKELETON_DELAY_MS = 180L
+
+internal suspend fun finishSkeleton(since: Long) {
+    delay((300L - (SystemClock.uptimeMillis() - since)).coerceAtLeast(0L))
+}
+
+/** 封面命中缓存时直接出图；仅慢请求显示占位，首排可以接续整页骨架。 */
+@Composable
+internal fun rememberCoverSkeleton(url: String?, loading: Boolean, initialSince: Long? = null): Boolean {
+    var since by remember(url) { mutableStateOf(initialSince) }
+    LaunchedEffect(url, loading) {
+        if (loading && since == null) {
+            delay(COVER_SKELETON_DELAY_MS)
+            since = SystemClock.uptimeMillis()
+        } else if (!loading) {
+            since?.let { finishSkeleton(it) }
+            since = null
+        }
+    }
+    return since != null
+}
+
+@Composable
+internal fun CoverSkeleton(modifier: Modifier, radius: Dp = 12.dp) {
+    // 封面直接铺在画布上，呼吸到最亮时也要和底色有区分。
+    ShimmerBox(modifier, radius, highlightColor = lerp(MeloraAppearance.skeleton, MeloraAppearance.canvas, 0.42f))
+}
+
+@Composable
+internal fun CoverSkeletonOverlay(visible: Boolean, modifier: Modifier, radius: Dp = 12.dp) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = EnterTransition.None,
+        exit = if (MeloraAppearance.isEInk) ExitTransition.None else fadeOut(tween(140)),
+    ) {
+        CoverSkeleton(modifier, radius)
+    }
+}
 
 private val LocalSkeletonPulse = compositionLocalOf<State<Float>?> { null }
 
@@ -248,46 +297,5 @@ private fun SkeletonGridCard(modifier: Modifier = Modifier) {
                 .aspectRatio(1f),
             cornerRadius = 18.dp,
         )
-    }
-}
-
-/** 榜单预览行骨架：与 BoardPeekCard 里 序号+歌名+歌手 的三行完全同构。 */
-@Composable
-fun SkeletonPreviewRows(modifier: Modifier = Modifier, rows: Int = 3) = WithSkeletonPulse {
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clearAndSetSemantics {},
-        verticalArrangement = Arrangement.spacedBy(7.dp),
-    ) {
-        repeat(rows) { index ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 1.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                ShimmerTextLine(
-                    placeholder = "0",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Black,
-                    shimmerFraction = 2f / 3f,
-                    shimmerHeight = 11.dp,
-                    cornerRadius = 4.dp,
-                    modifier = Modifier.width(18.dp),
-                )
-                ShimmerBox(Modifier.fillMaxWidth(0.46f).height(15.dp), cornerRadius = 6.dp)
-                Spacer(Modifier.width(4.dp))
-                ShimmerBox(Modifier.fillMaxWidth(0.22f).height(13.dp), cornerRadius = 5.dp)
-                Spacer(Modifier.weight(1f))
-            }
-            if (index < rows - 1) {
-                HorizontalDivider(
-                    color = DividerSoft,
-                    thickness = 0.6.dp,
-                    modifier = Modifier.padding(start = 18.dp),
-                )
-            }
-        }
     }
 }

@@ -1,7 +1,10 @@
 package com.leyu.melora.ui.leaderboard
 
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -71,8 +74,115 @@ class LeaderboardSwitchRaceInstrumentedTest {
         MeloraSettings.leaderboardPlatform.value = previousPlatform
     }
 
+    private fun show() {
+        compose.setContent {
+            MeloraTheme {
+                if (visible.value) SongListStateProvider { LeaderboardScreen() }
+            }
+        }
+        compose.onNodeWithTag("leaderboard-official-header").assertExists()
+    }
+
     @Test
-    fun staleARefreshCannotClearBFailureAcrossPlatformSwitch() {
+    fun coldSwitchKeepsAFrameThenRevealsPlaceholderAndIgnoresLateResponse() = withFixture { fixture, pool ->
+        MeloraSettings.leaderboardPlatform.value = B_SOURCE
+        OnlineCache.put(B_CACHE_KEY, listOf(BoardItem("B1", "B缓存榜", "B1")))
+        show()
+        awaitText("B缓存榜")
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.runOnUiThread { MeloraSettings.leaderboardPlatform.value = A_SOURCE }
+            repeat(3) { compose.mainClock.advanceTimeByFrame() }
+            // 旧榜仍参与绘制，但无障碍与触摸均不能操作旧平台。
+            compose.onNodeWithTag("leaderboard-featured-B1", useUnmergedTree = true).assertIsDisplayed()
+            compose.onNodeWithText("B缓存榜").assertDoesNotExist()
+            compose.mainClock.advanceTimeBy(450)
+            compose.onNodeWithTag("leaderboard-loading", useUnmergedTree = true).assertIsDisplayed()
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        compose.waitUntil(5_000) { fixture.refreshedAReached.count == 0L }
+        compose.runOnIdle { MeloraSettings.leaderboardPlatform.value = B_SOURCE }
+        awaitText("B缓存榜")
+        fixture.releaseAResponse()
+        compose.waitUntil(3_000) { pool.snapshot().all { it == 0 } }
+        compose.waitForIdle()
+        compose.onNodeWithText(A_CACHE_TEXT).assertDoesNotExist()
+        compose.onNodeWithTag("leaderboard-loading", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("B缓存榜").assertIsDisplayed()
+        assertNull(OnlineCache.peek<List<BoardItem>>(A_CACHE_KEY))
+    }
+
+    @Test
+    fun coldEntryAndNewPreviewBothHaveContentFromTheFirstFrame() = withFixture { fixture, _ ->
+        MeloraSettings.leaderboardPlatform.value = A_SOURCE
+        OnlineCache.clear("boardSongsPreview.kw.A1")
+        OnlineCache.clear("boardSongsPage.kw.A1")
+        show()
+        compose.waitUntil(5_000) { fixture.refreshedAReached.count == 0L }
+        compose.onNodeWithTag("leaderboard-loading", useUnmergedTree = true).assertIsDisplayed()
+        compose.mainClock.autoAdvance = false
+        try {
+            fixture.releaseAResponse()
+            compose.waitUntil(5_000) {
+                compose.mainClock.advanceTimeByFrame()
+                compose.onAllNodesWithText(A_CACHE_TEXT).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.mainClock.advanceTimeBy(64)
+            compose.onNode(
+                hasTestTag("leaderboard-preview-loading") and hasAnyAncestor(hasTestTag("leaderboard-featured-A1")),
+                useUnmergedTree = true,
+            ).assertIsDisplayed()
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        awaitText("榜单暂无歌曲")
+        compose.waitForIdle()
+        compose.onNodeWithTag("leaderboard-preview-loading", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun staleARefreshCannotClearBFailureAcrossPlatformSwitch() = withFixture { localFixture, loadBalancer ->
+        MeloraSettings.leaderboardPlatform.value = A_SOURCE
+        // A 已成功首载的真实页面快照。网络首载被此快照短路，不依赖 JS 的局部调用次数。
+        OnlineCache.put(
+            A_CACHE_KEY,
+            listOf(BoardItem(id = "A1", name = A_TEXT, bangid = "A1")),
+        )
+
+        show()
+        // 实际生产 PullRefreshContainer：下拉后才发起 A 的 boards 网络请求。
+        compose.onNode(hasScrollToIndexAction()).performTouchInput { swipeDown() }
+        // 新请求由重组后的LaunchedEffect启动，等待时必须推进Compose测试时钟。
+        compose.waitUntil(5_000) { localFixture.refreshedAReached.count == 0L }
+        assertTrue("A refresh must remain pending before platform switch", !localFixture.releaseA.await(0, TimeUnit.MILLISECONDS))
+
+        compose.runOnIdle { MeloraSettings.leaderboardPlatform.value = B_SOURCE }
+        awaitText(B_FAILURE_MESSAGE)
+
+        // 切源必须取消 A 的旧刷新；先在真实 SDK 槽位上等到取消/清理完成。
+        compose.waitUntil(3_000) {
+            loadBalancer.snapshot().all { it == 0 }
+        }
+        compose.waitForIdle()
+
+        // 释放已取消请求的迟到回包；它没有资格再写 B 的 UI 或缓存。
+        localFixture.releaseAResponse()
+        compose.waitForIdle()
+        compose.waitUntil(3_000) {
+            loadBalancer.snapshot().all { it == 0 }
+        }
+        compose.waitForIdle()
+
+        compose.onNodeWithText(B_FAILURE_MESSAGE).assertExists()
+        assertTrue(
+            "A late boards must never render inside B",
+            compose.onAllNodesWithText(A_CACHE_TEXT).fetchSemanticsNodes().isEmpty(),
+        )
+        assertNull("A late response must not write B cache", OnlineCache.peek<List<BoardItem>>(B_CACHE_KEY))
+    }
+
+    private fun withFixture(test: suspend (Fixture, SlotLoadBalancer) -> Unit) {
         runBlocking {
             val sdkCodeField = sdkField("sdkCode")
             val appContextField = sdkField("appContext")
@@ -91,54 +201,12 @@ class LeaderboardSwitchRaceInstrumentedTest {
                 appContextField = appContextField,
             )
             try {
-                // 切源前确认两端都没有缓存内容，B 的首载失败来源才是真实脚本错误。
+                // 确保上一轮缓存不影响首载和回包顺序。
                 MeloraSettings.pullToRefresh.value = true
-                MeloraSettings.leaderboardPlatform.value = A_SOURCE
                 OnlineCache.clear(A_CACHE_KEY)
                 OnlineCache.clear(B_CACHE_KEY)
                 OnlineCache.clearDisk(context)
-                // A 已成功首载的真实页面快照。网络首载被此快照短路，不依赖 JS 的局部调用次数。
-                OnlineCache.put(
-                    A_CACHE_KEY,
-                    listOf(BoardItem(id = "A1", name = A_TEXT, bangid = "A1")),
-                )
-
-                compose.setContent {
-                    MeloraTheme {
-                        if (visible.value) SongListStateProvider { LeaderboardScreen() }
-                    }
-                }
-
-                compose.onNodeWithTag("leaderboard-official-header").assertExists()
-                // 实际生产 PullRefreshContainer：下拉后才发起 A 的 boards 网络请求。
-                compose.onNode(hasScrollToIndexAction()).performTouchInput { swipeDown() }
-                // 新请求由重组后的LaunchedEffect启动，等待时必须推进Compose测试时钟。
-                compose.waitUntil(5_000) { localFixture.refreshedAReached.count == 0L }
-                assertTrue("A refresh must remain pending before platform switch", !localFixture.releaseA.await(0, TimeUnit.MILLISECONDS))
-
-                compose.runOnIdle { MeloraSettings.leaderboardPlatform.value = B_SOURCE }
-                awaitText(B_FAILURE_MESSAGE)
-
-                // 切源必须取消 A 的旧刷新；先在真实 SDK 槽位上等到取消/清理完成。
-                compose.waitUntil(3_000) {
-                    loadBalancer.snapshot().all { it == 0 }
-                }
-                compose.waitForIdle()
-
-                // 释放已取消请求的迟到回包；它没有资格再写 B 的 UI 或缓存。
-                localFixture.releaseAResponse()
-                compose.waitForIdle()
-                compose.waitUntil(3_000) {
-                    loadBalancer.snapshot().all { it == 0 }
-                }
-                compose.waitForIdle()
-
-                compose.onNodeWithText(B_FAILURE_MESSAGE).assertExists()
-                assertTrue(
-                    "A late boards must never render inside B",
-                    compose.onAllNodesWithText(A_CACHE_TEXT).fetchSemanticsNodes().isEmpty(),
-                )
-                assertNull("A late response must not write B cache", OnlineCache.peek<List<BoardItem>>(B_CACHE_KEY))
+                test(localFixture, loadBalancer)
             } finally {
                 localFixture.releaseAResponse()
                 withContext(NonCancellable) {

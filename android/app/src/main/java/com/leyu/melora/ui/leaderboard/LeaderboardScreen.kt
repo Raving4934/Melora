@@ -7,17 +7,18 @@ import com.leyu.melora.ui.common.DetailPageHost
 import com.leyu.melora.ui.common.chromeContentPadding
 import com.leyu.melora.ui.common.LoadMoreOnScroll
 import com.leyu.melora.ui.common.LocalChromeTopInset
+import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.FastScrollToTopEffect
 import com.leyu.melora.ui.common.rememberFastScrollToTop
 import com.leyu.melora.ui.common.titleScrollToTop
 
 import android.content.Context
+import android.os.SystemClock
 
 import com.leyu.melora.ui.common.PageBackHandler as BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -40,23 +41,21 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.Explore
-import androidx.compose.material.icons.outlined.Whatshot
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -72,7 +71,8 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -81,12 +81,20 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.SingletonImageLoader
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import coil3.size.Precision
+import coil3.size.Scale
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlatformSource
 import com.leyu.melora.playback.PlaybackController
@@ -108,33 +116,35 @@ import com.leyu.melora.ui.audiobook.BookCatalogContent
 import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.common.BrandBlue
 import com.leyu.melora.ui.common.CardPlayButton
+import com.leyu.melora.ui.common.CoverPlayButton
 import com.leyu.melora.ui.common.CardWhite
-import com.leyu.melora.ui.common.DividerSoft
 import com.leyu.melora.ui.common.EmptyState
 import com.leyu.melora.ui.common.ErrorState
 import com.leyu.melora.ui.common.LocalSongListState
 import com.leyu.melora.ui.common.PlaybackBars
 import com.leyu.melora.ui.common.PlaylistDetailContent
-import com.leyu.melora.ui.common.SkeletonCrossfade
+import com.leyu.melora.ui.common.pageInput
+import com.leyu.melora.ui.common.COVER_SKELETON_DELAY_MS
+import com.leyu.melora.ui.common.CoverSkeleton
+import com.leyu.melora.ui.common.CoverSkeletonOverlay
+import com.leyu.melora.ui.common.rememberCoverSkeleton
+import com.leyu.melora.ui.common.finishSkeleton
 import com.leyu.melora.ui.common.ShimmerBox
 import com.leyu.melora.ui.common.ShimmerTextLine
-import com.leyu.melora.ui.common.SkeletonPreviewRows
 import com.leyu.melora.ui.common.SkeletonSongList
 import com.leyu.melora.ui.common.OnlineSongRow
 import com.leyu.melora.ui.common.SongMoreSheet
-import com.leyu.melora.ui.common.SongPlaybackPrefix
 import com.leyu.melora.ui.common.TextMain
-import com.leyu.melora.ui.common.TextMuted
 import com.leyu.melora.ui.common.TextSub
 import com.leyu.melora.ui.common.WithSkeletonPulse
 import com.leyu.melora.ui.common.isLoadableArtworkUri
 import com.leyu.melora.ui.common.isCurrentListSong
-import com.leyu.melora.ui.common.sourceAliasDisplay
 import com.leyu.melora.ui.common.toUiTracks
 import com.leyu.melora.ui.common.runCatchingCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 
-private const val BOARD_SONGS_TTL_MS = 15 * 60 * 1000L
+private const val BOARD_CACHE_TTL_MS = 15 * 60 * 1000L
 private const val BOARD_PREVIEW_LIMIT = 3
 private fun boardPreviewCacheKey(platform: String, boardId: String) = "boardSongsPreview.$platform.$boardId"
 private fun boardPageCacheKey(platform: String, boardId: String) = "boardSongsPage.$platform.$boardId"
@@ -142,6 +152,17 @@ private fun bookBoardPreviewCacheKey(platform: String, boardId: String) = "board
 
 private enum class LeaderboardLoad { Initial, Retry, Refresh }
 private class LeaderboardRequest(val kind: LeaderboardLoad)
+private class LeaderboardPage(val platform: PlatformSource, val listState: LazyListState) {
+    val cacheKey = "boards.${platform.id}"
+    var boards by mutableStateOf(OnlineCache.peek<List<BoardItem>>(cacheKey).orEmpty())
+    var request by mutableStateOf<LeaderboardRequest?>(LeaderboardRequest(LeaderboardLoad.Initial))
+    var error by mutableStateOf<String?>(null)
+
+    val loading get() = boards.isEmpty() && request?.kind == LeaderboardLoad.Initial
+    val refreshing get() = request?.kind == LeaderboardLoad.Refresh
+    var firstRowSkeletonSince by mutableStateOf<Long?>(null)
+}
+
 private data class BoardSelection(val platform: PlatformSource, val board: BoardItem)
 
 /** 详情与播放只使用完整第一页快照，预览使用独立的三首快照，避免内容边界互相污染。 */
@@ -149,16 +170,16 @@ private suspend fun loadBoardPage(context: Context, platform: String, boardId: S
     if (page > 1) return OnlineRepository.boardSongs(context, platform, boardId, page)
     return OnlineCache.refresh<SongPage>(
         boardPageCacheKey(platform, boardId),
-        BOARD_SONGS_TTL_MS,
+        BOARD_CACHE_TTL_MS,
     ) {
         OnlineRepository.boardSongs(context, platform, boardId, 1)
     }
 }
 
 private suspend fun loadBoardPreview(context: Context, platform: String, boardId: String): SongPage {
-    OnlineCache.get<SongPage>(boardPageCacheKey(platform, boardId), BOARD_SONGS_TTL_MS)
+    OnlineCache.get<SongPage>(boardPageCacheKey(platform, boardId), BOARD_CACHE_TTL_MS)
         ?.let { return it.copy(entries = it.list.take(BOARD_PREVIEW_LIMIT)) }
-    return OnlineCache.refresh<SongPage>(boardPreviewCacheKey(platform, boardId), BOARD_SONGS_TTL_MS) {
+    return OnlineCache.refresh<SongPage>(boardPreviewCacheKey(platform, boardId), BOARD_CACHE_TTL_MS) {
         OnlineRepository.boardSongs(context, platform, boardId, page = 1, limit = BOARD_PREVIEW_LIMIT)
             .let { it.copy(entries = it.list.take(BOARD_PREVIEW_LIMIT)) }
     }
@@ -186,7 +207,7 @@ private fun cachedBoardPreview(platform: String, board: BoardItem): List<BoardPr
 
 private suspend fun loadBoardPreviewEntries(context: Context, platform: String, board: BoardItem): List<BoardPreviewEntry> =
     if (board.isBookChart(platform)) {
-        OnlineCache.refresh<PlaylistPage>(bookBoardPreviewCacheKey(platform, board.bangid), BOARD_SONGS_TTL_MS) {
+        OnlineCache.refresh<PlaylistPage>(bookBoardPreviewCacheKey(platform, board.bangid), BOARD_CACHE_TTL_MS) {
             OnlineRepository.boardBooks(context, platform, board.bangid, page = 1, limit = BOARD_PREVIEW_LIMIT)
         }.list.map { it.boardPreviewEntry() }
     } else {
@@ -212,13 +233,8 @@ private fun playBoard(context: Context, platform: String, board: BoardItem) {
     }
 }
 
-private val peakGradients = listOf(
-    Brush.linearGradient(listOf(Color(0xFF881337), Color(0xFFE11D48))),
-    Brush.linearGradient(listOf(Color(0xFF78350F), Color(0xFFD97706))),
-    Brush.linearGradient(listOf(Color(0xFF1E3A8A), Color(0xFF3B82F6))),
-)
-
-private val peakBadges = listOf(Color(0xFFE11D48), Color(0xFFD97706), Color(0xFF3B82F6))
+private val peakBadges = listOf(Color(0xFFB93253), Color(0xFFAB5014), Color(0xFF315FBF))
+private val peakBadgesDark = listOf(Color(0xFFFF8DA7), Color(0xFFFFB46B), Color(0xFF87B3FF))
 
 private val featuredGradients = listOf(
     Brush.verticalGradient(listOf(Color(0xFF973E48), Color(0xFF713842), Color(0xFF34202A))),
@@ -226,11 +242,9 @@ private val featuredGradients = listOf(
     Brush.verticalGradient(listOf(Color(0xFF117498), Color(0xFF185675), Color(0xFF102D43))),
 )
 
-private val genreTagColors = listOf(
-    Color(0xFF059669), Color(0xFF7C3AED), Color(0xFFDB2777),
-    Color(0xFF2563EB), Color(0xFFD97706), Color(0xFF4B5563),
-)
-private val FeaturedGridTopGap = 12.dp
+private val GenreCoverRadius = 12.dp
+private val FeaturedTopGap = 8.dp
+private const val LIST_COVER_FRACTION = 0.36f
 private const val FEATURED_BOARD_MIN_CARD_WIDTH_DP = 172f
 private const val FEATURED_BOARD_SPACING_DP = 12f
 private const val GENRE_BOARD_MIN_CARD_WIDTH_DP = 132f
@@ -247,6 +261,7 @@ internal enum class FeaturedBoardLayout(val columns: Int) {
     val titleSize get() = if (this == CompactGrid) 15.sp else 23.sp
     val titleLineHeight get() = if (this == CompactGrid) 21.sp else 29.sp
     val playSize get() = if (this == CompactGrid) 32.dp else 36.dp
+    val rowGap get() = if (isGrid) 16.dp else 12.dp
     val coverSize get() = if (this == CompactGrid) 44.dp else 74.dp
     val coverSpacing get() = if (this == CompactGrid) 7.dp else 18.dp
     val sectionsGap get() = 8.dp
@@ -256,11 +271,16 @@ internal enum class FeaturedBoardLayout(val columns: Int) {
     }
 
     fun songHeight(density: Density) = with(density) {
-        maxOf(if (this@FeaturedBoardLayout == CompactGrid) 30.dp else 37.dp, 20.sp.toDp() + 8.dp)
+        val minimum = when (this@FeaturedBoardLayout) {
+            List -> 40.dp
+            CompactGrid -> 30.dp
+            Grid -> 37.dp
+        }
+        maxOf(minimum, 20.sp.toDp() + 8.dp)
     }
 
-    fun cardHeight(density: Density) =
-        padding * 2 + if (isGrid) headerHeight(density) + sectionsGap + songHeight(density) * BOARD_PREVIEW_LIMIT else 108.dp
+    fun cardHeight(density: Density) = songHeight(density) * BOARD_PREVIEW_LIMIT +
+        if (isGrid) padding * 2 + headerHeight(density) + sectionsGap else 0.dp
 }
 
 internal fun leaderboardFeaturedLayout(availableWidthDp: Float, fontScale: Float = 1f): FeaturedBoardLayout {
@@ -284,7 +304,7 @@ internal fun leaderboardGenreColumnCount(availableWidthDp: Float): Int {
 fun LeaderboardScreen(
     modifier: Modifier = Modifier,
     scrollToTopRequest: Int = 0,
-    primaryHeader: @Composable (title: (@Composable () -> Unit)?) -> Unit = { it?.invoke() },
+    primaryHeader: @Composable (title: @Composable () -> Unit) -> Unit = { it() },
 ) {
     val context = LocalContext.current
     // 平台切换完全由顶栏"平台筛选"驱动，页面即时跟随设置
@@ -292,50 +312,35 @@ fun LeaderboardScreen(
     val platform = PlatformSource.musicPlatform(platformId) ?: PlatformSource.Kuwo
     val pullEnabled by MeloraSettings.pullToRefresh.collectAsStateWithLifecycle()
 
-    val cacheTtl = 15 * 60 * 1000L
-    val boardsKey = "boards.${platform.id}"
-    var request by remember(platform.id) { mutableStateOf<LeaderboardRequest?>(LeaderboardRequest(LeaderboardLoad.Initial)) }
-    var error by remember(platform.id) { mutableStateOf<String?>(null) }
-    val refreshing = request?.kind == LeaderboardLoad.Refresh
-    val retrying = request?.kind == LeaderboardLoad.Retry || refreshing
-    // 秒开优先：先用已有缓存（哪怕过期）渲染，切换平台不再闪加载，过期数据由后台静默刷新
-    var boards by remember(platform.id) {
-        mutableStateOf(OnlineCache.peek<List<BoardItem>>(boardsKey).orEmpty())
-    }
-    var loading by remember(platform.id) { mutableStateOf(boards.isEmpty()) }
-    var selectedBoard by remember { mutableStateOf<BoardSelection?>(null) }
     val listState = key(platform.id) { rememberLazyListState() }
+    val page = remember(platform.id) { LeaderboardPage(platform, listState) }
     FastScrollToTopEffect(scrollToTopRequest, listState)
+    var selectedBoard by remember { mutableStateOf<BoardSelection?>(null) }
 
-    LaunchedEffect(platform.id, request) {
-        val current = request ?: return@LaunchedEffect
+    LaunchedEffect(page, page.request) {
+        val current = page.request ?: return@LaunchedEffect
         try {
-            if (current.kind == LeaderboardLoad.Initial && boards.isEmpty()) {
-                OnlineCache.hydrateBoardList(context, boardsKey)?.let {
+            if (current.kind == LeaderboardLoad.Initial && page.boards.isEmpty()) {
+                OnlineCache.hydrateBoardList(context, page.cacheKey)?.let {
                     ensureActive()
-                    if (request !== current) return@LaunchedEffect
-                    boards = it
-                    loading = false
+                    if (page.request !== current) return@LaunchedEffect
+                    page.boards = it
                 }
             }
             val fresh = if (current.kind == LeaderboardLoad.Initial) {
-                OnlineCache.get<List<BoardItem>>(boardsKey, cacheTtl)
+                OnlineCache.get<List<BoardItem>>(page.cacheKey, BOARD_CACHE_TTL_MS)
             } else {
                 null
             }
             if (fresh != null) {
                 ensureActive()
-                boards = fresh
-                loading = false
-                error = null
+                page.boards = fresh
+                page.error = null
                 return@LaunchedEffect
             }
 
-            val hasContent = boards.isNotEmpty()
-            if (!hasContent && current.kind != LeaderboardLoad.Refresh && error == null) {
-                loading = true
-            }
-            val requestToken = requireNotNull(OnlineCache.capturePageSnapshot(boardsKey))
+            val hasContent = page.boards.isNotEmpty()
+            val requestToken = requireNotNull(OnlineCache.capturePageSnapshot(page.cacheKey))
             val result = runCatchingCancellable {
                 OnlineRepository.boards(
                     context,
@@ -344,17 +349,16 @@ fun LeaderboardScreen(
                 )
             }
             ensureActive()
-            if (request !== current) return@LaunchedEffect
+            if (page.request !== current) return@LaunchedEffect
             result.onSuccess { items ->
-                val writtenAtMs = OnlineCache.putPageIfCurrent(requestToken, boardsKey, items.takeIf { it.isNotEmpty() })
+                val writtenAtMs = OnlineCache.putPageIfCurrent(requestToken, page.cacheKey, items.takeIf { it.isNotEmpty() })
                     ?: return@onSuccess
-                boards = items
-                loading = false
-                error = null
+                page.boards = items
+                page.error = null
                 if (writtenAtMs > 0L) {
                     OnlineCache.persistBoardList(
                         context,
-                        boardsKey,
+                        page.cacheKey,
                         items,
                         requestToken,
                         writtenAtMs,
@@ -365,14 +369,13 @@ fun LeaderboardScreen(
                 val message = failure.message ?: "榜单加载失败"
                 if (current.kind == LeaderboardLoad.Refresh) {
                     PlaybackController.postMessage(context, failure.message ?: "榜单同步失败")
-                } else if (boards.isEmpty()) {
-                    error = message
+                } else if (page.boards.isEmpty()) {
+                    page.error = message
                 }
             }
         } finally {
-            if (request === current) {
-                loading = false
-                request = null
+            if (page.request === current) {
+                page.request = null
             }
         }
     }
@@ -394,140 +397,182 @@ fun LeaderboardScreen(
             val density = LocalDensity.current
             val contentWidth = maxWidth - 32.dp
             val featuredLayout = leaderboardFeaturedLayout(contentWidth.value, density.fontScale)
-            val featuredColumns = featuredLayout.columns
             val genreColumns = leaderboardGenreColumnCount(contentWidth.value)
-            val grid = featuredLayout.isGrid
-            val topGap = if (grid) FeaturedGridTopGap else 0.dp
-            val officialTitle = if (grid) "官方榜" else "${sourceAliasDisplay(platform.id, platform.boardLabel)}官方榜"
-            val heading: @Composable () -> Unit = {
-                LeaderboardSectionHeading(officialTitle, official = true, layout = featuredLayout,
-                    modifier = Modifier.testTag("leaderboard-official-header"))
-            }
+            val coverSize = (contentWidth - GENRE_BOARD_SPACING_DP.dp * (genreColumns - 1)) / genreColumns
+            val visible = visibleLeaderboard(page)
             ChromeScaffold(
                 modifier = Modifier.fillMaxSize(),
                 expectedTopBarHeight = 64.dp,
-                topBar = { primaryHeader(if (grid) heading else null) },
+                topBar = { primaryHeader { LeaderboardTitle() } },
             ) {
                 PullRefreshContainer(
                     enabled = pullEnabled,
-                    refreshing = refreshing,
-                    onRefresh = { if (!refreshing) request = LeaderboardRequest(LeaderboardLoad.Refresh) },
+                    refreshing = page.refreshing,
+                    canPull = visible === page && !page.loading,
+                    onRefresh = { if (!page.refreshing) page.request = LeaderboardRequest(LeaderboardLoad.Refresh) },
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    val featuredBoards = boards.take(BOARD_PREVIEW_LIMIT)
-                    val featuredRows = featuredBoards.chunked(featuredColumns)
-                    val featuredRowKey = { row: List<BoardItem> ->
-                        "featured:${platform.id}:${row.joinToString("|") { it.bangid }}"
-                    }
-                    var previousFeaturedColumns by remember(platform.id) { mutableIntStateOf(featuredColumns) }
-                    var savedAnchorBoardId by remember(platform.id) { mutableStateOf<String?>(null) }
-                    if (previousFeaturedColumns != featuredColumns) {
-                        SideEffect {
-                            // 顶部保持顶部；滚动后按榜单身份定位，同时抵消标题移入顶栏时的留白差。
-                            val index = listState.firstVisibleItemIndex
-                            val offset = listState.firstVisibleItemScrollOffset
-                            if (index == 0 && offset == 0) {
-                                savedAnchorBoardId = null
-                            } else {
-                                val firstKey = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.key
-                                val previousRow = featuredBoards.chunked(previousFeaturedColumns)
-                                    .firstOrNull { featuredRowKey(it) == firstKey }
-                                val anchor = previousRow?.firstOrNull { it.bangid == savedAnchorBoardId } ?: previousRow?.firstOrNull()
-                                if (anchor != null) {
-                                    savedAnchorBoardId = anchor.bangid
-                                    val row = if (grid) 0 else featuredBoards.indexOf(anchor) + 1
-                                    val gapDelta = with(density) { FeaturedGridTopGap.roundToPx() } * if (grid) 1 else -1
-                                    val maxOffset = with(density) { featuredLayout.cardHeight(this).roundToPx() - 1 }
-                                    listState.requestScrollToItem(row, (offset + gapDelta).coerceAtMost(maxOffset))
-                                }
-                            }
-                            previousFeaturedColumns = featuredColumns
-                        }
-                    }
-                    SkeletonCrossfade(
-                        visible = loading,
+                    Crossfade(
+                        targetState = visible,
                         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-                        skeleton = {
+                        animationSpec = if (MeloraAppearance.isEInk) snap() else tween(180),
+                        label = "leaderboardSwap",
+                    ) { shown ->
+                        if (shown == null) {
                             SkeletonLeaderboard(
-                                modifier = Modifier.fillMaxSize().padding(top = LocalChromeTopInset.current + topGap),
+                                modifier = Modifier.fillMaxSize().testTag("leaderboard-loading")
+                                    .padding(top = LocalChromeTopInset.current + FeaturedTopGap),
                                 genreColumns = genreColumns,
                                 featuredLayout = featuredLayout,
-                                officialTitle = officialTitle,
                             )
-                        },
-                    ) {
-                        when {
-                            error != null -> ErrorState(
-                                error!!,
-                                onRetry = { request = LeaderboardRequest(LeaderboardLoad.Retry) },
-                                retrying = retrying,
-                                modifier = Modifier.fillMaxSize().padding(top = LocalChromeTopInset.current),
-                            )
-                            boards.isEmpty() -> EmptyState("该平台暂无榜单", Modifier.fillMaxSize().padding(top = LocalChromeTopInset.current))
-                            else -> LazyColumn(
-                                state = listState,
-                                modifier = Modifier.fillMaxSize(),
-                                verticalArrangement = Arrangement.spacedBy(16.dp),
-                                contentPadding = chromeContentPadding(PaddingValues(top = topGap, bottom = 24.dp)),
-                            ) {
-                                if (!grid) item { heading() }
-
-                                // 主打三大榜（含实时 Top 3 直读）
-                                items(
-                                    items = featuredRows,
-                                    key = featuredRowKey,
-                                ) { rowItems ->
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(FEATURED_BOARD_SPACING_DP.dp),
-                                    ) {
-                                        rowItems.forEach { board ->
-                                            val position = boards.indexOf(board)
-                                            key(board.bangid) {
-                                                BoardPeekCard(
-                                                    platform = platform.id,
-                                                    board = board,
-                                                    layout = featuredLayout,
-                                                    position = position,
-                                                    onOpen = { selectedBoard = BoardSelection(platform, board) },
-                                                    modifier = Modifier.weight(1f),
-                                                )
-                                            }
-                                        }
-                                        repeat(featuredColumns - rowItems.size) { Spacer(Modifier.weight(1f)) }
-                                    }
-                                }
-
-                                if (boards.size > BOARD_PREVIEW_LIMIT) {
-                                    item {
-                                        LeaderboardSectionHeading("更多垂类榜单", official = false, layout = featuredLayout)
-                                    }
-
-                                    items(
-                                        items = boards.drop(BOARD_PREVIEW_LIMIT).chunked(genreColumns),
-                                        key = { rowItems -> rowItems.joinToString("|") { it.id } },
-                                    ) { rowItems ->
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(GENRE_BOARD_SPACING_DP.dp),
-                                        ) {
-                                            rowItems.forEach { board ->
-                                                val tagColor = genreTagColors[(boards.indexOf(board)) % genreTagColors.size]
-                                                GenreBoardCard(
-                                                    platform = platform.id,
-                                                    board = board,
-                                                    tagColor = tagColor,
-                                                    modifier = Modifier.weight(1f),
-                                                    onClick = { selectedBoard = BoardSelection(platform, board) },
-                                                )
-                                            }
-                                            repeat(genreColumns - rowItems.size) { Spacer(Modifier.weight(1f)) }
-                                        }
-                                    }
+                        } else {
+                            // 旧平台只参与退场绘制，不能再接收点击或无障碍操作。
+                            Box(Modifier.fillMaxSize().pageInput(shown === page)) {
+                                LeaderboardBody(shown, featuredLayout, genreColumns, coverSize) { board ->
+                                    selectedBoard = BoardSelection(shown.platform, board)
                                 }
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/** 快速命中磁盘时从旧榜直接过渡到新榜。慢请求进入等高占位，连切平台不重置等待时间。 */
+@Composable
+private fun visibleLeaderboard(page: LeaderboardPage): LeaderboardPage? {
+    val ready = page.takeUnless { it.loading }
+    var visible by remember { mutableStateOf(ready) }
+    val since = remember(visible) { SystemClock.uptimeMillis() }
+    LaunchedEffect(ready) {
+        if (ready === visible) return@LaunchedEffect
+        if (ready == null) delay(COVER_SKELETON_DELAY_MS)
+        else if (visible == null) {
+            finishSkeleton(since)
+            ready.firstRowSkeletonSince = since
+        }
+        visible = ready
+    }
+    return visible
+}
+
+@Composable
+private fun LeaderboardBody(
+    page: LeaderboardPage,
+    featuredLayout: FeaturedBoardLayout,
+    genreColumns: Int,
+    coverSize: Dp,
+    onOpen: (BoardItem) -> Unit,
+) {
+    val platform = page.platform
+    val boards = page.boards
+    val error = page.error
+    if (boards.isEmpty()) {
+        val modifier = Modifier.fillMaxSize().padding(top = LocalChromeTopInset.current)
+        if (error == null) EmptyState("该平台暂无榜单", modifier)
+        else ErrorState(error, onRetry = { page.request = LeaderboardRequest(LeaderboardLoad.Retry) },
+            retrying = page.request != null, modifier = modifier)
+        return
+    }
+
+    val listState = page.listState
+    val density = LocalDensity.current
+    val featuredColumns = featuredLayout.columns
+    val grid = featuredLayout.isGrid
+    val featuredBoards = boards.take(BOARD_PREVIEW_LIMIT)
+    val featuredRows = featuredBoards.chunked(featuredColumns)
+    val featuredRowKey = { row: List<BoardItem> ->
+        "featured:${platform.id}:${row.joinToString("|") { it.bangid }}"
+    }
+    var previousFeaturedColumns by remember { mutableIntStateOf(featuredColumns) }
+    var savedAnchorBoardId by remember { mutableStateOf<String?>(null) }
+    if (previousFeaturedColumns != featuredColumns) {
+        SideEffect {
+            // 三列合为同一行时，即使偏移为零，也要记得是哪一张榜单靠着顶栏。
+            val index = listState.firstVisibleItemIndex
+            val firstKey = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.key
+            val row = featuredBoards.chunked(previousFeaturedColumns)
+                .firstOrNull { featuredRowKey(it) == firstKey }
+            val anchor = row?.firstOrNull { it.bangid == savedAnchorBoardId } ?: row?.firstOrNull()
+            savedAnchorBoardId = if (grid && index > 0) anchor?.bangid else null
+            if (anchor != null) {
+                val maxOffset = with(density) { featuredLayout.cardHeight(this).roundToPx() - 1 }
+                listState.requestScrollToItem(
+                    if (grid) 0 else featuredBoards.indexOf(anchor),
+                    listState.firstVisibleItemScrollOffset.coerceAtMost(maxOffset),
+                )
+            }
+            previousFeaturedColumns = featuredColumns
+        }
+    } else if (savedAnchorBoardId != null && listState.isScrollInProgress) {
+        // 主动浏览后以新位置为准，回到单列时不再跳回旧榜单。
+        SideEffect { savedAnchorBoardId = null }
+    }
+    val genreRows = remember(boards, genreColumns) { boards.drop(BOARD_PREVIEW_LIMIT).chunked(genreColumns) }
+    // 从整页骨架接续首排占位，避免旧骨架淡出后又闪一次。滚动回来仍按普通图片加载。
+    val firstRowSkeleton = page.firstRowSkeletonSince
+    if (firstRowSkeleton != null) SideEffect { page.firstRowSkeletonSince = null }
+    val coverPx = with(density) { coverSize.roundToPx() }
+    if (genreRows.isNotEmpty() && coverPx > 0) {
+        PreloadGenreCovers(listState, featuredRows.size + 1, genreRows, coverPx)
+    }
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(featuredLayout.rowGap),
+        contentPadding = chromeContentPadding(PaddingValues(top = FeaturedTopGap, bottom = 24.dp)),
+    ) {
+        // 主打三大榜（含实时 Top 3 直读）
+        items(
+            items = featuredRows,
+            key = featuredRowKey,
+        ) { rowItems ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(FEATURED_BOARD_SPACING_DP.dp),
+            ) {
+                rowItems.forEach { board ->
+                    val position = boards.indexOf(board)
+                    key(board.bangid) {
+                        BoardPeekCard(
+                            platform = platform.id,
+                            board = board,
+                            layout = featuredLayout,
+                            position = position,
+                            onOpen = { onOpen(board) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                repeat(featuredColumns - rowItems.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+
+        if (genreRows.isNotEmpty()) {
+            item {
+                GenreHeading(featuredLayout)
+            }
+
+            items(
+                items = genreRows,
+                key = { rowItems -> rowItems.joinToString("|") { it.id } },
+            ) { rowItems ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(GENRE_BOARD_SPACING_DP.dp),
+                ) {
+                    rowItems.forEach { board ->
+                        GenreBoardCard(
+                            platform = platform.id,
+                            board = board,
+                            initialSkeleton = if (rowItems === genreRows.first()) firstRowSkeleton else null,
+                            modifier = Modifier.weight(1f),
+                            onClick = { onOpen(board) },
+                        )
+                    }
+                    repeat(genreColumns - rowItems.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         }
@@ -589,7 +634,7 @@ private fun BoardDetailHeader(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(onClick = onBack) {
-            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回", tint = TextMain)
+            Icon(MeloraIcons.Back, contentDescription = "返回", tint = TextMain)
         }
         Column(
             modifier = Modifier.weight(1f).fillMaxHeight().titleScrollToTop(scrollToTop),
@@ -741,27 +786,6 @@ internal fun BoardDetailContent(
     moreSong?.let { song -> SongMoreSheet(song) { moreSong = null } }
 }
 
-/** 标准黑胶唱片：深色盘体、同心沟槽、唱标与轴孔。 */
-@Composable
-private fun VinylDisc(
-    accent: Color,
-    modifier: Modifier = Modifier,
-) {
-    Canvas(modifier = modifier) {
-        val radius = size.minDimension / 2f
-        drawCircle(color = Color(0xFF17191F), radius = radius)
-        listOf(0.88f, 0.73f, 0.58f, 0.43f).forEach { ratio ->
-            drawCircle(
-                color = Color.White.copy(alpha = 0.08f),
-                radius = radius * ratio,
-                style = Stroke(width = 0.7.dp.toPx()),
-            )
-        }
-        drawCircle(color = accent.copy(alpha = 0.9f), radius = radius * 0.22f)
-        drawCircle(color = Color(0xFF101218), radius = radius * 0.055f)
-    }
-}
-
 // 加载态和真实榜单共用卡片外框，拉取预览或补齐封面不会改变垂类榜单的位置。
 @Composable
 private fun FeaturedBoardFrame(
@@ -772,7 +796,7 @@ private fun FeaturedBoardFrame(
     previews: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(if (layout.isGrid) 20.dp else 16.dp)
     Surface(
         shape = shape,
         color = CardWhite,
@@ -789,9 +813,9 @@ private fun FeaturedBoardFrame(
                 )
                 onDrawBehind { drawRect(light) }
             })
-            .padding(layout.padding)
+            .padding(horizontal = layout.padding)
         if (layout.isGrid) {
-            Column(inner, verticalArrangement = Arrangement.spacedBy(layout.sectionsGap)) {
+            Column(inner.padding(vertical = layout.padding), verticalArrangement = Arrangement.spacedBy(layout.sectionsGap)) {
                 Box(Modifier.fillMaxWidth().height(layout.headerHeight(density)), content = header)
                 Box(Modifier.fillMaxWidth().height(layout.songHeight(density) * BOARD_PREVIEW_LIMIT)) {
                     previews()
@@ -799,11 +823,15 @@ private fun FeaturedBoardFrame(
             }
         } else {
             Row(
-                modifier = inner.height(108.dp),
+                modifier = inner.height(layout.cardHeight(density)),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(Modifier.width(128.dp).fillMaxHeight(), content = header)
+                Box(
+                    Modifier.widthIn(max = 96.dp / LIST_COVER_FRACTION)
+                        .fillMaxWidth(LIST_COVER_FRACTION).fillMaxHeight(),
+                    content = header,
+                )
                 Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.CenterStart) { previews() }
             }
         }
@@ -811,61 +839,40 @@ private fun FeaturedBoardFrame(
 }
 
 @Composable
-private fun LeaderboardSectionHeading(
-    title: String,
-    official: Boolean,
-    layout: FeaturedBoardLayout,
-    modifier: Modifier = Modifier,
-    loading: Boolean = false,
-) {
-    val grid = layout.isGrid
-    val fontSize = if (grid) 20.sp else 17.sp
-    val weight = if (grid) FontWeight.SemiBold else FontWeight.Medium
-    val iconSize = if (grid) 20.dp else 18.dp
+private fun LeaderboardTitle() {
     Row(
-        modifier = modifier.fillMaxWidth().padding(top = if (grid && official) 0.dp else 4.dp).semantics { heading() },
+        modifier = Modifier.testTag("leaderboard-official-header").semantics { heading() },
         verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("排行榜", color = TextMain, fontSize = 19.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+        Spacer(Modifier.width(8.dp))
+        Text("每日更新", color = TextSub, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun GenreHeading(layout: FeaturedBoardLayout, loading: Boolean = false) {
+    val title = "更多垂类榜单"
+    val fontSize = if (layout.isGrid) 20.sp else 16.sp
+    val iconSize = if (layout.isGrid) 20.dp else 18.dp
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = if (layout.isGrid) 4.dp else 8.dp).semantics { heading() },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (loading) {
             ShimmerBox(Modifier.size(iconSize), cornerRadius = 6.dp)
+            ShimmerTextLine(title, fontSize, fontWeight = FontWeight.SemiBold, shimmerHeight = 17.dp)
         } else {
-            Icon(
-                if (official) Icons.Outlined.Whatshot else Icons.Outlined.Explore,
-                contentDescription = null,
-                tint = if (official && !grid && !MeloraAppearance.isEInk) Color(0xFFDC2626) else BrandBlue,
-                modifier = Modifier.size(iconSize),
-            )
-        }
-        Spacer(Modifier.width(6.dp))
-        if (loading) {
-            ShimmerTextLine(title, fontSize, fontWeight = weight, shimmerHeight = 17.dp)
-        } else {
+            Icon(MeloraIcons.Discover, null, tint = TextSub, modifier = Modifier.size(iconSize))
             Text(
                 title,
                 color = TextMain,
                 fontSize = fontSize,
-                fontWeight = weight,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-        }
-        if (official) {
-            Spacer(Modifier.width(8.dp))
-            val subtitle = if (grid) "每日更新" else "官方榜单 · 每日更新"
-            val size = if (grid) 12.sp else 11.sp
-            val padding = Modifier.padding(top = 2.dp)
-            if (loading) {
-                ShimmerTextLine(subtitle, size, modifier = padding, shimmerHeight = 10.dp)
-            } else {
-                Text(
-                    subtitle,
-                    color = if (grid) TextSub else TextMuted,
-                    fontSize = size,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = padding,
-                )
-            }
         }
     }
 }
@@ -875,13 +882,11 @@ internal fun SkeletonLeaderboard(
     featuredLayout: FeaturedBoardLayout,
     genreColumns: Int,
     modifier: Modifier = Modifier,
-    officialTitle: String = if (featuredLayout.isGrid) "官方榜" else "平台官方榜",
 ) = WithSkeletonPulse {
     Column(
         modifier = modifier.fillMaxWidth().clearAndSetSemantics {},
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(featuredLayout.rowGap),
     ) {
-        if (!featuredLayout.isGrid) LeaderboardSectionHeading(officialTitle, official = true, layout = featuredLayout, loading = true)
         repeat(BOARD_PREVIEW_LIMIT / featuredLayout.columns) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(FEATURED_BOARD_SPACING_DP.dp)) {
                 repeat(featuredLayout.columns) {
@@ -902,8 +907,7 @@ internal fun SkeletonLeaderboard(
                                     cornerRadius = 10.dp,
                                 )
                             } else {
-                                ShimmerBox(Modifier.size(80.dp).align(Alignment.CenterEnd), cornerRadius = 40.dp)
-                                ShimmerBox(Modifier.size(88.dp).align(Alignment.CenterStart), cornerRadius = 16.dp)
+                                ShimmerBox(Modifier.fillMaxWidth().aspectRatio(1f).align(Alignment.CenterStart), cornerRadius = 12.dp)
                             }
                         },
                         previews = { BoardPreviewSkeleton(featuredLayout) },
@@ -911,10 +915,10 @@ internal fun SkeletonLeaderboard(
                 }
             }
         }
-        LeaderboardSectionHeading("更多垂类榜单", official = false, layout = featuredLayout, loading = true)
+        GenreHeading(featuredLayout, loading = true)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(GENRE_BOARD_SPACING_DP.dp)) {
             repeat(genreColumns) {
-                ShimmerBox(Modifier.weight(1f).aspectRatio(1f), cornerRadius = 16.dp)
+                CoverSkeleton(Modifier.weight(1f).aspectRatio(1f), GenreCoverRadius)
             }
         }
     }
@@ -922,22 +926,22 @@ internal fun SkeletonLeaderboard(
 
 @Composable
 private fun BoardPreviewSkeleton(layout: FeaturedBoardLayout, ink: Color? = null) {
-    if (!layout.isGrid) {
-        SkeletonPreviewRows()
-        return
-    }
     val height = layout.songHeight(LocalDensity.current)
     WithSkeletonPulse {
-        Column(Modifier.fillMaxWidth().clearAndSetSemantics {}) {
+        Column(Modifier.fillMaxWidth().testTag("leaderboard-preview-loading").clearAndSetSemantics {}) {
             repeat(BOARD_PREVIEW_LIMIT) {
-                Box(Modifier.fillMaxWidth().height(height)) {
+                Row(
+                    Modifier.fillMaxWidth().height(height),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     ShimmerBox(
-                        Modifier.align(Alignment.CenterStart).fillMaxWidth(0.54f).height(11.dp),
+                        Modifier.fillMaxWidth(0.54f).height(11.dp),
                         baseColor = ink?.copy(alpha = 0.12f),
                         highlightColor = ink?.copy(alpha = 0.22f),
                     )
                     ShimmerBox(
-                        Modifier.align(Alignment.CenterEnd).fillMaxWidth(0.18f).height(9.dp),
+                        Modifier.fillMaxWidth(0.42f).height(9.dp),
                         baseColor = ink?.copy(alpha = 0.10f),
                         highlightColor = ink?.copy(alpha = 0.18f),
                     )
@@ -965,9 +969,11 @@ private fun BoardPeekCard(
     var attempt by remember(boardKey) { mutableIntStateOf(0) }
 
     LaunchedEffect(boardKey, attempt) {
+        val started = SystemClock.uptimeMillis()
         if (entries.isEmpty()) failed = false
-        runCatchingCancellable { loadBoardPreviewEntries(context, platform, board) }
-            .onSuccess { entries = it.take(BOARD_PREVIEW_LIMIT); loaded = true }
+        val result = runCatchingCancellable { loadBoardPreviewEntries(context, platform, board) }
+        if (entries.isEmpty()) finishSkeleton(started)
+        result.onSuccess { entries = it.take(BOARD_PREVIEW_LIMIT); loaded = true }
             .onFailure { if (entries.isEmpty()) failed = true }
     }
 
@@ -976,31 +982,8 @@ private fun BoardPeekCard(
     val ink = if (useGradient) Color.White else TextMain
     val secondaryInk = if (useGradient) Color.White.copy(alpha = 0.76f) else TextSub
     val accent = peakBadges[position % peakBadges.size]
-    val play: @Composable (Modifier) -> Unit = { buttonModifier ->
-        if (!isBookChart) {
-            CardPlayButton(
-                queueId = "board.$platform.${board.bangid}",
-                onPlay = { playBoard(context, platform, board) },
-                modifier = buttonModifier,
-                size = if (layout.isGrid) layout.playSize else 26.dp,
-                iconSize = when (layout) {
-                    FeaturedBoardLayout.List -> 16.dp
-                    FeaturedBoardLayout.CompactGrid -> 21.dp
-                    FeaturedBoardLayout.Grid -> 22.dp
-                },
-                background = when {
-                    useGradient -> Color.White
-                    layout.isGrid -> TextMain
-                    else -> Color.Black.copy(alpha = 0.45f)
-                },
-                tint = when {
-                    useGradient -> Color(0xFF19212D)
-                    layout.isGrid -> CardWhite
-                    else -> Color.White
-                },
-            )
-        }
-    }
+    val queueId = "board.$platform.${board.bangid}"
+    val onPlay: () -> Unit = { playBoard(context, platform, board) }
     FeaturedBoardFrame(
         layout = layout,
         modifier = modifier.testTag("leaderboard-featured-${board.bangid}"),
@@ -1016,17 +999,28 @@ private fun BoardPeekCard(
                     layout = layout,
                     ink = ink,
                     onOpen = onOpen,
-                    play = play,
+                    play = { button ->
+                        if (!isBookChart) CardPlayButton(
+                            queueId = queueId,
+                            onPlay = onPlay,
+                            modifier = button,
+                            size = layout.playSize,
+                            iconSize = if (layout == FeaturedBoardLayout.CompactGrid) 21.dp else 22.dp,
+                            background = if (eInk) TextMain else Color.White,
+                            tint = if (eInk) CardWhite else Color(0xFF19212D),
+                        )
+                    },
                 )
             } else {
+                val cover = entries.firstNotNullOfOrNull { it.artwork?.takeIf(::isLoadableArtworkUri) }
+                    ?: rememberOnlineSongCover(entries.firstOrNull()?.song, enabled = true)
+                    ?: board.img?.takeIf { loaded || failed }
                 CompactBoardHeader(
                     title = board.name,
-                    cover = board.img ?: entries.firstOrNull()?.artwork,
-                    gradient = peakGradients[position % peakGradients.size],
+                    cover = cover,
                     accent = accent,
-                    isBookChart = isBookChart,
                     onOpen = onOpen,
-                    play = play,
+                    play = { if (!isBookChart) CoverPlayButton(queueId, onPlay) },
                 )
             }
         },
@@ -1052,7 +1046,11 @@ private fun BoardPeekCard(
                             layout = layout,
                             ink = ink,
                             secondaryInk = secondaryInk,
-                            rankInk = if (layout.isGrid) ink else accent,
+                            rankInk = when {
+                                layout.isGrid || eInk -> ink
+                                MeloraAppearance.isDark -> peakBadgesDark[position % peakBadgesDark.size]
+                                else -> accent
+                            },
                             onClick = { entry ->
                                 val song = entry.song
                                 if (song != null) PlaybackController.playTrack(context, UiTrack.fromOnline(song))
@@ -1125,7 +1123,7 @@ private fun FeaturedBoardHeader(
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 Icon(
-                    Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                    MeloraIcons.ChevronRight,
                     contentDescription = null,
                     tint = ink.copy(alpha = 0.76f),
                     modifier = Modifier.size(if (layout == FeaturedBoardLayout.CompactGrid) 14.dp else 18.dp),
@@ -1160,43 +1158,43 @@ private fun FeaturedBoardHeader(
 private fun CompactBoardHeader(
     title: String,
     cover: String?,
-    gradient: Brush,
     accent: Color,
-    isBookChart: Boolean,
     onOpen: () -> Unit,
-    play: @Composable (Modifier) -> Unit,
+    play: @Composable BoxScope.() -> Unit,
 ) {
+    val eInk = MeloraAppearance.isEInk
+    val color = if (eInk) Color.Black else accent
+    val density = LocalDensity.current
+    val shade = remember {
+        Brush.verticalGradient(
+            0f to Color(0xAA101523), 0.36f to Color(0x66101523),
+            0.72f to Color(0x10101523), 1f to Color(0x48101523),
+        )
+    }
     Box(
-        modifier = Modifier.fillMaxSize().clickable(onClick = onOpen),
+        modifier = Modifier.fillMaxSize().clickable(role = Role.Button, onClickLabel = "查看榜单", onClick = onOpen),
         contentAlignment = Alignment.CenterStart,
     ) {
-        VinylDisc(accent, Modifier.size(80.dp).align(Alignment.CenterEnd))
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = Color.Transparent,
-            shadowElevation = 1.dp,
-            modifier = Modifier.size(88.dp).align(Alignment.CenterStart),
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(1f)
+                .clip(RoundedCornerShape(12.dp)).background(color),
         ) {
-            Box(Modifier.fillMaxSize().background(gradient)) {
-                if (cover != null) {
-                    SongArtwork(cover, Modifier.fillMaxSize(), cornerRadius = 16)
-                    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.16f)))
-                }
-                if (isBookChart) {
-                    Text(
-                        title,
-                        color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth()
-                            .background(Color.Black.copy(alpha = 0.62f))
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                    )
-                }
-                play(Modifier.align(Alignment.BottomEnd).padding(7.dp))
+            if (cover != null && isLoadableArtworkUri(cover)) {
+                SongArtwork(cover, Modifier.fillMaxSize(), cornerRadius = 0, crossfade = !eInk)
             }
+            Box(Modifier.fillMaxSize().background(shade))
+            Text(
+                title,
+                style = LocalTextStyle.current.copy(lineBreak = LineBreak.Heading),
+                color = Color.White,
+                fontSize = with(density) { minOf(15.sp.toDp(), 18.dp).toSp() },
+                lineHeight = with(density) { minOf(19.sp.toDp(), 22.dp).toSp() },
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 8.dp, end = 6.dp, top = 8.dp, bottom = 32.dp),
+            )
+            play()
         }
     }
 }
@@ -1211,165 +1209,175 @@ private fun BoardPreviewSongs(
     onClick: (BoardPreviewEntry) -> Unit,
 ) {
     val grid = layout.isGrid
-    val compactGrid = layout == FeaturedBoardLayout.CompactGrid
     val rankWidth = if (layout == FeaturedBoardLayout.Grid) 22.dp else 18.dp
     val songHeight = layout.songHeight(LocalDensity.current)
-    Column(
-        Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(if (grid) 0.dp else 7.dp),
-    ) {
+    Column(Modifier.fillMaxWidth()) {
         entries.take(BOARD_PREVIEW_LIMIT).forEachIndexed { index, entry ->
             Row(
-                modifier = Modifier.fillMaxWidth()
-                    .then(if (grid) Modifier.height(songHeight) else Modifier)
+                modifier = Modifier.fillMaxWidth().height(songHeight)
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable(role = Role.Button, onClick = { onClick(entry) })
-                    .padding(vertical = 1.dp),
+                    .clickable(role = Role.Button, onClick = { onClick(entry) }),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val current = entry.song?.let { isCurrentListSong(it) } == true
-                if (grid && current) {
+                if (current) {
                     PlaybackBars(
                         advancing = LocalSongListState.current.advancing.value,
-                        color = ink,
+                        color = if (grid) ink else BrandBlue,
                         modifier = Modifier.width(rankWidth).padding(end = rankWidth - 14.dp),
                         motionEnabled = !MeloraAppearance.isEInk,
                     )
                 } else {
                     Text(
                         text = "${index + 1}",
-                        fontSize = if (compactGrid) 12.sp else 14.sp,
-                        fontWeight = FontWeight.Black,
-                        color = if (index == 0) rankInk else if (grid) secondaryInk else TextMuted,
+                        fontSize = if (layout == FeaturedBoardLayout.Grid) 14.sp else 12.sp,
+                        fontWeight = if (index == 0) FontWeight.Bold else FontWeight.Medium,
+                        color = if (index == 0) rankInk else secondaryInk,
                         modifier = Modifier.width(rankWidth),
                     )
                 }
-                if (!grid) SongPlaybackPrefix(current)
                 Text(
                     text = entry.name,
                     fontSize = if (layout == FeaturedBoardLayout.Grid) 15.sp else 13.sp,
                     fontWeight = FontWeight.Medium,
-                    color = ink,
+                    color = if (current && !grid) BrandBlue else ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(2f, fill = grid),
+                    modifier = Modifier.weight(1f, fill = false),
                 )
                 if (entry.subtitle.isNotBlank()) {
+                    Spacer(Modifier.padding(horizontal = 5.dp).size(2.dp).background(secondaryInk, CircleShape))
                     Text(
-                        text = if (grid) entry.subtitle else " - ${entry.subtitle}",
+                        text = entry.subtitle,
                         fontSize = if (layout == FeaturedBoardLayout.Grid) 12.sp else 11.sp,
                         color = secondaryInk,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        textAlign = if (grid) TextAlign.End else TextAlign.Start,
-                        modifier = if (grid) {
-                            Modifier.padding(start = 8.dp)
-                                .widthIn(max = if (compactGrid) 50.dp else 90.dp)
-                        } else Modifier.weight(1f, fill = false),
+                        // 只限制歌手的最大宽度，短名字省下的空间全部留给歌名。
+                        modifier = Modifier.layout { measurable, constraints ->
+                            val artist = measurable.measure(constraints.copy(maxWidth = constraints.maxWidth * 3 / 8))
+                            layout(artist.width, artist.height) { artist.placeRelative(0, 0) }
+                        },
                     )
                 }
             }
-            if (!grid && index < entries.lastIndex) {
-                HorizontalDivider(
-                    color = DividerSoft,
-                    thickness = 0.6.dp,
-                    modifier = Modifier.padding(start = rankWidth),
+        }
+    }
+}
+
+// 用相同的行分组和图片缓存预取接下来的两排，重叠的行继续加载，快滑离开的请求自动取消。
+@Composable
+private fun PreloadGenreCovers(
+    state: LazyListState,
+    firstGenreIndex: Int,
+    rows: List<List<BoardItem>>,
+    sizePx: Int,
+) {
+    val next by remember(state, firstGenreIndex) {
+        derivedStateOf {
+            val last = state.layoutInfo.visibleItemsInfo.lastOrNull()
+            if (last == null) -1 else last.index + 1 - firstGenreIndex
+        }
+    }
+    if (next !in rows.indices) return
+    val context = LocalContext.current
+    val urls = rows.subList(next, minOf(next + 2, rows.size)).flatten()
+        .mapNotNull { it.img?.takeIf(::isLoadableArtworkUri) }.distinct()
+    urls.forEach { url ->
+        key(url) {
+            LaunchedEffect(context, sizePx) {
+                // 先让可见卡片发起请求，略过快速滑动中一闪而过的行。
+                delay(60)
+                SingletonImageLoader.get(context).execute(
+                    ImageRequest.Builder(context).data(url).size(sizePx).scale(Scale.FILL)
+                        .precision(Precision.INEXACT).build(),
                 )
             }
         }
     }
 }
 
-// 垂类榜单方卡
+private enum class PosterState { Loading, Loaded, Missing }
+
+// 垂类榜单优先展示平台海报。咪咕的 resource 图片是单曲封面，和自带榜名的 column 海报分开处理。
 @Composable
 private fun GenreBoardCard(
     platform: String,
     board: BoardItem,
-    tagColor: Color,
+    initialSkeleton: Long?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val isBookChart = board.isBookChart(platform)
+    val cover = board.img?.takeIf(::isLoadableArtworkUri)
+    var poster by remember(cover) {
+        mutableStateOf(if (cover == null) PosterState.Missing else PosterState.Loading)
+    }
+    val skeleton = rememberCoverSkeleton(cover, poster == PosterState.Loading, initialSkeleton)
+    val waiting = poster == PosterState.Loading || skeleton
+    val loaded = poster == PosterState.Loaded
+    val needsTitle = !waiting && (!loaded || (platform == "mg" && cover?.contains("/oss/resource/") == true))
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
-        color = CardWhite,
-        shadowElevation = 0.dp,
-        border = MeloraAppearance.cardBorder,
-        modifier = modifier.fillMaxWidth(),
+        enabled = !waiting,
+        shape = RoundedCornerShape(GenreCoverRadius),
+        color = when {
+            poster == PosterState.Loading -> Color.Transparent
+            poster == PosterState.Missing -> MeloraAppearance.softFill
+            // 酷我旧版封面可能只有透明底白字，只在图片就绪后为它衬底。
+            platform == "kw" && cover?.contains("/star/upload/") == true -> Color(0xFF354258)
+            else -> CardWhite
+        },
+        border = if (poster == PosterState.Loading) null else MeloraAppearance.cardBorder,
+        modifier = modifier.fillMaxWidth().aspectRatio(1f),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f)
-                .clip(RoundedCornerShape(16.dp))
-                // 渐变底常驻：透明榜单封面（酷我 logo）也能正常显示
-                .background(
-                    Brush.linearGradient(
-                        listOf(tagColor.copy(alpha = 0.85f), tagColor.copy(alpha = 0.45f)),
-                    ),
-                ),
-        ) {
-            if (!board.img.isNullOrBlank()) {
-                SongArtwork(board.img, Modifier.fillMaxSize(), cornerRadius = 16)
-            } else {
-                Text(
-                    text = board.name.take(2),
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.Black,
-                    color = Color.White.copy(alpha = 0.92f),
-                    modifier = Modifier.align(Alignment.Center),
+        Box(Modifier.fillMaxSize()) {
+            if (cover != null) {
+                val model = remember(context, cover) {
+                    ImageRequest.Builder(context).data(cover).crossfade(false).build()
+                }
+                AsyncImage(
+                    model = model,
+                    contentDescription = if (needsTitle) null else board.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                    onSuccess = { poster = PosterState.Loaded },
+                    onError = { poster = PosterState.Missing },
                 )
             }
-
-            // 底部渐变遮罩：兼顾封面通透度与三列紧凑卡片内白字可读性
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .fillMaxHeight(0.62f)
-                    .align(Alignment.BottomCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            0f to Color.Transparent,
-                            0.42f to Color.Black.copy(alpha = 0.44f),
-                            0.76f to Color.Black.copy(alpha = 0.78f),
-                            1f to Color.Black.copy(alpha = 0.88f),
-                        ),
-                    ),
-            )
-
-            if (!isBookChart) {
-                Box(
-                    modifier = Modifier
-                        .padding(6.dp)
-                        .align(Alignment.BottomEnd),
-                ) {
-                    CardPlayButton(
-                        queueId = "board.$platform.${board.bangid}",
-                        onPlay = { playBoard(context, platform, board) },
-                        size = 24.dp,
-                        iconSize = 14.dp,
-                    )
+            if (needsTitle) {
+                if (loaded) {
+                    Box(Modifier.fillMaxSize().background(
+                        Brush.verticalGradient(listOf(Color(0xB5101420), Color.Transparent)),
+                    ))
                 }
-            }
-
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth()
-                    .padding(start = 8.dp, end = if (isBookChart) 8.dp else 36.dp, bottom = 8.dp),
-            ) {
                 Text(
                     text = board.name,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    maxLines = 2,
+                    style = LocalTextStyle.current.copy(lineBreak = LineBreak.Heading),
+                    fontSize = if (loaded) 15.sp else 13.sp,
+                    fontWeight = if (loaded) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (loaded) Color.White else TextSub,
+                    textAlign = if (loaded) TextAlign.Start else TextAlign.Center,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
-                    lineHeight = 14.sp,
+                    lineHeight = 18.sp,
+                    modifier = if (loaded) {
+                        Modifier.padding(start = 10.dp, top = 10.dp, end = 8.dp, bottom = if (isBookChart) 8.dp else 32.dp)
+                    } else {
+                        Modifier.align(Alignment.Center).padding(horizontal = 8.dp)
+                            .padding(top = if (isBookChart) 0.dp else 16.dp, bottom = if (isBookChart) 0.dp else 32.dp)
+                    },
                 )
             }
+            if (!waiting && !isBookChart) {
+                CoverPlayButton(
+                    queueId = "board.$platform.${board.bangid}",
+                    onPlay = { playBoard(context, platform, board) },
+                    hasCover = loaded,
+                )
+            }
+            CoverSkeletonOverlay(skeleton, Modifier.fillMaxSize().testTag("genre-skeleton-${board.bangid}"), GenreCoverRadius)
         }
     }
 }

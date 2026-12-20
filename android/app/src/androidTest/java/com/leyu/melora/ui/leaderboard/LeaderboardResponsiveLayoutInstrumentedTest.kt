@@ -1,5 +1,7 @@
 package com.leyu.melora.ui.leaderboard
 
+import android.graphics.Bitmap
+import android.net.Uri
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -11,11 +13,16 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -27,6 +34,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.sdk.BoardItem
 import com.leyu.melora.playback.sdk.OnlineCache
@@ -35,6 +43,7 @@ import com.leyu.melora.playback.sdk.SongPage
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.common.SongListStateProvider
 import com.leyu.melora.ui.theme.MeloraTheme
+import java.io.File
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -110,7 +119,7 @@ class LeaderboardResponsiveLayoutInstrumentedTest {
 
     @Test fun scrolledThirdFeaturedBoardStaysAnchoredBetweenPhoneAndTablet() {
         show(paneHeight = 1200.dp, boardItems = (0..59).map(::board))
-        assertThirdFeaturedBoardStaysAnchored(itemIndex = 3) { paneWidth.value = 592.dp }
+        assertThirdFeaturedBoardStaysAnchored(itemIndex = 2) { paneWidth.value = 592.dp }
         assertThirdFeaturedBoardStaysAnchored { paneWidth.value = 392.dp }
     }
 
@@ -125,18 +134,106 @@ class LeaderboardResponsiveLayoutInstrumentedTest {
                     skeleton.value = false
                 }
                 compose.waitForIdle()
-                val grid = leaderboardFeaturedLayout((width - sidebar - 32).toFloat(), scale).isGrid
-                val start = if (grid) "leaderboard-featured-${boards.first().bangid}" else "leaderboard-official-header"
-                val header = compose.onNodeWithTag(start, useUnmergedTree = true).layoutBoundsInRootPx()
+                val header = compose.onNodeWithTag("leaderboard-featured-${boards.first().bangid}", useUnmergedTree = true)
+                    .layoutBoundsInRootPx()
                 val firstGenre = genreCard(3).layoutBoundsInRootPx()
                 assertEquals("测量对象必须是完整方卡，不能是标题或被视口裁切后的可见区域",
                     firstGenre.width, firstGenre.height, 1f)
-                // 宽屏标题在固定顶栏，列表与骨架都从首张卡片开始。
+                // 各宽度下标题都在固定顶栏，列表和骨架均从首张榜单开始。
                 val loadedHeightPx = firstGenre.bottom - header.top
                 compose.runOnIdle { skeleton.value = true }
                 compose.waitForIdle()
                 assertEquals("${width}dp / fontScale=$scale 的骨架不能引起换行或高度跳变，header=$header，card=$firstGenre",
                     loadedHeightPx, skeletonHeightPx.toFloat(), 1.5f)
+            }
+        }
+    }
+
+    @Test fun compactCoverKeepsASeparatePlayTargetInsideEachCard() {
+        paneWidth.value = 320.dp
+        show(paneHeight = 760.dp, density = 1f)
+        for (board in boards.take(3)) {
+            val tag = "leaderboard-featured-" + board.bangid
+            val card = compose.onNodeWithTag(tag, useUnmergedTree = true).layoutBoundsInRootPx()
+            val play = compose.awaitStable(compose.onNode(
+                hasAnyAncestor(hasTestTag(tag)) and hasContentDescription("播放") and hasClickAction(),
+            ))
+            assertEquals(48f, play.width, 0.5f)
+            assertEquals(play.width, play.height, 0.5f)
+            assertTrue(play.left > card.left && play.right < card.center.x)
+            assertTrue(play.top > card.top && play.bottom <= card.bottom)
+        }
+    }
+
+    @Test fun genrePosterIsReadableWithoutDuplicateTextAndFailedCoversKeepTheirTitle() {
+        val cache = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
+        val poster = File.createTempFile("genre-art", ".png", cache)
+        try {
+            val image = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+            image.eraseColor(android.graphics.Color.RED)
+            poster.outputStream().use { check(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            image.recycle()
+            val items = boards.toMutableList()
+            items[3] = items[3].copy(img = Uri.fromFile(poster).toString())
+            items[4] = items[4].copy(img = Uri.fromFile(File(cache, "$fixturePrefix-missing.png")).toString())
+            paneWidth.value = 392.dp
+            show(paneHeight = 800.dp, boardItems = items, density = 1f)
+            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(4)
+            val card = compose.onNode(hasClickAction() and hasContentDescription(items[3].name))
+            compose.awaitStable(card)
+            compose.waitUntil(5_000) {
+                val pixels = card.captureToImage().toPixelMap()
+                val middle = pixels[pixels.width / 2, pixels.height / 2]
+                middle.red > 0.9f && middle.green < 0.1f
+            }
+            compose.onNodeWithText(items[3].name, useUnmergedTree = true).assertDoesNotExist()
+            val missing = compose.awaitStable(genreCard(4))
+            assertEquals(card.layoutBoundsInRootPx().height, missing.height, 1f)
+            assertEquals(missing.height, genreCard(5).layoutBoundsInRootPx().height, 1f)
+        } finally {
+            poster.delete()
+        }
+    }
+
+    @Test fun genreCardKeepsItsTitleAndSeparatePlayActionAtLargeFontScale() {
+        paneWidth.value = 320.dp
+        fontScale.value = 1.6f
+        show(paneHeight = 760.dp, density = 1f)
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(4)
+        val card = genreCard(3).assertIsDisplayed().layoutBoundsInRootPx()
+        val play = compose.awaitStable(compose.onNode(
+            hasAnyAncestor(hasText(boards[3].name)) and hasContentDescription("播放") and hasClickAction(),
+        ))
+        assertEquals(48f, play.width, 0.5f)
+        assertEquals(play.width, play.height, 0.5f)
+        assertTrue(play.left >= card.left && play.right <= card.right)
+        assertTrue(play.top >= card.top && play.bottom <= card.bottom)
+    }
+
+    @Test fun phoneArtistsFollowTheTitleWithoutOverlappingLongNames() {
+        show()
+        for (width in listOf(392, 320)) {
+            compose.runOnIdle {
+                paneWidth.value = width.dp
+                fontScale.value = if (width == 320) 1.6f else 1f
+            }
+            compose.waitForIdle()
+            val card = compose.onNodeWithTag("leaderboard-featured-${boards.first().bangid}", useUnmergedTree = true)
+                .layoutBoundsInRootPx()
+            val heading = compose.onNodeWithTag("leaderboard-official-header").layoutBoundsInRootPx()
+            assertTrue("标题和首张榜单不能重叠", heading.bottom <= card.top)
+            val rows = (0..2).map { index ->
+                val title = compose.onNodeWithText(songTitle(0, index), useUnmergedTree = true).layoutBoundsInRootPx()
+                val artist = compose.onNodeWithText(artistName(0, index), useUnmergedTree = true).layoutBoundsInRootPx()
+                assertTrue("歌名与歌手不能重叠或越过卡片边界", title.right < artist.left && artist.right < card.right)
+                assertTrue("歌手需要可见空间", artist.width > 0)
+                if (index == 2) assertTrue("短歌手名不能挤占长歌名空间", artist.right >= card.right - 14 * TEST_DENSITY)
+                if (index > 0) assertTrue("长歌名应优先获得空间", title.width > artist.width)
+                assertTrue("歌手紧跟歌名", artist.left - title.right <= 14 * TEST_DENSITY + 1f)
+                artist
+            }
+            rows.zipWithNext().forEach { (a, b) ->
+                assertTrue("大字号时相邻行不能重叠", a.bottom <= b.top)
             }
         }
     }
@@ -153,13 +250,13 @@ class LeaderboardResponsiveLayoutInstrumentedTest {
         assertEquals(populated, genreCard(3).layoutBoundsInRootPx())
     }
 
-    private fun show(paneHeight: Dp? = null, boardItems: List<BoardItem> = boards) {
+    private fun show(paneHeight: Dp? = null, boardItems: List<BoardItem> = boards, density: Float = TEST_DENSITY) {
         OnlineCache.put("boards.kw", boardItems)
         cachePreviews(empty = false)
         MeloraSettings.leaderboardPlatform.value = "kw"
         compose.setContent {
             // 用较低测试密度让 1280dp 内容可在普通测试设备上完整测量；列数只依赖容器 dp。
-            CompositionLocalProvider(LocalDensity provides Density(TEST_DENSITY, fontScale.value)) {
+            CompositionLocalProvider(LocalDensity provides Density(density, fontScale.value)) {
                 MeloraTheme {
                     Box(Modifier.requiredWidth(paneWidth.value)
                         .then(if (paneHeight == null) Modifier.fillMaxHeight() else Modifier.requiredHeight(paneHeight))
@@ -187,7 +284,7 @@ class LeaderboardResponsiveLayoutInstrumentedTest {
         boards.take(3).forEachIndexed { boardIndex, board ->
             val songs = if (empty) emptyList() else (0..2).map { songIndex ->
                 OnlineSong(JSONObject().put("source", "kw").put("songmid", "${board.bangid}-$songIndex")
-                    .put("img", "file:///fixture-$songIndex.jpg").put("name", songTitle(boardIndex, songIndex)).put("singer", "很长的歌手名".repeat(10)))
+                    .put("img", "file:///fixture-$songIndex.jpg").put("name", songTitle(boardIndex, songIndex)).put("singer", artistName(boardIndex, songIndex)))
             }
             val page = SongPage(songs, total = songs.size, page = 1, allPage = 1)
             OnlineCache.put("boardSongsPage.kw.${board.bangid}", page)
@@ -200,12 +297,12 @@ class LeaderboardResponsiveLayoutInstrumentedTest {
         val preview = compose.onNodeWithTag("leaderboard-featured-${boards[2].bangid}", useUnmergedTree = true)
         if (itemIndex != null) list.performScrollToIndex(itemIndex)
         compose.awaitStable(preview)
-        val before = preview.assertIsDisplayed().layoutBoundsInRootPx()
+        val before = preview.layoutBoundsInRootPx()
         val listWidth = list.layoutBoundsInRootPx().width
         compose.runOnIdle(resize)
         compose.waitUntil(5_000) { list.layoutBoundsInRootPx().width != listWidth }
         compose.awaitStable(preview)
-        val after = preview.assertIsDisplayed().layoutBoundsInRootPx()
+        val after = preview.layoutBoundsInRootPx()
         assertEquals("变列后第三张主榜仍应停留在相同视口位置，不能跳到垂类榜单", before.top, after.top, 1f)
     }
 
@@ -234,7 +331,9 @@ class LeaderboardResponsiveLayoutInstrumentedTest {
         return compose.runOnIdle { Rect(node.positionInRoot, node.size.toSize()) }
     }
 
-    private fun songTitle(board: Int, song: Int) = "预览$board-$song" + "很长的歌曲名称".repeat(10)
+    private fun artistName(board: Int, song: Int) = if (song == 2) "人$board" else "艺人$board-$song" + "很长的歌手名".repeat(10)
+
+    private fun songTitle(board: Int, song: Int) = if (song == 0) "曲$board" else "预览$board-$song" + "很长的歌曲名称".repeat(10)
 
     private companion object {
         const val TEST_DENSITY = 0.25f

@@ -116,7 +116,11 @@ export default {
             const id = String(node.sourceid ?? '')
             const name = node.name || node.disname || ''
             if (!id || !name) continue
-            list.push({ id: 'kw__' + id, name, bangid: id, img: node.pic || null })
+            // pic5 和 pic2 是完整海报，pic 可能只有透明底的榜名。
+            const img = [node.pic5, node.pic2, node.pic]
+              .map(value => typeof value === 'string' ? value.trim() : '')
+              .find(value => value && value !== 'null') ?? null
+            list.push({ id: 'kw__' + id, name, bangid: id, img })
           }
         }
         walk(body.child)

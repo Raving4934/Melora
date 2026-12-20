@@ -4,7 +4,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Pause
@@ -17,9 +20,38 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.leyu.melora.playback.PlaybackController
+import com.leyu.melora.ui.theme.MeloraAppearance
+
+private val PlayBackground = Color.Black.copy(alpha = 0.45f)
+
+/** 小封面沿用歌单的无描边底色。圆面距边缘 6dp，48dp 触区只向封面内侧扩展。 */
+@Composable
+internal fun BoxScope.CoverPlayButton(
+    queueId: String,
+    onPlay: () -> Unit,
+    alignment: Alignment = Alignment.BottomEnd,
+    hasCover: Boolean = true,
+) {
+    val ink = MeloraAppearance.isEInk
+    CardPlayButton(
+        queueId = queueId,
+        onPlay = onPlay,
+        modifier = Modifier.align(alignment),
+        faceModifier = Modifier.size(48.dp).wrapContentSize(alignment).padding(6.dp),
+        size = 24.dp,
+        iconSize = 14.dp,
+        background = when {
+            ink -> Color.Black
+            hasCover -> PlayBackground
+            else -> TextSub.copy(alpha = 0.10f)
+        },
+        tint = if (hasCover || ink) Color.White else TextSub,
+    )
+}
 
 /**
  * 卡片播放按钮：
@@ -33,22 +65,25 @@ fun CardPlayButton(
     modifier: Modifier = Modifier,
     size: Dp = 28.dp,
     iconSize: Dp = 18.dp,
-    background: Color = Color.Black.copy(alpha = 0.45f),
+    background: Color = PlayBackground,
     tint: Color = Color.White,
+    faceModifier: Modifier = Modifier,
 ) {
     val (active, playing, loading) = rememberQueuePlayback(queueId)
     Box(
         modifier = modifier
-            .size(size)
-            .clip(CircleShape)
-            .background(background)
             .clickable(
                 enabled = !loading,
+                role = Role.Button,
                 indication = null,
                 interactionSource = remember { MutableInteractionSource() },
             ) {
                 if (active) PlaybackController.toggle() else onPlay()
-            },
+            }
+            .then(faceModifier)
+            .size(size)
+            .clip(CircleShape)
+            .background(background),
         contentAlignment = Alignment.Center,
     ) {
         if (loading) {

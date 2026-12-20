@@ -78,7 +78,7 @@ internal fun PageBackHandler(enabled: Boolean = true, onBack: () -> Unit) {
     }
 }
 
-private fun Modifier.pageInput(active: Boolean): Modifier = if (active) this else
+internal fun Modifier.pageInput(active: Boolean): Modifier = if (active) this else
     clearAndSetSemantics { }.pointerInput(Unit) {
         awaitPointerEventScope {
             while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }

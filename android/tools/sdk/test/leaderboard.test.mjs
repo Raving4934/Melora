@@ -139,6 +139,25 @@ const resetHttp = handler => {
   globalThis.__leaderboardHttp = handler
 }
 
+test('Kuwo board directory prefers full posters and falls back through empty image fields', async () => {
+  const kw = (await loadLeaderboard('kw')).default
+  const desktopPoster = 'https://example.test/chart-pc.png'
+  const poster = 'https://example.test/chart.png'
+  const titleImage = 'https://example.test/chart-title.png'
+  const child = [
+    { pic5: desktopPoster, pic2: poster, pic: titleImage },
+    { pic5: '  ', pic2: poster, pic: titleImage },
+    { pic5: null, pic2: 'null', pic: titleImage },
+    { pic5: 0, pic2: null, pic: '' },
+  ].map((images, index) => ({ sourceid: `${index + 1}`, name: `榜单${index + 1}`, ...images }))
+  resetHttp(() => ({ body: { child: [{ child }] } }))
+
+  const { list } = await kw.getBoards()
+
+  assert.deepEqual(list.map(board => board.img), [desktopPoster, poster, titleImage, null])
+  assert.equal(globalThis.__leaderboardRequests.length, 1)
+})
+
 test('leaderboard adapters accept a bounded preview without changing default page sizes', async () => {
   const kwModule = await loadLeaderboard('kw')
   const kw = kwModule.default
