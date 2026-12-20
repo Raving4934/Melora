@@ -32,6 +32,17 @@ class AudiobookNavigationSaverTest {
         assertEquals(null, BookBrowseSaver.restore(listOf("rank", "20", "VIP会员榜", "128")))
     }
 
+    @Test fun recommendationRouteRestoresByTitleWithoutSavingTheBooks() {
+        for (title in BookShelfTitles) {
+            val page = BookBrowse.Shelf(title)
+            val saved = with(BookBrowseSaver) { scope.save(page) } ?: error("shelf was not saved")
+            assertEquals(listOf("shelf", title), saved)
+            assertEquals(page, BookBrowseSaver.restore(saved))
+        }
+        assertEquals(null, BookBrowseSaver.restore(listOf("shelf")))
+        assertEquals(null, BookBrowseSaver.restore(listOf("shelf", "已下线栏目")))
+    }
+
     @Test fun detailSaverRestoresOnlyStableAlbumMetadataAndSearchRoute() {
         val original = OnlinePlaylist(JSONObject()
             .put("id", "book_album_fixture").put("name", "测试长篇作品")

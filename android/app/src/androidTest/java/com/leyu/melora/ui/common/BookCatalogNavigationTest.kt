@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.sdk.KwBookApi
+import com.leyu.melora.playback.sdk.KwBookUnavailableException
 import com.leyu.melora.playback.sdk.bookCatalogPageCacheKey
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
@@ -118,6 +119,65 @@ class BookCatalogNavigationTest {
         val chapter = compose.onNodeWithText("目录第${ordinal}集")
         compose.awaitStable(chapter)
         chapter.assertIsDisplayed()
+    }
+
+    @Test fun missingBookOffersOtherVersionsAndKeepsTheOriginalDetailOnReturn() {
+        val failure = KwBookUnavailableException(restricted = false)
+        val playing = PlaybackController.state.value.current?.uid
+        val directoryCacheKey = "playlistDetail.book.book_album_$id"
+        val searchCacheKey = "search:books:kw:目录测试专辑:1"
+        val previousSearch = OnlineCache.peek<KwBookApi.BookPage>(searchCacheKey)
+        val alternative = OnlinePlaylist(JSONObject().put("source", "kw")
+            .put("id", "book_album_alternative-$id").put("kind", "book").put("name", "另一位主播的版本"))
+        val original = OnlinePlaylist(JSONObject().put("source", "kw")
+            .put("id", "kw:book_album_$id").put("kind", "book").put("name", "已失效的原版"))
+        OnlineCache.put(directoryCacheKey, page(1))
+        OnlineCache.put(searchCacheKey, KwBookApi.BookPage(listOf(original, alternative), hasMore = false))
+        try {
+            show(waitForPicker = false) { throw failure }
+            val search = compose.onNodeWithText("搜索其他版本")
+            compose.awaitStable(search)
+            compose.onNodeWithText(checkNotNull(failure.message)).assertIsDisplayed()
+            compose.onNodeWithText("目录第1集").assertDoesNotExist()
+            compose.onNodeWithText("点击重试").assertDoesNotExist()
+            compose.onNodeWithText(alternative.name).assertDoesNotExist()
+
+            search.performClick()
+            compose.awaitStable(compose.onNodeWithText(alternative.name))
+            compose.onNodeWithText(original.name).assertDoesNotExist()
+            compose.onNodeWithContentDescription("返回原专辑").performClick()
+
+            compose.awaitStable(search)
+            assertEquals(listOf(1), requests.toList())
+            assertEquals(playing, PlaybackController.state.value.current?.uid)
+        } finally {
+            OnlineCache.clear(directoryCacheKey)
+            if (previousSearch == null) OnlineCache.clear(searchCacheKey)
+            else OnlineCache.put(searchCacheKey, previousSearch)
+        }
+    }
+
+    @Test fun restrictedBookKeepsSearchActionReachableInTabletDetail() {
+        val failure = KwBookUnavailableException(restricted = true)
+        show(viewport = { TabletViewport(it) }, standalone = true, waitForPicker = false) { throw failure }
+        compose.awaitStable(compose.onNodeWithTag("playlist-tracklist-pane"))
+        compose.onNodeWithText(checkNotNull(failure.message)).assertIsDisplayed()
+        compose.onNodeWithText("搜索其他版本").assertIsDisplayed().assertHasClickAction()
+        compose.onNodeWithText("点击重试").assertDoesNotExist()
+    }
+
+    @Test fun transientBookFailureCanBeRetriedWithoutSuggestingOtherVersions() {
+        var attempts = 0
+        show(waitForPicker = false) { number ->
+            if (attempts++ == 0) error("目录暂时连不上")
+            page(number)
+        }
+        val retry = compose.onNodeWithText("点击重试")
+        compose.awaitStable(retry)
+        compose.onNodeWithText("搜索其他版本").assertDoesNotExist()
+        retry.performClick()
+        awaitChapter(1)
+        assertEquals(listOf(1, 1), requests.toList())
     }
 
     @Test fun jumpingToThousandFetchesOnlyTargetPageAndDoesNotAutoAdvanceAtPageEnd() {

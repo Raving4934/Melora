@@ -29,6 +29,7 @@ import com.leyu.melora.playback.sdk.KwBookApi
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.ui.awaitStable
+import com.leyu.melora.ui.boundsInSameFrame
 import com.leyu.melora.ui.theme.MeloraTheme
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CompletableDeferred
@@ -70,68 +71,62 @@ class BookLibraryNavigationTest {
         OnlineCache.clear("book.library.")
     }
 
-    @Test fun recentCardFillsLeftColumnAndLibraryIsBelowBestsellers() = checkShortcutLayout(390)
+    @Test fun phoneShowsRecentNextToTwoColumnsOfThreeShortcuts() = checkShortcutLayout(360, 2)
 
-    @Test fun wideCatalogAlignsFiveColumnsAcrossThePane() = checkShortcutLayout(1040)
+    @Test fun expandedPaneAlignsAllSixShortcutsInOneRow() = checkShortcutLayout(1040, 6)
 
-    @Test fun narrowTabletAlignsThreeShortcutColumns() = checkShortcutLayout(560)
+    @Test fun mediumPaneAlignsThreeShortcutColumns() = checkShortcutLayout(560, 3)
 
-    @Test fun portraitTabletAlignsThreeColumnsAcrossThePane() = checkShortcutLayout(800 - 32)
+    @Test fun portraitTabletAlignsThreeShortcutColumns() = checkShortcutLayout(768, 3)
 
-    private fun checkShortcutLayout(widthDp: Int) {
-        val wide = widthDp == 1040
-        val tablet = widthDp == 560 || widthDp == 768
+    private fun checkShortcutLayout(widthDp: Int, columns: Int) {
         var libraryOpened = false
-        var expectedHeightPx = 0f
+        val openedRanks = mutableListOf<String>()
         compose.setContent {
             val width = widthDp.dp
-            val window = LocalWindowInfo.current.containerSize
-            val density = Density(if (tablet) minOf(window.width, window.height) / 800f else window.width / width.value)
-            CompositionLocalProvider(LocalDensity provides density) {
+            val widthPx = LocalWindowInfo.current.containerSize.width.toFloat()
+            CompositionLocalProvider(LocalDensity provides Density(widthPx / widthDp)) {
                 MeloraTheme {
-                    expectedHeightPx = with(density) { (if (wide) 144.dp else 190.dp).toPx() }
                     Box(Modifier.size(width, 240.dp).testTag("book-pane")) {
-                        BookBento(null, null, {}, {}, { libraryOpened = true }, {})
+                        BookBento(null, null, {}, {}, { libraryOpened = true }, { openedRanks += it })
                     }
                 }
             }
         }
-        val recent = compose.awaitStable(compose.onNodeWithText("最近收听"))
-        val best = compose.awaitStable(compose.onNodeWithText("畅销榜"))
-        val library = compose.onNodeWithText("分类书库")
-        val bounds = compose.awaitStable(library)
-        val vip = compose.awaitStable(compose.onNodeWithText("VIP会员榜"))
-        val reputation = compose.awaitStable(compose.onNodeWithText("口碑榜"))
-        val novels = compose.awaitStable(compose.onNodeWithText("有声小说榜"))
-        assertEquals(expectedHeightPx, recent.height, 1f)
-        assertEquals(vip.top, reputation.top, 1f)
-        assertEquals(vip.bottom, reputation.bottom, 1f)
-        assertEquals(vip.width, reputation.width, 2f)
-        if (wide) {
-            val columns = listOf(recent, vip, reputation, novels, best)
-            columns.zipWithNext().forEach { (left, right) ->
+        val ids = listOf("13", "20", "1", "14", "15", "library")
+        val recentCard = compose.onNodeWithTag("book-recent")
+        val pane = compose.onNodeWithTag("book-pane")
+        val shortcuts = ids.map { compose.onNodeWithTag("book-shortcut-$it").assertIsDisplayed() }
+        compose.awaitStable(recentCard)
+        val bounds = compose.boundsInSameFrame(pane, recentCard, *shortcuts.toTypedArray())
+        val paneBounds = bounds[0]
+        val recent = bounds[1]
+        val rows = bounds.drop(2).chunked(columns)
+        assertEquals(paneBounds.left, recent.left, 2f)
+        assertEquals(recent.top, rows.first().first().top, 1f)
+        assertEquals(recent.bottom, rows.last().last().bottom, 2f)
+        rows.forEach { row ->
+            assertTrue(recent.right < row.first().left)
+            assertEquals(paneBounds.right, row.last().right, 2f)
+            row.zipWithNext().forEach { (left, right) ->
                 assertTrue(left.right < right.left)
                 assertEquals(left.width, right.width, 2f)
                 assertEquals(left.top, right.top, 1f)
+                assertEquals(left.bottom, right.bottom, 1f)
             }
-            assertEquals(recent.bottom, vip.bottom, 1f)
-        } else {
-            if (tablet) {
-                assertEquals(recent.width, vip.width, 2f)
-                assertEquals(vip.left - recent.right, reputation.left - vip.right, 2f)
-                assertEquals(compose.onNodeWithTag("book-pane").fetchSemanticsNode().boundsInRoot.right, reputation.right, 2f)
-            }
-            assertEquals(novels.top, best.top, 1f)
-            assertEquals(vip.left, novels.left, 1f)
         }
-        assertEquals(novels.bottom, bounds.bottom, 1f)
-        assertEquals(best.height, bounds.height, 1f)
-        assertTrue(recent.right <= best.left && recent.top <= best.top)
-        assertEquals(best.left, bounds.left, 1f)
-        assertTrue(best.bottom <= bounds.top)
-        assertEquals(recent.bottom, bounds.bottom, 1f)
-        library.performClick()
-        compose.runOnIdle { assertTrue(libraryOpened) }
+        rows.zipWithNext().forEach { (previous, next) ->
+            previous.zip(next).forEach { (top, bottom) ->
+                assertTrue(top.bottom < bottom.top)
+                assertEquals(top.left, bottom.left, 1f)
+                assertEquals(top.right, bottom.right, 1f)
+            }
+        }
+        shortcuts.forEach { it.performClick() }
+        compose.runOnIdle {
+            assertEquals(ids.dropLast(1), openedRanks)
+            assertTrue(libraryOpened)
+        }
     }
 
     @Test fun categoryAndSortChangesStartTheirOwnPagesAndRestoreTheirOwnCachedCursor() {

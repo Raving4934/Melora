@@ -1,5 +1,6 @@
 package com.leyu.melora.playback.sdk
 
+import com.leyu.melora.playback.canonicalBookId
 import com.leyu.melora.playback.sharedNetworkClient
 import com.leyu.melora.playback.readResponse
 import kotlinx.coroutines.CancellationException
@@ -11,6 +12,12 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 internal const val BOOK_CATALOG_PAGE_SIZE = 100
+
+private const val RESTRICTED_MESSAGE = "应版权方要求，该资源仅限新版酷我APP内收听哦"
+
+internal class KwBookUnavailableException(val restricted: Boolean) : IllegalStateException(
+    if (restricted) RESTRICTED_MESSAGE else "酷我已无法提供此专辑",
+)
 
 /**
  * 酷我听书目录，统一映射为有声专辑及章节：
@@ -28,6 +35,9 @@ object KwBookApi {
     private const val PAGE_SIZE_LIBRARY = 20
     private const val LIBRARY_API = "https://tingshu.kuwo.cn/v2/api/search/filter/kw"
     private const val CHANNEL_SECTIONS_ID = "18"
+    internal const val HOME_SECTIONS_KEY = "book.home.sections"
+    private const val HOME_SECTION_LIMIT = 30
+    private const val HOME_SECTION_ITEM_LIMIT = 30
     private val RANK_WHITELIST = listOf("13", "20", "1", "14", "15")
 
     private val client: OkHttpClient by lazy {
@@ -114,6 +124,11 @@ object KwBookApi {
         var value = raw.trim()
         if (value.isEmpty() || value == "null") return ""
         if (value.startsWith("//")) value = "https:$value"
+        // 旧 CDN 的 81 端口专辑封面在 HTTPS 图床保留同一路径。
+        val legacyCoverPrefix = "http://img1.kwcdn.kuwo.cn:81/star/albumcover/"
+        if (value.startsWith(legacyCoverPrefix)) {
+            return "https://img1.kuwo.cn/star/albumcover/" + value.removePrefix(legacyCoverPrefix)
+        }
         if (!value.startsWith("http")) {
             if (value.startsWith("/") || value.contains('?') || value.contains('#') || value.contains('\\')) return ""
             value = base + value
@@ -360,37 +375,46 @@ object KwBookApi {
 
     // ---------- 专区橱窗 ----------
 
-    suspend fun homeSections(): List<BookSection> {
-        val url = "https://mobileinterfaces.kuwo.cn/er.s?type=get_pc_qz_data&f=web" +
-            "&id=$CHANNEL_SECTIONS_ID&prod=pc&ver=1"
-        val rows = get(url, ::JSONArray) ?: return emptyList()
-        val out = mutableListOf<BookSection>()
-        val seen = mutableSetOf<String>()
+    suspend fun homeSections(refresh: Boolean = false): List<BookSection> =
+        OnlineCache.refresh(
+            HOME_SECTIONS_KEY,
+            OnlineCache.CATALOG_TTL_MS,
+            acceptCached = { !refresh },
+            cancelWhenUnobserved = true,
+        ) {
+            val url = "https://mobileinterfaces.kuwo.cn/er.s?type=get_pc_qz_data&f=web" +
+                "&id=$CHANNEL_SECTIONS_ID&prod=pc&ver=1"
+            homeSectionsFromResponse(get(url, ::JSONArray))
+        }
+
+    internal fun homeSectionsFromResponse(rows: JSONArray?): List<BookSection> {
+        if (rows == null) return emptyList()
+        val sections = linkedMapOf<String, LinkedHashMap<String, OnlinePlaylist>>()
         for (i in 0 until rows.length()) {
             val row = rows.optJSONObject(i) ?: continue
-            val title = clean(row.optString("label"))
+            val title = clean(row.opt("label") as? String ?: continue)
             val items = row.optJSONArray("list") ?: continue
-            if (title.isBlank()) continue
-            val sectionItems = mutableListOf<OnlinePlaylist>()
+            if (title.isBlank() || (title !in sections && sections.size >= HOME_SECTION_LIMIT)) continue
+            // 同一作品可以属于多个栏目。重复栏目按原顺序合并，去重仅在栏目内部进行。
+            val sectionItems = sections[title] ?: linkedMapOf()
             for (j in 0 until items.length()) {
+                if (sectionItems.size >= HOME_SECTION_ITEM_LIMIT) break
                 val item = sectionItem(items.optJSONObject(j) ?: continue) ?: continue
-                if (!seen.add(item.id)) continue
-                sectionItems += item
-                if (sectionItems.size >= 30) break
+                sectionItems.putIfAbsent(item.id, item)
             }
-            if (sectionItems.isEmpty()) continue
-            out += BookSection("book_${CHANNEL_SECTIONS_ID}_${out.size + 1}", title, sectionItems)
-            if (out.size >= 30) break
+            if (sectionItems.isNotEmpty()) sections[title] = sectionItems
         }
-        return out
+        return sections.entries.mapIndexed { index, (title, items) ->
+            BookSection("book_${CHANNEL_SECTIONS_ID}_${index + 1}", title, items.values.toList())
+        }
     }
 
     private fun sectionItem(row: JSONObject): OnlinePlaylist? {
-        val rid = row.optString("id").ifBlank { row.optString("albumid") }
         // digest=13 才是有声专辑，其它类型没有稳定详情接口，直接跳过
         if (row.optString("digest") != "13") return null
-        val title = clean(row.optString("name"))
-        if (rid.isBlank() || title.isBlank()) return null
+        val rid = optText(row, "id", "albumid").trim().toLongOrNull()?.takeIf { it > 0L }?.toString() ?: return null
+        val title = clean(row.opt("name") as? String ?: return null)
+        if (title.isBlank()) return null
         return OnlinePlaylist.from(
             albumRaw(
                 rid = rid,
@@ -481,15 +505,27 @@ object KwBookApi {
     // ---------- 有声专辑章节 ----------
 
     suspend fun album(albumRef: String, page: Int): BookChapters {
-        val rid = albumRef.removePrefix("book_album_").removePrefix("kw:book_album_")
+        val rid = canonicalBookId("kw", albumRef).orEmpty()
         require(rid.isNotBlank() && page > 0) { "听书目录请求无效" }
         val url = "https://wapi.kuwo.cn/api/www/album/albumInfo" +
             "?albumId=${urlencode(rid)}&pn=$page&rn=$BOOK_CATALOG_PAGE_SIZE&httpsStatus=1"
-        return albumPageFromResponse(rid, page, get(url, ::JSONObject))
+        return KwBookAvailability.load(rid) { albumPageFromResponse(rid, page, get(url, ::JSONObject)) }
     }
 
     internal fun albumPageFromResponse(albumId: String, page: Int, response: JSONObject?): BookChapters {
         checkNotNull(response) { "听书目录读取失败，请重试" }
+        // 不能用缺省 -1 作下架依据。版权受限的响应仍可能带有完整的 musicList。
+        val code = response.optString("code")
+        val message = (response.opt("msg") as? String)?.trim()
+        val missing = code == "-1" && message == "没有此专辑"
+        val restricted = code == "2001" && message != null && "版权" in message && "仅限" in message && "酷我" in message
+        if (missing || restricted) {
+            // 越过末页也会返回“没有此专辑”，不能据此隐藏整本书。
+            check(!missing || page == 1) { "该页目录不可用，请返回第一页刷新" }
+            val returnedId = response.optJSONObject("data")?.let { optText(it, "albumid", "albumId") }.orEmpty()
+            check(returnedId.isBlank() || returnedId == albumId) { "听书目录与所选专辑不一致，请重试" }
+            throw KwBookUnavailableException(restricted)
+        }
         check(response.optInt("code", -1) == 200) {
             clean(response.opt("msg") as? String ?: "")
                 .replace(Regex("[\\p{Cc}\\p{Cf}\\s]+"), " ").trim().take(160)

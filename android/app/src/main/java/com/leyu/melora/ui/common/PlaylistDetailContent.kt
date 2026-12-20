@@ -33,6 +33,8 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -40,6 +42,7 @@ import com.leyu.melora.ui.theme.MeloraAppearance
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -63,6 +66,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -74,11 +78,14 @@ import com.leyu.melora.playback.bookAlbumRef
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.KwBookApi
+import com.leyu.melora.playback.sdk.KwBookUnavailableException
 import com.leyu.melora.playback.sdk.bookCatalogPageCacheKey
 import com.leyu.melora.playback.sdk.OnlineRepository
 import com.leyu.melora.playback.sdk.formatPlayCountLabel
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.SongPage
+import com.leyu.melora.ui.search.SearchCategory
+import com.leyu.melora.ui.search.SearchScreen
 import dev.chrisbanes.haze.ExperimentalHazeApi
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
@@ -128,7 +135,6 @@ internal fun LazyListState.playlistControlsPinned(headerBottom: Int): Boolean {
  * 通用歌单/专辑详情：头部信息 + 播放全部 + 歌曲列表。
  * 由搜索、歌单、听书、发现页共用，避免多份实现。
  */
-@OptIn(ExperimentalHazeApi::class)
 @Composable
 fun PlaylistDetailContent(
     playlist: OnlinePlaylist,
@@ -137,6 +143,53 @@ fun PlaylistDetailContent(
     emptyHint: String = "歌单暂无可播放歌曲",
     loadBookPage: (suspend (String, Int) -> KwBookApi.BookChapters)? = null,
     standalone: Boolean = false,
+) {
+    val book = if (playlist.isBookAlbum && playlist.source == "kw") bookAlbumRef(playlist.source, playlist.id) else null
+    val keyword = playlist.name.trim()
+    if (book == null || keyword.isEmpty()) {
+        PlaylistDetailPage(playlist, onBack, modifier, emptyHint, loadBookPage, standalone)
+        return
+    }
+    key(book.id) {
+        var searchingVersions by rememberSaveable { mutableStateOf(false) }
+        DetailPageHost(
+            target = keyword.takeIf { searchingVersions },
+            modifier = modifier,
+            detail = { query ->
+                val onClose = { searchingVersions = false }
+                BackHandler(onBack = onClose)
+                var category by rememberSaveable { mutableStateOf(SearchCategory.Audiobook) }
+                SearchScreen(
+                    category = category,
+                    onCategoryChange = { category = it },
+                    navigationIcon = {
+                        IconButton(onClick = onClose) {
+                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回原专辑", tint = TextMain)
+                        }
+                    },
+                    initialQuery = query,
+                    excludedKuwoBookId = book.id,
+                )
+            },
+        ) {
+            PlaylistDetailPage(
+                playlist, onBack, Modifier, emptyHint, loadBookPage, standalone,
+                onSearchVersions = { searchingVersions = true },
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalHazeApi::class)
+@Composable
+private fun PlaylistDetailPage(
+    playlist: OnlinePlaylist,
+    onBack: () -> Unit,
+    modifier: Modifier,
+    emptyHint: String,
+    loadBookPage: (suspend (String, Int) -> KwBookApi.BookChapters)?,
+    standalone: Boolean,
+    onSearchVersions: (() -> Unit)? = null,
 ) {
     // 同 ID 跨平台不是同一详情；同时重建状态并取消旧页面的分页协程。
     key(playlist.source, playlist.id, playlist.isBookAlbum) {
@@ -181,6 +234,7 @@ fun PlaylistDetailContent(
             var highlightedBookChapter by remember { mutableStateOf<BookChapterHighlight?>(null) }
             var bookPageLoading by remember { mutableStateOf(false) }
             var bookRequestJob by remember(detailCacheKey) { mutableStateOf<Job?>(null) }
+            val selection = remember { SongSelectionState() }
             // 目录连续展示，缓存仍按原始页保存；detailCacheKey 只存第1页供播放队列续页。
             val initialBookWindow = remember(detailCacheKey) {
                 if (!isBook) null else OnlineCache.peek<KwBookApi.BookChapters>(
@@ -219,7 +273,7 @@ fun PlaylistDetailContent(
             val activePage = visibleBookPage ?: activeBookPage
             val hasMore = if (isBook) bookCatalog.nextPage(bookDescending) != null else songSnapshot?.hasMore() ?: false
             var loading by remember(detailCacheKey) { mutableStateOf(songs.isEmpty()) }
-            var error by remember(detailCacheKey) { mutableStateOf<String?>(null) }
+            var error by remember(detailCacheKey) { mutableStateOf<PlaylistLoadError?>(null) }
             var loadingMore by remember(detailCacheKey) { mutableStateOf(false) }
             val controlBarHeight = PlaylistControlsHeight
             val bookScrollInsetPx = with(LocalDensity.current) { (controlBarHeight + 8.dp).roundToPx() }
@@ -268,8 +322,11 @@ fun PlaylistDetailContent(
             ) {
                 if (!bookCatalog.isCurrentRequest(generation)) return
                 if (response.items.isEmpty()) {
-                    if (bookSnapshot?.items.isNullOrEmpty()) error = "听书目录加载失败，请重试"
-                    else PlaybackController.postMessage(context, "目录加载失败，已保留当前章节")
+                    if (bookCatalog.pages.values.all { it.items.isEmpty() }) {
+                        error = PlaylistLoadError("听书目录加载失败，请重试")
+                    } else {
+                        PlaybackController.postMessage(context, "目录加载失败，已保留当前章节")
+                    }
                     return
                 }
                 val previousMetadata = bookSnapshot?.metadata
@@ -379,8 +436,16 @@ fun PlaylistDetailContent(
                         throw cancelled
                     } catch (failure: Exception) {
                         if (bookCatalog.isCurrentRequest(generation)) {
-                            if (bookSnapshot?.items.isNullOrEmpty()) error = failure.message ?: "听书目录加载失败"
-                            else PlaybackController.postMessage(context, failure.message ?: "目录加载失败，已保留当前章节")
+                            val unavailable = failure is KwBookUnavailableException
+                            if (unavailable) {
+                                bookPickerOpen = false
+                                selection.finish()
+                            }
+                            if (unavailable || bookCatalog.pages.values.all { it.items.isEmpty() }) {
+                                error = PlaylistLoadError(failure.message ?: "听书目录加载失败", unavailable)
+                            } else {
+                                PlaybackController.postMessage(context, failure.message ?: "目录加载失败，已保留当前章节")
+                            }
                         }
                     } finally {
                         if (bookCatalog.isCurrentRequest(generation)) {
@@ -410,7 +475,7 @@ fun PlaylistDetailContent(
                     if (songSnapshot?.list.isNullOrEmpty()) songSnapshot = empty.snapshot
                     error = null
                 } catch (failure: Exception) {
-                    if (songSnapshot?.list.isNullOrEmpty()) error = failure.message ?: "歌单加载失败"
+                    if (songSnapshot?.list.isNullOrEmpty()) error = PlaylistLoadError(failure.message ?: "歌单加载失败")
                 } finally {
                     loading = false
                 }
@@ -418,6 +483,14 @@ fun PlaylistDetailContent(
 
             LaunchedEffect(detailCacheKey) {
                 if (isBook) requestBookPage(activeBookPage, preserveScroll = true) else loadFirstPage()
+            }
+
+            val retry: () -> Unit = {
+                if (!loading) {
+                    loading = true
+                    if (isBook) requestBookPage(activeBookPage, preserveScroll = true)
+                    else scope.launch { loadFirstPage() }
+                }
             }
 
             fun loadMore() {
@@ -446,8 +519,6 @@ fun PlaylistDetailContent(
                 }
             }
 
-            // 批量管理模式：收藏右侧"批量管理"进入，顶栏/列表行/底部工具条联动
-            val selection = remember { SongSelectionState() }
             val locationUid = pendingBookUid
             val locationGeneration = bookCatalog.requestGeneration
             LaunchedEffect(
@@ -621,7 +692,13 @@ fun PlaylistDetailContent(
                         }
                     },
                 ) else null
-                val canPlayPlaylist = songs.isNotEmpty() || playButton.intent != CollectionPlayIntent.PlayAll
+                val loadError = error
+                val bookUnavailable = loadError?.bookUnavailable == true
+                val canPlayPlaylist = if (bookUnavailable) {
+                    playButton.intent == CollectionPlayIntent.Toggle && queuePlaying
+                } else {
+                    songs.isNotEmpty() || playButton.intent != CollectionPlayIntent.PlayAll
+                }
                 val paginationFooterKey = "loadMore:${songs.size}"
 
                 fun LazyListScope.playlistSongItems() {
@@ -760,7 +837,7 @@ fun PlaylistDetailContent(
                             Spacer(Modifier.height(22.dp))
                             CollectionShowcaseActions(
                                 canPlay = canPlayPlaylist,
-                                canSelect = songs.isNotEmpty(),
+                                canSelect = songs.isNotEmpty() && !bookUnavailable,
                                 favorite = isFav,
                                 favoriteEnabled = true,
                                 selectionActive = selection.active,
@@ -775,15 +852,10 @@ fun PlaylistDetailContent(
                     ) {
                         Box(Modifier.weight(1f).fillMaxHeight().testTag("playlist-tracklist-pane")) {
                             when {
-                                error != null -> ErrorState(
-                                    error!!,
-                                    onRetry = {
-                                        if (!loading) {
-                                            loading = true
-                                            if (isBook) requestBookPage(activeBookPage, preserveScroll = true)
-                                            else scope.launch { loadFirstPage() }
-                                        }
-                                    },
+                                loadError != null -> PlaylistLoadErrorState(
+                                    loadError,
+                                    onRetry = retry,
+                                    onSearchVersions = onSearchVersions,
                                     retrying = loading,
                                     modifier = Modifier.fillMaxSize().padding(top = chromeTopInset),
                                 )
@@ -911,15 +983,10 @@ fun PlaylistDetailContent(
                     }
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                         when {
-                            error != null -> ErrorState(
-                                error!!,
-                                onRetry = {
-                                    if (!loading) {
-                                        loading = true
-                                        if (isBook) requestBookPage(activeBookPage, preserveScroll = true)
-                                        else scope.launch { loadFirstPage() }
-                                    }
-                                },
+                            loadError != null -> PlaylistLoadErrorState(
+                                loadError,
+                                onRetry = retry,
+                                onSearchVersions = onSearchVersions,
                                 retrying = loading,
                                 modifier = Modifier.then(stageModifier).fillMaxHeight().padding(top = chromeTopInset),
                             )
@@ -1116,6 +1183,40 @@ fun PlaylistDetailContent(
             }
             moreSong?.let { song ->
                 SongMoreSheet(song) { moreSong = null }
+            }
+        }
+    }
+}
+
+private data class PlaylistLoadError(val message: String, val bookUnavailable: Boolean = false)
+
+@Composable
+private fun PlaylistLoadErrorState(
+    error: PlaylistLoadError,
+    modifier: Modifier,
+    onRetry: () -> Unit,
+    retrying: Boolean,
+    onSearchVersions: (() -> Unit)?,
+) {
+    if (!error.bookUnavailable) {
+        ErrorState(error.message, modifier, onRetry, retrying)
+        return
+    }
+    Column(
+        modifier = modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = error.message,
+            modifier = Modifier.widthIn(max = 420.dp),
+            textAlign = TextAlign.Center,
+            fontSize = 13.sp,
+            color = TextSub,
+        )
+        if (onSearchVersions != null) {
+            TextButton(onClick = onSearchVersions) {
+                Text("搜索其他版本", color = BrandBlue, fontWeight = FontWeight.SemiBold)
             }
         }
     }

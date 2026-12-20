@@ -197,9 +197,7 @@ object Recommender {
                     }
                 }
                 fillCollectionCards(affinity.await() + ranked.await(), books = true) {
-                    val sections = refreshShared(baseKey("book-sections"), BASE_TTL_MS, refresh) {
-                        recoverOr(emptyList()) { KwBookApi.homeSections() }
-                    }
+                    val sections = recoverOr(emptyList()) { KwBookApi.homeSections(refresh) }
                     sections.flatMap { it.items.take(3) } + sections.flatMap { it.items.drop(3) }
                 }
             }

@@ -26,12 +26,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Whatshot
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -40,7 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,9 +44,11 @@ import com.leyu.melora.playback.PlatformSource
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineSong
+import com.leyu.melora.ui.common.AccentRed
 import com.leyu.melora.ui.common.BrandBlue
 import com.leyu.melora.ui.common.CardWhite
 import com.leyu.melora.ui.common.DividerSoft
+import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.OnlineSongRow
 import com.leyu.melora.ui.common.ShimmerBox
 import com.leyu.melora.ui.common.SkeletonCrossfade
@@ -58,10 +56,20 @@ import com.leyu.melora.ui.common.SkeletonSongList
 import com.leyu.melora.ui.common.TextMain
 import com.leyu.melora.ui.common.TextMuted
 import com.leyu.melora.ui.common.TextSub
+import com.leyu.melora.ui.common.horizontalEdgeFade
+import com.leyu.melora.ui.common.lineIcon
 import com.leyu.melora.ui.common.responsiveGridColumns
 import com.leyu.melora.ui.common.sourceAliasDisplay
 import com.leyu.melora.ui.theme.MeloraAppearance
 
+private val SearchHotIcon = lineIcon(
+    "SearchHot",
+    "M13 2 Q14 8 9 11 Q7 12 6 8 Q2 13 4.5 18 A8 8 0 0 0 19 10 Q19 13 16 14 Q17 7 13 2Z",
+)
+private val RecommendationIcon = lineIcon(
+    "Recommendation",
+    "M10 3 Q10 11 2 12 Q10 13 10 21 Q11 13 18 12 Q11 11 10 3Z M19 2V8 M16 5H22",
+)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -99,10 +107,10 @@ internal fun SearchIdleContent(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
-                                Icons.Outlined.History,
+                                MeloraIcons.History,
                                 contentDescription = null,
                                 tint = TextSub,
-                                modifier = Modifier.size(15.dp),
+                                modifier = Modifier.size(16.dp),
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
@@ -163,9 +171,9 @@ internal fun SearchIdleContent(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
-                            if (category == SearchCategory.Audiobook) Icons.Outlined.Search else Icons.Outlined.Whatshot,
+                            if (category == SearchCategory.Audiobook) MeloraIcons.Search else SearchHotIcon,
                             contentDescription = null,
-                            tint = if (category == SearchCategory.Audiobook) BrandBlue else Color(0xFFDC2626),
+                            tint = if (category == SearchCategory.Audiobook) TextSub else AccentRed,
                             modifier = Modifier.size(16.dp),
                         )
                         Spacer(Modifier.width(6.dp))
@@ -198,36 +206,23 @@ internal fun SearchIdleContent(
 
                     if (category == SearchCategory.Playlist) {
                         // 真实热门歌单（平台推荐位直出），横滑长条卡与"猜你喜欢"同语言
-                        when {
-                            hotPlaylists.isEmpty() && hotPlaylistsLoading -> {
-                                PlaylistStripSkeletonRow()
+                        if (hotPlaylists.isEmpty() && !hotPlaylistsLoading) {
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = CardWhite,
+                                shadowElevation = 0.dp,
+                                border = MeloraAppearance.cardBorder,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    "平台热门歌单暂时不可用",
+                                    fontSize = 12.sp,
+                                    color = TextMuted,
+                                    modifier = Modifier.padding(14.dp),
+                                )
                             }
-                            hotPlaylists.isEmpty() -> {
-                                Surface(
-                                    shape = RoundedCornerShape(20.dp),
-                                    color = CardWhite,
-                                    shadowElevation = 0.dp,
-                                    border = MeloraAppearance.cardBorder,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text(
-                                        "平台热门歌单暂时不可用",
-                                        fontSize = 12.sp,
-                                        color = TextMuted,
-                                        modifier = Modifier.padding(14.dp),
-                                    )
-                                }
-                            }
-                            else -> {
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    items(hotPlaylists.take(6), key = { "${it.source}_${it.id}" }) { playlist ->
-                                        PlaylistStripCard(
-                                            playlist = playlist,
-                                            onClick = { onOpenPlaylist(playlist) },
-                                        )
-                                    }
-                                }
-                            }
+                        } else {
+                            PlaylistStripRow(hotPlaylists, onOpenPlaylist)
                         }
                     } else {
                     Surface(
@@ -371,10 +366,10 @@ private fun GuessYouLikeHeader(trailing: String? = null) {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
-                Icons.Outlined.AutoAwesome,
+                RecommendationIcon,
                 contentDescription = null,
                 tint = BrandBlue,
-                modifier = Modifier.size(15.dp),
+                modifier = Modifier.size(16.dp),
             )
             Spacer(Modifier.width(6.dp))
             Text(
@@ -396,15 +391,24 @@ private fun GuessYouLikeHeader(trailing: String? = null) {
 }
 
 @Composable
-private fun PlaylistStripSkeletonRow() {
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        items(6) {
-            ShimmerBox(
-                modifier = Modifier
-                    .width(236.dp)
-                    .height(PlaylistStripMinHeight),
-                cornerRadius = 16.dp,
-            )
+private fun PlaylistStripRow(
+    playlists: List<OnlinePlaylist>,
+    onOpen: (OnlinePlaylist) -> Unit,
+) {
+    val state = rememberLazyListState()
+    LazyRow(
+        modifier = Modifier.testTag("search-hot-playlists").horizontalEdgeFade(state, 16.dp),
+        state = state,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (playlists.isEmpty()) {
+            items(6) {
+                ShimmerBox(Modifier.width(236.dp).height(PlaylistStripMinHeight), cornerRadius = 16.dp)
+            }
+        } else {
+            items(playlists.take(6), key = { "${it.source}_${it.id}" }) { playlist ->
+                PlaylistStripCard(playlist = playlist, onClick = { onOpen(playlist) })
+            }
         }
     }
 }

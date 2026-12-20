@@ -54,6 +54,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -65,6 +66,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.sdk.OnlineCache
+import com.leyu.melora.playback.sdk.KwBookAvailability
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineRepository
 import com.leyu.melora.playback.sdk.OnlineSong
@@ -149,6 +151,8 @@ fun DiscoverScreen(
     var dailyFailed by remember { mutableStateOf(false) }
     var guessFailed by remember { mutableStateOf(false) }
     var playlistsLoading by remember { mutableStateOf(playlists.isEmpty()) }
+    val exclusions by KwBookAvailability.exclusions.collectAsStateWithLifecycle()
+    val visibleBooks = remember(audiobooks, exclusions) { KwBookAvailability.visible(audiobooks, exclusions) }
     var audiobooksLoading by remember { mutableStateOf(audiobooks.isEmpty()) }
     var openedPlaylist by remember { mutableStateOf<OnlinePlaylist?>(null) }
     var openedSongsPage by remember { mutableStateOf<DiscoverSongs?>(null) }
@@ -377,7 +381,8 @@ fun DiscoverScreen(
                                 item {
                                     val scroll = if (expanded) Modifier else Modifier.horizontalScroll(rememberScrollState())
                                     Row(
-                                        modifier = Modifier.fillMaxWidth().then(scroll).padding(vertical = 4.dp),
+                                        modifier = Modifier.fillMaxWidth().testTag("discover-top-cards")
+                                            .then(scroll).padding(vertical = 4.dp),
                                         horizontalArrangement = Arrangement.spacedBy(DISCOVER_TOP_HORIZONTAL_GAP_DP.dp),
                                     ) {
                                         val recommendation = if (expanded) Modifier.weight(1.2f)
@@ -498,13 +503,17 @@ fun DiscoverScreen(
 
                                         Spacer(Modifier.height(12.dp))
 
+                                        // 宽屏六列已铺满，避免像素取整产生几像素的可滚动余量。
+                                        val playlistScroll = if (expanded && playlists.size <= DISCOVER_PLAYLIST_COLUMNS) {
+                                            Modifier
+                                        } else Modifier.horizontalScroll(rememberScrollState())
                                         SkeletonCrossfade(
                                             visible = playlists.isEmpty() && playlistsLoading && !refreshing,
                                             skeleton = {
                                                 Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .horizontalScroll(rememberScrollState()),
+                                                    modifier = if (expanded) Modifier.fillMaxWidth() else {
+                                                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                                                    },
                                                     horizontalArrangement = Arrangement.spacedBy(DiscoverPlaylistGap),
                                                 ) {
                                                     repeat(if (expanded) DISCOVER_PLAYLIST_COLUMNS else 3) {
@@ -519,7 +528,8 @@ fun DiscoverScreen(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .horizontalScroll(rememberScrollState()),
+                                                .testTag("discover-playlists")
+                                                .then(playlistScroll),
                                             horizontalArrangement = Arrangement.spacedBy(DiscoverPlaylistGap),
                                         ) {
                                             playlists.forEach { pl ->
@@ -695,10 +705,10 @@ fun DiscoverScreen(
                                                 },
                                             ) {
                                             Column {
-                                                if (audiobooks.isEmpty()) {
+                                                if (visibleBooks.isEmpty()) {
                                                     ErrorState("暂未获取听书推荐", onRetry = refresh, retrying = refreshing)
                                                 }
-                                                audiobooks.forEachIndexed { index, book ->
+                                                visibleBooks.forEachIndexed { index, book ->
                                                     Row(
                                                         modifier = Modifier
                                                             .fillMaxWidth()
@@ -741,7 +751,7 @@ fun DiscoverScreen(
                                                             tint = BrandBlue,
                                                         )
                                                     }
-                                                    if (index < audiobooks.lastIndex) {
+                                                    if (index < visibleBooks.lastIndex) {
                                                         HorizontalDivider(
                                                             color = DividerSoft,
                                                             thickness = 0.6.dp,

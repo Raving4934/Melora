@@ -1,7 +1,6 @@
 package com.leyu.melora.ui.audiobook
 
 import com.leyu.melora.ui.common.bookAlbumOf
-import com.leyu.melora.ui.common.collectionQueueId
 import com.leyu.melora.ui.common.MeloraBottomSheet
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
 import com.leyu.melora.ui.common.rememberSheetDismiss
@@ -10,7 +9,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -18,11 +16,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.AutoStories
-import androidx.compose.material.icons.outlined.Headphones
-import androidx.compose.material.icons.outlined.StarOutline
-import androidx.compose.material.icons.automirrored.outlined.TrendingUp
-import androidx.compose.material.icons.outlined.WorkspacePremium
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -30,16 +23,10 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -52,7 +39,6 @@ import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.ui.common.*
-import com.leyu.melora.ui.discover.WatermarkGradientCard
 import com.leyu.melora.ui.search.SearchCategory
 import com.leyu.melora.ui.search.SearchScreen
 import com.leyu.melora.ui.theme.LightSheetFrost
@@ -73,20 +59,6 @@ private val DefaultRanks = listOf(
     KwBookApi.BookRankTab("14", "口碑榜", listOf(KwBookApi.BookTag("28", "总榜"))),
     KwBookApi.BookRankTab("15", "畅销榜", listOf(KwBookApi.BookTag("29", "总榜"))),
 )
-private data class Shortcut(
-    val tabId: String,
-    val label: String,
-    val icon: ImageVector,
-    val colors: List<Color>,
-    val titleBreakAfter: Int? = null,
-)
-private val Shortcuts = listOf(
-    Shortcut("20", "VIP会员榜", Icons.Outlined.WorkspacePremium, listOf(Color(0xFFA65E19), Color(0xFFD68D3E)), titleBreakAfter = "VIP".length),
-    Shortcut("14", "口碑榜", Icons.Outlined.StarOutline, listOf(Color(0xFF9575B8), Color(0xFF77589C))),
-    Shortcut("1", "有声小说榜", Icons.Outlined.AutoStories, listOf(Color(0xFF5A8EC9), Color(0xFF4172AD)), titleBreakAfter = "有声".length),
-    Shortcut("15", "畅销榜", Icons.AutoMirrored.Outlined.TrendingUp, listOf(Color(0xFFD86B68), Color(0xFFBC5352))),
-)
-
 internal sealed interface BookDetail {
     data class Album(val playlist: OnlinePlaylist) : BookDetail
     class Search : BookDetail
@@ -110,16 +82,19 @@ internal val BookDetailSaver = listSaver<BookDetail?, String>(
 internal sealed interface BookBrowse {
     data class Rank(val tab: KwBookApi.BookRankTab) : BookBrowse
     data object Library : BookBrowse
+    data class Shelf(val title: String) : BookBrowse
 }
 
 internal val BookBrowseSaver = listSaver<BookBrowse?, String>(
     save = { page -> when (page) {
         null -> emptyList()
         BookBrowse.Library -> listOf("library")
+        is BookBrowse.Shelf -> listOf("shelf", page.title)
         is BookBrowse.Rank -> with(page.tab) { listOf("rank", id, name) + tags.flatMap { listOf(it.id, it.name) } }
     } },
     restore = { saved -> when (saved.firstOrNull()) {
         "library" -> BookBrowse.Library
+        "shelf" -> saved.getOrNull(1)?.takeIf { it in BookShelfTitles }?.let { BookBrowse.Shelf(it) }
         "rank" -> if (saved.size >= 5 && saved.size % 2 == 1) BookBrowse.Rank(KwBookApi.BookRankTab(
             saved[1], saved[2], saved.drop(3).chunked(2).map { KwBookApi.BookTag(it[0], it[1]) },
         )) else null
@@ -141,6 +116,13 @@ fun AudiobooksScreen(
     }
     var browsePage by rememberSaveable(stateSaver = BookBrowseSaver) { mutableStateOf<BookBrowse?>(null) }
     var detail by rememberSaveable(stateSaver = BookDetailSaver) { mutableStateOf<BookDetail?>(null) }
+    val shelves = remember { BookShelves() }
+    val openAlbum: (OnlinePlaylist) -> Unit = { detail = BookDetail.Album(it) }
+    val openRank: (String) -> Unit = { id ->
+        browsePage = BookBrowse.Rank(ranks.firstOrNull { it.id == id } ?: DefaultRanks.first { it.id == id })
+    }
+    LaunchedEffect(shelves) { shelves.load() }
+
     val recentChapter = remember(recentSongs) { recentSongs.firstOrNull(OnlineSong::isBookChapter) }
     val recentPlaylist = remember(recentChapter) { recentChapter?.let(::bookAlbumOf) }
 
@@ -188,36 +170,32 @@ fun AudiobooksScreen(
             contentKey = { when (it) {
                 is BookBrowse.Rank -> "rank:${it.tab.id}"
                 BookBrowse.Library -> "library"
+                is BookBrowse.Shelf -> "shelf:" + it.title
             } },
             detail = { page -> when (page) {
-                is BookBrowse.Rank -> RankPage(page.tab, onBack = { browsePage = null }, onOpen = { detail = BookDetail.Album(it) })
-                BookBrowse.Library -> BookLibraryPage(onBack = { browsePage = null }, onOpen = { detail = BookDetail.Album(it) })
+                is BookBrowse.Rank -> RankPage(page.tab, onBack = { browsePage = null }, onOpen = openAlbum)
+                BookBrowse.Library -> BookLibraryPage(onBack = { browsePage = null }, onOpen = openAlbum)
+                is BookBrowse.Shelf -> BookShelfPage(
+                    page.title, shelves, pullEnabled, onBack = { browsePage = null }, onOpen = openAlbum,
+                )
             } },
         ) {
-            // 首页始终展示热播榜；打开其他榜单不能换掉仍参与过渡的首页数据。
-            val homeTab = ranks.firstOrNull { it.id == "13" } ?: DefaultRanks.first()
-            BookCatalogContent(
-                cacheKey = "book.rank.${homeTab.id}.${homeTab.tags.first().id}",
-                loadPage = { KwBookApi.rank(homeTab.id, homeTab.tags.first().id, it) },
-                scrollToTopRequest = scrollToTopRequest,
+            BookHomePage(
+                shelves = shelves,
                 pullEnabled = pullEnabled,
+                scrollToTopRequest = scrollToTopRequest,
                 primaryHeader = { primaryHeader { detail = BookDetail.Search() } },
-                onOpen = { detail = BookDetail.Album(it) },
-            ) { snapshot ->
-                item("bento") {
-                    BookBento(
-                        recent = recentPlaylist,
-                        chapter = recentChapter,
-                        onRecent = {
-                            if (recentPlaylist == null) PlaybackController.postMessage(context, "暂无最近收听记录")
-                            else detail = BookDetail.Album(recentPlaylist)
-                        },
-                        onRecentPlay = { recentChapter?.let { PlaybackController.playTrack(context, UiTrack.fromOnline(it)) } },
-                        onLibrary = { browsePage = BookBrowse.Library },
-                        onRank = { id -> browsePage = BookBrowse.Rank(ranks.firstOrNull { it.id == id } ?: DefaultRanks.first { it.id == id }) },
-                    )
-                }
-                item("hot-title") { SectionTitle(snapshot.items.size) }
+                onOpen = openAlbum,
+                onShowAll = { browsePage = BookBrowse.Shelf(it) },
+            ) {
+                BookBento(
+                    recent = recentPlaylist,
+                    chapter = recentChapter,
+                    onRecent = { if (recentPlaylist == null) openRank("13") else openAlbum(recentPlaylist) },
+                    onRecentPlay = { recentChapter?.let { PlaybackController.playTrack(context, UiTrack.fromOnline(it)) } },
+                    onLibrary = { browsePage = BookBrowse.Library },
+                    onRank = openRank,
+                )
             }
         }
     }
@@ -240,18 +218,16 @@ internal data class BookCatalogSnapshot(
 
 private enum class BookLoad { Idle, Initial, Refresh, More }
 
-/** 首页、榜单与创作者作品各自持有状态，共用加载/分页/卡片渲染链路。 */
+/** 书库、榜单与创作者作品各自持有状态，共用加载/分页/卡片渲染链路。 */
 @Composable
 internal fun BookCatalogContent(
     cacheKey: String,
     loadPage: suspend (Int) -> KwBookApi.BookPage,
     onOpen: (OnlinePlaylist) -> Unit,
     primaryHeader: @Composable (LazyListState) -> Unit,
-    scrollToTopRequest: Int = 0,
     pullEnabled: Boolean = false,
     emptyMessage: String = "暂无相关内容",
     padding: PaddingValues = PaddingValues(16.dp, 0.dp, 16.dp, 24.dp),
-    before: LazyListScope.(BookCatalogSnapshot) -> Unit = {},
 ) = key(cacheKey) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -260,7 +236,6 @@ internal fun BookCatalogContent(
     var loadState by remember { mutableStateOf(if (snapshot.page == 0) BookLoad.Initial else BookLoad.Idle) }
     var error by remember { mutableStateOf<String?>(null) }
     var firstPageGeneration by remember { mutableIntStateOf(0) }
-    FastScrollToTopEffect(scrollToTopRequest, listState)
 
     suspend fun load(number: Int) {
         val skeletonSince = if (loadState in setOf(BookLoad.Initial, BookLoad.Refresh) && snapshot.items.isEmpty() && error == null) SystemClock.uptimeMillis() else null
@@ -307,7 +282,7 @@ internal fun BookCatalogContent(
     ) {
         PullRefreshContainer(enabled = pullEnabled, refreshing = loadState == BookLoad.Refresh, onRefresh = ::refresh, modifier = Modifier.fillMaxSize()) {
             BookGrid(listState, snapshot.items, loadState == BookLoad.Initial || loadState == BookLoad.Refresh, error, snapshot.hasMore, loadState == BookLoad.More,
-                ::refresh, ::loadMore, onOpen, firstPageGeneration, pullEnabled, padding = padding, emptyMessage = emptyMessage) { before(snapshot) }
+                ::refresh, ::loadMore, onOpen, firstPageGeneration, pullEnabled, padding = padding, emptyMessage = emptyMessage)
         }
     }
 }
@@ -350,14 +325,6 @@ internal fun BookAuthorPage(author: String, onBack: () -> Unit, standalone: Bool
                 }
             },
         )
-    }
-}
-
-@Composable
-private fun SectionTitle(count: Int) {
-    Row(Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 12.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-        Text("热播榜", fontSize = 19.sp, fontWeight = FontWeight.Medium, color = TextMain)
-        if (count > 0) Text("$count 部", fontSize = 11.sp, color = TextSub)
     }
 }
 
@@ -460,104 +427,13 @@ internal fun BookOptionsSheet(
     }
 }
 
-internal fun bookBentoColumns(width: Dp, shortestWindowSide: Dp): Int {
-    val columns = responsiveGridColumns(width, horizontalSpacing = CatalogGridSpacing)
-    return when {
-        columns >= 5 -> 5
-        columns >= 3 && shortestWindowSide >= 600.dp -> 3
-        else -> 0 // 窄屏保留紧凑的最近收听封面，快捷入口平分余宽。
-    }
-}
-
-@Composable
-internal fun BookBento(
-    recent: OnlinePlaylist?, chapter: OnlineSong?,
-    onRecent: () -> Unit, onRecentPlay: () -> Unit, onLibrary: () -> Unit, onRank: (String) -> Unit,
-) {
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val spacing = CatalogGridSpacing
-        val density = LocalDensity.current
-        val window = LocalWindowInfo.current.containerSize
-        val shortestSide = with(density) { minOf(window.width, window.height).toDp() }
-        val columns = bookBentoColumns(maxWidth, shortestSide)
-        val singleRow = columns == 5
-        val recentWidth = if (columns > 0) (maxWidth - spacing * (columns - 1)) / columns else minOf(138.dp, maxWidth)
-        val height = (if (singleRow) 144.dp else 190.dp) * maxOf(1f, density.fontScale)
-        Row(Modifier.fillMaxWidth().height(height), horizontalArrangement = Arrangement.spacedBy(spacing)) {
-            RecentCard(recent, chapter, onRecent, onRecentPlay, Modifier.width(recentWidth))
-            Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(spacing)) {
-                Shortcuts.chunked(if (singleRow) Shortcuts.size else 2).forEach { row ->
-                    Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(spacing)) {
-                        row.forEach { shortcut ->
-                            val split = shortcut.tabId == "15"
-                            Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(spacing)) {
-                                WatermarkGradientCard(
-                                    title = shortcut.label, icon = shortcut.icon,
-                                    gradient = Brush.linearGradient(shortcut.colors),
-                                    onClick = { onRank(shortcut.tabId) }, modifier = Modifier.weight(1f),
-                                    compact = split,
-                                    titleMaxLines = if (split) 1 else 2,
-                                    titleBreakAfter = shortcut.titleBreakAfter,
-                                )
-                                if (split) {
-                                    WatermarkGradientCard(
-                                        title = "分类书库", icon = Icons.Outlined.AutoStories,
-                                        gradient = Brush.linearGradient(listOf(Color(0xFF5E6EAD), Color(0xFF46558E))),
-                                        onClick = onLibrary, modifier = Modifier.weight(1f), compact = true,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun RecentCard(
-    playlist: OnlinePlaylist?, chapter: OnlineSong?, onClick: () -> Unit, onPlay: () -> Unit, modifier: Modifier = Modifier,
-) {
-    Surface(onClick = onClick, shape = RoundedCornerShape(20.dp), color = MeloraAppearance.card, border = MeloraAppearance.cardBorder, modifier = modifier.fillMaxHeight()) {
-        Box(Modifier.fillMaxSize()) {
-            if (playlist?.img != null) SongArtwork(playlist.img, Modifier.fillMaxSize(), 20)
-            else Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF5B4BCE), Color(0xFF312E81))))) {
-                Icon(Icons.Outlined.Headphones, null, tint = Color.White.copy(alpha = .25f), modifier = Modifier.align(Alignment.Center).size(66.dp))
-            }
-            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
-                0f to Color.Black.copy(0.10f),
-                0.38f to Color.Black.copy(0.28f),
-                0.70f to Color.Black.copy(0.78f),
-                1f to Color.Black.copy(0.92f),
-            )))
-            Surface(shape = RoundedCornerShape(10.dp), color = Color.Black.copy(.42f), modifier = Modifier.align(Alignment.TopStart).padding(10.dp)) {
-                Text("最近收听", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.White, modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp))
-            }
-            Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = 12.dp, end = if (playlist == null) 12.dp else 48.dp, bottom = 12.dp)) {
-                Text(playlist?.name ?: "暂无收听记录", fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(chapter?.displayName() ?: if (playlist == null) "从热播榜发现好节目" else "继续上次的节目", fontSize = 11.sp, color = Color.White.copy(.78f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp))
-            }
-            if (playlist != null) {
-                CardPlayButton(
-                    queueId = collectionQueueId(playlist.source, playlist.id, isBook = true),
-                    onPlay = onPlay,
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp),
-                    size = 32.dp,
-                    iconSize = 20.dp,
-                )
-            }
-        }
-    }
-}
-
 @Composable
 private fun BookGrid(
     state: LazyListState, playlists: List<OnlinePlaylist>, loading: Boolean, error: String?, hasMore: Boolean, loadingMore: Boolean,
     onRetry: () -> Unit, onLoadMore: () -> Unit, onOpen: (OnlinePlaylist) -> Unit, firstPageGeneration: Int, pullEnabled: Boolean,
     modifier: Modifier = Modifier,
     padding: PaddingValues = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
-    emptyMessage: String = "暂无相关内容", before: LazyListScope.() -> Unit = {},
+    emptyMessage: String = "暂无相关内容",
 ) {
     BoxWithConstraints(modifier.fillMaxSize()) {
         val direction = LocalLayoutDirection.current
@@ -572,7 +448,6 @@ private fun BookGrid(
             )
         }
         LazyColumn(state = state, modifier = Modifier.fillMaxSize(), contentPadding = chromeContentPadding(padding), verticalArrangement = Arrangement.spacedBy(CatalogGridSpacing)) {
-            before()
             when {
                 error != null && playlists.isEmpty() -> item("error") { Box(Modifier.fillMaxWidth().height(360.dp)) { ErrorState(error, modifier = Modifier.fillMaxSize(), onRetry = onRetry, retrying = loading) } }
                 loading && playlists.isEmpty() -> item("loading") { SkeletonGrid(columns = columns, spacing = CatalogGridSpacing) }
@@ -592,5 +467,3 @@ private fun BookGrid(
         }
     }
 }
-
-private fun OnlineSong.displayName(): String = name.removePrefix(albumName).trim().ifBlank { name }

@@ -225,6 +225,7 @@ object OnlineCache {
     /** 可按命名空间失效；解析器清理不会连带清空本切片的页面目录缓存。 */
     fun clear(prefix: String = "") = synchronized(lock) {
         invalidatePageSnapshotsLocked(prefix)
+        if (KwBookApi.HOME_SECTIONS_KEY.startsWith(prefix)) KwBookAvailability.clear()
         store.keys.removeAll { it.startsWith(prefix) }
         refreshing.cancelWhere { it.startsWith(prefix) }
     }

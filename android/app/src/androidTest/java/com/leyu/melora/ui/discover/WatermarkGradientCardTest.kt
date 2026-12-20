@@ -12,6 +12,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -40,9 +41,11 @@ class WatermarkGradientCardTest {
 
     @Test fun bookRankTitlesWrapWithoutTruncationOnNarrowPhones() {
         val width = mutableStateOf(328.dp)
+        val fontScale = mutableStateOf(1f)
         compose.setContent {
             MeloraTheme {
-                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1f)) {
+                val widthPx = LocalWindowInfo.current.containerSize.width.toFloat()
+                CompositionLocalProvider(LocalDensity provides Density(widthPx / 390f, fontScale.value)) {
                     Box(Modifier.requiredWidth(width.value)) {
                         BookBento(
                             recent = null,
@@ -57,27 +60,25 @@ class WatermarkGradientCardTest {
             }
         }
 
-        fun checkTitle(title: String, vararg lines: String) {
+        fun checkTitle(title: String, maxLines: Int) {
             val layouts = mutableListOf<TextLayoutResult>()
             compose.onNodeWithText(title, useUnmergedTree = true)
                 .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
             val layout = layouts.single()
-            assertEquals(title, lines.size, layout.lineCount)
+            assertTrue(title, layout.lineCount in 1..maxLines)
+            assertTrue("$title ${width.value} / ${fontScale.value} ${layout.size} ${layout.multiParagraph.width} x ${layout.multiParagraph.height}", !layout.hasVisualOverflow)
             assertTrue(title, (0 until layout.lineCount).none { layout.isLineEllipsized(it) })
-            assertEquals(lines.toList(), (0 until layout.lineCount).map { line ->
-                title.substring(layout.getLineStart(line), layout.getLineEnd(line, visibleEnd = true))
-            })
         }
 
-        checkTitle("VIP会员榜", "VIP", "会员榜")
-        checkTitle("有声小说榜", "有声", "小说榜")
-        checkTitle("口碑榜", "口碑榜")
-        checkTitle("畅销榜", "畅销榜")
-        checkTitle("分类书库", "分类书库")
-
-        compose.runOnIdle { width.value = 390.dp }
-        checkTitle("VIP会员榜", "VIP会员榜")
-        checkTitle("有声小说榜", "有声小说榜")
+        val titles = listOf("热播榜", "VIP会员榜", "有声小说榜", "口碑榜", "畅销榜", "分类书库")
+        listOf(246 to 1f, 288 to 1f, 300 to 1.8f, 390 to 1f).forEach { (paneWidth, scale) ->
+            compose.runOnIdle {
+                width.value = paneWidth.dp
+                fontScale.value = scale
+            }
+            val maxLines = if (paneWidth >= 288 && scale == 1f) 1 else 2
+            titles.forEach { checkTitle(it, maxLines) }
+        }
     }
 
     @Test fun shortcutUsesInkPaletteAndPreservesItsClickAction() {

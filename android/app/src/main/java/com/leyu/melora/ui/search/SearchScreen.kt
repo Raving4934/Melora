@@ -35,6 +35,7 @@ import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlatformSource
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.UserLibrary
+import com.leyu.melora.playback.sdk.KwBookAvailability
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineSong
@@ -64,6 +65,8 @@ fun SearchScreen(
     onCategoryChange: (SearchCategory) -> Unit,
     navigationIcon: @Composable () -> Unit,
     modifier: Modifier = Modifier,
+    initialQuery: String = "",
+    excludedKuwoBookId: String? = null,
 ) {
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -74,8 +77,8 @@ fun SearchScreen(
         else PlatformSource.fromId(platformId) ?: PlatformSource.All
     var platformMenuExpanded by remember { mutableStateOf(false) }
 
-    val queryState = rememberTextFieldState()
-    var submitted by rememberSaveable { mutableStateOf("") }
+    val queryState = rememberTextFieldState(initialText = initialQuery)
+    var submitted by rememberSaveable { mutableStateOf(initialQuery) }
     val searchHistory by UserLibrary.searchHistory.collectAsStateWithLifecycle()
 
     val suggestionText = queryState.text.toString().trim().takeUnless { it == submitted }.orEmpty()
@@ -107,6 +110,12 @@ fun SearchScreen(
     val searching = submitted.isNotBlank()
     val searchKey = Triple(submitted, category, selectedPlatform)
     var results by remember(searchKey) { mutableStateOf(SearchResults()) }
+    // 过滤发生在显示层，缓存与分页游标仍对应上游原始页。
+    val exclusions by KwBookAvailability.exclusions.collectAsStateWithLifecycle()
+    val visibleResults = remember(results, category, exclusions, excludedKuwoBookId) {
+        if (category != SearchCategory.Audiobook) results
+        else results.copy(playlists = KwBookAvailability.visible(results.playlists, exclusions, excludedKuwoBookId))
+    }
     var request by remember(searchKey) { mutableStateOf<SearchPageRequest?>(SearchPageRequest(1)) }
     val idleListState = key(category, selectedPlatform) { rememberLazyListState() }
     val resultListState = key(searchKey) { rememberLazyListState() }
@@ -284,7 +293,9 @@ fun SearchScreen(
                             hotPlaylistsLoading = hotPlaylistsLoading,
                             recommendSongs = recommendSongs,
                             recommendLoading = recommendLoading,
-                            recommendedCollections = if (category == SearchCategory.Audiobook) recommendBooks else recommendPlaylists,
+                            recommendedCollections = if (category == SearchCategory.Audiobook) {
+                                KwBookAvailability.visible(recommendBooks, exclusions, excludedKuwoBookId)
+                            } else recommendPlaylists,
                             favoriteUids = favoriteUids,
                             onSubmit = { submit(it) },
                             onOpenPlaylist = { openedPlaylist = it },
@@ -299,7 +310,7 @@ fun SearchScreen(
                             category = category,
                             submitted = submitted,
                             selectedPlatform = selectedPlatform,
-                            results = results,
+                            results = visibleResults,
                             loading = request != null && request?.error == null,
                             error = request?.error,
                             favoriteUids = favoriteUids,
