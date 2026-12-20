@@ -124,19 +124,20 @@ object KwBookApi {
         var value = raw.trim()
         if (value.isEmpty() || value == "null") return ""
         if (value.startsWith("//")) value = "https:$value"
-        // 旧 CDN 的 81 端口专辑封面在 HTTPS 图床保留同一路径。
-        val legacyCoverPrefix = "http://img1.kwcdn.kuwo.cn:81/star/albumcover/"
-        if (value.startsWith(legacyCoverPrefix)) {
-            return "https://img1.kuwo.cn/star/albumcover/" + value.removePrefix(legacyCoverPrefix)
-        }
         if (!value.startsWith("http")) {
             if (value.startsWith("/") || value.contains('?') || value.contains('#') || value.contains('\\')) return ""
             value = base + value
         }
         if (value.startsWith("http://")) {
-            val host = value.removePrefix("http://").substringBefore('/')
+            val address = value.removePrefix("http://")
+            val host = address.substringBefore('/')
+            val path = address.removePrefix(host)
+            // 旧 CDN 的 81 端口专辑封面在 HTTPS 图床保留同一路径。
+            if (host == "img1.kwcdn.kuwo.cn:81" && path.startsWith("/star/albumcover/")) {
+                return "https://img1.kuwo.cn$path"
+            }
             if (imageHosts.any { host == it || host.endsWith(".$it") }) {
-                value = "https://" + value.removePrefix("http://")
+                value = "https://$address"
             }
         }
         return value
