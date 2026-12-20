@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.my
 
+import com.leyu.melora.ui.common.MeloraIcons
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -17,8 +18,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Link
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -199,7 +198,7 @@ internal fun PlaylistUpdateContent(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         contentPadding = PaddingValues(bottom = 4.dp),
         header = {
-            PlaylistSheetHeader(Icons.Outlined.Refresh, "从原歌单更新",
+            PlaylistSheetHeader(MeloraIcons.Refresh, "从原歌单更新",
                 "先预览变化，再确认保存")
             Spacer(Modifier.height(14.dp))
         },
@@ -701,7 +700,7 @@ private fun UpdateDisclosure(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(Icons.Outlined.Link, null, tint = palette.textSub, modifier = Modifier.size(16.dp))
+                Icon(MeloraIcons.Link, null, tint = palette.textSub, modifier = Modifier.size(16.dp))
                 Text(title, color = palette.textMain, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
                 Icon(
                     if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,

@@ -3,17 +3,21 @@ package com.leyu.melora.ui
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.os.SystemClock
+import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.test.ext.junit.rules.ActivityScenarioRule
+import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 
 /** 原生窗口与 Compose 动画使用不同的空闲信号；等待真实几何稳定，不关闭生产动效。 */
@@ -41,6 +45,42 @@ internal fun ComposeTestRule.awaitStable(node: SemanticsNodeInteraction): Rect {
 internal fun ComposeTestRule.boundsInSameFrame(vararg nodes: SemanticsNodeInteraction): List<Rect> {
     val semantics = nodes.map { it.fetchSemanticsNode() }
     return runOnIdle { semantics.map { it.boundsInRoot } }
+}
+
+/** 抽屉在独立窗口中布局，直接约束并校验实际 Dialog 的视口。 */
+internal fun ComposeTestRule.withDialogViewport(widthDp: Int, heightDp: Int, test: () -> Unit) {
+    val dialog = onNode(isDialog()).assertIsDisplayed()
+    val root = (dialog.fetchSemanticsNode().root as ViewRootForTest).view
+    val container = generateSequence(root) { it.parent as? View }.first { it is DialogWindowProvider }
+    val density = container.resources.displayMetrics.density
+    val targetWidth = (widthDp * density).roundToInt()
+    val targetHeight = (heightDp * density).roundToInt()
+    val originalWidth = container.layoutParams.width
+    val originalHeight = container.layoutParams.height
+    try {
+        runOnUiThread {
+            container.layoutParams = container.layoutParams.apply {
+                width = targetWidth
+                height = targetHeight
+            }
+        }
+        waitUntil(5_000) {
+            runOnUiThread { container.width == targetWidth && container.height == targetHeight }
+        }
+        val bounds = awaitStable(dialog)
+        assertEquals(targetWidth.toFloat(), bounds.width, 1f)
+        assertEquals(targetHeight.toFloat(), bounds.height, 1f)
+        test()
+    } finally {
+        runOnUiThread {
+            if (container.isAttachedToWindow) {
+                container.layoutParams = container.layoutParams.apply {
+                    width = originalWidth
+                    height = originalHeight
+                }
+            }
+        }
+    }
 }
 
 /** 自动聚焦的编辑弹窗先等真实IME出现，不能把弹出前的短暂停顿当成布局结束。 */

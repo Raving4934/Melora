@@ -53,8 +53,13 @@ import androidx.compose.ui.unit.sp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.R
+import com.leyu.melora.playback.ComponentBlurMode
 import com.leyu.melora.ui.awaitStable
+import com.leyu.melora.ui.boundsInSameFrame
+import com.leyu.melora.ui.theme.LocalComponentBlurMode
 import com.leyu.melora.ui.theme.MeloraTheme
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -273,6 +278,58 @@ class MeloraBottomSheetTest {
         assertTrue(frame.hasPartialAnchor)
         assertTrue(frame.sheetOffsetPx > frame.viewportHeightPx / 2f)
         assertPixelsNear(AndroidColor.RED, frame.pixel, tolerance = 24)
+    }
+
+    @Test
+    fun tallSheetKeepsHandleAndContentTogetherDuringDrag() = assertTallSheetDrag(glass = false)
+
+    @Test
+    fun tallGlassSheetKeepsHandleAndContentTogetherDuringDrag() = assertTallSheetDrag(glass = true)
+
+    private fun assertTallSheetDrag(glass: Boolean) {
+        lateinit var state: SheetState
+        compose.setContent {
+            MeloraTheme {
+                val source = if (glass) rememberHazeState() else null
+                val sheet = rememberMeloraBottomSheetState(true)
+                SideEffect { state = sheet }
+                CompositionLocalProvider(
+                    LocalGlassBackdrop provides source,
+                    LocalComponentBlurMode provides if (glass) ComponentBlurMode.All else ComponentBlurMode.Off,
+                ) {
+                    Box(Modifier.fillMaxSize().then(if (source == null) Modifier else Modifier.hazeSource(source))) {
+                        MeloraBottomSheet(onDismissRequest = {}, sheetState = sheet) {
+                            Box(Modifier.fillMaxSize().testTag(SHEET_CONTENT_TAG))
+                        }
+                    }
+                }
+            }
+        }
+        val description = InstrumentationRegistry.getInstrumentation().targetContext
+            .getString(R.string.bottom_sheet_drag_handle)
+        val handle = compose.onNodeWithContentDescription(description)
+        val content = compose.onNodeWithTag(SHEET_CONTENT_TAG)
+        val root = compose.onNode(isDialog())
+        compose.awaitStable(content)
+        val (startHandle, startBody) = compose.boundsInSameFrame(handle, content)
+        val expanded = compose.runOnIdle { state.requireOffset() }
+        val start = Offset(startBody.center.x, startBody.top + startBody.height * 0.12f)
+        root.performTouchInput { down(start) }
+        try {
+            root.performTouchInput {
+                repeat(8) { step ->
+                    moveTo(start + Offset(0f, startBody.height * 0.025f * (step + 1)), delayMillis = 32)
+                }
+            }
+            compose.waitForIdle()
+            val (movedHandle, movedBody) = compose.boundsInSameFrame(handle, content)
+            val distance = compose.runOnIdle { state.requireOffset() } - expanded
+            assertTrue("下拉时抽屉必须移动", distance > startBody.height * 0.06f)
+            assertEquals("把手应跟随抽屉移动", distance, movedHandle.top - startHandle.top, 2f)
+            assertEquals("内容应跟随抽屉移动", distance, movedBody.top - startBody.top, 2f)
+        } finally {
+            root.performTouchInput { cancel() }
+        }
     }
 
     @Test

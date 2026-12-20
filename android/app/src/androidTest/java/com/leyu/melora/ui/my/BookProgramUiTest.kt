@@ -3,6 +3,8 @@ package com.leyu.melora.ui.my
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.material3.Text
@@ -28,11 +30,14 @@ import com.leyu.melora.ui.common.SongListStateProvider
 import com.leyu.melora.ui.common.SongMoreSheet
 import com.leyu.melora.ui.common.rememberBookResumePoint
 import com.leyu.melora.ui.theme.MeloraTheme
+import com.leyu.melora.ui.withDialogViewport
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+
+private const val DELETE_AUDIO_DESCRIPTION = "从设备中删除该音频文件，无法恢复"
 
 @RunWith(AndroidJUnit4::class)
 class BookProgramUiTest {
@@ -41,10 +46,11 @@ class BookProgramUiTest {
         .put("albumId", "book-ui-fixture").put("albumName", "续听测试专辑").put("name", "第128集")
         .put("singer", "测试主播").put("isBookChapter", true).put("img", "file:///book-ui-fixture.jpg"))
 
-    private fun showMusicMenu(heightDp: Float, fontScale: Float = 1f, onDelete: () -> Unit = {}) {
+    private fun showMusicMenu(heightDp: Float? = null, fontScale: Float = 1f, onDelete: () -> Unit = {}) {
         compose.setContent {
             val heightPx = LocalWindowInfo.current.containerSize.height
-            CompositionLocalProvider(LocalDensity provides Density((heightPx / heightDp).coerceAtLeast(0.1f), fontScale)) {
+            val density = heightDp?.let { (heightPx / it).coerceAtLeast(0.1f) } ?: LocalDensity.current.density
+            CompositionLocalProvider(LocalDensity provides Density(density, fontScale)) {
                 MeloraTheme {
                     SongListStateProvider {
                         SongMoreSheet(
@@ -59,20 +65,48 @@ class BookProgramUiTest {
         compose.awaitStable(compose.onNodeWithText("普通音乐"))
     }
 
-    @Test fun musicMenuRevealsLastActionWithoutFirstExpandingTheSheet() {
+    @Test fun musicMenuFitsSingleLineActionsAlignedWithTheSongTitle() {
         showMusicMenu(heightDp = 780f)
-        // 内容超过半屏但能完整放下；不能先滑动来掩盖半展开时底部操作不可见。
+        // 可容纳全部内容时，初次显示应直接露出底部操作。
         compose.onNodeWithText("永久删除").assertIsDisplayed().assertHasClickAction()
-        compose.onNodeWithText("下一首播放").assertIsDisplayed()
+        val titles = listOf("收藏到我的列表", "下一首播放", "添加到歌单", "下载音频").map { title ->
+            compose.onNodeWithText(title).assertIsDisplayed().assertHasClickAction().assertTextEquals(title)
+            compose.onNodeWithText(title, useUnmergedTree = true).also { node ->
+                val layout = node.textLayout()
+                assertEquals(title, 1, layout.lineCount)
+                assertFalse(title, layout.didOverflowHeight)
+                assertFalse(title, layout.isLineEllipsized(0))
+                assertEquals(title, title.length, layout.getLineEnd(0))
+                assertTrue(title, layout.getLineRight(0) <= layout.size.width)
+            }
+        }
+        val songTitle = compose.onNodeWithText("普通音乐", useUnmergedTree = true)
+        val bounds = compose.boundsInSameFrame(songTitle, *titles.toTypedArray())
+        for (title in bounds.drop(1)) {
+            assertEquals("操作标题应与歌名左对齐", bounds.first().left, title.left, 1f)
+        }
     }
 
     @Test fun musicMenuKeepsLastActionReachableInAShortWindowWithLargeText() {
         var deleted = 0
-        showMusicMenu(heightDp = 420f, fontScale = 1.4f, onDelete = { deleted++ })
-        val lastAction = compose.onNodeWithText("永久删除").performScrollTo()
-        compose.awaitStable(lastAction)
-        lastAction.assertIsDisplayed().performClick()
+        showMusicMenu(fontScale = 1.8f, onDelete = { deleted++ })
+        compose.withDialogViewport(widthDp = 300, heightDp = 220) {
+            val lastAction = compose.onNodeWithText("永久删除")
+            lastAction.assertIsNotDisplayed().performScrollTo()
+            compose.awaitStable(lastAction)
+            lastAction.assertIsDisplayed().assertTextEquals("永久删除", DELETE_AUDIO_DESCRIPTION)
+            val description = compose.onNodeWithText(DELETE_AUDIO_DESCRIPTION, useUnmergedTree = true)
+            val layout = description.assertIsDisplayed().textLayout()
+            assertFalse("永久删除的说明在短窗大字号下也应完整显示", layout.hasVisualOverflow)
+            lastAction.performClick()
+        }
         compose.runOnIdle { assertEquals(1, deleted) }
+    }
+
+    private fun SemanticsNodeInteraction.textLayout(): TextLayoutResult {
+        val layouts = mutableListOf<TextLayoutResult>()
+        performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
+        return layouts.single()
     }
 
     @Test fun chapterProgressDoesNotBlockCompositionWhileBackupOwnsTheStateLock() {

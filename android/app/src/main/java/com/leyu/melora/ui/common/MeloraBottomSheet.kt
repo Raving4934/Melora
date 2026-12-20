@@ -17,10 +17,12 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -348,9 +350,7 @@ internal fun MeloraBottomSheet(
             scrimColor = if (scrimColor == Color.Unspecified) Color.Unspecified else Color.Transparent,
             tonalElevation = tonalElevation,
             shape = windowShape,
-            contentWindowInsets = {
-                if (glassSource == null) BottomSheetDefaults.modalWindowInsets else WindowInsets(0, 0, 0, 0)
-            },
+            contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
             dragHandle = dragHandle?.let { handle ->
                 {
                     CompositionLocalProvider(
@@ -371,7 +371,14 @@ internal fun MeloraBottomSheet(
                 val nestedSource = if (glassSource == null) null else rememberHazeState()
                 val backdropModifier = if (nestedSource == null) Modifier
                     else Modifier.zIndex(-1f).hazeSource(nestedSource)
-                Box(Modifier.fillMaxWidth().then(backdropModifier)) {
+                val insets = BottomSheetDefaults.modalWindowInsets
+                // Material 会按拖动位置消费顶部 inset。用窗口的原始安全区限制最大高度，
+                // 让把手与内容一起移动，避免动态顶边距反过来改变展开锚点。
+                Box(Modifier.fillMaxWidth().layout { measurable, constraints ->
+                    val limit = (constraints.maxHeight - insets.getTop(this)).coerceAtLeast(constraints.minHeight)
+                    val body = measurable.measure(constraints.copy(maxHeight = limit))
+                    layout(body.width, body.height) { body.place(0, 0) }
+                }.then(backdropModifier)) {
                     if (glassSource != null) {
                         // 由原生面板负责裁切与位移，将底板向上延伸到原生把手区域。
                         Box(
@@ -385,12 +392,10 @@ internal fun MeloraBottomSheet(
                                     frostTint = if (lightFrost) lightFrostTint else Color.Unspecified),
                         )
                     }
-                    val insetsModifier = if (glassSource == null) Modifier
-                        else Modifier.windowInsetsPadding(BottomSheetDefaults.modalWindowInsets)
                     CompositionLocalProvider(LocalGlassBackdrop provides (nestedSource ?: LocalGlassBackdrop.current)) {
                         Column(
                             Modifier.fillMaxWidth()
-                                .then(insetsModifier)
+                                .windowInsetsPadding(insets.only(WindowInsetsSides.Bottom))
                                 .nestedScroll(SheetBoundaryFlingConnection)
                                 // 静态菜单仍通过嵌套滚动交接手势，滚动距离由子列表消费。
                                 .scrollable(rememberScrollableState { 0f }, Orientation.Vertical),

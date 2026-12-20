@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.my
 
+import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.isLoadableArtworkUri
 import com.leyu.melora.ui.common.submitLibraryWrite
 import com.leyu.melora.ui.common.MeloraBottomSheet
@@ -17,7 +18,6 @@ import com.leyu.melora.ui.common.rememberSheetDismiss
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -35,6 +35,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
 import kotlin.math.roundToInt
 import androidx.compose.material.icons.outlined.Person
@@ -76,29 +77,18 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
-import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Link
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Album
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.RemoveCircleOutline
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
-import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -134,6 +124,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -184,7 +175,10 @@ import com.leyu.melora.ui.common.EmptyState
 import com.leyu.melora.ui.common.OnlineSongsPage
 import com.leyu.melora.ui.common.OnlineSongRow
 import com.leyu.melora.ui.common.PlaylistDetailContent
+import com.leyu.melora.ui.common.MediaActionSheet
 import com.leyu.melora.ui.common.SheetAction
+import com.leyu.melora.ui.common.SheetActionDivider
+import com.leyu.melora.ui.common.SongActions
 import com.leyu.melora.ui.common.SongArtwork
 import com.leyu.melora.ui.common.SongMoreSheet
 import com.leyu.melora.ui.common.SongPlaybackPrefix
@@ -200,7 +194,6 @@ import com.leyu.melora.ui.player.SongsCollection
 import com.leyu.melora.ui.player.platformLabel
 import com.leyu.melora.ui.player.SongsCollectionPage
 import com.leyu.melora.ui.theme.MeloraAppearance
-import com.leyu.melora.ui.theme.currentMeloraSheetPalette
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -464,7 +457,7 @@ fun MyLibraryScreen(
                     ) {
                         if (onOpenDrawer != null) {
                             IconButton(onClick = onOpenDrawer) {
-                                Icon(Icons.Rounded.Menu, "打开侧栏", tint = TextMain)
+                                Icon(MeloraIcons.Menu, "打开侧栏", tint = TextMain)
                             }
                         }
                         Box(
@@ -544,7 +537,7 @@ private fun MyHubPage(
         contentPadding = chromeContentPadding(PaddingValues(top = 6.dp, bottom = 24.dp)),
     ) {
         item {
-            // 五个入口
+            // 收藏、最近、自建歌单和下载共用入口样式。
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = CardWhite,
@@ -556,13 +549,13 @@ private fun MyHubPage(
                     // 「收藏」数字 = 收藏页五类合计（单曲/歌单/专辑/听书专辑/听书节目），
                     // 只算单曲会与「收藏歌单」等区块对不上
                     QuickEntry(
-                        Icons.Rounded.Favorite,
+                        MeloraIcons.Heart,
                         "收藏",
                         favoriteTotal,
                     ) { onOpenFavoritesTab(0) }
-                    QuickEntry(Icons.Outlined.History, "最近", recentTotal) { onOpenPage(MyPage.Recents) }
-                    QuickEntry(Icons.AutoMirrored.Rounded.QueueMusic, "自建歌单", userPlaylists.size) { onOpenPage(MyPage.UserPlaylists) }
-                    QuickEntry(Icons.Outlined.Download, "下载", downloads.size) { onOpenPage(MyPage.Downloads) }
+                    QuickEntry(MeloraIcons.History, "最近", recentTotal) { onOpenPage(MyPage.Recents) }
+                    QuickEntry(MeloraIcons.Playlist, "自建歌单", userPlaylists.size) { onOpenPage(MyPage.UserPlaylists) }
+                    QuickEntry(MeloraIcons.Download, "下载", downloads.size) { onOpenPage(MyPage.Downloads) }
                 }
             }
         }
@@ -790,22 +783,14 @@ private fun androidx.compose.foundation.layout.RowScope.QuickEntry(
         modifier = Modifier
             .weight(1f)
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 4.dp),
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 2.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(44.dp)
-                .clip(CircleShape)
-                .background(MeloraAppearance.tintBlue),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(20.dp))
-        }
-        Spacer(Modifier.height(6.dp))
-        Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
-        Text("$count", fontSize = 10.sp, color = TextMuted, modifier = Modifier.padding(top = 1.dp))
+        Icon(icon, contentDescription = null, tint = TextSub, modifier = Modifier.size(23.dp))
+        Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TextMain, textAlign = TextAlign.Center)
+        Text(count.toString(), fontSize = 11.sp, color = TextSub, textAlign = TextAlign.Center)
     }
 }
 
@@ -1987,7 +1972,7 @@ private fun DownloadRecordCard(
 /** 下载记录操作面板：播放/重试/删除本地文件/移除记录 + 单曲常用操作。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun DownloadRecordSheet(
+internal fun DownloadRecordSheet(
     record: DownloadCenter.Record,
     onDismiss: () -> Unit,
     onPlay: () -> Unit,
@@ -1998,9 +1983,6 @@ private fun DownloadRecordSheet(
     onRemoveRecord: () -> Unit,
     onAddToPlaylist: () -> Unit,
 ) {
-    val context = LocalContext.current
-    val sheetState = rememberMeloraBottomSheetState(skipPartiallyExpanded = true)
-    val closeSheet = rememberSheetDismiss(sheetState)
     val favoriteUids by UserLibrary.favoriteUids.collectAsStateWithLifecycle()
     val song = record.song
     val isFavorite = song != null && song.uid in favoriteUids
@@ -2014,208 +1996,55 @@ private fun DownloadRecordSheet(
     val (isCurrent, isPlaying) = updates.collectAsStateWithLifecycle(initial).value
     val selectedDownloadQuality by MeloraSettings.downloadQuality.collectAsStateWithLifecycle()
 
-    MeloraBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        dragHandle = { MeloraSheetHandle(color = MeloraAppearance.divider) },
-    ) {
-        val palette = currentMeloraSheetPalette()
-        Column(modifier = Modifier.verticalScroll(rememberScrollState()).padding(bottom = 28.dp)) {
-            // 头部卡片：48dp 封面/下载图标 + 任务名与状态详情
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (song != null && !song.img.isNullOrBlank()) {
-                    SongArtwork(
-                        song.img,
-                        Modifier.size(48.dp),
-                        cornerRadius = 12,
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(palette.iconWell(palette.brand.copy(alpha = 0.12f))),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Outlined.Download,
-                            contentDescription = null,
-                            tint = palette.brand,
-                            modifier = Modifier.size(24.dp),
-                        )
+    val failed = record.status == DownloadCenter.Status.Failed
+    val transferring = record.status == DownloadCenter.Status.Downloading || record.status == DownloadCenter.Status.Paused
+    MediaActionSheet(
+        title = record.name, subtitle = record.detail, cover = song?.img,
+        fallback = MeloraIcons.Download, failed = failed, onDismiss = onDismiss,
+    ) { closeSheet ->
+        when (record.status) {
+            DownloadCenter.Status.Downloading -> SheetAction(MeloraIcons.Pause, "暂停下载") { closeSheet(onPause) }
+            DownloadCenter.Status.Paused -> SheetAction(MeloraIcons.Play, "继续下载") { closeSheet(onResume) }
+            DownloadCenter.Status.Done -> if (song != null) {
+                SheetAction(
+                    if (isPlaying) MeloraIcons.Pause else MeloraIcons.Play,
+                    if (isPlaying) "暂停播放" else if (isCurrent) "继续播放" else "立即播放",
+                ) { closeSheet(onPlay) }
+                if (!com.leyu.melora.playback.downloadQualityMatches(record.audioSpec, selectedDownloadQuality)) {
+                    SheetAction(MeloraIcons.Download, "重新下载所选音质", "按下载设置保存，新旧版本分别保留") {
+                        closeSheet(onRetry)
                     }
-                }
-                Spacer(Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = record.name,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = TextMain,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        text = record.detail,
-                        fontSize = 12.sp,
-                        color = if (record.status == DownloadCenter.Status.Failed) AccentRed else TextSub,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                 }
             }
-
-            Spacer(Modifier.height(20.dp))
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                when (record.status) {
-                    DownloadCenter.Status.Downloading -> {
-                        SheetAction(
-                            icon = Icons.Rounded.Pause,
-                            tint = BrandBlue,
-                            label = "暂停下载",
-                            subtitle = "暂停当前传输中的任务",
-                        ) {
-                            closeSheet(onPause)
-                        }
-                        SheetAction(
-                            icon = Icons.Outlined.DeleteOutline,
-                            tint = AccentRed,
-                            label = "删除下载任务",
-                            subtitle = "停止传输并清理未完成任务",
-                            destructive = true,
-                        ) {
-                            closeSheet(onDelete)
-                        }
-                    }
-                    DownloadCenter.Status.Paused -> {
-                        SheetAction(
-                            icon = Icons.Rounded.PlayArrow,
-                            tint = BrandBlue,
-                            label = "继续下载",
-                            subtitle = "重新建立下载流并继续任务",
-                        ) {
-                            closeSheet(onResume)
-                        }
-                        SheetAction(
-                            icon = Icons.Outlined.DeleteOutline,
-                            tint = AccentRed,
-                            label = "删除下载任务",
-                            subtitle = "清理暂停的下载任务",
-                            destructive = true,
-                        ) {
-                            closeSheet(onDelete)
-                        }
-                    }
-                    DownloadCenter.Status.Done -> {
-                        if (song != null) {
-                            SheetAction(
-                                icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                tint = BrandBlue,
-                                label = if (isPlaying) "暂停播放" else if (isCurrent) "继续播放" else "立即播放",
-                                subtitle = if (isPlaying) "暂停当前歌曲" else if (isCurrent) "从当前位置继续播放" else "播放这份下载文件",
-                            ) { closeSheet(onPlay) }
-                        }
-                        if (song != null && !com.leyu.melora.playback.downloadQualityMatches(record.audioSpec, selectedDownloadQuality)) {
-                            SheetAction(
-                                icon = Icons.Outlined.Download,
-                                tint = BrandBlue,
-                                label = "重新下载所选音质",
-                                subtitle = "按下载设置保存，新旧版本分别保留",
-                            ) { closeSheet(onRetry) }
-                        }
-                        if (record.hasSavedResource && (record.fileName != null || record.savedUri != null)) {
-                            SheetAction(
-                                icon = Icons.Outlined.DeleteOutline,
-                                tint = AccentRed,
-                                label = "删除本地文件",
-                                subtitle = "删除真实音频文件并同步清理下载记录",
-                                destructive = true,
-                            ) { closeSheet(onDelete) }
-                        }
-                        SheetAction(
-                            icon = Icons.Outlined.RemoveCircleOutline,
-                            tint = TextSub,
-                            label = "仅移除下载记录",
-                            subtitle = "从下载任务列表中清理该记录，保留本地音频文件",
-                        ) { closeSheet(onRemoveRecord) }
-                    }
-                    DownloadCenter.Status.Failed -> {
-                        if (song != null) {
-                            SheetAction(
-                                icon = Icons.Outlined.Refresh,
-                                tint = BrandBlue,
-                                label = "重试下载",
-                                subtitle = "重新建立下载任务拉取音频",
-                            ) { closeSheet(onRetry) }
-                        }
-                        if (record.hasSavedResource && (record.fileName != null || record.savedUri != null)) {
-                            SheetAction(
-                                icon = Icons.Outlined.DeleteOutline,
-                                tint = AccentRed,
-                                label = "删除本地文件",
-                                subtitle = "删除仍保留的真实音频文件并清理记录",
-                                destructive = true,
-                            ) { closeSheet(onDelete) }
-                        }
-                        SheetAction(
-                            icon = Icons.Outlined.RemoveCircleOutline,
-                            tint = TextSub,
-                            label = "移除失败记录",
-                            subtitle = "仅清理下载列表记录，不触碰本地文件",
-                        ) { closeSheet(onRemoveRecord) }
-                    }
-                }
-
-                if (song != null) {
-                    Spacer(Modifier.height(4.dp))
-                    HorizontalDivider(color = MeloraAppearance.divider, thickness = 0.6.dp, modifier = Modifier.padding(horizontal = 6.dp))
-                    Spacer(Modifier.height(4.dp))
-
-                    SheetAction(
-                        icon = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                        tint = if (isFavorite) AccentRed else BrandBlue,
-                        label = if (isFavorite) "取消收藏" else "收藏到我的列表",
-                        subtitle = if (isFavorite) "从「我的列表」收藏夹中移除" else "保存到「我的列表」收藏夹",
-                        destructive = isFavorite,
-                    ) {
-                        closeSheet {
-                            submitLibraryWrite { UserLibrary.toggleFavorite(song) }
-                            onDismiss()
-                        }
-                    }
-                    SheetAction(
-                        icon = Icons.AutoMirrored.Outlined.PlaylistPlay,
-                        tint = Color(0xFF0284C7),
-                        label = "下一首播放",
-                        subtitle = "加入当前播放队列的下一顺位",
-                    ) {
-                        closeSheet {
-                            PlaybackController.addToQueueNext(context, UiTrack.fromOnline(song))
-                            onDismiss()
-                        }
-                    }
-                    SheetAction(
-                        icon = Icons.AutoMirrored.Outlined.PlaylistAdd,
-                        tint = Color(0xFF7C3AED),
-                        label = "添加到歌单",
-                        subtitle = "收录到自建歌单中分类管理",
-                        showArrow = true,
-                    ) {
-                        closeSheet(onAddToPlaylist)
-                    }
-                }
+            DownloadCenter.Status.Failed -> if (song != null) {
+                SheetAction(MeloraIcons.Refresh, "重试下载") { closeSheet(onRetry) }
+            }
+        }
+        if (song != null) {
+            SongActions(
+                song, null, isFavorite, downloadAllowed = false, includeLibraryActions = true,
+                onAdd = { closeSheet(onAddToPlaylist) },
+                afterClose = { action -> closeSheet { action(); onDismiss() } },
+            )
+        }
+        if (song != null || transferring) SheetActionDivider()
+        if (transferring) {
+            SheetAction(
+                MeloraIcons.Trash, "删除下载任务",
+                if (record.status == DownloadCenter.Status.Downloading) "停止传输并清理未完成任务" else "清理暂停的下载任务",
+                destructive = true,
+            ) { closeSheet(onDelete) }
+        } else {
+            SheetAction(
+                MeloraIcons.Remove, if (failed) "移除失败记录" else "仅移除下载记录",
+                if (failed) "仅清理下载列表记录，不触碰本地文件" else "从下载任务列表中清理该记录，保留本地音频文件",
+            ) { closeSheet(onRemoveRecord) }
+            if (record.hasSavedResource && (record.fileName != null || record.savedUri != null)) {
+                SheetAction(
+                    MeloraIcons.Trash, "删除本地文件",
+                    if (failed) "删除仍保留的真实音频文件并清理记录" else "删除真实音频文件并同步清理下载记录",
+                    destructive = true,
+                ) { closeSheet(onDelete) }
             }
         }
     }
@@ -2268,7 +2097,7 @@ internal fun PlaylistEditSheet(
                 .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
         ) {
             PlaylistSheetHeader(
-                icon = if (isRename) Icons.Outlined.Edit else Icons.AutoMirrored.Rounded.QueueMusic,
+                icon = if (isRename) MeloraIcons.Rename else MeloraIcons.Playlist,
                 title = if (isRename) "重命名歌单" else "新建歌单",
                 subtitle = if (isRename) "输入新的歌单标题" else "为喜欢的音乐留一个位置",
                 onImportClick = onImport.takeUnless { isRename }?.let { onImportClick ->
@@ -2390,115 +2219,27 @@ internal fun PlaylistMoreSheet(
     onDelete: () -> Unit,
     onUpdate: (() -> Unit)? = null,
 ) {
-    val sheetState = rememberMeloraBottomSheetState(skipPartiallyExpanded = true)
-    val closeSheet = rememberSheetDismiss(sheetState)
-    MeloraBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        dragHandle = { MeloraSheetHandle(color = MeloraAppearance.divider) },
-    ) {
-        val palette = currentMeloraSheetPalette()
-        Column(modifier = Modifier.verticalScroll(rememberScrollState()).padding(bottom = 28.dp)) {
-            // 头部卡片：48dp 歌单封面/图集 + 歌单名与歌曲数量
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val firstCover = playlist.songs.firstOrNull()?.img
-                if (!firstCover.isNullOrBlank()) {
-                    SongArtwork(
-                        firstCover,
-                        Modifier.size(48.dp),
-                        cornerRadius = 12,
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(palette.iconWell(palette.brand.copy(alpha = 0.12f))),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.QueueMusic,
-                            contentDescription = null,
-                            tint = palette.brand,
-                            modifier = Modifier.size(24.dp),
-                        )
-                    }
-                }
-                Spacer(Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = playlist.name,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = TextMain,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        text = "${playlist.songs.size} 首歌曲 · 自建歌单",
-                        fontSize = 12.sp,
-                        color = TextSub,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+    MediaActionSheet(
+        title = playlist.name, subtitle = "${playlist.songs.size} 首歌曲 · 自建歌单",
+        cover = playlist.songs.firstOrNull()?.img, fallback = MeloraIcons.Playlist, onDismiss = onDismiss,
+    ) { closeSheet ->
+        if (playlist.songs.isNotEmpty()) {
+            SheetAction(MeloraIcons.Play, "播放全部") { closeSheet { onDismiss(); onPlayAll() } }
+            SheetAction(MeloraIcons.PlaylistAdd, "添加全部歌曲到播放队列", "追加到队列末尾，不打断当前播放") {
+                closeSheet { onDismiss(); onAddToQueue() }
             }
-
-            Spacer(Modifier.height(20.dp))
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                if (playlist.songs.isNotEmpty()) {
-                    SheetAction(
-                        icon = Icons.Rounded.PlayArrow,
-                        tint = BrandBlue,
-                        label = "播放全部",
-                        subtitle = "立即开始播放歌单内全部歌曲",
-                        onClick = { closeSheet { onDismiss(); onPlayAll() } },
-                    )
-                    SheetAction(
-                        icon = Icons.AutoMirrored.Outlined.PlaylistAdd,
-                        tint = BrandBlue,
-                        label = "添加全部歌曲到播放队列",
-                        subtitle = "追加到队列末尾，不打断当前播放",
-                        onClick = { closeSheet { onDismiss(); onAddToQueue() } },
-                    )
-                }
-                SheetAction(
-                    icon = Icons.Outlined.Edit,
-                    tint = Color(0xFF0284C7),
-                    label = "重命名歌单",
-                    subtitle = "修改该歌单的显示名称",
-                    showArrow = true,
-                    onClick = { closeSheet { onDismiss(); onRename() } },
-                )
-                if (playlist.importSource != null && onUpdate != null) SheetAction(
-                    icon = Icons.Outlined.Refresh,
-                    tint = BrandBlue,
-                    label = "从原歌单更新",
-                    subtitle = "先读取完整歌单，预览差异后确认",
-                    showArrow = true,
-                    onClick = { closeSheet { onDismiss(); onUpdate() } },
-                )
-                SheetAction(
-                    icon = Icons.Outlined.DeleteOutline,
-                    tint = AccentRed,
-                    label = "删除歌单",
-                    subtitle = "彻底删除此歌单及其收录记录",
-                    destructive = true,
-                    onClick = { closeSheet { onDismiss(); onDelete() } },
-                )
+        }
+        SheetAction(MeloraIcons.Rename, "重命名歌单", showArrow = true) {
+            closeSheet { onDismiss(); onRename() }
+        }
+        if (playlist.importSource != null && onUpdate != null) {
+            SheetAction(MeloraIcons.Refresh, "从原歌单更新", "先读取完整歌单，预览差异后确认", showArrow = true) {
+                closeSheet { onDismiss(); onUpdate() }
             }
+        }
+        SheetActionDivider()
+        SheetAction(MeloraIcons.Trash, "删除歌单", "彻底删除此歌单及其收录记录", destructive = true) {
+            closeSheet { onDismiss(); onDelete() }
         }
     }
 }
@@ -2520,25 +2261,12 @@ private fun PlaylistDeleteConfirmSheet(
         dragHandle = { MeloraSheetHandle(color = MeloraAppearance.divider, topPadding = 8.dp, bottomPadding = 4.dp) },
     ) {
         Column(
-            modifier = Modifier
+            modifier = Modifier.verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(MeloraAppearance.tintRed),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Outlined.DeleteOutline,
-                    contentDescription = null,
-                    tint = AccentRed,
-                    modifier = Modifier.size(24.dp),
-                )
-            }
+            Icon(MeloraIcons.Trash, null, tint = AccentRed, modifier = Modifier.size(28.dp))
             Spacer(Modifier.height(12.dp))
             Text(
                 text = "删除歌单",

@@ -10,7 +10,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Pause
@@ -266,7 +265,7 @@ internal fun CollectionShowcaseActions(
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
-                    Icons.Rounded.Checklist,
+                    MeloraIcons.MultiSelect,
                     "批量管理",
                     tint = if (activeBatch) MeloraAppearance.textSub else MeloraAppearance.textMuted,
                     modifier = Modifier.size(19.dp),

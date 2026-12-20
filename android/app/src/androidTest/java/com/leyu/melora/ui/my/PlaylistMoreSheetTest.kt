@@ -70,7 +70,7 @@ class PlaylistMoreSheetTest {
         compose.onNodeWithText("添加全部歌曲到播放队列").assertDoesNotExist()
         compose.onNodeWithText("从原歌单更新").assertDoesNotExist()
         compose.onNodeWithText("绑定来源并更新").assertDoesNotExist()
-        compose.onNodeWithText("重命名歌单").assertIsDisplayed().assertHasClickAction()
+        compose.onNodeWithText("重命名歌单").assertIsDisplayed().assertHasClickAction().assertTextEquals("重命名歌单")
         compose.onNodeWithText("删除歌单").assertIsDisplayed().assertHasClickAction()
     }
 
@@ -84,7 +84,7 @@ class PlaylistMoreSheetTest {
 
     @Test fun playAllStillUsesItsOwnAction() {
         show()
-        compose.onNodeWithText("播放全部").performClick()
+        compose.onNodeWithText("播放全部").assertTextEquals("播放全部").performClick()
         compose.runOnIdle { assertEquals(listOf("dismiss", "play"), actions) }
     }
 

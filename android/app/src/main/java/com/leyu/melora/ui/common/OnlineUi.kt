@@ -9,7 +9,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -28,16 +27,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.MusicNote
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
-import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.RemoveCircleOutline
-import androidx.compose.material.icons.rounded.FavoriteBorder
 
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -51,10 +42,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material3.Surface
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -99,11 +89,6 @@ import com.leyu.melora.playback.BookResumePoint
 import com.leyu.melora.playback.canonicalBookId
 import com.leyu.melora.playback.bookAlbumRef
 import com.leyu.melora.playback.DownloadCenter
-import androidx.compose.material.icons.outlined.Replay
-import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.automirrored.outlined.MenuBook
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.rememberScrollState
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.UiTrack
@@ -645,8 +630,6 @@ fun SongMoreSheet(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val sheetState = rememberMeloraBottomSheetState(skipPartiallyExpanded = true)
-    val closeSheet = rememberSheetDismiss(sheetState)
     val shared = LocalSongListState.current
     val isFavorite = song.uid in shared.favorites.value
     val isBook = song.isBookChapter
@@ -681,137 +664,86 @@ fun SongMoreSheet(
         return
     }
 
-    val palette = currentMeloraSheetPalette()
-    val dark = palette.isDark
-    val sheetTextMain = palette.textMain
-    val sheetTextSub = palette.textSub
-    val sheetBrand = palette.brand
-    val sheetAccent = palette.accent
-    MeloraBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        lightFrostTint = if (!dark) LightSheetFrost.tint else Color.Unspecified,
-    ) {
-        Column(modifier = Modifier.verticalScroll(rememberScrollState()).padding(bottom = 28.dp)) {
-            // 头部：48dp 封面缩略图 + 歌名/歌手与专辑
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                SongArtwork(
-                    cover ?: song.img,
-                    Modifier.size(48.dp),
-                    cornerRadius = 12,
-                )
-                Spacer(Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        SongPlaybackPrefix(isCurrentSong)
-                        Text(
-                            text = if (isBook) song.albumName.ifBlank { song.name } else song.name,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = sheetTextMain,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                    }
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        text = if (isBook) chapterTitle(song) else listOfNotNull(
-                            song.singer.takeIf { it.isNotBlank() },
-                            song.albumName.takeIf { it.isNotBlank() },
-                        ).joinToString(" · ").ifBlank { "未知歌手" },
-                        fontSize = 12.sp,
-                        color = sheetTextSub,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+    MediaActionSheet(
+        title = if (isBook) song.albumName.ifBlank { song.name } else song.name,
+        subtitle = if (isBook) chapterTitle(song) else listOfNotNull(
+            song.singer.takeIf { it.isNotBlank() },
+            song.albumName.takeIf { it.isNotBlank() },
+        ).joinToString(" · ").ifBlank { "未知歌手" },
+        cover = cover ?: song.img,
+        fallback = if (isBook) MeloraIcons.Headphones else MeloraIcons.Song,
+        playing = isCurrentSong,
+        onDismiss = onDismiss,
+    ) { closeSheet ->
+        if (isBook) {
+            SheetAction(MeloraIcons.Play, if (onResumeBook != null) "继续收听" else "播放本集") {
+                closeSheet {
+                    onDismiss()
+                    if (onResumeBook != null) onResumeBook() else PlaybackController.playTrack(context, UiTrack.fromOnline(song))
                 }
             }
-
-            Spacer(Modifier.height(20.dp))
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                if (isBook) {
-                    SheetAction(Icons.Outlined.PlayArrow, sheetBrand, if (onResumeBook != null) "继续收听" else "播放本集") {
-                        closeSheet {
-                            onDismiss()
-                            if (onResumeBook != null) onResumeBook() else PlaybackController.playTrack(context, UiTrack.fromOnline(song))
-                        }
-                    }
-                    SheetAction(Icons.Outlined.Replay, sheetBrand, "从头播放本集") {
-                        closeSheet { onDismiss(); PlaybackController.restartBookChapter(context, song) }
-                    }
-                    if (book != null && onOpenBookAlbum != null) {
-                        SheetAction(Icons.AutoMirrored.Outlined.MenuBook, sheetBrand, "查看专辑", showArrow = true) {
-                            closeSheet { onDismiss(); onOpenBookAlbum(book) }
-                        }
-                    }
-                    if (book != null) {
-                        SheetAction(
-                            icon = if (isBookFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                            tint = if (isBookFavorite) sheetAccent else sheetBrand,
-                            label = if (isBookFavorite) "取消收藏专辑" else "收藏专辑",
-                            destructive = isBookFavorite,
-                        ) {
-                            closeSheet { submitLibraryWrite { UserLibrary.toggleFavoritePlaylist(book) }; onDismiss() }
-                        }
-                    }
-                    if (onResumeBook == null || isFavorite) {
-                        SheetAction(
-                            icon = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                            tint = if (isFavorite) sheetAccent else sheetBrand,
-                            label = if (isFavorite) "取消收藏本集" else "收藏本集",
-                            destructive = isFavorite,
-                        ) {
-                            closeSheet { submitLibraryWrite { UserLibrary.toggleFavorite(song) }; onDismiss() }
-                        }
-                    }
+            SheetAction(MeloraIcons.Replay, "从头播放本集") {
+                closeSheet { onDismiss(); PlaybackController.restartBookChapter(context, song) }
+            }
+            if (book != null && onOpenBookAlbum != null) {
+                SheetAction(MeloraIcons.Book, "查看专辑", showArrow = true) {
+                    closeSheet { onDismiss(); onOpenBookAlbum(book) }
                 }
-                SongActions(
-                    song, matchedLocal, isFavorite, downloadAllowed, onRemoveFromPlaylist, onDeleteLocal,
-                    onAdd = { closeSheet { showPlaylistPicker = true } },
-                    afterClose = { action -> closeSheet { action(); onDismiss() } },
-                )
-                if (isBook && onRemoveRecentProgram != null) {
-                    SheetAction(Icons.Rounded.RemoveCircleOutline, sheetAccent, "移除播放记录", destructive = true) {
-                        closeSheet { onRemoveRecentProgram(); onDismiss() }
-                    }
+            }
+            if (book != null) {
+                SheetAction(
+                    icon = if (isBookFavorite) MeloraIcons.HeartFilled else MeloraIcons.Heart,
+                    label = if (isBookFavorite) "取消收藏专辑" else "收藏专辑",
+                    active = isBookFavorite,
+                ) {
+                    closeSheet { submitLibraryWrite { UserLibrary.toggleFavoritePlaylist(book) }; onDismiss() }
                 }
+            }
+            if (onResumeBook == null || isFavorite) {
+                SheetAction(
+                    icon = if (isFavorite) MeloraIcons.HeartFilled else MeloraIcons.Heart,
+                    label = if (isFavorite) "取消收藏本集" else "收藏本集",
+                    active = isFavorite,
+                ) {
+                    closeSheet { submitLibraryWrite { UserLibrary.toggleFavorite(song) }; onDismiss() }
+                }
+            }
+        }
+        SongActions(
+            song, matchedLocal, isFavorite,
+            downloadAllowed = downloadAllowed,
+            onRemoveFromPlaylist = onRemoveFromPlaylist,
+            onDeleteLocal = onDeleteLocal,
+            onAdd = { closeSheet { showPlaylistPicker = true } },
+            afterClose = { action -> closeSheet { action(); onDismiss() } },
+        )
+        if (isBook && onRemoveRecentProgram != null) {
+            SheetActionDivider()
+            SheetAction(MeloraIcons.Remove, "移除播放记录", destructive = true) {
+                closeSheet { onRemoveRecentProgram(); onDismiss() }
             }
         }
     }
 }
 
-/** 抽屉和宽行共用同一组操作及可用条件。听书专属操作仍由章节菜单提供。 */
+/** 歌曲、下载记录与宽行共用操作入口。章节菜单由上层单独提供收藏和续听。 */
 @Composable
-private fun SongActions(
+internal fun SongActions(
     song: OnlineSong,
     local: LocalSong?,
     favorite: Boolean,
     downloadAllowed: Boolean = true,
+    includeLibraryActions: Boolean = !song.isBookChapter,
     onRemoveFromPlaylist: (() -> Unit)? = null,
     onDeleteLocal: (() -> Unit)? = null,
     onAdd: () -> Unit,
     afterClose: ((() -> Unit) -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val state = LocalSongListState.current
-    val palette = currentMeloraSheetPalette()
     @Composable fun Action(
-        icon: androidx.compose.ui.graphics.vector.ImageVector,
+        icon: ImageVector,
         label: String,
-        subtitle: String?,
-        tint: Color,
+        subtitle: String? = null,
         destructive: Boolean = false,
         opensPicker: Boolean = false,
         active: Boolean = false,
@@ -819,119 +751,42 @@ private fun SongActions(
     ) {
         if (afterClose == null) {
             IconButton(onClick = click, modifier = Modifier.size(SongActionWidth, 36.dp)) {
-                Icon(icon, label, tint = if (active) AccentRed else TextSub,
-                    modifier = Modifier.size(20.dp))
+                Icon(icon, label, tint = if (active) AccentRed else TextSub, modifier = Modifier.size(20.dp))
             }
         } else {
-            SheetAction(icon, tint, label, subtitle, showArrow = opensPicker, destructive = destructive) {
+            SheetAction(icon, label, subtitle, showArrow = opensPicker, active = active, destructive = destructive) {
                 if (opensPicker) click() else afterClose(click)
             }
         }
     }
-    if (!song.isBookChapter) {
+    if (includeLibraryActions) {
         Action(
-            if (favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+            if (favorite) MeloraIcons.HeartFilled else MeloraIcons.Heart,
             if (favorite) "取消收藏" else "收藏到我的列表",
-            if (favorite) "从「我的列表」收藏夹中移除" else "保存到「我的列表」收藏夹",
-            if (favorite) palette.accent else palette.brand, destructive = favorite, active = favorite,
+            active = favorite,
         ) { submitLibraryWrite { UserLibrary.toggleFavorite(song) } }
-        Action(Icons.AutoMirrored.Outlined.PlaylistPlay, "下一首播放", "加入当前播放队列的下一顺位", Color(0xFF0284C7)) {
+        Action(MeloraIcons.NextInQueue, "下一首播放") {
             PlaybackController.addToQueueNext(context, UiTrack.fromOnline(song))
         }
-        Action(Icons.AutoMirrored.Outlined.PlaylistAdd, "添加到歌单", "收录到自建歌单中分类管理",
-            Color(0xFF7C3AED), opensPicker = true, click = onAdd)
-    }
-    if (onRemoveFromPlaylist != null) {
-        Action(Icons.Rounded.RemoveCircleOutline, "从歌单移除", "仅从此歌单列表中移除该歌曲",
-            palette.accent, destructive = true, click = onRemoveFromPlaylist)
+        Action(MeloraIcons.PlaylistAdd, "添加到歌单", opensPicker = true, click = onAdd)
     }
     if (downloadAllowed) {
+        val state = LocalSongListState.current
+        val upgrade = !song.isBookChapter && local != null
         Action(
-            Icons.Outlined.Download,
-            if (song.isBookChapter) "下载本集" else if (local != null) "下载更高音质" else "下载音频",
-            if (song.isBookChapter) null else if (local != null) "先检查音质提升，无更优版本不新增记录" else "按下载设置保存",
-            Color(0xFF1E88E5),
+            MeloraIcons.Download,
+            if (song.isBookChapter) "下载本集" else if (upgrade) "下载更高音质" else "下载音频",
+            if (upgrade) "先检查音质提升，无更优版本不新增记录" else null,
         ) { state.downloadTarget = song to local }
     }
+    if (afterClose != null && (onRemoveFromPlaylist != null || onDeleteLocal != null)) SheetActionDivider()
+    if (onRemoveFromPlaylist != null) {
+        Action(MeloraIcons.Remove, "从歌单移除", "仅从此歌单列表中移除该歌曲",
+            destructive = true, click = onRemoveFromPlaylist)
+    }
     if (onDeleteLocal != null) {
-        Action(Icons.Outlined.DeleteOutline, "永久删除", "从设备中删除该音频文件，无法恢复",
-            palette.accent, destructive = true, click = onDeleteLocal)
-    }
-}
-
-@Composable
-internal fun SheetAction(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    tint: Color,
-    label: String,
-    subtitle: String? = null,
-    iconBg: Color? = null,
-    showArrow: Boolean = false,
-    destructive: Boolean = false,
-    onClick: () -> Unit,
-) {
-    val palette = currentMeloraSheetPalette()
-    val iconBackground = when {
-        palette.isEInk -> if (destructive) palette.textMain else palette.softFill
-        destructive -> palette.tintRed
-        else -> palette.iconWell(iconBg ?: tint.copy(alpha = 0.10f))
-    }
-    val resolvedIconTint = when {
-        palette.isEInk -> if (destructive) palette.card else palette.textMain
-        palette.isDark && !destructive -> palette.textMain.copy(alpha = 0.86f)
-        else -> tint
-    }
-    val labelColor = if (destructive) MaterialTheme.colorScheme.error else palette.textMain
-
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
-        color = Color.Transparent,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(iconBackground),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(icon, contentDescription = null, tint = resolvedIconTint, modifier = Modifier.size(19.dp))
-            }
-            Spacer(Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = label,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = labelColor,
-                )
-                if (!subtitle.isNullOrBlank()) {
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = subtitle,
-                        fontSize = 12.sp,
-                        color = if (destructive) palette.textMain else palette.textSub,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            if (showArrow) {
-                Icon(
-                    Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = palette.textSub.copy(alpha = 0.40f),
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        }
+        Action(MeloraIcons.Trash, "永久删除", "从设备中删除该音频文件，无法恢复",
+            destructive = true, click = onDeleteLocal)
     }
 }
 
@@ -1044,7 +899,7 @@ fun AddToPlaylistSheet(
                     ) {
                         val hintColor = if (canAdd) palette.textSub else palette.textMuted
                         Icon(
-                            Icons.Outlined.AddCircleOutline,
+                            MeloraIcons.Add,
                             contentDescription = null,
                             tint = hintColor,
                             modifier = Modifier.size(18.dp),
@@ -1120,26 +975,11 @@ fun AddToPlaylistSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val cover = playlist.songs.firstOrNull()?.img
-                    Box(
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(palette.tintBlue),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (!cover.isNullOrBlank()) {
-                            SongArtwork(
-                                cover,
-                                Modifier.fillMaxSize(),
-                                cornerRadius = 10,
-                            )
-                        } else {
-                            Icon(
-                                Icons.AutoMirrored.Rounded.QueueMusic,
-                                contentDescription = null,
-                                tint = palette.brand,
-                                modifier = Modifier.size(20.dp),
-                            )
+                    if (cover != null && isLoadableArtworkUri(cover)) {
+                        SongArtwork(cover, Modifier.size(42.dp), cornerRadius = 10)
+                    } else {
+                        Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) {
+                            Icon(MeloraIcons.Playlist, null, Modifier.size(23.dp), tint = palette.textSub)
                         }
                     }
                     Spacer(Modifier.width(12.dp))
@@ -1160,7 +1000,7 @@ fun AddToPlaylistSheet(
                         )
                     }
                     Icon(
-                        Icons.Outlined.Add,
+                        MeloraIcons.Add,
                         contentDescription = "添加到歌单",
                         tint = palette.textMuted,
                         modifier = Modifier.size(18.dp),

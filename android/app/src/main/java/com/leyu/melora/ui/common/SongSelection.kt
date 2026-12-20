@@ -20,7 +20,6 @@ import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FavoriteBorder
-import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.rounded.Close
@@ -179,13 +178,13 @@ internal fun SongSelectionTopBar(
 }
 
 @Composable
-internal fun SongSelectionButton(onClick: () -> Unit, enabled: Boolean = true) {
-    ChromeActionSurface(
-        onClick = onClick, enabled = enabled, shape = RoundedCornerShape(17.dp), modifier = Modifier.size(34.dp),
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(Icons.Rounded.Checklist, "批量管理", tint = if (enabled) TextSub else TextMuted, modifier = Modifier.size(18.dp))
-        }
+internal fun SongSelectionButton(
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier.size(34.dp),
+) {
+    IconButton(onClick = onClick, enabled = enabled, modifier = modifier) {
+        Icon(MeloraIcons.MultiSelect, "批量管理", tint = if (enabled) TextSub else TextMuted, modifier = Modifier.size(19.dp))
     }
 }
 
