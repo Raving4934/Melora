@@ -90,7 +90,7 @@ internal suspend fun readLocalMetadata(context: Context, song: LocalSong): Local
 internal suspend fun loadMetadataCover(context: Context, uri: Uri): ByteArray = withContext(Dispatchers.IO) {
     val bytes = when (uri.scheme) {
         "content" -> context.contentResolver.openInputStream(uri)?.use { it.readBoundedBytes(16 * 1024 * 1024) }
-        "http", "https" -> CoverLoader.fetchBytes(uri.toString(), sharedNetworkClient)
+        "http", "https" -> CoverLoader.fetchBytes(context, uri.toString(), sharedNetworkClient)
         else -> null
     } ?: error("封面过大或无法读取，请更换图片")
     val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }

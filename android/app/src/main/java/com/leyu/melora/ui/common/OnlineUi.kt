@@ -201,9 +201,8 @@ fun rememberOnlineSongCover(song: OnlineSong?, enabled: Boolean): String? {
     song.img?.let { return it }
     val context = LocalContext.current
     return key(song.audioUid) {
-        val cover by remember { CoverLoader.observe(song) }
+        val cover by remember(context) { CoverLoader.observe(context, song) }
             .collectAsStateWithLifecycle(initialValue = CoverLoader.cachedUrl(song))
-        LaunchedEffect(Unit) { CoverLoader.request(context, song) }
         cover
     }
 }

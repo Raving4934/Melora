@@ -9,6 +9,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -33,8 +35,128 @@ class CoverLoaderTest {
             cache.put(music.audioUid, "music-cover")
             assertNull(CoverLoader.cachedUrl(chapter))
             cache.put(chapter.audioUid, "chapter-cover")
-            assertEquals("chapter-cover", CoverLoader.observe(chapter).first())
+            assertEquals("chapter-cover", CoverLoader.observe(chapter) { error("缓存应命中") }.first())
             assertEquals("music-cover", CoverLoader.cachedUrl(music))
+        } finally {
+            CoverLoader.clear()
+        }
+    }
+
+    @Test fun listMissExpiresAndDoesNotBlockExplicitRequestsOrHideStaleCover() {
+        var now = 100L
+        val cache = CoverAddressCache(2, 100, nowMs = { now })
+        cache.put("a", "old")
+        now += 101
+        cache.recordMiss("a")
+        assertEquals("old", cache.peek("a"))
+        assertFalse(cache.needsRefresh("a", forList = true))
+        assertTrue(cache.needsRefresh("a"))
+        now += 15_000
+        assertTrue(cache.needsRefresh("a", forList = true))
+        cache.recordMiss("b")
+        cache.clear()
+        assertTrue(cache.needsRefresh("b", forList = true))
+        repeat(20) { cache.recordMiss("miss-$it") }
+        assertEquals(2, cache.size)
+    }
+
+    @Test fun leavingTheListCancelsPendingLookupWithoutPoisoningNextVisit() = runBlocking {
+        val song = OnlineSong(JSONObject().put("source", "kg").put("songmid", "leave"))
+        val started = CompletableDeferred<Unit>()
+        val stopped = CompletableDeferred<Unit>()
+        val collector = launch {
+            CoverLoader.observe(song) {
+                started.complete(Unit)
+                try { kotlinx.coroutines.awaitCancellation() } finally { stopped.complete(Unit) }
+            }.collect { }
+        }
+        try {
+            withTimeout(5_000) {
+                started.await()
+                collector.cancelAndJoin()
+                stopped.await()
+                val url = "https://example.com/new.jpg"
+                assertEquals(url, CoverLoader.observe(song) { url }.first { it != null })
+            }
+        } finally {
+            collector.cancelAndJoin()
+            CoverLoader.clear()
+        }
+    }
+
+    @Test fun cancelledQueuedRowsNeverReachTheProvider() = runBlocking {
+        val release = CompletableDeferred<Unit>()
+        val entered = List(2) { CompletableDeferred<Unit>() }
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        try {
+            withTimeout(5_000) {
+                val busy = entered.mapIndexed { index, signal ->
+                    async {
+                        CoverLoader.resolveAddress("busy-$index", true) {
+                            signal.complete(Unit)
+                            release.await()
+                            "https://example.com/$index"
+                        }
+                    }
+                }
+                entered.forEach { it.await() }
+                val skipped = List(24) { index ->
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        CoverLoader.resolveAddress("skipped-$index", true) {
+                            calls.incrementAndGet()
+                            "https://example.com/skipped"
+                        }
+                    }
+                }
+                skipped.forEach { it.cancelAndJoin() }
+                release.complete(Unit)
+                busy.forEach { it.await() }
+                val visible = "https://example.com/visible"
+                assertEquals(visible, CoverLoader.resolveAddress("visible", true) { visible })
+                assertEquals(0, calls.get())
+            }
+        } finally {
+            release.complete(Unit)
+            CoverLoader.clear()
+        }
+    }
+
+    @Test fun downloadKeepsRunningWhenItsRowDisappears() = runBlocking {
+        val song = OnlineSong(JSONObject().put("source", "kg").put("songmid", "shared"))
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<String>()
+        val row = launch {
+            CoverLoader.observe(song) { started.complete(Unit); release.await() }.collect { }
+        }
+        try {
+            withTimeout(5_000) {
+                started.await()
+                val download = async(start = CoroutineStart.UNDISPATCHED) {
+                    CoverLoader.resolveAddress(song.audioUid, false) { "https://example.com/duplicate" }
+                }
+                row.cancelAndJoin()
+                val url = "https://example.com/shared.jpg"
+                release.complete(url)
+                assertEquals(url, download.await())
+                assertEquals(url, CoverLoader.cachedUrl(song))
+            }
+        } finally {
+            row.cancelAndJoin()
+            CoverLoader.clear()
+        }
+    }
+
+    @Test fun repeatedMissOnlyThrottlesRows() = runBlocking {
+        var calls = 0
+        val uid = "kw_cooldown"
+        try {
+            repeat(3) {
+                assertNull(CoverLoader.resolveAddress(uid, true) { calls++; null })
+            }
+            assertEquals(2, calls)
+            val url = "https://example.com/recovered"
+            assertEquals(url, CoverLoader.resolveAddress(uid, false) { url })
+            assertEquals(url, CoverLoader.resolveAddress(uid, true) { "https://example.com/unexpected" })
         } finally {
             CoverLoader.clear()
         }

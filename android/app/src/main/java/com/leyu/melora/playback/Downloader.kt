@@ -885,7 +885,7 @@ object Downloader {
     private suspend fun fetchCover(context: Context, recordId: String, song: OnlineSong): ByteArray? {
         val url = CoverLoader.resolve(context, song) ?: return null
         DownloadCenter.updateArtwork(recordId, url)
-        return CoverLoader.fetchBytes(url, client)
+        return CoverLoader.fetchBytes(context, url, client)
     }
 
     @RequiresApi(Build.VERSION_CODES.Q)

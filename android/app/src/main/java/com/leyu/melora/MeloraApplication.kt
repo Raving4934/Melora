@@ -10,6 +10,8 @@ import android.content.Intent
 import android.util.Log
 import androidx.core.content.edit
 import coil3.ImageLoader
+import coil3.annotation.ExperimentalCoilApi
+import coil3.network.DeDupeConcurrentRequestStrategy
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
@@ -193,9 +195,12 @@ class MeloraApplication : Application(), SingletonImageLoader.Factory {
         val LEGACY_PRESET_IDS = listOf("xinghai.js", "yuxi.js")
     }
 
+    @OptIn(ExperimentalCoilApi::class)
     override fun newImageLoader(context: PlatformContext): ImageLoader =
         ImageLoader.Builder(context)
-            .components { add(OkHttpNetworkFetcherFactory()) }
+            .components {
+                add(OkHttpNetworkFetcherFactory(concurrentRequestStrategy = { DeDupeConcurrentRequestStrategy() }))
+            }
             .crossfade(true)
             .build()
 }

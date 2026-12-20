@@ -27,6 +27,8 @@ import coil3.disk.DiskCache
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import com.leyu.melora.MeloraApplication
+import com.leyu.melora.playback.sdk.CoverLoader
+import com.leyu.melora.playback.sharedNetworkClient
 import com.leyu.melora.ui.theme.MeloraTheme
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
@@ -37,8 +39,12 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import okio.Path.Companion.toOkioPath
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -75,6 +81,36 @@ class CoverImageCacheInstrumentedTest {
             assertEquals(DataSource.NETWORK, load(urls.first() + "?token=changed"))
             assertEquals(17, fixture.server.requests.get())
             Log.i(TAG, "changed-url-same-bytes=NETWORK; extra-http=1 (URL cache key)")
+        }
+    }
+
+    @Test fun concurrentSizesDownloadOnceAndEmbeddedCoverUsesOriginalBytes(): Unit = runBlocking {
+        Fixture(context).use { fixture ->
+            val previous = SingletonImageLoader.get(context)
+            val url = fixture.server.url(1)
+            try {
+                SingletonImageLoader.setUnsafe(fixture.loader)
+                val results = List(6) { i ->
+                    async(Dispatchers.IO) {
+                        fixture.loader.execute(ImageRequest.Builder(context).data(url)
+                            .size(if (i % 2 == 0) 24 else 64).build())
+                    }
+                }.awaitAll()
+                assertTrue(results.all { it is SuccessResult })
+                assertEquals(1, fixture.server.requests.get())
+                fixture.loader.memoryCache!!.clear()
+                assertArrayEquals(fixture.server.png, CoverLoader.fetchBytes(context, url, sharedNetworkClient))
+                assertEquals(1, fixture.server.requests.get())
+                // 身份参数变化时即使返回的图片相同，也不使用另一个 URL 的缓存。
+                assertArrayEquals(fixture.server.png,
+                    CoverLoader.fetchBytes(context, "$url?token=other", sharedNetworkClient))
+                assertEquals(2, fixture.server.requests.get())
+                fixture.loader.diskCache!!.clear()
+                assertArrayEquals(fixture.server.png, CoverLoader.fetchBytes(context, url, sharedNetworkClient))
+                assertEquals(3, fixture.server.requests.get())
+            } finally {
+                SingletonImageLoader.setUnsafe(previous)
+            }
         }
     }
 
@@ -159,9 +195,11 @@ class CoverImageCacheInstrumentedTest {
         private val server = ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
         val requests = AtomicInteger()
         val bytes = AtomicInteger()
-        private val png = ByteArrayOutputStream().use { output ->
+        val png = ByteArrayOutputStream().use { output ->
             val bitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
             bitmap.eraseColor(0xff4679ab.toInt())
+            // 防止高压缩率的纯色小图低于写入音频要求的 200 字节下限。
+            for (i in 0 until 64) bitmap.setPixel(i, i, 0xff000000.toInt() or (i * 19137))
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
             bitmap.recycle()
             output.toByteArray()

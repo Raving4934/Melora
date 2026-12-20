@@ -1,6 +1,15 @@
 package com.leyu.melora.playback.sdk
 
 import android.content.Context
+import android.graphics.BitmapFactory
+import coil3.SingletonImageLoader
+import coil3.annotation.ExperimentalCoilApi
+import coil3.decode.BlackholeDecoder
+import coil3.decode.DataSource
+import coil3.decode.Decoder
+import coil3.request.CachePolicy
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
 import com.leyu.melora.playback.AudioCacheStore
 import com.leyu.melora.playback.MAX_EMBEDDED_COVER_BYTES
 import com.leyu.melora.playback.readBoundedBytes
@@ -11,7 +20,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
@@ -47,40 +56,51 @@ object CoverLoader {
     // 与地址缓存共用锁，保证 clear 的 fence 与缓存清理之间没有新旧代次穿插。
     private val inFlight = SingleFlight<String, Resolution>(scope, cacheLock)
 
-    /** 已有 img 是目录返回的权威地址，不注册到补齐缓存；缺图歌曲才订阅可更新的地址流。 */
-    fun observe(song: OnlineSong): Flow<String?> = song.img?.let(::flowOf) ?: resolved.observe(song.audioUid)
-
-    /** 过期地址仍可作为即时展示/播放快照；调用方通过 request / resolve 触发后台重查。 */
-    fun cachedUrl(song: OnlineSong): String? = song.img ?: resolved.peek(song.audioUid)
-
-    fun request(context: Context, song: OnlineSong) {
-        if (song.img != null || !resolved.needsRefresh(song.audioUid)) return
-        val appContext = context.applicationContext
-        // 先登记SingleFlight再让出线程，避免清理前排队的请求在清理后才注册。
-        // 真正的解析仍由SingleFlight的IO作用域执行。
-        scope.launch(start = CoroutineStart.UNDISPATCHED) { resolve(appContext, song) }
+    /** 行退出组合或页面停止收集时一起取消，仍有播放/下载等待者的任务由 SingleFlight 保留。 */
+    fun observe(context: Context, song: OnlineSong): Flow<String?> {
+        val app = context.applicationContext
+        return observe(song) { SourceResolver.picFast(app, song) }
     }
 
-    /** UI 与下载器共用同一条限流、合并、可重试的封面解析链路。 */
+    internal fun observe(song: OnlineSong, lookup: suspend () -> String?): Flow<String?> {
+        song.img?.let { return flowOf(it) }
+        val uid = song.audioUid
+        return flow {
+            coroutineScope {
+                launch { resolveAddress(uid, forList = true, lookup) }
+                emitAll(resolved.observe(uid))
+            }
+        }
+    }
+
+    fun cachedUrl(song: OnlineSong): String? = song.img ?: resolved.peek(song.audioUid)
+
+    /** 主动播放、下载、编辑可以绕过列表失败冷却。 */
     suspend fun resolve(context: Context, song: OnlineSong): String? {
         song.img?.let { return it }
-        val uid = song.audioUid
-        val stale = resolved.peek(uid)
-        if (!resolved.needsRefresh(uid)) return stale
+        val app = context.applicationContext
+        return resolveAddress(song.audioUid, forList = false) { SourceResolver.picFast(app, song) }
+    }
 
+    internal suspend fun resolveAddress(uid: String, forList: Boolean, lookup: suspend () -> String?): String? {
+        currentCoroutineContext().ensureActive()
         val generation = inFlight.currentGeneration()
         return try {
-            inFlight.run(uid, generation) {
-                resolved.fresh(uid)?.let { return@run Resolution(it) }
-                val url = requestGate.withPermit {
-                    retryNullable(MAX_ATTEMPTS, RETRY_DELAY_MS) {
-                        SourceResolver.picFast(context.applicationContext, song)
-                            ?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+            inFlight.run(uid, generation, cacheHit = {
+                if (resolved.needsRefresh(uid, forList)) null else Resolution(resolved.peek(uid))
+            }) {
+                val url = retryNullable(MAX_ATTEMPTS, RETRY_DELAY_MS) {
+                    // 重试间隔释放名额，避免两张坏图挡住后面的整屏封面。
+                    requestGate.withPermit {
+                        currentCoroutineContext().ensureActive()
+                        lookup()?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
                     }
                 }
-                if (url != null) {
-                    synchronized(cacheLock) {
-                        if (inFlight.currentGeneration() == generation) resolved.put(uid, url)
+                val coroutine = currentCoroutineContext()
+                synchronized(cacheLock) {
+                    coroutine.ensureActive()
+                    if (inFlight.currentGeneration() == generation) {
+                        if (url != null) resolved.put(uid, url) else resolved.recordMiss(uid)
                     }
                 }
                 Resolution(url)
@@ -91,12 +111,44 @@ object CoverLoader {
         }
     }
 
-    internal suspend fun fetchBytes(url: String, client: OkHttpClient): ByteArray? {
+    internal suspend fun fetchBytes(context: Context, url: String, client: OkHttpClient): ByteArray? {
         val request = Request.Builder().url(url).header("User-Agent", AudioCacheStore.USER_AGENT).build()
+        cachedOriginal(context, url)?.let { return it }
+        currentCoroutineContext().ensureActive()
         return client.newCall(request).readResponse { response ->
             if (!response.isSuccessful || response.body.contentLength() > MAX_EMBEDDED_COVER_BYTES) null
             else response.body.byteStream().readBoundedBytes(MAX_EMBEDDED_COVER_BYTES)?.takeIf { it.size >= 200 }
         }
+    }
+
+    /** 通过 Coil 的只读请求校验缓存响应，保留完整 URL，取原始编码字节，绝不把列表位图写进音频。 */
+    @OptIn(ExperimentalCoilApi::class)
+    private suspend fun cachedOriginal(context: Context, url: String): ByteArray? {
+        var bytes: ByteArray? = null
+        val request = ImageRequest.Builder(context)
+            .data(url)
+            .size(1)
+            .memoryCachePolicy(CachePolicy.DISABLED)
+            .diskCachePolicy(CachePolicy.READ_ONLY)
+            .networkCachePolicy(CachePolicy.DISABLED)
+            .decoderFactory { result, options, loader ->
+                val discard = BlackholeDecoder.Factory().create(result, options, loader)
+                Decoder {
+                    if (result.dataSource == DataSource.DISK) {
+                        val source = result.source.source()
+                        if (!source.request(MAX_EMBEDDED_COVER_BYTES + 1L)) {
+                            bytes = source.readByteArray().takeIf { it.size >= 200 }
+                        }
+                    }
+                    discard.decode()
+                }
+            }
+            .build()
+        if (SingletonImageLoader.get(context).execute(request) !is SuccessResult) return null
+        val data = bytes ?: return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
+        return data.takeIf { bounds.outWidth > 0 && bounds.outHeight > 0 }
     }
 
     /** 清掉所有已解析地址，并让清理前的在途结果失效；活动订阅保留当前画面快照但标记失效。 */
@@ -124,6 +176,7 @@ internal class CoverAddressCache(
     private class Entry {
         val state = MutableStateFlow<String?>(null)
         var expiresAtMs = 0L
+        var retryAfterMs = 0L
         var activeSubscribers = 0
         var invalidatedByClear = false
     }
@@ -140,20 +193,26 @@ internal class CoverAddressCache(
         entry.state.value?.takeUnless { entry.invalidatedByClear }
     }
 
-    fun fresh(uid: String): String? = synchronized(lock) {
-        val entry = entries[uid] ?: return@synchronized null
-        if (entry.invalidatedByClear) return@synchronized null
-        val value = entry.state.value ?: return@synchronized null
-        value.takeIf { entry.expiresAtMs > nowMs() }
+    fun needsRefresh(uid: String, forList: Boolean = false): Boolean = synchronized(lock) {
+        val entry = entries[uid] ?: return@synchronized true
+        val now = nowMs()
+        if (forList && entry.retryAfterMs > now) return@synchronized false
+        entry.invalidatedByClear || entry.state.value == null || entry.expiresAtMs <= now
     }
 
-    fun needsRefresh(uid: String): Boolean = fresh(uid) == null
+    /** 仅对已用尽重试的补图请求冷却 15 秒，旧地址仍可展示。 */
+    fun recordMiss(uid: String) = synchronized(lock) {
+        val entry = entries.getOrPut(uid) { Entry() }
+        entry.retryAfterMs = nowMs() + 15_000L
+        trimLocked()
+    }
 
     fun put(uid: String, url: String) = synchronized(lock) {
         val entry = entries[uid] ?: Entry().also { entries[uid] = it }
         // 新一代结果回写同一个活动 StateFlow，恢复当前画面的实时更新。
         entry.invalidatedByClear = false
         entry.state.value = url
+        entry.retryAfterMs = 0L
         entry.expiresAtMs = nowMs() + valueTtlMs
         trimLocked()
     }
@@ -168,6 +227,7 @@ internal class CoverAddressCache(
             val entry = iterator.next().value
             entry.state.value = null
             entry.expiresAtMs = 0L
+            entry.retryAfterMs = 0L
             entry.invalidatedByClear = true
             if (entry.activeSubscribers == 0) iterator.remove()
         }
