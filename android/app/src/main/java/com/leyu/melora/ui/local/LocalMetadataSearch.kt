@@ -55,14 +55,13 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.leyu.melora.playback.LyricParser
 import com.leyu.melora.playback.PlatformSource
 import com.leyu.melora.playback.local.LocalSong
 import com.leyu.melora.playback.sdk.CatalogMetadata
 import com.leyu.melora.playback.sdk.CoverLoader
-import com.leyu.melora.playback.sdk.OnlineLyric
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.SourceResolver
+import com.leyu.melora.playback.toEditorLrc
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.MeloraSheetList
 import com.leyu.melora.ui.common.MeloraWaitingIndicator
@@ -73,7 +72,6 @@ import com.leyu.melora.ui.common.sourceAliasDisplay
 import com.leyu.melora.ui.search.SearchCategory
 import com.leyu.melora.ui.search.searchResultPage
 import com.leyu.melora.ui.theme.currentMeloraSheetPalette
-import java.util.Locale
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -92,7 +90,6 @@ internal data class LocalSearchMetadata(
 
 private const val SearchLength = 200
 private const val LookupTimeoutMs = 6_000L
-private const val MaxLyricBytes = 256 * 1024
 
 private data class MetadataSearchRequest(
     val keyword: String,
@@ -431,36 +428,4 @@ private fun remoteCoverUrl(value: String?): String? {
     val raw = value?.trim()?.takeIf { it.length <= 2048 && it.isNotEmpty() } ?: return null
     val url = if (raw.startsWith("//")) "https:$raw" else raw
     return url.toHttpUrlOrNull()?.newBuilder()?.fragment(null)?.build()?.toString()
-}
-
-internal fun OnlineLyric.toEditorLrc(): String {
-    val lines = LyricParser.parse(lyric, wordByWord = lxlyric)
-    val value = if (lines.isEmpty()) lyric else buildString {
-        lines.filter { it.text.isNotBlank() }.forEachIndexed { index, line ->
-            if (index > 0) append('\n')
-            val timestamp = "[${metadataLrcTime(line.startMs)}]"
-            if (line.words.isEmpty() || line.text.contains('\n') || line.words.joinToString("") { it.text } != line.text) {
-                line.text.split('\n').forEachIndexed { partIndex, text ->
-                    if (partIndex > 0) append('\n')
-                    append(timestamp).append(text)
-                }
-            } else {
-                append(timestamp)
-                line.words.forEachIndexed { i, word ->
-                    append('<').append(metadataLrcTime(word.startMs)).append('>').append(word.text)
-                    // 空时间标记保留词间停顿，避免上一字被拉长到下一字起点。
-                    val next = line.words.getOrNull(i + 1)
-                    if (next == null || word.endMs < next.startMs) {
-                        append('<').append(metadataLrcTime(word.endMs)).append('>')
-                    }
-                }
-            }
-        }
-    }
-    return value.takeIf { it.length <= MaxLyricBytes && it.toByteArray(Charsets.UTF_8).size <= MaxLyricBytes }.orEmpty()
-}
-
-private fun metadataLrcTime(milliseconds: Long): String {
-    val safe = milliseconds.coerceIn(0L, 59_999_999L)
-    return String.format(Locale.ROOT, "%02d:%02d.%03d", safe / 60_000L, safe / 1_000L % 60, safe % 1_000L)
 }

@@ -49,6 +49,7 @@ export const formatTrackDetails = (songs, privileges = null, { playlistOffset = 
       name,
       albumName: cloud ? cloud.alb ?? '' : item.al?.name,
       albumId: item.al?.id,
+      releaseDate: cloud ? undefined : item.publishTime || item.al?.publishTime,
       source: 'wy',
       interval: formatPlayTime((item.dt || 0) / 1000),
       songmid: item.id,

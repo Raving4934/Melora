@@ -2,6 +2,7 @@ package com.leyu.melora.ui.local
 
 import com.leyu.melora.playback.LyricParser
 import com.leyu.melora.playback.sdk.OnlineLyric
+import com.leyu.melora.playback.toEditorLrc
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test

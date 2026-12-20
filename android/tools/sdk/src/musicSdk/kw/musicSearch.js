@@ -23,6 +23,7 @@ export default {
         name: item?.SONGNAME,
         artist: item?.ARTIST,
         album: item?.ALBUM,
+        releaseDate: item?.RELEASEDATE || item?.RELEASE_DATE,
         albumId: item?.ALBUMID,
         duration: item?.DURATION,
         musicInfo: item?.N_MINFO,

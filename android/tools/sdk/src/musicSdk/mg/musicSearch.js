@@ -177,6 +177,7 @@ export default {
           singer: formatSingerName(data.singerList),
           name: data.name,
           albumName: data.album,
+          releaseDate: data.publishTime || data.releaseDate,
           albumId: data.albumId,
           songmid: data.songId,
           copyrightId: data.copyrightId,

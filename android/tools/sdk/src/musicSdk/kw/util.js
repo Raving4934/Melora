@@ -43,7 +43,7 @@ const qualityInfo = /level:\w+,bitrate:(\d+),format:\w+,size:([\w.]+)/
 const textField = value => typeof value === 'string' ? decodeName(value) : ''
 
 // 音质字段可缺省。歌曲身份或标题无效时仅跳过当前行，分页和原始成员由调用方保留。
-export function catalogSong({ id, name, artist, album, albumId, duration, img = null, musicInfo, formats }) {
+export function catalogSong({ id, name, artist, album, albumId, releaseDate, duration, img = null, musicInfo, formats }) {
   const title = textField(name)
   if ((!Number.isFinite(id) && (typeof id !== 'string' || !id.trim())) || !title.trim()) return null
   const types = []
@@ -69,6 +69,7 @@ export function catalogSong({ id, name, artist, album, albumId, duration, img = 
     name: title,
     singer: formatSinger(textField(artist)),
     albumName: textField(album),
+    releaseDate,
     albumId: Number.isFinite(albumId) ? albumId : textField(albumId),
     source: 'kw',
     interval: formatPlayTime(parseInt(duration, 10)),

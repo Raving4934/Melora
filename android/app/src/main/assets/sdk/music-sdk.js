@@ -8987,7 +8987,7 @@
   var albumFormats = { MP3128: "128k", MP3H: "320k", ALFLAC: "flac", HIRFLAC: "flac24bit" };
   var qualityInfo = /level:\w+,bitrate:(\d+),format:\w+,size:([\w.]+)/;
   var textField = (value) => typeof value === "string" ? decodeName(value) : "";
-  function catalogSong({ id, name, artist, album, albumId, duration, img = null, musicInfo, formats }) {
+  function catalogSong({ id, name, artist, album, albumId, releaseDate, duration, img = null, musicInfo, formats }) {
     const title = textField(name);
     if (!Number.isFinite(id) && (typeof id !== "string" || !id.trim()) || !title.trim()) return null;
     const types = [];
@@ -9013,6 +9013,7 @@
       name: title,
       singer: formatSinger(textField(artist)),
       albumName: textField(album),
+      releaseDate,
       albumId: Number.isFinite(albumId) ? albumId : textField(albumId),
       source: "kw",
       interval: formatPlayTime(parseInt(duration, 10)),
@@ -9199,6 +9200,7 @@ ${lrcs}`;
           name: item?.SONGNAME,
           artist: item?.ARTIST,
           album: item?.ALBUM,
+          releaseDate: item?.RELEASEDATE || item?.RELEASE_DATE,
           albumId: item?.ALBUMID,
           duration: item?.DURATION,
           musicInfo: item?.N_MINFO
@@ -9971,6 +9973,7 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
         singer: decodeName(rawData.singername),
         name: decodeName(rawData.songname),
         albumName: decodeName(rawData.album_name),
+        releaseDate: rawData.publish_time || rawData.release_date,
         albumId: rawData.album_id,
         songmid: String(rawData.audio_id ?? ""),
         source: "kg",
@@ -10029,6 +10032,7 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
         singer: decodeName(formatSingerName(rawData.Singers, "name")),
         name: decodeName(`${rawData.OriSongName}${rawData.Suffix ? ` ${rawData.Suffix}` : ""}`),
         albumName: decodeName(rawData.AlbumName),
+        releaseDate: rawData.PublishTime || rawData.PublishDate,
         albumId: rawData.AlbumID,
         songmid: rawData.Audioid,
         source: "kg",
@@ -11393,6 +11397,7 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
       singer: formatSingerName(item.singer),
       name: item.title,
       albumName: item.album?.name ?? "",
+      releaseDate: item.time_public || item.album?.time_public || void 0,
       albumId,
       albumMid: albumId,
       source: "tx",
@@ -13260,6 +13265,7 @@ ${lrclist ? lrclist.map((l) => `[${l.time}]${l.text}
         name,
         albumName: cloud ? cloud.alb ?? "" : item.al?.name,
         albumId: item.al?.id,
+        releaseDate: cloud ? void 0 : item.publishTime || item.al?.publishTime,
         source: "wy",
         interval: formatPlayTime((item.dt || 0) / 1e3),
         songmid: item.id,
@@ -14425,6 +14431,7 @@ ${result.lyric}`;
             singer: formatSingerName(data.singerList),
             name: data.name,
             albumName: data.album,
+            releaseDate: data.publishTime || data.releaseDate,
             albumId: data.albumId,
             songmid: data.songId,
             copyrightId: data.copyrightId,

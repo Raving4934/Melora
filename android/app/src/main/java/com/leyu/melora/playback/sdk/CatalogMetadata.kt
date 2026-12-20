@@ -28,6 +28,7 @@ data class AlbumProfile(
     val image: String? = null,
     val description: String = "",
     val releaseDate: String = "",
+    internal val verifiedReleaseYear: Int? = null,
     val type: String = "",
     val trackCount: Int? = null,
     val company: String = "",
@@ -128,7 +129,16 @@ internal fun albumProfileFromSearch(body: String, title: String, artist: String)
         artist.isBlank() -> titleMatches.firstOrNull()
         else -> titleMatches.firstOrNull { albumArtistNames(it).any { candidate -> artistNamesOverlap(candidate, artist) } }
     } ?: return null
+    // 展示允许别名与合作歌手；写入年份必须精确匹配专辑和完整歌手，重版冲突时留空。
+    val artists = splitArtistNames(artist).filter(String::isNotBlank).map { it.lowercase(Locale.ROOT) }.toSet()
+    val years = if (artists.isEmpty()) emptyList() else exactTitleMatches.mapNotNull { item ->
+        val names = albumArtistNames(item).flatMap(::splitArtistNames).map { it.lowercase(Locale.ROOT) }.toSet()
+        if (names != artists) return@mapNotNull null
+        item.optLong("publishTime").takeIf { it > 0 }?.let(::catalogDate)
+            ?.substringBefore('-')?.toIntOrNull()?.takeIf { it in 1900..2100 }
+    }
     return AlbumProfile(
+        verifiedReleaseYear = years.distinct().singleOrNull(),
         id = selected.optLong("id").takeIf { it > 0 }?.toString(),
         artist = albumArtistNames(selected).joinToString("、"),
         image = cleanUrl(selected.optString("picUrl")),

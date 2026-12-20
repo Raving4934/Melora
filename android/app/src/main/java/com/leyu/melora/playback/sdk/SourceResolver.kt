@@ -52,6 +52,7 @@ object SourceResolver {
     // 本地媒体歌曲的 source；联网取封面/歌词前先按标题/歌手搜出真实在线条目
     private const val LOCAL_SOURCE = "local"
     private const val LOCAL_MATCH_SOURCE = "kw"
+    private const val LOCAL_MATCH_CACHE = "local:"
 
     enum class MediaEvidence { UNCHECKED, RESPONDED, AUDIO, QUALITY }
 
@@ -109,6 +110,9 @@ object SourceResolver {
     private const val MATCH_CACHE_PREFIX = "resolver:matches:"
     private const val ALT_SEARCH_REQUEST_TIMEOUT_MS = 20_000L
     private const val ALT_SEARCH_TOTAL_BUDGET_MS = 35_000L
+    private const val LOCAL_INFO_PLATFORM_WAIT_MS = 6_000L
+    private const val LOCAL_INFO_TOTAL_BUDGET_MS = 20_000L
+    private val localInfoSearchSlots = Semaphore(2)
     private const val PLAYBACK_TIER_BUDGET_MS = 6_000L
     private const val PLAYBACK_TOTAL_BUDGET_MS = 12_000L
     private const val DOWNLOAD_TIER_BUDGET_MS = 20_000L
@@ -826,26 +830,105 @@ object SourceResolver {
         return versions.indices.filter { versions[it].containsMatchIn(text) }
     }
 
-    /**
-     * 按标题/歌手在默认平台严格匹配真实在线条目（歌名/歌手/版本/时长全对才算）；
-     * 本地歌曲联网取封面/歌词与下载标签补全共用，无匹配返回 null。
-     */
+    /** 本地歌曲联网取封面、歌词和下载时使用原有的默认平台解析。 */
     suspend fun matchOnline(context: Context, song: OnlineSong, background: Boolean = false, force: Boolean = false): OnlineSong? =
-        findMatchedSongs(
-            song = song,
-            targetSource = LOCAL_MATCH_SOURCE,
-            timeoutMs = ALT_SEARCH_REQUEST_TIMEOUT_MS,
-            requireArtist = false,
-            cacheNamespace = "local:",
-            score = ::localMetadataScore,
-            force = force,
-        ) { keyword ->
-            OnlineRepository.search(
-                context, LOCAL_MATCH_SOURCE, keyword, limit = 25,
-                background = background, timeoutMs = ALT_SEARCH_REQUEST_TIMEOUT_MS,
-            ).entries
+        findLocalMatches(song, LOCAL_MATCH_SOURCE, force) { keyword ->
+            searchLocalMatches(context, LOCAL_MATCH_SOURCE, keyword, background)
         }.firstOrNull()
 
+    private suspend fun searchLocalMatches(context: Context, source: String, keyword: String, background: Boolean): List<OnlineSong> =
+        OnlineRepository.search(
+            context, source, keyword, limit = 25,
+            background = background, timeoutMs = ALT_SEARCH_REQUEST_TIMEOUT_MS,
+        ).entries
+
+    private suspend fun findLocalMatches(
+        song: OnlineSong,
+        source: String,
+        force: Boolean = false,
+        search: suspend (String) -> List<OnlineSong>,
+    ): List<OnlineSong> =
+        findMatchedSongs(
+            song = song,
+            targetSource = source,
+            timeoutMs = ALT_SEARCH_REQUEST_TIMEOUT_MS,
+            requireArtist = false,
+            cacheNamespace = LOCAL_MATCH_CACHE,
+            score = ::localMetadataScore,
+            force = force,
+            search = search,
+        )
+
+    /** 补全会保存匹配结果，需先比较各目录的同录音证据。 */
+    internal suspend fun matchLocalInfo(context: Context, song: OnlineSong, background: Boolean = true): OnlineSong? =
+        matchLocalInfo(song) { source, keyword -> searchLocalMatches(context, source, keyword, background) }
+
+    internal suspend fun matchLocalInfo(
+        song: OnlineSong,
+        search: suspend (String, String) -> List<OnlineSong>,
+    ): OnlineSong? {
+        if (song.source != LOCAL_SOURCE || !song.canMatchAlternatives(requireArtist = false) ||
+            genericLocalTitle.matches(recordingTextKey(song.name))
+        ) return null
+
+        val generation = inFlight.currentGeneration()
+        val matches = parallelMapWithinBudget(PlatformSource.musicIds, LOCAL_INFO_TOTAL_BUDGET_MS) { source ->
+            localInfoSearchSlots.withPermit {
+                // 补全只等待这一小段时间。共享查询仍保留原预算，播放等待者可继续使用。
+                withTimeoutOrNull(LOCAL_INFO_PLATFORM_WAIT_MS) {
+                    findLocalMatches(song, source) { keyword -> search(source, keyword) }
+                }.orEmpty()
+            }
+        }.flatten()
+        return if (generation == inFlight.currentGeneration()) selectLocalInfoMatch(song, matches) else null
+    }
+
+    private val genericLocalTitle = Regex("(?:track|audio|曲目|音轨)[0-9]+|untitled|未知歌曲|无标题")
+    private val joinedVersionLabel = Regex("(dj|remix|instrumental|cover|acoustic)(?=版)", RegexOption.IGNORE_CASE)
+
+    private fun OnlineSong.localInfoVersions(): List<Int> = versionTags(
+        joinedVersionLabel.replace(name, " \$1 "), joinedVersionLabel.replace(albumName, " \$1 "),
+    )
+
+    private data class LocalInfoCandidate(
+        val song: OnlineSong,
+        val score: Int,
+        val artists: Set<String>,
+        val album: String,
+    )
+
+    private fun selectLocalInfoMatch(song: OnlineSong, matches: List<OnlineSong>): OnlineSong? {
+        val versions = song.localInfoVersions()
+        val candidates = matches.mapNotNull { candidate ->
+            val score = localMetadataScore(song, candidate) ?: return@mapNotNull null
+            val artists = artistNames(candidate.singer)
+            if (artists.isEmpty() || !compatibleKnownAlbums(song.albumName, candidate.albumName) ||
+                versions != candidate.localInfoVersions()
+            ) return@mapNotNull null
+            LocalInfoCandidate(candidate, score, artists, recordingTextKey(candidate.albumName))
+        }
+        val highestScore = candidates.maxOfOrNull { it.score } ?: return null
+        val best = candidates.filter { it.score == highestScore }
+        if (best.map { it.artists }.distinct().size > 1 ||
+            best.map { it.album }.filter(String::isNotEmpty).distinct().size > 1 ||
+            best.mapNotNull { it.song.year }.distinct().size > 1
+        ) return null
+
+        // 只有标题和时长时，单个目录中的同名录音不足以补全歌手。
+        val album = recordingTextKey(song.albumName)
+        val albumMatch = album.isNotEmpty() && best.any { it.album == album }
+        if (artistNames(song.singer).isEmpty() && !albumMatch && best.distinctBy { it.song.source }.size < 2) return null
+
+        val duration = song.intervalSeconds
+        return best.minWithOrNull(
+            compareBy<LocalInfoCandidate> {
+                val seconds = it.song.intervalSeconds
+                if (duration > 0 && seconds > 0) kotlin.math.abs(seconds - duration) else Int.MAX_VALUE
+            }.thenByDescending { candidate ->
+                listOf(candidate.album.isNotEmpty(), candidate.song.year != null, candidate.song.img != null).count { it }
+            },
+        )?.song
+    }
 
     /** 本地歌曲（source=local）没有平台 songmid：换出真实在线条目；在线歌曲原样返回。 */
     suspend fun localAsOnline(context: Context, song: OnlineSong, background: Boolean = false, force: Boolean = false): OnlineSong? =

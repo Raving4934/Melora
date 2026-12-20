@@ -38,6 +38,7 @@ class CatalogMetadataTest {
                 artist = "目标歌手",
                 image = "https://img/album",
                 releaseDate = "2003-07-31",
+                verifiedReleaseYear = 2003,
                 type = "专辑",
                 trackCount = 11,
                 company = "发行方",
@@ -46,6 +47,16 @@ class CatalogMetadataTest {
             albumProfileFromSearch(body, "同名专辑", "目标歌手"),
         )
         assertNull(albumProfileFromSearch(body, "同名专辑", "不存在的歌手"))
+    }
+
+    @Test fun automaticYearRejectsPartialArtistsAndConflictingReissues() {
+        val body = """{"code":200,"result":{"albums":[
+            {"name":"专辑名","artist":{"name":"目标歌手"},"publishTime":1059580800000},
+            {"name":"专辑名","artist":{"name":"目标歌手"},"publishTime":1419580800000}
+        ]}}"""
+        assertNull(albumProfileFromSearch(body, "专辑名", "目标歌手")!!.verifiedReleaseYear)
+        assertNull(albumProfileFromSearch(body, "专辑名", "目标歌手、其他人")!!.verifiedReleaseYear)
+        assertNull(albumProfileFromSearch(body, "专辑名。", "目标歌手")!!.verifiedReleaseYear)
     }
 
     @Test(expected = IOException::class)

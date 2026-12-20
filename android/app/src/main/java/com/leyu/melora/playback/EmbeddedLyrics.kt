@@ -1,5 +1,8 @@
 package com.leyu.melora.playback
 
+import com.leyu.melora.playback.sdk.OnlineLyric
+import java.util.Locale
+
 /** 本地文件中的兼容 LRC 与保真 TTML 双表示歌词。 */
 data class EmbeddedLyrics(val plain: String = "", val ttml: String = "") {
     val isBlank: Boolean get() = plain.isBlank() && ttml.isBlank()
@@ -125,4 +128,39 @@ data class EmbeddedLyrics(val plain: String = "", val ttml: String = "") {
             }
         }
     }
+}
+
+private const val MaxLyricBytes = 256 * 1024
+
+/** 标签编辑与自动补全共用的 LRC 表示，保留兼容的逐字时间。 */
+internal fun OnlineLyric.toEditorLrc(): String {
+    val lines = LyricParser.parse(lyric, wordByWord = lxlyric)
+    val value = if (lines.isEmpty()) lyric else buildString {
+        lines.filter { it.text.isNotBlank() }.forEachIndexed { index, line ->
+            if (index > 0) append('\n')
+            val timestamp = "[${metadataLrcTime(line.startMs)}]"
+            if (line.words.isEmpty() || line.text.contains('\n') || line.words.joinToString("") { it.text } != line.text) {
+                line.text.split('\n').forEachIndexed { partIndex, text ->
+                    if (partIndex > 0) append('\n')
+                    append(timestamp).append(text)
+                }
+            } else {
+                append(timestamp)
+                line.words.forEachIndexed { i, word ->
+                    append('<').append(metadataLrcTime(word.startMs)).append('>').append(word.text)
+                    // 空时间标记保留词间停顿，避免上一字被拉长到下一字起点。
+                    val next = line.words.getOrNull(i + 1)
+                    if (next == null || word.endMs < next.startMs) {
+                        append('<').append(metadataLrcTime(word.endMs)).append('>')
+                    }
+                }
+            }
+        }
+    }
+    return value.takeIf { it.length <= MaxLyricBytes && it.toByteArray(Charsets.UTF_8).size <= MaxLyricBytes }.orEmpty()
+}
+
+private fun metadataLrcTime(milliseconds: Long): String {
+    val safe = milliseconds.coerceIn(0L, 59_999_999L)
+    return String.format(Locale.ROOT, "%02d:%02d.%03d", safe / 60_000L, safe / 1_000L % 60, safe % 1_000L)
 }

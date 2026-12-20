@@ -55,6 +55,7 @@ export function catalogSong(item, directoryMid) {
     singer: formatSingerName(item.singer),
     name: item.title,
     albumName: item.album?.name ?? '',
+    releaseDate: item.time_public || item.album?.time_public || undefined,
     albumId, albumMid: albumId,
     source: 'tx',
     interval: formatPlayTime(item.interval > 0 ? item.interval : 0),

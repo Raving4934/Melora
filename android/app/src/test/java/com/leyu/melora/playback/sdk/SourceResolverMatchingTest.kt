@@ -1,11 +1,13 @@
 package com.leyu.melora.playback.sdk
 
+import com.leyu.melora.playback.PlatformSource
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withContext
@@ -18,6 +20,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 class SourceResolverMatchingTest {
@@ -258,6 +261,113 @@ class SourceResolverMatchingTest {
         val wrongArtist = song(source = "kw", songmid = "wrong", name = "夜曲", singer = "其他歌手", album = "十一月的萧邦", interval = "03:46")
 
         assertNull(SourceResolver.localMetadataScore(local, wrongArtist))
+    }
+
+    @Test
+    fun localInfoSearchLimitsParallelRequestsAndCanPickAnotherPlatform() = runBlocking {
+        val local = song(source = "local", name = "夜曲", singer = "周杰伦", album = "十一月的萧邦")
+        val recording = local.copyRaw(source = "wy", songmid = "studio")
+        val remix = local.copyRaw(source = "kw", songmid = "remix", name = "夜曲 (Remix)")
+        val active = AtomicInteger()
+        val peak = AtomicInteger()
+        val requested = ConcurrentHashMap.newKeySet<String>()
+
+        val match = SourceResolver.matchLocalInfo(local) { source, keyword ->
+            assertEquals("夜曲 周杰伦", keyword)
+            requested += source
+            peak.accumulateAndGet(active.incrementAndGet(), ::maxOf)
+            try {
+                delay(25)
+                when (source) {
+                    "kw" -> listOf(remix)
+                    "wy" -> listOf(recording)
+                    else -> emptyList()
+                }
+            } finally {
+                active.decrementAndGet()
+            }
+        }
+
+        assertEquals(recording, match)
+        assertEquals(PlatformSource.musicIds.toSet(), requested)
+        assertTrue("At most two platform requests should run together", peak.get() <= 2)
+    }
+
+    @Test
+    fun localInfoDoesNotPickBetweenSameTitleRecordingsByDurationAlone() = runBlocking {
+        val local = song(source = "local", name = "夜曲", singer = "", album = "")
+        val first = local.copyRaw(source = "kw", singer = "歌手甲", interval = "03:30")
+        val second = local.copyRaw(source = "wy", singer = "歌手乙", interval = "03:33")
+
+        assertNull(SourceResolver.matchLocalInfo(local) { source, _ ->
+            when (source) {
+                "kw" -> listOf(first)
+                "wy" -> listOf(second)
+                else -> emptyList()
+            }
+        })
+    }
+
+    @Test
+    fun localInfoRequiresCorroborationWhenTitleAndDurationAreTheOnlyLocalClues() = runBlocking {
+        val local = song(source = "local", name = "夜曲", singer = "", album = "")
+        val first = local.copyRaw(source = "kw", singer = "周杰伦", album = "十一月的萧邦", interval = "03:32")
+        assertNull(SourceResolver.matchLocalInfo(local) { source, _ ->
+            if (source == "kw") listOf(first, first.copyRaw(songmid = "duplicate")) else emptyList()
+        })
+
+        val second = first.copyRaw(source = "wy", interval = "03:30")
+        val corroborated = SourceResolver.matchLocalInfo(local) { source, _ ->
+            // 酷我的结果已由第一次查询缓存。
+            if (source == "wy") listOf(second) else emptyList()
+        }
+        assertEquals(second, corroborated)
+    }
+
+    @Test
+    fun localInfoPrefersMatchingAlbumAndRejectsConflictingAlbumsAndYears() = runBlocking {
+        val local = song(source = "local", name = "夜曲", singer = "", album = "十一月的萧邦")
+        val sameAlbum = local.copyRaw(source = "wy", singer = "周杰伦", interval = "03:34")
+        val albumUnknown = local.copyRaw(source = "kw", singer = "同名歌手", album = "")
+        assertEquals(sameAlbum, SourceResolver.matchLocalInfo(local) { source, _ ->
+            when (source) {
+                "wy" -> listOf(sameAlbum)
+                "kw" -> listOf(albumUnknown)
+                else -> emptyList()
+            }
+        })
+
+        val knownArtist = local.copyRaw(singer = "周杰伦", album = "")
+        val otherAlbum = sameAlbum.copyRaw(source = "kg", album = "精选歌单")
+        assertNull(SourceResolver.matchLocalInfo(knownArtist) { source, _ ->
+            listOf(sameAlbum, otherAlbum).filter { it.source == source }
+        })
+
+        val anotherTitle = knownArtist.copyRaw(name = "借口")
+        val firstYear = anotherTitle.copyRaw(source = "kg").apply { raw.put("year", 2004) }
+        val secondYear = anotherTitle.copyRaw(source = "wy").apply { raw.put("year", 2005) }
+        assertNull(SourceResolver.matchLocalInfo(anotherTitle) { source, _ ->
+            listOf(firstYear, secondYear).filter { it.source == source }
+        })
+    }
+
+    @Test
+    fun localInfoRejectsPlaceholdersAndAlternateVersions() = runBlocking {
+        val local = song(source = "local", name = "Track_01", singer = "", album = "")
+        val searches = AtomicInteger()
+        assertNull(SourceResolver.matchLocalInfo(local) { _, _ ->
+            searches.incrementAndGet()
+            emptyList()
+        })
+        assertEquals(0, searches.get())
+
+        val named = local.copyRaw(name = "夜曲", singer = "周杰伦")
+        val editions = listOf("现场", "DJ版", "Remix版", "伴奏", "翻唱").mapIndexed { index, edition ->
+            named.copyRaw(source = "kw", songmid = "version-$index", album = "十一月的萧邦（$edition）")
+        }
+        assertNull(SourceResolver.matchLocalInfo(named) { source, _ ->
+            if (source == "kw") editions else emptyList()
+        })
     }
 
     @Test
