@@ -1,5 +1,5 @@
 import { QueryObserver } from '@tanstack/react-query'
-import { api, APIError, idPath, MAX_CATALOG_PAGE, queryClient } from './api'
+import { api, APIError, bookAlbumUnavailable, idPath, MAX_CATALOG_PAGE, queryClient } from './api'
 import { readBookChapterPoint } from './android-sync-progress'
 import { currentDataSignal } from './data-identity'
 import type { BookAlbum, Track } from './types'
@@ -166,7 +166,10 @@ export async function findBookChapter(
       const candidate = await fetchBookPage(id, hint, signal)
       if (hasChapter(candidate)) return candidate
     } catch (error) {
-      if (!(error instanceof IncompleteBookPage) && !(error instanceof APIError && error.status === 404))
+      if (
+        bookAlbumUnavailable(error) ||
+        (!(error instanceof IncompleteBookPage) && !(error instanceof APIError && error.status === 404))
+      )
         throw error
     }
     chapterPages().delete(chapterKey(id, chapterId))

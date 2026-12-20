@@ -582,6 +582,10 @@ body.dark .book-card-badge {
 .audiobook-album-content.is-switching > .query-pending {
   min-height: inherit;
 }
+.audiobook-unavailable .empty-state h3 {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
 
 /* 深色外观沿用全局浮层和主色。 */
 :is([data-theme='dark'], body.dark) .book-shelf-actions {

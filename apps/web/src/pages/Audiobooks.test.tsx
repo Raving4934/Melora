@@ -113,11 +113,26 @@ const album: BookAlbum = {
 
 function renderHome() {
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={['/audiobooks']}>
       <QueryClientProvider client={queryClient}>
-        <AudioBooksPage />
+        <Routes>
+          <Route path="/audiobooks" element={<AudioBooksPage />} />
+          <Route path="/audiobooks/albums/:id" element={<AlbumBackHarness />} />
+        </Routes>
       </QueryClientProvider>
     </MemoryRouter>,
+  )
+}
+
+function AlbumBackHarness() {
+  const navigate = useNavigate()
+  return (
+    <>
+      <button type="button" onClick={() => navigate(-1)}>
+        返回书架
+      </button>
+      <AudiobookAlbumPage />
+    </>
   )
 }
 
@@ -246,6 +261,60 @@ describe('听书卡片点播', () => {
 })
 
 describe('听书首页', () => {
+  it.each([
+    [404, 'book_album_missing', '该版本在酷我目录中已不可用。'],
+    [422, 'book_album_restricted', '该版本因版权限制暂无法收听。'],
+  ])('明确不可用的书目（%s）可搜索其他演播版本，返回书架后由后续作品补位', async (status, code, hint) => {
+    const channel = home.channels[0]!
+    const section = channel.sections[0]!
+    const [first, next] = section.items
+    const book = { ...first!, title: '少年药王|免费精品' }
+    const sample = { ...home, channels: [{ ...channel, sections: [{ ...section, items: [book, next!] }] }] }
+    queryClient.setQueryData(['/audiobooks/home'], sample)
+    const path = `/api/v1/audiobooks/albums/${encodeURIComponent(book.id)}?page=1`
+    vi.mocked(fetch).mockImplementationOnce(async (url) => {
+      expect(url).toBe(path)
+      return Response.json({ error: { code, message: hint } }, { status })
+    })
+    renderHome()
+
+    const cardName = `打开有声专辑 ${book.title}`
+    fireEvent.click(screen.getByRole('link', { name: cardName }))
+    expect(await screen.findByRole('heading', { name: book.title })).toBeVisible()
+    expect(screen.getByText(hint)).toBeVisible()
+    expect(screen.queryByRole('button', { name: '重新加载' })).not.toBeInTheDocument()
+    const search = screen.getByRole('link', { name: '搜索其他版本' })
+    expect(search).toHaveAttribute('href', `/search?q=${encodeURIComponent(book.title)}&type=book&source=kw`)
+    expect(player.play).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '返回书架' }))
+    expect(screen.queryByRole('link', { name: cardName })).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: `打开有声专辑 ${next!.title}` })).toBeVisible()
+    expect(queryClient.getQueryData(['/audiobooks/home'])).toEqual(sample)
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    [404, 'book_album_missing', true],
+    [404, 'not_found', false],
+    [502, 'catalog_unavailable', false],
+  ])('快捷播放失败只隐藏已确认不可用的推荐（%s %s）', async (status, code, hidden) => {
+    queryClient.setQueryData(['/audiobooks/home'], home)
+    const book = home.channels[0]!.sections[0]!.items[0]!
+    const path = `/audiobooks/albums/${encodeURIComponent(book.id)}?page=1`
+    vi.mocked(fetch).mockImplementationOnce(async (url) => {
+      expect(url).toBe('/api/v1' + path)
+      return Response.json({ error: { code, message: '无法打开目录' } }, { status })
+    })
+    renderHome()
+    fireEvent.click(screen.getByRole('button', { name: `播放 ${book.title}` }))
+    await waitFor(() => expect(queryClient.getQueryState([path])?.status).toBe('error'))
+    const card = () => screen.queryByRole('link', { name: `打开有声专辑 ${book.title}` })
+    if (hidden) await waitFor(() => expect(card()).not.toBeInTheDocument())
+    else expect(card()).toBeVisible()
+    expect(player.play).not.toHaveBeenCalled()
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
   it('首载时立即保留快捷卡和书架位置，数据就绪后原位显示', async () => {
     let respond!: (response: Response) => void
     vi.mocked(fetch).mockImplementationOnce(
@@ -555,6 +624,19 @@ it('书库切换分类重置页码并依分类读取排序，翻页保留排序�
 })
 
 describe('听书专辑页', () => {
+  it('普通 404 保留重试，重新读取成功后显示目录', async () => {
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(
+        Response.json({ error: { code: 'not_found', message: '请求的资源不存在' } }, { status: 404 }),
+      )
+      .mockResolvedValueOnce(Response.json(album))
+    renderAlbum()
+    expect(await screen.findByRole('heading', { name: '加载失败' })).toBeVisible()
+    expect(screen.queryByRole('link', { name: '搜索其他版本' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '重新加载' }))
+    expect(await screen.findByText('第001集')).toBeVisible()
+  })
+
   it('切换专辑 ID 时不展示旧内容，并保留原详情高度占位', async () => {
     const height = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(1_200)
     try {

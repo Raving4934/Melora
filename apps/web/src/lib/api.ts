@@ -9,8 +9,17 @@ const bookListTime = 15 * 60_000
 const stableCatalog = /^\/(?:audiobooks|charts|playlists|playlist-categories)(?:[?/]|$)/
 const changingCatalog = /^\/(?:search|recommendations|discovery)(?:[?/]|$)/
 const isCatalog = (path: string) => stableCatalog.test(path) || changingCatalog.test(path)
-const catalogMayRefetch = (error: Error | null) =>
-  !(error instanceof APIError && (error.catalogRetryAt ?? 0) > Date.now())
+function catalogMayRefetch({
+  state: { error, errorUpdatedAt },
+}: {
+  state: { error: Error | null; errorUpdatedAt: number }
+}) {
+  const now = Date.now()
+  return (
+    !(bookAlbumUnavailable(error) && errorUpdatedAt + bookListTime > now) &&
+    !(error instanceof APIError && (error.catalogRetryAt ?? 0) > now)
+  )
+}
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -21,10 +30,12 @@ export const queryClient = new QueryClient({
         return stableCatalog.test(path) ? 120_000 : 30_000
       },
       retry: (count, error) =>
-        count < 1 && !(error instanceof APIError && error.catalogRetryAt !== undefined),
-      retryOnMount: ({ state }) => catalogMayRefetch(state.error),
-      refetchOnMount: ({ state }) => catalogMayRefetch(state.error),
-      refetchOnReconnect: ({ state }) => catalogMayRefetch(state.error),
+        count < 1 &&
+        !bookAlbumUnavailable(error) &&
+        !(error instanceof APIError && error.catalogRetryAt !== undefined),
+      retryOnMount: catalogMayRefetch,
+      refetchOnMount: catalogMayRefetch,
+      refetchOnReconnect: catalogMayRefetch,
       refetchOnWindowFocus: false,
     },
   },
@@ -69,6 +80,13 @@ export class APIError extends Error {
     this.name = 'APIError'
   }
 }
+
+export function bookAlbumUnavailable(error: unknown) {
+  if (!(error instanceof APIError)) return
+  if (error.status === 404 && error.code === 'book_album_missing') return 'missing'
+  if (error.status === 422 && error.code === 'book_album_restricted') return 'restricted'
+}
+
 function catalogRetryAt(response: Response, code: string, message: string) {
   // Go 目录还会将限流包成通用 502，保留原始错误码供调用者显示。
   if (

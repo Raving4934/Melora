@@ -7,6 +7,8 @@ import { CollectionGridSkeleton, TrackListSkeleton } from '../components/ListSke
 import { TrackList } from '../components/TrackList'
 import { CollectionGrid, Cover, QueryState, SourceName } from '../components/UI'
 import { api, idPath, useAPI } from '../lib/api'
+import { bookHomePath } from '../lib/book-artwork'
+import { bookSections, useUnavailableBookIds } from '../lib/book-availability'
 import { formatPlayCount } from '../lib/format'
 import { useSourceNames } from '../lib/source-names'
 import type { BookHome, Collection, DiscoveryFeed, Provider } from '../lib/types'
@@ -74,7 +76,8 @@ function StarterEmpty({ message, label, to }: { message: string; label: string; 
 }
 
 function BookStarter() {
-  const home = useAPI<BookHome>('/audiobooks/home')
+  const home = useAPI<BookHome>(bookHomePath)
+  const unavailable = useUnavailableBookIds()
   const ranks = home.data?.ranks || []
   const category = ranks.find((item) => item.name.includes('有声小说'))
   const tags = category?.tags.filter((tag) => tag.name && tag.name !== '总榜') || []
@@ -90,8 +93,8 @@ function BookStarter() {
         }))
   const books = [
     ...new Map(
-      (home.data?.channels || []).flatMap((channel) =>
-        channel.sections.flatMap((section) => section.items.map((item) => [item.id, item] as const)),
+      bookSections(home.data, unavailable).flatMap((section) =>
+        section.items.map((item) => [item.id, item] as const),
       ),
     ).values(),
   ].slice(0, recommendationLimit)

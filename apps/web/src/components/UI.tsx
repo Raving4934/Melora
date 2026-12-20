@@ -345,11 +345,9 @@ function CollectionCardItem({
       <Headphones size={11} aria-hidden="true" /> {label}
     </span>
   )
-  const artwork = isAudiobookCollection(item.id) ? (
-    <BookCover albumId={item.id} src={item.coverUrl} />
-  ) : (
-    <Cover src={item.coverUrl} />
-  )
+  const book = isAudiobookCollection(item.id)
+  const state = book ? { book: { id: item.id, title: item.title } } : undefined
+  const artwork = book ? <BookCover albumId={item.id} src={item.coverUrl} /> : <Cover src={item.coverUrl} />
   if (onSelect) {
     return (
       <button
@@ -375,7 +373,7 @@ function CollectionCardItem({
   return (
     <div className="collection-item">
       <div className="collection-art">
-        <Link to={targetLink} className="collection-art-link" tabIndex={-1} aria-hidden="true">
+        <Link to={targetLink} state={state} className="collection-art-link" tabIndex={-1} aria-hidden="true">
           {artwork}
         </Link>
         {countBadge}
@@ -383,7 +381,12 @@ function CollectionCardItem({
           <CollectionPlayButton item={item} targetLink={targetLink} displayKind={displayKind} />
         </div>
       </div>
-      <Link className="collection-copy" to={targetLink} aria-label={`打开${displayKind} ${item.title}`}>
+      <Link
+        className="collection-copy"
+        to={targetLink}
+        state={state}
+        aria-label={`打开${displayKind} ${item.title}`}
+      >
         <strong>{item.title}</strong>
         <span className="collection-meta">
           {(displayKind === '歌单' && item.artist?.trim()) || <SourceName id={item.providerId} />}

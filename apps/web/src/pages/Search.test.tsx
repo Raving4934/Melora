@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router'
-import { queryClient } from '../lib/api'
+import { APIError, queryClient } from '../lib/api'
 import { CLIENT_DATA_KEYS, readClientData, removeClientData } from '../lib/data-identity'
 import type { DiscoveryFeed, SearchResult, Track } from '../lib/types'
 import { player } from '../stores/player'
@@ -265,6 +265,30 @@ it('蜂窝歌手结果按原顺序跳转到同平台，缺图或无作品数仍�
 })
 
 describe('搜索页有声书标签', () => {
+  it('隐藏缓存结果中的失效有声专辑，本页全部失效时仍可继续翻页', async () => {
+    const stale = { ...result.albums[0]!, id: 'kw:book_album_13492504', title: '少年药王|免费精品' }
+    const next = { ...stale, id: 'kw:book_album_30572450', title: '少年药王 | 免费精品', trackCount: 963 }
+    const path = `/search?q=${encodeURIComponent(stale.title)}&type=book&source=kw`
+    const chapterKey = [`/audiobooks/albums/${encodeURIComponent(stale.id)}?page=1`]
+    queryClient.setQueryData([path + '&page=1'], { ...result, hasMore: true, albums: [stale] })
+    queryClient.setQueryData([path + '&page=2'], { ...result, albums: [next] })
+    await expect(
+      queryClient.fetchQuery({
+        queryKey: chapterKey,
+        queryFn: async () => {
+          throw new APIError('没有此专辑', 404, 'book_album_missing')
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'book_album_missing' })
+
+    renderSearch(path)
+    expect(screen.queryByRole('link', { name: `打开有声专辑 ${stale.title}` })).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '本页暂无可用版本' })).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }))
+    expect(screen.getByRole('link', { name: `打开有声专辑 ${next.title}` })).toBeVisible()
+    expect(screen.getByText('第 2 页')).toBeVisible()
+  })
+
   it('展示酷我有声书结果并链接到章节页，同时隐藏平台筛选', () => {
     const q = '凡人修仙传'
     const path = `/search?q=${encodeURIComponent(q)}&type=book&source=kw&page=1`

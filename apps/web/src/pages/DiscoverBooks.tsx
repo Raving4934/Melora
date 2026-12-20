@@ -3,6 +3,8 @@ import { ChevronRight, RefreshCw } from 'lucide-react'
 import { Link } from 'react-router'
 import { CollectionPlayButton, IconButton, QueryState } from '../components/UI'
 import { idPath, refreshContent, useAPI } from '../lib/api'
+import { bookHomePath } from '../lib/book-artwork'
+import { useUnavailableBookIds } from '../lib/book-availability'
 import { isAudiobookCollection } from '../lib/history-kind'
 import type { BookHome, BookRankResult, Collection } from '../lib/types'
 import { BookCover } from '../components/BookCover'
@@ -10,15 +12,13 @@ import './DiscoverBooks.css'
 
 const bookLimit = 6
 const rankPath = '/audiobooks/ranks/13?tagId=27&page=1'
-const homePath = '/audiobooks/home'
-
-function pickBooks(groups: Array<Collection[] | undefined>) {
+function pickBooks(groups: Array<Collection[] | undefined>, unavailable: ReadonlySet<string>) {
   const books = new Map<string, Collection>()
   for (const items of groups) {
     if (!Array.isArray(items)) continue
     for (const item of items) {
       if (!isAudiobookCollection(item?.id) || typeof item.title !== 'string' || !item.title.trim()) continue
-      if (books.has(item.id)) continue
+      if (books.has(item.id) || unavailable.has(item.id)) continue
       books.set(item.id, item)
       if (books.size === bookLimit) return [...books.values()]
     }
@@ -34,7 +34,12 @@ function BookRow({ book }: { book: Collection }) {
 
   return (
     <li className="discover-book-row">
-      <Link to={target} className="discover-book-link" aria-label={`打开有声专辑 ${book.title}`}>
+      <Link
+        to={target}
+        state={{ book: { id: book.id, title: book.title } }}
+        className="discover-book-link"
+        aria-label={`打开有声专辑 ${book.title}`}
+      >
         <BookCover albumId={book.id} src={book.coverUrl} />
         <span className="discover-book-copy">
           <strong>{book.title}</strong>
@@ -75,12 +80,15 @@ function BooksSkeleton() {
 export function DiscoverBooks() {
   const headingId = useId()
   const rank = useAPI<BookRankResult>(rankPath)
-  const ranked = pickBooks([rank.data?.items])
+  const unavailable = useUnavailableBookIds()
+  const ranked = pickBooks([rank.data?.items], unavailable)
   const needsHome = !rank.isPending && ranked.length < bookLimit
-  const home = useAPI<BookHome>(homePath, needsHome)
+  const home = useAPI<BookHome>(bookHomePath, needsHome)
   const channels = Array.isArray(home.data?.channels) ? home.data.channels : []
   const sections = channels.flatMap((channel) => channel?.sections ?? [])
-  const books = needsHome ? pickBooks([ranked, ...sections.map((section) => section?.items)]) : ranked
+  const books = needsHome
+    ? pickBooks([ranked, ...sections.map((section) => section?.items)], unavailable)
+    : ranked
   const refreshing = rank.isFetching || (needsHome && home.isFetching)
   const loading = !books.length && (rank.isPending || (needsHome && home.isPending))
   const error = rank.error || home.error || rank.backgroundError || home.backgroundError

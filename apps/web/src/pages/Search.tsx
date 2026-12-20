@@ -4,6 +4,7 @@ import { Heart, LoaderCircle, SearchX } from 'lucide-react'
 import { Link, useLocation, useSearchParams } from 'react-router'
 import { ChromeBackdrop } from '../components/ChromeBackdrop'
 import { catalogPage, MAX_CATALOG_PAGE, refreshContent, useAPI } from '../lib/api'
+import { useUnavailableBookIds } from '../lib/book-availability'
 import {
   isSavedMusic,
   savedMusicPath,
@@ -62,6 +63,9 @@ export function SearchPage() {
   }, [q, type, source, page, query.data, query.isPlaceholderData])
   // 保留上一查询的内容及其标签，不把旧歌曲误当成新类型/新平台的结果。
   const view = query.isPlaceholderData ? lastView : { q, type, source, page }
+  const unavailable = useUnavailableBookIds()
+  const books =
+    view.type === 'book' ? (query.data?.albums ?? []).filter((album) => !unavailable.has(album.id)) : []
   const searchPage = useRef<HTMLDivElement>(null)
   const region = useRef<HTMLDivElement>(null)
   const regionHeight = useRef(420)
@@ -172,7 +176,15 @@ export function SearchPage() {
               retry={query.refetch}
               fallback={<ResultSkeleton type={view.type} />}
             >
-              {query.data?.total === 0 ? (
+              {view.type === 'book' && books.length === 0 && (query.data?.total ?? 0) > 0 ? (
+                <EmptyState
+                  title="本页暂无可用版本"
+                  description={
+                    query.data?.hasMore ? '可以继续翻页查找其他版本。' : '可以换个关键词查找其他版本。'
+                  }
+                  icon={<SearchX size={28} />}
+                />
+              ) : query.data?.total === 0 ? (
                 <EmptyState
                   title="没有找到相关内容"
                   description="换个关键词，或试试其他音源和搜索类型。"
@@ -184,7 +196,7 @@ export function SearchPage() {
                 <ArtistGrid artists={query.data?.artists ?? []} source={view.source} />
               ) : view.type === 'book' ? (
                 <CollectionGrid
-                  items={(query.data?.albums || []).map((album) => ({
+                  items={books.map((album) => ({
                     id: album.id,
                     providerId: 'kw',
                     title: album.title,

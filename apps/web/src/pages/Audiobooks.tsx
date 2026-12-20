@@ -1,6 +1,6 @@
 import { DrawerHeading } from '../components/DrawerMenu'
 import { playBook } from '../lib/play-book'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ChevronLeft,
   ChevronRight,
@@ -12,9 +12,10 @@ import {
   RefreshCw,
   Search,
 } from 'lucide-react'
-import { Link, useParams, useSearchParams } from 'react-router'
+import { Link, useLocation, useParams, useSearchParams } from 'react-router'
 import {
   APIError,
+  bookAlbumUnavailable,
   catalogPage,
   idPath,
   MAX_CATALOG_PAGE,
@@ -22,6 +23,8 @@ import {
   refreshContent,
   useAPI,
 } from '../lib/api'
+import { bookHomePath } from '../lib/book-artwork'
+import { bookSections, useUnavailableBookIds } from '../lib/book-availability'
 import { useSyncedHistory } from '../lib/android-sync-records'
 import { useBookResumePoint } from '../lib/android-sync-progress'
 import { usePreference } from '../lib/preferences'
@@ -75,10 +78,11 @@ function smoothScrollBehavior(): ScrollBehavior {
 
 function BookCard({ item, badge }: { item: Collection; badge: string }) {
   const targetLink = '/audiobooks/albums/' + idPath(item.id)
+  const state = { book: { id: item.id, title: item.title } }
   return (
     <div className="book-card">
       <div className="book-art">
-        <Link to={targetLink} className="book-art-link" tabIndex={-1} aria-hidden="true">
+        <Link to={targetLink} state={state} className="book-art-link" tabIndex={-1} aria-hidden="true">
           <BookCover albumId={item.id} src={item.coverUrl} />
         </Link>
         <span className="book-card-badge">{badge}</span>
@@ -96,6 +100,7 @@ function BookCard({ item, badge }: { item: Collection; badge: string }) {
       </div>
       <Link
         to={targetLink}
+        state={state}
         className="book-card-copy"
         aria-label={`打开有声专辑 ${item.title}`}
         aria-description={item.description || item.category}
@@ -224,7 +229,11 @@ function RecentBookCard() {
 
   return (
     <article className="book-recent" aria-label="最近收听" aria-busy={history.isFetching}>
-      <Link className="book-recent-link" to={target}>
+      <Link
+        className="book-recent-link"
+        to={target}
+        state={albumId ? { book: { id: albumId, title } } : undefined}
+      >
         <Headphones className="book-recent-glyph" size={92} aria-hidden="true" />
         {track?.coverUrl && <Cover src={track.coverUrl} loading="eager" />}
         <span className="book-recent-label">最近收听</span>
@@ -338,8 +347,9 @@ function BookShortcuts() {
 }
 
 export function AudioBooksPage() {
-  const home = useAPI<BookHome>('/audiobooks/home')
-  const sections = (home.data?.channels || []).flatMap((channel) => channel.sections)
+  const home = useAPI<BookHome>(bookHomePath)
+  const unavailable = useUnavailableBookIds()
+  const sections = useMemo(() => bookSections(home.data, unavailable), [home.data, unavailable])
   return (
     <div className="audiobooks-page audiobooks-home" aria-busy={home.isFetching}>
       <DrawerHeading title="听书" />
@@ -656,6 +666,7 @@ function ChapterCooldown({
 export function AudiobookAlbumPage() {
   const { id = '' } = useParams()
   const [params] = useSearchParams()
+  const openedBook = useLocation().state?.book
   const page = catalogPage(params.get('page'))
   const result = useAPI<BookAlbum>(`/audiobooks/albums/${idPath(id)}?page=${page}`)
   const attempted = useRef(false)
@@ -682,6 +693,7 @@ export function AudiobookAlbumPage() {
       ? previousAlbum.current
       : undefined
   const album = currentAlbum ?? retainedAlbum
+  const unavailable = bookAlbumUnavailable(result.error ?? result.backgroundError)
   const detailContentRef = useRef<HTMLDivElement>(null)
   const reservedDetailHeight = useRef(0)
   useLayoutEffect(() => {
@@ -711,6 +723,37 @@ export function AudiobookAlbumPage() {
         />
       </div>
     )
+  if (unavailable) {
+    const previous = previousAlbum.current?.id === id ? previousAlbum.current.title : undefined
+    const recommendation = queryClient
+      .getQueryData<BookHome>([bookHomePath])
+      ?.channels.flatMap((channel) => channel.sections.flatMap((section) => section.items))
+      .find((item) => item.id === id)?.title
+    const title =
+      currentAlbum?.title ||
+      (openedBook?.id === id && typeof openedBook.title === 'string' ? openedBook.title.trim() : '') ||
+      previous ||
+      recommendation
+    return (
+      <div className="audiobooks-page audiobook-unavailable">
+        <EmptyState
+          title={title || '有声专辑暂不可用'}
+          description={
+            unavailable === 'missing' ? '该版本在酷我目录中已不可用。' : '该版本因版权限制暂无法收听。'
+          }
+          icon={<Headphones size={28} />}
+          action={
+            <Link
+              className="button secondary"
+              to={title ? `/search?q=${idPath(title)}&type=book&source=kw` : '/search?type=book&source=kw'}
+            >
+              {title ? '搜索其他版本' : '搜索有声书'}
+            </Link>
+          }
+        />
+      </div>
+    )
+  }
   return (
     <div className="audiobooks-page" aria-busy={result.isFetching}>
       <div
