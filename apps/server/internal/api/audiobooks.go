@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 
 	"melora/internal/catalog"
@@ -69,7 +70,14 @@ func (s *Server) audiobookAlbum(w http.ResponseWriter, r *http.Request) {
 	}
 	album, err := s.live.Catalog.BookAlbum(r.Context(), r.PathValue("id"), page)
 	if err != nil {
-		s.liveError(w, err)
+		switch {
+		case errors.Is(err, catalog.ErrBookAlbumMissing):
+			fail(w, http.StatusNotFound, "book_album_missing", catalog.ErrBookAlbumMissing.Error())
+		case errors.Is(err, catalog.ErrBookAlbumRestricted):
+			fail(w, http.StatusUnprocessableEntity, "book_album_restricted", catalog.ErrBookAlbumRestricted.Error())
+		default:
+			s.liveError(w, err)
+		}
 		return
 	}
 	album.Collection = s.live.EnrichCollection(album.Collection)

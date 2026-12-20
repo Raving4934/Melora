@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -104,6 +105,139 @@ func TestKWBookHomeMapsChannelsRanksAndSkipsDeadLinks(t *testing.T) {
 	}
 	if len(home.Ranks[2].Tags) != 1 || home.Ranks[2].Tags[0].ID != "30" {
 		t.Fatalf("hidden or duplicate tags not skipped: %+v", home.Ranks[2].Tags)
+	}
+}
+
+func TestKWBookHomeFiltersOnlyConfirmedUnavailableAlbums(t *testing.T) {
+	const id = "kw:book_album_13492504"
+	for _, tc := range []struct {
+		name   string
+		body   map[string]any
+		status int
+		want   error
+	}{
+		{"missing album", map[string]any{"code": -1, "msg": "没有此专辑"}, 200, ErrBookAlbumMissing},
+		{"missing wrong album", map[string]any{
+			"code": -1, "msg": "没有此专辑", "data": map[string]any{"albumid": "777"},
+		}, 200, ErrUnavailable},
+		{"restricted with chapters", map[string]any{
+			"code": 2001, "msg": "应版权方要求，该资源仅限新版酷我APP内收听哦",
+			"data": map[string]any{"albumid": 13492504, "musicList": []any{map[string]any{"rid": 1000, "name": "第001集"}}},
+		}, 200, ErrBookAlbumRestricted},
+		{"restriction for a different album", map[string]any{
+			"code": 2001, "msg": "应版权方要求，该资源仅限新版酷我APP内收听哦",
+			"data": map[string]any{"albumid": 1},
+		}, 200, ErrUnavailable},
+		{"generic failure", map[string]any{"code": -1, "msg": "系统繁忙"}, 200, ErrUnavailable},
+		{"ambiguous restriction code", map[string]any{"code": 2001, "msg": "系统繁忙"}, 200, ErrUnavailable},
+		{"http not found", map[string]any{"code": -1, "msg": "没有此专辑"}, 404, ErrUnavailable},
+		{"wrong album id", kwBookAlbumInfo(1, "其它作品", 0, []any{}), 200, ErrNotFound},
+		{"rate limited", map[string]any{}, 429, ErrUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := newFakeClock()
+			var homeCalls, albumCalls int
+			recovered := false
+			client := kwTestClient(t, func(r *http.Request) *http.Response {
+				switch r.URL.Path {
+				case "/er.s":
+					homeCalls++
+					return kwTestResponse([]any{
+						kwBookSection("小编推荐", kwBookItemRow("1", "13", "第一部"), kwBookItemRow("13492504", "13", "少年药王"), kwBookItemRow("2", "13", "第三部")),
+					})
+				case "/openapi/v1/album/bang/tagList":
+					return kwTestResponse(kwBookTagList())
+				case "/api/www/album/albumInfo":
+					albumCalls++
+					if recovered {
+						return kwTestResponse(kwBookAlbumInfo(13492504, "少年药王", 0, []any{}))
+					}
+					resp := kwTestResponse(tc.body)
+					resp.StatusCode = tc.status
+					return resp
+				default:
+					t.Errorf("unexpected request %s", r.URL)
+					return kwTestResponse(map[string]any{})
+				}
+			})
+			client.bookPages = newKWBookPages(clock.now)
+			assertHome := func(want ...string) {
+				t.Helper()
+				home, err := client.BookHome(t.Context())
+				if err != nil || len(home.Channels) != 1 || len(home.Channels[0].Sections) != 1 {
+					t.Fatalf("unexpected home: %+v, %v", home, err)
+				}
+				var ids []string
+				for _, item := range home.Channels[0].Sections[0].Items {
+					ids = append(ids, item.ID)
+				}
+				if !slices.Equal(ids, want) {
+					t.Fatalf("book ids = %v, want %v", ids, want)
+				}
+			}
+			before := []string{"kw:book_album_1", id, "kw:book_album_2"}
+			assertHome(before...)
+			if albumCalls != 0 {
+				t.Fatalf("home probed %d albums", albumCalls)
+			}
+			for page := 1; page <= 2; page++ {
+				if album, err := client.BookAlbum(t.Context(), id, page); !errors.Is(err, tc.want) || len(album.Tracks) != 0 {
+					t.Fatalf("page %d returned %+v, %v, want %v", page, album, err, tc.want)
+				}
+			}
+			confirmed := tc.want == ErrBookAlbumMissing || tc.want == ErrBookAlbumRestricted
+			if confirmed {
+				assertHome("kw:book_album_1", "kw:book_album_2")
+				if albumCalls != 1 {
+					t.Fatalf("negative cache made %d album requests", albumCalls)
+				}
+			} else {
+				assertHome(before...)
+				if albumCalls != 2 {
+					t.Fatalf("retry made %d album requests", albumCalls)
+				}
+			}
+			if homeCalls != 1 {
+				t.Fatalf("gallery cache made %d requests", homeCalls)
+			}
+			recovered = true
+			clock.advance(kwBookUnavailableTTL)
+			assertHome(before...)
+			if _, err := client.BookAlbum(t.Context(), id, 1); err != nil {
+				t.Fatalf("recovered album still unavailable: %v", err)
+			}
+		})
+	}
+}
+
+func TestKWBookAlbumBeyondLastPageDoesNotMarkAlbumUnavailable(t *testing.T) {
+	const id = "kw:book_album_30572450"
+	client := kwTestClient(t, func(r *http.Request) *http.Response {
+		switch r.URL.Path {
+		case "/er.s":
+			return kwTestResponse([]any{kwBookSection("小编推荐", kwBookItemRow("30572450", "13", "少年药王"))})
+		case "/openapi/v1/album/bang/tagList":
+			return kwTestResponse(kwBookTagList())
+		case "/api/www/album/albumInfo":
+			if r.URL.Query().Get("pn") != "1" {
+				return kwTestResponse(map[string]any{"code": -1, "msg": "没有此专辑"})
+			}
+			rows := []any{map[string]any{"rid": 1000, "name": "第001集", "albumid": 30572450}}
+			return kwTestResponse(kwBookAlbumInfo(30572450, "少年药王", 1, rows))
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+			return kwTestResponse(map[string]any{})
+		}
+	})
+	if _, err := client.BookAlbum(t.Context(), id, 2); !errors.Is(err, ErrNotFound) || errors.Is(err, ErrBookAlbumMissing) {
+		t.Fatalf("out-of-range page returned wrong error: %v", err)
+	}
+	home, err := client.BookHome(t.Context())
+	if err != nil || len(home.Channels) != 1 || len(home.Channels[0].Sections) != 1 || len(home.Channels[0].Sections[0].Items) != 1 {
+		t.Fatalf("missing page suppressed the book: %+v, %v", home, err)
+	}
+	if album, err := client.BookAlbum(t.Context(), id, 1); err != nil || len(album.Tracks) != 1 {
+		t.Fatalf("missing page blocked a valid page: %+v, %v", album, err)
 	}
 }
 

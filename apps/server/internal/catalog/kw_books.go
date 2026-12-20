@@ -3,10 +3,13 @@ package catalog
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,7 +27,18 @@ const (
 	kwBookVerifyPageSize = 50
 	kwBookPageTTL        = 15 * time.Minute
 	kwBookOptionsTTL     = 24 * time.Hour
+	kwBookUnavailableTTL = 30 * time.Minute
 )
+
+var (
+	ErrBookAlbumMissing    error = bookAlbumMissingError{}
+	ErrBookAlbumRestricted       = errors.New("受版权限制，该专辑仅限酷我音乐客户端收听")
+)
+
+type bookAlbumMissingError struct{}
+
+func (bookAlbumMissingError) Error() string { return "酷我已无法提供此专辑" }
+func (bookAlbumMissingError) Unwrap() error { return ErrNotFound }
 
 // KW听书当前只保留小说专区；评书与儿童专区不再展示。
 var kwBookChannels = []struct {
@@ -114,7 +128,7 @@ func (k *KW) BookHome(ctx context.Context) (BookHome, error) {
 			if err != nil || len(sections) == 0 {
 				return
 			}
-			channels[i] = BookChannel{ID: "kw:book_" + channel.ID, Title: channel.Title, Sections: sections}
+			channels[i] = BookChannel{ID: "kw:book_" + channel.ID, Title: channel.Title, Sections: k.bookPages.availableSections(sections)}
 			found[i] = true
 		}()
 	}
@@ -439,6 +453,12 @@ func (k *KW) BookAlbum(ctx context.Context, raw string, page int) (BookAlbum, er
 	if page < 1 || page > kwMaxPage {
 		return out, ErrInput
 	}
+	if err = ctx.Err(); err != nil {
+		return out, err
+	}
+	if err = k.bookPages.albumUnavailable(raw); err != nil {
+		return out, err
+	}
 	return cachedBookPage(ctx, k.bookPages, "album/"+rid+"/"+strconv.Itoa(page), kwBookPageTTL, func(ctx context.Context) (BookAlbum, error) {
 		return k.readBookAlbum(ctx, raw, rid, page)
 	})
@@ -451,9 +471,13 @@ func (k *KW) readBookAlbum(ctx context.Context, raw, rid string, page int) (Book
 	if err != nil {
 		return out, err
 	}
-	// code=-1 且 msg=没有此专辑 表示条目已下架，不是平台故障；其它错误仍按不可用处理。
-	if kwText(response, "code") == "-1" && kwText(response, "msg") == "没有此专辑" {
-		return out, ErrNotFound
+	if err = kwBookAlbumUnavailable(response, rid); err != nil {
+		// 酷我对超出末页的请求也会返回「没有此专辑」。
+		if err == ErrBookAlbumMissing && page != 1 {
+			return out, ErrNotFound
+		}
+		k.bookPages.rememberUnavailable(raw, err)
+		return out, err
 	}
 	if err = kwCheckError(response); err != nil {
 		return out, err
@@ -512,6 +536,27 @@ func (k *KW) readBookAlbum(ctx context.Context, raw, rid string, page int) (Book
 	return out, nil
 }
 
+func kwBookAlbumUnavailable(response kwObject, rid string) error {
+	code, message := kwText(response, "code"), kwText(response, "msg")
+	var reason error
+	switch {
+	case code == "-1" && message == "没有此专辑":
+		reason = ErrBookAlbumMissing
+	case code == "2001" && strings.Contains(message, "版权") && strings.Contains(message, "仅限") && strings.Contains(message, "酷我"):
+		reason = ErrBookAlbumRestricted
+	default:
+		return nil
+	}
+	// 版权限制响应也可能返回 musicList。若提供了专辑 ID，必须与请求相符。
+	data, _ := kwChild(response, "data")
+	if id := kwText(data, "albumid", "albumId"); id != "" {
+		if actual, valid := kwRemoteID(id); !valid || actual != rid {
+			return nil
+		}
+	}
+	return reason
+}
+
 // 仅接受平台返回的有声专区、听书榜单及长音频检索结果。用户输入的书名、ID 和历史记录不能授予此标记。
 func (k *KW) rememberBook(id string) {
 	k.books.mu.Lock()
@@ -564,10 +609,42 @@ type kwBookSnapshot struct {
 	freshUntil time.Time
 	data       []byte
 }
-type kwBookPages = sharedCache[string, kwBookSnapshot]
+type kwBookPages struct {
+	*sharedCache[string, kwBookSnapshot]
+	unavailable *boundedLRU[string, error]
+}
 
 func newKWBookPages(now func() time.Time) *kwBookPages {
-	return newSharedCache[string](now, 48*time.Hour, 128, 8<<20, func(v kwBookSnapshot) int { return len(v.data) })
+	return &kwBookPages{
+		sharedCache: newSharedCache[string](now, 48*time.Hour, 128, 8<<20, func(v kwBookSnapshot) int { return len(v.data) }),
+		unavailable: newBoundedLRU[string, error](now, kwBookUnavailableTTL, 1024, 1024),
+	}
+}
+
+func (c *kwBookPages) albumUnavailable(id string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	err, _ := c.unavailable.get(id)
+	return err
+}
+
+func (c *kwBookPages) rememberUnavailable(id string, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.unavailable.put(id, err, 1)
+}
+
+// 橱窗经过反序列化后才过滤。保留缓存中的原始书目和顺序，以便限制解除后恢复展示。
+func (c *kwBookPages) availableSections(sections []BookSection) []BookSection {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i := range sections {
+		sections[i].Items = slices.DeleteFunc(sections[i].Items, func(item model.Collection) bool {
+			_, unavailable := c.unavailable.get(item.ID)
+			return unavailable
+		})
+	}
+	return slices.DeleteFunc(sections, func(section BookSection) bool { return len(section.Items) == 0 })
 }
 
 func cachedBookPage[T any](ctx context.Context, c *kwBookPages, key string, ttl time.Duration, fetch func(context.Context) (T, error)) (T, error) {

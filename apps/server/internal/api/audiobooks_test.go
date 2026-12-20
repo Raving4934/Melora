@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"testing"
 
 	"melora/internal/catalog"
@@ -178,4 +179,28 @@ func TestAudiobookAlbumAPI(t *testing.T) {
 
 	broken := bookSetup(t, &bookAdapterStub{err: catalog.ErrUnavailable})
 	assertStatus(t, request(broken, "GET", "/api/v1/audiobooks/albums/kw:book_album_1", nil, nil), 502)
+}
+
+func TestAudiobookAlbumUnavailableAPI(t *testing.T) {
+	for _, tc := range []struct {
+		code   string
+		err    error
+		status int
+	}{
+		{"book_album_missing", catalog.ErrBookAlbumMissing, http.StatusNotFound},
+		{"book_album_restricted", catalog.ErrBookAlbumRestricted, http.StatusUnprocessableEntity},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			s := bookSetup(t, &bookAdapterStub{err: tc.err})
+			w := request(s, "GET", "/api/v1/audiobooks/albums/kw:book_album_13492504", nil, nil)
+			assertStatus(t, w, tc.status)
+			var body errorBody
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if body.Error.Code != tc.code || body.Error.Message != tc.err.Error() {
+				t.Fatalf("unexpected response: %+v", body.Error)
+			}
+		})
+	}
 }
