@@ -137,7 +137,7 @@ object Downloader {
         val app = context.applicationContext
         val task = submit(app, song)
         taskScope.launch {
-            val message = task.await().fold({ it }, { it.message ?: "下载失败" })
+            val message = task.await().fold({ it }, { downloadFailureMessage(app, it) })
             PlaybackController.postMessage(app, message)
         }
         return task
@@ -324,7 +324,7 @@ object Downloader {
         if (it is CancellationException) throw it
         failCurrent(context, taskId, token, it)
         if (request.upgradeFrom != null) {
-            postCurrentMessage(context, taskId, token, it.message ?: "音质检查失败，请稍后重试")
+            postCurrentMessage(context, taskId, token, downloadFailureMessage(context, it))
         }
     }
 
@@ -349,11 +349,11 @@ object Downloader {
         }
 
     private fun failCurrent(context: Context, uid: String, token: Long, failure: Throwable) {
-        val message = failure.message ?: "下载失败"
+        val detail = downloadFailureDetail(failure)
         updateCurrent(uid, token) {
             if (it.recordStarted) {
-                DownloadCenter.failed(uid, message)
-                DownloadNotifications.failed(context, uid.hashCode(), message)
+                DownloadCenter.failed(uid, detail)
+                DownloadNotifications.failed(context, uid.hashCode(), downloadFailureMessage(context, detail))
             }
         }
     }
@@ -607,16 +607,24 @@ object Downloader {
         reuseMaster: (suspend (DownloadAudio, String?) -> String?)?,
     ): DownloadTransfer? {
         val excludedResources = linkedSetOf<String>()
+        val excludedUrls = linkedSetOf<String>()
         var retryDeadlineNanos: Long? = null
+        var lastTransferFailure: Throwable? = null
+        var fallbackCause: Throwable? = null
         while (true) {
             ensureCurrent(recordId, token)
             val temp = File.createTempFile("melora-", ".part", tempDir)
             var input: CachedAudioInput? = null
             var keepTemporaryFile = false
             try {
-                val opened = openDownloadInput(
+                val fallback = fallbackCause
+                val opened = if (fallback != null) {
+                    val cached = AudioCacheStore.openDownloadFallback(context, song, request.quality, excludedResources)
+                        ?: throw fallback
+                    cached to null
+                } else openDownloadInput(
                     context, song, request, baseline, recordId, token,
-                    excludedResources, retryDeadlineNanos,
+                    excludedResources, excludedUrls, retryDeadlineNanos,
                     probeExistingMaster = reuseMaster != null,
                 ) ?: return null
                 val (downloadInput, probe) = opened
@@ -669,24 +677,31 @@ object Downloader {
                 keepTemporaryFile = true
                 return DownloadTransfer.Copied(temp, downloadInput, audio)
             } catch (failure: Throwable) {
-                val failedResource = if (failure is InvalidDownloadedAudio) input?.resourceKey?.let(::audioResourceId)
-                    else findDownloadHttpTransferFailure(failure)?.resourceId
-                if (failedResource == null) throw failure
+                if (failure is CancellationException || fallbackCause != null) throw failure
                 currentCoroutineContext().ensureActive()
                 ensureCurrent(recordId, token)
+                val http = findDownloadHttpTransferFailure(failure)
+                val failedResource = if (failure is InvalidDownloadedAudio) input?.resourceKey?.let(::audioResourceId)
+                    else http?.resourceId
+                // 目标目录、缓存写入等本地错误不换源。重解析无果时保留上一次真实传输的失败原因。
+                if (failedResource == null && failure !is SourceResolver.DownloadUnavailable) throw failure
+                if (!request.autoSwitch) throw failure
+                http?.requestUrl?.let(excludedUrls::add)
                 val now = System.nanoTime()
                 val deadline = retryDeadlineNanos ?: (now + TimeUnit.MILLISECONDS.toNanos(DOWNLOAD_RETRY_WINDOW_MS))
                     .also { retryDeadlineNanos = it }
                 val remaining = TimeUnit.NANOSECONDS.toMillis(deadline - now).coerceAtLeast(0L)
-                if (failedResource in excludedResources || !shouldRetryDownloadTransfer(
+                if (failedResource == null || !excludedResources.add(failedResource) || !shouldRetryDownloadTransfer(
                         request.autoSwitch,
                         NetworkState.isConnected(context),
-                        excludedResources.size + 1,
+                        excludedResources.size,
                         remaining,
                     )) {
-                    throw failure
+                    val cause = if (failedResource == null) lastTransferFailure ?: failure else failure
+                    if (baseline != null) throw cause
+                    fallbackCause = cause
                 }
-                excludedResources += failedResource
+                lastTransferFailure = failure
                 updateCurrent(recordId, token) {
                     // 升级尚在探测阶段时，不能把旧的已完成记录进度改成0或提前显示下载通知。
                     if (it.recordStarted) {
@@ -759,18 +774,19 @@ object Downloader {
     /** 只读有界前缀；命中后复用同一条流与已读字节，不二次解析或重新下载。 */
     private suspend fun openDownloadInput(
         context: Context, song: OnlineSong, request: DownloadRequest, baseline: AudioSpecification?,
-        recordId: String, token: Long, excludedResources: Set<String>, resolveDeadlineNanos: Long?,
+        recordId: String, token: Long, excludedResources: Set<String>, excludedUrls: Set<String>, resolveDeadlineNanos: Long?,
         probeExistingMaster: Boolean,
     ): Pair<CachedAudioInput, DownloadUpgradeProbe?>? {
         repeat(minOf(if (baseline == null) 1 else 3, MAX_DOWNLOAD_TRANSFER_RESOURCES - excludedResources.size)) {
             val resolveTimeoutMs = resolveDeadlineNanos?.let { deadline ->
                 val remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
-                check(remaining > 0L) { "自动换源解析超时，已停止重试" }
+                if (remaining <= 0L) throw SourceResolver.DownloadUnavailable("自动换源解析超时，已停止重试")
                 remaining
             }
             val input = AudioCacheStore.openForDownload(
                 context, song, request.quality, request.autoSwitch,
                 excludedResources = excludedResources,
+                excludedUrls = excludedUrls,
                 resolveTimeoutMs = resolveTimeoutMs,
             )
             try {

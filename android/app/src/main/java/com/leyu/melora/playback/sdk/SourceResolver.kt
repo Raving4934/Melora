@@ -89,6 +89,7 @@ object SourceResolver {
         val refresh: Boolean,
         val purpose: Purpose,
         val rejected: Set<String>,
+        val rejectedUrls: Set<String>,
     )
 
     private data class CachedUrl(val resolved: Resolved, val expireAt: Long)
@@ -228,7 +229,10 @@ object SourceResolver {
         isRefresh: Boolean = false,
         purpose: Purpose = Purpose.PLAYBACK,
         excludedResources: Set<String> = emptySet(),
+        excludedUrls: Set<String> = emptySet(),
     ): Resolved {
+        // 不同脚本或档位可能返回同一失效地址。仅本次下载跳过它，不影响播放器或后续重试。
+        val rejectedUrls = excludedUrls.toSet()
         while (true) {
             // 完整缓存/本地文件在播放器与下载器的上游已处理；这里只允许启用源解析新的网络资源。
             check(LxScriptPool.hasEnabledScripts(context)) { NO_SOURCE_MESSAGE }
@@ -239,12 +243,12 @@ object SourceResolver {
             // 慢源只在本次恢复中排除，不污染下载、缓存或全局失败名单。
             val rejected = rejectedResources() + excludedResources
             val cached = if (isRefresh || purpose == Purpose.REBUFFER) null else peek(key)?.takeIf {
-                it.resourceId !in rejected &&
+                it.resourceId !in rejected && it.url !in rejectedUrls &&
                     (purpose == Purpose.PLAYBACK || sameQualityTier(key.preferredQuality, it.effectiveQuality))
             }
             val resolved = cached ?: try {
-                inFlight.run(InFlightKey(key, isRefresh, purpose, rejected), generation) {
-                    resolveAndCache(context.applicationContext, song, key, purpose, generation, rejected)
+                inFlight.run(InFlightKey(key, isRefresh, purpose, rejected, rejectedUrls), generation) {
+                    resolveAndCache(context.applicationContext, song, key, purpose, generation, rejected, rejectedUrls)
                 }
             } catch (_: FlightFencedException) {
                 // 仅重建被 clearCache() 主动撤销的旧代次；普通调用方取消不进入此分支。
@@ -263,6 +267,7 @@ object SourceResolver {
         purpose: Purpose,
         generation: Long,
         excludedResources: Set<String>,
+        excludedUrls: Set<String>,
     ): Resolved {
         val startedAt = System.nanoTime()
         val resolved = supervisorScope {
@@ -294,7 +299,8 @@ object SourceResolver {
                 .thenBy { qualityRank(it.effectiveQuality) }
                 .thenBy { if (rankChapterCandidates) it.quality.removeSuffix("k").toIntOrNull() ?: 0 else 0 }
                 .thenBy { it.fromPrimary }
-            fun usable(result: Resolved) = result.resourceId !in excludedResources && !isRejected(result.resourceId)
+            fun usable(result: Resolved) = result.resourceId !in excludedResources &&
+                result.url !in excludedUrls && !isRejected(result.resourceId)
             fun candidate(quality: String, minimum: MediaEvidence) = candidates.asSequence()
                 .filter { it.evidence >= minimum && usable(it) && meetsTier(quality, it, purpose) }
                 .maxWithOrNull(priority)
@@ -409,6 +415,8 @@ object SourceResolver {
         return resolved
     }
 
+    internal class DownloadUnavailable(message: String) : IllegalStateException(message)
+
     /** 共用音质阶梯。播放在预算内给后续档位留出时间；下载与补齐保留逐档完整尝试。 */
     internal suspend fun resolveTiers(
         preferredQuality: String,
@@ -434,8 +442,8 @@ object SourceResolver {
                 ?.takeIf { meetsTier(quality, it, purpose) }?.let { return it }
         }
         if (purpose == Purpose.REBUFFER) throw IllegalStateException("同音质备用资源不可用")
-        val action = if (purpose == Purpose.DOWNLOAD) "下载" else "播放"
-        throw IllegalStateException("各档${action}音质均不可用，请检查网络或音源")
+        if (purpose == Purpose.DOWNLOAD) throw DownloadUnavailable("各档下载音质均不可用，请检查网络或音源")
+        throw IllegalStateException("各档播放音质均不可用，请检查网络或音源")
     }
 
     internal fun qualityAttempts(preferred: String): List<String> {

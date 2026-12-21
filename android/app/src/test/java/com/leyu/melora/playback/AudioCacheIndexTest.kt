@@ -33,6 +33,28 @@ class AudioCacheIndexTest {
     }
 
     @Test
+    fun failedDownloadFallbackUsesOnlyCompleteVerifiedResourcesOfTheSameTrack() {
+        val cache = CacheFixture()
+        val index = AudioCacheIndex(cache.cache)
+        val track = song("wy", "original")
+        fun fallback(excluded: Set<String> = emptySet()) =
+            index.find(track, "flac24bit", online = true, excludedResources = excluded, verifiedFallback = true)
+        registerComplete(index, cache, song("kw", "another"), "flac24bit")
+        val promised = index.register(track.uid, "flac24bit", resolved(track, "flac24bit", "unverified"))
+        cache.complete(promised.key, 100L, 0L to 100L)
+        val partial = index.register(track.uid, "flac24bit", resolved(track, "flac24bit", "partial"))
+        cache.complete(partial.key, 100L, 0L to 99L)
+        index.recordObservedQuality("partial", "flac24bit")
+        assertNull(fallback())
+        val mp3 = registerComplete(index, cache, track, "320k", "mp3")
+        val flac = registerComplete(index, cache, track, "flac", "flac")
+        assertSameResource(flac, fallback())
+        assertSameResource(mp3, fallback(setOf("flac")))
+        SourceResolver.rejectResource("mp3")
+        assertNull(fallback(setOf("flac")))
+    }
+
+    @Test
     fun registrationIndexesResolvedSongAndCrossPlatformFindReusesOnlyThePhysicalResource() {
         val cache = CacheFixture()
         val index = AudioCacheIndex(cache.cache)

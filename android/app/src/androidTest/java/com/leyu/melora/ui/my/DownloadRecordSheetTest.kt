@@ -1,14 +1,31 @@
 package com.leyu.melora.ui.my
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.leyu.melora.R
 import com.leyu.melora.playback.DownloadCenter
+import com.leyu.melora.playback.MeloraSettings
+import com.leyu.melora.playback.ThemeMode
+import com.leyu.melora.playback.downloadFailureDiagnostic
+import com.leyu.melora.playback.downloadFailureMessage
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.ui.awaitStable
+import com.leyu.melora.ui.common.SongListStateProvider
 import com.leyu.melora.ui.theme.MeloraTheme
+import com.leyu.melora.ui.withDialogViewport
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -16,25 +33,36 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class DownloadRecordSheetTest {
     @get:Rule val compose = createComposeRule()
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val actions = mutableListOf<String>()
+    private val dnsFailure =
+        "java.io.IOException: java.util.concurrent.ExecutionException: java.net.UnknownHostException: " +
+            "Unable to resolve host \"audio.example.invalid\": No address associated with hostname"
 
-    private fun show(status: DownloadCenter.Status, fileName: String? = null) {
+    private fun show(
+        status: DownloadCenter.Status,
+        fileName: String? = null,
+        detail: String = "任务详情",
+        fontScale: Float = 1f,
+    ) {
         val song = OnlineSong(JSONObject().put("source", "kw").put("songmid", "sheet-song").put("name", "示例"))
         val record = DownloadCenter.Record(
             id = song.uid, name = song.name, song = song, status = status, percent = 0,
-            detail = "任务详情", fileName = fileName, updatedAt = 0,
+            detail = detail, fileName = fileName, updatedAt = 0,
         )
         compose.setContent {
-            MeloraTheme {
-                DownloadRecordSheet(
-                    record, onDismiss = { actions += "dismiss" }, onPlay = { actions += "play" },
-                    onPause = { actions += "pause" }, onResume = { actions += "resume" },
-                    onRetry = { actions += "retry" }, onDelete = { actions += "delete" },
-                    onRemoveRecord = { actions += "remove" }, onAddToPlaylist = { actions += "add" },
-                )
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
+                MeloraTheme {
+                    DownloadRecordSheet(
+                        record, onDismiss = { actions += "dismiss" }, onPlay = { actions += "play" },
+                        onPause = { actions += "pause" }, onResume = { actions += "resume" },
+                        onRetry = { actions += "retry" }, onDelete = { actions += "delete" },
+                        onRemoveRecord = { actions += "remove" }, onAddToPlaylist = { actions += "add" },
+                    )
+                }
             }
         }
-        compose.awaitStable(compose.onNodeWithText("任务详情"))
+        compose.awaitStable(compose.onNodeWithText("示例"))
     }
 
     @Test fun removingACompletedRecordKeepsItsFile() {
@@ -60,5 +88,78 @@ class DownloadRecordSheetTest {
         compose.onNodeWithText("仅移除下载记录").assertDoesNotExist()
         compose.onNodeWithText("继续下载").assertTextEquals("继续下载").performClick()
         compose.runOnIdle { assertEquals(listOf("resume"), actions) }
+    }
+
+    @Test fun downloadListSummarizesLegacyExceptions() {
+        val records = DownloadCenter.records as MutableStateFlow<List<DownloadCenter.Record>>
+        val previous = records.value
+        val visible = mutableStateOf(true)
+        try {
+            records.value = listOf(DownloadCenter.Record(
+                "failed-download", "示例", null, DownloadCenter.Status.Failed, 0, dnsFailure, null, 0,
+            ))
+            compose.setContent {
+                if (visible.value) MeloraTheme { SongListStateProvider { MyLibraryScreen() } }
+            }
+            compose.awaitStable("library-shortcuts")
+            compose.onNodeWithText("下载").performClick()
+            val message = compose.onNodeWithText(downloadFailureMessage(context, dnsFailure))
+            compose.awaitStable(message)
+            message.assertIsDisplayed()
+            compose.onNodeWithText("UnknownHostException", substring = true).assertDoesNotExist()
+        } finally {
+            compose.runOnIdle {
+                visible.value = false
+                records.value = previous
+            }
+        }
+    }
+
+    @Test fun expandedFailureDetailsWrapInShortWindowAndKeepActionsReachable() {
+        show(DownloadCenter.Status.Failed, fileName = "audio.flac", detail = dnsFailure, fontScale = 1.8f)
+        compose.onNodeWithText(downloadFailureMessage(context, dnsFailure)).assertIsDisplayed()
+        val detail = requireNotNull(downloadFailureDiagnostic(dnsFailure))
+        val diagnostic = compose.onNodeWithText(detail, useUnmergedTree = true)
+        diagnostic.assertDoesNotExist()
+        val showDetails = compose.onNodeWithText(context.getString(R.string.download_show_failure_details))
+        val hideDetails = compose.onNodeWithText(context.getString(R.string.download_hide_failure_details))
+
+        compose.withDialogViewport(widthDp = 300, heightDp = 220) {
+            showDetails.performScrollTo().assertIsDisplayed().assertHasClickAction().performClick()
+            val layouts = mutableListOf<TextLayoutResult>()
+            diagnostic.performScrollTo().assertIsDisplayed().performSemanticsAction(SemanticsActions.GetTextLayoutResult) {
+                check(it(layouts))
+            }
+            val layout = layouts.single()
+            assertTrue(layout.lineCount > 1)
+            assertFalse(layout.hasVisualOverflow)
+            compose.onNodeWithText("删除本地文件").performScrollTo().assertIsDisplayed().assertHasClickAction()
+            hideDetails.performScrollTo().performClick()
+            diagnostic.assertDoesNotExist()
+            compose.onNodeWithText("重试下载").performScrollTo().performClick()
+        }
+        compose.runOnIdle { assertEquals(listOf("retry"), actions) }
+    }
+
+    @Test fun diagnosticStaysExpandedWhenSwitchingThemeAndInkMode() {
+        val previous = MeloraSettings.themeMode.value
+        val ink = MeloraSettings.eInkMode.value
+        try {
+            show(DownloadCenter.Status.Failed, detail = dnsFailure)
+            compose.onNodeWithText(context.getString(R.string.download_show_failure_details)).performScrollTo().performClick()
+            for ((mode, eInk) in listOf(ThemeMode.Light to false, ThemeMode.Dark to false, ThemeMode.Light to true)) {
+                compose.runOnIdle {
+                    MeloraSettings.themeMode.value = mode
+                    MeloraSettings.eInkMode.value = eInk
+                }
+                compose.onNodeWithText("audio.example.invalid", substring = true).performScrollTo().assertIsDisplayed()
+                compose.onNodeWithText("重试下载").performScrollTo().assertHasClickAction()
+            }
+        } finally {
+            compose.runOnIdle {
+                MeloraSettings.themeMode.value = previous
+                MeloraSettings.eInkMode.value = ink
+            }
+        }
     }
 }

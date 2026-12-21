@@ -308,6 +308,85 @@ class DownloadTransferInstrumentedTest {
         }
     }
 
+    @Test fun repeatedBrokenUrlAcrossThreeTiersLeavesRoomForWorkingAudio() = runBlocking<Unit> {
+        requireValidatedNetworkForRetry()
+        LoopbackAudioServer(mapOf(
+            "/broken" to HttpResponse(403, byteArrayOf()),
+            "/working" to HttpResponse(200, asset("audio/fixture-128.mp3")),
+        )).use { server ->
+            val source = scriptStore.import("same link", """
+                lx.send('inited', {sources: {kw: {
+                    actions: ['musicUrl'], qualitys: ['flac24bit','flac','320k','128k']
+                }}});
+                lx.on('request', ({info}) => ({
+                    url: 'http://127.0.0.1:${server.port}/' + (info.type === '128k' ? 'working' : 'broken'),
+                    type: info.type, resourceId: 'audio'
+                }));
+            """.trimIndent())
+            scriptStore.setEnabled(source.id, true)
+            LxScriptPool.reload(context)
+            MeloraSettings.downloadQuality.value = "flac24bit"
+            val song = song("same-link")
+            val result = withTimeout(25_000) { download(song) }.getOrThrow()
+            assertTrue(result, result.contains("128k"))
+            assertEquals(1, server.count("/broken"))
+            assertEquals(1, server.count("/working"))
+            assertTemporaryFilesClean()
+        }
+    }
+
+    @Test fun exhaustedSourcesCanExportVerifiedCacheOnlyWhenAutoSwitchIsEnabled() = runBlocking<Unit> {
+        requireValidatedNetworkForRetry()
+        LoopbackAudioServer(mapOf(
+            "/cached" to HttpResponse(200, asset("audio/fixture-16.flac")),
+            "/unverified" to HttpResponse(200, ByteArray(8192) { 0x1c }),
+            "/offline" to HttpResponse(403, byteArrayOf()),
+        )).use { server ->
+            val track = song("cache-backup")
+            MeloraSettings.downloadQuality.value = "flac"
+            installSources(server, Source("first", "/cached"))
+            val _ = download(track).getOrThrow()
+            val _ = Downloader.deleteSaved(context, requireNotNull(DownloadCenter.saved(track.uid))).getOrThrow()
+            assertTrue(listFiles().isEmpty())
+            // 同曲另一份缓存虽然标称 Hi-Res 且字节齐全，实际上并不是可用音频。
+            scriptStore.list().forEach { scriptStore.remove(it.id) }
+            installSources(server, Source("claimed-hr", "/unverified"))
+            AudioCacheStore.openForDownload(context, track, "flac24bit", allowSwitch = false).stream.use {
+                assertEquals(8192, it.readBytes().size)
+            }
+            scriptStore.list().forEach { scriptStore.remove(it.id) }
+            installSources(server, Source("unavailable", "/offline"))
+            SourceResolver.clearCache()
+            MeloraSettings.downloadQuality.value = "flac24bit"
+            MeloraSettings.downloadAutoSwitchSource.value = false
+            assertTrue(download(track).isFailure)
+            assertTrue(listFiles().isEmpty())
+            MeloraSettings.downloadAutoSwitchSource.value = true
+            val result = withTimeout(25_000) { download(track) }.getOrThrow()
+            assertTrue(result, result.startsWith("已从缓存导出") && result.contains("已使用 flac"))
+            assertEquals("flac", DownloadCenter.saved(track.uid)?.audioSpec?.verifiedQuality)
+            assertEquals(16, DownloadCenter.saved(track.uid)?.audioSpec?.bitDepth)
+            assertEquals(1, server.count("/cached"))
+            assertEquals(1, server.count("/unverified"))
+            assertEquals(1, server.count("/offline"))
+            assertEquals(1, listFiles().size)
+            assertTemporaryFilesClean()
+        }
+    }
+
+    @Test fun exhaustedSourcesKeepTheLastTransferReasonEvenWithoutACache() = runBlocking<Unit> {
+        requireValidatedNetworkForRetry()
+        LoopbackAudioServer(mapOf("/expired" to HttpResponse(403, byteArrayOf()))).use { server ->
+            installSources(server, Source("expired", "/expired"))
+            val track = song("no-cached-version")
+            assertTrue(withTimeout(25_000) { download(track) }.isFailure)
+            assertEquals("HTTP 403", DownloadCenter.records.value.first { it.id == track.uid }.detail)
+            assertEquals(1, server.count("/expired"))
+            assertTrue(listFiles().isEmpty())
+            assertTemporaryFilesClean()
+        }
+    }
+
     @Test fun successfulFirstResourceMakesExactlyOneHttpRequest() = runBlocking<Unit> {
         val payload = asset("audio/fixture-320.mp3")
         LoopbackAudioServer(mapOf(

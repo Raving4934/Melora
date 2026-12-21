@@ -113,6 +113,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -128,6 +129,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import com.leyu.melora.R
 import com.leyu.melora.playback.DownloadCenter
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.Downloader
@@ -136,6 +138,8 @@ import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.UserLibrary
+import com.leyu.melora.playback.downloadFailureDiagnostic
+import com.leyu.melora.playback.downloadFailureMessage
 import com.leyu.melora.playback.isCurrentDownload
 import com.leyu.melora.playback.sdk.CoverLoader
 import com.leyu.melora.playback.sdk.CoverKind
@@ -1543,7 +1547,10 @@ private fun DownloadsPage(onBack: () -> Unit) {
                 scope.launch {
                     Downloader.retry(context, record).await()
                         .onSuccess { PlaybackController.postMessage(context, it) }
-                        .onFailure { PlaybackController.postMessage(context, it.message ?: "下载失败") }
+                        .onFailure {
+                            val message = downloadFailureMessage(context, it)
+                            PlaybackController.postMessage(context, message)
+                        }
                 }
             }
         }
@@ -1901,7 +1908,9 @@ private fun DownloadRecordCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = record.detail,
+                    text = if (record.status == DownloadCenter.Status.Failed) {
+                        downloadFailureMessage(LocalContext.current, record.detail)
+                    } else record.detail,
                     fontSize = 11.sp,
                     color = when (record.status) {
                         DownloadCenter.Status.Failed -> AccentRed
@@ -1970,8 +1979,9 @@ internal fun DownloadRecordSheet(
 
     val failed = record.status == DownloadCenter.Status.Failed
     val transferring = record.status == DownloadCenter.Status.Downloading || record.status == DownloadCenter.Status.Paused
+    val subtitle = if (failed) downloadFailureMessage(LocalContext.current, record.detail) else record.detail
     MediaActionSheet(
-        title = record.name, subtitle = record.detail, cover = song?.img,
+        title = record.name, subtitle = subtitle, cover = song?.img,
         fallback = DuotoneIcons.Download, failed = failed, onDismiss = onDismiss,
     ) { closeSheet ->
         when (record.status) {
@@ -1990,6 +2000,18 @@ internal fun DownloadRecordSheet(
             }
             DownloadCenter.Status.Failed -> if (song != null) {
                 SheetAction(DuotoneIcons.Reload, "重试下载") { closeSheet(onRetry) }
+            }
+        }
+        if (failed) {
+            val diagnostic = remember(record.detail) { downloadFailureDiagnostic(record.detail) }
+            if (diagnostic != null) {
+                var expanded by remember(record.id, diagnostic) { mutableStateOf(false) }
+                val label = if (expanded) R.string.download_hide_failure_details else R.string.download_show_failure_details
+                SheetAction(
+                    DuotoneIcons.Info,
+                    stringResource(label),
+                    subtitle = diagnostic.takeIf { expanded },
+                ) { expanded = !expanded }
             }
         }
         if (song != null) {

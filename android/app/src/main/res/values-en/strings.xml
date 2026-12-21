@@ -19,4 +19,12 @@
     <string name="refresh_pull">Pull to refresh</string>
     <string name="refresh_release">Release to refresh</string>
     <string name="refresh_busy">Refreshing</string>
+    <string name="download_show_failure_details">Show failure details</string>
+    <string name="download_hide_failure_details">Hide failure details</string>
+    <string name="download_error_connect">Cannot reach the source. Try again later.</string>
+    <string name="download_error_timeout">The source timed out. Try again later.</string>
+    <string name="download_error_source">Source unavailable. Try another source.</string>
+    <string name="download_error_space">Free up storage and try again.</string>
+    <string name="download_error_permission">Allow access to the download folder.</string>
+    <string name="download_error_generic">Download failed. Try again later.</string>
 </resources>

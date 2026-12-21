@@ -138,6 +138,7 @@ object AudioCacheStore {
         allowSwitch: Boolean,
         excludedResources: Set<String> = emptySet(),
         resolveTimeoutMs: Long? = null,
+        excludedUrls: Set<String> = emptySet(),
     ): CachedAudioInput {
         val appContext = context.applicationContext
         val online = NetworkState.isConnected(appContext) && com.leyu.melora.playback.sdk.LxScriptPool.hasEnabledScripts(appContext)
@@ -152,6 +153,7 @@ object AudioCacheStore {
                 allowSwitch = allowSwitch,
                 purpose = SourceResolver.Purpose.DOWNLOAD,
                 excludedResources = excludedResources,
+                excludedUrls = excludedUrls,
             )
         }
         val resolved = if (resolveTimeoutMs == null) {
@@ -159,11 +161,20 @@ object AudioCacheStore {
         } else {
             require(resolveTimeoutMs > 0L)
             withTimeoutOrNull(resolveTimeoutMs) { resolve() }
-                ?: throw IllegalStateException("自动换源解析超时，已停止重试")
+                ?: throw SourceResolver.DownloadUnavailable("自动换源解析超时，已停止重试")
         }
         val resource = registerResolved(appContext, song.uid, preferredQuality, resolved)
         return openComplete(appContext, resource)
             ?: openReadThrough(appContext, resource)
+    }
+
+    /** 网络候选耗尽才尝试同曲的实测缓存。只读完整资源，不再发起网络传输。 */
+    internal suspend fun openDownloadFallback(
+        context: Context, song: OnlineSong, preferredQuality: String, excludedResources: Set<String>,
+    ): CachedAudioInput? {
+        val resource = cacheIndex(context).find(song, preferredQuality, online = true,
+            excludedResources = excludedResources, verifiedFallback = true) ?: return null
+        return openComplete(context, resource)
     }
 
     /** 供播放解析器在联网前查询完整的新缓存；同时兼容旧版本的完整逻辑 key。 */
@@ -446,6 +457,7 @@ object AudioCacheStore {
             val upstream = http.createDataSource()
             object : DataSource by upstream {
                 private var resourceId: String? = null
+                private var requestUrl: String? = null
 
                 override fun open(dataSpec: DataSpec): Long {
                     if (!com.leyu.melora.playback.sdk.LxScriptPool.hasEnabledScripts(context)) {
@@ -457,15 +469,16 @@ object AudioCacheStore {
                     }
                     resourceId = id
                     if (!tagDownloadFailures) return upstream.open(dataSpec)
+                    requestUrl = dataSpec.uri.toString()
                     return try { upstream.open(dataSpec) }
-                    catch (failure: IOException) { throw DownloadHttpTransferFailure(id, failure) }
+                    catch (failure: IOException) { throw DownloadHttpTransferFailure(id, failure, requestUrl) }
                 }
 
                 override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
                     if (!tagDownloadFailures) return upstream.read(buffer, offset, length)
                     return try { upstream.read(buffer, offset, length) }
                     catch (failure: IOException) {
-                        throw DownloadHttpTransferFailure(requireNotNull(resourceId), failure)
+                        throw DownloadHttpTransferFailure(requireNotNull(resourceId), failure, requestUrl)
                     }
                 }
             }
@@ -588,6 +601,7 @@ internal class AudioCacheIndex(val cache: Cache) {
         preferredQuality: String,
         online: Boolean,
         excludedResources: Set<String> = emptySet(),
+        verifiedFallback: Boolean = false,
     ): AudioCacheResource? {
         val allKeys = cache.keys.filterTo(linkedSetOf()) { it.startsWith("melora://audio/") }
         val ownPrefix = "melora://audio/${song.uid}?"
@@ -606,14 +620,20 @@ internal class AudioCacheIndex(val cache: Cache) {
             if (crossSource && id == null) return null
             val verified = restoreVerifiedQuality(id, metadata)
             // 不把源声明的“无损/320k”扩散给其它曲目；须有解码器或文件探测的实测证据。
-            if (crossSource && verified == null) return null
+            if ((crossSource || verifiedFallback) && verified == null) return null
             val quality = verified ?: metadata.string(META_ACTUAL_QUALITY) ?: return null
             val sourceQuality = SourceResolver.verifiedSourceQuality(quality, metadata.string(META_SOURCE_QUALITY))
             // 原 UID 保留离线降级行为；跨曲目复用即使离线也不能把低音质当成请求音质。
-            if ((online || crossSource) && !SourceResolver.sameQualityTier(preferredQuality, sourceQuality ?: quality)) return null
+            if (!verifiedFallback && (online || crossSource) &&
+                !SourceResolver.sameQualityTier(preferredQuality, sourceQuality ?: quality)) return null
             val length = ContentMetadata.getContentLength(metadata)
             if (length <= 0L || !cache.isCached(key, 0L, length)) return null
             return AudioCacheResource(key, metadata.string(META_SOURCE_URL), source, quality, sourceQuality)
+        }
+        if (verifiedFallback) {
+            // 不跨 UID 猜测版本，不让未验证的音源标称档位挤掉已实测的整曲。
+            return ownKeys.asSequence().mapNotNull { resource(it, crossSource = false) }
+                .maxByOrNull { SourceResolver.qualityRank(it.actualQuality) }
         }
         // SimpleCache 重启后可能回收只有元数据的偏好别名。两种 HR 文件都完整时，
         // 按所选来源档位命中；离线仍允许使用本曲已缓存的其它档位。
@@ -686,6 +706,7 @@ internal data class CachedAudioInput(
 internal class DownloadHttpTransferFailure(
     val resourceId: String,
     cause: IOException,
+    val requestUrl: String? = null,
 ) : IOException(cause.message ?: "HTTP 音频传输失败", cause)
 
 private class OpenedDataSourceInputStream(

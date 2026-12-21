@@ -30,6 +30,22 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class DownloaderStreamingTest {
+    @Test fun wrappedDnsFailureRetainsTheHostAndRetryIdentityButNotTheRequest() {
+        val dns = java.net.UnknownHostException("Unable to resolve host \"audio.example.invalid\": No address associated with hostname")
+        val nested = IOException(java.util.concurrent.ExecutionException(dns))
+        val http = DownloadHttpTransferFailure("lx:test:file", nested, "https://audio.example.invalid/song?key=private")
+        val failure = IOException("read failed", http)
+        assertSame(http, findDownloadHttpTransferFailure(failure))
+        val diagnostic = "UnknownHostException · DNS · audio.example.invalid"
+        assertEquals(diagnostic, downloadFailureDetail(failure))
+        assertEquals(diagnostic, downloadFailureDiagnostic(downloadFailureDetail(failure)))
+        assertEquals(diagnostic, downloadFailureDiagnostic("java.io.IOException: ${nested.message}"))
+        assertEquals("UnknownHostException", downloadFailureDiagnostic("UnknownHostException: https://example.org/?key=private"))
+        assertEquals("HTTP 403", downloadFailureDiagnostic("Response code: 403 https://example.org/?key=private"))
+        assertEquals("ENOSPC", downloadFailureDetail(IOException("/storage/private/path: ENOSPC")))
+        assertEquals("无法保存下载记录", downloadFailureDetail(IllegalStateException("无法保存下载记录")))
+    }
+
     @Test
     fun cancelledSuspendingOwnerReleasesTargetLock() = kotlinx.coroutines.runBlocking {
         val entered = kotlinx.coroutines.CompletableDeferred<Unit>()

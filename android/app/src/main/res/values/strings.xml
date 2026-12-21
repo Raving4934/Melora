@@ -19,4 +19,12 @@
     <string name="refresh_pull">下拉刷新</string>
     <string name="refresh_release">松开刷新</string>
     <string name="refresh_busy">正在刷新</string>
+    <string name="download_show_failure_details">查看失败详情</string>
+    <string name="download_hide_failure_details">收起失败详情</string>
+    <string name="download_error_connect">音源连接失败，请稍后重试</string>
+    <string name="download_error_timeout">音源响应超时，请稍后重试</string>
+    <string name="download_error_source">音源暂不可用，请换源重试</string>
+    <string name="download_error_space">存储空间不足，请清理后重试</string>
+    <string name="download_error_permission">请重新授权下载目录</string>
+    <string name="download_error_generic">下载失败，请稍后重试</string>
 </resources>
