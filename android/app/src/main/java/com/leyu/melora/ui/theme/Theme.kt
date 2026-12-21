@@ -327,12 +327,11 @@ internal val LocalForceHideStatusBar = staticCompositionLocalOf { false }
 internal fun SystemBarsAppearance(
     darkStatusIcons: Boolean,
     darkNavigationIcons: Boolean = darkStatusIcons,
-    keepScreenAwake: Boolean = false,
     forceHideStatusBar: Boolean = LocalForceHideStatusBar.current,
+    hideStatusBarOnly: Boolean = false,
 ) {
     val context = LocalContext.current
-    val view = LocalView.current
-    SystemBarsVisibility(forceHideStatusBar)
+    SystemBarsVisibility(forceHideStatusBar, hideStatusBarOnly)
     val controller = remember(context) {
         (context as? Activity)?.window?.let { WindowCompat.getInsetsController(it, it.decorView) }
     }
@@ -344,25 +343,22 @@ internal fun SystemBarsAppearance(
             if (previousNav != null) controller.isAppearanceLightNavigationBars = previousNav
         }
     }
-    DisposableEffect(view) {
-        val previous = view.keepScreenOn
-        onDispose { view.keepScreenOn = previous }
-    }
     SideEffect {
         controller?.isAppearanceLightStatusBars = darkStatusIcons
         controller?.isAppearanceLightNavigationBars = darkNavigationIcons
-        // Window 的 keepScreenOn 只作用于可见窗口，不持有后台 WakeLock。
-        view.keepScreenOn = keepScreenAwake
     }
 }
 
 /** 每个窗口自行应用可见性：底部抽屉/Dialog不继承Activity的InsetsController状态。 */
 @Composable
-internal fun SystemBarsVisibility(forceHideStatusBar: Boolean = LocalForceHideStatusBar.current) {
+internal fun SystemBarsVisibility(
+    forceHideStatusBar: Boolean = LocalForceHideStatusBar.current,
+    hideStatusBarOnly: Boolean = false,
+) {
     val view = LocalView.current
     val context = LocalContext.current
     val configuredHideStatusBar by MeloraSettings.hideStatusBar.collectAsStateWithLifecycle()
-    val hideStatusBar = configuredHideStatusBar || forceHideStatusBar
+    val hideStatusBar = configuredHideStatusBar || forceHideStatusBar || hideStatusBarOnly
     val hideNavBar = forceHideStatusBar
     val window = remember(view, context) {
         generateSequence(view.parent) { it.parent }

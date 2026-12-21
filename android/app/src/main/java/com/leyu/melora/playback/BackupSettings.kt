@@ -59,6 +59,7 @@ internal object BackupSettings {
         field("audioEffectPreset", MeloraSettings.KEY_AUDIO_EFFECT, MeloraSettings.audioEffectPreset, { AudioEffects.restoreId(it as? String, MeloraSettings.audioEffectPreset.value) }),
         field("playerThemeMode", MeloraSettings.KEY_PLAYER_THEME_MODE, MeloraSettings.playerThemeMode, { ThemeMode.restore(backupEnumText(it), null, MeloraSettings.playerThemeMode.value) }, ThemeMode::storageValue),
         field("keepScreenAwake", MeloraSettings.KEY_KEEP_SCREEN_AWAKE, MeloraSettings.keepScreenAwake, ::backupBoolean),
+        field("screenProtection", MeloraSettings.KEY_SCREEN_PROTECTION, MeloraSettings.screenProtection, ::backupBoolean),
         field("miniLyricsEnabled", MeloraSettings.KEY_MINI_LYRICS_ENABLED, MeloraSettings.miniLyricsEnabled, ::backupBoolean),
         field("playerCoverStyle", MeloraSettings.KEY_PLAYER_COVER_STYLE, MeloraSettings.playerCoverStyle, { PlayerCoverStyle.restore(backupEnumText(it), MeloraSettings.playerCoverStyle.value) }, PlayerCoverStyle::storageValue),
         field("musicPlayMode", MeloraSettings.KEY_MUSIC_PLAY_MODE, MeloraSettings.musicPlayMode, { PlayMode.restore(backupEnumText(it), MeloraSettings.musicPlayMode.value) }, PlayMode::storageValue),

@@ -88,6 +88,7 @@ internal fun BasicSettingsSubPage(onBack: () -> Unit) {
     val pullToRefresh by MeloraSettings.pullToRefresh.collectAsStateWithLifecycle()
     val playerThemeMode by MeloraSettings.playerThemeMode.collectAsStateWithLifecycle()
     val keepScreenAwake by MeloraSettings.keepScreenAwake.collectAsStateWithLifecycle()
+    val screenProtection by MeloraSettings.screenProtection.collectAsStateWithLifecycle()
     val miniLyricsEnabled by MeloraSettings.miniLyricsEnabled.collectAsStateWithLifecycle()
     val playerCoverStyle by MeloraSettings.playerCoverStyle.collectAsStateWithLifecycle()
 
@@ -211,6 +212,16 @@ internal fun BasicSettingsSubPage(onBack: () -> Unit) {
                 SwitchItem("保持屏幕唤醒", "全屏播放页保持亮屏", keepScreenAwake) {
                     MeloraSettings.updateKeepScreenAwake(it)
                 }
+                SettingsDivider(Modifier.padding(horizontal = 14.dp))
+
+                SwitchItem(
+                    "长亮护屏",
+                    if (MeloraAppearance.isEInk) "墨水屏模式下不可用"
+                    else "保持唤醒时，静置 3 分钟后渐暗并隐藏状态栏，轻触恢复",
+                    checked = screenProtection,
+                    enabled = keepScreenAwake && !MeloraAppearance.isEInk,
+                    onCheckedChange = MeloraSettings::updateScreenProtection,
+                )
                 SettingsDivider(Modifier.padding(horizontal = 14.dp))
 
                 SwitchItem("迷你歌词", "播放页显示迷你歌词", miniLyricsEnabled) {

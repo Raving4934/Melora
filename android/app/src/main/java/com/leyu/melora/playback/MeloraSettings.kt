@@ -125,6 +125,7 @@ object MeloraSettings {
     internal val simulateWordLyrics = MutableStateFlow(false)
     val playerThemeMode = MutableStateFlow(ThemeMode.Auto)
     val keepScreenAwake = MutableStateFlow(false)
+    internal val screenProtection = MutableStateFlow(true)
     val miniLyricsEnabled = MutableStateFlow(true)
     val playerCoverStyle = MutableStateFlow(PlayerCoverStyle.Default)
     internal val musicPlayMode = MutableStateFlow(PlayMode.List)
@@ -222,6 +223,7 @@ object MeloraSettings {
             fallback = ThemeMode.Auto,
         )
         keepScreenAwake.value = boolean(KEY_KEEP_SCREEN_AWAKE, false)
+        screenProtection.value = boolean(KEY_SCREEN_PROTECTION, true)
         miniLyricsEnabled.value = boolean(KEY_MINI_LYRICS_ENABLED, true)
         playerCoverStyle.value = PlayerCoverStyle.restore(
             string(KEY_PLAYER_COVER_STYLE, null),
@@ -339,6 +341,10 @@ object MeloraSettings {
     }
     fun updatePlayerThemeMode(value: ThemeMode) = update { playerThemeMode.value = value; persist { putString(KEY_PLAYER_THEME_MODE, value.storageValue) } }
     fun updateKeepScreenAwake(value: Boolean) = update { keepScreenAwake.value = value; persist { putBoolean(KEY_KEEP_SCREEN_AWAKE, value) } }
+    internal fun updateScreenProtection(value: Boolean) = update {
+        screenProtection.value = value
+        persist { putBoolean(KEY_SCREEN_PROTECTION, value) }
+    }
     fun updateMiniLyricsEnabled(value: Boolean) = update { miniLyricsEnabled.value = value; persist { putBoolean(KEY_MINI_LYRICS_ENABLED, value) } }
     fun updatePlayerCoverStyle(value: PlayerCoverStyle) = update { playerCoverStyle.value = value; persist { putString(KEY_PLAYER_COVER_STYLE, value.storageValue) } }
     internal fun updateMusicPlayMode(value: PlayMode) = update { musicPlayMode.value = value; persist { putString(KEY_MUSIC_PLAY_MODE, value.storageValue) } }
@@ -509,6 +515,7 @@ object MeloraSettings {
     internal const val KEY_PLAYER_LYRICS = "player.lyrics"
     internal const val KEY_PLAYER_THEME_MODE = "player.themeMode"
     internal const val KEY_KEEP_SCREEN_AWAKE = "player.keepScreenAwake"
+    internal const val KEY_SCREEN_PROTECTION = "player.screenProtection"
     internal const val KEY_MINI_LYRICS_ENABLED = "player.miniLyricsEnabled"
     internal const val KEY_PLAYER_COVER_STYLE = "player.coverStyle"
     internal const val KEY_MUSIC_PLAY_MODE = "playback.musicPlayMode"

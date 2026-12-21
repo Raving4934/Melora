@@ -8,15 +8,22 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
+import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlayerUiState
+import com.leyu.melora.playback.ThemeMode
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.common.LocalSongListState
@@ -113,6 +120,159 @@ class PlayerTransportGestureInstrumentedTest {
         compose.runOnIdle {
             assertEquals(listOf(track.uid to preview.toLong()), seeks)
         }
+    }
+
+    private fun withScreenProtection(theme: ThemeMode, test: () -> Unit) {
+        val awake = MeloraSettings.keepScreenAwake.value
+        val protect = MeloraSettings.screenProtection.value
+        val hide = MeloraSettings.hideStatusBar.value
+        val mode = MeloraSettings.playerThemeMode.value
+        val ink = MeloraSettings.eInkMode.value
+        try {
+            MeloraSettings.keepScreenAwake.value = true
+            MeloraSettings.screenProtection.value = true
+            MeloraSettings.hideStatusBar.value = false
+            MeloraSettings.playerThemeMode.value = theme
+            MeloraSettings.eInkMode.value = false
+            show(expanded = true)
+            test()
+        } finally {
+            MeloraSettings.keepScreenAwake.value = awake
+            MeloraSettings.screenProtection.value = protect
+            MeloraSettings.hideStatusBar.value = hide
+            MeloraSettings.playerThemeMode.value = mode
+            MeloraSettings.eInkMode.value = ink
+        }
+    }
+
+    private fun awaitBars(statusVisible: Boolean) {
+        val view = (slider().fetchSemanticsNode().root as ViewRootForTest).view
+        compose.waitUntil("状态栏可见性应为 $statusVisible，导航栏保持可见", 5_000) {
+            val insets = ViewCompat.getRootWindowInsets(view)
+            insets?.isVisible(WindowInsetsCompat.Type.statusBars()) == statusVisible &&
+                insets.isVisible(WindowInsetsCompat.Type.navigationBars())
+        }
+    }
+
+    // 取进度条区域的亮度，校验实际绘制，包含深色主题下的亮色滑块。
+    private fun sliderBrightness(): Float {
+        val pixels = slider().captureToImage().toPixelMap()
+        var sum = 0f
+        for (y in 0 until pixels.height) for (x in 0 until pixels.width) {
+            sum += pixels[x, y].green
+        }
+        return sum / (pixels.width * pixels.height)
+    }
+
+    @SdkSuppress(minSdkVersion = 29)
+    @Test fun idleDimmingSurvivesSongChangeAndFirstSeekRestoresPlayer() = withScreenProtection(ThemeMode.Light) {
+        awaitBars(true)
+        val artwork = compose.awaitStable("player-artwork")
+        compose.mainClock.advanceTimeBy(120_000)
+        compose.runOnIdle { state.value = playing(second) }
+        compose.mainClock.advanceTimeBy(50_000)
+        awaitBars(true)
+        val normal = sliderBrightness()
+        compose.mainClock.advanceTimeBy(20_000)
+        awaitBars(false)
+        val dim = sliderBrightness()
+        assertTrue("首次渐暗 $normal -> $dim", dim < normal * 0.9f)
+        assertEquals(artwork, compose.awaitStable("player-artwork"))
+        compose.mainClock.advanceTimeBy(420_000)
+        val deep = sliderBrightness()
+        assertTrue("二次渐暗 $dim -> $deep", deep < dim * 0.9f)
+        assertEquals(artwork.translate(Offset(2f, 0f)), compose.awaitStable("player-artwork"))
+        assertFreshSeekTargets(second)
+        awaitBars(true)
+        assertEquals(artwork, compose.awaitStable("player-artwork"))
+        assertEquals(normal, sliderBrightness(), 0.05f)
+    }
+
+    @Test fun pixelShiftMovesPlayerTogetherInPhysicalPixelsAndStopsOnTouch() = withScreenProtection(ThemeMode.Dark) {
+        val tags = listOf("player-heading", "player-artwork", "player-seek-slider", "player-transport")
+        fun positions() = tags.map { compose.onNodeWithTag(it).fetchSemanticsNode().positionInRoot }
+        val original = positions()
+        compose.mainClock.advanceTimeBy(590_000)
+        assertEquals(original, positions())
+        compose.mainClock.advanceTimeBy(20_000)
+        val steps = mutableSetOf<Offset>()
+        repeat(8) {
+            val current = positions()
+            val shift = current.first() - original.first()
+            assertTrue(shift != Offset.Zero && shift.x in -2f..2f && shift.y in -2f..2f)
+            assertTrue("偏移应按整像素停留", shift.x % 1f == 0f && shift.y % 1f == 0f)
+            assertEquals(original.map { it + shift }, current)
+            steps += shift
+            compose.mainClock.advanceTimeBy(120_000)
+        }
+        assertEquals(8, steps.size)
+        assertEquals(original.map { it + steps.first() }, positions())
+        // 在下次偏移期间按住，不能让旧计时在归位后再次推动界面。
+        compose.mainClock.advanceTimeBy(110_000)
+        slider().performTouchInput { down(center) }
+        compose.mainClock.advanceTimeBy(500)
+        assertEquals(original, positions())
+        compose.mainClock.advanceTimeBy(610_000)
+        assertEquals(original, positions())
+        compose.onRoot().performTouchInput { up() }
+    }
+
+    @Test fun immersiveLyricsShiftAndFirstSwipeReturnsToCenteredArtwork() = withScreenProtection(ThemeMode.Light) {
+        compose.onNodeWithTag("player-artwork").performTouchInput { longClick() }
+        val immersion = compose.onNodeWithTag("player-cover-immersive").performScrollTo()
+        compose.awaitStable(immersion)
+        immersion.performClick()
+        val pages = compose.onNodeWithTag("player-pages")
+        val view = (pages.fetchSemanticsNode().root as ViewRootForTest).view
+        compose.waitUntil("封面选择器关闭，播放窗口重新获焦", 5_000) {
+            compose.runOnUiThread { view.hasWindowFocus() }
+        }
+        compose.awaitStable("player-pages")
+        compose.onNodeWithTag("player-transport").assertDoesNotExist()
+        val cover = compose.awaitStable("player-artwork")
+        pages.performTouchInput { swipeLeft() }
+        val lyrics = compose.onNodeWithTag("player-full-lyrics")
+        compose.awaitStable(lyrics)
+        val start = lyrics.fetchSemanticsNode().positionInRoot
+        compose.mainClock.advanceTimeBy(610_000)
+        compose.awaitStable(lyrics)
+        assertEquals(start + Offset(2f, 0f), lyrics.fetchSemanticsNode().positionInRoot)
+        compose.mainClock.advanceTimeBy(120_000)
+        assertEquals(start + Offset(2f, 2f), lyrics.fetchSemanticsNode().positionInRoot)
+        pages.performTouchInput { swipeRight() }
+        assertEquals(cover, compose.awaitStable("player-artwork"))
+    }
+
+    @SdkSuppress(minSdkVersion = 29)
+    @Test fun protectionRequiresKeepAwakeAndHonorsEInkAndStatusPreference() = withScreenProtection(ThemeMode.Dark) {
+        compose.runOnIdle { MeloraSettings.keepScreenAwake.value = false }
+        compose.mainClock.advanceTimeBy(190_000)
+        awaitBars(true)
+        val normal = sliderBrightness()
+        compose.runOnIdle {
+            MeloraSettings.keepScreenAwake.value = true
+            MeloraSettings.screenProtection.value = false
+        }
+        compose.mainClock.advanceTimeBy(190_000)
+        awaitBars(true)
+        assertEquals(normal, sliderBrightness(), 0.01f)
+        compose.runOnIdle { MeloraSettings.screenProtection.value = true }
+        compose.mainClock.advanceTimeBy(190_000)
+        awaitBars(false)
+        assertTrue(sliderBrightness() < normal * 0.9f)
+        compose.runOnIdle { MeloraSettings.eInkMode.value = true }
+        val inkPosition = compose.awaitStable("player-artwork")
+        compose.mainClock.advanceTimeBy(610_000)
+        awaitBars(true)
+        assertEquals(inkPosition, compose.awaitStable("player-artwork"))
+        compose.runOnIdle {
+            MeloraSettings.eInkMode.value = false
+            MeloraSettings.hideStatusBar.value = true
+        }
+        compose.mainClock.advanceTimeBy(190_000)
+        assertFreshSeekTargets(first)
+        awaitBars(false)
+        assertEquals(normal, sliderBrightness(), 0.05f)
     }
 
     private fun replaceTrackWhileSeeking(durationMs: Long) {

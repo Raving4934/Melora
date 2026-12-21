@@ -18,6 +18,7 @@ class PlayerAppearanceSettingsTest {
         assertTrue(MeloraSettings.pullToRefresh.value)
         assertEquals(ThemeMode.Auto, MeloraSettings.playerThemeMode.value)
         assertFalse(MeloraSettings.keepScreenAwake.value)
+        assertTrue(MeloraSettings.screenProtection.value)
         assertTrue(MeloraSettings.miniLyricsEnabled.value)
         assertEquals(PlayerCoverStyle.Default, MeloraSettings.playerCoverStyle.value)
         assertEquals(PlayMode.List, MeloraSettings.musicPlayMode.value)
@@ -43,6 +44,43 @@ class PlayerAppearanceSettingsTest {
         assertFalse(settings.getBoolean("miniLyricsEnabled"))
         assertEquals("vinyl", settings.getString("playerCoverStyle"))
         assertEquals("shuffle", settings.getString("musicPlayMode"))
+    }
+
+    @Test
+    fun screenProtectionSelectionSurvivesKeepAwakeChangesAndBackupRestore() = withAppearanceSettings {
+        MeloraSettings.updateKeepScreenAwake(true)
+        MeloraSettings.updateScreenProtection(false)
+        MeloraSettings.updateKeepScreenAwake(false)
+
+        val exported = BackupSettings.collect()
+        assertFalse(exported.getBoolean("keepScreenAwake"))
+        assertEquals(false, exported.get("screenProtection"))
+        val backup = JSONObject()
+            .put("keepScreenAwake", exported.get("keepScreenAwake"))
+            .put("screenProtection", exported.get("screenProtection"))
+
+        MeloraSettings.updateScreenProtection(true)
+        BackupSettings.apply(BackupSettings.prepare(backup, emptySet(), emptySet()).first)
+        assertFalse(MeloraSettings.keepScreenAwake.value)
+        assertFalse(MeloraSettings.screenProtection.value)
+
+        MeloraSettings.updateKeepScreenAwake(true)
+        assertFalse(MeloraSettings.screenProtection.value)
+    }
+
+    @Test
+    fun legacyKeepAwakeBackupPreservesTheCurrentScreenProtectionChoice() = withAppearanceSettings {
+        val legacy = JSONObject().put("keepScreenAwake", true)
+        val prepared = BackupSettings.prepare(legacy, emptySet(), emptySet()).first
+        assertFalse(prepared.has("screenProtection"))
+
+        for (enabled in listOf(true, false)) {
+            MeloraSettings.updateKeepScreenAwake(false)
+            MeloraSettings.updateScreenProtection(enabled)
+            BackupSettings.apply(prepared)
+            assertTrue(MeloraSettings.keepScreenAwake.value)
+            assertEquals(enabled, MeloraSettings.screenProtection.value)
+        }
     }
 
     @Test
@@ -384,6 +422,7 @@ class PlayerAppearanceSettingsTest {
         val originalQualityBadgeMode = MeloraSettings.qualityBadgeMode.value
         val originalPlayerThemeMode = MeloraSettings.playerThemeMode.value
         val originalKeepScreenAwake = MeloraSettings.keepScreenAwake.value
+        val originalScreenProtection = MeloraSettings.screenProtection.value
         val originalMiniLyricsEnabled = MeloraSettings.miniLyricsEnabled.value
         val originalPlayerCoverStyle = MeloraSettings.playerCoverStyle.value
         val originalMusicPlayMode = MeloraSettings.musicPlayMode.value
@@ -400,6 +439,7 @@ class PlayerAppearanceSettingsTest {
             MeloraSettings.qualityBadgeMode.value = originalQualityBadgeMode
             MeloraSettings.playerThemeMode.value = originalPlayerThemeMode
             MeloraSettings.keepScreenAwake.value = originalKeepScreenAwake
+            MeloraSettings.screenProtection.value = originalScreenProtection
             MeloraSettings.miniLyricsEnabled.value = originalMiniLyricsEnabled
             MeloraSettings.playerCoverStyle.value = originalPlayerCoverStyle
             MeloraSettings.updateMusicPlayMode(originalMusicPlayMode)

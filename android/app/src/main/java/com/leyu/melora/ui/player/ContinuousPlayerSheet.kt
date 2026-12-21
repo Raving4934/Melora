@@ -119,6 +119,7 @@ internal fun ContinuousPlayerSheet(
     val playerThemeMode by MeloraSettings.playerThemeMode.collectAsStateWithLifecycle()
     val eInkMode = MeloraAppearance.isEInk
     val keepScreenAwake by MeloraSettings.keepScreenAwake.collectAsStateWithLifecycle()
+    val screenProtection by MeloraSettings.screenProtection.collectAsStateWithLifecycle()
     val playerCoverStyle by MeloraSettings.playerCoverStyle.collectAsStateWithLifecycle()
     val playerMotionEnabled = rememberPlayerMotionEnabled(isVisible = true)
     val vinylRotation = rememberVinylRotation(state.playing && playerMotionEnabled, playerCoverStyle)
@@ -326,11 +327,15 @@ internal fun ContinuousPlayerSheet(
         val darkNavIcons by remember(backdropAlpha, baseIsLight, pageIsLight) {
             derivedStateOf { if (backdropAlpha() < 0.5f) baseIsLight else pageIsLight }
         }
+        val protection = rememberPlayerScreenProtection(
+            keepAwake = keepScreenAwake && expanded && verticalPagerState.currentPage == 0,
+            dimWhenIdle = screenProtection && !eInkMode,
+        )
         SystemBarsAppearance(
             darkStatusIcons = darkStatusIcons,
             darkNavigationIcons = darkNavIcons,
-            keepScreenAwake = keepScreenAwake && expanded,
             forceHideStatusBar = immersive && expanded,
+            hideStatusBarOnly = protection?.dimmed == true,
         )
 
         val maxSwipePx = with(density) { 88.dp.toPx() }
@@ -363,6 +368,7 @@ internal fun ContinuousPlayerSheet(
                     .onPlaced { sheetCoordinates = it }
                     .nestedScroll(nestedScroll)
                     .anchoredDraggable(sheetState, Orientation.Vertical, enabled = canDrag, flingBehavior = fling)
+                    .then(protection?.modifier ?: Modifier)
                     .drawBehind {
                         // 折叠时封面越过底栏上沿。展开时底色先铺满，再由全屏背景接管。
                         val collapsedFraction = if (bottomMode) 1f - playerMotionPhase(progress(), 0f, 0.04f) else 0f
@@ -404,6 +410,10 @@ internal fun ContinuousPlayerSheet(
                         // 只提前退出正文；背景始终由根面板承接，不能让底页从播放器内部透出。
                         Box(Modifier.fillMaxSize().graphicsLayer {
                             alpha = playerMotionPhase(progress(), PlayerContentFadeStart, 1f)
+                            // 护屏只平移全屏正文，背景和迷你条始终留在原位。
+                            val shift = protection?.contentShift?.value ?: Offset.Zero
+                            translationX = shift.x
+                            translationY = shift.y
                         }) {
                             FullPlayerPageContent(
                                 state = state,

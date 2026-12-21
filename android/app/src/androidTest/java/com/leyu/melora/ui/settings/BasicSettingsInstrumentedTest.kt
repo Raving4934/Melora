@@ -134,7 +134,18 @@ class BasicSettingsInstrumentedTest {
             scrollTo(hasText("启动时恢复上次页面"))
             compose.onNode(hasText("启动页面")).assertDoesNotExist()
             val restore = compose.onNodeWithContentDescription("启动时恢复上次页面")
-            restore.assertIsOn().performClick()
+            fun toggleRestore() {
+                // 懒列表的可见区域包含悬浮标题栏，先把开关移到视口中部再实际触摸。
+                val list = compose.onNode(hasScrollAction())
+                val distance = restore.fetchSemanticsNode().boundsInRoot.center.y -
+                    list.fetchSemanticsNode().boundsInRoot.center.y
+                list.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, distance) }
+                compose.awaitStable(restore)
+                restore.performTouchInput { click() }
+            }
+            restore.assertIsOn()
+            toggleRestore()
+            restore.assertIsOff()
             scrollTo(hasText("启动页面"))
             compose.onNode(hasText("启动页面")).assertIsDisplayed()
             scrollTo(hasText("显示退出按钮"))
@@ -142,7 +153,9 @@ class BasicSettingsInstrumentedTest {
             scrollTo(hasText("下拉刷新"))
             compose.onNodeWithContentDescription("下拉刷新").assertIsDisplayed()
             scrollTo(hasText("启动时恢复上次页面"))
-            restore.assertIsOff().performClick()
+            restore.assertIsOff()
+            toggleRestore()
+            restore.assertIsOn()
             compose.onNode(hasText("启动页面")).assertDoesNotExist()
         } finally {
             MeloraSettings.updateRestoreLastPage(original)
@@ -190,6 +203,29 @@ class BasicSettingsInstrumentedTest {
         } finally {
             MeloraSettings.updateUseBottomNavigation(originalBottomNavigation)
             MeloraSettings.updateShowExit(originalShowExit)
+        }
+    }
+
+    @Test fun screenProtectionKeepsItsPreferenceWhenKeepAwakeIsDisabled() {
+        val awake = MeloraSettings.keepScreenAwake.value
+        val protection = MeloraSettings.screenProtection.value
+        try {
+            MeloraSettings.updateKeepScreenAwake(false)
+            MeloraSettings.updateScreenProtection(true)
+            showBasicSettings(fontScale = 2f)
+            scrollTo(hasText("长亮护屏"))
+            val guard = compose.onNodeWithContentDescription("长亮护屏")
+            val keepAwake = compose.onNodeWithContentDescription("保持屏幕唤醒")
+            guard.performScrollTo().assertIsDisplayed().assertIsNotEnabled().assertIsOn()
+            keepAwake.performScrollTo().performClick()
+            guard.performScrollTo().assertIsEnabled().assertIsOn().performClick()
+            keepAwake.performScrollTo().performClick()
+            guard.assertIsNotEnabled().assertIsOff()
+            keepAwake.performClick()
+            guard.assertIsEnabled().assertIsOff()
+        } finally {
+            MeloraSettings.updateScreenProtection(protection)
+            MeloraSettings.updateKeepScreenAwake(awake)
         }
     }
 
