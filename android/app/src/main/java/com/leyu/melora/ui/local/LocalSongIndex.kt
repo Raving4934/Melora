@@ -62,23 +62,30 @@ internal fun LocalSongIndex(
     }
     val chooseLatest by rememberUpdatedState(choose)
 
+    val labelCount = LocalSongIndexLabels.size
+    val density = LocalDensity.current
+    val preferredFont = with(density) { minOf(11.sp.toDp(), 14.dp) }
+    // 常规字号保持原来的长度，大字号有空间时允许索引随之伸长。
+    val railLimit = maxOf(448.dp, (preferredFont + 4.dp) * labelCount)
     BoxWithConstraints(
-        modifier.width(76.dp).heightIn(max = 448.dp).fillMaxHeight(),
+        modifier.width(76.dp).heightIn(max = railLimit).fillMaxHeight(),
     ) {
         if (maxHeight <= 0.dp) return@BoxWithConstraints
         val lastIndex = LocalSongIndexLabels.lastIndex
-        val labelCount = LocalSongIndexLabels.size
-        val density = LocalDensity.current
-        val fontSize = with(density) { minOf(11.sp.toDp(), 14.dp).toSp() }
-        val labelHeight = with(density) { fontSize.toDp() } + 2.dp
+        // 先收紧间距，再缩小文字。连 9dp 字形和 2dp 留白都放不下时才间隔显示。
+        val slotHeight = maxHeight / labelCount
+        val fitsAll = slotHeight >= 11.dp
+        val fontHeight = if (fitsAll) minOf(preferredFont, slotHeight - 2.dp) else preferredFont
+        val fontSize = with(density) { fontHeight.toSp() }
+        val labelHeight = fontHeight + 2.dp
         val markerSpacing = labelHeight + 2.dp
         val fitsEndpoints = maxHeight >= labelHeight + markerSpacing
         // 让首尾的文字完整显示，拖动刻度和无障碍槽都使用同一组内边距。
         val edgeInset = if (fitsEndpoints) {
-            (labelHeight - maxHeight / labelCount).coerceAtLeast(0.dp) * (labelCount / (2f * lastIndex))
+            (labelHeight - slotHeight).coerceAtLeast(0.dp) * (labelCount / (2f * lastIndex))
         } else 0.dp
         val cellHeight = (maxHeight - edgeInset * 2) / labelCount
-        val labelStride = ceil(markerSpacing / cellHeight).toInt().coerceAtLeast(1)
+        val labelStride = if (fitsAll) 1 else ceil(markerSpacing / cellHeight).toInt()
         Box(
             Modifier.align(Alignment.CenterEnd).width(18.dp).fillMaxHeight()
                 .testTag("local-song-index")
@@ -114,9 +121,15 @@ internal fun LocalSongIndex(
         ) {
             LocalSongIndexLabels.forEachIndexed { index, label ->
                 val highlighted = label == (pressed ?: currentSection)
+                // 相邻格共用取整后的边界，避免半像素行高导致重叠或末尾越界。
+                val top = edgeInset + cellHeight * index
+                val rowHeight = with(density) {
+                    val bottom = edgeInset + cellHeight * (index + 1)
+                    (bottom.roundToPx() - top.roundToPx()).toDp()
+                }
                 Box(
-                    Modifier.offset(y = edgeInset + cellHeight * index)
-                        .fillMaxWidth().height(cellHeight).semantics(mergeDescendants = true) {
+                    Modifier.offset(y = top)
+                        .fillMaxWidth().height(rowHeight).semantics(mergeDescendants = true) {
                             contentDescription = "跳转到 $label"
                             role = Role.Button
                             selected = highlighted
@@ -135,7 +148,7 @@ internal fun LocalSongIndex(
                     }
                     if (visible) {
                         Box(
-                            Modifier.requiredHeight(labelHeight),
+                            Modifier.requiredHeight(if (fitsAll) rowHeight else labelHeight),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
@@ -164,7 +177,8 @@ internal fun LocalSongIndex(
                     .testTag("local-song-index-preview"),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(label, color = BrandBlue, fontSize = 24.sp, fontWeight = FontWeight.Medium)
+                val previewSize = with(density) { minOf(24.sp.toDp(), bubbleSize * 0.7f).toSp() }
+                Text(label, color = BrandBlue, fontSize = previewSize, lineHeight = previewSize, fontWeight = FontWeight.Medium)
             }
         }
     }

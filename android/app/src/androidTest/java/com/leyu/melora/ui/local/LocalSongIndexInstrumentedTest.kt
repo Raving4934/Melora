@@ -8,6 +8,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -18,10 +19,13 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.TouchInjectionScope
 import androidx.compose.ui.test.click
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.leyu.melora.ui.theme.MeloraAppearance
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -30,6 +34,65 @@ import org.junit.runner.RunWith
 class LocalSongIndexInstrumentedTest {
     @get:Rule
     val composeRule = createComposeRule()
+
+    @Test
+    fun justBelowFormerCutoffKeepsAllLetters() = assertFullIndex(419.dp, 1f)
+
+    @Test
+    fun compactRailKeepsEverySlotAtMinimumHeight() = assertFullIndex(308.dp, 1f)
+
+    @Test
+    fun largeFontStillFitsRegularPhoneInDarkMode() = assertFullIndex(448.dp, 1.4f, dark = true)
+
+    @Test
+    fun inkModeKeepsAllLettersOnShortPhone() = assertFullIndex(350.dp, 2f, ink = true)
+
+    @Test
+    fun tallWindowAllowsLargeFontMoreSpace() = assertFullIndex(540.dp, 2f, expectedHeight = 504.dp)
+
+    @Test
+    fun tallWindowKeepsDefaultRailLength() = assertFullIndex(540.dp, 1f, expectedHeight = 448.dp)
+
+    private fun assertFullIndex(
+        height: Dp,
+        fontScale: Float,
+        expectedHeight: Dp = height,
+        dark: Boolean = false,
+        ink: Boolean = false,
+    ) {
+        val original = MeloraAppearance.mode
+        val selected = mutableListOf<Int>()
+        try {
+            MeloraAppearance.mode = original.copy(dark = dark, eInk = ink)
+            setIndex(
+                sections = INDEX_LABELS.withIndex().associate { it.value to it.index },
+                haptics = RecordingHapticFeedback(), height = height, fontScale = fontScale,
+                onSelect = { selected += it },
+            )
+            val rail = composeRule.onNodeWithTag(RAIL_TAG)
+            val bounds = rail.fetchSemanticsNode().boundsInRoot
+            assertEquals(with(composeRule.density) { expectedHeight.toPx() }, bounds.height, 1f)
+            var previousBottom = bounds.top
+            val centers = INDEX_LABELS.map { label ->
+                val text = composeRule.onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed()
+                    .fetchSemanticsNode().boundsInRoot
+                assertTrue(
+                    "$label 不应重叠或越界：$text，上格底部 $previousBottom，索引底部 ${bounds.bottom}",
+                    text.top >= previousBottom && text.bottom <= bounds.bottom,
+                )
+                previousBottom = text.bottom
+                text.center - bounds.topLeft
+            }
+            rail.performTouchInput {
+                down(centers.first())
+                centers.drop(1).forEach { moveTo(it) }
+                up()
+            }
+            assertEquals(INDEX_LABELS.indices.toList(), selected)
+        } finally {
+            MeloraAppearance.mode = original
+        }
+    }
 
     @Test
     fun touchingEverySlotSelectsMappedIndexAndHapticsOnce() {
@@ -212,10 +275,15 @@ class LocalSongIndexInstrumentedTest {
         sections: Map<String, Int>,
         haptics: RecordingHapticFeedback,
         height: Dp = 448.dp,
+        fontScale: Float? = null,
         onSelect: (Int) -> Unit,
     ) {
         composeRule.setContent {
-            CompositionLocalProvider(LocalHapticFeedback provides haptics) {
+            val density = LocalDensity.current
+            CompositionLocalProvider(
+                LocalHapticFeedback provides haptics,
+                LocalDensity provides Density(density.density, fontScale ?: density.fontScale),
+            ) {
                 Box(Modifier.fillMaxWidth().height(height)) {
                     LocalSongIndex(
                         sections = sections,
