@@ -87,6 +87,7 @@ object MeloraSettings {
     // 上次停留的主页 Tab：开启恢复时用于新启动（0 搜索 / 1 排行榜 / 2 发现 / 3 歌单 / 4 听书 / 5 本地歌曲 / 6 我的 / 7 设置）
     val lastTab = MutableStateFlow(5)
     val showExitButton = MutableStateFlow(true)
+    internal val useBottomNavigation = MutableStateFlow(false)
     val themeMode = MutableStateFlow(ThemeMode.Auto)
     val eInkMode = MutableStateFlow(false)
     val hideStatusBar = MutableStateFlow(false)
@@ -187,6 +188,7 @@ object MeloraSettings {
             ?: StartupPage.LocalSongs
         lastTab.value = int(KEY_LAST_TAB, 5)
         showExitButton.value = boolean(KEY_SHOW_EXIT, true)
+        useBottomNavigation.value = boolean(KEY_BOTTOM_NAVIGATION, false)
         themeMode.value = loadThemeMode(prefs, migrate)
         eInkMode.value = boolean(KEY_EINK_MODE, false)
         hideStatusBar.value = boolean(KEY_HIDE_STATUS_BAR, false)
@@ -285,6 +287,10 @@ object MeloraSettings {
     }
     fun updateLastTab(value: Int) = update { lastTab.value = value; persist { putInt(KEY_LAST_TAB, value) } }
     fun updateShowExit(value: Boolean) = update { showExitButton.value = value; persist { putBoolean(KEY_SHOW_EXIT, value) } }
+    internal fun updateUseBottomNavigation(value: Boolean) = update {
+        useBottomNavigation.value = value
+        persist { putBoolean(KEY_BOTTOM_NAVIGATION, value) }
+    }
     fun updateThemeMode(value: ThemeMode) = update { themeMode.value = value; persist { putString(THEME_MODE_PREFERENCE, value.storageValue) } }
     fun updateEInkMode(value: Boolean) = update { eInkMode.value = value; persist { putBoolean(KEY_EINK_MODE, value) } }
     fun updateHideStatusBar(value: Boolean) = update { hideStatusBar.value = value; persist { putBoolean(KEY_HIDE_STATUS_BAR, value) } }
@@ -473,6 +479,7 @@ object MeloraSettings {
     internal const val KEY_STARTUP_TAB = "basic.startupTab"
     internal const val KEY_LAST_TAB = "basic.lastTab"
     internal const val KEY_SHOW_EXIT = "basic.showExitButton"
+    internal const val KEY_BOTTOM_NAVIGATION = "basic.useBottomNavigation"
     internal const val KEY_EINK_MODE = "basic.einkMode"
     internal const val KEY_HIDE_STATUS_BAR = "basic.hideStatusBar"
     internal const val KEY_COMPONENT_BLUR_MODE = "basic.componentBlurMode"

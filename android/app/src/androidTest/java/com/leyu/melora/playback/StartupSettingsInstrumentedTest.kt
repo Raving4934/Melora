@@ -148,6 +148,32 @@ class StartupSettingsInstrumentedTest {
     }
 
     @Test
+    fun bottomNavigationSurvivesReloadAndBackupImport() {
+        MeloraSettings.init(context)
+        assertFalse(MeloraSettings.useBottomNavigation.value)
+        for (enabled in listOf(true, false)) {
+            MeloraSettings.updateUseBottomNavigation(enabled)
+            assertEquals(enabled, context.settingsPrefs.all[MeloraSettings.KEY_BOTTOM_NAVIGATION])
+            MeloraSettings.useBottomNavigation.value = !enabled
+            MeloraSettings.reloadAfterRestore()
+            assertEquals(enabled, MeloraSettings.useBottomNavigation.value)
+
+            val exported = BackupSettings.collect().get("useBottomNavigation")
+            assertEquals(enabled, exported)
+            val backup = JSONObject().put("useBottomNavigation", exported)
+            MeloraSettings.updateUseBottomNavigation(!enabled)
+            BackupSettings.apply(BackupSettings.prepare(backup, emptySet(), emptySet()).first)
+            MeloraSettings.reloadAfterRestore()
+            assertEquals(enabled, MeloraSettings.useBottomNavigation.value)
+
+            val legacy = JSONObject().put("lastTab", 3)
+            BackupSettings.apply(BackupSettings.prepare(legacy, emptySet(), emptySet()).first)
+            MeloraSettings.reloadAfterRestore()
+            assertEquals(enabled, MeloraSettings.useBottomNavigation.value)
+        }
+    }
+
+    @Test
     fun importingAnOldBackupDoesNotResetOrRemoveTheSwitch() {
         MeloraSettings.init(context)
         for (enabled in listOf(false, true)) {

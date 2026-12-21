@@ -30,6 +30,7 @@ fun SettingsMasterScreen(
     modifier: Modifier = Modifier,
     onOpenDrawer: (() -> Unit)? = null,
     requestSeq: Int = 0,
+    onBackToLibrary: (() -> Unit)? = null,
 ) {
     var currentSubPage by rememberSaveable(requestSeq, stateSaver = enumNameSaver(SettingsSubPage.entries)) {
         mutableStateOf(SettingsSubPage.None)
@@ -55,6 +56,7 @@ fun SettingsMasterScreen(
         },
         content = {
             SettingsMainMenu(
+                onBackToLibrary = onBackToLibrary,
                 onOpenDrawer = onOpenDrawer,
                 onNavigate = { currentSubPage = it },
             )

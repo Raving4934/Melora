@@ -81,6 +81,7 @@ internal fun BasicSettingsSubPage(onBack: () -> Unit) {
     val blurMode by MeloraSettings.componentBlurMode.collectAsStateWithLifecycle()
     val showSongCovers by MeloraSettings.showSongCovers.collectAsStateWithLifecycle()
     val qualityBadgeMode by MeloraSettings.qualityBadgeMode.collectAsStateWithLifecycle()
+    val useBottomNavigation by MeloraSettings.useBottomNavigation.collectAsStateWithLifecycle()
     val showExitButton by MeloraSettings.showExitButton.collectAsStateWithLifecycle()
     val restoreLastPage by MeloraSettings.restoreLastPage.collectAsStateWithLifecycle()
     val startupPage by MeloraSettings.startupPage.collectAsStateWithLifecycle()
@@ -111,6 +112,14 @@ internal fun BasicSettingsSubPage(onBack: () -> Unit) {
         }
         item {
             SettingsCard(contentPadding = PaddingValues(vertical = 4.dp)) {
+                SwitchItem(
+                    "使用底部导航栏",
+                    "竖屏时在底部显示常用入口，横屏和宽屏使用侧栏",
+                    useBottomNavigation,
+                    onCheckedChange = MeloraSettings::updateUseBottomNavigation,
+                )
+                SettingsDivider(Modifier.padding(horizontal = 14.dp))
+
                 SwitchItem("隐藏状态栏", "播放页隐藏系统状态栏", hideStatusBar) {
                     MeloraSettings.updateHideStatusBar(it)
                 }
@@ -150,9 +159,13 @@ internal fun BasicSettingsSubPage(onBack: () -> Unit) {
                 }
                 SettingsDivider(Modifier.padding(horizontal = 14.dp))
 
-                SwitchItem("显示退出按钮", "在侧栏底部显示退出按钮，点击后停止播放并关闭乐屿", showExitButton) {
-                    MeloraSettings.updateShowExit(it)
-                }
+                SwitchItem(
+                    "显示退出按钮",
+                    if (useBottomNavigation) "底部导航栏启用时不可用" else "在侧栏显示，退出时停止播放",
+                    checked = !useBottomNavigation && showExitButton,
+                    enabled = !useBottomNavigation,
+                    onCheckedChange = MeloraSettings::updateShowExit,
+                )
                 SettingsDivider(Modifier.padding(horizontal = 14.dp))
 
                 SwitchItem("下拉刷新", "允许列表下拉刷新", pullToRefresh) {

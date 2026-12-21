@@ -8,9 +8,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.lerp
@@ -29,6 +31,20 @@ internal const val PlayerContentFadeStart = 0.8f
 internal const val PlayerMiniFadeEnd = 0.16f
 internal val MiniPlayerContentHeight = 64.dp
 internal val DesktopMiniPlayerHeight = 72.dp
+internal val BottomBarCorner = 18.dp
+
+// 上探区域属于播放层的触控范围，页面内容可延伸到它下方的底色边缘。
+internal fun miniPlayerCoverInset(bottomMode: Boolean, desktopMiniBar: Boolean): Dp =
+    if (bottomMode && !desktopMiniBar) 10.dp else 0.dp
+
+@Composable
+internal fun miniPlayerHeight(width: Dp, height: Dp, bottomMode: Boolean): Dp = when {
+    playerUsesDesktopMiniBar(width.value, height.value) -> DesktopMiniPlayerHeight
+    !bottomMode -> MiniPlayerContentHeight
+    else -> with(LocalDensity.current) {
+        maxOf(MiniPlayerContentHeight, 22.sp.toDp() + 18.sp.toDp() + 22.dp)
+    }
+}
 
 internal enum class PlayerSheetAnchor { Collapsed, Expanded }
 

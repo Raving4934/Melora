@@ -215,6 +215,7 @@ private val libraryPlayAllPadding = PaddingValues(end = 10.dp, top = 6.dp, botto
 fun MyLibraryScreen(
     modifier: Modifier = Modifier,
     onOpenDrawer: (() -> Unit)? = null,
+    onSettings: (() -> Unit)? = null,
     onOpenPlayer: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -455,11 +456,16 @@ fun MyLibraryScreen(
                             }
                         }
                         Box(
-                            Modifier.weight(1f).height(64.dp).padding(start = 4.dp)
+                            Modifier.weight(1f).height(64.dp).padding(start = if (onSettings == null) 4.dp else 12.dp)
                                 .titleScrollToTop(rememberFastScrollToTop(hubListState)),
                             contentAlignment = Alignment.CenterStart,
                         ) {
                             Text("我的列表", fontSize = 19.sp, fontWeight = FontWeight.Medium, color = TextMain)
+                        }
+                        if (onSettings != null) {
+                            IconButton(onClick = onSettings) {
+                                Icon(MeloraIcons.SettingsOutline, "设置", tint = TextMain)
+                            }
                         }
                     }
                 },
@@ -537,7 +543,7 @@ private fun MyHubPage(
                         .background(CardWhite.copy(alpha = 0.64f))
                         .padding(vertical = 3.dp),
                 ) {
-                    QuickEntry(MeloraIcons.FavoriteOutline, "收藏", favoriteTotal, stacked) { onOpenFavoritesTab(0) }
+                    QuickEntry(MeloraIcons.FavoritesShortcut, "收藏", favoriteTotal, stacked) { onOpenFavoritesTab(0) }
                     QuickEntry(MeloraIcons.History, "最近", recentTotal, stacked) { onOpenPage(MyPage.Recents) }
                     QuickEntry(MeloraIcons.Playlist, "自建歌单", userPlaylists.size, stacked) { onOpenPage(MyPage.UserPlaylists) }
                     QuickEntry(MeloraIcons.Download, "下载", downloads.size, stacked) { onOpenPage(MyPage.Downloads) }

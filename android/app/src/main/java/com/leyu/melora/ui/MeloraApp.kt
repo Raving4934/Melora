@@ -17,14 +17,24 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
@@ -59,8 +69,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.State
-import androidx.compose.runtime.key
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,6 +88,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.LayerOutsets
 import androidx.compose.ui.graphics.TransformOrigin
@@ -131,9 +144,9 @@ import com.leyu.melora.ui.common.stableSystemTopInset
 import com.leyu.melora.ui.common.DetailPageHost
 import com.leyu.melora.ui.common.chromeHeaderColor
 import com.leyu.melora.ui.player.ContinuousPlayerSheet
-import com.leyu.melora.ui.player.DesktopMiniPlayerHeight
-import com.leyu.melora.ui.player.MiniPlayerContentHeight
-import com.leyu.melora.ui.player.playerUsesDesktopMiniBar
+import com.leyu.melora.ui.player.BottomBarCorner
+import com.leyu.melora.ui.player.miniPlayerCoverInset
+import com.leyu.melora.ui.player.miniPlayerHeight
 import com.leyu.melora.ui.player.PlayerSheetAnchor
 import com.leyu.melora.ui.player.rememberPlayerSheetBackState
 import com.leyu.melora.ui.theme.SystemBarsAppearance
@@ -186,6 +199,86 @@ private val tabs = listOf(
     MainTabItem("设置", DuotoneIcons.Settings, MenuTone.Slate),
 )
 
+private val bottomTabs = listOf(2 to "发现", 1 to "排行", 4 to "听书", 5 to "本地", 6 to "我的")
+
+private fun bottomParent(tab: Int) = when (tab) {
+    0, 3 -> 2
+    7 -> 6
+    else -> tab
+}
+
+@Composable
+private fun MainTabHost(
+    rootTab: Int,
+    pushedTab: Int?,
+    state: SaveableStateHolder,
+    content: @Composable (Int) -> Unit,
+) {
+    val page: @Composable (Int) -> Unit = { tab ->
+        state.SaveableStateProvider(tab) { content(tab) }
+    }
+    // 仅标题入口参与推页，切换一级标签时直接卸下原页面及其正在退场的子页。
+    if (rootTab == 2 || rootTab == 6) {
+        key(rootTab) {
+            DetailPageHost(target = pushedTab, detail = page) { page(rootTab) }
+        }
+    } else {
+        page(rootTab)
+    }
+}
+
+@Composable
+private fun BottomNavigation(
+    selected: Int,
+    height: Dp,
+    hasPlayer: Boolean,
+    modifier: Modifier,
+    enabled: Boolean,
+    onSelect: (Int) -> Unit,
+) {
+    val shape = if (hasPlayer) RectangleShape else RoundedCornerShape(topStart = BottomBarCorner, topEnd = BottomBarCorner)
+    Row(
+        modifier.background(MeloraAppearance.card, shape)
+            .navigationBarsPadding()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+            .fillMaxWidth().height(height)
+            .then(if (enabled) Modifier else Modifier.clearAndSetSemantics {})
+            .testTag("main-bottom-navigation")
+            .selectableGroup(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        bottomTabs.forEach { (index, label) ->
+            val active = index == selected
+            val interactions = remember { MutableInteractionSource() }
+            val pressed by interactions.collectIsPressedAsState()
+            val focused by interactions.collectIsFocusedAsState()
+            val color = when {
+                active -> MeloraAppearance.brand
+                MeloraAppearance.isEInk -> MeloraAppearance.textMuted
+                else -> TextGray
+            }
+            Column(
+                Modifier.weight(1f).fillMaxHeight()
+                    .testTag("bottom-navigation-item-$index")
+                    .selectable(
+                        selected = active, enabled = enabled, role = Role.Tab,
+                        interactionSource = interactions, indication = null,
+                    ) { onSelect(index) }
+                    .then(if (focused) Modifier.border(1.dp, MeloraAppearance.brand, RoundedCornerShape(14.dp)) else Modifier)
+                    .graphicsLayer { alpha = if (pressed) 0.62f else 1f },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+            ) {
+                Icon(tabs[index].icon, null, Modifier.size(24.dp), tint = color)
+                Text(
+                    label, color = color, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 1,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                )
+            }
+        }
+    }
+}
+
 internal val StartupPage.navigationIcon: ImageVector get() = tabs[tab].icon
 
 internal enum class DiscoverCatalog(val tab: Int) {
@@ -203,7 +296,7 @@ internal fun MainPageHeader(
     tab: Int,
     onTitleClick: () -> Unit,
     navigationIcon: @Composable () -> Unit,
-    onSearch: () -> Unit = {},
+    onSearch: (() -> Unit)? = null,
     titleContent: (@Composable () -> Unit)? = null,
     wide: Boolean = false,
 ) {
@@ -277,8 +370,10 @@ internal fun MainPageHeader(
         actions = {
             if (!picking) when (tab) {
                 1 -> LeaderboardPlatformFilter(wide, onOpenPlatformPicker = { platformPickerOpen = true })
-                4 -> IconButton(onClick = onSearch) {
-                    Icon(MeloraIcons.Search, contentDescription = "搜索听书", tint = TextDark)
+                2, 4 -> if (onSearch != null) {
+                    IconButton(onClick = onSearch) {
+                        Icon(MeloraIcons.Search, if (tab == 4) "搜索听书" else "搜索", tint = TextDark)
+                    }
                 }
                 else -> Unit
             }
@@ -341,8 +436,10 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
         Unit
     }
 
-    // 当前选中的 Tab，默认停留在“本地歌曲” (索引 5)
-    var currentTab by rememberSaveable { mutableIntStateOf(initialTab.coerceIn(0, tabs.lastIndex)) }
+    // 同一页面可以从侧栏直接打开，也可以从底栏的标题按钮推入。旋转和切换导航模式时保留进入方式。
+    var rootTab by rememberSaveable { mutableIntStateOf(initialTab.coerceIn(0, tabs.lastIndex)) }
+    var pushedTab by rememberSaveable { mutableStateOf<Int?>(null) }
+    val currentTab = pushedTab ?: rootTab
     // 搜索页分类状态 (歌曲/歌单/听书)
     var searchCategory by rememberSaveable(stateSaver = enumNameSaver(SearchCategory.entries)) {
         mutableStateOf(SearchCategory.Song)
@@ -351,10 +448,23 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
     // 侧栏跳转设置主菜单；设置页的“关于乐屿”仍从设置内部进入。
     var settingsNavSeq by remember { mutableIntStateOf(0) }
     var primaryScrollToTopRequest by remember { mutableIntStateOf(0) }
+    val tabState = rememberSaveableStateHolder()
+    val useBottomNavigation by MeloraSettings.useBottomNavigation.collectAsStateWithLifecycle()
+    fun pushPage(target: Int) {
+        resetRootBack()
+        pushedTab = target
+    }
     fun navigateToTab(target: Int) {
         resetRootBack()
         val next = target.coerceIn(0, tabs.lastIndex)
-        currentTab = next
+        if (next == currentTab) return
+        // 底栏切换保留根页面的滚动位置。退出二级入口后重新进入时从首页开始。
+        pushedTab?.let { tabState.removeState(it) }
+        if (next != rootTab && (!useBottomNavigation || rootTab != bottomParent(rootTab))) {
+            tabState.removeState(rootTab)
+        }
+        pushedTab = null
+        rootTab = next
     }
 
     val density = LocalDensity.current
@@ -368,6 +478,9 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
     val windowHeight = with(density) { windowSize.height.toDp() }
     val layout = windowLayout(windowWidth, windowHeight)
     val isPersistentDrawer = layout.hasSidebar
+    val bottomMode = useBottomNavigation && windowHeight > windowWidth && !isPersistentDrawer
+    val canOpenDrawer = !bottomMode && !isPersistentDrawer
+    val navigationHeight = if (bottomMode) maxOf(56.dp, 36.dp + with(density) { 15.sp.toDp() }) else 0.dp
     // 横屏短窗和大字号优先保留可滚动的导航区域。
     val smallPane = layout == WindowLayout.SmallLandscape
     val compactHeader = smallPane || windowHeight < 600.dp || density.fontScale > 1.3f
@@ -381,8 +494,8 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
         if (fraction != null) drawerOffset.snapTo(fraction * drawerWidthPx)
     }
     // 位移每帧改变；交互域只在开/关边界改变，不能带动整个导航树逐帧重组。
-    val drawerOpen by remember(isPersistentDrawer) {
-        derivedStateOf { !isPersistentDrawer && drawerOffset.value > 0.5f }
+    val drawerOpen by remember(canOpenDrawer) {
+        derivedStateOf { canOpenDrawer && drawerOffset.value > 0.5f }
     }
     // 临界阻尼：侧栏推页不来回弹（0.85 会过冲，表现为页面左右"皮筋"）
     val drawerSpring = spring<Float>(dampingRatio = 1f, stiffness = Spring.StiffnessMedium)
@@ -391,8 +504,8 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
         pendingDrawerTab = null
         scope.launch { drawerOffset.animateTo(0f, drawerSpring) }
     }
-    androidx.compose.runtime.LaunchedEffect(isPersistentDrawer) {
-        if (isPersistentDrawer) {
+    androidx.compose.runtime.LaunchedEffect(canOpenDrawer) {
+        if (!canOpenDrawer) {
             pendingDrawerTab = null
             drawerOffset.snapTo(0f)
         }
@@ -400,12 +513,12 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
     fun prepareTabNavigation(index: Int) {
         if (index == 7) {
             settingsNavSeq++
-        } else if (isPersistentDrawer && index == currentTab && index in 1..4) {
+        } else if ((isPersistentDrawer || bottomMode) && index == currentTab && index in 1..4) {
             // 发现与听书在宽屏不再单独显示标题，重新点击当前入口即可回顶。
             primaryScrollToTopRequest++
         }
     }
-    val openDrawer: (() -> Unit)? = if (isPersistentDrawer) null else {
+    val openDrawer: (() -> Unit)? = if (!canOpenDrawer) null else {
         { scope.launch { drawerOffset.animateTo(drawerWidthPx, drawerSpring) } }
     }
 
@@ -415,10 +528,9 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
     val playerNavigationInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val playerSheetBackState = if (hasActivePlayback) rememberPlayerSheetBackState() else null
     val playerOwnsBack = playerSheetBackState?.ownsBack == true
-    // 平板竖屏只收起导航，底栏占位仍与播放器的实际布局一致。
-    val miniBarHeight = if (playerUsesDesktopMiniBar(windowWidth.value, windowHeight.value)) {
-        DesktopMiniPlayerHeight
-    } else MiniPlayerContentHeight
+    val miniBarHeight = miniPlayerHeight(windowWidth, windowHeight, bottomMode)
+    val bottomHeight = navigationHeight + if (hasActivePlayback) miniBarHeight else 0.dp
+    val coverInset = if (hasActivePlayback) miniPlayerCoverInset(bottomMode, layout.wideContent) else 0.dp
     val systemTop = stableSystemTopInset()
     val drawerTop = systemTop + 10.dp
     val drawerBottom = if (hasActivePlayback) miniBarHeight + 20.dp else 10.dp
@@ -443,7 +555,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                 .background(CanvasBackground),
         ) {
         // 抽屉与宽屏常驻栏共用同一套导航。
-        Column(
+        if (!bottomMode) Column(
             modifier = Modifier
                 .width(drawerWidth)
                 .then(if (isPersistentDrawer) Modifier.testTag("main-navigation-drawer") else Modifier)
@@ -452,7 +564,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                     translationX = if (isPersistentDrawer) 0f else drawerOffset.value - drawerWidthPx
                 }
                 .then(
-                    if (isPersistentDrawer) Modifier else Modifier.drawerSwipeable(
+                    if (!canOpenDrawer) Modifier else Modifier.drawerSwipeable(
                         drawerOffset = drawerOffset,
                         drawerWidthPx = drawerWidthPx,
                         drawerSpring = drawerSpring,
@@ -540,7 +652,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                 }
             }
 
-            if (showExitButton) {
+            if (showExitButton && !useBottomNavigation) {
                 DrawerSurface(Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier
@@ -578,7 +690,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                     .fillMaxSize()
                     .padding(start = if (isPersistentDrawer) drawerWidth else 0.dp)
                     .graphicsLayer {
-                        translationX = if (isPersistentDrawer) 0f else drawerOffset.value
+                        translationX = if (canOpenDrawer) drawerOffset.value else 0f
                         outsets = chromeOutsets
                         // 播放器移动时复用静止底页的纹理，避免每帧重放整屏列表绘制。
                         // 在layer阶段判断，不逐帧重组；停稳即恢复正常绘制并释放缓存层。
@@ -588,15 +700,15 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                         compositingStrategy = if (moving) CompositingStrategy.Offscreen else CompositingStrategy.Auto
                     }
                     .then(
-                        if (isPersistentDrawer) Modifier else Modifier.drawerSwipeable(
+                        if (!canOpenDrawer) Modifier else Modifier.drawerSwipeable(
                             drawerOffset = drawerOffset,
                             drawerWidthPx = drawerWidthPx,
                             drawerSpring = drawerSpring,
                             scope = scope,
                         ),
                     ),
-                bottomBar = if (hasActivePlayback && !imeVisible) {
-                    { Spacer(Modifier.navigationBarsPadding().height(miniBarHeight)) }
+                bottomBar = if (bottomHeight > 0.dp && !imeVisible) {
+                    { Spacer(Modifier.navigationBarsPadding().height(bottomHeight - coverInset)) }
                 } else null,
             ) {
                 BoxWithConstraints(
@@ -606,20 +718,23 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                 ) {
                     // 以扣除常驻侧栏后的可用空间计算，分屏和大字号仍保留完整操作入口。
                     val wideRoot = layout == WindowLayout.Expanded && maxWidth >= 640.dp * density.fontScale.coerceAtLeast(1f)
-                    // 底页可能晚于 mini 播放器注册返回，不能依赖 dispatcher 的注册顺序。
-                    // 同级切换由抽屉收回提供唯一运动，不再叠加横移/交叉淡化。
-                    key(currentTab) {
-                        val visibleTab = currentTab
+                    MainTabHost(rootTab, pushedTab, tabState) { visibleTab ->
                         Box(Modifier.fillMaxSize().onGloballyPositioned {
                             if (pendingDrawerTab == visibleTab && currentTab == visibleTab) closeDrawer()
                         }) {
+                            val parent = bottomParent(visibleTab)
+                            val showBack = bottomMode && parent != visibleTab
+                            val returnToParent = { navigateToTab(parent) }
+                            PageBackHandler(enabled = showBack, onBack = returnToParent)
                             val menuIcon: @Composable () -> Unit = {
-                                if (!isPersistentDrawer) {
-                                    IconButton(onClick = {
-                                        scope.launch {
-                                            drawerOffset.animateTo(if (drawerOffset.value > 10f) 0f else drawerWidthPx, drawerSpring)
-                                        }
-                                    }) { Icon(MeloraIcons.Menu, contentDescription = "打开侧栏", tint = TextDark) }
+                                if (showBack) {
+                                    IconButton(onClick = returnToParent) {
+                                        Icon(MeloraIcons.Back, "返回发现", tint = TextDark)
+                                    }
+                                } else if (openDrawer != null) {
+                                    IconButton(onClick = openDrawer) {
+                                        Icon(MeloraIcons.Menu, "打开侧栏", tint = TextDark)
+                                    }
                                 }
                             }
                             val primaryHeader: @Composable () -> Unit = {
@@ -628,6 +743,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                                     wide = wideRoot,
                                     onTitleClick = { primaryScrollToTopRequest++ },
                                     navigationIcon = menuIcon,
+                                    onSearch = if (bottomMode && visibleTab == 2) ({ pushPage(0) }) else null,
                                 )
                             }
                             when (visibleTab) {
@@ -704,10 +820,12 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                                 6 -> MyLibraryScreen(
                                     onOpenDrawer = openDrawer,
                                     onOpenPlayer = { playerSheetBackState?.requestExpand() },
+                                    onSettings = if (bottomMode) ({ pushPage(7) }) else null,
                                 )
                                 7 -> SettingsMasterScreen(
                                     onOpenDrawer = openDrawer,
                                     requestSeq = settingsNavSeq,
+                                    onBackToLibrary = if (showBack) returnToParent else null,
                                 )
                             }
                         }
@@ -743,7 +861,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
             playback = playback,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = if (hasActivePlayback) miniBarHeight + maxOf(24.dp, playerNavigationInset + 8.dp) else 32.dp)
+                .padding(bottom = if (bottomHeight > 0.dp) bottomHeight + maxOf(24.dp, playerNavigationInset + 8.dp) else 32.dp)
                 .padding(horizontal = 24.dp),
         )
 
@@ -753,9 +871,27 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                 playback = playback,
                 modifier = Modifier.align(Alignment.BottomCenter),
                 backState = playerSheetBackState,
+                navigationHeight = navigationHeight,
             )
         } else {
             SystemBarsAppearance(darkStatusIcons = androidx.compose.material3.MaterialTheme.colorScheme.surface.luminance() > 0.5f)
+        }
+        if (bottomMode && !imeVisible) {
+            BottomNavigation(
+                selected = bottomParent(currentTab),
+                height = navigationHeight,
+                hasPlayer = hasActivePlayback,
+                enabled = !playerOwnsBack,
+                modifier = Modifier.align(Alignment.BottomCenter).graphicsLayer {
+                    // 导航跟随面板拖动退出，播放条到全屏的封面坐标始终按同一窗口计算。
+                    val sheet = playerSheetBackState?.sheet
+                    val distance = if (sheet == null) 0f else sheet.anchors.positionOf(PlayerSheetAnchor.Collapsed) - sheet.offset
+                    translationY = if (distance.isFinite()) distance.coerceIn(0f, size.height) else 0f
+                },
+            ) { index ->
+                prepareTabNavigation(index)
+                navigateToTab(index)
+            }
         }
         }
     }

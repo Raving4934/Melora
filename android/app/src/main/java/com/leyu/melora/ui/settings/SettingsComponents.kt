@@ -204,6 +204,7 @@ private data class SettingsMenuEntry(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SettingsMainMenu(
+    onBackToLibrary: (() -> Unit)? = null,
     onOpenDrawer: (() -> Unit)?,
     onNavigate: (SettingsSubPage) -> Unit,
 ) {
@@ -226,7 +227,11 @@ internal fun SettingsMainMenu(
             windowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
             colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
             navigationIcon = {
-                if (onOpenDrawer != null) {
+                if (onBackToLibrary != null) {
+                    IconButton(onClick = onBackToLibrary) {
+                        Icon(MeloraIcons.Back, contentDescription = "返回我的", tint = SettingsTextMain)
+                    }
+                } else if (onOpenDrawer != null) {
                     IconButton(onClick = onOpenDrawer) {
                         Icon(MeloraIcons.Menu, contentDescription = "打开侧栏", tint = SettingsTextMain)
                     }

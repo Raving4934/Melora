@@ -12,6 +12,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
@@ -37,6 +38,7 @@ import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.theme.MeloraTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -144,6 +146,50 @@ class BasicSettingsInstrumentedTest {
             compose.onNode(hasText("启动页面")).assertDoesNotExist()
         } finally {
             MeloraSettings.updateRestoreLastPage(original)
+        }
+    }
+
+    @Test fun bottomNavigationSwitchAppliesOnANarrowScreenAtLargeFontScale() {
+        val originalBottomNavigation = MeloraSettings.useBottomNavigation.value
+        val originalShowExit = MeloraSettings.showExitButton.value
+        try {
+            MeloraSettings.updateUseBottomNavigation(false)
+            MeloraSettings.updateShowExit(true)
+            showBasicSettings(fontScale = 2f)
+
+            val navigationLabel = "使用底部导航栏"
+            val exitLabel = "显示退出按钮"
+            val preference = compose.onNodeWithContentDescription(navigationLabel)
+            val exit = compose.onNodeWithContentDescription(exitLabel)
+            fun toggleNavigation() {
+                // 从下方回滚时，避免开关正好停在悬浮标题栏的触摸区域。
+                scrollTo(hasText("用户界面"))
+                scrollTo(hasText(navigationLabel))
+                preference.performScrollTo()
+                compose.awaitStable(preference)
+                preference.assertIsDisplayed().performTouchInput { click() }
+            }
+            scrollTo(hasText(exitLabel))
+            exit.performScrollTo().assertIsDisplayed().assertIsEnabled().assertIsOn()
+
+            toggleNavigation()
+            preference.assertIsOn()
+            assertTrue(MeloraSettings.useBottomNavigation.value)
+
+            scrollTo(hasText(exitLabel))
+            exit.performScrollTo().assertIsDisplayed().assertIsNotEnabled().assertIsOff()
+            exit.performTouchInput { click() }
+            exit.assertIsOff()
+            assertTrue(MeloraSettings.showExitButton.value)
+
+            toggleNavigation()
+            preference.assertIsOff()
+            assertFalse(MeloraSettings.useBottomNavigation.value)
+            scrollTo(hasText(exitLabel))
+            exit.performScrollTo().assertIsDisplayed().assertIsEnabled().assertIsOn()
+        } finally {
+            MeloraSettings.updateUseBottomNavigation(originalBottomNavigation)
+            MeloraSettings.updateShowExit(originalShowExit)
         }
     }
 

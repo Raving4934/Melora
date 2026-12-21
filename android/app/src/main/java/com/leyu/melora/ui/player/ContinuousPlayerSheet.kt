@@ -36,6 +36,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.TransformOrigin
@@ -96,6 +99,7 @@ internal fun ContinuousPlayerSheet(
     playback: State<PlayerUiState>,
     modifier: Modifier = Modifier,
     backState: PlayerSheetBackState = rememberPlayerSheetBackState(),
+    navigationHeight: Dp = 0.dp,
     onSeek: (Long) -> Unit = { PlaybackController.seekTo(it) },
     onPrevious: () -> Unit = { PlaybackController.previous() },
     onNext: () -> Unit = { PlaybackController.next() },
@@ -165,11 +169,12 @@ internal fun ContinuousPlayerSheet(
         val expandedLayout = playerUsesExpandedLayout(maxWidth.value, maxHeight.value)
         val desktopMiniBar = playerUsesDesktopMiniBar(maxWidth.value, maxHeight.value)
         val desktopCenterControlsWidth = (maxWidth * 0.38f).coerceAtMost(420.dp)
-        val miniBarHeight = if (desktopMiniBar) DesktopMiniPlayerHeight else MiniPlayerContentHeight
+        val bottomMode = navigationHeight > 0.dp
+        val miniBarHeight = miniPlayerHeight(maxWidth, maxHeight, bottomMode)
         val screenHeightPx = with(density) { maxHeight.toPx() }
         val screenWidthPx = with(density) { maxWidth.toPx() }
         val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-        val travel = with(density) { (maxHeight - miniBarHeight - bottomInset).toPx() }.coerceAtLeast(1f)
+        val travel = with(density) { (maxHeight - miniBarHeight - navigationHeight - bottomInset).toPx() }.coerceAtLeast(1f)
         val topInset = WindowInsets.statusBars.getTop(density).toFloat()
         val velocityThreshold = with(density) { 125.dp.toPx() }
         val anchors = remember(travel) {
@@ -308,7 +313,12 @@ internal fun ContinuousPlayerSheet(
 
         BackHandler(enabled = currentBackAction != PlayerSheetBackAction.PassThrough, onBack = handleBack)
 
-        val miniSurface = if (baseIsLight) miniColors.surface else MeloraCardDark
+        val miniSurface = when {
+            bottomMode -> MeloraAppearance.card
+            baseIsLight -> miniColors.surface
+            else -> MeloraCardDark
+        }
+        val topInsetForCover = miniPlayerCoverInset(bottomMode, desktopMiniBar)
         val darkStatusIcons by remember(offset, topInset, baseIsLight, pageIsLight) {
             derivedStateOf { if (offset() > topInset * 0.5f) baseIsLight else pageIsLight }
         }
@@ -352,7 +362,19 @@ internal fun ContinuousPlayerSheet(
                     .onPlaced { sheetCoordinates = it }
                     .nestedScroll(nestedScroll)
                     .anchoredDraggable(sheetState, Orientation.Vertical, enabled = canDrag, flingBehavior = fling)
-                    .background(miniSurface),
+                    .drawBehind {
+                        // 折叠时封面越过底栏上沿。展开时底色先铺满，再由全屏背景接管。
+                        val collapsedFraction = if (bottomMode) 1f - playerMotionPhase(progress(), 0f, 0.04f) else 0f
+                        if (collapsedFraction == 0f) {
+                            drawRect(miniSurface)
+                        } else {
+                            drawRoundRect(
+                                color = miniSurface,
+                                topLeft = Offset(0f, topInsetForCover.toPx() * collapsedFraction),
+                                cornerRadius = CornerRadius(BottomBarCorner.toPx() * collapsedFraction),
+                            )
+                        }
+                    },
             ) {
                 CompositionLocalProvider(LocalViewConfiguration provides viewConfiguration) {
                     CompositionLocalProvider(
@@ -566,6 +588,32 @@ internal fun ContinuousPlayerSheet(
                             sheetState.animateTo(PlayerSheetAnchor.Expanded, PlayerPageSnapSpec)
                         }
                     }
+                    val miniTitle: @Composable () -> Unit = {
+                        Text(
+                            modifier = Modifier.height(with(density) { 22.sp.toDp() }),
+                            lineHeight = 22.sp,
+                            text = buildAnnotatedString {
+                                if (!desktopMiniBar && !bottomMode) {
+                                    append(listOf(track.title, track.artist).filter { it.isNotBlank() }.joinToString(" - "))
+                                    return@buildAnnotatedString
+                                }
+                                withStyle(SpanStyle(color = miniColors.onSurface, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)) {
+                                    append(track.title)
+                                }
+                                if (track.artist.isNotBlank()) {
+                                    withStyle(SpanStyle(color = miniColors.onSurfaceVariant, fontWeight = FontWeight.Normal, fontSize = 12.5.sp)) {
+                                        append(" · ")
+                                        append(track.artist)
+                                    }
+                                }
+                            },
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = miniColors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     if (desktopMiniBar) {
                         val actionTint = if (eInkMode) miniColors.onSurface
                             else lerp(miniColors.onSurfaceVariant, miniColors.onSurface, 0.36f)
@@ -580,7 +628,7 @@ internal fun ContinuousPlayerSheet(
                                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                                 .navigationBarsPadding(),
                         ) {
-                            HorizontalDivider(
+                            if (!bottomMode) HorizontalDivider(
                                 thickness = if (eInkMode) 1.dp else 0.8.dp,
                                 color = if (eInkMode) MeloraAppearance.cardBorderColor else miniColors.outlineVariant.copy(alpha = 0.45f),
                             )
@@ -614,23 +662,7 @@ internal fun ContinuousPlayerSheet(
                                             .weight(1f)
                                             .padding(start = 12.dp),
                                     ) {
-                                        Text(
-                                            modifier = Modifier.height(with(density) { 22.sp.toDp() }),
-                                            lineHeight = 22.sp,
-                                            text = buildAnnotatedString {
-                                                withStyle(SpanStyle(color = miniColors.onSurface, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)) {
-                                                    append(track.title)
-                                                }
-                                                if (track.artist.isNotBlank()) {
-                                                    withStyle(SpanStyle(color = miniColors.onSurfaceVariant, fontWeight = FontWeight.Normal, fontSize = 12.5.sp)) {
-                                                        append(" · ")
-                                                        append(track.artist)
-                                                    }
-                                                }
-                                            },
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                                        miniTitle()
                                         miniSubtitle(Modifier.fillMaxWidth().padding(top = 3.dp))
                                     }
                                 }
@@ -718,64 +750,68 @@ internal fun ContinuousPlayerSheet(
                                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                                 .navigationBarsPadding(),
                         ) {
-                            HorizontalDivider(
-                                thickness = if (eInkMode) 1.dp else Dp.Hairline,
-                                color = if (eInkMode) MeloraAppearance.cardBorderColor else miniColors.outlineVariant.copy(alpha = 0.4f),
-                            )
+                            if (!bottomMode) {
+                                HorizontalDivider(
+                                    thickness = if (eInkMode) 1.dp else Dp.Hairline,
+                                    color = if (eInkMode) MeloraAppearance.cardBorderColor else miniColors.outlineVariant.copy(alpha = 0.4f),
+                                )
+                            }
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(MiniPlayerContentHeight)
-                                    .padding(start = 14.dp, end = 6.dp),
+                                modifier = Modifier.fillMaxWidth().height(miniBarHeight)
+                                    .padding(start = if (bottomMode) 20.dp else 14.dp, end = if (bottomMode) 10.dp else 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 // 封面 + 双行信息：整块左右滑切歌、点击展开全屏播放页
                                 Row(
                                     modifier = Modifier
                                         .weight(1f)
+                                        .then(if (bottomMode) Modifier.height(miniBarHeight) else Modifier)
                                         .then(miniTrackModifier)
-                                        .padding(end = 4.dp),
+                                        .padding(top = topInsetForCover, end = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    miniTrackArtwork(46.dp, 10, Modifier)
-                                    Column(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .padding(start = 12.dp),
-                                    ) {
-                                        Text(
-                                            modifier = Modifier.height(with(density) { 22.sp.toDp() }),
-                                            lineHeight = 22.sp,
-                                            text = listOf(track.title, track.artist)
-                                                .filter { it.isNotBlank() }
-                                                .joinToString(" - "),
-                                            fontSize = 15.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = miniColors.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                                    if (bottomMode) {
+                                        // 上探区域在播放层内部，onGloballyPositioned 直接拿到展开动效的真实起点。
+                                        val raised = Modifier.align(Alignment.Top).offset(y = (-8).dp).testTag("player-mini-cover")
+                                        val shadow = if (!eInkMode && playerArtwork.hasImage && playerCoverStyle == PlayerCoverStyle.Default) {
+                                            raised.shadow(4.dp, RoundedCornerShape(11.dp), clip = false)
+                                        } else raised
+                                        miniTrackArtwork(54.dp, 11, shadow)
+                                    } else miniTrackArtwork(46.dp, 10, Modifier)
+                                    Column(Modifier.weight(1f).padding(start = if (bottomMode) 10.dp else 12.dp)) {
+                                        miniTitle()
                                         Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(top = 3.dp),
+                                            Modifier.fillMaxWidth().padding(top = 3.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             miniSubtitle(Modifier.weight(1f))
-                                            Spacer(Modifier.width(8.dp))
-                                            MiniPlayerClock(sampledPosition, state.durationMs, miniColors.onSurfaceVariant)
+                                            if (!bottomMode) {
+                                                Spacer(Modifier.width(8.dp))
+                                                MiniPlayerClock(sampledPosition, state.durationMs, miniColors.onSurfaceVariant)
+                                            }
                                         }
                                     }
                                 }
-                                IconButton(enabled = showMini, onClick = { PlaybackController.toggle() }) {
+                                IconButton(modifier = Modifier.padding(top = topInsetForCover), enabled = showMini, onClick = { PlaybackController.toggle() }) {
+                                    if (bottomMode) {
+                                        CircularProgressIndicator(
+                                            progress = {
+                                                if (state.durationMs > 0) (sampledPosition.value.toFloat() / state.durationMs).coerceIn(0f, 1f) else 0f
+                                            },
+                                            modifier = Modifier.size(32.dp),
+                                            color = miniColors.onSurface,
+                                            trackColor = miniColors.onSurface.copy(alpha = 0.16f),
+                                            strokeWidth = 1.8.dp,
+                                        )
+                                    }
                                     Icon(
                                         imageVector = if (state.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                         contentDescription = if (state.playing) "暂停" else "播放",
                                         tint = miniColors.onSurface,
-                                        modifier = Modifier.size(32.dp),
+                                        modifier = Modifier.size(if (bottomMode) 23.dp else 32.dp),
                                     )
                                 }
-                                IconButton(enabled = showMini, onClick = openMiniQueue) {
+                                IconButton(modifier = Modifier.padding(top = topInsetForCover), enabled = showMini, onClick = openMiniQueue) {
                                     Icon(
                                         MeloraIcons.Queue,
                                         contentDescription = "播放队列",
@@ -802,7 +838,10 @@ internal fun ContinuousPlayerSheet(
                             tonearmAngle = tonearmAngle,
                             tonearmAlpha = progress,
                             recordChange = recordChange,
-                            frameCornerRadius = { (10.dp + 8.dp * progress()) / scaleFor(sharedBounds) },
+                            frameCornerRadius = {
+                                val start = if (bottomMode && !desktopMiniBar) 11.dp else 10.dp
+                                (start + (18.dp - start) * progress()) / scaleFor(sharedBounds)
+                            },
                             modifier = Modifier.size(fullSide).zIndex(2f).graphicsLayer {
                                 val rect = sharedBounds
                                 val scale = scaleFor(rect)
