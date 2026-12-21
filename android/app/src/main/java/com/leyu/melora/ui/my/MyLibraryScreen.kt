@@ -1,6 +1,6 @@
 package com.leyu.melora.ui.my
 
-import com.leyu.melora.ui.common.MusicShuffleIcon
+import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.isLoadableArtworkUri
 import com.leyu.melora.ui.common.submitLibraryWrite
@@ -37,9 +37,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Delete
 import kotlin.math.roundToInt
-import androidx.compose.material.icons.outlined.Person
 import com.leyu.melora.ui.common.PageBackHandler as BackHandler
 import com.leyu.melora.ui.common.enumNameSaver
 import com.leyu.melora.ui.common.DetailPageHost
@@ -81,18 +79,8 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
-import androidx.compose.material.icons.outlined.Link
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Album
-import androidx.compose.material.icons.outlined.Headphones
-import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -549,7 +537,7 @@ private fun MyHubPage(
                         .background(CardWhite.copy(alpha = 0.64f))
                         .padding(vertical = 3.dp),
                 ) {
-                    QuickEntry(MeloraIcons.Heart, "收藏", favoriteTotal, stacked) { onOpenFavoritesTab(0) }
+                    QuickEntry(MeloraIcons.FavoriteOutline, "收藏", favoriteTotal, stacked) { onOpenFavoritesTab(0) }
                     QuickEntry(MeloraIcons.History, "最近", recentTotal, stacked) { onOpenPage(MyPage.Recents) }
                     QuickEntry(MeloraIcons.Playlist, "自建歌单", userPlaylists.size, stacked) { onOpenPage(MyPage.UserPlaylists) }
                     QuickEntry(MeloraIcons.Download, "下载", downloads.size, stacked) { onOpenPage(MyPage.Downloads) }
@@ -570,7 +558,7 @@ private fun MyHubPage(
                                 IconButton(onClick = {
                                     PlaybackController.playQueue(context, music.shuffled().toUiTracks(), 0)
                                 }) {
-                                    Icon(MusicShuffleIcon, "随机播放最近单曲", Modifier.size(20.dp), tint = TextSub)
+                                    Icon(MeloraIcons.Shuffle, "随机播放最近单曲", Modifier.size(20.dp), tint = TextSub)
                                 }
                             }
                         },
@@ -692,7 +680,7 @@ private fun CreatedPlaylistPreview(
                     name = playlist.name,
                     meta = "${playlist.songs.size} 首歌曲",
                     img = cover ?: first?.img,
-                    fallback = MeloraIcons.Vinyl,
+                    fallback = DuotoneIcons.Playlist,
                     preview = true,
                     onClick = { onOpen(playlist) },
                 )
@@ -795,7 +783,7 @@ private fun RecentAggregateCard(
         if (covers.isEmpty()) {
             val cover = rememberOnlineSongCover(songs.first(), enabled = true)
             if (cover != null) SongArtwork(cover, Modifier.fillMaxSize(), cornerRadius = 12)
-            else Icon(MeloraIcons.Song, null, Modifier.size(28.dp), tint = TextSub)
+            else Icon(DuotoneIcons.Song, null, Modifier.size(28.dp), tint = TextSub)
         }
         // 前景保留完整的方形封面，叠放的后两张逐级缩小。
         for (index in covers.indices.reversed()) {
@@ -848,9 +836,9 @@ private fun RecentContainerCard(
                 SongArtwork(cover, Modifier.fillMaxSize(), cornerRadius = 0, kind = coverKind)
             } else {
                 val icon = when {
-                    program || label == "听书" -> MeloraIcons.Headphones
-                    label == "专辑" -> MeloraIcons.Vinyl
-                    else -> MeloraIcons.Playlist
+                    program || label == "听书" -> DuotoneIcons.Headphones
+                    label == "专辑" -> DuotoneIcons.Vinyl
+                    else -> DuotoneIcons.Playlist
                 }
                 Icon(icon, null, Modifier.size(26.dp), tint = TextSub)
             }
@@ -1040,7 +1028,7 @@ private fun SubPageScaffold(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             IconButton(onClick = onBack) {
-                                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回", tint = TextMain)
+                                Icon(MeloraIcons.Back, contentDescription = "返回", tint = TextMain)
                             }
                             Box(
                                 modifier = Modifier
@@ -1208,7 +1196,7 @@ internal fun FavoritesPage(
                                     name = album.name,
                                     meta = album.artist.ifBlank { "专辑" },
                                     img = album.img,
-                                    fallback = Icons.Outlined.Album,
+                                    fallback = DuotoneIcons.Vinyl,
                                     onClick = { onOpenAlbum(album) },
                                 )
                             }
@@ -1239,7 +1227,7 @@ internal fun FavoritesPage(
                             items(favoriteArtists, key = { it.key }) { artist ->
                                 PlaylistListRow(
                                     name = artist.name, meta = "歌手 · ${platformLabel(artist.source)}", img = artist.img,
-                                    fallback = Icons.Outlined.Person,
+                                    fallback = DuotoneIcons.Account,
                                     onClick = { onOpenArtist(artist) },
                                 )
                             }
@@ -1310,9 +1298,8 @@ private fun FavoritePlaylistRow(
         img = playlist.img,
         coverKind = playlist.coverKind,
         fallback = when {
-            playlist.isBookAlbum -> MeloraIcons.Headphones
-            preview -> MeloraIcons.Vinyl
-            else -> MeloraIcons.Playlist
+            playlist.isBookAlbum -> DuotoneIcons.Headphones
+            else -> DuotoneIcons.Playlist
         },
         preview = preview,
         onClick = { onOpen(playlist) },
@@ -1416,7 +1403,7 @@ internal fun RecentsPage(
                     item(key = "summary", contentType = "section") {
                         RecentSectionTitle(
                             text = if (tab == 0) "最近收听" else "${songs.size} 条记录",
-                            leadingIcon = if (tab == 1) Icons.Outlined.History else null,
+                            leadingIcon = if (tab == 1) DuotoneIcons.History else null,
                             onPlayAll = if (tab == 1) {
                                 { PlaybackController.playQueue(context, songs.toUiTracks(), 0) }
                             } else null,
@@ -1489,7 +1476,7 @@ private fun RecentContainerRow(
         } else containerLabel(container.kind),
         img = container.img,
         coverKind = container.coverKind,
-        fallback = if (container.kind == "book") Icons.Outlined.Headphones else Icons.AutoMirrored.Rounded.QueueMusic,
+        fallback = if (container.kind == "book") DuotoneIcons.Headphones else DuotoneIcons.Playlist,
         onClick = { onOpen(container) },
     )
 }
@@ -1509,12 +1496,12 @@ private fun BookProgramRow(
         meta = subtitle,
         img = cover ?: song.img,
         coverKind = CoverKind.Book,
-        fallback = Icons.Outlined.Headphones,
+        fallback = DuotoneIcons.Headphones,
         onClick = onClick,
         titlePrefix = { SongPlaybackPrefix(isCurrentListSong(song)) },
         trailing = {
             IconButton(onClick = onMore, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Outlined.MoreVert, contentDescription = "更多", tint = TextMuted, modifier = Modifier.size(18.dp))
+                Icon(MeloraIcons.MoreVertical, contentDescription = "更多", tint = TextMuted, modifier = Modifier.size(18.dp))
             }
         },
     )
@@ -1721,7 +1708,7 @@ private fun SwipeToRevealDeleteCard(
                         verticalArrangement = Arrangement.Center,
                     ) {
                         Icon(
-                            Icons.Outlined.Delete,
+                            DuotoneIcons.Trash,
                             contentDescription = "删除本地文件或下载任务",
                             tint = colors.onError,
                             modifier = Modifier.size(20.dp),
@@ -1878,7 +1865,7 @@ private fun DownloadRecordCard(
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                Icons.Outlined.Refresh,
+                                DuotoneIcons.Reload,
                                 contentDescription = "重试下载",
                                 tint = Color.White,
                                 modifier = Modifier.size(20.dp),
@@ -1933,7 +1920,7 @@ private fun DownloadRecordCard(
                 )
             }
             IconButton(onClick = onMore, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Outlined.MoreVert, contentDescription = "更多操作", tint = TextMuted, modifier = Modifier.size(18.dp))
+                Icon(MeloraIcons.MoreVertical, contentDescription = "更多操作", tint = TextMuted, modifier = Modifier.size(18.dp))
             }
         }
     }
@@ -1970,24 +1957,24 @@ internal fun DownloadRecordSheet(
     val transferring = record.status == DownloadCenter.Status.Downloading || record.status == DownloadCenter.Status.Paused
     MediaActionSheet(
         title = record.name, subtitle = record.detail, cover = song?.img,
-        fallback = MeloraIcons.Download, failed = failed, onDismiss = onDismiss,
+        fallback = DuotoneIcons.Download, failed = failed, onDismiss = onDismiss,
     ) { closeSheet ->
         when (record.status) {
-            DownloadCenter.Status.Downloading -> SheetAction(MeloraIcons.Pause, "暂停下载") { closeSheet(onPause) }
-            DownloadCenter.Status.Paused -> SheetAction(MeloraIcons.Play, "继续下载") { closeSheet(onResume) }
+            DownloadCenter.Status.Downloading -> SheetAction(DuotoneIcons.Pause, "暂停下载") { closeSheet(onPause) }
+            DownloadCenter.Status.Paused -> SheetAction(DuotoneIcons.Playback, "继续下载") { closeSheet(onResume) }
             DownloadCenter.Status.Done -> if (song != null) {
                 SheetAction(
-                    if (isPlaying) MeloraIcons.Pause else MeloraIcons.Play,
+                    if (isPlaying) DuotoneIcons.Pause else DuotoneIcons.Playback,
                     if (isPlaying) "暂停播放" else if (isCurrent) "继续播放" else "立即播放",
                 ) { closeSheet(onPlay) }
                 if (!com.leyu.melora.playback.downloadQualityMatches(record.audioSpec, selectedDownloadQuality)) {
-                    SheetAction(MeloraIcons.Download, "重新下载所选音质", "按下载设置保存，新旧版本分别保留") {
+                    SheetAction(DuotoneIcons.Download, "重新下载所选音质", "按下载设置保存，新旧版本分别保留") {
                         closeSheet(onRetry)
                     }
                 }
             }
             DownloadCenter.Status.Failed -> if (song != null) {
-                SheetAction(MeloraIcons.Refresh, "重试下载") { closeSheet(onRetry) }
+                SheetAction(DuotoneIcons.Reload, "重试下载") { closeSheet(onRetry) }
             }
         }
         if (song != null) {
@@ -2000,18 +1987,18 @@ internal fun DownloadRecordSheet(
         if (song != null || transferring) SheetActionDivider()
         if (transferring) {
             SheetAction(
-                MeloraIcons.Trash, "删除下载任务",
+                DuotoneIcons.Trash, "删除下载任务",
                 if (record.status == DownloadCenter.Status.Downloading) "停止传输并清理未完成任务" else "清理暂停的下载任务",
                 destructive = true,
             ) { closeSheet(onDelete) }
         } else {
             SheetAction(
-                MeloraIcons.Remove, if (failed) "移除失败记录" else "仅移除下载记录",
+                DuotoneIcons.Remove, if (failed) "移除失败记录" else "仅移除下载记录",
                 if (failed) "仅清理下载列表记录，不触碰本地文件" else "从下载任务列表中清理该记录，保留本地音频文件",
             ) { closeSheet(onRemoveRecord) }
             if (record.hasSavedResource && (record.fileName != null || record.savedUri != null)) {
                 SheetAction(
-                    MeloraIcons.Trash, "删除本地文件",
+                    DuotoneIcons.Trash, "删除本地文件",
                     if (failed) "删除仍保留的真实音频文件并清理记录" else "删除真实音频文件并同步清理下载记录",
                     destructive = true,
                 ) { closeSheet(onDelete) }
@@ -2067,7 +2054,7 @@ internal fun PlaylistEditSheet(
                 .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
         ) {
             PlaylistSheetHeader(
-                icon = if (isRename) MeloraIcons.Rename else MeloraIcons.Playlist,
+                icon = if (isRename) DuotoneIcons.Rename else DuotoneIcons.Playlist,
                 title = if (isRename) "重命名歌单" else "新建歌单",
                 subtitle = if (isRename) "输入新的歌单标题" else "为喜欢的音乐留一个位置",
                 onImportClick = onImport.takeUnless { isRename }?.let { onImportClick ->
@@ -2124,7 +2111,7 @@ internal fun PlaylistEditSheet(
                             modifier = Modifier.size(28.dp),
                         ) {
                             Icon(
-                                Icons.Rounded.Close,
+                                MeloraIcons.Close,
                                 contentDescription = "清空",
                                 tint = TextMuted,
                                 modifier = Modifier.size(16.dp),
@@ -2191,24 +2178,24 @@ internal fun PlaylistMoreSheet(
 ) {
     MediaActionSheet(
         title = playlist.name, subtitle = "${playlist.songs.size} 首歌曲 · 自建歌单",
-        cover = playlist.songs.firstOrNull()?.img, fallback = MeloraIcons.Playlist, onDismiss = onDismiss,
+        cover = playlist.songs.firstOrNull()?.img, fallback = DuotoneIcons.Playlist, onDismiss = onDismiss,
     ) { closeSheet ->
         if (playlist.songs.isNotEmpty()) {
-            SheetAction(MeloraIcons.Play, "播放全部") { closeSheet { onDismiss(); onPlayAll() } }
-            SheetAction(MeloraIcons.PlaylistAdd, "添加全部歌曲到播放队列", "追加到队列末尾，不打断当前播放") {
+            SheetAction(DuotoneIcons.Playback, "播放全部") { closeSheet { onDismiss(); onPlayAll() } }
+            SheetAction(MeloraIcons.Queue, "添加全部歌曲到播放队列", "追加到队列末尾，不打断当前播放") {
                 closeSheet { onDismiss(); onAddToQueue() }
             }
         }
-        SheetAction(MeloraIcons.Rename, "重命名歌单", showArrow = true) {
+        SheetAction(DuotoneIcons.Rename, "重命名歌单", showArrow = true) {
             closeSheet { onDismiss(); onRename() }
         }
         if (playlist.importSource != null && onUpdate != null) {
-            SheetAction(MeloraIcons.Refresh, "从原歌单更新", "先读取完整歌单，预览差异后确认", showArrow = true) {
+            SheetAction(DuotoneIcons.Reload, "从原歌单更新", "先读取完整歌单，预览差异后确认", showArrow = true) {
                 closeSheet { onDismiss(); onUpdate() }
             }
         }
         SheetActionDivider()
-        SheetAction(MeloraIcons.Trash, "删除歌单", "彻底删除此歌单及其收录记录", destructive = true) {
+        SheetAction(DuotoneIcons.Trash, "删除歌单", "彻底删除此歌单及其收录记录", destructive = true) {
             closeSheet { onDismiss(); onDelete() }
         }
     }
@@ -2236,7 +2223,7 @@ private fun PlaylistDeleteConfirmSheet(
                 .padding(bottom = 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Icon(MeloraIcons.Trash, null, tint = AccentRed, modifier = Modifier.size(28.dp))
+            Icon(DuotoneIcons.Trash, null, tint = AccentRed, modifier = Modifier.size(28.dp))
             Spacer(Modifier.height(12.dp))
             Text(
                 text = "删除歌单",
@@ -2311,10 +2298,10 @@ private fun UserPlaylistsPage(
         expectedTopBarHeight = 64.dp,
         actions = {
             IconButton(onClick = onImport) {
-                Icon(Icons.Outlined.Link, contentDescription = "导入歌单", tint = BrandBlue)
+                Icon(DuotoneIcons.Link, contentDescription = "导入歌单", tint = BrandBlue)
             }
             IconButton(onClick = onCreate) {
-                Icon(Icons.Outlined.Add, contentDescription = "新建歌单", tint = BrandBlue)
+                Icon(MeloraIcons.Add, contentDescription = "新建歌单", tint = BrandBlue)
             }
         },
     ) {
@@ -2356,7 +2343,7 @@ private fun UserPlaylistsPage(
                                 if (!img.isNullOrBlank() && isLoadableArtworkUri(img)) {
                                     SongArtwork(img, Modifier.fillMaxSize(), cornerRadius = 10)
                                 } else {
-                                    Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(21.dp))
+                                    Icon(DuotoneIcons.Playlist, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(21.dp))
                                 }
                             }
                             Spacer(Modifier.width(12.dp))
@@ -2365,7 +2352,7 @@ private fun UserPlaylistsPage(
                                 Text("${playlist.songs.size} 首歌曲", fontSize = 11.sp, color = TextSub, modifier = Modifier.padding(top = 2.dp))
                             }
                             IconButton(onClick = { moreTarget = playlist }) {
-                                Icon(Icons.Outlined.MoreVert, contentDescription = "更多选项", tint = TextMuted, modifier = Modifier.size(20.dp))
+                                Icon(MeloraIcons.MoreVertical, contentDescription = "更多选项", tint = TextMuted, modifier = Modifier.size(20.dp))
                             }
                         }
                     }
@@ -2435,7 +2422,7 @@ private fun UserPlaylistDetail(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回", tint = TextMain)
+                    Icon(MeloraIcons.Back, contentDescription = "返回", tint = TextMain)
                 }
                 Box(
                     modifier = Modifier
@@ -2483,7 +2470,7 @@ private fun UserPlaylistDetail(
                     }
                 }
                 IconButton(onClick = { showMoreMenu = true }) {
-                    Icon(Icons.Outlined.MoreVert, contentDescription = "歌单选项", tint = TextMain, modifier = Modifier.size(20.dp))
+                    Icon(MeloraIcons.MoreVertical, contentDescription = "歌单选项", tint = TextMain, modifier = Modifier.size(20.dp))
                 }
             }
         },

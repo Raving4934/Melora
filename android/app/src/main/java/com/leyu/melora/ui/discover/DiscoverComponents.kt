@@ -2,6 +2,7 @@ package com.leyu.melora.ui.discover
 
 import com.leyu.melora.ui.theme.WindowLayout
 import com.leyu.melora.ui.theme.windowLayout
+import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.playlistGridItems
 import com.leyu.melora.ui.common.PageBackHandler as BackHandler
 import androidx.compose.animation.core.animateFloatAsState
@@ -27,8 +28,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -328,7 +327,7 @@ internal fun MillionPlaylistsPage(
             ) {
                 IconButton(onClick = onBack) {
                     Icon(
-                        Icons.AutoMirrored.Outlined.ArrowBack,
+                        MeloraIcons.Back,
                         contentDescription = "返回",
                         tint = MeloraAppearance.textMain,
                     )

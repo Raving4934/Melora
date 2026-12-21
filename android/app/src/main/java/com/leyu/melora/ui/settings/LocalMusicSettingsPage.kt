@@ -47,7 +47,7 @@ import com.leyu.melora.playback.local.LocalMediaScanPhase
 import com.leyu.melora.playback.local.LocalMediaScanTasks
 import com.leyu.melora.ui.common.runCatchingCancellable
 import com.leyu.melora.playback.local.LocalMediaStore
-import com.leyu.melora.ui.common.MeloraIcons
+import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.theme.MeloraAppearance
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
@@ -166,7 +166,7 @@ internal fun LocalMusicSettingsSubPage(onBack: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    SettingsRowIcon(MeloraIcons.Local)
+                    SettingsRowIcon(DuotoneIcons.Local)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(

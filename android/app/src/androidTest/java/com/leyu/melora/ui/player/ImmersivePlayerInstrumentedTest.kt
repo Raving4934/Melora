@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsetsController
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,6 +23,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
@@ -824,6 +826,50 @@ class ImmersivePlayerInstrumentedTest {
         on.performClick()
         compose.onNodeWithContentDescription("开启桌面歌词").assertIsNotSelected()
         compose.runOnIdle { assertEquals(listOf(true, false), requests) }
+    }
+
+    @Test fun lyricFormatButtonsKeepTheirBoundsAcrossSelectionAndInkMode() {
+        val previousInk = MeloraAppearance.isEInk
+        val config = mutableStateOf(LyricsUiConfig(isWordLiftEnabled = false))
+        val dark = mutableStateOf(false)
+        val lines = listOf(LyricLine(0, "晨光", words = listOf(LyricWord("晨光", 0, 1_500))))
+        try {
+            MeloraAppearance.isEInk = false
+            compose.setContent {
+                PlayerAppearanceProvider(dark = dark.value) {
+                    Box(Modifier.background(LocalPlayerColors.current.background).testTag("lyric-tools")) {
+                        LyricsToolsPanel(true, lines, config.value, { config.value = it }, {}, false, {})
+                    }
+                }
+            }
+            val controls = listOf("居中对齐", "加粗歌词", "虚化非当前歌词", "逐字微浮起")
+                .map { compose.onNodeWithContentDescription(it) }
+            val toolbar = compose.onNodeWithTag("lyric-tools")
+            fun capture(name: String) {
+                if (android.os.Build.VERSION.SDK_INT < 28) return
+                val bitmap = toolbar.captureToImage().asAndroidBitmap()
+                File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "lyric-tools-$name.png")
+                    .outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                bitmap.recycle()
+            }
+            compose.awaitStable(toolbar)
+            fun bounds() = compose.boundsInSameFrame(*controls.toTypedArray())
+            val initial = bounds()
+            controls.forEach { it.assertIsEnabled().assertIsNotSelected().performClick().assertIsSelected() }
+            assertEquals(initial, bounds())
+            capture("light")
+            compose.runOnIdle { dark.value = true }
+            controls.take(2).forEach { it.performClick().assertIsNotSelected() }
+            assertEquals(initial, bounds())
+            capture("dark")
+            compose.runOnIdle { MeloraAppearance.isEInk = true }
+            controls.take(2).forEach { it.assertIsEnabled() }
+            controls.drop(2).forEach { it.assertIsNotEnabled().assertIsNotSelected() }
+            assertEquals(initial, bounds())
+            capture("ink")
+        } finally {
+            MeloraAppearance.isEInk = previousInk
+        }
     }
 
     @Test fun wordLiftFollowsRealTimingsWithoutChangingTheSavedPreference() {

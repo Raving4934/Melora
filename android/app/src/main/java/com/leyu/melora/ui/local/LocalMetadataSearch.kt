@@ -62,6 +62,7 @@ import com.leyu.melora.playback.sdk.CoverLoader
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.SourceResolver
 import com.leyu.melora.playback.toEditorLrc
+import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.MeloraSheetList
 import com.leyu.melora.ui.common.MeloraWaitingIndicator
@@ -353,7 +354,7 @@ private fun MetadataSearchResult(
     val artwork: @Composable (Modifier) -> Unit = { bounds ->
         if (cover != null) SongArtwork(cover, bounds)
         else Box(bounds.clip(RoundedCornerShape(10.dp)).background(palette.softFill), contentAlignment = Alignment.Center) {
-            Icon(MeloraIcons.Song, null, Modifier.size(20.dp), tint = palette.textSub)
+            Icon(DuotoneIcons.Song, null, Modifier.size(20.dp), tint = palette.textSub)
         }
     }
     val icon: @Composable () -> Unit = {

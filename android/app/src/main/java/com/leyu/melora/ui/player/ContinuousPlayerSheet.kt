@@ -1,6 +1,7 @@
 package com.leyu.melora.ui.player
 
 import androidx.compose.ui.graphics.Color
+import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.submitLibraryWrite
 import com.leyu.melora.ui.common.PageBackHandler as BackHandler
 import androidx.compose.animation.core.animate
@@ -23,14 +24,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Repeat
-import androidx.compose.material.icons.rounded.RepeatOne
-import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.*
@@ -76,7 +71,6 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leyu.melora.playback.LyricTimeline
 import com.leyu.melora.playback.MeloraSettings
-import com.leyu.melora.playback.PlayMode
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.playback.PlayerCoverStyle
@@ -689,7 +683,7 @@ internal fun ContinuousPlayerSheet(
                                             modifier = Modifier.size(36.dp),
                                         ) {
                                             Icon(
-                                                imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                                imageVector = MeloraIcons.favorite(isFavorite),
                                                 contentDescription = if (isFavorite) "取消收藏" else "收藏",
                                                 tint = if (isFavorite) AccentRed else miniColors.onSurfaceVariant,
                                                 modifier = Modifier.size(20.dp),
@@ -698,11 +692,7 @@ internal fun ContinuousPlayerSheet(
                                     }
                                     IconButton(enabled = showMini, onClick = { PlaybackController.cycleMode() }, modifier = Modifier.size(36.dp)) {
                                         Icon(
-                                            imageVector = when (state.mode) {
-                                                PlayMode.List -> Icons.Rounded.Repeat
-                                                PlayMode.Single -> Icons.Rounded.RepeatOne
-                                                PlayMode.Shuffle -> Icons.Rounded.Shuffle
-                                            },
+                                            imageVector = state.mode.controlIcon,
                                             contentDescription = "循环模式",
                                             tint = miniColors.onSurfaceVariant,
                                             modifier = Modifier.size(19.dp),
@@ -710,7 +700,7 @@ internal fun ContinuousPlayerSheet(
                                     }
                                     IconButton(enabled = showMini, onClick = openMiniQueue, modifier = Modifier.size(36.dp)) {
                                         Icon(
-                                            Icons.AutoMirrored.Rounded.QueueMusic,
+                                            MeloraIcons.Queue,
                                             contentDescription = "播放队列",
                                             tint = miniColors.onSurface,
                                             modifier = Modifier.size(23.dp),
@@ -787,10 +777,10 @@ internal fun ContinuousPlayerSheet(
                                 }
                                 IconButton(enabled = showMini, onClick = openMiniQueue) {
                                     Icon(
-                                        Icons.AutoMirrored.Rounded.QueueMusic,
+                                        MeloraIcons.Queue,
                                         contentDescription = "播放队列",
                                         tint = miniColors.onSurface,
-                                        modifier = Modifier.size(26.dp),
+                                        modifier = Modifier.size(25.dp),
                                     )
                                 }
                             }

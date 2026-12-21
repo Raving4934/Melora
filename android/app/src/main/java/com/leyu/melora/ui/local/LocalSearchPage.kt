@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.local
 
+import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.MeloraBottomSheet
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.SheetActionDivider
@@ -38,10 +39,6 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Inbox
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.rounded.Close
 
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -111,7 +108,7 @@ internal fun LocalSearchInput(
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Outlined.Search, contentDescription = null, tint = TextSub, modifier = Modifier.size(17.dp))
+        Icon(MeloraIcons.Search, contentDescription = null, tint = TextSub, modifier = Modifier.size(17.dp))
         Spacer(Modifier.width(8.dp))
         BasicTextField(
             state = queryState,
@@ -145,7 +142,7 @@ internal fun LocalSearchInput(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.Close, contentDescription = "清空", tint = TextSub, modifier = Modifier.size(12.dp))
+                Icon(MeloraIcons.Close, contentDescription = "清空", tint = TextSub, modifier = Modifier.size(12.dp))
             }
         }
     }
@@ -242,7 +239,7 @@ internal fun LocalSearchPage(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Icon(
-                        Icons.Outlined.Inbox,
+                        DuotoneIcons.Search,
                         contentDescription = null,
                         tint = TextMuted.copy(alpha = 0.7f),
                         modifier = Modifier.size(56.dp),
@@ -279,12 +276,12 @@ internal fun LocalSearchPage(
 
 private val LocalSortField.icon: ImageVector
     get() = when (this) {
-        LocalSortField.FileName -> MeloraIcons.FileName
-        LocalSortField.Artist -> MeloraIcons.Account
-        LocalSortField.Year -> MeloraIcons.Calendar
-        LocalSortField.Size -> MeloraIcons.Local
-        LocalSortField.ModifiedAt -> MeloraIcons.History
-        LocalSortField.AddedAt -> MeloraIcons.Clock
+        LocalSortField.FileName -> DuotoneIcons.FileName
+        LocalSortField.Artist -> DuotoneIcons.Account
+        LocalSortField.Year -> DuotoneIcons.Calendar
+        LocalSortField.Size -> DuotoneIcons.Local
+        LocalSortField.ModifiedAt -> DuotoneIcons.History
+        LocalSortField.AddedAt -> DuotoneIcons.Clock
     }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)

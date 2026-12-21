@@ -50,22 +50,17 @@ import com.leyu.melora.playback.local.LocalSong
 import com.leyu.melora.playback.local.LocalTagFiller
 import com.leyu.melora.playback.local.loadMetadataCover
 import com.leyu.melora.playback.local.readLocalMetadata
+import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.MeloraBottomSheet
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.MeloraSheetActionBar
 import com.leyu.melora.ui.common.MeloraSheetForm
 import com.leyu.melora.ui.common.MeloraWaitingIndicator
-import com.leyu.melora.ui.common.lineIcon
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
 import com.leyu.melora.ui.common.rememberSheetDismiss
 import com.leyu.melora.ui.common.runCatchingCancellable
 import com.leyu.melora.ui.theme.currentMeloraSheetPalette
 import kotlinx.coroutines.delay
-
-private val MetadataFillIcon = lineIcon(
-    "MetadataFill",
-    "M10 3 Q10 11 2 12 Q10 13 10 21 Q11 13 18 12 Q11 11 10 3Z M19 2V8 M16 5H22",
-)
 
 /** 不把封面和整份歌词放进系统 Bundle。转屏和系统选图时保留同一个文件快照。 */
 internal class MetadataEditorModel : ViewModel() {
@@ -318,7 +313,7 @@ internal fun LocalMetadataEditor(
                                 stopFill()
                                 searchCover = false
                             }
-                            MetadataLookupButton("智能补全", MetadataFillIcon,
+                            MetadataLookupButton("智能补全", DuotoneIcons.MetadataFill,
                                 enabled = canFill && coverRequest == null && fillRequest == null,
                                 working = fillProgress,
                             ) {
@@ -431,7 +426,7 @@ private fun CoverEditor(draft: MetadataDraft, enabled: Boolean, onChoose: () -> 
             contentAlignment = Alignment.Center) {
             if (bytes != null && bytes.isNotEmpty()) {
                 AsyncImage(bytes, "歌曲封面", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            } else Icon(MeloraIcons.Vinyl, "暂无封面", Modifier.size(32.dp), tint = palette.textSub)
+            } else Icon(DuotoneIcons.Vinyl, "暂无封面", Modifier.size(32.dp), tint = palette.textSub)
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
@@ -439,12 +434,12 @@ private fun CoverEditor(draft: MetadataDraft, enabled: Boolean, onChoose: () -> 
             TextButton(onClick = onSearch, enabled = enabled) { Text("搜索封面", color = palette.brand) }
         }
         if (draft.cover != null) IconButton(enabled = enabled, onClick = { draft.manualCover = false; draft.cover = null }) {
-            Icon(MeloraIcons.Replay, "恢复原封面", tint = palette.textSub)
+            Icon(DuotoneIcons.Undo, "恢复原封面", tint = palette.textSub)
         }
         if (bytes != null && bytes.isNotEmpty()) IconButton(enabled = enabled, onClick = {
             draft.manualCover = true
             draft.cover = if (draft.snapshot.tags.cover == null) null else byteArrayOf()
-        }) { Icon(MeloraIcons.Trash, "移除封面", tint = palette.textSub) }
+        }) { Icon(DuotoneIcons.Trash, "移除封面", tint = palette.textSub) }
     }
 }
 

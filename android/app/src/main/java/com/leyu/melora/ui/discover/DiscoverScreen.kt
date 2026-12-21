@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.collectionQueueId
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -33,7 +34,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.Leaderboard
@@ -508,7 +508,7 @@ fun DiscoverScreen(
                                             ) {
                                                 Text("查看更多", fontSize = 12.sp, color = TextSub)
                                                 Icon(
-                                                    Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                                    MeloraIcons.ChevronRight,
                                                     contentDescription = null,
                                                     tint = TextSub,
                                                     modifier = Modifier.size(16.dp),
@@ -669,7 +669,7 @@ fun DiscoverScreen(
                                             ) {
                                                 Text("听书广场", fontSize = 12.sp, color = TextSub)
                                                 Icon(
-                                                    Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                                    MeloraIcons.ChevronRight,
                                                     contentDescription = null,
                                                     tint = TextSub,
                                                     modifier = Modifier.size(16.dp),

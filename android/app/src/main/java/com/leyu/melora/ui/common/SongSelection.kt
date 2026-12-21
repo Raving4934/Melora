@@ -15,15 +15,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.FavoriteBorder
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -64,11 +55,12 @@ internal fun SongRowSelectionAction(
     val showSelection by remember(progress) { derivedStateOf { progress.value > 0.01f } }
     val glyphs: @Composable () -> Unit = {
         if (onMore != null) {
-            Icon(Icons.Outlined.MoreVert, null, tint = TextMuted,
-                modifier = Modifier.size(20.dp).graphicsLayer {
-                    alpha = 1f - progress.value
-                    rotationZ = if (horizontalMore) 90f else 0f
-                })
+            Icon(
+                if (horizontalMore) MeloraIcons.More else MeloraIcons.MoreVertical,
+                contentDescription = null,
+                tint = TextMuted,
+                modifier = Modifier.size(20.dp).graphicsLayer { alpha = 1f - progress.value },
+            )
         }
         if (showSelection) {
             val colors = MaterialTheme.colorScheme
@@ -79,7 +71,7 @@ internal fun SongRowSelectionAction(
                     .border(1.5.dp, if (selected) colors.primary else TextMuted.copy(alpha = 0.55f), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                if (selected) Icon(Icons.Rounded.Check, null, tint = colors.onPrimary, modifier = Modifier.size(14.dp))
+                if (selected) Icon(MeloraIcons.Check, null, tint = colors.onPrimary, modifier = Modifier.size(14.dp))
             }
         }
     }
@@ -172,7 +164,7 @@ internal fun SongSelectionTopBar(
                             Modifier.size(26.dp).clip(CircleShape).background(MeloraAppearance.softFill),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(Icons.Rounded.Close, "退出批量管理", tint = TextSub, modifier = Modifier.size(15.dp))
+                            Icon(MeloraIcons.Close, "退出批量管理", tint = TextSub, modifier = Modifier.size(15.dp))
                         }
                     }
                 }
@@ -188,7 +180,7 @@ internal fun SongSelectionButton(
     enabled: Boolean = true,
 ) {
     IconButton(onClick = onClick, enabled = enabled, modifier = modifier.size(34.dp)) {
-        Icon(MeloraIcons.MultiSelect, "批量管理", tint = if (enabled) TextSub else TextMuted, modifier = Modifier.size(19.dp))
+        Icon(MeloraIcons.MultiSelect, "批量管理", tint = if (enabled) TextSub else TextMuted, modifier = Modifier.size(20.dp))
     }
 }
 
@@ -211,7 +203,7 @@ internal fun SongBatchActionsBar(
         val enabled = selected.isNotEmpty() && !savingFavorites
         SongBatchActionRow {
             BatchAction(
-                if (removeFavorites) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                MeloraIcons.favorite(removeFavorites),
                 if (removeFavorites) "取消收藏" else "收藏", enabled,
             ) {
                 if (savingFavorites) return@BatchAction
@@ -231,12 +223,12 @@ internal fun SongBatchActionsBar(
                     UserLibrary.setFavorites(selected, favorite = !removeFavorites)
                 }
             }
-            BatchAction(Icons.AutoMirrored.Outlined.PlaylistAdd, "添加到歌单", enabled) { addToPlaylist = selected }
-            BatchAction(Icons.AutoMirrored.Rounded.QueueMusic, "加入播放队列", enabled) {
+            BatchAction(DuotoneIcons.PlaylistAdd, "添加到歌单", enabled) { addToPlaylist = selected }
+            BatchAction(MeloraIcons.Queue, "加入播放队列", enabled) {
                 PlaybackController.addToQueue(context, selected.map(UiTrack::fromOnline))
                 selection.finish()
             }
-            BatchAction(Icons.Outlined.Download, "下载", enabled) {
+            BatchAction(DuotoneIcons.Download, "下载", enabled) {
                 val count = Downloader.enqueue(context, selected)
                 PlaybackController.postMessage(context, "已提交 $count 首下载请求")
                 selection.finish()

@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.search
 
+import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.submitLibraryWrite
 import com.leyu.melora.ui.common.chromeContentPadding
 
@@ -104,7 +105,7 @@ internal fun SearchIdleContent(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
-                                MeloraIcons.History,
+                                DuotoneIcons.History,
                                 contentDescription = null,
                                 tint = TextSub,
                                 modifier = Modifier.size(16.dp),

@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.settings
 
+import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.MeloraBottomSheet
 import com.leyu.melora.ui.common.MeloraWaitingIndicator
@@ -446,7 +447,7 @@ fun LxSourceScreen(modifier: Modifier = Modifier) {
         item {
             SettingsCard(contentPadding = PaddingValues(0.dp)) {
                 SourceGroupActionRow(
-                    icon = MeloraIcons.Download,
+                    icon = DuotoneIcons.Download,
                     title = "导入音源脚本",
                     subtitle = "支持本地文件与 HTTP/HTTPS 直链导入",
                     enabled = !busy,
@@ -467,7 +468,7 @@ fun LxSourceScreen(modifier: Modifier = Modifier) {
                 }
                 SettingsDivider(Modifier.padding(start = 64.dp, end = 16.dp))
                 SourceGroupActionRow(
-                    icon = MeloraIcons.Refresh,
+                    icon = DuotoneIcons.Reload,
                     title = "重新加载音源",
                     subtitle = "清空解析缓存并重新初始化脚本引擎",
                     enabled = !busy,
@@ -601,7 +602,7 @@ internal fun ImportSourceSheet(
             },
         )
         SourceSheetAction(
-            icon = MeloraIcons.Link,
+            icon = DuotoneIcons.Link,
             title = "从链接导入",
             subtitle = "粘贴 HTTP/HTTPS 音源脚本直链",
             titleColor = TextMain,
@@ -644,7 +645,7 @@ private fun OnlineSourceImportSheet(
 
     SourceModalSheet(
         onDismiss = onDismiss,
-        icon = MeloraIcons.Link,
+        icon = DuotoneIcons.Link,
         title = "从链接导入",
         subtitle = "支持 HTTP/HTTPS 直链；HTTP 会显示明文传输警告",
         canDismiss = { !busy || imported },
@@ -668,9 +669,9 @@ private fun OnlineSourceImportSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    MeloraIcons.Link,
+                    DuotoneIcons.Link,
                     contentDescription = null,
-                    tint = if (errorMessage != null || isCleartextHttp) MeloraAppearance.accent else BrandBlue,
+                    tint = if (errorMessage != null || isCleartextHttp) MeloraAppearance.accent else TextSub,
                     modifier = Modifier.size(20.dp),
                 )
                 Spacer(Modifier.width(10.dp))
@@ -715,7 +716,7 @@ private fun OnlineSourceImportSheet(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            SettingsIcons.Close,
+                            MeloraIcons.Close,
                             contentDescription = "清空",
                             tint = MeloraAppearance.textMuted,
                             modifier = Modifier.size(13.dp),
@@ -737,7 +738,7 @@ private fun OnlineSourceImportSheet(
             if (helperMessage.isNotBlank()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        SettingsIcons.Error,
+                        DuotoneIcons.Error,
                         contentDescription = null,
                         tint = MeloraAppearance.accent,
                         modifier = Modifier.size(13.dp),
@@ -840,7 +841,7 @@ private fun SourceRow(
             modifier = Modifier.size(36.dp),
         ) {
             Icon(
-                SettingsIcons.More,
+                MeloraIcons.MoreVertical,
                 contentDescription = "更多操作",
                 tint = TextSub,
                 modifier = Modifier.size(20.dp),
@@ -994,7 +995,7 @@ private fun SourceRow(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         SourceGroupActionRow(
-                            icon = MeloraIcons.Trash,
+                            icon = DuotoneIcons.Trash,
                             title = "删除此源",
                             subtitle = "从本地沙箱完全移除此音源脚本",
                             titleColor = deleteColor,
@@ -1037,7 +1038,7 @@ private fun LinkedSourceUpdateAction(
         else -> "与导入链接中的脚本比较"
     }
     SourceGroupActionRow(
-        icon = MeloraIcons.Refresh,
+        icon = DuotoneIcons.Reload,
         title = if (update == null) "检查更新" else "应用更新",
         subtitle = subtitle,
         titleColor = TextMain,
@@ -1319,13 +1320,13 @@ private fun ValidityProtocolBanner(snapshot: LxInspector.ValidityTest?, protocol
                 ) {
                     when (protocolStatus) {
                         LinkStatus.VALID -> Icon(
-                            SettingsIcons.Success,
+                            DuotoneIcons.Success,
                             contentDescription = null,
                             tint = protocolStatus.textColor,
                             modifier = Modifier.size(15.dp),
                         )
                         LinkStatus.INVALID -> Icon(
-                            SettingsIcons.Error,
+                            DuotoneIcons.Error,
                             contentDescription = null,
                             tint = protocolStatus.textColor,
                             modifier = Modifier.size(15.dp),
@@ -1420,13 +1421,13 @@ private fun PlaybackTestRow(test: LxInspector.PlatformTest, running: Boolean, ac
         ) {
             when {
                 result?.status == LinkStatus.VALID -> Icon(
-                    SettingsIcons.Success,
+                    DuotoneIcons.Success,
                     contentDescription = null,
                     tint = LinkStatus.VALID.textColor,
                     modifier = Modifier.size(16.dp),
                 )
                 result?.status == LinkStatus.INVALID -> Icon(
-                    SettingsIcons.Error,
+                    DuotoneIcons.Error,
                     contentDescription = null,
                     tint = LinkStatus.INVALID.textColor,
                     modifier = Modifier.size(16.dp),
@@ -1561,13 +1562,13 @@ private fun SourceStatusSummary(
                             color = statusColor,
                         )
                         actionStatus?.result == LinkStatus.VALID -> Icon(
-                            SettingsIcons.Success,
+                            DuotoneIcons.Success,
                             contentDescription = null,
                             tint = statusColor,
                             modifier = Modifier.size(15.dp),
                         )
                         actionStatus?.result == LinkStatus.INVALID -> Icon(
-                            SettingsIcons.Error,
+                            DuotoneIcons.Error,
                             contentDescription = null,
                             tint = statusColor,
                             modifier = Modifier.size(15.dp),

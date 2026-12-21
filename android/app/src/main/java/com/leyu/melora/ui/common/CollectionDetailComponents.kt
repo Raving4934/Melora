@@ -13,10 +13,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.FavoriteBorder
-import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
@@ -260,7 +256,7 @@ internal fun LocatePlayingButton(
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
-                Icons.Rounded.MyLocation,
+                MeloraIcons.Locate,
                 contentDescription = "定位当前播放",
                 tint = if (enabled) TextSub else TextMuted,
                 modifier = Modifier.size(19.dp),
@@ -357,7 +353,7 @@ internal fun CollectionInfoHeader(
             var failed by remember(image) { mutableStateOf(false) }
             Box(Modifier.size(64.dp).clip(CircleShape).background(MeloraAppearance.softFill), contentAlignment = Alignment.Center) {
                 if (image.isNullOrBlank() || failed) {
-                    Icon(Icons.Outlined.Person, null, tint = MeloraAppearance.textMuted, modifier = Modifier.size(32.dp))
+                    Icon(DuotoneIcons.Account, null, tint = MeloraAppearance.textMuted, modifier = Modifier.size(32.dp))
                 } else {
                     AsyncImage(
                         model = image, contentDescription = null, contentScale = ContentScale.Crop,
@@ -397,7 +393,7 @@ internal fun CollectionHeroArtwork(
             contentAlignment = Alignment.Center,
         ) {
             if (image.isNullOrBlank() || failed) {
-                Icon(Icons.Outlined.Person, null, tint = MeloraAppearance.textMuted, modifier = Modifier.size(size * 0.44f))
+                Icon(DuotoneIcons.Account, null, tint = MeloraAppearance.textMuted, modifier = Modifier.size(size * 0.44f))
             } else {
                 AsyncImage(
                     model = image,
@@ -452,7 +448,7 @@ internal fun CollectionBannerActions(
                     Modifier.padding(horizontal = if (withLabel) 14.dp else 11.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(if (favorite) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                    Icon(MeloraIcons.favorite(favorite),
                         if (favorite) "取消收藏" else "收藏", tint = tint, modifier = Modifier.size(18.dp))
                     if (withLabel) {
                         Spacer(Modifier.width(5.dp))
@@ -517,7 +513,7 @@ internal fun CollectionShowcaseActions(
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
-                    if (favorite) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                    MeloraIcons.favorite(favorite),
                     if (favorite) "取消收藏" else "收藏",
                     tint = if (favorite) MeloraAppearance.accent else MeloraAppearance.textSub,
                     modifier = Modifier.size(19.dp),
@@ -700,7 +696,7 @@ internal fun CollectionActionsRow(
                 Box(contentAlignment = Alignment.Center) {
                     if (loading) ShimmerBox(Modifier.size(18.dp), cornerRadius = 9.dp)
                     else Icon(
-                        if (favorite) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                        MeloraIcons.favorite(favorite),
                         if (favorite) "取消收藏" else "收藏",
                         tint = if (favorite) MeloraAppearance.accent else MeloraAppearance.textSub,
                         modifier = Modifier.size(18.dp),

@@ -25,11 +25,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -65,6 +60,7 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.BrandBlue
 import com.leyu.melora.ui.common.CardWhite
 import com.leyu.melora.ui.common.chromeHeaderBlurred
@@ -154,7 +150,7 @@ internal fun SearchInputSection(
                                 )
                                 Spacer(Modifier.width(2.dp))
                                 Icon(
-                                    Icons.Outlined.KeyboardArrowDown,
+                                    MeloraIcons.ChevronDown,
                                     contentDescription = "选择平台",
                                     tint = TextSub,
                                     modifier = Modifier.size(16.dp),
@@ -208,7 +204,7 @@ internal fun SearchInputSection(
                             modifier = Modifier.size(24.dp),
                         ) {
                             Icon(
-                                Icons.Rounded.Close,
+                                MeloraIcons.Close,
                                 contentDescription = "清除",
                                 tint = TextSub,
                                 modifier = Modifier.size(16.dp),
@@ -228,7 +224,7 @@ internal fun SearchInputSection(
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                Icons.Outlined.Search,
+                                MeloraIcons.Search,
                                 contentDescription = "搜索",
                                 tint = if (hasQuery) MaterialTheme.colorScheme.onPrimary else TextSub,
                                 modifier = Modifier.size(17.dp),
@@ -270,7 +266,7 @@ internal fun SearchInputSection(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(
-                                Icons.Outlined.Search,
+                                MeloraIcons.Search,
                                 contentDescription = null,
                                 tint = TextMuted,
                                 modifier = Modifier.size(15.dp),
@@ -422,7 +418,7 @@ private fun SearchPlatformMenu(
                                         Box(Modifier.size(checkSize), contentAlignment = Alignment.Center) {
                                             if (selected) {
                                                 Icon(
-                                                    Icons.Outlined.Check,
+                                                    MeloraIcons.Check,
                                                     contentDescription = null,
                                                     tint = selectedText,
                                                     modifier = Modifier.fillMaxSize(),

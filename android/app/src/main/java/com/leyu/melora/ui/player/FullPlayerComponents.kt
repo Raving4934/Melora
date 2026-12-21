@@ -3,6 +3,7 @@ package com.leyu.melora.ui.player
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 
+import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.BadgePill
 
 import android.os.SystemClock
@@ -39,16 +40,9 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
-import androidx.compose.material.icons.outlined.MoreHoriz
-import androidx.compose.material.icons.outlined.Person
 import com.leyu.melora.ui.common.MeloraIcons
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Repeat
-import androidx.compose.material.icons.rounded.RepeatOne
-import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.Icon
@@ -57,7 +51,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.runtime.Composable
-import com.leyu.melora.ui.common.AudioEffectsIcon
 import com.leyu.melora.playback.sdk.CatalogMetadata
 import coil3.compose.AsyncImage
 import androidx.compose.ui.layout.Layout
@@ -196,7 +189,7 @@ internal fun TrackCredits(
                 Text(initial.toString(), Modifier.clearAndSetSemantics {}, color = FullPlayerTextMuted,
                     fontSize = 21.sp, fontWeight = FontWeight.Medium, maxLines = 1)
             } else {
-                Icon(Icons.Outlined.Person, null, tint = FullPlayerTextMuted, modifier = Modifier.size(size / 2))
+                Icon(DuotoneIcons.Account, null, tint = FullPlayerTextMuted, modifier = Modifier.size(size / 2))
             }
             if (!avatar.isNullOrBlank()) {
                 AsyncImage(avatar, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
@@ -237,7 +230,7 @@ private fun CreditRow(
                 style = nameStyle, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         if (enabled) {
-            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, action, tint = FullPlayerTextMuted,
+            Icon(MeloraIcons.ChevronRight, action, tint = FullPlayerTextMuted,
                 modifier = Modifier.padding(top = if (compact) 15.dp else 20.dp).size(18.dp))
         }
     }
@@ -436,6 +429,13 @@ internal fun FullPlayerPrimaryControls(
     }
 }
 
+internal val PlayMode.controlIcon
+    get() = when (this) {
+        PlayMode.List -> MeloraIcons.Repeat
+        PlayMode.Single -> MeloraIcons.RepeatOne
+        PlayMode.Shuffle -> MeloraIcons.Shuffle
+    }
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun FullPlayerSecondaryControls(
@@ -461,11 +461,7 @@ internal fun FullPlayerSecondaryControls(
     ) {
         IconButton(onClick = onCycleMode, modifier = buttonModifier) {
             Icon(
-                imageVector = when (mode) {
-                    PlayMode.List -> Icons.Rounded.Repeat
-                    PlayMode.Single -> Icons.Rounded.RepeatOne
-                    PlayMode.Shuffle -> Icons.Rounded.Shuffle
-                },
+                imageVector = mode.controlIcon,
                 contentDescription = "循环模式",
                 tint = mutedTint,
                 modifier = Modifier.size(iconSize),
@@ -481,7 +477,7 @@ internal fun FullPlayerSecondaryControls(
         }
         IconButton(onClick = onOpenEffects, modifier = buttonModifier) {
             Icon(
-                imageVector = AudioEffectsIcon,
+                imageVector = MeloraIcons.Effects,
                 contentDescription = if (effectActive) "音效已开启" else "音效设置",
                 tint = if (effectActive) FullPlayerTextPrimary else mutedTint,
                 modifier = Modifier.size(iconSize),
@@ -489,7 +485,7 @@ internal fun FullPlayerSecondaryControls(
         }
         IconButton(onClick = onOpenQueue, modifier = buttonModifier) {
             Icon(
-                Icons.AutoMirrored.Rounded.FormatListBulleted,
+                MeloraIcons.Queue,
                 contentDescription = if (queueOpen) "收起播放队列" else "播放队列",
                 tint = if (queueOpen) FullPlayerTextPrimary else mutedTint,
                 modifier = Modifier.size(iconSize),
@@ -497,7 +493,7 @@ internal fun FullPlayerSecondaryControls(
         }
         IconButton(onClick = onShowMore, modifier = buttonModifier) {
             Icon(
-                Icons.Outlined.MoreHoriz,
+                MeloraIcons.More,
                 contentDescription = "更多操作",
                 tint = mutedTint,
                 modifier = Modifier.size(iconSize),

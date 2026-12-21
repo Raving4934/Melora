@@ -2,6 +2,7 @@ package com.leyu.melora.ui.player
 
 import com.leyu.melora.ui.theme.MeloraAppearance
 
+import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.MeloraAlertDialog
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
@@ -33,12 +34,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.Remove
-import androidx.compose.material.icons.rounded.Repeat
-import androidx.compose.material.icons.rounded.RepeatOne
-import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -207,7 +202,7 @@ fun QueuePageContent(
         ) {
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                 if (besideTransport) IconButton(onClick = onClose, modifier = Modifier.size(QueueActionSize)) {
-                    Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "收起播放队列", tint = FullPlayerTextMuted)
+                    Icon(MeloraIcons.ChevronDown, contentDescription = "收起播放队列", tint = FullPlayerTextMuted)
                 }
                 Text(
                     text = "${(currentRow + 1).coerceAtLeast(0)} / ${state.queue.size}",
@@ -356,7 +351,7 @@ fun QueuePageContent(
                                         modifier = Modifier.size(QueueActionSize).testTag("queue-remove-$index"),
                                     ) {
                                         Icon(
-                                            Icons.Rounded.Remove,
+                                            MeloraIcons.Minus,
                                             contentDescription = "移除",
                                             tint = FullPlayerTextMuted,
                                             modifier = Modifier.size(20.dp),
@@ -391,11 +386,7 @@ fun QueuePageContent(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
-                        imageVector = when (state.mode) {
-                            PlayMode.List -> Icons.Rounded.Repeat
-                            PlayMode.Single -> Icons.Rounded.RepeatOne
-                            PlayMode.Shuffle -> Icons.Rounded.Shuffle
-                        },
+                        imageVector = state.mode.controlIcon,
                         contentDescription = null,
                         tint = FullPlayerTextPrimary,
                         modifier = Modifier.size(18.dp),

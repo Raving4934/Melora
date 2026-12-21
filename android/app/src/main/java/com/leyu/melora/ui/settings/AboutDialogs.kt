@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.settings
 
+import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.MeloraIcons
 
 import com.leyu.melora.ui.common.MeloraBottomSheet
@@ -130,7 +131,7 @@ internal fun AboutModalSheet(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        SettingsIcons.Close,
+                        MeloraIcons.Close,
                         contentDescription = "关闭",
                         tint = SettingsTextSub,
                         modifier = Modifier.size(17.dp),
@@ -215,19 +216,19 @@ internal fun ApkUpdatePanel(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
-            modifier = Modifier.size(56.dp).clip(CircleShape).background(SettingsBrandBlue.copy(alpha = 0.12f)),
+            modifier = Modifier.size(56.dp).clip(CircleShape).background(MeloraAppearance.softFill),
             contentAlignment = Alignment.Center,
         ) {
             if (phase == ApkUpdatePhase.Checking) {
-                MeloraWaitingIndicator(modifier = Modifier.size(32.dp), color = SettingsBrandBlue, strokeWidth = 3.dp)
+                MeloraWaitingIndicator(modifier = Modifier.size(32.dp), color = SettingsTextSub, strokeWidth = 3.dp)
             } else {
                 Icon(
                     when {
-                        phase == ApkUpdatePhase.Failed -> SettingsIcons.Error
+                        phase == ApkUpdatePhase.Failed -> DuotoneIcons.Error
                         hasUpdate -> SettingsIcons.Update
-                        else -> SettingsIcons.Success
+                        else -> DuotoneIcons.Success
                     },
-                    contentDescription = null, tint = SettingsBrandBlue, modifier = Modifier.size(32.dp),
+                    contentDescription = null, tint = SettingsTextMain, modifier = Modifier.size(32.dp),
                 )
             }
         }
@@ -602,7 +603,7 @@ private fun CrashLogContent() {
                     shape = CircleShape,
                     modifier = Modifier.weight(1f).heightIn(min = 44.dp),
                 ) {
-                    Icon(MeloraIcons.Trash, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Icon(DuotoneIcons.Trash, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("清空日志", fontSize = 13.sp)
                 }
@@ -617,7 +618,7 @@ private fun CrashLogContent() {
                     colors = ButtonDefaults.buttonColors(containerColor = SettingsBrandBlue),
                     modifier = Modifier.weight(1f).heightIn(min = 44.dp),
                 ) {
-                    Icon(SettingsIcons.Copy, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Icon(DuotoneIcons.Copy, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("复制日志", fontSize = 13.sp)
                 }
@@ -636,7 +637,7 @@ private fun CrashLogContent() {
                         .background(Color(0xFF10B981).copy(alpha = 0.12f)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(SettingsIcons.Success, contentDescription = null, tint = Color(0xFF10B981), modifier = Modifier.size(30.dp))
+                    Icon(DuotoneIcons.Success, contentDescription = null, tint = Color(0xFF10B981), modifier = Modifier.size(30.dp))
                 }
                 Spacer(Modifier.height(12.dp))
                 Text("暂无崩溃记录", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = SettingsTextMain)
@@ -666,7 +667,7 @@ private fun CrashLogContent() {
                     shape = CircleShape,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
                 ) {
-                    Icon(SettingsIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(DuotoneIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("复制设备环境信息", fontSize = 13.sp)
                 }

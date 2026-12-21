@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.local
 
+import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.LocatePlayingButton
 import com.leyu.melora.ui.common.SongBatchActionRow
@@ -39,14 +40,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -115,7 +108,6 @@ import com.leyu.melora.ui.common.LocalChromeTopInset
 import com.leyu.melora.ui.common.DetailPageHost
 import com.leyu.melora.ui.common.rememberFastScrollToTop
 import com.leyu.melora.ui.common.titleScrollToTop
-import com.leyu.melora.ui.common.MusicShuffleIcon
 import com.leyu.melora.ui.common.PlayAllPill
 import com.leyu.melora.ui.common.PullRefreshContainer
 import com.leyu.melora.ui.common.LocalSongListState
@@ -422,7 +414,7 @@ internal fun LocalSongsListContent(
     val title: @Composable RowScope.() -> Unit = {
         if (onBack != null) {
             IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回", tint = TextMain)
+                Icon(MeloraIcons.Back, contentDescription = "返回", tint = TextMain)
             }
         } else if (onOpenDrawer != null) {
             IconButton(onClick = onOpenDrawer) {
@@ -671,7 +663,7 @@ internal fun EmptyLocalState(modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = TextMuted, modifier = Modifier.size(38.dp))
+        Icon(DuotoneIcons.Song, contentDescription = null, tint = TextMuted, modifier = Modifier.size(38.dp))
         Spacer(Modifier.height(10.dp))
         Text("还没有本地歌曲", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
         Text(
@@ -771,7 +763,7 @@ internal fun LocalListHeader(
         }
         IconButton(onClick = onPlayShuffle, enabled = hasSongs, modifier = Modifier.size(LocalListActionsHeight)) {
             Icon(
-                imageVector = MusicShuffleIcon,
+                imageVector = MeloraIcons.Shuffle,
                 contentDescription = "随机播放全部",
                 tint = if (!hasSongs) TextMuted else if (expanded) BrandBlue else TextSub,
                 modifier = if (expanded) Modifier
@@ -793,12 +785,12 @@ internal fun LocalListHeader(
             )
             LocalToolbarAction(MeloraIcons.MultiSelect, "多选", "批量管理", onClick = onStartSelection, enabled = hasSongs)
             if (onLocatePlaying != null) {
-                LocalToolbarAction(Icons.Rounded.MyLocation, "定位", "定位当前播放", onClick = onLocatePlaying)
+                LocalToolbarAction(MeloraIcons.Locate, "定位", "定位当前播放", onClick = onLocatePlaying)
             }
         } else {
             if (onLocatePlaying != null) {
                 IconButton(onClick = onLocatePlaying, modifier = Modifier.size(LocalListActionsHeight)) {
-                    Icon(Icons.Rounded.MyLocation, "定位当前播放", tint = TextSub, modifier = Modifier.size(19.dp))
+                    Icon(MeloraIcons.Locate, "定位当前播放", tint = TextSub, modifier = Modifier.size(19.dp))
                 }
             }
             IconButton(
@@ -809,7 +801,7 @@ internal fun LocalListHeader(
                     MeloraIcons.sortAZ(ascending),
                     contentDescription = "排序方式",
                     tint = TextSub,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(20.dp),
                 )
             }
             SongSelectionButton(onClick = onStartSelection, modifier = Modifier.size(LocalListActionsHeight), enabled = hasSongs)
@@ -977,7 +969,7 @@ internal fun LocalSongArtwork(
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
-            Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = TextMuted, modifier = Modifier.size(18.dp))
+            Icon(DuotoneIcons.Song, contentDescription = null, tint = TextMuted, modifier = Modifier.size(18.dp))
         }
     }
 }
@@ -998,7 +990,7 @@ internal fun LocalBatchActionsBar(
     var savingFavorites by remember { mutableStateOf(false) }
     val enabled = selected.isNotEmpty() && !savingFavorites
     SongBatchActionRow {
-        BatchAction(Icons.Rounded.FavoriteBorder, "收藏", enabled) {
+        BatchAction(MeloraIcons.FavoriteOutline, "收藏", enabled) {
             if (savingFavorites) return@BatchAction
             savingFavorites = true
             val requested = selection.selectedUids
@@ -1013,11 +1005,11 @@ internal fun LocalBatchActionsBar(
                 UserLibrary.setFavorites(selected.map { it.toOnlineSong() }, favorite = true)
             }
         }
-        BatchAction(Icons.Outlined.DeleteOutline, "永久删除", enabled && selected.none { it.cue != null }) { onDelete(selected) }
-        BatchAction(Icons.AutoMirrored.Outlined.PlaylistAdd, "添加到歌单", enabled) {
+        BatchAction(DuotoneIcons.Trash, "永久删除", enabled && selected.none { it.cue != null }) { onDelete(selected) }
+        BatchAction(DuotoneIcons.PlaylistAdd, "添加到歌单", enabled) {
             onAddToPlaylist(selected.map { it.toOnlineSong() })
         }
-        BatchAction(Icons.AutoMirrored.Rounded.QueueMusic, "播放选中队列", enabled) {
+        BatchAction(MeloraIcons.Queue, "播放选中队列", enabled) {
             PlaybackController.playQueue(context, selected.map { it.toOnlineSong() }.toUiTracks(), 0, "local.selection")
             selection.finish()
         }

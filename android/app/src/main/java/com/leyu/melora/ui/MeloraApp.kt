@@ -49,20 +49,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.QueueMusic
-import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.Explore
-import androidx.compose.material.icons.outlined.FavoriteBorder
-import androidx.compose.material.icons.outlined.Headphones
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Leaderboard
-import androidx.compose.material.icons.outlined.MusicNote
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -159,6 +145,7 @@ import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.MenuIcon
 import com.leyu.melora.ui.common.MenuTone
+import com.leyu.melora.ui.common.DuotoneIcons
 
 private val PrimaryTopBarHeight = 64.dp
 // 统一全局背景底色：高端暖灰画布 (0xFFF4F5F7)
@@ -185,14 +172,14 @@ private data class MainTabItem(
 )
 
 private val tabs = listOf(
-    MainTabItem("搜索", Icons.Outlined.Search, MenuTone.Blue),
-    MainTabItem("排行榜", Icons.Outlined.Leaderboard, MenuTone.Coral),
-    MainTabItem("发现", Icons.Outlined.Explore, MenuTone.Amber),
-    MainTabItem("歌单", Icons.AutoMirrored.Outlined.QueueMusic, MenuTone.Teal),
-    MainTabItem("听书", Icons.Outlined.Headphones, MenuTone.Violet),
-    MainTabItem("本地歌曲", Icons.Outlined.MusicNote, MenuTone.Green),
-    MainTabItem("我的列表", Icons.Outlined.FavoriteBorder, MenuTone.Indigo),
-    MainTabItem("设置", Icons.Outlined.Settings, MenuTone.Slate),
+    MainTabItem("搜索", DuotoneIcons.Search, MenuTone.Blue),
+    MainTabItem("排行榜", DuotoneIcons.Chart, MenuTone.Coral),
+    MainTabItem("发现", DuotoneIcons.Compass, MenuTone.Amber),
+    MainTabItem("歌单", DuotoneIcons.Playlist, MenuTone.Teal),
+    MainTabItem("听书", DuotoneIcons.Headphones, MenuTone.Violet),
+    MainTabItem("本地歌曲", DuotoneIcons.Local, MenuTone.Green),
+    MainTabItem("我的列表", DuotoneIcons.Heart, MenuTone.Indigo),
+    MainTabItem("设置", DuotoneIcons.Settings, MenuTone.Slate),
 )
 
 internal val StartupPage.navigationIcon: ImageVector get() = tabs[tab].icon
@@ -791,11 +778,11 @@ private fun PlaybackMessage(playback: State<PlayerUiState>, modifier: Modifier) 
                 text.contains("未找到") || text.contains("限制") || text.contains("失效")
 
             val icon = when {
-                isError -> Icons.Rounded.ErrorOutline
-                isWarning -> Icons.Rounded.WarningAmber
-                isSuccess -> Icons.Rounded.CheckCircle
-                text.contains("下载") -> Icons.Outlined.Download
-                else -> Icons.Outlined.Info
+                isError -> DuotoneIcons.Error
+                isWarning -> DuotoneIcons.Warning
+                isSuccess -> DuotoneIcons.Success
+                text.contains("下载") -> DuotoneIcons.Download
+                else -> DuotoneIcons.Info
             }
             val iconTint = when {
                 eInk -> Color.Black

@@ -47,6 +47,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.RecordConflict
 import com.leyu.melora.ui.awaitStable
+import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.MeloraTheme
 import com.leyu.melora.ui.theme.WithMeloraSheetTheme
@@ -140,7 +141,7 @@ class EInkSettingsNavigationTest {
                             Modifier.size(48.dp).testTag("before-settings-row")
                                 .focusRequester(beforeRow).focusable(),
                         )
-                        SettingsEntryItem(SettingsIcons.Tune, "测试设置", onClick = {})
+                        SettingsEntryItem(DuotoneIcons.Tune, "测试设置", onClick = {})
                     }
                 }
             }

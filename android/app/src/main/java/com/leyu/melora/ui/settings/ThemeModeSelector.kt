@@ -1,6 +1,5 @@
 package com.leyu.melora.ui.settings
 
-import com.leyu.melora.ui.common.MeloraIcons
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.snap
@@ -19,7 +18,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -30,7 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -38,16 +36,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.leyu.melora.playback.PlayerCoverStyle
 import com.leyu.melora.playback.ThemeMode
+import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.theme.MeloraAppearance
 
-internal data class VisualChoiceItem<T>(
+private data class VisualChoiceItem<T>(
     val value: T,
     val label: String,
-    val preview: @Composable (isSelected: Boolean, tint: Color) -> Unit,
+    val icon: ImageVector,
 )
 
 @Composable
-internal fun <T> VisualChoiceCards(
+private fun <T> VisualChoiceCards(
     options: List<VisualChoiceItem<T>>,
     selected: T,
     onSelect: (T) -> Unit,
@@ -69,7 +68,7 @@ internal fun <T> VisualChoiceCards(
             }
             val accent = MeloraAppearance.brand
             val bg = lerp(MeloraAppearance.softFill, MeloraAppearance.tintBlue, selection)
-            val tint = lerp(MeloraAppearance.textSub, accent, selection)
+            val tint = lerp(MeloraAppearance.textSub, MeloraAppearance.textMain, selection)
             val textColor = lerp(MeloraAppearance.textMain, accent, selection)
             val border = if (isSelected) BorderStroke(1.5.dp, accent) else MeloraAppearance.chipBorder
 
@@ -97,7 +96,7 @@ internal fun <T> VisualChoiceCards(
                         modifier = Modifier.height(26.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        item.preview(isSelected, tint)
+                        Icon(item.icon, contentDescription = null, tint = tint, modifier = Modifier.size(25.dp))
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
@@ -121,30 +120,9 @@ internal fun ThemeModeVisualSelector(
 ) {
     val items = remember {
         listOf(
-            VisualChoiceItem(ThemeMode.Auto, "跟随系统") { _, tint ->
-                Icon(
-                    imageVector = SettingsIcons.SystemTheme,
-                    contentDescription = null,
-                    tint = tint,
-                    modifier = Modifier.size(25.dp),
-                )
-            },
-            VisualChoiceItem(ThemeMode.Light, "浅色模式") { _, tint ->
-                Icon(
-                    imageVector = SettingsIcons.Sun,
-                    contentDescription = null,
-                    tint = tint,
-                    modifier = Modifier.size(25.dp),
-                )
-            },
-            VisualChoiceItem(ThemeMode.Dark, "深色模式") { _, tint ->
-                Icon(
-                    imageVector = SettingsIcons.Moon,
-                    contentDescription = null,
-                    tint = tint,
-                    modifier = Modifier.size(25.dp),
-                )
-            },
+            VisualChoiceItem(ThemeMode.Auto, "跟随系统", SettingsIcons.SystemTheme),
+            VisualChoiceItem(ThemeMode.Light, "浅色模式", SettingsIcons.Sun),
+            VisualChoiceItem(ThemeMode.Dark, "深色模式", SettingsIcons.Moon),
         )
     }
     VisualChoiceCards(
@@ -163,48 +141,9 @@ internal fun CoverStyleVisualSelector(
 ) {
     val items = remember {
         listOf(
-            VisualChoiceItem(PlayerCoverStyle.Default, "默认方形") { _, tint ->
-                Box(
-                    modifier = Modifier
-                        .size(24.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(tint.copy(alpha = 0.12f))
-                        .border(1.2.dp, tint, RoundedCornerShape(6.dp)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = MeloraIcons.Song,
-                        contentDescription = null,
-                        tint = tint,
-                        modifier = Modifier.size(13.dp),
-                    )
-                }
-            },
-            VisualChoiceItem(PlayerCoverStyle.Circle, "圆形裁切") { _, tint ->
-                Box(
-                    modifier = Modifier
-                        .size(24.dp)
-                        .clip(CircleShape)
-                        .background(tint.copy(alpha = 0.12f))
-                        .border(1.2.dp, tint, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(tint),
-                    )
-                }
-            },
-            VisualChoiceItem(PlayerCoverStyle.Vinyl, "黑胶唱片") { _, tint ->
-                Icon(
-                    imageVector = MeloraIcons.Vinyl,
-                    contentDescription = null,
-                    tint = tint,
-                    modifier = Modifier.size(25.dp),
-                )
-            },
+            VisualChoiceItem(PlayerCoverStyle.Default, "默认方形", SettingsIcons.SquareCover),
+            VisualChoiceItem(PlayerCoverStyle.Circle, "圆形裁切", SettingsIcons.CircleCover),
+            VisualChoiceItem(PlayerCoverStyle.Vinyl, "黑胶唱片", DuotoneIcons.Vinyl),
         )
     }
     VisualChoiceCards(

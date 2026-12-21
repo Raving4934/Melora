@@ -2,8 +2,6 @@ package com.leyu.melora.ui.common
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.unit.dp
@@ -39,100 +37,11 @@ internal val MeloraAboutMark: ImageVector by lazy {
     }.build()
 }
 
-internal val AudioEffectsIcon: ImageVector by lazy {
-    ImageVector.Builder(
-        name = "AudioEffectsIcon",
-        defaultWidth = 24.dp,
-        defaultHeight = 24.dp,
-        viewportWidth = 24f,
-        viewportHeight = 24f,
-    ).apply {
-        addPath(
-            pathData = addPathNodes("M3,14 V11 A9,9 0 0 1 21,11 V14"),
-            stroke = SolidColor(Color(0xFF000000)),
-            strokeLineWidth = 1.8f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-        )
-        addPath(
-            pathData = addPathNodes("M3.75,13 A1.75,1.75 0 0 1 5.5,14.75 V17.75 A1.75,1.75 0 0 1 3.75,19.5 A1.75,1.75 0 0 1 2,17.75 V14.75 A1.75,1.75 0 0 1 3.75,13 Z"),
-            fill = SolidColor(Color(0xFF000000)),
-        )
-        addPath(
-            pathData = addPathNodes("M20.25,13 A1.75,1.75 0 0 1 22,14.75 V17.75 A1.75,1.75 0 0 1 20.25,19.5 A1.75,1.75 0 0 1 18.5,17.75 V14.75 A1.75,1.75 0 0 1 20.25,13 Z"),
-            fill = SolidColor(Color(0xFF000000)),
-        )
-        addPath(
-            pathData = addPathNodes("M9,13.5 V12.5 A3,3 0 0 1 15,12.5 V13.5"),
-            stroke = SolidColor(Color(0xFF000000)),
-            strokeLineWidth = 1.6f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-        )
-        addPath(
-            pathData = addPathNodes("M12,12.8 A1.2,1.2 0 1 1 12,15.2 A1.2,1.2 0 1 1 12,12.8 Z"),
-            fill = SolidColor(Color(0xFF000000)),
-        )
-    }.build()
+/** 章节顺序使用长短条，和本地歌曲的字母排序区分。 */
+internal val ChapterAscendingIcon by lazy {
+    lineIcon("ChapterAscending", "M5.5 20V4M2.3 7.3 5.5 4l3.2 3.3M12 5h9M12 12h6M12 19h3", width = 2.3f)
 }
 
-/**
- * 音乐播放器随机播放图标（根据矢量 XML 1:1 转换）。
- * 视口 24 × 24，双轨平滑交叉流线与右向实心箭头。
- */
-internal val MusicShuffleIcon: ImageVector by lazy {
-    ImageVector.Builder(
-        name = "MusicShuffleIcon",
-        defaultWidth = 24.dp,
-        defaultHeight = 24.dp,
-        viewportWidth = 24f,
-        viewportHeight = 24f,
-    ).apply {
-        // 上半部流线：左下起步平滑交叉向上，终于实心箭头
-        addPath(
-            pathData = addPathNodes("M2,18 C6,18 8.5,14 11.5,10 C14,6.5 16,6 18.5,6"),
-            stroke = SolidColor(Color.Black),
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-        )
-        // 下半部流线：左上起步平滑交叉向下，终于实心箭头
-        addPath(
-            pathData = addPathNodes("M2,6 C6,6 8.5,10 11.5,14 C14,17.5 16,18 18.5,18"),
-            stroke = SolidColor(Color.Black),
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-        )
-        // 右上箭头 (纯正实心微导角小三角，贴合原图)
-        addPath(
-            pathData = addPathNodes("M17.5,2.5 L22.5,6 L17.5,9.5 Z"),
-            fill = SolidColor(Color.Black),
-        )
-        // 右下箭头 (纯正实心微导角小三角，贴合原图)
-        addPath(
-            pathData = addPathNodes("M17.5,14.5 L22.5,18 L17.5,21.5 Z"),
-            fill = SolidColor(Color.Black),
-        )
-    }.build()
+internal val ChapterDescendingIcon by lazy {
+    lineIcon("ChapterDescending", "M5.5 4v16M2.3 16.7 5.5 20l3.2-3.3M12 5h3M12 12h6M12 19h9", width = 2.3f)
 }
-
-/** 升/降序 SVG：保留原始路径、2px 圆端线条与 24×24 视口。 */
-internal val ChapterAscendingIcon: ImageVector by lazy {
-    chapterOrderIcon("ChapterAscending", "M11 6h7M11 12h4M11 18h2", "M4 8l2-2v12")
-}
-
-internal val ChapterDescendingIcon: ImageVector by lazy {
-    chapterOrderIcon("ChapterDescending", "M11 6h2M11 12h4M11 18h7", "M6 16l-2 2V6")
-}
-
-private fun chapterOrderIcon(name: String, lines: String, direction: String): ImageVector =
-    ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).apply {
-        for (path in listOf(lines, direction)) addPath(
-            pathData = addPathNodes(path),
-            stroke = SolidColor(Color.Black),
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-        )
-    }.build()

@@ -23,11 +23,13 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.leyu.melora.playback.BookListeningProgress
 import com.leyu.melora.playback.BackupStateLock
 import com.leyu.melora.playback.MeloraSettings
+import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.boundsInSameFrame
 import com.leyu.melora.ui.common.SongListStateProvider
 import com.leyu.melora.ui.common.SongMoreSheet
+import com.leyu.melora.ui.common.bookAlbumOf
 import com.leyu.melora.ui.common.rememberBookResumePoint
 import com.leyu.melora.ui.theme.MeloraTheme
 import com.leyu.melora.ui.withDialogViewport
@@ -214,14 +216,9 @@ class BookProgramUiTest {
         compose.onNodeWithText("收藏专辑").assertExists()
         compose.onNodeWithText("下载本集").assertExists()
         compose.onNodeWithText("移除播放记录").assertExists()
-        if (Build.VERSION.SDK_INT >= 28) {
-            val bitmap = compose.onNode(isDialog()).captureToImage().asAndroidBitmap()
-            File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "book-program-menu.png")
-                .outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            bitmap.recycle()
-        }
         val resume = compose.onNodeWithText("继续收听").performScrollTo()
         compose.awaitStable(resume)
+        captureMenu("book-program-menu.png")
         resume.performClick()
         compose.waitUntil(5_000) { resumed == 1 }
         compose.runOnIdle { assertFalse(open.value); assertEquals(1, resumed) }
@@ -231,10 +228,45 @@ class BookProgramUiTest {
         compose.setContent {
             MeloraTheme { SongListStateProvider { SongMoreSheet(chapter, onDismiss = {}) } }
         }
-        compose.onNodeWithText("播放本集").assertExists()
+        val play = compose.onNodeWithText("播放本集")
+        compose.awaitStable(play)
+        play.assertIsDisplayed().assertHasClickAction()
+        compose.onNodeWithText("从头播放本集").assertHasClickAction()
         compose.onNodeWithText("收藏本集").assertExists()
         compose.onNodeWithText("收藏专辑").assertExists()
         compose.onNodeWithText("添加到歌单").assertDoesNotExist()
+        captureMenu("book-chapter-menu.png")
+    }
+
+    @Test fun favoritingAlbumKeepsChapterActionAndBothRowPositions() {
+        val previous = UserLibrary.favoritePlaylists.value
+        try {
+            UserLibrary.favoritePlaylists.value = emptyList()
+            compose.setContent {
+                MeloraTheme { SongListStateProvider { SongMoreSheet(chapter, onDismiss = {}) } }
+            }
+            val episode = compose.onNodeWithText("收藏本集").performScrollTo()
+            val album = compose.onNodeWithText("收藏专辑")
+            compose.awaitStable(episode)
+            val before = compose.boundsInSameFrame(album, episode)
+            compose.runOnIdle { UserLibrary.favoritePlaylists.value = listOf(requireNotNull(bookAlbumOf(chapter))) }
+            val remove = compose.onNodeWithText("取消收藏专辑")
+            compose.awaitStable(remove)
+            remove.assertHasClickAction()
+            episode.assertHasClickAction()
+            assertEquals(before, compose.boundsInSameFrame(remove, episode))
+            captureMenu("book-album-favorite.png")
+        } finally {
+            UserLibrary.favoritePlaylists.value = previous
+        }
+    }
+
+    private fun captureMenu(filename: String) {
+        if (Build.VERSION.SDK_INT < 28) return
+        val bitmap = compose.onNode(isDialog()).captureToImage().asAndroidBitmap()
+        File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, filename)
+            .outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bitmap.recycle()
     }
 
     @Test fun programAlbumActionDoesNotPlayAndMusicActionsStayUnchanged() {

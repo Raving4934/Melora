@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.my
 
+import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.sourceAliasDisplay
 import android.content.ClipboardManager
@@ -20,9 +21,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -242,10 +240,10 @@ internal fun PlaylistImportSheet(
                         Row(Modifier.fillMaxWidth().padding(bottom = 16.dp).testTag("playlist-import-header"),
                             verticalAlignment = Alignment.Top) {
                             Box(Modifier.weight(1f)) {
-                                PlaylistSheetHeader(MeloraIcons.Link, "导入歌单", "粘贴分享链接，收藏整张歌单")
+                                PlaylistSheetHeader(DuotoneIcons.Link, "导入歌单", "粘贴分享链接，收藏整张歌单")
                             }
                             IconButton(onClick = dismiss, enabled = !saving) {
-                                Icon(Icons.Outlined.Close, "关闭导入歌单", tint = TextSub, modifier = Modifier.size(20.dp))
+                                Icon(MeloraIcons.Close, "关闭导入歌单", tint = TextSub, modifier = Modifier.size(20.dp))
                             }
                         }
                     },
@@ -318,11 +316,11 @@ internal fun PlaylistImportSheet(
                                     if (result != null) {
                                         IconButton(onClick = { keyboard?.hide(); sourceExpanded = !sourceExpanded }, enabled = !busy,
                                             modifier = Modifier.testTag(if (expanded) "playlist-import-collapse-link" else "playlist-import-edit-link")) {
-                                            Icon(if (expanded) Icons.Outlined.ExpandLess else MeloraIcons.Rename,
+                                            Icon(if (expanded) MeloraIcons.ChevronUp else DuotoneIcons.Rename,
                                                 if (expanded) "收起链接" else "编辑链接", tint = TextSub, modifier = Modifier.size(19.dp))
                                         }
                                         IconButton(onClick = { keyboard?.hide(); read() }, enabled = !busy) {
-                                            Icon(MeloraIcons.Refresh, "重新读取", tint = if (busy) TextSub else BrandBlue, modifier = Modifier.size(21.dp))
+                                            Icon(DuotoneIcons.Reload, "重新读取", tint = if (busy) TextSub else BrandBlue, modifier = Modifier.size(21.dp))
                                         }
                                     }
                                 }
@@ -463,7 +461,7 @@ internal fun PlaylistSheetHeader(
                                 .clickable(role = Role.Button, onClick = onImportClick),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(MeloraIcons.Link, null, tint = palette.brand, modifier = Modifier.size(16.dp))
+                            Icon(DuotoneIcons.Link, null, tint = palette.brand, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("从链接导入", fontSize = 13.sp, lineHeight = 18.sp, color = palette.brand, maxLines = 1)
                         }

@@ -32,8 +32,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.HourglassEmpty
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -252,7 +250,7 @@ internal fun MeloraSheetHandle(
 internal fun MeloraWaitingIndicator(modifier: Modifier, color: Color, strokeWidth: Dp) {
     if (currentMeloraSheetPalette().isEInk) {
         Icon(
-            Icons.Outlined.HourglassEmpty,
+            DuotoneIcons.Hourglass,
             contentDescription = null,
             tint = color,
             modifier = modifier.semantics { progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate },

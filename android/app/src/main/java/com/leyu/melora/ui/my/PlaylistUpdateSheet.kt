@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.my
 
+import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.MeloraIcons
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -14,15 +15,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ExpandLess
-import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Sync
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -198,7 +190,7 @@ internal fun PlaylistUpdateContent(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         contentPadding = PaddingValues(bottom = 4.dp),
         header = {
-            PlaylistSheetHeader(MeloraIcons.Refresh, "从原歌单更新",
+            PlaylistSheetHeader(DuotoneIcons.Reload, "从原歌单更新",
                 "先预览变化，再确认保存")
             Spacer(Modifier.height(14.dp))
         },
@@ -302,7 +294,7 @@ internal fun PlaylistUpdateContent(
                             state.error != null -> {
                                 StatusHeading(
                                     palette = palette,
-                                    icon = Icons.Rounded.ErrorOutline,
+                                    icon = DuotoneIcons.Error,
                                     iconBg = errorIconBg,
                                     iconTint = palette.accent,
                                     title = "暂未完成更新",
@@ -318,7 +310,7 @@ internal fun PlaylistUpdateContent(
                             preview == null -> {
                                 StatusHeading(
                                     palette = palette,
-                                    icon = Icons.Outlined.Sync,
+                                    icon = DuotoneIcons.Sync,
                                     iconBg = palette.iconWell(palette.tintBlue),
                                     iconTint = palette.brand,
                                     title = "查看这次有哪些变化",
@@ -333,7 +325,7 @@ internal fun PlaylistUpdateContent(
                             !preview.hasChanges && preview.isPartial -> {
                                 StatusHeading(
                                     palette = palette,
-                                    icon = Icons.Rounded.WarningAmber,
+                                    icon = DuotoneIcons.Warning,
                                     iconBg = amberIconBg,
                                     iconTint = amberFg,
                                     title = "部分更新 · 暂无可保存变化",
@@ -348,7 +340,7 @@ internal fun PlaylistUpdateContent(
                             !preview.hasChanges -> {
                                 StatusHeading(
                                     palette = palette,
-                                    icon = Icons.Rounded.CheckCircle,
+                                    icon = DuotoneIcons.Success,
                                     iconBg = palette.iconWell(palette.tintBlue),
                                     iconTint = palette.brand,
                                     title = "歌单已是最新",
@@ -363,7 +355,7 @@ internal fun PlaylistUpdateContent(
                             else -> {
                                 StatusHeading(
                                     palette = palette,
-                                    icon = if (preview.isPartial) Icons.Rounded.WarningAmber else Icons.Outlined.Sync,
+                                    icon = if (preview.isPartial) DuotoneIcons.Warning else DuotoneIcons.Sync,
                                     iconBg = if (preview.isPartial) amberIconBg else palette.iconWell(palette.tintBlue),
                                     iconTint = if (preview.isPartial) amberFg else palette.brand,
                                     title = "${if (preview.isPartial) "部分更新预览" else "更新预览"} · 更新后 ${preview.updated.songs.size} 首",
@@ -428,7 +420,7 @@ internal fun PlaylistUpdateContent(
                         verticalAlignment = Alignment.Top,
                     ) {
                         Icon(
-                            Icons.Outlined.Info,
+                            DuotoneIcons.Info,
                             contentDescription = null,
                             tint = amberFg,
                             modifier = Modifier.padding(top = 2.dp).size(16.dp),
@@ -488,7 +480,7 @@ internal fun PlaylistUpdateContent(
                         verticalAlignment = Alignment.Top,
                     ) {
                         Icon(
-                            Icons.Outlined.Info,
+                            DuotoneIcons.Info,
                             contentDescription = null,
                             tint = palette.brand,
                             modifier = Modifier.padding(top = 2.dp).size(16.dp),
@@ -537,7 +529,7 @@ internal fun PlaylistUpdateContent(
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
                                 Icon(
-                                    Icons.Rounded.ContentCopy,
+                                    DuotoneIcons.Copy,
                                     contentDescription = null,
                                     tint = palette.brand,
                                     modifier = Modifier.size(14.dp),
@@ -700,10 +692,10 @@ private fun UpdateDisclosure(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(MeloraIcons.Link, null, tint = palette.textSub, modifier = Modifier.size(16.dp))
+                Icon(DuotoneIcons.Link, null, tint = palette.textSub, modifier = Modifier.size(16.dp))
                 Text(title, color = palette.textMain, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
                 Icon(
-                    if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    if (expanded) MeloraIcons.ChevronUp else MeloraIcons.ChevronDown,
                     null,
                     tint = palette.textSub,
                     modifier = Modifier.size(18.dp),

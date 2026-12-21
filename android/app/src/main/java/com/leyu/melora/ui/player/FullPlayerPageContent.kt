@@ -19,8 +19,6 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
@@ -29,7 +27,6 @@ import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 
@@ -38,7 +35,7 @@ import com.leyu.melora.ui.common.PageBackHandler as BackHandler
 import com.leyu.melora.ui.common.DetailPageHost
 import com.leyu.melora.ui.common.MeloraBottomSheet
 import com.leyu.melora.ui.common.MeloraIcons
-import com.leyu.melora.ui.common.lineIcon
+import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.SheetActionDivider
 import com.leyu.melora.ui.common.SheetActionTitle
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
@@ -163,18 +160,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import com.leyu.melora.ui.common.rememberDesktopLyricsToggle
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.MusicNote
-import androidx.compose.material.icons.outlined.Sensors
 import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.FormatAlignCenter
 import androidx.compose.material.icons.automirrored.rounded.FormatAlignLeft
-import androidx.compose.material.icons.rounded.FormatBold
-import androidx.compose.material.icons.rounded.BlurOn
-import androidx.compose.material.icons.rounded.Animation
-import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -513,7 +502,7 @@ internal fun FullPlayerPageContent(
                     modifier = if (compactLandscapeNormal) Modifier else Modifier.offset(x = 13.dp),
                 ) {
                     Icon(
-                        Icons.Outlined.Sensors,
+                        MeloraIcons.PlaybackDevice,
                         contentDescription = "播放设备",
                         tint = FullPlayerTextMuted.copy(alpha = if (compactLandscapeNormal) 0.68f else 1f),
                         modifier = Modifier.size(if (compactLandscapeNormal) 20.dp else 22.dp),
@@ -917,7 +906,7 @@ internal fun FullPlayerPageContent(
                         modifier = Modifier.align(Alignment.TopEnd).padding(top = 8.dp)
                             .size(48.dp).graphicsLayer { alpha = 1f - immersion.value }.testTag("player-collapse"),
                     ) {
-                        Icon(Icons.Rounded.KeyboardArrowDown, "收起播放页", tint = FullPlayerTextMuted)
+                        Icon(MeloraIcons.ChevronDown, "收起播放页", tint = FullPlayerTextMuted)
                     }
                 }
             }
@@ -1141,7 +1130,7 @@ internal fun ImmersiveTrackNotes(
                 }.padding(vertical = if (twoColumn) 10.dp else 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(artist ?: "未知艺术家", fontSize = 18.sp, lineHeight = 26.sp,
                     color = FullPlayerTextMuted, modifier = Modifier.weight(1f))
-                if (canOpenArtist) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null,
+                if (canOpenArtist) Icon(MeloraIcons.ChevronRight, null,
                     tint = FullPlayerTextMuted.copy(alpha = 0.5f), modifier = Modifier.size(18.dp))
             }
             if (twoColumn) {
@@ -1159,7 +1148,7 @@ internal fun ImmersiveTrackNotes(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(album ?: "未知专辑", fontSize = 20.sp, lineHeight = 28.sp,
                         fontWeight = FontWeight.Medium, color = FullPlayerTextPrimary, modifier = Modifier.weight(1f))
-                    if (album != null) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null,
+                    if (album != null) Icon(MeloraIcons.ChevronRight, null,
                         tint = FullPlayerTextMuted.copy(alpha = 0.5f), modifier = Modifier.size(18.dp))
                 }
             }
@@ -1499,7 +1488,7 @@ internal fun SongsCollectionPage(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             IconButton(onClick = onBack) {
-                                Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回", tint = MeloraAppearance.textMain)
+                                Icon(MeloraIcons.Back, "返回", tint = MeloraAppearance.textMain)
                             }
                             Box(
                                 modifier = Modifier
@@ -2362,14 +2351,14 @@ internal fun LyricsToolsPanel(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             LyricsToolButton(
-                Icons.Outlined.PictureInPictureAlt,
+                DuotoneIcons.Lyrics,
                 if (desktopLyricsEnabled) "关闭桌面歌词" else "开启桌面歌词",
                 isSelected = desktopLyricsEnabled,
             ) { onDesktopLyricsChanged(!desktopLyricsEnabled) }
-            LyricsToolButton(Icons.Outlined.MusicNote, "歌词来源与写入", onClick = onOpenSource)
+            LyricsToolButton(DuotoneIcons.Song, "歌词来源与写入", onClick = onOpenSource)
             LyricsToolDivider()
             LyricsToolButton(
-                Icons.Rounded.RestartAlt,
+                DuotoneIcons.Undo,
                 "重置字号，恢复${LyricsUiConfig.DEFAULT_FONT_SIZE_SP.toInt()}sp",
                 iconSize = 19.dp,
                 enabled = config.fontSizeSp != LyricsUiConfig.DEFAULT_FONT_SIZE_SP,
@@ -2385,18 +2374,18 @@ internal fun LyricsToolsPanel(
                 if (config.isCentered) Icons.Rounded.FormatAlignCenter else Icons.AutoMirrored.Rounded.FormatAlignLeft,
                 "居中对齐", iconSize = 20.dp, isSelected = config.isCentered,
             ) { onConfigChange(config.copy(isCentered = !config.isCentered)) }
-            LyricsToolButton(Icons.Rounded.FormatBold, "加粗歌词", iconSize = 20.dp, isSelected = config.isBold) {
+            LyricsToolButton(MeloraIcons.LyricsBold, "加粗歌词", isSelected = config.isBold) {
                 onConfigChange(config.copy(isBold = !config.isBold))
             }
             LyricsToolDivider()
             LyricsToolButton(
-                Icons.Rounded.BlurOn, "虚化非当前歌词", iconSize = 20.dp,
+                DuotoneIcons.LyricsBlur, "虚化非当前歌词",
                 isSelected = !eInk && config.isBlurEnabled, disabledReason = disabledEffects,
             ) {
                 onConfigChange(config.copy(isBlurEnabled = !config.isBlurEnabled))
             }
             LyricsToolButton(
-                Icons.Rounded.Animation, "逐字微浮起", iconSize = 20.dp,
+                DuotoneIcons.WordLift, "逐字微浮起",
                 isSelected = liftDisabledReason == null && config.isWordLiftEnabled, disabledReason = liftDisabledReason,
             ) {
                 onConfigChange(config.copy(isWordLiftEnabled = !config.isWordLiftEnabled))
@@ -2479,7 +2468,7 @@ internal fun TimerSettingsBottomSheet(
                     .verticalScroll(rememberScrollState())
                     .padding(start = 8.dp, end = 8.dp, bottom = 20.dp),
             ) {
-                SheetActionTitle(MeloraIcons.Timer, "睡眠与播放设置", Modifier.padding(horizontal = 12.dp))
+                SheetActionTitle(DuotoneIcons.Timer, "睡眠与播放设置", Modifier.padding(horizontal = 12.dp))
                 SheetActionDivider()
                 Box(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) { speedRow() }
                 TimerSwitchRow(
@@ -2641,15 +2630,12 @@ private fun SpeedStepButton(icon: ImageVector, label: String, enabled: Boolean, 
 
 private val audioEffectIcons by lazy {
     mapOf(
-        "pop" to MeloraIcons.Song,
-        "vocal" to lineIcon("Vocal", "M9 6a3 3 0 1 1 6 0v5a3 3 0 0 1-6 0ZM5 10v1a7 7 0 0 0 14 0v-1M12 18v3M9 21h6"),
-        "speech" to MeloraIcons.Book,
-        "rock" to lineIcon("Rock", "M3 10v4M7.5 6v12M12 3v18M16.5 7v10M21 10v4"),
-        "concert" to lineIcon("Concert", "M4 6q-4 6 0 12M8 8q-3 4 0 8M16 8q3 4 0 8M20 6q4 6 0 12M12 10v4"),
-        "bass" to lineIcon(
-            "Bass",
-            "M7 3h10q2 0 2 2v14q0 2-2 2H7q-2 0-2-2V5q0-2 2-2ZM15.5 14a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0M12 6.6h.01",
-        ),
+        "pop" to DuotoneIcons.Song,
+        "vocal" to DuotoneIcons.Vocal,
+        "speech" to DuotoneIcons.Book,
+        "rock" to DuotoneIcons.Rock,
+        "concert" to DuotoneIcons.Concert,
+        "bass" to DuotoneIcons.Bass,
     )
 }
 
@@ -2757,7 +2743,7 @@ private fun AudioEffectCard(
     modifier: Modifier,
 ) {
     val palette = currentMeloraSheetPalette()
-    val icon = audioEffectIcons[preset.id] ?: MeloraIcons.Song
+    val icon = audioEffectIcons[preset.id] ?: DuotoneIcons.Song
     val tint = when {
         !selected -> palette.textMain
         palette.isEInk -> palette.textMain
@@ -2869,6 +2855,6 @@ internal fun ImmersivePlaybackControls(
         IconButton(onClick = onToggle) { Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
             if (playing) "暂停" else "播放", tint = FullPlayerTextPrimary) }
         IconButton(onClick = onNext) { Icon(Icons.Rounded.SkipNext, "下一首", tint = FullPlayerTextPrimary) }
-        IconButton(onClick = onExit) { Icon(Icons.Rounded.Close, "退出沉浸播放", tint = FullPlayerTextPrimary) }
+        IconButton(onClick = onExit) { Icon(MeloraIcons.Close, "退出沉浸播放", tint = FullPlayerTextPrimary) }
     }
 }

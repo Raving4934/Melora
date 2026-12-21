@@ -158,11 +158,11 @@ private fun SongQuickActions(song: OnlineSong, favorite: Boolean, afterClose: ((
         }
     }
     QuickAction(
-        if (favorite) MeloraIcons.HeartFilled else MeloraIcons.Heart,
+        MeloraIcons.favorite(favorite),
         if (favorite) "取消收藏" else "收藏到我的列表",
         active = favorite,
     ) { submitLibraryWrite { UserLibrary.toggleFavorite(song) } }
-    QuickAction(MeloraIcons.NextInQueue, "下一首播放") {
+    QuickAction(DuotoneIcons.NextInQueue, "下一首播放") {
         PlaybackController.addToQueueNext(context, UiTrack.fromOnline(song))
     }
 }
@@ -203,31 +203,31 @@ internal fun SongActions(
     }
     if (includeLibraryActions) {
         if (!popup) SongQuickActions(song, favorite, afterClose)
-        Action(MeloraIcons.PlaylistAdd, "添加到歌单", opensPicker = true, click = onAdd)
+        Action(DuotoneIcons.PlaylistAdd, "添加到歌单", opensPicker = true, click = onAdd)
     }
     if (downloadAllowed) {
         val state = LocalSongListState.current
         val upgrade = !song.isBookChapter && local != null
         Action(
-            MeloraIcons.Download,
+            DuotoneIcons.Download,
             if (song.isBookChapter) "下载本集" else if (upgrade) "下载更高音质" else "下载音频",
             if (upgrade) "先检查音质提升，无更优版本不新增记录" else null,
         ) { state.downloadTarget = song to local }
     }
     if (onDeleteLocal != null && local != null && local.tagExtension() != null) {
         val editor = LocalSongListState.current.editor
-        Action(MeloraIcons.Rename, "编辑歌曲信息", "修改音频文件中的标签、歌词和封面") { editor.open(local) }
+        Action(DuotoneIcons.Rename, "编辑歌曲信息", "修改音频文件中的标签、歌词和封面") { editor.open(local) }
     }
     if (onRemoveFromPlaylist != null || onDeleteLocal != null) {
         if (popup) HorizontalDivider(Modifier.padding(horizontal = 14.dp, vertical = 4.dp), color = DividerSoft)
         else SheetActionDivider()
     }
     if (onRemoveFromPlaylist != null) {
-        Action(MeloraIcons.Remove, "从歌单移除", "仅从此歌单列表中移除该歌曲",
+        Action(DuotoneIcons.Remove, "从歌单移除", "仅从此歌单列表中移除该歌曲",
             destructive = true, click = onRemoveFromPlaylist)
     }
     if (onDeleteLocal != null) {
-        Action(MeloraIcons.Trash, "永久删除", "从设备中删除该音频文件，无法恢复",
+        Action(DuotoneIcons.Trash, "永久删除", "从设备中删除该音频文件，无法恢复",
             destructive = true, click = onDeleteLocal)
     }
 }

@@ -143,7 +143,13 @@ internal fun <T> SettingsChoiceMenu(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (icon != null) Icon(icon(option), null, tint = tint, modifier = Modifier.size(20.dp))
+                            if (icon != null) {
+                                Icon(
+                                    icon(option), null,
+                                    tint = if (selected) SettingsTextMain else SettingsTextSub,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
                             Text(
                                 label(option),
                                 color = tint,

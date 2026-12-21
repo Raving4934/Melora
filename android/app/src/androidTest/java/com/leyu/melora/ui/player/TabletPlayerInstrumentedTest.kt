@@ -78,6 +78,7 @@ class TabletPlayerInstrumentedTest {
     @Test fun expandedPlayerHasOneCoverAndOneReadingPaneAndCollapseRemainsReachable() {
         showPlayer()
         compose.onNodeWithTag("player-expanded-layout").assertIsDisplayed()
+        compose.onNodeWithContentDescription("播放设备").assertIsDisplayed().assertIsEnabled().assertHasClickAction()
         compose.onAllNodesWithTag("player-artwork").assertCountEquals(1)
         val cover = compose.onNodeWithTag("player-artwork").fetchSemanticsNode().boundsInRoot
         val reader = compose.onNodeWithTag("player-reading-pane").fetchSemanticsNode().boundsInRoot

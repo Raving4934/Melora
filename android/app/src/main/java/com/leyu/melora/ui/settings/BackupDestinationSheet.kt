@@ -54,6 +54,7 @@ import com.leyu.melora.playback.BackupOrigin
 import com.leyu.melora.playback.WebDavBackup
 import com.leyu.melora.playback.WebDavBackupList
 import com.leyu.melora.playback.WebDavConfig
+import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.MeloraBottomSheet
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
 import com.leyu.melora.ui.common.runCatchingCancellable
@@ -343,7 +344,7 @@ private fun NetworkRestoreNotice(
 private fun NetworkBackupProgress(modifier: Modifier) {
     val label = "正在读取网络备份"
     if (MeloraAppearance.isEInk) {
-        Icon(SettingsIcons.Hourglass, contentDescription = label, modifier = modifier, tint = backupSheetAccent)
+        Icon(DuotoneIcons.Hourglass, contentDescription = label, modifier = modifier, tint = backupSheetAccent)
     } else {
         CircularProgressIndicator(
             modifier = modifier.semantics { contentDescription = label },

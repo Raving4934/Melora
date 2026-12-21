@@ -44,8 +44,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material3.Icon
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorProducer
@@ -66,6 +64,7 @@ import com.leyu.melora.playback.sdk.CoverRefresh
 import coil3.size.Precision
 import coil3.size.Scale
 import com.leyu.melora.playback.PlayerCoverStyle
+import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.artworkRetryDelayMs
 import com.leyu.melora.ui.common.isLoadableArtworkUri
 
@@ -437,7 +436,7 @@ internal fun PlayerArtwork.Draw(modifier: Modifier, style: PlayerCoverStyle) {
             ) {
                 VinylDisc(Modifier.fillMaxWidth(0.88f).aspectRatio(1f))
             }
-            else -> Icon(rememberVectorPainter(Icons.Outlined.MusicNote), placeholderTint, null, Modifier.fillMaxSize(0.28f))
+            else -> Icon(rememberVectorPainter(DuotoneIcons.Song), placeholderTint, null, Modifier.fillMaxSize(0.28f))
         }
         val layer = incoming
         if (layer?.image != null) {

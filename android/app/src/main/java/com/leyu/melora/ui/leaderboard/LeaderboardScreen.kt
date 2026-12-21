@@ -2,6 +2,7 @@ package com.leyu.melora.ui.leaderboard
 
 import com.leyu.melora.ui.theme.currentWindowLayout
 import dev.chrisbanes.haze.rememberHazeState
+import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.recordContainerPlayback
 import com.leyu.melora.ui.common.PlayAllPill
 import com.leyu.melora.ui.common.ChromeScaffold
@@ -55,8 +56,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
@@ -994,7 +993,7 @@ private fun GenreHeading(layout: FeaturedBoardLayout, loading: Boolean = false) 
             ShimmerBox(Modifier.size(iconSize), cornerRadius = 6.dp)
             ShimmerTextLine(title, fontSize, fontWeight = weight, shimmerHeight = 17.dp)
         } else {
-            Icon(Icons.Outlined.Explore, null, tint = BrandBlue, modifier = Modifier.size(iconSize))
+            Icon(DuotoneIcons.Compass, null, tint = BrandBlue, modifier = Modifier.size(iconSize))
             Text(
                 title,
                 color = TextMain,

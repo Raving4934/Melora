@@ -3,6 +3,7 @@ package com.leyu.melora.ui.player
 import androidx.compose.foundation.border
 import com.leyu.melora.ui.theme.MeloraAppearance
 
+import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.MeloraAlertDialog
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -11,8 +12,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.draw.clip
@@ -87,7 +86,7 @@ internal fun LyricsSourceSheet(track: UiTrack, localFile: LocalPlaybackFile?, on
                     onClick = { scope.launch { findCandidate(true); PlaybackController.refreshLyrics(audioUid) } },
                     colors = ButtonDefaults.textButtonColors(contentColor = colors.textPrimary, disabledContentColor = colors.textSecondary),
                     contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.width(100.dp).heightIn(min = 48.dp).testTag("lyrics-source-search")) {
-                    Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
+                    Icon(DuotoneIcons.Reload, null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("重新查找", fontSize = 13.sp)
                 }

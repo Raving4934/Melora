@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.audiobook
 
+import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.bookAlbumOf
 import com.leyu.melora.ui.common.MeloraBottomSheet
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
@@ -14,9 +15,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.listSaver
@@ -158,7 +156,7 @@ fun AudiobooksScreen(
                         onCategoryChange = { category = it },
                         navigationIcon = {
                             IconButton(onClick = { detail = null }) {
-                                Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回听书", tint = TextMain)
+                                Icon(MeloraIcons.Back, "返回听书", tint = TextMain)
                             }
                         },
                     )
@@ -317,7 +315,7 @@ internal fun BookAuthorPage(author: String, onBack: () -> Unit, standalone: Bool
                         .padding(start = 4.dp, end = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回", tint = TextMain) }
+                    IconButton(onClick = onBack) { Icon(MeloraIcons.Back, "返回", tint = TextMain) }
                     Column(
                         Modifier.weight(1f).fillMaxHeight().titleScrollToTop(scrollToTop),
                         verticalArrangement = Arrangement.Center,
@@ -356,7 +354,7 @@ private fun RankPage(tab: KwBookApi.BookRankTab, onBack: () -> Unit, onOpen: (On
                     .padding(start = 4.dp, end = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回", tint = TextMain) }
+                IconButton(onClick = onBack) { Icon(MeloraIcons.Back, "返回", tint = TextMain) }
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -371,7 +369,7 @@ private fun RankPage(tab: KwBookApi.BookRankTab, onBack: () -> Unit, onOpen: (On
                         Row(Modifier.padding(start = 11.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(tag.name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
                             Spacer(Modifier.width(3.dp))
-                            Icon(Icons.Rounded.KeyboardArrowDown, "选择${tab.name}分类", tint = TextSub, modifier = Modifier.size(15.dp))
+                            Icon(MeloraIcons.ChevronDown, "选择${tab.name}分类", tint = TextSub, modifier = Modifier.size(15.dp))
                         }
                     }
                 }

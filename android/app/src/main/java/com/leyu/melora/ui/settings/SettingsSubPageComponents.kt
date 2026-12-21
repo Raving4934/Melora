@@ -1,6 +1,6 @@
 package com.leyu.melora.ui.settings
 
-import com.leyu.melora.ui.common.MeloraIcons
+import com.leyu.melora.ui.common.DuotoneIcons
 import androidx.compose.foundation.border
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -791,7 +791,7 @@ internal fun OtherSettingsSubPage(onBack: () -> Unit) {
                 SettingsDivider(Modifier.padding(vertical = 10.dp))
 
                 CacheClearRow(
-                    icon = MeloraIcons.Song,
+                    icon = DuotoneIcons.Song,
                     label = "音频缓存",
                     sizeText = formatCacheBytes(cacheStats.audioBytes),
                     enabled = cacheStats.audioBytes > 0L && !cacheBusy,
@@ -811,7 +811,7 @@ internal fun OtherSettingsSubPage(onBack: () -> Unit) {
                 SettingsDivider(Modifier.padding(horizontal = 4.dp))
 
                 CacheClearRow(
-                    icon = SettingsIcons.Lyrics,
+                    icon = DuotoneIcons.Lyrics,
                     label = "歌词缓存",
                     sizeText = formatCacheBytes(cacheStats.lyricBytes),
                     enabled = cacheStats.lyricBytes > 0L && !cacheBusy,
@@ -860,19 +860,19 @@ internal fun AboutSubPage(onBack: () -> Unit) {
 
             // 分组 1: 软件更新与系统诊断
             item {
-                SettingsCard {
+                SettingsCard(contentPadding = PaddingValues(vertical = 6.dp)) {
                     SettingsEntryItem(
                         icon = SettingsIcons.Update,
                         title = "检测更新",
                         onClick = updater::checkForUpdates,
                     )
-                    SettingsDivider(Modifier.padding(start = 56.dp))
+                    SettingsDivider(Modifier.padding(start = 60.dp))
                     SettingsEntryItem(
                         icon = SettingsIcons.Diagnostics,
                         title = "崩溃日志",
                         onClick = { modal = AboutModal.CrashLog },
                     )
-                    SettingsDivider(Modifier.padding(start = 56.dp))
+                    SettingsDivider(Modifier.padding(start = 60.dp))
                     SettingsEntryItem(
                         icon = SettingsIcons.Help,
                         title = "常见问题",
@@ -883,19 +883,19 @@ internal fun AboutSubPage(onBack: () -> Unit) {
 
             // 分组 2: 法律、隐私与合规说明
             item {
-                SettingsCard {
+                SettingsCard(contentPadding = PaddingValues(vertical = 6.dp)) {
                     SettingsEntryItem(
                         icon = SettingsIcons.Shield,
                         title = "用户隐私协议",
                         onClick = { modal = AboutModal.Privacy },
                     )
-                    SettingsDivider(Modifier.padding(start = 56.dp))
+                    SettingsDivider(Modifier.padding(start = 60.dp))
                     SettingsEntryItem(
                         icon = SettingsIcons.Code,
                         title = "开源许可",
                         onClick = { modal = AboutModal.Licenses },
                     )
-                    SettingsDivider(Modifier.padding(start = 56.dp))
+                    SettingsDivider(Modifier.padding(start = 60.dp))
                     SettingsEntryItem(
                         icon = SettingsIcons.License,
                         title = "免责声明",

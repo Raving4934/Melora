@@ -7,8 +7,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.material3.Text
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredWidth
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
@@ -31,6 +29,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.awaitIme
 import com.leyu.melora.ui.boundsInSameFrame
+import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.theme.MeloraTheme
 import java.io.File
 import org.junit.Assert.*
@@ -260,7 +259,7 @@ class PlaylistEditSheetTest {
             CompositionLocalProvider(LocalDensity provides Density(density.density, 1.6f)) {
                 MeloraTheme {
                     Box(Modifier.requiredWidth(320.dp).padding(16.dp)) {
-                        PlaylistSheetHeader(Icons.AutoMirrored.Rounded.QueueMusic, "新建歌单", "为喜欢的音乐留一个位置", onImportClick = {})
+                        PlaylistSheetHeader(DuotoneIcons.Playlist, "新建歌单", "为喜欢的音乐留一个位置", onImportClick = {})
                     }
                 }
             }

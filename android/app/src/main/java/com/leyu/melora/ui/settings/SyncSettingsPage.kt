@@ -71,6 +71,7 @@ import com.leyu.melora.playback.WebDavConfig
 import com.leyu.melora.playback.WebDavConfigStore
 import com.leyu.melora.playback.WebDavException
 import com.leyu.melora.playback.WebDavSync
+import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.enumNameSaver
 import com.leyu.melora.ui.common.MeloraBottomSheet
@@ -266,7 +267,7 @@ internal fun SyncSettingsSubPage(onBack: () -> Unit) {
                     if (recordsBusy) {
                         val label = "正在处理 WebDAV 同步"
                         if (MeloraAppearance.isEInk) {
-                            Icon(SettingsIcons.Hourglass, contentDescription = label, tint = SettingsTextMain)
+                            Icon(DuotoneIcons.Hourglass, contentDescription = label, tint = SettingsTextMain)
                         } else {
                             CircularProgressIndicator(
                                 modifier = Modifier.semantics { contentDescription = label },
@@ -297,7 +298,7 @@ internal fun SyncSettingsSubPage(onBack: () -> Unit) {
                 }
                 if (syncEnabled) {
                     SettingsDivider()
-                    SettingsEntryItem(SettingsIcons.Sync, "立即同步",
+                    SettingsEntryItem(DuotoneIcons.Sync, "立即同步",
                         syncStatus.ifBlank { "等待同步" },
                         enabled = recordsAvailable && saved != null) {
                         runAction("", FeedbackArea.RECORDS) {
@@ -309,7 +310,7 @@ internal fun SyncSettingsSubPage(onBack: () -> Unit) {
                     if (syncConflicts.isNotEmpty()) {
                         SettingsDivider()
                         SettingsEntryItem(
-                            icon = SettingsIcons.Sync,
+                            icon = DuotoneIcons.Sync,
                             title = "处理同步冲突",
                             desc = "${syncConflicts.size} 项记录需要你选择",
                             enabled = recordsAvailable && saved != null,
@@ -567,13 +568,13 @@ private fun BackupIgnoreSheet(
 }
 
 private val BackupSection.icon get() = when (this) {
-    BackupSection.SETTINGS -> SettingsIcons.Tune
-    BackupSection.FAVORITES -> MeloraIcons.Heart
-    BackupSection.PLAYLISTS -> MeloraIcons.Playlist
-    BackupSection.RECENT_PLAYS -> MeloraIcons.History
-    BackupSection.SEARCH_HISTORY -> MeloraIcons.Search
-    BackupSection.PLAYBACK_PROGRESS -> MeloraIcons.Book
-    BackupSection.SOURCES -> SettingsIcons.AudioSource
+    BackupSection.SETTINGS -> DuotoneIcons.Tune
+    BackupSection.FAVORITES -> DuotoneIcons.Heart
+    BackupSection.PLAYLISTS -> DuotoneIcons.Playlist
+    BackupSection.RECENT_PLAYS -> DuotoneIcons.History
+    BackupSection.SEARCH_HISTORY -> DuotoneIcons.Search
+    BackupSection.PLAYBACK_PROGRESS -> DuotoneIcons.Book
+    BackupSection.SOURCES -> DuotoneIcons.AudioSource
 }
 
 @Composable

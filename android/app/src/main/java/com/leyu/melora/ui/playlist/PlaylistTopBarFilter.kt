@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.playlist
 
+import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.MeloraBottomSheet
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
 import com.leyu.melora.ui.common.rememberSheetDismiss
@@ -31,8 +32,6 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -168,7 +167,7 @@ fun PlaylistTopBarFilter(wide: Boolean = false, onOpenPlatformPicker: () -> Unit
                     modifier = Modifier.widthIn(max = if (wide) 142.dp else 86.dp),
                 )
                 Icon(
-                    Icons.Rounded.KeyboardArrowDown,
+                    MeloraIcons.ChevronDown,
                     contentDescription = "选择歌单分类",
                     tint = MeloraAppearance.textSub,
                     modifier = Modifier
@@ -209,7 +208,7 @@ fun PlaylistTopBarFilter(wide: Boolean = false, onOpenPlatformPicker: () -> Unit
                     modifier = Modifier.widthIn(max = if (wide) 130.dp else 90.dp),
                 )
                 Icon(
-                    Icons.Rounded.KeyboardArrowDown,
+                    MeloraIcons.ChevronDown,
                     contentDescription = "切换平台",
                     tint = MeloraAppearance.textSub,
                     modifier = Modifier.size(if (wide) 18.dp else 14.dp),

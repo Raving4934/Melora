@@ -38,12 +38,6 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.MyLocation
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -257,7 +251,7 @@ internal fun RowScope.BookChapterActions(
                 val arrowModifier = Modifier.size(BookChapterArrowSize).testTag("book-chapter-picker-arrow")
                 if (placeholder) ShimmerBox(arrowModifier, cornerRadius = 4.dp)
                 else Icon(
-                    Icons.Rounded.KeyboardArrowDown,
+                    MeloraIcons.ChevronDown,
                     contentDescription = null,
                     tint = pillIcon,
                     modifier = arrowModifier,
@@ -481,7 +475,7 @@ internal fun BookChapterPicker(
                                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                         Text(highlighted, Modifier.weight(1f), fontSize = 13.5.sp, lineHeight = 19.sp,
                                             color = TextMain, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                        Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, tint = TextMuted, modifier = Modifier.size(14.dp))
+                                        Icon(MeloraIcons.ChevronRight, contentDescription = null, tint = TextMuted, modifier = Modifier.size(14.dp))
                                     }
                                 }
                                 Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(.5.dp).background(MeloraAppearance.divider))
@@ -569,7 +563,7 @@ private fun BookChapterSearchBar(
                     horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(if (searchByTitle) Icons.AutoMirrored.Rounded.ArrowForward else Icons.Rounded.MyLocation,
+                    Icon(if (searchByTitle) MeloraIcons.Search else MeloraIcons.Locate,
                         contentDescription = null, modifier = Modifier.size(16.dp))
                     Text(actionLabel, style = ChapterActionStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
@@ -624,7 +618,7 @@ private fun BookChapterSearchField(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Rounded.Search, contentDescription = null, tint = TextSub, modifier = Modifier.size(18.dp))
+                    Icon(MeloraIcons.Search, contentDescription = null, tint = TextSub, modifier = Modifier.size(18.dp))
                     Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                         if (query.isEmpty()) {
                             Text(ChapterSearchHint, style = ChapterInputStyle, color = TextSub,
@@ -634,7 +628,7 @@ private fun BookChapterSearchField(
                     }
                     if (query.isNotEmpty()) {
                         IconButton(onClick = { state.clearText() }, modifier = Modifier.size(40.dp)) {
-                            Icon(Icons.Rounded.Close, contentDescription = "清空选集输入", tint = TextSub, modifier = Modifier.size(16.dp))
+                            Icon(MeloraIcons.Close, contentDescription = "清空选集输入", tint = TextSub, modifier = Modifier.size(16.dp))
                         }
                     }
                 }

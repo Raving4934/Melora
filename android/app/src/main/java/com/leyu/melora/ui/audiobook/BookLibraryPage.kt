@@ -4,9 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -27,6 +24,7 @@ import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.sdk.KwBookApi
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
+import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.*
 import com.leyu.melora.ui.common.PageBackHandler as BackHandler
 import kotlinx.coroutines.currentCoroutineContext
@@ -141,7 +139,7 @@ private fun BookLibraryHeader(
         Modifier.fillMaxWidth().background(chromeHeaderColor()).height(64.dp).padding(start = 4.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回听书", tint = TextMain) }
+        IconButton(onClick = onBack) { Icon(MeloraIcons.Back, "返回听书", tint = TextMain) }
         Box(Modifier.weight(1f).fillMaxHeight().then(titleModifier), contentAlignment = Alignment.CenterStart) {
             Text("分类书库", fontSize = 18.sp, fontWeight = FontWeight.Medium, color = TextMain,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -154,7 +152,7 @@ private fun BookLibraryHeader(
                 Text(category, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TextMain,
                     modifier = Modifier.widthIn(max = 86.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.width(3.dp))
-                Icon(Icons.Rounded.KeyboardArrowDown, null, tint = TextSub,
+                Icon(MeloraIcons.ChevronDown, null, tint = TextSub,
                     modifier = Modifier.size(15.dp).graphicsLayer { rotationZ = if (expanded) 180f else 0f })
             }
         }

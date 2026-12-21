@@ -33,8 +33,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.MusicNote
 
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -133,7 +131,7 @@ internal fun isLoadableArtworkUri(url: String): Boolean {
         scheme == "android.resource"
 }
 
-/** 目录缩略图按行或卡片的尺寸加载，缺少地址时显示音符。 */
+/** 目录缩略图按行或卡片的尺寸加载，缺少地址时按内容类型占位。 */
 @Composable
 fun SongArtwork(
     url: String?,
@@ -150,7 +148,13 @@ fun SongArtwork(
                 .border(0.8.dp, Color.White.copy(alpha = 0.06f), shape),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Outlined.MusicNote, null, Modifier.fillMaxSize(0.28f), tint = Color.White.copy(alpha = 0.40f))
+            val fallback = when (kind) {
+                CoverKind.Song -> DuotoneIcons.Song
+                CoverKind.Book -> DuotoneIcons.Headphones
+                CoverKind.Playlist -> DuotoneIcons.Playlist
+                CoverKind.Board -> DuotoneIcons.Chart
+            }
+            Icon(fallback, null, Modifier.fillMaxSize(0.28f), tint = Color.White.copy(alpha = 0.40f))
         }
         return
     }
@@ -679,28 +683,28 @@ fun SongMoreSheet(
             song.albumName.takeIf { it.isNotBlank() },
         ).joinToString(" · ").ifBlank { "未知歌手" },
         cover = cover ?: song.img,
-        fallback = if (isBook) MeloraIcons.Headphones else MeloraIcons.Song,
+        fallback = if (isBook) DuotoneIcons.Headphones else DuotoneIcons.Song,
         playing = isCurrentSong,
         onDismiss = onDismiss,
     ) { closeSheet ->
         if (isBook) {
-            SheetAction(MeloraIcons.Play, if (onResumeBook != null) "继续收听" else "播放本集") {
+            SheetAction(DuotoneIcons.Playback, if (onResumeBook != null) "继续收听" else "播放本集") {
                 closeSheet {
                     onDismiss()
                     if (onResumeBook != null) onResumeBook() else PlaybackController.playTrack(context, UiTrack.fromOnline(song))
                 }
             }
-            SheetAction(MeloraIcons.Replay, "从头播放本集") {
+            SheetAction(DuotoneIcons.Replay, "从头播放本集") {
                 closeSheet { onDismiss(); PlaybackController.restartBookChapter(context, song) }
             }
             if (book != null && onOpenBookAlbum != null) {
-                SheetAction(MeloraIcons.Book, "查看专辑", showArrow = true) {
+                SheetAction(DuotoneIcons.Book, "查看专辑", showArrow = true) {
                     closeSheet { onDismiss(); onOpenBookAlbum(book) }
                 }
             }
             if (book != null) {
                 SheetAction(
-                    icon = if (isBookFavorite) MeloraIcons.HeartFilled else MeloraIcons.Heart,
+                    icon = MeloraIcons.favorite(isBookFavorite),
                     label = if (isBookFavorite) "取消收藏专辑" else "收藏专辑",
                     active = isBookFavorite,
                 ) {
@@ -709,7 +713,7 @@ fun SongMoreSheet(
             }
             if (onResumeBook == null || isFavorite) {
                 SheetAction(
-                    icon = if (isFavorite) MeloraIcons.HeartFilled else MeloraIcons.Heart,
+                    icon = MeloraIcons.favorite(isFavorite),
                     label = if (isFavorite) "取消收藏本集" else "收藏本集",
                     active = isFavorite,
                 ) {
@@ -727,7 +731,7 @@ fun SongMoreSheet(
         )
         if (isBook && onRemoveRecentProgram != null) {
             SheetActionDivider()
-            SheetAction(MeloraIcons.Remove, "移除播放记录", destructive = true) {
+            SheetAction(DuotoneIcons.Remove, "移除播放记录", destructive = true) {
                 closeSheet { onRemoveRecentProgram(); onDismiss() }
             }
         }
@@ -923,7 +927,7 @@ fun AddToPlaylistSheet(
                         SongArtwork(cover, Modifier.size(42.dp), cornerRadius = 10)
                     } else {
                         Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) {
-                            Icon(MeloraIcons.Playlist, null, Modifier.size(23.dp), tint = palette.textSub)
+                            Icon(DuotoneIcons.Playlist, null, Modifier.size(23.dp), tint = palette.textSub)
                         }
                     }
                     Spacer(Modifier.width(12.dp))

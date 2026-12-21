@@ -142,8 +142,9 @@ class SongRowSelectionActionTest {
         val shared = SongListState(mutableStateOf(listOf(file)), mutableStateOf(false), mutableStateOf(null),
             favorites = mutableStateOf(setOf(file.localUid())))
         var deleted = 0
+        val viewport = mutableStateOf(IntSize(900, 640))
         compose.setContent {
-            val window = object : WindowInfo by LocalWindowInfo.current { override val containerSize = IntSize(900, 640) }
+            val window = object : WindowInfo by LocalWindowInfo.current { override val containerSize = viewport.value }
             CompositionLocalProvider(
                 LocalDensity provides Density(1f), LocalWindowInfo provides window, LocalSongListState provides shared,
             ) {
@@ -156,7 +157,14 @@ class SongRowSelectionActionTest {
                 }
             }
         }
+        // 小横屏只保留时长和更多，展开后才有行内快捷操作。
+        compose.awaitStable(compose.onNodeWithContentDescription("更多"))
+        compose.onNodeWithText("02:00").assertIsDisplayed()
+        compose.onNodeWithContentDescription("取消收藏").assertDoesNotExist()
+        compose.onNodeWithContentDescription("下一首播放").assertDoesNotExist()
+        compose.runOnIdle { viewport.value = IntSize(1000, 640) }
         compose.awaitStable(compose.onNodeWithContentDescription("取消收藏"))
+        compose.onNodeWithContentDescription("下一首播放").assertIsDisplayed().assertHasClickAction()
         compose.onNodeWithText("02:00").assertIsDisplayed()
         compose.onNodeWithContentDescription("永久删除").assertDoesNotExist()
         compose.onNodeWithContentDescription("更多").performClick()

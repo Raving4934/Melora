@@ -1,6 +1,6 @@
 package com.leyu.melora.ui.settings
 
-import com.leyu.melora.ui.common.MeloraIcons
+import com.leyu.melora.ui.common.DuotoneIcons
 
 import android.Manifest
 import android.os.Build
@@ -261,7 +261,7 @@ private fun WebDavConnectionEditor(
                         state = server,
                         label = "服务器地址",
                         placeholder = "https://nas.example.com/dav/",
-                        icon = MeloraIcons.Link,
+                        icon = DuotoneIcons.Link,
                         enabled = !busy,
                         keyboardType = KeyboardType.Uri,
                     )
@@ -279,7 +279,7 @@ private fun WebDavConnectionEditor(
                         state = account,
                         label = "账号",
                         placeholder = "服务器要求登录时填写",
-                        icon = MeloraIcons.Account,
+                        icon = DuotoneIcons.Account,
                         enabled = !busy,
                     )
                     SettingsDivider(Modifier.padding(start = 48.dp))
@@ -340,7 +340,7 @@ private fun ConnectionField(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(icon, null, tint = fieldColor, modifier = Modifier.size(20.dp))
+            Icon(icon, null, tint = if (focused) SettingsTextMain else SettingsTextSub, modifier = Modifier.size(20.dp))
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(label, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = fieldColor)
                 Box(Modifier.fillMaxWidth()) {
@@ -426,7 +426,7 @@ private fun WebDavFeedback(feedback: ConnectionFeedback?, action: ConnectionActi
     ) {
         if (feedback != null) {
             Icon(
-                if (failed) SettingsIcons.Error else SettingsIcons.Success,
+                if (failed) DuotoneIcons.Error else DuotoneIcons.Success,
                 null,
                 tint = color,
                 modifier = Modifier.size(16.dp),

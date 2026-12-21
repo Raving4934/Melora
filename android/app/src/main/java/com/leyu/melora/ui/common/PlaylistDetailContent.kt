@@ -32,8 +32,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import com.leyu.melora.ui.theme.MeloraAppearance
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -163,7 +161,7 @@ fun PlaylistDetailContent(
                     onCategoryChange = { category = it },
                     navigationIcon = {
                         IconButton(onClick = onClose) {
-                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回原专辑", tint = TextMain)
+                            Icon(MeloraIcons.Back, contentDescription = "返回原专辑", tint = TextMain)
                         }
                     },
                     initialQuery = query,
@@ -611,7 +609,7 @@ private fun PlaylistDetailPage(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 IconButton(onClick = onBack) {
-                                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回", tint = TextMain)
+                                    Icon(MeloraIcons.Back, contentDescription = "返回", tint = TextMain)
                                 }
                                 Box(
                                     modifier = Modifier.weight(1f).fillMaxHeight().padding(end = 16.dp)
