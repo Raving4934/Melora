@@ -14,7 +14,6 @@ import android.os.Build
 import com.leyu.melora.ui.common.rememberDesktopLyricsToggle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,14 +21,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -52,11 +49,6 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
-import com.leyu.melora.playback.ApkUpdater
-import com.leyu.melora.ui.common.ChromeScaffold
-import com.leyu.melora.ui.common.chromeContentPadding
-import com.leyu.melora.BuildConfig
 import com.leyu.melora.R
 import com.leyu.melora.playback.AudioCacheStore
 import com.leyu.melora.playback.AudioQualityBadge
@@ -74,7 +66,6 @@ import com.leyu.melora.startup.StartupPage
 import com.leyu.melora.ui.navigationIcon
 import com.leyu.melora.ui.common.BadgePill
 import com.leyu.melora.ui.common.runCatchingCancellable
-import com.leyu.melora.ui.common.MeloraAboutMark
 import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.componentBlurSupported
 import kotlinx.coroutines.launch
@@ -820,97 +811,5 @@ internal fun OtherSettingsSubPage(onBack: () -> Unit) {
             }
         }
 
-    }
-}
-// 6. 二级菜单：关于乐屿
-@Composable
-internal fun AboutSubPage(onBack: () -> Unit) {
-    val updater: ApkUpdater = viewModel(factory = ApkUpdater.factory)
-    var modal by remember { mutableStateOf<AboutModal?>(null) }
-
-    ChromeScaffold(expectedTopBarHeight = 64.dp, topBar = { SubPageTopBar(title = "关于乐屿", onBack = onBack) }) {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = chromeContentPadding(PaddingValues(horizontal = 16.dp, vertical = 10.dp)),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            // 应用核心标识与版本
-            item {
-                Spacer(Modifier.height(8.dp))
-                Image(
-                    imageVector = MeloraAboutMark,
-                    contentDescription = null,
-                )
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    "乐屿 · Melora",
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = SettingsTextMain,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "本地 v${BuildConfig.VERSION_NAME}（Media3 播放引擎）",
-                    fontSize = 12.sp,
-                    color = SettingsTextSub,
-                )
-                Spacer(Modifier.height(4.dp))
-            }
-
-            // 分组 1: 软件更新与系统诊断
-            item {
-                SettingsCard(contentPadding = PaddingValues(vertical = 6.dp)) {
-                    SettingsEntryItem(
-                        icon = SettingsIcons.Update,
-                        title = "检测更新",
-                        onClick = updater::checkForUpdates,
-                    )
-                    SettingsDivider(Modifier.padding(start = 60.dp))
-                    SettingsEntryItem(
-                        icon = SettingsIcons.Diagnostics,
-                        title = "崩溃日志",
-                        onClick = { modal = AboutModal.CrashLog },
-                    )
-                    SettingsDivider(Modifier.padding(start = 60.dp))
-                    SettingsEntryItem(
-                        icon = SettingsIcons.Help,
-                        title = "常见问题",
-                        onClick = { modal = AboutModal.Faq },
-                    )
-                }
-            }
-
-            // 分组 2: 法律、隐私与合规说明
-            item {
-                SettingsCard(contentPadding = PaddingValues(vertical = 6.dp)) {
-                    SettingsEntryItem(
-                        icon = SettingsIcons.Shield,
-                        title = "用户隐私协议",
-                        onClick = { modal = AboutModal.Privacy },
-                    )
-                    SettingsDivider(Modifier.padding(start = 60.dp))
-                    SettingsEntryItem(
-                        icon = SettingsIcons.Code,
-                        title = "开源许可",
-                        onClick = { modal = AboutModal.Licenses },
-                    )
-                    SettingsDivider(Modifier.padding(start = 60.dp))
-                    SettingsEntryItem(
-                        icon = SettingsIcons.License,
-                        title = "免责声明",
-                        onClick = { modal = AboutModal.Disclaimer },
-                    )
-                }
-            }
-        }
-    }
-
-    // 弹窗展示
-    modal?.let { currentModal ->
-        AboutModalSheet(
-            modal = currentModal,
-            onDismiss = { modal = null },
-        )
     }
 }

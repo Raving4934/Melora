@@ -10,7 +10,7 @@ import com.leyu.melora.ui.common.rememberSheetDismiss
 import com.leyu.melora.ui.common.runCatchingCancellable
 import android.content.Context
 import android.content.Intent
-import java.net.URLEncoder
+import com.leyu.melora.playback.UpdateChecker
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -81,7 +81,6 @@ internal enum class AboutModal(val title: String) {
     Licenses("开源许可"),
     Disclaimer("免责声明"),
     CrashLog("崩溃日志"),
-    Faq("常见问题"),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -146,13 +145,12 @@ internal fun AboutModalSheet(
                 AboutModal.Licenses -> OpenSourceLicensesContent()
                 AboutModal.Disclaimer -> DisclaimerContent()
                 AboutModal.CrashLog -> CrashLogContent()
-                AboutModal.Faq -> FaqContent()
             }
         }
     }
 }
 
-private fun Context.openProjectLink(url: String) {
+internal fun Context.openProjectLink(url: String) {
     try {
         startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
     } catch (_: RuntimeException) {
@@ -173,7 +171,7 @@ private fun UpdateContent() {
         onInstall = updater::install,
         onCheck = updater::checkForUpdates,
         onReleases = {
-            context.openProjectLink("https://github.com/Raving4934/Melora/releases")
+            context.openProjectLink(UpdateChecker.RELEASES_PAGE_URL)
         },
     )
 }
@@ -674,73 +672,6 @@ private fun CrashLogContent() {
             }
         }
     }
-}
-
-// ---------------- 6. 常见问题 ----------------
-@Composable
-private fun FaqContent() {
-    val context = LocalContext.current
-    var logText by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(Unit) {
-        logText = withContext(Dispatchers.IO) { CrashLogger.readLog() }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(max = 520.dp)
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        PolicySection(
-            title = "1. 如何确认下载的是官方版本？",
-            content = "本项目只通过 GitHub 发布，其他渠道均为第三方转载发布，请自行鉴别可信度。本项目没有任何媒体账号，谨防被骗！",
-        )
-        PolicySection(
-            title = "2. 遇到广告、引流、异常权限申请或签名不一致提示？",
-            content = "使用过程中如遇到广告 · 引流或特殊权限申请，或升级提示签名不一致，表明你当前版本为第三方修改版。为了你的安全，请即刻卸载！",
-        )
-        PolicySection(
-            title = "3. 本软件是否有官方交流群或群组？",
-            content = "本软件未建立亦未授权任何官方交流群（包括 QQ 群、微信群、Telegram 等），无任何形式的收费或付费进群。凡声称“官方群”、“交流群”或引流进群的均为第三方冒充，切勿轻信，谨防上当受骗！",
-        )
-        PolicySection(
-            title = "4. 遇到软件 Bug 如何反馈？",
-            content = "如遇软件 bug，可复制崩溃日志到 GitHub 提交 Issue（下方直达链接能快速填充日志）。",
-        )
-
-        Button(
-            onClick = {
-                val body = buildIssueBody(logText)
-                val url = "https://github.com/Raving4934/Melora/issues/new?body=" +
-                    URLEncoder.encode(body, "UTF-8")
-                context.openProjectLink(url)
-            },
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = SettingsBrandBlue),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
-        ) {
-            Icon(SettingsIcons.ExternalLink, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("前往 GitHub 提交 Issue", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-        }
-    }
-}
-
-private fun buildIssueBody(log: String?): String {
-    val logSection = log?.takeIf { it.isNotBlank() }?.take(4000) ?: "（暂无崩溃日志）"
-    return """
-        ### 问题描述
-        <!-- 请补充复现步骤、截图或其他说明 -->
-
-        ### 设备信息
-        ${CrashLogger.getDeviceInfo()}
-
-        ### 崩溃日志
-        $logSection
-    """.trimIndent()
 }
 
 @Composable

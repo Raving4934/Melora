@@ -18,12 +18,16 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
@@ -37,6 +41,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -57,21 +62,22 @@ class SettingsContentWidthInstrumentedTest {
 
     private val page = mutableStateOf<SettingsSubPage>(SettingsSubPage.None)
     private val widthDp = mutableStateOf(1280)
+    private val heightDp = mutableStateOf(800)
     private var density = 1f
     private fun showSettings(fontScale: Float? = null) {
         compose.setContent {
             BoxWithConstraints(Modifier.fillMaxSize()) {
-                // 用真实像素构造逻辑窗口，手机模拟器也能验证 1280×800dp 的布局。
+                // 用真实像素构造逻辑窗口，在同一台模拟器上复测不同宽高。
                 val logicalDensity = minOf(
                     constraints.maxWidth / widthDp.value.toFloat(),
-                    constraints.maxHeight / 800f,
+                    constraints.maxHeight / heightDp.value.toFloat(),
                 )
                 val logicalFontScale = fontScale ?: LocalDensity.current.fontScale
                 density = logicalDensity
                 CompositionLocalProvider(LocalDensity provides Density(logicalDensity, logicalFontScale)) {
                     MeloraTheme {
                         Box(
-                            Modifier.requiredSize(widthDp.value.dp, 800.dp)
+                            Modifier.requiredSize(widthDp.value.dp, heightDp.value.dp)
                                 .consumeWindowInsets(WindowInsets.safeDrawing)
                                 .testTag("settings-test-viewport"),
                         ) {
@@ -89,7 +95,7 @@ class SettingsContentWidthInstrumentedTest {
         compose.waitForIdle()
     }
 
-    private fun assertGeometry(subPage: SettingsSubPage) {
+    private fun assertGeometry(subPage: SettingsSubPage, aboutUsesColumns: Boolean = false) {
         // 弹层也有滚动语义，宽度断言只测量设置页视口内的正文。
         val scroll = compose.onNode(hasScrollAction() and hasAnyAncestor(hasTestTag("settings-test-viewport")))
         val nav = compose.onNodeWithContentDescription(if (subPage == SettingsSubPage.None) "打开侧栏" else "返回")
@@ -108,16 +114,21 @@ class SettingsContentWidthInstrumentedTest {
         assertEquals("${subPage.title}滚动区域顶部不变", viewport.top, body.top, 1f)
 
         // 这两页把留白放在 contentPadding：仅检查滚动容器会漏掉卡片贴边或限宽回归。
-        val cardLabel = when (subPage) {
-            SettingsSubPage.CustomSource -> "自动换源"
-            SettingsSubPage.About -> "检测更新"
+        val card = when (subPage) {
+            SettingsSubPage.CustomSource -> requireNotNull(
+                compose.onNodeWithText("自动换源").fetchSemanticsNode().parent,
+            )
+            SettingsSubPage.About -> compose.onNodeWithTag("about-brand").fetchSemanticsNode()
             else -> null
-        }
-        if (cardLabel != null) {
-            val card = requireNotNull(compose.onNodeWithText(cardLabel).fetchSemanticsNode().parent)
-                .boundsInRoot
+        }?.boundsInRoot
+        if (card != null) {
+            val rightEdge = if (subPage == SettingsSubPage.About && aboutUsesColumns) {
+                compose.onNodeWithTag("about-questions").fetchSemanticsNode().boundsInRoot.right
+            } else {
+                card.right
+            }
             assertEquals("${subPage.title}卡片左侧16dp边距", viewport.left + 16f * density, card.left, 1f)
-            assertEquals("${subPage.title}卡片右侧16dp边距", viewport.right - 16f * density, card.right, 1f)
+            assertEquals("${subPage.title}卡片右侧16dp边距", viewport.right - 16f * density, rightEdge, 1f)
         }
 
         assertTrue(
@@ -126,18 +137,125 @@ class SettingsContentWidthInstrumentedTest {
         )
     }
 
-    private fun checkAllPages(width: Int) {
+    private fun checkAllPages(width: Int, aboutUsesColumns: Boolean = false) {
         widthDp.value = width
-        showSettings()
+        showSettings(fontScale = 1f)
         SettingsSubPage.entries.forEach { subPage ->
             compose.runOnIdle { page.value = subPage }
-            assertGeometry(subPage)
+            assertGeometry(subPage, aboutUsesColumns = aboutUsesColumns)
         }
     }
 
-    @Test fun allSettingsPagesFillTheContentPaneWithConsistentGutters() = checkAllPages(1280)
+    @Test fun allSettingsPagesFillTheContentPaneWithConsistentGutters() = checkAllPages(1280, aboutUsesColumns = true)
 
     @Test fun allSettingsPagesKeepTheirPhoneWidthAndExistingGutters() = checkAllPages(390)
+
+    @Test
+    fun aboutKeepsBrandActionsReadableAndExpandsFaqInlineOnNarrowWindows() {
+        widthDp.value = 320
+        page.value = SettingsSubPage.About
+        showSettings(fontScale = 1.5f)
+
+        for (title in listOf("检测更新", "版本记录")) {
+            compose.onNodeWithText(title).assertIsDisplayed().assertHasClickAction().assertIsEnabled()
+            val layout = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithText(title, useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layout)) }
+            val text = layout.single()
+            // 语义树重建的段落可能占满整行，按实际文字边界检查按钮内有无裁切。
+            val diagnostic = "$title 在窄屏大字号下分配 ${text.size}，行末 ${text.getLineRight(0)}"
+            assertEquals(diagnostic, 1, text.lineCount)
+            assertEquals(diagnostic, title.length, text.getLineEnd(0, visibleEnd = true))
+            assertFalse(diagnostic, text.isLineEllipsized(0))
+            assertTrue(diagnostic, text.getLineLeft(0) >= -1f && text.getLineRight(0) <= text.size.width + 1f)
+            assertTrue(diagnostic, text.getLineBottom(0) <= text.size.height + 1f)
+        }
+
+        val list = compose.onNode(hasScrollAction())
+        list.performScrollToNode(hasText("常见问题"))
+        compose.onNodeWithText("常见问题").assertIsDisplayed()
+        list.performScrollToNode(hasText("如何获取官方版本？"))
+        compose.onNodeWithText("如何获取官方版本？").assertIsDisplayed().assertHasClickAction()
+
+        val question = hasText("遇到问题如何反馈？") and hasClickAction()
+        val issue = hasText("前往 GitHub 提交 Issue") and hasClickAction()
+        list.performScrollToNode(question)
+        compose.onNode(issue).assertDoesNotExist()
+        compose.onNode(question).assertIsDisplayed().performClick()
+        list.performScrollToNode(issue)
+        compose.onNode(issue).assertIsDisplayed().assertIsEnabled()
+
+        list.performScrollToNode(question)
+        compose.onNode(question).performClick()
+        compose.onNode(issue).assertDoesNotExist()
+    }
+
+    @Test
+    fun aboutResourceActionsStayReachableOnWideWindows() {
+        widthDp.value = 1280
+        page.value = SettingsSubPage.About
+        showSettings(fontScale = 1f)
+
+        assertAboutColumns()
+        val (brand, resources) = compose.boundsInSameFrame(
+            compose.onNodeWithTag("about-brand"),
+            compose.onNodeWithTag("about-resources"),
+        )
+        assertEquals("资源卡与品牌卡左边缘对齐", brand.left, resources.left, 1f)
+        assertEquals("资源卡与品牌卡右边缘对齐", brand.right, resources.right, 1f)
+        assertTrue("资源卡位于品牌卡下方", resources.top > brand.bottom)
+        val list = compose.onNode(hasScrollAction())
+        for (title in listOf("崩溃日志", "用户隐私协议", "开源许可", "免责声明")) {
+            val entry = hasText(title) and hasClickAction()
+            list.performScrollToNode(entry)
+            compose.onNode(entry).assertIsDisplayed().assertIsEnabled()
+        }
+    }
+
+    @Test
+    fun aboutShowsFaqOnTheFirstScreenInLandscapeAndKeepsItExpandedOnResize() {
+        widthDp.value = 800
+        heightDp.value = 360
+        page.value = SettingsSubPage.About
+        showSettings(fontScale = 1f)
+
+        assertGeometry(SettingsSubPage.About, aboutUsesColumns = true)
+        assertAboutColumns()
+        compose.onAllNodes(hasScrollAction(), useUnmergedTree = true).assertCountEquals(1)
+        compose.onNodeWithText("检测更新").assertIsDisplayed().assertHasClickAction()
+        compose.onNodeWithText("版本记录").assertIsDisplayed().assertHasClickAction()
+        compose.onNodeWithText("常见问题").assertIsDisplayed()
+        compose.onNodeWithText("为什么能搜到歌曲却无法播放？").assertIsDisplayed()
+
+        val question = hasText("如何获取官方版本？") and hasClickAction()
+        val answer = hasText("乐屿只在 GitHub 发布", substring = true)
+        compose.onNode(question).assertIsDisplayed().performClick()
+        compose.onNode(answer).assertIsDisplayed()
+
+        val list = compose.onNode(hasScrollAction())
+        val disclaimer = hasText("免责声明") and hasClickAction()
+        list.performScrollToNode(disclaimer)
+        compose.onNode(disclaimer).assertIsDisplayed().assertIsEnabled()
+
+        compose.runOnIdle {
+            widthDp.value = 390
+            heightDp.value = 800
+        }
+        list.performScrollToNode(question)
+        val expanded = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "已展开")
+        compose.onNode(question and expanded).assertIsDisplayed()
+        list.performScrollToNode(answer)
+        compose.onNode(answer).assertIsDisplayed()
+    }
+
+    private fun assertAboutColumns() {
+        val (brand, questions) = compose.boundsInSameFrame(
+            compose.onNodeWithTag("about-brand"),
+            compose.onNodeWithTag("about-questions"),
+        )
+        assertEquals("品牌卡与常见问题卡顶部对齐", brand.top, questions.top, 1f)
+        assertTrue("常见问题卡位于品牌卡右侧", questions.left > brand.right)
+    }
 
     @Test
     fun resizingKeepsSettingsNavigationWorking() {

@@ -17,6 +17,9 @@ internal object SettingsIcons {
         shape("M6 8.5a2 2 0 1 0 4 0a2 2 0 1 0-4 0Z")
         shape("M2 16.6l4.3-4q1.5-1.3 3 0l2 1.8 4.3-4.3q1.5-1.5 3 .1l3.4 3.5V16q0 5-5 5H7q-5 0-5-4.4Z")
     }
+    val CheckForUpdates by lazy {
+        lineIcon("CheckForUpdates", "$Disc M12 16V8M8 12l4-4 4 4", width = 2.1f)
+    }
     val Update by duotoneIcon("Update") {
         shape("M1.3 12a10.7 10.7 0 1 0 21.4 0a10.7 10.7 0 1 0-21.4 0Z", 0.46f)
         roundedLine("M12 5.6v8.7M7.7 10.4l4.3 4.3 4.3-4.3M8 18.3h8", 2.35f)

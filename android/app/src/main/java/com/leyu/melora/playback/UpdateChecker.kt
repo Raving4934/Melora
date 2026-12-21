@@ -47,7 +47,7 @@ object UpdateChecker {
     private val automaticCheckInterval = TimeUnit.DAYS.toMillis(1)
     private val automaticCheckLock = Mutex()
     // 每页读取 100 条；若 NAS Release 超过一页，依赖 GitHub Link rel=next 继续查找，后续仍可改用 tags endpoint。
-    private const val RELEASES_PAGE_URL = "https://github.com/$GITHUB_REPO/releases"
+    internal const val RELEASES_PAGE_URL = "https://github.com/$GITHUB_REPO/releases"
     private val androidTagPattern = Regex("^android-v(\\d+(?:\\.\\d+)*)$")
     private val repositoryReleasePathPattern = Regex("^/repositories/\\d+/releases$")
     private val nextLinkPattern = Regex("<([^>]+)>\\s*;\\s*rel=\"([^\"]+)\"")
