@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
@@ -30,8 +31,10 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.DpSize
 import kotlin.math.abs
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -65,6 +68,7 @@ class PlayerLyricsPagingTest {
     private val immersiveState = mutableStateOf(false)
     private val coverStyleState = mutableStateOf(PlayerCoverStyle.Default)
     private val resizedViewport = mutableStateOf<DpSize?>(null)
+    private val testDensity = mutableStateOf<Density?>(null)
 
     private fun showPlayer(
         immersive: Boolean = false,
@@ -85,7 +89,8 @@ class PlayerLyricsPagingTest {
         val position = mutableLongStateOf(2_000)
         compose.setContent {
             // 在竖屏测试设备内承载720dp宽视口，不让requiredSize溢出物理屏幕影响手势坐标。
-            CompositionLocalProvider(LocalDensity provides if (wide || tall) Density(1f) else LocalDensity.current) {
+            val density = testDensity.value ?: if (wide || tall) Density(1f) else LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides density) {
             PlayerAppearanceProvider(dark = !MeloraAppearance.isEInk) {
                 FullPlayerPageContent(
                     state = PlayerUiState(current = currentTrack.value, durationMs = 180_000),
@@ -129,6 +134,35 @@ class PlayerLyricsPagingTest {
     private fun titleNode(title: String, tag: String) = compose.onNode(
         hasText(title) and hasAnyAncestor(hasTestTag(tag)), useUnmergedTree = true,
     )
+
+    @Test fun posterKeepsBothLinesAtFractionalDensities() = checkHeadingLines(poster = true)
+
+    @Test fun topHeadingKeepsBothLinesAtFractionalDensities() = checkHeadingLines(poster = false)
+
+    private fun checkHeadingLines(poster: Boolean) {
+        val tag = if (poster) "player-poster-heading" else "player-heading"
+        resizedViewport.value = DpSize(320.dp, 568.dp)
+        currentTrack.value = UiTrack("tea", "茶馆", "义掌柜&一棵小葱", "茶馆")
+        testDensity.value = Density(1.375f)
+        showPlayer(miniLyrics = !poster, motionEnabled = false)
+        for (density in listOf(Density(1.375f), Density(1.5f, 1.3f), Density(2.125f, 1.6f))) {
+            compose.runOnIdle { testDensity.value = density }
+            compose.awaitStable(tag)
+            fun boundsOf(text: String): Rect {
+                val node = titleNode(text, tag).assertIsDisplayed()
+                val layouts = mutableListOf<TextLayoutResult>()
+                node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
+                val layout = layouts.single()
+                assertTrue("$tag $text $density 字形超出行高 ${layout.size} / ${layout.getLineBottom(0)}",
+                    !layout.didOverflowHeight && layout.getLineBottom(0) <= layout.size.height)
+                return node.fetchSemanticsNode().boundsInRoot
+            }
+            val title = boundsOf("茶馆")
+            val subtitle = boundsOf("义掌柜&一棵小葱 · 茶馆")
+            val heading = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
+            assertTrue(title.top >= heading.top && title.bottom <= subtitle.top && subtitle.bottom <= heading.bottom)
+        }
+    }
 
     @Test fun disabledMotionReplacesTitleInPlace() = assertInstantTitleChange(eInk = false)
 

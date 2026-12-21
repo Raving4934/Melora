@@ -218,6 +218,8 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -459,47 +461,15 @@ internal fun FullPlayerPageContent(
                     .padding(top = if (compactLandscape) 0.dp else 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // 即使海报模式隐藏了顶栏，字体回退产生的行高差也会改变封面剩余空间。
-                val titleLine = if (compactLandscapeNormal) 25.sp else 24.sp
-                val titleLines = if (compactLandscapeNormal) 2 else 1
-                val headingHeight = with(LocalDensity.current) {
-                    titleLine.toDp() * titleLines + 20.sp.toDp() + 2.dp
-                }
                 val topTitleAlpha = if (posterMode) awayFromCover else 1f
-                AnimatedContent(
-                    targetState = track,
-                    contentKey = { it?.uid },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(headingHeight)
-                        .clipToBounds()
+                PlayerHeading(
+                    track = track,
+                    layout = rememberHeadingLayout(compact = compactLandscapeNormal),
+                    animate = motionEnabled && !eInk,
+                    modifier = Modifier.weight(1f)
                         .graphicsLayer { alpha = topTitleAlpha }
                         .then(if (posterMode && awayFromCover < 0.5f) Modifier.clearAndSetSemantics {} else Modifier),
-                    transitionSpec = { playerHeadingTransition(motionEnabled && !eInk) },
-                    label = "playerHeading",
-                ) { headingTrack ->
-                    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
-                        Text(
-                            text = headingTrack?.title ?: "未在播放",
-                            fontSize = if (compactLandscapeNormal) CompactLandscapeTitleSize else 19.sp,
-                            lineHeight = titleLine,
-                            fontWeight = if (compactLandscapeNormal) FontWeight.Bold else FontWeight.SemiBold,
-                            color = FullPlayerTextPrimary,
-                            maxLines = titleLines,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = listOfNotNull(headingTrack?.artist, headingTrack?.album.takeIf { !it.isNullOrBlank() })
-                                .joinToString(" · "),
-                            fontSize = 12.sp,
-                            lineHeight = 20.sp,
-                            color = FullPlayerTextMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
-                    }
-                }
+                )
                 IconButton(
                     onClick = { showSystemOutputSwitcher(context) },
                     modifier = if (compactLandscapeNormal) Modifier else Modifier.offset(x = 13.dp),
@@ -1884,6 +1854,83 @@ internal fun landscapeImmersiveLayout(widthDp: Float, heightDp: Float): Landscap
     )
 }
 
+private data class HeadingLayout(
+    val title: TextStyle,
+    val subtitle: TextStyle,
+    val titleLines: Int,
+    val gap: Dp,
+    val height: Dp,
+)
+
+@Composable
+private fun rememberHeadingLayout(poster: Boolean = false, compact: Boolean = false): HeadingLayout {
+    val base = LocalTextStyle.current
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer(cacheSize = 2)
+    return remember(base, density, measurer, poster, compact) {
+        val title = when {
+            poster -> base.copy(fontSize = 21.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold)
+            compact -> base.copy(fontSize = CompactLandscapeTitleSize, lineHeight = 25.sp, fontWeight = FontWeight.Bold)
+            else -> base.copy(fontSize = 19.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold)
+        }
+        val subtitle = if (poster) base.copy(fontSize = 13.5.sp, lineHeight = 19.sp)
+            else base.copy(fontSize = 12.sp, lineHeight = 20.sp)
+        val gap = if (poster) 4.dp else 2.dp
+        // 用同一组混排字形预留字体回退的高度。两行分别按整像素测量，切歌不重新分配封面空间。
+        val sample = "国あ한Ágj·♫"
+        val lines = if (compact) 2 else 1
+        val height = with(density) {
+            val titlePx = measurer.measure(if (compact) "$sample\n$sample" else sample, title).size.height
+            val subtitlePx = measurer.measure(sample, subtitle).size.height
+            (maxOf(titlePx, title.lineHeight.roundToPx() * lines) +
+                maxOf(subtitlePx, subtitle.lineHeight.roundToPx()) + gap.roundToPx()).toDp()
+        }
+        HeadingLayout(title, subtitle, lines, gap, height)
+    }
+}
+
+@Composable
+private fun PlayerHeading(
+    track: UiTrack?,
+    layout: HeadingLayout,
+    animate: Boolean,
+    modifier: Modifier,
+    centered: Boolean = false,
+) {
+    AnimatedContent(
+        targetState = track,
+        contentKey = { it?.uid },
+        modifier = modifier.height(layout.height).clipToBounds(),
+        transitionSpec = { playerHeadingTransition(animate) },
+        label = "playerHeading",
+    ) { item ->
+        val align = if (centered) TextAlign.Center else TextAlign.Start
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
+        ) {
+            Text(
+                text = item?.title ?: "未在播放",
+                style = layout.title,
+                color = FullPlayerTextPrimary,
+                textAlign = align,
+                maxLines = layout.titleLines,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = listOfNotNull(item?.artist, item?.album?.takeIf { it.isNotBlank() }).joinToString(" · "),
+                style = layout.subtitle,
+                color = FullPlayerTextMuted,
+                textAlign = align,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = layout.gap),
+            )
+        }
+    }
+}
+
 private fun AnimatedContentTransitionScope<UiTrack?>.playerHeadingTransition(animate: Boolean): ContentTransform {
     if (!animate) return (EnterTransition.None togetherWith ExitTransition.None).using(null)
     val enter = slideInHorizontally(tween(300, easing = LinearOutSlowInEasing)) { it } + fadeIn(tween(160))
@@ -1995,12 +2042,7 @@ private fun PlayerCoverPage(
     val previewHeight = if (compact) 28.dp else with(LocalDensity.current) { maxOf(24f, miniFontSize * 1.5f).sp.toDp() * 5 } + 12.dp
     val normalLyricsVisible = miniLyricsEnabled && lyricsInCover
     val normalLyricsHeight = if (normalLyricsVisible) previewHeight + 16.dp else 0.dp
-    val posterTitleVisible = posterMode && !normalLyricsVisible
-    val posterTitleHeight = with(LocalDensity.current) { 28.sp.toDp() + 19.sp.toDp() + 4.dp }
-    val posterBaseTopGap = 20.dp
-    val posterBaseBottomGap = 16.dp
-    val posterReservedHeight = if (posterTitleVisible) posterBaseTopGap + posterTitleHeight + posterBaseBottomGap else 0.dp
-    val normalContentHeight = if (normalLyricsVisible) normalLyricsHeight else posterReservedHeight
+    val poster = if (posterMode && !normalLyricsVisible) rememberHeadingLayout(poster = true) else null
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val c = roundness.value
         // 横屏的两个独立布局只报告各自端点；连续插值由共有的封面完成。
@@ -2010,8 +2052,14 @@ private fun PlayerCoverPage(
         // 进出时用完整控件和系统栏的端点，避免从变化中的剩余空间重复推算封面大小。
         val normalPaneHeight = if (!immersive && t == 0f) maxHeight else portraitSpace?.normal ?: maxHeight
         val immersivePaneHeight = portraitSpace?.immersive ?: maxHeight
-        val squareSide = minOf(maxWidth, (normalPaneHeight - normalContentHeight).coerceAtLeast(0.dp), if (maxWidth >= 600.dp) 480.dp else maxWidth)
-        val circleSide = if (posterTitleVisible) {
+        val coverLimit = if (maxWidth >= 600.dp) minOf(maxWidth, 480.dp) else maxWidth
+        // 小屏先收紧海报上下间距，始终给两行文字留足高度。
+        val gapReduction = if (poster == null) 0.dp else
+            ((coverLimit + poster.height + 36.dp - normalPaneHeight) / 2).coerceIn(0.dp, 8.dp)
+        val posterReservedHeight = if (poster != null) poster.height + 36.dp - gapReduction * 2 else 0.dp
+        val normalContentHeight = if (normalLyricsVisible) normalLyricsHeight else posterReservedHeight
+        val squareSide = minOf(coverLimit, (normalPaneHeight - normalContentHeight).coerceAtLeast(0.dp))
+        val circleSide = if (poster != null) {
             squareSide * 0.96f
         } else {
             playerCoverSideDp(maxWidth.value, normalPaneHeight.value, normalLyricsHeight.value).dp
@@ -2025,14 +2073,14 @@ private fun PlayerCoverPage(
         val side = normalSide * (1f - t) + floatingSide * t
         val normalBelowCover = if (normalLyricsVisible) previewHeight + 24.dp else 12.dp
         // 普通态留白只能由普通态封面计算；用插值中的 side 会把缩小释放的空间再次加到顶部，导致先下沉再上移。
-        val remaining = (normalPaneHeight - normalSide - if (posterTitleVisible) posterReservedHeight else normalBelowCover).coerceAtLeast(0.dp)
-        val extraCoverToTitle = if (posterTitleVisible) (remaining * 0.25f).coerceAtMost(14.dp) else 0.dp
-        val coverToTitleGap = posterBaseTopGap + extraCoverToTitle
+        val remaining = (normalPaneHeight - normalSide - if (poster != null) posterReservedHeight else normalBelowCover).coerceAtLeast(0.dp)
+        val extraCoverToTitle = if (poster != null) (remaining * 0.25f).coerceAtMost(14.dp) else 0.dp
+        val coverToTitleGap = 20.dp - gapReduction + extraCoverToTitle
         // 与歌词共用外层窗口判定，不能用扣除页内边距后的宽度再次判断断点。无歌词时也居中。
         val centering = if (!normalLyricsVisible || largePortrait || compact) 1f else c
         val roomyLyrics = largePortrait && normalLyricsVisible
         val normalTop = when {
-            posterTitleVisible -> (remaining - extraCoverToTitle).coerceAtLeast(0.dp) * 0.55f
+            poster != null -> (remaining - extraCoverToTitle).coerceAtLeast(0.dp) * 0.55f
             roomyLyrics -> minOf(12.dp, remaining)
             else -> remaining * (1f - centering * 0.5f)
         }
@@ -2103,55 +2151,26 @@ private fun PlayerCoverPage(
                 }
                 if (t > 0f) ImmersiveTrackTime(position, state.durationMs,
                     Modifier.height(timeHeight).graphicsLayer { alpha = immersion.value })
-                if (posterTitleVisible && t < 0.99f) {
+                if (poster != null && t < 0.99f) {
                     val posterAlpha = (1f - t * 2f).coerceIn(0f, 1f)
                     Column(
-                        modifier = (if (centered) Modifier.fillMaxWidth() else Modifier.width(side))
+                        // 矮屏和大字号会缩小封面，文字仍可使用完整栏宽。
+                        modifier = (if (centered) Modifier.fillMaxWidth() else Modifier.width(coverLimit))
                             .graphicsLayer { alpha = posterAlpha }
                             .then(if (immersive) Modifier.clearAndSetSemantics {} else Modifier),
                         horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
                     ) {
                         Spacer(Modifier.height(coverToTitleGap * (1f - t)))
-                        AnimatedContent(
-                            targetState = track,
-                            contentKey = { it?.uid },
-                            modifier = Modifier.fillMaxWidth().height(posterTitleHeight).clipToBounds().testTag("player-poster-heading"),
-                            transitionSpec = {
-                                playerHeadingTransition(motionEnabled && !MeloraAppearance.isEInk)
-                            },
-                            label = "playerPosterHeading",
-                        ) { posterTrack ->
-                            val align = if (centered) TextAlign.Center else TextAlign.Start
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
-                            ) {
-                                Text(
-                                    text = posterTrack?.title ?: "未在播放",
-                                    fontSize = 21.sp,
-                                    lineHeight = 28.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = FullPlayerTextPrimary,
-                                    textAlign = align,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = listOfNotNull(posterTrack?.artist, posterTrack?.album.takeIf { !it.isNullOrBlank() })
-                                        .joinToString(" · "),
-                                    fontSize = 13.5.sp,
-                                    lineHeight = 19.sp,
-                                    color = FullPlayerTextMuted,
-                                    textAlign = align,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(top = 4.dp),
-                                )
-                            }
-                        }
+                        PlayerHeading(
+                            track = track,
+                            layout = poster,
+                            animate = motionEnabled && !MeloraAppearance.isEInk,
+                            centered = centered,
+                            modifier = Modifier.fillMaxWidth().testTag("player-poster-heading"),
+                        )
                     }
                 }
-                if (lyricsInCover && ((miniLyricsEnabled && !posterTitleVisible) || t > 0f)) {
+                if (lyricsInCover && ((miniLyricsEnabled && poster == null) || t > 0f)) {
                     Spacer(Modifier.height(12.dp))
                     lyricsContent(Modifier.width(lyricWidth).height(lyricHeight))
                 }
