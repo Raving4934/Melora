@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.local
 
+import com.leyu.melora.ui.common.OnBottomTabReselect
 import com.leyu.melora.ui.common.rememberListEdgeEffect
 import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.MeloraIcons
@@ -167,6 +168,7 @@ internal fun LocalSongsPage(
     deletion: LocalSongDeletionViewModel,
     onOpenDrawer: (() -> Unit)?,
     onBack: (() -> Unit)? = null,
+    reselectRequest: Int = 0,
 ) {
     val context = LocalContext.current
 
@@ -234,6 +236,15 @@ internal fun LocalSongsPage(
         val hasQuery = searchQuery.text.isNotBlank()
         val compactSearch = !inlineSearch && (searchOpen || hasQuery)
 
+        val scrollToTop = rememberFastScrollToTop(listState)
+        OnBottomTabReselect(reselectRequest) {
+            if (compactSearch || hasQuery || selection.active) {
+                listState.requestScrollToItem(0)
+                closeSearch()
+            } else {
+                scrollToTop()
+            }
+        }
         BackHandler(enabled = compactSearch, onBack = closeSearch)
         BackHandler(enabled = !compactSearch && (selection.active || hasQuery || onBack != null)) {
             when {

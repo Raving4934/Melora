@@ -104,6 +104,7 @@ internal val BookBrowseSaver = listSaver<BookBrowse?, String>(
 fun AudiobooksScreen(
     modifier: Modifier = Modifier,
     scrollToTopRequest: Int = 0,
+    reselectRequest: Int = 0,
     wideRoot: Boolean = false,
     primaryHeader: @Composable (onSearch: () -> Unit) -> Unit = {},
 ) {
@@ -115,6 +116,11 @@ fun AudiobooksScreen(
     }
     var browsePage by rememberSaveable(stateSaver = BookBrowseSaver) { mutableStateOf<BookBrowse?>(null) }
     var detail by rememberSaveable(stateSaver = BookDetailSaver) { mutableStateOf<BookDetail?>(null) }
+    val listState = rememberLazyListState()
+    OnHomeListReselect(reselectRequest, listState, browsePage != null || detail != null) {
+        browsePage = null
+        detail = null
+    }
     val shelves = remember { BookShelves() }
     val openAlbum: (OnlinePlaylist) -> Unit = { detail = BookDetail.Album(it) }
     val openSearch: () -> Unit = { detail = BookDetail.Search() }
@@ -181,6 +187,7 @@ fun AudiobooksScreen(
             } },
         ) {
             BookHomePage(
+                list = listState,
                 shelves = shelves,
                 pullEnabled = pullEnabled,
                 scrollToTopRequest = scrollToTopRequest,

@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import com.leyu.melora.ui.common.OnHomeListReselect
 import com.leyu.melora.ui.common.rememberListEdgeEffect
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.collectionQueueId
@@ -136,6 +137,7 @@ fun DiscoverScreen(
     modifier: Modifier = Modifier,
     onNavigateToTab: (Int) -> Unit = {},
     scrollToTopRequest: Int = 0,
+    reselectRequest: Int = 0,
     wideRoot: Boolean = false,
     primaryHeader: @Composable () -> Unit = {},
 ) {
@@ -163,6 +165,14 @@ fun DiscoverScreen(
     var openedPlaylist by remember { mutableStateOf<OnlinePlaylist?>(null) }
     var openedSongsPage by remember { mutableStateOf<DiscoverSongs?>(null) }
     var millionDetail by remember { mutableStateOf<Unit?>(null) }
+    OnHomeListReselect(
+        reselectRequest, listState,
+        hasChild = openedPlaylist != null || openedSongsPage != null || millionDetail != null,
+    ) {
+        openedPlaylist = null
+        openedSongsPage = null
+        millionDetail = null
+    }
     var refreshTick by remember { mutableIntStateOf(0) }
     var refreshing by remember { mutableStateOf(false) }
 

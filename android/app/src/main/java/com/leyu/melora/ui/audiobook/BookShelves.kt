@@ -98,9 +98,9 @@ internal fun BookHomePage(
     onOpen: (OnlinePlaylist) -> Unit,
     onShowAll: (String) -> Unit,
     wideRoot: Boolean = false,
+    list: LazyListState = rememberLazyListState(),
     shortcuts: @Composable (searchInCards: Boolean) -> Unit,
 ) {
-    val list = rememberLazyListState()
     FastScrollToTopEffect(scrollToTopRequest, list)
     val fontScale = LocalDensity.current.fontScale
     val exclusions by KwBookAvailability.exclusions.collectAsStateWithLifecycle()

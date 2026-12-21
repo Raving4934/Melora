@@ -2,6 +2,7 @@ package com.leyu.melora.ui.leaderboard
 
 import com.leyu.melora.ui.theme.currentWindowLayout
 import dev.chrisbanes.haze.rememberHazeState
+import com.leyu.melora.ui.common.OnHomeListReselect
 import com.leyu.melora.ui.common.rememberListEdgeEffect
 import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.recordContainerPlayback
@@ -397,6 +398,7 @@ internal fun leaderboardGenreColumnCount(availableWidthDp: Float): Int {
 fun LeaderboardScreen(
     modifier: Modifier = Modifier,
     scrollToTopRequest: Int = 0,
+    reselectRequest: Int = 0,
     primaryHeader: @Composable (title: @Composable () -> Unit) -> Unit = { it() },
 ) {
     val context = LocalContext.current
@@ -409,6 +411,10 @@ fun LeaderboardScreen(
     val page = remember(platform.id) { LeaderboardPage(platform, listState) }
     FastScrollToTopEffect(scrollToTopRequest, listState)
     var selectedBoard by remember { mutableStateOf<BoardSelection?>(null) }
+
+    OnHomeListReselect(reselectRequest, listState, selectedBoard != null) {
+        selectedBoard = null
+    }
 
     LaunchedEffect(page, page.request) {
         val current = page.request ?: return@LaunchedEffect

@@ -69,10 +69,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.State
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -114,6 +112,7 @@ import com.leyu.melora.playback.PlatformSource
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.startup.StartupPage
+import com.leyu.melora.ui.common.OnBottomTabReselect
 import com.leyu.melora.ui.common.PageBackHandler
 import com.leyu.melora.ui.common.enumNameSaver
 import com.leyu.melora.ui.common.LocalPageActive
@@ -212,20 +211,15 @@ private fun MainTabHost(
     rootTab: Int,
     pushedTab: Int?,
     bottomMode: Boolean,
-    state: SaveableStateHolder,
     content: @Composable (Int) -> Unit,
 ) {
-    val page: @Composable (Int) -> Unit = { tab ->
-        state.SaveableStateProvider(tab) { content(tab) }
-    }
-    // 仅标题入口参与推页，切换一级标签时直接卸下原页面及其正在退场的子页。
-    if (rootTab == 2 || rootTab == 6) {
-        key(rootTab) {
-            // 切换导航模式时保留当前页。侧栏选中父页时只收起抽屉，不再叠加详情退场。
-            DetailPageHost(target = pushedTab, animateTransition = bottomMode, detail = page) { page(rootTab) }
+    // 首页列表和子页都属于当前标签。切换标签首帧从顶部开始，旋转或普通返回仍保留原位。
+    key(rootTab) {
+        if (rootTab == 2 || rootTab == 6) {
+            DetailPageHost(target = pushedTab, animateTransition = bottomMode, detail = content) { content(rootTab) }
+        } else {
+            content(rootTab)
         }
-    } else {
-        page(rootTab)
     }
 }
 
@@ -449,9 +443,11 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
 
     // 侧栏跳转设置主菜单；设置页的“关于乐屿”仍从设置内部进入。
     var settingsNavSeq by remember { mutableIntStateOf(0) }
-    var primaryScrollToTopRequest by remember { mutableIntStateOf(0) }
-    val tabState = rememberSaveableStateHolder()
+    var primaryScrollToTopRequest by remember(rootTab) { mutableIntStateOf(0) }
+    var reselectRequest by remember(rootTab) { mutableIntStateOf(0) }
     val useBottomNavigation by MeloraSettings.useBottomNavigation.collectAsStateWithLifecycle()
+    OnBottomTabReselect(reselectRequest) { pushedTab = null }
+
     fun pushPage(target: Int) {
         resetRootBack()
         pushedTab = target
@@ -460,11 +456,6 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
         resetRootBack()
         val next = target.coerceIn(0, tabs.lastIndex)
         if (next == currentTab) return
-        // 底栏切换保留根页面的滚动位置。退出二级入口后重新进入时从首页开始。
-        pushedTab?.let { tabState.removeState(it) }
-        if (next != rootTab && (!useBottomNavigation || rootTab != bottomParent(rootTab))) {
-            tabState.removeState(rootTab)
-        }
         pushedTab = null
         rootTab = next
     }
@@ -515,7 +506,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
     fun prepareTabNavigation(index: Int) {
         if (index == 7) {
             settingsNavSeq++
-        } else if ((isPersistentDrawer || bottomMode) && index == currentTab && index in 1..4) {
+        } else if (isPersistentDrawer && index == currentTab && index in 1..4) {
             // 发现与听书在宽屏不再单独显示标题，重新点击当前入口即可回顶。
             primaryScrollToTopRequest++
         }
@@ -720,7 +711,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                 ) {
                     // 以扣除常驻侧栏后的可用空间计算，分屏和大字号仍保留完整操作入口。
                     val wideRoot = layout == WindowLayout.Expanded && maxWidth >= 640.dp * density.fontScale.coerceAtLeast(1f)
-                    MainTabHost(rootTab, pushedTab, bottomMode, tabState) { visibleTab ->
+                    MainTabHost(rootTab, pushedTab, bottomMode) { visibleTab ->
                         Box(Modifier.fillMaxSize().onGloballyPositioned {
                             if (pendingDrawerTab == visibleTab && currentTab == visibleTab) closeDrawer()
                         }) {
@@ -755,13 +746,17 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                                     onCategoryChange = { searchCategory = it },
                                     navigationIcon = menuIcon,
                                 )
-                                1 -> LeaderboardScreen(scrollToTopRequest = primaryScrollToTopRequest) { title ->
+                                1 -> LeaderboardScreen(
+                                    scrollToTopRequest = primaryScrollToTopRequest,
+                                    reselectRequest = reselectRequest,
+                                ) { title ->
                                     MainPageHeader(1, { primaryScrollToTopRequest++ }, menuIcon, titleContent = title, wide = wideRoot)
                                 }
                                 2 -> {
                                     var catalog by rememberSaveable(
                                         stateSaver = enumNameSaver<DiscoverCatalog?>(DiscoverCatalog.entries),
                                     ) { mutableStateOf<DiscoverCatalog?>(null) }
+                                    OnBottomTabReselect(reselectRequest) { catalog = null }
                                     DetailPageHost(
                                         target = catalog,
                                         detail = { destination ->
@@ -796,6 +791,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                                         },
                                     ) {
                                         DiscoverScreen(
+                                            reselectRequest = reselectRequest,
                                             wideRoot = wideRoot,
                                             primaryHeader = primaryHeader,
                                             onNavigateToTab = { target ->
@@ -808,6 +804,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                                 }
                                 3 -> PlaylistsScreen(primaryHeader = primaryHeader, scrollToTopRequest = primaryScrollToTopRequest)
                                 4 -> AudiobooksScreen(
+                                    reselectRequest = reselectRequest,
                                     wideRoot = wideRoot,
                                     scrollToTopRequest = primaryScrollToTopRequest,
                                     primaryHeader = { onSearch ->
@@ -815,11 +812,13 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                                     },
                                 )
                                 5 -> LocalSongsPage(
+                                    reselectRequest = reselectRequest,
                                     content = localSongsContent,
                                     deletion = localDeletion,
                                     onOpenDrawer = openDrawer,
                                 )
                                 6 -> MyLibraryScreen(
+                                    reselectRequest = reselectRequest,
                                     onOpenDrawer = openDrawer,
                                     onOpenPlayer = { playerSheetBackState?.requestExpand() },
                                     onSettings = if (bottomMode) ({ pushPage(7) }) else null,
@@ -891,8 +890,12 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                     translationY = if (distance.isFinite()) distance.coerceIn(0f, size.height) else 0f
                 },
             ) { index ->
-                prepareTabNavigation(index)
-                navigateToTab(index)
+                if (index == rootTab) {
+                    resetRootBack()
+                    reselectRequest++
+                } else {
+                    navigateToTab(index)
+                }
             }
         }
         }

@@ -22,14 +22,19 @@ import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.unit.Density
@@ -39,15 +44,25 @@ import androidx.compose.ui.unit.dp
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.leyu.melora.R
 import com.leyu.melora.playback.IsolatedSettingsRule
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.PlayerUiState
+import com.leyu.melora.playback.ThemeMode
 import com.leyu.melora.playback.UiTrack
+import com.leyu.melora.playback.UserLibrary
+import com.leyu.melora.playback.sdk.BoardItem
+import com.leyu.melora.playback.sdk.OnlineCache
+import com.leyu.melora.playback.sdk.OnlinePlaylist
+import com.leyu.melora.playback.sdk.OnlineSong
+import com.leyu.melora.playback.sdk.SongPage
 import kotlinx.coroutines.flow.MutableStateFlow
 import com.leyu.melora.ui.common.SongListStateProvider
+import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.MeloraTheme
 import java.util.UUID
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -65,6 +80,7 @@ class BottomNavigationInstrumentedTest {
 
     private val viewport = mutableStateOf(DpSize(390.dp, 780.dp))
     private val visible = mutableStateOf(true)
+    private val previousAppearance = MeloraAppearance.mode
     private val settingsContext = BottomNavigationSettingsContext(
         InstrumentationRegistry.getInstrumentation().targetContext,
     )
@@ -74,7 +90,10 @@ class BottomNavigationInstrumentedTest {
     }
 
     @After fun disposeAppAndSettings() {
-        compose.runOnIdle { visible.value = false }
+        compose.runOnIdle {
+            visible.value = false
+            MeloraAppearance.mode = previousAppearance
+        }
         compose.waitForIdle()
         settingsContext.cleanup()
     }
@@ -235,6 +254,239 @@ class BottomNavigationInstrumentedTest {
         compose.onNodeWithContentDescription("返回我的").assertIsDisplayed()
     }
 
+    @Test fun discoveryCatalogSurvivesWindowResizeButClosesWhenSwitchingTabs() {
+        showBottomNavigation()
+        item(2).performClick()
+        val home = compose.onNodeWithTag("discover-top-cards")
+        val back = compose.onNodeWithContentDescription("返回发现")
+        fun openCatalog(entry: String) {
+            compose.awaitStable(home)
+            compose.onNode(hasText(entry) and hasAnyAncestor(hasTestTag("discover-top-cards")))
+                .performScrollTo().assertIsDisplayed().performClick()
+            compose.awaitStable(back)
+            item(2).assertIsSelected()
+        }
+
+        openCatalog("歌单广场")
+        compose.runOnIdle { viewport.value = DpSize(780.dp, 390.dp) }
+        compose.awaitStable(back)
+        compose.onNodeWithTag("main-bottom-navigation").assertDoesNotExist()
+        compose.runOnIdle { viewport.value = DpSize(390.dp, 780.dp) }
+        compose.awaitStable("main-bottom-navigation")
+        back.assertIsDisplayed()
+
+        item(5).performClick()
+        item(5).assertIsSelected()
+        item(2).performClick()
+        compose.awaitStable(home)
+        back.assertDoesNotExist()
+
+        openCatalog("官方榜单")
+        item(2).performTouchInput { click() }
+        val homeTop = compose.awaitStable(home).top
+        back.assertDoesNotExist()
+
+        val audiobookShortcut = compose.onNodeWithText("听书广场")
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("听书广场"))
+        compose.awaitStable(audiobookShortcut)
+        audiobookShortcut.performClick()
+        compose.awaitStable(back)
+        compose.onNode(hasText("分类书库") and hasClickAction()).performScrollTo().performClick()
+        val bookBack = compose.onNodeWithContentDescription("返回听书")
+        compose.awaitStable(bookBack)
+        item(2).performClick()
+        assertEquals(homeTop, compose.awaitStable(home).top, 1f)
+        back.assertDoesNotExist()
+        bookBack.assertDoesNotExist()
+    }
+
+    @Test fun audiobooksReturnToTheHomePageFromLibraryOrSearch() {
+        showBottomNavigation()
+        item(4).performClick()
+        val search = compose.onNodeWithContentDescription("搜索听书")
+        val back = compose.onNodeWithContentDescription("返回听书")
+        compose.awaitStable(search)
+        compose.onNode(hasText("分类书库") and hasClickAction()).performScrollTo().performClick()
+        compose.awaitStable(back)
+
+        item(5).performClick()
+        item(4).performClick()
+        compose.awaitStable(search)
+        back.assertDoesNotExist()
+        item(4).assertIsSelected()
+
+        search.performClick()
+        compose.awaitStable(back)
+        compose.onNode(hasSetTextAction()).assertIsDisplayed()
+        item(4).performTouchInput { click() }
+        compose.awaitStable(search)
+        back.assertDoesNotExist()
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+    }
+
+    @Test fun localSearchClosesOnSwitchAndReselect() {
+        showBottomNavigation()
+        val search = compose.onNodeWithContentDescription("搜索本地歌曲")
+        val input = compose.onNode(hasSetTextAction())
+        compose.awaitStable(search)
+        search.performClick()
+        compose.awaitStable(input)
+        item(6).performClick()
+        item(5).performClick()
+        compose.awaitStable(search)
+        input.assertDoesNotExist()
+
+        search.performClick()
+        compose.awaitStable(input)
+        item(5).performClick()
+        compose.awaitStable(search)
+        input.assertDoesNotExist()
+    }
+
+    @Test fun reselectLeaderboardClosesBoardDetail() {
+        val old = OnlineCache.peek<List<BoardItem>>("boards.kw")
+        val id = "nav-${System.nanoTime()}"
+        val board = BoardItem(id = id, name = "回归测试榜", bangid = id)
+        val song = OnlineSong(JSONObject().put("source", "kw").put("songmid", id).put("name", "测试歌曲"))
+        val page = SongPage(listOf(song), total = 1, page = 1, allPage = 1)
+        try {
+            MeloraSettings.leaderboardPlatform.value = "kw"
+            MeloraSettings.eInkMode.value = true
+            OnlineCache.put("boards.kw", listOf(board))
+            OnlineCache.put("boardSongsPage.kw.$id", page)
+            OnlineCache.put("boardSongsPreview.kw.$id", page)
+            showBottomNavigation()
+            compose.waitUntil(5_000) { MeloraAppearance.isEInk }
+            item(1).performClick()
+            val entry = compose.onNode(hasText(board.name) and hasClickAction())
+            compose.awaitStable(entry)
+            entry.performClick()
+            val back = compose.onNodeWithContentDescription("返回")
+            compose.awaitStable(back)
+            item(1).performClick()
+            compose.awaitStable(entry)
+            back.assertDoesNotExist()
+        } finally {
+            compose.runOnIdle { visible.value = false }
+            compose.waitForIdle()
+            OnlineCache.clear("boardSongsPage.kw.$id")
+            OnlineCache.clear("boardSongsPreview.kw.$id")
+            if (old == null) OnlineCache.clear("boards.kw") else OnlineCache.put("boards.kw", old)
+        }
+    }
+
+    @Test fun librarySwitchAndReselectCloseThePlaylistStack() {
+        val playlist = UserLibrary.UserPlaylist("bottom-nav-fixture", "测试自建歌单", emptyList())
+        val previousPlaylists = UserLibrary.playlists.value
+        UserLibrary.playlists.value = listOf(playlist)
+        try {
+            MeloraSettings.themeMode.value = ThemeMode.Dark
+            showBottomNavigation()
+            compose.waitUntil(5_000) { MeloraAppearance.isDark }
+            item(6).performClick()
+            val home = compose.onNodeWithTag("library-shortcuts")
+            val playlistRow = compose.onNode(hasText(playlist.name) and hasClickAction())
+            val importAction = compose.onNodeWithContentDescription(settingsContext.getString(R.string.playlist_import_action))
+            val detail = compose.onNodeWithText("歌单还是空的", substring = true)
+            fun openPlaylists() {
+                compose.awaitStable(home)
+                compose.onNode(hasText("自建歌单") and hasAnyAncestor(hasTestTag("library-shortcuts"))).performClick()
+                compose.awaitStable(importAction)
+            }
+
+            openPlaylists()
+            playlistRow.performClick()
+            compose.awaitStable(detail)
+            item(5).performClick()
+            item(6).performClick()
+            compose.awaitStable(home)
+            detail.assertDoesNotExist()
+            importAction.assertDoesNotExist()
+
+            openPlaylists()
+            item(6).performTouchInput { click() }
+            compose.awaitStable(home)
+            importAction.assertDoesNotExist()
+        } finally {
+            compose.runOnIdle { UserLibrary.playlists.value = previousPlaylists }
+        }
+    }
+
+    @Test fun libraryTabStartsAtTopOnSwitchAndOnlyAnimatesReselectOnHome() {
+        val previousPlaylists = UserLibrary.playlists.value
+        val previousFavorites = UserLibrary.favoritePlaylists.value
+        UserLibrary.playlists.value = List(3) { index ->
+            UserLibrary.UserPlaylist("bottom-nav-playlist-$index", "自建歌单 ${index + 1}", emptyList())
+        }
+        UserLibrary.favoritePlaylists.value = listOf("playlist", "book").flatMap { kind ->
+            List(3) { index ->
+                OnlinePlaylist(JSONObject().put("id", "$kind-bottom-nav-$index").put("source", "kw")
+                    .put("name", "测试收藏 $kind ${index + 1}").put("kind", kind).put("author", "测试作者"))
+            }
+        }
+        try {
+            viewport.value = DpSize(390.dp, 540.dp)
+            showBottomNavigation()
+            item(6).performClick()
+            val shortcuts = compose.onNodeWithTag("library-shortcuts")
+            val savedBook = compose.onNodeWithText("测试收藏 book 1")
+            val initial = compose.awaitStable(shortcuts)
+            fun scrollBelowShortcuts(): Float {
+                savedBook.performScrollTo()
+                val top = compose.awaitStable(savedBook).top
+                assertFalse(shortcuts.isDisplayed())
+                return top
+            }
+
+            scrollBelowShortcuts()
+            item(5).performClick()
+            item(5).assertIsSelected()
+            compose.mainClock.autoAdvance = false
+            try {
+                item(6).performClick()
+                compose.mainClock.advanceTimeByFrame()
+                item(6).assertIsSelected()
+                shortcuts.assertIsDisplayed()
+                assertEquals("切回我的首帧应在顶部", initial.top, compose.boundsInSameFrame(shortcuts).single().top, 1f)
+            } finally {
+                compose.mainClock.autoAdvance = true
+            }
+
+            val playlist = compose.onNodeWithText("自建歌单 3")
+            val emptyPlaylist = compose.onNodeWithText("歌单还是空的", substring = true)
+            val playlistTop = compose.awaitStable(playlist).top
+            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(1)
+            val scrolledPlaylistTop = compose.awaitStable(playlist.performScrollTo()).top
+            assertTrue(scrolledPlaylistTop < playlistTop)
+            playlist.performClick()
+            compose.awaitStable(emptyPlaylist)
+            compose.onNodeWithContentDescription("返回").performClick()
+            assertEquals(scrolledPlaylistTop, compose.awaitStable(playlist).top, 1f)
+
+            playlist.performClick()
+            compose.awaitStable(emptyPlaylist)
+            item(6).performClick()
+            assertEquals(initial.top, compose.awaitStable(shortcuts).top, 1f)
+            emptyPlaylist.assertDoesNotExist()
+
+            val beforeReselect = scrollBelowShortcuts()
+            compose.mainClock.autoAdvance = false
+            try {
+                item(6).performClick()
+                compose.mainClock.advanceTimeByFrame()
+                assertEquals("首页回顶应从当前位置开始", beforeReselect, compose.boundsInSameFrame(savedBook).single().top, 1f)
+            } finally {
+                compose.mainClock.autoAdvance = true
+            }
+            assertEquals(initial.top, compose.awaitStable(shortcuts).top, 1f)
+        } finally {
+            compose.runOnIdle {
+                UserLibrary.playlists.value = previousPlaylists
+                UserLibrary.favoritePlaylists.value = previousFavorites
+            }
+        }
+    }
+
     @Test fun switchingFromBottomSettingsToLibraryOnlyClosesTheDrawer() {
         MeloraSettings.updateUseBottomNavigation(true)
         showApp()
@@ -318,6 +570,12 @@ class BottomNavigationInstrumentedTest {
     }
 
     private fun item(tab: Int) = compose.onNodeWithTag("bottom-navigation-item-$tab")
+
+    private fun showBottomNavigation() {
+        MeloraSettings.updateUseBottomNavigation(true)
+        showApp()
+        compose.awaitStable("main-bottom-navigation")
+    }
 
     private fun showApp() {
         compose.setContent {

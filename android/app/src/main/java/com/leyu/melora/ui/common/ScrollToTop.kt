@@ -65,6 +65,34 @@ private fun rememberScrollToTop(state: ScrollableState, action: suspend () -> Un
     }
 }
 
+/** 只消费本次点击，重建页面时不重放之前的回顶请求。 */
+@Composable
+internal fun OnBottomTabReselect(request: Int, action: suspend () -> Unit) {
+    val initial = remember { request }
+    LaunchedEffect(request) {
+        if (request != initial) action()
+    }
+}
+
+/** 只有正在浏览首页时才播放回顶动画。退出详情、上层目录或标题栏推入页时直接露出顶部。 */
+@Composable
+internal fun OnHomeListReselect(
+    request: Int,
+    listState: LazyListState,
+    hasChild: Boolean,
+    closeChildren: () -> Unit,
+) {
+    val onHome = LocalPageActive.current && !hasChild
+    OnBottomTabReselect(request) {
+        if (onHome) {
+            listState.fastScrollToTop()
+        } else {
+            listState.requestScrollToItem(0)
+            closeChildren()
+        }
+    }
+}
+
 /** 外部标题栏通过单调递增 request 驱动当前页面回顶。 */
 @Composable
 internal fun FastScrollToTopEffect(request: Int, listState: LazyListState) {

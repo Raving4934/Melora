@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.my
 
+import com.leyu.melora.ui.common.OnHomeListReselect
 import com.leyu.melora.ui.common.rememberListEdgeEffect
 import com.leyu.melora.ui.common.CardPlayButton
 import com.leyu.melora.ui.common.collectionQueueId
@@ -232,9 +233,11 @@ fun MyLibraryScreen(
     onOpenDrawer: (() -> Unit)? = null,
     onSettings: (() -> Unit)? = null,
     onOpenPlayer: () -> Unit = {},
+    reselectRequest: Int = 0,
 ) {
     val context = LocalContext.current
     val hubListState = rememberLazyListState()
+    val scrollToTop = rememberFastScrollToTop(hubListState)
     val favoriteSongs by UserLibrary.favorites.collectAsStateWithLifecycle()
     val recentSongs by UserLibrary.recents.collectAsStateWithLifecycle()
     val favoritePlaylists by UserLibrary.favoritePlaylists.collectAsStateWithLifecycle()
@@ -254,6 +257,10 @@ fun MyLibraryScreen(
     }
     var favoritesTab by rememberSaveable { mutableIntStateOf(0) }
     var detail by remember { mutableStateOf<LibraryDetail?>(null) }
+    OnHomeListReselect(reselectRequest, hubListState, page != null || detail != null) {
+        page = null
+        detail = null
+    }
     var moreSong by remember { mutableStateOf<OnlineSong?>(null) }
     val playRecentChapter: (OnlineSong) -> Unit = { song ->
         val alreadyPlayingChapter = PlaybackController.state.value.current?.audioUid == song.audioUid
@@ -472,7 +479,7 @@ fun MyLibraryScreen(
                         }
                         Box(
                             Modifier.weight(1f).height(64.dp).padding(start = if (onOpenDrawer == null) 12.dp else 4.dp)
-                                .titleScrollToTop(rememberFastScrollToTop(hubListState)),
+                                .titleScrollToTop(scrollToTop),
                             contentAlignment = Alignment.CenterStart,
                         ) {
                             Text("我的列表", fontSize = 19.sp, fontWeight = FontWeight.Medium, color = TextMain)
