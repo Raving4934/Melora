@@ -6,11 +6,6 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.LocalIndication
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,14 +19,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.SheetValue
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -44,20 +36,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -72,15 +59,12 @@ import com.leyu.melora.playback.WebDavConfigStore
 import com.leyu.melora.playback.WebDavException
 import com.leyu.melora.playback.WebDavSync
 import com.leyu.melora.ui.common.DuotoneIcons
-import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.enumNameSaver
 import com.leyu.melora.ui.common.MeloraBottomSheet
 import com.leyu.melora.ui.common.MeloraSheetActionBar
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
 import com.leyu.melora.ui.common.rememberSheetDismiss
 import com.leyu.melora.ui.common.runCatchingCancellable
-import com.leyu.melora.ui.theme.DarkGlass
-import com.leyu.melora.ui.theme.LightSheetFrost
 import com.leyu.melora.ui.theme.MeloraAppearance
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -452,18 +436,6 @@ private fun BackupIgnoreSheet(
         onDismissRequest = { if (!saving || saved) onDismiss() },
         sheetState = sheet,
     ) {
-        val eInk = MeloraAppearance.isEInk
-        val dark = MeloraAppearance.isDark
-        val sheetCardBg = when {
-            eInk -> MeloraAppearance.card
-            dark -> DarkGlass.card
-            else -> LightSheetFrost.card
-        }
-        val sheetCardBorder = when {
-            eInk -> MeloraAppearance.cardBorder
-            dark -> BorderStroke(0.5.dp, DarkGlass.border)
-            else -> LightSheetFrost.cardBorder
-        }
         BoxWithConstraints(
             Modifier.fillMaxWidth().heightIn(max = 580.dp)
                 .padding(start = 20.dp, end = 20.dp, bottom = 18.dp)
@@ -492,7 +464,7 @@ private fun BackupIgnoreSheet(
                         text = if (ignored.isEmpty()) "全部包含" else "已跳过 ${ignored.size} 类",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
-                        color = if (ignored.isEmpty()) SettingsTextSub else SettingsBrandBlue,
+                        color = SettingsTextSub,
                         maxLines = 1,
                     )
                 }
@@ -503,15 +475,21 @@ private fun BackupIgnoreSheet(
                     color = SettingsTextSub,
                     modifier = Modifier.padding(top = 4.dp, bottom = 12.dp),
                 )
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = sheetCardBg,
-                    border = sheetCardBorder,
-                    shadowElevation = 0.dp,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(Modifier.fillMaxWidth()) {
-                        BackupSectionRows(BackupSection.entries, ignored, enabled = editable) { ignored = it }
+                SettingsSheetCheckCard {
+                    BackupSection.entries.forEachIndexed { index, section ->
+                        val skipped = section in ignored
+                        SettingsSheetCheckRow(
+                            label = section.label,
+                            icon = section.icon,
+                            checked = skipped,
+                            dividerBefore = index > 0,
+                            modifier = Modifier.semantics {
+                                stateDescription = if (skipped) "已跳过" else "已包含"
+                            },
+                            enabled = editable,
+                        ) { checked ->
+                            ignored = if (checked) ignored + section else ignored - section
+                        }
                     }
                 }
                 failure?.let {
@@ -575,99 +553,6 @@ private val BackupSection.icon get() = when (this) {
     BackupSection.SEARCH_HISTORY -> DuotoneIcons.Search
     BackupSection.PLAYBACK_PROGRESS -> DuotoneIcons.Book
     BackupSection.SOURCES -> DuotoneIcons.AudioSource
-}
-
-@Composable
-private fun BackupSectionRows(
-    options: List<BackupSection>,
-    selected: Set<BackupSection>,
-    enabled: Boolean = true,
-    onSelection: (Set<BackupSection>) -> Unit,
-) {
-    val eInk = MeloraAppearance.isEInk
-    val dark = MeloraAppearance.isDark
-    val keyboardInput = LocalInputModeManager.current.inputMode == InputMode.Keyboard
-    options.forEachIndexed { index, section ->
-        if (index > 0) SettingsDivider(Modifier.padding(start = 56.dp, end = 14.dp))
-        val checked = section in selected
-        var focused by remember(section) { mutableStateOf(false) }
-        val rowBg = when {
-            !checked || eInk -> Color.Transparent
-            dark -> DarkGlass.selectedFill.copy(alpha = 0.40f)
-            else -> SettingsBrandBlue.copy(alpha = 0.055f)
-        }
-        val focusOutline = if (enabled && focused && keyboardInput) {
-            Modifier.border(1.dp, SettingsBrandBlue.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
-        } else Modifier
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(rowBg)
-                .then(focusOutline)
-                .onFocusChanged { focused = it.isFocused }
-                .toggleable(
-                    value = checked,
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = LocalIndication.current,
-                    enabled = enabled,
-                    role = Role.Checkbox,
-                ) { onSelection(if (it) selected + section else selected - section) }
-                .heightIn(min = 50.dp)
-                .padding(horizontal = 14.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            SettingsRowIcon(section.icon, slot = 30.dp, enabled = enabled)
-            Text(
-                section.label,
-                modifier = Modifier.weight(1f),
-                fontSize = 14.5.sp,
-                fontWeight = FontWeight.Medium,
-                color = if (enabled) SettingsTextMain else SettingsTextSub,
-            )
-            if (checked) {
-                Text(
-                    "跳过",
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = if (enabled) SettingsBrandBlue else SettingsTextSub,
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .size(20.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .then(
-                        if (checked) {
-                            Modifier.background(
-                                when {
-                                    eInk -> Color.Black
-                                    enabled -> SettingsBrandBlue
-                                    else -> SettingsTextSub.copy(alpha = 0.5f)
-                                },
-                            )
-                        } else {
-                            Modifier.border(
-                                1.5.dp,
-                                if (eInk) Color.Black else SettingsTextSub.copy(alpha = 0.36f),
-                                RoundedCornerShape(6.dp),
-                            )
-                        },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (checked) {
-                    Icon(
-                        MeloraIcons.Check,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
-            }
-        }
-    }
 }
 
 @Composable

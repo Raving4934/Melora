@@ -4,15 +4,20 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
@@ -23,6 +28,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.leyu.melora.playback.LocalFillFields
@@ -40,39 +46,109 @@ import org.junit.Test
 class LocalFillSettingsInstrumentedTest {
     @get:Rule val compose = createComposeRule()
 
+    private val inDialog = hasAnyAncestor(isDialog())
+    private val checkbox = inDialog and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox)
+
+    private fun openFieldSelection() {
+        val title = "补全内容"
+        val entry = hasText(title) and hasClickAction()
+        compose.onNode(hasScrollAction()).performScrollToNode(entry)
+        val row = compose.onNode(entry)
+        compose.awaitStable(row)
+        row.performClick()
+        compose.awaitStable(compose.onNode(hasText(title) and inDialog))
+    }
+
+    private fun field(label: String) = compose.onNode(hasText(label) and checkbox)
+    private fun action(label: String) = compose.onNode(hasText(label) and hasClickAction() and inDialog)
+    private fun awaitSheetClosed() =
+        compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
+
     @Test
     fun fieldSelectionCanBeReviewedAndSavedInShortWindowWithLargeText() {
         val original = MeloraSettings.localFillFields.value
+        val originalTheme = MeloraSettings.themeMode.value
+        val originalEInk = MeloraSettings.eInkMode.value
         try {
             MeloraSettings.updateLocalFillFields(LocalFillFields.ALL)
             compose.setContent {
-                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.4f)) {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
                     MeloraTheme { LocalMusicSettingsSubPage(onBack = {}) }
                 }
             }
-            val title = "补全内容"
-            val page = compose.onNode(hasScrollAction())
-            val setting = compose.onNodeWithText(title)
-            page.performScrollToNode(hasText(title))
-            compose.awaitStable(setting)
-            setting.performClick()
-            compose.awaitStable(compose.onNode(hasText(title) and hasAnyAncestor(isDialog())))
-
-            val checkbox = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox)
-            val lyrics = compose.onNode(hasText("歌词") and checkbox)
-            compose.withDialogViewport(widthDp = 300, heightDp = 220) {
-                compose.onNode(hasText("歌手") and checkbox).performScrollTo().assertIsDisplayed().assertIsOn()
-                lyrics.performScrollTo().assertIsDisplayed().assertIsOn().performClick()
-                lyrics.assertIsOff()
-                compose.runOnIdle { assertEquals(LocalFillFields.ALL, MeloraSettings.localFillFields.value) }
-                compose.onNodeWithText("取消").performScrollTo().assertIsDisplayed()
-                compose.onNodeWithText("保存").performScrollTo().assertIsDisplayed().performClick()
-                compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
+            val lyrics = field("歌词")
+            val save = action("保存")
+            var savedFields = LocalFillFields.ALL
+            for ((theme, ink) in listOf(ThemeMode.Light to false, ThemeMode.Dark to false, ThemeMode.Dark to true)) {
+                compose.runOnIdle {
+                    MeloraSettings.updateThemeMode(theme)
+                    MeloraSettings.updateEInkMode(ink)
+                }
+                compose.waitUntil(5_000) {
+                    MeloraAppearance.isEInk == ink && MeloraAppearance.isDark == (theme == ThemeMode.Dark && !ink)
+                }
+                openFieldSelection()
+                compose.withDialogViewport(widthDp = 300, heightDp = 220) {
+                    save.performScrollTo().assertIsDisplayed().assertIsNotEnabled()
+                    field("歌手").performScrollTo().assertIsDisplayed().assertIsOn()
+                    lyrics.performScrollTo().assertIsDisplayed()
+                    val hadLyrics = savedFields and LocalFillFields.LYRICS != 0
+                    if (hadLyrics) lyrics.assertIsOn() else lyrics.assertIsOff()
+                    lyrics.performClick()
+                    if (hadLyrics) lyrics.assertIsOff() else lyrics.assertIsOn()
+                    compose.runOnIdle { assertEquals(savedFields, MeloraSettings.localFillFields.value) }
+                    action("取消").performScrollTo().assertIsDisplayed()
+                    save.performScrollTo().assertIsDisplayed().assertIsEnabled().performClick()
+                    awaitSheetClosed()
+                }
+                savedFields = savedFields xor LocalFillFields.LYRICS
+                assertEquals(savedFields, MeloraSettings.localFillFields.value)
             }
 
-            assertEquals(LocalFillFields.ALL xor LocalFillFields.LYRICS, MeloraSettings.localFillFields.value)
-            page.performScrollToNode(hasText("优先获取逐字歌词"))
+            compose.onNode(hasScrollAction()).performScrollToNode(hasText("优先获取逐字歌词"))
             compose.onNodeWithContentDescription("优先获取逐字歌词").assertIsEnabled()
+        } finally {
+            MeloraSettings.updateLocalFillFields(original)
+            MeloraSettings.updateThemeMode(originalTheme)
+            MeloraSettings.updateEInkMode(originalEInk)
+        }
+    }
+
+    @Test
+    fun fieldRowsProvideSingleCheckboxAndOnlySaveChangedSelection() {
+        val original = MeloraSettings.localFillFields.value
+        try {
+            MeloraSettings.updateLocalFillFields(LocalFillFields.ALL)
+            compose.setContent { MeloraTheme { LocalMusicSettingsSubPage(onBack = {}) } }
+            openFieldSelection()
+            compose.onAllNodes(checkbox, useUnmergedTree = true).assertCountEquals(5)
+            val save = action("保存")
+            val saveBounds = compose.awaitStable(save.performScrollTo().assertIsNotEnabled())
+            val artist = field("歌手").performScrollTo().assertIsOn()
+            val edgeOffset = with(compose.density) { 24.dp.toPx() }
+
+            // 对勾消失后，原位置仍然可以点击，行和按钮保持原位。
+            val artistBounds = compose.awaitStable(artist)
+            artist.performTouchInput { click(Offset(edgeOffset, centerY)) }.assertIsOff()
+            assertEquals(artistBounds, compose.awaitStable(artist))
+            assertEquals(saveBounds, compose.awaitStable(save.performScrollTo().assertIsEnabled()))
+            artist.performScrollTo().performTouchInput { click(Offset(width - edgeOffset, centerY)) }.assertIsOn()
+            save.assertIsNotEnabled()
+
+            artist.performClick().assertIsOff()
+            action("取消").performScrollTo().assertIsEnabled().performClick()
+            awaitSheetClosed()
+            assertEquals(LocalFillFields.ALL, MeloraSettings.localFillFields.value)
+
+            openFieldSelection()
+            save.assertIsNotEnabled()
+            for (label in listOf("歌手", "专辑", "年份", "封面", "歌词")) {
+                field(label).performScrollTo().assertIsOn().performClick().assertIsOff()
+            }
+            save.performScrollTo().assertIsDisplayed().assertIsEnabled().performClick()
+            awaitSheetClosed()
+            assertEquals(0, MeloraSettings.localFillFields.value)
+            compose.onNode(hasText("补全内容") and hasText("未选择补全内容")).assertIsDisplayed()
         } finally {
             MeloraSettings.updateLocalFillFields(original)
         }

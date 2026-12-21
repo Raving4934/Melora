@@ -275,6 +275,21 @@ class SyncSettingsPageInstrumentedTest {
     @Test
     fun backupAndRestoreIgnorePreferencesCanBeSavedIndependently() = withSettingsFixture { fixture ->
         openPage(fixture)
+        val inDialog = hasAnyAncestor(isDialog())
+        val checkbox = inDialog and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox)
+
+        fun skipOption(label: String) = compose.onNode(checkbox and hasText(label))
+
+        fun selectOption(option: SemanticsNodeInteraction) {
+            val bounds = compose.awaitStable(option.performScrollTo().assertIsOff())
+            option.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "已包含"))
+            option.performClick().assertIsOn()
+            option.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "已跳过"))
+            assertEquals("勾选后选项应停留在原位置", bounds, compose.awaitStable(option))
+            compose.onAllNodes(checkbox, useUnmergedTree = true).assertCountEquals(BackupSection.entries.size)
+            compose.onAllNodes(hasText("跳过") and inDialog, useUnmergedTree = true).assertCountEquals(0)
+            compose.onNode(hasText("已跳过 1 类") and inDialog).assertExists()
+        }
 
         fun entry(title: String, ignoredCount: Int = 0): SemanticsNodeInteraction {
             compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
@@ -288,12 +303,12 @@ class SyncSettingsPageInstrumentedTest {
         }
 
         entry("备份时跳过").performClick()
-        compose.onNode(hasText("备份时跳过") and hasAnyAncestor(isDialog())).assertIsDisplayed()
-        val save = compose.onNode(hasText("保存") and hasClickAction() and hasAnyAncestor(isDialog()))
+        compose.onNode(hasText("备份时跳过") and inDialog).assertIsDisplayed()
+        val save = compose.onNode(hasText("保存") and hasClickAction() and inDialog)
         val saveBounds = compose.awaitStable(save)
         save.assertIsNotEnabled()
-        val searchHistory = compose.onNodeWithText("搜索历史")
-        searchHistory.performScrollTo().assertIsOff().performClick().assertIsOn()
+        val searchHistory = skipOption("搜索历史")
+        selectOption(searchHistory)
         save.assertIsEnabled()
         searchHistory.performClick().assertIsOff()
         save.assertIsNotEnabled()
@@ -304,15 +319,15 @@ class SyncSettingsPageInstrumentedTest {
         assertEquals(emptySet<BackupSection>(), BackupSchedule.settings.value.restoreIgnored)
 
         entry("恢复时跳过").performClick()
-        compose.onNodeWithText("搜索历史").performScrollTo().assertIsOff()
-        compose.onNodeWithText("最近播放").performScrollTo().assertIsOff().performClick().assertIsOn()
+        searchHistory.performScrollTo().assertIsOff()
+        selectOption(skipOption("最近播放"))
         save.performClick()
         compose.waitUntil(5_000) { BackupSchedule.settings.value.restoreIgnored == setOf(BackupSection.RECENT_PLAYS) }
         assertEquals(setOf(BackupSection.SEARCH_HISTORY), BackupSchedule.settings.value.backupIgnored)
 
         entry("备份时跳过", ignoredCount = 1).performClick()
         for (section in BackupSection.entries.filterNot { it == BackupSection.SEARCH_HISTORY }) {
-            compose.onNodeWithText(section.label).performScrollTo().assertIsOff().performClick()
+            skipOption(section.label).performScrollTo().assertIsOff().performClick()
         }
         save.assertIsNotEnabled()
         dismissSheet()
