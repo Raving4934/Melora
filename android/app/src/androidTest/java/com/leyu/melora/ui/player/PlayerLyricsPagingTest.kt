@@ -59,6 +59,8 @@ class PlayerLyricsPagingTest {
         MeloraSettings.playerLyrics.value = originalLyricsConfig
     }
 
+    private val currentTrack = mutableStateOf(UiTrack("paging-test", "测试歌曲", "测试歌手", "测试专辑"))
+    private val currentLines = mutableStateOf<List<LyricLine>>(emptyList())
     private val immersiveState = mutableStateOf(false)
     private val coverStyleState = mutableStateOf(PlayerCoverStyle.Default)
     private val resizedViewport = mutableStateOf<DpSize?>(null)
@@ -74,6 +76,7 @@ class PlayerLyricsPagingTest {
             LyricLine(5_000, "下一句歌词"),
         ),
     ) {
+        currentLines.value = lines
         coverStyleState.value = coverStyle
         immersiveState.value = immersive
         MeloraSettings.miniLyricsEnabled.value = miniLyrics
@@ -83,11 +86,11 @@ class PlayerLyricsPagingTest {
             CompositionLocalProvider(LocalDensity provides if (wide || tall) Density(1f) else LocalDensity.current) {
             PlayerAppearanceProvider(dark = true) {
                 FullPlayerPageContent(
-                    state = PlayerUiState(current = UiTrack("paging-test", "测试歌曲", "测试歌手", "测试专辑"), durationMs = 180_000),
+                    state = PlayerUiState(current = currentTrack.value, durationMs = 180_000),
                     sampledPosition = position,
                     immersive = immersiveState.value, onImmersiveChange = { immersiveState.value = it },
                     lyricPosition = position, motionEnabled = true,
-                    lyricFrame = rememberLyricFrame(lines, position), lyricLines = lines,
+                    lyricFrame = rememberLyricFrame(currentLines.value, position), lyricLines = currentLines.value,
                     onOpenQueue = {}, onCloseQueue = {}, queuePagerState = rememberPagerState { 2 },
                     onArtworkPositioned = {}, artworkAlpha = { 1f },
                     playerArtwork = testPlayerArtwork(),
@@ -108,6 +111,59 @@ class PlayerLyricsPagingTest {
         if (immersive) {
             compose.onNodeWithTag("player-heading").assertDoesNotExist()
             compose.onNodeWithTag("player-transport").assertDoesNotExist()
+        }
+    }
+
+    @Test fun switchingScriptsKeepsPosterAndCoverStill() {
+        showPlayer(tall = true, miniLyrics = false)
+        assertStableTrackChange("player-poster-heading")
+    }
+
+    @Test fun miniLyricsSkipTransientFallbackAndKeepCircleStill() {
+        showPlayer(tall = true, coverStyle = PlayerCoverStyle.Circle)
+        assertStableTrackChange("player-mini-lyrics")
+    }
+
+    private fun assertStableTrackChange(caption: String) {
+        val tags = listOf("player-heading", "player-artwork", caption, "player-transport")
+        fun geometry() = tags.map { compose.onNodeWithTag(it).getUnclippedBoundsInRoot() }
+        fun preview(text: String) = compose.onNode(
+            hasText(text) and hasAnyAncestor(hasTestTag("player-mini-lyrics")), useUnmergedTree = true,
+        )
+        val original = geometry()
+        compose.mainClock.autoAdvance = false
+        try {
+            for (track in listOf(
+                UiTrack("air", "Suite No. 3 in D, BWV 1068:2. Air", "Johann Sebastian Bach", "Air"),
+                UiTrack("song", "ヤキモチ", "高橋優", "今、そこにある明滅と群生"),
+            )) {
+                compose.runOnIdle {
+                    currentTrack.value = track
+                    currentLines.value = emptyList()
+                }
+                compose.mainClock.advanceTimeBy(64)
+                assertEquals(original, geometry())
+                preview("暂无歌词").assertDoesNotExist()
+                preview("点击迷你歌词翻页").assertDoesNotExist()
+                val credit = "作曲: ${track.artist}"
+                compose.runOnIdle { currentLines.value = listOf(LyricLine(0, credit)) }
+                compose.mainClock.advanceTimeBy(80)
+                assertEquals(original, geometry())
+                compose.mainClock.advanceTimeBy(480)
+                assertEquals(original, geometry())
+                if (caption == "player-mini-lyrics") preview(credit).assertIsDisplayed()
+            }
+            if (caption == "player-mini-lyrics") {
+                compose.runOnIdle {
+                    currentTrack.value = UiTrack("missing", "纯音乐", "歌手", "")
+                    currentLines.value = emptyList()
+                }
+                compose.mainClock.advanceTimeBy(650)
+                preview("暂无歌词").assertIsDisplayed()
+                assertEquals(original, geometry())
+            }
+        } finally {
+            compose.mainClock.autoAdvance = true
         }
     }
 

@@ -1,6 +1,10 @@
 package com.leyu.melora.ui.player
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.setValue
 
 import com.leyu.melora.ui.common.DuotoneIcons
@@ -86,6 +90,24 @@ import java.util.Locale
 /** 歌曲状态和歌词流分开发射时，绝不能短暂显示上一首歌词。 */
 internal fun currentPlayerLyric(uid: String?, lyric: PlayerLyric?): PlayerLyric? =
     lyric?.takeIf { it.uid == uid && it.lines.isNotEmpty() }
+
+internal const val MiniLyricStatusDelayMs = 380L
+
+// 切歌与歌词回填分开发生。只在换曲、缺词与有词之间切换时淡入，逐字进度不参与。
+@Composable
+internal fun rememberMiniLyricOpacity(uid: String?, pending: Boolean, animate: Boolean): State<Float>? {
+    val opacity = remember(uid, pending) { Animatable(if (animate) 0f else 1f) }
+    var ready by remember(opacity) { mutableStateOf(!pending) }
+    LaunchedEffect(opacity, animate) {
+        if (!ready) {
+            delay(MiniLyricStatusDelayMs)
+            ready = true
+        }
+        if (!animate) opacity.snapTo(1f)
+        else if (opacity.value < 1f) opacity.animateTo(1f, tween(160))
+    }
+    return if (ready) opacity.asState() else null
+}
 
 internal fun fullPlayerLyricsOrFallback(track: UiTrack?, lyrics: List<LyricLine>): List<LyricLine> =
     lyrics.ifEmpty {

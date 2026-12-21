@@ -1,6 +1,7 @@
 package com.leyu.melora.ui.player
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
@@ -42,6 +43,7 @@ import kotlin.math.abs
 class PlayerArtworkHandoffTest {
     @get:Rule val compose = createComposeRule()
 
+    private val underlay = Color(0xFFCEF7D3)
     private val first = Cover("https://artwork-handoff.invalid/first")
     private val next = Cover("https://artwork-handoff.invalid/next")
     private val local = Cover("file:///artwork-handoff/local.png")
@@ -88,6 +90,76 @@ class PlayerArtworkHandoffTest {
         assertTrue("两张标签应有可见的混合帧：$frames", frames.any { it.red > 0.1f && it.blue > 0.1f })
         assertTrue("等待和淡入期间标签应始终有实心底图：$frames",
             frames.all { it.red + it.blue > 0.85f && it.green < 0.08f })
+    }
+
+    @Test fun emptyAddressBeforeEmbeddedArtworkKeepsTheLastCover() {
+        show(style = PlayerCoverStyle.Default)
+        select("next", null)
+        compose.mainClock.advanceTimeBy(144)
+        assertColor(Color.Red, label())
+        select("next", local.url)
+        awaitRequests(local)
+        local.result.complete(Color.Green)
+        val frames = collectUntil { near(it, Color.Green) }
+        assertTrue("空地址回填只能在新旧两张图之间交接：$frames",
+            frames.all { it.blue < 0.05f && it.green + it.red > 0.9f })
+    }
+
+    @Test fun rapidSkipsAcrossEmptyAddressesOnlyBlendTheLastCircle() {
+        show(style = PlayerCoverStyle.Circle)
+        select("next", next.url)
+        awaitRequests(next)
+        select("skip", "")
+        compose.mainClock.advanceTimeBy(64)
+        next.result.complete(Color.Blue)
+        select("local", null)
+        compose.mainClock.advanceTimeBy(80)
+        assertColor(Color.Red, label())
+        select("local", local.url)
+        awaitRequests(local)
+        local.result.complete(Color.Green)
+        val frames = collectUntil { near(it, Color.Green) }
+        assertTrue("跳过的封面和播放器底色都不应闪现：$frames", frames.all { it.blue < 0.05f })
+    }
+
+    @Test fun missingThenPendingAddressCannotExtendTheFadeDeadline() {
+        show(style = PlayerCoverStyle.Default)
+        select("skip", null)
+        compose.mainClock.advanceTimeBy(240)
+        assertColor(Color.Red, label())
+        select("next", next.url)
+        compose.mainClock.advanceTimeBy(168)
+        val mixed = label()
+        assertTrue("等待窗口末尾应柔和淡出：$mixed", mixed.green in 0.01f..0.85f)
+        compose.mainClock.advanceTimeBy(96)
+        assertTrue("旧封面应已退出", label().green > 0.85f)
+        next.result.complete(Color.Blue)
+        collectUntil { near(it, Color.Blue) }
+    }
+
+    @Test fun coverArrivingDuringReleaseBlendsFromTheVisibleFrame() {
+        show(style = PlayerCoverStyle.Circle)
+        select("next", next.url)
+        compose.mainClock.advanceTimeBy(400)
+        val mixed = label()
+        assertTrue("旧图应已开始淡出：$mixed", mixed.green in 0.01f..0.85f)
+        next.result.complete(Color.Blue)
+        val frames = collectUntil { near(it, Color.Blue) }
+        assertTrue("新图接入时不应跳回完整旧图：$frames", frames.all { it.blue >= mixed.blue - 0.05f })
+    }
+
+    @Test fun missingArtworkLeavesOnlyTheNoteOverTheParentColor() {
+        show(initial = Track("missing", null), style = PlayerCoverStyle.Default)
+        compose.mainClock.advanceTimeBy(800)
+        val pixels = compose.onNodeWithTag("cover").captureToImage().toPixelMap()
+        for (x in listOf(10, 30, 70, 90)) {
+            for (y in listOf(10, 50, 90)) {
+                assertColor(underlay, pixels[pixels.width * x / 100, pixels.height * y / 100])
+            }
+        }
+        assertTrue("确认缺图后中央应显示音符", (40..60).any { x ->
+            (40..60).any { y -> pixels[pixels.width * x / 100, pixels.height * y / 100].green < 0.65f }
+        })
     }
 
     @Test fun slowCoverReleasesThePreviousTrackWhileTheNewRequestIsStillPending() {
@@ -230,11 +302,11 @@ class PlayerArtworkHandoffTest {
                     requested.artwork, requested.uid,
                     sizePx = with(LocalDensity.current) { 176.dp.roundToPx() },
                     retryOnError = retriesEnabled.value, motionEnabled = true,
-                    placeholderTint = { Color.Gray.copy(alpha = 0.40f) }, recordChange = record,
+                    darkness = { 0f }, recordChange = record,
                 )
                 NowPlayingArtwork(
                     artwork, style,
-                    Modifier.size(176.dp).testTag("cover"),
+                    Modifier.size(176.dp).background(underlay).testTag("cover"),
                     recordChange = record,
                 )
             }

@@ -80,6 +80,47 @@ class DockedPlayerTest {
     }
 
     @Test
+    fun miniBarKeepsLyricSlotThroughTrackAndDurationChanges() {
+        val first = UiTrack("first", "歌曲", "歌手", "专辑")
+        val second = UiTrack("second", "I Heart U", "Artist", "Album")
+        val playback = mutableStateOf(PlayerUiState(ready = true, current = first))
+        fun lyric(track: UiTrack) = PlayerLyric(
+            track.uid, track.title, track.artist, listOf(LyricLine(0, track.artist)), "test",
+        )
+        val original = lyricFlow.value
+        try {
+            lyricFlow.value = lyric(first)
+            compose.setContent { MeloraTheme { SongListStateProvider { ContinuousPlayerSheet(playback) } } }
+            val slot = compose.onNodeWithTag("player-mini-lyric", useUnmergedTree = true)
+            compose.awaitStable(slot)
+            val bounds = slot.getUnclippedBoundsInRoot()
+            compose.mainClock.autoAdvance = false
+            compose.runOnIdle { playback.value = playback.value.copy(current = second, resolving = true) }
+            compose.mainClock.advanceTimeBy(96)
+            slot.assertDoesNotExist()
+            compose.onNodeWithText("正在解析音源…", useUnmergedTree = true).assertDoesNotExist()
+            compose.onNodeWithText("暂无歌词", useUnmergedTree = true).assertDoesNotExist()
+            compose.runOnIdle {
+                playback.value = playback.value.copy(resolving = false, durationMs = 203_000)
+                lyricFlow.value = lyric(second)
+            }
+            compose.mainClock.advanceTimeBy(250)
+            assertEquals(bounds, slot.getUnclippedBoundsInRoot())
+            compose.runOnIdle { playback.value = playback.value.copy(buffering = true) }
+            compose.mainClock.advanceTimeBy(96)
+            slot.assertIsDisplayed()
+            compose.mainClock.advanceTimeBy(450)
+            compose.onNodeWithText("缓冲中…", useUnmergedTree = true).assertIsDisplayed()
+            compose.runOnIdle { playback.value = playback.value.copy(buffering = false, playbackFailure = "播放失败") }
+            compose.mainClock.advanceTimeBy(48)
+            compose.onNodeWithText("播放失败", useUnmergedTree = true).assertIsDisplayed()
+        } finally {
+            compose.mainClock.autoAdvance = true
+            lyricFlow.value = original
+        }
+    }
+
+    @Test
     fun miniBarsFollowLongLyricsThroughPauseSeekAndLineChanges() {
         val track = UiTrack("lyric-scroll", "测试歌曲", "测试歌手", "专辑")
         val playback = mutableStateOf(PlayerUiState(ready = true, current = track))

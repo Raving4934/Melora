@@ -58,10 +58,10 @@ import kotlin.math.abs
 
 @Composable
 internal fun testPlayerArtwork(url: String? = null): PlayerArtwork {
-    val tint = LocalPlayerColors.current.textPrimary.copy(alpha = 0.38f)
+    val dark = LocalPlayerColors.current.isDark
     return rememberPlayerArtwork(
         url, uid = "test-artwork", sizePx = 512, retryOnError = false, motionEnabled = false,
-        placeholderTint = { tint },
+        darkness = { if (dark) 1f else 0f },
     )
 }
 

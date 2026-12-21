@@ -414,7 +414,10 @@ class PlayerSheetNavigationInstrumentedTest {
 
     @Test fun missingCoverInDarkAppAndLightPlayerHasContrast() = assertMissingCoverContrast(ThemeMode.Dark, ThemeMode.Light)
 
-    private fun assertMissingCoverContrast(app: ThemeMode, player: ThemeMode) {
+    @Test fun missingCircleCoverStaysMonochromeInInkMode() =
+        assertMissingCoverContrast(ThemeMode.Light, ThemeMode.Light, eInk = true)
+
+    private fun assertMissingCoverContrast(app: ThemeMode, player: ThemeMode, eInk: Boolean = false) {
         val originalApp = MeloraSettings.themeMode.value
         val originalPlayer = MeloraSettings.playerThemeMode.value
         val originalStyle = MeloraSettings.playerCoverStyle.value
@@ -422,12 +425,24 @@ class PlayerSheetNavigationInstrumentedTest {
         try {
             MeloraSettings.themeMode.value = app
             MeloraSettings.playerThemeMode.value = player
-            MeloraSettings.playerCoverStyle.value = PlayerCoverStyle.Default
-            MeloraSettings.eInkMode.value = false
+            MeloraSettings.playerCoverStyle.value = if (eInk) PlayerCoverStyle.Circle else PlayerCoverStyle.Default
+            MeloraSettings.eInkMode.value = eInk
             show(forcePortrait = true, artwork = null)
+            compose.mainClock.advanceTimeBy(750)
             fun check(bounds: Rect, theme: ThemeMode) {
                 val sample = artworkColorSampler(bounds)
-                val surface = sample(0.32f, 0.5f).luminance()
+                val background = sample(0.32f, 0.5f)
+                // 同一高度横跨封面左缘，缺图时不应有底板或边框。
+                val outside = sample(-0.02f, 0.5f)
+                for (x in listOf(0f, 1f / bounds.width, 0.05f, 0.18f)) {
+                    val inside = sample(x, 0.5f)
+                    assertEquals("缺图时应透出页面底色", outside.luminance(), inside.luminance(), 0.04f)
+                }
+                if (eInk) {
+                    assertEquals(background.red, background.green, 0.01f)
+                    assertEquals(background.green, background.blue, 0.01f)
+                }
+                val surface = background.luminance()
                 assertEquals("封面背景应匹配 $theme", theme == ThemeMode.Light, surface > 0.5f)
                 val contrast = (38..62 step 2).maxOf { y ->
                     (38..62 step 2).maxOf { x ->
@@ -440,6 +455,12 @@ class PlayerSheetNavigationInstrumentedTest {
             check(miniArtworkBounds(), app)
             expand()
             check(compose.onNodeWithTag("player-artwork").fetchSemanticsNode().boundsInRoot, player)
+            if (InstrumentationRegistry.getArguments().getString("artworkScreenshots") == "true") {
+                val cache = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
+                val name = if (eInk) "ink" else player.storageValue
+                val bitmap = compose.onNodeWithTag("player-test-host").captureToImage().asAndroidBitmap()
+                File(cache, "artwork-$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            }
             Espresso.pressBack()
             assertCollapsed()
             check(miniArtworkBounds(), app)
@@ -470,12 +491,11 @@ class PlayerSheetNavigationInstrumentedTest {
     private fun assertLightArtworkPlaceholder(stage: String, bounds: Rect) {
         val sample = artworkColorSampler(bounds)
         val surface = sample(0.24f, 0.28f).luminance()
-        val adjacent = sample(with(compose.density) { -4.dp.toPx() } / bounds.width, 0.28f).luminance()
-        val note = (36..64 step 4).minOf { y ->
+        val center = (36..64 step 4).minOf { y ->
             (36..64 step 4).minOf { x -> sample(x / 100f, y / 100f).luminance() }
         }
-        assertTrue("$stage 的占位应融入背景并保留音符，底色亮度 $surface，邻近 $adjacent，音符 $note",
-            abs(surface - adjacent) < 0.12f && surface - note > 0.035f)
+        assertTrue("$stage 加载时应透出浅色背景，底色亮度 $surface，中心 $center",
+            surface > 0.7f && center > 0.7f && abs(surface - center) < 0.15f)
     }
 
     @SdkSuppress(minSdkVersion = 33)

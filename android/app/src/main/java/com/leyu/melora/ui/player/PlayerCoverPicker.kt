@@ -120,9 +120,7 @@ internal fun PlayerCoverPicker(
                     ) {
                         Box(Modifier.fillMaxWidth().height(PlayerArtworkPreviewSide), contentAlignment = Alignment.Center) {
                             val previewRadius = 12
-                            val previewOutline = if (style != PlayerCoverStyle.Vinyl &&
-                                artwork.displayed == null && artwork.incoming?.image == null
-                            ) {
+                            val previewOutline = if (style != PlayerCoverStyle.Vinyl && !artwork.hasImage) {
                                 val previewShape = if (style == PlayerCoverStyle.Circle) CircleShape else RoundedCornerShape(previewRadius.dp)
                                 Modifier.border(1.dp, colors.textPrimary.copy(alpha = 0.54f), previewShape)
                             } else Modifier

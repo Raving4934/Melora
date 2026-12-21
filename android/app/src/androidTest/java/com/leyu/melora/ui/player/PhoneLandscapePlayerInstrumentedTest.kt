@@ -356,9 +356,10 @@ class PhoneLandscapePlayerInstrumentedTest {
         val slider = compose.onNodeWithTag("player-seek-slider")
         val pause = playerControl("暂停")
         val next = playerControl("下一首")
-        val before = compose.boundsInSameFrame(slider, pause, next)
+        val cover = compose.onNodeWithTag("player-artwork")
+        val before = compose.boundsInSameFrame(cover, slider, pause, next)
         selectLongTitle()
-        assertEquals("切换长短歌名时进度条和播放键应留在原位", before, compose.boundsInSameFrame(slider, pause, next))
+        assertEquals("切换长短歌名时封面、进度条和播放键应留在原位", before, compose.boundsInSameFrame(cover, slider, pause, next))
     }
 
     @Test

@@ -113,8 +113,6 @@ import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.ui.draw.clipToBounds
@@ -459,37 +457,40 @@ internal fun FullPlayerPageContent(
                     .padding(top = if (compactLandscape) 0.dp else 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // 只有换曲才滚动标题；进度、循环模式、封面回填不重启动效。
+                // 即使海报模式隐藏了顶栏，字体回退产生的行高差也会改变封面剩余空间。
+                val titleLine = if (compactLandscapeNormal) 25.sp else 24.sp
+                val titleLines = if (compactLandscapeNormal) 2 else 1
+                val headingHeight = with(LocalDensity.current) {
+                    titleLine.toDp() * titleLines + 20.sp.toDp() + 2.dp
+                }
                 val topTitleAlpha = if (posterMode) awayFromCover else 1f
                 AnimatedContent(
                     targetState = track,
                     contentKey = { it?.uid },
                     modifier = Modifier
                         .weight(1f)
+                        .height(headingHeight)
                         .clipToBounds()
                         .graphicsLayer { alpha = topTitleAlpha }
                         .then(if (posterMode && awayFromCover < 0.5f) Modifier.clearAndSetSemantics {} else Modifier),
-                    transitionSpec = {
-                        if (currentPage == 0 && !immersive && !eInk) {
-                            (fadeIn(tween(140, delayMillis = 60)) togetherWith fadeOut(tween(90))).using(null)
-                        } else playerHeadingTransition(eInk)
-                    },
+                    transitionSpec = { playerHeadingTransition(motionEnabled && !eInk) },
                     label = "playerHeading",
                 ) { headingTrack ->
-                    Column(Modifier.fillMaxWidth()) {
+                    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
                         Text(
                             text = headingTrack?.title ?: "未在播放",
                             fontSize = if (compactLandscapeNormal) CompactLandscapeTitleSize else 19.sp,
-                            lineHeight = if (compactLandscapeNormal) 25.sp else 24.sp,
+                            lineHeight = titleLine,
                             fontWeight = if (compactLandscapeNormal) FontWeight.Bold else FontWeight.SemiBold,
                             color = FullPlayerTextPrimary,
-                            maxLines = if (compactLandscapeNormal) 2 else 1,
+                            maxLines = titleLines,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = listOfNotNull(headingTrack?.artist, headingTrack?.album.takeIf { !it.isNullOrBlank() })
                                 .joinToString(" · "),
                             fontSize = 12.sp,
+                            lineHeight = 20.sp,
                             color = FullPlayerTextMuted,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -558,7 +559,9 @@ internal fun FullPlayerPageContent(
                         .onGloballyPositioned(onArtworkPositioned)
                         .graphicsLayer {
                             // 黑胶外圈透明且自带径向投影，不叠加 HWUI 阴影；其余样式用透明度淡出阴影并维持足够海拔，避免 Skia 低海拔圆形阴影退化为八边形切角。
-                            val imageAlpha = if (playerArtwork.displayed != null) 1f else playerArtwork.incoming?.opacity?.value ?: 0f
+                            val imageAlpha = if (playerArtwork.displayed != null) {
+                                playerArtwork.retiring?.value ?: 1f
+                            } else playerArtwork.incoming?.opacity?.value ?: 0f
                             val shadowAlpha = if (coverStyle == PlayerCoverStyle.Vinyl || MeloraAppearance.isEInk) 0f else immersion.value.coerceIn(0f, 1f) * imageAlpha
                             shadowElevation = if (shadowAlpha > 0.005f) 14.dp.toPx() * (0.35f + 0.65f * shadowAlpha) else 0f
                             ambientShadowColor = Color.Black.copy(alpha = shadowAlpha)
@@ -567,7 +570,9 @@ internal fun FullPlayerPageContent(
                                 else RoundedCornerShape((18f * (1f - roundness.value) + size.minDimension / (2f * density) * roundness.value).dp)
                         }
                         .then(
-                            if (compactLandscape && !immersive && coverStyle == PlayerCoverStyle.Default) {
+                            if (!playerArtwork.hasImage) {
+                                Modifier
+                            } else if (compactLandscape && !immersive && coverStyle == PlayerCoverStyle.Default) {
                                 Modifier.border(0.6.dp, FullPlayerTextPrimary.copy(alpha = 0.08f * (1f - t)), RoundedCornerShape(16.dp))
                             } else if (MeloraAppearance.isEInk && coverStyle != PlayerCoverStyle.Vinyl) {
                                 Modifier.border(1.dp, Color.Black, if (centered) CircleShape else RoundedCornerShape(18.dp))
@@ -1877,11 +1882,9 @@ internal fun landscapeImmersiveLayout(widthDp: Float, heightDp: Float): Landscap
     )
 }
 
-private fun AnimatedContentTransitionScope<UiTrack?>.playerHeadingTransition(eInk: Boolean): ContentTransform {
-    val enter = if (eInk) EnterTransition.None else
-        slideInHorizontally(tween(320, easing = LinearOutSlowInEasing)) { it } + fadeIn(tween(160))
-    val exit = if (eInk) ExitTransition.None else
-        slideOutHorizontally(tween(220, easing = LinearOutSlowInEasing)) { -it } + fadeOut(tween(120))
+private fun AnimatedContentTransitionScope<UiTrack?>.playerHeadingTransition(animate: Boolean): ContentTransform {
+    val enter = if (animate) fadeIn(tween(150, delayMillis = 70)) else EnterTransition.None
+    val exit = if (animate) fadeOut(tween(80)) else ExitTransition.None
     return (enter togetherWith exit).using(null)
 }
 
@@ -2042,14 +2045,21 @@ private fun PlayerCoverPage(
         val lyricHeight = lerp(if (miniLyricsEnabled) normalLyricHeight else 0.dp, immersiveLyricHeight, t)
         val lyricWidth = lerp(maxWidth * (1f - centering) + normalLyricWidth * centering, maxWidth, t)
         val lyricsContent: @Composable (Modifier) -> Unit = { lyricsModifier ->
-            key(track?.uid, lyricContentKey(lines)) {
+            val opacity = if (immersive) null else rememberMiniLyricOpacity(
+                track?.uid, lyrics.isEmpty(), motionEnabled && !MeloraAppearance.isEInk,
+            )
+            val preview = lyricsModifier.testTag("player-mini-lyrics")
+            if (!immersive && opacity == null) {
+                // 保留原有热区，等待期间不渲染或朗读「暂无歌词」。
+                Spacer(preview.clickable(onClickLabel = "查看歌词", onClick = onNavigateToLyrics))
+            } else key(track?.uid, lyricContentKey(lines)) {
                 LyricsViewport(
                     lines = lines, position = position,
                     config = LyricsUiConfig(fontSizeSp = miniFontSize, isWordLiftEnabled = wordLiftEnabled),
                     mini = !immersive, immersive = immersive,
                     frameState = frame, motionEnabled = motionEnabled,
                     centered = (centered && (!compact || immersive)) || largePortrait,
-                    modifier = lyricsModifier.testTag("player-mini-lyrics")
+                    modifier = preview
                         .then(
                             when {
                                 immersive || roomyLyrics -> Modifier.lyricViewportFade()
@@ -2057,7 +2067,7 @@ private fun PlayerCoverPage(
                                 else -> Modifier
                             },
                         )
-                        .graphicsLayer { alpha = if (miniLyricsEnabled) 1f else immersion.value },
+                        .graphicsLayer { alpha = opacity?.value ?: if (miniLyricsEnabled) 1f else immersion.value },
                     onLineClick = when {
                         !immersive -> { _ -> onNavigateToLyrics() }
                         canPlayLyrics -> seekToLyric
@@ -2102,9 +2112,9 @@ private fun PlayerCoverPage(
                         AnimatedContent(
                             targetState = track,
                             contentKey = { it?.uid },
-                            modifier = Modifier.fillMaxWidth().clipToBounds().testTag("player-poster-heading"),
+                            modifier = Modifier.fillMaxWidth().height(posterTitleHeight).clipToBounds().testTag("player-poster-heading"),
                             transitionSpec = {
-                                playerHeadingTransition(MeloraAppearance.isEInk)
+                                playerHeadingTransition(motionEnabled && !MeloraAppearance.isEInk)
                             },
                             label = "playerPosterHeading",
                         ) { posterTrack ->

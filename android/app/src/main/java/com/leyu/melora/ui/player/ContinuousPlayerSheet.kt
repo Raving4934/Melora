@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
@@ -232,20 +233,16 @@ internal fun ContinuousPlayerSheet(
         val backdropAlpha = remember(progress) {
             { playerMotionPhase(progress(), PlayerMiniFadeEnd, PlayerContentFadeStart) }
         }
-        // 与底色淡入同步，只在绘制音符时读取拖动进度。
-        val playerInk = if (playerIsDark) DarkPlayerColors.textPrimary else LightPlayerColors.textPrimary
-        val sameThemeInk = lerp(miniColors.onSurfaceVariant, playerInk, 0.5f).copy(alpha = 0.48f)
-        val miniInk = miniColors.onSurface.copy(alpha = 0.68f)
-        val fullInk = playerInk.copy(alpha = 0.68f)
         val playerArtwork = rememberPlayerArtwork(
             track.artwork, track.uid, playerArtworkRequestSidePx(maxWidth, maxHeight, density),
             retryOnError = expanded && (pageShowsCover || immersive) && (twoPanes || verticalPagerState.currentPage == 0),
             motionEnabled = playerMotionEnabled,
-            placeholderTint = {
+            darkness = {
                 when {
-                    eInkMode -> EInkPlayerColors.textSecondary
-                    baseIsLight == !playerIsDark -> sameThemeInk
-                    else -> lerp(miniInk, fullInk, backdropAlpha())
+                    baseIsLight && playerIsDark -> backdropAlpha()
+                    !baseIsLight && !playerIsDark -> 1f - backdropAlpha()
+                    playerIsDark -> 1f
+                    else -> 0f
                 }
             },
             recordChange = recordChange,
@@ -328,10 +325,16 @@ internal fun ContinuousPlayerSheet(
         val maxSwipePx = with(density) { 88.dp.toPx() }
         val swipeThresholdPx = with(density) { 56.dp.toPx() }
         // 临时操作提示与播放无关，只有播放器自身的状态可以替换歌词。
-        val playbackStatus = when {
-            state.resolving -> "正在解析音源…"
-            state.buffering -> "缓冲中…"
-            else -> state.playbackFailure
+        val loading = state.resolving || state.buffering
+        var showLoading by remember(track.uid, loading) { mutableStateOf(false) }
+        if (loading) LaunchedEffect(track.uid) {
+            kotlinx.coroutines.delay(MiniLyricStatusDelayMs)
+            showLoading = true
+        }
+        val playbackStatus = state.playbackFailure ?: when {
+            showLoading && state.resolving -> "正在解析音源…"
+            showLoading && state.buffering -> "缓冲中…"
+            else -> null
         }
 
         val viewConfiguration = LocalViewConfiguration.current
@@ -510,25 +513,36 @@ internal fun ContinuousPlayerSheet(
                             cornerRadius = cornerRadius,
                         )
                     }
+                    // 宽窄布局复用同一次切歌过渡，窗口调整不应让当前歌词重新淡入。
+                    val opacity = rememberMiniLyricOpacity(
+                        track.uid, lyricLines.isEmpty() && state.playbackFailure == null,
+                        showMini && playerMotionEnabled && state.playbackFailure == null,
+                    )
                     val miniSubtitle: @Composable (Modifier) -> Unit = { subtitleModifier ->
                         val lyricFrame = lyricFrameState.value
                         val currentLine = lyricLines.getOrNull(lyricFrame.focusIndex)
-                        if (playbackStatus == null && currentLine != null) {
+                        val slot = subtitleModifier.height(with(density) { 18.sp.toDp() })
+                        if (opacity == null) {
+                            Spacer(slot)
+                        } else if (playbackStatus == null && currentLine != null) {
                             val nextStart = nextLeadStart(lyricLines, lyricFrame.focusIndex)
                             val follow = showMini && playerMotionEnabled
-                            val transition = if (follow && state.positionAdvancing) Modifier.graphicsLayer {
+                            val advancing = follow && state.positionAdvancing
+                            val transition = Modifier.graphicsLayer {
+                                alpha = opacity.value
+                                if (!advancing) return@graphicsLayer
                                 // 与播放共用时钟。换句只短暂减淡，不叠字，也不改变底栏尺寸。
                                 val now = lyricPosition.value
                                 val edge = minOf(now - currentLine.startMs, (nextStart ?: Long.MAX_VALUE) - now)
-                                alpha = 0.55f + 0.45f * (edge / 90f).coerceIn(0f, 1f)
-                            } else Modifier
+                                alpha *= 0.55f + 0.45f * (edge / 90f).coerceIn(0f, 1f)
+                            }
                             TimedLyricText(
                                 line = currentLine,
                                 position = lyricPosition,
                                 active = lyricFrame.focusIndex in lyricFrame.activeIndices,
                                 color = miniColors.onSurfaceVariant,
-                                style = LocalTextStyle.current.copy(fontSize = 12.sp),
-                                modifier = subtitleModifier.testTag("player-mini-lyric").then(transition),
+                                style = LocalTextStyle.current.copy(fontSize = 12.sp, lineHeight = 18.sp),
+                                modifier = slot.testTag("player-mini-lyric").then(transition),
                                 maxLines = 1,
                                 inactiveAlpha = 1f,
                                 scrollEndMs = if (follow) currentLine.scrollEndMs(nextStart, state.durationMs) else null,
@@ -540,7 +554,8 @@ internal fun ContinuousPlayerSheet(
                                 color = miniColors.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = subtitleModifier,
+                                lineHeight = 18.sp,
+                                modifier = slot.graphicsLayer { alpha = opacity.value },
                             )
                         }
                     }
@@ -584,7 +599,7 @@ internal fun ContinuousPlayerSheet(
                                         .then(miniTrackModifier),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    val desktopArtworkBorder = if (playerCoverStyle == PlayerCoverStyle.Default) {
+                                    val desktopArtworkBorder = if (playerCoverStyle == PlayerCoverStyle.Default && playerArtwork.hasImage) {
                                         Modifier.border(
                                             0.5.dp,
                                             miniColors.outlineVariant.copy(alpha = 0.25f),
@@ -600,6 +615,8 @@ internal fun ContinuousPlayerSheet(
                                             .padding(start = 12.dp),
                                     ) {
                                         Text(
+                                            modifier = Modifier.height(with(density) { 22.sp.toDp() }),
+                                            lineHeight = 22.sp,
                                             text = buildAnnotatedString {
                                                 withStyle(SpanStyle(color = miniColors.onSurface, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)) {
                                                     append(track.title)
@@ -727,6 +744,8 @@ internal fun ContinuousPlayerSheet(
                                             .padding(start = 12.dp),
                                     ) {
                                         Text(
+                                            modifier = Modifier.height(with(density) { 22.sp.toDp() }),
+                                            lineHeight = 22.sp,
                                             text = listOf(track.title, track.artist)
                                                 .filter { it.isNotBlank() }
                                                 .joinToString(" - "),
@@ -845,7 +864,11 @@ private fun MiniPlayerClock(position: State<Long>, durationMs: Long, color: Colo
     val current = formatClock(position.value, padMinutes = false)
     Text(
         text = if (durationMs > 0) "$current / ${formatClock(durationMs, padMinutes = false)}" else current,
+        modifier = Modifier.widthIn(min = with(LocalDensity.current) { 62.sp.toDp() }),
+        textAlign = TextAlign.End,
+        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
         fontSize = 11.sp,
+        lineHeight = 18.sp,
         color = color,
         maxLines = 1,
     )
