@@ -27,4 +27,14 @@
     <string name="download_error_space">存储空间不足，请清理后重试</string>
     <string name="download_error_permission">请重新授权下载目录</string>
     <string name="download_error_generic">下载失败，请稍后重试</string>
+    <string name="playlist_empty_label">空歌单</string>
+    <plurals name="playlist_song_count">
+        <item quantity="other">%1$d 首歌曲</item>
+    </plurals>
+    <string name="playlist_delete_empty_warning">歌单删除后无法恢复。</string>
+    <string name="playlist_delete_warning">歌单删除后无法恢复。已下载的歌曲会保留。</string>
+    <string name="playlist_delete_action">删除歌单</string>
+    <string name="playlist_delete_cancel">取消</string>
+    <string name="playlist_import_action">导入歌单</string>
+    <string name="playlist_create_action">新建歌单</string>
 </resources>

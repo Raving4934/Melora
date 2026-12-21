@@ -27,4 +27,15 @@
     <string name="download_error_space">Free up storage and try again.</string>
     <string name="download_error_permission">Allow access to the download folder.</string>
     <string name="download_error_generic">Download failed. Try again later.</string>
+    <string name="playlist_empty_label">Empty playlist</string>
+    <plurals name="playlist_song_count">
+        <item quantity="one">%1$d song</item>
+        <item quantity="other">%1$d songs</item>
+    </plurals>
+    <string name="playlist_delete_empty_warning">Deleting this playlist cannot be undone.</string>
+    <string name="playlist_delete_warning">Deleting this playlist cannot be undone. Downloaded songs will be kept.</string>
+    <string name="playlist_delete_action">Delete playlist</string>
+    <string name="playlist_delete_cancel">Cancel</string>
+    <string name="playlist_import_action">Import playlist</string>
+    <string name="playlist_create_action">Create playlist</string>
 </resources>

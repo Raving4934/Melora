@@ -471,17 +471,20 @@ internal fun MeloraSheetButton(
     working: Boolean = false,
     minHeight: Dp = SheetActionMinHeight,
     maxLines: Int = SHEET_BUTTON_MAX_LINES,
+    destructive: Boolean = false,
 ) {
     val palette = currentMeloraSheetPalette()
     val colors = MaterialTheme.colorScheme
     val accented = primary && (enabled || working)
     val fill = when {
+        accented && destructive -> colors.error
         accented -> colors.primary
         primary -> palette.softFill
         palette.isEInk -> Color.White
         else -> palette.softFill
     }
     val content = when {
+        accented && destructive -> colors.onError
         accented -> colors.onPrimary
         primary -> palette.textSub
         enabled || working -> palette.textMain
@@ -539,6 +542,7 @@ internal fun MeloraSheetActionBar(
     secondaryModifier: Modifier = Modifier,
     primaryModifier: Modifier = Modifier,
     stackWhenLabelsOverflow: Boolean = false,
+    destructivePrimary: Boolean = false,
 ) {
     val buttons: @Composable (Modifier, Modifier, Int) -> Unit = { secondary, primary, maxLines ->
         MeloraSheetButton(
@@ -554,6 +558,7 @@ internal fun MeloraSheetActionBar(
             text = primaryText,
             onClick = onPrimary,
             primary = true,
+            destructive = destructivePrimary,
             enabled = primaryEnabled,
             working = primaryWorking,
             minHeight = minHeight,

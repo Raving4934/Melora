@@ -84,6 +84,13 @@ internal object MeloraIcons {
     val ChevronRight = lineIcon("ChevronRight", "M9 5.5l6.5 6.5L9 18.5", autoMirror = true)
     val Back = lineIcon("Back", "M20 12H4 M11 5l-7 7 7 7", autoMirror = true, width = 2.22f)
 
+    val Link by lazy {
+        lineIcon(
+            "Link",
+            "M9.6 7.9l2.9-2.9a4.7 4.7 0 0 1 6.6 6.6l-3 3M14.4 16.1l-2.9 2.9a4.7 4.7 0 0 1-6.6-6.6l3-3M9 15l6-6",
+            width = 2.15f,
+        )
+    }
     val Add by lazy { lineIcon("Add", "M12 5v14M5 12h14", width = 2.22f) }
     val History by lazy {
         lineIcon("History", "M3.5 5v5h5m-4.8 0A8.5 8.5 0 1 1 5 17.5m7-10V12l3 2")

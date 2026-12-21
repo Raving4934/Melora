@@ -11,6 +11,7 @@ import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.isLoadableArtworkUri
 import com.leyu.melora.ui.common.submitLibraryWrite
 import com.leyu.melora.ui.common.MeloraBottomSheet
+import com.leyu.melora.ui.common.MeloraSheetActionBar
 import com.leyu.melora.ui.common.MeloraSheetHandle
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
 import com.leyu.melora.ui.common.bookAlbumOf
@@ -119,8 +120,10 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
@@ -199,6 +202,7 @@ import com.leyu.melora.ui.player.SongsCollection
 import com.leyu.melora.ui.player.platformLabel
 import com.leyu.melora.ui.player.SongsCollectionPage
 import com.leyu.melora.ui.theme.MeloraAppearance
+import com.leyu.melora.ui.theme.currentMeloraSheetPalette
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -2270,74 +2274,70 @@ internal fun PlaylistMoreSheet(
     }
 }
 
-// ---------- 删除歌单确认弹窗 ----------
+@Composable
+private fun UserPlaylistArtwork(playlist: UserLibrary.UserPlaylist) {
+    val palette = currentMeloraSheetPalette()
+    val cover = rememberOnlineSongCover(playlist.songs.firstOrNull(), enabled = true)
+    Box(
+        Modifier.size(48.dp).clip(RoundedCornerShape(11.dp)).background(palette.segmentTrack),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (cover != null && isLoadableArtworkUri(cover)) {
+            SongArtwork(cover, Modifier.fillMaxSize(), cornerRadius = 11, crossfade = false)
+        } else {
+            Icon(DuotoneIcons.Playlist, null, Modifier.size(26.dp), tint = palette.textSub)
+        }
+    }
+}
+
+@Composable
+private fun playlistSongCount(count: Int): String = if (count == 0) {
+    stringResource(R.string.playlist_empty_label)
+} else {
+    pluralStringResource(R.plurals.playlist_song_count, count, count)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PlaylistDeleteConfirmSheet(
+internal fun PlaylistDeleteConfirmSheet(
     playlist: UserLibrary.UserPlaylist,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
+    val palette = currentMeloraSheetPalette()
     val sheetState = rememberMeloraBottomSheetState(skipPartiallyExpanded = true)
     val closeSheet = rememberSheetDismiss(sheetState)
-    MeloraBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        dragHandle = { MeloraSheetHandle(color = MeloraAppearance.divider, topPadding = 8.dp, bottomPadding = 4.dp) },
-    ) {
+    MeloraBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
-            modifier = Modifier.verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 32.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 24.dp),
         ) {
-            Icon(DuotoneIcons.Trash, null, tint = AccentRed, modifier = Modifier.size(28.dp))
-            Spacer(Modifier.height(12.dp))
-            Text(
-                text = "删除歌单",
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
-                color = TextMain,
-            )
-            Text(
-                text = "确定要删除歌单「${playlist.name}」吗？\n包含 ${playlist.songs.size} 首歌曲，此操作不可撤销。",
-                fontSize = 13.sp,
-                color = TextSub,
-                textAlign = TextAlign.Center,
-                lineHeight = 18.sp,
-                modifier = Modifier.padding(top = 6.dp, bottom = 22.dp),
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = MeloraAppearance.softFill,
-                    border = MeloraAppearance.chipBorder,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp)
-                        .clickable(onClick = { closeSheet(onDismiss) }),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text("取消", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = TextSub)
-                    }
-                }
-                Surface(
-                    onClick = { closeSheet(onConfirm) },
-                    shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text("确认删除", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                    }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                UserPlaylistArtwork(playlist)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        playlist.name, modifier = Modifier.semantics { heading() },
+                        fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold, color = palette.textMain,
+                    )
+                    Text(playlistSongCount(playlist.songs.size), fontSize = 13.sp, lineHeight = 18.sp, color = palette.textSub)
                 }
             }
+            Text(
+                stringResource(
+                    if (playlist.songs.isEmpty()) R.string.playlist_delete_empty_warning else R.string.playlist_delete_warning,
+                ),
+                modifier = Modifier.padding(top = 16.dp, bottom = 20.dp),
+                fontSize = 14.sp, lineHeight = 20.sp, color = palette.textSub,
+            )
+            MeloraSheetActionBar(
+                secondaryText = stringResource(R.string.playlist_delete_cancel),
+                onSecondary = { closeSheet(onDismiss) },
+                primaryText = stringResource(R.string.playlist_delete_action),
+                onPrimary = { closeSheet(onConfirm) },
+                minHeight = 48.dp,
+                stackWhenLabelsOverflow = true,
+                destructivePrimary = true,
+            )
         }
     }
 }
@@ -2367,10 +2367,10 @@ private fun UserPlaylistsPage(
         expectedTopBarHeight = 64.dp,
         actions = {
             IconButton(onClick = onImport) {
-                Icon(DuotoneIcons.Link, contentDescription = "导入歌单", tint = BrandBlue)
+                Icon(MeloraIcons.Link, stringResource(R.string.playlist_import_action), Modifier.size(23.dp), tint = TextMain)
             }
             IconButton(onClick = onCreate) {
-                Icon(MeloraIcons.Add, contentDescription = "新建歌单", tint = BrandBlue)
+                Icon(MeloraIcons.Add, stringResource(R.string.playlist_create_action), tint = TextMain)
             }
         },
     ) {
@@ -2388,8 +2388,6 @@ private fun UserPlaylistsPage(
                 contentPadding = chromeContentPadding(PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp)),
             ) {
                 itemsIndexed(playlists, key = { _, item -> item.id }) { _, playlist ->
-                    val first = playlist.songs.firstOrNull()
-                    val cover = rememberOnlineSongCover(first, enabled = true)
                     Surface(
                         onClick = { onOpen(playlist) },
                         shape = RoundedCornerShape(18.dp),
@@ -2402,24 +2400,11 @@ private fun UserPlaylistsPage(
                             modifier = Modifier.padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(MeloraAppearance.tintBlue),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                val img = cover ?: first?.img
-                                if (!img.isNullOrBlank() && isLoadableArtworkUri(img)) {
-                                    SongArtwork(img, Modifier.fillMaxSize(), cornerRadius = 10)
-                                } else {
-                                    Icon(DuotoneIcons.Playlist, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(21.dp))
-                                }
-                            }
+                            UserPlaylistArtwork(playlist)
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(playlist.name, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = TextMain)
-                                Text("${playlist.songs.size} 首歌曲", fontSize = 11.sp, color = TextSub, modifier = Modifier.padding(top = 2.dp))
+                                Text(playlistSongCount(playlist.songs.size), fontSize = 11.sp, color = TextSub, modifier = Modifier.padding(top = 2.dp))
                             }
                             IconButton(onClick = { moreTarget = playlist }) {
                                 Icon(MeloraIcons.MoreVertical, contentDescription = "更多选项", tint = TextMuted, modifier = Modifier.size(20.dp))
