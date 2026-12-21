@@ -140,6 +140,14 @@
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: clamp(5px, 2.4cqw, 12px);
 }
+.choice-playerTheme .preference-options {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+@container (max-width: 275px) {
+  .choice-playerTheme .preference-options {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 .preference-options label {
   position: relative;
   cursor: pointer;
@@ -220,6 +228,7 @@
   background: #293245;
   color: #92a0ba;
 }
+.pref-screen[data-mode='system'],
 .pref-screen[data-mode='auto'] {
   background: linear-gradient(115deg, #fff 49%, #293245 50%);
 }

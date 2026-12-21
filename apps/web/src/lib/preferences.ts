@@ -13,10 +13,11 @@ export const startupPages = {
 } as const
 
 export const coverStyles = { default: '默认方形', circle: '圆形裁切', vinyl: '黑胶唱片' }
+export const playerThemes = { system: '跟随系统', auto: '跟随全局', light: '浅色', dark: '深色' }
 const choices = {
   localLyricMode: ['auto', 'words', 'file'],
   theme: ['auto', 'light', 'dark'],
-  playerTheme: ['auto', 'light', 'dark'],
+  playerTheme: Object.keys(playerThemes) as (keyof typeof playerThemes)[],
   coverStyle: Object.keys(coverStyles) as (keyof typeof coverStyles)[],
   badge: ['compact', 'icon-label', 'split'],
   startup: Object.keys(startupPages) as (keyof typeof startupPages)[],
@@ -53,7 +54,7 @@ export type SharedPreferences = Partial<Pick<Preferences, (typeof sharedFields)[
 const defaults: Preferences = {
   localLyricMode: 'words',
   theme: 'auto',
-  playerTheme: 'dark',
+  playerTheme: 'system',
   coverStyle: 'default',
   badge: 'compact',
   startup: '/',
@@ -146,7 +147,8 @@ export function startPreferences() {
     const systemTheme = hostTheme ?? (dark.matches ? 'dark' : 'light')
     const theme = current.theme === 'auto' ? systemTheme : current.theme
     const root = document.documentElement
-    const playerTheme = current.playerTheme === 'auto' ? theme : current.playerTheme
+    const mode = current.playerTheme
+    const playerTheme = mode === 'system' ? systemTheme : mode === 'auto' ? theme : mode
     if (root.dataset.theme === theme && root.dataset.playerTheme === playerTheme) return
     root.dataset.theme = theme
     root.dataset.playerTheme = playerTheme

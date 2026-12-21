@@ -2,7 +2,14 @@ import { Check, Pause, SkipBack, SkipForward } from 'lucide-react'
 import { useId, type ReactNode } from 'react'
 import { SettingsChoice } from '../components/SettingsChoice'
 import { QualityBadge } from '../components/QualityBadge'
-import { coverStyles, setPreference, startupPages, usePreference, type Preferences } from '../lib/preferences'
+import {
+  coverStyles,
+  playerThemes,
+  setPreference,
+  startupPages,
+  usePreference,
+  type Preferences,
+} from '../lib/preferences'
 import { notify } from '../stores/ui'
 
 function change<K extends keyof Preferences>(key: K, next: Preferences[K]) {
@@ -80,7 +87,7 @@ function Options<K extends 'theme' | 'playerTheme' | 'coverStyle' | 'badge'>({
   )
 }
 
-function ThemePreview({ mode, player = false }: { mode: Preferences['theme']; player?: boolean }) {
+function ThemePreview({ mode, player = false }: { mode: Preferences['playerTheme']; player?: boolean }) {
   return (
     <span className="pref-screen" data-mode={mode} aria-hidden>
       {player ? (
@@ -149,7 +156,7 @@ export function BasicSettings() {
         <Options
           field="playerTheme"
           title="页面主题"
-          options={{ ...themes, auto: '跟随全局' }}
+          options={{ ...playerThemes, light: themes.light, dark: themes.dark }}
           render={(mode) => <ThemePreview mode={mode} player />}
         />
         <Options

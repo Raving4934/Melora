@@ -165,7 +165,7 @@ code {
   height: 100dvh;
   min-height: 0;
   overflow: hidden;
-  background: #171a1e;
+  background: var(--player-bg, #171a1e);
 }
 .brand-group,
 .brand {
@@ -1232,10 +1232,10 @@ input[type='range'] {
   background: var(--blue);
   animation: loading-rail-move 1.15s ease-in-out infinite;
 }
-.app-boot-immersive .loading-rail {
+:root:not([data-player-theme='light']) .app-boot-immersive .loading-rail {
   background: rgb(255 255 255 / 12%);
 }
-.app-boot-immersive .loading-rail > span {
+:root:not([data-player-theme='light']) .app-boot-immersive .loading-rail > span {
   background: #eef2f8;
 }
 @keyframes loading-rail-reveal {

@@ -179,8 +179,9 @@
 :root[data-player-theme='light'][data-melora-surface='immersive'],
 :root[data-player-theme='light'][data-melora-surface='immersive'] :is(body, #root),
 :root[data-player-theme='light'] .now-playing-page.player-immersive {
+  --player-bg: #fafbfe;
   color-scheme: light;
-  background: #fafbfe;
+  background: var(--player-bg);
   color: #25313b;
   --player-ink: #25313b;
   --player-glass: rgb(249 251 254 / 76%);

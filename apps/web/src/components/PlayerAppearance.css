@@ -164,6 +164,20 @@
   color: var(--appearance-muted);
 }
 
+.player-appearance-settings {
+  container-type: inline-size;
+}
+
+.player-appearance-modes {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+@container (max-width: 20rem) {
+  .player-appearance-modes {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 .player-appearance-theme {
   min-width: 0;
   margin: 24px 0 0;

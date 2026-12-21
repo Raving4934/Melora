@@ -71,8 +71,8 @@ func v11SurfaceExpected(index, base string, immersive bool) string {
 	expected := strings.Replace(index, `<base href="/" data-melora-base>`, `<base href="`+base+`/" data-melora-base>`, 1)
 	if immersive {
 		expected = strings.Replace(expected, `data-melora-surface="page"`, `data-melora-surface="immersive"`, 1)
-		expected = strings.Replace(expected, `<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#15171c" />`, "", 1)
-		expected = strings.Replace(expected, `<meta name="theme-color" content="#f4f5f7" />`, `<meta name="theme-color" content="#171a1e" />`, 1)
+		expected = strings.Replace(expected, `<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#15171c" />`, `<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#171a1e" />`, 1)
+		expected = strings.Replace(expected, `<meta name="theme-color" content="#f4f5f7" />`, `<meta name="theme-color" content="#fafbfe" />`, 1)
 	}
 	return expected
 }
@@ -81,7 +81,7 @@ func TestV11StaticSurfaceColdHTMLAndRouteIsolation(t *testing.T) {
 	for _, gateway := range []bool{false, true} {
 		t.Run(map[bool]string{true: "gateway", false: "standalone"}[gateway], func(t *testing.T) {
 			s := v11SurfaceServer(t, gateway, v11SurfaceIndex)
-			// now-playing 放首位：第一次无 JS 请求即携带暗色提示；之后普通页面不受污染。
+			// now-playing 放首位：第一次无 JS 请求即携带播放页的双色提示；之后普通页面不受污染。
 			routes := []string{
 				"/now-playing", "/", "/audiobooks", "/audiobooks/library?classifyId=1550&sortId=pubDate&page=2",
 				"/audiobooks/ranks/vip", "/audiobooks/albums/book_album_123",

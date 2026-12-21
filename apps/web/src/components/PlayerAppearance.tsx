@@ -1,5 +1,5 @@
 import { useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
-import { coverStyles, setPreference, usePreference, type Preferences } from '../lib/preferences'
+import { coverStyles, playerThemes, setPreference, usePreference, type Preferences } from '../lib/preferences'
 import type { Track } from '../lib/types'
 import { Cover } from './Cover'
 import { Modal } from './UI'
@@ -8,12 +8,7 @@ import './PlayerAppearance.css'
 type CoverStyle = Preferences['coverStyle']
 
 const styles = Object.keys(coverStyles) as CoverStyle[]
-const themes = {
-  auto: '跟随全局',
-  light: '浅色',
-  dark: '深色',
-} satisfies Record<Preferences['playerTheme'], string>
-const themeModes = Object.keys(themes) as Preferences['playerTheme'][]
+const themeModes = Object.keys(playerThemes) as Preferences['playerTheme'][]
 
 interface CoverDrag {
   pointerId: number
@@ -151,7 +146,7 @@ export function PlayerAppearance({
                     checked={theme === mode}
                     onChange={() => setPreference('playerTheme', mode)}
                   />
-                  <span>{themes[mode]}</span>
+                  <span>{playerThemes[mode]}</span>
                 </label>
               ))}
             </div>

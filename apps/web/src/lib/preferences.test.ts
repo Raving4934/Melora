@@ -15,18 +15,40 @@ afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
-it('跟随系统时实时切换，播放界面可独立锁定或跟随全局', () => {
+it('播放界面默认跟随系统实时切换，也可选择跟随全局', () => {
   const root = document.documentElement
-  expect(root.dataset.theme).toBe('light')
+  expect(getPreferences().playerTheme).toBe('system')
+  expect(root.dataset).toMatchObject({ theme: 'light', playerTheme: 'light' })
   media.matches = true
   media.dispatchEvent(new Event('change'))
-  expect(root.dataset.theme).toBe('dark')
+  expect(root.dataset).toMatchObject({ theme: 'dark', playerTheme: 'dark' })
   setPreference('theme', 'light')
-  expect(root.dataset.playerTheme).toBe('dark')
-  setPreference('playerTheme', 'auto')
-  expect(root.dataset.playerTheme).toBe('light')
+  expect(root.dataset).toMatchObject({ theme: 'light', playerTheme: 'dark' })
   setPreference('theme', 'dark')
+  media.matches = false
+  media.dispatchEvent(new Event('change'))
+  expect(root.dataset).toMatchObject({ theme: 'dark', playerTheme: 'light' })
+  setPreference('playerTheme', 'auto')
   expect(root.dataset.playerTheme).toBe('dark')
+  setPreference('theme', 'light')
+  expect(root.dataset.playerTheme).toBe('light')
+})
+it.each([
+  ['system', 'system', 'light', 'dark'],
+  ['auto', 'auto', 'dark', 'dark'],
+  ['light', 'light', 'light', 'light'],
+  ['dark', 'dark', 'dark', 'dark'],
+  ['unknown', 'system', 'light', 'dark'],
+  [undefined, 'system', 'light', 'dark'],
+])('从本地偏好恢复播放界面主题 %s', (stored, mode, light, dark) => {
+  const root = document.documentElement
+  localStorage.setItem('melora:preferences:v1', JSON.stringify({ theme: 'dark', playerTheme: stored }))
+  window.dispatchEvent(new StorageEvent('storage'))
+  expect(getPreferences().playerTheme).toBe(mode)
+  expect(root.dataset.playerTheme).toBe(light)
+  media.matches = true
+  media.dispatchEvent(new Event('change'))
+  expect(root.dataset.playerTheme).toBe(dark)
 })
 it('启动页只在没有深链、查询和锚点的根路径应用', () => {
   setPreference('startup', '/discover')

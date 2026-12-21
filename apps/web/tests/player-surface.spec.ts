@@ -29,7 +29,7 @@ test('普通入口CSS先就绪而JS尚未挂载时，空根画布不透出白底
   await expect(page.locator('.app-header, .mini-player, .login-page')).toHaveCount(0)
 })
 
-test('沉浸冷加载：JS和外部CSS不可用时，实际Go入口已提供深色画布且普通页面不误染', async ({
+test('沉浸冷加载：JS和外部CSS不可用时，实际Go入口已跟随系统提供画布且普通页面不误染', async ({
   browser,
   baseURL,
 }, info) => {
@@ -37,6 +37,7 @@ test('沉浸冷加载：JS和外部CSS不可用时，实际Go入口已提供深�
   const context = await browser.newContext({
     baseURL,
     javaScriptEnabled: false,
+    colorScheme: 'light',
     viewport: info.project.use.viewport,
   })
   const prefix = prefixFor(info.project.name)
@@ -50,12 +51,19 @@ test('沉浸冷加载：JS和外部CSS不可用时，实际Go入口已提供深�
     expect(response?.headers()['cache-control']).toBe('no-store')
     await expect(page.locator('html')).toHaveAttribute('data-melora-surface', 'immersive')
     for (const selector of ['html', 'body', '#root'])
+      await expect(page.locator(selector)).toHaveCSS('background-color', 'rgb(250, 251, 254)')
+    await expect(page.locator('meta[name="theme-color"]:not([media])')).toHaveAttribute('content', '#fafbfe')
+    await expect(
+      page.locator('meta[name="theme-color"][media="(prefers-color-scheme: dark)"]'),
+    ).toHaveAttribute('content', '#171a1e')
+    await page.emulateMedia({ colorScheme: 'dark' })
+    for (const selector of ['html', 'body', '#root'])
       await expect(page.locator(selector)).toHaveCSS('background-color', 'rgb(23, 26, 30)')
-    await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#171a1e')
     await expect(page.locator('.player-immersive')).toHaveCount(0)
     await page.screenshot({ path: info.outputPath('immersive-before-js-css.png') })
     await page.reload()
     await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(23, 26, 30)')
+    await page.emulateMedia({ colorScheme: 'light' })
     await page.goto(`${prefix}/settings?next=/now-playing`)
     await expect(page.locator('html')).toHaveAttribute('data-melora-surface', 'page')
     await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(244, 245, 247)')
@@ -91,6 +99,8 @@ test('状态栏跟随页面，手动主题优先于系统，独立播放器退�
   }
   const group = page.getByRole('group', { name: '主题模式' })
   await expect(group).toBeVisible()
+  const player = page.getByRole('group', { name: '页面主题' })
+  await expect(player.getByRole('radio', { name: '跟随系统' })).toBeChecked()
   await checkPage(true)
   await page.emulateMedia({ colorScheme: 'light' })
   await checkPage(false)
@@ -99,7 +109,15 @@ test('状态栏跟随页面，手动主题优先于系统，独立播放器退�
   await page.emulateMedia({ colorScheme: 'dark' })
   await group.locator('label').filter({ hasText: '浅色模式' }).click()
   await checkPage(false)
+  await player.locator('label').filter({ hasText: '跟随全局' }).click()
+  await expect(page.locator('html')).toHaveAttribute('data-player-theme', 'light')
+  await player.locator('label').filter({ hasText: '跟随系统' }).click()
+  await expect(page.locator('html')).toHaveAttribute('data-player-theme', 'dark')
   await page.getByRole('button', { name: '打开全屏播放器' }).click()
+  await expect(theme).toHaveAttribute('content', '#171a1e')
+  await page.emulateMedia({ colorScheme: 'light' })
+  await expect(theme).toHaveAttribute('content', '#fafbfe')
+  await page.emulateMedia({ colorScheme: 'dark' })
   await expect(theme).toHaveAttribute('content', '#171a1e')
   await page.getByRole('button', { name: '收起播放器' }).click()
   await checkPage(false)

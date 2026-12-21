@@ -137,9 +137,9 @@ func (s *Server) static(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/now-playing" {
 			data = bytes.Replace(data, []byte(`data-melora-surface="page"`), []byte(`data-melora-surface="immersive"`), 1)
 			if head, body, ok := bytes.Cut(data, []byte("</head>")); ok {
-				// 播放器主题独立于系统。冷启动只使用播放器画布的回退色。
-				head = bytes.Replace(head, []byte(`<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#15171c" />`), nil, 1)
-				head = bytes.Replace(head, []byte(`<meta name="theme-color" content="#f4f5f7" />`), []byte(`<meta name="theme-color" content="#171a1e" />`), 1)
+				// 读取本地偏好前，状态栏与播放页画布一起跟随系统。
+				head = bytes.Replace(head, []byte(`<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#15171c" />`), []byte(`<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#171a1e" />`), 1)
+				head = bytes.Replace(head, []byte(`<meta name="theme-color" content="#f4f5f7" />`), []byte(`<meta name="theme-color" content="#fafbfe" />`), 1)
 				data = bytes.Join([][]byte{head, body}, []byte("</head>"))
 			}
 		}
