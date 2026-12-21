@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -122,7 +121,6 @@ fun QueuePageContent(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .then(if (besideTransport || expanded) Modifier else Modifier.statusBarsPadding())
             .padding(horizontal = horizontalPadding),
     ) {
         // 顶部返回提示

@@ -405,6 +405,42 @@ class ImmersivePlayerInstrumentedTest {
         ViewCompat.dispatchApplyWindowInsets(view, insets)
     }
 
+    @SdkSuppress(minSdkVersion = 30)
+    @Test
+    fun hiddenStatusBarKeepsPortraitPlayerStillOnFocusReturn() =
+        verifyTransientStatusBar(DpSize(360.dp, 780.dp))
+
+    @SdkSuppress(minSdkVersion = 30)
+    @Test
+    fun hiddenStatusBarKeepsLandscapePlayerStillOnFocusReturn() =
+        verifyTransientStatusBar(DpSize(780.dp, 360.dp))
+
+    private fun verifyTransientStatusBar(viewport: DpSize) {
+        val original = MeloraSettings.hideStatusBar.value
+        try {
+            MeloraSettings.hideStatusBar.value = true
+            showPlayer(motionEnabled = true, viewport = viewport, simulateSystemBars = true)
+            compose.runOnIdle { dispatchPlayerBars(statusVisible = false, navigationVisible = true) }
+            compose.awaitStable("player-artwork")
+            val nodes = listOf("player-heading", "player-artwork", "player-pages", "player-transport")
+                .map { compose.onNodeWithTag(it) }.toTypedArray()
+            val initial = compose.boundsInSameFrame(*nodes)
+            compose.mainClock.autoAdvance = false
+            // 从最近任务回来，系统可能先报告可见状态栏，再重新应用隐藏偏好。
+            for ((status, navigation) in listOf(true to true, false to false, false to true)) {
+                compose.runOnIdle { dispatchPlayerBars(statusVisible = status, navigationVisible = navigation) }
+                repeat(20) {
+                    compose.mainClock.advanceTimeByFrame()
+                    assertEquals("系统栏不应挤动播放页，状态栏=$status，导航栏=$navigation，帧=$it",
+                        initial, compose.boundsInSameFrame(*nodes))
+                }
+            }
+        } finally {
+            compose.mainClock.autoAdvance = true
+            MeloraSettings.hideStatusBar.value = original
+        }
+    }
+
     private fun withSimulatedPortraitPlayer(
         playerVisible: State<Boolean>? = null,
         verify: (SemanticsNodeInteraction) -> Unit,

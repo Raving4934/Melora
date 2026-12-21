@@ -210,6 +210,29 @@ class PhoneLandscapePlayerInstrumentedTest {
     }
 
     @Test
+    fun readingPaneDragKeepsTheControlsAndTabsStill() {
+        showPlayer()
+        val pages = compose.onNodeWithTag("player-pages")
+        val before = leftControlBounds() + compose.boundsInSameFrame(tab(2), tab(0), pages)
+        pages.performTouchInput {
+            down(center)
+            moveTo(percentOffset(0.37f, 0.5f), 160)
+        }
+        try {
+            val lyrics = compose.onNodeWithTag("player-page-2")
+            val info = compose.onNodeWithTag("player-page-0")
+            val (reader, outgoing, incoming) = compose.boundsInSameFrame(pages, lyrics, info)
+            assertTrue(outgoing.width < reader.width && incoming.width > 0)
+            assertEquals(before, leftControlBounds() + compose.boundsInSameFrame(tab(2), tab(0), pages))
+            capture("reading-drag")
+        } finally {
+            pages.performTouchInput { advanceEventTime(160); up() }
+        }
+        compose.awaitStable("player-page-2")
+        tab(2).assertIsSelected()
+    }
+
+    @Test
     fun phoneLandscapeTabsAndPagingKeepPlaybackControlsInPlace() {
         showPlayer()
         compose.onNodeWithTag("player-phone-landscape").assertIsDisplayed()

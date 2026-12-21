@@ -74,9 +74,11 @@ import com.leyu.melora.ui.theme.meloraSwitchColors
 import com.leyu.melora.ui.common.LocalChromeTopInset
 import com.leyu.melora.ui.common.chromeContentPadding
 import androidx.compose.runtime.State
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.lerp
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -193,7 +195,10 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -431,11 +436,20 @@ internal fun FullPlayerPageContent(
             }
         }
         val showWatermark by remember(immersion) { derivedStateOf { immersion.value > 0f } }
+        // 重新获焦时状态栏可能短暂可见。正文和封面共用偏好决定的正常占位，避免把这次回调做成位移动画。
+        val hideStatusBar by MeloraSettings.hideStatusBar.collectAsStateWithLifecycle()
         val permanentInsets = WindowInsets.displayCutout.union(WindowInsets.ime).union(WindowInsets.captionBar)
-        val playerInsets = (if (landscapeImmersivePager) permanentInsets else WindowInsets.safeDrawing)
-            .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
+        val withNavigation = permanentInsets.union(WindowInsets.navigationBarsIgnoringVisibility)
+        val normalInsets = if (hideStatusBar) withNavigation else withNavigation.union(WindowInsets.statusBarsIgnoringVisibility)
+        val normalPadding = normalInsets.asPaddingValues()
+        // 普通模式始终保留导航区。沉浸过渡仍跟随导航栏的实际退出和恢复。
+        val playerInsets = when {
+            landscapeImmersivePager -> permanentInsets
+            immersive -> WindowInsets.safeDrawing
+            else -> WindowInsets.safeDrawing.union(withNavigation)
+        }.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
         val playerTopInset by animateDpAsState(
-            if (immersive) 0.dp else WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding(),
+            if (immersive) 0.dp else normalPadding.calculateTopPadding(),
             if (motionEnabled) spring(dampingRatio = 1f, stiffness = 220f) else snap(), label = "playerTopInset",
         )
         // 竖屏保持纯净；横屏普通页和封面沉浸展示歌名纹理，滑到第3页剧场歌词时平滑让位给两侧流动大字。
@@ -487,13 +501,9 @@ internal fun FullPlayerPageContent(
         var headingHeightPx by remember { mutableIntStateOf(0) }
         var transportHeightPx by remember { mutableIntStateOf(0) }
         val portraitCoverSpace = if (twoPanes) null else {
-            val hideStatusBar by MeloraSettings.hideStatusBar.collectAsStateWithLifecycle()
-            val withNavigation = permanentInsets.union(WindowInsets.navigationBarsIgnoringVisibility)
-            val normalInsets = (if (hideStatusBar) withNavigation else withNavigation.union(WindowInsets.statusBarsIgnoringVisibility))
-                .asPaddingValues()
             val chromeHeight = with(LocalDensity.current) { (headingHeightPx + transportHeightPx).toDp() }
             PortraitCoverSpace(
-                normal = (maxHeight - normalInsets.calculateTopPadding() - normalInsets.calculateBottomPadding() - chromeHeight).coerceAtLeast(0.dp),
+                normal = (maxHeight - normalPadding.calculateTopPadding() - normalPadding.calculateBottomPadding() - chromeHeight).coerceAtLeast(0.dp),
                 immersive = (maxHeight - permanentInsets.asPaddingValues().calculateBottomPadding()).coerceAtLeast(0.dp),
             )
         }
@@ -720,6 +730,9 @@ internal fun FullPlayerPageContent(
                 }
             }
         }
+        val readingEdge = if (splitTwoPages && !eInk && coverPagerState.isScrollInProgress) {
+            Modifier.readingEdgeFade(coverPagerState)
+        } else Modifier
         // 同一分页实例始终使用自己的页数和索引映射；页面正文按业务 ID 更新。
         val pane = remember(coverPagerState) {
             movableContentOf<Modifier> { paneModifier ->
@@ -822,11 +835,10 @@ internal fun FullPlayerPageContent(
                                     horizontalPadding = if (twoPanes) 0.dp else 18.dp,
                                     modifier = when {
                                         compactLandscape -> Modifier
-                                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.End + WindowInsetsSides.Bottom))
+                                            .windowInsetsPadding(playerInsets.only(WindowInsetsSides.End + WindowInsetsSides.Bottom))
                                             .padding(start = 12.dp, end = 24.dp, top = 12.dp, bottom = 8.dp)
                                         expandedLayout -> Modifier.padding(controlsPadding)
-                                        largePortrait -> Modifier.then(portraitStageModifier).fillMaxSize()
-                                        else -> Modifier
+                                        else -> portraitStageModifier.windowInsetsPadding(normalInsets.only(WindowInsetsSides.Top))
                                     },
                                     besideTransport = compactLandscape,
                                     expanded = expandedNormal,
@@ -874,7 +886,7 @@ internal fun FullPlayerPageContent(
                                 compact = false,
                                 onSelect = ::selectReadingTab,
                             )
-                            pane(Modifier.fillMaxWidth().weight(1f))
+                            pane(Modifier.fillMaxWidth().weight(1f).then(readingEdge))
                         }
                     }
                     // 固定在翻页区外，切换歌词、信息或队列时都不挤占标题或移动标签。
@@ -896,7 +908,7 @@ internal fun FullPlayerPageContent(
             ) {
                 Box(
                     Modifier.weight(0.43f).fillMaxHeight().clipToBounds()
-                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Bottom))
+                        .windowInsetsPadding(playerInsets.only(WindowInsetsSides.Start + WindowInsetsSides.Bottom))
                         .testTag("player-compact-controls")
                         .padding(start = 20.dp, end = 4.dp, top = 12.dp, bottom = 8.dp)
                         .onGloballyPositioned { viewport ->
@@ -915,7 +927,7 @@ internal fun FullPlayerPageContent(
                 playerAndQueue(Modifier.weight(0.57f).fillMaxHeight().nestedScroll(readingScroll).testTag("player-compact-content")) {
                     Column(
                         Modifier.fillMaxSize()
-                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.End + WindowInsetsSides.Bottom))
+                            .windowInsetsPadding(playerInsets.only(WindowInsetsSides.End + WindowInsetsSides.Bottom))
                             .padding(top = 12.dp, bottom = 8.dp),
                     ) {
                         PlayerReadingTabs(
@@ -926,7 +938,7 @@ internal fun FullPlayerPageContent(
                             compact = true,
                             onSelect = ::selectReadingTab,
                         )
-                        pane(Modifier.fillMaxWidth().weight(1f))
+                        pane(Modifier.fillMaxWidth().weight(1f).then(readingEdge))
                     }
                 }
             }
@@ -939,10 +951,10 @@ internal fun FullPlayerPageContent(
             }
         } else {
             val bottomInset by animateDpAsState(
-                WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding(),
+                playerInsets.asPaddingValues().calculateBottomPadding(),
                 if (motionEnabled) spring(dampingRatio = 1f, stiffness = 220f) else snap(), label = "portraitBottomInset",
             )
-            val portraitInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal).union(WindowInsets(bottom = bottomInset))
+            val portraitInsets = playerInsets.only(WindowInsetsSides.Horizontal).union(WindowInsets(bottom = bottomInset))
             playerAndQueue(Modifier.fillMaxSize()) {
                 Column(
                     Modifier.fillMaxSize().windowInsetsPadding(portraitInsets).padding(top = playerTopInset),
@@ -1765,6 +1777,26 @@ internal fun SongsCollectionPage(
     }
     moreSong?.let { song -> SongMoreSheet(song) { moreSong = null } }
 }
+
+/** 分栏交界只在翻页时渐隐，透出下方随封面变化的背景。 */
+private fun Modifier.readingEdgeFade(pager: PagerState): Modifier =
+    graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen).drawWithCache {
+        val width = minOf(28.dp.toPx(), size.width / 4f)
+        val rtl = layoutDirection == LayoutDirection.Rtl
+        val left = if (rtl) size.width - width else 0f
+        val colors = listOf(Color.Black, Color.Black.copy(alpha = 0.45f), Color.Transparent)
+        val fade = Brush.horizontalGradient(if (rtl) colors.reversed() else colors, left, left + width)
+        onDrawWithContent {
+            drawContent()
+            val distance = abs(pager.currentPageOffsetFraction) * size.width
+            if (distance > 0f && width > 0f) {
+                drawRect(
+                    fade, Offset(left, 0f), Size(width, size.height),
+                    alpha = (distance / width).coerceAtMost(1f), blendMode = BlendMode.DstOut,
+                )
+            }
+        }
+    }
 
 @Composable
 private fun PlayerReadingTabs(
