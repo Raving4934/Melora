@@ -319,7 +319,8 @@ class AdaptiveNavigationInstrumentedTest {
     @Test fun configuredExitActionRemainsReachableInTheDrawer() {
         MeloraSettings.showExitButton.value = true
         showApp()
-        compose.onNodeWithTag("main-navigation-exit").assertIsDisplayed()
+        compose.onNodeWithTag("main-navigation-exit")
+            .assertIsDisplayed().assertTextEquals("退出乐屿").assertHasClickAction()
         compose.runOnIdle { MeloraSettings.showExitButton.value = false }
         compose.onNodeWithTag("main-navigation-exit").assertDoesNotExist()
     }
@@ -377,9 +378,10 @@ class AdaptiveNavigationInstrumentedTest {
         val previousEInk = MeloraSettings.eInkMode.value
         val search = compose.onNodeWithTag("main-navigation-item-0")
         val local = compose.onNodeWithTag("main-navigation-item-5")
+        val exit = compose.onNodeWithTag("main-navigation-exit")
 
         fun iconColorDifference(item: SemanticsNodeInteraction, drawer: Boolean = true): Float {
-            item.performScrollTo()
+            if (item !== exit) item.performScrollTo()
             compose.awaitStable(item)
             val pixels = item.captureToImage().toPixelMap()
             if (drawer) {
@@ -413,12 +415,15 @@ class AdaptiveNavigationInstrumentedTest {
         try {
             MeloraSettings.themeMode.value = ThemeMode.Light
             MeloraSettings.eInkMode.value = false
+            MeloraSettings.showExitButton.value = true
             showApp()
+            assertTrue("浅色退出图标应保留分类色", iconColorDifference(exit) > 0.20f)
             assertTrue("浅色未选中入口应保留分类色", iconColorDifference(search) > 0.20f)
             assertTrue("浅色选中入口保留分类色", iconColorDifference(local) > 0.20f)
             compose.runOnIdle { MeloraSettings.themeMode.value = ThemeMode.Dark }
             compose.waitUntil(5_000) { MeloraAppearance.isDark }
             assertTrue("深色选中入口保留分类色", iconColorDifference(local) > 0.20f)
+            assertTrue("深色退出图标应保留分类色", iconColorDifference(exit) > 0.20f)
             compose.runOnIdle { MeloraSettings.themeMode.value = ThemeMode.Light }
             compose.waitUntil(5_000) { !MeloraAppearance.isDark }
 
@@ -427,6 +432,7 @@ class AdaptiveNavigationInstrumentedTest {
             local.assertIsSelected()
             assertTrue("常驻侧栏中未选中项应为灰阶", iconColorDifference(search) < 0.02f)
             assertTrue("常驻侧栏中选中项应为灰阶", iconColorDifference(local) < 0.02f)
+            assertTrue("常驻侧栏中退出按钮应为灰阶", iconColorDifference(exit) < 0.02f)
 
             compose.runOnIdle { viewport.value = portrait }
             val openDrawer = compose.onNodeWithContentDescription("打开侧栏")
@@ -436,6 +442,7 @@ class AdaptiveNavigationInstrumentedTest {
             local.assertIsSelected()
             assertTrue("竖屏侧栏中未选中项应为灰阶", iconColorDifference(search) < 0.02f)
             assertTrue("竖屏侧栏中选中项应为灰阶", iconColorDifference(local) < 0.02f)
+            assertTrue("竖屏侧栏中退出按钮应为灰阶", iconColorDifference(exit) < 0.02f)
 
             compose.runOnIdle { MeloraSettings.eInkMode.value = false }
             compose.waitUntil(5_000) { !MeloraAppearance.isEInk }

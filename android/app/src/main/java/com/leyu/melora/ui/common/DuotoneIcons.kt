@@ -80,6 +80,11 @@ internal object DuotoneIcons {
         shape("M7.7 12a4.3 4.3 0 1 0 8.6 0a4.3 4.3 0 1 0-8.6 0Z")
     }
 
+    val Exit by duotoneIcon("Exit") {
+        roundedLine("M6.3 5.9a8.7 8.7 0 1 0 11.4 0", 3.25f, 0.68f)
+        roundedLine("M12 3v8.4", 3.6f)
+    }
+
     val Tune by duotoneIcon("Tune") {
         roundedLine("M3.35 5h17.3M3.35 12h17.3M3.35 19h17.3", 2.7f, 0.42f)
         val knob = "a3.15 3.15 0 1 0 6.3 0a3.15 3.15 0 1 0-6.3 0Z"

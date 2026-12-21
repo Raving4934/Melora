@@ -68,7 +68,6 @@ internal object MeloraIcons {
         shape(HeartFront + "C9.4 14.1 9.5 8.4 12 5Z")
     }
     fun favorite(selected: Boolean) = if (selected) HeartFilled else FavoriteOutline
-    val Exit = lineIcon("Exit", "M12 2.7V11.6 M6.7 5.6a8.7 8.7 0 1 0 10.6 0")
     val Download = lineIcon("Download", "M12 3V15 M7 10l5 5 5-5 M3.5 15.5V18Q3.5 20.5 6 20.5H18Q20.5 20.5 20.5 18V15.5")
     val ChevronUp by lazy { lineIcon("ChevronUp", "M5 15l7-7 7 7") }
     val ChevronDown = lineIcon("ChevronDown", "M5 9l7 7 7-7")

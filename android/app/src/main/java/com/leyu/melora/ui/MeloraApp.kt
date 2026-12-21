@@ -165,6 +165,9 @@ private fun DrawerSurface(modifier: Modifier = Modifier, content: @Composable ()
     )
 }
 
+private val DrawerItemInset = 8.dp
+private val DrawerIconGap = 11.dp
+
 private data class MainTabItem(
     val label: String,
     val icon: ImageVector,
@@ -535,16 +538,11 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                             .testTag("main-navigation-exit")
                             .clickable(role = Role.Button, onClick = exitApp)
                             .heightIn(min = 48.dp)
-                            .padding(horizontal = 22.dp, vertical = 10.dp),
+                            .padding(horizontal = DrawerItemInset * 2, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            MeloraIcons.Exit,
-                            contentDescription = null,
-                            tint = MeloraAppearance.accent,
-                            modifier = Modifier.size(21.dp),
-                        )
-                        Spacer(Modifier.width(16.dp))
+                        MenuIcon(DuotoneIcons.Exit, MenuTone.Coral, navigation = true)
+                        Spacer(Modifier.width(DrawerIconGap))
                         Text(
                             text = "退出乐屿",
                             fontSize = 14.sp,
@@ -905,16 +903,16 @@ private fun DrawerItemEntry(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = if (compact) 0.dp else 2.dp)
+            .padding(horizontal = DrawerItemInset, vertical = if (compact) 0.dp else 2.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(lerp(MeloraAppearance.card, selectedFill, emphasis))
             .selectable(selected = selected, role = Role.Tab, onClick = onClick)
             .heightIn(min = 48.dp)
-            .padding(start = 8.dp, end = 14.dp, top = 6.dp, bottom = 6.dp),
+            .padding(start = DrawerItemInset, end = 14.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         MenuIcon(item.icon, item.tone, emphasis, navigation = true)
-        Spacer(Modifier.width(11.dp))
+        Spacer(Modifier.width(DrawerIconGap))
         Text(
             text = item.label,
             modifier = Modifier.graphicsLayer {
