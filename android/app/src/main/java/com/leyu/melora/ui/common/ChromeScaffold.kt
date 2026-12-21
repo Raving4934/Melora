@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -48,6 +49,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -72,7 +74,7 @@ internal val LocalChromeTopInset = compositionLocalOf { 0.dp }
 /** 主导航材质向侧栏留白外绘的宽度；手机关闭侧栏时，外绘部分自然落在屏幕外。 */
 internal val LocalChromeStartBleed = compositionLocalOf { 0.dp }
 // 系统安全区与导航栏高度分离：替换导航的详情页不能继承上一帧仍可见的主栏高度。
-private val LocalChromeSystemTopInset = compositionLocalOf { 0.dp }
+internal val LocalChromeSystemTopInset = compositionLocalOf<Dp?> { null }
 
 internal fun chromeHeaderTopInset(parentHeader: Dp, systemTop: Dp, stackOnParent: Boolean): Dp =
     if (stackOnParent) parentHeader else systemTop
@@ -198,7 +200,7 @@ internal fun resolveSystemTopInsetPx(
     resourceInset: Int,
 ): Int = maxOf(composeInset, platformInset, resourceInset)
 
-/** 同一屏幕方向内只允许系统顶部占位增大，状态栏隐藏时不得因 OEM 返回 0 而缩小正文起点。 */
+/** 同一窗口尺寸和方向内只允许系统顶部占位增大，状态栏隐藏时不得因 OEM 返回 0 而缩小正文起点。 */
 internal fun resolveStableSystemTopInsetPx(
     previousInset: Int,
     composeInset: Int,
@@ -211,6 +213,27 @@ internal fun resolveStableSystemTopInsetPx(
 private fun Context.statusBarHeightPx(): Int {
     val resourceId = resources.getIdentifier("status_bar_height", "dimen", "android")
     return if (resourceId != 0) resources.getDimensionPixelSize(resourceId) else 0
+}
+
+/** 侧栏和正文共用窗口安全区。最近任务临时显示状态栏时，不跟随其可见高度重新排版。 */
+@Composable
+internal fun stableSystemTopInset(): Dp {
+    val view = LocalView.current
+    val orientation = LocalConfiguration.current.orientation
+    val size = LocalWindowInfo.current.containerSize
+    val stableTopPx = remember(view, orientation, size) { intArrayOf(0) }
+    val stableTypes = WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout()
+    val platformTop = ViewCompat.getRootWindowInsets(view)?.getInsetsIgnoringVisibility(stableTypes)?.top ?: 0
+    return with(LocalDensity.current) {
+        val resolved = resolveStableSystemTopInsetPx(
+            previousInset = stableTopPx[0],
+            composeInset = maxOf(WindowInsets.statusBarsIgnoringVisibility.getTop(this), WindowInsets.safeDrawing.getTop(this)),
+            platformInset = platformTop,
+            resourceInset = view.context.statusBarHeightPx(),
+        )
+        stableTopPx[0] = resolved
+        resolved.toDp()
+    }
 }
 
 /**
@@ -239,8 +262,6 @@ internal fun ChromeScaffold(
     val density = LocalDensity.current
     val startBleed = LocalChromeStartBleed.current
     val startBleedPx = with(density) { startBleed.roundToPx() }
-    val view = LocalView.current
-    val orientation = LocalConfiguration.current.orientation
     val inheritedGeometry = LocalChromeGeometry.current
     val geometry = remember(inheritedGeometry) { inheritedGeometry ?: ChromeHeaderGeometry() }
     val depth = LocalChromeDepth.current + 1
@@ -257,22 +278,7 @@ internal fun ChromeScaffold(
     // 并行进出的两页各自保有一份连续渐变，不能在固定状态栏上抢用目标页的采样源。
     // 带吸顶栏的详情页即使没有固定标题，也需要自己的栏位坐标和模糊采样源。
     val delegatesHeader = root && expectedTopBarHeight == 0.dp && contentSource == null
-    val stableSystemTopPx = remember(view, orientation) { intArrayOf(view.context.statusBarHeightPx()) }
-    val systemTop = if (root) with(density) {
-        val stableTypes = WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout()
-        val platformTop = ViewCompat.getRootWindowInsets(view)
-            ?.getInsetsIgnoringVisibility(stableTypes)
-            ?.top
-            ?: 0
-        val resolved = resolveStableSystemTopInsetPx(
-            previousInset = stableSystemTopPx[0],
-            composeInset = WindowInsets.safeDrawing.getTop(this),
-            platformInset = platformTop,
-            resourceInset = view.context.statusBarHeightPx(),
-        )
-        stableSystemTopPx[0] = resolved
-        resolved.toDp()
-    } else LocalChromeSystemTopInset.current
+    val systemTop = LocalChromeSystemTopInset.current ?: stableSystemTopInset()
     val headerTop = if (root) 0.dp else chromeHeaderTopInset(inheritedTop, systemTop, stackOnParent)
     CompositionLocalProvider(
         LocalChromeGeometry provides geometry,

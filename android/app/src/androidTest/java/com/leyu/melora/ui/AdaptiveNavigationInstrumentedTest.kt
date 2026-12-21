@@ -1,5 +1,7 @@
 package com.leyu.melora.ui
 
+import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,11 +21,14 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.leyu.melora.playback.PlaybackController
@@ -51,7 +56,7 @@ import org.json.JSONObject
 
 @RunWith(AndroidJUnit4::class)
 class AdaptiveNavigationInstrumentedTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val landscape = DpSize(1280.dp, 800.dp)
     private val portrait = DpSize(800.dp, 1280.dp)
     private val viewport = mutableStateOf(landscape)
@@ -295,6 +300,55 @@ class AdaptiveNavigationInstrumentedTest {
                 assertEquals(first.center.y, middle.center.y, 1f)
                 assertEquals(first.center.y, last.center.y, 1f)
                 assertTrue(first.right <= middle.left && middle.right <= last.left)
+            }
+        }
+    }
+
+    @Test fun drawerKeepsItsPositionWhenTheSystemTemporarilyShowsTheStatusBar() {
+        val previousHideStatusBar = MeloraSettings.hideStatusBar.value
+        val activity = compose.activity
+        val window = activity.window
+        val statusBars = WindowInsetsCompat.Type.statusBars()
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        val brand = compose.onNodeWithText("乐屿 Melora")
+        val firstItem = compose.onNodeWithTag("main-navigation-item-0")
+
+        fun awaitStatusBar(visible: Boolean) {
+            compose.waitUntil(5_000) {
+                compose.runOnUiThread {
+                    val insets = ViewCompat.getRootWindowInsets(window.decorView)
+                    insets != null && insets.isVisible(statusBars) == visible &&
+                        (insets.getInsets(statusBars).top > 0) == visible
+                }
+            }
+        }
+
+        try {
+            viewport.value = DpSize(390.dp, 780.dp)
+            MeloraSettings.hideStatusBar.value = true
+            compose.runOnUiThread { activity.enableEdgeToEdge() }
+            showApp()
+            awaitStatusBar(visible = false)
+            compose.onNodeWithContentDescription("打开侧栏").performClick()
+            compose.awaitStable(brand)
+            firstItem.assertIsDisplayed()
+            val initial = compose.boundsInSameFrame(brand, firstItem)
+
+            // 模拟切往最近任务再返回时系统临时显示状态栏，期间用户设置保持隐藏。
+            for (visible in listOf(true, false)) {
+                compose.runOnUiThread {
+                    if (visible) controller.show(statusBars) else controller.hide(statusBars)
+                }
+                awaitStatusBar(visible)
+                compose.awaitStable(brand)
+                val current = compose.boundsInSameFrame(brand, firstItem)
+                assertEquals("品牌卡片不应随状态栏移动", initial[0].top, current[0].top, 1f)
+                assertEquals("导航项不应随状态栏移动", initial[1].top, current[1].top, 1f)
+            }
+        } finally {
+            compose.runOnUiThread {
+                MeloraSettings.hideStatusBar.value = previousHideStatusBar
+                if (previousHideStatusBar) controller.hide(statusBars) else controller.show(statusBars)
             }
         }
     }

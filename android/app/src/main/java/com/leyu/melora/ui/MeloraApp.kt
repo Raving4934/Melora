@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.isImeVisible
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -127,6 +126,8 @@ import com.leyu.melora.ui.settings.SettingsMasterScreen
 import com.leyu.melora.ui.common.ChromeActionSurface
 import com.leyu.melora.ui.common.ChromeScaffold
 import com.leyu.melora.ui.common.LocalChromeStartBleed
+import com.leyu.melora.ui.common.LocalChromeSystemTopInset
+import com.leyu.melora.ui.common.stableSystemTopInset
 import com.leyu.melora.ui.common.DetailPageHost
 import com.leyu.melora.ui.common.chromeHeaderColor
 import com.leyu.melora.ui.player.ContinuousPlayerSheet
@@ -418,7 +419,8 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
     val miniBarHeight = if (playerUsesDesktopMiniBar(windowWidth.value, windowHeight.value)) {
         DesktopMiniPlayerHeight
     } else MiniPlayerContentHeight
-    val drawerTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 10.dp
+    val systemTop = stableSystemTopInset()
+    val drawerTop = systemTop + 10.dp
     val drawerBottom = if (hasActivePlayback) miniBarHeight + 20.dp else 10.dp
     // 放不下标题、退出卡片和至少两行导航时，整个侧栏共用一个滚动区域。
     val scrollWholeDrawer = smallPane || windowHeight - drawerTop - drawerBottom - playerNavigationInset < 224.dp
@@ -567,6 +569,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
             LocalPageActive provides (!drawerOpen && !playerOwnsBack),
             LocalPaneNavigation provides isPersistentDrawer,
             LocalChromeStartBleed provides chromeStartBleed,
+            LocalChromeSystemTopInset provides systemTop,
         ) {
             ChromeScaffold(
                 containerColor = Color.Transparent,
