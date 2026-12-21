@@ -113,6 +113,8 @@ import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.ui.draw.clipToBounds
@@ -1883,8 +1885,9 @@ internal fun landscapeImmersiveLayout(widthDp: Float, heightDp: Float): Landscap
 }
 
 private fun AnimatedContentTransitionScope<UiTrack?>.playerHeadingTransition(animate: Boolean): ContentTransform {
-    val enter = if (animate) fadeIn(tween(150, delayMillis = 70)) else EnterTransition.None
-    val exit = if (animate) fadeOut(tween(80)) else ExitTransition.None
+    if (!animate) return (EnterTransition.None togetherWith ExitTransition.None).using(null)
+    val enter = slideInHorizontally(tween(300, easing = LinearOutSlowInEasing)) { it } + fadeIn(tween(160))
+    val exit = slideOutHorizontally(tween(200, easing = LinearOutSlowInEasing)) { -it } + fadeOut(tween(120))
     return (enter togetherWith exit).using(null)
 }
 

@@ -41,6 +41,7 @@ import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlayerCoverStyle
 import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.playback.UiTrack
+import com.leyu.melora.ui.theme.MeloraAppearance
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -71,6 +72,7 @@ class PlayerLyricsPagingTest {
         tall: Boolean = false,
         miniLyrics: Boolean = true,
         coverStyle: PlayerCoverStyle = PlayerCoverStyle.Default,
+        motionEnabled: Boolean = true,
         lines: List<LyricLine> = listOf(
             LyricLine(0, "点击迷你歌词翻页", words = listOf(LyricWord("点击迷你歌词翻页", 0L, 3_000L))),
             LyricLine(5_000, "下一句歌词"),
@@ -84,12 +86,12 @@ class PlayerLyricsPagingTest {
         compose.setContent {
             // 在竖屏测试设备内承载720dp宽视口，不让requiredSize溢出物理屏幕影响手势坐标。
             CompositionLocalProvider(LocalDensity provides if (wide || tall) Density(1f) else LocalDensity.current) {
-            PlayerAppearanceProvider(dark = true) {
+            PlayerAppearanceProvider(dark = !MeloraAppearance.isEInk) {
                 FullPlayerPageContent(
                     state = PlayerUiState(current = currentTrack.value, durationMs = 180_000),
                     sampledPosition = position,
                     immersive = immersiveState.value, onImmersiveChange = { immersiveState.value = it },
-                    lyricPosition = position, motionEnabled = true,
+                    lyricPosition = position, motionEnabled = motionEnabled,
                     lyricFrame = rememberLyricFrame(currentLines.value, position), lyricLines = currentLines.value,
                     onOpenQueue = {}, onCloseQueue = {}, queuePagerState = rememberPagerState { 2 },
                     onArtworkPositioned = {}, artworkAlpha = { 1f },
@@ -124,8 +126,36 @@ class PlayerLyricsPagingTest {
         assertStableTrackChange("player-mini-lyrics")
     }
 
+    private fun titleNode(title: String, tag: String) = compose.onNode(
+        hasText(title) and hasAnyAncestor(hasTestTag(tag)), useUnmergedTree = true,
+    )
+
+    @Test fun disabledMotionReplacesTitleInPlace() = assertInstantTitleChange(eInk = false)
+
+    @Test fun inkModeReplacesTitleInPlace() = assertInstantTitleChange(eInk = true)
+
+    private fun assertInstantTitleChange(eInk: Boolean) {
+        val original = MeloraAppearance.mode
+        try {
+            MeloraAppearance.isEInk = eInk
+            showPlayer(tall = true, motionEnabled = eInk)
+            val old = titleNode(currentTrack.value.title, "player-heading")
+            val start = old.fetchSemanticsNode().positionInRoot.x
+            compose.mainClock.autoAdvance = false
+            compose.runOnIdle { currentTrack.value = UiTrack("next", "下一首歌", "歌手", "专辑") }
+            compose.mainClock.advanceTimeBy(64)
+            old.assertDoesNotExist()
+            val next = titleNode("下一首歌", "player-heading").assertIsDisplayed()
+            assertEquals(start, next.fetchSemanticsNode().positionInRoot.x, 1f)
+        } finally {
+            compose.mainClock.autoAdvance = true
+            MeloraAppearance.mode = original
+        }
+    }
+
     private fun assertStableTrackChange(caption: String) {
         val tags = listOf("player-heading", "player-artwork", caption, "player-transport")
+        val titleTag = if (caption == "player-poster-heading") caption else "player-heading"
         fun geometry() = tags.map { compose.onNodeWithTag(it).getUnclippedBoundsInRoot() }
         fun preview(text: String) = compose.onNode(
             hasText(text) and hasAnyAncestor(hasTestTag("player-mini-lyrics")), useUnmergedTree = true,
@@ -137,20 +167,29 @@ class PlayerLyricsPagingTest {
                 UiTrack("air", "Suite No. 3 in D, BWV 1068:2. Air", "Johann Sebastian Bach", "Air"),
                 UiTrack("song", "ヤキモチ", "高橋優", "今、そこにある明滅と群生"),
             )) {
+                val old = titleNode(currentTrack.value.title, titleTag)
+                val start = old.fetchSemanticsNode().positionInRoot.x
+                val next = titleNode(track.title, titleTag)
                 compose.runOnIdle {
                     currentTrack.value = track
                     currentLines.value = emptyList()
                 }
                 compose.mainClock.advanceTimeBy(64)
                 assertEquals(original, geometry())
+                assertTrue("旧歌名应从左侧退出", old.fetchSemanticsNode().positionInRoot.x < start)
+                val entering = next.fetchSemanticsNode().positionInRoot.x
                 preview("暂无歌词").assertDoesNotExist()
                 preview("点击迷你歌词翻页").assertDoesNotExist()
                 val credit = "作曲: ${track.artist}"
                 compose.runOnIdle { currentLines.value = listOf(LyricLine(0, credit)) }
                 compose.mainClock.advanceTimeBy(80)
                 assertEquals(original, geometry())
+                val middle = next.fetchSemanticsNode().positionInRoot.x
                 compose.mainClock.advanceTimeBy(480)
                 assertEquals(original, geometry())
+                val settled = next.fetchSemanticsNode().positionInRoot.x
+                assertTrue("新歌名应从右侧滑入并停稳", entering > middle && middle > settled)
+                old.assertDoesNotExist()
                 if (caption == "player-mini-lyrics") preview(credit).assertIsDisplayed()
             }
             if (caption == "player-mini-lyrics") {
