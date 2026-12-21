@@ -64,12 +64,6 @@ internal object MeloraIcons {
         "M2.5 13L6 5.8Q6.5 4.8 8 4.8H16Q17.5 4.8 18 5.8L21.5 13 " +
             "M2.5 13Q2.5 12 4.2 12H19.8Q21.5 12 21.5 13V17.5Q21.5 19.5 19.5 19.5H4.5Q2.5 19.5 2.5 17.5Z M6.5 15.7h.2 M10 15.7h.2",
     )
-    val FavoritesShortcut by lazy {
-        lineIcon(
-            "FavoritesShortcut",
-            "M12 20.7C10.2 19.2 2.5 13.8 2.5 8.9C2.5 3.7 8.6 1.7 12 6.3C15.4 1.7 21.5 3.7 21.5 8.9C21.5 13.8 13.8 19.2 12 20.7Z",
-        )
-    }
     // 两种状态共享外轮廓，空心用奇偶填充挖空，切换时保持边缘不动。
     private const val HeartFront =
         "M12 5C15.7 0.8 22.7 2.9 22.7 9.1c0 4.9-4.8 9.1-9.3 12a2.6 2.6 0 0 1-2.8 0Q7.9 19.35 5.8 17.5"
@@ -85,7 +79,6 @@ internal object MeloraIcons {
         shape(HeartFront + "C9.4 14.1 9.5 8.4 12 5Z")
     }
     fun favorite(selected: Boolean) = if (selected) HeartFilled else FavoriteOutline
-    val Download = lineIcon("Download", "M12 3V15 M7 10l5 5 5-5 M3.5 15.5V18Q3.5 20.5 6 20.5H18Q20.5 20.5 20.5 18V15.5")
     val ChevronUp by lazy { lineIcon("ChevronUp", "M5 15l7-7 7 7") }
     val ChevronDown = lineIcon("ChevronDown", "M5 9l7 7 7-7")
     val ChevronRight = lineIcon("ChevronRight", "M9 5.5l6.5 6.5L9 18.5", autoMirror = true)

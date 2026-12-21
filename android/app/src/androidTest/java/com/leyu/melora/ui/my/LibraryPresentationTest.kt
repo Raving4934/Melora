@@ -3,12 +3,24 @@ package com.leyu.melora.ui.my
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.Build
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.leyu.melora.R
 import com.leyu.melora.playback.BookListeningProgress
 import com.leyu.melora.playback.DownloadCenter
 import com.leyu.melora.playback.MeloraSettings
@@ -76,7 +88,18 @@ class LibraryPresentationTest {
             compose.runOnIdle { UserLibrary.recents.value = listOf(chapter, song) }
             compose.awaitStable("library-recent-songs")
             compose.onNodeWithContentDescription("随机播放最近单曲").assertIsDisplayed()
-            compose.onNode(hasText("1 首") and hasTestTag("library-recent-songs")).assertIsDisplayed()
+            val recentCard = hasTestTag("library-recent-songs")
+            compose.onNode(hasText("1 首") and recentCard).assertIsDisplayed()
+            compose.onNode(hasContentDescription("播放全部") and hasAnyAncestor(recentCard)).assertHasClickAction()
+            val recentShortcut = compose.onNode(hasText("最近") and hasAnyAncestor(hasTestTag("library-shortcuts")))
+            val stateDescription = recentShortcut.assertHasClickAction().fetchSemanticsNode().config[SemanticsProperties.StateDescription]
+            assertTrue(stateDescription.contains("2"))
+            compose.onNodeWithText("全部 2").performClick()
+            val recentTab = compose.onNode(hasText("全部 2") and hasAnyAncestor(hasTestTag("recent-tabs")))
+            compose.awaitStable(recentTab)
+            recentTab.assertIsSelected()
+            compose.onNodeWithContentDescription("返回").performClick()
+            compose.awaitStable(compose.onNodeWithText("我的列表"))
             for ((tag, expectedTab) in listOf("library-playlists" to "歌单 1", "library-books" to "听书 1")) {
                 val section = hasAnyAncestor(hasTestTag(tag))
                 val header = compose.onNode(hasText("收藏" + expectedTab.substringBefore(" ")) and section)
@@ -84,6 +107,9 @@ class LibraryPresentationTest {
                     .performScrollToNode(hasTestTag(tag))
                 compose.awaitStable(header)
                 compose.onNode(hasText("更多") and section).assertDoesNotExist()
+                if (tag == "library-books") {
+                    compose.onNode(hasContentDescription("播放") and section).assertHasClickAction()
+                }
                 header.assertHasClickAction().performClick()
                 compose.awaitStable(compose.onNodeWithText(expectedTab))
                 compose.onNodeWithText(expectedTab).assertIsSelected()
@@ -109,6 +135,107 @@ class LibraryPresentationTest {
                 UserLibrary.recents.value = previousRecents
                 UserLibrary.recentContainers.value = previousContainers
                 UserLibrary.favoritePlaylists.value = previousCollections
+            }
+        }
+    }
+
+    @Test fun homeAdaptsCollectionColumnsToPaneWidthAndRedistributesAfterRemoval() {
+        val previousRecents = UserLibrary.recents.value
+        val previousContainers = UserLibrary.recentContainers.value
+        val previousFavorites = UserLibrary.favoritePlaylists.value
+        val visible = mutableStateOf(true)
+        val paneWidth = mutableIntStateOf(360)
+        val savedBook = playlistFromContainer(book)
+        try {
+            UserLibrary.recents.value = emptyList()
+            UserLibrary.recentContainers.value = emptyList()
+            UserLibrary.favoritePlaylists.value = listOf(playlistFromContainer(playlist), savedBook)
+            compose.setContent {
+                if (visible.value) BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val width = paneWidth.intValue
+                    val density = minOf(constraints.maxWidth / width.toFloat(), constraints.maxHeight / 920f)
+                    CompositionLocalProvider(LocalDensity provides Density(density)) {
+                        MeloraTheme { SongListStateProvider {
+                            Box(Modifier.size(width.dp, 920.dp)) { MyLibraryScreen() }
+                        } }
+                    }
+                }
+            }
+            val created = compose.onNodeWithTag("library-created")
+            val saved = compose.onNodeWithTag("library-playlists")
+            val books = compose.onNodeWithTag("library-books")
+            compose.awaitStable(books)
+            val (phoneCreated, phoneSaved, phoneBooks) = compose.boundsInSameFrame(created, saved, books)
+            assertEquals(phoneCreated.left, phoneSaved.left, 1f)
+            assertEquals(phoneCreated.left, phoneBooks.left, 1f)
+            assertTrue(phoneCreated.bottom <= phoneSaved.top && phoneSaved.bottom <= phoneBooks.top)
+
+            compose.runOnIdle { paneWidth.intValue = 752 }
+            compose.awaitStable(books)
+            val (portraitCreated, portraitSaved, portraitBooks) = compose.boundsInSameFrame(created, saved, books)
+            assertEquals(portraitCreated.top, portraitSaved.top, 1f)
+            assertTrue(portraitCreated.right < portraitSaved.left)
+            assertEquals(portraitCreated.left, portraitBooks.left, 1f)
+            assertEquals(portraitSaved.right, portraitBooks.right, 1f)
+            assertTrue(maxOf(portraitCreated.bottom, portraitSaved.bottom) <= portraitBooks.top)
+
+            compose.runOnIdle { paneWidth.intValue = 1032 }
+            compose.awaitStable(books)
+            val (wideCreated, wideSaved, wideBooks) = compose.boundsInSameFrame(created, saved, books)
+            assertEquals(wideCreated.top, wideSaved.top, 1f)
+            assertEquals(wideCreated.top, wideBooks.top, 1f)
+            assertTrue(wideCreated.right < wideSaved.left && wideSaved.right < wideBooks.left)
+
+            compose.runOnIdle { UserLibrary.favoritePlaylists.value = listOf(savedBook) }
+            compose.awaitStable(books)
+            saved.assertDoesNotExist()
+            val (redistributedCreated, redistributedBooks) = compose.boundsInSameFrame(created, books)
+            assertEquals(redistributedCreated.top, redistributedBooks.top, 1f)
+            assertEquals(wideBooks.right, redistributedBooks.right, 1f)
+            assertTrue(redistributedCreated.width > wideCreated.width && redistributedBooks.width > wideBooks.width)
+        } finally {
+            compose.runOnIdle {
+                visible.value = false
+                UserLibrary.recents.value = previousRecents
+                UserLibrary.recentContainers.value = previousContainers
+                UserLibrary.favoritePlaylists.value = previousFavorites
+            }
+        }
+    }
+
+    @Test fun recentSongsCardAndAdjacentCardKeepTheirBoundsWhenCoversChange() {
+        val previousRecents = UserLibrary.recents.value
+        val previousContainers = UserLibrary.recentContainers.value
+        val visible = mutableStateOf(true)
+        val tracks = List(3) { index ->
+            OnlineSong(JSONObject().put("source", "fixture").put("songmid", "$id-cover-$index")
+                .put("name", "封面测试歌曲$index"))
+        }
+        val coverResources = listOf(R.drawable.ic_melora_logo, R.drawable.ic_melora_wave, R.drawable.ic_launcher_background)
+        val tracksWithCovers = tracks.zip(coverResources).map { (track, cover) ->
+            OnlineSong(JSONObject(track.raw.toString()).put("img", "android.resource://${context.packageName}/$cover"))
+        }
+        try {
+            UserLibrary.recents.value = tracks
+            UserLibrary.recentContainers.value = listOf(playlist)
+            compose.setContent {
+                if (visible.value) MeloraTheme { SongListStateProvider { MyLibraryScreen() } }
+            }
+            val card = compose.onNodeWithTag("library-recent-songs")
+            val adjacentCard = compose.onNodeWithText(playlist.name)
+            compose.awaitStable(adjacentCard)
+            val before = compose.boundsInSameFrame(card, adjacentCard)
+            assertEquals(0, recentSongCovers(tracks).size)
+            assertEquals(3, recentSongCovers(tracksWithCovers).size)
+
+            compose.runOnIdle { UserLibrary.recents.value = tracksWithCovers }
+            compose.awaitStable(adjacentCard)
+            assertEquals(before, compose.boundsInSameFrame(card, adjacentCard))
+        } finally {
+            compose.runOnIdle {
+                visible.value = false
+                UserLibrary.recents.value = previousRecents
+                UserLibrary.recentContainers.value = previousContainers
             }
         }
     }

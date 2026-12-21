@@ -11,10 +11,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.leyu.melora.ui.theme.MeloraAppearance
 
-/** 仅用于侧栏与设置首页的分类入口，操作按钮沿用单色。 */
+/** 侧栏、设置与我的列表共用分类入口，操作按钮沿用单色。 */
 internal enum class MenuTone(val light: Color, val dark: Color, val navigationLight: Color = light) {
     Blue(Color(0xFF1E88E5), Color(0xFF79BAFF)),
     Coral(Color(0xFFE53935), Color(0xFFFF9090)),
@@ -36,6 +37,7 @@ internal fun MenuIcon(
     tone: MenuTone,
     emphasis: Float = 0f,
     navigation: Boolean = false,
+    diameter: Dp = if (navigation) 34.dp else 32.dp,
 ) {
     val ink = MeloraAppearance.isEInk
     val dark = MeloraAppearance.isDark
@@ -49,11 +51,12 @@ internal fun MenuIcon(
     val iconEmphasis = if (navigation && !dark && !ink) 0f else emphasis
     val fill = if (ink) Color.Transparent else tint.copy(alpha = (if (dark) 0.16f else 0.12f) + 0.02f * iconEmphasis)
     val iconSize = when {
+        diameter >= 38.dp -> 23.dp
         ink -> 22.dp
         navigation -> 18.dp
         else -> 20.dp
     }
-    Box(Modifier.size(if (navigation) 34.dp else 32.dp).background(fill, CircleShape), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(diameter).background(fill, CircleShape), contentAlignment = Alignment.Center) {
         Icon(
             icon, contentDescription = null, tint = tint,
             modifier = Modifier.size(iconSize).graphicsLayer {
