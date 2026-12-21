@@ -12,6 +12,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.gestures.AnchoredDraggableDefaults
 import androidx.compose.foundation.gestures.DraggableAnchors
@@ -162,7 +163,7 @@ internal fun ContinuousPlayerSheet(
         val twoPanes = playerUsesTwoPanes(maxWidth.value, maxHeight.value)
         val expandedLayout = playerUsesExpandedLayout(maxWidth.value, maxHeight.value)
         val desktopMiniBar = playerUsesDesktopMiniBar(maxWidth.value, maxHeight.value)
-        val desktopCenterControlsWidth = if (maxWidth >= 900.dp) 420.dp else 280.dp
+        val desktopCenterControlsWidth = (maxWidth * 0.38f).coerceAtMost(420.dp)
         val miniBarHeight = if (desktopMiniBar) DesktopMiniPlayerHeight else MiniPlayerContentHeight
         val screenHeightPx = with(density) { maxHeight.toPx() }
         val screenWidthPx = with(density) { maxWidth.toPx() }
@@ -551,6 +552,8 @@ internal fun ContinuousPlayerSheet(
                         }
                     }
                     if (desktopMiniBar) {
+                        val actionTint = if (eInkMode) miniColors.onSurface
+                            else lerp(miniColors.onSurfaceVariant, miniColors.onSurface, 0.36f)
                         Box(
                             Modifier
                                 .fillMaxWidth()
@@ -572,7 +575,7 @@ internal fun ContinuousPlayerSheet(
                                     .height(DesktopMiniPlayerHeight)
                                     .padding(horizontal = 20.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
                                 // 左段：封面 + 歌名 · 歌手 + 实时逐字歌词
                                 Row(
@@ -621,35 +624,13 @@ internal fun ContinuousPlayerSheet(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.Center,
                                 ) {
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(18.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        IconButton(enabled = showMini, onClick = onPrevious, modifier = Modifier.size(32.dp)) {
-                                            Icon(
-                                                Icons.Rounded.SkipPrevious,
-                                                contentDescription = "上一首",
-                                                tint = miniColors.onSurface.copy(alpha = 0.78f),
-                                                modifier = Modifier.size(22.dp),
-                                            )
-                                        }
-                                        IconButton(enabled = showMini, onClick = { PlaybackController.toggle() }, modifier = Modifier.size(36.dp)) {
-                                            Icon(
-                                                imageVector = if (state.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                                contentDescription = if (state.playing) "暂停" else "播放",
-                                                tint = miniColors.onSurface,
-                                                modifier = Modifier.size(28.dp),
-                                            )
-                                        }
-                                        IconButton(enabled = showMini, onClick = onNext, modifier = Modifier.size(32.dp)) {
-                                            Icon(
-                                                Icons.Rounded.SkipNext,
-                                                contentDescription = "下一首",
-                                                tint = miniColors.onSurface.copy(alpha = 0.78f),
-                                                modifier = Modifier.size(22.dp),
-                                            )
-                                        }
-                                    }
+                                    WideMiniTransport(
+                                        playing = state.playing,
+                                        enabled = showMini,
+                                        onPrevious = onPrevious,
+                                        onNext = onNext,
+                                        onToggle = { PlaybackController.toggle() },
+                                    )
                                     PlayerSeekBar(
                                         trackUid = track.uid,
                                         position = sampledPosition,
@@ -667,7 +648,7 @@ internal fun ContinuousPlayerSheet(
                                 // 右段：克制留白的收藏、循环模式与播放队列
                                 Row(
                                     modifier = Modifier.weight(1f),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                                    horizontalArrangement = Arrangement.End,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     val favoriteUids by UserLibrary.favoriteUids.collectAsStateWithLifecycle()
@@ -680,30 +661,30 @@ internal fun ContinuousPlayerSheet(
                                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 submitLibraryWrite { UserLibrary.toggleFavorite(favoriteSong) }
                                             },
-                                            modifier = Modifier.size(36.dp),
+                                            modifier = Modifier.size(48.dp),
                                         ) {
                                             Icon(
                                                 imageVector = MeloraIcons.favorite(isFavorite),
                                                 contentDescription = if (isFavorite) "取消收藏" else "收藏",
-                                                tint = if (isFavorite) AccentRed else miniColors.onSurfaceVariant,
-                                                modifier = Modifier.size(20.dp),
+                                                tint = if (isFavorite && !eInkMode) AccentRed else actionTint,
+                                                modifier = Modifier.size(21.dp),
                                             )
                                         }
                                     }
-                                    IconButton(enabled = showMini, onClick = { PlaybackController.cycleMode() }, modifier = Modifier.size(36.dp)) {
+                                    IconButton(enabled = showMini, onClick = { PlaybackController.cycleMode() }, modifier = Modifier.size(48.dp)) {
                                         Icon(
                                             imageVector = state.mode.controlIcon,
                                             contentDescription = "循环模式",
-                                            tint = miniColors.onSurfaceVariant,
-                                            modifier = Modifier.size(19.dp),
+                                            tint = actionTint,
+                                            modifier = Modifier.size(22.dp),
                                         )
                                     }
-                                    IconButton(enabled = showMini, onClick = openMiniQueue, modifier = Modifier.size(36.dp)) {
+                                    IconButton(enabled = showMini, onClick = openMiniQueue, modifier = Modifier.size(48.dp)) {
                                         Icon(
                                             MeloraIcons.Queue,
                                             contentDescription = "播放队列",
-                                            tint = miniColors.onSurface,
-                                            modifier = Modifier.size(23.dp),
+                                            tint = actionTint,
+                                            modifier = Modifier.size(22.dp),
                                         )
                                     }
                                 }
@@ -818,6 +799,43 @@ internal fun ContinuousPlayerSheet(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun WideMiniTransport(
+    playing: Boolean,
+    enabled: Boolean,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onToggle: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    // 统一按钮的水平热区，给下方可拖动的进度条留出空间。
+    val button = Modifier.size(width = 48.dp, height = 40.dp)
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onPrevious, modifier = button, enabled = enabled) {
+            Icon(Icons.Rounded.SkipPrevious, "上一首", Modifier.size(30.dp), tint = colors.onSurface)
+        }
+        IconButton(onClick = onToggle, modifier = button, enabled = enabled) {
+            Box(
+                modifier = Modifier.size(34.dp).background(colors.onSurface, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (playing) "暂停" else "播放",
+                    modifier = Modifier.size(25.dp),
+                    tint = colors.surface,
+                )
+            }
+        }
+        IconButton(onClick = onNext, modifier = button, enabled = enabled) {
+            Icon(Icons.Rounded.SkipNext, "下一首", Modifier.size(30.dp), tint = colors.onSurface)
         }
     }
 }
