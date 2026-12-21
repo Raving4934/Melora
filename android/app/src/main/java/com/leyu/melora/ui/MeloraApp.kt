@@ -211,6 +211,7 @@ private fun bottomParent(tab: Int) = when (tab) {
 private fun MainTabHost(
     rootTab: Int,
     pushedTab: Int?,
+    bottomMode: Boolean,
     state: SaveableStateHolder,
     content: @Composable (Int) -> Unit,
 ) {
@@ -220,7 +221,8 @@ private fun MainTabHost(
     // 仅标题入口参与推页，切换一级标签时直接卸下原页面及其正在退场的子页。
     if (rootTab == 2 || rootTab == 6) {
         key(rootTab) {
-            DetailPageHost(target = pushedTab, detail = page) { page(rootTab) }
+            // 切换导航模式时保留当前页。侧栏选中父页时只收起抽屉，不再叠加详情退场。
+            DetailPageHost(target = pushedTab, animateTransition = bottomMode, detail = page) { page(rootTab) }
         }
     } else {
         page(rootTab)
@@ -718,7 +720,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                 ) {
                     // 以扣除常驻侧栏后的可用空间计算，分屏和大字号仍保留完整操作入口。
                     val wideRoot = layout == WindowLayout.Expanded && maxWidth >= 640.dp * density.fontScale.coerceAtLeast(1f)
-                    MainTabHost(rootTab, pushedTab, tabState) { visibleTab ->
+                    MainTabHost(rootTab, pushedTab, bottomMode, tabState) { visibleTab ->
                         Box(Modifier.fillMaxSize().onGloballyPositioned {
                             if (pendingDrawerTab == visibleTab && currentTab == visibleTab) closeDrawer()
                         }) {

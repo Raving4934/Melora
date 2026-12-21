@@ -24,12 +24,14 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntSize
@@ -231,6 +233,42 @@ class BottomNavigationInstrumentedTest {
         settings.performClick()
         compose.awaitStable(basic)
         compose.onNodeWithContentDescription("返回我的").assertIsDisplayed()
+    }
+
+    @Test fun switchingFromBottomSettingsToLibraryOnlyClosesTheDrawer() {
+        MeloraSettings.updateUseBottomNavigation(true)
+        showApp()
+        compose.awaitStable("main-bottom-navigation")
+        item(6).performClick()
+        val settings = compose.onNodeWithContentDescription("设置")
+        compose.awaitStable(settings)
+        settings.performClick()
+        val basic = compose.onNodeWithText("基本设置")
+        compose.awaitStable(basic)
+        basic.performClick()
+        val toggle = compose.onNodeWithContentDescription("使用底部导航栏")
+        compose.awaitStable(toggle)
+        toggle.performClick()
+        compose.awaitStable(toggle)
+        compose.onNodeWithTag("main-bottom-navigation").assertDoesNotExist()
+
+        val content = compose.onNodeWithTag("main-navigation-content")
+        val library = compose.onNodeWithTag("main-navigation-item-6")
+        content.performTouchInput { swipeRight() }
+        compose.awaitStable(library)
+        compose.onNodeWithTag("main-navigation-item-7").assertIsSelected()
+        compose.mainClock.autoAdvance = false
+        try {
+            library.performClick()
+            // 在抽屉收回途中检查，等待动画结束会漏掉设置页向右滑出的第二层转场。
+            compose.mainClock.advanceTimeBy(96)
+            compose.onNodeWithContentDescription("使用底部导航栏", useUnmergedTree = true).assertDoesNotExist()
+            library.assertIsSelected()
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        compose.awaitStable(compose.onNodeWithContentDescription("打开侧栏"))
+        compose.waitUntil(5_000) { !compose.onNodeWithText("乐屿 Melora").isDisplayed() }
     }
 
     @Test fun raisedCoverKeepsItsSlotAcrossTracksAndFullscreenPlayback() {

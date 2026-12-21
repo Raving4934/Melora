@@ -91,12 +91,13 @@ internal fun <T : Any> DetailPageHost(
     target: T?,
     modifier: Modifier = Modifier,
     contentKey: (T) -> Any = { it },
+    animateTransition: Boolean = true,
     detail: @Composable (T) -> Unit,
     content: @Composable () -> Unit,
 ) {
     val parentActive = LocalPageActive.current
     val inPane = LocalPaneNavigation.current
-    val eInk = MeloraAppearance.isEInk
+    val animate = animateTransition && !MeloraAppearance.isEInk
     val startBleed = LocalChromeStartBleed.current
     val viewportShape = remember(startBleed) {
         object : Shape {
@@ -116,10 +117,10 @@ internal fun <T : Any> DetailPageHost(
     var retained by remember { mutableStateOf(target) }
     // 同一key的详情数据更新不重启转场，退出时仍使用最后展示的那份数据。
     SideEffect { if (target != null) retained = target }
-    LaunchedEffect(target != null, progress, eInk) {
+    LaunchedEffect(target != null, progress, animate) {
         val destination = if (target == null) 0f else 1f
         if (progress.value != destination) {
-            if (eInk || !ValueAnimator.areAnimatorsEnabled()) progress.snapTo(destination)
+            if (!animate || !ValueAnimator.areAnimatorsEnabled()) progress.snapTo(destination)
             else progress.animateTo(destination, pageMotionSpec(entering = target != null, inPane = inPane))
         }
         // 中途重新进入会取消这次退出，不能提前清掉仍在画面上的详情。
