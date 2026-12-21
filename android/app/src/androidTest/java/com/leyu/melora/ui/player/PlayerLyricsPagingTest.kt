@@ -246,6 +246,54 @@ class PlayerLyricsPagingTest {
         assertCoverCenteredWithoutLyrics()
     }
 
+    @Test fun posterSharesOneColumnAcrossSplitSizesAndTrackChanges() {
+        resizedViewport.value = DpSize(835.dp, 800.dp)
+        testDensity.value = Density(1f)
+        showPlayer(miniLyrics = false, motionEnabled = false)
+        fun bounds(tag: String) = compose.onNodeWithTag(tag).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        // Slider 的语义范围两侧各扩展 10dp，比较实际承载轨道的内容列。
+        fun checkColumn() {
+            compose.awaitStable("player-transport-content")
+            val cover = bounds("player-artwork")
+            val title = bounds("player-poster-heading")
+            val seek = bounds("player-transport-content")
+            for (rect in listOf(title, seek)) {
+                assertEquals("左边缘 ${resizedViewport.value}", cover.left, rect.left, 1f)
+                assertEquals("右边缘 ${resizedViewport.value}", cover.right, rect.right, 1f)
+            }
+            assertTrue("封面和标题之间留白 ${title.top - cover.bottom}", title.top - cover.bottom in 19f..25f)
+            assertTrue(title.bottom <= seek.top)
+        }
+        checkColumn()
+        val original = bounds("player-transport-content")
+        compose.runOnIdle {
+            currentTrack.value = UiTrack("poster-long", "凌晨四点的海岸线 · 钢琴与弦乐特别版（现场录音）", "纸飞机乐队", "日落收藏家")
+        }
+        checkColumn()
+        assertEquals(original, bounds("player-transport-content"))
+        compose.runOnIdle { coverStyleState.value = PlayerCoverStyle.Circle }
+        compose.awaitStable("player-transport-content")
+        val circular = bounds("player-transport-content")
+        assertTrue(circular.width > original.width)
+        assertEquals(circular.center.x, bounds("player-artwork").center.x, 1f)
+        assertEquals(circular.width, bounds("player-poster-heading").width, 1f)
+        compose.runOnIdle { coverStyleState.value = PlayerCoverStyle.Default }
+        for (size in listOf(DpSize(600.dp, 800.dp), DpSize(780.dp, 1000.dp), DpSize(390.dp, 840.dp))) {
+            compose.runOnIdle { resizedViewport.value = size }
+            checkColumn()
+        }
+        compose.runOnIdle {
+            resizedViewport.value = DpSize(720.dp, 560.dp)
+            testDensity.value = Density(1f, 1.5f)
+        }
+        compose.awaitStable("player-transport-content")
+        val shortSeek = bounds("player-transport-content")
+        val shortTitle = bounds("player-poster-heading")
+        assertTrue(shortSeek.width >= 320f && shortSeek.width > bounds("player-artwork").width)
+        assertEquals(shortSeek.left, shortTitle.left, 1f)
+        assertTrue(shortTitle.bottom <= shortSeek.top)
+    }
+
     @Test fun togglingMiniLyricsRestoresTheCoverLayoutWithoutMovingTransport() {
         showPlayer(tall = true)
         val original = compose.onNodeWithTag("player-artwork").getUnclippedBoundsInRoot()

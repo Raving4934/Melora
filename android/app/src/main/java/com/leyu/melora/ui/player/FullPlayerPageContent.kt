@@ -398,6 +398,7 @@ internal fun FullPlayerPageContent(
         val largePortrait = !twoPanes && maxWidth >= 600.dp
         val portraitStageModifier = if (largePortrait) Modifier.widthIn(max = LargePortraitPlayerStageWidth) else Modifier
         val posterMode = !miniLyricsEnabled && !twoPanes
+        val poster = if (posterMode) rememberHeadingLayout(poster = true) else null
         val coverPageIndex = pages.indexOf(1)
         val awayFromCover by remember(coverPagerState, coverPageIndex) {
             derivedStateOf {
@@ -523,7 +524,7 @@ internal fun FullPlayerPageContent(
             interactionSource = remember { MutableInteractionSource() }, indication = null,
             onLongClickLabel = "选择封面类型", onLongClick = { showCoverPicker = true }, onClick = tapArtwork,
         )
-        val artwork: @Composable BoxScope.() -> Unit = {
+        val artwork: @Composable BoxScope.(Int) -> Unit = { radius ->
             Box(Modifier.fillMaxSize().graphicsLayer {
                 alpha = artworkAlpha()
                 rotationX = -2f * immersion.value
@@ -550,7 +551,7 @@ internal fun FullPlayerPageContent(
                             ambientShadowColor = Color.Black.copy(alpha = shadowAlpha)
                             spotShadowColor = Color.Black.copy(alpha = shadowAlpha)
                             shape = if (roundness.value >= 0.999f) CircleShape
-                                else RoundedCornerShape((18f * (1f - roundness.value) + size.minDimension / (2f * density) * roundness.value).dp)
+                                else RoundedCornerShape((radius * (1f - roundness.value) + size.minDimension / (2f * density) * roundness.value).dp)
                         }
                         .then(
                             if (!playerArtwork.hasImage) {
@@ -558,7 +559,7 @@ internal fun FullPlayerPageContent(
                             } else if (compactLandscape && !immersive && coverStyle == PlayerCoverStyle.Default) {
                                 Modifier.border(0.6.dp, FullPlayerTextPrimary.copy(alpha = 0.08f * (1f - t)), RoundedCornerShape(16.dp))
                             } else if (MeloraAppearance.isEInk && coverStyle != PlayerCoverStyle.Vinyl) {
-                                Modifier.border(1.dp, Color.Black, if (centered) CircleShape else RoundedCornerShape(18.dp))
+                                Modifier.border(1.dp, Color.Black, if (centered) CircleShape else RoundedCornerShape(radius.dp))
                             } else {
                                 Modifier
                             },
@@ -567,7 +568,7 @@ internal fun FullPlayerPageContent(
                             onClick { tapArtwork(); true }
                             onLongClick("选择封面类型") { showCoverPicker = true; true }
                         } else artworkActions),
-                    cornerRadius = if (compactLandscape && !immersive) 16 else 18,
+                    cornerRadius = radius,
                     artwork = playerArtwork,
                     rotationDegrees = artworkRotation, motionEnabled = motionEnabled,
                     tonearmAngle = tonearmAngle,
@@ -599,8 +600,8 @@ internal fun FullPlayerPageContent(
                 track = track, lyrics = lyricLines, compact = compactLandscape, lyricsInCover = !expandedLayout,
                 largePortrait = largePortrait, portraitSpace = portraitCoverSpace,
                 miniLyricsEnabled = miniLyricsEnabled, wordLiftEnabled = lyricsConfig.isWordLiftEnabled,
-                posterMode = posterMode, roundness = roundness, centered = centered, twoPanes = twoPanes,
-                artwork = { if (twoPanes) Spacer(Modifier.fillMaxSize().then(artworkAnchor)) else artwork() },
+                poster = poster, roundness = roundness, centered = centered, twoPanes = twoPanes,
+                artwork = { radius -> if (twoPanes) Spacer(Modifier.fillMaxSize().then(artworkAnchor)) else artwork(radius) },
                 position = lyricPosition, frame = lyricFrame, motionEnabled = motionEnabled,
                 onNavigateToLyrics = { scope.launch { coverPagerState.animateScrollToPage(pages.indexOf(2), animationSpec = PlayerPageSnapSpec) } },
             )
@@ -970,14 +971,24 @@ internal fun FullPlayerPageContent(
                     Column(Modifier.then(portraitStageModifier).fillMaxWidth().immersionChrome(immersion)
                         .onSizeChanged { transportHeightPx = it.height }.testTag("player-transport")) {
                         Spacer(Modifier.height(2.dp))
-                        Column(Modifier.padding(controlsPadding)) { transport() }
+                        val column = if (poster != null && portraitCoverSpace != null) {
+                            Modifier.layout { measurable, constraints ->
+                                // 复用普通态实测栏高。拖向歌词或信息页时，控制区随分页连续恢复原宽。
+                                val width = constraints.maxWidth
+                                val album = playerPosterLayout(width.toDp(), portraitCoverSpace.normal, poster.height, roundness.value)
+                                val target = lerp(album.column, width.toDp(), awayFromCover).roundToPx()
+                                val child = measurable.measure(constraints.copy(minWidth = target, maxWidth = target))
+                                layout(width, child.height) { child.placeRelative((width - target + 1) / 2, 0) }
+                            }
+                        } else Modifier
+                        Column(Modifier.padding(controlsPadding).then(column).testTag("player-transport-content")) { transport() }
                     }
                 }
             }
         }
         if (twoPanes) LandscapeArtworkLayer(
-            anchors, immersion, if (landscapeImmersivePager) coverPagerState else null, compactLandscape, artwork,
-        )
+            anchors, immersion, if (landscapeImmersivePager) coverPagerState else null, compactLandscape,
+        ) { artwork(if (compactLandscape && !immersive) 16 else 18) }
 
     }
 
@@ -2064,12 +2075,12 @@ private fun PlayerCoverPage(
     wordLiftEnabled: Boolean,
     lyricsInCover: Boolean,
     largePortrait: Boolean,
-    posterMode: Boolean,
+    poster: HeadingLayout?,
     portraitSpace: PortraitCoverSpace?,
     centered: Boolean,
     twoPanes: Boolean,
     roundness: State<Float>,
-    artwork: @Composable BoxScope.() -> Unit,
+    artwork: @Composable BoxScope.(Int) -> Unit,
     position: State<Long>,
     motionEnabled: Boolean,
     frame: State<com.leyu.melora.playback.LyricFrame>,
@@ -2081,7 +2092,6 @@ private fun PlayerCoverPage(
     val previewHeight = if (compact) 28.dp else with(LocalDensity.current) { maxOf(24f, miniFontSize * 1.5f).sp.toDp() * 5 } + 12.dp
     val normalLyricsVisible = miniLyricsEnabled && lyricsInCover
     val normalLyricsHeight = if (normalLyricsVisible) previewHeight + 16.dp else 0.dp
-    val poster = if (posterMode && !normalLyricsVisible) rememberHeadingLayout(poster = true) else null
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val c = roundness.value
         // 横屏的两个独立布局只报告各自端点；连续插值由共有的封面完成。
@@ -2092,18 +2102,11 @@ private fun PlayerCoverPage(
         val normalPaneHeight = if (!immersive && t == 0f) maxHeight else portraitSpace?.normal ?: maxHeight
         val immersivePaneHeight = portraitSpace?.immersive ?: maxHeight
         val coverLimit = if (maxWidth >= 600.dp) minOf(maxWidth, 480.dp) else maxWidth
-        // 小屏先收紧海报上下间距，始终给两行文字留足高度。
-        val gapReduction = if (poster == null) 0.dp else
-            ((coverLimit + poster.height + 36.dp - normalPaneHeight) / 2).coerceIn(0.dp, 8.dp)
-        val posterReservedHeight = if (poster != null) poster.height + 36.dp - gapReduction * 2 else 0.dp
-        val normalContentHeight = if (normalLyricsVisible) normalLyricsHeight else posterReservedHeight
-        val squareSide = minOf(coverLimit, (normalPaneHeight - normalContentHeight).coerceAtLeast(0.dp))
-        val circleSide = if (poster != null) {
-            squareSide * 0.96f
-        } else {
-            playerCoverSideDp(maxWidth.value, normalPaneHeight.value, normalLyricsHeight.value).dp
-        }
-        val normalSide = squareSide * (1f - c) + circleSide * c
+        val album = poster?.let { playerPosterLayout(coverLimit, normalPaneHeight, it.height, c) }
+        val normalSide = album?.side ?: lerp(
+            minOf(coverLimit, (normalPaneHeight - normalLyricsHeight).coerceAtLeast(0.dp)),
+            playerCoverSideDp(maxWidth.value, normalPaneHeight.value, normalLyricsHeight.value).dp, c,
+        )
         val floatingSide = when {
             targetLandscape != null -> targetLandscape.coverSideDp.dp
             lyricsInCover -> minOf(maxWidth * 0.75f, immersivePaneHeight * 0.40f)
@@ -2112,9 +2115,8 @@ private fun PlayerCoverPage(
         val side = normalSide * (1f - t) + floatingSide * t
         val normalBelowCover = if (normalLyricsVisible) previewHeight + 24.dp else 12.dp
         // 普通态留白只能由普通态封面计算；用插值中的 side 会把缩小释放的空间再次加到顶部，导致先下沉再上移。
-        val remaining = (normalPaneHeight - normalSide - if (poster != null) posterReservedHeight else normalBelowCover).coerceAtLeast(0.dp)
-        val extraCoverToTitle = if (poster != null) (remaining * 0.25f).coerceAtMost(14.dp) else 0.dp
-        val coverToTitleGap = 20.dp - gapReduction + extraCoverToTitle
+        val remaining = (normalPaneHeight - normalSide - (album?.reservedHeight ?: normalBelowCover)).coerceAtLeast(0.dp)
+        val extraCoverToTitle = if (album != null) (remaining * 0.25f).coerceAtMost(4.dp + 10.dp * c) else 0.dp
         // 与歌词共用外层窗口判定，不能用扣除页内边距后的宽度再次判断断点。无歌词时也居中。
         val centering = if (!normalLyricsVisible || largePortrait || compact) 1f else c
         val roomyLyrics = largePortrait && normalLyricsVisible
@@ -2174,7 +2176,7 @@ private fun PlayerCoverPage(
                     Modifier.offset(x = targetLandscape.coverXDp.dp, y = targetLandscape.coverYDp.dp).width(side),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Box(Modifier.size(side), contentAlignment = Alignment.Center, content = artwork)
+                    Box(Modifier.size(side), contentAlignment = Alignment.Center) { artwork(18) }
                     ImmersiveTrackTime(position, state.durationMs,
                         Modifier.height(timeHeight).graphicsLayer { alpha = immersion.value })
                 }
@@ -2186,20 +2188,21 @@ private fun PlayerCoverPage(
             Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Spacer(Modifier.height(topSpace))
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Box(Modifier.size(side), contentAlignment = Alignment.Center, content = artwork)
+                    Box(Modifier.size(side), contentAlignment = Alignment.Center) {
+                        artwork(if (album != null) playerCoverRadius(side) else 18)
+                    }
                 }
                 if (t > 0f) ImmersiveTrackTime(position, state.durationMs,
                     Modifier.height(timeHeight).graphicsLayer { alpha = immersion.value })
-                if (poster != null && t < 0.99f) {
+                if (album != null && t < 0.99f) {
                     val posterAlpha = (1f - t * 2f).coerceIn(0f, 1f)
                     Column(
-                        // 矮屏和大字号会缩小封面，文字仍可使用完整栏宽。
-                        modifier = (if (centered) Modifier.fillMaxWidth() else Modifier.width(coverLimit))
+                        modifier = Modifier.width(album.column)
                             .graphicsLayer { alpha = posterAlpha }
                             .then(if (immersive) Modifier.clearAndSetSemantics {} else Modifier),
                         horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
                     ) {
-                        Spacer(Modifier.height(coverToTitleGap * (1f - t)))
+                        Spacer(Modifier.height((album.gap + extraCoverToTitle) * (1f - t)))
                         PlayerHeading(
                             track = track,
                             layout = poster,

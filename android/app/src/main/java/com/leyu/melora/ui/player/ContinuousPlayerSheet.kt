@@ -829,6 +829,7 @@ internal fun ContinuousPlayerSheet(
                     val mini = miniBounds
                     if (full != null && mini != null) {
                         val fullSide = with(density) { full.width.toDp() }
+                        val fullRadius = if (!twoPanes && !MeloraSettings.miniLyricsEnabled.value) playerCoverRadius(fullSide).dp else 18.dp
                         val sharedBounds by remember(mini, full, swipeOffset, progress) {
                             derivedStateOf { playerArtworkBounds(mini.translate(Offset(swipeOffset.floatValue, 0f)), full, progress()) }
                         }
@@ -842,7 +843,7 @@ internal fun ContinuousPlayerSheet(
                             recordChange = recordChange,
                             frameCornerRadius = {
                                 val start = if (bottomMode && !desktopMiniBar) 11.dp else 10.dp
-                                (start + (18.dp - start) * progress()) / scaleFor(sharedBounds)
+                                (start + (fullRadius - start) * progress()) / scaleFor(sharedBounds)
                             },
                             modifier = Modifier.size(fullSide).zIndex(2f).graphicsLayer {
                                 val rect = sharedBounds

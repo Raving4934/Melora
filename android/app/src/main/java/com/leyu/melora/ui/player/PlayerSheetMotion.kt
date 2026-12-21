@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.lerp
 import kotlin.math.ceil
+import kotlin.math.roundToInt
 
 /** 播放面板、翻页与队列共用吸附节奏，保留手势速度但避免硬弹簧的急冲。 */
 internal val PlayerPageSnapSpec = spring<Float>(
@@ -133,6 +134,21 @@ internal val CompactLandscapeArtworkMaxSide = 152.dp
 internal val LargePortraitPlayerStageWidth = 560.dp
 internal val PlayerArtworkPreviewSide = 112.dp
 private val PlayerPaneHorizontalInset = 22.dp
+
+/** 海报页先给两行曲目信息留位。短窗口仍需容纳五个按钮，足够宽时再让文字和进度条对齐封面。 */
+internal data class PlayerPosterLayout(val side: Dp, val column: Dp, val gap: Dp, val reservedHeight: Dp)
+
+internal fun playerPosterLayout(width: Dp, height: Dp, heading: Dp, roundness: Float): PlayerPosterLayout {
+    val available = (height - heading).coerceAtLeast(0.dp)
+    val reduction = ((width + 36.dp - available) / 2).coerceIn(0.dp, 8.dp)
+    val gap = 20.dp - reduction + (available - 340.dp).coerceIn(0.dp, reduction) * (1f - roundness)
+    val reserved = heading + gap + (16.dp - reduction)
+    val side = (height - reserved).coerceIn(0.dp, width)
+    val column = side.coerceAtLeast(320.dp).coerceAtMost(width)
+    return PlayerPosterLayout(side * (1f - 0.04f * roundness), column + (width - column) * roundness, gap, reserved)
+}
+
+internal fun playerCoverRadius(side: Dp): Int = (side.value * 0.052f).roundToInt().coerceIn(18, 26)
 
 /** 按同一窗口普通和沉浸布局可展示的最大尺寸取样，切换面板状态不重启请求。 */
 internal fun playerArtworkRequestSidePx(width: Dp, height: Dp, density: Density): Int {
