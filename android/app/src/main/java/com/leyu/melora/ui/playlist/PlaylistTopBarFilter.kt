@@ -10,22 +10,22 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -35,9 +35,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,12 +51,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -63,6 +73,7 @@ import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlineRepository
 import com.leyu.melora.playback.sdk.Tag
 import com.leyu.melora.playback.sdk.TagInfo
+import com.leyu.melora.ui.common.CardWhite
 import com.leyu.melora.ui.common.ChromeActionSurface
 import com.leyu.melora.ui.common.SheetTagChip
 import com.leyu.melora.ui.common.dotColor
@@ -80,7 +91,6 @@ private val AllPlaylists = Tag("", "全部歌单")
  * 2. 分类筛选胶囊 → 底部面板
  * 3. 平台胶囊 → 顶栏平台选择态（由宿主切换，五个平台）
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PlaylistTopBarFilter(wide: Boolean = false, onOpenPlatformPicker: () -> Unit) {
     val labelSize = if (wide) 14.sp else 11.sp
@@ -92,133 +102,160 @@ fun PlaylistTopBarFilter(wide: Boolean = false, onOpenPlatformPicker: () -> Unit
     var showCategorySheet by remember { mutableStateOf(false) }
     val sorting = playlistSorting(platform.id, tagId, sortOrder)
 
-    Row(
-        modifier = Modifier
-            .height(48.dp)
-            .padding(end = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    val platformName = sourceAliasDisplay(platform.id, platform.label)
+    val style = MaterialTheme.typography.labelLarge.copy(fontSize = labelSize, fontWeight = FontWeight.SemiBold)
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    fun textWidth(label: String) = with(density) {
+        measurer.measure(label, style, maxLines = 1).size.width.toDp()
+    }
+
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 4.dp),
+        contentAlignment = Alignment.CenterEnd,
     ) {
-        // 1. 排序
-        if (sorting.options.size > 1) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = Color.Transparent,
-                modifier = Modifier.height(48.dp),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .padding(2.dp)
-                        .selectableGroup(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+        // 按默认分类预留固定位置，切换长标签和排序时不改变档位或按钮位置。
+        val sortable = sorting.options.size > 1
+        val sortLabel = sorting.options.maxOf { textWidth(it.label) }
+        val tabWidth = maxOf(44.dp, sortLabel + 16.dp)
+        val tabs = if (sortable) tabWidth * sorting.options.size else 0.dp
+        val arrow = if (wide) 18.dp else 14.dp
+        val fullCategory = textWidth(AllPlaylists.name) + 30.dp
+        val fullSource = textWidth(platformName) + arrow + 28.dp
+        val compact = maxWidth < tabs + fullCategory + fullSource + (if (sortable) 12.dp else 6.dp)
+        val sourceLabel = if (compact) platformName.removeSuffix("音乐") else platformName
+        val sourceWidth = if (compact) textWidth(sourceLabel) + arrow + 20.dp else fullSource
+        val categoryMin = maxOf(48.dp, textWidth("全部") + 22.dp)
+        val collapsed = sortable && maxWidth < tabs + categoryMin + sourceWidth
+        val sortWidth = if (collapsed) maxOf(48.dp, sortLabel + 22.dp) else tabs
+        val gap = if (compact) 0.dp else 6.dp
+        val available = maxWidth - sortWidth - sourceWidth - gap * (if (sortable) 2 else 1)
+        val tight = available < categoryMin
+        // 极窄分屏叠加大字号时，用图标保留两个下拉入口和完整的平台名称。
+        val cell = maxOf(48.dp, maxWidth / (if (sortable) 3 else 2))
+        val categoryWidth = if (tight) cell else minOf(available, if (compact) fullCategory else fullCategory + 8.dp)
+
+        Row(
+            modifier = if (tight) Modifier.horizontalScroll(rememberScrollState()) else Modifier,
+            horizontalArrangement = Arrangement.spacedBy(gap),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (collapsed) {
+                PlaylistSortMenu(sorting, style, if (tight) cell else sortWidth, tight)
+            } else if (sortable) {
+                Row(Modifier.selectableGroup()) {
                     sorting.options.forEachIndexed { index, option ->
-                        val isSelected = sorting.selected == option
-                        Surface(
-                            shape = RoundedCornerShape(9.dp),
-                            color = Color.Transparent,
-                            modifier = Modifier
-                                .height(44.dp)
-                                .selectable(
-                                    selected = isSelected,
-                                    role = Role.RadioButton,
-                                    indication = null,
-                                    interactionSource = remember(index) { MutableInteractionSource() },
-                                ) { MeloraSettings.updatePlaylistSort(index) },
+                        val selected = sorting.selected == option
+                        Box(
+                            Modifier.size(tabWidth, 44.dp).selectable(
+                                selected = selected,
+                                role = Role.RadioButton,
+                                indication = null,
+                                interactionSource = remember { MutableInteractionSource() },
+                            ) { MeloraSettings.updatePlaylistSort(index) },
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Box(
-                                modifier = Modifier.fillMaxHeight(),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = option.label,
-                                    fontSize = labelSize,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isSelected) MeloraAppearance.brand else MeloraAppearance.textSub,
-                                    modifier = Modifier.padding(horizontal = 8.dp),
-                                )
-                            }
+                            Text(
+                                option.label, style = style, maxLines = 1,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) MeloraAppearance.brand else MeloraAppearance.textSub,
+                            )
                         }
                     }
                 }
             }
-            Spacer(Modifier.width(6.dp))
-        }
-
-        // 2. 分类筛选
-        ChromeActionSurface(
-            onClick = { showCategorySheet = true },
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.height(48.dp),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .padding(start = 9.dp, end = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = tagName,
-                    fontSize = labelSize,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MeloraAppearance.textMain,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = if (wide) 142.dp else 86.dp),
-                )
-                Icon(
-                    MeloraIcons.ChevronDown,
-                    contentDescription = "选择歌单分类",
-                    tint = MeloraAppearance.textSub,
-                    modifier = Modifier
-                        .size(14.dp)
-                        .graphicsLayer { rotationZ = if (showCategorySheet) 180f else 0f },
-                )
-            }
-        }
-
-        Spacer(Modifier.width(6.dp))
-
-        // 3. 平台入口：点击进入顶栏平台选择态（五个平台）
-        ChromeActionSurface(
-            onClick = onOpenPlatformPicker,
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.height(48.dp),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .padding(start = 9.dp, end = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(if (MeloraAppearance.isEInk) MeloraAppearance.textSub else platform.dotColor.copy(alpha = 0.55f)),
-                )
-                Spacer(Modifier.width(5.dp))
-                Text(
-                    text = sourceAliasDisplay(platform.id, platform.label),
-                    fontSize = labelSize,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MeloraAppearance.textMain,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = if (wide) 130.dp else 90.dp),
-                )
-                Icon(
-                    MeloraIcons.ChevronDown,
-                    contentDescription = "切换平台",
-                    tint = MeloraAppearance.textSub,
-                    modifier = Modifier.size(if (wide) 18.dp else 14.dp),
-                )
-            }
+            PlaylistFilterButton(
+                label = if (compact && tagId.isEmpty()) "全部" else tagName,
+                description = "选择歌单分类", style = style, width = categoryWidth,
+                icon = if (tight) MeloraIcons.Playlist else null, expanded = showCategorySheet,
+                onClick = { showCategorySheet = true },
+            )
+            PlaylistFilterButton(
+                label = sourceLabel, description = "切换平台", style = style,
+                width = if (tight) cell else sourceWidth, arrow = if (tight) 0.dp else arrow,
+                platform = if (tight) null else platform, onClick = onOpenPlatformPicker,
+            )
         }
     }
 
     if (showCategorySheet) {
         PlaylistCategorySheet(onDismiss = { showCategorySheet = false })
+    }
+}
+
+@Composable
+private fun PlaylistFilterButton(
+    label: String,
+    description: String,
+    style: TextStyle,
+    width: Dp,
+    arrow: Dp = 14.dp,
+    icon: ImageVector? = null,
+    expanded: Boolean = false,
+    platform: PlatformSource? = null,
+    onClick: () -> Unit,
+) {
+    ChromeActionSurface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.size(width, 48.dp).semantics {
+            contentDescription = description
+            stateDescription = label
+        },
+    ) {
+        Row(horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+            if (platform != null) {
+                val color = if (MeloraAppearance.isEInk) MeloraAppearance.textSub else platform.dotColor.copy(alpha = 0.55f)
+                Box(Modifier.size(7.dp).clip(CircleShape).background(color))
+                Spacer(Modifier.width(5.dp))
+            }
+            if (icon != null) {
+                Icon(icon, null, tint = MeloraAppearance.textMain, modifier = Modifier.size(20.dp))
+            } else Text(
+                label, style = style, color = MeloraAppearance.textMain,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
+            )
+            if (arrow > 0.dp) Icon(
+                MeloraIcons.ChevronDown, contentDescription = null, tint = MeloraAppearance.textSub,
+                modifier = Modifier.size(arrow).graphicsLayer { rotationZ = if (expanded) 180f else 0f },
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlaylistSortMenu(sorting: PlaylistSorting, style: TextStyle, width: Dp, tight: Boolean) {
+    var open by remember { mutableStateOf(false) }
+    val density = LocalDensity.current
+    val shape = RoundedCornerShape(16.dp)
+    Box {
+        PlaylistFilterButton(
+            sorting.selected.label, "歌单排序", style, width,
+            icon = if (!tight) null else if (sorting.selected == PlaylistSort.Hot) MeloraIcons.Hot else MeloraIcons.History,
+            expanded = open,
+        ) { open = true }
+        DropdownMenu(
+            expanded = open, onDismissRequest = { open = false },
+            shape = shape, containerColor = CardWhite, tonalElevation = 0.dp,
+            modifier = Modifier.border(MeloraAppearance.cardBorder, shape),
+        ) {
+            CompositionLocalProvider(LocalDensity provides density) {
+                sorting.options.forEachIndexed { index, option ->
+                    val isSelected = option == sorting.selected
+                    DropdownMenuItem(
+                        modifier = Modifier.semantics { selected = isSelected },
+                        text = { Text(option.label, color = if (isSelected) MeloraAppearance.brand else MeloraAppearance.textMain) },
+                        trailingIcon = {
+                            if (isSelected) Icon(MeloraIcons.Check, null, tint = MeloraAppearance.brand, modifier = Modifier.size(18.dp))
+                        },
+                        onClick = {
+                            open = false
+                            MeloraSettings.updatePlaylistSort(index)
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 

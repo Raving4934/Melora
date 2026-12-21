@@ -198,7 +198,7 @@ internal enum class DiscoverCatalog(val tab: Int) {
 /** 同一套目录标题/筛选；入口只决定导航按钮，不复制歌单或排行榜页面。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MainPageHeader(
+internal fun MainPageHeader(
     tab: Int,
     onTitleClick: () -> Unit,
     navigationIcon: @Composable () -> Unit,
@@ -248,11 +248,20 @@ private fun MainPageHeader(
                         .titleScrollToTop(onTitleClick),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    if (titleContent != null) titleContent() else if (wide && tab == 3) {
+                    if (titleContent != null) titleContent() else if (tab == 3) {
+                        // 先排标题，再把余宽交给筛选栏，避免 actions 抢占标题空间。
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(MeloraIcons.Playlist, null, tint = MeloraAppearance.brand, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("歌单广场", fontWeight = FontWeight.SemiBold, fontSize = 18.sp, color = TextDark)
+                            if (wide) {
+                                Icon(MeloraIcons.Playlist, null, tint = MeloraAppearance.brand, modifier = Modifier.size(20.dp))
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            Text(
+                                if (wide) "歌单广场" else tabs[tab].label,
+                                fontWeight = if (wide) FontWeight.SemiBold else FontWeight.Medium,
+                                fontSize = if (wide) 18.sp else 19.sp,
+                                color = TextDark, maxLines = 1,
+                            )
+                            PlaylistTopBarFilter(wide = wide, onOpenPlatformPicker = { platformPickerOpen = true })
                         }
                     } else Text(
                         tabs[tab].label,
@@ -267,7 +276,6 @@ private fun MainPageHeader(
         actions = {
             if (!picking) when (tab) {
                 1 -> LeaderboardPlatformFilter(wide, onOpenPlatformPicker = { platformPickerOpen = true })
-                3 -> PlaylistTopBarFilter(wide = wide, onOpenPlatformPicker = { platformPickerOpen = true })
                 4 -> IconButton(onClick = onSearch) {
                     Icon(MeloraIcons.Search, contentDescription = "搜索听书", tint = TextDark)
                 }
