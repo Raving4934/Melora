@@ -279,7 +279,7 @@ internal fun LocalMusicSettingsSubPage(onBack: () -> Unit) {
             }
         }
 
-        item { SectionCaption("信息补全") }
+        item { SectionCaption("信息补全（实验性）") }
         item("local-fill-settings") { LocalFillSettingsCard() }
 
         item {
