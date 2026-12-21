@@ -163,6 +163,7 @@ fun OnlineSongsPage(
                 Modifier.clip(RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp)).then(panel)
             } else Modifier
             CollectionTrackList(
+                overscrollEffect = rememberListEdgeEffect(enabled = snapshot.isNotEmpty()),
                 title = title,
                 source = detailSource,
                 onPlay = playAll.takeIf { snapshot.isNotEmpty() },

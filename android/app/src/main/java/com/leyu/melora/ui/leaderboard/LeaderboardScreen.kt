@@ -2,6 +2,7 @@ package com.leyu.melora.ui.leaderboard
 
 import com.leyu.melora.ui.theme.currentWindowLayout
 import dev.chrisbanes.haze.rememberHazeState
+import com.leyu.melora.ui.common.rememberListEdgeEffect
 import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.recordContainerPlayback
 import com.leyu.melora.ui.common.PlayAllPill
@@ -28,6 +29,7 @@ import com.leyu.melora.ui.common.PageBackHandler as BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.OverscrollEffect
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -500,6 +502,7 @@ fun LeaderboardScreen(
                 topBar = { primaryHeader { LeaderboardTitle(featuredLayout.isGrid) } },
             ) {
                 PullRefreshContainer(
+                    scrollState = page.listState,
                     enabled = pullEnabled,
                     refreshing = page.refreshing,
                     canPull = visible === page && !page.loading,
@@ -522,7 +525,12 @@ fun LeaderboardScreen(
                         } else {
                             // 旧平台只参与退场绘制，不能再接收点击或无障碍操作。
                             Box(Modifier.fillMaxSize().pageInput(shown === page)) {
-                                LeaderboardBody(shown, featuredLayout, genreColumns, coverSize) { board ->
+                                LeaderboardBody(
+                                    shown, featuredLayout, genreColumns, coverSize,
+                                    overscrollEffect = rememberListEdgeEffect(
+                                        enabled = shown === page && !page.loading,
+                                    ),
+                                ) { board ->
                                     selectedBoard = BoardSelection(shown.platform, board)
                                 }
                             }
@@ -555,6 +563,7 @@ private fun LeaderboardBody(
     featuredLayout: FeaturedBoardLayout,
     genreColumns: Int,
     coverSize: Dp,
+    overscrollEffect: OverscrollEffect?,
     onOpen: (BoardItem) -> Unit,
 ) {
     val platform = page.platform
@@ -608,6 +617,7 @@ private fun LeaderboardBody(
         PreloadGenreCovers(listState, featuredRows.size + 1, genreRows, coverPx)
     }
     LazyColumn(
+        overscrollEffect = overscrollEffect,
         state = listState,
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(featuredLayout.rowGap),
@@ -826,6 +836,10 @@ internal fun BoardDetailContent(
             val panel = if (wide) Modifier.background(MeloraAppearance.card) else Modifier
             val panelEnd = if (wide) Modifier.clip(RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp)).then(panel) else Modifier
             CollectionTrackList(
+                overscrollEffect = rememberListEdgeEffect(
+                    enabled = snapshot.isNotEmpty(),
+                    hasMore = hasMore || request != null,
+                ),
                 title = board.name,
                 source = detailSource,
                 onPlay = playAll.takeIf { snapshot.isNotEmpty() },

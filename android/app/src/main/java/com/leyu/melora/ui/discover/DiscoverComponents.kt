@@ -2,6 +2,7 @@ package com.leyu.melora.ui.discover
 
 import com.leyu.melora.ui.theme.WindowLayout
 import com.leyu.melora.ui.theme.windowLayout
+import com.leyu.melora.ui.common.rememberListEdgeEffect
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.playlistGridItems
 import com.leyu.melora.ui.common.PageBackHandler as BackHandler
@@ -380,6 +381,7 @@ internal fun MillionPlaylistsPage(
                         onLoadMore = { load(checkNotNull(snapshot).page + 1, append = true) },
                     )
                     LazyColumn(
+                        overscrollEffect = rememberListEdgeEffect(hasMore = hasMore || loading),
                         state = listState,
                         modifier = Modifier.fillMaxSize().graphicsLayer { alpha = contentAlpha.value },
                         verticalArrangement = Arrangement.spacedBy(12.dp),

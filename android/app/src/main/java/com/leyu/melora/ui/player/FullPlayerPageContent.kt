@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.player
 
+import com.leyu.melora.ui.common.rememberListEdgeEffect
 import com.leyu.melora.ui.common.submitLibraryWrite
 import com.leyu.melora.ui.common.LocalPageActive
 
@@ -1339,6 +1340,10 @@ internal fun SongsCollectionPage(
 
     val search = remember(collection) { CollectionSearch(collection) }
     val hasMore = nextPage != null && (isArtist || catalogId != null || !loadingMore)
+    val edgeEffect = rememberListEdgeEffect(
+        enabled = songs.isNotEmpty() && !loading && error == null,
+        hasMore = nextPage != null || loadingMore,
+    )
 
     // 播放来源容器：音乐专辑/歌手，登记到「我的 → 最近播放」并可回跳。
     fun playContainer(snapshot: List<OnlineSong>): UserLibrary.PlayContainer? {
@@ -1641,6 +1646,7 @@ internal fun SongsCollectionPage(
                 ) {
                     LazyColumn(
                         state = listState,
+                        overscrollEffect = edgeEffect,
                         modifier = Modifier.weight(1f).fillMaxHeight().testTag("collection-tracklist-pane"),
                         contentPadding = chromeContentPadding(PaddingValues(top = 10.dp, bottom = 28.dp)),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1700,6 +1706,7 @@ internal fun SongsCollectionPage(
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                     LazyColumn(
                         state = listState,
+                        overscrollEffect = edgeEffect,
                         modifier = Modifier.then(stageModifier).fillMaxHeight(),
                         contentPadding = chromeContentPadding(PaddingValues(bottom = 24.dp)),
                         verticalArrangement = Arrangement.spacedBy(2.dp),

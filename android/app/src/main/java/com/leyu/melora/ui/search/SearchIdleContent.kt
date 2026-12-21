@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.search
 
+import com.leyu.melora.ui.common.rememberListEdgeEffect
 import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.submitLibraryWrite
 import com.leyu.melora.ui.common.chromeContentPadding
@@ -90,6 +91,7 @@ internal fun SearchIdleContent(
     onPlaySong: (OnlineSong) -> Unit,
 ) {
     LazyColumn(
+        overscrollEffect = rememberListEdgeEffect(),
         state = listState,
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(16.dp),

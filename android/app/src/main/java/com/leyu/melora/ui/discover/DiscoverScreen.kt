@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import com.leyu.melora.ui.common.rememberListEdgeEffect
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.collectionQueueId
 import androidx.compose.foundation.background
@@ -358,9 +359,9 @@ fun DiscoverScreen(
                     topBar = { if (!wideRoot) primaryHeader() },
                 ) {
                     PullRefreshContainer(
+                        scrollState = listState,
                         enabled = pullEnabled,
                         refreshing = refreshing,
-                        canPull = !listState.canScrollBackward,
                         onRefresh = refresh,
                         modifier = Modifier.fillMaxSize(),
                     ) {
@@ -386,6 +387,7 @@ fun DiscoverScreen(
                                     DISCOVER_PLAYLIST_COLUMNS
                             } else DiscoverPlaylistCardWidth
                             LazyColumn(
+                                overscrollEffect = rememberListEdgeEffect(),
                                 state = listState,
                                 modifier = Modifier.fillMaxSize(),
                                 verticalArrangement = Arrangement.spacedBy(20.dp),

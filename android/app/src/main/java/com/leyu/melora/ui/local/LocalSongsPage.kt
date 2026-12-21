@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.local
 
+import com.leyu.melora.ui.common.rememberListEdgeEffect
 import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.LocatePlayingButton
@@ -10,6 +11,7 @@ import com.leyu.melora.ui.common.MeloraAlertDialog
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
 import com.leyu.melora.ui.common.PageBackHandler as BackHandler
+import androidx.compose.foundation.OverscrollEffect
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -509,12 +511,13 @@ internal fun LocalSongsListContent(
     }
     val songList: @Composable () -> Unit = {
         PullRefreshContainer(
+            scrollState = grid,
             enabled = pullEnabled,
             refreshing = refreshing,
             onRefresh = onRefresh,
-            canPull = !grid.canScrollBackward,
         ) {
             LocalSongGrid(
+                overscrollEffect = rememberListEdgeEffect(enabled = songs.isNotEmpty()),
                 songs = songs,
                 state = grid,
                 selection = selection,
@@ -616,6 +619,7 @@ internal fun LocalSongsListContent(
 
 @Composable
 internal fun LocalSongGrid(
+    overscrollEffect: OverscrollEffect?,
     songs: List<LocalSong>,
     state: LazyGridState,
     selection: SongSelectionState,
@@ -629,6 +633,7 @@ internal fun LocalSongGrid(
 ) {
     val playingLocalId = rememberPlayingLocalId(songs)
     LazyVerticalGrid(
+        overscrollEffect = overscrollEffect,
         columns = GridCells.Fixed(columns),
         state = state,
         modifier = Modifier.fillMaxSize(),

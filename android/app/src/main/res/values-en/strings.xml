@@ -16,4 +16,7 @@
         <item>Yellow</item>
         <item>Pink</item>
     </string-array>
+    <string name="refresh_pull">Pull to refresh</string>
+    <string name="refresh_release">Release to refresh</string>
+    <string name="refresh_busy">Refreshing</string>
 </resources>

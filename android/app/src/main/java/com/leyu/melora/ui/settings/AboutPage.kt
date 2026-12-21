@@ -55,6 +55,7 @@ import com.leyu.melora.R
 import com.leyu.melora.playback.ApkUpdater
 import com.leyu.melora.playback.CrashLogger
 import com.leyu.melora.playback.UpdateChecker
+import com.leyu.melora.ui.common.rememberListEdgeEffect
 import com.leyu.melora.ui.common.ChromeScaffold
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.chromeContentPadding
@@ -95,6 +96,7 @@ internal fun AboutSubPage(onBack: () -> Unit) {
                 else -> AboutLayout.Wide
             }
             LazyColumn(
+                overscrollEffect = rememberListEdgeEffect(),
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = chromeContentPadding(PaddingValues(horizontal = 16.dp, vertical = if (short) 4.dp else 10.dp)),
             ) {

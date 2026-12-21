@@ -10,6 +10,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.playback.BookListeningProgress
+import com.leyu.melora.playback.DownloadCenter
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.sdk.OnlinePlaylist
@@ -19,6 +20,7 @@ import com.leyu.melora.ui.boundsInSameFrame
 import com.leyu.melora.ui.common.SongListStateProvider
 import com.leyu.melora.ui.theme.MeloraTheme
 import java.io.File
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
@@ -107,6 +109,41 @@ class LibraryPresentationTest {
                 UserLibrary.recents.value = previousRecents
                 UserLibrary.recentContainers.value = previousContainers
                 UserLibrary.favoritePlaylists.value = previousCollections
+            }
+        }
+    }
+
+    @Test fun downloadSwipeRevealsOnlyItsOwnDeleteActionWithoutMovingTheList() {
+        val records = DownloadCenter.records as MutableStateFlow<List<DownloadCenter.Record>>
+        val previous = records.value
+        val visible = androidx.compose.runtime.mutableStateOf(true)
+        try {
+            records.value = List(18) {
+                DownloadCenter.Record("$id-$it", "下载曲目$it", null, DownloadCenter.Status.Done, 100, "已完成", null, 0L)
+            }
+            compose.setContent {
+                if (visible.value) MeloraTheme { SongListStateProvider { MyLibraryScreen() } }
+            }
+            compose.awaitStable("library-shortcuts")
+            compose.onNodeWithText("下载").performClick()
+            val first = compose.onNodeWithText("下载曲目0", useUnmergedTree = true)
+            val second = compose.onNodeWithText("下载曲目1", useUnmergedTree = true)
+            compose.awaitStable(first)
+            val before = compose.boundsInSameFrame(first, second)
+            val list = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
+            val y = before.first().center.y - list.fetchSemanticsNode().boundsInRoot.top
+            list.performTouchInput {
+                swipe(androidx.compose.ui.geometry.Offset(width * .8f, y), androidx.compose.ui.geometry.Offset(width * .3f, y), 300)
+            }
+            val after = compose.boundsInSameFrame(first, second)
+            assertTrue(after.first().left < before.first().left)
+            assertEquals(before.first().top, after.first().top, 1f)
+            assertEquals(before.last(), after.last())
+            compose.onAllNodesWithContentDescription("删除本地文件或下载任务").onFirst().assertIsDisplayed()
+        } finally {
+            compose.runOnIdle {
+                visible.value = false
+                records.value = previous
             }
         }
     }

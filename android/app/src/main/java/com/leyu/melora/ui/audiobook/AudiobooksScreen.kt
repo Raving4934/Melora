@@ -282,7 +282,12 @@ internal fun BookCatalogContent(
         expectedTopBarHeight = 64.dp,
         topBar = { primaryHeader(listState) },
     ) {
-        PullRefreshContainer(enabled = pullEnabled, refreshing = loadState == BookLoad.Refresh, onRefresh = ::refresh, modifier = Modifier.fillMaxSize()) {
+        PullRefreshContainer(
+            scrollState = listState,
+            enabled = pullEnabled,
+            refreshing = loadState == BookLoad.Refresh,
+            onRefresh = ::refresh,
+        ) {
             BookGrid(listState, snapshot.items, loadState == BookLoad.Initial || loadState == BookLoad.Refresh, error, snapshot.hasMore, loadState == BookLoad.More,
                 ::refresh, ::loadMore, onOpen, firstPageGeneration, pullEnabled, padding = padding, emptyMessage = emptyMessage)
         }
@@ -449,7 +454,16 @@ private fun BookGrid(
                 footerKey = footerKey, fillViewport = true, retryShortPageOnDrag = !pullEnabled, onLoadMore = onLoadMore,
             )
         }
-        LazyColumn(state = state, modifier = Modifier.fillMaxSize(), contentPadding = chromeContentPadding(padding), verticalArrangement = Arrangement.spacedBy(CatalogGridSpacing)) {
+        LazyColumn(
+            state = state,
+            overscrollEffect = rememberListEdgeEffect(
+                enabled = playlists.isNotEmpty(),
+                hasMore = hasMore || loadingMore,
+            ),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = chromeContentPadding(padding),
+            verticalArrangement = Arrangement.spacedBy(CatalogGridSpacing),
+        ) {
             when {
                 error != null && playlists.isEmpty() -> item("error") { Box(Modifier.fillMaxWidth().height(360.dp)) { ErrorState(error, modifier = Modifier.fillMaxSize(), onRetry = onRetry, retrying = loading) } }
                 loading && playlists.isEmpty() -> item("loading") { SkeletonGrid(columns = columns, spacing = CatalogGridSpacing) }

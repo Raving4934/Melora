@@ -110,7 +110,7 @@ internal fun BookHomePage(
         val paneWidth = maxWidth - safe.calculateLeftPadding(direction) - safe.calculateRightPadding(direction) - ShelfMargin * 2
         val searchInCards = wideRoot && supportsBookSearchCard(paneWidth, fontScale)
         ShelfScaffold(
-            shelves, pullEnabled, list,
+            shelves, pullEnabled, list, hasContent = shelves.books.isNotEmpty(),
             header = { if (!searchInCards) primaryHeader() },
             margin = ShelfMargin - ShelfGutter,
             topBarHeight = if (searchInCards) 0.dp else 64.dp,
@@ -176,7 +176,7 @@ internal fun BookShelfPage(
     val scrollToTop = rememberFastScrollToTop(list)
     val exclusions by KwBookAvailability.exclusions.collectAsStateWithLifecycle()
     val books = KwBookAvailability.visible(shelves.books[title].orEmpty(), exclusions)
-    ShelfScaffold(shelves, pullEnabled, list, header = {
+    ShelfScaffold(shelves, pullEnabled, list, hasContent = books.isNotEmpty(), header = {
         Row(
             Modifier.fillMaxWidth().background(chromeHeaderColor()).height(64.dp).padding(start = 4.dp, end = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -208,6 +208,7 @@ private fun ShelfScaffold(
     shelves: BookShelves,
     pullEnabled: Boolean,
     list: LazyListState,
+    hasContent: Boolean,
     header: @Composable () -> Unit,
     margin: Dp = ShelfMargin,
     topBarHeight: Dp = 64.dp,
@@ -217,9 +218,9 @@ private fun ShelfScaffold(
     val refresh: () -> Unit = { scope.launch { shelves.load(refresh = true) } }
     ChromeScaffold(modifier = Modifier.fillMaxSize(), expectedTopBarHeight = topBarHeight, topBar = header) {
         PullRefreshContainer(
+            scrollState = list,
             enabled = pullEnabled,
             refreshing = shelves.refreshing && shelves.books.isNotEmpty(),
-            canPull = !list.canScrollBackward,
             onRefresh = refresh,
             modifier = Modifier.fillMaxSize(),
         ) {
@@ -231,6 +232,7 @@ private fun ShelfScaffold(
             BoxWithConstraints(bodyModifier) {
                 val width = maxWidth - ShelfMargin * 2
                 LazyColumn(
+                    overscrollEffect = rememberListEdgeEffect(enabled = hasContent),
                     state = list,
                     modifier = Modifier.fillMaxSize().testTag("book-shelf-list"),
                     contentPadding = chromeContentPadding(

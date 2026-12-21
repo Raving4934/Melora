@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.my
 
+import com.leyu.melora.ui.common.rememberListEdgeEffect
 import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.isLoadableArtworkUri
@@ -527,6 +528,7 @@ private fun MyHubPage(
     val previewCount = containers.size + recentPrograms.size + if (music.isEmpty()) 0 else 1
     LazyColumn(
         state = listState,
+        overscrollEffect = rememberListEdgeEffect(),
         modifier = modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp),
@@ -1145,6 +1147,7 @@ internal fun FavoritesPage(
                     } else {
                         val sourceUids = remember(singleSongs) { singleSongs.map(OnlineSong::audioUid) }
                         LazyColumn(
+                            overscrollEffect = rememberListEdgeEffect(),
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = chromeContentPadding(PaddingValues(bottom = 24.dp)),
@@ -1192,6 +1195,7 @@ internal fun FavoritesPage(
                         )
                     } else {
                         LazyColumn(
+                            overscrollEffect = rememberListEdgeEffect(),
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1226,6 +1230,7 @@ internal fun FavoritesPage(
                         EmptyState("还没有收藏的歌手\n在艺术家详情页点击红心收藏", Modifier.fillMaxSize().padding(top = LocalChromeTopInset.current))
                     } else {
                         LazyColumn(
+                            overscrollEffect = rememberListEdgeEffect(),
                             state = listState,
                             modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp),
                             contentPadding = chromeContentPadding(PaddingValues(horizontal = 16.dp, vertical = 6.dp)),
@@ -1247,6 +1252,7 @@ internal fun FavoritesPage(
                         )
                     } else {
                         LazyColumn(
+                            overscrollEffect = rememberListEdgeEffect(),
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = chromeContentPadding(PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp)),
@@ -1274,6 +1280,7 @@ private fun PlaylistListColumn(
     listState: LazyListState,
 ) {
     LazyColumn(
+        overscrollEffect = rememberListEdgeEffect(),
         state = listState,
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1401,6 +1408,7 @@ internal fun RecentsPage(
             )
         } else key(tab) {
             LazyColumn(
+                overscrollEffect = rememberListEdgeEffect(),
                 state = listState,
                 modifier = Modifier.fillMaxSize().testTag("recent-tab-list"),
                 contentPadding = chromeContentPadding(PaddingValues(bottom = 24.dp)),
@@ -1572,6 +1580,7 @@ private fun DownloadsPage(onBack: () -> Unit) {
             )
         } else {
             LazyColumn(
+                overscrollEffect = rememberListEdgeEffect(),
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -2318,6 +2327,7 @@ private fun UserPlaylistsPage(
             )
         } else {
             LazyColumn(
+                overscrollEffect = rememberListEdgeEffect(),
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -2488,6 +2498,7 @@ private fun UserPlaylistDetail(
             )
         } else {
             LazyColumn(
+                overscrollEffect = rememberListEdgeEffect(),
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = chromeContentPadding(PaddingValues(bottom = 24.dp)),

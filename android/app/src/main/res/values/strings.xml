@@ -16,4 +16,7 @@
         <item>黄色</item>
         <item>粉色</item>
     </string-array>
+    <string name="refresh_pull">下拉刷新</string>
+    <string name="refresh_release">松开刷新</string>
+    <string name="refresh_busy">正在刷新</string>
 </resources>

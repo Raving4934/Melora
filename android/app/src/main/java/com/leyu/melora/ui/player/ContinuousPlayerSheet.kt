@@ -1,6 +1,7 @@
 package com.leyu.melora.ui.player
 
 import androidx.compose.ui.graphics.Color
+import com.leyu.melora.ui.common.LocalListEdgeEnabled
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.submitLibraryWrite
 import com.leyu.melora.ui.common.PageBackHandler as BackHandler
@@ -378,6 +379,7 @@ internal fun ContinuousPlayerSheet(
             ) {
                 CompositionLocalProvider(LocalViewConfiguration provides viewConfiguration) {
                     CompositionLocalProvider(
+                        LocalListEdgeEnabled provides false,
                         LocalForceHideStatusBar provides (immersive && expanded),
                         // 静止展开时保留内部弹窗/歌词/详情的返回优先级；转场时只由外层消费。
                         LocalPageActive provides (LocalPageActive.current && expanded &&

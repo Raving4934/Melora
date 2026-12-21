@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.search
 
+import com.leyu.melora.ui.common.rememberListEdgeEffect
 import com.leyu.melora.ui.common.chromeContentPadding
 import com.leyu.melora.ui.common.LocalChromeTopInset
 
@@ -108,6 +109,10 @@ internal fun SearchResultsContent(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val columns = if (songResults) 1 else responsiveGridColumns(maxWidth, horizontalSpacing = 10.dp)
         LazyColumn(
+            overscrollEffect = rememberListEdgeEffect(
+                enabled = !results.isEmpty,
+                hasMore = results.hasMore || loading || error != null,
+            ),
             state = listState,
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = if (songResults) Arrangement.Top else Arrangement.spacedBy(10.dp),

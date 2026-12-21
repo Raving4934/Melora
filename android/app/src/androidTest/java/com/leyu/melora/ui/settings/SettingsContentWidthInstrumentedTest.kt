@@ -49,6 +49,7 @@ import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.boundsInSameFrame
 import com.leyu.melora.ui.theme.MeloraTheme
+import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -127,8 +128,10 @@ class SettingsContentWidthInstrumentedTest {
             } else {
                 card.right
             }
-            assertEquals("${subPage.title}卡片左侧16dp边距", viewport.left + 16f * density, card.left, 1f)
-            assertEquals("${subPage.title}卡片右侧16dp边距", viewport.right - 16f * density, rightEdge, 1f)
+            // LazyColumn 将左右 contentPadding 分别取整，再将剩余宽度分配给各列。
+            val gutterPx = (16f * density).roundToInt()
+            assertEquals("${subPage.title}卡片左侧16dp边距", viewport.left + gutterPx, card.left, 1f)
+            assertEquals("${subPage.title}卡片右侧16dp边距", viewport.right - gutterPx, rightEdge, 1f)
         }
 
         assertTrue(

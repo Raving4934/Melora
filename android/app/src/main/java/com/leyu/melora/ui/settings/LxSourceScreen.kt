@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.settings
 
+import com.leyu.melora.ui.common.rememberListEdgeEffect
 import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.MeloraBottomSheet
@@ -299,6 +300,7 @@ fun LxSourceScreen(modifier: Modifier = Modifier) {
     }
 
     LazyColumn(
+        overscrollEffect = rememberListEdgeEffect(),
         modifier = modifier.fillMaxSize(),
         contentPadding = com.leyu.melora.ui.common.chromeContentPadding(PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 36.dp)),
         verticalArrangement = Arrangement.spacedBy(14.dp),

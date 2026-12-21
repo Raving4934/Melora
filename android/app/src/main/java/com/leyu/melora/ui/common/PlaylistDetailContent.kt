@@ -844,6 +844,10 @@ private fun PlaylistDetailPage(
                     contentAlignment = Alignment.TopCenter,
                 ) {
                     LazyColumn(
+                        overscrollEffect = rememberListEdgeEffect(
+                            enabled = readyToSelect && !loading && !bookPageLoading && pendingBookUid == null,
+                            hasMore = hasMore || loadingMore,
+                        ),
                         state = listState,
                         modifier = stageModifier.fillMaxHeight().testTag("collection-song-list"),
                         contentPadding = chromeContentPadding(PaddingValues(bottom = 24.dp)),

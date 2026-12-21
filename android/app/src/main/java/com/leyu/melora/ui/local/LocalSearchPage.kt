@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.local
 
+import com.leyu.melora.ui.common.rememberListEdgeEffect
 import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.MeloraBottomSheet
 import com.leyu.melora.ui.common.MeloraIcons
@@ -262,6 +263,7 @@ internal fun LocalSearchPage(
                 }
             }
             else -> LocalSongGrid(
+                overscrollEffect = rememberListEdgeEffect(),
                 songs = filtered,
                 state = listState,
                 selection = selection,

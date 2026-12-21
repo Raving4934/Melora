@@ -3,6 +3,7 @@ package com.leyu.melora.ui.settings
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.widget.Toast
+import com.leyu.melora.ui.common.rememberListEdgeEffect
 import com.leyu.melora.ui.common.PageBackHandler as BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -150,6 +151,7 @@ internal fun SettingsSubPageScaffold(
     BackHandler(onBack = onBack)
     ChromeScaffold(expectedTopBarHeight = 64.dp, topBar = { SubPageTopBar(title = title, onBack = onBack) }) {
         LazyColumn(
+            overscrollEffect = rememberListEdgeEffect(),
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 16.dp),
@@ -248,6 +250,7 @@ internal fun SettingsMainMenu(
         )
     }) {
         LazyColumn(
+            overscrollEffect = rememberListEdgeEffect(),
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 16.dp),

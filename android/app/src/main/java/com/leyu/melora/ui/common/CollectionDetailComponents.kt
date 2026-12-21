@@ -1,6 +1,7 @@
 package com.leyu.melora.ui.common
 
 import com.leyu.melora.ui.theme.currentWindowLayout
+import androidx.compose.foundation.OverscrollEffect
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
@@ -195,6 +196,7 @@ internal fun CollectionDetailListHeader(
 /** 榜单和推荐详情使用与歌单相同的系统栏、吸顶材质及滚动坐标。 */
 @Composable
 internal fun CollectionTrackList(
+    overscrollEffect: OverscrollEffect?,
     state: LazyListState,
     wide: Boolean,
     title: String,
@@ -214,6 +216,7 @@ internal fun CollectionTrackList(
     val sample = if (wide && componentHeadersBlurred()) Modifier.hazeSource(source) else Modifier
     Box(modifier) {
         LazyColumn(
+            overscrollEffect = overscrollEffect,
             state = state, modifier = Modifier.fillMaxSize().then(sample),
             contentPadding = chromeContentPadding(PaddingValues(bottom = 24.dp)),
         ) {

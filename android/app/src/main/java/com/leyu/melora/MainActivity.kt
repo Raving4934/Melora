@@ -234,7 +234,7 @@ class MainActivity : ComponentActivity() {
                 AdaptiveDisplay {
                     MeloraTheme {
                         val glassBackdrop = if (componentSurfacesBlurred()) rememberHazeState() else null
-                        // 全局关闭系统"整屏拉伸"（橡皮筋）：纵向/横向滚动都到边即停，手感统一
+                        // 默认关闭系统拉伸，局部滚动效果由页面显式提供。
                         androidx.compose.runtime.CompositionLocalProvider(
                             androidx.compose.foundation.LocalOverscrollFactory provides null,
                             LocalResetRootBack provides ::resetRootBackConfirmation,

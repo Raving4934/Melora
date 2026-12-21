@@ -40,6 +40,7 @@ import com.leyu.melora.playback.sdk.toCatalogSnapshot
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineRepository
 import com.leyu.melora.playback.sdk.PlaylistPage
+import com.leyu.melora.ui.common.rememberListEdgeEffect
 import com.leyu.melora.ui.common.playlistGridItems
 import com.leyu.melora.ui.common.BrandBlue
 import com.leyu.melora.ui.common.CatalogGridSpacing
@@ -217,6 +218,7 @@ fun PlaylistsScreen(
             topBar = primaryHeader,
         ) {
             PullRefreshContainer(
+                scrollState = listState,
                 enabled = pullEnabled,
                 refreshing = refreshing,
                 onRefresh = {
@@ -265,6 +267,9 @@ fun PlaylistsScreen(
                                     footerKey = footerKey, fillViewport = true, onLoadMore = ::loadMore,
                                 )
                                 LazyColumn(
+                                    overscrollEffect = rememberListEdgeEffect(
+                                        hasMore = hasMore || loadingMore,
+                                    ),
                                     state = listState,
                                     modifier = Modifier.fillMaxSize(),
                                     verticalArrangement = Arrangement.spacedBy(CatalogGridSpacing),
