@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.WindowInfo
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
@@ -35,6 +36,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.unit.Density
@@ -231,6 +233,71 @@ class BottomNavigationInstrumentedTest {
         }
         checkTransition(2, "搜索", "返回发现")
         checkTransition(6, "设置", "返回我的")
+    }
+
+    @Test fun bottomTabFadeKeepsThePageAndDockInPlaceFromTheFirstFrame() {
+        org.junit.Assume.assumeTrue(android.animation.ValueAnimator.areAnimatorsEnabled())
+        val playback = playbackState()
+        val previous = playback.value
+        val track = UiTrack("nav-fade", "播放中的歌曲", "歌手", "专辑")
+        try {
+            playback.value = PlayerUiState(ready = true, current = track, queue = listOf(track), currentIndex = 0)
+            showBottomNavigation()
+            val dock = arrayOf(
+                compose.onNodeWithTag("main-bottom-navigation"),
+                compose.onNodeWithTag("player-mini-track"),
+                compose.onNodeWithTag("player-mini-cover", useUnmergedTree = true),
+            )
+            val title = compose.onNodeWithText("我的列表")
+            val shortcuts = compose.onNodeWithTag("library-shortcuts")
+            val dockBefore = compose.boundsInSameFrame(*dock)
+            compose.mainClock.autoAdvance = false
+            try {
+                item(6).performSemanticsAction(SemanticsActions.OnClick)
+                compose.mainClock.advanceTimeByFrame()
+                val first = compose.boundsInSameFrame(title, shortcuts, *dock)
+                compose.mainClock.advanceTimeBy(64)
+                val middle = compose.boundsInSameFrame(title, shortcuts, *dock)
+                compose.mainClock.advanceTimeBy(320)
+                val settled = compose.boundsInSameFrame(title, shortcuts, *dock)
+                assertEquals("淡入首帧的标题和页面位置", settled, first)
+                assertEquals("淡入中段的标题和页面位置", settled, middle)
+                assertEquals("底栏、播放条和封面的位置应保持一致", dockBefore, settled.drop(2))
+                item(6).assertIsSelected()
+            } finally {
+                compose.mainClock.autoAdvance = true
+            }
+        } finally {
+            compose.runOnIdle { playback.value = previous }
+        }
+    }
+
+    @Test fun rapidBottomTabTapsKeepOnlyTheLastNewHome() {
+        showBottomNavigation()
+        item(6).performClick()
+        val settings = compose.onNodeWithContentDescription("设置")
+        compose.awaitStable(settings)
+        settings.performClick()
+        val back = compose.onNodeWithContentDescription("返回我的")
+        compose.awaitStable(back)
+
+        compose.mainClock.autoAdvance = false
+        try {
+            for (tab in listOf(5, 2, 6)) {
+                item(tab).performSemanticsAction(SemanticsActions.OnClick)
+                compose.mainClock.advanceTimeByFrame()
+                item(tab).assertIsSelected()
+            }
+            settings.assertIsDisplayed()
+            back.assertDoesNotExist()
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        compose.awaitStable("library-shortcuts")
+        item(6).assertIsSelected()
+        compose.onNodeWithContentDescription("搜索本地歌曲").assertDoesNotExist()
+        compose.onNodeWithTag("discover-top-cards").assertDoesNotExist()
+        back.assertDoesNotExist()
     }
 
     @Test fun switchingTabsWhileSettingsIsOpenDiscardsTheChildPage() {
@@ -524,10 +591,7 @@ class BottomNavigationInstrumentedTest {
     }
 
     @Test fun raisedCoverKeepsItsSlotAcrossTracksAndFullscreenPlayback() {
-        @Suppress("UNCHECKED_CAST")
-        val playback = PlaybackController::class.java.getDeclaredField("_state").apply {
-            isAccessible = true
-        }.get(null) as MutableStateFlow<PlayerUiState>
+        val playback = playbackState()
         val previous = playback.value
         val first = UiTrack("dock-first", "凌晨四点的海岸线", "The Tides", "日落收藏家")
         val second = UiTrack("dock-next", "下一首", "歌手", "")
@@ -570,6 +634,12 @@ class BottomNavigationInstrumentedTest {
     }
 
     private fun item(tab: Int) = compose.onNodeWithTag("bottom-navigation-item-$tab")
+
+    @Suppress("UNCHECKED_CAST")
+    private fun playbackState(): MutableStateFlow<PlayerUiState> =
+        PlaybackController::class.java.getDeclaredField("_state").apply {
+            isAccessible = true
+        }.get(null) as MutableStateFlow<PlayerUiState>
 
     private fun showBottomNavigation() {
         MeloraSettings.updateUseBottomNavigation(true)

@@ -2,10 +2,12 @@ package com.leyu.melora.ui
 
 import com.leyu.melora.ui.theme.WindowLayout
 import com.leyu.melora.ui.theme.windowLayout
+import android.animation.ValueAnimator
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -228,6 +230,7 @@ private fun BottomNavigation(
     selected: Int,
     height: Dp,
     hasPlayer: Boolean,
+    animateSelection: Boolean,
     modifier: Modifier,
     enabled: Boolean,
     onSelect: (Int) -> Unit,
@@ -248,11 +251,14 @@ private fun BottomNavigation(
             val interactions = remember { MutableInteractionSource() }
             val pressed by interactions.collectIsPressedAsState()
             val focused by interactions.collectIsFocusedAsState()
-            val color = when {
-                active -> MeloraAppearance.brand
-                MeloraAppearance.isEInk -> MeloraAppearance.textMuted
-                else -> TextGray
-            }
+            val target = if (active) 1f else 0f
+            val emphasis = if (animateSelection) animateFloatAsState(
+                targetValue = target,
+                animationSpec = tween(150),
+                label = "bottomTabSelection",
+            ).value else target
+            val inactive = if (MeloraAppearance.isEInk) MeloraAppearance.textMuted else TextGray
+            val color = lerp(inactive, MeloraAppearance.brand, emphasis)
             Column(
                 Modifier.weight(1f).fillMaxHeight()
                     .testTag("bottom-navigation-item-$index")
@@ -472,6 +478,9 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
     val layout = windowLayout(windowWidth, windowHeight)
     val isPersistentDrawer = layout.hasSidebar
     val bottomMode = useBottomNavigation && windowHeight > windowWidth && !isPersistentDrawer
+    val tabFade = if (bottomMode && !MeloraAppearance.isEInk && ValueAnimator.areAnimatorsEnabled()) {
+        remember { Animatable(1f) }
+    } else null
     val canOpenDrawer = !bottomMode && !isPersistentDrawer
     val navigationHeight = if (bottomMode) maxOf(56.dp, 36.dp + with(density) { 15.sp.toDp() }) else 0.dp
     // 横屏短窗和大字号优先保留可滚动的导航区域。
@@ -707,6 +716,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
+                        .graphicsLayer { alpha = tabFade?.value ?: 1f }
                         .testTag("main-navigation-content"),
                 ) {
                     // 以扣除常驻侧栏后的可用空间计算，分屏和大字号仍保留完整操作入口。
@@ -882,6 +892,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                 selected = bottomParent(currentTab),
                 height = navigationHeight,
                 hasPlayer = hasActivePlayback,
+                animateSelection = tabFade != null,
                 enabled = !playerOwnsBack,
                 modifier = Modifier.align(Alignment.BottomCenter).graphicsLayer {
                     // 导航跟随面板拖动退出，播放条到全屏的封面坐标始终按同一窗口计算。
@@ -895,6 +906,13 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                     reselectRequest++
                 } else {
                     navigateToTab(index)
+                    // 只淡入新首页，不保留上一页。连点时从头开始，播放条与底栏不参与淡入。
+                    if (tabFade != null && index != bottomParent(currentTab)) {
+                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                            tabFade.snapTo(0.85f)
+                            tabFade.animateTo(1f, tween(120, easing = LinearOutSlowInEasing))
+                        }
+                    }
                 }
             }
         }
