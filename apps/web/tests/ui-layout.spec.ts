@@ -840,6 +840,38 @@ testWithMock.describe('每日推荐批次', () => {
   })
 })
 
+testWithMock('关于页使用同色卡片并保留可操作的更新入口', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/settings#about-settings')
+  const about = page.getByRole('region', { name: '关于乐屿' })
+  const identity = about.locator('.about-identity')
+  const faq = about.getByRole('region', { name: '常见问题' })
+  const landscape = identity.locator('.about-landscape')
+
+  for (const viewport of [
+    { width: 390, height: 844 },
+    { width: 1440, height: 940 },
+  ]) {
+    await page.setViewportSize(viewport)
+    for (const theme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme: theme })
+      await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+      await expect(faq).toBeVisible()
+      await expect(identity).toHaveCSS(
+        'background-color',
+        await faq.evaluate((card) => getComputedStyle(card).backgroundColor),
+      )
+      await expect(landscape).toHaveAttribute('aria-hidden', 'true')
+      await expect(landscape).toHaveCSS('pointer-events', 'none')
+      await expect(identity.getByRole('heading', { name: '乐屿 Melora' })).toBeVisible()
+      await noHorizontalOverflow(page)
+      expect(await identity.evaluate((card) => card.scrollWidth - card.clientWidth)).toBeLessThanOrEqual(1)
+      await identity.getByRole('button', { name: '检查更新' }).click({ trial: true })
+      await identity.getByRole('link', { name: '版本记录' }).click({ trial: true })
+    }
+  }
+})
+
 for (const width of [390, 1440]) {
   testWithMock.describe(`暗色布局 ${width}px`, () => {
     testWithMock.use({ colorScheme: 'dark', viewport: { width, height: 940 } })
