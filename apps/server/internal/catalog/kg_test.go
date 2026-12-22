@@ -724,3 +724,39 @@ func TestKGCategoryFailureDoesNotPoisonMenuOrRecommendations(t *testing.T) {
 		t.Fatal("unexpected menu requests", calls)
 	}
 }
+
+func TestKGSortedPlaylistsRetryEmptyMiddlePage(t *testing.T) {
+	var pages []string
+	k := NewKG(kgTestDoer(func(r *http.Request) (*http.Response, error) {
+		q := r.URL.Query()
+		if q.Get("is_smarty") == "1" {
+			return kgTestResponse(kgTestAPI(map[string]any{"params": map[string]any{"c": "", "t": 6, "total": 5, "pagesize": 2}})), nil
+		}
+		page := q.Get("p")
+		pages = append(pages, page)
+		rows := []any{}
+		switch page {
+		case "1":
+			rows = append(rows, kgTestPlaylist(1), kgTestPlaylist(2))
+		case "2":
+			if len(pages) > 2 {
+				rows = append(rows, kgTestPlaylist(3), kgTestPlaylist(4))
+			}
+		case "3":
+			rows = append(rows, kgTestPlaylist(5))
+		}
+		return kgTestResponse(map[string]any{"status": 1, "special_db": rows}), nil
+	}))
+	for _, test := range []struct {
+		page, count  int
+		more, failed bool
+	}{{1, 2, true, false}, {2, 0, false, true}, {2, 2, true, false}, {3, 1, false, false}, {4, 0, false, false}} {
+		items, more, err := k.playlists(t.Context(), "all", test.page, "hot")
+		if (err != nil) != test.failed || len(items) != test.count || more != test.more {
+			t.Fatalf("page %d: count=%d more=%t err=%v", test.page, len(items), more, err)
+		}
+	}
+	if !reflect.DeepEqual(pages, []string{"1", "2", "2", "3"}) {
+		t.Fatalf("unexpected upstream pages: %v", pages)
+	}
+}

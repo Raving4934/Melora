@@ -149,9 +149,10 @@ func (k *KG) playlists(ctx context.Context, category string, page int, order str
 		return nil, false, err
 	}
 	rows, ok := kgRows(root["special_db"])
-	if !ok || len(rows) > info.size || (len(rows) == 0 && page == 1) {
+	// 越界页已提前返回。仍有数据时的空响应必须允许重试，不能把后续页截断。
+	if !ok || len(rows) == 0 || len(rows) > info.size {
 		return nil, false, kgRemoteError{}
 	}
 	items, err := kgCollections(rows, "playlist", info.size)
-	return items, err == nil && len(rows) > 0 && page < 50 && page*info.size < info.total, err
+	return items, err == nil && page < 50 && page*info.size < info.total, err
 }
