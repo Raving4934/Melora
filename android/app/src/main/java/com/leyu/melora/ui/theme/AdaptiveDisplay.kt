@@ -18,6 +18,9 @@ internal enum class WindowLayout(val hasSidebar: Boolean, val wideContent: Boole
     Expanded(true, true),
 }
 
+// 底栏偏好只在竖向窗口生效。横屏和方形窗口使用抽屉或常驻侧栏。
+internal fun IntSize.usesBottomNavigation(enabled: Boolean) = enabled && height > width
+
 internal fun isShortWindow(height: Dp) = height.value.roundToInt() < 480
 
 // 用整 dp 判断分档，防止非整数密度下 640dp 往返像素变为 639.9dp。

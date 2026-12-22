@@ -4,9 +4,13 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -30,6 +34,7 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.test.filters.SdkSuppress
 import com.leyu.melora.playback.ComponentBlurMode
@@ -168,7 +173,8 @@ class BasicSettingsInstrumentedTest {
         try {
             MeloraSettings.updateUseBottomNavigation(false)
             MeloraSettings.updateShowExit(true)
-            showBasicSettings(fontScale = 2f)
+            val viewport = mutableStateOf(IntSize(720, 1440))
+            showBasicSettings(fontScale = 2f, windowSize = { viewport.value })
 
             val navigationLabel = "使用底部导航栏"
             val exitLabel = "显示退出按钮"
@@ -194,6 +200,15 @@ class BasicSettingsInstrumentedTest {
             exit.performTouchInput { click() }
             exit.assertIsOff()
             assertTrue(MeloraSettings.showExitButton.value)
+
+            // 设置面板即便很窄，也要跟随整个应用窗口的导航方式。
+            compose.runOnIdle { viewport.value = IntSize(1440, 720) }
+            exit.performScrollTo().assertIsEnabled().assertIsOn()
+            exit.performClick().assertIsOff()
+            assertFalse(MeloraSettings.showExitButton.value)
+            exit.performClick().assertIsOn()
+            compose.runOnIdle { viewport.value = IntSize(720, 1440) }
+            exit.performScrollTo().assertIsNotEnabled().assertIsOff()
 
             toggleNavigation()
             preference.assertIsOff()
@@ -233,9 +248,18 @@ class BasicSettingsInstrumentedTest {
         compose.onNode(hasScrollAction()).performScrollToNode(matcher)
     }
 
-    private fun showBasicSettings(fontScale: Float = 1f) {
+    private fun showBasicSettings(fontScale: Float = 1f, windowSize: (() -> IntSize)? = null) {
         compose.setContent {
-            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
+            val host = LocalWindowInfo.current
+            val window = remember(host, windowSize) {
+                if (windowSize == null) host else object : WindowInfo by host {
+                    override val containerSize get() = windowSize()
+                }
+            }
+            CompositionLocalProvider(
+                LocalWindowInfo provides window,
+                LocalDensity provides Density(LocalDensity.current.density, fontScale),
+            ) {
                 MeloraTheme {
                     Box(Modifier.width(320.dp)) {
                         BasicSettingsSubPage(onBack = {})

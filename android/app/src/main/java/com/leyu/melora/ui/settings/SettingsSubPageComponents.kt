@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -68,6 +69,7 @@ import com.leyu.melora.ui.common.BadgePill
 import com.leyu.melora.ui.common.runCatchingCancellable
 import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.componentBlurSupported
+import com.leyu.melora.ui.theme.usesBottomNavigation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -82,6 +84,7 @@ internal fun BasicSettingsSubPage(onBack: () -> Unit) {
     val showSongCovers by MeloraSettings.showSongCovers.collectAsStateWithLifecycle()
     val qualityBadgeMode by MeloraSettings.qualityBadgeMode.collectAsStateWithLifecycle()
     val useBottomNavigation by MeloraSettings.useBottomNavigation.collectAsStateWithLifecycle()
+    val bottomMode = LocalWindowInfo.current.containerSize.usesBottomNavigation(useBottomNavigation)
     val showExitButton by MeloraSettings.showExitButton.collectAsStateWithLifecycle()
     val restoreLastPage by MeloraSettings.restoreLastPage.collectAsStateWithLifecycle()
     val startupPage by MeloraSettings.startupPage.collectAsStateWithLifecycle()
@@ -162,9 +165,9 @@ internal fun BasicSettingsSubPage(onBack: () -> Unit) {
 
                 SwitchItem(
                     "显示退出按钮",
-                    if (useBottomNavigation) "底部导航栏启用时不可用" else "在侧栏显示，退出时停止播放",
-                    checked = !useBottomNavigation && showExitButton,
-                    enabled = !useBottomNavigation,
+                    if (bottomMode) "竖屏使用底栏时不可用，可在横屏设置" else "在侧栏显示，退出时停止播放",
+                    checked = !bottomMode && showExitButton,
+                    enabled = !bottomMode,
                     onCheckedChange = MeloraSettings::updateShowExit,
                 )
                 SettingsDivider(Modifier.padding(horizontal = 14.dp))

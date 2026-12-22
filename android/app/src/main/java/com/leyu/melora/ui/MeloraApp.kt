@@ -1,6 +1,7 @@
 package com.leyu.melora.ui
 
 import com.leyu.melora.ui.theme.WindowLayout
+import com.leyu.melora.ui.theme.usesBottomNavigation
 import com.leyu.melora.ui.theme.windowLayout
 import android.animation.ValueAnimator
 import androidx.compose.animation.AnimatedVisibility
@@ -479,7 +480,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
     val windowHeight = with(density) { windowSize.height.toDp() }
     val layout = windowLayout(windowWidth, windowHeight)
     val isPersistentDrawer = layout.hasSidebar
-    val bottomMode = useBottomNavigation && windowHeight > windowWidth && !isPersistentDrawer
+    val bottomMode = windowSize.usesBottomNavigation(useBottomNavigation)
     val tabFade = if (bottomMode && !MeloraAppearance.isEInk && ValueAnimator.areAnimatorsEnabled()) {
         remember { Animatable(1f) }
     } else null
@@ -656,7 +657,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                 }
             }
 
-            if (showExitButton && !useBottomNavigation) {
+            if (showExitButton) {
                 DrawerSurface(Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier

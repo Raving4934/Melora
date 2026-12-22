@@ -150,7 +150,7 @@ class BottomNavigationInstrumentedTest {
         compose.runOnIdle { viewport.value = DpSize(1280.dp, 800.dp) }
         compose.awaitStable("main-navigation-drawer")
         compose.onNodeWithTag("main-navigation-item-6").assertIsSelected()
-        compose.onNodeWithTag("main-navigation-exit").assertDoesNotExist()
+        compose.onNodeWithTag("main-navigation-exit").assertIsDisplayed().assertHasClickAction()
         compose.onNodeWithTag("main-bottom-navigation").assertDoesNotExist()
 
         compose.runOnIdle { viewport.value = DpSize(800.dp, 1280.dp) }
@@ -158,6 +158,47 @@ class BottomNavigationInstrumentedTest {
         item(6).assertIsDisplayed().assertIsSelected()
         compose.onNodeWithTag("main-navigation-drawer").assertDoesNotExist()
         assertTrue(MeloraSettings.useBottomNavigation.value)
+    }
+
+    @Test fun landscapeSidebarsRespectExitPreferenceEvenWithBottomNavigationEnabled() {
+        val exit = compose.onNodeWithTag("main-navigation-exit")
+        MeloraSettings.updateShowExit(true)
+        showBottomNavigation()
+        exit.assertDoesNotExist()
+
+        // 横屏抽屉在高度足够时固定退出入口，短窗口才需要滚动。
+        compose.runOnIdle { viewport.value = DpSize(780.dp, 390.dp) }
+        val open = compose.onNodeWithContentDescription("打开侧栏")
+        compose.awaitStable(open)
+        open.performClick()
+        compose.awaitStable(compose.onNodeWithText("乐屿 Melora"))
+        if (!exit.isDisplayed()) exit.performScrollTo()
+        compose.awaitStable(exit)
+        exit.assertTextEquals("退出乐屿").assertHasClickAction()
+
+        compose.runOnIdle {
+            MeloraSettings.themeMode.value = ThemeMode.Dark
+            viewport.value = DpSize(900.dp, 540.dp)
+        }
+        compose.awaitStable("main-navigation-drawer")
+        exit.performScrollTo()
+        compose.awaitStable(exit)
+        compose.runOnIdle { MeloraSettings.updateShowExit(false) }
+        exit.assertDoesNotExist()
+
+        compose.runOnIdle {
+            MeloraSettings.reloadAfterRestore()
+            MeloraSettings.eInkMode.value = true
+            viewport.value = DpSize(1280.dp, 800.dp)
+        }
+        compose.awaitStable("main-navigation-drawer")
+        exit.assertDoesNotExist()
+        compose.runOnIdle { MeloraSettings.updateShowExit(true) }
+        compose.awaitStable(exit)
+        compose.runOnIdle { viewport.value = DpSize(390.dp, 780.dp) }
+        compose.awaitStable("main-bottom-navigation")
+        exit.assertDoesNotExist()
+        assertTrue(MeloraSettings.showExitButton.value)
     }
 
     @Test fun discoverySearchAndLibrarySettingsReturnToTheirTabs() {
