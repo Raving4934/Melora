@@ -1,6 +1,10 @@
 import { test, expect } from '@playwright/test'
 
 const prefixFor = (project: string) => (project.startsWith('fnos-') ? '/app/melora' : '')
+const themes = {
+  light: { label: '浅色', page: 'rgb(244, 245, 247)', immersive: 'rgb(250, 251, 254)' },
+  dark: { label: '深色', page: 'rgb(21, 23, 28)', immersive: 'rgb(23, 26, 30)' },
+} as const
 
 test('独立部署不探测飞牛宿主或消费文件管理器的路径参数', async ({ page }, info) => {
   test.skip(!!prefixFor(info.project.name), '仅验证独立部署')
@@ -175,32 +179,42 @@ test('同一实例的两个浏览器独立设置主题和自动播放，共享�
   }
 })
 
-test('沉浸反复进出与刷新同步根画布、主题色，不依赖延时修正', async ({ page }, info) => {
-  const prefix = prefixFor(info.project.name)
-  await page.goto(`${prefix}/now-playing`)
-  for (let i = 0; i < 3; i++) {
-    await expect(page.locator('.player-immersive')).toBeVisible()
-    const dark = await page.evaluate(() => ({
-      background: getComputedStyle(document.documentElement).backgroundColor,
-      theme: document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.content,
-      top: document
-        .querySelector<HTMLElement>('.ambient-canvas')
-        ?.style.getPropertyValue('--ambient-dark-top'),
-    }))
-    expect(dark.background).toBe('rgb(23, 26, 30)')
-    expect(dark.top).toMatch(/^#[a-f0-9]{6}$/)
-    expect(dark.theme).toBe(dark.top)
-    await page.getByRole('button', { name: '收起播放器' }).click()
-    await expect(page.locator('.player-mini')).toBeVisible()
-    expect(await page.locator('html').evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(
-      'rgb(244, 245, 247)',
-    )
-    await page.getByRole('button', { name: '打开全屏播放器' }).click()
-  }
-  await page.reload()
-  await expect(page.locator('.player-immersive')).toBeVisible()
-  await expect(page.locator('html')).toHaveAttribute('data-melora-surface', 'immersive')
-})
+for (const colorScheme of ['light', 'dark'] as const) {
+  const { label, page: pageBackground, immersive } = themes[colorScheme]
+  test(`${label}系统主题下沉浸反复进出与刷新同步根画布、主题色`, async ({ page }, info) => {
+    const prefix = prefixFor(info.project.name)
+    await page.emulateMedia({ colorScheme })
+    await page.goto(`${prefix}/now-playing`)
+    const checkImmersive = async () => {
+      await expect(page.locator('.player-immersive')).toBeVisible()
+      const surface = await page.evaluate(
+        (scheme) => ({
+          background: getComputedStyle(document.documentElement).backgroundColor,
+          theme: document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.content,
+          top: document
+            .querySelector<HTMLElement>('.ambient-canvas')
+            ?.style.getPropertyValue(`--ambient-${scheme}-top`),
+        }),
+        colorScheme,
+      )
+      expect(surface.background).toBe(immersive)
+      expect(surface.top).toMatch(/^#[a-f0-9]{6}$/)
+      expect(surface.theme).toBe(surface.top)
+    }
+    for (let i = 0; i < 3; i++) {
+      await checkImmersive()
+      await page.getByRole('button', { name: '收起播放器' }).click()
+      await expect(page.locator('.player-mini')).toBeVisible()
+      expect(await page.locator('html').evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(
+        pageBackground,
+      )
+      await page.getByRole('button', { name: '打开全屏播放器' }).click()
+    }
+    await page.reload()
+    await checkImmersive()
+    await expect(page.locator('html')).toHaveAttribute('data-melora-surface', 'immersive')
+  })
+}
 
 // 宿主夹具只提供边框，不冒充已获取真实fnOS内部DOM；iframe内运行当前实际Go/生产Web。
 test('沉浸边界遵守独立模式拒绝嵌入；网关仅自身右底边变暗并在退出或导航还原', async ({
@@ -294,52 +308,56 @@ test('主内容不绘制滚动条但保留滚轮与键盘滚动，刷新和切�
   expect(await geometry()).toEqual(initial)
 })
 
-test('移动独立窗口避让四边安全区，背景铺满到设备边缘', async ({ page }, info) => {
-  test.skip(!info.project.name.endsWith('mobile'), '仅移动视口需要状态栏安全区回归')
-  const prefix = prefixFor(info.project.name)
-  const applySafeArea = () =>
-    page.evaluate(() => {
-      const root = document.documentElement.style
-      root.setProperty('--safe-area-top', '24px')
-      root.setProperty('--safe-area-right', '28px')
-      root.setProperty('--safe-area-bottom', '22px')
-      root.setProperty('--safe-area-left', '26px')
-    })
+for (const colorScheme of ['light', 'dark'] as const) {
+  const { label, immersive } = themes[colorScheme]
+  test(`${label}系统主题下移动独立窗口避让四边安全区，背景铺满到设备边缘`, async ({ page }, info) => {
+    test.skip(!info.project.name.endsWith('mobile'), '仅移动视口需要状态栏安全区回归')
+    const prefix = prefixFor(info.project.name)
+    await page.emulateMedia({ colorScheme })
+    const applySafeArea = () =>
+      page.evaluate(() => {
+        const root = document.documentElement.style
+        root.setProperty('--safe-area-top', '24px')
+        root.setProperty('--safe-area-right', '28px')
+        root.setProperty('--safe-area-bottom', '22px')
+        root.setProperty('--safe-area-left', '26px')
+      })
 
-  await page.goto(`${prefix}/settings`)
-  await applySafeArea()
-  const { width, height } = page.viewportSize()!
-  const shell = page.locator('.app-shell')
-  const main = page.locator('#main-content')
-  await expect(shell).toHaveCSS('padding-top', '24px')
-  expect(await shell.boundingBox()).toMatchObject({ x: 0, y: 0, width, height })
-  await expect(main).toHaveCSS('padding-right', '28px')
-  await expect(main).toHaveCSS('padding-left', '28px')
-  expect((await main.boundingBox())!.y).toBe(24)
-  const mini = page.locator('.player-mini')
-  await expect(mini).toHaveCSS('padding-right', '28px')
-  await expect(mini).toHaveCSS('padding-left', '26px')
-  await expect(mini).toHaveCSS('padding-bottom', '22px')
-  expect(await mini.boundingBox()).toMatchObject({ y: height - 94, height: 94 })
-  await page.setViewportSize({ width: 844, height: 390 })
-  await expect(mini).toHaveCSS('padding-bottom', '4px')
-  await expect.poll(() => mini.boundingBox()).toMatchObject({ y: 312, height: 78 })
-  await page.setViewportSize({ width, height })
+    await page.goto(`${prefix}/settings`)
+    await applySafeArea()
+    const { width, height } = page.viewportSize()!
+    const shell = page.locator('.app-shell')
+    const main = page.locator('#main-content')
+    await expect(shell).toHaveCSS('padding-top', '24px')
+    expect(await shell.boundingBox()).toMatchObject({ x: 0, y: 0, width, height })
+    await expect(main).toHaveCSS('padding-right', '28px')
+    await expect(main).toHaveCSS('padding-left', '28px')
+    expect((await main.boundingBox())!.y).toBe(24)
+    const mini = page.locator('.player-mini')
+    await expect(mini).toHaveCSS('padding-right', '28px')
+    await expect(mini).toHaveCSS('padding-left', '26px')
+    await expect(mini).toHaveCSS('padding-bottom', '22px')
+    expect(await mini.boundingBox()).toMatchObject({ y: height - 94, height: 94 })
+    await page.setViewportSize({ width: 844, height: 390 })
+    await expect(mini).toHaveCSS('padding-bottom', '4px')
+    await expect.poll(() => mini.boundingBox()).toMatchObject({ y: 312, height: 78 })
+    await page.setViewportSize({ width, height })
 
-  await page.goto(`${prefix}/now-playing`)
-  await applySafeArea()
-  const player = page.locator('.player-immersive')
-  await expect(player).toHaveCSS('background-color', 'rgb(23, 26, 30)')
-  expect(await player.boundingBox()).toMatchObject({ x: 0, y: 0, width, height })
-  const header = (await player.locator('.player-immersive-header').boundingBox())!
-  const footer = (await player.locator('.player-immersive-footer').boundingBox())!
-  expect(header.y).toBeGreaterThanOrEqual(24)
-  expect(footer.y + footer.height).toBeLessThanOrEqual(height - 22 + 1)
-  for (const control of [header, footer]) {
-    expect(control.x).toBeGreaterThanOrEqual(26)
-    expect(control.x + control.width).toBeLessThanOrEqual(width - 28)
-  }
-})
+    await page.goto(`${prefix}/now-playing`)
+    await applySafeArea()
+    const player = page.locator('.player-immersive')
+    await expect(player).toHaveCSS('background-color', immersive)
+    expect(await player.boundingBox()).toMatchObject({ x: 0, y: 0, width, height })
+    const header = (await player.locator('.player-immersive-header').boundingBox())!
+    const footer = (await player.locator('.player-immersive-footer').boundingBox())!
+    expect(header.y).toBeGreaterThanOrEqual(24)
+    expect(footer.y + footer.height).toBeLessThanOrEqual(height - 22 + 1)
+    for (const control of [header, footer]) {
+      expect(control.x).toBeGreaterThanOrEqual(26)
+      expect(control.x + control.width).toBeLessThanOrEqual(width - 28)
+    }
+  })
+}
 
 test('本地歌词来源刷新后保持，短窗可以滚动到全部操作', async ({ page, request }, info) => {
   const prefix = prefixFor(info.project.name)
