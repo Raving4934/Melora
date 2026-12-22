@@ -12,6 +12,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -25,6 +26,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
@@ -46,8 +48,10 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.leyu.melora.playback.MeloraSettings
+import com.leyu.melora.playback.ThemeMode
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.boundsInSameFrame
+import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.MeloraTheme
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
@@ -152,6 +156,46 @@ class SettingsContentWidthInstrumentedTest {
     @Test fun allSettingsPagesFillTheContentPaneWithConsistentGutters() = checkAllPages(1280, aboutUsesColumns = true)
 
     @Test fun allSettingsPagesKeepTheirPhoneWidthAndExistingGutters() = checkAllPages(390)
+
+    @Test
+    fun aboutBrandUsesQuestionCardBackgroundAndLimitsArtworkToBottomEnd() {
+        val previousMode = MeloraSettings.themeMode.value
+        val previousEInk = MeloraSettings.eInkMode.value
+        widthDp.value = 390
+        page.value = SettingsSubPage.About
+
+        try {
+            showSettings(fontScale = 1f)
+            val brandCard = compose.onNodeWithTag("about-brand")
+            val questionsCard = compose.onNodeWithTag("about-questions")
+            for ((mode, ink) in listOf(ThemeMode.Light to false, ThemeMode.Dark to false, ThemeMode.Light to true)) {
+                compose.runOnIdle {
+                    MeloraSettings.themeMode.value = mode
+                    MeloraSettings.eInkMode.value = ink
+                }
+                compose.waitUntil(5_000) {
+                    MeloraAppearance.isEInk == ink && MeloraAppearance.isDark == (mode == ThemeMode.Dark)
+                }
+
+                // 从卡片内部留白取样，避开图文、分隔线和圆角边缘。
+                val brand = brandCard.assertIsDisplayed().captureToImage().toPixelMap()
+                val questions = questionsCard.assertIsDisplayed().captureToImage().toPixelMap()
+                val background = questions[questions.width / 2, questions.height / 30]
+                val bottomEnd = brand[(brand.width * 0.90f).toInt(), (brand.height * 0.88f).toInt()]
+                val appearance = "$mode，墨水屏 $ink"
+                assertEquals("$appearance 的品牌卡顶部应与常见问题卡同色", background, brand[brand.width / 2, brand.height / 12])
+                assertEquals("$appearance 的品牌卡左下应保留纯色", background, brand[brand.width / 5, brand.height * 11 / 12])
+                if (ink) {
+                    assertEquals("墨水屏品牌卡右下应保持纯色", background, bottomEnd)
+                } else {
+                    assertTrue("$appearance 的品牌卡右下应显示岛屿装饰", bottomEnd != background)
+                }
+            }
+        } finally {
+            MeloraSettings.themeMode.value = previousMode
+            MeloraSettings.eInkMode.value = previousEInk
+        }
+    }
 
     @Test
     fun aboutKeepsBrandActionsReadableAndExpandsFaqInlineOnNarrowWindows() {

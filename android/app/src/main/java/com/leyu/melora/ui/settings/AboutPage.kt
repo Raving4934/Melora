@@ -25,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -35,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -146,7 +148,8 @@ private fun AboutBrand(layout: AboutLayout, onUpdate: () -> Unit) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val short = layout == AboutLayout.Short || layout == AboutLayout.ShortSingle
             val wide = !short && maxWidth >= 412.dp
-            AboutLandscape(Modifier.matchParentSize(), compact = short)
+            var actionsWidth by remember { mutableIntStateOf(0) }
+            AboutLandscape(Modifier.matchParentSize()) { actionsWidth }
             Column(
                 modifier = Modifier
                     .heightIn(min = layout.brandHeight)
@@ -183,7 +186,10 @@ private fun AboutBrand(layout: AboutLayout, onUpdate: () -> Unit) {
                         Text("Android · v${BuildConfig.VERSION_NAME}", color = secondary, fontSize = if (wide) 14.sp else 12.sp)
                     }
                 }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                FlowRow(
+                    modifier = Modifier.onSizeChanged { actionsWidth = it.width },
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     Button(
                         onClick = onUpdate,
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
