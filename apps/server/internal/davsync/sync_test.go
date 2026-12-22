@@ -167,6 +167,110 @@ func TestHistoryWindowRejectsClearedPlaysAndAcceptsRealReplay(t *testing.T) {
 	}
 }
 
+func TestSameNumberRecentTrackAndChapterImportAfterUpgrade(t *testing.T) {
+	for _, chapterMid := range []string{"81", "MUSIC_81"} {
+		t.Run(chapterMid, func(t *testing.T) {
+			files := newFiles()
+			track := put(song(81), "playedAt", 155)
+			chapter := book(81, 4, 160)["song"].(Row)
+			chapter["songmid"], chapter["playedAt"] = chapterMid, 160
+			install(t, files, replica{device: phone, sequence: 1, edits: []*edit{change(phone, 1, "recents", track)}})
+			install(t, files, replica{device: tablet, sequence: 1, edits: []*edit{change(tablet, 1, "recents", chapter)}})
+
+			oldKey := (rowID{"recents", "kw:81"}).baselineKey()
+			old, err := json.Marshal(checkout{Version: 1, Rows: map[string]seenRow{oldKey: {Stamp: phone + ":1"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			first := run(t, files, nil, old)
+			recents := first.Incoming["recents"]
+			if first.Changed || first.Conflicts != 0 || len(recents) != 2 ||
+				!sameJSON(recents[0], chapter) || !sameJSON(recents[1], track) {
+				t.Fatalf("旧版标记丢失同号记录: %+v", first)
+			}
+			next := run(t, files, first.Incoming, first.Baseline)
+			if next.Changed || next.Conflicts != 0 || len(next.Incoming) != 0 {
+				t.Fatalf("重复同步不应更改同号记录: %+v", next)
+			}
+		})
+	}
+}
+
+func TestPublishesSameNumberRecentTrackAndChapterWithCompatibleWireKeys(t *testing.T) {
+	files := newFiles()
+	track := put(song(81), "playedAt", 160)
+	chapter := put(book(81, 4, 155)["song"].(Row), "playedAt", 155)
+	local := Rows{"recents": {track, chapter}}
+	first := run(t, files, local, nil)
+	if !first.Changed || first.Conflicts != 0 || len(files.writes) != 1 {
+		t.Fatalf("同号记录无法发布: %+v", first)
+	}
+	name := files.writes[0]
+	device, _, err := decodeReplica(name, files.data[name])
+	if err != nil || len(device.edits) != 2 {
+		t.Fatalf("安卓原始键重复或缺失: %+v %v", device, err)
+	}
+	if device.edits[0].key.id != "kw_81" || !isChapter(device.edits[0].after) ||
+		device.edits[1].key.id != "kw_MUSIC_81" || isChapter(device.edits[1].after) {
+		t.Fatalf("章节保留原始编号，歌曲应使用已有别名: %+v", device.edits)
+	}
+	peer, err := Sync(t.Context(), files, nil, phone, nil, nil)
+	if err != nil || peer.Conflicts != 0 || len(peer.Incoming["recents"]) != 2 {
+		t.Fatalf("同步到另一设备缺失同号记录: %+v %v", peer, err)
+	}
+	next := run(t, files, local, first.Baseline)
+	if next.Changed || next.Conflicts != 0 || len(next.Incoming) != 0 {
+		t.Fatalf("别名应和原编号视为同一条歌曲记录: %+v", next)
+	}
+}
+
+func TestRecentChapterDeletionKeepsSameNumberTrack(t *testing.T) {
+	for _, withoutPayload := range []bool{false, true} {
+		t.Run(fmt.Sprintf("withoutPayload=%t", withoutPayload), func(t *testing.T) {
+			files := newFiles()
+			track := put(put(song(81), "songmid", "MUSIC_81"), "playedAt", 151)
+			chapter := put(book(81, 4, 155)["song"].(Row), "playedAt", 155)
+			install(t, files, replica{device: tablet, sequence: 1, edits: []*edit{change(tablet, 1, "recents", track)}})
+			deleted := change(phone, 2, "recents", chapter)
+			deleted.before, deleted.after, deleted.deletedPlaybackTime = chapter, nil, 155
+			if withoutPayload {
+				// 旧客户端的删除决议仅带原始键和时间。被它覆盖的分支仍可提供类型。
+				other := "078f537d-acff-49c8-b854-9df04d6a93f1"
+				install(t, files, replica{device: other, sequence: 1, edits: []*edit{change(other, 1, "recents", chapter)}})
+				deleted.before = nil
+				deleted.clock[other], deleted.ancestor[other] = 1, 1
+			}
+			install(t, files, replica{device: phone, sequence: 2, edits: []*edit{deleted}})
+			result := run(t, files, Rows{"recents": {chapter}}, nil)
+			recents := result.Incoming["recents"]
+			if result.Changed || result.Conflicts != 0 || len(recents) != 1 || !sameJSON(recents[0], track) {
+				t.Fatalf("删除章节影响同号歌曲或恢复了旧记录: %+v", result)
+			}
+		})
+	}
+}
+
+func TestRecentChapterReplayRemainsVisibleWithAlternateWireKey(t *testing.T) {
+	files := newFiles()
+	track := put(song(81), "playedAt", 150)
+	chapter := put(book(81, 4, 155)["song"].(Row), "playedAt", 155)
+	install(t, files, replica{device: tablet, sequence: 1, edits: []*edit{change(tablet, 1, "recents", track)}})
+	deleted := change(phone, 2, "recents", chapter)
+	deleted.before, deleted.after, deleted.deletedPlaybackTime = chapter, nil, 155
+	install(t, files, replica{device: phone, sequence: 2, edits: []*edit{deleted}})
+
+	local := Rows{"recents": {track, put(chapter, "playedAt", 200)}}
+	first := run(t, files, local, nil)
+	entry := written(t, files)
+	if !first.Changed || first.Conflicts != 0 || entry.key.id != "kw_MUSIC_81" || entry.ancestor[phone] != 2 {
+		t.Fatalf("新播放未保留删除分支和另一个原始键: %+v %+v", first, entry)
+	}
+	second := run(t, files, local, first.Baseline)
+	if second.Changed || second.Conflicts != 0 || len(second.Incoming) != 0 {
+		t.Fatalf("旧删除标记覆盖新播放，或重复发布同一记录: %+v", second)
+	}
+}
+
 func TestPlaylistAddsOnlyUnseenMembersAndRetainsAndroidMetadata(t *testing.T) {
 	files := newFiles()
 	original := playlist(song(1), song(2))

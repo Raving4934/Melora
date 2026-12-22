@@ -26,6 +26,17 @@ const davSchema = `
  );
 `
 
+// 重开数据库时重新归类旧版共用 kw: 键的历史记录。旧格式的较早副本不能覆盖新记录。
+const migrateDAVRecentKeys = `
+ INSERT INTO dav_extra_records(field,item_key,event_time,payload)
+ SELECT field, CASE json_type(payload,'$.isBookChapter') WHEN 'true' THEN 'book:' ELSE 'track:' END || item_key,
+        event_time,payload
+ FROM dav_extra_records WHERE field='recents' AND item_key GLOB 'kw:*'
+ ON CONFLICT(field,item_key) DO UPDATE SET event_time=excluded.event_time,payload=excluded.payload
+ WHERE excluded.event_time > dav_extra_records.event_time;
+ DELETE FROM dav_extra_records WHERE field='recents' AND item_key GLOB 'kw:*';
+`
+
 var (
 	ErrDAVInputField   = errors.New("浏览器仅能提交需要补充的记录")
 	ErrDAVPlaylistLink = errors.New("自建歌单的同步关联冲突")

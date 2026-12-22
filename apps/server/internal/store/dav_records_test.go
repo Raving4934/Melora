@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -378,5 +379,80 @@ func TestDAVSnapshotKeepsSameNumberSongAndChapterTypes(t *testing.T) {
 		if len(exported) != 1 || exported[0]["songmid"] != "MUSIC_81" || exported[0]["albumId"] != "99" || exported[0]["isBookChapter"] != true {
 			t.Errorf("%s 中的章节类型、专辑或原始编号变化: %v", field, exported)
 		}
+	}
+}
+
+func TestDAVRecentKeysUpgradePreservesMusicAndChapterHistory(t *testing.T) {
+	ctx, path := t.Context(), filepath.Join(t.TempDir(), "data.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	chapter := davTestSong("kw", "MUSIC_81", "旧版章节")
+	chapter["albumId"], chapter["isBookChapter"], chapter["playedAt"] = "99", true, 200
+	track := davTestSong("kw", "82", "旧版普通歌曲")
+	track["playedAt"] = 220
+	for _, row := range []davsync.Row{chapter, track} {
+		raw, err := json.Marshal(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := davsync.CanonicalKey("songs", row) // 旧版历史和曲库共用同一种键。
+		if _, err := db.db.ExecContext(ctx, "INSERT INTO dav_extra_records VALUES('recents',?,?,?)", key, row["playedAt"], string(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	latestChapter := maps.Clone(chapter)
+	latestChapter["playedAt"], latestChapter["name"] = 250, "最新章节"
+	if changed, err := db.MergeDAVRecords(ctx, davsync.Rows{"recents": {latestChapter}}); err != nil || changed != 1 {
+		t.Fatalf("写入较新的章节 %d %v", changed, err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+
+	sameNumber := davTestSong("kw", "81", "同号普通歌曲")
+	sameNumber["playedAt"] = 230
+	sameNumberAlias := maps.Clone(sameNumber)
+	sameNumberAlias["songmid"] = "MUSIC_81"
+	for _, input := range []struct {
+		rows    []davsync.Row
+		changed int
+	}{
+		{[]davsync.Row{sameNumber}, 1},
+		{[]davsync.Row{sameNumberAlias, latestChapter, track}, 0},
+	} {
+		if changed, err := reopened.MergeDAVRecords(ctx, davsync.Rows{"recents": input.rows}); err != nil || changed != input.changed {
+			t.Fatalf("重开后重复导入 %d，预期 %d: %v", changed, input.changed, err)
+		}
+	}
+	extras, err := reopened.DAVExtras(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := reopened.DAVSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"最新章节", "同号普通歌曲", "旧版普通歌曲"}
+	for _, rows := range []davsync.Rows{extras, snapshot} {
+		var names []string
+		for _, row := range rows["recents"] {
+			names = append(names, davString(row["name"]))
+		}
+		if !slices.Equal(names, want) {
+			t.Fatalf("旧库迁移后同号记录丢失、覆盖或重排: %v", rows["recents"])
+		}
+	}
+	var oldKeys int
+	if err := reopened.db.QueryRowContext(ctx, "SELECT count(*) FROM dav_extra_records WHERE field='recents' AND item_key GLOB 'kw:*'").Scan(&oldKeys); err != nil || oldKeys != 0 {
+		t.Fatalf("迁移后旧键未清理 %d %v", oldKeys, err)
 	}
 }

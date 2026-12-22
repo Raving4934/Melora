@@ -266,6 +266,60 @@ func (w window) includes(entry *edit) bool {
 	return w.contains(entry.key.field, timestamp)
 }
 
+func recentEditRow(entry *edit) Row {
+	if entry.after != nil {
+		return entry.after
+	}
+	return entry.before
+}
+
+func groupRecentVersions(raw rowID, versions []markedEdit) [][]markedEdit {
+	if raw.field != "recents" || !strings.HasPrefix(raw.id, "kw_") {
+		return [][]markedEdit{versions}
+	}
+	// 保留 Android 原始键和对应的分支时钟，但分别判定同号歌曲与听书章节。
+	var tracks, chapters []markedEdit
+	for _, version := range versions {
+		known := recentEditRow(version.entry)
+		chapter := isChapter(known)
+		if known == nil && version.entry.deletedPlaybackTime > 0 {
+			// 旧设备冲突决议的删除标记可能没有正文。只依据同一原始键、同一播放时间判断类型。
+			for _, other := range versions {
+				row := recentEditRow(other.entry)
+				if historyTime(raw.field, row) != version.entry.deletedPlaybackTime {
+					continue
+				}
+				chapter = isChapter(row)
+				if !chapter {
+					break
+				}
+			}
+		}
+		if chapter {
+			chapters = append(chapters, version)
+		} else {
+			tracks = append(tracks, version)
+		}
+	}
+	return [][]markedEdit{tracks, chapters}
+}
+
+func replayAfterAliasDeletion(key rowID, play, deleted remoteRow) bool {
+	if key.field != "recents" || play.row == nil || play.conflicted || deleted.row != nil || deleted.conflicted {
+		return false
+	}
+	timestamp := historyTime(key.field, play.row)
+	for _, head := range deleted.heads {
+		if head.deletedPlaybackTime == 0 || timestamp <= head.deletedPlaybackTime {
+			return false
+		}
+	}
+	observed := joinedClock(deleted.heads)
+	return slices.ContainsFunc(play.heads, func(head *edit) bool {
+		return covers(head.clock, observed) && !covers(observed, head.clock)
+	})
+}
+
 func readView(dir directory) (map[rowID]remoteRow, window) {
 	historyWindow := window{dir.legacyClear, make(map[string]int64)}
 	candidates := make(map[rowID][]markedEdit)
@@ -288,44 +342,59 @@ func readView(dir directory) (map[rowID]remoteRow, window) {
 				inside = append(inside, version)
 			}
 		}
-		if len(inside) == 0 {
-			continue
-		}
-		var heads []*edit
-		var marks []string
-		for _, candidate := range inside {
-			dominated := slices.ContainsFunc(inside, func(other markedEdit) bool {
-				return other.entry != candidate.entry &&
-					covers(other.entry.clock, candidate.entry.clock) &&
-					!covers(candidate.entry.clock, other.entry.clock)
-			})
-			if !dominated {
-				heads, marks = append(heads, candidate.entry), append(marks, candidate.mark)
+		for _, group := range groupRecentVersions(raw, inside) {
+			if len(group) == 0 {
+				continue
 			}
-		}
-		row, conflict := reviewHeads(raw.field, heads)
-		known := row
-		for _, entry := range heads {
+			var heads []*edit
+			var marks []string
+			for _, candidate := range group {
+				dominated := slices.ContainsFunc(group, func(other markedEdit) bool {
+					return other.entry != candidate.entry &&
+						covers(other.entry.clock, candidate.entry.clock) &&
+						!covers(candidate.entry.clock, other.entry.clock)
+				})
+				if !dominated {
+					heads, marks = append(heads, candidate.entry), append(marks, candidate.mark)
+				}
+			}
+			row, conflict := reviewHeads(raw.field, heads)
+			known := row
 			if known == nil {
-				known = entry.before
+				if raw.field == "recents" && strings.HasPrefix(raw.id, "kw_") {
+					// 同组的正文仍可帮助识别只有原始键的删除标记。旧编辑的前后类型可能不同。
+					for _, candidate := range group {
+						if known = recentEditRow(candidate.entry); known != nil {
+							break
+						}
+					}
+				} else {
+					for _, entry := range heads {
+						if known = entry.before; known != nil {
+							break
+						}
+					}
+					for _, entry := range heads {
+						if known == nil {
+							known = entry.after
+						}
+					}
+				}
 			}
-		}
-		for _, entry := range heads {
-			if known == nil {
-				known = entry.after
+			key := groupKey(raw, known)
+			next := remoteRow{id: raw.id, heads: heads, row: row, stamp: strings.Join(marks, "/"), conflicted: conflict}
+			prior, exists := visible[key]
+			switch {
+			case !exists || replayAfterAliasDeletion(key, next, prior):
+				visible[key] = next
+			case replayAfterAliasDeletion(key, prior, next):
+				// 播放发生在已确认的删除之后，即使这次使用另一种原始编号也应保留。
+			case prior.row == nil || next.row == nil || prior.conflicted || next.conflicted:
+				prior.row, prior.conflicted = nil, true
+				visible[key] = prior
+			case historyTime(key.field, next.row) > historyTime(key.field, prior.row):
+				visible[key] = next
 			}
-		}
-		key := groupKey(raw, known)
-		next := remoteRow{id: raw.id, heads: heads, row: row, stamp: strings.Join(marks, "/"), conflicted: conflict}
-		prior, exists := visible[key]
-		switch {
-		case !exists:
-			visible[key] = next
-		case prior.row == nil || next.row == nil || prior.conflicted || next.conflicted:
-			prior.row, prior.conflicted = nil, true
-			visible[key] = prior
-		case historyTime(key.field, next.row) > historyTime(key.field, prior.row):
-			visible[key] = next
 		}
 	}
 	for field, rows := range dir.legacy {

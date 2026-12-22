@@ -16,6 +16,35 @@ type publication struct {
 	body []byte
 }
 
+// 酷我历史的线格式仍使用 Android 原始键。同号的两种记录无法占用同一键时使用另一种既有别名。
+func recentWireRow(key rowID, row Row, view map[rowID]remoteRow, owned map[rowID]*edit) Row {
+	mid := optionalID(row["songmid"])
+	id := strings.TrimPrefix(mid, "MUSIC_")
+	if key.field != "recents" || row["source"] != "kw" || !decimalID.MatchString(id) {
+		return row
+	}
+	other := rowID{key.field, CanonicalKey(key.field, put(row, "isBookChapter", !isChapter(row)))}
+	inUse := func(mid string) bool {
+		raw := rowID{key.field, "kw_" + mid}
+		if view[other].id == raw.id {
+			return true
+		}
+		entry := owned[raw]
+		return entry != nil && groupKey(raw, recentEditRow(entry)) == other
+	}
+	if !inUse(mid) {
+		return row
+	}
+	alias := "MUSIC_" + id
+	if mid == alias {
+		alias = id
+	}
+	if inUse(alias) {
+		return nil
+	}
+	return put(row, "songmid", alias)
+}
+
 func planPublication(ctx context.Context, device string, dir directory, current map[rowID]Row, view map[rowID]remoteRow, prior checkout, window window, conflicts map[rowID]bool) (publication, error) {
 	owned := make(map[rowID]*edit)
 	record := replica{device: device, floor: make(map[string]int64)}
@@ -47,11 +76,20 @@ func planPublication(ctx context.Context, device string, dir directory, current 
 				continue
 			}
 		}
+		row = recentWireRow(key, row, view, owned)
+		if row == nil {
+			conflicts[key] = true
+			continue
+		}
 		if dir.ownSequence == math.MaxInt64 {
 			return publication{}, errors.New("本机 WebDAV 记录序号已达上限")
 		}
 		record.sequence = dir.ownSequence + 1
 		raw := rowID{key.field, Key(key.field, row)}
+		if key.field == "recents" && previous.row != nil && previous.id != raw.id {
+			// 沿用已经观察到的分支时钟。设备文件要求前后正文使用同一个原始键。
+			previous.row = put(previous.row, "songmid", row["songmid"])
+		}
 		entry := plannedEdit(revision{device, record.sequence}, raw, row, previous, owned[raw])
 		owned[raw] = entry
 		view[key] = remoteRow{id: raw.id, row: row, heads: []*edit{entry}, stamp: fmt.Sprintf("%s:%d", device, record.sequence)}

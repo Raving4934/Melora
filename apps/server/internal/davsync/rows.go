@@ -186,6 +186,13 @@ func CanonicalKey(field string, row Row) string {
 			}
 		}
 		if trackID.MatchString(id) {
+			if field == "recents" && source == "kw" {
+				// 曲目和听书章节可能使用同一个酷我编号。两个新键避免沿用旧合并记录的同步标记。
+				if isChapter(row) {
+					return "book:" + source + ":" + id
+				}
+				return "track:" + source + ":" + id
+			}
 			return source + ":" + id
 		}
 	case "favoritePlaylists":

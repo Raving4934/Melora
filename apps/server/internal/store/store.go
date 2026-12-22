@@ -145,6 +145,9 @@ func (s *Store) migrate(ctx context.Context) error {
 	if _, err = tx.ExecContext(ctx, davSchema); err != nil {
 		return err
 	}
+	if _, err = tx.ExecContext(ctx, migrateDAVRecentKeys); err != nil {
+		return err
+	}
 	if err = ensureHistoryColumns(ctx, tx); err != nil {
 		return err
 	}
