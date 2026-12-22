@@ -8,11 +8,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.ComposeUiTestConfig
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -45,7 +47,10 @@ import kotlin.math.abs
 
 @OptIn(DelicateCoilApi::class)
 class PlayerArtworkHandoffTest {
-    @get:Rule val compose = createComposeRule()
+    private val motionScale = mutableFloatStateOf(1f)
+    @get:Rule val compose = createComposeRule(ComposeUiTestConfig(effectContext = object : MotionDurationScale {
+        override val scaleFactor: Float get() = motionScale.floatValue
+    }))
 
     private val underlay = Color(0xFFCEF7D3)
     private val first = Cover("https://artwork-handoff.invalid/first")
@@ -222,6 +227,38 @@ class PlayerArtworkHandoffTest {
         assertTrue("确认缺图后中央应显示音符", (40..60).any { x ->
             (40..60).any { y -> pixels[pixels.width * x / 100, pixels.height * y / 100].green < 0.65f }
         })
+    }
+
+    @Test fun confirmedMissingCoverHandoffsToTheNoteAtLowAndZeroScale() {
+        show(style = PlayerCoverStyle.Default)
+        fun notePixel(): Color {
+            val image = compose.onNodeWithTag("cover").captureToImage()
+            // 音符左侧的实心圆，定位于 28% 图标内部。
+            return image.toPixelMap(
+                (image.width * 0.381f).toInt(), (image.height * 0.579f).toInt(),
+                width = 1, height = 1,
+            )[0, 0]
+        }
+        for (scale in listOf(0.5f, 0.25f, 0f)) {
+            compose.runOnIdle { motionScale.floatValue = scale }
+            compose.mainClock.advanceTimeByFrame()
+            select("missing-$scale", null)
+            compose.mainClock.advanceTimeBy(320)
+            assertColor(Color.Red, notePixel())
+            val samples = List(15) {
+                compose.mainClock.advanceTimeByFrame()
+                notePixel()
+            }
+            val note = samples.last()
+            assertTrue("scale $scale must show the note", note.green < underlay.green - 0.15f)
+            assertTrue("scale $scale left a blank frame before showing the note: $samples",
+                samples.all { it.green < underlay.green - 0.12f })
+            if (scale == 0f) {
+                assertTrue("zero scale should switch directly", samples.all { near(it, Color.Red) || near(it, note) })
+            }
+            select("first", first.url)
+            collectUntil { near(it, Color.Red) }
+        }
     }
 
     @Test fun slowCoverReleasesThePreviousTrackWhileTheNewRequestIsStillPending() {

@@ -10,6 +10,8 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -110,6 +112,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -621,6 +624,18 @@ internal data class LyricViewportItemMetrics(val index: Int, val offset: Int, va
 internal fun browseFocusedLyricIndex(items: List<LyricViewportItemMetrics>): Int? =
     items.minByOrNull { kotlin.math.abs(it.offset + it.size / 2) }?.index
 
+// 句子过渡与逐字进度使用同一实际时间，关闭动效时跳到目标值。
+@Composable
+private fun lyricAnimatedFloat(target: Float, animate: Boolean, spec: AnimationSpec<Float>): State<Float> {
+    val value = remember { Animatable(target) }
+    LaunchedEffect(value, target, animate, spec) {
+        if (value.value == target) return@LaunchedEffect
+        if (animate) withContext(MusicMotionScale) { value.animateTo(target, spec) }
+        else value.snapTo(target)
+    }
+    return value.asState()
+}
+
 /** 全屏与封面 mini 共用同一列表和行渲染。mini 固定视口、不接受拖动，只响应点击进入全屏。 */
 @Composable
 internal fun LyricsViewport(
@@ -644,7 +659,7 @@ internal fun LyricsViewport(
     // 歌词与标题、控件使用同一封面墨水；弱化只调透明度，不叠加中性灰。
     val ink = FullPlayerTextPrimary
     val eInk = MeloraAppearance.isEInk
-    val animate = motionEnabled && !eInk
+    val animate = rememberPlayerMotionScale() > 0f && motionEnabled && !eInk
     val seekable = !mini && onPlayLine != null
     val immersiveMode = immersive && !mini
     val forceCenter = immersive || centered || config.isCentered
@@ -732,9 +747,14 @@ internal fun LyricsViewport(
                 list.requestScrollToItem(index, offset)
                 return@LaunchedEffect
             }
-            val target = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
-            if (target != null) list.animateScrollBy((target.offset + offset).toFloat(), spring(dampingRatio = 0.86f, stiffness = 160f))
-            else list.animateScrollToItem(index, offset)
+            withContext(MusicMotionScale) {
+                val target = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
+                if (target != null) {
+                    list.animateScrollBy((target.offset + offset).toFloat(), spring(dampingRatio = 0.86f, stiffness = 160f))
+                } else {
+                    list.animateScrollToItem(index, offset)
+                }
+            }
         }
         val viewConfiguration = LocalViewConfiguration.current
         val tapSlop = viewConfiguration.touchSlop
@@ -857,26 +877,25 @@ internal fun LyricsViewport(
                         val immersiveRow = immersiveMode
                         // 对唱/背景声部可能同时在演唱，正在唱的行都应清晰，不能只照亮焦点索引。
                         val depthDistance = if (emphasized) 0 else distance
-                        val scale = animateFloatAsState(
+                        val scale = lyricAnimatedFloat(
                             if (immersiveRow) immersiveLyricsScale(depthDistance)
                             else if (mini) when (distance) { 0 -> 1f; 1 -> 0.82f; else -> 0.75f }
                             else if (emphasized) 1f else 0.88f,
-                            if (animate) spring(dampingRatio = 0.9f, stiffness = 300f) else snap(), label = "lyricFocusScale",
+                            animate, spring(dampingRatio = 0.9f, stiffness = 300f),
                         )
                         val depthEnabled = !eInk && !mini && (immersiveRow || config.isBlurEnabled)
-                        val blurRadius = animateFloatAsState(
+                        val blurRadius = lyricAnimatedFloat(
                             if (depthEnabled && !browseFocused) lyricsBlurRadiusDp(depthDistance, immersiveRow) else 0f,
-                            if (animate) tween(180) else snap(), label = "lyricDepthBlur",
+                            animate, tween(180),
                         )
-                        val depthAlpha = animateFloatAsState(
+                        val depthAlpha = lyricAnimatedFloat(
                             when {
                                 mini || eInk -> 1f
                                 browseFocused -> 0.94f
                                 immersiveRow -> immersiveLyricsAlpha(depthDistance)
                                 else -> ordinaryLyricsAlpha(depthDistance, index < frame.focusIndex)
                             },
-                            if (animate) tween(200) else snap(),
-                            label = "lyricDepthAlpha",
+                            animate, tween(200),
                         )
                         val muted = ink.copy(
                             alpha = when {
@@ -1140,6 +1159,10 @@ internal fun ImmersiveStageLyrics(
     val frame by frameState
     val colors = LocalPlayerColors.current
     val isDark = colors.isDark
+    val motionScale = rememberPlayerMotionScale()
+    val animate = motionEnabled && motionScale > 0f
+    // AnimatedContent 由窗口时钟驱动。补偿正倍率，保持与歌曲相同的换句节奏。
+    fun stageDuration(ms: Int): Int = (ms / motionScale).roundToInt()
     val ink = FullPlayerTextPrimary
     val baseStyle = LocalTextStyle.current
     val displayIndex = frame.focusIndex.coerceAtLeast(0)
@@ -1147,10 +1170,10 @@ internal fun ImmersiveStageLyrics(
     val interlude = remember(lines, frame) { lyricInterludeForFrame(lines, frame) }
     val prevText = lines.getOrNull(displayIndex - 1)?.text?.takeIf { it.isNotBlank() }
     val nextText = lines.getOrNull(displayIndex + 1)?.text?.takeIf { it.isNotBlank() }
-    val stardustAlpha by animateFloatAsState(
-        targetValue = if (motionEnabled && heroEmphasized && (playing || isVisible)) 1f else 0f,
-        animationSpec = if (motionEnabled) tween(300) else snap(),
-        label = "stageStardustFade",
+    val stardustAlpha by lyricAnimatedFloat(
+        target = if (animate && heroEmphasized && (playing || isVisible)) 1f else 0f,
+        animate = animate,
+        spec = tween(300),
     )
     BoxWithConstraints(modifier.clipToBounds()) {
         val stageWidth = maxWidth
@@ -1190,11 +1213,13 @@ internal fun ImmersiveStageLyrics(
             AnimatedContent(
                 targetState = prevText,
                 transitionSpec = {
-                    if (motionEnabled) {
-                        (slideInHorizontally(tween(620, easing = FastOutSlowInEasing)) { it / 3 } + fadeIn(tween(500))) togetherWith
-                            (slideOutHorizontally(tween(480, easing = FastOutSlowInEasing)) { -it / 2 } + fadeOut(tween(400)))
+                    if (animate) {
+                        (slideInHorizontally(tween(stageDuration(620), easing = FastOutSlowInEasing)) { it / 3 } +
+                            fadeIn(tween(stageDuration(500)))) togetherWith
+                            (slideOutHorizontally(tween(stageDuration(480), easing = FastOutSlowInEasing)) { -it / 2 } +
+                                fadeOut(tween(stageDuration(400))))
                     } else {
-                        EnterTransition.None togetherWith ExitTransition.None
+                        (EnterTransition.None togetherWith ExitTransition.None).using(null)
                     }
                 },
                 label = "stageLeftWing",
@@ -1240,11 +1265,13 @@ internal fun ImmersiveStageLyrics(
             AnimatedContent(
                 targetState = nextText,
                 transitionSpec = {
-                    if (motionEnabled) {
-                        (slideInHorizontally(tween(620, easing = FastOutSlowInEasing)) { it / 2 } + fadeIn(tween(500))) togetherWith
-                            (slideOutHorizontally(tween(480, easing = FastOutSlowInEasing)) { -it / 3 } + fadeOut(tween(400)))
+                    if (animate) {
+                        (slideInHorizontally(tween(stageDuration(620), easing = FastOutSlowInEasing)) { it / 2 } +
+                            fadeIn(tween(stageDuration(500)))) togetherWith
+                            (slideOutHorizontally(tween(stageDuration(480), easing = FastOutSlowInEasing)) { -it / 3 } +
+                                fadeOut(tween(stageDuration(400))))
                     } else {
-                        EnterTransition.None togetherWith ExitTransition.None
+                        (EnterTransition.None togetherWith ExitTransition.None).using(null)
                     }
                 },
                 label = "stageRightWing",
@@ -1355,13 +1382,13 @@ internal fun ImmersiveStageLyrics(
                     drawInterludeDots(
                         interlude = interlude,
                         positionMs = position.value,
-                        motionEnabled = motionEnabled,
+                        motionEnabled = animate,
                         ink = ink,
                         centered = true,
                         baseRadiusDp = 3.5f,
                         centerY = size.height * 0.5f,
                     )
-                } else if (stardustAlpha > 0f && motionEnabled) {
+                } else if (stardustAlpha > 0f && animate) {
                     val progress = stageLineProgress(lines, displayIndex, position.value, durationMs)
                     drawStageStardust(
                         progress = progress,
@@ -1375,15 +1402,15 @@ internal fun ImmersiveStageLyrics(
             AnimatedContent(
                 targetState = displayIndex,
                 transitionSpec = {
-                    if (motionEnabled) {
-                        (slideInVertically(tween(420, easing = FastOutSlowInEasing)) { it / 3 } +
-                            scaleIn(tween(420, easing = FastOutSlowInEasing), initialScale = 0.88f) +
-                            fadeIn(tween(340))) togetherWith
-                            (slideOutVertically(tween(280, easing = FastOutSlowInEasing)) { -it / 3 } +
-                                scaleOut(tween(280), targetScale = 0.94f) +
-                                fadeOut(tween(220)))
+                    if (animate) {
+                        (slideInVertically(tween(stageDuration(420), easing = FastOutSlowInEasing)) { it / 3 } +
+                            scaleIn(tween(stageDuration(420), easing = FastOutSlowInEasing), initialScale = 0.88f) +
+                            fadeIn(tween(stageDuration(340)))) togetherWith
+                            (slideOutVertically(tween(stageDuration(280), easing = FastOutSlowInEasing)) { -it / 3 } +
+                                scaleOut(tween(stageDuration(280)), targetScale = 0.94f) +
+                                fadeOut(tween(stageDuration(220))))
                     } else {
-                        EnterTransition.None togetherWith ExitTransition.None
+                        (EnterTransition.None togetherWith ExitTransition.None).using(null)
                     }
                 },
                 label = "stageHeroLine",
@@ -1412,7 +1439,7 @@ internal fun ImmersiveStageLyrics(
                             style = heroStyle,
                             modifier = Modifier.fillMaxWidth(),
                             mutedColor = ink.copy(alpha = if (emphasized) 0.38f else 0.32f),
-                            liftEnabled = motionEnabled && config.isWordLiftEnabled,
+                            liftEnabled = animate && config.isWordLiftEnabled,
                         )
                         for (subText in listOfNotNull(line.translation, line.romanization)) {
                             Text(
@@ -1437,7 +1464,7 @@ internal fun ImmersiveStageLyrics(
                         drawInterludeDots(
                             interlude = midInterlude,
                             positionMs = position.value,
-                            motionEnabled = motionEnabled,
+                            motionEnabled = animate,
                             ink = ink,
                             centered = true,
                             baseRadiusDp = 3.5f,
@@ -1449,11 +1476,13 @@ internal fun ImmersiveStageLyrics(
             AnimatedContent(
                 targetState = displayIndex + 1,
                 transitionSpec = {
-                    if (motionEnabled) {
-                        (slideInVertically(tween(360, easing = FastOutSlowInEasing)) { it / 2 } + fadeIn(tween(300))) togetherWith
-                            (slideOutVertically(tween(240, easing = FastOutSlowInEasing)) { -it / 2 } + fadeOut(tween(200)))
+                    if (animate) {
+                        (slideInVertically(tween(stageDuration(360), easing = FastOutSlowInEasing)) { it / 2 } +
+                            fadeIn(tween(stageDuration(300)))) togetherWith
+                            (slideOutVertically(tween(stageDuration(240), easing = FastOutSlowInEasing)) { -it / 2 } +
+                                fadeOut(tween(stageDuration(200))))
                     } else {
-                        EnterTransition.None togetherWith ExitTransition.None
+                        (EnterTransition.None togetherWith ExitTransition.None).using(null)
                     }
                 },
                 label = "stageNextLine",

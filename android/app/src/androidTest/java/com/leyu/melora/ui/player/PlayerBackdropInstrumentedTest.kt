@@ -233,7 +233,7 @@ class PlayerMotionStartupInstrumentedTest {
     }
 
     @Test
-    fun vinylScaleInitializesOutsideReadonlySnapshotAndStopsRotationAtZero() {
+    fun vinylKeepsItsRotationSpeedAtEachPositiveScaleAndStopsAtZero() {
         composeRule.mainClock.autoAdvance = false
         val rotation = AtomicReference<() -> Float>()
         composeRule.setContent {
@@ -244,13 +244,17 @@ class PlayerMotionStartupInstrumentedTest {
         composeRule.runOnIdle {
             assertEquals(0f, motionScale.factor.floatValue, 0f)
             assertEquals(0f, rotation.get().invoke(), 0f)
-            motionScale.factor.floatValue = 0.5f
         }
-        composeRule.mainClock.advanceTimeBy(500L)
-        composeRule.runOnIdle {
-            assertTrue(rotation.get().invoke() > 0f)
-            motionScale.factor.floatValue = 0f
+        for (factor in listOf(1f, 0.5f, 0.25f)) {
+            composeRule.runOnIdle { motionScale.factor.floatValue = factor }
+            composeRule.mainClock.advanceTimeBy(64L)
+            val start = composeRule.runOnIdle { rotation.get().invoke() }
+            composeRule.mainClock.advanceTimeBy(2_400L)
+            // 每 24 秒一圈。2.4 秒应转过 36 度，允许一帧内的测量误差。
+            val delta = composeRule.runOnIdle { rotation.get().invoke() - start }
+            assertEquals("rotation speed at scale $factor", 36f, delta, 0.5f)
         }
+        composeRule.runOnIdle { motionScale.factor.floatValue = 0f }
         composeRule.mainClock.advanceTimeByFrame()
         val stoppedAngle = composeRule.runOnIdle { rotation.get().invoke() }
         composeRule.mainClock.advanceTimeBy(500L)

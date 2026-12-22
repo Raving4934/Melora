@@ -1,6 +1,5 @@
 package com.leyu.melora.ui.player
 
-import android.animation.ValueAnimator
 import android.content.BroadcastReceiver
 import android.content.Intent
 import android.content.IntentFilter
@@ -25,9 +24,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
-import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
@@ -136,21 +133,11 @@ internal fun rememberPlayerMotionEnabled(isVisible: Boolean): Boolean {
         }
     }
 
-    val animationsEnabled = remember { mutableStateOf(ValueAnimator.areAnimatorsEnabled()) }
-    LaunchedEffect(Unit) {
-        val motionScale = currentCoroutineContext()[MotionDurationScale]
-        // 窗口首次取倍率时会初始化 Compose 状态，要在 snapshotFlow 的只读快照外读取。
-        animationsEnabled.value = motionScale?.scaleFactor?.let { it > 0f } ?: ValueAnimator.areAnimatorsEnabled()
-        if (motionScale != null) {
-            snapshotFlow { motionScale.scaleFactor > 0f }.collect { animationsEnabled.value = it }
-        }
-    }
-
     return playerMotionEnabled(
         isVisible = isVisible,
         lifecycleResumed = lifecycleResumed.value,
         powerSaveMode = powerSaveMode.value,
-        animationsEnabled = animationsEnabled.value,
+        animationsEnabled = rememberPlayerMotionScale() > 0f,
         eInkMode = MeloraAppearance.isEInk,
     )
 }

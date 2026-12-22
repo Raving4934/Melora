@@ -1,7 +1,12 @@
 package com.leyu.melora.ui.player
 
 import com.leyu.melora.ui.theme.windowLayout
+import android.animation.ValueAnimator
+import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.snap
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.Dp
@@ -19,11 +24,37 @@ import androidx.compose.ui.geometry.lerp
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
+/** 音乐节奏按真实时间推进。只有启用动效时才在自动跟随、旋转等局部使用。 */
+internal object MusicMotionScale : MotionDurationScale {
+    override val scaleFactor = 1f
+}
+
+@Composable
+internal fun rememberPlayerMotionScale(): Float =
+    rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor
+        ?: if (ValueAnimator.areAnimatorsEnabled()) 1f else 0f
+
 /** 播放面板、翻页与队列共用吸附节奏，保留手势速度但避免硬弹簧的急冲。 */
 internal val PlayerPageSnapSpec = spring<Float>(
     stiffness = Spring.StiffnessMediumLow,
     visibilityThreshold = 1f,
 )
+
+// Pager 的手势吸附使用固定时间轴，点击翻页已跟随系统时钟，只给手势换算一次。
+@Composable
+internal fun rememberPlayerPagerSnapSpec(): AnimationSpec<Float> {
+    val scale = rememberPlayerMotionScale()
+    return remember(scale) {
+        when {
+            scale <= 0f -> snap()
+            scale == 1f -> PlayerPageSnapSpec
+            else -> spring(
+                stiffness = Spring.StiffnessMediumLow / (scale * scale),
+                visibilityThreshold = 1f,
+            )
+        }
+    }
+}
 
 /** 全屏正文在收起前20%行程内退出，避免控件随封面滑进迷你条。 */
 internal const val PlayerContentFadeStart = 0.8f

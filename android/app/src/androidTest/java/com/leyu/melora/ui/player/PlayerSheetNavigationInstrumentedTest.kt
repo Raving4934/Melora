@@ -9,8 +9,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -76,7 +78,13 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class PlayerSheetNavigationInstrumentedTest {
-    @get:Rule val compose = createComposeRule()
+    private val motionScale = mutableFloatStateOf(1f)
+
+    @get:Rule val compose = createComposeRule(ComposeUiTestConfig(
+        effectContext = object : MotionDurationScale {
+            override val scaleFactor: Float get() = motionScale.floatValue
+        },
+    ))
     private val restoration = StateRestorationTester(compose)
     private lateinit var back: PlayerSheetBackState
     private val track = UiTrack("navigation-test", "返回测试歌曲", "测试歌手", "测试专辑")
@@ -861,6 +869,99 @@ class PlayerSheetNavigationInstrumentedTest {
             swipe(Offset(center.x, height * 0.2f), Offset(center.x, height * 0.85f), 650)
         }
         assertCollapsed()
+    }
+
+    @Test fun coverDragFollowsTheFingerAtNormalMotionScale() = assertCoverDragFollowsTheFinger(1f)
+
+    @Test fun coverDragFollowsTheFingerAtHalfMotionScale() = assertCoverDragFollowsTheFinger(0.5f)
+
+    @Test fun coverDragFollowsTheFingerAtQuarterMotionScale() = assertCoverDragFollowsTheFinger(0.25f)
+
+    @Test fun coverDragFollowsTheFingerAndSettlesWithMotionDisabled() = assertCoverDragFollowsTheFinger(0f)
+
+    @Test fun lastMovementOnReleaseCountsOnlyForAnActiveDrag() {
+        motionScale.floatValue = 0f
+        show(forcePortrait = true)
+        expand()
+        val host = compose.onNodeWithTag("player-test-host")
+        val bounds = host.fetchSemanticsNode().boundsInRoot
+        val start = Offset(bounds.width * 0.5f, bounds.height * 0.27f)
+        val mid = start + Offset(0f, bounds.height * 0.18f)
+        for (finishDrag in listOf(false, true)) {
+            host.performTouchInput {
+                down(start)
+                moveTo(mid, delayMillis = 120)
+            }
+            compose.runOnIdle {
+                val travel = back.sheet.anchors.positionOf(PlayerSheetAnchor.Collapsed)
+                assertTrue(back.sheet.offset in 1f..(travel * 0.35f))
+            }
+            host.performTouchInput {
+                advanceEventTime(160)
+                // 模拟系统在最后一帧没有单独发 MOVE，直接在新位置抬手。
+                if (finishDrag) updatePointerTo(0, Offset(start.x, bounds.height * 0.86f))
+                up()
+            }
+            if (finishDrag) assertCollapsed() else compose.runOnIdle {
+                assertEquals(0f, back.sheet.offset, 1f)
+            }
+        }
+    }
+
+    private fun assertCoverDragFollowsTheFinger(scale: Float) {
+        motionScale.floatValue = scale
+        show(forcePortrait = true)
+        expand()
+        compose.awaitStable("player-page-1")
+        val host = compose.onNodeWithTag("player-test-host")
+        val bounds = host.fetchSemanticsNode().boundsInRoot
+        val start = Offset(bounds.width * 0.5f, bounds.height * 0.27f)
+        val end = Offset(start.x, bounds.height * 0.86f)
+        val collapsedOffset = compose.runOnIdle {
+            back.sheet.anchors.positionOf(PlayerSheetAnchor.Collapsed)
+        }
+        var offset = 0f
+        try {
+            host.performTouchInput { down(start) }
+            try {
+                // 分帧推进，确保手指仍按住时内层翻页可以实际重组。
+                repeat(16) { step ->
+                    val delta = (end.y - start.y) * ((step + 1) / 16f)
+                    host.performTouchInput {
+                        moveTo(start + Offset(0f, delta), delayMillis = 24)
+                    }
+                    compose.mainClock.advanceTimeByFrame()
+                    val next = compose.runOnIdle { back.sheet.offset }
+                    assertTrue(
+                        "播放器应跟随拖动，倍率=$scale，第 ${step + 1} 段，面板 $offset → $next，触点 $delta",
+                        next >= offset - 1f && next <= delta + 1f,
+                    )
+                    offset = next
+                }
+                assertTrue("松手前播放器应跟随手指移动过收起阈值，倍率=$scale，$offset/$collapsedOffset",
+                    offset > collapsedOffset * 0.4f)
+                compose.mainClock.advanceTimeBy(96L)
+                compose.runOnIdle {
+                    assertEquals("按住时播放器应停在拖动的位置，倍率=$scale", offset, back.sheet.offset, 1f)
+                }
+            } finally {
+                if (scale == 0f) compose.mainClock.autoAdvance = false
+                host.performTouchInput {
+                    advanceEventTime(160L)
+                    up()
+                }
+            }
+            if (scale == 0f) {
+                compose.mainClock.advanceTimeBy(96L)
+                compose.runOnIdle {
+                    assertEquals("关闭动效时松手应直接收起", PlayerSheetAnchor.Collapsed, back.sheet.settledValue)
+                    assertEquals(collapsedOffset, back.sheet.offset, 1f)
+                }
+            }
+            assertCollapsed()
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
     }
 
     @Test fun upwardQueueSwipeStillReturnsToPlayerWithOneBack() {

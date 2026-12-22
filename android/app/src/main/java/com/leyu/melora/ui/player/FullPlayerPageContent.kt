@@ -297,6 +297,7 @@ internal fun FullPlayerPageContent(
     isCollapsed: Boolean = false,
     onCollapse: () -> Unit = {},
     queueMotionEnabled: Boolean = motionEnabled,
+    queueGestureActive: Boolean = LocalPageActive.current,
     onSeek: (Long) -> Unit = { PlaybackController.seekTo(it) },
     onPrevious: () -> Unit = { PlaybackController.previous() },
     onNext: () -> Unit = { PlaybackController.next() },
@@ -733,7 +734,7 @@ internal fun FullPlayerPageContent(
             movableContentOf<Modifier> { paneModifier ->
                 HorizontalPager(
                     state = coverPagerState,
-                    flingBehavior = PagerDefaults.flingBehavior(coverPagerState, snapAnimationSpec = PlayerPageSnapSpec),
+                    flingBehavior = PagerDefaults.flingBehavior(coverPagerState, snapAnimationSpec = rememberPlayerPagerSnapSpec()),
                     modifier = paneModifier.testTag("player-pages"),
                 ) { index -> drawPage(pages[index]) }
             }
@@ -781,10 +782,10 @@ internal fun FullPlayerPageContent(
         val viewConfiguration = LocalViewConfiguration.current
         val verticalViewConfiguration = rememberPlayerVerticalViewConfiguration()
         val queueGestureEnabled by rememberUpdatedState(
-            LocalPageActive.current && !immersive && !expandedLayout && detailTarget == null &&
+            queueGestureActive && !immersive && !expandedLayout && detailTarget == null &&
                 (!compactLandscape || queuePagerState.currentPage == 1 || queuePagerState.isScrollInProgress),
         )
-        val queueFling = PagerDefaults.flingBehavior(queuePagerState, snapAnimationSpec = PlayerPageSnapSpec)
+        val queueFling = PagerDefaults.flingBehavior(queuePagerState, snapAnimationSpec = rememberPlayerPagerSnapSpec())
         val defaultQueueScroll = PagerDefaults.pageNestedScrollConnection(queuePagerState, Orientation.Vertical)
         val queueNestedScroll = remember(defaultQueueScroll, queueFling) {
             object : NestedScrollConnection by defaultQueueScroll {
@@ -1937,11 +1938,12 @@ private fun PlayerHeading(
     modifier: Modifier,
     centered: Boolean = false,
 ) {
+    val scale = rememberPlayerMotionScale()
     AnimatedContent(
         targetState = track,
         contentKey = { it?.uid },
         modifier = modifier.height(layout.height).clipToBounds(),
-        transitionSpec = { playerHeadingTransition(animate) },
+        transitionSpec = { playerHeadingTransition(if (animate) scale else 0f) },
         label = "playerHeading",
     ) { item ->
         val align = if (centered) TextAlign.Center else TextAlign.Start
@@ -1971,10 +1973,12 @@ private fun PlayerHeading(
     }
 }
 
-private fun AnimatedContentTransitionScope<UiTrack?>.playerHeadingTransition(animate: Boolean): ContentTransform {
-    if (!animate) return (EnterTransition.None togetherWith ExitTransition.None).using(null)
-    val enter = slideInHorizontally(tween(300, easing = LinearOutSlowInEasing)) { it } + fadeIn(tween(160))
-    val exit = slideOutHorizontally(tween(200, easing = LinearOutSlowInEasing)) { -it } + fadeOut(tween(120))
+private fun AnimatedContentTransitionScope<UiTrack?>.playerHeadingTransition(scale: Float): ContentTransform {
+    if (scale <= 0f) return (EnterTransition.None togetherWith ExitTransition.None).using(null)
+    if (scale < 0.5f) return (fadeIn(tween(300)) togetherWith fadeOut(tween(200))).using(null)
+    val distance = scale.coerceAtMost(1f) * scale.coerceAtMost(1f)
+    val enter = slideInHorizontally(tween(300, easing = LinearOutSlowInEasing)) { (it * distance).toInt() } + fadeIn(tween(160))
+    val exit = slideOutHorizontally(tween(200, easing = LinearOutSlowInEasing)) { -(it * distance).toInt() } + fadeOut(tween(120))
     return (enter togetherWith exit).using(null)
 }
 

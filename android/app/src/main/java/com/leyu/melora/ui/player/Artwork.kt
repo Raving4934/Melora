@@ -27,15 +27,14 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.MotionDurationScale
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.PI
 import kotlin.math.cos
@@ -152,15 +151,11 @@ internal fun vinylRotationRemainingMillis(angle: Float): Int =
 internal fun rememberVinylRotation(playing: Boolean, style: PlayerCoverStyle): () -> Float {
     val angle = remember { Animatable(0f) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(playing, style, lifecycle) {
-        if (!playing || style != PlayerCoverStyle.Vinyl) return@LaunchedEffect
-        val motionScale = currentCoroutineContext()[MotionDurationScale]
+    val rotating = playing && rememberPlayerMotionScale() > 0f
+    LaunchedEffect(rotating, style, lifecycle) {
+        if (!rotating || style != PlayerCoverStyle.Vinyl) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            // 首次读取可能初始化 Compose 状态，必须放在 snapshotFlow 的只读快照外。
-            motionScale?.scaleFactor
-            // 系统关闭动画时静止，避免零时长无限动画忙循环；重新开启动画可恢复。
-            snapshotFlow { motionScale?.scaleFactor ?: 1f }.collectLatest { scale ->
-                if (scale <= 0f) return@collectLatest
+            withContext(MusicMotionScale) {
                 while (currentCoroutineContext().isActive) {
                     angle.animateTo(360f, tween(vinylRotationRemainingMillis(angle.value), easing = LinearEasing))
                     angle.snapTo(0f)
@@ -342,7 +337,7 @@ internal class PlayerArtwork(val darkness: () -> Float) {
     var displayed by mutableStateOf<CoilImage?>(null)
     var incoming by mutableStateOf<Layer?>(null)
     var retiring by mutableStateOf<Animatable<Float, AnimationVector1D>?>(null)
-    val noteOpacity = Animatable(0f)
+    var showsNote by mutableStateOf(false)
     val hasImage: Boolean get() = displayed != null || incoming?.image != null
 }
 
@@ -398,6 +393,8 @@ internal fun rememberPlayerArtwork(
         }
     }
 
+    val motionScale = rememberPlayerMotionScale()
+    val animate = motionEnabled && motionScale > 0f
     val currentUid by rememberUpdatedState(uid)
     val activeResult = result.value?.takeIf {
         (recordChange == null || recordChange.displayedArtwork == url) &&
@@ -407,43 +404,43 @@ internal fun rememberPlayerArtwork(
     // 空地址可能只是内嵌封面尚未回填。连续跳过缺图曲目共用一个等待窗口。
     val missing by rememberUpdatedState(activeResult != null && activeResult.image == null)
     val holding = coverUid != null && (coverUid != uid || missing)
-    val animateFallback by rememberUpdatedState(motionEnabled && recordChange == null)
-    LaunchedEffect(holding) {
-        if (!holding) {
+    val releasePending = holding || (missing && !artwork.showsNote)
+    val releaseDuration by rememberUpdatedState(
+        if (animate && recordChange == null) (ArtworkReleaseMs * motionScale.coerceAtMost(1f)).roundToInt() else 0,
+    )
+    LaunchedEffect(releasePending) {
+        if (!releasePending) {
             if (artwork.incoming == null) artwork.retiring = null
             return@LaunchedEffect
         }
-        delay(PreviousTrackArtworkHoldMs - ArtworkReleaseMs)
-        if (animateFallback) {
-            // 新图在淡出途中到达时，保留当前混合画面直接接入新图。
+        val fadeMillis = if (artwork.hasImage) releaseDuration else 0
+        delay(PreviousTrackArtworkHoldMs - fadeMillis)
+        if (fadeMillis > 0 && releaseDuration > 0) {
+            // 音符在同一层旧图后显露。新图若此时到达，继续从已显示的混合画面淡入。
             val opacity = Animatable(1f)
             artwork.retiring = opacity
-            withTimeoutOrNull(ArtworkReleaseMs.toLong()) { opacity.animateTo(0f, tween(ArtworkReleaseMs)) }
+            artwork.showsNote = missing
+            withTimeoutOrNull(fadeMillis.toLong()) {
+                opacity.animateTo(0f, tween(ArtworkReleaseMs))
+            }
         } else {
-            delay(ArtworkReleaseMs.toLong())
+            delay(fadeMillis.toLong())
         }
         if (coverUid == currentUid && !missing) return@LaunchedEffect
         artwork.displayed = null
         artwork.incoming = null
         artwork.retiring = null
+        artwork.showsNote = missing
         coverUid = null
-    }
-    // 加载及重试期间保持透明，确认缺图后才显露音符。
-    LaunchedEffect(uid, missing) {
-        if (!missing) {
-            artwork.noteOpacity.snapTo(0f)
-        } else if (artwork.noteOpacity.value < 1f) {
-            delay(PreviousTrackArtworkHoldMs)
-            artwork.noteOpacity.animateTo(1f, if (animateFallback) tween(160) else snap())
-        }
     }
 
     val target by rememberUpdatedState(activeResult?.takeIf { it.image != null })
-    LaunchedEffect(motionEnabled) {
-        if (!motionEnabled) {
+    LaunchedEffect(animate) {
+        if (!animate) {
             artwork.incoming?.let {
                 artwork.displayed = it.image
                 artwork.retiring = null
+                artwork.showsNote = false
             }
             artwork.incoming = null
         }
@@ -455,7 +452,7 @@ internal fun rememberPlayerArtwork(
                 artwork.retiring = null
                 return@collect
             }
-            if (motionEnabled) {
+            if (animate) {
                 artwork.incoming = layer
                 layer.opacity.animateTo(1f, tween(220, easing = FastOutSlowInEasing))
                 // 系统动画倍率较大时，上一首的淡入可能晚于等待窗口结束。
@@ -464,6 +461,7 @@ internal fun rememberPlayerArtwork(
             artwork.displayed = next
             artwork.retiring = null
             artwork.incoming = null
+            artwork.showsNote = false
         }
     }
     return artwork
@@ -484,12 +482,12 @@ internal fun PlayerArtwork.Draw(modifier: Modifier, style: PlayerCoverStyle) {
                 ) {
                     VinylDisc(Modifier.fillMaxWidth(0.88f).aspectRatio(1f))
                 }
-            } else {
+            } else if (showsNote) {
                 val ink = MeloraAppearance.isEInk
                 Icon(rememberVectorPainter(DuotoneIcons.Song), {
                     if (ink) EInkPlayerColors.textSecondary
                     else lerp(LightPlayerColors.textPrimary, DarkPlayerColors.textPrimary, darkness()).copy(alpha = 0.56f)
-                }, null, Modifier.fillMaxSize(0.28f).graphicsLayer { alpha = noteOpacity.value })
+                }, null, Modifier.fillMaxSize(0.28f))
             }
         }
         if (base != null) {

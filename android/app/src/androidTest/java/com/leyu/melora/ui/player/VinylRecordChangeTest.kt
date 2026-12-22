@@ -4,13 +4,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PixelMap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.ComposeUiTestConfig
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -23,7 +26,10 @@ import org.junit.Rule
 import org.junit.Test
 
 class VinylRecordChangeTest {
-    @get:Rule val compose = createComposeRule()
+    private val motionScale = mutableFloatStateOf(1f)
+    @get:Rule val compose = createComposeRule(ComposeUiTestConfig(effectContext = object : MotionDurationScale {
+        override val scaleFactor: Float get() = motionScale.floatValue
+    }))
 
     private data class Record(val uid: String, val artwork: String?)
     private data class Frame(
@@ -139,6 +145,29 @@ class VinylRecordChangeTest {
 
         compose.runOnIdle { motionEnabled.value = true }
         assertTrue(sampleTransition().all { it == Frame(latest, 1f, 0f) })
+    }
+
+    @Test fun lowSystemScaleHandsOffTheLabelWithoutMovingTheDiscOrArm() {
+        show()
+        compose.runOnIdle { requested.value = second }
+        advanceUntil { it.scale < 0.99f }
+
+        compose.runOnIdle {
+            motionScale.floatValue = 0.5f
+            requested.value = latest
+        }
+        compose.mainClock.advanceTimeByFrame()
+        assertTrue(List(8) { advanceFrame() }.all { it == Frame(latest, 1f, 0f) })
+
+        compose.runOnIdle {
+            motionScale.floatValue = 0.25f
+            requested.value = first
+        }
+        compose.mainClock.advanceTimeByFrame()
+        assertTrue(List(8) { advanceFrame() }.all { it == Frame(first, 1f, 0f) })
+
+        compose.runOnIdle { motionScale.floatValue = 1f }
+        assertTrue(sampleTransition().all { it == Frame(first, 1f, 0f) })
     }
 
     @Test fun discShrinksAroundItsCenterWhileTheTonearmStaysParked() {

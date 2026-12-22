@@ -8,19 +8,21 @@ import com.leyu.melora.ui.common.PageBackHandler as BackHandler
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.rememberSplineBasedDecay
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.gestures.AnchoredDraggableDefaults
+import androidx.compose.foundation.gestures.FlingBehavior
+import androidx.compose.foundation.gestures.ScrollScope
 import androidx.compose.foundation.gestures.DraggableAnchors
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.anchoredDraggable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.animateTo
-import androidx.compose.foundation.gestures.animateToWithDecay
+import androidx.compose.foundation.gestures.snapTo
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -54,6 +56,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
@@ -159,12 +162,16 @@ internal fun ContinuousPlayerSheet(
     var sheetCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var miniBounds by remember { mutableStateOf<Rect?>(null) }
     var fullBounds by remember { mutableStateOf<Rect?>(null) }
-    val decay = rememberSplineBasedDecay<Float>()
-    val fling = AnchoredDraggableDefaults.flingBehavior(
-        state = sheetState,
-        positionalThreshold = { distance -> distance * 0.35f },
-        animationSpec = PlayerPageSnapSpec,
-    )
+    val animationsOn by rememberUpdatedState(rememberPlayerMotionScale() > 0f && !eInkMode)
+    // 没有动效时直接提交端点，不依赖下一帧完成返回或释放手势。
+    suspend fun moveSheet(target: PlayerSheetAnchor) {
+        if (animationsOn) sheetState.animateTo(target, PlayerPageSnapSpec) else sheetState.snapTo(target)
+    }
+
+    suspend fun moveQueue(page: Int) {
+        if (animationsOn) verticalPagerState.animateScrollToPage(page, animationSpec = PlayerPageSnapSpec)
+        else verticalPagerState.scrollToPage(page)
+    }
 
     BoxWithConstraints(modifier.fillMaxSize().clipToBounds()) {
         val twoPanes = playerUsesTwoPanes(maxWidth.value, maxHeight.value)
@@ -190,7 +197,7 @@ internal fun ContinuousPlayerSheet(
         fun expandPlayer() {
             backState.transitionTo(scope, PlayerSheetTransition.Expand) {
                 verticalPagerState.scrollToPage(0)
-                sheetState.animateTo(PlayerSheetAnchor.Expanded, PlayerPageSnapSpec)
+                moveSheet(PlayerSheetAnchor.Expanded)
             }
         }
         LaunchedEffect(backState.expandRequest) {
@@ -211,6 +218,9 @@ internal fun ContinuousPlayerSheet(
                     (verticalPagerState.currentPage == 0 && abs(verticalPagerState.currentPageOffsetFraction) < 0.001f)
             }
         }
+        // 视觉上刚离开展开位置时，队列仍在向外层传递手指位移。不能以淡出进度取消它。
+        val queueGestureActive = LocalPageActive.current && backState.transition == null &&
+            sheetState.settledValue == PlayerSheetAnchor.Expanded
         val expanded by remember(progress) { derivedStateOf { progress() >= 0.99f } }
         val collapsed by remember(progress, sheetState) {
             derivedStateOf { playerSheetIsCollapsed(sheetState.settledValue, sheetState.targetValue, progress()) }
@@ -263,12 +273,42 @@ internal fun ContinuousPlayerSheet(
             recordChange = recordChange,
         )
 
-        val nestedScroll = remember(sheetState, travel, velocityThreshold, decay, canCollapse, offset) {
+        // 直接拖动与内层分页传来的拖动共用判定和收尾。直接拖动已持有滚动锁，不能再次申请。
+        val fling = remember(sheetState, travel, velocityThreshold) {
+            object : FlingBehavior {
+                // 抬手事件可能携带最后一段位移，分页只传递 MOVE，且松手速度可能为零。
+                // 只在已接管的拖动中计入一次，不消费事件，也不改变页面的点击和翻页判定。
+                var releaseDelta = 0f
+
+                fun target(velocity: Float): PlayerSheetAnchor {
+                    val position = (offset() + releaseDelta).coerceIn(0f, travel)
+                    releaseDelta = 0f
+                    return playerSheetTarget(position, travel, velocity, velocityThreshold, sheetState.settledValue)
+                }
+
+                suspend fun moveTo(end: Float, velocity: Float, place: (Float) -> Unit) {
+                    if (animationsOn && offset() != end) {
+                        animate(offset(), end, velocity, PlayerPageSnapSpec) { value, _ ->
+                            place(value.coerceIn(0f, travel))
+                        }
+                    }
+                    place(end)
+                }
+
+                override suspend fun ScrollScope.performFling(initialVelocity: Float): Float {
+                    val end = sheetState.anchors.positionOf(target(initialVelocity))
+                    moveTo(end, initialVelocity) { scrollBy(it - offset()) }
+                    return 0f
+                }
+            }
+        }
+        val nestedScroll = remember(fling, canCollapse, offset) {
             object : NestedScrollConnection {
                 suspend fun settle(velocity: Float): Velocity {
-                    val target = playerSheetTarget(offset(), travel, velocity, velocityThreshold, sheetState.settledValue)
-                    val consumed = sheetState.animateToWithDecay(target, velocity, PlayerPageSnapSpec, decay)
-                    return Velocity(0f, consumed)
+                    sheetState.anchoredDrag(fling.target(velocity)) { anchors, target ->
+                        fling.moveTo(anchors.positionOf(target), velocity) { dragTo(it) }
+                    }
+                    return Velocity(0f, velocity)
                 }
                 override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset =
                     if (source == NestedScrollSource.UserInput && backState.transition == null && offset() > 0.5f) {
@@ -285,7 +325,7 @@ internal fun ContinuousPlayerSheet(
 
                 // 只接续播放器实际发生的位移；详情页遗留的惯性不能在返回后突然收起播放器。
                 override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
-                    if (canCollapse() && offset() > 0.5f) settle(available.y)
+                    if (!collapsed && canCollapse() && offset() > 0.5f) settle(available.y)
                     else Velocity.Zero
             }
         }
@@ -307,10 +347,10 @@ internal fun ContinuousPlayerSheet(
             val action = backAction()
             when (action) {
                 PlayerSheetBackAction.Collapse -> backState.transitionTo(scope, PlayerSheetTransition.Collapse) {
-                    sheetState.animateTo(PlayerSheetAnchor.Collapsed, PlayerPageSnapSpec)
+                    moveSheet(PlayerSheetAnchor.Collapsed)
                 }
                 PlayerSheetBackAction.ReturnToPlayer -> backState.transitionTo(scope, PlayerSheetTransition.ReturnToPlayer) {
-                    verticalPagerState.animateScrollToPage(0, animationSpec = PlayerPageSnapSpec)
+                    moveQueue(0)
                 }
                 else -> Unit
             }
@@ -372,6 +412,21 @@ internal fun ContinuousPlayerSheet(
                     }
                     // 端点坐标位于位移层内部，不能把容器 translationY 再算入封面轨迹。
                     .onPlaced { sheetCoordinates = it }
+                    .pointerInput(fling) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            // 上次的 fling 可能在抬手事件分发完成后才执行。
+                            fling.releaseDelta = 0f
+                            while (true) {
+                                val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull() ?: break
+                                if (change.id != down.id) break
+                                if (!change.pressed) {
+                                    fling.releaseDelta = change.position.y - change.previousPosition.y
+                                    break
+                                }
+                            }
+                        }
+                    }
                     .nestedScroll(nestedScroll)
                     .anchoredDraggable(sheetState, Orientation.Vertical, enabled = canDrag, flingBehavior = fling)
                     .then(protection?.modifier ?: Modifier)
@@ -431,11 +486,12 @@ internal fun ContinuousPlayerSheet(
                                 onDetailChange = { detailTarget = it },
                                 onCollapse = { backState.transitionTo(scope, PlayerSheetTransition.Collapse) {
                                     verticalPagerState.scrollToPage(0)
-                                    sheetState.animateTo(PlayerSheetAnchor.Collapsed, PlayerPageSnapSpec)
+                                    moveSheet(PlayerSheetAnchor.Collapsed)
                                 } },
                                 lyricPosition = lyricPosition,
                                 motionEnabled = playerMotionEnabled && expanded && (twoPanes || verticalPagerState.currentPage == 0),
                                 queueMotionEnabled = playerMotionEnabled && expanded,
+                                queueGestureActive = queueGestureActive,
                                 lyricFrame = lyricFrameState,
                                 lyricLines = lyricLines,
                                 lyricSource = currentLyric?.source,
@@ -445,7 +501,7 @@ internal fun ContinuousPlayerSheet(
                                 onOpenQueue = {
                                     queueReturnTarget = PlayerSheetAnchor.Expanded
                                     backState.transitionTo(scope, PlayerSheetTransition.OpenQueue) {
-                                        verticalPagerState.animateScrollToPage(1, animationSpec = PlayerPageSnapSpec)
+                                        moveQueue(1)
                                     }
                                 },
                                 onCloseQueue = handleBack,
@@ -607,7 +663,7 @@ internal fun ContinuousPlayerSheet(
                         queueReturnTarget = PlayerSheetAnchor.Collapsed
                         backState.transitionTo(scope, PlayerSheetTransition.OpenQueue) {
                             verticalPagerState.scrollToPage(1)
-                            sheetState.animateTo(PlayerSheetAnchor.Expanded, PlayerPageSnapSpec)
+                            moveSheet(PlayerSheetAnchor.Expanded)
                         }
                     }
                     val miniTitle: @Composable () -> Unit = {

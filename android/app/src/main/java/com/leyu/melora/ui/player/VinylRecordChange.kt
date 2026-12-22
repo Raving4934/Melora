@@ -46,12 +46,14 @@ internal class VinylRecordChange(uid: String, artwork: String?) {
 
 @Composable
 internal fun rememberVinylRecordChange(uid: String, artwork: String?, enabled: Boolean): VinylRecordChange {
-    val record = remember(enabled) { VinylRecordChange(uid, artwork) }
+    // 低倍率直接交接纸标，保留新旧封面的短淡化。
+    val animateSwap = enabled && rememberPlayerMotionScale() > 0.5f
+    val record = remember(animateSwap) { VinylRecordChange(uid, artwork) }
     val latestArtwork by rememberUpdatedState(artwork)
     SideEffect {
         // 同曲封面回填或切到后台时立即同步，不触发下一次换碟。
-        if (!enabled || record.displayedUid == uid) record.show(uid, artwork)
+        if (!animateSwap || record.displayedUid == uid) record.show(uid, artwork)
     }
-    if (enabled) LaunchedEffect(uid) { record.changeTo(uid) { latestArtwork } }
+    if (animateSwap) LaunchedEffect(uid) { record.changeTo(uid) { latestArtwork } }
     return record
 }
