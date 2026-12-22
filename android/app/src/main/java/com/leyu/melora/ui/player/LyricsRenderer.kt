@@ -636,6 +636,7 @@ internal fun LyricsViewport(
     immersive: Boolean = false,
     onPlayLine: ((LyricLine) -> Unit)? = null,
     onTogglePlayback: (() -> Unit)? = null,
+    previewProgress: Float = 0f,
 ) {
     val frame by frameState
     val density = LocalDensity.current
@@ -647,14 +648,22 @@ internal fun LyricsViewport(
     val seekable = !mini && onPlayLine != null
     val immersiveMode = immersive && !mini
     val forceCenter = immersive || centered || config.isCentered
-    val centerFraction = animateFloatAsState(if (forceCenter) 1f else 0f,
+    val morphing = previewProgress > 0f && previewProgress < 1f
+    // 预览先向中线靠拢，交接时与沉浸正文保持同一视觉字号。
+    val miniCenter = animateFloatAsState(if (centered || config.isCentered) 1f else 0f,
         if (mini && animate) PlayerCoverMorphSpec else snap(), label = "miniLyricAlignment")
+    val centerFraction = if (morphing && mini) rememberUpdatedState(maxOf(miniCenter.value, previewProgress * 2f))
+        else miniCenter
     val alignment = if (forceCenter) Alignment.CenterHorizontally else Alignment.Start
     val fontSize = when {
         mini -> config.fontSizeSp.coerceIn(12f, 26f)
         immersive -> IMMERSIVE_LYRICS_FONT_SIZE_SP
         else -> config.fontSizeSp
     }
+    val textScale = if (morphing) {
+        val start = config.fontSizeSp
+        (start + (IMMERSIVE_LYRICS_FONT_SIZE_SP - start) * previewProgress * previewProgress) / fontSize
+    } else 1f
     val lineHeightMultiplier = if (immersiveMode) IMMERSIVE_LYRICS_LINE_HEIGHT_MULTIPLIER else 1.3f
     val miniLineHeight = maxOf(24f, fontSize * 1.5f).sp
     val style = baseStyle.copy(fontSize = fontSize.sp, lineHeight = if (mini) miniLineHeight else (fontSize * lineHeightMultiplier).sp,
@@ -672,6 +681,15 @@ internal fun LyricsViewport(
         val height = constraints.maxHeight
         val index = frame.focusIndex.coerceAtLeast(0)
         val focusedLine = lines.getOrNull(index)
+        // 只有长句或附带译文的当前行需要重新分行，交接时略微淡化，避免整段文字突然铺开。
+        val handoffDistance = kotlin.math.abs(2f * previewProgress - 1f)
+        val reflows = morphing && focusedLine != null && handoffDistance < 0.4f && remember(focusedLine, width, baseStyle, measurer) {
+            focusedLine.translation != null || focusedLine.romanization != null || measurer.measure(
+                focusedLine.text,
+                baseStyle.copy(fontSize = IMMERSIVE_LYRICS_FONT_SIZE_SP.sp, fontWeight = FontWeight.Bold),
+                constraints = Constraints(maxWidth = width),
+            ).lineCount > 1
+        }
         val offset = when {
             focusedLine == null -> 0
             mini -> with(density) { miniLineHeight.roundToPx() / 2 }
@@ -904,7 +922,10 @@ internal fun LyricsViewport(
                             Column(Modifier.fillMaxWidth()
                                 .graphicsLayer {
                                     alpha = if (eInk) 1f else (if (line.isBackground) 0.78f else 1f) * depthAlpha.value
-                                    scaleX = scale.value; scaleY = scale.value
+                                    if (distance != 0) alpha *= handoffDistance
+                                    else if (reflows) alpha *= 0.4f + 1.5f * handoffDistance
+                                    scaleX = scale.value * textScale
+                                    scaleY = scaleX
                                     transformOrigin = TransformOrigin(if (mini) centerFraction.value * 0.5f else if (alignment == Alignment.CenterHorizontally) 0.5f else 0f, 0.5f)
                                     val radiusPx = blurRadius.value * density.density
                                     renderEffect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && radiusPx > 0f)

@@ -9,7 +9,6 @@ import com.leyu.melora.playback.LyricsUiConfig
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.selection.selectable
@@ -91,11 +90,9 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.captionBar
 import androidx.compose.foundation.layout.displayCutout
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -438,22 +435,17 @@ internal fun FullPlayerPageContent(
             }
         }
         val showWatermark by remember(immersion) { derivedStateOf { immersion.value > 0f } }
-        // 重新获焦时状态栏可能短暂可见。正文和封面共用偏好决定的正常占位，避免把这次回调做成位移动画。
+        // 播放画布没有输入框。键盘由编辑页/弹窗避让，不能把上一个窗口的 IME 高度带回播放器。
         val hideStatusBar by MeloraSettings.hideStatusBar.collectAsStateWithLifecycle()
-        val permanentInsets = WindowInsets.displayCutout.union(WindowInsets.ime).union(WindowInsets.captionBar)
+        val permanentInsets = WindowInsets.displayCutout.union(WindowInsets.captionBar)
         val withNavigation = permanentInsets.union(WindowInsets.navigationBarsIgnoringVisibility)
         val normalInsets = if (hideStatusBar) withNavigation else withNavigation.union(WindowInsets(top = stableSystemTopInset()))
         val normalPadding = normalInsets.asPaddingValues()
-        // 普通模式始终保留导航区。沉浸过渡仍跟随导航栏的实际退出和恢复。
-        val playerInsets = when {
-            landscapeImmersivePager -> permanentInsets
-            immersive -> WindowInsets.safeDrawing
-            else -> WindowInsets.safeDrawing.union(withNavigation)
-        }.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
-        val playerTopInset by animateDpAsState(
-            if (immersive) 0.dp else normalPadding.calculateTopPadding(),
-            if (motionEnabled) spring(dampingRatio = 1f, stiffness = 220f) else snap(), label = "playerTopInset",
-        )
+        // 系统栏临时浮现不改变版心。边距只跟随主动进出沉浸的同一个进度。
+        val playerInsets = (if (immersive) permanentInsets else withNavigation)
+            .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
+        val playerTopInset = normalPadding.calculateTopPadding() * (1f - immersion.value)
+        val immersiveBottom = permanentInsets.asPaddingValues().calculateBottomPadding()
         // 竖屏保持纯净；横屏普通页和封面沉浸展示歌名纹理，滑到第3页剧场歌词时平滑让位给两侧流动大字。
         if (!MeloraAppearance.isEInk && maxWidth > maxHeight && showWatermark) ImmersiveTitleWatermark(
             title = track?.title.orEmpty(), immersion = immersion,
@@ -506,7 +498,8 @@ internal fun FullPlayerPageContent(
             val chromeHeight = with(LocalDensity.current) { (headingHeightPx + transportHeightPx).toDp() }
             PortraitCoverSpace(
                 normal = (maxHeight - normalPadding.calculateTopPadding() - normalPadding.calculateBottomPadding() - chromeHeight).coerceAtLeast(0.dp),
-                immersive = (maxHeight - permanentInsets.asPaddingValues().calculateBottomPadding()).coerceAtLeast(0.dp),
+                immersive = (maxHeight - immersiveBottom).coerceAtLeast(0.dp),
+                normalOrigin = normalPadding.calculateTopPadding() + with(LocalDensity.current) { headingHeightPx.toDp() },
             )
         }
         val centered = nowPlayingArtworkShape(coverStyle) == NowPlayingArtworkShape.Circle
@@ -952,10 +945,7 @@ internal fun FullPlayerPageContent(
                 pane(Modifier.fillMaxSize())
             }
         } else {
-            val bottomInset by animateDpAsState(
-                playerInsets.asPaddingValues().calculateBottomPadding(),
-                if (motionEnabled) spring(dampingRatio = 1f, stiffness = 220f) else snap(), label = "portraitBottomInset",
-            )
+            val bottomInset = lerp(normalPadding.calculateBottomPadding(), immersiveBottom, immersion.value)
             val portraitInsets = playerInsets.only(WindowInsetsSides.Horizontal).union(WindowInsets(bottom = bottomInset))
             playerAndQueue(Modifier.fillMaxSize()) {
                 Column(
@@ -1988,7 +1978,7 @@ private fun AnimatedContentTransitionScope<UiTrack?>.playerHeadingTransition(ani
     return (enter togetherWith exit).using(null)
 }
 
-private data class PortraitCoverSpace(val normal: Dp, val immersive: Dp)
+private data class PortraitCoverSpace(val normal: Dp, val immersive: Dp, val normalOrigin: Dp)
 
 // 端点均为播放器视口内的像素。沉浸端点相对第 1 页测量，翻页偏移仅在放置时计入。
 private class LandscapeArtworkAnchors {
@@ -2132,36 +2122,53 @@ private fun PlayerCoverPage(
         val topSpace = if (lyricsInCover) lerp(normalTop, immersiveTop, t)
             else ((maxHeight - side - timeHeight) / 2f).coerceAtLeast(0.dp)
         val normalLyricWidth = if (roomyLyrics) maxWidth else normalSide
-        // 歌词焦点在视口中线。直接插值两端高度，收回时不会越过普通焦点再回弹。
         val immersiveLyricHeight = (immersivePaneHeight - immersiveTop - floatingSide - immersiveTimeHeight - 24.dp).coerceAtLeast(0.dp)
-        val lyricHeight = lerp(if (miniLyricsEnabled) normalLyricHeight else 0.dp, immersiveLyricHeight, t)
+        val previewSlot = if (normalLyricsVisible) normalLyricHeight else 0.dp
+        val lyricHeight = lerp(previewSlot, immersiveLyricHeight, t)
+        // 在屏幕坐标中定位当前句。海报直接在最终焦点淡入，预览提前靠近终点，退回时原路返回。
+        val focusShift = if (portraitSpace != null && t > 0f && t < 1f) {
+            val from = portraitSpace.normalOrigin + normalTop + normalSide + previewSlot / 2
+            val to = immersiveTop + floatingSide + immersiveTimeHeight + immersiveLyricHeight / 2
+            (to - from) * (1f - t) * (if (normalLyricsVisible) t else 1f)
+        } else 0.dp
         val lyricWidth = lerp(maxWidth * (1f - centering) + normalLyricWidth * centering, maxWidth, t)
+        // 切歌淡入只由歌曲和歌词状态驱动，沉浸进出不重置它。
+        val opacity = if (normalLyricsVisible) rememberMiniLyricOpacity(
+            track?.uid, lyrics.isEmpty(), motionEnabled && !MeloraAppearance.isEInk,
+        ) else null
+        val posterFadeEnd = 0.4f
+        val previewMode = normalLyricsVisible && t < 0.5f
         val lyricsContent: @Composable (Modifier) -> Unit = { lyricsModifier ->
-            val opacity = if (immersive) null else rememberMiniLyricOpacity(
-                track?.uid, lyrics.isEmpty(), motionEnabled && !MeloraAppearance.isEInk,
-            )
             val preview = lyricsModifier.testTag("player-mini-lyrics")
-            if (!immersive && opacity == null) {
+            if (previewMode && opacity == null) {
                 // 保留原有热区，等待期间不渲染或朗读「暂无歌词」。
                 Spacer(preview.clickable(onClickLabel = "查看歌词", onClick = onNavigateToLyrics))
             } else key(track?.uid, lyricContentKey(lines)) {
                 LyricsViewport(
                     lines = lines, position = position,
                     config = LyricsUiConfig(fontSizeSp = miniFontSize, isWordLiftEnabled = wordLiftEnabled),
-                    mini = !immersive, immersive = immersive,
+                    mini = previewMode, immersive = !previewMode,
+                    previewProgress = if (normalLyricsVisible && !twoPanes) t else 0f,
                     frameState = frame, motionEnabled = motionEnabled,
                     centered = (centered && (!compact || immersive)) || largePortrait,
                     modifier = preview
                         .then(
                             when {
-                                immersive || roomyLyrics -> Modifier.lyricViewportFade()
+                                !previewMode || roomyLyrics -> Modifier.lyricViewportFade()
                                 !compact -> Modifier.lyricViewportFade(0.14f)
                                 else -> Modifier
                             },
                         )
-                        .graphicsLayer { alpha = opacity?.value ?: if (miniLyricsEnabled) 1f else immersion.value },
+                        .graphicsLayer {
+                            alpha = when {
+                                poster != null -> (t - posterFadeEnd) / (1f - posterFadeEnd)
+                                previewMode -> opacity?.value ?: 0f
+                                else -> 1f
+                            }
+                        }
+                        .then(if (!immersive && !previewMode) Modifier.clearAndSetSemantics {} else Modifier),
                     onLineClick = when {
-                        !immersive -> { _ -> onNavigateToLyrics() }
+                        !immersive && previewMode -> { _ -> onNavigateToLyrics() }
                         canPlayLyrics -> seekToLyric
                         else -> null
                     },
@@ -2194,27 +2201,24 @@ private fun PlayerCoverPage(
                 }
                 if (t > 0f) ImmersiveTrackTime(position, state.durationMs,
                     Modifier.height(timeHeight).graphicsLayer { alpha = immersion.value })
-                if (album != null && t < 0.99f) {
-                    val posterAlpha = (1f - t * 2f).coerceIn(0f, 1f)
-                    Column(
+                // 海报标题和沉浸歌词依次使用封面下方的空间，避免隐形标题挤动歌词焦点。
+                if (album != null && t < posterFadeEnd) {
+                    Spacer(Modifier.height((album.gap + extraCoverToTitle) * (1f - t)))
+                    PlayerHeading(
+                        track = track,
+                        layout = poster,
+                        animate = motionEnabled && !MeloraAppearance.isEInk,
+                        centered = centered,
                         modifier = Modifier.width(album.column)
-                            .graphicsLayer { alpha = posterAlpha }
-                            .then(if (immersive) Modifier.clearAndSetSemantics {} else Modifier),
-                        horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
-                    ) {
-                        Spacer(Modifier.height((album.gap + extraCoverToTitle) * (1f - t)))
-                        PlayerHeading(
-                            track = track,
-                            layout = poster,
-                            animate = motionEnabled && !MeloraAppearance.isEInk,
-                            centered = centered,
-                            modifier = Modifier.fillMaxWidth().testTag("player-poster-heading"),
-                        )
-                    }
-                }
-                if (lyricsInCover && ((miniLyricsEnabled && poster == null) || t > 0f)) {
-                    Spacer(Modifier.height(12.dp))
-                    lyricsContent(Modifier.width(lyricWidth).height(lyricHeight))
+                            .graphicsLayer { alpha = 1f - t / posterFadeEnd }
+                            .then(if (immersive) Modifier.clearAndSetSemantics {} else Modifier)
+                            .testTag("player-poster-heading"),
+                    )
+                } else if (normalLyricsVisible || (lyricsInCover && t >= posterFadeEnd)) {
+                    // 视口中心就是歌词焦点。只收窄上下边缘，歌词不会盖住封面或操作栏。
+                    val trim = minOf(lyricHeight, abs(focusShift.value).dp * 2)
+                    Spacer(Modifier.height(12.dp + if (focusShift > 0.dp) trim else 0.dp))
+                    lyricsContent(Modifier.width(lyricWidth).height(lyricHeight - trim))
                 }
             }
         }

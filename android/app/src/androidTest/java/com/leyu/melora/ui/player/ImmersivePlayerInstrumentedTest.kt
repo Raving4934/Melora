@@ -392,7 +392,7 @@ class ImmersivePlayerInstrumentedTest {
     }
 
     // API 30 起可以独立设置系统栏的当前内距和忽略可见性的内距。
-    private fun dispatchPlayerBars(statusVisible: Boolean, navigationVisible: Boolean = statusVisible) {
+    private fun dispatchPlayerBars(statusVisible: Boolean, navigationVisible: Boolean = statusVisible, imeBottom: Int = 0) {
         val status = WindowInsetsCompat.Type.statusBars()
         val navigation = WindowInsetsCompat.Type.navigationBars()
         val statusInsets = Insets.of(0, 24, 0, 0)
@@ -404,6 +404,8 @@ class ImmersivePlayerInstrumentedTest {
             .setInsetsIgnoringVisibility(navigation, navigationInsets)
             .setVisible(status, statusVisible)
             .setVisible(navigation, navigationVisible)
+            .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, imeBottom))
+            .setVisible(WindowInsetsCompat.Type.ime(), imeBottom > 0)
             .build()
         ViewCompat.dispatchApplyWindowInsets(view, insets)
     }
@@ -429,9 +431,9 @@ class ImmersivePlayerInstrumentedTest {
                 .map { compose.onNodeWithTag(it) }.toTypedArray()
             val initial = compose.boundsInSameFrame(*nodes)
             compose.mainClock.autoAdvance = false
-            // 从最近任务回来，系统可能先报告可见状态栏，再重新应用隐藏偏好。
-            for ((status, navigation) in listOf(true to true, false to false, false to true)) {
-                compose.runOnIdle { dispatchPlayerBars(statusVisible = status, navigationVisible = navigation) }
+            // 从带键盘的窗口切回播放器，状态栏、输入法和导航栏可能分批恢复。
+            for ((status, navigation, ime) in listOf(Triple(true, true, 160), Triple(false, false, 0), Triple(false, true, 0))) {
+                compose.runOnIdle { dispatchPlayerBars(status, navigation, ime) }
                 repeat(20) {
                     compose.mainClock.advanceTimeByFrame()
                     assertEquals("系统栏不应挤动播放页，状态栏=$status，导航栏=$navigation，帧=$it",
@@ -494,6 +496,60 @@ class ImmersivePlayerInstrumentedTest {
             val restored = compose.boundsInSameFrame(cover).single().center
             assertEquals(original.x, restored.x, 1f)
             assertEquals(original.y, restored.y, 1f)
+        }
+
+    @SdkSuppress(minSdkVersion = 30)
+    @Test
+    fun portraitPosterDoesNotPushLyricsAtTheEndOfImmersion() {
+        val original = MeloraSettings.miniLyricsEnabled.value
+        try {
+            MeloraSettings.miniLyricsEnabled.value = false
+            showPlayer(motionEnabled = true, viewport = DpSize(360.dp, 780.dp), simulateSystemBars = true)
+            val heading = compose.onNodeWithTag("player-poster-heading")
+            val focus = compose.onNodeWithText("慢慢听见海风", useUnmergedTree = true)
+            val normal = compose.awaitStable(heading)
+            compose.mainClock.autoAdvance = false
+            compose.runOnIdle { immersive.value = true }
+            compose.mainClock.advanceTimeBy(144)
+            val frames = List(40) {
+                compose.mainClock.advanceTimeByFrame()
+                compose.boundsInSameFrame(focus).single()
+            }
+            assertTrue("歌词淡入时就应在最终位置，轨迹=$frames",
+                frames.all { !it.isEmpty && abs(it.center.y - frames.last().center.y) <= 3f })
+            compose.runOnIdle { immersive.value = false }
+            compose.mainClock.advanceTimeBy(64)
+            assertEquals("收起时应保持正文字号", frames.last().height,
+                compose.boundsInSameFrame(focus).single().height, 1f)
+            compose.mainClock.advanceTimeBy(1_000)
+            compose.onNodeWithTag("player-mini-lyrics").assertDoesNotExist()
+            assertEquals(normal, compose.boundsInSameFrame(heading).single())
+        } finally {
+            compose.mainClock.autoAdvance = true
+            MeloraSettings.miniLyricsEnabled.value = original
+        }
+    }
+
+    @SdkSuppress(minSdkVersion = 30)
+    @Test
+    fun portraitPreviewResizesTheCurrentLineContinuouslyInBothDirections() =
+        withSimulatedPortraitPlayer {
+            val focus = compose.onNodeWithText("慢慢听见海风", useUnmergedTree = true)
+            val normal = compose.awaitStable(focus).height
+            compose.mainClock.autoAdvance = false
+            for (enter in listOf(true, false)) {
+                val initial = compose.boundsInSameFrame(focus).single().height
+                compose.runOnIdle { immersive.value = enter }
+                val heights = listOf(initial) + List(36) {
+                    compose.mainClock.advanceTimeByFrame()
+                    compose.boundsInSameFrame(focus).single().height
+                }
+                assertTrue("当前句字号突变，进入=$enter，高度=$heights",
+                    heights.zipWithNext().all { (a, b) -> abs(a - b) <= 6f })
+                compose.mainClock.advanceTimeBy(1_000)
+                val end = compose.boundsInSameFrame(focus).single().height
+                if (enter) assertTrue(end > normal) else assertEquals(normal, end, 1f)
+            }
         }
 
     @SdkSuppress(minSdkVersion = 30)
@@ -603,26 +659,32 @@ class ImmersivePlayerInstrumentedTest {
 
     @SdkSuppress(minSdkVersion = 30)
     @Test
-    fun delayedNavigationInsetReleaseKeepsImmersiveArtworkContinuous() =
+    fun immersiveCoverAndFullLyricsKeepTheirFocusAcrossTransientInsets() =
         withSimulatedPortraitPlayer { cover ->
             compose.runOnIdle {
                 immersive.value = true
                 dispatchPlayerBars(statusVisible = false, navigationVisible = true)
             }
-            val before = compose.awaitStable(cover)
             val pages = compose.onNodeWithTag("player-pages")
-            val beforeHeight = pages.fetchSemanticsNode().size.height
-
-            compose.mainClock.autoAdvance = false
-            compose.runOnIdle { dispatchPlayerBars(statusVisible = false) }
-            repeat(2) {
-                compose.mainClock.advanceTimeByFrame()
-                val during = compose.boundsInSameFrame(cover).single()
-                assertEquals("导航栏回调不应使封面中心跳动", before.center.y, during.center.y, 1f)
-                assertEquals("导航栏回调不应使封面宽度突变", before.width, during.width, 1f)
+            val focus = compose.onNodeWithText("慢慢听见海风", useUnmergedTree = true)
+            fun verifyStable(vararg nodes: SemanticsNodeInteraction) {
+                compose.awaitStable(nodes.first())
+                val initial = compose.boundsInSameFrame(*nodes)
+                compose.mainClock.autoAdvance = false
+                for ((bars, ime) in listOf(false to 0, true to 200, true to 0, false to 0)) {
+                    compose.runOnIdle { dispatchPlayerBars(statusVisible = bars, imeBottom = ime) }
+                    for (step in listOf(16L, 96L, 600L)) {
+                        compose.mainClock.advanceTimeBy(step)
+                        assertEquals("临时系统栏或键盘不应移动歌词，bars=$bars ime=$ime step=$step",
+                            initial, compose.boundsInSameFrame(*nodes))
+                    }
+                }
+                compose.mainClock.autoAdvance = true
             }
-            compose.mainClock.advanceTimeBy(1_600)
-            assertEquals(beforeHeight + 48, pages.fetchSemanticsNode().size.height)
+            verifyStable(cover, pages, focus)
+            compose.runOnIdle { dispatchPlayerBars(statusVisible = true) }
+            pages.performTouchInput { swipeLeft() }
+            verifyStable(compose.onNodeWithTag("player-full-lyrics"), pages, focus)
         }
 
     @Test
