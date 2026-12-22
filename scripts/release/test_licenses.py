@@ -115,7 +115,8 @@ class LicenseManifestTest(unittest.TestCase):
     def test_js_package_lock_is_covered(self) -> None:
         package_entries = [entry for entry in self.entries if entry.get("packages")]
         package_patterns = [(pattern, entry) for entry in package_entries for pattern in entry["packages"]]
-        bundle = (ASSET_ROOT / "sdk/music-sdk.js").read_text(encoding="utf-8")
+        # The SDK build verifies packages against esbuild's emitted inputs.
+        # The offline lockfile check also covers tools excluded from the bundle.
         package_lock = json.loads(PACKAGE_LOCK.read_text(encoding="utf-8"))
         runtime_packages = []
         for package_path, metadata in package_lock["packages"].items():
@@ -127,7 +128,6 @@ class LicenseManifestTest(unittest.TestCase):
             if not metadata.get("dev", False):
                 runtime_packages.append(package_name)
                 self.assertTrue(any(entry["scope"] == "packaged-js" for entry in matches), package_name)
-                self.assertIn(f"node_modules/{package_name}", bundle, package_name)
 
         expected_runtime_packages = sorted(
             package

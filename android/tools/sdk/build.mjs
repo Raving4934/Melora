@@ -2,13 +2,11 @@ import { build } from 'esbuild'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import fs from 'node:fs'
-import os from 'node:os'
 
 const root = path.dirname(fileURLToPath(import.meta.url))
 const outfile = path.resolve(root, '../../app/src/main/assets/sdk/music-sdk.js')
 const licenseManifestFile = path.resolve(root, '../../app/src/main/assets/licenses/manifest.json')
 const checkOnly = process.argv.includes('--check')
-const buildTarget = checkOnly ? path.join(os.tmpdir(), `melora-music-sdk-${process.pid}.js`) : outfile
 
 const aliasPlugin = {
   name: 'melora-alias',
@@ -25,7 +23,8 @@ const result = await build({
   format: 'iife',
   target: 'es2020',
   platform: 'browser',
-  outfile: buildTarget,
+  outfile,
+  write: false,
   charset: 'utf8',
   // The APK ships the full license/notice manifest separately; bundle comments are not the source of truth.
   legalComments: 'none',
@@ -39,23 +38,11 @@ const result = await build({
 })
 
 const packageNameFromInput = input => {
-  const normalized = input.split(path.sep).join('/')
-  const marker = '/node_modules/'
-  const markerIndex = normalized.indexOf(marker)
-  const relative = markerIndex >= 0
-    ? normalized.slice(markerIndex + marker.length)
-    : normalized.startsWith('node_modules/')
-      ? normalized.slice('node_modules/'.length)
-      : null
-  if (!relative) return null
-  const parts = relative.split('/')
-  return parts[0]?.startsWith('@') ? `${parts[0]}/${parts[1]}` : parts[0]
+  const segments = `/${input.replaceAll('\\', '/')}`.split('/node_modules/')
+  if (segments.length === 1) return null
+  const [scopeOrName, name] = segments.at(-1).split('/')
+  return scopeOrName.startsWith('@') ? `${scopeOrName}/${name}` : scopeOrName
 }
-
-const matchesCoverage = (value, patterns) => patterns.some(pattern => {
-  if (pattern.endsWith('/*')) return value.startsWith(pattern.slice(0, -1))
-  return value === pattern
-})
 
 const validateLicenseManifest = (manifest, inputs) => {
   const entries = Array.isArray(manifest.entries) ? manifest.entries : []
@@ -71,23 +58,35 @@ const validateLicenseManifest = (manifest, inputs) => {
     }
   }
 
-  const bundledPackages = new Set(inputs.map(packageNameFromInput).filter(Boolean))
-  const packagePatterns = entries.flatMap(entry => entry.packages || [])
-  const missingPackages = [...bundledPackages].filter(packageName => !matchesCoverage(packageName, packagePatterns))
+  // 只核对实际贡献到成品的输入。构建工具许可不能充当产物许可。
+  const bundledPackages = new Set(Object.entries(inputs)
+    .filter(([, input]) => input.bytesInOutput > 0)
+    .map(([input]) => packageNameFromInput(input))
+    .filter(Boolean))
+  const declaredPackages = new Set(entries.filter(entry => entry.scope === 'packaged-js')
+    .flatMap(entry => entry.packages ?? []))
+  const missingPackages = [...bundledPackages].filter(packageName => !declaredPackages.has(packageName))
   if (missingPackages.length) {
     throw new Error(`JS bundle 有未归档的依赖: ${missingPackages.sort().join(', ')}`)
+  }
+  const unbundledPackages = [...declaredPackages].filter(packageName => !bundledPackages.has(packageName))
+  if (unbundledPackages.length) {
+    throw new Error(`许可清单中的依赖未进入 JS bundle: ${unbundledPackages.sort().join(', ')}`)
   }
 
   const musicSdkEntry = entries.find(entry => entry.id === 'music-sdk')
   if (!musicSdkEntry?.assetPaths?.includes('sdk/music-sdk.js')) {
     throw new Error('music-sdk 条目未覆盖 sdk/music-sdk.js')
   }
-  const assetPath = path.resolve(root, '../../app/src/main/assets/sdk/music-sdk.js')
-  if (!fs.existsSync(assetPath)) throw new Error(`JS bundle asset 不存在: ${assetPath}`)
 }
 
+const [bundle] = result.outputFiles
+const [output] = Object.values(result.metafile.outputs)
+if (result.outputFiles.length !== 1 || bundle.path !== outfile) {
+  throw new Error('SDK 必须生成单一的 music-sdk.js 产物')
+}
 const manifest = JSON.parse(fs.readFileSync(licenseManifestFile, 'utf8'))
-validateLicenseManifest(manifest, Object.keys(result.metafile.inputs))
+validateLicenseManifest(manifest, output.inputs)
 
 const resolveMetafileInput = input => path.resolve(root, input)
 
@@ -103,17 +102,17 @@ collectSourceFiles(path.join(root, 'src'))
 const bundledInputs = new Set(Object.keys(result.metafile.inputs).map(resolveMetafileInput))
 const unreachable = sourceFiles.filter(file => !bundledInputs.has(file)).map(file => path.relative(root, file)).sort()
 if (unreachable.length) {
-  if (checkOnly) fs.unlinkSync(buildTarget)
   throw new Error(`SDK 源码存在未进入生产 bundle 的旧链路:
 ${unreachable.join('\n')}`)
 }
 
-const size = fs.statSync(buildTarget).size
+const size = (bundle.contents.byteLength / 1024).toFixed(1)
 if (checkOnly) {
-  const matches = fs.existsSync(outfile) && fs.readFileSync(outfile).equals(fs.readFileSync(buildTarget))
-  fs.unlinkSync(buildTarget)
+  const matches = fs.existsSync(outfile) && fs.readFileSync(outfile).equals(bundle.contents)
   if (!matches) throw new Error('music-sdk.js 与源码构建结果不一致，请运行 npm run build')
-  console.log(`music-sdk bundle is reproducible (${(size / 1024).toFixed(1)} KiB)`)
+  console.log(`music-sdk bundle is reproducible (${size} KiB)`)
 } else {
-  console.log(`music-sdk bundle: ${outfile} (${(size / 1024).toFixed(1)} KiB)`)
+  fs.mkdirSync(path.dirname(outfile), { recursive: true })
+  fs.writeFileSync(outfile, bundle.contents)
+  console.log(`music-sdk bundle: ${outfile} (${size} KiB)`)
 }
