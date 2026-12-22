@@ -300,7 +300,6 @@ internal fun FullPlayerPageContent(
     onDetailCoveredChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
     lyricSource: String? = null,
-    tonearmAngle: (() -> Float)? = null,
     recordChange: VinylRecordChange? = null,
     isVisible: Boolean = true,
     isCollapsed: Boolean = false,
@@ -581,7 +580,6 @@ internal fun FullPlayerPageContent(
                     cornerRadius = radius,
                     artwork = playerArtwork,
                     rotationDegrees = artworkRotation, motionEnabled = motionEnabled,
-                    tonearmAngle = tonearmAngle,
                     recordChange = recordChange,
                 )
             }

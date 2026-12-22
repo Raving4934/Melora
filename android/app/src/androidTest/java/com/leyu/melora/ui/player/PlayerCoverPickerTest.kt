@@ -5,9 +5,9 @@ import java.io.File
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -20,7 +20,6 @@ import com.leyu.melora.ui.boundsInSameFrame
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -43,7 +42,6 @@ import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.leyu.melora.playback.PlayerCoverStyle
@@ -447,109 +445,59 @@ class PlayerCoverPickerTest {
         verifyArtworkMorph(motionEnabled = false)
     }
 
-    @Test fun smallVinylTonearmStaysInsideTheCoverAtBothAnglesAndWhileFading() {
-        val visible = mutableStateOf(false)
-        val playing = mutableStateOf(false)
-        val alpha = mutableFloatStateOf(1f)
-        val density = Density(2f)
-        compose.setContent {
-            CompositionLocalProvider(LocalDensity provides density) {
-                val angle = rememberVinylTonearmAngle(playing.value, motionEnabled = false)
-                Box(
-                    Modifier.size(56.dp).background(Color(0xFF8A7972)).testTag("small-vinyl"),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    NowPlayingArtwork(testPlayerArtwork(), PlayerCoverStyle.Vinyl, Modifier.size(46.dp),
-                        tonearmAngle = angle.takeIf { visible.value }, tonearmAlpha = { alpha.floatValue },
-                        frameCornerRadius = { 10.dp })
-                }
-            }
-        }
-        fun image() = compose.onNodeWithTag("small-vinyl").captureToImage().toPixelMap()
-        val bareDisc = image()
-        compose.runOnIdle { visible.value = true }
-        val parked = changedPixels(bareDisc, image())
-        compose.runOnIdle { alpha.floatValue = 0.6f }
-        val fadedParked = changedPixels(bareDisc, image(), threshold = 0.03f)
-
-        val inset = with(density) { 5.dp.roundToPx() }
-        val side = with(density) { 46.dp.roundToPx() }
-        fun inCover(point: IntOffset) = point.x in inset until inset + side && point.y in inset until inset + side
-        fun x(point: IntOffset) = (point.x + 0.5f - inset) / side
-        fun y(point: IntOffset) = (point.y + 0.5f - inset) / side
-        fun inParkedHead(point: IntOffset) =
-            x(point) in 0.95f..0.99f && y(point) in 0.21f..0.25f
-        assertTrue("the fixed pivot remains outside the disc during the cover morph", parked.any { point ->
-            x(point) in 0.78f..0.82f && y(point) in 0.048f..0.08f
-        })
-        assertTrue("parked needle shows outside the grooves", parked.any(::inParkedHead))
-        assertTrue("parked arm and shadow fit within the small cover", parked.all(::inCover))
-        assertTrue("fading preserves the arm silhouette", fadedParked.containsAll(parked))
-
-        compose.runOnIdle { playing.value = true; alpha.floatValue = 1f }
-        val lowered = changedPixels(bareDisc, image())
-        assertTrue("playing needle reaches the middle of the groove band", lowered.any { point ->
-            x(point) in 0.77f..0.81f && y(point) in 0.28f..0.32f
-        })
-        assertTrue("the parked end clears when playing", lowered.none(::inParkedHead))
-        assertTrue("lowered arm and shadow fit within the small cover", lowered.all(::inCover))
-    }
-
-    @Test fun vinylTonearmHandoffKeepsTheCurrentFrameWhenPlaybackChangesMidDrag() {
-        val playing = mutableStateOf(true)
-        val expanded = mutableStateOf(false)
-        compose.setContent {
-            CompositionLocalProvider(LocalDensity provides Density(2f)) {
-                val angle = rememberVinylTonearmAngle(playing.value, motionEnabled = true)
-                val artwork = testPlayerArtwork()
-                Row {
-                    NowPlayingArtwork(artwork, PlayerCoverStyle.Vinyl,
-                        Modifier.size(88.dp).testTag("shared-vinyl"), tonearmAngle = angle)
-                    NowPlayingArtwork(artwork, PlayerCoverStyle.Vinyl,
-                        Modifier.size(88.dp).testTag("full-vinyl"), motionEnabled = expanded.value, tonearmAngle = angle)
-                }
-            }
-        }
-        fun image(tag: String) = compose.onNodeWithTag(tag).captureToImage().toPixelMap()
-        val lowered = image("shared-vinyl")
-        compose.mainClock.autoAdvance = false
+    @Test fun vinylLabelIsUnobstructedAtMiniAndFullSizesAndDuringHandoff() {
+        val file = createRedArtwork()
         try {
-            compose.runOnIdle { playing.value = false }
-            compose.mainClock.advanceTimeBy(176)
-            val midSwing = image("shared-vinyl")
-            assertTrue("the media pause starts the swing before handoff", changedPixels(lowered, midSwing).isNotEmpty())
-            assertTrue("both layers read the same in-flight frame even before expansion",
-                changedPixels(midSwing, image("full-vinyl")).isEmpty())
-
-            compose.runOnIdle { expanded.value = true }
-            compose.mainClock.advanceTimeByFrame()
-            assertTrue("expanding during the swing keeps the two layers in sync",
-                changedPixels(image("shared-vinyl"), image("full-vinyl")).isEmpty())
-
-            compose.mainClock.advanceTimeBy(600)
-            assertTrue("handoff takes place before the needle finishes parking",
-                changedPixels(midSwing, image("full-vinyl")).isNotEmpty())
+            compose.setContent {
+                CompositionLocalProvider(LocalDensity provides Density(2f)) {
+                    val artwork = testPlayerArtwork(file.toURI().toString())
+                    Column {
+                        NowPlayingArtwork(artwork, PlayerCoverStyle.Vinyl,
+                            Modifier.size(46.dp).testTag("mini-vinyl"), cornerRadius = 11,
+                            motionEnabled = false)
+                        Row {
+                            NowPlayingArtwork(artwork, PlayerCoverStyle.Vinyl,
+                                Modifier.size(88.dp).testTag("full-vinyl"), motionEnabled = false)
+                            NowPlayingArtwork(artwork, PlayerCoverStyle.Vinyl,
+                                Modifier.size(88.dp).testTag("shared-vinyl"), motionEnabled = false,
+                                frameCornerRadius = { 11.dp })
+                        }
+                    }
+                }
+            }
+            compose.waitUntil(5_000) { redSpan(artworkPixels("mini-vinyl")) > 0.5f }
+            listOf("mini-vinyl", "full-vinyl", "shared-vinyl").forEach { tag ->
+                assertVinylLabel(tag, artworkPixels(tag))
+            }
         } finally {
-            compose.mainClock.autoAdvance = true
+            file.delete()
         }
     }
 
-    private fun changedPixels(base: PixelMap, compared: PixelMap, threshold: Float = 0.08f): Set<IntOffset> =
-        buildSet {
-            for (y in 0 until base.height) for (x in 0 until base.width) {
-                val first = base[x, y]
-                val second = compared[x, y]
-                if (maxOf(abs(first.red - second.red), abs(first.green - second.green),
-                        abs(first.blue - second.blue)) >= threshold) add(IntOffset(x, y))
+    @Test fun missingVinylArtworkAddsANoteOnlyInsideTheLabel() {
+        val artwork = PlayerArtwork { 0f }
+        compose.setContent {
+            Box(Modifier.background(Color(0xFF8A7972))) {
+                NowPlayingArtwork(artwork, PlayerCoverStyle.Vinyl,
+                    Modifier.size(120.dp).testTag("vinyl-placeholder"), motionEnabled = false)
             }
         }
+        val loading = artworkPixels("vinyl-placeholder")
+        compose.runOnIdle { artwork.show(null, showsNote = true) }
+        val missing = artworkPixels("vinyl-placeholder")
+        var notePixels = 0
+        for (y in 0 until missing.height) for (x in 0 until missing.width) {
+            if (missing[x, y].luminance() - loading[x, y].luminance() <= 0.08f) continue
+            assertTrue("缺图音符应留在盘心内",
+                abs(x + 0.5f - missing.width / 2f) < missing.width * 0.13f &&
+                    abs(y + 0.5f - missing.height / 2f) < missing.height * 0.13f)
+            notePixels++
+        }
+        assertTrue("确认缺图后盘心应出现可见的音符", notePixels > 0)
+    }
 
     private fun verifyArtworkMorph(motionEnabled: Boolean) {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val file = File(context.cacheDir, "cover-morph-red.png")
-        val bitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.RED) }
-        file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        bitmap.recycle()
+        val file = createRedArtwork()
         val selected = mutableStateOf(PlayerCoverStyle.Default)
         try {
             compose.setContent {
@@ -575,7 +523,7 @@ class PlayerCoverPickerTest {
             val middle = redSpan()
             compose.mainClock.advanceTimeBy(600)
             val vinyl = redSpan()
-            assertTrue("vinyl label should occupy roughly half of the disc: $vinyl", vinyl in 0.35f..0.53f)
+            assertVinylLabel("cover-morph", artworkPixels("cover-morph"))
             if (motionEnabled) {
                 assertTrue("label must shrink continuously, not switch instantly: $middle -> $vinyl", middle > vinyl + 0.03f && middle < 0.98f)
                 compose.runOnIdle { selected.value = PlayerCoverStyle.Default }
@@ -594,24 +542,38 @@ class PlayerCoverPickerTest {
         }
     }
 
-    private fun redSpan(): Float {
-        val pixels = compose.onNodeWithTag("cover-morph").captureToImage().toPixelMap()
+    private fun createRedArtwork(): File {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File.createTempFile("vinyl-red-", ".png", context.cacheDir)
+        val bitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.RED) }
+        file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bitmap.recycle()
+        return file
+    }
+
+    private fun artworkPixels(tag: String): PixelMap =
+        compose.onNodeWithTag(tag).captureToImage().toPixelMap()
+
+    private fun isFixtureRed(color: Color): Boolean =
+        color.red > 0.9f && color.green < 0.1f && color.blue < 0.1f
+
+    private fun redSpan(pixels: PixelMap = artworkPixels("cover-morph")): Float =
+        (0 until pixels.width).count { isFixtureRed(pixels[it, pixels.height / 2]) }.toFloat() / pixels.width
+
+    private fun assertVinylLabel(tag: String, pixels: PixelMap) {
         val y = pixels.height / 2
-        val red = (0 until pixels.width).filter { x ->
-            val color = pixels[x, y]
-            color.red > 0.9f && color.green < 0.1f && color.blue < 0.1f
+        assertEquals("黑胶封面直径应占盘面的 62%，$tag", 0.96f * 0.62f, redSpan(pixels), 0.035f)
+        for (x in pixels.width * 2 / 5..pixels.width * 3 / 5) {
+            assertTrue("黑胶封面中央应保持无遮挡，$tag", isFixtureRed(pixels[x, y]))
         }
-        // 中心轴盖遮住部分像素，尺寸应按纸标两端的间距测量。
-        return if (red.isEmpty()) 0f else (red.last() - red.first() + 1f) / pixels.width
     }
 
     private fun redCoverage(): Float {
-        val pixels = compose.onNodeWithTag("cover-morph").captureToImage().toPixelMap()
+        val pixels = artworkPixels("cover-morph")
         var red = 0
         var total = 0
         for (y in 0 until pixels.height step 6) for (x in 0 until pixels.width step 6) {
-            val color = pixels[x, y]
-            if (color.red > 0.9f && color.green < 0.1f && color.blue < 0.1f) red++
+            if (isFixtureRed(pixels[x, y])) red++
             total++
         }
         return red.toFloat() / total

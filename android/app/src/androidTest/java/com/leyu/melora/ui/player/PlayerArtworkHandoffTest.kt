@@ -298,8 +298,8 @@ class PlayerArtworkHandoffTest {
         collectUntil { near(it, Color.Red) }
         select("next", next.url)
         awaitRequests(next)
-        // 让唱臂复位，第三首开始换碟时，第二首的请求仍在等待。
-        compose.mainClock.advanceTimeBy(600)
+        // 等待旧封面的保留窗口结束，此时被跳过曲目的封面请求仍未完成。
+        compose.mainClock.advanceTimeBy(500)
         assertColor(placeholder, label())
         select("local", local.url)
         compose.mainClock.advanceTimeByFrame()
@@ -463,7 +463,7 @@ class PlayerArtworkHandoffTest {
 
     private fun label(): Color {
         val image = compose.onNodeWithTag("cover").captureToImage()
-        // 取实色标签内、轴心环外的一点。
+        // 在封面区域内取样，避开中央的缺图图案。
         return image.toPixelMap(image.width / 2, (image.height * 0.59f).toInt(), width = 1, height = 1)[0, 0]
     }
 

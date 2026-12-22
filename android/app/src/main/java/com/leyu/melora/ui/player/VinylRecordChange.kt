@@ -20,9 +20,7 @@ internal class VinylRecordChange(uid: String, artwork: String?) {
         private set
 
     private val discScale = Animatable(1f)
-    private val lift = Animatable(0f)
     val scale get() = discScale.value
-    val armLift get() = lift.value
 
     fun show(uid: String, artwork: String?) {
         displayedUid = uid
@@ -31,21 +29,16 @@ internal class VinylRecordChange(uid: String, artwork: String?) {
 
     suspend fun resetMotion() {
         discScale.snapTo(1f)
-        lift.snapTo(0f)
     }
 
     suspend fun changeTo(uid: String, artwork: () -> String?) {
         if (displayedUid != uid) {
-            // 按切歌时已知的封面决定是否缩盘；抬臂期间回填的图片只更新纸标。
-            val differentCover = displayedArtwork != artwork()
-            if (lift.value < 0.45f) lift.animateTo(0.45f, tween(170, easing = FastOutSlowInEasing))
-            if (differentCover && discScale.value != 0.97f) {
+            if (displayedArtwork != artwork() && discScale.value != 0.97f) {
                 discScale.animateTo(0.97f, tween(140, easing = FastOutSlowInEasing))
             }
             show(uid, artwork())
         }
         if (discScale.value != 1f) discScale.animateTo(1f, tween(220, easing = FastOutSlowInEasing))
-        if (lift.value != 0f) lift.animateTo(0f, tween(220, easing = FastOutSlowInEasing))
     }
 }
 

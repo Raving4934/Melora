@@ -8,10 +8,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.LaunchedEffect
@@ -36,12 +33,7 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.math.PI
-import kotlin.math.cos
 import kotlin.math.roundToInt
-import kotlin.math.sin
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.graphicsLayer
@@ -50,8 +42,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
@@ -71,73 +61,71 @@ import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.common.artworkRetryDelayMs
 import com.leyu.melora.ui.common.isLoadableArtworkUri
 
-// 沟槽与环境反光固定，中心标签随唱片转动，避免整层亮斑像贴纸一样旋转。
+private const val VinylDiscFraction = 0.96f
+private const val VinylLabelFraction = 0.62f
+
+// 反光和沟槽固定在盘面，只有中央封面随播放旋转。
 @Composable
-fun VinylDisc(modifier: Modifier = Modifier) {
+private fun VinylDisc(modifier: Modifier) {
+    val ink = MeloraAppearance.isEInk
     Canvas(modifier) {
-        val outerRadius = size.minDimension / 2f
-        if (outerRadius <= 0f) return@Canvas
-        val discRadius = outerRadius * 0.96f
-        // 柔和环境投影，避免黑胶在浅色/深色背景上像平面贴纸
-        drawCircle(
-            Brush.radialGradient(
-                0.84f to Color.Black.copy(alpha = 0.34f),
-                0.95f to Color.Black.copy(alpha = 0.14f),
-                1f to Color.Transparent,
-                center = center,
-                radius = outerRadius,
-            ),
-            outerRadius,
-        )
-        // 黑胶本体
-        drawCircle(
-            Brush.radialGradient(
-                0f to Color(0xFF181A1F),
-                0.55f to Color(0xFF111216),
-                0.86f to Color(0xFF191B20),
-                0.97f to Color(0xFF0E0F13),
-                1f to Color(0xFF23252B),
-                center = center,
-                radius = discRadius,
-            ),
-            discRadius,
-        )
-        // 细密微沟槽：压低透明度并微调疏密，模拟真实音轨
-        for (step in 46..93) {
-            val alpha = when {
-                step % 7 == 0 -> 0.042f
-                step % 3 == 0 -> 0.028f
-                else -> 0.015f
-            }
-            drawCircle(
-                Color.White.copy(alpha = alpha),
-                discRadius * step / 100f,
-                style = Stroke(width = 0.45.dp.toPx()),
-            )
+        val outer = size.minDimension / 2f
+        if (outer <= 0f) return@Canvas
+        val radius = outer * VinylDiscFraction
+        val label = radius * VinylLabelFraction
+        if (ink) {
+            drawCircle(Color.Black, radius)
+            drawCircle(Color.DarkGray, label)
+            return@Canvas
         }
-        // 只落在音轨环带上的柔和镜面反光（不盖住外缘与中心纸标）
-        val grooveMidRadius = discRadius * 0.695f
-        val grooveBandWidth = discRadius * 0.50f
+
+        drawCircle(
+            Brush.radialGradient(
+                0.94f to Color.Black.copy(alpha = 0.22f),
+                1f to Color.Transparent,
+                center = center, radius = outer,
+            ),
+            outer,
+        )
+        drawCircle(
+            Brush.radialGradient(
+                VinylLabelFraction to Color(0xFF111216),
+                0.84f to Color(0xFF1B1D21),
+                0.96f to Color(0xFF15171B),
+                0.98f to Color(0xFF0D0E11),
+                1f to Color(0xFF26282C),
+                center = center, radius = radius,
+            ),
+            radius,
+        )
+
+        val inner = label + radius * 0.036f
+        val width = radius * 0.96f - inner
+        val clear = Color.White.copy(alpha = 0f)
+        val soft = Color.White.copy(alpha = 0.06f)
         drawCircle(
             Brush.sweepGradient(
-                0f to Color.Transparent,
-                0.08f to Color.White.copy(alpha = 0.07f),
-                0.18f to Color.Transparent,
-                0.50f to Color.Transparent,
-                0.58f to Color.White.copy(alpha = 0.055f),
-                0.68f to Color.Transparent,
-                1f to Color.Transparent,
+                0f to clear, 0.065f to soft, 0.10f to Color.White.copy(alpha = 0.14f),
+                0.135f to soft, 0.205f to clear,
+                0.5f to clear, 0.565f to soft, 0.60f to Color.White.copy(alpha = 0.18f),
+                0.635f to soft, 0.705f to clear, 1f to clear,
             ),
-            grooveMidRadius,
-            style = Stroke(width = grooveBandWidth),
+            inner + width / 2f, style = Stroke(width),
         )
-        // 外圈微弱高光描边
-        drawCircle(Color.White.copy(alpha = 0.12f), discRadius * 0.992f, style = Stroke(0.7.dp.toPx()))
-        // 中心纸标卡口与内凹阴影（匹配 42% 中心封面比例）
-        drawCircle(Color(0xFF0A0B0E), discRadius * 0.445f)
-        drawCircle(Color.White.copy(alpha = 0.09f), discRadius * 0.432f, style = Stroke(0.8.dp.toPx()))
-        drawCircle(Color(0xFF26282E), discRadius * 0.422f)
-        drawCircle(Color(0xFF0C0D10), discRadius * 0.036f)
+        // 小封面降低沟槽密度，避免缩小后纹路粘连。
+        val grooves = (width / 2.5f).toInt().coerceIn(1, 48)
+        val step = width / grooves
+        val stroke = Stroke((step * 0.36f).coerceAtMost(0.6.dp.toPx()))
+        for (i in 1 until grooves) {
+            val color = if (i % 11 == 0) Color.Black.copy(alpha = 0.38f)
+                else Color.White.copy(alpha = 0.055f)
+            drawCircle(color, inner + i * step, style = stroke)
+        }
+        val rim = Stroke((radius * 0.004f).coerceAtMost(0.8.dp.toPx()))
+        drawCircle(Color.White.copy(alpha = 0.15f), radius * 0.992f, style = rim)
+        drawCircle(Color(0xFF0B0C0F), inner)
+        drawCircle(Color.White.copy(alpha = 0.11f), label + radius * 0.022f, style = rim)
+        drawCircle(Color(0xFF24262B), label)
     }
 }
 
@@ -164,30 +152,6 @@ internal fun rememberVinylRotation(playing: Boolean, style: PlayerCoverStyle): (
         }
     }
     return remember(angle) { { angle.value } }
-}
-
-private const val VinylTonearmParkedAngle = -45f
-private val VinylTonearmSwingSpec = tween<Float>(520, easing = FastOutSlowInEasing)
-
-/** 封面交接时两层从同一角度绘制。收起或关闭动画后直接同步停靠位置。 */
-@Composable
-internal fun rememberVinylTonearmAngle(
-    playing: Boolean,
-    motionEnabled: Boolean,
-    recordChange: VinylRecordChange? = null,
-): () -> Float {
-    val target = if (playing) 4f else VinylTonearmParkedAngle
-    val angle = remember { Animatable(target) }
-    LaunchedEffect(target, motionEnabled) {
-        if (angle.value == target) return@LaunchedEffect
-        if (motionEnabled) angle.animateTo(target, VinylTonearmSwingSpec) else angle.snapTo(target)
-    }
-    return remember(angle, recordChange) {
-        {
-            val playbackAngle = angle.value
-            playbackAngle + (VinylTonearmParkedAngle - playbackAngle) * (recordChange?.armLift ?: 0f)
-        }
-    }
 }
 
 /** 封面几何、标签和歌词共享节奏，快速换目标时从当前显示值继续。 */
@@ -218,8 +182,6 @@ internal fun NowPlayingArtwork(
     cornerRadius: Int = 18,
     rotationDegrees: () -> Float = { 0f },
     motionEnabled: Boolean = true,
-    tonearmAngle: (() -> Float)? = null,
-    tonearmAlpha: () -> Float = { 1f },
     frameCornerRadius: (() -> Dp)? = null,
     recordChange: VinylRecordChange? = null,
     miniShadowAlpha: (() -> Float)? = null,
@@ -251,78 +213,26 @@ internal fun NowPlayingArtwork(
         spotShadowColor = ambientShadowColor
         shape = coverShape(frameCornerRadius?.invoke() ?: cornerRadius.dp)
     } else Modifier
-    Box(modifier.then(shadow)) {
-        val showVinyl = style == PlayerCoverStyle.Vinyl || vinyl.value > 0f
-        Box(Modifier.fillMaxSize().then(discMotion), contentAlignment = Alignment.Center) {
-            if (showVinyl) {
-                VinylDisc(Modifier.fillMaxSize().graphicsLayer { alpha = vinyl.value })
-            }
-            // 封面的外轮廓裁切只作用于图片；盘面和唱臂各有自己的绘制范围。
-            val frameClip = if (frameCornerRadius == null) Modifier else Modifier.graphicsLayer {
-                shape = coverShape(frameCornerRadius())
-                clip = true
-            }
-            // 同一张已加载图片只改变裁切和变换，切换封面样式时继续使用原图。
-            val artworkModifier = Modifier.fillMaxSize().then(frameClip).graphicsLayer {
-                val scale = 1f - vinyl.value * 0.595f
-                scaleX = scale
-                scaleY = scale
-                rotationZ = rotationDegrees() + rotationAlignment.value
-                shape = coverShape()
-                clip = true
-            }
-            artwork.Draw(artworkModifier, style)
-            if (showVinyl) {
-                Canvas(Modifier.fillMaxSize().graphicsLayer { alpha = vinyl.value }) {
-                    val radius = size.minDimension / 2f
-                    drawCircle(Color.Black.copy(alpha = 0.42f), radius * 0.052f)
-                    drawCircle(Color(0xFFD6D8DD).copy(alpha = 0.82f), radius * 0.036f, style = Stroke(1.1.dp.toPx()))
-                    drawCircle(Color(0xFF121317), radius * 0.031f)
-                }
-            }
+    Box(modifier.then(shadow).then(discMotion), contentAlignment = Alignment.Center) {
+        if (style == PlayerCoverStyle.Vinyl || vinyl.value > 0f) {
+            VinylDisc(Modifier.fillMaxSize().graphicsLayer { alpha = vinyl.value })
         }
-        if (showVinyl && tonearmAngle != null) {
-            Canvas(Modifier.matchParentSize().graphicsLayer { alpha = vinyl.value * tonearmAlpha() }) {
-                drawVinylTonearm(tonearmAngle())
-            }
+        // 转场裁切只作用于封面，保留盘面外缘的柔光。
+        val frameClip = if (frameCornerRadius == null) Modifier else Modifier.graphicsLayer {
+            shape = coverShape(frameCornerRadius())
+            clip = true
         }
+        // 同一张已加载图片只改变裁切和变换，切换封面样式时继续使用原图。
+        val artworkModifier = Modifier.fillMaxSize().then(frameClip).graphicsLayer {
+            val scale = 1f - vinyl.value * (1f - VinylDiscFraction * VinylLabelFraction)
+            scaleX = scale
+            scaleY = scale
+            rotationZ = rotationDegrees() + rotationAlignment.value
+            shape = coverShape()
+            clip = true
+        }
+        artwork.Draw(artworkModifier, style)
     }
-}
-
-private fun DrawScope.drawVinylTonearm(angle: Float) {
-    val side = size.minDimension
-    if (side <= 0f) return
-
-    // 盘片、臂杆、描边与阴影均按同一边长缩放。停靠针尖越过唱片边缘，整条摆动仍留在封面范围内。
-    val pivot = center + Offset(0.30f, -0.436f) * side
-    val armRadians = angle * PI / 180.0
-    val sine = sin(armRadians).toFloat()
-    val cosine = cos(armRadians).toFloat()
-    fun point(x: Float, y: Float) = pivot + Offset(x * cosine - y * sine, x * sine + y * cosine) * side
-
-    val elbow = point(0.02f, 0.176f)
-    val tip = point(0.006f, 0.235f)
-    val shadowOffset = Offset(0.003f, 0.009f) * side
-    val shadow = Color.Black.copy(alpha = 0.22f)
-    drawLine(shadow, pivot + shadowOffset, elbow + shadowOffset, 0.013f * side, StrokeCap.Round)
-    drawLine(shadow, elbow + shadowOffset, tip + shadowOffset, 0.017f * side, StrokeCap.Round)
-    drawLine(Color(0xFFE2E4E9), pivot, elbow, 0.0105f * side, StrokeCap.Round)
-    drawLine(Color(0xFF9EA4AE), pivot, elbow, 0.004f * side, StrokeCap.Round)
-    drawLine(Color(0xFF2B2E35), elbow, tip, 0.020f * side, StrokeCap.Round)
-    drawLine(
-        color = Color(0xFFD5D8DF),
-        start = (elbow + tip) / 2f,
-        end = tip,
-        strokeWidth = 0.006f * side,
-        cap = StrokeCap.Round,
-    )
-
-    // 固定轴座
-    val baseRadius = side * 0.044f
-    drawCircle(Color.Black.copy(alpha = 0.24f), baseRadius * 1.12f, center = pivot)
-    drawCircle(Color(0xFFD8DBE2), baseRadius, center = pivot)
-    drawCircle(Color(0xFF2A2D34), baseRadius * 0.62f, center = pivot)
-    drawCircle(Color(0xFFAEB4BE), baseRadius * 0.24f, center = pivot)
 }
 
 private const val PreviousTrackArtworkHoldMs = 450L
@@ -397,7 +307,6 @@ private fun freezeArtworkLayers(layers: List<ArtworkLayer>, limit: Int): List<Ar
 internal class PlayerArtwork(val darkness: () -> Float) {
     private data class Frame(
         val layers: List<ArtworkLayer> = emptyList(),
-        val showsPlaceholder: Boolean = true,
         val showsNote: Boolean = false,
     )
 
@@ -408,7 +317,7 @@ internal class PlayerArtwork(val darkness: () -> Float) {
 
     fun show(image: CoilImage?, showsNote: Boolean = false) {
         frame = if (image == null) Frame(showsNote = showsNote)
-        else Frame(listOf(ArtworkLayer.Cover(image) { 1f }), showsPlaceholder = false)
+        else Frame(listOf(ArtworkLayer.Cover(image) { 1f }))
     }
 
     suspend fun fadeTo(image: CoilImage, isCurrent: () -> Boolean) {
@@ -445,21 +354,15 @@ internal class PlayerArtwork(val darkness: () -> Float) {
     @Composable
     fun Draw(modifier: Modifier, style: PlayerCoverStyle) {
         Box(modifier, contentAlignment = Alignment.Center) {
-            if (frame.showsPlaceholder) {
-                if (style == PlayerCoverStyle.Vinyl) {
-                    Box(
-                        Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF1E2128), Color(0xFF14161A)))),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        VinylDisc(Modifier.fillMaxWidth(0.88f).aspectRatio(1f))
+            if (frame.showsNote) {
+                val ink = MeloraAppearance.isEInk
+                Icon(rememberVectorPainter(DuotoneIcons.Song), {
+                    when {
+                        style == PlayerCoverStyle.Vinyl -> Color.White.copy(alpha = 0.72f)
+                        ink -> EInkPlayerColors.textSecondary
+                        else -> lerp(LightPlayerColors.textPrimary, DarkPlayerColors.textPrimary, darkness()).copy(alpha = 0.56f)
                     }
-                } else if (frame.showsNote) {
-                    val ink = MeloraAppearance.isEInk
-                    Icon(rememberVectorPainter(DuotoneIcons.Song), {
-                        if (ink) EInkPlayerColors.textSecondary
-                        else lerp(LightPlayerColors.textPrimary, DarkPlayerColors.textPrimary, darkness()).copy(alpha = 0.56f)
-                    }, null, Modifier.fillMaxSize(0.28f))
-                }
+                }, null, Modifier.fillMaxSize(0.28f))
             }
             frame.layers.forEach { it.Draw(Modifier.matchParentSize()) }
         }

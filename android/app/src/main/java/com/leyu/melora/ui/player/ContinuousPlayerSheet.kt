@@ -285,11 +285,6 @@ internal fun ContinuousPlayerSheet(
             },
             recordChange = recordChange,
         )
-        val tonearmAngle = rememberVinylTonearmAngle(
-            playing = state.playing,
-            motionEnabled = vinylMotionEnabled,
-            recordChange = recordChange,
-        )
 
         // 直接拖动与内层分页传来的拖动共用判定和收尾。直接拖动已持有滚动锁，不能再次申请。
         val fling = remember(sheetState, travel, velocityThreshold) {
@@ -550,7 +545,6 @@ internal fun ContinuousPlayerSheet(
                                 playerArtwork = playerArtwork,
                                 coverStyle = playerCoverStyle,
                                 artworkRotation = vinylRotation,
-                                tonearmAngle = tonearmAngle,
                                 recordChange = recordChange,
                                 onPageVisualChanged = { pageVisual = it },
                                 onDetailCoveredChange = { detailCovered = it },
@@ -948,8 +942,6 @@ internal fun ContinuousPlayerSheet(
                             style = playerCoverStyle,
                             artwork = playerArtwork,
                             rotationDegrees = vinylRotation, motionEnabled = playerMotionEnabled,
-                            tonearmAngle = tonearmAngle,
-                            tonearmAlpha = progress,
                             miniShadowAlpha = miniShadowAlpha,
                             recordChange = recordChange,
                             frameCornerRadius = {
