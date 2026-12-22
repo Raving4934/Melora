@@ -58,7 +58,7 @@ internal fun readDsfLyrics(input: SeekableByteChannel): EmbeddedLyrics? = readId
     }
 }
 
-internal fun readContainerTags(input: SeekableByteChannel, extension: String): LocalTagPatch? = readId3Container {
+internal fun readContainerTags(input: SeekableByteChannel, extension: String): LocalTagPatch? =
     when (extension) {
         ".wav" -> {
             val layout = input.wavLayout()
@@ -81,7 +81,6 @@ internal fun readContainerTags(input: SeekableByteChannel, extension: String): L
         }
         else -> null
     }
-}
 
 internal fun patchWavTags(file: File, patch: LocalTagPatch) = replaceContainer(file) { target ->
     val infoKeys = buildSet {

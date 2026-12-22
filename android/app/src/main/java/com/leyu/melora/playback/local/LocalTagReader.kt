@@ -203,7 +203,7 @@ object LocalTagReader {
         }
     }.getOrNull()
 
-    private fun retrievePicture(context: Context, uri: Uri): ByteArray? {
+    internal fun readPictureUnderLease(context: Context, uri: Uri): ByteArray? {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(context, uri)
@@ -215,7 +215,7 @@ object LocalTagReader {
 
     fun embeddedPicture(context: Context, uri: String): ByteArray? = runCatching {
         val parsed = uri.toUri()
-        LocalMediaIoCoordinator.withRead(context, parsed) { retrievePicture(context, parsed) }
+        LocalMediaIoCoordinator.withRead(context, parsed) { readPictureUnderLease(context, parsed) }
     }.getOrNull()
 
     // 播放器与列表可同时请求同一个文件。只共享正在提取的字节，不常驻保留原图。
@@ -237,7 +237,7 @@ object LocalTagReader {
                     ".flac" -> readFlacUnderLease(context, uri, FlacRead.COVER)?.tags?.cover
                     else -> null
                 }
-                tagged ?: runCatching { retrievePicture(context, uri).also { readable = true } }.getOrNull()
+                tagged ?: runCatching { readPictureUnderLease(context, uri).also { readable = true } }.getOrNull()
                     ?: context.additionalTags(uri, extension)?.cover
             }
             currentCoroutineContext().ensureActive()

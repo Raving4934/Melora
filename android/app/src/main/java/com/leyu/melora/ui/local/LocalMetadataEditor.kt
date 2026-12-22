@@ -74,7 +74,7 @@ internal class MetadataEditorModel : ViewModel() {
 }
 
 internal class MetadataDraft(val snapshot: LocalMetadataSnapshot) {
-    private val tags = snapshot.tags
+    private val tags = snapshot.editorTags
     val title = TextFieldState(tags.title.orEmpty())
     val artist = TextFieldState(tags.artist.orEmpty())
     val album = TextFieldState(tags.album.orEmpty())
@@ -419,7 +419,7 @@ private fun MetadataLookupButton(
 @Composable
 private fun CoverEditor(draft: MetadataDraft, enabled: Boolean, onChoose: () -> Unit, onSearch: () -> Unit) {
     val palette = currentMeloraSheetPalette()
-    val bytes = draft.cover ?: draft.snapshot.tags.cover
+    val bytes = draft.cover ?: draft.snapshot.editorTags.cover
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(82.dp).clip(RoundedCornerShape(13.dp)).background(palette.softFill)
             .clickable(enabled = enabled, role = Role.Button, onClickLabel = "选择封面", onClick = onChoose),
@@ -438,7 +438,7 @@ private fun CoverEditor(draft: MetadataDraft, enabled: Boolean, onChoose: () -> 
         }
         if (bytes != null && bytes.isNotEmpty()) IconButton(enabled = enabled, onClick = {
             draft.manualCover = true
-            draft.cover = if (draft.snapshot.tags.cover == null) null else byteArrayOf()
+            draft.cover = if (draft.snapshot.editorTags.cover == null) null else byteArrayOf()
         }) { Icon(DuotoneIcons.Trash, "移除封面", tint = palette.textSub) }
     }
 }

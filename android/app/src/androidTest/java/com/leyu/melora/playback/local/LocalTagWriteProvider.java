@@ -15,6 +15,7 @@ import java.io.IOException;
 
 /** 本地标签专用夹具，与备份测试的文件、故障开关及 Provider 契约完全隔离。 */
 public final class LocalTagWriteProvider extends ContentProvider {
+    private int readsRemaining = -1;
     private int writesToFail;
     private int writesOpened;
     private boolean hiddenMetadata;
@@ -27,6 +28,10 @@ public final class LocalTagWriteProvider extends ContentProvider {
     @Override public boolean onCreate() { return true; }
 
     @Override public synchronized ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+        if (mode.equals("r") && readsRemaining >= 0 && readsRemaining-- == 0) {
+            readsRemaining = 0;
+            throw new FileNotFoundException("Injected local tag read failure");
+        }
         if (mode.contains("w")) writesOpened++;
         if (mode.contains("w") && writesToFail > 0) {
             writesToFail--;
@@ -41,6 +46,7 @@ public final class LocalTagWriteProvider extends ContentProvider {
         switch (method) {
             case "reset":
                 try (FileOutputStream ignored = new FileOutputStream(file())) {
+                    readsRemaining = -1;
                     writesToFail = 0;
                     writesOpened = 0;
                     hiddenMetadata = false;
@@ -50,6 +56,7 @@ public final class LocalTagWriteProvider extends ContentProvider {
                 Bundle count = new Bundle();
                 count.putInt("count", writesOpened);
                 return count;
+            case "limitReads": readsRemaining = Integer.parseInt(arg); break;
             case "failNextWrite": writesToFail = 1; break;
             case "hideMetadata": hiddenMetadata = true; break;
             case "showMetadata": hiddenMetadata = false; break;

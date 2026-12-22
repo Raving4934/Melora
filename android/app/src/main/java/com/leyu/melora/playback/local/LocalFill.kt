@@ -63,9 +63,9 @@ internal fun localInfoGaps(
 )
 
 internal fun LocalMetadataSnapshot.fileGaps(fields: Int): LocalInfoGaps = localInfoGaps(
-    song = local.copy(artist = tags.artist.orEmpty(), album = tags.album.orEmpty(), year = tags.year ?: 0),
-    hasCover = tags.cover?.isNotEmpty() == true,
-    hasLyric = sidecar || !tags.lyrics.isNullOrBlank(),
+    song = local.copy(artist = fileTags.artist.orEmpty(), album = fileTags.album.orEmpty(), year = fileTags.year ?: 0),
+    hasCover = fileTags.cover?.isNotEmpty() == true,
+    hasLyric = sidecar || !fileTags.lyrics.isNullOrBlank(),
     fields = fields,
 )
 

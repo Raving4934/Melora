@@ -18,42 +18,69 @@ import com.leyu.melora.playback.sharedNetworkClient
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.nio.channels.SeekableByteChannel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 internal class LocalMetadataSnapshot(
     local: LocalSong,
     val revision: String,
-    val tags: LocalTagPatch,
+    val fileTags: LocalTagPatch,
     val sidecar: Boolean,
+    prefillFromLibrary: Boolean = false,
 ) {
     // 搜索对照与写后索引都要用原曲标签，避免沿用系统扫描返回的空歌手和专辑。
     val local = local.copy(
-        title = tags.title?.takeIf { it.isNotBlank() } ?: local.title,
-        artist = tags.artist?.takeIf { it.isNotBlank() } ?: local.artist,
-        album = tags.album?.takeIf { it.isNotBlank() } ?: local.album,
-        year = tags.year?.takeIf { it > 0 } ?: local.year,
+        title = fileTags.title?.takeIf { it.isNotBlank() } ?: local.title,
+        artist = fileTags.artist?.takeIf { it.isNotBlank() } ?: local.artist,
+        album = fileTags.album?.takeIf { it.isNotBlank() } ?: local.album,
+        year = fileTags.year?.takeIf { it > 0 } ?: local.year,
+    )
+
+    // 编辑器保留曲库预填项，补全写入则只按真实文件标签判断缺失。
+    val editorTags = fileTags.copy(
+        title = fileTags.title ?: local.title,
+        artist = fileTags.artist ?: local.artist.takeIf { prefillFromLibrary },
+        album = fileTags.album ?: local.album.takeIf { prefillFromLibrary },
+        year = fileTags.year ?: local.year.takeIf { prefillFromLibrary },
     )
 }
 
 internal data class LocalMetadataEdit(val revision: String, val patch: LocalTagPatch)
 
 /** 系统提取器对部分容器只能识别音频参数。复用各容器已校验边界的标签解析。 */
-internal fun InputStream.additionalTags(extension: String?): LocalTagPatch? = when (extension) {
+private fun InputStream.additionalTags(extension: String): LocalTagPatch? = when (extension) {
     ".mp3" -> Id3Writer.readMp3Tags(this)
-    ".ogg" -> readOggTags(this)
-    ".ape" -> lyricChannel()?.let(::readApeTags)
-    ".wma" -> lyricChannel()?.let(::readAsfTags)
-    ".wav", ".dsf" -> lyricChannel()?.let { readContainerTags(it, extension) }
+    ".ogg" -> checkNotNull(readOggTags(this)) { "无法读取 Ogg 标签" }
+    ".ape" -> withTagChannel(::readApeTags)
+    ".wma" -> withTagChannel(::readAsfTags)
+    ".wav", ".dsf" -> withTagChannel { readContainerTags(it, extension) }
     else -> null
 }
 
-internal fun Context.additionalTags(uri: Uri, extension: String?): LocalTagPatch? {
+private inline fun InputStream.withTagChannel(read: (SeekableByteChannel) -> LocalTagPatch?): LocalTagPatch? =
+    read(checkNotNull(lyricChannel()) { "音频标签无法随机读取" })
+
+private inline fun <T> Context.readTagStream(uri: Uri, read: (InputStream) -> T): T =
+    checkNotNull(contentResolver.openInputStream(uri)) { "无法打开音频文件" }.use(read)
+
+private inline fun <T> readTagsOrNull(requireReadable: Boolean, read: () -> T): T? =
+    try {
+        read()
+    } catch (error: Exception) {
+        if (error is CancellationException || requireReadable) throw error
+        null
+    }
+
+internal fun Context.additionalTags(uri: Uri, extension: String?, requireReadable: Boolean = false): LocalTagPatch? {
     if (extension == null || extension == ".flac" || extension == ".m4a") return null
-    return runCatching { contentResolver.openInputStream(uri)?.use { it.additionalTags(extension) } }.getOrNull()
+    return readTagsOrNull(requireReadable) { readTagStream(uri) { it.additionalTags(extension) } }
 }
 
-internal suspend fun readLocalMetadata(context: Context, song: LocalSong): LocalMetadataSnapshot = withContext(Dispatchers.IO) {
+internal suspend fun readLocalMetadata(
+    context: Context, song: LocalSong, requireReadable: Boolean = false,
+): LocalMetadataSnapshot = withContext(Dispatchers.IO) {
     require(song.cue == null) { "CUE 分轨共用一个文件，不能单独改写" }
     val extension = requireNotNull(song.tagExtension()) { "暂不支持编辑此格式的标签" }
     val uri = song.uri.toUri()
@@ -62,28 +89,34 @@ internal suspend fun readLocalMetadata(context: Context, song: LocalSong): Local
         val revision = LocalTagFiller.readRevision(context, song)
         if (extension == ".flac") {
             val flac = LocalTagReader.readFlacUnderLease(context, uri, FlacRead.FULL)
+            if (requireReadable) check(flac?.audio != null) { "无法读取 FLAC 标签" }
             if (flac?.audio != null) {
                 val duration = flac.audio.durationMs.takeIf { it > 0L } ?: song.durationMs
                 val tags = flac.tags
                 return@withRead LocalMetadataSnapshot(
                     song.copy(durationMs = duration), revision,
-                    tags.copy(title = tags.title ?: song.title, artist = tags.artist.orEmpty(),
-                        album = tags.album.orEmpty(), year = tags.year ?: 0), sidecar,
+                    tags.copy(artist = tags.artist.orEmpty(), album = tags.album.orEmpty(), year = tags.year ?: 0), sidecar,
                 )
             }
         }
         val raw = LocalTagReader.readTagUnderReadLease(context, uri)
-        val extra = context.additionalTags(uri, extension)
-        val lyrics = LocalTagReader.embeddedLyrics(context, song.uri)
+        if (requireReadable && extension in listOf(".m4a", ".mp3")) {
+            // MP4 文字标签及 MP3 的旧版 ID3 回退值由系统读取。
+            check(raw != null) { "无法确认音频文件已有标签" }
+        }
+        val extra = context.additionalTags(uri, extension, requireReadable)
+        val lyrics = readTagsOrNull(requireReadable) { context.readTagStream(uri, LocalTagReader::readEmbeddedLyrics) }
         val tags = LocalTagPatch(
-            title = extra?.title ?: raw?.title?.takeIf { it.isNotBlank() } ?: song.title,
-            artist = extra?.artist ?: raw?.artist ?: song.artist,
-            album = extra?.album ?: raw?.album ?: song.album,
-            year = extra?.year ?: raw?.year ?: song.year,
+            title = extra?.title ?: raw?.title?.takeIf { it.isNotBlank() },
+            artist = extra?.artist ?: raw?.artist,
+            album = extra?.album ?: raw?.album,
+            year = extra?.year ?: raw?.year,
             lyrics = lyrics?.plain?.ifBlank { lyrics.ttml }.orEmpty(),
-            cover = extra?.cover ?: LocalTagReader.embeddedPicture(context, song.uri),
+            cover = extra?.cover ?: if (raw != null || !requireReadable) {
+                readTagsOrNull(requireReadable) { LocalTagReader.readPictureUnderLease(context, uri) }
+            } else null,
         )
-        LocalMetadataSnapshot(song, revision, tags, sidecar)
+        LocalMetadataSnapshot(song, revision, tags, sidecar, prefillFromLibrary = raw == null)
     }
 }
 

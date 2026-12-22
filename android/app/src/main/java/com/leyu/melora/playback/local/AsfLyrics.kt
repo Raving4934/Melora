@@ -16,17 +16,15 @@ import java.util.UUID
 
 internal fun asfAudioDigest(file: File): ByteArray = file.inputStream().channel.use { AsfFile(it).audioDigest(file) }
 
-internal fun readAsfLyrics(input: SeekableByteChannel): EmbeddedLyrics? = readAsf(input, AsfFile::readLyrics)
-
-internal fun readAsfTags(input: SeekableByteChannel): LocalTagPatch? = readAsf(input, AsfFile::readTags)
-
-private inline fun <T> readAsf(input: SeekableByteChannel, read: (AsfFile) -> T): T? = try {
-    read(AsfFile(input))
+internal fun readAsfLyrics(input: SeekableByteChannel): EmbeddedLyrics? = try {
+    AsfFile(input).readLyrics()
 } catch (_: IOException) {
     null
 } catch (_: IllegalArgumentException) {
     null
 }
+
+internal fun readAsfTags(input: SeekableByteChannel): LocalTagPatch? = AsfFile(input).readTags()
 
 /** 在临时文件中改写 ASF 标签。音频包和相对 Data Object 的索引位置保持原样。 */
 internal fun writeAsfLyrics(source: File, target: File, lyric: EmbeddedLyrics) {

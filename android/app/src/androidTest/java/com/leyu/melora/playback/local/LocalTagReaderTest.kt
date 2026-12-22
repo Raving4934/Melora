@@ -104,8 +104,8 @@ class LocalTagReaderTest {
             assertEquals(patch.title, draft.local.title)
             assertEquals(patch.artist, draft.local.artist)
             assertEquals(patch.album, draft.local.album)
-            assertEquals(patch.copy(cover = null), draft.tags.copy(cover = null))
-            assertArrayEquals(cover, draft.tags.cover)
+            assertEquals(patch.copy(cover = null), draft.fileTags.copy(cover = null))
+            assertArrayEquals(cover, draft.fileTags.cover)
             val actual = requireNotNull(file.inputStream().use { LocalTagReader.readFlac(it, FlacRead.FULL) })
             for (wrong in listOf(LocalTagPatch(title = "错误"), LocalTagPatch(artist = ""), LocalTagPatch(album = ""),
                 LocalTagPatch(year = 0), LocalTagPatch(lyrics = ""), LocalTagPatch(cover = byteArrayOf()))) {
@@ -150,12 +150,11 @@ class LocalTagReaderTest {
         editAndRescan("sample.dsf", "audio/dsf", dsf)
     }
 
-    @Test fun editAndRescanApe() {
-        // 合成 APE 描述块只用于标签边界验证，无需可解码的音频帧。
-        val ape = littleBuffer(52 + 24 + 4 + 600).put("MAC ".encodeToByteArray()).putShort(3990).putShort(0)
-            .putInt(52).putInt(24).putInt(4).putInt(0).putInt(600).putInt(0).putInt(0).array()
-        editAndRescan("sample.ape", "audio/ape", ape)
-    }
+    @Test fun editAndRescanApe() = editAndRescan("sample.ape", "audio/ape", apeWithoutTags())
+
+    // 合成 APE 描述块只用于标签边界验证，无需可解码的音频帧。
+    private fun apeWithoutTags() = littleBuffer(52 + 24 + 4 + 600).put("MAC ".encodeToByteArray())
+        .putShort(3990).putShort(0).putInt(52).putInt(24).putInt(4).putInt(0).putInt(600).putInt(0).putInt(0).array()
 
     private fun littleBuffer(size: Int) = ByteBuffer.allocate(size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
 
@@ -177,11 +176,11 @@ class LocalTagReaderTest {
             assertEquals(fixture, change.album, tag.album)
             assertEquals(fixture, change.year, tag.year)
             val after = readLocalMetadata(context, saved)
-            assertEquals(fixture, change.lyrics, after.tags.lyrics)
-            assertArrayEquals(fixture, cover, after.tags.cover)
+            assertEquals(fixture, change.lyrics, after.fileTags.lyrics)
+            assertArrayEquals(fixture, cover, after.fileTags.cover)
             LocalTagFiller.requestMetadataWrite(context, after, LocalTagPatch(album = "另一张专辑"))
             awaitTagJobs()
-            val partial = readLocalMetadata(context, requireNotNull(LocalMediaStore.find(song.id))).tags
+            val partial = readLocalMetadata(context, requireNotNull(LocalMediaStore.find(song.id))).fileTags
             assertEquals(fixture, "另一张专辑", partial.album)
             assertEquals(fixture, change.lyrics, partial.lyrics)
             assertArrayEquals(fixture, cover, partial.cover)
@@ -191,8 +190,13 @@ class LocalTagReaderTest {
             LocalTagFiller.requestMetadataWrite(context, readLocalMetadata(context, edited),
                 LocalTagPatch(artist = "", album = "", year = 0, lyrics = "", cover = byteArrayOf()))
             awaitTagJobs()
-            val cleared = readLocalMetadata(context, requireNotNull(LocalMediaStore.find(song.id))).tags
-            assertEquals(fixture, LocalTagPatch(title = change.title, artist = "", album = "", year = 0, lyrics = ""), cleared)
+            val cleared = readLocalMetadata(context, requireNotNull(LocalMediaStore.find(song.id))).fileTags
+            assertEquals(fixture, change.title, cleared.title)
+            assertTrue(fixture, cleared.artist.isNullOrBlank())
+            assertTrue(fixture, cleared.album.isNullOrBlank())
+            assertEquals(fixture, 0, cleared.year ?: 0)
+            assertTrue(fixture, cleared.lyrics.isNullOrBlank())
+            assertNull(fixture, cleared.cover)
         }
     }
 
@@ -524,6 +528,79 @@ class LocalTagReaderTest {
                 assertTrue(shouldFillLocalInfo(reloaded, LocalFillOptions(writeFile = true)))
                 flushTagWrites(player)
                 assertArrayEquals(original, file.readBytes())
+            }
+        }
+    }
+
+    @Test fun writingAfterLibraryFillUsesMissingApeTagsAndKeepsExistingValues() = runBlocking {
+        withTagWriteFixture("sample.ape", "audio/ape", apeWithoutTags()) { file, song, player ->
+            patchLocalTags(file, ".ape", LocalTagPatch(artist = song.artist, year = 2012))
+            val original = file.readBytes()
+            val audio = apeAudioDigest(file)
+            val local = song.copy(album = "", year = 2012, sizeBytes = file.length(), modifiedAt = file.lastModified())
+            LocalMediaStore.replaceAll(listOf(local))
+            val track = UiTrack.fromOnline(local.toOnlineSong())
+            player.value = PlayerUiState(current = track, localPlaybackFile = LocalPlaybackFile(local.uri, local))
+            MeloraSettings.localAutoFillInfo.value = true
+            MeloraSettings.localFillFields.value = LocalFillFields.ALBUM or LocalFillFields.YEAR
+
+            withAlbumMatch(local) {
+                LocalTagFiller.consider(context, track, local)
+                awaitTagJobs()
+            }
+            val enriched = requireNotNull(LocalMediaStore.find(local.id))
+            assertEquals("目录专辑", enriched.album)
+            assertTrue(enriched.infoFilled)
+            assertArrayEquals(original, file.readBytes())
+            val snapshot = readLocalMetadata(context, enriched, requireReadable = true)
+            assertNull(snapshot.fileTags.album)
+            assertEquals("目录专辑", snapshot.editorTags.album)
+            assertTrue(snapshot.fileGaps(LocalFillFields.ALBUM).album)
+
+            MeloraSettings.localFillWriteFile.value = true
+            player.value = PlayerUiState(current = track, localPlaybackFile = LocalPlaybackFile(local.uri, enriched))
+            withAlbumMatch(enriched) {
+                LocalTagFiller.consider(context, track, enriched)
+                awaitTagJobs()
+                assertTrue(queuedTagWrites().containsKey(local.id))
+                assertFalse(requireNotNull(LocalMediaStore.find(local.id)).infoFilled)
+                assertArrayEquals(original, file.readBytes())
+                flushTagWrites(player)
+            }
+
+            val tags = requireNotNull(file.inputStream().use { readApeTags(it.channel) })
+            assertEquals("目录专辑", tags.album)
+            assertEquals(song.artist, tags.artist)
+            assertEquals(2012, tags.year)
+            assertArrayEquals(audio, apeAudioDigest(file))
+            assertTrue(requireNotNull(LocalMediaStore.find(local.id)).infoFilled)
+        }
+    }
+
+    @Test fun unreadableApeTagsLeaveExistingFileUntouched() = runBlocking {
+        withTagWriteFixture("sample.ape", "audio/ape", apeWithoutTags()) { file, song, player ->
+            patchLocalTags(file, ".ape", LocalTagPatch(album = "原有专辑"))
+            val original = file.readBytes()
+            withProviderSong(file, song.copy(album = "", probedDocumentName = "sample.ape"), player) { uri, local ->
+                val resolver = context.contentResolver
+                val track = requireNotNull(player.value.current)
+                MeloraSettings.localAutoFillInfo.value = true
+                MeloraSettings.localFillWriteFile.value = true
+                MeloraSettings.localFillFields.value = LocalFillFields.ALBUM
+                withAlbumMatch(local) {
+                    // 首次读取可以计算文件摘要，后续真实标签读取才失败。
+                    resolver.call(uri, "limitReads", "1", null)
+                    try {
+                        LocalTagFiller.consider(context, track, local)
+                        awaitTagJobs()
+                        assertFalse(queuedTagWrites().containsKey(local.id))
+                        assertFalse(requireNotNull(LocalMediaStore.find(local.id)).infoFilled)
+                    } finally {
+                        resolver.call(uri, "limitReads", "-1", null)
+                    }
+                    flushTagWrites(player)
+                }
+                assertArrayEquals(original, requireNotNull(resolver.openInputStream(uri)).use { it.readBytes() })
             }
         }
     }

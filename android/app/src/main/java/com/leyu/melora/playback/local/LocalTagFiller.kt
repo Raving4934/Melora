@@ -12,6 +12,7 @@ import android.app.RecoverableSecurityException
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import android.os.StatFs
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.Log
@@ -231,7 +232,9 @@ object LocalTagFiller {
             LocalTagReader.embeddedLyrics(context, local.uri)?.isBlank == false || readSidecarLyrics(context, file) != null)
         val libraryGaps = localInfoGaps(local, existingCover != null, hasLyrics, fields)
         // 仅在用户选择写文件时读取真实标签和摘要，不能把曲库里的显示值当成已写入的标签。
-        val snapshot = if (options.writeFile && local.tagExtension() != null) readLocalMetadata(context, local) else null
+        val snapshot = if (options.writeFile && local.tagExtension() != null) {
+            readLocalMetadata(context, local, requireReadable = true)
+        } else null
         val gaps = if (snapshot == null) libraryGaps else snapshot.fileGaps(fields)
         if (!active()) return
         if (gaps.any && !options.permitsNetwork(context)) return
@@ -437,6 +440,11 @@ object LocalTagFiller {
         TagWriteOutcome.Failed(error)
     }
 
+    // 为原件和临时副本只预算当前卷已可用的空间，不把可能清理的缓存计入可用字节。
+    private fun File.checkStagingSpace(size: Long, growth: Long, backup: Boolean) {
+        checkTagSpace(StatFs(absolutePath).availableBytes, size, growth, backup)
+    }
+
     private fun writeContentTags(
         context: Context,
         local: LocalSong,
@@ -460,7 +468,7 @@ object LocalTagFiller {
             }, readTarget = readTarget, writeTarget = writeTarget)
             val version = checkStorageState(context, local)
             root.mkdirs()
-            checkTagSpace(root.usableSpace, version.sizeBytes ?: local.sizeBytes, request.tagGrowth, backup = true)
+            root.checkStagingSpace(version.sizeBytes ?: local.sizeBytes, request.tagGrowth, backup = true)
             ContentTagWrite(Files.createTempDirectory(root.toPath(), "write-").toFile(),
                 onRestored = { target, original -> recordRestoredVersion(context, target, original) },
                 onWritten = { target, rewritten ->
@@ -529,7 +537,7 @@ object LocalTagFiller {
         request: PendingTagWrite,
     ): String {
         // 提供器可能不报告文件大小，拿到原件后按实际字节数复核。
-        checkTagSpace(checkNotNull(staged.parentFile).usableSpace, source.length(), request.tagGrowth, backup = false)
+        checkNotNull(staged.parentFile).checkStagingSpace(source.length(), request.tagGrowth, backup = false)
         val revision = source.inputStream().use { input ->
             staged.outputStream().use { output -> sha256(input, output) }
         }
