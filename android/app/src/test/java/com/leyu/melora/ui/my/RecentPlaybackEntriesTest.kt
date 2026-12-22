@@ -1,0 +1,43 @@
+package com.leyu.melora.ui.my
+
+import com.leyu.melora.playback.UserLibrary
+import com.leyu.melora.playback.sdk.OnlineSong
+import java.time.LocalDate
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class RecentPlaybackEntriesTest {
+    @Test fun sortsMixedRecordsAndPreservesTheOrderOfUndatedSongs() {
+        val songs = listOf(song("older", 3L), song("legacy"), song("newer", 5L), song("negative", -3L))
+        val books = listOf(UserLibrary.RecentContainer("book", "42", "作品", null, "kw", "book.42", 4L))
+        val entries = recentPlaybackEntries(songs, books)
+        assertEquals(listOf(5L, 4L, 3L, 0L, 0L), entries.map { it.timestamp })
+        assertEquals(listOf("newer", "older", "legacy", "negative"),
+            entries.filterIsInstance<RecentPlaybackEntry.Track>().map { it.song.songmid })
+    }
+
+    @Test fun chapterAndBookAreStillSeparateEntriesEvenWithTheSameTime() {
+        val chapter = song("chapter", 4L, book = true)
+        val book = UserLibrary.RecentContainer("book", "book_album_42", "作品", null, "kw", "book.42", 4L)
+        val entries = recentPlaybackEntries(listOf(chapter), listOf(book))
+        assertEquals(listOf(3, 4), entries.map { it.tab })
+        assertEquals(recentEntryCount(listOf(chapter), listOf(book)), entries.size)
+        assertEquals(entries.size, entries.map { it.key }.distinct().size)
+    }
+
+    @Test fun dateGroupsWorkAcrossMonthAndYearBoundariesAndIncludeUnknownDates() {
+        val today = LocalDate.of(2027, 1, 1)
+        assertEquals(RecentPlaybackDay.Today, recentPlaybackDay(today, today))
+        assertEquals(RecentPlaybackDay.Yesterday, recentPlaybackDay(today.minusDays(1), today))
+        assertEquals(RecentPlaybackDay.Earlier, recentPlaybackDay(today.minusDays(2), today))
+        assertEquals(RecentPlaybackDay.Earlier, recentPlaybackDay(null, today))
+    }
+
+    private fun song(id: String, time: Long? = null, book: Boolean = false) = OnlineSong(
+        JSONObject().put("source", "kw").put("songmid", id).put("name", id)
+            .put("albumId", "42").put("isBookChapter", book).apply {
+                time?.let { put("playedAt", it) }
+            },
+    )
+}

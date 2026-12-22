@@ -346,6 +346,8 @@ fun OnlineSongRow(
     highlightContainer: Boolean = false,
     inCard: Boolean = false,
     onRemoveFromPlaylist: (() -> Unit)? = null,
+    beforeMore: (@Composable () -> Unit)? = null,
+    libraryRow: Boolean = false,
 ) {
     val shared = LocalSongListState.current
     val showCovers by shared.showCovers
@@ -367,7 +369,7 @@ fun OnlineSongRow(
     } else {
         Color.Transparent
     }
-    val roundedRow = !inCard && (highlightContainer || isWideSongListWindow())
+    val roundedRow = !libraryRow && !inCard && (highlightContainer || isWideSongListWindow())
     val rowModifier = if (roundedRow) {
         Modifier
             .fillMaxWidth()
@@ -381,7 +383,8 @@ fun OnlineSongRow(
             .fillMaxWidth()
             .background(rowBg)
             .clickable(onClick = onClick)
-            .padding(start = 16.dp, end = 10.5.dp, top = 8.dp, bottom = 8.dp)
+            .then(if (libraryRow) Modifier.heightIn(min = 72.dp) else Modifier)
+            .padding(start = if (libraryRow) 12.dp else 16.dp, end = if (libraryRow) 8.dp else 10.5.dp, top = 8.dp, bottom = 8.dp)
     }
     Row(
         modifier = rowModifier,
@@ -401,7 +404,7 @@ fun OnlineSongRow(
         }
         // 关闭单曲封面时整个封面位移除，文字左移，左边缘与表头严格对齐
         if (showCovers) {
-            SongArtwork(artwork, Modifier.size(42.dp), cornerRadius = 10)
+            SongArtwork(artwork, Modifier.size(if (libraryRow) 48.dp else 42.dp), cornerRadius = 10)
             Spacer(Modifier.width(12.dp))
         }
         val metadata: @Composable RowScope.(Boolean) -> Unit = { albumColumn ->
@@ -479,6 +482,7 @@ fun OnlineSongRow(
         SongRowActions(
             selectionMode, selected, onMore, onClick, matchedLocal, isFavorite,
             compactWithDuration = song.isBookChapter, onRemoveFromPlaylist = onRemoveFromPlaylist,
+            beforeMore = beforeMore,
         ) { song }
     }
 }

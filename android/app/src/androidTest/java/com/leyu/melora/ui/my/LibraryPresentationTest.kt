@@ -32,6 +32,8 @@ import com.leyu.melora.ui.boundsInSameFrame
 import com.leyu.melora.ui.common.SongListStateProvider
 import com.leyu.melora.ui.theme.MeloraTheme
 import java.io.File
+import java.time.LocalDate
+import java.time.ZoneId
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
 import org.junit.After
@@ -67,7 +69,7 @@ class LibraryPresentationTest {
                 RecentsPage(listOf(song) + programs, listOf(playlist, book), {}, {}, {}, {})
             } }
         }
-        compose.awaitStable(compose.onNodeWithText("最近收听"))
+        compose.awaitStable("recent-tab-list")
     }
 
     @Test fun homeSeparatesBookFavoritesAndShowsPlayActionsOnlyForRecentMusic() {
@@ -275,31 +277,37 @@ class LibraryPresentationTest {
         }
     }
 
-    @Test fun recentSummaryStaysAtTheSamePositionAndCategoriesUseTheSameFlatRows() {
-        showRecents()
-        val summary = compose.onNodeWithText("最近收听").fetchSemanticsNode().boundsInRoot
-        val titleBefore = compose.onNodeWithText("测试歌单", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-        val flatColor = if (Build.VERSION.SDK_INT >= 28) {
-            val bitmap = compose.onNodeWithText("测试歌单").captureToImage().asAndroidBitmap()
-            bitmap.getPixel(1, bitmap.height / 2).also { bitmap.recycle() }
-        } else null
-        compose.onNodeWithText("单曲 1").performClick()
-        compose.awaitStable(compose.onNodeWithText("1 条记录"))
-        val songsSummary = compose.onNodeWithText("1 条记录").fetchSemanticsNode().boundsInRoot
-        assertEquals(summary.left, compose.onNodeWithContentDescription("播放记录").fetchSemanticsNode().boundsInRoot.left, 1f)
-        assertEquals(summary.top, songsSummary.top, 1f)
-        compose.onNodeWithText("播放全部").assertIsDisplayed()
-        compose.onNodeWithText("歌单专辑 1").performClick()
+    @Test fun recentAllMixesContentByDateAndKeepsCategoryRowAlignment() {
+        val startOfToday = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val todaySong = OnlineSong(JSONObject(song.raw.toString()).put("playedAt", startOfToday + 120_000L))
+        val todayBook = book.copy(updatedAt = startOfToday + 60_000L)
+        val yesterdayPlaylist = playlist.copy(updatedAt = startOfToday - 60_000L)
+        compose.setContent {
+            MeloraTheme { SongListStateProvider {
+                RecentsPage(
+                    listOf(todaySong), listOf(yesterdayPlaylist, todayBook),
+                    {}, {}, {}, {},
+                )
+            } }
+        }
         val title = compose.onNodeWithText("测试歌单", useUnmergedTree = true)
         compose.awaitStable(title)
-        val after = title.fetchSemanticsNode().boundsInRoot
-        assertEquals("分类不能额外缩进", titleBefore.left, after.left, 1f)
-        compose.onNodeWithText("1 条记录").assertDoesNotExist()
-        if (flatColor != null && Build.VERSION.SDK_INT >= 28) {
-            val bitmap = compose.onNodeWithText("测试歌单").captureToImage().asAndroidBitmap()
-            assertEquals("分类行不能增加卡片底色", flatColor, bitmap.getPixel(1, bitmap.height / 2))
-            bitmap.recycle()
-        }
+        val (today, songRow, bookRow, yesterday, playlistRow) = compose.boundsInSameFrame(
+            compose.onNodeWithText("今天"),
+            compose.onNodeWithText("测试歌曲"),
+            compose.onNodeWithText("测试有声专辑"),
+            compose.onNodeWithText("昨天"),
+            title,
+        )
+        assertTrue(today.top < songRow.top && songRow.top < bookRow.top)
+        assertTrue(bookRow.top < yesterday.top && yesterday.top < playlistRow.top)
+
+        compose.onNodeWithText("单曲 1").performClick()
+        compose.awaitStable(compose.onNodeWithText("播放全部"))
+        compose.onNodeWithText("歌单专辑 1").performClick()
+        compose.awaitStable(title)
+        assertEquals("分类不能额外缩进", playlistRow.left, title.fetchSemanticsNode().boundsInRoot.left, 1f)
+        compose.onNodeWithText("播放全部").assertDoesNotExist()
     }
 
     @Test fun recentBookShowsSavedCreatorAndAlbumProgressInAllAndBookTabs() {
@@ -401,6 +409,50 @@ class LibraryPresentationTest {
         compose.awaitStable(compose.onNodeWithText("作者甲 / 主播乙 · 进度 25%"))
         compose.onAllNodesWithText("歌单").assertCountEquals(1) // 仅保留正常歌单Tab
         saveScreenshot("favorite-book-cards.png")
+    }
+
+    @Test fun favoriteBooksKeepProgressAndSeparatePlaybackFromOpeningAcrossWidths() {
+        MeloraSettings.rememberProgress.value = true
+        BookListeningProgress.persist(prefs, chapter, 1L, 60_000L, completed = false)
+        val books = List(5) { index ->
+            OnlinePlaylist(JSONObject().put("source", "kw").put("total", 100)
+                .put("id", "book_album_" + if (index == 0) id else "$id-$index")
+                .put("name", "收藏有声书$index"))
+        }
+        val width = mutableIntStateOf(390)
+        var opened: OnlinePlaylist? = null
+        compose.setContent {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val density = Density(minOf(constraints.maxWidth / width.intValue.toFloat(), constraints.maxHeight / 800f))
+                CompositionLocalProvider(LocalDensity provides density) {
+                    Box(Modifier.size(width.intValue.dp, 800.dp)) {
+                        MeloraTheme { SongListStateProvider {
+                            FavoritesPage(emptyList(), emptyList(), emptyList(), emptyList(), books, emptyList(),
+                                {}, { opened = it }, {}, {}, {}, 3, {})
+                        } }
+                    }
+                }
+            }
+        }
+        val caption = compose.onNodeWithText("作者甲 / 主播乙 · 进度 25%", useUnmergedTree = true)
+        val first = compose.onNodeWithText("收藏有声书0", useUnmergedTree = true)
+        val play = compose.onNode(hasContentDescription("播放") and hasAnyAncestor(hasText("收藏有声书0")))
+        for ((size, columns) in listOf(390 to 1, 800 to 3, 1050 to 5)) {
+            compose.runOnIdle { width.intValue = size }
+            compose.awaitStable(caption)
+            play.assertHasClickAction()
+            val (title, meta, button) = compose.boundsInSameFrame(first, caption, play)
+            assertTrue(meta.top >= title.bottom)
+            if (columns == 1) assertTrue(button.left >= meta.right)
+            else assertTrue(button.bottom <= title.top)
+            val titles = (0..minOf(columns, 4)).map {
+                compose.onNodeWithText("收藏有声书$it", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            }
+            titles.take(columns).forEach { assertEquals(title.top, it.top, 1f) }
+            if (columns < books.size) assertTrue(titles.last().top > title.bottom)
+        }
+        compose.onNodeWithText("收藏有声书0").performClick()
+        compose.runOnIdle { assertSame(books.first(), opened) }
     }
 
     private fun saveScreenshot(name: String) {

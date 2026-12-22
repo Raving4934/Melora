@@ -35,12 +35,14 @@ internal fun BoxScope.CoverPlayButton(
     onPlay: () -> Unit,
     alignment: Alignment = Alignment.BottomEnd,
     hasCover: Boolean = true,
+    playLabel: String = "播放",
 ) {
     val ink = MeloraAppearance.isEInk
     CardPlayButton(
         queueId = queueId,
         onPlay = onPlay,
         modifier = Modifier.align(alignment),
+        playLabel = playLabel,
         faceModifier = Modifier.size(48.dp).wrapContentSize(alignment).padding(6.dp),
         size = 24.dp,
         iconSize = 14.dp,
@@ -68,6 +70,7 @@ fun CardPlayButton(
     background: Color = PlayBackground,
     tint: Color = Color.White,
     faceModifier: Modifier = Modifier,
+    playLabel: String = "播放",
 ) {
     val (active, playing, loading) = rememberQueuePlayback(queueId)
     Box(
@@ -95,7 +98,7 @@ fun CardPlayButton(
         } else {
             Icon(
                 imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                contentDescription = if (playing) "暂停" else "播放",
+                contentDescription = if (playing) "暂停" else playLabel,
                 tint = tint,
                 modifier = Modifier.size(iconSize),
             )

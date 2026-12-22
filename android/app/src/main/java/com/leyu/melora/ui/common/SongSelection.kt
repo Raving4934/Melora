@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -116,15 +117,30 @@ internal fun SongSelectionTopBar(
     selection: SongSelectionState,
     songs: List<OnlineSong>,
     modifier: Modifier = Modifier,
+    inline: Boolean = false,
     normal: @Composable () -> Unit,
 ) {
-    Crossfade(targetState = selection.active, animationSpec = tween(180), label = "batchTopBar") { batch ->
+    // 收藏页只在播放工具行内切换，两个状态共用同一高度，避免列表随交叉淡化跳动。
+    val bar = if (inline) {
+        Modifier.fillMaxWidth().height(with(LocalDensity.current) { maxOf(44.dp, 22.sp.toDp() + 12.dp) })
+    } else Modifier
+    Crossfade(
+        targetState = selection.active,
+        modifier = bar,
+        animationSpec = tween(if (inline && MeloraAppearance.isEInk) 0 else 180),
+        label = "batchTopBar",
+    ) { batch ->
         if (!batch) {
             normal()
         } else {
             // 三槽位布局：左「全选」与列表内容左缘对齐，标题绝对居中，右关闭与列表内容右缘对齐
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Box(modifier.fillMaxWidth().height(64.dp)) {
+                BoxWithConstraints(modifier.fillMaxWidth().height(64.dp)) {
+                    // 给两侧各预留「取消全选」的宽度，大字号窄窗也能保持计数居中。
+                    val labelSize = with(LocalDensity.current) {
+                        if (inline) minOf(15.sp.toDp(), (maxWidth - 32.dp) / 16f).toSp() else 15.sp
+                    }
+                    val count = selection.selectedSongs(songs).size
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
@@ -139,21 +155,21 @@ internal fun SongSelectionTopBar(
                     ) {
                         Text(
                             if (selection.allSelected(songs)) "取消全选" else "全选",
-                            fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = BrandBlue,
+                            fontSize = labelSize, fontWeight = FontWeight.SemiBold, color = BrandBlue,
                             maxLines = 1, softWrap = false,
                         )
                     }
                     Text(
-                        "已选中 ${selection.selectedSongs(songs).size} 项",
-                        fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextMain,
+                        if (inline) "已选 $count 首" else "已选中 $count 项",
+                        fontSize = labelSize, fontWeight = FontWeight.SemiBold, color = TextMain,
                         maxLines = 1,
                         modifier = Modifier.align(Alignment.Center),
                     )
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
-                            .padding(end = 10.5.dp)
-                            .size(36.dp)
+                            .padding(end = if (inline) 6.5.dp else 10.5.dp)
+                            .size(if (inline) 44.dp else 36.dp)
                             .clip(CircleShape)
                             .clickable(
                                 indication = null, interactionSource = remember { MutableInteractionSource() },

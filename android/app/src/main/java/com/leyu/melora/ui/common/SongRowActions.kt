@@ -69,6 +69,7 @@ internal fun SongRowActions(
     compactWithDuration: Boolean = false,
     onRemoveFromPlaylist: (() -> Unit)? = null,
     onDeleteLocal: (() -> Unit)? = null,
+    beforeMore: (@Composable () -> Unit)? = null,
     song: () -> OnlineSong,
 ) {
     val compact: @Composable () -> Unit = {
@@ -79,7 +80,11 @@ internal fun SongRowActions(
                     tint = if (MeloraAppearance.isEInk) AccentRed else AccentRed.copy(alpha = 0.82f),
                 )
             }
-            if (onMore != null || selectionMode) SongRowSelectionAction(selectionMode, selected, onMore, onToggle)
+            beforeMore?.invoke()
+            if (onMore != null || selectionMode) SongRowSelectionAction(
+                selectionMode, selected, onMore, onToggle,
+                modifier = if (beforeMore == null) Modifier else Modifier.width(SongActionWidth),
+            )
         }
     }
     if (onMore == null || (compactWithDuration && local == null && !isWideSongListWindow())) {
@@ -109,6 +114,7 @@ internal fun SongRowActions(
                 }
                 if (!compactWithDuration) SongQuickActions(item, favorite)
             }
+            beforeMore?.invoke()
             Box {
                 SongRowSelectionAction(
                     selectionMode, selected, if (usePopup) ({ open = true }) else onMore, onToggle,
