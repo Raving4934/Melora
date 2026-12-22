@@ -66,6 +66,7 @@ class TabletPlayerInstrumentedTest {
                             onArtworkPositioned = {}, artworkAlpha = { 1f },
                             playerArtwork = testPlayerArtwork(),
                             coverStyle = PlayerCoverStyle.Default, artworkRotation = { 0f },
+                            detailTarget = null, onDetailChange = {},
                             onPageVisualChanged = { _, _, _ -> },
                             onCollapse = { collapsed = true },
                             modifier = Modifier.size(viewport.value),

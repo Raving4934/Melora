@@ -277,6 +277,8 @@ internal fun FullPlayerPageContent(
     sampledPosition: State<Long>,
     immersive: Boolean,
     onImmersiveChange: (Boolean) -> Unit,
+    detailTarget: FullPlayerDetailTarget?,
+    onDetailChange: (FullPlayerDetailTarget?) -> Unit,
     lyricPosition: androidx.compose.runtime.State<Long>,
     motionEnabled: Boolean,
     lyricFrame: androidx.compose.runtime.State<com.leyu.melora.playback.LyricFrame>,
@@ -326,7 +328,6 @@ internal fun FullPlayerPageContent(
     LaunchedEffect(track?.audioUid, isVisible, isCollapsed) { showLyricsSource = false }
     LaunchedEffect(isVisible, isCollapsed) { if (!isVisible || isCollapsed) showCoverPicker = false }
     // 音乐聚合页保留旧详情；听书专辑统一进入公共目录页。
-    var openedDetail by remember(isCollapsed) { mutableStateOf<FullPlayerDetailTarget?>(null) }
     var pendingBookCollection by remember(isCollapsed) { mutableStateOf<SongsCollection?>(null) }
     LaunchedEffect(pendingBookCollection) {
         val pending = pendingBookCollection ?: return@LaunchedEffect
@@ -337,7 +338,7 @@ internal fun FullPlayerPageContent(
         }.getOrNull()
         if (pendingBookCollection == pending) {
             pendingBookCollection = null
-            if (destination != null) openedDetail = destination
+            if (destination != null) onDetailChange(destination)
             else Toast.makeText(context, "未能找到对应的有声专辑", Toast.LENGTH_SHORT).show()
         }
     }
@@ -349,7 +350,6 @@ internal fun FullPlayerPageContent(
     LaunchedEffect(immersive) { if (immersive) queuePagerState.scrollToPage(0) }
 
     // 聚合页与“我的列表”复用，跟随App主题；返回后恢复播放器自己的主题。
-    val detailTarget = openedDetail
     val pageIsLight = playerPageIsLight(detailTarget != null, playerColors.isDark, MeloraAppearance.isDark)
     DetailPageHost(
         target = detailTarget,
@@ -362,12 +362,12 @@ internal fun FullPlayerPageContent(
             when (target) {
                 is FullPlayerDetailTarget.Collection -> SongsCollectionPage(
                     collection = target.value,
-                    onBack = { openedDetail = null },
+                    onBack = { onDetailChange(null) },
                     standalone = true,
                 )
                 is FullPlayerDetailTarget.Playlist -> PlaylistDetailContent(
                     playlist = target.value,
-                    onBack = { openedDetail = null },
+                    onBack = { onDetailChange(null) },
                     emptyHint = "该有声专辑暂无可播放音频",
                     standalone = true,
                 )
@@ -658,16 +658,16 @@ internal fun FullPlayerPageContent(
                                 )
                                 pendingBookCollection = null
                                 if (isBookChapter) {
-                                    playerAlbumDestination(collection, emptyList())?.let { openedDetail = it }
+                                    playerAlbumDestination(collection, emptyList())?.let(onDetailChange)
                                         ?: run { pendingBookCollection = collection }
                                 } else {
-                                    openedDetail = FullPlayerDetailTarget.Collection(collection)
+                                    onDetailChange(FullPlayerDetailTarget.Collection(collection))
                                 }
                             },
                             onOpenArtist = if (track?.source == "tx" && track.raw?.optBoolean("isBookChapter") == true) null else { artist ->
                                 onImmersiveChange(false)
                                 pendingBookCollection = null
-                                openedDetail = FullPlayerDetailTarget.Collection(artistCollection(track, artist))
+                                onDetailChange(FullPlayerDetailTarget.Collection(artistCollection(track, artist)))
                             },
                         )
                         1 -> if (expandedLayout && immersive) {

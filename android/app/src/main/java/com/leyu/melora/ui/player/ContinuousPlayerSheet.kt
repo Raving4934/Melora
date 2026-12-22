@@ -330,8 +330,11 @@ internal fun ContinuousPlayerSheet(
         val darkNavIcons by remember(backdropAlpha, baseIsLight, pageIsLight) {
             derivedStateOf { if (backdropAlpha() < 0.5f) baseIsLight else pageIsLight }
         }
+        // 详情覆盖播放器时面板仍处于展开态，常亮与护屏只属于实际可见的播放页。
+        var detailTarget by remember(collapsed) { mutableStateOf<FullPlayerDetailTarget?>(null) }
         val protection = rememberPlayerScreenProtection(
-            keepAwake = keepScreenAwake && expanded && (coverPersistsAcrossQueue || verticalPagerState.currentPage == 0),
+            keepAwake = keepScreenAwake && expanded && detailTarget == null &&
+                (coverPersistsAcrossQueue || verticalPagerState.currentPage == 0),
             dimWhenIdle = screenProtection && !eInkMode,
         )
         SystemBarsAppearance(
@@ -424,6 +427,8 @@ internal fun ContinuousPlayerSheet(
                                 sampledPosition = sampledPosition,
                                 immersive = immersive,
                                 onImmersiveChange = { immersive = it },
+                                detailTarget = detailTarget,
+                                onDetailChange = { detailTarget = it },
                                 onCollapse = { backState.transitionTo(scope, PlayerSheetTransition.Collapse) {
                                     verticalPagerState.scrollToPage(0)
                                     sheetState.animateTo(PlayerSheetAnchor.Collapsed, PlayerPageSnapSpec)

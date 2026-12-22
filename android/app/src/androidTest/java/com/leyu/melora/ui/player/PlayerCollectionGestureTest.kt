@@ -1,5 +1,7 @@
 package com.leyu.melora.ui.player
 
+import android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+import androidx.activity.ComponentActivity
 import androidx.compose.runtime.rememberUpdatedState
 import com.leyu.melora.ui.awaitStable
 
@@ -16,9 +18,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.sdk.KwBookApi
@@ -40,12 +43,14 @@ import org.junit.runner.RunWith
 /** 验证真正的播放器父手势，而非单独渲染详情；缓存章节/作品夹具，不请求网络。 */
 @RunWith(AndroidJUnit4::class)
 class PlayerCollectionGestureTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    private val originalKeepAwake = MeloraSettings.keepScreenAwake.value
     private val artist = "手势测试作者"
     private val album = "手势测试专辑"
     private val shared = SongListState(mutableStateOf(emptyList()), mutableStateOf(false), mutableStateOf(null))
 
     @After fun cleanup() {
+        MeloraSettings.keepScreenAwake.value = originalKeepAwake
         OnlineCache.clear("book.author.$artist")
         OnlineCache.clear("catalog.artist.$artist")
         OnlineCache.clear("playlistDetail.book.book_album_gesture-fixture")
@@ -74,6 +79,16 @@ class PlayerCollectionGestureTest {
         compose.awaitStable(compose.onNodeWithText("主创艺术家"))
         compose.onNodeWithText("主创艺术家").assertIsDisplayed()
         assertNormalPlayerCanStillCollapse()
+    }
+
+    @Test fun immersivePagesKeepScreenOnUntilOpeningDetails() {
+        show(immersive = true)
+        compose.onNodeWithTag("immersive-album").performScrollTo().performClick()
+        compose.awaitStable("book-chapter-toolbar")
+        assertKeepAwake(false)
+        Espresso.pressBack()
+        compose.awaitStable("player-pages")
+        assertKeepAwake(true)
     }
 
     @Test fun creditsPrecedeMetadataAndSourceFollowsTheReadingPane() {
@@ -151,7 +166,14 @@ class PlayerCollectionGestureTest {
         OnlineCache.put("catalog.artist.$artist", cached)
     }
 
-    private fun show() {
+    private fun assertKeepAwake(expected: Boolean) {
+        compose.runOnUiThread {
+            assertEquals(expected, compose.activity.window.attributes.flags and FLAG_KEEP_SCREEN_ON != 0)
+        }
+    }
+
+    private fun show(immersive: Boolean = false) {
+        MeloraSettings.keepScreenAwake.value = true
         cacheArtist()
         val chapters = (1..40).map { index -> OnlineSong(JSONObject()
             .put("source", "kw").put("songmid", "gesture-$index").put("name", "测试章节$index")
@@ -174,6 +196,24 @@ class PlayerCollectionGestureTest {
         miniTitle.performClick()
         compose.awaitStable("player-heading")
         compose.awaitStable("player-pages")
+        assertKeepAwake(true)
+        if (immersive) {
+            compose.onNodeWithTag("player-artwork").performTouchInput { longClick() }
+            compose.onNodeWithTag("player-cover-immersive").performScrollTo().also { compose.awaitStable(it) }.performClick()
+            // 封面选择器是独立窗口，等它完全退出并归还焦点，才能检查宿主的常亮标记。
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithTag("player-cover-picker").fetchSemanticsNodes().isEmpty() &&
+                    compose.runOnUiThread { compose.activity.hasWindowFocus() }
+            }
+            val pages = compose.onNodeWithTag("player-pages")
+            compose.awaitStable("player-page-1")
+            assertKeepAwake(true)
+            pages.performTouchInput { swipeLeft() }
+            compose.awaitStable("player-page-2")
+            assertKeepAwake(true)
+            pages.performTouchInput { swipeRight() }
+            compose.awaitStable("player-page-1")
+        }
         // 宽屏初始是歌词页，信息在右侧；不能套用手机从封面向右划的页序。
         if (compose.onAllNodesWithTag("player-page-tab-0").fetchSemanticsNodes().isNotEmpty()) {
             compose.onNodeWithTag("player-page-tab-0").performClick()
@@ -182,11 +222,13 @@ class PlayerCollectionGestureTest {
         }
         compose.awaitStable(compose.onNodeWithText("收录专辑"))
         compose.onNodeWithText("收录专辑").assertIsDisplayed()
+        assertKeepAwake(true)
     }
 
     private fun assertDetailKeepsItsPositionDuringScroll() {
         // DetailPageHost 入场完成后再检查工具栏，避免采样进场动画的中间态。
         compose.awaitStable(compose.onNodeWithContentDescription("返回"))
+        assertKeepAwake(false)
         val back = compose.onNodeWithContentDescription("返回").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         compose.onRoot().performTouchInput { swipeUp() }
         repeat(4) {
@@ -199,10 +241,12 @@ class PlayerCollectionGestureTest {
     }
 
     private fun assertNormalPlayerCanStillCollapse() {
+        assertKeepAwake(true)
         compose.onRoot().performTouchInput {
             // 宽屏阅读区禁止下拉收起，真实收起手势应从左侧封面区开始。
             swipe(Offset(width * .22f, height * .25f), Offset(width * .22f, height * .9f), 220)
         }
         compose.onNodeWithTag("player-pages").assertIsNotDisplayed()
+        assertKeepAwake(false)
     }
 }

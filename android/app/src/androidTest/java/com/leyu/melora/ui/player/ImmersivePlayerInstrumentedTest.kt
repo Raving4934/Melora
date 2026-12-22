@@ -148,6 +148,7 @@ class ImmersivePlayerInstrumentedTest {
                         onArtworkPositioned = {}, artworkAlpha = { 1f },
                         playerArtwork = testPlayerArtwork(artworkUrl),
                         coverStyle = coverStyle, artworkRotation = { 0f },
+                        detailTarget = null, onDetailChange = {},
                         onPageVisualChanged = { _, _, _ -> },
                         modifier = when {
                             viewport != null -> Modifier.requiredSize(viewport)

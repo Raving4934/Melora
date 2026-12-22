@@ -104,6 +104,7 @@ class PlayerLyricsPagingTest {
                     onArtworkPositioned = {}, artworkAlpha = { 1f },
                     playerArtwork = testPlayerArtwork(),
                     coverStyle = coverStyleState.value, artworkRotation = { 0f },
+                    detailTarget = null, onDetailChange = {},
                     onPageVisualChanged = { _, _, _ -> },
                     modifier = (resizedViewport.value?.let { Modifier.requiredSize(it.width, it.height) } ?: when {
                         wide -> Modifier.requiredSize(720.dp, 360.dp)
