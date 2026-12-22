@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.player
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.boundsInSameFrame
 
@@ -134,6 +135,7 @@ class ImmersivePlayerInstrumentedTest {
             CompositionLocalProvider(LocalDensity provides density) {
                 PlayerAppearanceProvider(dark = true) {
                     FullPlayerPageContent(
+                        miniLyricsEnabled = MeloraSettings.miniLyricsEnabled.collectAsStateWithLifecycle().value,
                         state = PlayerUiState(
                             current = UiTrack("immersive-test", "晚风与海", "测试歌手", "测试专辑", artwork = artworkUrl),
                             durationMs = 180_000,

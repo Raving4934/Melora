@@ -4,6 +4,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.Build
+import android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
@@ -83,6 +84,7 @@ class PhoneLandscapePlayerInstrumentedTest {
     private val lyricFlow = PlaybackController.javaClass.getDeclaredField("_lyric").apply { isAccessible = true }
         .get(PlaybackController) as MutableStateFlow<PlayerLyric?>
     private val originalLyrics = lyricFlow.value
+    private val originalKeepAwake = MeloraSettings.keepScreenAwake.value
     private val originalMiniLyrics = MeloraSettings.miniLyricsEnabled.value
     private val originalCoverStyle = MeloraSettings.playerCoverStyle.value
     private val originalHideStatusBar = MeloraSettings.hideStatusBar.value
@@ -93,6 +95,7 @@ class PhoneLandscapePlayerInstrumentedTest {
             hostOrientation.restore()
         } finally {
             lyricFlow.value = originalLyrics
+            MeloraSettings.keepScreenAwake.value = originalKeepAwake
             MeloraSettings.miniLyricsEnabled.value = originalMiniLyrics
             MeloraSettings.playerCoverStyle.value = originalCoverStyle
             MeloraSettings.hideStatusBar.value = originalHideStatusBar
@@ -273,9 +276,13 @@ class PhoneLandscapePlayerInstrumentedTest {
 
     @Test
     fun phoneLandscapeQueueLeavesTheRightSideInteractiveAndReturnsToLyrics() {
+        MeloraSettings.keepScreenAwake.value = true
         showPlayer()
-        val before = leftControlBounds()
         val open = playerControl("播放队列")
+        open.performScrollTo()
+        compose.awaitStable(open)
+        val before = leftControlBounds()
+        assertScreenAwake()
         open.assertIsDisplayed().performClick()
         compose.awaitStable("playback-queue-list")
         val (queue, controls) = compose.boundsInSameFrame(
@@ -285,6 +292,7 @@ class PhoneLandscapePlayerInstrumentedTest {
         assertTrue("队列列表应位于左侧封面与播放控制右侧", controls.right <= queue.left)
         assertEquals(before, leftControlBounds())
         playerControl("暂停").assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+        assertScreenAwake()
         capture("queue")
 
         playerControl("下一首").performTouchInput { click() }
@@ -431,6 +439,12 @@ class PhoneLandscapePlayerInstrumentedTest {
     fun carShortWindowKeepsQueueInTheExistingRightPane() {
         showPlayer(viewport = DpSize(800.dp, 440.dp), carMode = true)
         assertQueueReplacesOnlyRightPane()
+    }
+
+    private fun assertScreenAwake() {
+        compose.runOnUiThread {
+            assertTrue(compose.activity.window.attributes.flags and FLAG_KEEP_SCREEN_ON != 0)
+        }
     }
 
     private fun assertQueueReplacesOnlyRightPane() {

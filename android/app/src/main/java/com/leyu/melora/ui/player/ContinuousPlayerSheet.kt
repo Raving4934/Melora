@@ -117,6 +117,7 @@ internal fun ContinuousPlayerSheet(
     var immersive by rememberSaveable { mutableStateOf(false) }
     val playerThemeMode by MeloraSettings.playerThemeMode.collectAsStateWithLifecycle()
     val eInkMode = MeloraAppearance.isEInk
+    val miniLyricsEnabled by MeloraSettings.miniLyricsEnabled.collectAsStateWithLifecycle()
     val keepScreenAwake by MeloraSettings.keepScreenAwake.collectAsStateWithLifecycle()
     val screenProtection by MeloraSettings.screenProtection.collectAsStateWithLifecycle()
     val playerCoverStyle by MeloraSettings.playerCoverStyle.collectAsStateWithLifecycle()
@@ -205,7 +206,7 @@ internal fun ContinuousPlayerSheet(
         val coverPersistsAcrossQueue = twoPanes && !expandedLayout
         val playbackPage = remember(verticalPagerState, coverPersistsAcrossQueue) {
             {
-                // 手机横屏队列会占用封面的位置；只有封面归位后才允许拉动整张播放页。
+                // 紧凑横屏的队列只替换右栏，其他布局要等封面归位后才能拖动整张播放页。
                 coverPersistsAcrossQueue ||
                     (verticalPagerState.currentPage == 0 && abs(verticalPagerState.currentPageOffsetFraction) < 0.001f)
             }
@@ -330,7 +331,7 @@ internal fun ContinuousPlayerSheet(
             derivedStateOf { if (backdropAlpha() < 0.5f) baseIsLight else pageIsLight }
         }
         val protection = rememberPlayerScreenProtection(
-            keepAwake = keepScreenAwake && expanded && verticalPagerState.currentPage == 0,
+            keepAwake = keepScreenAwake && expanded && (coverPersistsAcrossQueue || verticalPagerState.currentPage == 0),
             dimWhenIdle = screenProtection && !eInkMode,
         )
         SystemBarsAppearance(
@@ -418,6 +419,7 @@ internal fun ContinuousPlayerSheet(
                             translationY = shift.y
                         }) {
                             FullPlayerPageContent(
+                                miniLyricsEnabled = miniLyricsEnabled,
                                 state = state,
                                 sampledPosition = sampledPosition,
                                 immersive = immersive,
@@ -839,7 +841,7 @@ internal fun ContinuousPlayerSheet(
                     val mini = miniBounds
                     if (full != null && mini != null) {
                         val fullSide = with(density) { full.width.toDp() }
-                        val fullRadius = if (!twoPanes && !MeloraSettings.miniLyricsEnabled.value) playerCoverRadius(fullSide).dp else 18.dp
+                        val fullRadius = if (!twoPanes && !miniLyricsEnabled) playerCoverRadius(fullSide).dp else 18.dp
                         val sharedBounds by remember(mini, full, swipeOffset, progress) {
                             derivedStateOf { playerArtworkBounds(mini.translate(Offset(swipeOffset.floatValue, 0f)), full, progress()) }
                         }

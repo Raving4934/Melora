@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.player
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leyu.melora.ui.awaitStable
 
 import androidx.compose.foundation.background
@@ -93,6 +94,7 @@ class PlayerLyricsPagingTest {
             CompositionLocalProvider(LocalDensity provides density) {
             PlayerAppearanceProvider(dark = !MeloraAppearance.isEInk) {
                 FullPlayerPageContent(
+                    miniLyricsEnabled = MeloraSettings.miniLyricsEnabled.collectAsStateWithLifecycle().value,
                     state = PlayerUiState(current = currentTrack.value, durationMs = 180_000),
                     sampledPosition = position,
                     immersive = immersiveState.value, onImmersiveChange = { immersiveState.value = it },

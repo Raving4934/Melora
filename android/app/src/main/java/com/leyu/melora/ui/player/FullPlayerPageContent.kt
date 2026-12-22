@@ -73,6 +73,7 @@ import com.leyu.melora.ui.theme.WithMeloraSheetTheme
 import com.leyu.melora.ui.theme.currentMeloraSheetPalette
 import com.leyu.melora.ui.theme.meloraSwitchColors
 import com.leyu.melora.ui.common.LocalChromeTopInset
+import com.leyu.melora.ui.common.stableSystemTopInset
 import com.leyu.melora.ui.common.chromeContentPadding
 import androidx.compose.runtime.State
 import androidx.compose.ui.draw.drawWithCache
@@ -96,7 +97,6 @@ import androidx.compose.foundation.layout.captionBar
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
-import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -272,6 +272,7 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun FullPlayerPageContent(
+    miniLyricsEnabled: Boolean,
     state: PlayerUiState,
     sampledPosition: State<Long>,
     immersive: Boolean,
@@ -344,7 +345,6 @@ internal fun FullPlayerPageContent(
     // 音效预设与歌词由全局设置/播放层统一提供，切换歌曲不会丢失。
     val audioEffectPreset by MeloraSettings.audioEffectPreset.collectAsStateWithLifecycle()
     val audioEffectState by AudioEffects.state.collectAsStateWithLifecycle()
-    val miniLyricsEnabled by MeloraSettings.miniLyricsEnabled.collectAsStateWithLifecycle()
 
     LaunchedEffect(immersive) { if (immersive) queuePagerState.scrollToPage(0) }
 
@@ -442,7 +442,7 @@ internal fun FullPlayerPageContent(
         val hideStatusBar by MeloraSettings.hideStatusBar.collectAsStateWithLifecycle()
         val permanentInsets = WindowInsets.displayCutout.union(WindowInsets.ime).union(WindowInsets.captionBar)
         val withNavigation = permanentInsets.union(WindowInsets.navigationBarsIgnoringVisibility)
-        val normalInsets = if (hideStatusBar) withNavigation else withNavigation.union(WindowInsets.statusBarsIgnoringVisibility)
+        val normalInsets = if (hideStatusBar) withNavigation else withNavigation.union(WindowInsets(top = stableSystemTopInset()))
         val normalPadding = normalInsets.asPaddingValues()
         // 普通模式始终保留导航区。沉浸过渡仍跟随导航栏的实际退出和恢复。
         val playerInsets = when {

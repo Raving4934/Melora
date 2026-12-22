@@ -1,5 +1,7 @@
 package com.leyu.melora.ui.player
 
+import com.leyu.melora.playback.MeloraSettings
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -52,6 +54,7 @@ class TabletPlayerInstrumentedTest {
                     val lines = (0..20).map { LyricLine(it * 10_000L, "在平板上听见海风，第 $it 句") }
                     Box(Modifier.fillMaxSize()) {
                         FullPlayerPageContent(
+                            miniLyricsEnabled = MeloraSettings.miniLyricsEnabled.collectAsStateWithLifecycle().value,
                             state = PlayerUiState(current = UiTrack("tablet-fixture", "夜航：很长的歌曲标题也不能挤掉播放设备按钮", "测试歌手", "海边的夜晚"),
                                 positionMs = position.longValue, durationMs = 210_000),
                             sampledPosition = position,

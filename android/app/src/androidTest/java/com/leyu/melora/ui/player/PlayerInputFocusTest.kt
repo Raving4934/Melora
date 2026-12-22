@@ -3,6 +3,7 @@ package com.leyu.melora.ui.player
 import android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -42,6 +43,8 @@ class PlayerInputFocusTest {
     private val track = UiTrack("focus-test", "焦点测试歌曲", "测试歌手", "测试专辑")
 
     private fun show() {
+        // 与 MainActivity 使用相同的窗口布局，状态栏显隐不应改变测试宿主的内容高度。
+        compose.runOnUiThread { compose.activity.enableEdgeToEdge() }
         val shared = SongListState(mutableStateOf(emptyList()), mutableStateOf(false), mutableStateOf(null))
         compose.setContent {
             CompositionLocalProvider(LocalSongListState provides shared) {
@@ -137,9 +140,13 @@ class PlayerInputFocusTest {
         val window = compose.activity.window
         val brightness = window.attributes.screenBrightness
         fun awaitStatusBar(visible: Boolean) {
+            val statusBars = WindowInsetsCompat.Type.statusBars()
             compose.waitUntil(5_000) {
-                ViewCompat.getRootWindowInsets(window.decorView)
-                    ?.isVisible(WindowInsetsCompat.Type.statusBars()) == visible
+                compose.runOnUiThread {
+                    val insets = ViewCompat.getRootWindowInsets(window.decorView)
+                    insets != null && insets.isVisible(statusBars) == visible &&
+                        (insets.getInsets(statusBars).top > 0) == visible
+                }
             }
             assertEquals(brightness, window.attributes.screenBrightness)
         }
