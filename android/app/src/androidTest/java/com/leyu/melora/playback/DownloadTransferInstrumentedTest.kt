@@ -308,18 +308,26 @@ class DownloadTransferInstrumentedTest {
         }
     }
 
-    @Test fun repeatedBrokenUrlAcrossThreeTiersLeavesRoomForWorkingAudio() = runBlocking<Unit> {
+    @Test fun repeatedHttpErrorAcrossThreeTiersLeavesRoomForWorkingAudio() =
+        assertRepeatedUrlLeavesRoomForWorkingAudio(HttpResponse(403, byteArrayOf()))
+
+    @Test fun repeatedInvalidBodyAcrossThreeTiersLeavesRoomForWorkingAudio() =
+        assertRepeatedUrlLeavesRoomForWorkingAudio(HttpResponse(200, ByteArray(8192) { 0x1c }, supportsProbe = false))
+
+    private fun assertRepeatedUrlLeavesRoomForWorkingAudio(failed: HttpResponse) = runBlocking<Unit> {
         requireValidatedNetworkForRetry()
+        val broken = "/audio?variant=invalid"
+        val working = "/audio?variant=valid"
         LoopbackAudioServer(mapOf(
-            "/broken" to HttpResponse(403, byteArrayOf()),
-            "/working" to HttpResponse(200, asset("audio/fixture-128.mp3")),
+            broken to failed,
+            working to HttpResponse(200, asset("audio/fixture-128.mp3")),
         )).use { server ->
             val source = scriptStore.import("same link", """
                 lx.send('inited', {sources: {kw: {
                     actions: ['musicUrl'], qualitys: ['flac24bit','flac','320k','128k']
                 }}});
                 lx.on('request', ({info}) => ({
-                    url: 'http://127.0.0.1:${server.port}/' + (info.type === '128k' ? 'working' : 'broken'),
+                    url: 'http://127.0.0.1:${server.port}' + (info.type === '128k' ? '$working' : '$broken'),
                     type: info.type, resourceId: 'audio'
                 }));
             """.trimIndent())
@@ -329,8 +337,8 @@ class DownloadTransferInstrumentedTest {
             val song = song("same-link")
             val result = withTimeout(25_000) { download(song) }.getOrThrow()
             assertTrue(result, result.contains("128k"))
-            assertEquals(1, server.count("/broken"))
-            assertEquals(1, server.count("/working"))
+            assertEquals(1, server.count(broken))
+            assertEquals(1, server.count(working))
             assertTemporaryFilesClean()
         }
     }
@@ -707,7 +715,8 @@ class DownloadTransferInstrumentedTest {
                 client.soTimeout = 5_000
                 val reader = BufferedReader(InputStreamReader(client.getInputStream(), StandardCharsets.US_ASCII))
                 val request = reader.readLine()?.split(' ') ?: return
-                val path = request.getOrNull(1)?.substringBefore('?') ?: return
+                val target = request.getOrNull(1) ?: return
+                val path = if (target in responses) target else target.substringBefore('?')
                 var range: String? = null
                 while (true) {
                     val header = reader.readLine()?.takeIf { it.isNotEmpty() } ?: break

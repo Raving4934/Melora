@@ -686,7 +686,8 @@ object Downloader {
                 // 目标目录、缓存写入等本地错误不换源。重解析无果时保留上一次真实传输的失败原因。
                 if (failedResource == null && failure !is SourceResolver.DownloadUnavailable) throw failure
                 if (!request.autoSwitch) throw failure
-                http?.requestUrl?.let(excludedUrls::add)
+                val failedUrl = if (failure is InvalidDownloadedAudio) input?.requestUrl else http?.requestUrl
+                failedUrl?.let(excludedUrls::add)
                 val now = System.nanoTime()
                 val deadline = retryDeadlineNanos ?: (now + TimeUnit.MILLISECONDS.toNanos(DOWNLOAD_RETRY_WINDOW_MS))
                     .also { retryDeadlineNanos = it }

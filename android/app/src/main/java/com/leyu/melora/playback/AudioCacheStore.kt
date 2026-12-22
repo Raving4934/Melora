@@ -500,6 +500,8 @@ object AudioCacheStore {
             sourceQuality = resource.sourceQuality,
             contentLength = length.takeIf { it > 0L },
             completeCacheHit = completeCacheHit,
+            // 完整缓存可能源自旧响应，不能因为本地数据损坏而排除现在的网络地址。
+            requestUrl = if (completeCacheHit) null else dataSpec.uri.toString(),
         )
     } catch (error: Throwable) {
         runCatching { close() }.exceptionOrNull()?.let(error::addSuppressed)
@@ -699,6 +701,7 @@ internal data class CachedAudioInput(
     val actualQuality: String,
     val contentLength: Long?,
     val completeCacheHit: Boolean,
+    val requestUrl: String?,
     val sourceQuality: String? = null,
 )
 
