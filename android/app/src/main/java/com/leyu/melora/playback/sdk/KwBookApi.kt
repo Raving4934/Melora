@@ -19,6 +19,8 @@ internal class KwBookUnavailableException(val restricted: Boolean) : IllegalStat
     if (restricted) RESTRICTED_MESSAGE else "酷我已无法提供此专辑",
 )
 
+internal class KwBookPageUnavailableException : IllegalStateException("该页目录不可用，请返回第一页刷新")
+
 /**
  * 酷我听书目录，统一映射为有声专辑及章节：
  * - 专区橱窗 mobileinterfaces.kuwo.cn/er.s (digest=13 即有声专辑)
@@ -521,10 +523,10 @@ object KwBookApi {
         val missing = code == "-1" && message == "没有此专辑"
         val restricted = code == "2001" && message != null && "版权" in message && "仅限" in message && "酷我" in message
         if (missing || restricted) {
-            // 越过末页也会返回“没有此专辑”，不能据此隐藏整本书。
-            check(!missing || page == 1) { "该页目录不可用，请返回第一页刷新" }
             val returnedId = response.optJSONObject("data")?.let { optText(it, "albumid", "albumId") }.orEmpty()
             check(returnedId.isBlank() || returnedId == albumId) { "听书目录与所选专辑不一致，请重试" }
+            // 越过末页也会返回“没有此专辑”，需先由第一页确认整本是否仍可用。
+            if (missing && page > 1) throw KwBookPageUnavailableException()
             throw KwBookUnavailableException(restricted)
         }
         check(response.optInt("code", -1) == 200) {

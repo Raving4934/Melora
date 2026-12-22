@@ -1,6 +1,7 @@
 package com.leyu.melora.ui.common
 
 import com.leyu.melora.playback.sdk.KwBookApi
+import com.leyu.melora.playback.sdk.KwBookPageUnavailableException
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.bookCatalogPageCacheKey
@@ -57,11 +58,16 @@ internal suspend fun findBookChapterPage(
     load: suspend (Int) -> KwBookApi.BookChapters,
 ): KwBookApi.BookChapters? {
     val hint = hintPage.coerceAtLeast(1)
-    val hinted = load(hint).copy(page = hint)
+    val hinted = try {
+        load(hint).copy(page = hint)
+    } catch (unavailable: KwBookPageUnavailableException) {
+        if (hint == 1) throw unavailable
+        null
+    }
     currentCoroutineContext().ensureActive()
-    if (hinted.items.any(matches)) return hinted
+    if (hinted != null && hinted.items.any(matches)) return hinted
     // 只定位一章时保留提示页和已见 UID；不用为一次跳转在内存保留整本目录。
-    return scanBookChapterPages(load = { if (it == hint) hinted else load(it) }) { it.items.any(matches) }
+    return scanBookChapterPages(load = { if (it == hint && hinted != null) hinted else load(it) }) { it.items.any(matches) }
 }
 
 private suspend fun scanBookChapterPages(

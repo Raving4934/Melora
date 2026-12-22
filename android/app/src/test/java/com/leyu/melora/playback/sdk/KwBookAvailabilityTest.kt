@@ -38,7 +38,8 @@ class KwBookAvailabilityTest {
                 KwBookApi.albumPageFromResponse("42", 11, JSONObject("""{"code":-1,"msg":"没有此专辑"}"""))
             }
         }.exceptionOrNull()
-        assertTrue(pastEnd is IllegalStateException && pastEnd !is KwBookUnavailableException)
+        assertTrue(pastEnd is KwBookPageUnavailableException)
+        assertTrue(KwBookAvailability.exclusions.value.isEmpty())
         for (response in listOf(
             JSONObject("""{"code":2001,"msg":"应版权方要求，仅限酷我客户端","data":{"albumid":43}}"""),
             null, JSONObject("""{"msg":"没有此专辑"}"""), JSONObject("""{"code":-1,"msg":"服务繁忙"}"""),

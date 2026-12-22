@@ -636,6 +636,29 @@ class BookCatalogNavigationTest {
         } finally { state.value = original }
     }
 
+    @Test fun locateCurrentFindsChapterWhenSavedPageIsPastTheNewCatalogEnd() {
+        @Suppress("UNCHECKED_CAST")
+        val state = PlaybackController.javaClass.getDeclaredField("_state").apply { isAccessible = true }
+            .get(PlaybackController) as MutableStateFlow<PlayerUiState>
+        val original = state.value
+        val chapter = page(2).items[5].also { it.raw.put("bookOrdinal", 1006).put("bookPage", 11) }
+        try {
+            state.value = original.copy(current = UiTrack.fromOnline(chapter))
+            show(total = 200) { number ->
+                when (number) {
+                    1, 2 -> page(number).let { it.copy(hasMore = number == 1, metadata = it.metadata.copy(total = 200)) }
+                    else -> KwBookApi.albumPageFromResponse("42", number, JSONObject("""{"code":-1,"msg":"没有此专辑"}"""))
+                }
+            }
+            val locate = compose.onNodeWithContentDescription("定位当前播放")
+            compose.awaitStable(locate)
+            locate.performClick()
+            awaitChapter(106)
+            assertEquals(listOf(1, 11, 1, 2), requests.toList())
+            assertEquals(chapter.uid, state.value.current?.uid)
+        } finally { state.value = original }
+    }
+
     @Test fun legacyChapterWithoutCoordinatesCanStillBeLocatedByUid() {
         @Suppress("UNCHECKED_CAST")
         val state = PlaybackController.javaClass.getDeclaredField("_state").apply { isAccessible = true }

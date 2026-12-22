@@ -1,6 +1,7 @@
 package com.leyu.melora.ui.common
 
 import com.leyu.melora.playback.sdk.KwBookApi
+import com.leyu.melora.playback.sdk.KwBookUnavailableException
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.SongPage
 import org.json.JSONObject
@@ -109,6 +110,57 @@ class BookChapterPagingTest {
         assertEquals(3, found?.page)
         assertEquals(listOf(2, 1, 3), requests)
         assertTrue(found!!.items.any { it.uid == target.uid })
+    }
+
+    @Test fun pastEndHintRestartsAtTheFirstPageAndFindsTheOriginalChapter() = kotlinx.coroutines.runBlocking {
+        val requests = mutableListOf<Int>()
+        val target = chapter(905, 10)
+        val found = findBookChapterPage(10, { it.uid == target.uid }) { page ->
+            requests += page
+            val response = when (page) {
+                10 -> JSONObject("""{"code":-1,"msg":"没有此专辑"}""")
+                1 -> JSONObject("""{"code":200,"data":{"albumid":"42","total":2,"musicList":[
+                    {"rid":"chapter-1","name":"同名章节"},{"rid":"chapter-905","name":"同名章节"}]}}""")
+                else -> error("不应读取第 $page 页")
+            }
+            KwBookApi.albumPageFromResponse("42", page, response)
+        }
+        assertEquals(listOf(10, 1), requests)
+        assertEquals(1, found?.page)
+        assertEquals(target.uid, found?.items?.get(1)?.uid)
+        assertEquals(2, found?.items?.get(1)?.raw?.optInt("bookOrdinal"))
+    }
+
+    @Test fun genuineHintErrorsDoNotRetryTheFirstPage() = kotlinx.coroutines.runBlocking {
+        for ((response, message) in listOf(
+            null to "听书目录读取失败，请重试",
+            JSONObject("""{"code":-1,"msg":"服务繁忙"}""") to "服务繁忙",
+            JSONObject("""{"code":-1,"msg":"没有此专辑","data":{"albumid":43}}""") to "听书目录与所选专辑不一致，请重试",
+            JSONObject("""{"code":2001,"msg":"应版权方要求，仅限酷我客户端"}""") to
+                "应版权方要求，该资源仅限新版酷我APP内收听哦",
+        )) {
+            val requests = mutableListOf<Int>()
+            val failure = runCatching {
+                findBookChapterPage(10, { false }) { page ->
+                    requests += page
+                    KwBookApi.albumPageFromResponse("42", page, response)
+                }
+            }.exceptionOrNull()
+            assertEquals(message, failure?.message)
+            assertEquals(listOf(10), requests)
+        }
+    }
+
+    @Test fun missingFirstPageAfterStaleHintStillReportsUnavailableAlbum() = kotlinx.coroutines.runBlocking {
+        val requests = mutableListOf<Int>()
+        val failure = runCatching {
+            findBookChapterPage(10, { false }) { page ->
+                requests += page
+                KwBookApi.albumPageFromResponse("42", page, JSONObject("""{"code":-1,"msg":"没有此专辑"}"""))
+            }
+        }.exceptionOrNull()
+        assertTrue(failure is KwBookUnavailableException && !failure.restricted)
+        assertEquals(listOf(10, 1), requests)
     }
 
     @Test fun missingUidNeverFallsBackToAnotherChapterAndRepeatedPagesStopSearch() = kotlinx.coroutines.runBlocking {
