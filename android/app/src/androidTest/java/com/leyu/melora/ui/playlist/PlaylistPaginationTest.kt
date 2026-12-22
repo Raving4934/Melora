@@ -15,12 +15,15 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
+import com.leyu.melora.R
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.sdk.CachedPlaylistPage
@@ -178,6 +181,41 @@ class PlaylistPaginationTest {
             compose.waitUntil(5_000) { OnlineCache.peek<CachedPlaylistPage>(key)?.page == 2 }
             assertEquals(24, OnlineCache.peek<CachedPlaylistPage>(key)?.list?.size)
         } finally { failure.complete(Unit) }
+    }
+
+    @Test fun emptyCategoryKeepsItsListAndRefreshesOnlyAfterAnIntentionalPull() {
+        val previous = MeloraSettings.pullToRefresh.value
+        MeloraSettings.pullToRefresh.value = true
+        val refreshed = CompletableDeferred<PlaylistPage>()
+        val expected = page(1, count = 1).copy(hasMore = false)
+        val empty = compose.onNodeWithText("该分类暂无歌单")
+        val busy = compose.onNodeWithContentDescription(context.getString(R.string.refresh_busy))
+        try {
+            show { number ->
+                assertEquals(1, number)
+                if (calls.size == 1) expected.copy(list = emptyList(), total = 0) else refreshed.await()
+            }
+            compose.awaitStable(empty)
+            list().performTouchInput {
+                swipeDown(startY = height * 0.3f, endY = height * 0.45f)
+                swipeUp()
+            }
+            compose.runOnIdle { assertEquals(listOf(1), calls.toList()) }
+
+            list().performTouchInput { swipeDown(startY = height * 0.2f, endY = height * 0.9f) }
+            compose.waitUntil(5_000) { calls == listOf(1, 1) }
+            compose.awaitStable(busy)
+            empty.assertIsDisplayed()
+            list().performTouchInput { swipeDown(startY = height * 0.2f, endY = height * 0.9f) }
+            compose.runOnIdle { assertEquals(listOf(1, 1), calls.toList()) }
+
+            refreshed.complete(expected)
+            compose.awaitStable(compose.onNodeWithText("测试歌单 1"))
+            empty.assertDoesNotExist()
+        } finally {
+            refreshed.complete(expected)
+            MeloraSettings.pullToRefresh.value = previous
+        }
     }
 
     @Test fun aShortFirstPageFillsEachNewBatchUntilTheListCanScroll() {

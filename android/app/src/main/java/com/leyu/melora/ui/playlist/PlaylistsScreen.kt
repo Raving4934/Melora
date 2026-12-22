@@ -161,7 +161,7 @@ fun PlaylistsScreen(
                 }
             }
             if (kind == PlaylistLoad.More && !catalog.hasMore) return
-            if (catalog.list.isEmpty()) loading = true
+            if (kind == PlaylistLoad.Initial && catalog.list.isEmpty()) loading = true
             error = null
             val previous = catalog.takeIf { kind == PlaylistLoad.More }
             val requestedPage = (previous?.page ?: 0) + 1
@@ -246,36 +246,39 @@ fun PlaylistsScreen(
                             )
                         },
                     ) {
-                        when {
-                            error != null -> ErrorState(
+                        if (error != null) {
+                            ErrorState(
                                 error!!,
                                 onRetry = { retryKey++ },
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .padding(top = LocalChromeTopInset.current),
                             )
-                            playlists.isEmpty() -> EmptyState(
-                                "该分类暂无歌单",
-                                Modifier
-                                    .fillMaxSize()
-                                    .padding(top = LocalChromeTopInset.current),
-                            )
-                            else -> {
-                                val footerKey = "more:${playlists.size}"
+                        } else {
+                            val footerKey = "more:${playlists.size}"
+                            if (playlists.isNotEmpty()) {
                                 LoadMoreOnScroll(
                                     listState, hasMore, loadingMore, contentCount = playlists.size,
                                     footerKey = footerKey, fillViewport = true, onLoadMore = ::loadMore,
                                 )
-                                LazyColumn(
-                                    overscrollEffect = rememberListEdgeEffect(
-                                        hasMore = hasMore || loadingMore,
-                                    ),
-                                    state = listState,
-                                    modifier = Modifier.fillMaxSize(),
-                                    verticalArrangement = Arrangement.spacedBy(CatalogGridSpacing),
-                                    contentPadding = chromeContentPadding(PaddingValues(bottom = 24.dp)),
-                                ) {
+                            }
+                            LazyColumn(
+                                overscrollEffect = rememberListEdgeEffect(hasMore = hasMore || loadingMore),
+                                state = listState,
+                                modifier = Modifier.fillMaxSize(),
+                                verticalArrangement = Arrangement.spacedBy(CatalogGridSpacing),
+                                contentPadding = chromeContentPadding(
+                                    PaddingValues(bottom = if (playlists.isEmpty()) 0.dp else 24.dp),
+                                ),
+                            ) {
+                                // 空态同样由滚动列表接手手势，留在当前分类即可下拉重试。
+                                if (playlists.isEmpty()) {
+                                    item(key = "empty") {
+                                        EmptyState("该分类暂无歌单", Modifier.fillParentMaxSize())
+                                    }
+                                } else {
                                     playlistGridItems(playlists, columns, spacing = CatalogGridSpacing) { openedPlaylist = it }
+                                }
                                 if (hasMore) {
                                     item(key = footerKey) {
                                         Box(
@@ -290,7 +293,6 @@ fun PlaylistsScreen(
                                                 color = BrandBlue,
                                                 modifier = Modifier.clickable(enabled = !loadingMore) { loadMore() },
                                             )
-                                            }
                                         }
                                     }
                                 }
