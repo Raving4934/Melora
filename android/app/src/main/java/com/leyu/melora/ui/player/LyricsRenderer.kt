@@ -113,7 +113,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 /** 同一时钟供三个展示入口读取；时间只在 draw 或时间线边界派生中消费。 */
@@ -144,7 +143,7 @@ internal fun rememberLyricPosition(
                 return@repeatOnLifecycle
             }
             if (visible) launch {
-                snapshotFlow { playback.value.let { it.current?.audioUid == trackUid && it.positionAdvancing } }
+                snapshotFlow { playback.value.let { it.current?.audioUid == trackUid && it.lyricClockRunning } }
                     .collectLatest { advancing ->
                         if (!advancing) return@collectLatest
                         while (isActive) withFrameNanos {
@@ -175,8 +174,7 @@ internal fun rememberLyricFrame(
 
 /** 墨水屏只在句界、间奏开始或进度走到下一整秒时唤醒。 */
 internal fun eInkLyricRefreshDelay(timeline: LyricTimeline, state: PlayerUiState, nowMs: Long): Long? {
-    if (!state.positionAdvancing || state.buffering || state.resolving ||
-        !state.speed.isFinite() || state.speed <= 0f) return null
+    if (!state.lyricClockRunning) return null
     val positionMs = lyricPositionAt(state, nowMs)
     val durationMs = state.durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE
     if (positionMs >= durationMs) return null
@@ -187,10 +185,7 @@ internal fun eInkLyricRefreshDelay(timeline: LyricTimeline, state: PlayerUiState
         timeline.nextBoundaryAfter(positionMs) ?: Long.MAX_VALUE,
         interlude?.startMs?.takeIf { it > positionMs } ?: Long.MAX_VALUE,
     )
-    // 采样校正可能使显示位置暂时领先，只在实际采样时钟追上边界后更新。
-    val elapsedMs = (nowMs - state.positionSampleRealtimeMs).coerceAtLeast(0L)
-    val sampledMs = state.positionMs + (elapsedMs * state.speed).toLong()
-    return ceil((next - sampledMs) / state.speed.toDouble()).toLong().coerceAtLeast(1L)
+    return state.lyricDelayUntil(next, nowMs)
 }
 
 /** 底栏只跟随主唱。和声、同时间戳的译文不能提前截断当前句。 */
@@ -267,6 +262,11 @@ private fun Modifier.followLyric(
     runs: List<Pair<LyricWord, List<GlyphRun>>>,
 ): Modifier {
     val overflow = remember { mutableIntStateOf(0) }
+    val scrollTime by remember(position, line.startMs, endMs) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            position.value.coerceIn(line.startMs, maxOf(line.startMs, endMs))
+        }
+    }
     val content = Modifier.layout { measurable, constraints ->
         // 只放开最大宽度，保留短句的整行对齐和无障碍边界。
         val text = measurable.measure(constraints.copy(maxWidth = Constraints.Infinity))
@@ -292,7 +292,7 @@ private fun Modifier.followLyric(
         val left = Brush.horizontalGradient(listOf(Color.Transparent, Color.Black), 0f, edge)
         val right = Brush.horizontalGradient(listOf(Color.Black, Color.Transparent), size.width - edge, size.width)
         onDrawWithContent {
-            val offset = scroll.offset(position.value, size.width, distance)
+            val offset = scroll.offset(scrollTime, size.width, distance)
             val shift = if (layoutDirection == LayoutDirection.Rtl) offset else -offset
             translate(left = shift) { this@onDrawWithContent.drawContent() }
             val hiddenLeft = if (layoutDirection == LayoutDirection.Rtl) distance + shift else -shift
@@ -330,7 +330,13 @@ internal fun TimedLyricText(
     val eInk = MeloraAppearance.isEInk
     var layout by remember(line.text, style) { mutableStateOf<TextLayoutResult?>(null) }
     val runs = remember(eInk, line, layout) { if (eInk) emptyList() else layout?.let { wordRuns(line, it) }.orEmpty() }
-    val wordLiftActive = liftEnabled && active && runs.isNotEmpty() && line.supportsWordLift
+    val wordLiftEnabled = liftEnabled && runs.isNotEmpty() && line.supportsWordLift
+    val liftInProgress = remember(wordLiftEnabled, line, position) {
+        if (wordLiftEnabled) {
+            val end = line.words.maxOf { it.endMs } + LYRIC_WORD_LIFT_SETTLE_MS
+            derivedStateOf(structuralEqualityPolicy()) { position.value in line.startMs until end }
+        } else null
+    }
     val alignment = if (centerFraction != null) Modifier.drawWithContent {
         // 在滚动视口外侧按视口宽度移动字形；不改变整行点击区域和无障碍边界。
         val text = layout
@@ -357,10 +363,11 @@ internal fun TimedLyricText(
             .then(if (scrollEndMs != null && !eInk) Modifier.followLyric(line, scrollEndMs, position, runs) else Modifier)
             .then(if (eInk) Modifier else Modifier.drawWithContent {
                 val currentLayout = layout
-                if (wordLiftActive && currentLayout != null) {
-                    val baseMuted = mutedColor ?: color.copy(alpha = 0.4f)
+                if (liftInProgress?.value == true && currentLayout != null) {
+                    val baseMuted = mutedColor ?: color.copy(alpha = if (active) 0.4f else inactiveAlpha)
                     val maxLiftPx = (style.fontSize.value * 0.10f).coerceIn(1.6f, 3.0f).dp.toPx()
-                    drawTimedWords(currentLayout, runs, position.value, color, mutedColor = baseMuted, maxLiftPx = maxLiftPx)
+                    drawTimedWords(currentLayout, runs, position.value, if (active) color else baseMuted,
+                        mutedColor = baseMuted, maxLiftPx = maxLiftPx)
                 } else {
                     drawContent()
                     if (active && runs.isNotEmpty()) currentLayout?.let { drawTimedWords(it, runs, position.value, color) }
@@ -369,18 +376,20 @@ internal fun TimedLyricText(
     )
 }
 
-/** 逐字微浮起曲线：唱起瞬间 100-240ms 快速柔和上浮，延音期停在最高点，唱完 420ms 平缓回落。 */
+private const val LYRIC_WORD_LIFT_SETTLE_MS = 420L
+
+/** 长词可停留在最高点，短词从实际达到的高度开始回落。 */
 internal fun lyricWordLift(word: LyricWord, positionMs: Long): Float {
-    if (word.endMs <= word.startMs || positionMs <= word.startMs) return 0f
-    if (positionMs < word.endMs) {
-        val riseMs = (word.endMs - word.startMs).coerceIn(100L, 240L)
-        val t = ((positionMs - word.startMs).toFloat() / riseMs).coerceIn(0f, 1f)
-        val inv = 1f - t
-        return 1f - inv * inv * inv
-    }
-    val settleT = ((positionMs - word.endMs).toFloat() / 420f).coerceIn(0f, 1f)
+    val durationMs = word.endMs - word.startMs
+    if (durationMs <= 0L || positionMs <= word.startMs) return 0f
+    val riseMs = durationMs.coerceIn(100L, 240L)
+    val riseT = ((minOf(positionMs, word.endMs) - word.startMs).toFloat() / riseMs).coerceAtMost(1f)
+    val remaining = 1f - riseT
+    val height = 1f - remaining * remaining * remaining
+    if (positionMs <= word.endMs) return height
+    val settleT = ((positionMs - word.endMs).toFloat() / LYRIC_WORD_LIFT_SETTLE_MS).coerceAtMost(1f)
     val smooth = settleT * settleT * (3f - 2f * settleT)
-    return 1f - smooth
+    return height * (1f - smooth)
 }
 
 /** 单色只在字形内填充；透明端保持同一 RGB，避免黑色透明端混出脏边。 */
@@ -420,7 +429,7 @@ internal fun DrawScope.drawTimedWords(
     }
 
     for ((word, segments) in runs) {
-        val progress = lyricWordProgress(word, time)
+        val progress = if (lifted && color == mutedColor) 0f else lyricWordProgress(word, time)
         if (progress == 0f && !lifted) continue
         val y = if (lifted) -maxLiftPx * lyricWordLift(word, time) else 0f
         var remaining = segments.sumOf { it.bounds.width.toDouble() }.toFloat() * progress
@@ -954,7 +963,8 @@ internal fun LyricsViewport(
                                     modifier = if (mini) Modifier.fillMaxWidth().height(with(density) { miniLineHeight.toDp() }) else Modifier.fillMaxWidth(),
                                     maxLines = if (mini) 1 else Int.MAX_VALUE,
                                     mutedColor = if (mini) null else muted,
-                                    scrollEndMs = if (mini && emphasized && animate)
+                                    // 换句后保留原排版，已经唱完的行随纵向滚动从句尾离场。
+                                    scrollEndMs = if (mini && animate)
                                         line.scrollEndMs(nextLeadStart(lines, index)) else null,
                                     centerFraction = if (mini) centerFraction else null,
                                     inactiveAlpha = if (distance == 1) 0.47f else 0.27f,

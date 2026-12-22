@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import com.leyu.melora.playback.PlayerCoverStyle
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -133,6 +134,7 @@ class VinylRecordChangeTest {
         assertTrue(refreshFrames.all { it.scale == 1f && it.armLift == 0f })
         assertEquals(Frame(refreshed, 1f, 0f), refreshFrames.last())
 
+        val originalChange = compose.runOnIdle { change }
         compose.runOnIdle { requested.value = second }
         advanceUntil { it.scale < 0.99f }
         compose.runOnIdle {
@@ -142,9 +144,11 @@ class VinylRecordChangeTest {
         compose.mainClock.advanceTimeByFrame()
         compose.mainClock.advanceTimeByFrame()
         assertEquals(Frame(latest, 1f, 0f), frame())
+        assertSame(originalChange, compose.runOnIdle { change })
 
         compose.runOnIdle { motionEnabled.value = true }
         assertTrue(sampleTransition().all { it == Frame(latest, 1f, 0f) })
+        assertSame(originalChange, compose.runOnIdle { change })
     }
 
     @Test fun lowSystemScaleHandsOffTheLabelWithoutMovingTheDiscOrArm() {

@@ -1,13 +1,22 @@
 package com.leyu.melora.playback
 
+internal val PlayerUiState.lyricClockRunning: Boolean
+    get() = positionAdvancing && !buffering && !resolving && positionSampleSpeed.isFinite() && positionSampleSpeed > 0f
+
+private fun PlayerUiState.projectedPositionAt(nowMs: Long): Long =
+    positionMs + ((nowMs - positionSampleRealtimeMs).coerceAtLeast(0L) * positionSampleSpeed).toLong()
+
 /** 只在采样间插值；校正落后时短暂停住直到真实时间线追上，不累积永久超前量。 */
 internal fun lyricPositionAt(state: PlayerUiState, nowMs: Long): Long {
-    val advancing = state.positionAdvancing && !state.buffering && !state.resolving
-    val elapsed = if (advancing) (nowMs - state.positionSampleRealtimeMs).coerceAtLeast(0) else 0L
-    val position = state.positionMs + (elapsed * state.speed).toLong()
-    return (if (advancing) maxOf(position, state.lyricPositionFloorMs) else position)
-        .coerceIn(0L, state.durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE)
+    val position = if (state.lyricClockRunning) maxOf(state.projectedPositionAt(nowMs), state.lyricPositionFloorMs)
+        else state.positionMs
+    return position.coerceIn(0L, state.durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE)
 }
+
+/** 显示下界可能暂时领先；按采样位置等待真实时钟到达句界。 */
+internal fun PlayerUiState.lyricDelayUntil(boundaryMs: Long, nowMs: Long): Long =
+    kotlin.math.ceil((boundaryMs - projectedPositionAt(nowMs)) / positionSampleSpeed.toDouble())
+        .toLong().coerceAtLeast(1L)
 
 /** 发布事件和周期采样共用同一校时规则；Seek/切歌等真正不连续事件必须立即重锚。 */
 internal fun PlayerUiState.samplePosition(
@@ -16,12 +25,14 @@ internal fun PlayerUiState.samplePosition(
     advancing: Boolean,
     durationMs: Long = this.durationMs,
     reset: Boolean = false,
+    sampledSpeed: Float = positionSampleSpeed,
 ): PlayerUiState = copy(
     positionMs = positionMs,
     positionSampleRealtimeMs = nowMs,
+    positionSampleSpeed = sampledSpeed,
     positionAdvancing = advancing,
     durationMs = durationMs,
-    lyricPositionFloorMs = if (!reset && advancing && positionAdvancing && !buffering && !resolving) {
+    lyricPositionFloorMs = if (!reset && advancing && lyricClockRunning) {
         lyricPositionAt(this, nowMs)
     } else positionMs,
 )

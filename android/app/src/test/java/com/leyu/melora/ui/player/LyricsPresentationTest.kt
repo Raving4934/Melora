@@ -140,6 +140,18 @@ class LyricsPresentationTest {
     }
 
     @Test
+    fun shortLyricWordSettlesFromItsActualPeak() {
+        val word = LyricWord("短", 1_000L, 1_020L)
+        val beforeEnd = lyricWordLift(word, 1_019L)
+        val atEnd = lyricWordLift(word, 1_020L)
+        assertTrue(atEnd > beforeEnd)
+        assertTrue(atEnd - beforeEnd < 0.03f)
+        assertTrue(atEnd < 0.5f)
+        assertTrue(lyricWordLift(word, 1_100L) in 0f..<atEnd)
+        assertEquals(0f, lyricWordLift(word, 1_440L), 0.001f)
+    }
+
+    @Test
     fun lyricInterludeDetectsIntroTimedGapAndPlainLrcGapWithoutTouchingOutro() {
         val linesWithIntroAndGap = listOf(
             LyricLine(startMs = 6_000L, text = "第一句", endMs = 8_000L),
@@ -190,7 +202,7 @@ class LyricsPresentationTest {
         ))
         val state = PlayerUiState(
             positionMs = 1_000L, positionSampleRealtimeMs = 5_000L, positionAdvancing = true,
-            durationMs = 25_000L, speed = 1.25f,
+            durationMs = 25_000L, speed = 2f, positionSampleSpeed = 1.25f,
         )
         assertEquals(300L, eInkLyricRefreshDelay(timeline, state, nowMs = 5_000L))
         assertEquals(348L, eInkLyricRefreshDelay(timeline, state, nowMs = 5_300L))

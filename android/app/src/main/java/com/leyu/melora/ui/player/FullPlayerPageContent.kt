@@ -265,6 +265,14 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
 
+/** 盘面仍有一部分可见时继续换碟，只有停稳的封面才能参与收起转场。 */
+internal data class PlayerPageVisual(
+    val isLight: Boolean,
+    val artworkVisible: Boolean = true,
+    val canShareArtwork: Boolean = true,
+    val blocksCollapse: Boolean = false,
+)
+
 // VerticalPager Page 0: 全屏播放页
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -288,7 +296,8 @@ internal fun FullPlayerPageContent(
     playerArtwork: PlayerArtwork,
     coverStyle: PlayerCoverStyle,
     artworkRotation: () -> Float,
-    onPageVisualChanged: (showsCover: Boolean, isLight: Boolean, blocksCollapse: Boolean) -> Unit,
+    onPageVisualChanged: (PlayerPageVisual) -> Unit,
+    onDetailCoveredChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
     lyricSource: String? = null,
     tonearmAngle: (() -> Float)? = null,
@@ -352,6 +361,7 @@ internal fun FullPlayerPageContent(
     DetailPageHost(
         target = detailTarget,
         modifier = modifier,
+        onCoveredChange = onDetailCoveredChange,
         contentKey = { target -> when (target) {
             is FullPlayerDetailTarget.Collection -> "collection:${target.value.source}:${target.value.keyword}:${target.value.title}"
             is FullPlayerDetailTarget.Playlist -> "playlist:${target.value.source}:${target.value.id}"
@@ -409,23 +419,32 @@ internal fun FullPlayerPageContent(
             // 横屏用歌词补齐缺失的封面页，沉浸态也有自己的初始页。只记住后续实际停稳的分页。
             if (!landscapeImmersivePager) snapshotFlow { coverPagerState.settledPage }.drop(1).collect { selectedPage = pages[it] }
         }
+        val eInk = MeloraAppearance.isEInk
+        val animatePaging = !eInk && rememberPlayerMotionScale() > 0f
         fun selectReadingTab(index: Int) {
             if (coverPagerState.settledPage == index) selectedPage = pages[index]
-            scope.launch { coverPagerState.animateScrollToPage(index, animationSpec = PlayerPageSnapSpec) }
+            scope.launch {
+                if (animatePaging) coverPagerState.animateScrollToPage(index, animationSpec = PlayerPageSnapSpec)
+                else coverPagerState.scrollToPage(index)
+            }
         }
         LaunchedEffect(track?.uid, currentPage, expandedNormal, compactLandscapeNormal, isVisible) {
             if (isVisible && coverPageVisible) PlaybackController.ensureCurrentArtwork()
         }
         // 播放分页是同级视图，不消费返回；仅沉浸态先退出，再由外层收起播放器。
         BackHandler(enabled = isVisible && immersive) { onImmersiveChange(false) }
-        LaunchedEffect(detailTarget != null, currentPage, coverPagerState.isScrollInProgress, pageIsLight, immersive, expandedNormal, compactLandscapeNormal) {
-            onPageVisualChanged(
-                !immersive && detailTarget == null && coverPageVisible && (expandedNormal || compactLandscapeNormal || !coverPagerState.isScrollInProgress),
-                pageIsLight,
-                // 宽屏封面区允许下拉；右侧阅读区在自己的边界消费剩余滚动。
-                detailTarget != null || (!expandedNormal && !compactLandscapeNormal && currentPage == 2),
-            )
+        val artworkVisible by remember(coverPagerState) {
+            derivedStateOf { splitTwoPages || awayFromCover < 1f }
         }
+        val visual = PlayerPageVisual(
+            isLight = pageIsLight,
+            artworkVisible = artworkVisible,
+            canShareArtwork = !immersive && detailTarget == null && coverPageVisible &&
+                (splitTwoPages || !coverPagerState.isScrollInProgress),
+            // 宽屏封面区允许下拉；右侧阅读区在自己的边界消费剩余滚动。
+            blocksCollapse = detailTarget != null || (!splitTwoPages && currentPage == 2),
+        )
+        LaunchedEffect(visual) { onPageVisualChanged(visual) }
         val stageLyricsMode = immersive && twoPanes
         val lyricsPageIndex = pages.indexOf(2)
         val stagePageFraction by remember(coverPagerState, lyricsPageIndex) {
@@ -462,7 +481,6 @@ internal fun FullPlayerPageContent(
             else -> playerPaneContentPadding(twoPanes = false, controls = false)
         }
         val controlsPadding = playerPaneContentPadding(twoPanes, controls = true)
-        val eInk = MeloraAppearance.isEInk
         val heading: @Composable (Modifier) -> Unit = { headingModifier ->
             Row(
                 modifier = headingModifier
@@ -537,9 +555,7 @@ internal fun FullPlayerPageContent(
                         .onGloballyPositioned(onArtworkPositioned)
                         .graphicsLayer {
                             // 黑胶外圈透明且自带径向投影，不叠加 HWUI 阴影；其余样式用透明度淡出阴影并维持足够海拔，避免 Skia 低海拔圆形阴影退化为八边形切角。
-                            val imageAlpha = if (playerArtwork.displayed != null) {
-                                playerArtwork.retiring?.value ?: 1f
-                            } else playerArtwork.incoming?.opacity?.value ?: 0f
+                            val imageAlpha = playerArtwork.imageAlpha
                             val shadowAlpha = if (coverStyle == PlayerCoverStyle.Vinyl || MeloraAppearance.isEInk) 0f else immersion.value.coerceIn(0f, 1f) * imageAlpha
                             shadowElevation = if (shadowAlpha > 0.005f) 14.dp.toPx() * (0.35f + 0.65f * shadowAlpha) else 0f
                             ambientShadowColor = Color.Black.copy(alpha = shadowAlpha)
@@ -597,7 +613,7 @@ internal fun FullPlayerPageContent(
                 poster = poster, roundness = roundness, centered = centered, twoPanes = twoPanes,
                 artwork = { radius -> if (twoPanes) Spacer(Modifier.fillMaxSize().then(artworkAnchor)) else artwork(radius) },
                 position = lyricPosition, frame = lyricFrame, motionEnabled = motionEnabled,
-                onNavigateToLyrics = { scope.launch { coverPagerState.animateScrollToPage(pages.indexOf(2), animationSpec = PlayerPageSnapSpec) } },
+                onNavigateToLyrics = { selectReadingTab(pages.indexOf(2)) },
             )
         }
         val cover = remember { movableContentOf { currentCover() } }

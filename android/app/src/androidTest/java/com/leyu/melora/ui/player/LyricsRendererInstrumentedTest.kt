@@ -271,7 +271,7 @@ class LyricsRendererInstrumentedTest {
                 positionSampleRealtimeMs = SystemClock.elapsedRealtime() - 250L), 900L)
             publish(state.value.copy(buffering = false, resolving = true,
                 positionSampleRealtimeMs = SystemClock.elapsedRealtime() - 500L), 900L)
-            publish(state.value.copy(resolving = false, speed = 2f,
+            publish(state.value.copy(resolving = false, positionSampleSpeed = 2f,
                 positionSampleRealtimeMs = SystemClock.elapsedRealtime() - 250L), 1_400L, advancing = true)
             publish(state.value.copy(current = UiTrack("next", "下一首", "", ""), positionMs = 0L,
                 positionAdvancing = false, positionSampleRealtimeMs = SystemClock.elapsedRealtime()), 0L)
@@ -1102,6 +1102,30 @@ class LyricsRendererInstrumentedTest {
         assertTrue("回拖后恢复正确阅读焦点", brightPixels("mini上一句") > 10)
         assertEquals(0, brightPixels("mini下一句"))
         composeRule.onNodeWithTag("lyric-gap-indicator").assertDoesNotExist()
+    }
+
+    @Test fun miniOutgoingLongLineKeepsItsTailAfterTheNextLineStarts() {
+        // 实心句首和点状句尾的像素面积差异足够大，可识别换句时是否闪回句首。
+        val text = "█".repeat(80) + ".".repeat(240)
+        val lines = listOf(LyricLine(0L, text), LyricLine(4_000L, "下一句"))
+        val position = mutableLongStateOf(3_999L)
+        setViewport(lines, position, height = 180.dp, mini = true)
+        fun inkCoverage(): Float {
+            val image = composeRule.onNodeWithText(text, useUnmergedTree = true).captureToImage().asAndroidBitmap()
+            val background = android.graphics.Color.blue(image.getPixel(0, 0))
+            var ink = 0
+            for (y in 0 until image.height) for (x in 0 until image.width) {
+                if (abs(android.graphics.Color.blue(image.getPixel(x, y)) - background) > 12) ink++
+            }
+            return ink.toFloat() / (image.width * image.height)
+        }
+        val tail = inkCoverage()
+        composeRule.runOnIdle { position.longValue = 4_000L }
+        val outgoing = inkCoverage()
+        assertTrue("换句后句尾仍可见且没有闪回实心字块", outgoing > 0f && outgoing < tail + 0.08f)
+
+        composeRule.runOnIdle { position.longValue = 0L }
+        assertTrue("回拖到本句开始时应回到实心句首", inkCoverage() > outgoing + 0.2f)
     }
 
     @Test fun lightThemeInterludeKeepsOneDarkReadingAnchorInsteadOfUniformGray() {

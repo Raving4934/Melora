@@ -96,7 +96,7 @@ class DesktopLyricPolicyTest {
         assertFalse(desktopLyricNeedsFrames(playing.copy(positionAdvancing = false), true, true, true))
         assertFalse(desktopLyricNeedsFrames(playing.copy(buffering = true), true, true, true))
         assertFalse(desktopLyricNeedsFrames(playing.copy(resolving = true), true, true, true))
-        assertFalse(desktopLyricNeedsFrames(playing.copy(speed = 0f), true, true, true))
+        assertFalse(desktopLyricNeedsFrames(playing.copy(positionSampleSpeed = 0f), true, true, true))
     }
 
     @Test
@@ -114,7 +114,8 @@ class DesktopLyricPolicyTest {
         assertEquals(120L, desktopLyricNextLineDelay(lines, state, 1000))
         assertEquals(1L, desktopLyricNextLineDelay(lines, state, 1119))
         assertEquals(120L, desktopLyricNextLineDelay(lines, state, 1120))
-        assertEquals(60L, desktopLyricNextLineDelay(lines, state.copy(speed = 2f), 1000))
+        assertEquals(120L, desktopLyricNextLineDelay(lines, state.copy(speed = 2f), 1000))
+        assertEquals(60L, desktopLyricNextLineDelay(lines, state.copy(positionSampleSpeed = 2f), 1000))
         assertNull(desktopLyricNextLineDelay(lines, state, 1240))
         assertNull(desktopLyricNextLineDelay(lines, state.copy(positionAdvancing = false), 1000))
         assertNull(desktopLyricNextLineDelay(lines, state.copy(buffering = true), 1000))
@@ -134,7 +135,7 @@ class DesktopLyricPolicyTest {
         assertEquals("词间隙按下一个词的起点唤醒", 300L,
             desktopLyricNextLineDelay(listOf(lines.first()), state, 1000, nextWordBoundaryMs = 300))
         assertEquals("快放按倍速换算", 150L,
-            desktopLyricNextLineDelay(listOf(lines.first()), state.copy(speed = 2f), 1000, nextWordBoundaryMs = 300))
+            desktopLyricNextLineDelay(listOf(lines.first()), state.copy(positionSampleSpeed = 2f), 1000, nextWordBoundaryMs = 300))
     }
 
     @Test
@@ -145,7 +146,7 @@ class DesktopLyricPolicyTest {
             positionSampleRealtimeMs = 1000,
             positionAdvancing = true,
             durationMs = 10_000,
-            speed = 2f,
+            positionSampleSpeed = 2f,
             lyricPositionFloorMs = 750,
         )
         assertEquals(250L,
@@ -157,7 +158,7 @@ class DesktopLyricPolicyTest {
                 1000, nextWordBoundaryMs = 1000))
         assertNull("尾奏没有超出歌曲时长的唤醒", desktopLyricNextLineDelay(
             lines,
-            floored.copy(positionMs = 9_500, lyricPositionFloorMs = 9_500, durationMs = 10_000, speed = 1f),
+            floored.copy(positionMs = 9_500, lyricPositionFloorMs = 9_500, durationMs = 10_000, positionSampleSpeed = 1f),
             1000,
             nextWordBoundaryMs = 10_500,
         ))

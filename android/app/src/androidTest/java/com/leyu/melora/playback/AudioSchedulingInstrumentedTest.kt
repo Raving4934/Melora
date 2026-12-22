@@ -350,9 +350,9 @@ class AudioSchedulingInstrumentedTest {
             val speed = player.playbackParameters.speed
             // 模拟正式的 500ms 位置发布，采样之间交给正式 lyricPositionAt 插值，不做测试专用平滑。
             if (reset || anchorMs == Long.MIN_VALUE || nowMs - anchorMs >= LYRIC_PUBLISH_INTERVAL_MS ||
-                state.positionAdvancing != player.isPlaying || state.buffering != buffering || state.speed != speed) {
-                state = state.samplePosition(rawPositionMs, nowMs, player.isPlaying, player.duration, reset)
-                    .copy(playing = player.isPlaying, buffering = buffering, speed = speed)
+                state.positionAdvancing != player.isPlaying || state.buffering != buffering || state.positionSampleSpeed != speed) {
+                state = state.samplePosition(rawPositionMs, nowMs, player.isPlaying, player.duration, reset, sampledSpeed = speed)
+                    .copy(playing = player.isPlaying, buffering = buffering)
                 anchorMs = nowMs
                 resetPending = false
             }

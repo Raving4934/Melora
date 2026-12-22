@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
@@ -31,7 +32,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
@@ -123,9 +126,15 @@ internal fun PlayerSeekBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            clock(formatClock(previewMs, padMinutes = false))
+            // 两端按总时长的位数留宽，跨过 9:59 或 99:59 时滑轨不跟着移动。
+            val total = if (durationMs > 0) formatClock(durationMs, padMinutes = false) else "--:--"
+            val measurer = rememberTextMeasurer()
+            val clockWidth = with(LocalDensity.current) { measurer.measure(total, clockStyle).size.width.toDp() }
+            Box(Modifier.widthIn(min = clockWidth), contentAlignment = Alignment.CenterEnd) {
+                clock(formatClock(previewMs, padMinutes = false))
+            }
             seek(Modifier.weight(1f))
-            clock(if (durationMs > 0) formatClock(durationMs, padMinutes = false) else "--:--")
+            clock(total)
         }
     } else {
         Column(Modifier.fillMaxWidth()) {

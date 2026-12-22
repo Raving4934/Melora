@@ -503,11 +503,14 @@ object PlaybackController {
         val sameTrack = currentTrack != null && previous.current?.audioUid == currentTrack.audioUid
         val failed = sameTrack && player.playerError != null && !playWhenReady
         val recovering = sameTrack && playWhenReady && !player.isPlaying && playbackState != Player.STATE_ENDED
+        val sampledSpeed = player.playbackParameters.speed
         _state.value = previous.samplePosition(
             positionMs = player.currentPosition.coerceAtLeast(0),
             nowMs = SystemClock.elapsedRealtime(),
             advancing = player.isPlaying,
+            durationMs = player.duration.takeIf { it > 0 } ?: 0,
             reset = resetPosition || previous.current?.audioUid != currentTrack?.audioUid || previous.currentIndex != index,
+            sampledSpeed = sampledSpeed,
         ).copy(
             ready = true,
             current = presentedTrack,
@@ -526,9 +529,8 @@ object PlaybackController {
             resolving = currentTrack?.isOnline == true &&
                 resolution == null && DownloadCenter.saved(currentTrack.audioUid) == null &&
                 buffering,
-            durationMs = player.duration.takeIf { it > 0 } ?: 0,
             mode = player.playMode(),
-            speed = if (speedJob?.isActive == true) previous.speed else player.playbackParameters.speed,
+            speed = if (speedJob?.isActive == true) previous.speed else sampledSpeed,
             quality = resolution?.quality,
             resolvedPlatform = resolution?.platform,
             resolvedBy = resolution?.resourceId,
@@ -575,8 +577,13 @@ object PlaybackController {
             snapshot.currentIndex != player.currentMediaItemIndex) return
         val position = player.currentPosition.coerceAtLeast(0)
         val duration = player.duration.takeIf { it > 0 } ?: snapshot.durationMs
-        if (position != snapshot.positionMs || duration != snapshot.durationMs || player.isPlaying) {
-            _state.value = snapshot.samplePosition(position, SystemClock.elapsedRealtime(), player.isPlaying, duration)
+        val sampledSpeed = player.playbackParameters.speed
+        if (position != snapshot.positionMs || duration != snapshot.durationMs ||
+            sampledSpeed != snapshot.positionSampleSpeed || player.isPlaying
+        ) {
+            _state.value = snapshot.samplePosition(
+                position, SystemClock.elapsedRealtime(), player.isPlaying, duration, sampledSpeed = sampledSpeed,
+            )
         }
         updateRecentPlayback(player)
         if (recoveryJob != null && !MeloraSettings.autoSwitchSource.value) interruptRecovery()

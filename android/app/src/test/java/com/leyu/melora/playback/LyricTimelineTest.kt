@@ -6,7 +6,7 @@ import org.junit.Test
 class LyricTimelineTest {
     @Test fun clockInterpolatesSpeedAndFreezesDuringPauseBufferOrResolve() {
         val anchor = PlayerUiState(positionMs = 1000, positionSampleRealtimeMs = 2000,
-            positionAdvancing = true, durationMs = 10_000, speed = 2f)
+            positionAdvancing = true, durationMs = 10_000, positionSampleSpeed = 2f)
         assertEquals(1500L, lyricPositionAt(anchor, 2250))
         assertEquals(1000L, lyricPositionAt(anchor.copy(positionAdvancing = false), 2250))
         assertEquals(1000L, lyricPositionAt(anchor.copy(buffering = true), 2250))
@@ -14,6 +14,22 @@ class LyricTimelineTest {
         assertEquals(10_000L, lyricPositionAt(anchor, 100_000))
         assertEquals(1000L, lyricPositionAt(anchor, 1000))
         assertEquals(0L, lyricPositionAt(anchor.copy(positionMs = 0, positionSampleRealtimeMs = 2250), 2250))
+    }
+
+    @Test fun speedControlsLeaveTheSampleClockRunningUntilThePlayerAppliesTheChange() {
+        val playing = PlayerUiState(speed = 2f).samplePosition(1_000L, 2_000L, true, sampledSpeed = 2f)
+        val pending = playing.copy(speed = 0.75f)
+        assertEquals(1_800L, lyricPositionAt(pending, 2_400L))
+        assertEquals(1_800L, lyricPositionAt(pending.copy(speed = 1f), 2_400L))
+
+        val applied = pending.samplePosition(1_760L, 2_400L, true, sampledSpeed = 0.75f)
+        assertEquals(0.75f, applied.positionSampleSpeed, 0f)
+        assertEquals(1_800L, lyricPositionAt(applied, 2_400L))
+        assertEquals(1_800L, lyricPositionAt(applied, 2_440L))
+        assertEquals(1_835L, lyricPositionAt(applied, 2_500L))
+
+        val seek = applied.samplePosition(300L, 2_500L, true, reset = true)
+        assertEquals(375L, lyricPositionAt(seek, 2_600L))
     }
 
     @Test fun delayedPositionCorrectionHoldsBrieflyThenCatchesUpWithoutRewinding() {

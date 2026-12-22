@@ -1,7 +1,6 @@
 package com.leyu.melora.ui.player
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -32,7 +31,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -328,17 +328,156 @@ private fun DrawScope.drawVinylTonearm(angle: Float) {
 private const val PreviousTrackArtworkHoldMs = 450L
 private const val ArtworkReleaseMs = 120
 
+private data class ArtworkResult(val image: CoilImage?)
+
+private sealed interface ArtworkLayer {
+    val opacity: () -> Float
+
+    data class Cover(val image: CoilImage, override val opacity: () -> Float) : ArtworkLayer
+    data class Group(val layers: List<ArtworkLayer>, override val opacity: () -> Float) : ArtworkLayer
+
+    fun withOpacity(alpha: Float): ArtworkLayer = when (this) {
+        is Cover -> copy(opacity = { alpha })
+        is Group -> copy(opacity = { alpha })
+    }
+}
+
+private const val MaxArtworkLayers = 6
+private const val MinArtworkAlpha = 1f / 255f
+
+private fun List<ArtworkLayer>.imageAlpha(): Float = 1f - fold(1f) { remaining, layer ->
+    val content = if (layer is ArtworkLayer.Group) layer.layers.imageAlpha() else 1f
+    remaining * (1f - content * layer.opacity())
+}
+
+private fun freezeArtworkLayers(layers: List<ArtworkLayer>, limit: Int): List<ArtworkLayer> {
+    // 超出预算时保留下方底图和当前贡献最大的几层；普通交接完整保留画面。
+    val weights = linkedMapOf<ArtworkLayer.Cover, Float>()
+    fun collectWeights(layers: List<ArtworkLayer>, weight: Float): Float {
+        var uncovered = 1f
+        for (layer in layers.asReversed()) {
+            val alpha = layer.opacity()
+            val contribution = weight * uncovered * alpha
+            val coverage = when (layer) {
+                is ArtworkLayer.Cover -> {
+                    if (alpha >= MinArtworkAlpha) weights[layer] = contribution
+                    1f
+                }
+                is ArtworkLayer.Group -> collectWeights(layer.layers, contribution)
+            }
+            uncovered *= 1f - coverage * alpha
+        }
+        return 1f - uncovered
+    }
+    collectWeights(layers, 1f)
+    val retained = if (weights.size <= limit) weights.keys else {
+        val bottom = weights.keys.last()
+        weights.entries.filter { it.key != bottom }.sortedByDescending { it.value }
+            .take(limit - 1).mapTo(mutableSetOf(bottom)) { it.key }
+    }
+    fun freeze(layers: List<ArtworkLayer>): List<ArtworkLayer> = layers.mapNotNull { layer ->
+        val alpha = layer.opacity()
+        if (alpha < MinArtworkAlpha) return@mapNotNull null
+        when (layer) {
+            is ArtworkLayer.Cover -> layer.takeIf { it in retained }?.withOpacity(alpha)
+            is ArtworkLayer.Group -> {
+                val children = freeze(layer.layers)
+                when (children.size) {
+                    0 -> null
+                    1 -> children.single().let { it.withOpacity(it.opacity() * alpha) }
+                    else -> layer.copy(layers = children, opacity = { alpha })
+                }
+            }
+        }
+    }
+    return freeze(layers)
+}
+
 @Stable
 internal class PlayerArtwork(val darkness: () -> Float) {
-    internal class Layer(val image: CoilImage?) {
-        val opacity = Animatable(0f)
+    private data class Frame(
+        val layers: List<ArtworkLayer> = emptyList(),
+        val showsPlaceholder: Boolean = true,
+        val showsNote: Boolean = false,
+    )
+
+    private var frame by mutableStateOf(Frame())
+    val hasImage: Boolean get() = frame.layers.isNotEmpty()
+    val imageAlpha: Float get() = frame.layers.imageAlpha()
+    val showsNote: Boolean get() = frame.showsNote
+
+    fun show(image: CoilImage?, showsNote: Boolean = false) {
+        frame = if (image == null) Frame(showsNote = showsNote)
+        else Frame(listOf(ArtworkLayer.Cover(image) { 1f }), showsPlaceholder = false)
     }
 
-    var displayed by mutableStateOf<CoilImage?>(null)
-    var incoming by mutableStateOf<Layer?>(null)
-    var retiring by mutableStateOf<Animatable<Float, AnimationVector1D>?>(null)
-    var showsNote by mutableStateOf(false)
-    val hasImage: Boolean get() = displayed != null || incoming?.image != null
+    suspend fun fadeTo(image: CoilImage, isCurrent: () -> Boolean) {
+        val previous = frame.layers.lastOrNull() as? ArtworkLayer.Cover
+        val sameCover = previous?.takeIf { it.image === image }
+        val start = sameCover?.opacity?.invoke() ?: 0f
+        if (start == 1f) {
+            show(image)
+            return
+        }
+        val opacity = Animatable(start)
+        // 快速切歌保留屏上已混合的画面，并立即交给新图继续淡入。
+        val base = if (sameCover != null) frame.layers.dropLast(1) else frame.layers
+        val transition = frame.copy(
+            layers = freezeArtworkLayers(base, MaxArtworkLayers - 1) + ArtworkLayer.Cover(image) { opacity.value },
+        )
+        frame = transition
+        opacity.animateTo(1f, tween(220, easing = FastOutSlowInEasing))
+        if (frame === transition && isCurrent()) show(image)
+    }
+
+    suspend fun fadeOut(duration: Int, showsNote: Boolean) {
+        val opacity = Animatable(1f)
+        // 淡出的是整组混合后的封面，避免露出原来被上层遮住的颜色。
+        frame = Frame(
+            layers = listOf(ArtworkLayer.Group(freezeArtworkLayers(frame.layers, MaxArtworkLayers)) { opacity.value }),
+            showsNote = showsNote,
+        )
+        withTimeoutOrNull(duration.toLong()) {
+            withContext(MusicMotionScale) { opacity.animateTo(0f, tween(duration)) }
+        }
+    }
+
+    @Composable
+    fun Draw(modifier: Modifier, style: PlayerCoverStyle) {
+        Box(modifier, contentAlignment = Alignment.Center) {
+            if (frame.showsPlaceholder) {
+                if (style == PlayerCoverStyle.Vinyl) {
+                    Box(
+                        Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF1E2128), Color(0xFF14161A)))),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        VinylDisc(Modifier.fillMaxWidth(0.88f).aspectRatio(1f))
+                    }
+                } else if (frame.showsNote) {
+                    val ink = MeloraAppearance.isEInk
+                    Icon(rememberVectorPainter(DuotoneIcons.Song), {
+                        if (ink) EInkPlayerColors.textSecondary
+                        else lerp(LightPlayerColors.textPrimary, DarkPlayerColors.textPrimary, darkness()).copy(alpha = 0.56f)
+                    }, null, Modifier.fillMaxSize(0.28f))
+                }
+            }
+            frame.layers.forEach { it.Draw(Modifier.matchParentSize()) }
+        }
+    }
+}
+
+@Composable
+private fun ArtworkLayer.Draw(modifier: Modifier) {
+    val layer = modifier.graphicsLayer { alpha = opacity() }
+    when (this) {
+        is ArtworkLayer.Cover -> {
+            val context = LocalContext.current
+            Image(remember(image, context) { image.asPainter(context) }, null, layer, contentScale = ContentScale.Crop)
+        }
+        is ArtworkLayer.Group -> Box(layer) {
+            layers.forEach { it.Draw(Modifier.matchParentSize()) }
+        }
+    }
 }
 
 @Composable
@@ -362,7 +501,7 @@ internal fun rememberPlayerArtwork(
         }
     }
     val result = remember(source, request) {
-        mutableStateOf(if (source == null) PlayerArtwork.Layer(null) else null)
+        mutableStateOf(if (source == null) ArtworkResult(null) else null)
     }
     var attempt by remember(request) { mutableIntStateOf(0) }
     val retryDelay = artworkRetryDelayMs(attempt)
@@ -370,10 +509,10 @@ internal fun rememberPlayerArtwork(
         if (request == null) return@LaunchedEffect
         val loader = SingletonImageLoader.get(context)
         val loaded = loader.execute(request) as? SuccessResult
-        result.value = PlayerArtwork.Layer(loaded?.image)
+        result.value = ArtworkResult(loaded?.image)
         if (loaded != null && CoverRefresh.shared.refreshIfStale(loader, loaded, CoverKind.Song)) {
             val fresh = loader.execute(request) as? SuccessResult ?: return@LaunchedEffect
-            result.value = PlayerArtwork.Layer(fresh.image)
+            result.value = ArtworkResult(fresh.image)
         }
     }
     if (retryOnError && request != null) {
@@ -408,97 +547,29 @@ internal fun rememberPlayerArtwork(
     val releaseDuration by rememberUpdatedState(
         if (animate && recordChange == null) (ArtworkReleaseMs * motionScale.coerceAtMost(1f)).roundToInt() else 0,
     )
+    val target by rememberUpdatedState(activeResult?.image)
     LaunchedEffect(releasePending) {
-        if (!releasePending) {
-            if (artwork.incoming == null) artwork.retiring = null
-            return@LaunchedEffect
-        }
+        if (!releasePending) return@LaunchedEffect
         val fadeMillis = if (artwork.hasImage) releaseDuration else 0
         delay(PreviousTrackArtworkHoldMs - fadeMillis)
-        if (fadeMillis > 0 && releaseDuration > 0) {
-            // 音符在同一层旧图后显露。新图若此时到达，继续从已显示的混合画面淡入。
-            val opacity = Animatable(1f)
-            artwork.retiring = opacity
-            artwork.showsNote = missing
-            withTimeoutOrNull(fadeMillis.toLong()) {
-                opacity.animateTo(0f, tween(ArtworkReleaseMs))
-            }
-        } else {
-            delay(fadeMillis.toLong())
-        }
-        if (coverUid == currentUid && !missing) return@LaunchedEffect
-        artwork.displayed = null
-        artwork.incoming = null
-        artwork.retiring = null
-        artwork.showsNote = missing
+        if (target != null) return@LaunchedEffect
+        if (fadeMillis > 0 && releaseDuration > 0) artwork.fadeOut(fadeMillis, missing)
+        else delay(fadeMillis.toLong())
+        if (target != null || (coverUid == currentUid && !missing)) return@LaunchedEffect
+        artwork.show(null, showsNote = missing)
         coverUid = null
     }
 
-    val target by rememberUpdatedState(activeResult?.takeIf { it.image != null })
     LaunchedEffect(animate) {
-        if (!animate) {
-            artwork.incoming?.let {
-                artwork.displayed = it.image
-                artwork.retiring = null
-                artwork.showsNote = false
+        // 同曲换地址时继续显示正在淡入的封面，下一首或确认缺图时取消旧淡入。
+        snapshotFlow { Triple(currentUid, target, missing) }
+            .filter { (owner, image, isMissing) -> image != null || owner != coverUid || isMissing }
+            .collectLatest { (owner, image) ->
+                if (image == null || currentUid != owner || target !== image) return@collectLatest
+                coverUid = owner
+                if (animate) artwork.fadeTo(image) { currentUid == owner && (target == null || target === image) }
+                else artwork.show(image)
             }
-            artwork.incoming = null
-        }
-        // 黑胶在抬臂期间即可解码，换碟后接管绘制。共享同一张封面的相邻曲目只更新归属。
-        snapshotFlow { target?.let { currentUid to it } }.filterNotNull().collect { (owner, layer) ->
-            val next = layer.image
-            coverUid = owner
-            if (next === artwork.displayed) {
-                artwork.retiring = null
-                return@collect
-            }
-            if (animate) {
-                artwork.incoming = layer
-                layer.opacity.animateTo(1f, tween(220, easing = FastOutSlowInEasing))
-                // 系统动画倍率较大时，上一首的淡入可能晚于等待窗口结束。
-                if (artwork.incoming !== layer) return@collect
-            }
-            artwork.displayed = next
-            artwork.retiring = null
-            artwork.incoming = null
-            artwork.showsNote = false
-        }
     }
     return artwork
-}
-
-@Composable
-internal fun PlayerArtwork.Draw(modifier: Modifier, style: PlayerCoverStyle) {
-    val context = LocalContext.current
-    Box(modifier, contentAlignment = Alignment.Center) {
-        val base = displayed
-        val layer = incoming
-        val outgoing = retiring
-        if (base == null || outgoing != null) {
-            if (style == PlayerCoverStyle.Vinyl) {
-                Box(
-                    Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF1E2128), Color(0xFF14161A)))),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    VinylDisc(Modifier.fillMaxWidth(0.88f).aspectRatio(1f))
-                }
-            } else if (showsNote) {
-                val ink = MeloraAppearance.isEInk
-                Icon(rememberVectorPainter(DuotoneIcons.Song), {
-                    if (ink) EInkPlayerColors.textSecondary
-                    else lerp(LightPlayerColors.textPrimary, DarkPlayerColors.textPrimary, darkness()).copy(alpha = 0.56f)
-                }, null, Modifier.fillMaxSize(0.28f))
-            }
-        }
-        if (base != null) {
-            val fade = if (outgoing == null) Modifier else Modifier.graphicsLayer { alpha = outgoing.value }
-            Image(remember(base, context) { base.asPainter(context) }, null,
-                Modifier.matchParentSize().then(fade), contentScale = ContentScale.Crop)
-        }
-        if (layer?.image != null) {
-            val image = layer.image
-            Image(remember(image, context) { image.asPainter(context) }, null,
-                Modifier.matchParentSize().graphicsLayer { alpha = layer.opacity.value }, contentScale = ContentScale.Crop)
-        }
-    }
 }

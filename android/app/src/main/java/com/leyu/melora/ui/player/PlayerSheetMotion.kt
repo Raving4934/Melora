@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.player
 
+import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.windowLayout
 import android.animation.ValueAnimator
 import androidx.compose.animation.core.AnimationSpec
@@ -13,14 +14,17 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.lerp
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -44,9 +48,10 @@ internal val PlayerPageSnapSpec = spring<Float>(
 @Composable
 internal fun rememberPlayerPagerSnapSpec(): AnimationSpec<Float> {
     val scale = rememberPlayerMotionScale()
-    return remember(scale) {
+    val eInk = MeloraAppearance.isEInk
+    return remember(scale, eInk) {
         when {
-            scale <= 0f -> snap()
+            eInk || scale <= 0f -> snap()
             scale == 1f -> PlayerPageSnapSpec
             else -> spring(
                 stiffness = Spring.StiffnessMediumLow / (scale * scale),
@@ -256,13 +261,29 @@ internal class PlayerSkipBurstGate(
     }
 }
 
-/** 下拉/纵向容器比横向翻页晚确认；只覆盖容器本身，子按钮仍使用系统原阈值。 */
-@Composable
-internal fun rememberPlayerVerticalViewConfiguration(): ViewConfiguration {
-    val base = LocalViewConfiguration.current
-    return remember(base) {
-        object : ViewConfiguration by base {
-            override val touchSlop: Float = base.touchSlop * 3f
+internal val LocalPlayerVerticalViewConfiguration = staticCompositionLocalOf<PlayerVerticalViewConfiguration?> { null }
+
+/** 面板、队列和正文的纵向容器共用起手轨迹，子按钮仍使用系统阈值。 */
+internal class PlayerVerticalViewConfiguration(private val base: ViewConfiguration) : ViewConfiguration by base {
+    private var touchMotion = Offset.Zero
+
+    override val touchSlop: Float
+        get() {
+            val slop = base.touchSlop
+            // 保持明确竖滑的原阈值。横向分量接近纵向时，给翻页留最多 1.5 倍系统触摸容差。
+            val ratio = abs(touchMotion.x) / maxOf(slop, abs(touchMotion.y))
+            val extra = ((ratio - 0.6f) / 0.4f).coerceIn(0f, 1f)
+            return slop * (3f + 1.5f * extra)
         }
+
+    fun updateTouchMotion(motion: Offset) {
+        touchMotion = motion
     }
+}
+
+@Composable
+internal fun rememberPlayerVerticalViewConfiguration(): PlayerVerticalViewConfiguration {
+    LocalPlayerVerticalViewConfiguration.current?.let { return it }
+    val base = LocalViewConfiguration.current
+    return remember(base) { PlayerVerticalViewConfiguration(base) }
 }

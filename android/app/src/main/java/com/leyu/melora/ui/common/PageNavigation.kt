@@ -92,6 +92,7 @@ internal fun <T : Any> DetailPageHost(
     modifier: Modifier = Modifier,
     contentKey: (T) -> Any = { it },
     animateTransition: Boolean = true,
+    onCoveredChange: (Boolean) -> Unit = {},
     detail: @Composable (T) -> Unit,
     content: @Composable () -> Unit,
 ) {
@@ -118,13 +119,15 @@ internal fun <T : Any> DetailPageHost(
     // 同一key的详情数据更新不重启转场，退出时仍使用最后展示的那份数据。
     SideEffect { if (target != null) retained = target }
     LaunchedEffect(target != null, progress, animate) {
+        // 推入完成才暂停底页的绘制时钟，返回开始前就恢复，反向操作沿用当前进度。
+        if (target == null) onCoveredChange(false)
         val destination = if (target == null) 0f else 1f
         if (progress.value != destination) {
             if (!animate || !ValueAnimator.areAnimatorsEnabled()) progress.snapTo(destination)
             else progress.animateTo(destination, pageMotionSpec(entering = target != null, inPane = inPane))
         }
         // 中途重新进入会取消这次退出，不能提前清掉仍在画面上的详情。
-        if (target == null) retained = null
+        if (target == null) retained = null else onCoveredChange(true)
     }
     fun Modifier.pageLayer(detail: Boolean) = fillMaxSize().graphicsLayer {
         val fraction = progress.value

@@ -17,6 +17,8 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.Color
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -413,13 +415,56 @@ class PlayerTransportGestureInstrumentedTest {
         compose.runOnIdle { assertTrue(skips.isEmpty()) }
     }
 
+    @Test fun inlineSliderStaysInPlaceAcrossMinuteDigitChanges() {
+        val position = mutableStateOf(599_999L)
+        compose.setContent {
+            PlayerSeekBar(
+                trackUid = "long", position = position, durationMs = 7_200_000L, onSeek = {},
+                activeColor = Color.White, inactiveColor = Color.Gray, clockColor = Color.White,
+                clockSize = 12.sp, inlineClocks = true,
+            )
+        }
+        val slider = compose.onNodeWithTag("player-mini-seek-slider")
+        val initial = slider.fetchSemanticsNode().boundsInRoot
+        for (value in listOf(600_000L, 5_999_999L, 6_000_000L)) {
+            compose.runOnIdle { position.value = value }
+            assertEquals(initial, slider.fetchSemanticsNode().boundsInRoot)
+        }
+    }
+
+    @Test fun interruptedReboundDoesNotCountTowardsANewSkip() {
+        show()
+        val left = miniLeft()
+        compose.mainClock.autoAdvance = false
+        try {
+            beginMiniSwipe(direction = 1, distanceDp = 42f)
+            compose.onRoot().performTouchInput { up() }
+            val start = mini().fetchSemanticsNode().boundsInRoot.center
+            val end = start + Offset(with(density) { 32.dp.toPx() } + touchSlop, 0f)
+            compose.onRoot().performTouchInput {
+                down(start)
+                moveTo(end, delayMillis = 8)
+                repeat(3) { moveTo(end, delayMillis = 100) }
+            }
+            compose.mainClock.advanceTimeByFrame()
+            val displacement = miniLeft() - left
+            assertTrue("第二次拖动应接住回弹，实际偏移 $displacement px",
+                displacement > with(density) { 56.dp.toPx() })
+            compose.onRoot().performTouchInput { up() }
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        assertMiniReset(left)
+        compose.runOnIdle { assertTrue(skips.isEmpty()) }
+    }
+
     @Test fun miniSwipeFastFlingBelowDistanceThresholdStillSkips() {
         show()
         val bounds = mini().fetchSemanticsNode().boundsInRoot
         val start = Offset(bounds.left + bounds.width * 0.85f, bounds.center.y)
         val end = start - Offset(with(density) { 40.dp.toPx() }, 0f)
         compose.onRoot().performTouchInput {
-            swipeWithVelocity(start, end, endVelocity = 1_200f)
+            swipeWithVelocity(start, end, endVelocity = with(density) { 600.dp.toPx() })
         }
         compose.runOnIdle { assertEquals(listOf("${first.uid}:next"), skips) }
     }
@@ -453,8 +498,37 @@ class PlayerTransportGestureInstrumentedTest {
         compose.runOnIdle { assertTrue(skips.isEmpty()) }
     }
 
+    @Test fun closingMiniQueueThenSwipingUpOpensPlayback() {
+        show()
+        val queue = compose.onNodeWithContentDescription("播放队列")
+        repeat(2) { attempt ->
+            compose.awaitStable(queue)
+            queue.performClick()
+            compose.mainClock.advanceTimeUntil(5_000) { back.transition == null }
+            val close = compose.onNodeWithText("收起播放队列")
+            compose.awaitStable(close)
+            if (attempt == 0) androidx.test.espresso.Espresso.pressBack() else close.performClick()
+            awaitCollapsed()
+            swipeMiniUp()
+            compose.onNodeWithTag("player-page-1").assertIsDisplayed()
+            androidx.test.espresso.Espresso.pressBack()
+            awaitCollapsed()
+        }
+    }
+
+    private fun awaitCollapsed() {
+        compose.mainClock.advanceTimeUntil(5_000) {
+            back.sheet.settledValue == PlayerSheetAnchor.Collapsed && back.transition == null
+        }
+        compose.awaitStable(mini())
+    }
+
     @Test fun miniVerticalSwipeStillExpandsWithoutSkipping() {
         show()
+        swipeMiniUp()
+    }
+
+    private fun swipeMiniUp() {
         val bounds = mini().fetchSemanticsNode().boundsInRoot
         compose.onRoot().performTouchInput {
             swipe(bounds.center, Offset(bounds.center.x, height * 0.2f), durationMillis = 500)

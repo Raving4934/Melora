@@ -57,6 +57,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
@@ -124,8 +125,8 @@ internal fun ContinuousPlayerSheet(
     val keepScreenAwake by MeloraSettings.keepScreenAwake.collectAsStateWithLifecycle()
     val screenProtection by MeloraSettings.screenProtection.collectAsStateWithLifecycle()
     val playerCoverStyle by MeloraSettings.playerCoverStyle.collectAsStateWithLifecycle()
-    val playerMotionEnabled = rememberPlayerMotionEnabled(isVisible = true)
-    val vinylRotation = rememberVinylRotation(state.playing && playerMotionEnabled, playerCoverStyle)
+    var detailCovered by remember { mutableStateOf(false) }
+    val playerMotionEnabled = rememberPlayerMotionEnabled(isVisible = !detailCovered)
     val playerIsDark = !eInkMode && playerThemeMode.isDark(MeloraAppearance.isDark)
     // 迷你条属于普通页面，全屏页面主题不能改变其底色、前景和系统栏。
     val miniColors = MaterialTheme.colorScheme
@@ -141,7 +142,7 @@ internal fun ContinuousPlayerSheet(
     val timeline = remember(displayLyricLines) { LyricTimeline(displayLyricLines) }
     val lyricPosition = rememberLyricPosition(
         playback,
-        visible = eInkMode || lyricLines.isNotEmpty(),
+        visible = !detailCovered && (eInkMode || lyricLines.isNotEmpty()),
         eInkTimeline = timeline.takeIf { eInkMode },
     )
     val lyricFrameState = rememberLyricFrame(displayLyricLines, lyricPosition, timeline)
@@ -156,9 +157,7 @@ internal fun ContinuousPlayerSheet(
     LaunchedEffect(verticalPagerState.settledPage) {
         if (verticalPagerState.settledPage == 0) queueReturnTarget = PlayerSheetAnchor.Expanded
     }
-    var pageShowsCover by remember { mutableStateOf(true) }
-    var pageBlocksCollapse by remember { mutableStateOf(false) }
-    var pageIsLight by remember(playerIsDark) { mutableStateOf(!playerIsDark) }
+    var pageVisual by remember { mutableStateOf(PlayerPageVisual(isLight = !playerIsDark)) }
     var sheetCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var miniBounds by remember { mutableStateOf<Rect?>(null) }
     var fullBounds by remember { mutableStateOf<Rect?>(null) }
@@ -231,8 +230,18 @@ internal fun ContinuousPlayerSheet(
             // 全屏接管交互时结束底层搜索输入；只在展开边界执行，不干扰播放器内的输入弹窗。
             else focusManager.clearFocus(force = true)
         }
+        // 只有完整收起才丢弃队列来源。打开迷你队列会先翻页再展开，不能在此期间复位。
+        val atRestInMini = collapsed && backState.transition == null
+        LaunchedEffect(atRestInMini) {
+            if (atRestInMini && backState.transition == null) {
+                queueReturnTarget = PlayerSheetAnchor.Expanded
+                if (verticalPagerState.currentPage != 0 || verticalPagerState.currentPageOffsetFraction != 0f) {
+                    verticalPagerState.scrollToPage(0)
+                }
+            }
+        }
         val canCollapse = remember(playbackPage, backState) {
-            { backState.transition == null && playbackPage() && !pageBlocksCollapse && !immersive }
+            { backState.transition == null && playbackPage() && !pageVisual.blocksCollapse && !immersive }
         }
         val canDrag by remember(offset, canCollapse, backState) {
             derivedStateOf { backState.transition == null && (offset() > 0.5f || canCollapse()) }
@@ -240,12 +249,21 @@ internal fun ContinuousPlayerSheet(
         val morphing = remember(progress, playbackPage) {
             {
                 val p = progress()
-                p > 0f && p < 1f && playbackPage() && pageShowsCover && miniBounds != null && fullBounds != null
+                p > 0f && p < 1f && playbackPage() && pageVisual.canShareArtwork && miniBounds != null && fullBounds != null
             }
         }
         val artworkAlpha = remember(morphing) { { if (morphing()) 0f else 1f } }
+        val artworkVisible by remember(verticalPagerState, coverPersistsAcrossQueue) {
+            derivedStateOf {
+                pageVisual.artworkVisible && (coverPersistsAcrossQueue ||
+                    verticalPagerState.currentPage + verticalPagerState.currentPageOffsetFraction < 1f)
+            }
+        }
+        val vinylRotation = rememberVinylRotation(
+            state.playing && playerMotionEnabled && (showMini || artworkVisible), playerCoverStyle,
+        )
         val vinylMotionEnabled = playerCoverStyle == PlayerCoverStyle.Vinyl && playerMotionEnabled &&
-            !collapsed && (pageShowsCover || immersive) && (twoPanes || verticalPagerState.currentPage == 0)
+            !collapsed && artworkVisible
         val recordChange = if (playerCoverStyle == PlayerCoverStyle.Vinyl) {
             rememberVinylRecordChange(track.uid, track.artwork, enabled = vinylMotionEnabled)
         } else null
@@ -255,7 +273,7 @@ internal fun ContinuousPlayerSheet(
         }
         val playerArtwork = rememberPlayerArtwork(
             track.artwork, track.uid, playerArtworkRequestSidePx(maxWidth, maxHeight, density),
-            retryOnError = expanded && (pageShowsCover || immersive) && (twoPanes || verticalPagerState.currentPage == 0),
+            retryOnError = expanded && (pageVisual.canShareArtwork || immersive) && (twoPanes || verticalPagerState.currentPage == 0),
             motionEnabled = playerMotionEnabled,
             darkness = {
                 when {
@@ -364,6 +382,7 @@ internal fun ContinuousPlayerSheet(
             else -> MeloraCardDark
         }
         val topInsetForCover = miniPlayerCoverInset(bottomMode, desktopMiniBar)
+        val pageIsLight = pageVisual.isLight
         val darkStatusIcons by remember(offset, topInset, baseIsLight, pageIsLight) {
             derivedStateOf { if (offset() > topInset * 0.5f) baseIsLight else pageIsLight }
         }
@@ -401,7 +420,10 @@ internal fun ContinuousPlayerSheet(
 
         val viewConfiguration = LocalViewConfiguration.current
         val verticalViewConfiguration = rememberPlayerVerticalViewConfiguration()
-        CompositionLocalProvider(LocalViewConfiguration provides verticalViewConfiguration) {
+        CompositionLocalProvider(
+            LocalViewConfiguration provides verticalViewConfiguration,
+            LocalPlayerVerticalViewConfiguration provides verticalViewConfiguration,
+        ) {
             Box(
                 Modifier.fillMaxSize()
                     .graphicsLayer {
@@ -412,18 +434,28 @@ internal fun ContinuousPlayerSheet(
                     }
                     // 端点坐标位于位移层内部，不能把容器 translationY 再算入封面轨迹。
                     .onPlaced { sheetCoordinates = it }
-                    .pointerInput(fling) {
+                    .pointerInput(fling, verticalViewConfiguration) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                             // 上次的 fling 可能在抬手事件分发完成后才执行。
                             fling.releaseDelta = 0f
-                            while (true) {
-                                val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull() ?: break
-                                if (change.id != down.id) break
-                                if (!change.pressed) {
-                                    fling.releaseDelta = change.position.y - change.previousPosition.y
-                                    break
+                            var displacement = Offset.Zero
+                            try {
+                                while (true) {
+                                    val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull() ?: break
+                                    if (change.id != down.id) break
+                                    val delta = change.position - change.previousPosition
+                                    if (!change.pressed) {
+                                        fling.releaseDelta = delta.y
+                                        break
+                                    }
+                                    if (change.type == PointerType.Touch) {
+                                        displacement += delta
+                                        verticalViewConfiguration.updateTouchMotion(displacement)
+                                    }
                                 }
+                            } finally {
+                                verticalViewConfiguration.updateTouchMotion(Offset.Zero)
                             }
                         }
                     }
@@ -507,7 +539,7 @@ internal fun ContinuousPlayerSheet(
                                 onCloseQueue = handleBack,
                                 onArtworkPositioned = { child ->
                                     val parent = sheetCoordinates
-                                    if (parent != null && parent.isAttached && child.isAttached && pageShowsCover) {
+                                    if (parent != null && parent.isAttached && child.isAttached && pageVisual.canShareArtwork) {
                                         val rect = parent.localBoundingBoxOf(child, clipBounds = false)
                                         if (rect.width > 0f && rect.height > 0f && rect.left >= 0f && rect.right <= screenWidthPx + 1f && rect.bottom <= screenHeightPx + 1f) {
                                             fullBounds = rect
@@ -520,7 +552,8 @@ internal fun ContinuousPlayerSheet(
                                 artworkRotation = vinylRotation,
                                 tonearmAngle = tonearmAngle,
                                 recordChange = recordChange,
-                                onPageVisualChanged = { cover, light, blocksCollapse -> pageShowsCover = cover; pageIsLight = light; pageBlocksCollapse = blocksCollapse },
+                                onPageVisualChanged = { pageVisual = it },
+                                onDetailCoveredChange = { detailCovered = it },
                                 onSeek = onSeek,
                                 onPrevious = onPrevious,
                                 onNext = onNext,
@@ -543,6 +576,9 @@ internal fun ContinuousPlayerSheet(
                             coroutineScope {
                                 var resetJob: Job? = null
                                 val velocityTracker = VelocityTracker()
+                                val flingThreshold = 300.dp.toPx()
+                                // 动画可以从上次回弹的位置接手，切歌只计算本次拖动。
+                                var dragDistance = 0f
                                 fun resetSwipe() {
                                     resetJob?.cancel()
                                     resetJob = launch {
@@ -558,24 +594,25 @@ internal fun ContinuousPlayerSheet(
                                         orientationLock = Orientation.Horizontal,
                                         onDragStart = { down, _, _ ->
                                             resetJob?.cancel()
+                                            dragDistance = 0f
                                             velocityTracker.resetTracking()
                                             velocityTracker.addPointerInputChange(down)
                                         },
                                         onDrag = { change, delta ->
                                             velocityTracker.addPointerInputChange(change)
+                                            dragDistance += delta.x
                                             swipeOffset.floatValue = (swipeOffset.floatValue + delta.x)
                                                 .coerceIn(-maxSwipePx, maxSwipePx)
                                         },
                                         onDragEnd = { up ->
                                             velocityTracker.addPointerInputChange(up)
                                             val velocity = velocityTracker.calculateVelocity().x
-                                            val offset = swipeOffset.floatValue
                                             when {
-                                                velocity < -600f || offset < -swipeThresholdPx -> {
+                                                velocity < -flingThreshold || dragDistance < -swipeThresholdPx -> {
                                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                     currentNext()
                                                 }
-                                                velocity > 600f || offset > swipeThresholdPx -> {
+                                                velocity > flingThreshold || dragDistance > swipeThresholdPx -> {
                                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                     currentPrevious()
                                                 }

@@ -255,9 +255,13 @@ class PlaybackExitInstrumentedTest {
                 assertTrue(PlaybackController.setSpeed(0.75f))
                 PlaybackController.publish()
                 assertEquals(musicSpeed, PlaybackController.state.value.speed, 0f)
+                assertEquals(1f, PlaybackController.state.value.positionSampleSpeed, 0f)
                 assertTrue("连点中不应逐档切换播放器", atSpeed(musicUid, 1f))
             }
-            await { atSpeed(musicUid, musicSpeed) && MeloraSettings.musicPlaybackSpeed.value == musicSpeed }
+            await {
+                atSpeed(musicUid, musicSpeed) && MeloraSettings.musicPlaybackSpeed.value == musicSpeed &&
+                    PlaybackController.state.value.positionSampleSpeed == musicSpeed
+            }
 
             main {
                 assertTrue(PlaybackController.setSpeed(1.4f))

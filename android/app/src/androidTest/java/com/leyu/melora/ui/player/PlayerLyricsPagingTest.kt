@@ -64,6 +64,7 @@ class PlayerLyricsPagingTest {
         MeloraSettings.playerLyrics.value = originalLyricsConfig
     }
 
+    private lateinit var lastVisual: PlayerPageVisual
     private val currentTrack = mutableStateOf(UiTrack("paging-test", "测试歌曲", "测试歌手", "测试专辑"))
     private val currentLines = mutableStateOf<List<LyricLine>>(emptyList())
     private val immersiveState = mutableStateOf(false)
@@ -105,7 +106,7 @@ class PlayerLyricsPagingTest {
                     playerArtwork = testPlayerArtwork(),
                     coverStyle = coverStyleState.value, artworkRotation = { 0f },
                     detailTarget = null, onDetailChange = {},
-                    onPageVisualChanged = { _, _, _ -> },
+                    onPageVisualChanged = { lastVisual = it },
                     modifier = (resizedViewport.value?.let { Modifier.requiredSize(it.width, it.height) } ?: when {
                         wide -> Modifier.requiredSize(720.dp, 360.dp)
                         tall -> Modifier.requiredSize(400.dp, 900.dp)
@@ -455,6 +456,22 @@ class PlayerLyricsPagingTest {
         assertTrue("关闭逐字微浮起后，高亮文字应回到基线：$liftedTop → $flatTop", flatTop > liftedTop)
     }
 
+    @Test fun inkModeOpensLyricsWithoutSliding() {
+        val original = MeloraAppearance.mode
+        try {
+            MeloraAppearance.isEInk = true
+            showPlayer()
+            compose.mainClock.autoAdvance = false
+            val viewport = compose.onNodeWithTag("player-pages").getUnclippedBoundsInRoot()
+            compose.onNode(hasText("点击迷你歌词翻页") and hasAnyAncestor(hasTestTag("player-page-1"))).performClick()
+            compose.mainClock.advanceTimeBy(64)
+            assertEquals(viewport.left, compose.onNodeWithTag("player-page-2").getUnclippedBoundsInRoot().left)
+        } finally {
+            compose.mainClock.autoAdvance = true
+            MeloraAppearance.mode = original
+        }
+    }
+
     @Test fun tapMovesBothPagesContinuouslyAndSettlesOnLyrics() {
         showPlayer()
         assertContinuousTapAndReturn()
@@ -560,6 +577,8 @@ class PlayerLyricsPagingTest {
         compose.mainClock.advanceTimeBy(96)
         val cover = compose.onNodeWithTag("player-page-1").getUnclippedBoundsInRoot()
         val lyrics = compose.onNodeWithTag("player-page-2").getUnclippedBoundsInRoot()
+        assertTrue("翻页中封面仍在显示，换碟必须连续", lastVisual.artworkVisible)
+        assertTrue("翻页中的封面不能参与收起转场", !lastVisual.canShareArtwork)
         assertTrue("封面页应正在向左滑出", cover.left < viewport.left)
         assertTrue("歌词页应从右侧滑入而非直接跳转", lyrics.left > viewport.left && lyrics.left < viewport.right)
         assertEquals("两页应保持连续，无空隙或重叠", cover.right.value, lyrics.left.value, 1f)

@@ -29,6 +29,11 @@ internal class VinylRecordChange(uid: String, artwork: String?) {
         displayedArtwork = artwork
     }
 
+    suspend fun resetMotion() {
+        discScale.snapTo(1f)
+        lift.snapTo(0f)
+    }
+
     suspend fun changeTo(uid: String, artwork: () -> String?) {
         if (displayedUid != uid) {
             // 按切歌时已知的封面决定是否缩盘；抬臂期间回填的图片只更新纸标。
@@ -48,12 +53,15 @@ internal class VinylRecordChange(uid: String, artwork: String?) {
 internal fun rememberVinylRecordChange(uid: String, artwork: String?, enabled: Boolean): VinylRecordChange {
     // 低倍率直接交接纸标，保留新旧封面的短淡化。
     val animateSwap = enabled && rememberPlayerMotionScale() > 0.5f
-    val record = remember(animateSwap) { VinylRecordChange(uid, artwork) }
+    val record = remember { VinylRecordChange(uid, artwork) }
     val latestArtwork by rememberUpdatedState(artwork)
     SideEffect {
         // 同曲封面回填或切到后台时立即同步，不触发下一次换碟。
         if (!animateSwap || record.displayedUid == uid) record.show(uid, artwork)
     }
-    if (animateSwap) LaunchedEffect(uid) { record.changeTo(uid) { latestArtwork } }
+    LaunchedEffect(animateSwap, uid) {
+        if (animateSwap) record.changeTo(uid) { latestArtwork }
+        else record.resetMotion()
+    }
     return record
 }

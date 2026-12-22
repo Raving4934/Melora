@@ -26,6 +26,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlayerCoverStyle
+import com.leyu.melora.ui.common.DetailPageHost
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
@@ -46,6 +47,27 @@ class PlayerBackdropInstrumentedTest {
     @Before
     fun disableAutomaticClockAdvance() {
         composeRule.mainClock.autoAdvance = false
+    }
+
+    @Test
+    fun detailPausesDecorationOnlyAfterCoveringPlayerAndResumesOnReturn() {
+        val target = mutableStateOf<String?>(null)
+        var covered = false
+        composeRule.setContent {
+            DetailPageHost(target.value, onCoveredChange = { covered = it }, detail = {}) {}
+        }
+        composeRule.runOnIdle { target.value = "artist" }
+        advanceClock(96L)
+        assertFalse(covered)
+        composeRule.runOnIdle { target.value = null }
+        advanceClock(500L)
+        assertFalse(covered)
+        composeRule.runOnIdle { target.value = "album" }
+        advanceClock(500L)
+        assertTrue(covered)
+        composeRule.runOnIdle { target.value = null }
+        advanceClock(64L)
+        assertFalse(covered)
     }
 
     @Test

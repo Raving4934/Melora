@@ -118,7 +118,7 @@ class PlayerArtworkHandoffTest {
         try {
             compose.runOnIdle { MeloraAppearance.isEInk = false }
             assertTrue("缺图占位不应投影", shadowDepthAt(0f) <= 0f)
-            compose.runOnIdle { artwork.displayed = image }
+            compose.runOnIdle { artwork.show(image) }
             for (color in listOf(Color.White, Color(0xFF303030))) {
                 compose.runOnIdle { background.value = color }
                 for (target in PlayerCoverStyle.entries) {
@@ -332,6 +332,29 @@ class PlayerArtworkHandoffTest {
         val finalFade = collectUntil { near(it, Color.Green) }
         assertTrue("蓝色底图应连续过渡到绿色：$finalFade",
             finalFade.all { it.red < 0.08f && it.blue + it.green > 0.85f })
+    }
+
+    @Test fun skippingWhileACoverIsBlendingHandsOffToTheLatestCoverImmediately() {
+        show(style = PlayerCoverStyle.Default)
+        compose.runOnIdle { motionScale.floatValue = 5f }
+        select("next", next.url)
+        awaitRequests(next)
+        next.result.complete(Color.Blue)
+        val mixed = collectUntil { it.blue in 0.25f..0.5f }.last()
+
+        select("third", local.url)
+        awaitRequests(local)
+        compose.mainClock.advanceTimeBy(64)
+        val waiting = label()
+        assertTrue("切歌应停留在已经混合的封面：$mixed，$waiting", abs(waiting.blue - mixed.blue) < 0.08f)
+
+        local.result.complete(Color.Green)
+        val frames = collectUntil { near(it, Color.Green) }
+        val takeover = frames.first { it.green > 0.1f }
+        assertTrue("绿色封面要在旧淡入完成前出现：$takeover", takeover.red > 0.2f && takeover.blue > 0.1f)
+        assertTrue("旧图保留到新图接管，期间无空帧：$frames", frames.all {
+            minOf(it.red, it.blue, it.green) < 0.72f
+        })
     }
 
     @Test fun sharedAlbumCoverBelongsToTheNewTrackDuringItsLocalArtworkLookup() {

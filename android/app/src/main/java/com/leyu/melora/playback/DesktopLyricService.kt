@@ -637,7 +637,7 @@ internal data class DesktopLyricGeometry(
 }
 
 internal fun desktopLyricNeedsFrames(state: PlayerUiState, timed: Boolean, interactive: Boolean, visible: Boolean): Boolean =
-    timed && interactive && visible && state.positionAdvancing && !state.buffering && !state.resolving && state.speed > 0f
+    timed && interactive && visible && state.lyricClockRunning
 
 /** 普通句界与可见逐字词界共用同一个定时唤醒，不在词间隙空跑帧。 */
 internal fun desktopLyricNextLineDelay(
@@ -646,16 +646,12 @@ internal fun desktopLyricNextLineDelay(
     nowMs: Long,
     nextWordBoundaryMs: Long? = null,
 ): Long? {
-    if (!state.positionAdvancing || state.buffering || state.resolving || state.speed <= 0f) return null
+    if (!state.lyricClockRunning) return null
     val position = lyricPositionAt(state, nowMs)
     val nextLine = lines.getOrNull(lyricIndexAt(lines, position, includeBackground = true) + 1)?.startMs
     val next = sequenceOf(nextLine, nextWordBoundaryMs)
         .filterNotNull()
         .filter { it > position && (state.durationMs <= 0 || it <= state.durationMs) }
         .minOrNull() ?: return null
-    // floor 只防显示时间倒退；若它领先实际采样，必须等采样位置追到边界，不能从floor直接减。
-    val sampledPosition = state.positionMs +
-        ((nowMs - state.positionSampleRealtimeMs).coerceAtLeast(0) * state.speed).toLong()
-    return kotlin.math.ceil((next - sampledPosition).coerceAtLeast(0) / state.speed.toDouble())
-        .toLong().coerceAtLeast(1L)
+    return state.lyricDelayUntil(next, nowMs)
 }

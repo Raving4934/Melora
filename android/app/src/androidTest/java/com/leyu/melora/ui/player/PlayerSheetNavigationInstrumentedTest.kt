@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
@@ -22,6 +23,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -87,6 +89,7 @@ class PlayerSheetNavigationInstrumentedTest {
     ))
     private val restoration = StateRestorationTester(compose)
     private lateinit var back: PlayerSheetBackState
+    private var touchSlop = 0f
     private val track = UiTrack("navigation-test", "返回测试歌曲", "测试歌手", "测试专辑")
 
     @Suppress("UNCHECKED_CAST")
@@ -115,6 +118,8 @@ class PlayerSheetNavigationInstrumentedTest {
         val currentTrack = track.copy(artwork = artwork)
         val shared = SongListState(mutableStateOf(emptyList()), mutableStateOf(false), mutableStateOf(null))
         restoration.setContent {
+            val viewConfiguration = LocalViewConfiguration.current
+            SideEffect { touchSlop = viewConfiguration.touchSlop }
             val glassSource = if (glassSheets) rememberHazeState() else null
             CompositionLocalProvider(
                 LocalSongListState provides shared,
@@ -201,11 +206,17 @@ class PlayerSheetNavigationInstrumentedTest {
         pager.performTouchInput {
             val start = Offset(width * if (to > from) 0.8f else 0.2f, height * 0.28f)
             down(start)
-            moveTo(start + Offset(horizontalSign * 4f, 32f), delayMillis = 32)
-            repeat(12) { index ->
-                val progress = (index + 1) / 12f
+            // 按设备触摸容差注入同一条轨迹，跨过旧的纵向门槛后才进入明确横向。
+            moveTo(start + Offset(horizontalSign * 0.25f, 2f) * touchSlop, delayMillis = 32)
+            for (step in 1..4) {
+                val delta = Offset(horizontalSign * 2.5f * step, 2f + 0.8f * step)
+                moveTo(start + delta * touchSlop, delayMillis = 16)
+            }
+            val horizontalRemainder = width * 0.65f - 10f * touchSlop
+            repeat(8) { index ->
+                val extraX = horizontalRemainder * ((index + 1) / 8f)
                 moveTo(
-                    start + Offset(horizontalSign * width * 0.65f * progress, 32f + height * 0.10f * progress),
+                    start + Offset(horizontalSign * (10f * touchSlop + extraX), 5.2f * touchSlop + 0.1f * extraX),
                     delayMillis = 16,
                 )
             }
@@ -847,6 +858,28 @@ class PlayerSheetNavigationInstrumentedTest {
         compose.awaitStable("player-page-1")
         compose.runOnIdle { assertEquals(PlayerSheetAnchor.Expanded, back.sheet.settledValue) }
         assertPagerSettledOn(1)
+    }
+
+    @Test fun ambiguousSwipeThatTurnsDownCollapsesThePlayer() {
+        show(forcePortrait = true)
+        expand()
+        val host = compose.onNodeWithTag("player-test-host")
+        host.performTouchInput {
+            val start = Offset(center.x, height * 0.2f)
+            down(start)
+            moveTo(start + Offset(2.9f, 3.3f) * touchSlop, delayMillis = 32)
+        }
+        compose.runOnIdle { assertEquals(0f, back.sheet.offset, 1f) }
+
+        host.performTouchInput {
+            repeat(12) { index ->
+                val fraction = (index + 1) / 12f
+                val y = height * 0.2f + 3.3f * touchSlop
+                moveTo(Offset(center.x + 2.9f * touchSlop, y + (height * 0.85f - y) * fraction), delayMillis = 32)
+            }
+            up()
+        }
+        assertCollapsed()
     }
 
     @Test fun backWhileVerticalDragIsHeldStillCompletesCollapse() {

@@ -137,10 +137,13 @@ data class PlayerUiState(
     val buffering: Boolean = false,
     val positionMs: Long = 0,
     val positionSampleRealtimeMs: Long = 0,
+    /** 采样位置时播放器报告的倍速。 */
+    val positionSampleSpeed: Float = 1f,
     val positionAdvancing: Boolean = false,
     val durationMs: Long = 0,
     val mode: PlayMode = PlayMode.List,
-    val speed: Float = 1.0f,
+    /** 倍速控件的当前值，包含尚未提交给播放器的操作。 */
+    val speed: Float = 1f,
     val resolving: Boolean = false,
     val notice: PlaybackNotice? = null,
     /** 当前曲目最终停播的原因，独立于可关闭、可过期的提示。 */
