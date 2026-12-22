@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { setPreference, usePreference, type Preferences } from '../lib/preferences'
+import { getPreferences, setPreference, usePreference, type Preferences } from '../lib/preferences'
 import { currentDataSignal } from '../lib/data-identity'
 import { lyricPickKey, readLyricPick, saveLyricPick, type LyricPick } from '../lib/local-lyric-picks'
 import { notify } from '../stores/ui'
@@ -29,6 +29,8 @@ const hasWords = (lyrics?: Lyrics) =>
   Array.isArray(lyrics?.lines) &&
   lyrics.lines.some((line) => line?.words?.length && typeof line.text === 'string' && alignedWords(line))
 const hasLyrics = (lyrics?: Lyrics) => !!(lyrics?.lines?.length || lyrics?.plain)
+const needsOnlineLyrics = (file: Lyrics | undefined, wordLyrics: boolean) =>
+  !hasLyrics(file) || (wordLyrics && !hasWords(file))
 const modes = [
   ['auto', '自动', '保留本地歌词，只给完全匹配的歌词行补充逐字时间。'],
   ['words', '逐字优先', '优先使用本地或同版本的在线逐字歌词，找不到时显示普通歌词。'],
@@ -82,11 +84,7 @@ export function useLocalSong(track: Track | null, wordLyrics: boolean, dialogId:
   const fill = !!local && !!config.data?.enabled && !!config.data.autoComplete
   const missing = local && (!local.year || !local.album || !local.artist || !local.coverUrl)
   const needLyrics =
-    !localOnly &&
-    !pinned &&
-    !own.isPending &&
-    !own.isPlaceholderData &&
-    (!hasLyrics(file) || (wordLyrics && !hasWords(file)))
+    !localOnly && !pinned && !own.isPending && !own.isPlaceholderData && needsOnlineLyrics(file, wordLyrics)
   const lookup = !!local && !!config.data?.enabled && (opened || playing) && needLyrics
   const match = useAPI<Track | null>(
     root + (fill ? '/match' : '/match?purpose=lyrics'),
@@ -147,15 +145,34 @@ export function useLocalSong(track: Track | null, wordLyrics: boolean, dialogId:
     [local, metadata, track],
   )
   async function refresh() {
-    if (!pinned && !needLyrics) {
-      await own.refetch()
-      return
+    if (!local) return
+    const owner = currentDataSignal()
+    const stillCurrent = () => {
+      const preferences = getPreferences()
+      return (
+        !owner.aborted &&
+        usePlayer.getState().track?.id === local.id &&
+        preferences.localLyricMode === mode &&
+        preferences.wordLyrics === wordLyrics &&
+        (localOnly || queryClient.getQueryData<LyricPick | null>(lyricPickKey(local.id))?.id === pinned?.id)
+      )
     }
-    const next = pinned ?? (await match.refetch()).data
-    if (online && next?.id === online.id && usePlayer.getState().track?.id === local?.id) {
-      const result = await original.refetch()
-      if ((wordLyrics || pinned) && !hasWords(result.data) && usePlayer.getState().track?.id === local?.id)
-        await timed.refetch()
+    if (!pinned) {
+      // 驱动后续匹配的是重读结果，同名文件可能刚刚新增或替换。
+      const refreshed = await own.refetch()
+      if (
+        !stillCurrent() ||
+        localOnly ||
+        !queryClient.getQueryData<LocalMusicConfig>(['/local-music/settings'])?.enabled ||
+        !needsOnlineLyrics(refreshed.data, wordLyrics)
+      )
+        return
+    }
+    const next = pinned ?? (await match.refetch({ cancelRefetch: false })).data
+    if (online && next?.id === online.id && stillCurrent()) {
+      const result = await original.refetch({ cancelRefetch: false })
+      if ((wordLyrics || pinned) && !hasWords(result.data) && stillCurrent())
+        await timed.refetch({ cancelRefetch: false })
     }
   }
   return {

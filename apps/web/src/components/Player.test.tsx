@@ -1490,6 +1490,77 @@ it('逐字优先切歌后仍使用同版本完整逐字，本地逐行保留为�
   expect(page).toHaveTextContent('旧的普通歌词')
 })
 
+it.each([
+  {
+    change: '新增普通歌词后再进行逐字匹配',
+    before: [],
+    after: [{ time: 10, text: '新加的同名歌词' }],
+    lookup: ['/match?purpose=lyrics'],
+  },
+  {
+    change: '改为逐字歌词后停止在线匹配',
+    before: [{ time: 10, text: '修改前的歌词' }],
+    after: [wordsLine],
+    lookup: [],
+  },
+])('重新查找先读同名文件，$change', async ({ before, after, lookup }) => {
+  const ownPath = '/lyrics?prefer=words'
+  const matchPath = '/match?purpose=lyrics'
+  usePlayer.setState({ track: localFile, queue: [localFile], playing: true, position: 10 })
+  queryClient.setQueryData(['/local-music/settings'], { enabled: true, autoComplete: false })
+  queryClient.setQueryData([localPath + ownPath], { lines: before })
+  queryClient.setQueryData([localPath + matchPath], null)
+  const requests = vi.mocked(fetch)
+  requests.mockImplementation(async (url) =>
+    String(url).endsWith(localPath + ownPath)
+      ? Response.json({ lines: after, source: '同名歌词文件' })
+      : Response.json(null),
+  )
+
+  const { container } = mount('/now-playing?view=lyrics')
+  clickButton('展开歌词设置')
+  clickButton('歌词来源')
+  clickButton('重新查找')
+  await waitFor(() => expect(screen.getByRole('button', { name: '重新查找' })).toBeEnabled())
+  expect(container.querySelector('.player-lyrics-panel')).toHaveTextContent(after[0]!.text)
+  expect(requests.mock.calls.map(([url]) => String(url).split(localPath)[1]).filter(Boolean)).toEqual([
+    ownPath,
+    ...lookup,
+  ])
+})
+
+it('重读歌词未结束时切歌，不再查询上一首的在线匹配', async () => {
+  const next = { ...localFile, id: 'local:' + 'b'.repeat(64) }
+  const ownPath = localPath + '/lyrics?prefer=words'
+  usePlayer.setState({ track: localFile, queue: [localFile, next], playing: true, position: 10 })
+  queryClient.setQueryData(['/local-music/settings'], { enabled: true, autoComplete: false })
+  queryClient.setQueryData([ownPath], { lines: [] })
+  queryClient.setQueryData([localPath + '/match?purpose=lyrics'], null)
+  queryClient.setQueryData(['/local-music/' + encodeURIComponent(next.id) + '/lyrics?prefer=words'], {
+    lines: [wordsLine],
+  })
+  let finishRead!: (response: Response) => void
+  const read = new Promise<Response>((resolve) => {
+    finishRead = resolve
+  })
+  const requests = vi.mocked(fetch)
+  requests.mockImplementation(async (url) => (String(url).endsWith(ownPath) ? read : Response.json(null)))
+
+  const { container } = mount('/now-playing?view=lyrics')
+  clickButton('展开歌词设置')
+  clickButton('歌词来源')
+  clickButton('重新查找')
+  await waitFor(() =>
+    expect(requests).toHaveBeenCalledWith(expect.stringContaining(ownPath), expect.anything()),
+  )
+  act(() => usePlayer.setState({ track: next }))
+  await act(async () => finishRead(Response.json({ lines: [{ time: 0, text: '上一首的同名歌词' }] })))
+  const panel = container.querySelector('.player-lyrics-panel')
+  expect(panel).toHaveTextContent(wordsLine.text)
+  expect(panel).not.toHaveTextContent('上一首的同名歌词')
+  expect(requests.mock.calls.some(([url]) => String(url).includes('/match?purpose='))).toBe(false)
+})
+
 it('仅本地即使打开弹窗或重新查找也不请求在线歌词', async () => {
   setPreference('localLyricMode', 'file')
   localLyricsFixture([])
