@@ -2,8 +2,13 @@ Generated silent test audio, no music recordings or third-party samples.
 ffmpeg -f lavfi -i anullsrc=r=48000:cl=mono -t 1 -c:a flac -sample_fmt s16 -bits_per_raw_sample 16 fixture-16.flac
 ffmpeg -f lavfi -i anullsrc=r=48000:cl=mono -t 1 -c:a flac -sample_fmt s32 -bits_per_raw_sample 24 fixture-24.flac
 ffmpeg -f lavfi -i anullsrc=r=44100:cl=mono -t 1 -c:a libmp3lame -b:a 128k fixture-128.mp3
-All files include metadata: title=Fixture, artist=Test Artist, album=Fixture Album.
+These three files include metadata: title=Fixture, artist=Test Artist, album=Fixture Album.
 Used only in the instrumentation APK for actual format/deduplication/publication tests.
+
+fixture-24-no-comments.flac copies STREAMINFO and the original audio frames from
+fixture-24.flac. Remove its Vorbis comment and padding blocks and mark STREAMINFO
+as the last metadata block. Used to check FLAC audio specifications when neither
+the system metadata reader nor the native fallback can return tags.
 
 Generated 660 Hz tones for embedded lyrics write and readback tests.
 ffmpeg -f lavfi -i sine=frequency=660:sample_rate=48000:duration=0.25 -metadata title=Melora -c:a aac -movflags +faststart -b:a 48k fixture-lyrics.m4a

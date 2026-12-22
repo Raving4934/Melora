@@ -103,17 +103,37 @@ class LocalAudioSpecificationProbeInstrumentedTest {
 
     @SdkSuppress(minSdkVersion = 29)
     @Test
-    fun specificationFallbackDoesNotMarkFailedTagsAsCacheable() {
-        val file = fixture("fixture-24.flac")
-        val (isolated, uri) = fixtureSource(ProbeFileProvider(file, failNextRead = true))
+    fun flacCommentsRecoverTagsWhenSystemMetadataReadFails() {
+        val provider = ProbeFileProvider(fixture("fixture-24.flac"), failNextRead = true)
+        val (isolated, uri) = fixtureSource(provider)
 
-        // 第一次 MMR 打开失败，随后真正的 STREAMINFO 读取仍然成功。
+        val tag = requireNotNull(LocalTagReader.read(isolated, uri))
+
+        assertEquals(2, provider.opens)
+        assertEquals(24, tag.bitDepth)
+        assertEquals("Fixture", tag.title)
+        assertEquals("Test Artist", tag.artist)
+        assertTrue(tag.retrieverSucceeded)
+    }
+
+    @SdkSuppress(minSdkVersion = 29)
+    @Test
+    fun specificationFallbackDoesNotMarkFailedTagsAsCacheable() {
+        val file = fixture("fixture-24-no-comments.flac")
+        val provider = ProbeFileProvider(file, failNextRead = true)
+        val (isolated, uri) = fixtureSource(provider)
+
+        // 第一次系统读取失败，原生解析只读到 STREAMINFO。
         val specificationOnly = requireNotNull(LocalTagReader.read(isolated, uri))
+        assertEquals(2, provider.opens)
         assertEquals(24, specificationOnly.bitDepth)
+        assertEquals(48_000, specificationOnly.sampleRate)
         assertEquals("", specificationOnly.title)
+        assertEquals("", specificationOnly.artist)
         assertFalse(specificationOnly.retrieverSucceeded)
 
-        // 不能把上次规格成功当成标签成功缓存；相同文件再次读取可以恢复标题/歌手。
+        // 在同一 URI 恢复完整标签，验证规格回退没有把空标签当成读取成功。
+        fixture("fixture-24.flac").copyTo(file, overwrite = true)
         val retried = requireNotNull(LocalTagReader.read(isolated, uri))
         assertTrue(retried.retrieverSucceeded)
         assertEquals("Fixture", retried.title)
