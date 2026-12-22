@@ -553,8 +553,16 @@ class ReleaseWorkflowTest(unittest.TestCase):
             )
 
     def test_shared_verify_unit_test_summary_requires_real_nonzero_results(self) -> None:
+        checks = step(self.android, "执行 Android 单元测试与 lint")
+        self.assertIn("        id: android_checks\n", checks)
         summary = step(self.android, "汇总 Android 单元测试结果")
-        self.assertIn("        if: always()", summary)
+        self.assertIn(
+            "        if: >-\n"
+            "          ${{ !cancelled() && (steps.android_checks.outcome == 'success' ||\n"
+            "              (steps.android_checks.outcome == 'failure' && "
+            "hashFiles('android/app/build/test-results/testDebugUnitTest/TEST-*.xml') != '')) }}\n",
+            summary,
+        )
         passed = self.run_unit_test_summary({
             "TEST-one.xml": '<testsuite tests="2" failures="0" errors="0" skipped="1"/>',
             "TEST-two.xml": '<testsuite tests="1" failures="0" errors="0" skipped="0"/>',

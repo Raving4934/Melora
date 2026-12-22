@@ -189,6 +189,7 @@ jobs:
       - name: 验证 QuickJS JNI 所有权与原生异步作用域
         run: python3 -B android/quickjs-android/tests/test_jni_utf_resources.py
       - name: 执行 Android 单元测试与 lint
+        id: android_checks
         working-directory: android
         shell: bash
         run: |
@@ -198,7 +199,9 @@ jobs:
           ./gradlew --no-daemon --build-cache --max-workers=1 \
             -Dorg.gradle.jvmargs="$CI_GRADLE_JVM_ARGS" :app:lintDebug
       - name: 汇总 Android 单元测试结果
-        if: always()
+        if: >-
+          ${{ !cancelled() && (steps.android_checks.outcome == 'success' ||
+              (steps.android_checks.outcome == 'failure' && hashFiles('android/app/build/test-results/testDebugUnitTest/TEST-*.xml') != '')) }}
         shell: bash
         run: |
           python3 - <<'PYTEST'
