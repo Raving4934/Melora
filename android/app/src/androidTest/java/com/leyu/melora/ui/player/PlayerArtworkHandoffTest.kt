@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -81,7 +82,8 @@ class PlayerArtworkHandoffTest {
         fixtureLoader.shutdown()
     }
 
-    @Test fun raisedMiniCoverCastsAShadowOnlyWhenArtworkIsPresent() {
+    @Test fun miniCoverShadowFollowsSheetProgressWhenArtworkIsPresent() {
+        val sheetProgress = mutableFloatStateOf(0f)
         val style = mutableStateOf(PlayerCoverStyle.Default)
         val background = mutableStateOf(Color.White)
         val artwork = PlayerArtwork { 0f }
@@ -90,35 +92,49 @@ class PlayerArtworkHandoffTest {
         }.asImage()
         compose.setContent {
             Box(Modifier.testTag("dock").background(background.value).padding(10.dp)) {
-                NowPlayingArtwork(artwork, style.value, Modifier.size(54.dp), cornerRadius = 11,
-                    raisedMiniCover = true)
+                NowPlayingArtwork(
+                    artwork,
+                    style.value,
+                    Modifier.size(54.dp),
+                    cornerRadius = 11,
+                    miniShadowAlpha = { playerMiniShadowAlpha(sheetProgress.floatValue) },
+                )
             }
         }
-        fun hasShadow(): Boolean {
+        fun shadowDepthAt(progress: Float): Float {
+            compose.runOnIdle { sheetProgress.floatValue = progress }
             val dock = compose.onNodeWithTag("dock").captureToImage()
             // 仅采样封面下方，排除黑胶盘面自带的径向柔光。
             val y = (dock.height * 64f / 74f).toInt() + 1
             val pixels = dock.toPixelMap()
-            return pixels[dock.width / 2, y].red < pixels[0, 0].red
+            return pixels[0, 0].red - pixels[dock.width / 2, y].red
         }
         val originalEInk = MeloraAppearance.isEInk
         try {
             compose.runOnIdle { MeloraAppearance.isEInk = false }
-            assertTrue("缺图占位不应投影", !hasShadow())
+            assertTrue("缺图占位不应投影", shadowDepthAt(0f) <= 0f)
             compose.runOnIdle { artwork.displayed = image }
             for (color in listOf(Color.White, Color(0xFF303030))) {
                 compose.runOnIdle { background.value = color }
                 for (target in PlayerCoverStyle.entries) {
                     compose.runOnIdle { style.value = target }
                     compose.waitForIdle()
-                    assertTrue("$target 在 $color 背景上应有投影", hasShadow())
+                    val collapsed = shadowDepthAt(0f)
+                    val fading = shadowDepthAt(0.1f)
+                    val hidden = shadowDepthAt(0.2f)
+                    val returning = shadowDepthAt(0.1f)
+                    assertTrue(
+                        "$target 在 $color 背景上的投影应逐渐淡出：$collapsed, $fading, $hidden",
+                        collapsed > fading && fading > hidden && hidden <= 0f,
+                    )
+                    assertTrue("$target 反向拖动时应恢复同样的半影", abs(returning - fading) <= 1f / 255f)
                 }
             }
             compose.runOnIdle {
                 background.value = Color.White
                 MeloraAppearance.isEInk = true
             }
-            assertTrue("墨水屏不应投影", !hasShadow())
+            assertTrue("墨水屏不应投影", shadowDepthAt(0f) <= 0f)
         } finally {
             compose.runOnIdle { MeloraAppearance.isEInk = originalEInk }
         }

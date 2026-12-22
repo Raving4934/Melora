@@ -227,7 +227,7 @@ internal fun NowPlayingArtwork(
     tonearmAlpha: () -> Float = { 1f },
     frameCornerRadius: (() -> Dp)? = null,
     recordChange: VinylRecordChange? = null,
-    raisedMiniCover: Boolean = false,
+    miniShadowAlpha: (() -> Float)? = null,
 ) {
     val roundness = animateFloatAsState(
         if (nowPlayingArtworkShape(style) == NowPlayingArtworkShape.Circle) 1f else 0f,
@@ -245,13 +245,16 @@ internal fun NowPlayingArtwork(
         scaleX = scale
         scaleY = scale
     }
-    fun GraphicsLayerScope.coverShape() = RoundedCornerShape(
-        (cornerRadius * (1f - roundness.value) + size.minDimension / (2f * density) * roundness.value).dp,
+    fun GraphicsLayerScope.coverShape(radius: Dp = cornerRadius.dp) = RoundedCornerShape(
+        radius * (1f - roundness.value) + (size.minDimension / (2f * density)).dp * roundness.value,
     )
-    // 投影沿用封面的变形进度，黑胶盘面自带柔光，外阴影再减弱一级。
-    val shadow = if (raisedMiniCover && artwork.hasImage && !MeloraAppearance.isEInk) Modifier.graphicsLayer {
-        shadowElevation = (4f - roundness.value - vinyl.value).dp.toPx()
-        shape = coverShape()
+    // 投影与转场裁切共用外轮廓，黑胶盘面自带柔光，外阴影再减弱一级。
+    val shadow = if (miniShadowAlpha != null && artwork.hasImage && !MeloraAppearance.isEInk) Modifier.graphicsLayer {
+        val strength = miniShadowAlpha()
+        shadowElevation = (3f - vinyl.value).dp.toPx() * strength
+        ambientShadowColor = Color.Black.copy(alpha = strength * (0.75f + 0.25f * roundness.value))
+        spotShadowColor = ambientShadowColor
+        shape = coverShape(frameCornerRadius?.invoke() ?: cornerRadius.dp)
     } else Modifier
     Box(modifier.then(shadow)) {
         val showVinyl = style == PlayerCoverStyle.Vinyl || vinyl.value > 0f
@@ -261,8 +264,7 @@ internal fun NowPlayingArtwork(
             }
             // 封面的外轮廓裁切只作用于图片；盘面和唱臂各有自己的绘制范围。
             val frameClip = if (frameCornerRadius == null) Modifier else Modifier.graphicsLayer {
-                shape = RoundedCornerShape(frameCornerRadius() * (1f - roundness.value) +
-                    (size.minDimension / (2f * density)).dp * roundness.value)
+                shape = coverShape(frameCornerRadius())
                 clip = true
             }
             // 同一张已加载图片只改变裁切和变换，切换封面样式时继续使用原图。

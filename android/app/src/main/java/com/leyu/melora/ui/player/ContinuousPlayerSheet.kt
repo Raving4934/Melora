@@ -199,6 +199,9 @@ internal fun ContinuousPlayerSheet(
             { sheetState.offset.takeIf(Float::isFinite)?.coerceIn(0f, travel) ?: travel }
         }
         val progress = remember(offset, travel) { { playerSheetProgress(offset(), travel) } }
+        val miniShadowAlpha: (() -> Float)? = if (bottomMode && !desktopMiniBar) {
+            { playerMiniShadowAlpha(progress()) }
+        } else null
         val coverPersistsAcrossQueue = twoPanes && !expandedLayout
         val playbackPage = remember(verticalPagerState, coverPersistsAcrossQueue) {
             {
@@ -532,7 +535,7 @@ internal fun ContinuousPlayerSheet(
                             artwork = playerArtwork,
                             rotationDegrees = vinylRotation,
                             motionEnabled = playerMotionEnabled,
-                            raisedMiniCover = bottomMode && !desktopMiniBar,
+                            miniShadowAlpha = miniShadowAlpha,
                             modifier = Modifier
                                 .size(artworkSize)
                                 .then(extraModifier)
@@ -847,6 +850,7 @@ internal fun ContinuousPlayerSheet(
                             rotationDegrees = vinylRotation, motionEnabled = playerMotionEnabled,
                             tonearmAngle = tonearmAngle,
                             tonearmAlpha = progress,
+                            miniShadowAlpha = miniShadowAlpha,
                             recordChange = recordChange,
                             frameCornerRadius = {
                                 val start = if (bottomMode && !desktopMiniBar) 11.dp else 10.dp

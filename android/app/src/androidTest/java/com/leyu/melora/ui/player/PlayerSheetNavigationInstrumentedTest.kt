@@ -102,6 +102,7 @@ class PlayerSheetNavigationInstrumentedTest {
         currentIndex: Int = 0,
         glassSheets: Boolean = false,
         artwork: String? = track.artwork,
+        bottomMode: Boolean = false,
     ) {
         val currentTrack = track.copy(artwork = artwork)
         val shared = SongListState(mutableStateOf(emptyList()), mutableStateOf(false), mutableStateOf(null))
@@ -130,6 +131,7 @@ class PlayerSheetNavigationInstrumentedTest {
                                 rememberUpdatedState(PlayerUiState(ready = true, current = currentTrack, queue = List(queueSize) { if (it == currentIndex) currentTrack else track.copy(uid = "queue-$it", title = "队列歌曲 $it") }, currentIndex = currentIndex)),
                                 modifier = if (wide) Modifier.requiredSize(900.dp, 600.dp) else Modifier.fillMaxSize(),
                                 backState = back,
+                                navigationHeight = if (bottomMode) 56.dp else 0.dp,
                             )
                         }
                     }
@@ -297,6 +299,48 @@ class PlayerSheetNavigationInstrumentedTest {
                 abs(actual.blue - magenta.blue) >= 0.08f ||
                 abs(actual.alpha - magenta.alpha) >= 0.08f,
         )
+    }
+
+    @Test fun sharedCoverKeepsItsShadowWhenHandingOffToBottomBar() {
+        val cache = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
+        val cover = File.createTempFile("dock", ".png", cache)
+        val originalTheme = MeloraSettings.themeMode.value
+        val originalEInk = MeloraSettings.eInkMode.value
+        val originalStyle = MeloraSettings.playerCoverStyle.value
+        try {
+            val bitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.Red.toArgb()) }
+            cover.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            MeloraSettings.themeMode.value = ThemeMode.Light
+            MeloraSettings.eInkMode.value = false
+            MeloraSettings.playerCoverStyle.value = PlayerCoverStyle.Default
+            show(forcePortrait = true, bottomMode = true, artwork = cover.toURI().toString())
+            val mini = compose.onNodeWithTag("player-mini-cover", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            compose.waitUntil(8_000) { artworkColorSampler(mini)(0.5f, 0.5f) == Color.Red }
+            expand()
+            val full = compose.onNodeWithTag("player-artwork").fetchSemanticsNode().boundsInRoot
+            fun depth(progress: Float): Float {
+                compose.runOnIdle {
+                    val sheet = back.sheet
+                    val travel = sheet.anchors.positionOf(PlayerSheetAnchor.Collapsed)
+                    sheet.dispatchRawDelta(travel * (1f - progress) - sheet.offset)
+                }
+                val bounds = playerArtworkBounds(mini, full, progress)
+                val sample = artworkColorSampler(bounds)
+                // 在封面底边下 2dp 取样，同一行左侧的空白作为底色。
+                val y = 1f + with(compose.density) { 2.dp.toPx() } / bounds.height
+                return sample(-0.22f, y).red - sample(0.5f, y).red
+            }
+            val before = depth(0.002f)
+            val dock = depth(0f)
+            assertTrue("落位前应已投影：$before，落位后：$dock", dock > 0f && before > dock * 0.7f)
+            assertEquals("交接前后的阴影深度应接近", dock, before, 0.035f)
+            assertEquals("反向拖动应保留同样的阴影", before, depth(0.002f), 0.01f)
+        } finally {
+            MeloraSettings.themeMode.value = originalTheme
+            MeloraSettings.eInkMode.value = originalEInk
+            MeloraSettings.playerCoverStyle.value = originalStyle
+            cover.delete()
+        }
     }
 
     @Test fun backdropBlendsDuringDragAndRetracesWhenReversed() {

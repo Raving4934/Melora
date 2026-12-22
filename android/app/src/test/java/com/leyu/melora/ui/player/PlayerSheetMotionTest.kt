@@ -254,6 +254,19 @@ class PlayerSheetMotionTest {
     }
 
     @Test
+    fun miniShadowMeetsTheDockContinuouslyAndFadesWithinTheFirstFifth() {
+        assertEquals(1f, playerMiniShadowAlpha(-0.01f), 0f)
+        assertEquals(1f, playerMiniShadowAlpha(0f), 0f)
+        assertEquals(0.5f, playerMiniShadowAlpha(0.1f), 0.0001f)
+        assertEquals(0f, playerMiniShadowAlpha(0.2f), 0f)
+        assertEquals(0f, playerMiniShadowAlpha(1f), 0f)
+        for (step in 1..200) {
+            val delta = playerMiniShadowAlpha((step - 1) / 1000f) - playerMiniShadowAlpha(step / 1000f)
+            assertTrue("投影不应突变或反向: step=$step", delta in 0f..0.008f)
+        }
+    }
+
+    @Test
     fun fullContentLeavesEarlyAndMiniAppearsOnlyNearItsEndpoint() {
         var previousFull = 0f
         var previousMini = 1f

@@ -100,6 +100,9 @@ internal fun playerMotionPhase(progress: Float, start: Float, end: Float): Float
     return value * value * (3f - 2f * value)
 }
 
+/** 收起最后两成行程内落下投影，反向拖动沿同一条曲线退场。 */
+internal fun playerMiniShadowAlpha(progress: Float): Float = 1f - playerMotionPhase(progress, 0f, 0.2f)
+
 /** 底部圆角始终位于屏幕外：保持可见轮廓，同时让通常尺寸走规则圆角裁切。 */
 internal fun playerSheetShape(progress: Float, offset: Dp): RoundedCornerShape {
     val radius = 22.dp * playerMotionPhase(progress, 0f, 0.04f) * (1f - playerMotionPhase(progress, 0.85f, 1f))

@@ -88,7 +88,6 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.LayerOutsets
 import androidx.compose.ui.graphics.TransformOrigin
@@ -235,9 +234,12 @@ private fun BottomNavigation(
     enabled: Boolean,
     onSelect: (Int) -> Unit,
 ) {
-    val shape = if (hasPlayer) RectangleShape else RoundedCornerShape(topStart = BottomBarCorner, topEnd = BottomBarCorner)
+    // 播放层已铺到底部，导航仅绘制内容，避免盖住上探封面的投影。
+    val surface = if (hasPlayer) modifier else modifier.background(
+        MeloraAppearance.card, RoundedCornerShape(topStart = BottomBarCorner, topEnd = BottomBarCorner),
+    )
     Row(
-        modifier.background(MeloraAppearance.card, shape)
+        surface
             .navigationBarsPadding()
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
             .fillMaxWidth().height(height)
