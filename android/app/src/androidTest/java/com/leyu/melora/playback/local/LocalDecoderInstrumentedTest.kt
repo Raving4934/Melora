@@ -11,6 +11,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.leyu.melora.playback.LyricLine
 import com.leyu.melora.playback.MeloraDataSourceFactory
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.DownloadMetadataWriter
@@ -74,6 +75,48 @@ class LocalDecoderInstrumentedTest {
         assertEquals(44 + 21 * 2048 * 2, all.size)
         assertEquals(all.size - 44, java.nio.ByteBuffer.wrap(all).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(40))
         assertArrayEquals(all.takeLast(17).toByteArray(), read(spec.subrange(all.size - 17L)))
+    }
+
+    @Test fun cueRescanUpdatesExistingClipsAndLyricsWithoutReplacingOtherItems() {
+        val file = fixture("audio/fixture-alac.m4a")
+        val song = LocalSong(root.name, Uri.fromFile(file).toString(), "专辑", "", "", 1000L,
+            file.length(), "audio/alac", 44100, 0, 1, 1, folder = root.name)
+        fun split(frame: Int) = requireNotNull(parseCueSheet(
+            "FILE \"fixture-alac.m4a\" WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nINDEX 01 00:00:$frame",
+            mapOf(file.name to song),
+        )).values.single()
+        val original = LocalMediaStore.snapshot()
+        val old = split(30)
+        val tracks = old.map { UiTrack.fromOnline(it.toOnlineSong()) }
+        try {
+            LocalMediaStore.replaceAll(original + old)
+            TrackRegistry.registerAll(tracks)
+            val items = tracks.map(PlaybackController::buildItem)
+            val other = MediaItem.fromUri(Uri.fromFile(file))
+            LocalMediaStore.replaceAll(original + split(45))
+            instrumentation.runOnMainSync {
+                val player = ExoPlayer.Builder(context).build()
+                try {
+                    player.setMediaItems(items + other + items.last(), 1, 180L)
+                    assertTrue(PlaybackController.refreshCueClips(player))
+                    assertEquals(600L, player.getMediaItemAt(0).clippingConfiguration.endPositionMs)
+                    for (i in listOf(1, 3)) {
+                        val item = player.getMediaItemAt(i)
+                        assertEquals(600L, item.clippingConfiguration.startPositionMs)
+                        val cue = requireNotNull(CueTrack.fromJson(TrackRegistry.get(item)?.raw))
+                        assertEquals(50L, cue.relativeLyrics(listOf(LyricLine(650L, "词"))).single().startMs)
+                    }
+                    assertEquals(other, player.getMediaItemAt(2))
+                    assertEquals(1, player.currentMediaItemIndex)
+                    assertEquals(180L, player.currentPosition)
+                    assertFalse(player.playWhenReady)
+                    assertFalse(PlaybackController.refreshCueClips(player))
+                } finally { player.release() }
+            }
+        } finally {
+            TrackRegistry.forget(tracks.map(UiTrack::audioUid))
+            LocalMediaStore.replaceAll(original)
+        }
     }
 
     @Test fun cueQueueSeeksInsideEachClipAndStopsAtItsBoundary() {

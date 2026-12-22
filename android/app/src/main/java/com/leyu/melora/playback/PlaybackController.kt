@@ -543,7 +543,8 @@ object PlaybackController {
             ensureCurrentArtwork()
             return
         }
-        val changed = currentTrack.audioUid != detailUid || localPlaybackFile?.uri != detailLocalUri
+        val changed = currentTrack.audioUid != detailUid || localPlaybackFile?.uri != detailLocalUri ||
+            previous.localPlaybackFile?.cue != localPlaybackFile?.cue
         // 恢复暂停队列或仍在缓冲时只处理上一首待写请求，实际起播后再开始补全。
         if (changed || (localPlaybackFile?.song != null && previous.positionAdvancing != player.isPlaying)) {
             appContext?.let {
@@ -1512,6 +1513,32 @@ object PlaybackController {
         }
     }
 
+    /** 重扫可能只改 INDEX 01，分轨 UID 没变。逐项核对真实裁剪区间，覆盖队列里的重复曲目。 */
+    internal fun refreshCueClips(player: Player): Boolean {
+        var changed = false
+        for (index in 0 until player.mediaItemCount) {
+            val item = player.getMediaItemAt(index)
+            val track = TrackRegistry.get(item) ?: continue
+            if (track.source != LocalSong.SOURCE) continue
+            val song = LocalMediaStore.matchTrack(track) ?: continue
+            val cue = song.cue ?: continue
+            val clip = item.clippingConfiguration
+            if (clip.startPositionMs == cue.startMs && clip.endPositionMs == (cue.endMs ?: C.TIME_END_OF_SOURCE)) continue
+
+            val updated = UiTrack.fromOnline(song.toOnlineSong())
+            val position = if (index == player.currentMediaItemIndex && player.playbackState != Player.STATE_ENDED) {
+                val last = cue.endMs?.let { it - cue.startMs - 1 } ?: Long.MAX_VALUE
+                player.currentPosition.coerceIn(0L, last)
+            } else null
+            TrackRegistry.register(updated)
+            TrackRegistry.clearResolved(track.audioUid)
+            player.replaceMediaItem(index, buildItem(updated))
+            if (position != null) player.seekTo(index, position)
+            changed = true
+        }
+        return changed
+    }
+
     /** 只核验队列引用的文件。媒体库通知/前台恢复触发，IO异步且合并，不扫描全库。 */
     fun checkLocalQueue(context: Context): Job {
         localQueueCheck?.cancel()
@@ -1520,6 +1547,12 @@ object PlaybackController {
                 delay(250)
                 val player = controller
                 val tracks = if (player != null && player.mediaItemCount > 0) {
+                    editingQueue = true
+                    val changed = try { refreshCueClips(player) } finally { editingQueue = false }
+                    if (changed) {
+                        saveQueue(force = true)
+                        publish(resetPosition = true)
+                    }
                     (0 until player.mediaItemCount).mapNotNull { TrackRegistry.get(player.getMediaItemAt(it)) }
                 } else {
                     val prefs = context.getSharedPreferences(PREFS_QUEUE, Context.MODE_PRIVATE)
