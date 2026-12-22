@@ -2,6 +2,8 @@ package com.leyu.melora.ui.player
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
@@ -29,6 +31,7 @@ import coil3.request.ErrorResult
 import coil3.request.ImageRequest
 import coil3.request.Options
 import com.leyu.melora.playback.PlayerCoverStyle
+import com.leyu.melora.ui.theme.MeloraAppearance
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
@@ -76,6 +79,49 @@ class PlayerArtworkHandoffTest {
         compose.waitForIdle()
         SingletonImageLoader.setUnsafe(originalLoader)
         fixtureLoader.shutdown()
+    }
+
+    @Test fun raisedMiniCoverCastsAShadowOnlyWhenArtworkIsPresent() {
+        val style = mutableStateOf(PlayerCoverStyle.Default)
+        val background = mutableStateOf(Color.White)
+        val artwork = PlayerArtwork { 0f }
+        val image = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.Red.toArgb())
+        }.asImage()
+        compose.setContent {
+            Box(Modifier.testTag("dock").background(background.value).padding(10.dp)) {
+                NowPlayingArtwork(artwork, style.value, Modifier.size(54.dp), cornerRadius = 11,
+                    raisedMiniCover = true)
+            }
+        }
+        fun hasShadow(): Boolean {
+            val dock = compose.onNodeWithTag("dock").captureToImage()
+            // 仅采样封面下方，排除黑胶盘面自带的径向柔光。
+            val y = (dock.height * 64f / 74f).toInt() + 1
+            val pixels = dock.toPixelMap()
+            return pixels[dock.width / 2, y].red < pixels[0, 0].red
+        }
+        val originalEInk = MeloraAppearance.isEInk
+        try {
+            compose.runOnIdle { MeloraAppearance.isEInk = false }
+            assertTrue("缺图占位不应投影", !hasShadow())
+            compose.runOnIdle { artwork.displayed = image }
+            for (color in listOf(Color.White, Color(0xFF303030))) {
+                compose.runOnIdle { background.value = color }
+                for (target in PlayerCoverStyle.entries) {
+                    compose.runOnIdle { style.value = target }
+                    compose.waitForIdle()
+                    assertTrue("$target 在 $color 背景上应有投影", hasShadow())
+                }
+            }
+            compose.runOnIdle {
+                background.value = Color.White
+                MeloraAppearance.isEInk = true
+            }
+            assertTrue("墨水屏不应投影", !hasShadow())
+        } finally {
+            compose.runOnIdle { MeloraAppearance.isEInk = originalEInk }
+        }
     }
 
     @Test fun fastCoverBlendsFromThePreviousLabelWithoutAnEmptyFrame() {

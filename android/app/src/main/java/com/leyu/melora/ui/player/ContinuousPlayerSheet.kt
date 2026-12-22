@@ -38,7 +38,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -533,6 +532,7 @@ internal fun ContinuousPlayerSheet(
                             artwork = playerArtwork,
                             rotationDegrees = vinylRotation,
                             motionEnabled = playerMotionEnabled,
+                            raisedMiniCover = bottomMode && !desktopMiniBar,
                             modifier = Modifier
                                 .size(artworkSize)
                                 .then(extraModifier)
@@ -785,10 +785,7 @@ internal fun ContinuousPlayerSheet(
                                     if (bottomMode) {
                                         // 上探区域在播放层内部，onGloballyPositioned 直接拿到展开动效的真实起点。
                                         val raised = Modifier.align(Alignment.Top).offset(y = (-8).dp).testTag("player-mini-cover")
-                                        val shadow = if (!eInkMode && playerArtwork.hasImage && playerCoverStyle == PlayerCoverStyle.Default) {
-                                            raised.shadow(4.dp, RoundedCornerShape(11.dp), clip = false)
-                                        } else raised
-                                        miniTrackArtwork(54.dp, 11, shadow)
+                                        miniTrackArtwork(54.dp, 11, raised)
                                     } else miniTrackArtwork(46.dp, 10, Modifier)
                                     Column(Modifier.weight(1f).padding(start = if (bottomMode) 10.dp else 12.dp)) {
                                         miniTitle()

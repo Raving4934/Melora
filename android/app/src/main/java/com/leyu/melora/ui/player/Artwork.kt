@@ -44,6 +44,7 @@ import kotlin.math.sin
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.material3.Icon
@@ -226,6 +227,7 @@ internal fun NowPlayingArtwork(
     tonearmAlpha: () -> Float = { 1f },
     frameCornerRadius: (() -> Dp)? = null,
     recordChange: VinylRecordChange? = null,
+    raisedMiniCover: Boolean = false,
 ) {
     val roundness = animateFloatAsState(
         if (nowPlayingArtworkShape(style) == NowPlayingArtworkShape.Circle) 1f else 0f,
@@ -243,7 +245,15 @@ internal fun NowPlayingArtwork(
         scaleX = scale
         scaleY = scale
     }
-    Box(modifier) {
+    fun GraphicsLayerScope.coverShape() = RoundedCornerShape(
+        (cornerRadius * (1f - roundness.value) + size.minDimension / (2f * density) * roundness.value).dp,
+    )
+    // 投影沿用封面的变形进度，黑胶盘面自带柔光，外阴影再减弱一级。
+    val shadow = if (raisedMiniCover && artwork.hasImage && !MeloraAppearance.isEInk) Modifier.graphicsLayer {
+        shadowElevation = (4f - roundness.value - vinyl.value).dp.toPx()
+        shape = coverShape()
+    } else Modifier
+    Box(modifier.then(shadow)) {
         val showVinyl = style == PlayerCoverStyle.Vinyl || vinyl.value > 0f
         Box(Modifier.fillMaxSize().then(discMotion), contentAlignment = Alignment.Center) {
             if (showVinyl) {
@@ -261,8 +271,7 @@ internal fun NowPlayingArtwork(
                 scaleX = scale
                 scaleY = scale
                 rotationZ = rotationDegrees() + rotationAlignment.value
-                shape = RoundedCornerShape((cornerRadius * (1f - roundness.value) +
-                    size.minDimension / (2f * density) * roundness.value).dp)
+                shape = coverShape()
                 clip = true
             }
             artwork.Draw(artworkModifier, style)
