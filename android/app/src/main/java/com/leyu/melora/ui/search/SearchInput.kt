@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.leyu.melora.ui.common.LocalPageActive
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.BrandBlue
 import com.leyu.melora.ui.common.CardWhite
@@ -169,6 +170,7 @@ internal fun SearchInputSection(
 
                     BasicTextField(
                         state = queryState,
+                        enabled = LocalPageActive.current,
                         textStyle = TextStyle(fontSize = 14.sp, color = TextMain),
                         cursorBrush = SolidColor(BrandBlue),
                         lineLimits = TextFieldLineLimits.SingleLine,

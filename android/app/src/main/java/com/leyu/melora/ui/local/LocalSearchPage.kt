@@ -3,6 +3,7 @@ package com.leyu.melora.ui.local
 import com.leyu.melora.ui.common.rememberListEdgeEffect
 import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.MeloraBottomSheet
+import com.leyu.melora.ui.common.LocalPageActive
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.SheetActionDivider
 import com.leyu.melora.ui.common.SheetActionTitle
@@ -113,6 +114,7 @@ internal fun LocalSearchInput(
         Spacer(Modifier.width(8.dp))
         BasicTextField(
             state = queryState,
+            enabled = LocalPageActive.current,
             lineLimits = TextFieldLineLimits.SingleLine,
             textStyle = inputStyle,
             cursorBrush = SolidColor(BrandBlue),

@@ -7,14 +7,13 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.SoftwareKeyboardController
-import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
@@ -24,11 +23,16 @@ import androidx.lifecycle.Lifecycle
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.leyu.melora.playback.MeloraSettings
+import com.leyu.melora.playback.PlatformSource
 import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.ui.awaitStable
+import com.leyu.melora.ui.common.LocalPageActive
 import com.leyu.melora.ui.common.LocalSongListState
 import com.leyu.melora.ui.common.SongListState
+import com.leyu.melora.ui.local.LocalSearchInput
+import com.leyu.melora.ui.search.SearchCategory
+import com.leyu.melora.ui.search.SearchInputSection
 import com.leyu.melora.ui.theme.MeloraTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -42,7 +46,9 @@ class PlayerInputFocusTest {
     private var keyboard: SoftwareKeyboardController? = null
     private val track = UiTrack("focus-test", "焦点测试歌曲", "测试歌手", "测试专辑")
 
-    private fun show() {
+    private val search get() = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText))
+
+    private fun show(globalSearch: Boolean = false, draft: String = "爱") {
         // 与 MainActivity 使用相同的窗口布局，状态栏显隐不应改变测试宿主的内容高度。
         compose.runOnUiThread { compose.activity.enableEdgeToEdge() }
         val shared = SongListState(mutableStateOf(emptyList()), mutableStateOf(false), mutableStateOf(null))
@@ -51,17 +57,30 @@ class PlayerInputFocusTest {
                 keyboard = LocalSoftwareKeyboardController.current
                 MeloraTheme {
                     Box(Modifier.fillMaxSize()) {
-                        BasicTextField(
-                            state = query,
-                            modifier = Modifier.padding(top = 80.dp, start = 24.dp).testTag("underlying-search"),
+                        val player = rememberPlayerSheetBackState()
+                        CompositionLocalProvider(LocalPageActive provides !player.ownsBack) {
+                            Box(Modifier.padding(top = 80.dp, start = 24.dp)) {
+                                if (globalSearch) {
+                                    SearchInputSection(
+                                        SearchCategory.Song, query, PlatformSource.All, false, emptyList(),
+                                        onSubmit = {}, onClear = {}, onPlatformMenuExpandedChange = {}, onPlatformChange = {},
+                                    )
+                                } else {
+                                    LocalSearchInput(query, "搜索本地歌曲")
+                                }
+                            }
+                        }
+                        ContinuousPlayerSheet(
+                            rememberUpdatedState(PlayerUiState(ready = true, current = track, queue = listOf(track), currentIndex = 0)),
+                            backState = player,
                         )
-                        ContinuousPlayerSheet(rememberUpdatedState(PlayerUiState(ready = true, current = track, queue = listOf(track), currentIndex = 0)))
                     }
                 }
             }
         }
-        compose.onNodeWithTag("underlying-search").performClick().performTextInput("爱")
-        compose.onNodeWithTag("underlying-search").assertIsFocused()
+        search.performClick()
+        if (draft.isNotEmpty()) search.performTextInput(draft)
+        search.assertIsFocused()
     }
 
     private fun resumeActivity() {
@@ -113,24 +132,52 @@ class PlayerInputFocusTest {
 
     @Test fun expandingPlayerEndsHiddenSearchInputAndResumeDoesNotReopenKeyboard() {
         show()
-        // 对齐真机路径：用户收起键盘但输入框仍有焦点，再点击迷你播放器。
-        compose.runOnIdle { keyboard?.hide() }
-        compose.onNodeWithTag("underlying-search").assertIsFocused()
-        val mini = compose.onAllNodesWithText(track.title, substring = true).onLast()
-        compose.awaitStable(mini)
-        mini.performClick()
-        compose.awaitStable("player-artwork")
-        compose.onNodeWithTag("underlying-search").assertIsNotFocused()
-        resumeActivity()
-        compose.onNodeWithTag("underlying-search").assertIsNotFocused()
+        verifyPlayerTakesInput("爱")
+    }
+
+    @Test fun draggingPlayerOverFocusedEmptyLocalSearchDoesNotReopenKeyboard() {
+        show(draft = "")
+        verifyPlayerTakesInput("", drag = true)
+    }
+
+    @Test fun expandingPlayerEndsGlobalSearchInputWithoutLosingDraft() {
+        show(globalSearch = true)
+        verifyPlayerTakesInput("爱")
+    }
+
+    private fun awaitKeyboardHidden() {
         compose.waitUntil(5_000) {
             ViewCompat.getRootWindowInsets(compose.activity.window.decorView)
                 ?.isVisible(WindowInsetsCompat.Type.ime()) == false
         }
+    }
+
+    private fun verifyPlayerTakesInput(draft: String, drag: Boolean = false) {
+        // Android 8.1 收起键盘后编辑框仍有焦点，播放器展开时系统可能再次选中它。
+        compose.runOnIdle { keyboard?.hide() }
+        awaitKeyboardHidden()
+        search.assertIsFocused()
+        val mini = compose.onNodeWithTag("player-mini-track")
+        compose.awaitStable(mini)
+        if (drag) {
+            val start = mini.fetchSemanticsNode().boundsInRoot.center
+            compose.onRoot().performTouchInput { swipe(start, start.copy(y = height * 0.2f), 450) }
+        } else {
+            mini.performTouchInput { click() }
+        }
+        compose.awaitStable("player-artwork")
+        search.assertIsNotEnabled()
+        awaitKeyboardHidden()
+        resumeActivity()
+        search.assertIsNotEnabled()
+        awaitKeyboardHidden()
         Espresso.pressBack()
-        compose.onNodeWithTag("underlying-search").assertIsNotFocused().assertTextEquals("爱")
-        compose.onNodeWithTag("underlying-search").performClick().performTextInput("你")
-        compose.onNodeWithTag("underlying-search").assertIsFocused().assertTextEquals("爱你")
+        compose.awaitStable(mini)
+        search.assertIsEnabled().assertIsNotFocused()
+        compose.runOnIdle { assertEquals(draft, query.text.toString()) }
+        awaitKeyboardHidden()
+        search.performClick().performTextInput("你")
+        search.assertIsFocused().assertTextEquals(draft + "你")
     }
 
     @Test fun returningFromBackgroundOrCollapsingEndsIdleProtection() {
@@ -183,8 +230,8 @@ class PlayerInputFocusTest {
     @Test fun returningToAnActiveEditorKeepsItsFocusAndDraft() {
         show()
         resumeActivity()
-        compose.onNodeWithTag("underlying-search").assertIsFocused().assertTextEquals("爱")
-        compose.onNodeWithTag("underlying-search").performTextInput("你")
-        compose.onNodeWithTag("underlying-search").assertTextEquals("爱你")
+        search.assertIsFocused().assertTextEquals("爱")
+        search.performTextInput("你")
+        search.assertTextEquals("爱你")
     }
 }
