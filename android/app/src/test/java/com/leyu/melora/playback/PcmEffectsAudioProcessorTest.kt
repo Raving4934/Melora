@@ -152,10 +152,10 @@ class PcmEffectsAudioProcessorTest {
         assertEquals(8192, sample(null))
         assertTrue(sample(audition) in 4104..4107)
         assertEquals(8192, sample(audition.copy(original = true)))
-        assertTrue(processor.preset.needsFloat)
+        assertEquals(AudioEffects.preset(AudioEffects.OFF), processor.renderedPreset)
         assertTrue(sample(audition) in 4104..4107)
         assertEquals(8192, sample(null))
-        assertFalse(processor.preset.needsFloat)
+        assertEquals(saved.output("speaker"), processor.renderedPreset)
         assertEquals(EqProfiles(), saved)
     }
 
@@ -373,7 +373,7 @@ class PcmEffectsAudioProcessorTest {
         val states = mutableListOf<AudioEffects.State>()
         val processor = PcmEffectsAudioProcessor(report = states::add)
         for (format in listOf(
-            AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_24BIT),
+            AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_8BIT),
             AudioProcessor.AudioFormat(48_000, 9, C.ENCODING_PCM_16BIT),
             AudioProcessor.AudioFormat(0, 2, C.ENCODING_PCM_16BIT),
         )) {

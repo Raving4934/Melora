@@ -5,7 +5,6 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import kotlin.math.roundToInt
 
 /** 常驻Media3 PCM节点：主线程只发布目标，全部滤波/淡化状态留在音频线程。 */
@@ -45,7 +44,8 @@ internal class PcmEffectsAudioProcessor(
     }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
-        if (inputAudioFormat.encoding !in listOf(C.ENCODING_PCM_16BIT, C.ENCODING_PCM_FLOAT) ||
+        if (inputAudioFormat.encoding !in listOf(C.ENCODING_PCM_16BIT, C.ENCODING_PCM_24BIT,
+                C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT) ||
             inputAudioFormat.sampleRate !in 4_000..384_000 || inputAudioFormat.channelCount !in 1..8) {
             publish(selection, AudioEffects.Phase.Failed, "不支持的PCM格式")
             throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
@@ -87,23 +87,21 @@ internal class PcmEffectsAudioProcessor(
             check(inputBuffer.remaining() % inputAudioFormat.bytesPerFrame == 0) { "PCM帧不完整" }
             processor.request(request.preset)
             val output = replaceOutputBuffer(inputBuffer.remaining())
-            if (processor.isBypassed) {
-                output.put(inputBuffer)
-            } else {
-                inputBuffer.order(ByteOrder.nativeOrder())
-                val floatPcm = inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
-                while (inputBuffer.hasRemaining()) {
-                    for (channel in inputFrame.indices) {
-                        inputFrame[channel] = if (floatPcm) inputBuffer.float else inputBuffer.short / 32768f
-                    }
-                    processor.processFrame(inputFrame, outputFrame)
-                    for (sample in outputFrame) {
-                        if (floatPcm) output.putFloat(sample)
-                        else output.putShort((sample * 32768f).roundToInt().coerceIn(-32768, 32767).toShort())
+            output.put(inputBuffer).flip()
+            val encoding = inputAudioFormat.encoding
+            val stride = inputAudioFormat.bytesPerFrame / inputFrame.size
+            var offset = 0
+            while (offset < output.limit() && !processor.isBypassed) {
+                for (channel in inputFrame.indices) {
+                    inputFrame[channel] = output.pcmSample(offset + channel * stride, encoding).toFloat()
+                }
+                if (processor.processFrame(inputFrame, outputFrame)) {
+                    for (channel in outputFrame.indices) {
+                        output.putPcmSample(offset + channel * stride, encoding, outputFrame[channel].toDouble())
                     }
                 }
+                offset += inputAudioFormat.bytesPerFrame
             }
-            output.flip()
             renderedPreset = request.preset.takeIf { processor.settledPresetId == it.id }
             publish(request, if (renderedPreset != null) {
                 AudioEffects.Phase.Applied
@@ -133,5 +131,28 @@ internal class PcmEffectsAudioProcessor(
             lastReported = next
             report(next)
         }
+    }
+}
+
+/** 音效与切速淡入共用原生字宽。仅在最终写回整数 PCM 时舍入。 */
+internal fun ByteBuffer.pcmSample(offset: Int, encoding: Int): Double = when (encoding) {
+    C.ENCODING_PCM_FLOAT -> getFloat(offset).toDouble()
+    C.ENCODING_PCM_16BIT -> getShort(offset) / 32768.0
+    C.ENCODING_PCM_24BIT -> ((getShort(offset).toInt() and 65535) or (get(offset + 2).toInt() shl 16)) / 8388608.0
+    C.ENCODING_PCM_32BIT -> getInt(offset) / 2147483648.0
+    else -> error("无效的 PCM 编码 $encoding")
+}
+
+internal fun ByteBuffer.putPcmSample(offset: Int, encoding: Int, sample: Double) {
+    when (encoding) {
+        C.ENCODING_PCM_FLOAT -> putFloat(offset, sample.toFloat())
+        C.ENCODING_PCM_16BIT -> putShort(offset, (sample * 32768).roundToInt().coerceIn(-32768, 32767).toShort())
+        C.ENCODING_PCM_24BIT -> {
+            val value = (sample * 8388608).roundToInt().coerceIn(-8388608, 8388607)
+            putShort(offset, value.toShort())
+            put(offset + 2, (value shr 16).toByte())
+        }
+        C.ENCODING_PCM_32BIT -> putInt(offset, (sample * 2147483648.0).roundToInt())
+        else -> error("无效的 PCM 编码 $encoding")
     }
 }

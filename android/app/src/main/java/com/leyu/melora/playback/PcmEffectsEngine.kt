@@ -38,7 +38,7 @@ internal class PcmEffectsEngine(
 
     val settledPresetId: String?
         get() = current.preset.id.takeIf { transitionPosition < 0 && current.preset == requested }
-    val isBypassed: Boolean get() = settledPresetId != null && !current.active
+    val isBypassed: Boolean get() = !current.active && settledPresetId != null
 
     fun request(preset: AudioEffects.Preset) {
         if (requested != preset) requested = preset
@@ -51,7 +51,8 @@ internal class PcmEffectsEngine(
         transitionPosition = -1
     }
 
-    fun processFrame(input: FloatArray, output: FloatArray) {
+    /** 返回该帧是否含有效处理量。纯原声帧保留输入字节，包括淡化的两个端点。 */
+    fun processFrame(input: FloatArray, output: FloatArray): Boolean {
         require(input.size >= channelCount && output.size >= channelCount)
         if (transitionPosition < 0 && current.preset != requested) {
             next.configure(requested)
@@ -60,7 +61,7 @@ internal class PcmEffectsEngine(
         current.process(input, currentFrame)
         if (transitionPosition < 0) {
             currentFrame.copyInto(output, endIndex = channelCount)
-            return
+            return current.active
         }
         next.process(input, nextFrame)
         val t = transitionPosition.toDouble() / (transitionFrames - 1)
@@ -69,6 +70,7 @@ internal class PcmEffectsEngine(
         for (channel in 0 until channelCount) {
             output[channel] = (currentFrame[channel] * (1.0 - mix) + nextFrame[channel] * mix).toFloat()
         }
+        val processed = (current.active && mix < 1.0) || (next.active && mix > 0.0)
         transitionPosition++
         if (transitionPosition == transitionFrames) {
             val previous = current
@@ -76,6 +78,7 @@ internal class PcmEffectsEngine(
             next = previous
             transitionPosition = -1
         }
+        return processed
     }
 
     companion object {

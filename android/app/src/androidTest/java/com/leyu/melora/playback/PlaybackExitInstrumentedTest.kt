@@ -199,17 +199,19 @@ class PlaybackExitInstrumentedTest {
             await { AudioOutputSignal.state.value?.processing?.contains(equalizer) == true }
             AudioEffects.preview.value = preview.copy(original = true)
             await { AudioOutputSignal.state.value?.let {
-                it.output.startsWith("Float32") && pending !in it.processing && equalizer !in it.processing
+                it.output.startsWith("24 bit") && pending !in it.processing && equalizer !in it.processing
             } == true }
             AudioEffects.preview.value = preview
             await { AudioOutputSignal.state.value?.processing?.contains(equalizer) == true }
             AudioEffects.preview.value = null
-            await { AudioOutputSignal.state.value?.output?.startsWith("24 bit") == true }
+            await { AudioOutputSignal.state.value?.let {
+                it.output.startsWith("24 bit") && pending !in it.processing && equalizer !in it.processing
+            } == true }
             assertSame(saved, MeloraSettings.eqProfiles.value)
             MeloraSettings.eqProfiles.value = linked.edit("test", ParametricEq(true, -1f))
-            measure("FloatPreamp", "Float32")
+            measure("FloatPreamp", "24 bit")
             MeloraSettings.eqProfiles.value = linked.edit("test", eq)
-            measure("PEQ", "Float32")
+            measure("PEQ", "24 bit")
             MeloraSettings.eqProfiles.value = EqProfiles()
             MeloraSettings.pcmSampleRate.value = 48_000
             measure("SRC", "Float32")

@@ -45,7 +45,6 @@ internal class PcmOutputSink(
     private var applied = PlaybackParameters.DEFAULT
     private var rate = 0
     private var gain = ReplayGainMode.Off
-    private var processing = false
     private var newTrack = false
     private var reopen = false
     private var draining = false
@@ -89,18 +88,14 @@ internal class PcmOutputSink(
         val speed = if (strict) PlaybackParameters.DEFAULT else parameters
         val format = request.format
         val outputRate = desiredRate.takeIf { it > 0 } ?: format.sampleRate
-        val needsFloat = speed != PlaybackParameters.DEFAULT || outputRate != format.sampleRate
-        fun processAudio() = needsFloat || !strict && effects.preset.needsFloat
         // 非阻塞短写必须先用原配置续写，排空一旦开始即使新请求撤回也要完成。
         if (!newTrack && !draining && !reopen && !route.reopen && target == route.mode &&
-            applied == speed && rate == desiredRate && gain == desiredGain && processing == processAudio()) return true
+            applied == speed && rate == desiredRate && gain == desiredGain) return true
         draining = true
         if (!drain(newTrack)) return false
         if (newTrack || strict) processors.onDiscontinuity()
-        val nextGain = replayGain.linearGain(desiredGain)
-        val process = needsFloat || !strict && effects.preset.copy(replayGain = nextGain).needsFloat
         val encoding = when {
-            process -> C.ENCODING_PCM_FLOAT
+            outputRate != format.sampleRate -> C.ENCODING_PCM_FLOAT
             format.pcmEncoding == C.ENCODING_PCM_16BIT -> C.ENCODING_PCM_16BIT
             Build.VERSION.SDK_INT >= 31 && format.pcmEncoding in
                 intArrayOf(C.ENCODING_PCM_24BIT, C.ENCODING_PCM_32BIT) -> format.pcmEncoding
@@ -121,18 +116,17 @@ internal class PcmOutputSink(
             stream = null
         }
         // stop() 会同步发布旧曲目的输出信息。只在旧流排空后切换增益和曲目标识。
-        effects.setReplayGain(nextGain)
-        val exact = !process && encoding == format.pcmEncoding && request.outputChannelMapping == null
-        route.configure(target, request, outputFormat, speed.speed, exact, process)
+        effects.setReplayGain(replayGain.linearGain(desiredGain))
+        val exact = strict && encoding == format.pcmEncoding && request.outputChannelMapping == null
+        route.configure(target, request, outputFormat, speed.speed, exact)
         val current = stream ?: open(outputFormat, format).also { stream = it }
         val start = newTrack && (offsetUs == C.TIME_UNSET || presentationTimeUs <= offsetUs)
-        if (!process && processing) effects.reset()
+        if (strict && effects.isActive) effects.reset()
         pipeline = PcmPipeline(request, current.format.pcmEncoding, current.format.sampleRate, start,
-            process, speed, processors)
+            effectsEnabled = !strict, speed = speed, chain = processors)
         current.mark(presentationTimeUs, speed.speed)
         rate = desiredRate
         gain = desiredGain
-        processing = process
         applied = speed
         newTrack = false
         discontinuity = false
@@ -341,18 +335,19 @@ internal class PcmOutputSink(
     }
 }
 
-/** 仅还原 STREAMINFO 确认的 24 位 FLAC。Float32 可精确表示所有 n / 2²³，不经过 16 位中间值。 */
+/** 将 Sonic 输出或解码器提供的浮点 PCM 写回宽整数音轨，24 位 FLAC 可逐样本精确还原。 */
 @androidx.annotation.OptIn(UnstableApi::class)
-internal class FlacPcm24Processor : BaseAudioProcessor() {
+internal class FloatToWidePcmProcessor(private val encoding: Int) : BaseAudioProcessor() {
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat) = AudioProcessor.AudioFormat(
-        inputAudioFormat.sampleRate, inputAudioFormat.channelCount, C.ENCODING_PCM_24BIT,
+        inputAudioFormat.sampleRate, inputAudioFormat.channelCount, encoding,
     )
 
     override fun queueInput(inputBuffer: ByteBuffer) {
-        val output = replaceOutputBuffer(inputBuffer.remaining() / 4 * 3)
+        val stride = outputAudioFormat.bytesPerFrame / outputAudioFormat.channelCount
+        val output = replaceOutputBuffer(inputBuffer.remaining() / Float.SIZE_BYTES * stride)
         while (inputBuffer.hasRemaining()) {
-            val value = (inputBuffer.float * 8_388_608f).toInt().coerceIn(-8_388_608, 8_388_607)
-            output.putShort(value.toShort()).put((value shr 16).toByte())
+            output.putPcmSample(output.position(), encoding, inputBuffer.float.toDouble())
+            output.position(output.position() + stride)
         }
         output.flip()
     }

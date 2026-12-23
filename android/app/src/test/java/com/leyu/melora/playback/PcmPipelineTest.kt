@@ -23,7 +23,7 @@ class PcmPipelineTest {
         val effects = PcmEffectsAudioProcessor()
         effects.setReplayGain(gain)
         val pipeline = PcmPipeline(AudioSink.AudioSinkConfig.Builder(format).build(), target, rate, start,
-            gain != 1f || rate != 48000 || speed != 1f, PlaybackParameters(speed), PlaybackAudioProcessorChain(effects))
+            true, PlaybackParameters(speed), PlaybackAudioProcessorChain(effects))
         val results = ByteArrayOutputStream()
         fun write(bytes: ByteBuffer): Boolean {
             val part = ByteArray(minOf(maxWrite, bytes.remaining()))
@@ -66,6 +66,41 @@ class PcmPipelineTest {
         assertArrayEquals(bytes, render(C.ENCODING_PCM_32BIT, C.ENCODING_PCM_32BIT, data(bytes.size).put(bytes).apply { flip() }).array())
     }
 
+    @Test fun nativeOutputFadesBackToExactSamplesWithoutReconfiguring() {
+        for ((encoding, width) in listOf(C.ENCODING_PCM_16BIT to 2, C.ENCODING_PCM_24BIT to 3, C.ENCODING_PCM_32BIT to 4)) {
+            val format = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_RAW).setPcmEncoding(encoding)
+                .setSampleRate(48000).setChannelCount(2).build()
+            val effects = PcmEffectsAudioProcessor()
+            val pipe = PcmPipeline(AudioSink.AudioSinkConfig.Builder(format).build(), encoding, 48000,
+                true, true, PlaybackParameters.DEFAULT, PlaybackAudioProcessorChain(effects))
+            // 左右声道正负交替，低位不能经 Float32 往返丢失。
+            val frame = ByteArray(2 * width).apply { this[0] = 2; this[width - 1] = 32; this[lastIndex] = -32 }
+            val raw = ByteArray(3000 * frame.size) { frame[it % frame.size] }
+            fun read(): ByteArray {
+                val input = data(raw.size).put(raw).apply { flip() }
+                val out = ByteArrayOutputStream()
+                while (!pipe.write(input) { bytes ->
+                    repeat(minOf(73, bytes.remaining())) { out.write(bytes.get().toInt()) }
+                    !bytes.hasRemaining()
+                }) check(out.size() <= raw.size)
+                assertEquals(raw.size, out.size())
+                return out.toByteArray()
+            }
+            assertArrayEquals(raw, read())
+            effects.setReplayGain(0.5f)
+            val changed = read()
+            assertArrayEquals(frame, changed.copyOf(frame.size))
+            assertEquals(16, changed[changed.size - width - 1].toInt())
+            assertEquals(-16, changed.last().toInt())
+            effects.setReplayGain(1f)
+            val restored = read()
+            val settled = 2399 * frame.size
+            assertArrayEquals(raw.copyOfRange(settled, raw.size), restored.copyOfRange(settled, raw.size))
+            assertArrayEquals(raw, read())
+            pipe.reset()
+        }
+    }
+
     @Test fun digitalGainPreservesLowBitsInFloatAndOnlyQuantizesAtFallback() {
         fun process(encoding: Int) = render(C.ENCODING_PCM_24BIT, encoding,
             data(6).put(1).put(0).put(0).put(0).put(0).put(64).apply { flip() }, gain = 0.5f)
@@ -85,7 +120,9 @@ class PcmPipelineTest {
                 .setSampleRate(48000).setChannelCount(1).build()
             val config = AudioSink.AudioSinkConfig.Builder(format).build()
             val chain = PlaybackAudioProcessorChain(PcmEffectsAudioProcessor())
-            val fast = PcmPipeline(config, C.ENCODING_PCM_FLOAT, 48000, true, true, PlaybackParameters(1.5f), chain)
+            val convert = encoding == C.ENCODING_PCM_16BIT_BIG_ENDIAN || encoding == C.ENCODING_PCM_8BIT
+            val target = if (convert) C.ENCODING_PCM_FLOAT else encoding
+            val fast = PcmPipeline(config, target, 48000, true, true, PlaybackParameters(1.5f), chain)
             fun discard(buffer: ByteBuffer): Boolean {
                 buffer.position(buffer.limit())
                 return true
@@ -93,9 +130,7 @@ class PcmPipelineTest {
             assertTrue(fast.write(data(12007 * width), ::discard))
             chain.onSpeedChangeRequested(PlaybackParameters.DEFAULT)
             assertTrue(fast.drain(false, ::discard))
-            val convert = encoding == C.ENCODING_PCM_16BIT_BIG_ENDIAN || encoding == C.ENCODING_PCM_8BIT
-            val target = if (convert) C.ENCODING_PCM_FLOAT else encoding
-            val raw = PcmPipeline(config, target, 48000, false, false, PlaybackParameters.DEFAULT, chain)
+            val raw = PcmPipeline(config, target, 48000, false, true, PlaybackParameters.DEFAULT, chain)
             val original = ByteArray(400 * width) { if (it % width == width - 1) 0x3f else 0x45 }
             val expected = render(encoding, target, data(original.size).put(original).apply { flip() }).array()
             val stride = if (convert) 4 else width
@@ -111,8 +146,37 @@ class PcmPipelineTest {
             if (convert) assertEquals(0f, ByteBuffer.wrap(result).order(ByteOrder.nativeOrder()).float, 0f)
             else assertArrayEquals(ByteArray(width), result.copyOf(width))
             assertArrayEquals(expected.copyOfRange(192 * stride, expected.size), result.copyOfRange(192 * stride, result.size))
-            assertFalse(chain.fadingIn)
         }
+    }
+
+    @Test fun changingOnlyPcmWidthForSpeedKeepsReverbUntilDiscontinuity() {
+        val format = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_RAW).setPcmEncoding(C.ENCODING_PCM_24BIT)
+            .setSampleRate(48000).setChannelCount(1).build()
+        val config = AudioSink.AudioSinkConfig.Builder(format).build()
+        val chain = PlaybackAudioProcessorChain(PcmEffectsAudioProcessor(AudioEffects.hall))
+        val normal = PcmPipeline(config, C.ENCODING_PCM_24BIT, 48000, true, true, PlaybackParameters.DEFAULT, chain)
+        fun consume(bytes: ByteBuffer): Boolean {
+            bytes.position(bytes.limit())
+            return true
+        }
+        assertTrue(normal.write(data(3000).put(2, 64), ::consume))
+        val speed = PlaybackParameters(1.25f)
+        chain.onSpeedChangeRequested(speed)
+        assertTrue(normal.drain(false, ::consume))
+        fun renderTail(): Boolean {
+            val fast = PcmPipeline(config, C.ENCODING_PCM_24BIT, 48000, false, true, speed, chain)
+            var audible = false
+            fun collect(bytes: ByteBuffer): Boolean {
+                while (bytes.hasRemaining()) if (bytes.get().toInt() != 0) audible = true
+                return true
+            }
+            assertTrue(fast.write(data(36000), ::collect))
+            assertTrue(fast.drain(false, ::collect))
+            return audible
+        }
+        assertTrue(renderTail())
+        chain.onDiscontinuity()
+        assertFalse(renderTail())
     }
 
     @Test fun resampleSonicAndGainKeepSub16BitSignalAndDrainOnce() {

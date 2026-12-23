@@ -233,7 +233,6 @@ internal class PcmOutputRoute(
     private var observedRoute = false
     private val bypassedEffects = AudioEffects.preset(AudioEffects.OFF)
     private var appliedEffects: AudioEffects.Preset? = bypassedEffects
-    private var usesEffects = false
     private lateinit var decoded: Format
     private lateinit var preferred: Format
     private var uid = ""
@@ -251,7 +250,8 @@ internal class PcmOutputRoute(
         }
     private var speed = 1f
     fun updateProcessing() {
-        val preset = if (usesEffects) effects.renderedPreset else bypassedEffects
+        if (mode == AudioOutputMode.BitPerfect) return
+        val preset = effects.renderedPreset
         if (appliedEffects !== preset) {
             appliedEffects = preset
             track?.let(::refresh)
@@ -260,13 +260,12 @@ internal class PcmOutputRoute(
 
     fun configure(
         target: AudioOutputMode, config: AudioSink.AudioSinkConfig, preferred: Format,
-        speed: Float, unprocessed: Boolean, usesEffects: Boolean,
+        speed: Float, unprocessed: Boolean,
     ) {
         mode = target
         this.speed = speed
         this.unprocessed = unprocessed
-        this.usesEffects = usesEffects
-        appliedEffects = if (usesEffects) null else bypassedEffects
+        appliedEffects = if (target == AudioOutputMode.BitPerfect) bypassedEffects else null
         reopen = false
         decoded = config.format
         this.preferred = preferred

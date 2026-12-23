@@ -16,12 +16,9 @@ internal object AudioEffects {
         val concert: Boolean = false,
         val equalizer: ParametricEq = ParametricEq(),
         val replayGain: Float = 1f,
-        val auditioning: Boolean = false,
     ) {
         val normalizationGain = replayGain.takeIf { it.isFinite() && it > 0f } ?: 1f
         val enabled get() = concert || equalizer.active || normalizationGain != 1f
-        // 试听归零和原声对比时只切滤波器，避免在短暂旁路时重建输出。
-        val needsFloat get() = enabled || auditioning
         val toneTitle get() = when {
             id != OFF -> label
             equalizer.active -> R.string.dsp_custom

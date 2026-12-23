@@ -85,11 +85,11 @@ internal data class EqProfiles(
 
     fun output(device: String?, preview: AudioEffects.Preview? = null): AudioEffects.Preset {
         val listening = preview?.takeIf { it.device == device && it.source === this }
-        if (listening?.original == true) return AudioEffects.preset(AudioEffects.OFF).copy(auditioning = true)
+        if (listening?.original == true) return AudioEffects.preset(AudioEffects.OFF)
         val eq = listening?.draft ?: forDevice(device)
         val preset = activeTone(device)?.takeIf { listening == null }?.let(::tone)
             ?: AudioEffects.preset(AudioEffects.OFF)
-        return preset.copy(equalizer = eq, concert = concert, auditioning = listening != null && !eq.active && !concert)
+        return preset.copy(equalizer = eq, concert = concert)
     }
 
     /** 再次点击当前内置音色时恢复基础方案。 */

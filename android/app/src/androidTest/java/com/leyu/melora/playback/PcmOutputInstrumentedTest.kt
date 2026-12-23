@@ -40,11 +40,17 @@ class PcmOutputInstrumentedTest {
     private val signal = AtomicReference<OutputSignal?>()
     private val mode = AtomicReference(AudioOutputMode.Auto)
     private val effects = PcmEffectsAudioProcessor()
+    private val tracks = AtomicInteger()
+    private val trackCounter = object : AnalyticsListener {
+        override fun onAudioTrackInitialized(eventTime: AnalyticsListener.EventTime, audioTrackConfig: AudioSink.AudioTrackConfig) {
+            tracks.incrementAndGet()
+        }
+    }
     private fun <T> main(block: () -> T) = runBlocking(Dispatchers.Main) { block() }
 
     @Test
     fun everySigned24BitValueSurvivesFloatTransport() {
-        val processor = FlacPcm24Processor()
+        val processor = FloatToWidePcmProcessor(C.ENCODING_PCM_24BIT)
         processor.configure(AudioProcessor.AudioFormat(96_000, 2, C.ENCODING_PCM_FLOAT))
         processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
         val input = ByteBuffer.allocateDirect(4096 * 4).order(ByteOrder.LITTLE_ENDIAN)
@@ -139,7 +145,6 @@ class PcmOutputInstrumentedTest {
     @Test(timeout = 30_000)
     fun compatibleTracksReuseOneOutputDuringFixedRateEqAndSpeedPlayback() {
         val file = File.createTempFile("queue-", ".wav", context.cacheDir)
-        val tracks = AtomicInteger()
         val seen = CopyOnWriteArrayList<OutputSignal>()
         val eq = ParametricEq.parseAutoEq("Preamp: -4 dB\nFilter 1: ON PK Fc 800 Hz Gain 2 dB Q 1")
         effects.select(AudioEffects.preset(AudioEffects.OFF).copy(equalizer = eq))
@@ -147,12 +152,7 @@ class PcmOutputInstrumentedTest {
             val factory = PlaybackRenderersFactory(context, effects, mode::get,
                 { value -> value?.let { seen.add(it) } }, { 48_000 }, { ReplayGainMode.Track })
             ExoPlayer.Builder(context, factory).build().apply {
-                addAnalyticsListener(object : AnalyticsListener {
-                    override fun onAudioTrackInitialized(eventTime: AnalyticsListener.EventTime,
-                        audioTrackConfig: AudioSink.AudioTrackConfig) {
-                        tracks.incrementAndGet()
-                    }
-                })
+                addAnalyticsListener(trackCounter)
             }
         }
         try {
@@ -201,7 +201,9 @@ class PcmOutputInstrumentedTest {
         instrumentation.context.assets.open("audio/scheduling-12s-24.flac").use { flac.writeBytes(it.readBytes()) }
         val player = main {
             val factory = PlaybackRenderersFactory(context, effects, mode::get, signal::set)
-            ExoPlayer.Builder(context, factory).experimentalSetDynamicSchedulingEnabled(true).build()
+            ExoPlayer.Builder(context, factory).experimentalSetDynamicSchedulingEnabled(true).build().apply {
+                addAnalyticsListener(trackCounter)
+            }
         }
         fun await(id: Int, predicate: (OutputSignal) -> Boolean): OutputSignal {
             val deadline = SystemClock.elapsedRealtime() + 7_000
@@ -235,28 +237,33 @@ class PcmOutputInstrumentedTest {
             assertTrue(first.output.contains(" · 96 kHz · "))
             main { player.pause(); player.seekTo(1300); player.play() }
             await(0) { main { player.currentPosition >= 1450 } }
-            effects.select(AudioEffects.preset("concert"))
+            val opened = tracks.get()
             val hall = context.getString(R.string.dsp_hall)
-            await(0) { it.output.startsWith("Float32") && hall in it.processing }
-            val profiles = EqProfiles(concert = true)
+            val eq = context.getString(R.string.audio_pcm_eq)
+            val pending = context.getString(R.string.audio_pcm_effects_pending)
             val vocal = AudioEffects.preset("vocal")
-            val tone = context.getString(vocal.label)
+            val profiles = EqProfiles(concert = true)
             val preview = AudioEffects.Preview(profiles, null, vocal.equalizer, original = false)
-            effects.select(profiles.output(null, preview))
-            await(0) { tone in it.processing && hall in it.processing }
-            effects.select(profiles.output(null, preview.copy(original = true)))
-            await(0) {
-                it.output.startsWith("Float32") && tone !in it.processing && hall !in it.processing &&
-                    context.getString(R.string.audio_pcm_effects_pending) !in it.processing
+            fun select(preset: AudioEffects.Preset) {
+                effects.select(preset)
+                await(0) {
+                    it.output == first.output && pending !in it.processing &&
+                        (hall in it.processing) == preset.concert && (eq in it.processing) == preset.equalizer.active
+                }
             }
-            effects.select(profiles.output(null, preview))
-            await(0) { tone in it.processing && hall in it.processing }
-            effects.select(AudioEffects.preset(AudioEffects.OFF))
-            await(0) { it.output == first.output }
+            select(vocal)
+            select(AudioEffects.flat)
+            select(AudioEffects.hall)
+            select(profiles.output(null, preview))
+            select(profiles.output(null, preview.copy(original = true)))
+            select(profiles.output(null, preview))
+            select(AudioEffects.preset(AudioEffects.OFF))
+            assertEquals("切换音效不应重建音轨", opened, tracks.get())
             main { player.setPlaybackSpeed(1.5f) }
-            await(0) { it.output.startsWith("Float32") && it.processing.contains("1.5") }
+            await(0) { it.output == first.output && it.processing.contains("1.5") }
             main { player.setPlaybackSpeed(1f) }
-            await(0) { it.output == first.output }
+            await(0) { it.output == first.output && !it.processing.contains("1.5") }
+            assertEquals("切速不应重建音轨", opened, tracks.get())
             mode.set(AudioOutputMode.HiRes)
             main { player.seekTo(1, 5000) }
             val second = await(1) { it.mode == AudioOutputMode.HiRes && it.decoded.startsWith("32 bit") }
