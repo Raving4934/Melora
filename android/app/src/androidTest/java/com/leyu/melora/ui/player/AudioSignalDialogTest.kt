@@ -111,9 +111,10 @@ class AudioSignalDialogTest {
                     .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
                 assertTrue(layouts.single().lineCount > 1)
                 assertFalse(layouts.single().hasVisualOverflow)
-                compose.onNodeWithText(output.detail).performScrollTo().assertIsDisplayed()
-                compose.onNodeWithText(context.getString(R.string.audio_signal_close)).performScrollTo()
-                    .assertIsDisplayed().assertHasClickAction().performClick()
+                compose.awaitStable(compose.onNodeWithText(output.detail).performScrollTo())
+                val close = compose.onNodeWithText(context.getString(R.string.audio_signal_close))
+                compose.awaitStable(close.performScrollTo())
+                close.assertHasClickAction().performClick()
                 compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
             }
         } finally {
