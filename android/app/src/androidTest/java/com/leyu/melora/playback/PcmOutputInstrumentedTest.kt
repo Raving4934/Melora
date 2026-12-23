@@ -16,6 +16,10 @@ import java.nio.ByteOrder
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.audio.AudioSink
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.R
@@ -129,6 +133,54 @@ class PcmOutputInstrumentedTest {
         assertNull(manager.getPreferredMixerAttributes(attributes, dac))
     }
 
+    @Test(timeout = 30_000)
+    fun compatibleTracksReuseOneOutputDuringFixedRateEqAndSpeedPlayback() {
+        val file = File.createTempFile("queue-", ".wav", context.cacheDir)
+        val tracks = AtomicInteger()
+        val seen = CopyOnWriteArrayList<OutputSignal>()
+        val eq = ParametricEq.parseAutoEq("Preamp: -4 dB\nFilter 1: ON PK Fc 800 Hz Gain 2 dB Q 1")
+        effects.select(AudioEffects.OFF, eq)
+        val player = main {
+            val factory = PlaybackRenderersFactory(context, effects, mode::get,
+                { value -> value?.let { seen.add(it) } }, { 48_000 }, { ReplayGainMode.Track })
+            ExoPlayer.Builder(context, factory).build().apply {
+                addAnalyticsListener(object : AnalyticsListener {
+                    override fun onAudioTrackInitialized(eventTime: AnalyticsListener.EventTime,
+                        audioTrackConfig: AudioSink.AudioTrackConfig) {
+                        tracks.incrementAndGet()
+                    }
+                })
+            }
+        }
+        try {
+            file.outputStream().use {
+                it.write(pcmHeader(44100, 2, 2, 44100L))
+                it.write(ByteArray(44100 * 4))
+            }
+            main {
+                player.volume = 0f
+                player.setPlaybackSpeed(1.25f)
+                player.setMediaItems(List(3) { MediaItem.Builder().setMediaId("part-$it").setUri(Uri.fromFile(file)).build() })
+                player.prepare()
+                player.play()
+            }
+            val until = SystemClock.elapsedRealtime() + 12_000
+            while (SystemClock.elapsedRealtime() < until && main {
+                    player.playerError?.let { throw it }
+                    player.playbackState != Player.STATE_ENDED
+                }) SystemClock.sleep(30)
+            assertEquals(Player.STATE_ENDED, main { player.playbackState })
+            assertEquals(1, tracks.get())
+            val applied = seen.filter { it.output.startsWith("Float32 · 48000 Hz") && it.processing.contains("1.25×") &&
+                it.processing.contains("PEQ") && it.processing.contains("SRC") && !it.processing.contains("ReplayGain") }
+            assertEquals(seen.toString(), listOf("part-0", "part-1", "part-2"), applied.map { it.trackUid }.distinct())
+            Log.i("MeloraPcmTest", "queue=3 tracks=${tracks.get()} ${applied.last()}")
+        } finally {
+            main { player.release() }
+            file.delete()
+        }
+    }
+
     @Test(timeout = 60_000)
     fun widePcmSeekDspAndQueueUseActualTrackFormats() {
         val files = listOf(3, 4, 2).map { bytes ->
@@ -179,11 +231,11 @@ class PcmOutputInstrumentedTest {
             main { player.pause(); player.seekTo(1300); player.play() }
             await(0) { main { player.currentPosition >= 1450 } }
             effects.select("concert")
-            await(0) { it.output.startsWith("16 bit") && it.processing.contains(context.getString(R.string.audio_pcm_effects)) }
+            await(0) { it.output.startsWith("Float32") && it.processing.contains(context.getString(R.string.audio_pcm_effects)) }
             effects.select(AudioEffects.OFF)
             await(0) { it.output == first.output }
             main { player.setPlaybackSpeed(1.5f) }
-            await(0) { it.output.startsWith("16 bit") && it.processing.contains("1.5") }
+            await(0) { it.output.startsWith("Float32") && it.processing.contains("1.5") }
             main { player.setPlaybackSpeed(1f) }
             await(0) { it.output == first.output }
             mode.set(AudioOutputMode.HiRes)
@@ -192,7 +244,12 @@ class PcmOutputInstrumentedTest {
             assertFalse(second.output, second.output.startsWith("16 bit"))
             await(2) { it.output.startsWith("16 bit") }
             mode.set(AudioOutputMode.BitPerfect)
-            await(2) { it.mode == AudioOutputMode.BitPerfect && it.status == context.getString(R.string.audio_pcm_fallback) }
+            effects.select("concert", ParametricEq(true, -6f))
+            val strict = await(2) { it.mode == AudioOutputMode.BitPerfect && it.status == context.getString(R.string.audio_pcm_fallback) }
+            assertEquals(strict.decoded, strict.output)
+            assertFalse(strict.processing.contains("PEQ"))
+            assertFalse(strict.processing.contains(context.getString(R.string.audio_pcm_effects)))
+            effects.select(AudioEffects.OFF)
             mode.set(AudioOutputMode.Auto)
             main { player.seekTo(3, 0) }
             val last = await(3) { it.mode == AudioOutputMode.Auto }

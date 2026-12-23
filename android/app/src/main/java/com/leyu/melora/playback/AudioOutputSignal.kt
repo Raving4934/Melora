@@ -55,25 +55,29 @@ private fun AudioTrack.outputSignal(
     uid: String,
     routes: List<AudioDeviceInfo>,
     usb: UsbPcmMixer.Selection?,
-    effects: Boolean,
+    preset: AudioEffects.Preset,
+    unprocessed: Boolean,
     speed: Float,
     volume: Float,
 ): OutputSignal {
     val processing = buildList {
-        if (effects) add(context.getString(R.string.audio_pcm_effects))
+        if (preset.id != AudioEffects.OFF) add(context.getString(R.string.audio_pcm_effects))
+        if (preset.equalizer.active) add("PEQ")
+        if (preset.normalizationGain != 1f) add("ReplayGain")
+        if (decoded.sampleRate != sampleRate) add("SRC → $sampleRate Hz")
         if (speed != 1f) add("${speed}×")
         if (volume != 1f) add("${context.getString(R.string.audio_pcm_gain)} ${(volume * 100).toInt()}%")
     }
     val unchanged = decoded.pcmEncoding == audioFormat && decoded.sampleRate == sampleRate &&
         decoded.channelCount == channelCount && processing.isEmpty()
     val strict = mode == AudioOutputMode.BitPerfect
-    val matched = usb?.bitPerfect == true && unchanged
+    val matched = usb?.bitPerfect == true && unchanged && unprocessed
     val status = when {
         matched -> context.getString(R.string.audio_pcm_strict)
         strict && usb != null -> context.getString(R.string.audio_pcm_fallback_usb)
         strict -> context.getString(R.string.audio_pcm_fallback)
         usb != null -> context.getString(R.string.audio_pcm_usb)
-        effects || speed != 1f -> context.getString(R.string.audio_pcm_compat)
+        preset.enabled || speed != 1f || decoded.sampleRate != sampleRate -> context.getString(R.string.audio_pcm_dsp)
         audioFormat == C.ENCODING_PCM_FLOAT || AudioSpecification.pcmDepth(audioFormat) > 16 -> context.getString(R.string.audio_pcm_hires)
         else -> context.getString(R.string.audio_pcm_system)
     }
@@ -113,12 +117,12 @@ internal class PcmOutputRoute(
     private var selection: UsbPcmMixer.Selection? = null
     private var usbId: Int? = null
     private var observedRoute = false
-    private var appliedEffects = false
+    private var appliedEffects = effects.preset
     private lateinit var decoded: Format
     private var uid = ""
     var mode = AudioOutputMode.Auto
         private set
-    var unprocessed = false
+    private var unprocessed = false
     var reopen = false
         private set
     var volume = 1f
@@ -128,22 +132,23 @@ internal class PcmOutputRoute(
             field = value
             track?.let(::refresh)
         }
-    var speed = 1f
-        set(value) {
-            if (value == field) return
-            field = value
-            track?.let(::refresh)
-        }
+    private var speed = 1f
+    private val effectivePreset get() = if (mode == AudioOutputMode.BitPerfect)
+        AudioEffects.preset(AudioEffects.OFF) else effects.preset
 
     fun updateProcessing() {
-        if (appliedEffects != effects.enabled) {
-            appliedEffects = effects.enabled
+        val preset = effectivePreset
+        if (appliedEffects !== preset) {
+            appliedEffects = preset
             track?.let(::refresh)
         }
     }
 
-    fun configure(target: AudioOutputMode, config: AudioSink.AudioSinkConfig) {
+    fun configure(target: AudioOutputMode, config: AudioSink.AudioSinkConfig, speed: Float, unprocessed: Boolean) {
         mode = target
+        this.speed = speed
+        this.unprocessed = unprocessed
+        appliedEffects = effectivePreset
         reopen = false
         decoded = config.format
         uid = config.trackUid()
@@ -151,7 +156,7 @@ internal class PcmOutputRoute(
     }
 
     fun prepare(config: AudioOutputProvider.OutputConfig): UsbPcmMixer.Selection? {
-        val exact = unprocessed && volume == 1f && speed == 1f && !effects.enabled && decoded.pcmEncoding == config.encoding &&
+        val exact = unprocessed && volume == 1f && speed == 1f && decoded.pcmEncoding == config.encoding &&
             decoded.sampleRate == config.sampleRate && decoded.channelCount == Integer.bitCount(config.channelMask)
         val request = when {
             mode != AudioOutputMode.BitPerfect || exact -> mode
@@ -186,7 +191,7 @@ internal class PcmOutputRoute(
             observedRoute = true
         }
         val active = selection?.takeIf { mixer.isActive(value, it) }
-        publish(value.outputSignal(context, mode, decoded, uid, devices, active, effects.enabled, speed, volume))
+        publish(value.outputSignal(context, mode, decoded, uid, devices, active, appliedEffects, unprocessed, speed, volume))
     }
 
     fun detach(value: AudioTrack) {

@@ -86,11 +86,13 @@ class PlaybackService : MediaSessionService() {
         val cacheDataSourceFactory = AudioCacheStore.playbackDataSourceFactory(this)
 
         val effects = PcmEffectsAudioProcessor(
-            initialPreset = AudioEffects.preset(outputPreset(MeloraSettings.audioOutputMode.value, MeloraSettings.audioEffectPreset.value)),
+            initialPreset = outputPreset(MeloraSettings.audioOutputMode.value,
+                MeloraSettings.audioEffectPreset.value, MeloraSettings.parametricEq.value),
             report = AudioEffects::report,
         )
         val renderers = PlaybackRenderersFactory(this, effects,
-            mode = { MeloraSettings.audioOutputMode.value }, publish = AudioOutputSignal::publish)
+            mode = { MeloraSettings.audioOutputMode.value }, publish = AudioOutputSignal::publish,
+            sampleRate = { MeloraSettings.pcmSampleRate.value }, gainMode = { MeloraSettings.replayGainMode.value })
         bluetoothOutput = renderers.bluetoothOutput
         val player = ExoPlayer.Builder(this, renderers)
             // 接收解码就绪的即时唤醒；renderer同时保留10ms进度采样，避免逐字歌词抢跑/回退。
@@ -169,8 +171,8 @@ class PlaybackService : MediaSessionService() {
         })
         serviceScope.launch { UserLibrary.favoriteUids.collectLatest { refreshCustomLayout() } }
         serviceScope.launch {
-            combine(MeloraSettings.audioOutputMode, MeloraSettings.audioEffectPreset, ::outputPreset)
-                .collect(effects::select)
+            combine(MeloraSettings.audioOutputMode, MeloraSettings.audioEffectPreset, MeloraSettings.parametricEq,
+                ::outputPreset).collect { effects.select(it.id, it.equalizer) }
         }
         // 目录或设置变动时同步整队；时钟只更新实际播放器当前窗口的歌词。
         TrackRegistry.onArtwork(artworkListener)
@@ -399,8 +401,9 @@ internal class PlaybackSessionCallback(
     }
 }
 
-internal fun outputPreset(mode: AudioOutputMode, preset: String): String =
-    if (mode == AudioOutputMode.BitPerfect) AudioEffects.OFF else preset
+internal fun outputPreset(mode: AudioOutputMode, preset: String, eq: ParametricEq): AudioEffects.Preset =
+    if (mode == AudioOutputMode.BitPerfect) AudioEffects.preset(AudioEffects.OFF)
+    else AudioEffects.preset(preset).copy(equalizer = eq)
 
 /** 切歌和自动接集时，根据实际播放条目选择倍速。 */
 internal fun Player.followPlaybackSpeedSettings(scope: CoroutineScope) = scope.launch(Dispatchers.Main.immediate) {

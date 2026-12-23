@@ -6,6 +6,7 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.SilenceSkippingAudioProcessor
 import java.nio.ByteBuffer
 import kotlin.math.PI
 import kotlin.math.cos
@@ -18,7 +19,8 @@ internal class PlaybackAudioProcessorChain(private val effects: PcmEffectsAudioP
     // AudioSink / AudioProcessor 的请求、排空、flush 与取样都由 Media3 播放线程串行调用。
     private enum class SpeedDrain { Idle, Requested, SonicTail }
 
-    private val stages = super.getAudioProcessors()
+    // 静音跳过未启用，Media3 的该节点只接受 16 位，不能进入浮点管线。
+    private val stages = super.getAudioProcessors().filterNot { it is SilenceSkippingAudioProcessor }
     private var applied = PlaybackParameters.DEFAULT
     private var speedDrain = SpeedDrain.Idle
     private var nextFadeFrames = 0
@@ -57,16 +59,11 @@ internal class PlaybackAudioProcessorChain(private val effects: PcmEffectsAudioP
             override fun getOutput(): ByteBuffer {
                 val buffer = stage.output
                 val smoothingTail = stage is SonicAudioProcessor && speedDrain == SpeedDrain.SonicTail
-                if ((!smoothingTail && headOffset >= headFrames) || !buffer.hasRemaining() ||
-                    format.encoding != C.ENCODING_PCM_16BIT) return buffer
+                if ((!smoothingTail && headOffset >= headFrames) || !buffer.hasRemaining()) return buffer
                 val frames = buffer.remaining() / format.bytesPerFrame
                 if (frames == 0) return buffer
                 if (headOffset < headFrames && stage === stages.lastOrNull { it.isActive }) {
-                    val count = minOf(frames, headFrames - headOffset)
-                    for (frame in 0 until count) {
-                        buffer.scaleFrame(frame, format.channelCount, fadeGain(headOffset + frame, headFrames))
-                    }
-                    headOffset += count
+                    fadeHead(buffer, format)
                 }
                 if (smoothingTail) {
                     nextFadeFrames = smoothSonicTail(buffer, format)
@@ -104,24 +101,35 @@ internal class PlaybackAudioProcessorChain(private val effects: PcmEffectsAudioP
         headFrames = 0
     }
 
+    val fadingIn get() = headOffset < headFrames
+
+    fun fadeHead(buffer: ByteBuffer, format: AudioProcessor.AudioFormat) {
+        val count = minOf(buffer.remaining() / format.bytesPerFrame, headFrames - headOffset)
+        for (frame in 0 until count) {
+            buffer.scaleFrame(frame, format, fadeGain(headOffset + frame, headFrames))
+        }
+        headOffset += count
+    }
+
     private fun smoothSonicTail(buffer: ByteBuffer, format: AudioProcessor.AudioFormat): Int {
         val channels = format.channelCount
         val frames = buffer.remaining() / format.bytesPerFrame
         // 排空会在尾包内部把波形骤然接到补零段。仅在此尾包用短时间常数压低台阶，保留更多高频。
         val blend = 1f / (1f + format.sampleRate * 0.00035f)
+        val floating = format.encoding == C.ENCODING_PCM_FLOAT
         for (channel in 0 until channels) {
-            var offset = buffer.position() + channel * Short.SIZE_BYTES
-            var sample = buffer.getShort(offset).toFloat()
+            var offset = buffer.position() + channel * format.bytesPerFrame / channels
+            var sample = buffer.sample(offset, floating)
             repeat(frames) {
-                sample += blend * (buffer.getShort(offset) - sample)
-                buffer.putShort(offset, sample.roundToInt().toShort())
+                sample += blend * (buffer.sample(offset, floating) - sample)
+                buffer.store(offset, floating, sample)
                 offset += format.bytesPerFrame
             }
         }
         val fadeFrames = (format.sampleRate / 250).coerceAtLeast(2)
         val count = minOf(fadeFrames, frames)
         for (frame in 0 until count) {
-            buffer.scaleFrame(frames - count + frame, channels, fadeGain(count - 1 - frame, count))
+            buffer.scaleFrame(frames - count + frame, format, fadeGain(count - 1 - frame, count))
         }
         return fadeFrames
     }
@@ -129,11 +137,28 @@ internal class PlaybackAudioProcessorChain(private val effects: PcmEffectsAudioP
     private fun fadeGain(frame: Int, length: Int): Float =
         ((1.0 - cos(PI * frame / (length - 1).coerceAtLeast(1))) * 0.5).toFloat()
 
-    private fun ByteBuffer.scaleFrame(frame: Int, channels: Int, gain: Float) {
-        var offset = position() + frame * channels * Short.SIZE_BYTES
-        repeat(channels) {
-            putShort(offset, (getShort(offset) * gain).roundToInt().toShort())
-            offset += Short.SIZE_BYTES
+    private fun ByteBuffer.sample(offset: Int, floating: Boolean) =
+        if (floating) getFloat(offset) else getShort(offset).toFloat()
+
+    private fun ByteBuffer.store(offset: Int, floating: Boolean, value: Float) {
+        if (floating) putFloat(offset, value) else putShort(offset, value.roundToInt().toShort())
+    }
+
+    private fun ByteBuffer.scaleFrame(frame: Int, format: AudioProcessor.AudioFormat, gain: Float) {
+        var offset = position() + frame * format.bytesPerFrame
+        repeat(format.channelCount) {
+            when (format.encoding) {
+                C.ENCODING_PCM_FLOAT -> putFloat(offset, getFloat(offset) * gain)
+                C.ENCODING_PCM_16BIT -> putShort(offset, (getShort(offset) * gain).roundToInt().toShort())
+                C.ENCODING_PCM_24BIT -> {
+                    val sample = (getShort(offset).toInt() and 65535) or (get(offset + 2).toInt() shl 16)
+                    val value = (sample * gain).roundToInt()
+                    putShort(offset, value.toShort())
+                    put(offset + 2, (value shr 16).toByte())
+                }
+                C.ENCODING_PCM_32BIT -> putInt(offset, (getInt(offset) * gain.toDouble()).roundToInt())
+            }
+            offset += format.bytesPerFrame / format.channelCount
         }
     }
 }

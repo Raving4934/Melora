@@ -21,7 +21,6 @@ import androidx.media3.exoplayer.audio.AudioOutput
 import androidx.media3.exoplayer.audio.AudioOutputProvider
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider
-import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioOutput
 import androidx.media3.exoplayer.audio.ForwardingAudioOutputProvider
 import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
@@ -39,6 +38,8 @@ internal class PlaybackRenderersFactory(
     private val effects: PcmEffectsAudioProcessor,
     private val mode: () -> AudioOutputMode = { AudioOutputMode.Auto },
     private val publish: (OutputSignal?) -> Unit = {},
+    private val sampleRate: () -> Int = { 0 },
+    private val gainMode: () -> ReplayGainMode = { ReplayGainMode.Off },
 ) : DefaultRenderersFactory(context) {
     val outputProbe = AudioOutputProbe()
     private val outputRoute = AudioOutputRoute(AudioTrack::routedOutputTypes)
@@ -81,7 +82,10 @@ internal class PlaybackRenderersFactory(
 
             override fun onOutputFormatChanged(format: Format, mediaFormat: MediaFormat?) {
                 // 以本次解码输出对应的流为准，不能沿用上首或预读项的位深。
-                (audioSink as PcmOutputSink).flacBits = format.flacBits()
+                (audioSink as PcmOutputSink).apply {
+                    flacBits = format.flacBits()
+                    replayGain = ReplayGain.fromMetadata(format.metadata, format.sampleMimeType)
+                }
                 super.onOutputFormatChanged(format, mediaFormat)
             }
 
@@ -177,13 +181,7 @@ internal class PlaybackRenderersFactory(
                 }
             }
         }
-        val processors = PlaybackAudioProcessorChain(effects)
-        val sink = DefaultAudioSink.Builder(context)
-            .setEnableAudioOutputPlaybackParameters(false)
-            .setAudioProcessorChain(processors)
-            .setAudioOutputProvider(outputs)
-            .build()
-        return PcmOutputSink(sink, outputs, processors, effects, outputProbe, route, mode, tracks)
+        return PcmOutputSink(outputs, effects, outputProbe, route, mode, tracks, sampleRate, gainMode)
     }
 }
 

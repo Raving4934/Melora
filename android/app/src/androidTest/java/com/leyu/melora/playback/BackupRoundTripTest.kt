@@ -454,8 +454,10 @@ class BackupRoundTripTest {
                 }
                 assertEquals(1.5f, MeloraSettings.musicPlaybackSpeed.value, 0f)
                 assertEquals("concert", MeloraSettings.audioEffectPreset.value)
-                assertEquals(if (strict) AudioEffects.OFF else "concert",
-                    outputPreset(mode, MeloraSettings.audioEffectPreset.value))
+                val profile = ParametricEq(true, -2f)
+                val applied = outputPreset(mode, MeloraSettings.audioEffectPreset.value, profile)
+                assertEquals(if (strict) AudioEffects.OFF else "concert", applied.id)
+                assertEquals(!strict, applied.equalizer.active)
             }
         } finally {
             job.cancel()

@@ -11,222 +11,266 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
-import androidx.media3.exoplayer.audio.AudioOffloadSupport
+import androidx.media3.common.AuxEffectInfo
+import androidx.media3.common.util.Clock
 import androidx.media3.exoplayer.audio.AudioOutput
 import androidx.media3.exoplayer.audio.AudioOutputProvider
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider
-import androidx.media3.exoplayer.audio.ForwardingAudioSink
-import androidx.media3.exoplayer.audio.ToFloatPcmAudioProcessor
 import java.nio.ByteBuffer
 
-/** Media3 的普通处理链统一转为 16 位。只在无需处理的高位深或 USB 原始模式下直接向同一个输出提供器交帧。 */
+/** 原始 PCM 和浮点处理共用同一个硬件输出、排空协议与播放头。 */
 @androidx.annotation.OptIn(UnstableApi::class)
 internal class PcmOutputSink(
-    sink: AudioSink,
     private val outputs: AudioOutputProvider,
-    private val processors: PlaybackAudioProcessorChain,
     private val effects: PcmEffectsAudioProcessor,
     private val probe: AudioOutputProbe,
     private val route: PcmOutputRoute,
     private val mode: () -> AudioOutputMode,
     private val tracks: AudioTrackAudioOutputProvider,
-) : ForwardingAudioSink(sink) {
+    private val sampleRate: () -> Int,
+    private val gainMode: () -> ReplayGainMode,
+) : AudioSink {
     var flacBits = 0
+    var replayGain = ReplayGain.None
+    private val processors = PlaybackAudioProcessorChain(effects)
     private var config: AudioSink.AudioSinkConfig? = null
-    private var directStream: DirectPcm? = null
+    private var stream: Stream? = null
+    private var pipeline: PcmPipeline? = null
     private var playing = false
     private var listener: AudioSink.Listener? = null
     private var sessionId = C.AUDIO_SESSION_ID_UNSET
+    private var attributes = AudioAttributes.DEFAULT
     private var parameters = PlaybackParameters.DEFAULT
-    private var reconfigure = false
+    private var applied = PlaybackParameters.DEFAULT
+    private var rate = 0
+    private var gain = ReplayGainMode.Off
+    private var processing = false
+    private var newTrack = false
+    private var reopen = false
     private var draining = false
     private var writing = false
-    private var requestedDirect = false
+    private var discontinuity = false
+    private var offsetUs = C.TIME_UNSET
 
-    override fun setListener(listener: AudioSink.Listener) {
-        this.listener = listener
-        super.setListener(listener)
-    }
+    override fun setListener(listener: AudioSink.Listener) { this.listener = listener }
+    override fun setClock(clock: Clock) = outputs.setClock(clock)
+    override fun setOutputStreamOffsetUs(outputStreamOffsetUs: Long) { offsetUs = outputStreamOffsetUs }
 
     override fun configure(audioSinkConfig: AudioSink.AudioSinkConfig) {
         config = audioSinkConfig
-        reconfigure = true
+        newTrack = true
     }
 
     override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
-        val request = checkNotNull(config)
-        val format = request.format
-        val target = mode()
-        route.updateProcessing()
-        val direct = !effects.enabled && parameters == PlaybackParameters.DEFAULT &&
-            (Util.isEncodingHighResolutionPcm(format.pcmEncoding) ||
-                target == AudioOutputMode.BitPerfect && format.pcmEncoding == C.ENCODING_PCM_16BIT) &&
-            format.encoderDelay == 0 && format.encoderPadding == 0 && request.outputChannelMapping == null
-        // Media3 异步排空期间必须反复提交同一缓冲，不能中途换轨或二次转换。
-        val changed = target != route.mode || route.reopen
-        if (!writing && (draining || reconfigure || direct != requestedDirect || changed)) {
-            if (draining || directStream != null || direct || changed) {
-                // 即使用户在排空期间切回原模式，也不能把下一包写进已 stop 的旧轨。
-                draining = true
-                playToEndOfStream()
-                if (!isEnded) return false
-                flush()
-            }
-            route.configure(target, request)
-            requestedDirect = direct
-            if (direct) directStream = openDirect(format)
-            if (directStream == null) {
-                route.unprocessed = false
-                super.configure(request)
-            }
-            reconfigure = false
+        if (!writing && !prepare(presentationTimeUs)) return false
+        val current = checkNotNull(stream)
+        if (discontinuity && !writing) {
+            current.mark(presentationTimeUs, applied.speed)
+            listener?.onPositionDiscontinuity()
+            discontinuity = false
         }
-        val handled = directStream?.write(buffer, presentationTimeUs)
-            ?: super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
-        if (directStream?.output?.isStalled == true) {
+        route.updateProcessing()
+        current.timeUs = presentationTimeUs
+        writing = !checkNotNull(pipeline).write(buffer, current::write)
+        if (current.output.isStalled) {
             flush()
             return true
         }
-        writing = !handled
-        return handled
+        return !writing
     }
 
-    private fun openDirect(format: Format): DirectPcm? {
-        val encoding = format.pcmEncoding
-        val integer = Build.VERSION.SDK_INT >= 31 &&
-            (encoding == C.ENCODING_PCM_24BIT || encoding == C.ENCODING_PCM_32BIT)
-        val encodings = when {
-            encoding == C.ENCODING_PCM_16BIT -> intArrayOf(encoding)
-            integer -> intArrayOf(encoding, C.ENCODING_PCM_FLOAT)
-            Build.VERSION.SDK_INT >= 31 && route.mode != AudioOutputMode.Auto &&
-                encoding == C.ENCODING_PCM_FLOAT && flacBits == 24 ->
-                intArrayOf(C.ENCODING_PCM_24BIT, C.ENCODING_PCM_FLOAT)
-            else -> intArrayOf(C.ENCODING_PCM_FLOAT)
+    private fun prepare(presentationTimeUs: Long): Boolean {
+        val request = checkNotNull(config)
+        val target = mode()
+        val strict = target == AudioOutputMode.BitPerfect
+        val desiredRate = if (strict) 0 else sampleRate()
+        val desiredGain = if (strict) ReplayGainMode.Off else gainMode()
+        val speed = if (strict) PlaybackParameters.DEFAULT else parameters
+        val format = request.format
+        val outputRate = desiredRate.takeIf { it > 0 } ?: format.sampleRate
+        val needsFloat = speed != PlaybackParameters.DEFAULT || outputRate != format.sampleRate
+        fun processAudio() = needsFloat || !strict && effects.enabled
+        // 非阻塞短写必须先用原配置续写，排空一旦开始即使新请求撤回也要完成。
+        if (!newTrack && !draining && !reopen && !route.reopen && target == route.mode &&
+            applied == speed && rate == desiredRate && gain == desiredGain && processing == processAudio()) return true
+        draining = true
+        if (!drain(newTrack)) return false
+        if (newTrack || strict) processors.onDiscontinuity()
+        effects.setReplayGain(replayGain.linearGain(desiredGain))
+        val process = processAudio()
+        val encoding = when {
+            process -> C.ENCODING_PCM_FLOAT
+            format.pcmEncoding == C.ENCODING_PCM_16BIT -> C.ENCODING_PCM_16BIT
+            Build.VERSION.SDK_INT >= 31 && format.pcmEncoding in
+                intArrayOf(C.ENCODING_PCM_24BIT, C.ENCODING_PCM_32BIT) -> format.pcmEncoding
+            Build.VERSION.SDK_INT >= 31 && target != AudioOutputMode.Auto &&
+                format.pcmEncoding == C.ENCODING_PCM_FLOAT && flacBits == 24 -> C.ENCODING_PCM_24BIT
+            else -> C.ENCODING_PCM_FLOAT
         }
-        for (outputEncoding in encodings) {
-            val target = format.buildUpon().setPcmEncoding(outputEncoding).build()
-            val spec = AudioOutputProvider.FormatConfig.Builder(target).setAudioAttributes(audioAttributes ?: AudioAttributes.DEFAULT)
+        val channels = request.outputChannelMapping?.length() ?: format.channelCount
+        val outputFormat = format.buildUpon().setSampleRate(outputRate).setChannelCount(channels)
+            .setChannelMask(if (request.outputChannelMapping == null) format.channelMask else Format.NO_VALUE)
+            .setPcmEncoding(encoding).build()
+        val previous = stream
+        if (previous != null && (reopen || route.reopen || target != route.mode ||
+                !previous.matches(outputFormat) || previous.stopped)) {
+            previous.stop()
+            if (previous.pending) return false
+            previous.output.release()
+            stream = null
+        }
+        val exact = !process && encoding == format.pcmEncoding && request.outputChannelMapping == null
+        route.configure(target, request, speed.speed, exact)
+        val current = stream ?: open(outputFormat, format).also { stream = it }
+        val start = newTrack && (offsetUs == C.TIME_UNSET || presentationTimeUs <= offsetUs)
+        if (!process && processing) effects.reset()
+        pipeline = PcmPipeline(request, current.format.pcmEncoding, current.format.sampleRate, start,
+            process, speed, processors)
+        current.mark(presentationTimeUs, speed.speed)
+        rate = desiredRate
+        gain = desiredGain
+        processing = process
+        applied = speed
+        newTrack = false
+        discontinuity = false
+        draining = false
+        reopen = false
+        return true
+    }
+
+    private fun open(preferred: Format, input: Format): Stream {
+        var failure: Exception? = null
+        val encodings = when (preferred.pcmEncoding) {
+            C.ENCODING_PCM_16BIT -> listOf(C.ENCODING_PCM_16BIT)
+            C.ENCODING_PCM_FLOAT -> listOf(C.ENCODING_PCM_FLOAT, C.ENCODING_PCM_16BIT)
+            else -> listOf(preferred.pcmEncoding, C.ENCODING_PCM_FLOAT, C.ENCODING_PCM_16BIT)
+        }
+        for (hz in setOf(preferred.sampleRate, input.sampleRate)) for (encoding in encodings) {
+            val format = preferred.buildUpon().setSampleRate(hz).setPcmEncoding(encoding).build()
+            val spec = AudioOutputProvider.FormatConfig.Builder(format).setAudioAttributes(attributes)
                 .setAudioSessionId(sessionId).setEnableHighResolutionPcmOutput(true).build()
-            route.unprocessed = outputEncoding == encoding
-            val config = try {
-                outputs.getOutputConfig(spec)
-            } catch (_: AudioOutputProvider.ConfigurationException) {
-                continue
-            } catch (_: IllegalStateException) {
-                // 部分设备 getMinBufferSize 对系统声明支持的编码仍返回 ERROR_BAD_VALUE。
-                continue
+            try {
+                val config = outputs.getOutputConfig(spec)
+                val output = outputs.getAudioOutput(config)
+                val result = Stream(output, format, config)
+                output.setVolume(route.volume)
+                if (playing) output.play()
+                return result
+            } catch (error: AudioOutputProvider.ConfigurationException) {
+                failure = error
+            } catch (error: AudioOutputProvider.InitializationException) {
+                failure = error
+                route.clearPreference()
+            } catch (error: IllegalStateException) {
+                // 个别设备的 getMinBufferSize 拒绝了声明支持的格式。
+                failure = error
             }
-            val output = try {
-                outputs.getAudioOutput(config)
-            } catch (_: AudioOutputProvider.InitializationException) {
-                continue
-            }
-            val stream = DirectPcm(output, format, target, config)
-            output.setVolume(route.volume)
-            if (playing) output.play()
-            return stream
         }
-        return null
+        throw AudioSink.InitializationException("PCM output unavailable", 0, input, false, failure)
     }
 
     override fun play() {
         playing = true
-        super.play()
-        directStream?.output?.play()
+        stream?.output?.play()
     }
 
     override fun pause() {
         playing = false
-        directStream?.output?.pause()
-        super.pause()
+        stream?.output?.pause()
+    }
+
+    private fun drain(end: Boolean): Boolean {
+        val current = stream ?: return true
+        return pipeline?.drain(end, current::write) != false
     }
 
     override fun playToEndOfStream() {
-        val stream = directStream
-        if (stream == null) super.playToEndOfStream() else if (!stream.stopped) {
-            stream.stopped = true
-            stream.output.stop()
-        }
+        if (drain(true)) stream?.stop()
     }
 
-    override fun getCurrentPositionUs(sourceEnded: Boolean) = directStream?.positionUs ?: super.getCurrentPositionUs(sourceEnded)
-    override fun getAudioTrackBufferSizeUs() = directStream?.output?.let {
+    override fun getCurrentPositionUs(sourceEnded: Boolean) = stream?.positionUs ?: AudioSink.CURRENT_POSITION_NOT_SET
+    override fun getAudioTrackBufferSizeUs() = stream?.output?.let {
         Util.sampleCountToDurationUs(it.bufferSizeInFrames, it.sampleRate)
-    } ?: super.getAudioTrackBufferSizeUs()
-    override fun hasPendingData() = directStream?.pending ?: super.hasPendingData()
+    } ?: C.TIME_UNSET
+    override fun hasPendingData() = stream?.pending == true
     override fun isEnded(): Boolean {
-        val ended = directStream?.let { it.stopped && !it.pending } ?: super.isEnded()
+        val ended = stream?.let { it.stopped && !it.pending } ?: true
         if (ended) route.clearPreference()
         return ended
     }
 
     override fun setAudioSessionId(audioSessionId: Int) {
-        if (sessionId != audioSessionId && directStream != null) reconfigure = true
+        if (sessionId != audioSessionId) reopen = true
         sessionId = audioSessionId
-        super.setAudioSessionId(audioSessionId)
     }
 
     override fun setAudioAttributes(audioAttributes: AudioAttributes) {
-        if (this.audioAttributes != audioAttributes && directStream != null) reconfigure = true
-        super.setAudioAttributes(audioAttributes)
+        if (attributes != audioAttributes) reopen = true
+        attributes = audioAttributes
     }
 
+    override fun getAudioAttributes() = attributes
     override fun setVolume(volume: Float) {
-        directStream?.output?.setVolume(volume)
-        super.setVolume(volume)
+        stream?.output?.setVolume(volume)
         route.volume = volume
     }
 
     override fun setPlaybackParameters(playbackParameters: PlaybackParameters) {
         parameters = if (mode() == AudioOutputMode.BitPerfect) PlaybackParameters.DEFAULT else playbackParameters
         processors.onSpeedChangeRequested(parameters)
-        super.setPlaybackParameters(parameters)
-        route.speed = parameters.speed
     }
 
     override fun getPlaybackParameters(): PlaybackParameters = parameters
-
     override fun handleDiscontinuity() {
         processors.onDiscontinuity()
-        directStream?.discontinuity = true
-        super.handleDiscontinuity()
+        discontinuity = true
     }
 
     override fun flush() {
         processors.onDiscontinuity()
+        pipeline?.reset()
+        pipeline = null
         probe.reset()
-        directStream?.output?.release()
-        directStream = null
+        stream?.output?.release()
+        stream = null
         writing = false
         draining = false
-        reconfigure = true
-        super.flush()
+        newTrack = true
     }
 
     override fun reset() {
         flush()
         playing = false
         config = null
-        super.reset()
+        offsetUs = C.TIME_UNSET
     }
 
     override fun release() {
-        flush()
-        super.release()
+        reset()
+        outputs.release()
     }
 
     override fun getAudioCapabilities() = tracks.audioCapabilities
     override fun supportsFormat(format: Format) = getFormatSupport(format) != AudioSink.SINK_FORMAT_UNSUPPORTED
-    override fun getFormatSupport(format: Format): Int =
-        if (format.sampleMimeType == MimeTypes.AUDIO_RAW) super.getFormatSupport(format)
-        else AudioSink.SINK_FORMAT_UNSUPPORTED
-    override fun getFormatOffloadSupport(format: Format): AudioOffloadSupport = AudioOffloadSupport.DEFAULT_UNSUPPORTED
-    override fun setOffloadMode(offloadMode: Int) = super.setOffloadMode(AudioSink.OFFLOAD_MODE_DISABLED)
+    override fun getFormatSupport(format: Format): Int = when {
+        format.sampleMimeType != MimeTypes.AUDIO_RAW || !Util.isEncodingLinearPcm(format.pcmEncoding) ->
+            AudioSink.SINK_FORMAT_UNSUPPORTED
+        format.pcmEncoding == C.ENCODING_PCM_16BIT -> AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY
+        else -> AudioSink.SINK_FORMAT_SUPPORTED_WITH_TRANSCODING
+    }
 
-    /** 时钟取 Media3 输出头，帧数只用于限制尾部位置。转换仅在输入输出编码不同时发生。 */
-    private inner class DirectPcm(
-        val output: AudioOutput, val input: Format, target: Format, config: AudioOutputProvider.OutputConfig,
+    // 音乐播放器不启用视频隧道、静音跳过或平台附加效果。
+    override fun setSkipSilenceEnabled(skipSilenceEnabled: Boolean) = Unit
+    override fun getSkipSilenceEnabled() = false
+    override fun enableTunnelingV21() = throw UnsupportedOperationException()
+    override fun disableTunneling() = Unit
+    override fun setAuxEffectInfo(auxEffectInfo: AuxEffectInfo) = Unit
+
+    private data class Point(val startUs: Long, val mediaUs: Long, val speed: Float)
+
+    private inner class Stream(
+        val output: AudioOutput, val format: Format, config: AudioOutputProvider.OutputConfig,
     ) : AudioOutput.Listener {
         private val track = AudioSink.AudioTrackConfig(config.encoding, config.sampleRate, config.channelMask,
             false, false, config.bufferSize)
@@ -241,11 +285,11 @@ internal class PcmOutputSink(
         }
 
         override fun onPositionAdvancing(playoutStartSystemTimeMs: Long) {
-            if (directStream === this) listener?.onPositionAdvancing(playoutStartSystemTimeMs)
+            if (stream === this) listener?.onPositionAdvancing(playoutStartSystemTimeMs)
         }
 
         override fun onUnderrun() {
-            if (directStream === this) listener?.onUnderrun(track.bufferSize,
+            if (stream === this) listener?.onUnderrun(track.bufferSize,
                 Util.usToMs(audioTrackBufferSizeUs), SystemClock.elapsedRealtime() - lastWriteMs)
         }
 
@@ -253,49 +297,43 @@ internal class PcmOutputSink(
         override fun onOffloadDataRequest() = Unit
         override fun onOffloadPresentationEnded() = Unit
 
-        private val frameSize = Util.getPcmFrameSize(target.pcmEncoding, target.channelCount)
-        private val converter = when {
-            target.pcmEncoding == input.pcmEncoding -> null
-            target.pcmEncoding == C.ENCODING_PCM_24BIT -> FlacPcm24Processor()
-            else -> ToFloatPcmAudioProcessor()
-        }?.apply {
-            configure(AudioProcessor.AudioFormat(input))
-            flush(AudioProcessor.StreamMetadata.DEFAULT)
-        }
-        private var converted: ByteBuffer? = null
+        private val frameSize = Util.getPcmFrameSize(format.pcmEncoding, format.channelCount)
+        private val points = ArrayDeque<Point>()
         private var written = 0L
-        private var origin = AudioSink.CURRENT_POSITION_NOT_SET
-        var discontinuity = true
         var stopped = false
-        private val durationUs get() = Util.sampleCountToDurationUs(written / frameSize, input.sampleRate)
-        val positionUs get() = if (origin == AudioSink.CURRENT_POSITION_NOT_SET) origin
-            else origin + minOf(output.positionUs, durationUs)
+            private set
+        var timeUs = 0L
+        private val durationUs get() = Util.sampleCountToDurationUs(written / frameSize, format.sampleRate)
         val pending get() = output.positionUs < durationUs
+        val positionUs: Long get() {
+            val head = minOf(output.positionUs, durationUs)
+            while (points.size > 1 && points[1].startUs <= head) points.removeFirst()
+            val point = points.firstOrNull() ?: return AudioSink.CURRENT_POSITION_NOT_SET
+            return point.mediaUs + ((head - point.startUs) * point.speed.toDouble()).toLong()
+        }
 
-        fun write(buffer: ByteBuffer, timeUs: Long): Boolean {
-            if (!buffer.hasRemaining()) return true
-            if (discontinuity) {
-                origin = timeUs - durationUs
-                discontinuity = false
-            }
-            val bytes = converter?.let {
-                converted ?: run {
-                    it.queueInput(buffer.duplicate().order(buffer.order()))
-                    it.output.also { data -> converted = data }
-                }
-            } ?: buffer
+        fun matches(target: Format) = format.sampleRate == target.sampleRate && format.pcmEncoding == target.pcmEncoding &&
+            format.channelCount == target.channelCount && format.channelMask == target.channelMask
+
+        fun mark(timeUs: Long, speed: Float) {
+            points.addLast(Point(durationUs, timeUs, speed))
+        }
+
+        fun stop() {
+            if (!stopped) output.stop()
+            stopped = true
+        }
+
+        fun write(bytes: ByteBuffer): Boolean {
+            if (!bytes.hasRemaining()) return true
             val start = bytes.position()
             val handled = try {
                 output.write(bytes, 1, timeUs)
             } catch (failure: AudioOutput.WriteException) {
-                throw AudioSink.WriteException(failure.errorCode, input, failure.isRecoverable)
+                throw AudioSink.WriteException(failure.errorCode, format, failure.isRecoverable)
             }
             lastWriteMs = SystemClock.elapsedRealtime()
             written += bytes.position() - start
-            if (handled) {
-                buffer.position(buffer.limit())
-                converted = null
-            }
             return handled
         }
     }

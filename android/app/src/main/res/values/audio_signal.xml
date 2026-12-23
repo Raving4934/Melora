@@ -18,7 +18,7 @@
     <string name="audio_pcm_fallback_usb">已回退 · USB 首选格式</string>
     <string name="audio_pcm_fallback">已回退 · 系统输出</string>
     <string name="audio_pcm_usb">USB 首选格式</string>
-    <string name="audio_pcm_compat">兼容输出</string>
+    <string name="audio_pcm_dsp">Float32 音频处理</string>
     <string name="audio_pcm_hires">高精度 PCM</string>
     <string name="audio_pcm_system">系统输出</string>
     <string name="audio_pcm_strict_detail">系统已接受位完美配置，播放路由及 PCM 格式匹配。未验证 DAC 端逐位数据。</string>
