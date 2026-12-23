@@ -1,0 +1,198 @@
+package com.leyu.melora.playback
+
+import android.content.Context
+import com.leyu.melora.R
+import android.media.AudioDeviceInfo
+import android.media.AudioTrack
+import android.os.Build
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.Timeline
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.AudioOutputProvider
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+internal data class OutputSignal(
+    val mode: AudioOutputMode,
+    val decoded: String,
+    val processing: String,
+    val output: String,
+    val device: String,
+    val status: String,
+    val detail: String,
+    val trackUid: String = "",
+)
+
+internal object AudioOutputSignal {
+    private val current = MutableStateFlow<OutputSignal?>(null)
+    val state = current.asStateFlow()
+    fun publish(signal: OutputSignal?) { current.value = signal }
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+internal fun AudioSink.AudioSinkConfig.trackUid(): String {
+    val period = mediaPeriodId ?: return ""
+    val index = timeline.getIndexOfPeriod(period.periodUid)
+    if (index == C.INDEX_UNSET) return ""
+    val window = timeline.getPeriod(index, Timeline.Period()).windowIndex
+    return timeline.getWindow(window, Timeline.Window()).mediaItem.mediaId
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+internal fun pcmDescription(encoding: Int, rate: Int, channels: Int): String {
+    val bits = if (encoding == C.ENCODING_PCM_FLOAT) "Float32"
+        else AudioSpecification.pcmDepth(encoding).takeIf { it > 0 }?.let { "$it bit" } ?: "PCM"
+    return "$bits · $rate Hz · $channels ch"
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+private fun AudioTrack.outputSignal(
+    context: Context,
+    mode: AudioOutputMode,
+    decoded: Format,
+    uid: String,
+    routes: List<AudioDeviceInfo>,
+    usb: UsbPcmMixer.Selection?,
+    effects: Boolean,
+    speed: Float,
+    volume: Float,
+): OutputSignal {
+    val processing = buildList {
+        if (effects) add(context.getString(R.string.audio_pcm_effects))
+        if (speed != 1f) add("${speed}×")
+        if (volume != 1f) add("${context.getString(R.string.audio_pcm_gain)} ${(volume * 100).toInt()}%")
+    }
+    val unchanged = decoded.pcmEncoding == audioFormat && decoded.sampleRate == sampleRate &&
+        decoded.channelCount == channelCount && processing.isEmpty()
+    val strict = mode == AudioOutputMode.BitPerfect
+    val matched = usb?.bitPerfect == true && unchanged
+    val status = when {
+        matched -> context.getString(R.string.audio_pcm_strict)
+        strict && usb != null -> context.getString(R.string.audio_pcm_fallback_usb)
+        strict -> context.getString(R.string.audio_pcm_fallback)
+        usb != null -> context.getString(R.string.audio_pcm_usb)
+        effects || speed != 1f -> context.getString(R.string.audio_pcm_compat)
+        audioFormat == C.ENCODING_PCM_FLOAT || AudioSpecification.pcmDepth(audioFormat) > 16 -> context.getString(R.string.audio_pcm_hires)
+        else -> context.getString(R.string.audio_pcm_system)
+    }
+    val detail = when {
+        matched -> context.getString(R.string.audio_pcm_strict_detail)
+        strict && usb != null -> context.getString(R.string.audio_pcm_fallback_usb_detail)
+        strict && Build.VERSION.SDK_INT < 34 -> context.getString(R.string.audio_pcm_sdk)
+        strict && !unchanged -> context.getString(R.string.audio_pcm_changed)
+        strict -> context.getString(R.string.audio_pcm_fallback_detail)
+        usb != null -> context.getString(R.string.audio_pcm_usb_detail)
+        mode == AudioOutputMode.HiRes -> context.getString(R.string.audio_pcm_hires_detail)
+        else -> context.getString(R.string.audio_pcm_system_detail)
+    }
+    return OutputSignal(mode, pcmDescription(decoded.pcmEncoding, decoded.sampleRate, decoded.channelCount),
+        processing.joinToString(" · ").ifEmpty { context.getString(R.string.audio_pcm_bypass) },
+        pcmDescription(audioFormat, sampleRate, channelCount),
+        routes.joinToString(" + ") { device ->
+            val type = when {
+                isBluetoothAudioOutputDevice(device.type) -> context.getString(R.string.audio_pcm_bt)
+                device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> context.getString(R.string.audio_pcm_speaker)
+                device.type == AudioDeviceInfo.TYPE_USB_HEADSET || device.type == AudioDeviceInfo.TYPE_USB_DEVICE -> "USB"
+                else -> context.getString(R.string.audio_pcm_other)
+            }
+            "$type · ${device.productName}"
+        }.ifEmpty { context.getString(R.string.audio_pcm_waiting) }, status, detail, uid)
+}
+
+/** 所有状态仅由播放线程及该线程绑定的路由回调更新。重用同一条 AudioTrack 时也要换曲目标识。 */
+@androidx.annotation.OptIn(UnstableApi::class)
+internal class PcmOutputRoute(
+    private val context: Context,
+    private val effects: PcmEffectsAudioProcessor,
+    private val publish: (OutputSignal?) -> Unit,
+) {
+    private val mixer = UsbPcmMixer(context)
+    private var track: AudioTrack? = null
+    private var selection: UsbPcmMixer.Selection? = null
+    private var usbId: Int? = null
+    private var observedRoute = false
+    private var appliedEffects = false
+    private lateinit var decoded: Format
+    private var uid = ""
+    var mode = AudioOutputMode.Auto
+        private set
+    var unprocessed = false
+    var reopen = false
+        private set
+    var volume = 1f
+        set(value) {
+            if (value == field) return
+            if (mode == AudioOutputMode.BitPerfect && (value == 1f || field == 1f)) reopen = true
+            field = value
+            track?.let(::refresh)
+        }
+    var speed = 1f
+        set(value) {
+            if (value == field) return
+            field = value
+            track?.let(::refresh)
+        }
+
+    fun updateProcessing() {
+        if (appliedEffects != effects.enabled) {
+            appliedEffects = effects.enabled
+            track?.let(::refresh)
+        }
+    }
+
+    fun configure(target: AudioOutputMode, config: AudioSink.AudioSinkConfig) {
+        mode = target
+        reopen = false
+        decoded = config.format
+        uid = config.trackUid()
+        track?.let(::refresh)
+    }
+
+    fun prepare(config: AudioOutputProvider.OutputConfig): UsbPcmMixer.Selection? {
+        val exact = unprocessed && volume == 1f && speed == 1f && !effects.enabled && decoded.pcmEncoding == config.encoding &&
+            decoded.sampleRate == config.sampleRate && decoded.channelCount == Integer.bitCount(config.channelMask)
+        val request = when {
+            mode != AudioOutputMode.BitPerfect || exact -> mode
+            decoded.pcmEncoding == C.ENCODING_PCM_FLOAT && config.encoding == C.ENCODING_PCM_24BIT -> AudioOutputMode.HiRes
+            else -> AudioOutputMode.Auto
+        }
+        selection = mixer.prepare(config, request)
+        return selection
+    }
+
+    fun clearPreference() {
+        mixer.clear(selection ?: return)
+        selection = null
+    }
+
+    fun attach(value: AudioTrack) {
+        track = value
+        usbId = selection?.deviceId
+        observedRoute = selection != null
+        refresh(value)
+    }
+
+    fun refresh(value: AudioTrack) {
+        if (track !== value) return
+        val devices = value.activeRoutes()
+        if (devices.isNotEmpty() && mode != AudioOutputMode.Auto) {
+            val usb = devices.singleOrNull()?.takeIf {
+                it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+            }?.id
+            if (observedRoute && usb != usbId) reopen = true
+            usbId = usb
+            observedRoute = true
+        }
+        val active = selection?.takeIf { mixer.isActive(value, it) }
+        publish(value.outputSignal(context, mode, decoded, uid, devices, active, effects.enabled, speed, volume))
+    }
+
+    fun detach(value: AudioTrack) {
+        if (track !== value) return
+        clearPreference()
+        track = null
+        publish(null)
+    }
+}

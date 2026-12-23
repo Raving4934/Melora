@@ -86,10 +86,11 @@ class PlaybackService : MediaSessionService() {
         val cacheDataSourceFactory = AudioCacheStore.playbackDataSourceFactory(this)
 
         val effects = PcmEffectsAudioProcessor(
-            initialPreset = AudioEffects.preset(MeloraSettings.audioEffectPreset.value),
+            initialPreset = AudioEffects.preset(outputPreset(MeloraSettings.audioOutputMode.value, MeloraSettings.audioEffectPreset.value)),
             report = AudioEffects::report,
         )
-        val renderers = PlaybackRenderersFactory(this, effects)
+        val renderers = PlaybackRenderersFactory(this, effects,
+            mode = { MeloraSettings.audioOutputMode.value }, publish = AudioOutputSignal::publish)
         bluetoothOutput = renderers.bluetoothOutput
         val player = ExoPlayer.Builder(this, renderers)
             // 接收解码就绪的即时唤醒；renderer同时保留10ms进度采样，避免逐字歌词抢跑/回退。
@@ -167,7 +168,10 @@ class PlaybackService : MediaSessionService() {
             }
         })
         serviceScope.launch { UserLibrary.favoriteUids.collectLatest { refreshCustomLayout() } }
-        serviceScope.launch { MeloraSettings.audioEffectPreset.collect(effects::select) }
+        serviceScope.launch {
+            combine(MeloraSettings.audioOutputMode, MeloraSettings.audioEffectPreset, ::outputPreset)
+                .collect(effects::select)
+        }
         // 目录或设置变动时同步整队；时钟只更新实际播放器当前窗口的歌词。
         TrackRegistry.onArtwork(artworkListener)
         serviceScope.launch {
@@ -295,6 +299,7 @@ class PlaybackService : MediaSessionService() {
             player.release()
         }
         mediaSession = null
+        AudioOutputSignal.publish(null)
         PlaybackController.forgetRetiredTracks(registeredQueue)
         registeredQueue = emptySet()
     }
@@ -394,6 +399,9 @@ internal class PlaybackSessionCallback(
     }
 }
 
+internal fun outputPreset(mode: AudioOutputMode, preset: String): String =
+    if (mode == AudioOutputMode.BitPerfect) AudioEffects.OFF else preset
+
 /** 切歌和自动接集时，根据实际播放条目选择倍速。 */
 internal fun Player.followPlaybackSpeedSettings(scope: CoroutineScope) = scope.launch(Dispatchers.Main.immediate) {
     class PendingSpeed(val speed: Float)
@@ -403,7 +411,8 @@ internal fun Player.followPlaybackSpeedSettings(scope: CoroutineScope) = scope.l
         if (book) MeloraSettings.bookPlaybackSpeed.value else MeloraSettings.musicPlaybackSpeed.value
 
     fun applySavedSpeed() {
-        val desired = pitchCorrectedPlaybackParameters(preferredSpeed(isBook()))
+        val desired = if (MeloraSettings.audioOutputMode.value == AudioOutputMode.BitPerfect) PlaybackParameters.DEFAULT
+            else pitchCorrectedPlaybackParameters(preferredSpeed(isBook()))
         if (playbackParameters != desired) playbackParameters = desired
     }
 
@@ -428,6 +437,10 @@ internal fun Player.followPlaybackSpeedSettings(scope: CoroutineScope) = scope.l
 
         override fun onPlaybackParametersChanged(parameters: PlaybackParameters) {
             if (parameters != playbackParameters) return
+            if (MeloraSettings.audioOutputMode.value == AudioOutputMode.BitPerfect) {
+                applySavedSpeed()
+                return
+            }
             val book = isBook()
             val speed = normalizePlaybackSpeed(parameters.speed)
             if (speed != preferredSpeed(book)) rememberSpeed(book, speed)
@@ -438,7 +451,7 @@ internal fun Player.followPlaybackSpeedSettings(scope: CoroutineScope) = scope.l
     try {
         applySavedSpeed()
         // 整包备份可以在播放中恢复，服务应重新读取当前曲目所属的倍速。
-        combine(MeloraSettings.musicPlaybackSpeed, MeloraSettings.bookPlaybackSpeed) { _, _ -> Unit }
+        combine(MeloraSettings.musicPlaybackSpeed, MeloraSettings.bookPlaybackSpeed, MeloraSettings.audioOutputMode) { _, _, _ -> Unit }
             .collect { applySavedSpeed() }
     } finally {
         removeListener(listener)

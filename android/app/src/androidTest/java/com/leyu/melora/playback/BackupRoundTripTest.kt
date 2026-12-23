@@ -433,6 +433,38 @@ class BackupRoundTripTest {
     }
 
     @Test
+    fun bitPerfectTemporarilyBypassesSpeedAndEffects() = runBlocking<Unit> {
+        MeloraSettings.updatePlaybackSpeed(false, 1.5f)
+        MeloraSettings.updateAudioEffectPreset("concert")
+        val player = withContext(Dispatchers.Main) { ExoPlayer.Builder(context).build() }
+        val job = player.followPlaybackSpeedSettings(this)
+        try {
+            for (mode in listOf(AudioOutputMode.Auto, AudioOutputMode.BitPerfect, AudioOutputMode.HiRes)) {
+                MeloraSettings.updateAudioOutputMode(mode)
+                val strict = mode == AudioOutputMode.BitPerfect
+                val expected = if (strict) 1f else 1.5f
+                kotlinx.coroutines.withTimeout(3000) {
+                    while (withContext(Dispatchers.Main) { player.playbackParameters.speed } != expected) {
+                        kotlinx.coroutines.delay(10)
+                    }
+                }
+                if (strict) withContext(Dispatchers.Main) {
+                    player.setPlaybackSpeed(2f)
+                    assertEquals(PlaybackParameters.DEFAULT, player.playbackParameters)
+                }
+                assertEquals(1.5f, MeloraSettings.musicPlaybackSpeed.value, 0f)
+                assertEquals("concert", MeloraSettings.audioEffectPreset.value)
+                assertEquals(if (strict) AudioEffects.OFF else "concert",
+                    outputPreset(mode, MeloraSettings.audioEffectPreset.value))
+            }
+        } finally {
+            job.cancel()
+            job.join()
+            withContext(Dispatchers.Main) { player.release() }
+        }
+    }
+
+    @Test
     fun audioOutputModeSurvivesReloadAndBackupRestore() = runBlocking<Unit> {
         val prefs = context.getSharedPreferences(MeloraSettings.PREFS, Context.MODE_PRIVATE)
         val key = MeloraSettings.KEY_AUDIO_OUTPUT_MODE

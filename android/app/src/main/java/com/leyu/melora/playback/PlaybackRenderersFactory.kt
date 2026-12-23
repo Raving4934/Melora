@@ -9,12 +9,13 @@ import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
-import androidx.media3.common.PlaybackParameters
+import android.media.AudioFormat
+import android.media.MediaFormat
+import androidx.media3.extractor.FlacStreamMetadata
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.Renderer
-import androidx.media3.exoplayer.audio.AudioOffloadSupport
 import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioOutput
 import androidx.media3.exoplayer.audio.AudioOutputProvider
@@ -23,7 +24,6 @@ import androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioOutput
 import androidx.media3.exoplayer.audio.ForwardingAudioOutputProvider
-import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
 import androidx.media3.exoplayer.mediacodec.DefaultMediaCodecAdapterFactory
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
@@ -37,6 +37,8 @@ import kotlinx.coroutines.flow.asStateFlow
 internal class PlaybackRenderersFactory(
     context: Context,
     private val effects: PcmEffectsAudioProcessor,
+    private val mode: () -> AudioOutputMode = { AudioOutputMode.Auto },
+    private val publish: (OutputSignal?) -> Unit = {},
 ) : DefaultRenderersFactory(context) {
     val outputProbe = AudioOutputProbe()
     private val outputRoute = AudioOutputRoute(AudioTrack::routedOutputTypes)
@@ -65,6 +67,22 @@ internal class PlaybackRenderersFactory(
                 mediaPeriodId: MediaSource.MediaPeriodId) {
                 outputProbe.reset(mediaPeriodId.periodUid)
                 super.onStreamChanged(formats, startPositionUs, offsetUs, mediaPeriodId)
+            }
+
+            override fun getMediaFormat(format: Format, codecMimeType: String, codecMaxInputSize: Int,
+                codecOperatingRate: Float): MediaFormat {
+                val result = super.getMediaFormat(format, codecMimeType, codecMaxInputSize, codecOperatingRate)
+                // FLAC 解码器默认可能输出 16 位。仅高位深 STREAMINFO 请求浮点，最终以实际解码结果为准。
+                if (format.flacBits() > 16) {
+                    result.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_FLOAT)
+                }
+                return result
+            }
+
+            override fun onOutputFormatChanged(format: Format, mediaFormat: MediaFormat?) {
+                // 以本次解码输出对应的流为准，不能沿用上首或预读项的位深。
+                (audioSink as PcmOutputSink).flacBits = format.flacBits()
+                super.onOutputFormatChanged(format, mediaFormat)
             }
 
             override fun handleMessage(messageType: Int, message: Any?) {
@@ -105,28 +123,42 @@ internal class PlaybackRenderersFactory(
         enableAudioOutputPlaybackParams: Boolean,
     ): AudioSink {
         val tracks = AudioTrackAudioOutputProvider.Builder(context).build()
+        val route = PcmOutputRoute(context, effects, publish)
         val outputs = object : ForwardingAudioOutputProvider(tracks) {
             override fun getAudioOutput(config: AudioOutputProvider.OutputConfig): AudioOutput {
-                val output = tracks.getAudioOutput(config)
+                val selection = route.prepare(config)
+                val output = try {
+                    tracks.getAudioOutput(config)
+                } catch (error: AudioOutputProvider.InitializationException) {
+                    if (selection == null) throw error
+                    route.clearPreference()
+                    tracks.getAudioOutput(config)
+                }
                 val track = output.audioTrack
                 outputRoute.attach(track)
                 outputProbe.reset()
-                val routeListener = AudioRouting.OnRoutingChangedListener { outputRoute.refresh(track) }
+                fun refresh() {
+                    if (outputRoute.track !== track) return
+                    outputRoute.refresh(track)
+                    route.refresh(track)
+                }
+                route.attach(track)
+                val routeListener = AudioRouting.OnRoutingChangedListener { refresh() }
                 track.addOnRoutingChangedListener(routeListener, Handler(checkNotNull(Looper.myLooper())))
                 return object : ForwardingAudioOutput(output) {
                     override fun play() {
                         super.play()
-                        outputRoute.refresh(track)
+                        refresh()
                     }
 
                     override fun pause() {
                         super.pause()
-                        outputRoute.refresh(track)
+                        refresh()
                     }
 
                     override fun stop() {
                         super.stop()
-                        outputRoute.refresh(track)
+                        refresh()
                     }
 
                     override fun write(buffer: ByteBuffer, encodedAccessUnitCount: Int, presentationTimeUs: Long): Boolean {
@@ -137,6 +169,7 @@ internal class PlaybackRenderersFactory(
                     }
 
                     override fun release() {
+                        route.detach(track)
                         outputRoute.detach(track)
                         track.removeOnRoutingChangedListener(routeListener)
                         super.release()
@@ -146,45 +179,22 @@ internal class PlaybackRenderersFactory(
         }
         val processors = PlaybackAudioProcessorChain(effects)
         val sink = DefaultAudioSink.Builder(context)
-            // float直出/offload会跳过软件音效；保留原整数PCM和Sonic倍速路径。
-            .setEnableFloatOutput(false)
             .setEnableAudioOutputPlaybackParameters(false)
             .setAudioProcessorChain(processors)
             .setAudioOutputProvider(outputs)
             .build()
-        return object : ForwardingAudioSink(sink) {
-            override fun getAudioCapabilities() = tracks.audioCapabilities
-
-            override fun setPlaybackParameters(playbackParameters: PlaybackParameters) {
-                processors.onSpeedChangeRequested(playbackParameters)
-                super.setPlaybackParameters(playbackParameters)
-            }
-
-            override fun handleDiscontinuity() {
-                processors.onDiscontinuity()
-                super.handleDiscontinuity()
-            }
-
-            override fun flush() {
-                processors.onDiscontinuity()
-                outputProbe.reset()
-                super.flush()
-            }
-
-            override fun reset() {
-                processors.onDiscontinuity()
-                outputProbe.reset()
-                super.reset()
-            }
-
-            override fun supportsFormat(format: Format): Boolean = getFormatSupport(format) != AudioSink.SINK_FORMAT_UNSUPPORTED
-            override fun getFormatSupport(format: Format): Int =
-                if (format.sampleMimeType == MimeTypes.AUDIO_RAW) super.getFormatSupport(format)
-                else AudioSink.SINK_FORMAT_UNSUPPORTED
-            override fun getFormatOffloadSupport(format: Format): AudioOffloadSupport = AudioOffloadSupport.DEFAULT_UNSUPPORTED
-            override fun setOffloadMode(offloadMode: Int) = super.setOffloadMode(AudioSink.OFFLOAD_MODE_DISABLED)
-        }
+        return PcmOutputSink(sink, outputs, processors, effects, outputProbe, route, mode, tracks)
     }
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+private fun Format.flacBits(): Int {
+    if (sampleMimeType != MimeTypes.AUDIO_FLAC) return 0
+    val header = initializationData.firstOrNull() ?: return 0
+    // Media3 FLAC 初始化数据包含 4 字节 fLaC、4 字节块头和 34 字节 STREAMINFO。
+    if (header.size < 42 || header[0] != 0x66.toByte() || header[1] != 0x4c.toByte() ||
+        header[2] != 0x61.toByte() || header[3] != 0x43.toByte()) return 0
+    return FlacStreamMetadata(header, 8).bitsPerSample
 }
 
 /** 持有播放线程当前的输出。旧轨释放或已入队的重路由回调不得覆盖新轨状态。 */
@@ -223,10 +233,12 @@ internal fun isBluetoothAudioOutputDevice(type: Int): Boolean = when (type) {
     else -> false
 }
 
-private fun AudioTrack.routedOutputTypes(): List<Int> = when {
+private fun AudioTrack.routedOutputTypes() = activeRoutes().map { it.type }
+
+internal fun AudioTrack.activeRoutes(): List<AudioDeviceInfo> = when {
     playState != AudioTrack.PLAYSTATE_PLAYING -> emptyList()
-    Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA -> routedDevices.map { it.type }
-    else -> routedDevice?.let { listOf(it.type) }.orEmpty()
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA -> routedDevices
+    else -> routedDevice?.let { listOf(it) }.orEmpty()
 }
 
 /** 保留更早的即时工作；暂停/结束遵循SDK休眠策略，只有播放中限制位置采样间隔。 */

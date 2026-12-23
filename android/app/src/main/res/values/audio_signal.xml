@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="audio_signal_title">音频信号链</string>
+    <string name="audio_signal_open">查看音频信号链</string>
+    <string name="audio_signal_close">关闭</string>
+    <string name="audio_signal_pending">等待当前曲目的输出信息</string>
+    <string name="audio_signal_unknown">未知</string>
+    <string name="audio_signal_mode">输出模式</string>
+    <string name="audio_signal_source">音源规格</string>
+    <string name="audio_signal_decoder">解码后的 PCM</string>
+    <string name="audio_signal_processing">音频处理</string>
+    <string name="audio_signal_output">提交到 Android 的格式</string>
+    <string name="audio_signal_device">当前输出设备</string>
+    <string name="audio_signal_output_note">提交的格式由播放器记录，输出设备由 Android 报告。设备端采样率和位深以实际测量为准。</string>
+    <string name="audio_pcm_effects">音效</string>
+    <string name="audio_pcm_gain">播放器音量</string>
+    <string name="audio_pcm_strict">USB 位完美模式</string>
+    <string name="audio_pcm_fallback_usb">已回退 · USB 首选格式</string>
+    <string name="audio_pcm_fallback">已回退 · 系统输出</string>
+    <string name="audio_pcm_usb">USB 首选格式</string>
+    <string name="audio_pcm_compat">兼容输出</string>
+    <string name="audio_pcm_hires">高精度 PCM</string>
+    <string name="audio_pcm_system">系统输出</string>
+    <string name="audio_pcm_strict_detail">系统已接受位完美配置，播放路由及 PCM 格式匹配。未验证 DAC 端逐位数据。</string>
+    <string name="audio_pcm_fallback_usb_detail">未启用位完美模式，已匹配 USB 采样率和位深。系统仍可能混音。</string>
+    <string name="audio_pcm_sdk">USB 位完美模式需要 Android 14 或更高版本。</string>
+    <string name="audio_pcm_changed">格式转换或音量调整使 PCM 发生变化。</string>
+    <string name="audio_pcm_fallback_detail">当前未确认匹配的 USB 位完美配置，保持原速并旁路音效。</string>
+    <string name="audio_pcm_usb_detail">系统已接受 USB 首选格式，仍可能混音。</string>
+    <string name="audio_pcm_hires_detail">未确认匹配的 USB 首选格式，使用系统输出。</string>
+    <string name="audio_pcm_system_detail">显示应用提交给 AudioTrack 的格式，系统或蓝牙设备可能再次转换。</string>
+    <string name="audio_pcm_bypass">原速 · 音效关闭</string>
+    <string name="audio_pcm_bt">蓝牙</string>
+    <string name="audio_pcm_speaker">扬声器</string>
+    <string name="audio_pcm_other">系统音频</string>
+    <string name="audio_pcm_waiting">等待播放路由</string>
+</resources>

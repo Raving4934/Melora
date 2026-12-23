@@ -1,0 +1,218 @@
+package com.leyu.melora.playback
+
+import android.net.Uri
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.media.AudioMixerAttributes
+import androidx.test.filters.SdkSuppress
+import org.junit.Assume.assumeTrue
+import android.os.SystemClock
+import android.util.Log
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.audio.AudioProcessor
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.leyu.melora.R
+import com.leyu.melora.playback.local.pcmHeader
+import java.io.File
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@androidx.annotation.OptIn(UnstableApi::class)
+@RunWith(AndroidJUnit4::class)
+class PcmOutputInstrumentedTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context = instrumentation.targetContext
+    private val signal = AtomicReference<OutputSignal?>()
+    private val mode = AtomicReference(AudioOutputMode.Auto)
+    private val effects = PcmEffectsAudioProcessor()
+    private fun <T> main(block: () -> T) = runBlocking(Dispatchers.Main) { block() }
+
+    @Test
+    fun everySigned24BitValueSurvivesFloatTransport() {
+        val processor = FlacPcm24Processor()
+        processor.configure(AudioProcessor.AudioFormat(96_000, 2, C.ENCODING_PCM_FLOAT))
+        processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
+        val input = ByteBuffer.allocateDirect(4096 * 4).order(ByteOrder.LITTLE_ENDIAN)
+        for (start in -8_388_608 until 8_388_608 step 4096) {
+            input.clear()
+            repeat(4096) { input.putFloat((start + it) / 8_388_608f) }
+            input.flip()
+            processor.queueInput(input)
+            val bytes = processor.output
+            repeat(4096) {
+                val value = (bytes.short.toInt() and 65535) or (bytes.get().toInt() shl 16)
+                if (value != start + it) fail("PCM24: ${start + it} -> $value")
+            }
+            assertFalse(bytes.hasRemaining())
+        }
+        processor.reset()
+    }
+
+    /** 全零样本。仅连接 USB DAC 时核对系统的真实支持列表，不能用音量衰减模拟原始输出。 */
+    @Test(timeout = 45_000)
+    @SdkSuppress(minSdkVersion = 34)
+    fun usbSilentPcmNegotiatesAndReleases() {
+        val manager = checkNotNull(context.getSystemService(AudioManager::class.java))
+        val attributes = androidx.media3.common.AudioAttributes.DEFAULT.platformAudioAttributes
+        val device = manager.getAudioDevicesForAttributes(attributes).singleOrNull()
+        assumeTrue(device?.type == AudioDeviceInfo.TYPE_USB_HEADSET || device?.type == AudioDeviceInfo.TYPE_USB_DEVICE)
+        val dac = checkNotNull(device)
+        val supported = manager.getSupportedMixerAttributes(dac)
+        Log.i("MeloraPcmTest", "USB ${dac.productName}: " + supported.joinToString {
+            "${it.format.sampleRate}/${it.format.encoding}/${it.format.channelMask}/${it.mixerBehavior}"
+        })
+        val before = manager.getPreferredMixerAttributes(attributes, dac)
+        assumeTrue(before == null)
+        val file = File.createTempFile("usb-silence-", ".wav", context.cacheDir)
+        val player = main {
+            ExoPlayer.Builder(context, PlaybackRenderersFactory(context, effects, mode::get, signal::set)).build()
+        }
+        try {
+            for (bytes in listOf(2, 3, 4)) {
+                file.outputStream().use {
+                    it.write(pcmHeader(96_000, 2, bytes, 96_000 * 6L))
+                    it.write(ByteArray(96_000 * 6 * 2 * bytes))
+                }
+                mode.set(AudioOutputMode.HiRes)
+                main {
+                    player.setMediaItem(MediaItem.Builder().setMediaId("dac-$bytes").setUri(Uri.fromFile(file)).build())
+                    player.prepare()
+                    player.play()
+                }
+                for (target in listOf(AudioOutputMode.HiRes, AudioOutputMode.BitPerfect, AudioOutputMode.Auto)) {
+                    mode.set(target)
+                    val until = SystemClock.elapsedRealtime() + 4_000
+                    while (SystemClock.elapsedRealtime() < until) {
+                        val state = signal.get()
+                        main { player.playerError?.let { throw it } }
+                        if (state?.trackUid == "dac-$bytes" && state.mode == target && state.device.startsWith("USB")) break
+                        SystemClock.sleep(25)
+                    }
+                    val state = checkNotNull(signal.get())
+                    val applied = manager.getPreferredMixerAttributes(attributes, dac)
+                    Log.i("MeloraPcmTest", "$state preferred=$applied")
+                    assertEquals(target, state.mode)
+                    assertEquals("dac-$bytes", state.trackUid)
+                    assertTrue(state.device, state.device.startsWith("USB"))
+                    assertTrue(state.output, state.output.contains("96000 Hz"))
+                    if (target == AudioOutputMode.Auto) assertNull(applied)
+                    if (state.status == context.getString(R.string.audio_pcm_strict)) {
+                        assertEquals(AudioOutputMode.BitPerfect, target)
+                        assertEquals(AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT, applied?.mixerBehavior)
+                        assertEquals(state.decoded, state.output)
+                    }
+                    if (applied != null) {
+                        assertTrue(supported.contains(applied))
+                        assertEquals(96_000, applied.format.sampleRate)
+                    }
+                    val pos = main { player.currentPosition }
+                    SystemClock.sleep(240)
+                    assertTrue("播放头未前进 $state", main { player.currentPosition > pos })
+                }
+                main { player.stop() }
+            }
+        } finally {
+            main { player.release() }
+            file.delete()
+        }
+        assertNull(manager.getPreferredMixerAttributes(attributes, dac))
+    }
+
+    @Test(timeout = 60_000)
+    fun widePcmSeekDspAndQueueUseActualTrackFormats() {
+        val files = listOf(3, 4, 2).map { bytes ->
+            File.createTempFile("pcm-$bytes-", ".wav", context.cacheDir).apply {
+                outputStream().use {
+                    it.write(pcmHeader(96_000, 2, bytes, 96_000 * 6L))
+                    val samples = ByteArray(96_000 * 2 * bytes)
+                    repeat(6) { _ -> it.write(samples) }
+                }
+            }
+        }
+        val flac = File.createTempFile("pcm-", ".flac", context.cacheDir)
+        instrumentation.context.assets.open("audio/scheduling-12s-24.flac").use { flac.writeBytes(it.readBytes()) }
+        val player = main {
+            val factory = PlaybackRenderersFactory(context, effects, mode::get, signal::set)
+            ExoPlayer.Builder(context, factory).experimentalSetDynamicSchedulingEnabled(true).build()
+        }
+        fun await(id: Int, predicate: (OutputSignal) -> Boolean): OutputSignal {
+            val deadline = SystemClock.elapsedRealtime() + 7_000
+            while (SystemClock.elapsedRealtime() < deadline) {
+                val state = signal.get()
+                val playing = main {
+                    player.playerError?.let { throw it }
+                    player.isPlaying && player.currentMediaItemIndex == id && player.currentPosition > 100
+                }
+                if (playing && state?.trackUid == "pcm-$id" && predicate(state)) {
+                    Log.i("MeloraPcmTest", state.toString())
+                    return state
+                }
+                SystemClock.sleep(30)
+            }
+            error("index=$id signal=${signal.get()} state=" + main {
+                "${player.playbackState}/${player.currentMediaItemIndex}/${player.currentPosition}"
+            })
+        }
+        try {
+            main {
+                player.volume = 0f
+                player.setMediaItems((files + flac).mapIndexed { index, file ->
+                    MediaItem.Builder().setMediaId("pcm-$index").setUri(Uri.fromFile(file)).build()
+                })
+                player.prepare()
+                player.play()
+            }
+            val first = await(0) { it.decoded.startsWith("24 bit") }
+            assertTrue(first.output, first.output.startsWith("24 bit") || first.output.startsWith("Float32"))
+            assertTrue(first.output.contains("96000 Hz"))
+            main { player.pause(); player.seekTo(1300); player.play() }
+            await(0) { main { player.currentPosition >= 1450 } }
+            effects.select("concert")
+            await(0) { it.output.startsWith("16 bit") && it.processing.contains(context.getString(R.string.audio_pcm_effects)) }
+            effects.select(AudioEffects.OFF)
+            await(0) { it.output == first.output }
+            main { player.setPlaybackSpeed(1.5f) }
+            await(0) { it.output.startsWith("16 bit") && it.processing.contains("1.5") }
+            main { player.setPlaybackSpeed(1f) }
+            await(0) { it.output == first.output }
+            mode.set(AudioOutputMode.HiRes)
+            main { player.seekTo(1, 5000) }
+            val second = await(1) { it.mode == AudioOutputMode.HiRes && it.decoded.startsWith("32 bit") }
+            assertFalse(second.output, second.output.startsWith("16 bit"))
+            await(2) { it.output.startsWith("16 bit") }
+            mode.set(AudioOutputMode.BitPerfect)
+            await(2) { it.mode == AudioOutputMode.BitPerfect && it.status == context.getString(R.string.audio_pcm_fallback) }
+            mode.set(AudioOutputMode.Auto)
+            main { player.seekTo(3, 0) }
+            val last = await(3) { it.mode == AudioOutputMode.Auto }
+            assertEquals(last.decoded, last.output)
+            if (android.os.Build.VERSION.SDK_INT >= 31 && last.decoded.startsWith("Float32")) {
+                mode.set(AudioOutputMode.HiRes)
+                await(3) { it.mode == AudioOutputMode.HiRes && it.output.startsWith("24 bit") }
+                mode.set(AudioOutputMode.Auto)
+                await(3) { it.mode == AudioOutputMode.Auto && it.output == last.output }
+            }
+            main { player.seekTo(player.duration - 400) }
+            val until = SystemClock.elapsedRealtime() + 4000
+            while (main { player.playbackState != Player.STATE_ENDED } && SystemClock.elapsedRealtime() < until) {
+                SystemClock.sleep(30)
+            }
+            assertEquals(Player.STATE_ENDED, main { player.playbackState })
+        } finally {
+            main { player.release() }
+            (files + flac).forEach { it.delete() }
+        }
+        assertNull(signal.get())
+    }
+}

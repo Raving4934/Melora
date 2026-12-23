@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="audio_signal_title">Audio signal chain</string>
+    <string name="audio_signal_open">View audio signal chain</string>
+    <string name="audio_signal_close">Close</string>
+    <string name="audio_signal_pending">Waiting for this track’s output information</string>
+    <string name="audio_signal_unknown">Unknown</string>
+    <string name="audio_signal_mode">Output mode</string>
+    <string name="audio_signal_source">Source format</string>
+    <string name="audio_signal_decoder">Decoded PCM</string>
+    <string name="audio_signal_processing">Audio processing</string>
+    <string name="audio_signal_output">Format sent to Android</string>
+    <string name="audio_signal_device">Current output device</string>
+    <string name="audio_signal_output_note">The player records the submitted format and Android reports the route. The device’s sample rate and bit depth require measurement.</string>
+    <string name="audio_pcm_effects">Effects</string>
+    <string name="audio_pcm_gain">Player volume</string>
+    <string name="audio_pcm_strict">USB bit-perfect mode</string>
+    <string name="audio_pcm_fallback_usb">Fallback · Preferred USB format</string>
+    <string name="audio_pcm_fallback">Fallback · System output</string>
+    <string name="audio_pcm_usb">Preferred USB format</string>
+    <string name="audio_pcm_compat">Compatibility output</string>
+    <string name="audio_pcm_hires">High-resolution PCM</string>
+    <string name="audio_pcm_system">System output</string>
+    <string name="audio_pcm_strict_detail">Android accepted bit-perfect mode. The route and PCM format match. Samples at the DAC have not been verified.</string>
+    <string name="audio_pcm_fallback_usb_detail">Bit-perfect mode is inactive. The USB sample rate and depth match, but Android may still mix audio.</string>
+    <string name="audio_pcm_sdk">USB bit-perfect mode requires Android 14 or later.</string>
+    <string name="audio_pcm_changed">Format conversion or volume adjustment can change PCM samples.</string>
+    <string name="audio_pcm_fallback_detail">No matching USB bit-perfect configuration confirmed. Playback stays at 1× with effects off.</string>
+    <string name="audio_pcm_usb_detail">Android accepted the preferred USB format and may still mix audio.</string>
+    <string name="audio_pcm_hires_detail">No preferred USB format confirmed. Using system output.</string>
+    <string name="audio_pcm_system_detail">Android or Bluetooth may convert the format submitted to AudioTrack.</string>
+    <string name="audio_pcm_bypass">1× · Effects off</string>
+    <string name="audio_pcm_bt">Bluetooth</string>
+    <string name="audio_pcm_speaker">Speaker</string>
+    <string name="audio_pcm_other">System audio</string>
+    <string name="audio_pcm_waiting">Waiting for the output route</string>
+</resources>
