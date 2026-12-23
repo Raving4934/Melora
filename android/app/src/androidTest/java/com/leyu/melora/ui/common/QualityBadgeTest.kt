@@ -210,7 +210,8 @@ class QualityBadgeTest {
                 val background = if (dark.value) Color(0xFF18222C) else Color(0xFFF0E9DE)
                 Box(Modifier.background(background).testTag("audio-info-section")) {
                     PlayerAppearanceProvider(dark = dark.value) {
-                        AudioInfoSection("网易云音乐", specification.value, PlaybackSourceInfo("缓存"), "本地文件", inlineHint = false)
+                        AudioInfoSection("网易云音乐", specification.value, PlaybackSourceInfo("缓存"), "本地文件",
+                            inlineHint = false, onOpenAudioSignal = {})
                     }
                 }
             }
@@ -223,7 +224,7 @@ class QualityBadgeTest {
                 compose.runOnIdle { dark.value = night }
                 val badgeWidths = QualityBadgeMode.entries.map { mode ->
                     compose.runOnIdle { MeloraSettings.qualityBadgeMode.value = mode }
-                    val badge = compose.onNodeWithContentDescription(badgeDescription).assertIsDisplayed()
+                    val badge = compose.onNodeWithContentDescription(badgeDescription, useUnmergedTree = true).assertIsDisplayed()
                         .assertHeightIsEqualTo(18.dp)
                     compose.onNodeWithText(fullSpecification).assertIsDisplayed()
                     compose.onNodeWithText("音源档位：母带").assertDoesNotExist()
@@ -260,7 +261,7 @@ class QualityBadgeTest {
             compose.runOnIdle { specification.value = AudioSpecification("audio/flac", 96_000, -1) }
             compose.onNodeWithText("96 kHz · FLAC").assertIsDisplayed()
             compose.onNodeWithText(fullSpecification).assertDoesNotExist()
-            compose.onNodeWithContentDescription(badgeDescription).assertDoesNotExist()
+            compose.onNodeWithContentDescription(badgeDescription, useUnmergedTree = true).assertDoesNotExist()
             compose.onNodeWithContentDescription("LOSSLESS", substring = true).assertDoesNotExist()
         } finally {
             MeloraSettings.qualityBadgeMode.value = original

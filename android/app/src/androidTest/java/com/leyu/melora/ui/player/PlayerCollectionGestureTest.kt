@@ -17,10 +17,15 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.leyu.melora.R
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.playback.UiTrack
@@ -91,6 +96,24 @@ class PlayerCollectionGestureTest {
         assertKeepAwake(true)
     }
 
+    @Test fun audioQualityOpensSignalChainAndBackReturnsToTheInformationPage() {
+        show()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val action = compose.onNode(hasText("播放音质") and hasClickAction())
+        action.performScrollTo().assertIsDisplayed().assertHasClickAction()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+        assertEquals(
+            context.getString(R.string.audio_signal_open),
+            action.fetchSemanticsNode().config[SemanticsActions.OnClick].label,
+        )
+        action.performClick()
+        compose.onNode(isDialog()).assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.audio_signal_title)).assertIsDisplayed()
+        Espresso.pressBack()
+        compose.onNode(isDialog()).assertDoesNotExist()
+        action.assertIsDisplayed()
+    }
+
     @Test fun creditsPrecedeMetadataAndSourceFollowsTheReadingPane() {
         cacheArtist()
         val sample = mutableStateOf(0)
@@ -112,7 +135,8 @@ class PlayerCollectionGestureTest {
                             },
                             source = if (resolving) PlaybackSourceInfo("正在解析…") else PlaybackSourceInfo("乐清风", "已启用自动换源"),
                             lyricSource = if (resolving) null else "本地文件",
-                            onOpenAlbum = {}, onOpenArtist = null, compact = false, twoPanes = wide.value,
+                            onOpenAudioSignal = {}, onOpenAlbum = {}, onOpenArtist = null,
+                            compact = false, twoPanes = wide.value,
                         )
                     }
                 }

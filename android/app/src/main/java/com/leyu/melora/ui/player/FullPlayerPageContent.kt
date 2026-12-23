@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.only
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -39,6 +40,8 @@ import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.SheetActionDivider
 import com.leyu.melora.ui.common.SheetActionTitle
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
+import com.leyu.melora.R
+import com.leyu.melora.playback.AudioOutputMode
 import com.leyu.melora.playback.AudioSpecification
 
 import org.json.JSONObject
@@ -334,10 +337,16 @@ internal fun FullPlayerPageContent(
     var showTimerSettings by remember { mutableStateOf(false) }
     var showMoreActions by remember { mutableStateOf(false) }
     var showAudioEffects by remember { mutableStateOf(false) }
+    var showAudioSignal by remember(track?.audioUid, state.currentIndex) { mutableStateOf(false) }
     var showCoverPicker by remember { mutableStateOf(false) }
     var showLyricsSource by remember { mutableStateOf(false) }
     LaunchedEffect(track?.audioUid, isVisible, isCollapsed) { showLyricsSource = false }
-    LaunchedEffect(isVisible, isCollapsed) { if (!isVisible || isCollapsed) showCoverPicker = false }
+    LaunchedEffect(isVisible, isCollapsed) {
+        if (!isVisible || isCollapsed) {
+            showCoverPicker = false
+            showAudioSignal = false
+        }
+    }
     // 音乐聚合页保留旧详情；听书专辑统一进入公共目录页。
     var pendingBookCollection by remember(isCollapsed) { mutableStateOf<SongsCollection?>(null) }
     LaunchedEffect(pendingBookCollection) {
@@ -357,6 +366,8 @@ internal fun FullPlayerPageContent(
     // 音效预设与歌词由全局设置/播放层统一提供，切换歌曲不会丢失。
     val audioEffectPreset by MeloraSettings.audioEffectPreset.collectAsStateWithLifecycle()
     val audioEffectState by AudioEffects.state.collectAsStateWithLifecycle()
+    val outputMode by MeloraSettings.audioOutputMode.collectAsStateWithLifecycle()
+    val directOutput = outputMode == AudioOutputMode.BitPerfect
 
     LaunchedEffect(immersive) { if (immersive) queuePagerState.scrollToPage(0) }
 
@@ -659,6 +670,7 @@ internal fun FullPlayerPageContent(
                             audioSpec = state.audioSpec,
                             source = playbackSourceInfo(state, autoSwitch),
                             lyricSource = lyricSource,
+                            onOpenAudioSignal = { showAudioSignal = true },
                             onOpenAlbum = { album ->
                                 onImmersiveChange(false)
                                 val raw = track?.raw
@@ -801,7 +813,7 @@ internal fun FullPlayerPageContent(
             // 底部 5 个次要控制钮（循环模式、定时设置、音效、队列、更多操作）
             FullPlayerSecondaryControls(
                 mode = state.mode,
-                effectActive = audioEffectState.active,
+                effectActive = !directOutput && audioEffectState.active,
                 onCycleMode = { PlaybackController.cycleMode() },
                 onShowTimer = { showTimerSettings = true },
                 onOpenEffects = { showAudioEffects = true },
@@ -1032,6 +1044,10 @@ internal fun FullPlayerPageContent(
 
     }
 
+    if (showAudioSignal && isVisible && !isCollapsed) {
+        AudioSignalDialog(track?.audioUid, state.audioSpec, onDismiss = { showAudioSignal = false })
+    }
+
     if (showCoverPicker) {
         val playerThemeMode by MeloraSettings.playerThemeMode.collectAsStateWithLifecycle()
         PlayerCoverPicker(
@@ -1053,9 +1069,11 @@ internal fun FullPlayerPageContent(
         TimerSettingsBottomSheet(
             speedRow = {
                 key(track?.audioUid, state.ready) {
-                    PlaybackSpeedRow(state.speed) { update ->
+                    PlaybackSpeedRow(state.speed, directOutput = directOutput) { update ->
                         val latest = PlaybackController.state.value
-                        latest.current?.audioUid == track?.audioUid && PlaybackController.setSpeed(update(latest.speed))
+                        MeloraSettings.audioOutputMode.value != AudioOutputMode.BitPerfect &&
+                            latest.current?.audioUid == track?.audioUid &&
+                            PlaybackController.setSpeed(update(latest.speed))
                     }
                 }
             },
@@ -1076,8 +1094,13 @@ internal fun FullPlayerPageContent(
         AudioEffectsBottomSheet(
             current = audioEffectPreset,
             playing = state.playing,
-            onToggle = MeloraSettings::toggleAudioEffectPreset,
+            onToggle = { preset ->
+                if (MeloraSettings.audioOutputMode.value != AudioOutputMode.BitPerfect) {
+                    MeloraSettings.toggleAudioEffectPreset(preset)
+                }
+            },
             onDismiss = { showAudioEffects = false },
+            directOutput = directOutput,
         )
     }
     }
@@ -1106,6 +1129,7 @@ internal fun AudioInfoPage(
     audioSpec: AudioSpecification?,
     source: PlaybackSourceInfo,
     lyricSource: String?,
+    onOpenAudioSignal: () -> Unit,
     onOpenAlbum: (String) -> Unit,
     onOpenArtist: ((String) -> Unit)?,
     compact: Boolean,
@@ -1113,7 +1137,7 @@ internal fun AudioInfoPage(
 ) {
     val platformName = sourceAliasDisplay(track?.source.orEmpty(), platformLabel(track?.source))
     if (immersive) {
-        ImmersiveTrackNotes(track, platformName, audioSpec, source.summary, onOpenAlbum, onOpenArtist)
+        ImmersiveTrackNotes(track, platformName, audioSpec, source.summary, onOpenAlbum, onOpenArtist, onOpenAudioSignal)
         return
     }
     val lyricLabel = when {
@@ -1134,7 +1158,7 @@ internal fun AudioInfoPage(
             ) {
                 CompositionLocalProvider(LocalViewConfiguration provides viewConfiguration) {
                     TrackCredits(track, artwork, onOpenAlbum, onOpenArtist, compact)
-                    AudioInfoSection(platformName, audioSpec, source, lyricLabel, inlineHint, compact)
+                    AudioInfoSection(platformName, audioSpec, source, lyricLabel, inlineHint, onOpenAudioSignal, compact)
                 }
             }
         }
@@ -1149,6 +1173,7 @@ internal fun ImmersiveTrackNotes(
     sourceLabel: String,
     onOpenAlbum: (String) -> Unit,
     onOpenArtist: ((String) -> Unit)?,
+    onOpenAudioSignal: () -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxSize().testTag("immersive-track-notes")) {
         val viewportHeight = maxHeight
@@ -1195,8 +1220,18 @@ internal fun ImmersiveTrackNotes(
             }
             Spacer(Modifier.height(if (twoColumn) 20.dp else 32.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                Column(Modifier.weight(1f)) {
-                    Text("实际音质", fontSize = 11.sp, color = FullPlayerTextMuted.copy(alpha = 0.65f))
+                Column(
+                    Modifier.weight(1f).heightIn(min = 48.dp).clickable(
+                        onClickLabel = stringResource(R.string.audio_signal_open),
+                        role = Role.Button,
+                        onClick = onOpenAudioSignal,
+                    ),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("实际音质", Modifier.weight(1f), fontSize = 11.sp,
+                            color = FullPlayerTextMuted.copy(alpha = 0.65f))
+                        Icon(MeloraIcons.ChevronRight, null, Modifier.size(18.dp), tint = FullPlayerTextMuted)
+                    }
                     Text(
                         audioSpec?.qualityBadge?.label ?: "未识别",
                         fontSize = 16.sp,
@@ -2722,11 +2757,13 @@ private fun TimerSwitchRow(
 @Composable
 internal fun PlaybackSpeedRow(
     currentSpeed: Float,
+    directOutput: Boolean = false,
     onSpeedChange: ((Float) -> Float) -> Boolean,
 ) {
     val palette = currentMeloraSheetPalette()
     val haptics = LocalHapticFeedback.current
-    val speedText = currentSpeed.toString().removeSuffix(".0") + "×"
+    val speed = if (directOutput) 1f else currentSpeed
+    val speedText = speed.toString().removeSuffix(".0") + "×"
     fun step(delta: Float): Boolean {
         val changed = onSpeedChange { normalizePlaybackSpeed(it + delta) }
         if (changed) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -2747,21 +2784,33 @@ internal fun PlaybackSpeedRow(
                 .then(if (palette.isEInk) Modifier.border(1.dp, palette.textSub, CircleShape) else Modifier),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            SpeedStepButton(MeloraIcons.Minus, "降低 $PLAYBACK_SPEED_STEP 倍速", currentSpeed > MIN_PLAYBACK_SPEED) {
+            SpeedStepButton(MeloraIcons.Minus, "降低 $PLAYBACK_SPEED_STEP 倍速", !directOutput && speed > MIN_PLAYBACK_SPEED) {
                 step(-PLAYBACK_SPEED_STEP)
             }
             Box(
                 modifier = Modifier.width(speedWidth).heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .clickable(role = Role.Button, onClickLabel = "恢复 1 倍速") { val _ = onSpeedChange { 1f } },
+                    .clickable(enabled = !directOutput, role = Role.Button, onClickLabel = "恢复 1 倍速") {
+                        val _ = onSpeedChange { 1f }
+                    },
                 contentAlignment = Alignment.Center,
             ) {
-                Text(speedText, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = palette.textMain,
+                Text(speedText, fontSize = 16.sp, fontWeight = FontWeight.Medium,
+                    color = if (directOutput) palette.textMuted else palette.textMain,
                     style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"), maxLines = 1)
             }
-            SpeedStepButton(MeloraIcons.Add, "提高 $PLAYBACK_SPEED_STEP 倍速", currentSpeed < MAX_PLAYBACK_SPEED) {
+            SpeedStepButton(MeloraIcons.Add, "提高 $PLAYBACK_SPEED_STEP 倍速", !directOutput && speed < MAX_PLAYBACK_SPEED) {
                 step(PLAYBACK_SPEED_STEP)
             }
+        }
+        if (directOutput) {
+            Text(
+                stringResource(R.string.audio_output_speed_paused),
+                modifier = Modifier.fillMaxWidth(),
+                color = palette.textSub,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+            )
         }
     }
 }
@@ -2816,13 +2865,15 @@ internal fun AudioEffectsBottomSheet(
     playing: Boolean,
     onToggle: (String) -> Unit,
     onDismiss: () -> Unit,
+    directOutput: Boolean = false,
 ) {
     val sheetState = rememberMeloraBottomSheetState(skipPartiallyExpanded = true)
     val selectedPreset = AudioEffects.preset(current)
     val effectState by AudioEffects.state.collectAsStateWithLifecycle()
     val colors = LocalPlayerColors.current
-    val currentStatus = effectState.presetId == current
-    val statusText = AudioEffects.statusText(current, effectState, playing)
+    val currentStatus = !directOutput && effectState.presetId == current
+    val statusText = if (directOutput) stringResource(R.string.audio_output_effects_paused)
+        else AudioEffects.statusText(current, effectState, playing)
 
     WithMeloraSheetTheme(darkTheme = colors.isDark) {
         val palette = currentMeloraSheetPalette()
@@ -2892,6 +2943,7 @@ internal fun AudioEffectsBottomSheet(
                                 AudioEffectCard(
                                     preset = preset,
                                     selected = preset.id == current,
+                                    enabled = !directOutput,
                                     onClick = { onToggle(preset.id) },
                                     modifier = Modifier.weight(1f).heightIn(min = 70.dp).fillMaxHeight(),
                                 )
@@ -2909,6 +2961,7 @@ internal fun AudioEffectsBottomSheet(
 private fun AudioEffectCard(
     preset: AudioEffects.Preset,
     selected: Boolean,
+    enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier,
 ) {
@@ -2923,6 +2976,7 @@ private fun AudioEffectCard(
     Surface(
         selected = selected,
         onClick = onClick,
+        enabled = enabled,
         shape = RoundedCornerShape(14.dp),
         color = when {
             palette.isEInk -> if (selected) palette.tintBlue else palette.card

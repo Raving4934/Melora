@@ -17,7 +17,7 @@ internal object AudioEffects {
     )
 
     val presets = listOf(
-        Preset(OFF, "原声直出", "不附加均衡、低音与混响处理"),
+        Preset(OFF, "音效关闭", "不附加均衡、低音与混响处理"),
         Preset("pop", "流行音乐", "节奏饱满，高频明亮", listOf(
             31f to 1.5f, 62f to 2f, 125f to 2.4f, 250f to 0.7f, 500f to -1.2f,
             1000f to -1f, 2000f to 0.5f, 4000f to 2.4f, 8000f to 3f, 16000f to 1f,

@@ -4,16 +4,22 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.leyu.melora.R
 import com.leyu.melora.playback.AudioEffects
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.boundsInSameFrame
@@ -72,6 +78,9 @@ class AudioEffectsBottomSheetTest {
     @Test
     fun shortDialogReachesTheLastPresetAndTogglesItOffAgain() {
         val current = mutableStateOf(AudioEffects.OFF)
+        val directOutput = mutableStateOf(false)
+        val message = InstrumentationRegistry.getInstrumentation().targetContext
+            .getString(R.string.audio_output_effects_paused)
         compose.setContent {
             val density = LocalDensity.current
             CompositionLocalProvider(
@@ -83,6 +92,7 @@ class AudioEffectsBottomSheetTest {
                     playing = false,
                     onToggle = { id -> current.value = if (current.value == id) AudioEffects.OFF else id },
                     onDismiss = {},
+                    directOutput = directOutput.value,
                 )
             }
         }
@@ -92,7 +102,16 @@ class AudioEffectsBottomSheetTest {
             lastPreset.performScrollTo().assertIsDisplayed().assertIsNotSelected().performClick()
             lastPreset.assertIsSelected().performClick()
             lastPreset.assertIsNotSelected()
-            compose.onNodeWithText("原声直出").assertExists()
+            compose.onNodeWithText("音效关闭").assertExists()
+
+            lastPreset.performScrollTo().performClick().assertIsSelected()
+            compose.runOnIdle { directOutput.value = true }
+            compose.onNodeWithText(message).performScrollTo().assertIsDisplayed()
+            lastPreset.performScrollTo().assertIsSelected().assertIsNotEnabled().performTouchInput { click() }
+            assertEquals("bass", current.value)
+
+            compose.runOnIdle { directOutput.value = false }
+            lastPreset.performScrollTo().assertIsSelected().assertIsEnabled()
         }
     }
 

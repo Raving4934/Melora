@@ -1,6 +1,7 @@
 package com.leyu.melora.ui.player
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
@@ -11,6 +12,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -19,6 +21,8 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.leyu.melora.R
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.withDialogViewport
 import org.junit.Assert.assertEquals
@@ -34,6 +38,9 @@ class TimerSettingsBottomSheetTest {
 
     @Test
     fun shortDialogKeepsLargeSpeedValueAndBothSwitchRowsReachable() {
+        val directOutput = mutableStateOf(false)
+        val message = InstrumentationRegistry.getInstrumentation().targetContext
+            .getString(R.string.audio_output_speed_paused)
         compose.setContent {
             val density = LocalDensity.current
             CompositionLocalProvider(
@@ -41,7 +48,7 @@ class TimerSettingsBottomSheetTest {
                 LocalPlayerColors provides LightPlayerColors,
             ) {
                 TimerSettingsBottomSheet(
-                    speedRow = { PlaybackSpeedRow(1.5f) { false } },
+                    speedRow = { PlaybackSpeedRow(1.5f, directOutput = directOutput.value) { false } },
                     onDismiss = {},
                 )
             }
@@ -67,10 +74,18 @@ class TimerSettingsBottomSheetTest {
 
             val switchRole = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch)
             compose.onAllNodes(switchRole).assertCountEquals(2)
+            compose.runOnIdle { directOutput.value = true }
+            compose.onNodeWithText(message).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("1×").performScrollTo().assertIsDisplayed().assertIsNotEnabled()
+            for (label in listOf("降低 0.1 倍速", "提高 0.1 倍速")) {
+                compose.onNodeWithContentDescription(label).assertIsDisplayed().assertIsNotEnabled()
+            }
             for (label in listOf("睡眠定时", "播完当前歌曲后再停止")) {
                 compose.onNodeWithText(label).performScrollTo().assertIsDisplayed()
                     .assert(switchRole).assertIsEnabled().assertHasClickAction()
             }
+            compose.runOnIdle { directOutput.value = false }
+            compose.onNodeWithText("1.5×").performScrollTo().assertIsDisplayed().assertIsEnabled()
         }
     }
 }

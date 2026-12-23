@@ -68,12 +68,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.leyu.melora.R
 import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.playback.QualityBadgeMode
 import com.leyu.melora.playback.sdk.LxScriptPool
@@ -265,6 +267,7 @@ internal fun AudioInfoSection(
     source: PlaybackSourceInfo,
     lyricSource: String,
     inlineHint: Boolean,
+    onOpenAudioSignal: () -> Unit,
     compact: Boolean = false,
 ) {
     val colors = LocalPlayerColors.current
@@ -279,24 +282,35 @@ internal fun AudioInfoSection(
             HorizontalDivider(Modifier.weight(1f), color = colors.divider)
         }
         AudioInfoRow("歌曲来源") { InfoValue(platformName) }
-        AudioInfoRow("播放音质") {
-            BoxWithConstraints {
-                // 窄窗大字号下完整规格可能超过两行。扣除徽标与间距，再按高规格样本预留高度。
-                val style = infoValueStyle()
-                val reserved = with(LocalDensity.current) {
-                    rememberTextMeasurer().measure(
-                        "32-bit · 384 kHz · FLAC · 12,345 kbps", style,
-                        constraints = Constraints(maxWidth = (constraints.maxWidth - 54.dp.roundToPx()).coerceAtLeast(1)),
-                        maxLines = 5,
-                    ).size.height.toDp()
-                }
-                Row(Modifier.heightIn(min = reserved), horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    audioSpec?.qualityBadge?.let { badge ->
-                        BadgePill(badge, mode = QualityBadgeMode.Compact, outlineInk = colors.textSecondary)
+        AudioInfoRow(
+            "播放音质",
+            modifier = Modifier.clickable(
+                onClickLabel = stringResource(R.string.audio_signal_open),
+                role = Role.Button,
+                onClick = onOpenAudioSignal,
+            ),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                BoxWithConstraints(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                    // 窄窗大字号按高规格样本预留高度，避免进出解析状态时后面的行跳动。
+                    val style = infoValueStyle()
+                    val reserved = with(LocalDensity.current) {
+                        rememberTextMeasurer().measure(
+                            "32-bit · 384 kHz · FLAC · 12,345 kbps", style,
+                            constraints = Constraints(maxWidth = (constraints.maxWidth - 54.dp.roundToPx()).coerceAtLeast(1)),
+                            maxLines = 5,
+                        ).size.height.toDp()
                     }
-                    InfoValue(specification.ifEmpty { "—" })
+                    Row(Modifier.heightIn(min = reserved), horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        audioSpec?.qualityBadge?.let { badge ->
+                            BadgePill(badge, mode = QualityBadgeMode.Compact, outlineInk = colors.textSecondary)
+                        }
+                        InfoValue(specification.ifEmpty { "—" })
+                    }
                 }
+                Icon(MeloraIcons.ChevronRight, null, Modifier.padding(start = 8.dp).size(18.dp),
+                    tint = colors.textSecondary)
             }
         }
         AudioInfoRow("播放源", twoLines = !inlineHint) {
@@ -320,11 +334,16 @@ internal fun AudioInfoSection(
 }
 
 @Composable
-private fun AudioInfoRow(label: String, twoLines: Boolean = false, value: @Composable () -> Unit) {
+private fun AudioInfoRow(
+    label: String,
+    modifier: Modifier = Modifier,
+    twoLines: Boolean = false,
+    value: @Composable () -> Unit,
+) {
     // 同时容纳音质换行和窄屏换源说明，解析前后行高只取决于字号和布局。
     val line = with(LocalDensity.current) { 20.sp.toDp() }
     val height = if (twoLines) line * 2 + 20.dp else maxOf(44.dp, line * 2 + 4.dp)
-    Row(Modifier.fillMaxWidth().heightIn(min = height), horizontalArrangement = Arrangement.spacedBy(12.dp),
+    Row(modifier.fillMaxWidth().heightIn(min = height), horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Text(label, color = FullPlayerTextMuted, fontSize = 13.sp, lineHeight = 20.sp, minLines = if (twoLines) 2 else 1)
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { value() }

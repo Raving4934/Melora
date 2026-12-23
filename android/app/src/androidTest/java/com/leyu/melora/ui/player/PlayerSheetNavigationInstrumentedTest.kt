@@ -642,7 +642,7 @@ class PlayerSheetNavigationInstrumentedTest {
             vocal.performClick()
             compose.waitUntil(5_000) { MeloraSettings.audioEffectPreset.value == AudioEffects.OFF }
             vocal.assertIsNotSelected()
-            compose.onNodeWithText("原声直出").assertIsDisplayed()
+            compose.onNodeWithText("音效关闭").assertIsDisplayed()
             Espresso.pressBack()
             dialog.assertDoesNotExist()
         } finally {

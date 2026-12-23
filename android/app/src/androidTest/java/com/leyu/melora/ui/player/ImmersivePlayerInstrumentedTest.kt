@@ -708,16 +708,17 @@ class ImmersivePlayerInstrumentedTest {
         compose.setContent {
             PlayerAppearanceProvider(dark = true) {
                 ImmersiveTrackNotes(track, "网易云音乐", specification, "播放源：缓存",
-                    { clicked += "album:$it" }, { clicked += "artist:$it" })
+                    { clicked += "album:$it" }, { clicked += "artist:$it" },
+                    onOpenAudioSignal = { clicked += "signal" })
             }
         }
         compose.onNodeWithText(track.title).assertIsDisplayed()
         compose.onNodeWithTag("immersive-artist").performScrollTo().performClick()
         compose.onNodeWithTag("immersive-album").performScrollTo().performClick()
-        compose.onNodeWithText("HI-RES").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("HI-RES").performScrollTo().assertIsDisplayed().performClick()
         compose.onNodeWithText("24-bit · 192 kHz · FLAC · 4,812 kbps").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("音源档位：母带").assertDoesNotExist()
-        assertEquals(listOf("artist:${track.artist}", "album:${track.album}"), clicked)
+        assertEquals(listOf("artist:${track.artist}", "album:${track.album}", "signal"), clicked)
     }
 
     @Test
