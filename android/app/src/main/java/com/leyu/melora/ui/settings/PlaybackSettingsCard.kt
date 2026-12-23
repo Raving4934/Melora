@@ -33,11 +33,13 @@ import com.leyu.melora.ui.theme.MeloraAppearance
 internal fun PlaybackSettingsCard(onClick: () -> Unit) {
     val dark = MeloraAppearance.isDark
     val eInk = MeloraAppearance.isEInk
-    val background = when {
-        eInk -> Modifier
-        dark -> Modifier.background(Brush.horizontalGradient(listOf(Color(0xFF1D212D), Color(0xFF223354))))
-        else -> Modifier.background(Brush.horizontalGradient(listOf(Color.White, Color(0xFFF4F8FF), Color(0xFFDCE9FF))))
-    }
+    // 文字区沿用分组卡片底色，仅在右侧声波下方叠加淡色。
+    val background = if (eInk) Modifier else Modifier.background(
+        Brush.horizontalGradient(
+            .55f to Color.Transparent,
+            1f to if (dark) Color(0xFF939DFF).copy(alpha = .06f) else Color(0xFF467AE7).copy(alpha = .05f),
+        ),
+    )
     SettingsCard(contentPadding = PaddingValues(0.dp)) {
         Row(
             Modifier.fillMaxWidth().then(background).clickable(role = Role.Button, onClick = onClick),
@@ -68,13 +70,17 @@ private fun Modifier.soundWave(dark: Boolean) = drawWithCache {
     val blue = if (dark) Color(0xFF91BFFF) else Color(0xFF467AE7)
     val violet = if (dark) Color(0xFF988EFF) else Color(0xFF768AEA)
     val aqua = if (dark) Color(0xFF65D4EA) else Color(0xFF4AADD5)
-    fun ink(a: Color, b: Color, opacity: Float) = Brush.horizontalGradient(
-        0f to a.copy(alpha = 0f), .10f to a.copy(alpha = 0f), .25f to a.copy(alpha = opacity * .33f),
-        .55f to a.copy(alpha = opacity), .83f to b.copy(alpha = opacity * .94f), 1f to b.copy(alpha = opacity * .57f),
-    )
+    val strength = if (dark) .70f else .80f
+    fun ink(a: Color, b: Color, intensity: Float): Brush {
+        val opacity = intensity * strength
+        return Brush.horizontalGradient(
+            0f to a.copy(alpha = 0f), .10f to a.copy(alpha = 0f), .25f to a.copy(alpha = opacity * .33f),
+            .55f to a.copy(alpha = opacity), .83f to b.copy(alpha = opacity * .94f), 1f to b.copy(alpha = opacity * .57f),
+        )
+    }
 
-    val bands = List(17) { i ->
-        val t = i / 16f
+    val bands = List(12) { i ->
+        val t = i / 11f
         val path = Path().apply {
             moveTo(0f, h * (.63f + .07f * t))
             cubicTo(w * .22f, h * (.72f - .34f * t), w * .29f, h * (.84f - .12f * t), w * .44f, h * (.48f + .14f * t))
@@ -83,8 +89,8 @@ private fun Modifier.soundWave(dark: Boolean) = drawWithCache {
         }
         path to ink(blue, violet, if (i == 0) .66f else .35f - t * .18f)
     }
-    val threads = List(10) { i ->
-        val t = i / 9f
+    val threads = List(7) { i ->
+        val t = i / 6f
         val path = Path().apply {
             moveTo(0f, h * .48f)
             cubicTo(w * .22f, h * (.39f + .4f * t), w * .31f, h * (.76f + .18f * t), w * .49f, h * (.70f - .15f * t))
