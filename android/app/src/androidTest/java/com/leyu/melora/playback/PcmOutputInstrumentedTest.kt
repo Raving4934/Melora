@@ -78,9 +78,7 @@ class PcmOutputInstrumentedTest {
         assumeTrue(device?.type == AudioDeviceInfo.TYPE_USB_HEADSET || device?.type == AudioDeviceInfo.TYPE_USB_DEVICE)
         val dac = checkNotNull(device)
         val supported = manager.getSupportedMixerAttributes(dac)
-        Log.i("MeloraPcmTest", "USB ${dac.productName}: " + supported.joinToString {
-            "${it.format.sampleRate}/${it.format.encoding}/${it.format.channelMask}/${it.mixerBehavior}"
-        })
+        Log.i("MeloraPcmTest", "USB ${dac.productName}: $supported")
         val before = manager.getPreferredMixerAttributes(attributes, dac)
         assumeTrue(before == null)
         val file = File.createTempFile("usb-silence-", ".wav", context.cacheDir)
