@@ -42,7 +42,7 @@ class AudioSignalDialogTest {
     @get:Rule val compose = createComposeRule()
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val current = "signal-fixture"
-    private val source = AudioSpecification("audio/flac", 96_000, -1, bitDepth = 24)
+    private val source = AudioSpecification("audio/flac", 96_000, 1_056_000, bitDepth = 24)
     private val output = OutputSignal(
         mode = AudioOutputMode.BitPerfect,
         decoded = "24 bit · 96 kHz · Stereo",
@@ -60,7 +60,7 @@ class AudioSignalDialogTest {
         val signals = MutableStateFlow<OutputSignal?>(output.copy(trackUid = "previous-window"))
         compose.setContent {
             PlayerAppearanceProvider(dark = true) {
-                AudioSignalDialog(current, source, onDismiss = {}, signals = signals)
+                AudioSignalDialog(current, source, onDismiss = {}, signals = signals, sourceName = "Local file")
             }
         }
         val pending = context.getString(R.string.audio_signal_pending)
@@ -68,11 +68,14 @@ class AudioSignalDialogTest {
         compose.awaitStable(status)
         status.assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
         compose.onNodeWithText("FLAC · 24 bit · 96 kHz").assertIsDisplayed()
+        compose.onNodeWithText("Local file · 1,056 kbps").assertIsDisplayed()
         compose.onNodeWithText(output.status).assertDoesNotExist()
         compose.onNodeWithText(output.decoded).assertDoesNotExist()
 
         compose.runOnIdle { signals.value = output }
         compose.awaitStable(compose.onNodeWithText(output.status))
+        val mode = context.getString(R.string.audio_signal_mode_value, context.getString(output.mode.title))
+        compose.onNodeWithText(mode).assertIsDisplayed()
         compose.onNodeWithText(output.output).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(output.decoded).assertDoesNotExist()
         compose.onNodeWithText(output.detail).assertDoesNotExist()

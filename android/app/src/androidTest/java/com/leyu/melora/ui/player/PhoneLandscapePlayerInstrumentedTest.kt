@@ -261,7 +261,9 @@ class PhoneLandscapePlayerInstrumentedTest {
         capture("info-tap")
         assertEquals(listOf(lyricsTab, infoTab), compose.boundsInSameFrame(tab(2), tab(0)))
         compose.onNodeWithText("音频信息").assertIsDisplayed()
-        compose.onNodeWithText("24-bit · 192 kHz · FLAC · 4,812 kbps").performScrollTo().assertIsDisplayed()
+        val format = "FLAC · 24 bit · 192 kHz"
+        compose.onNode(hasText(format) or hasContentDescription(format), useUnmergedTree = true)
+            .performScrollTo().assertIsDisplayed()
         assertEquals(before, leftControlBounds())
         selectTab(2)
         compose.onNodeWithTag("player-pages").performTouchInput { swipeLeft(durationMillis = 420L) }

@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -160,6 +161,12 @@ internal fun AudioSpecification.playerSpecificationLabel(): String = buildList {
     bitrateLabel()?.let { add(it) }
 }.joinToString(" · ")
 
+internal fun AudioSpecification.sourceFormatParts(): List<String> = listOfNotNull(
+    codecLabel,
+    bitDepth.takeIf { it > 0 }?.let { "$it bit" },
+    sampleRateLabel,
+)
+
 internal fun AudioSpecification.bitrateLabel(): String? =
     displayBitrateKbps?.let { String.format(Locale.ROOT, "%,d kbps", it) }
         ?: bitrate.takeIf { it > 0 }?.let { "$it bps" }
@@ -274,7 +281,6 @@ internal fun AudioInfoSection(
     compact: Boolean = false,
 ) {
     val colors = LocalPlayerColors.current
-    val specification = remember(audioSpec) { audioSpec?.playerSpecificationLabel().orEmpty() }
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().padding(top = if (compact) 8.dp else 19.dp, bottom = if (compact) 4.dp else 12.dp),
             verticalAlignment = Alignment.CenterVertically) {
@@ -293,27 +299,15 @@ internal fun AudioInfoSection(
                 onClick = onOpenAudioSignal,
             ),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                BoxWithConstraints(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                    // 窄窗大字号按高规格样本预留高度，避免进出解析状态时后面的行跳动。
-                    val style = infoValueStyle()
-                    val reserved = with(LocalDensity.current) {
-                        rememberTextMeasurer().measure(
-                            "32-bit · 384 kHz · FLAC · 12,345 kbps", style,
-                            constraints = Constraints(maxWidth = (constraints.maxWidth - 54.dp.roundToPx()).coerceAtLeast(1)),
-                            maxLines = 5,
-                        ).size.height.toDp()
-                    }
-                    Row(Modifier.heightIn(min = reserved), horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        audioSpec?.qualityBadge?.let { badge ->
-                            BadgePill(badge, mode = QualityBadgeMode.Compact, outlineInk = colors.textSecondary)
-                        }
-                        InfoValue(specification.ifEmpty { "—" })
-                    }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                audioSpec?.qualityBadge?.let { badge ->
+                    BadgePill(badge, mode = QualityBadgeMode.Compact, outlineInk = colors.textSecondary)
                 }
-                Icon(MeloraIcons.ChevronRight, null, Modifier.padding(start = 8.dp).size(18.dp),
-                    tint = colors.textSecondary)
+                AudioQualitySummary(audioSpec, Modifier.weight(1f))
+                Icon(MeloraIcons.ChevronRight, null, Modifier.size(18.dp), tint = colors.textSecondary)
             }
         }
         AudioInfoRow("播放源", twoLines = !inlineHint) {
@@ -337,13 +331,34 @@ internal fun AudioInfoSection(
 }
 
 @Composable
+private fun AudioQualitySummary(specification: AudioSpecification?, modifier: Modifier) {
+    val style = infoValueStyle()
+    val measurer = rememberTextMeasurer()
+    val candidates = remember(specification) {
+        val format = specification?.sourceFormatParts().orEmpty().ifEmpty { listOfNotNull(specification?.bitrateLabel()) }
+        val codecAndRate = listOfNotNull(specification?.codecLabel, specification?.sampleRateLabel)
+        (listOf(format.joinToString(" · "), codecAndRate.joinToString(" · ")) + format)
+            .filter(String::isNotEmpty).distinct()
+    }
+    BoxWithConstraints(modifier, contentAlignment = Alignment.CenterEnd) {
+        // 只展示能完整读出的规格。窄窗和大字不截断单位，完整信息仍可在信号链查看。
+        val summary = candidates.firstOrNull {
+            measurer.measure(it, style, softWrap = false, maxLines = 1).size.width <= constraints.maxWidth
+        } ?: "—"
+        val full = candidates.firstOrNull()
+        val semantics = if (full != null && summary != full) Modifier.semantics { contentDescription = full } else Modifier
+        Text(summary, semantics.fillMaxWidth(), color = FullPlayerTextPrimary, style = style, softWrap = false, maxLines = 1)
+    }
+}
+
+@Composable
 private fun AudioInfoRow(
     label: String,
     modifier: Modifier = Modifier,
     twoLines: Boolean = false,
     value: @Composable () -> Unit,
 ) {
-    // 同时容纳音质换行和窄屏换源说明，解析前后行高只取决于字号和布局。
+    // 根据字号预留固定高度，保持解析前后的行距稳定。
     val line = with(LocalDensity.current) { 20.sp.toDp() }
     val height = if (twoLines) line * 2 + 20.dp else maxOf(44.dp, line * 2 + 4.dp)
     Row(modifier.fillMaxWidth().heightIn(min = height), horizontalArrangement = Arrangement.spacedBy(12.dp),

@@ -228,7 +228,7 @@ class PlayerCollectionGestureTest {
         assertEquals(record.left, singer.left, 1f)
         assertTrue(record.bottom < singer.top && singer.bottom < audio.top)
         compose.onNodeWithContentDescription("查看歌手歌曲").assertDoesNotExist()
-        compose.onNodeWithText("16-bit · 48 kHz · FLAC").assertIsDisplayed()
+        compose.onNodeWithText("FLAC · 16 bit · 48 kHz").assertIsDisplayed()
         fun anchors() = compose.boundsInSameFrame(
             compose.onNodeWithContentDescription("查看专辑歌曲"),
             compose.onNodeWithText("主创艺术家"), compose.onNodeWithText("音频信息"),
@@ -240,7 +240,7 @@ class PlayerCollectionGestureTest {
         compose.onNodeWithText("正在解析…").assertIsDisplayed()
         assertEquals(initial, anchors())
         compose.runOnIdle { sample.value = 2 }
-        compose.onNodeWithText("24-bit · 192 kHz · FLAC · 4,812 kbps").assertIsDisplayed()
+        compose.onNodeWithText("FLAC · 24 bit · 192 kHz").assertIsDisplayed()
         assertEquals(initial, anchors())
         compose.runOnIdle { wide.value = true }
         compose.awaitStable(compose.onNodeWithText("乐清风 · 已启用自动换源"))

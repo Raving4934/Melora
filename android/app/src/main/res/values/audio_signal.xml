@@ -4,7 +4,7 @@
     <string name="audio_signal_open">查看音频信号链</string>
     <string name="audio_signal_pending">等待当前曲目的输出信息</string>
     <string name="audio_signal_unknown">未知</string>
-    <string name="audio_signal_mode">输出模式</string>
+    <string name="audio_signal_mode_value">输出模式 · %1$s</string>
     <string name="audio_signal_source">音源</string>
     <string name="audio_signal_decoder">解码后的 PCM</string>
     <string name="audio_signal_processing">音频处理</string>

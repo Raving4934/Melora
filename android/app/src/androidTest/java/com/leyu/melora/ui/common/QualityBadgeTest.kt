@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
@@ -13,14 +14,21 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
@@ -38,6 +46,7 @@ import com.leyu.melora.ui.player.PlayerAppearanceProvider
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -204,7 +213,7 @@ class QualityBadgeTest {
         val dark = mutableStateOf(false)
         val original = MeloraSettings.qualityBadgeMode.value
         val badgeDescription = "HI-RES · 192 kHz"
-        val fullSpecification = "24-bit · 192 kHz · FLAC · 4,812 kbps"
+        val fullSpecification = "FLAC · 24 bit · 192 kHz"
         try {
             compose.setContent {
                 val background = if (dark.value) Color(0xFF18222C) else Color(0xFFF0E9DE)
@@ -232,8 +241,8 @@ class QualityBadgeTest {
                     val bounds = badge.fetchSemanticsNode().boundsInRoot
                     val sectionTop = section.fetchSemanticsNode().boundsInRoot.top
                     val sectionPixels = section.captureToImage().toPixelMap()
-                    // 从徽标所在行的右侧文字与标签之间采样，底色应与播放页背景一致。
-                    val surface = sectionPixels[sectionPixels.width / 5, (bounds.center.y - sectionTop).roundToInt()]
+                    // 行尾箭头外的留白与播放页底色相同。
+                    val surface = sectionPixels[sectionPixels.width - 1, (bounds.center.y - sectionTop).roundToInt()]
                     val pixels = badge.captureToImage().toPixelMap()
                     val inset = maxOf(1, pixels.height / 8)
                     val straightEdge = pixels.width * 3 / 8 until pixels.width * 5 / 8
@@ -259,13 +268,46 @@ class QualityBadgeTest {
             }
 
             compose.runOnIdle { specification.value = AudioSpecification("audio/flac", 96_000, -1) }
-            compose.onNodeWithText("96 kHz · FLAC").assertIsDisplayed()
+            compose.onNodeWithText("FLAC · 96 kHz").assertIsDisplayed()
             compose.onNodeWithText(fullSpecification).assertDoesNotExist()
             compose.onNodeWithContentDescription(badgeDescription, useUnmergedTree = true).assertDoesNotExist()
             compose.onNodeWithContentDescription("LOSSLESS", substring = true).assertDoesNotExist()
         } finally {
             MeloraSettings.qualityBadgeMode.value = original
         }
+    }
+
+    @Test fun playerAudioQualityKeepsWholeFieldsAt300DpWithLargeText() {
+        val specification = mutableStateOf<AudioSpecification?>(null)
+        var opened = false
+        compose.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, 1.8f)) {
+                PlayerAppearanceProvider(dark = false) {
+                    Box(Modifier.width(300.dp)) {
+                        AudioInfoSection("本地音频", specification.value, PlaybackSourceInfo("本地媒体"), "本地文件",
+                            inlineHint = true, onOpenAudioSignal = { opened = true })
+                    }
+                }
+            }
+        }
+
+        val lyricsSource = compose.onNodeWithText("歌词来源")
+        val before = lyricsSource.fetchSemanticsNode().boundsInRoot
+        compose.runOnIdle {
+            specification.value = AudioSpecification("audio/flac", 192_000, 4_812_000, bitDepth = 24)
+        }
+        val visible = compose.onNodeWithContentDescription("FLAC · 24 bit · 192 kHz", useUnmergedTree = true)
+        val layouts = mutableListOf<TextLayoutResult>()
+        visible.assertIsDisplayed().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
+        assertEquals(1, layouts.single().lineCount)
+        assertFalse(layouts.single().hasVisualOverflow)
+        val summary = visible.fetchSemanticsNode().config[SemanticsProperties.Text].single().text
+        assertTrue(summary in listOf("FLAC", "FLAC · 192 kHz"))
+
+        assertEquals(before, lyricsSource.fetchSemanticsNode().boundsInRoot)
+        compose.onNode(hasText("播放音质") and hasClickAction()).performClick()
+        compose.runOnIdle { assertTrue(opened) }
     }
 
     @Test fun compactBadgesWrapCenteredShortTextAndRetainFullDescriptions() {

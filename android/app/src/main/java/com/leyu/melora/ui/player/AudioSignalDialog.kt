@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -34,8 +33,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -43,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leyu.melora.R
 import com.leyu.melora.playback.AudioOutputSignal
@@ -51,6 +49,7 @@ import com.leyu.melora.playback.OutputSignal
 import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.MeloraBottomSheet
 import com.leyu.melora.ui.common.MeloraIcons
+import com.leyu.melora.ui.common.SheetActionDivider
 import com.leyu.melora.ui.common.SheetActionTitle
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
 import com.leyu.melora.ui.theme.LightSheetFrost
@@ -58,7 +57,8 @@ import com.leyu.melora.ui.theme.WithMeloraSheetTheme
 import com.leyu.melora.ui.theme.currentMeloraSheetPalette
 import kotlinx.coroutines.flow.StateFlow
 
-private val SignalIconSize = 36.dp
+private val SignalIconSize = 32.dp
+private val SignalIconShape = RoundedCornerShape(9.dp)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -95,6 +95,7 @@ internal fun AudioSignalDialog(
                         color = palette.textSub, style = MaterialTheme.typography.bodySmall,
                     )
                 }
+                SheetActionDivider()
                 AudioSignalDetails(trackUid, signal)
             }
         }
@@ -105,29 +106,24 @@ internal fun AudioSignalDialog(
 @Composable
 private fun AudioSignalStatus(signal: OutputSignal?) {
     val palette = currentMeloraSheetPalette()
+    val statusFill = if (palette.isEInk) palette.softFill else palette.textMain.copy(alpha = 0.06f)
     FlowRow(
-        Modifier.fillMaxWidth().padding(bottom = 18.dp),
+        Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 18.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalArrangement = Arrangement.spacedBy(4.dp),
         itemVerticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             signal?.status?.takeIf(String::isNotBlank) ?: stringResource(R.string.audio_signal_pending),
-            Modifier.semantics { liveRegion = LiveRegionMode.Polite }.background(palette.tintBlue, CircleShape)
-                .padding(horizontal = 10.dp, vertical = 4.dp),
+            Modifier.semantics { liveRegion = LiveRegionMode.Polite }.background(statusFill, SignalIconShape)
+                .padding(horizontal = 10.dp, vertical = 5.dp),
             color = palette.textMain, style = MaterialTheme.typography.labelMedium,
         )
         signal?.mode?.let { mode ->
-            val label = stringResource(mode.title)
-            val modeLabel = stringResource(R.string.audio_signal_mode)
-            Row(
-                Modifier.padding(start = 8.dp).clearAndSetSemantics { contentDescription = "$modeLabel · $label" },
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(label, color = palette.textSub, style = MaterialTheme.typography.labelMedium)
-                Icon(DuotoneIcons.Tune, null, Modifier.size(16.dp), tint = palette.textSub)
-            }
+            Text(
+                stringResource(R.string.audio_signal_mode_value, stringResource(mode.title)),
+                color = palette.textSub, style = MaterialTheme.typography.labelMedium,
+            )
         }
     }
 }
@@ -136,12 +132,14 @@ private fun AudioSignalStatus(signal: OutputSignal?) {
 private fun AudioSignalChain(specification: AudioSpecification?, signal: OutputSignal?, sourceName: String?) {
     val palette = currentMeloraSheetPalette()
     val unknown = stringResource(R.string.audio_signal_unknown)
-    val format = specification?.run { listOfNotNull(codecLabel, bitDepth.takeIf { it > 0 }?.let { "$it bit" }, sampleRateLabel).joinToString(" · ") }
+    val format = specification?.sourceFormatParts()?.joinToString(" · ")
     val origin = listOfNotNull(sourceName, specification?.bitrateLabel()).joinToString(" · ")
+    val iconFill = if (palette.isEInk) palette.softFill else palette.textMain.copy(alpha = 0.055f)
+    val connector = if (palette.isEInk) palette.divider else palette.textMain.copy(alpha = 0.13f)
     val nodes = listOf(
         Triple(DuotoneIcons.Vinyl, R.string.audio_signal_source, format),
         Triple(DuotoneIcons.Rock, R.string.audio_signal_processing, signal?.processing),
-        Triple(MeloraIcons.PlaybackDevice, R.string.audio_signal_output, signal?.output),
+        Triple(DuotoneIcons.Concert, R.string.audio_signal_output, signal?.output),
         Triple(DuotoneIcons.Headphones, R.string.audio_signal_device, signal?.device),
     )
     nodes.forEachIndexed { index, (icon, label, value) ->
@@ -151,15 +149,18 @@ private fun AudioSignalChain(specification: AudioSpecification?, signal: OutputS
                 val center = SignalIconSize.toPx() / 2
                 val x = if (layoutDirection == LayoutDirection.Rtl) size.width - center else center
                 drawLine(
-                    palette.textSub.copy(alpha = if (palette.isEInk) 0.50f else 0.25f),
-                    Offset(x, SignalIconSize.toPx()), Offset(x, size.height),
+                    connector,
+                    Offset(x, SignalIconSize.toPx() + 2.dp.toPx()), Offset(x, size.height - 2.dp.toPx()),
                     strokeWidth = 1.dp.toPx(),
                 )
-            }.padding(bottom = 16.dp),
+            }.padding(bottom = if (index == nodes.lastIndex) 8.dp else 14.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Box(Modifier.size(SignalIconSize).background(palette.tintBlue, CircleShape), contentAlignment = Alignment.Center) {
-                Icon(icon, null, Modifier.size(20.dp), tint = palette.brand)
+            Box(
+                Modifier.size(SignalIconSize).background(iconFill, SignalIconShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, null, Modifier.size(19.dp), tint = palette.titleAction)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(stringResource(label), color = palette.textSub, style = MaterialTheme.typography.labelMedium)
@@ -168,6 +169,7 @@ private fun AudioSignalChain(specification: AudioSpecification?, signal: OutputS
                     color = palette.textMain,
                     style = MaterialTheme.typography.bodyLarge.copy(
                         fontWeight = FontWeight.Medium,
+                        lineHeight = 22.sp,
                         fontFeatureSettings = "tnum",
                         lineBreak = LineBreak.Paragraph,
                     ),

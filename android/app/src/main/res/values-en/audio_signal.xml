@@ -4,7 +4,7 @@
     <string name="audio_signal_open">View audio signal chain</string>
     <string name="audio_signal_pending">Waiting for this track’s output information</string>
     <string name="audio_signal_unknown">Unknown</string>
-    <string name="audio_signal_mode">Output mode</string>
+    <string name="audio_signal_mode_value">Output mode · %1$s</string>
     <string name="audio_signal_source">Source</string>
     <string name="audio_signal_decoder">Decoded PCM</string>
     <string name="audio_signal_processing">Audio processing</string>
