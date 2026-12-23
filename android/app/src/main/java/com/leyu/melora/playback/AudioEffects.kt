@@ -1,5 +1,7 @@
 package com.leyu.melora.playback
 
+import androidx.annotation.StringRes
+import com.leyu.melora.R
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
@@ -10,8 +12,8 @@ internal object AudioEffects {
     // 引擎按实际滤波器频响一次校准宽带电平；峰值由末端声道联动限幅保护。
     data class Preset(
         val id: String,
-        val label: String,
-        val hint: String,
+        @StringRes val label: Int = R.string.dsp_tone_off,
+        @StringRes val hint: Int = R.string.dsp_eq_hint,
         val concert: Boolean = false,
         val equalizer: ParametricEq = ParametricEq(),
         val replayGain: Float = 1f,
@@ -21,7 +23,7 @@ internal object AudioEffects {
     }
 
     private val hz = listOf(31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
-    private fun tone(id: String, label: String, hint: String, vararg gains: Float): Preset {
+    private fun tone(id: String, @StringRes label: Int, @StringRes hint: Int, vararg gains: Float): Preset {
         require(gains.size == hz.size)
         return Preset(id, label, hint, equalizer = ParametricEq(true, bands = hz.mapIndexed { i, f ->
             ParametricEq.Band(ParametricEq.Type.Graphic, f.toFloat(), gains[i])
@@ -29,20 +31,20 @@ internal object AudioEffects {
     }
 
     val effectPresets = listOf(
-        tone("pop", "流行音乐", "节奏饱满，高频明亮", 1.5f, 2f, 2.4f, .7f, -1.2f, -1f, .5f, 2.4f, 3f, 1f),
-        tone("vocal", "清澈人声", "减轻低频遮蔽", -3.5f, -3f, -2.5f, -1f, 1f, 2.8f, 3.8f, 2.6f, -.8f, -2f),
-        tone("speech", "听书增强", "减少轰鸣，突出对白", -12f, -11f, -8f, -3f, 1f, 4.5f, 3f, -2.5f, -8f, -10f),
-        tone("rock", "摇滚重音", "突出鼓点和吉他", 1f, 2f, 3.5f, 1f, 2.5f, 5.5f, 1f, 5f, 1f, -2f),
-        tone("warm", "温暖", "柔化高频，增厚中低频", 1f, 2f, 2.5f, 2f, 1f, 0f, -.5f, -1f, -1.5f, -1f),
-        tone("bass", "震撼重低音", "增强低频力度", 2f, 4.5f, 6f, 5.5f, 1.5f, -2f, -3f, -1.5f, -1f, -2f),
+        tone("pop", R.string.dsp_tone_pop, R.string.dsp_tone_pop_hint, 1.5f, 2f, 2.4f, .7f, -1.2f, -1f, .5f, 2.4f, 3f, 1f),
+        tone("vocal", R.string.dsp_tone_vocal, R.string.dsp_tone_vocal_hint, -3.5f, -3f, -2.5f, -1f, 1f, 2.8f, 3.8f, 2.6f, -.8f, -2f),
+        tone("speech", R.string.dsp_tone_speech, R.string.dsp_tone_speech_hint, -12f, -11f, -8f, -3f, 1f, 4.5f, 3f, -2.5f, -8f, -10f),
+        tone("rock", R.string.dsp_tone_rock, R.string.dsp_tone_rock_hint, 1f, 2f, 3.5f, 1f, 2.5f, 5.5f, 1f, 5f, 1f, -2f),
+        tone("warm", R.string.dsp_tone_warm, R.string.dsp_tone_warm_hint, 1f, 2f, 2.5f, 2f, 1f, 0f, -.5f, -1f, -1.5f, -1f),
+        tone("bass", R.string.dsp_tone_bass, R.string.dsp_tone_bass_hint, 2f, 4.5f, 6f, 5.5f, 1.5f, -2f, -3f, -1.5f, -1f, -2f),
     )
-    val flat = tone("flat", "平直", "", *FloatArray(10))
+    val flat = tone("flat", R.string.dsp_tone_flat, R.string.dsp_eq_hint, *FloatArray(10))
     val tones = listOf(flat) + effectPresets +
-        tone("soft", "柔和耐听", "降低高频刺激", 0f, 1f, 1f, .5f, 0f, 0f, -1f, -2f, -2.5f, -3f)
+        tone("soft", R.string.dsp_tone_soft, R.string.dsp_eq_hint, 0f, 1f, 1f, .5f, 0f, 0f, -1f, -2f, -2.5f, -3f)
     // 仅供旧版现场大厅导入。新开关只控制混响。
-    val stageTone = tone("stage", "大厅音色", "", -2f, -1.5f, -1f, -.5f, 0f, .5f, .5f, 0f, -.5f, -1.5f)
-    val hall = Preset("concert", "现场大厅", "增加大厅空间感", concert = true)
-    val presets = listOf(Preset(OFF, "音效关闭", ""), hall) + tones
+    val stageTone = tone("stage", R.string.dsp_tone_stage, R.string.dsp_eq_hint, -2f, -1.5f, -1f, -.5f, 0f, .5f, .5f, 0f, -.5f, -1.5f)
+    val hall = Preset("concert", R.string.dsp_hall, concert = true)
+    val presets = listOf(Preset(OFF), hall) + tones
     fun preset(id: String): Preset = presets.firstOrNull { it.id == id } ?: presets.first()
 
     enum class Phase { Idle, Applying, Applied, Failed }

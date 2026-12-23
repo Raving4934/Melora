@@ -17,10 +17,13 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
+import androidx.test.espresso.Espresso
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.Density
@@ -85,6 +88,9 @@ class EqEditorInstrumentedTest {
             compose.withDialogViewport(widthDp = 300, heightDp = 220) {
                 val input = compose.onNode(dialog and hasSetTextAction())
                 input.performScrollTo().performTextReplacement("Preamp: -8 dB")
+                // 独立测试视口仅 220dp，真机输入法可能比整个视口更高。
+                Espresso.closeSoftKeyboard()
+                compose.awaitStable(input.performScrollTo())
                 press(R.string.dsp_eq_choose_file)
                 compose.runOnIdle {
                     val intent = checkNotNull(picker.intent)
@@ -127,17 +133,21 @@ class EqEditorInstrumentedTest {
             val rate = MeloraSettings.pcmSampleRate.value.takeIf { it > 0 } ?: 48_000
             val description = context.getString(R.string.dsp_eq_response_summary, minDb, maxDb,
                 (rate / 1000f).toString().removeSuffix(".0"))
-            compose.onNode(dialog and hasContentDescription(description)).performScrollTo().assertIsDisplayed()
+            compose.awaitStable(compose.onNode(dialog and hasContentDescription(description)).performScrollTo())
         }
         show(ParametricEq(enabled = true, preampDb = -4f))
         compose.withDialogViewport(widthDp = 300, heightDp = 220) {
             response(-4.0, -4.0)
             val preamp = compose.onNode(dialog and hasSetTextAction())
             preamp.performScrollTo().performTextReplacement("99")
+            preamp.performImeAction()
+            compose.awaitStable(preamp)
             action(R.string.dsp_save).performScrollTo().assertIsNotEnabled()
             val invalid = context.getString(R.string.dsp_eq_response_invalid)
             compose.onNode(dialog and hasContentDescription(invalid)).performScrollTo().assertIsDisplayed()
             preamp.performScrollTo().performTextReplacement("-2")
+            preamp.performImeAction()
+            compose.awaitStable(preamp)
             response(-2.0, -2.0)
             val switch = compose.onNode(dialog and hasClickAction() and
                 hasContentDescription(context.getString(R.string.dsp_eq_enabled)))
@@ -150,12 +160,32 @@ class EqEditorInstrumentedTest {
         compose.withDialogViewport(widthDp = 300, heightDp = 220) {
             val fields = compose.onAllNodes(dialog and hasSetTextAction())
             fields[1].performScrollTo().performTextReplacement("6")
+            fields[1].performImeAction()
+            compose.awaitStable(fields[1])
             response(-2.0, 4.0)
             press(R.string.dsp_done)
         }
         response(-2.0, 4.0)
         press(R.string.dsp_save)
         compose.runOnIdle { assertEquals(6f, result?.bands?.single()?.gainDb) }
+    }
+
+    @Test fun graphicChangesTheOriginalBandAndSurvivesSwitchingEditorModes() {
+        val original = ParametricEq(true, -2f, listOf(
+            ParametricEq.Band(frequencyHz = 8000f, gainDb = 2.125f),
+            ParametricEq.Band(ParametricEq.Type.LowShelf, 120f, -1f, 1.25f),
+        ))
+        show(original)
+        press(R.string.dsp_graphic)
+        val slider = compose.onNodeWithTag("eq-graphic-band-1")
+        compose.awaitStable(slider.performScrollTo())
+        slider.performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(1.1f)) }
+        press(R.string.dsp_parametric)
+        press(R.string.dsp_graphic)
+        press(R.string.dsp_save)
+        compose.runOnIdle {
+            assertEquals(original.copy(bands = listOf(original.bands[0], original.bands[1].copy(gainDb = 1.1f))), result)
+        }
     }
 
     private inner class TxtPicker : ActivityResultRegistry(), ActivityResultRegistryOwner {

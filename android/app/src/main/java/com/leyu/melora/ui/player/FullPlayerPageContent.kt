@@ -243,6 +243,7 @@ import com.leyu.melora.playback.LyricLine
 import com.leyu.melora.playback.PlayerCoverStyle
 import com.leyu.melora.playback.AudioEffects
 import com.leyu.melora.playback.AudioOutputSignal
+import com.leyu.melora.ui.settings.ProfileEditor
 import com.leyu.melora.playback.bookAlbumRef
 import com.leyu.melora.playback.MAX_PLAYBACK_SPEED
 import com.leyu.melora.playback.MIN_PLAYBACK_SPEED
@@ -1092,12 +1093,8 @@ internal fun FullPlayerPageContent(
 
     // 3. 音效设置底部抽屉（软件均衡/混响预设）
     if (showAudioEffects) {
-        val profiles by MeloraSettings.eqProfiles.collectAsStateWithLifecycle()
-        val device by AudioOutputSignal.eqDevice.collectAsStateWithLifecycle()
         AudioEffectsBottomSheet(
-            current = profiles.output(device?.key).id,
             playing = state.playing,
-            onToggle = { MeloraSettings.toggleTone(it, device?.key) },
             onDismiss = { showAudioEffects = false },
             directOutput = directOutput,
         )
@@ -2848,7 +2845,7 @@ private val audioEffectIcons by lazy {
         "vocal" to DuotoneIcons.Vocal,
         "speech" to DuotoneIcons.Book,
         "rock" to DuotoneIcons.Rock,
-        "warm" to DuotoneIcons.Concert,
+        "warm" to DuotoneIcons.Flame,
         "bass" to DuotoneIcons.Bass,
     )
 }
@@ -2856,14 +2853,18 @@ private val audioEffectIcons by lazy {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AudioEffectsBottomSheet(
-    current: String,
     playing: Boolean,
-    onToggle: (String) -> Unit,
     onDismiss: () -> Unit,
     directOutput: Boolean = false,
 ) {
     val sheetState = rememberMeloraBottomSheetState(skipPartiallyExpanded = true)
-    val selectedPreset = AudioEffects.preset(current)
+    val profiles by MeloraSettings.eqProfiles.collectAsStateWithLifecycle()
+    val device by AudioOutputSignal.eqDevice.collectAsStateWithLifecycle()
+    val key = device?.key
+    val name = profiles.nameFor(key)
+    val selectedPreset = profiles.output(key)
+    val current = selectedPreset.id
+    var editing by rememberSaveable(directOutput, name, key) { mutableStateOf(false) }
     val effectState by AudioEffects.state.collectAsStateWithLifecycle()
     val colors = LocalPlayerColors.current
     val currentStatus = !directOutput && effectState.presetId == current
@@ -2872,6 +2873,10 @@ internal fun AudioEffectsBottomSheet(
 
     WithMeloraSheetTheme(darkTheme = colors.isDark) {
         val palette = currentMeloraSheetPalette()
+        if (editing && !directOutput) {
+            ProfileEditor(profiles, name, key) { editing = false }
+            return@WithMeloraSheetTheme
+        }
         MeloraBottomSheet(
             onDismissRequest = onDismiss,
             sheetState = sheetState,
@@ -2904,14 +2909,19 @@ internal fun AudioEffectsBottomSheet(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "声学调音",
+                                text = stringResource(R.string.dsp_tone_title),
                                 fontSize = 18.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = palette.textMain,
                                 modifier = Modifier.weight(1f).semantics { heading() },
                             )
                             Text(
-                                text = selectedPreset.label,
+                                text = when {
+                                    current != AudioEffects.OFF -> stringResource(selectedPreset.label)
+                                    selectedPreset.equalizer.active -> stringResource(R.string.dsp_custom)
+                                    profiles.concert -> stringResource(R.string.dsp_hall)
+                                    else -> stringResource(selectedPreset.label)
+                                },
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = palette.textSub,
@@ -2939,12 +2949,31 @@ internal fun AudioEffectsBottomSheet(
                                     preset = preset,
                                     selected = preset.id == current,
                                     enabled = !directOutput,
-                                    onClick = { onToggle(preset.id) },
+                                    onClick = { MeloraSettings.toggleTone(preset.id, key) },
                                     modifier = Modifier.weight(1f).heightIn(min = 70.dp).fillMaxHeight(),
                                 )
                             }
                             if (row.size < columns) Spacer(Modifier.weight(1f))
                         }
+                    }
+                    SheetActionDivider()
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .clickable(enabled = !directOutput, role = Role.Button) { editing = true },
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Icon(DuotoneIcons.Tune, null, Modifier.size(21.dp), tint = palette.textSub)
+                        Text(stringResource(R.string.dsp_eq), Modifier.weight(1f), color = palette.textMain, fontSize = 15.sp)
+                        Text(stringResource(if (selectedPreset.equalizer.enabled) R.string.dsp_on else R.string.dsp_off),
+                            color = palette.textSub, fontSize = 13.sp)
+                        Icon(MeloraIcons.ChevronRight, null, Modifier.size(18.dp), tint = palette.textSub)
+                    }
+                    val hall = stringResource(R.string.dsp_hall)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Icon(DuotoneIcons.Concert, null, Modifier.size(21.dp), tint = palette.textSub)
+                        Text(hall, Modifier.weight(1f), color = palette.textMain, fontSize = 15.sp)
+                        Switch(profiles.concert, MeloraSettings::updateHall,
+                            modifier = Modifier.semantics { contentDescription = hall },
+                            enabled = !directOutput, colors = meloraSwitchColors())
                     }
                 }
             }
@@ -2997,7 +3026,7 @@ private fun AudioEffectCard(
                 Icon(icon, null, Modifier.size(18.dp), tint = if (selected) tint else palette.textSub)
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    preset.label,
+                    stringResource(preset.label),
                     Modifier.weight(1f),
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -3009,7 +3038,7 @@ private fun AudioEffectCard(
                 }
             }
             Text(
-                preset.hint,
+                stringResource(preset.hint),
                 modifier = Modifier.fillMaxWidth().padding(top = 5.dp),
                 fontSize = 11.5.sp,
                 lineHeight = 16.sp,

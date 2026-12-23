@@ -46,6 +46,7 @@ import coil3.fetch.Fetcher
 import coil3.fetch.ImageFetchResult
 import coil3.request.Options
 import coil3.size.Size
+import com.leyu.melora.R
 import com.leyu.melora.playback.AudioEffects
 import com.leyu.melora.playback.EqProfiles
 import com.leyu.melora.playback.ComponentBlurMode
@@ -571,6 +572,7 @@ class PlayerSheetNavigationInstrumentedTest {
         verifyPlayerEffectSheet(ThemeMode.Light)
 
     private fun verifyPlayerEffectSheet(theme: ThemeMode) {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
         val originalBlur = MeloraSettings.componentBlurMode.value
         val originalAppTheme = MeloraSettings.themeMode.value
         val originalPlayerTheme = MeloraSettings.playerThemeMode.value
@@ -588,9 +590,9 @@ class PlayerSheetNavigationInstrumentedTest {
                 hasContentDescription("音效设置") or hasContentDescription("音效已开启"),
             ).performClick()
             val dialog = compose.onNode(isDialog())
-            val title = compose.onNodeWithText("声学调音")
-            val pop = compose.onNode(hasText("流行音乐") and hasClickAction())
-            val vocal = compose.onNode(hasText("清澈人声") and hasClickAction())
+            val title = compose.onNodeWithText(context.getString(R.string.dsp_tone_title))
+            val pop = compose.onNode(hasText(context.getString(R.string.dsp_tone_pop)) and hasClickAction())
+            val vocal = compose.onNode(hasText(context.getString(R.string.dsp_tone_vocal)) and hasClickAction())
             // 先完成新窗口的首次 UI 同步，再开始计算几何持续稳定的等待时间。
             title.assertIsDisplayed()
             compose.awaitStable(title)
@@ -599,7 +601,7 @@ class PlayerSheetNavigationInstrumentedTest {
 
             val (root, card, inactiveCard) = compose.boundsInSameFrame(dialog, pop, vocal)
             val screenshot = dialog.captureToImage()
-            val cache = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
+            val cache = context.cacheDir
             val filename = if (dark) "dark-player-eq.png" else "light-plan-b-player-eq.png"
             File(cache, filename).outputStream().use {
                 screenshot.asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it)
@@ -643,7 +645,7 @@ class PlayerSheetNavigationInstrumentedTest {
             vocal.performClick()
             compose.waitUntil(5_000) { MeloraSettings.eqProfiles.value.output(null).id == AudioEffects.OFF }
             vocal.assertIsNotSelected()
-            compose.onNodeWithText("音效关闭").assertIsDisplayed()
+            compose.onNodeWithText(context.getString(R.string.dsp_tone_off)).assertIsDisplayed()
             Espresso.pressBack()
             dialog.assertDoesNotExist()
         } finally {

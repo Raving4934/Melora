@@ -149,6 +149,8 @@ class PlaybackDspSettingsInstrumentedTest {
                     val field = compose.onNode(inDialog and hasSetTextAction())
                     val save = action(R.string.dsp_save)
                     field.performScrollTo().assertIsDisplayed().performTextReplacement("99")
+                    field.performImeAction()
+                    compose.awaitStable(field)
                     save.performScrollTo().assertIsDisplayed().assertIsNotEnabled()
                     field.performScrollTo().performTextReplacement(profile.preampDb.toString())
                     field.performImeAction()

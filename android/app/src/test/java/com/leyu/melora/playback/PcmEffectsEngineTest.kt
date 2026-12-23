@@ -78,8 +78,8 @@ class PcmEffectsEngineTest {
 
     @Test
     fun correlatedFlatChainsDoNotGetAnEqualPowerVolumeBump() {
-        val a = AudioEffects.Preset("flat-a", "", "")
-        val b = AudioEffects.Preset("flat-b", "", "")
+        val a = AudioEffects.Preset("flat-a")
+        val b = AudioEffects.Preset("flat-b")
         val engine = PcmEffectsEngine(48_000, 1, a)
         val input = floatArrayOf(0.25f)
         val output = FloatArray(1)
@@ -109,7 +109,7 @@ class PcmEffectsEngineTest {
         var peak = 0f
         var jump = 0f
         repeat(24_000) { n ->
-            if (n % 900 == 0) engine.request(AudioEffects.presets[(n / 900) % 7])
+            if (n % 900 == 0) engine.request(AudioEffects.presets[(n / 900) % AudioEffects.presets.size])
             input[0] = (0.5 * sin(n * 2 * PI * 220 / 48_000)).toFloat(); input[1] = input[0]
             engine.processFrame(input, output)
             peak = maxOf(peak, abs(output[0])); jump = maxOf(jump, abs(output[0] - previous))
