@@ -155,11 +155,15 @@ class PlayerSheetNavigationInstrumentedTest {
         }
     }
 
+    private fun miniTrack() = compose.onNodeWithTag("player-mini-track").also {
+        compose.awaitStable(it)
+        it.assert(hasText(track.title, substring = true)).assertHasClickAction()
+    }
+
     private fun expand() {
-        val mini = compose.onAllNodesWithText(track.title, substring = true).onLast()
-        compose.awaitStable(mini)
-        mini.performClick()
-        // 播放器动画由 Compose 虚拟时钟驱动；低帧率设备的5秒墙钟不等于5秒动画。
+        miniTrack().performClick()
+        // 点击后的首轮布局和分页滚动需要 Android 主线程先处理，再推进动画时钟。
+        compose.waitForIdle()
         compose.mainClock.advanceTimeUntil(5_000) {
             back.sheet.settledValue == PlayerSheetAnchor.Expanded && back.transition == null
         }
@@ -687,8 +691,7 @@ class PlayerSheetNavigationInstrumentedTest {
 
     @Test fun miniExpandAndSystemBackKeepTheMovingPanelOpaque() {
         show(forcePortrait = true)
-        val mini = compose.onAllNodesWithText(track.title, substring = true).onLast()
-        compose.awaitStable(mini)
+        val mini = miniTrack()
         compose.mainClock.autoAdvance = false
         try {
             val sheet = back.sheet
@@ -736,8 +739,7 @@ class PlayerSheetNavigationInstrumentedTest {
 
     @Test fun firstBackDuringExpansionReturnsToMini() {
         show(forcePortrait = true)
-        val mini = compose.onAllNodesWithText(track.title, substring = true).onLast()
-        compose.awaitStable(mini)
+        val mini = miniTrack()
         compose.mainClock.autoAdvance = false
         try {
             mini.performClick()
@@ -801,8 +803,7 @@ class PlayerSheetNavigationInstrumentedTest {
 
     @Test fun horizontalSwipeDuringExpansionDoesNotCollapseTheSheet() {
         show(forcePortrait = true)
-        val mini = compose.onAllNodesWithText(track.title, substring = true).onLast()
-        compose.awaitStable(mini)
+        val mini = miniTrack()
         compose.mainClock.autoAdvance = false
         try {
             mini.performClick()
