@@ -43,8 +43,8 @@
     <string name="audio_output_mode_hi_res">Hi-Res</string>
     <string name="audio_output_mode_bit_perfect">USB direct</string>
     <string name="audio_output_auto_hint">Preserves sample precision where possible and uses the default system routing.</string>
-    <string name="audio_output_hi_res_hint">Matches the USB sample rate and bit depth when supported. Effects or speed changes use compatible output.</string>
-    <string name="audio_output_usb_volume_hint">Uses normal speed and suspends software effects. Adjust volume on the DAC during direct playback.</string>
+    <string name="audio_output_hi_res_hint">Matches the USB sample rate and bit depth when supported. Effects and speed changes use Float32 processing.</string>
+    <string name="audio_output_usb_volume_hint">Uses 1× speed and bypasses audio processing. Adjust the volume on your USB DAC when direct output is active.</string>
     <string name="audio_output_speed_paused">USB direct mode plays at 1× speed</string>
     <string name="audio_output_effects_paused">USB direct mode suspends audio effects</string>
 </resources>

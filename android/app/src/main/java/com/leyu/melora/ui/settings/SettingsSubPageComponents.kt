@@ -400,6 +400,7 @@ internal fun PlaybackSettingsSubPage(split: Boolean) {
     val wifiQuality by MeloraSettings.playQualityWifi.collectAsStateWithLifecycle()
     val mobileQuality by MeloraSettings.playQualityMobile.collectAsStateWithLifecycle()
     val outputMode by MeloraSettings.audioOutputMode.collectAsStateWithLifecycle()
+    val dspTitle = stringResource(R.string.dsp_settings_title)
     val maxCacheMb by MeloraSettings.maxCacheMb.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -485,6 +486,9 @@ internal fun PlaybackSettingsSubPage(split: Boolean) {
                 )
             }
         }
+
+        section(dspTitle)
+        item("playback-dsp") { PlaybackDspSettings(outputMode) }
 
         section("缓存管理")
         item {

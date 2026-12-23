@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="dsp_settings_title">音频处理</string>
+    <string name="dsp_sample_rate">PCM 采样率</string>
+    <string name="dsp_sample_rate_hint">选择固定采样率时由应用重采样</string>
+    <string name="dsp_source_rate">原采样率</string>
+    <string name="dsp_khz">%1$s kHz</string>
+    <string name="dsp_replay_gain">音量标准化（ReplayGain）</string>
+    <string name="dsp_replay_gain_hint">读取曲目音量标签，专辑标签缺失时使用曲目标签</string>
+    <string name="dsp_replay_gain_track">曲目</string>
+    <string name="dsp_replay_gain_album">专辑</string>
+    <string name="dsp_off">关闭</string>
+    <string name="dsp_on">开启</string>
+    <string name="dsp_bypassed">USB 原始直出期间暂停本组音频处理</string>
+    <string name="dsp_eq">参数均衡器</string>
+    <string name="dsp_eq_hint">调整前级和滤波器，或导入耳机校准</string>
+    <string name="dsp_eq_enabled">启用参数均衡器</string>
+    <string name="dsp_eq_preamp">前级（dB）</string>
+    <string name="dsp_eq_range">范围 %1$s 至 %2$s</string>
+    <string name="dsp_eq_band">%1$d. %2$s</string>
+    <string name="dsp_eq_band_values">%1$s Hz · %2$s dB · Q %3$s</string>
+    <string name="dsp_eq_add_band">添加滤波器</string>
+    <string name="dsp_eq_remove_band">删除此滤波器</string>
+    <string name="dsp_eq_filter">滤波器</string>
+    <string name="dsp_eq_filter_enabled">启用滤波器</string>
+    <string name="dsp_eq_type">滤波器类型</string>
+    <string name="dsp_eq_peak">峰值</string>
+    <string name="dsp_eq_low_shelf">低架</string>
+    <string name="dsp_eq_high_shelf">高架</string>
+    <string name="dsp_eq_frequency">频率（Hz）</string>
+    <string name="dsp_eq_gain">增益（dB）</string>
+    <string name="dsp_eq_q">Q 值</string>
+    <string name="dsp_eq_import">导入 AutoEQ</string>
+    <string name="dsp_eq_import_file">ParametricEQ.txt 内容</string>
+    <string name="dsp_eq_import_hint">粘贴文件内容以替换当前草稿。返回后保存才会应用。</string>
+    <string name="dsp_eq_import_error">无法读取均衡参数。请检查滤波器类型和参数范围。</string>
+    <string name="dsp_import">导入</string>
+    <string name="dsp_save">保存</string>
+    <string name="dsp_cancel">取消</string>
+    <string name="dsp_done">完成</string>
+</resources>

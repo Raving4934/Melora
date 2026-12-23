@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="dsp_settings_title">Audio processing</string>
+    <string name="dsp_sample_rate">PCM sample rate</string>
+    <string name="dsp_sample_rate_hint">The app resamples audio when a fixed rate is selected</string>
+    <string name="dsp_source_rate">Source rate</string>
+    <string name="dsp_khz">%1$s kHz</string>
+    <string name="dsp_replay_gain">Volume normalization (ReplayGain)</string>
+    <string name="dsp_replay_gain_hint">Uses track gain when album gain is unavailable</string>
+    <string name="dsp_replay_gain_track">Track</string>
+    <string name="dsp_replay_gain_album">Album</string>
+    <string name="dsp_off">Off</string>
+    <string name="dsp_on">On</string>
+    <string name="dsp_bypassed">These settings are paused during USB direct output</string>
+    <string name="dsp_eq">Parametric equalizer</string>
+    <string name="dsp_eq_hint">Adjust preamp gain and filters, or import a headphone profile</string>
+    <string name="dsp_eq_enabled">Enable parametric EQ</string>
+    <string name="dsp_eq_preamp">Preamp (dB)</string>
+    <string name="dsp_eq_range">Range %1$s to %2$s</string>
+    <string name="dsp_eq_band">%1$d. %2$s</string>
+    <string name="dsp_eq_band_values">%1$s Hz · %2$s dB · Q %3$s</string>
+    <string name="dsp_eq_add_band">Add filter</string>
+    <string name="dsp_eq_remove_band">Remove filter</string>
+    <string name="dsp_eq_filter">Filter</string>
+    <string name="dsp_eq_filter_enabled">Enable filter</string>
+    <string name="dsp_eq_type">Filter type</string>
+    <string name="dsp_eq_peak">Peak</string>
+    <string name="dsp_eq_low_shelf">Low shelf</string>
+    <string name="dsp_eq_high_shelf">High shelf</string>
+    <string name="dsp_eq_frequency">Frequency (Hz)</string>
+    <string name="dsp_eq_gain">Gain (dB)</string>
+    <string name="dsp_eq_q">Q factor</string>
+    <string name="dsp_eq_import">Import AutoEQ</string>
+    <string name="dsp_eq_import_file">ParametricEQ.txt contents</string>
+    <string name="dsp_eq_import_hint">Paste the file contents to replace the draft. Review and save it to apply the changes.</string>
+    <string name="dsp_eq_import_error">Unable to read the equalizer settings. Check the filter types and parameter ranges.</string>
+    <string name="dsp_import">Import</string>
+    <string name="dsp_save">Save</string>
+    <string name="dsp_cancel">Cancel</string>
+    <string name="dsp_done">Done</string>
+</resources>
