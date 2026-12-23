@@ -37,6 +37,7 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -151,9 +152,12 @@ internal fun CollectionSongSearch(
 ) {
     // 文本框聚焦时 LazyColumn 会保留离屏的整项，吸顶后释放输入，保留筛选词。
     var focused by remember { mutableStateOf(false) }
-    if (focused && scrollingHeader != null && scrollingHeader.firstVisibleItemIndex > 0) {
+    if (focused && scrollingHeader != null) {
         val focus = LocalFocusManager.current
-        LaunchedEffect(Unit) { focus.clearFocus() }
+        LaunchedEffect(scrollingHeader, focus) {
+            snapshotFlow { scrollingHeader.firstVisibleItemIndex > 0 }.first { it }
+            focus.clearFocus()
+        }
     }
     SongSearchInput(query, "搜索歌曲、歌手", modifier.width(204.dp).height(38.dp)
         .onFocusChanged { focused = it.hasFocus })

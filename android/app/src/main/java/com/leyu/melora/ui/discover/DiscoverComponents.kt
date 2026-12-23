@@ -123,10 +123,10 @@ internal fun DiscoverPlaylistRow(
 }
 
 @Composable
-private fun DiscoverPlaylistCard(playlist: OnlinePlaylist?, cell: Modifier, onOpen: (OnlinePlaylist) -> Unit) {
+private fun DiscoverPlaylistCard(playlist: OnlinePlaylist?, modifier: Modifier, onOpen: (OnlinePlaylist) -> Unit) {
     val context = LocalContext.current
     val click = if (playlist == null) Modifier else Modifier.pageLink { onOpen(playlist) }
-    Column(cell.then(click), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+    Column(modifier.then(click), verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp))) {
             if (playlist == null) {
                 ShimmerBox(Modifier.fillMaxSize(), cornerRadius = 12.dp)
