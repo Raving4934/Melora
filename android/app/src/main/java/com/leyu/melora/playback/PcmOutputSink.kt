@@ -32,6 +32,7 @@ internal class PcmOutputSink(
     private val processors = PlaybackAudioProcessorChain(effects)
     private var config: AudioSink.AudioSinkConfig? = null
     private var stream: Stream? = null
+    private var releasing: Stream? = null
     private var pipeline: PcmPipeline? = null
     private var playing = false
     private var listener: AudioSink.Listener? = null
@@ -104,6 +105,8 @@ internal class PcmOutputSink(
             if (previous.pending) return false
             releaseStream()
         }
+        // 海信旧音轨异步释放完成前建轨会退回系统混音，由下一轮渲染继续。
+        if (releasing != null) return false
         // stop() 会同步发布旧曲目的输出信息。只在旧流排空后切换曲目标识。
         route.configure(request, speed.speed, clean && exact, sourceEncoding)
         val current = stream ?: open(outputFormat, format).also { stream = it }
@@ -219,7 +222,9 @@ internal class PcmOutputSink(
     }
 
     fun releaseStream() {
-        stream?.output?.release()
+        val current = stream ?: return
+        if (route.prefersWiredHifi(current.format.sampleRate)) releasing = current
+        current.output.release()
         stream = null
     }
 
@@ -290,7 +295,10 @@ internal class PcmOutputSink(
                 Util.usToMs(audioTrackBufferSizeUs), SystemClock.elapsedRealtime() - lastWriteMs)
         }
 
-        override fun onReleased() { listener?.onAudioTrackReleased(track) }
+        override fun onReleased() {
+            if (releasing === this) releasing = null
+            listener?.onAudioTrackReleased(track)
+        }
         override fun onOffloadDataRequest() = Unit
         override fun onOffloadPresentationEnded() = Unit
 

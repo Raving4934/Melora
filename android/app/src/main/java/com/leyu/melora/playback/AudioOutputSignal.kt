@@ -2,7 +2,9 @@ package com.leyu.melora.playback
 
 import android.content.Context
 import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.media.AudioTrack
+import android.os.Build
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.Timeline
@@ -139,6 +141,16 @@ internal class PcmOutputRoute(
     private val effects: PcmEffectsAudioProcessor,
     private val publish: (OutputSignal?) -> Unit,
 ) {
+    // 海信这版系统会将大缓冲音轨送入 48 kHz 混音。只为 3.5 mm 高采样率请求最小缓冲。
+    val hasHisenseHifi = Build.MODEL == "HITV205N" && Build.VERSION.SDK_INT == 30
+    fun prefersWiredHifi(rate: Int): Boolean {
+        if (!hasHisenseHifi || rate !in 88_200..192_000) return false
+        val devices = context.getSystemService(AudioManager::class.java)?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            ?: return false
+        return devices.any { it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET } &&
+            devices.none { it.isUsbOutput() || isBluetoothAudioOutputDevice(it.type) }
+    }
+
     private val mixer = UsbPcmMixer(context)
     private var track: AudioTrack? = null
     private var selection: UsbPcmMixer.Selection? = null

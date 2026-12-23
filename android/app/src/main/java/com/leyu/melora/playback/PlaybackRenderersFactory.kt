@@ -21,6 +21,7 @@ import androidx.media3.exoplayer.audio.AudioOutput
 import androidx.media3.exoplayer.audio.AudioOutputProvider
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioOutput
 import androidx.media3.exoplayer.audio.ForwardingAudioOutputProvider
 import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
@@ -130,8 +131,16 @@ internal class PlaybackRenderersFactory(
         enableFloatOutput: Boolean,
         enableAudioOutputPlaybackParams: Boolean,
     ): AudioSink {
-        val tracks = AudioTrackAudioOutputProvider.Builder(context).build()
         val route = PcmOutputRoute(context, effects, publish)
+        val tracks = AudioTrackAudioOutputProvider.Builder(context).apply {
+            if (route.hasHisenseHifi) {
+                setAudioTrackBufferSizeProvider { min, encoding, mode, frameSize, rate, bitrate, speed ->
+                    if (route.prefersWiredHifi(rate)) min
+                    else DefaultAudioSink.AudioTrackBufferSizeProvider.DEFAULT
+                        .getBufferSizeInBytes(min, encoding, mode, frameSize, rate, bitrate, speed)
+                }
+            }
+        }.build()
         val outputs = object : ForwardingAudioOutputProvider(tracks) {
             override fun getAudioOutput(config: AudioOutputProvider.OutputConfig): AudioOutput {
                 val selection = route.prepare(config)
