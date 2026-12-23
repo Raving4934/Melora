@@ -57,6 +57,8 @@ internal object BackupSettings {
         field("pauseOnOtherAudio", MeloraSettings.KEY_PAUSE_OTHER_AUDIO, MeloraSettings.pauseOnOtherAudio, ::backupBoolean),
         field("simulateWordLyrics", MeloraSettings.KEY_SIMULATE_WORD_LYRICS, MeloraSettings.simulateWordLyrics, ::backupBoolean),
         field("audioEffectPreset", MeloraSettings.KEY_AUDIO_EFFECT, MeloraSettings.audioEffectPreset, { AudioEffects.restoreId(it as? String, MeloraSettings.audioEffectPreset.value) }),
+        field("audioOutputMode", MeloraSettings.KEY_AUDIO_OUTPUT_MODE, MeloraSettings.audioOutputMode,
+            { AudioOutputMode.restore(backupEnumText(it), MeloraSettings.audioOutputMode.value) }, AudioOutputMode::storageValue),
         field("playerThemeMode", MeloraSettings.KEY_PLAYER_THEME_MODE, MeloraSettings.playerThemeMode, { ThemeMode.restore(backupEnumText(it), null, MeloraSettings.playerThemeMode.value) }, ThemeMode::storageValue),
         field("keepScreenAwake", MeloraSettings.KEY_KEEP_SCREEN_AWAKE, MeloraSettings.keepScreenAwake, ::backupBoolean),
         field("screenProtection", MeloraSettings.KEY_SCREEN_PROTECTION, MeloraSettings.screenProtection, ::backupBoolean),

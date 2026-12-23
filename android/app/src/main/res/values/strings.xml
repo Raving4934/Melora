@@ -37,4 +37,13 @@
     <string name="playlist_delete_cancel">取消</string>
     <string name="playlist_import_action">导入歌单</string>
     <string name="playlist_create_action">新建歌单</string>
+    <string name="audio_output_mode_title">音频输出</string>
+    <string name="audio_output_mode_auto">自动</string>
+    <string name="audio_output_mode_hi_res">Hi-Res 高精度</string>
+    <string name="audio_output_mode_bit_perfect">USB 原始直出</string>
+    <string name="audio_output_auto_hint">尽量保留有效位深，使用系统默认音频路由。</string>
+    <string name="audio_output_hi_res_hint">尽量匹配 USB 采样率与位深。启用音效或倍速时使用兼容输出。</string>
+    <string name="audio_output_usb_volume_hint">固定原速，暂停软件音效。使用兼容的 USB DAC 直出时，请在 DAC 上调节音量。</string>
+    <string name="audio_output_speed_paused">USB 原始直出模式固定使用 1× 倍速</string>
+    <string name="audio_output_effects_paused">USB 原始直出模式下暂时停用音效</string>
 </resources>

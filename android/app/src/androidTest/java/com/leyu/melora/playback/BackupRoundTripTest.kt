@@ -433,6 +433,36 @@ class BackupRoundTripTest {
     }
 
     @Test
+    fun audioOutputModeSurvivesReloadAndBackupRestore() = runBlocking<Unit> {
+        val prefs = context.getSharedPreferences(MeloraSettings.PREFS, Context.MODE_PRIVATE)
+        val key = MeloraSettings.KEY_AUDIO_OUTPUT_MODE
+        assertEquals(AudioOutputMode.Auto, MeloraSettings.audioOutputMode.value)
+
+        for (mode in AudioOutputMode.entries) {
+            MeloraSettings.updateAudioOutputMode(mode)
+            assertEquals(mode.storageValue, prefs.getString(key, null))
+            MeloraSettings.audioOutputMode.value = AudioOutputMode.entries.first { it != mode }
+            MeloraSettings.reloadAfterRestore()
+            assertEquals(mode, MeloraSettings.audioOutputMode.value)
+        }
+
+        MeloraSettings.updateAudioOutputMode(AudioOutputMode.BitPerfect)
+        val snapshot = BackupManager.snapshot(context)
+        MeloraSettings.updateAudioOutputMode(AudioOutputMode.HiRes)
+        BackupManager.restore(context, """{"settings":{"showExitButton":false}}""".encodeUtf8())
+        assertEquals(AudioOutputMode.HiRes, MeloraSettings.audioOutputMode.value)
+        BackupManager.restore(context, """{"settings":{"audioOutputMode":"future-mode"}}""".encodeUtf8())
+        assertEquals(AudioOutputMode.HiRes, MeloraSettings.audioOutputMode.value)
+        BackupManager.restore(context, snapshot.bytes)
+        assertEquals(AudioOutputMode.BitPerfect, MeloraSettings.audioOutputMode.value)
+        assertEquals(AudioOutputMode.BitPerfect.storageValue, prefs.getString(key, null))
+
+        assertTrue(prefs.edit().putInt(key, 3).commit())
+        MeloraSettings.reloadAfterRestore()
+        assertEquals(AudioOutputMode.Auto, MeloraSettings.audioOutputMode.value)
+    }
+
+    @Test
     fun musicPlayModePersistsAndReloadsFromRealPreferences() {
         val originalMode = MeloraSettings.musicPlayMode.value
         val prefs = context.getSharedPreferences(MeloraSettings.PREFS, Context.MODE_PRIVATE)

@@ -134,6 +134,7 @@ object MeloraSettings {
     val playerLyrics = MutableStateFlow(LyricsUiConfig())
     // 音效预设ID由AudioEffects唯一目录校验，实际应用结果由播放服务发布。
     val audioEffectPreset = MutableStateFlow("off")
+    internal val audioOutputMode = MutableStateFlow(AudioOutputMode.Auto)
     val showNotificationCover = MutableStateFlow(true)
     val playQualityWifi = MutableStateFlow("320k")
     val playQualityMobile = MutableStateFlow("128k")
@@ -241,6 +242,7 @@ object MeloraSettings {
             LyricsUiConfig.fromJson(org.json.JSONObject(string(KEY_PLAYER_LYRICS, null) ?: "{}"))
         }.getOrDefault(LyricsUiConfig())
         audioEffectPreset.value = AudioEffects.restoreId(string(KEY_AUDIO_EFFECT, null))
+        audioOutputMode.value = AudioOutputMode.restore(string(KEY_AUDIO_OUTPUT_MODE, null))
         showNotificationCover.value = boolean(KEY_NOTIFICATION_COVER, true)
         // 旧版单一音质键迁移为 WiFi 音质
         playQualityWifi.value = string(KEY_QUALITY_WIFI, string(KEY_QUALITY, "320k")) ?: "320k"
@@ -363,6 +365,10 @@ object MeloraSettings {
         val id = AudioEffects.restoreId(value)
         audioEffectPreset.value = id
         persist { putString(KEY_AUDIO_EFFECT, id) }
+    }
+    internal fun updateAudioOutputMode(mode: AudioOutputMode) = update {
+        audioOutputMode.value = mode
+        persist { putString(KEY_AUDIO_OUTPUT_MODE, mode.storageValue) }
     }
     fun updateNotificationCover(value: Boolean) = update { showNotificationCover.value = value; persist { putBoolean(KEY_NOTIFICATION_COVER, value) } }
     fun updatePlayQualityWifi(value: String) = update { playQualityWifi.value = value; persist { putString(KEY_QUALITY_WIFI, value) } }
@@ -522,6 +528,7 @@ object MeloraSettings {
     internal const val KEY_MUSIC_PLAYBACK_SPEED = "playback.musicSpeed"
     internal const val KEY_BOOK_PLAYBACK_SPEED = "playback.bookSpeed"
     internal const val KEY_AUDIO_EFFECT = "playback.audioEffect"
+    internal const val KEY_AUDIO_OUTPUT_MODE = "playback.audioOutputMode"
     internal const val KEY_NOTIFICATION_COVER = "playback.notificationCover"
     private const val KEY_QUALITY = "playback.quality"
     internal const val KEY_QUALITY_WIFI = "playback.qualityWifi"
