@@ -41,6 +41,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leyu.melora.R
 import com.leyu.melora.playback.AudioOutputMode
+import com.leyu.melora.playback.AudioOutputSignal
+import com.leyu.melora.playback.EqProfiles
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.ParametricEq
 import com.leyu.melora.playback.ReplayGainMode
@@ -54,9 +56,14 @@ import org.json.JSONObject
 internal fun PlaybackDspSettings(outputMode: AudioOutputMode) {
     val rate by MeloraSettings.pcmSampleRate.collectAsStateWithLifecycle()
     val gain by MeloraSettings.replayGainMode.collectAsStateWithLifecycle()
-    val eq by MeloraSettings.parametricEq.collectAsStateWithLifecycle()
+    val profiles by MeloraSettings.eqProfiles.collectAsStateWithLifecycle()
+    val output by AudioOutputSignal.eqDevice.collectAsStateWithLifecycle()
+    val device = output?.key
+    val name = profiles.nameFor(device)
+    val eq = profiles.profiles.getValue(name)
     val active = LocalPageActive.current && outputMode != AudioOutputMode.BitPerfect
-    var editing by rememberSaveable(active) { mutableStateOf(false) }
+    var editing by rememberSaveable(active) { mutableStateOf<String?>(null) }
+    var managing by rememberSaveable(active, name, device) { mutableStateOf(false) }
     val res = LocalResources.current
     SettingsCard(contentPadding = PaddingValues(vertical = 4.dp)) {
         SettingsChoiceMenu(
@@ -95,19 +102,87 @@ internal fun PlaybackDspSettings(outputMode: AudioOutputMode) {
             ),
             status = stringResource(if (eq.enabled) R.string.dsp_on else R.string.dsp_off),
             enabled = active,
-            onClick = { editing = true },
+            onClick = { editing = name },
+        )
+        SettingsDivider()
+        SettingsChoiceMenu(
+            title = stringResource(R.string.eq_profile),
+            value = name,
+            options = profiles.profiles.keys.toList(),
+            label = { it.ifEmpty { res.getString(R.string.eq_default) } },
+            enabled = active && profiles.profiles.size > 1,
+            onSelect = { MeloraSettings.updateEqProfiles(profiles.choose(it, device)) },
+        )
+        SettingsDivider()
+        SettingsEntryItem(title = stringResource(R.string.eq_manage), enabled = active, onClick = { managing = true })
+        SettingsDivider()
+        SwitchItem(
+            title = stringResource(R.string.eq_bind),
+            subtitle = output?.let { stringResource(R.string.eq_output, it.label) } ?: stringResource(R.string.eq_no_output),
+            checked = device != null && device in profiles.bindings,
+            enabled = active && device != null,
+            onCheckedChange = { enabled ->
+                if (device != null) MeloraSettings.updateEqProfiles(profiles.bind(device, enabled))
+            },
         )
     }
 
-    if (editing && active) {
+    val target = editing
+    if (active && target != null && target in profiles.profiles) {
         ParametricEqEditor(
-            profile = eq,
-            onDismiss = { editing = false },
+            profile = profiles.profiles.getValue(target),
+            onDismiss = { editing = null },
             onSave = {
-                MeloraSettings.updateParametricEq(it)
-                editing = false
+                MeloraSettings.updateEqProfiles(profiles.edit(target, it))
+                editing = null
             },
         )
+    } else if (active && managing) {
+        EqProfileDialog(profiles, name, device) { managing = false }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun EqProfileDialog(profiles: EqProfiles, name: String, device: String?, dismiss: () -> Unit) {
+    var deleting by rememberSaveable { mutableStateOf(false) }
+    val input = rememberTextFieldState(name)
+    val value = input.text.toString().trim()
+    val valid = profiles.available(value, name)
+    val full = profiles.profiles.size >= EqProfiles.MAX_PROFILES
+    fun save(updated: EqProfiles) {
+        MeloraSettings.updateEqProfiles(updated)
+        dismiss()
+    }
+    if (deleting) {
+        DspEditorDialog(R.string.eq_manage, R.string.eq_delete, true, dismiss, { save(profiles.remove(name)) }) {
+            Text(stringResource(R.string.eq_confirm_delete, name), color = SettingsTextMain)
+        }
+        return
+    }
+    DspEditorDialog(R.string.eq_manage, R.string.eq_duplicate, !full && profiles.available(value),
+        dismiss, { save(profiles.duplicate(value, device)) }) {
+        OutlinedTextField(
+            state = input,
+            inputTransformation = InputTransformation.maxLengthReject(EqProfiles.MAX_NAME),
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text(stringResource(R.string.eq_name)) },
+            lineLimits = TextFieldLineLimits.SingleLine,
+            isError = value.isNotEmpty() && !valid,
+            supportingText = {
+                when {
+                    value.isNotEmpty() && !valid -> Text(stringResource(R.string.eq_name_error))
+                    full -> Text(stringResource(R.string.eq_full, EqProfiles.MAX_PROFILES))
+                    else -> Text(stringResource(R.string.eq_copy_hint))
+                }
+            },
+        )
+        if (name.isNotEmpty()) {
+            TextButton(onClick = { save(profiles.rename(name, value)) }, enabled = valid && value != name) {
+                Text(stringResource(R.string.eq_rename))
+            }
+            TextButton(onClick = { deleting = true }) { Text(stringResource(R.string.eq_delete)) }
+        }
     }
 }
 

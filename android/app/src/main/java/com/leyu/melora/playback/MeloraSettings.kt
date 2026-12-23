@@ -138,7 +138,7 @@ object MeloraSettings {
     internal val audioOutputMode = MutableStateFlow(AudioOutputMode.Auto)
     internal val pcmSampleRate = MutableStateFlow(0)
     internal val replayGainMode = MutableStateFlow(ReplayGainMode.Off)
-    internal val parametricEq = MutableStateFlow(ParametricEq())
+    internal val eqProfiles = MutableStateFlow(EqProfiles())
     val showNotificationCover = MutableStateFlow(true)
     val playQualityWifi = MutableStateFlow("320k")
     val playQualityMobile = MutableStateFlow("128k")
@@ -249,9 +249,9 @@ object MeloraSettings {
         audioOutputMode.value = AudioOutputMode.restore(string(KEY_AUDIO_OUTPUT_MODE))
         pcmSampleRate.value = int(KEY_PCM_SAMPLE_RATE, 0).takeIf { it in PCM_SAMPLE_RATES } ?: 0
         replayGainMode.value = ReplayGainMode.restore(string(KEY_REPLAY_GAIN_MODE))
-        parametricEq.value = string(KEY_PARAMETRIC_EQ)?.let { raw ->
-            runCatching { decodeParametricEqSettings(JSONObject(raw)) }.getOrNull()
-        } ?: ParametricEq()
+        eqProfiles.value = string(KEY_PARAMETRIC_EQ)?.let { raw ->
+            runCatching { EqProfiles.decode(JSONObject(raw)) }.getOrNull()
+        } ?: EqProfiles()
         showNotificationCover.value = boolean(KEY_NOTIFICATION_COVER, true)
         // 旧版单一音质键迁移为 WiFi 音质
         playQualityWifi.value = string(KEY_QUALITY_WIFI, string(KEY_QUALITY, "320k")) ?: "320k"
@@ -388,10 +388,10 @@ object MeloraSettings {
         replayGainMode.value = value
         persist { putString(KEY_REPLAY_GAIN_MODE, value.storageValue) }
     }
-    internal fun updateParametricEq(value: ParametricEq) = update {
-        val json = value.encodeSettings().toString()
+    internal fun updateEqProfiles(value: EqProfiles) = update {
+        val json = value.encode().toString()
         persist { putString(KEY_PARAMETRIC_EQ, json) }
-        parametricEq.value = value
+        eqProfiles.value = value
     }
     fun updateNotificationCover(value: Boolean) = update { showNotificationCover.value = value; persist { putBoolean(KEY_NOTIFICATION_COVER, value) } }
     fun updatePlayQualityWifi(value: String) = update { playQualityWifi.value = value; persist { putString(KEY_QUALITY_WIFI, value) } }

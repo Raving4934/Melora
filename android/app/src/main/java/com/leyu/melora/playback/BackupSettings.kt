@@ -68,9 +68,9 @@ internal object BackupSettings {
         }),
         field("replayGainMode", MeloraSettings.KEY_REPLAY_GAIN_MODE, MeloraSettings.replayGainMode,
             { ReplayGainMode.restore(backupEnumText(it), MeloraSettings.replayGainMode.value) }, ReplayGainMode::storageValue),
-        field("parametricEq", MeloraSettings.KEY_PARAMETRIC_EQ, MeloraSettings.parametricEq, {
-            decodeParametricEqSettings(it as? JSONObject ?: error("参数均衡器设置无效"))
-        }, ParametricEq::encodeSettings),
+        field("parametricEq", MeloraSettings.KEY_PARAMETRIC_EQ, MeloraSettings.eqProfiles, {
+            EqProfiles.decode(it as? JSONObject ?: error("参数均衡器设置无效"))
+        }, EqProfiles::encode),
         field("playerThemeMode", MeloraSettings.KEY_PLAYER_THEME_MODE, MeloraSettings.playerThemeMode, { ThemeMode.restore(backupEnumText(it), null, MeloraSettings.playerThemeMode.value) }, ThemeMode::storageValue),
         field("keepScreenAwake", MeloraSettings.KEY_KEEP_SCREEN_AWAKE, MeloraSettings.keepScreenAwake, ::backupBoolean),
         field("screenProtection", MeloraSettings.KEY_SCREEN_PROTECTION, MeloraSettings.screenProtection, ::backupBoolean),

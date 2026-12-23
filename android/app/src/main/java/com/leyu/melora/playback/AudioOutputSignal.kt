@@ -23,12 +23,46 @@ internal data class OutputSignal(
     val status: String,
     val detail: String,
     val trackUid: String = "",
+    val eqDevice: EqDevice? = null,
+    val routed: Boolean = false,
 )
 
 internal object AudioOutputSignal {
     private val current = MutableStateFlow<OutputSignal?>(null)
     val state = current.asStateFlow()
-    fun publish(signal: OutputSignal?) { current.value = signal }
+    private val device = MutableStateFlow<EqDevice?>(null)
+    val eqDevice = device.asStateFlow()
+
+    fun publish(signal: OutputSignal?) {
+        // 开关 EQ 可能重建 AudioTrack。等待新路由期间保持上次选择，避免反复切换格式。
+        if (signal?.routed == true) device.value = signal.eqDevice
+        current.value = signal
+    }
+
+    fun reset() {
+        current.value = null
+        device.value = null
+    }
+}
+
+internal data class EqDevice(val key: String, val label: String)
+
+internal fun eqDeviceKey(type: Int, product: String, address: String): String? {
+    val identity = when {
+        isBluetoothAudioOutputDevice(type) -> {
+            val mac = address.trim().uppercase().takeUnless {
+                it.isBlank() || it == "02:00:00:00:00:00" || it == "00:00:00:00:00:00"
+            }
+            "bt/${mac ?: product.trim().ifEmpty { return null }}"
+        }
+        type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || type == AudioDeviceInfo.TYPE_WIRED_HEADSET -> "wired"
+        type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "speaker"
+        // USB 地址包含动态声卡编号，重新插入后可能变化。
+        type == AudioDeviceInfo.TYPE_USB_DEVICE || type == AudioDeviceInfo.TYPE_USB_HEADSET ->
+            "usb/${product.trim().ifEmpty { return null }}"
+        else -> return null
+    }
+    return identity.sha256Hex(16)
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -102,6 +136,7 @@ private fun AudioTrack.outputSignal(
         mode == AudioOutputMode.HiRes -> context.getString(R.string.audio_pcm_hires_detail)
         else -> context.getString(R.string.audio_pcm_system_detail)
     }
+    var eqDevice: EqDevice? = null
     return OutputSignal(mode, pcmDescription(decoded.pcmEncoding, decoded.sampleRate, decoded.channelCount),
         processing.joinToString(" · ").ifEmpty { context.getString(R.string.audio_pcm_bypass) },
         pcmDescription(audioFormat, sampleRate, channelCount),
@@ -115,9 +150,14 @@ private fun AudioTrack.outputSignal(
                 else -> context.getString(R.string.audio_pcm_other)
             }
             val capabilities = pcmCapabilities(device.sampleRates, device.encodings)
-            val label = "$type · ${device.productName}"
+            val product = device.productName.toString()
+            val label = "$type · $product"
+            if (routes.size == 1) {
+                val address = if (Build.VERSION.SDK_INT >= 28) device.address else ""
+                eqDevice = eqDeviceKey(device.type, product, address)?.let { EqDevice(it, label) }
+            }
             if (capabilities.isEmpty()) label else label + "\n" + context.getString(R.string.audio_pcm_declared, capabilities)
-        }.ifEmpty { context.getString(R.string.audio_pcm_waiting) }, status, detail, uid)
+        }.ifEmpty { context.getString(R.string.audio_pcm_waiting) }, status, detail, uid, eqDevice, routes.isNotEmpty())
 }
 
 /** 所有状态仅由播放线程及该线程绑定的路由回调更新。重用同一条 AudioTrack 时也要换曲目标识。 */

@@ -87,7 +87,7 @@ class PlaybackService : MediaSessionService() {
 
         val effects = PcmEffectsAudioProcessor(
             initialPreset = outputPreset(MeloraSettings.audioOutputMode.value,
-                MeloraSettings.audioEffectPreset.value, MeloraSettings.parametricEq.value),
+                MeloraSettings.audioEffectPreset.value, MeloraSettings.eqProfiles.value.forDevice(null)),
             report = AudioEffects::report,
         )
         val renderers = PlaybackRenderersFactory(this, effects,
@@ -171,8 +171,10 @@ class PlaybackService : MediaSessionService() {
         })
         serviceScope.launch { UserLibrary.favoriteUids.collectLatest { refreshCustomLayout() } }
         serviceScope.launch {
-            combine(MeloraSettings.audioOutputMode, MeloraSettings.audioEffectPreset, MeloraSettings.parametricEq,
-                ::outputPreset).collect { effects.select(it.id, it.equalizer) }
+            combine(MeloraSettings.audioOutputMode, MeloraSettings.audioEffectPreset, MeloraSettings.eqProfiles,
+                AudioOutputSignal.eqDevice) { mode, preset, profiles, device ->
+                outputPreset(mode, preset, profiles.forDevice(device?.key))
+            }.distinctUntilChanged().collect { effects.select(it.id, it.equalizer) }
         }
         // 目录或设置变动时同步整队；时钟只更新实际播放器当前窗口的歌词。
         TrackRegistry.onArtwork(artworkListener)
@@ -301,7 +303,7 @@ class PlaybackService : MediaSessionService() {
             player.release()
         }
         mediaSession = null
-        AudioOutputSignal.publish(null)
+        AudioOutputSignal.reset()
         PlaybackController.forgetRetiredTracks(registeredQueue)
         registeredQueue = emptySet()
     }

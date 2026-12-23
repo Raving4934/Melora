@@ -511,18 +511,19 @@ class BackupRoundTripTest {
         fun assertPreferences() {
             assertEquals(96_000, MeloraSettings.pcmSampleRate.value)
             assertEquals(ReplayGainMode.Album, MeloraSettings.replayGainMode.value)
-            assertEquals(profile, MeloraSettings.parametricEq.value)
+            assertEquals(profile, MeloraSettings.eqProfiles.value.forDevice(null))
         }
 
         assertEquals(0, MeloraSettings.pcmSampleRate.value)
         assertEquals(ReplayGainMode.Off, MeloraSettings.replayGainMode.value)
-        assertEquals(ParametricEq(), MeloraSettings.parametricEq.value)
+        assertEquals(ParametricEq(), MeloraSettings.eqProfiles.value.forDevice(null))
         MeloraSettings.updatePcmSampleRate(96_000)
         MeloraSettings.updateReplayGainMode(ReplayGainMode.Album)
-        MeloraSettings.updateParametricEq(profile)
+        val profiles = EqProfiles().edit("", profile).duplicate("DAC", null).bind("a".repeat(32), true)
+        MeloraSettings.updateEqProfiles(profiles)
         MeloraSettings.pcmSampleRate.value = 0
         MeloraSettings.replayGainMode.value = ReplayGainMode.Off
-        MeloraSettings.parametricEq.value = ParametricEq()
+        MeloraSettings.eqProfiles.value = EqProfiles()
         MeloraSettings.reloadAfterRestore()
         assertPreferences()
 
@@ -532,11 +533,16 @@ class BackupRoundTripTest {
         val backup = BackupManager.snapshot(context)
         MeloraSettings.updatePcmSampleRate(44_100)
         MeloraSettings.updateReplayGainMode(ReplayGainMode.Track)
-        MeloraSettings.updateParametricEq(ParametricEq())
+        MeloraSettings.updateEqProfiles(EqProfiles())
         BackupManager.restore(context, backup.bytes)
         MeloraSettings.reloadAfterRestore()
         assertPreferences()
 
+        assertEquals(profiles, MeloraSettings.eqProfiles.value)
+        val legacy = JSONObject().put("settings", JSONObject().put("parametricEq", profile.encodeSettings()))
+        BackupManager.restore(context, legacy.toString().encodeUtf8())
+        assertEquals(profile, MeloraSettings.eqProfiles.value.forDevice(null))
+        MeloraSettings.updateEqProfiles(profiles)
         val invalid = profile.encodeSettings().put("preampDb", 99)
         val settings = JSONObject().put("parametricEq", invalid).put("pcmSampleRate", 48_000)
         val result = runCatching {
@@ -554,7 +560,7 @@ class BackupRoundTripTest {
         MeloraSettings.reloadAfterRestore()
         assertEquals(0, MeloraSettings.pcmSampleRate.value)
         assertEquals(ReplayGainMode.Off, MeloraSettings.replayGainMode.value)
-        assertEquals(ParametricEq(), MeloraSettings.parametricEq.value)
+        assertEquals(ParametricEq(), MeloraSettings.eqProfiles.value.forDevice(null))
         assertEquals(AudioOutputMode.BitPerfect, MeloraSettings.audioOutputMode.value)
     }
 

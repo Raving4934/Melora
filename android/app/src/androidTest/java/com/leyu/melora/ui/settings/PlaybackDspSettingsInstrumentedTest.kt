@@ -27,8 +27,12 @@ import androidx.compose.ui.unit.Density
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.R
 import com.leyu.melora.playback.AudioOutputMode
+import com.leyu.melora.playback.AudioOutputSignal
+import com.leyu.melora.playback.EqDevice
+import com.leyu.melora.playback.OutputSignal
 import com.leyu.melora.playback.ComponentBlurMode
 import com.leyu.melora.playback.MeloraSettings
+import com.leyu.melora.playback.EqProfiles
 import com.leyu.melora.playback.ParametricEq
 import com.leyu.melora.playback.ReplayGainMode
 import com.leyu.melora.playback.ThemeMode
@@ -68,15 +72,57 @@ class PlaybackDspSettingsInstrumentedTest {
         compose.awaitStable(compose.onNode(isDialog()))
     }
 
+    @Test fun profilesCanBeLinkedRenamedAndDeletedInAShortWindow() {
+        val original = MeloraSettings.eqProfiles.value
+        val device = EqDevice("c".repeat(32), "USB")
+        fun click(id: Int) {
+            val row = compose.onNode(hasText(text(id)) and hasClickAction())
+            compose.awaitStable(row.performScrollTo())
+            row.performSemanticsAction(SemanticsActions.OnClick)
+        }
+        fun manage(block: () -> Unit) {
+            click(R.string.eq_manage)
+            compose.awaitStable(compose.onNode(isDialog()))
+            compose.withDialogViewport(widthDp = 300, heightDp = 220) { block() }
+            compose.onNode(isDialog()).assertDoesNotExist()
+        }
+        try {
+            MeloraSettings.updateEqProfiles(EqProfiles())
+            AudioOutputSignal.publish(OutputSignal(AudioOutputMode.Auto, "", "", "", "", "", "",
+                eqDevice = device, routed = true))
+            show()
+            click(R.string.eq_bind)
+            manage {
+                compose.onNode(inDialog and hasSetTextAction()).performScrollTo().performTextReplacement("DAC")
+                click(R.string.eq_duplicate)
+            }
+            assertEquals("DAC", MeloraSettings.eqProfiles.value.nameFor(device.key))
+            assertEquals("", MeloraSettings.eqProfiles.value.selected)
+            manage {
+                compose.onNode(inDialog and hasSetTextAction()).performScrollTo().performTextReplacement("Desk")
+                click(R.string.eq_rename)
+            }
+            assertEquals("Desk", MeloraSettings.eqProfiles.value.nameFor(device.key))
+            manage {
+                click(R.string.eq_delete)
+                click(R.string.eq_delete)
+            }
+            assertEquals(EqProfiles(), MeloraSettings.eqProfiles.value)
+        } finally {
+            AudioOutputSignal.reset()
+            MeloraSettings.updateEqProfiles(original)
+        }
+    }
+
     @Test
     fun preampAndSaveRemainReachableInShortWindowsAcrossAppearances() {
-        val original = MeloraSettings.parametricEq.value
+        val original = MeloraSettings.eqProfiles.value
         val originalTheme = MeloraSettings.themeMode.value
         val originalEInk = MeloraSettings.eInkMode.value
         val originalBlur = MeloraSettings.componentBlurMode.value
         try {
             var profile = ParametricEq(enabled = true, preampDb = -3f)
-            MeloraSettings.updateParametricEq(profile)
+            MeloraSettings.updateEqProfiles(EqProfiles().edit("", profile))
             show()
             val appearances = listOf(ThemeMode.Light to false, ThemeMode.Dark to false, ThemeMode.Light to true)
             for ((theme, ink) in appearances) {
@@ -99,15 +145,15 @@ class PlaybackDspSettingsInstrumentedTest {
                     field.performScrollTo().assertIsDisplayed().performTextReplacement("99")
                     save.performScrollTo().assertIsDisplayed().assertIsNotEnabled()
                     field.performScrollTo().performTextReplacement(profile.preampDb.toString())
-                    compose.runOnIdle { assertEquals(previous, MeloraSettings.parametricEq.value) }
+                    compose.runOnIdle { assertEquals(previous, MeloraSettings.eqProfiles.value.forDevice(null)) }
                     action(R.string.dsp_cancel).performScrollTo().assertIsDisplayed()
                     save.performScrollTo().assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
                 }
                 compose.onNode(isDialog()).assertDoesNotExist()
-                assertEquals(profile, MeloraSettings.parametricEq.value)
+                assertEquals(profile, MeloraSettings.eqProfiles.value.forDevice(null))
             }
         } finally {
-            MeloraSettings.updateParametricEq(original)
+            MeloraSettings.updateEqProfiles(original)
             MeloraSettings.updateThemeMode(originalTheme)
             MeloraSettings.updateEInkMode(originalEInk)
             MeloraSettings.updateComponentBlurMode(originalBlur)
@@ -150,10 +196,10 @@ class PlaybackDspSettingsInstrumentedTest {
 
     @Test
     fun autoEqImportAndFilterEditingStayInDraftUntilSaved() {
-        val original = MeloraSettings.parametricEq.value
+        val original = MeloraSettings.eqProfiles.value
         val baseline = ParametricEq()
         try {
-            MeloraSettings.updateParametricEq(baseline)
+            MeloraSettings.updateEqProfiles(EqProfiles().edit("", baseline))
             show()
             editEq()
             action(R.string.dsp_eq_import).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
@@ -169,28 +215,28 @@ class PlaybackDspSettingsInstrumentedTest {
                 .performSemanticsAction(SemanticsActions.OnClick)
             action(R.string.dsp_eq_high_shelf).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
             action(R.string.dsp_done).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
-            assertEquals(baseline, MeloraSettings.parametricEq.value)
+            assertEquals(baseline, MeloraSettings.eqProfiles.value.forDevice(null))
             action(R.string.dsp_save).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
 
             val expected = ParametricEq(true, -4f, listOf(ParametricEq.Band(
                 ParametricEq.Type.HighShelf, 500f, -1.5f, 1.2f,
             )))
-            assertEquals(expected, MeloraSettings.parametricEq.value)
+            assertEquals(expected, MeloraSettings.eqProfiles.value.forDevice(null))
 
             compose.runOnIdle { mode.value = AudioOutputMode.BitPerfect }
             for (setting in listOf(R.string.dsp_sample_rate, R.string.dsp_replay_gain, R.string.dsp_eq)) {
                 compose.onNode(hasText(text(setting))).performScrollTo().assertIsNotEnabled()
             }
-            assertEquals(expected, MeloraSettings.parametricEq.value)
+            assertEquals(expected, MeloraSettings.eqProfiles.value.forDevice(null))
 
             compose.runOnIdle { mode.value = AudioOutputMode.Auto }
             editEq()
             action(R.string.dsp_eq_add_band).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
             action(R.string.dsp_done).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
             action(R.string.dsp_cancel).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
-            assertEquals(expected, MeloraSettings.parametricEq.value)
+            assertEquals(expected, MeloraSettings.eqProfiles.value.forDevice(null))
         } finally {
-            MeloraSettings.updateParametricEq(original)
+            MeloraSettings.updateEqProfiles(original)
         }
     }
 }

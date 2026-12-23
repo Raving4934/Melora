@@ -1,0 +1,16 @@
+<resources>
+    <string name="eq_profile">均衡器方案</string>
+    <string name="eq_default">默认</string>
+    <string name="eq_manage">管理均衡器方案</string>
+    <string name="eq_bind">为此设备记住方案</string>
+    <string name="eq_output">最近播放设备 · %1$s。开启后，切换方案只影响该设备。</string>
+    <string name="eq_no_output">播放音乐后可绑定耳机、扬声器或 USB DAC</string>
+    <string name="eq_duplicate">另存并使用</string>
+    <string name="eq_copy_hint">输入新名称，复制当前方案及全部滤波器。</string>
+    <string name="eq_rename">重命名</string>
+    <string name="eq_delete">删除方案</string>
+    <string name="eq_confirm_delete">删除“%1$s”并解除关联设备的绑定？</string>
+    <string name="eq_name">方案名称</string>
+    <string name="eq_name_error">名称无效或已使用</string>
+    <string name="eq_full">最多保存 %1$d 套方案，请先删除不再使用的方案。</string>
+</resources>
