@@ -44,7 +44,7 @@ func (s *Server) browserTrack(ctx context.Context, id, quality string, settings 
 			return empty, catalog.ErrNotFound
 		}
 	}
-	if !track.CanDownload || track.ID != id {
+	if !track.CanDownload || track.ID != id && model.TrackKey(track) != id {
 		return empty, errNotDownloadable
 	}
 	if s.live != nil {

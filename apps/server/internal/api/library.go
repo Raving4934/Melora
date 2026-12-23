@@ -211,6 +211,15 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		// 旧版从专辑播放时只上报裸 RID，按已知上下文定位同一章节。
+		if kind == model.HistoryKindAudiobook {
+			raw, album := model.SplitTrackKey(body.TrackID)
+			if album != "" && "kw:book_album_"+album != contextID {
+				fail(w, 400, "invalid_context", "章节与听书专辑不匹配")
+				return
+			}
+			body.TrackID = model.TrackKey(model.Track{ID: raw, BookAlbumID: contextID})
+		}
 		generation, err := s.store.HistoryGeneration(r.Context())
 		if err != nil {
 			s.dbError(w, err)

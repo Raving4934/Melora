@@ -1,3 +1,4 @@
+import { trackKey } from '../lib/track-key'
 import { DrawerHeading } from '../components/DrawerMenu'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
@@ -101,7 +102,7 @@ function FeatureCard({
 }) {
   const { id, title } = recommendations[kind]
   const current = usePlayer((s) =>
-    s.collectionId === id && s.track && s.trackIds.includes(s.track.id) ? s.track : null,
+    s.collectionId === id && s.track && s.trackIds.includes(trackKey(s.track)) ? s.track : null,
   )
   const song = current ?? tracks[0]
   const playing = usePlayer((s) => s.playing) && !!current

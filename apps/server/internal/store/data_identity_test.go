@@ -31,8 +31,8 @@ func readDataIdentity(t *testing.T, db *sql.DB) persistedDataIdentity {
 	if id != 1 || count != 1 || !regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString(identity.generation) {
 		t.Fatalf("invalid singleton identity: id=%d count=%d identity=%+v", id, count, identity)
 	}
-	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 4 {
-		t.Fatalf("additive migration changed user_version: %d %v", version, err)
+	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 5 {
+		t.Fatalf("unexpected supported user_version: %d %v", version, err)
 	}
 	return identity
 }

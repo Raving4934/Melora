@@ -201,7 +201,7 @@ func TestHistoryV2MigrationAddsCounters(t *testing.T) {
 		t.Fatalf("旧行升级错误: %+v", entry)
 	}
 	var version int
-	if err := db.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 4 {
+	if err := db.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 5 {
 		t.Fatalf("user_version %d %v", version, err)
 	}
 }

@@ -1,3 +1,4 @@
+import { trackKey } from '../lib/track-key'
 import { playBook } from '../lib/play-book'
 import { useCallback, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronLeft, ChevronRight, Headphones, History, ListMusic, Pause, Play } from 'lucide-react'
@@ -110,7 +111,7 @@ function RecentCard({
 
 function RecentProgram({ entry }: { entry: HistoryEntry }) {
   const { track, contextId } = entry
-  const active = usePlayer((state) => state.track?.id === track.id)
+  const active = usePlayer((state) => trackKey(state.track) === trackKey(track))
   const playing = usePlayer((state) => state.playing || state.loading)
   const canPause = active && playing
   return (
@@ -149,7 +150,7 @@ export function LibraryRecent({
   const first = entries[0]
   const programs = new Map<string, HistoryEntry>()
   for (const entry of entries) {
-    const id = recent.chapters.get(entry.track.id)
+    const id = recent.chapters.get(trackKey(entry.track))
     if (id && !programs.has(id)) programs.set(id, { ...entry, contextId: id })
     if (programs.size === 3) break
   }

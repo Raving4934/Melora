@@ -150,12 +150,12 @@ func fetchWithTrack(ctx context.Context, job model.DownloadJob, lyrics lyricGett
 			rawURL := job.Track.CoverURL
 			// 仅任务快照确实缺图时补一次同 ID 详情；不刷新所有任务、不跨平台按歌名搜索。
 			if rawURL == "" && job.Track.ID != "" && getTrack != nil {
-				track, err := getTrack(ctx, job.Track.ID)
+				track, err := getTrack(ctx, model.TrackKey(job.Track))
 				if ctx.Err() != nil {
 					coverErr = errors.New("封面详情获取已取消或超时（cover_deadline）")
 					return
 				}
-				if err != nil || track.ID != job.Track.ID {
+				if err != nil || model.TrackKey(track) != model.TrackKey(job.Track) {
 					coverErr = errors.New("无法取得同一歌曲的封面详情（cover_detail_unavailable）")
 					return
 				}

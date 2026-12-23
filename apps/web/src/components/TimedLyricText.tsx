@@ -1,3 +1,4 @@
+import { trackKey } from '../lib/track-key'
 import { memo, useLayoutEffect, useRef } from 'react'
 import type { LyricLine, LyricWord } from '../lib/types'
 import { player, usePlayer } from '../stores/player'
@@ -27,7 +28,7 @@ export function alignedWords(line: LyricLine) {
 }
 
 function lyricTrackId(state: ReturnType<typeof usePlayer.getState>) {
-  return state.track && (state.resolvedTrack?.id || state.track.id)
+  return state.track && trackKey(state.resolvedTrack ?? state.track)
 }
 
 function TimedWords({ text, words, simulated }: { text: string; words: LyricWord[]; simulated: boolean }) {

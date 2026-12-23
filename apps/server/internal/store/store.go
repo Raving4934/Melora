@@ -85,7 +85,7 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version > 4 {
+	if version > 5 {
 		return errors.New("数据库版本高于当前程序支持的版本")
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -137,19 +137,23 @@ func (s *Store) migrate(ctx context.Context) error {
    id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL CHECK(enabled IN (0,1))
  );
  INSERT OR IGNORE INTO playlist_auto_update(id,enabled) VALUES(1,0);
- INSERT INTO providers(id,enabled) VALUES('demo',1) ON CONFLICT(id) DO NOTHING;
- PRAGMA user_version=4;`)
+ INSERT INTO providers(id,enabled) VALUES('demo',1) ON CONFLICT(id) DO NOTHING;`)
 	if err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, davSchema); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, migrateDAVRecentKeys); err != nil {
-		return err
-	}
 	if err = ensureHistoryColumns(ctx, tx); err != nil {
 		return err
+	}
+	if version < 5 {
+		if err := migrateTrackKeys(ctx, tx); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "PRAGMA user_version=5"); err != nil {
+			return err
+		}
 	}
 	data, err := json.Marshal(DefaultSettings())
 	if err != nil {
@@ -217,7 +221,7 @@ func (s *Store) SetProviderEnabled(ctx context.Context, enabled bool) error {
 	return err
 }
 func (s *Store) FavoriteTrack(ctx context.Context, track model.Track, add bool) error {
-	return s.favorite(ctx, "favorite_tracks", track.ID, track, add)
+	return s.favorite(ctx, "favorite_tracks", model.TrackKey(track), track, add)
 }
 func (s *Store) FavoritePlaylist(ctx context.Context, playlist model.Collection, add bool) error {
 	playlist.Tracks = nil
@@ -347,6 +351,15 @@ func (s *Store) HistoryGeneration(ctx context.Context) (int64, error) {
 	return generation, err
 }
 
+// 老版播放记录可能只在上下文中保存章节所属专辑。
+func historyTrack(track model.Track, kind, contextID string) model.Track {
+	if kind == model.HistoryKindAudiobook && track.BookAlbumID == "" {
+		track.BookAlbumID = contextID
+		_, track.BookAlbumID = model.SplitTrackKey(model.TrackKey(track))
+	}
+	return track
+}
+
 func (s *Store) AddHistory(ctx context.Context, track model.Track, kind, contextID string, generation int64) error {
 	if kind == "" {
 		kind = model.HistoryKindTrack
@@ -354,6 +367,7 @@ func (s *Store) AddHistory(ctx context.Context, track model.Track, kind, context
 	if kind == model.HistoryKindTrack {
 		contextID = ""
 	}
+	track = historyTrack(track, kind, contextID)
 	data, err := json.Marshal(track)
 	if err != nil {
 		return err
@@ -367,7 +381,7 @@ func (s *Store) AddHistory(ctx context.Context, track model.Track, kind, context
 	result, err := tx.ExecContext(ctx, `INSERT INTO play_history(id,payload,played_at,kind,context_id,play_count)
  SELECT ?,?,?,?,?,1 FROM history_state WHERE id=1 AND generation=?
  ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,played_at=excluded.played_at,kind=excluded.kind,context_id=excluded.context_id,play_count=play_count+1`,
-		track.ID, string(data), time.Now().UnixNano(), kind, contextID, generation)
+		model.TrackKey(track), string(data), time.Now().UnixNano(), kind, contextID, generation)
 	if err != nil {
 		return err
 	}

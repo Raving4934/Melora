@@ -1,3 +1,4 @@
+import { trackKey } from '../lib/track-key'
 import { DrawerHeading } from '../components/DrawerMenu'
 import { playBook } from '../lib/play-book'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -217,7 +218,7 @@ function RecentBookCard() {
   const checkpoint = useBookResumePoint(recentAlbumId, remember && !recent)
   const track = remember && checkpoint && !checkpoint.completed ? checkpoint.track : recent?.track
   const albumId = recentAlbumId ?? (track ? checkpoint?.contextId : undefined)
-  const active = usePlayer((state) => !!track && state.track?.id === track.id)
+  const active = usePlayer((state) => !!track && trackKey(state.track) === trackKey(track))
   const playing = usePlayer((state) => state.playing)
   const target = albumId ? `/audiobooks/albums/${idPath(albumId)}` : '/library?tab=history&kind=audiobook'
   const title =

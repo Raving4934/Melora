@@ -1,3 +1,4 @@
+import { trackKey } from '../lib/track-key'
 import { useState, type ReactNode } from 'react'
 import { AudioLines, ChevronRight, UserRound } from 'lucide-react'
 import { Link } from 'react-router'
@@ -70,7 +71,9 @@ export function PlayerInfo({
 }) {
   const label = useSourceNames()
   const source = usePlayer((state) => state.sourceId)
-  const matchedLocal = usePlayer((state) => state.track?.id === track.id && !!state.localPlaybackId)
+  const matchedLocal = usePlayer(
+    (state) => trackKey(state.track) === trackKey(track) && !!state.localPlaybackId,
+  )
   const resolvedPlatform = usePlayer((state) => state.resolvedTrack?.providerId)
   const quality = usePlayer((state) => state.resolvedQuality)
   const spec = usePlayer((state) => state.audioSpec)

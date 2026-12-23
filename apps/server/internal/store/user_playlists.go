@@ -271,7 +271,7 @@ func validPlaylistTrackID(id string) bool {
 // tracks 由 API 解析。一次提交整个选择，并保留首次出现的顺序。
 func (s *Store) AddUserPlaylistTracks(ctx context.Context, id string, tracks []model.Track) (model.UserPlaylist, error) {
 	for _, track := range tracks {
-		if !validPlaylistTrackID(track.ID) {
+		if !validPlaylistTrackID(model.TrackKey(track)) {
 			return model.UserPlaylist{}, ErrInvalidUserPlaylistTrack
 		}
 	}
@@ -291,12 +291,13 @@ func (s *Store) AddUserPlaylistTracks(ctx context.Context, id string, tracks []m
 func appendUserPlaylistTracks(ctx context.Context, tx *sql.Tx, p *model.UserPlaylist, tracks []model.Track) ([]model.Track, error) {
 	members := make(map[string]struct{}, len(p.Tracks)+len(tracks))
 	for _, track := range p.Tracks {
-		members[track.ID] = struct{}{}
+		members[model.TrackKey(track)] = struct{}{}
 	}
 	added := make([]model.Track, 0, len(tracks))
 	for _, track := range tracks {
-		if _, exists := members[track.ID]; !exists {
-			members[track.ID] = struct{}{}
+		key := model.TrackKey(track)
+		if _, exists := members[key]; !exists {
+			members[key] = struct{}{}
 			added = append(added, track)
 		}
 	}
@@ -331,7 +332,7 @@ func writeUserPlaylistTracks(ctx context.Context, tx *sql.Tx, id string, positio
 		if err != nil {
 			return err
 		}
-		if _, err := stmt.ExecContext(ctx, id, track.ID, string(data), position+i); err != nil {
+		if _, err := stmt.ExecContext(ctx, id, model.TrackKey(track), string(data), position+i); err != nil {
 			return err
 		}
 	}
@@ -351,7 +352,7 @@ func (s *Store) RemoveUserPlaylistTrack(ctx context.Context, id, trackID string)
 	}
 	return s.changeUserPlaylist(ctx, id, func(tx *sql.Tx, p *model.UserPlaylist) (bool, error) {
 		for i, track := range p.Tracks {
-			if track.ID != trackID {
+			if model.TrackKey(track) != trackID {
 				continue
 			}
 			if _, err := tx.ExecContext(ctx, "DELETE FROM user_playlist_tracks WHERE playlist_id=? AND track_id=?", id, trackID); err != nil {
@@ -378,7 +379,7 @@ func (s *Store) ReorderUserPlaylistTracks(ctx context.Context, id string, trackI
 		}
 		byID := make(map[string]model.Track, len(p.Tracks))
 		for _, track := range p.Tracks {
-			byID[track.ID] = track
+			byID[model.TrackKey(track)] = track
 		}
 		ordered := make([]model.Track, len(trackIDs))
 		changed := false
@@ -389,7 +390,7 @@ func (s *Store) ReorderUserPlaylistTracks(ctx context.Context, id string, trackI
 			}
 			delete(byID, trackID)
 			ordered[i] = track
-			changed = changed || p.Tracks[i].ID != trackID
+			changed = changed || model.TrackKey(p.Tracks[i]) != trackID
 		}
 		if !changed {
 			return false, nil

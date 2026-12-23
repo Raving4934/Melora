@@ -353,6 +353,29 @@ func (r *Registry) BookLibraryAlbums(ctx context.Context, category, order string
 	}
 	return BookLibraryPage{}, ErrUnsupported
 }
+
+// 只凭已验证目录或 RID 详情中的父书匹配章节，绝不把客户端传入的
+// 专辑号直接附加到同号歌曲上。旧目录缓存仍可按裸 RID 命中。
+func (r *Registry) chapterMetadata(ctx context.Context, id, album string) (model.CatalogMetadata, error) {
+	if old, ok := r.cachedMetadata(ctx, id, true); ok && old.Track.BookAlbumID == album && len(old.MusicInfo) > 0 {
+		return old, nil
+	}
+	k, ok := r.adapters["kw"].(*KW)
+	if !ok {
+		return model.CatalogMetadata{}, ErrNotFound
+	}
+	item, err := k.kwSongInfo(ctx, id)
+	if err != nil {
+		return model.CatalogMetadata{}, err
+	}
+	if item.MusicInfo["albumId"] != album {
+		return model.CatalogMetadata{}, ErrNotFound
+	}
+	item.Track.BookAlbumID = album
+	r.rememberMetadata(ctx, []model.CatalogMetadata{item})
+	return item, nil
+}
+
 func (r *Registry) Track(ctx context.Context, id string) (model.Track, error) {
 	a, e := r.byID(id)
 	if e != nil {
@@ -360,6 +383,10 @@ func (r *Registry) Track(ctx context.Context, id string) (model.Track, error) {
 	}
 	if cached, ok := r.cachedMetadata(ctx, id, false); ok {
 		return cached.Track, nil
+	}
+	if raw, album := model.SplitTrackKey(id); album != "" {
+		item, err := r.chapterMetadata(ctx, raw, album)
+		return item.Track, err
 	}
 	track, err := a.Track(ctx, id)
 	if err == nil {
@@ -375,6 +402,10 @@ func (r *Registry) MusicInfo(ctx context.Context, id string) (map[string]any, er
 	item, hasTrack := r.cachedMetadata(ctx, id, true)
 	if hasTrack && len(item.MusicInfo) > 0 {
 		return item.MusicInfo, nil
+	}
+	if raw, album := model.SplitTrackKey(id); album != "" {
+		chapter, err := r.chapterMetadata(ctx, raw, album)
+		return chapter.MusicInfo, err
 	}
 	music, err := a.MusicInfo(ctx, id)
 	if err != nil {

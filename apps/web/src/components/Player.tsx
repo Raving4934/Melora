@@ -1,3 +1,4 @@
+import { trackKey } from '../lib/track-key'
 import { LocalLyricSource, useLocalSong } from './LocalLyrics'
 import { SettingsChoice } from './SettingsChoice'
 import { useLyricSourceName } from '../lib/source-names'
@@ -130,7 +131,7 @@ function ModeButton() {
 export function SeekBar({ mini = false, showFeedback = false }: { mini?: boolean; showFeedback?: boolean }) {
   const position = usePlayer((state) => state.position)
   const duration = usePlayer((state) => state.duration)
-  const trackId = usePlayer((state) => state.track?.id)
+  const trackId = usePlayer((state) => trackKey(state.track))
   const drag = useRef<{ pointerId: number; trackId?: string; value?: number } | null>(null)
   const [preview, setPreview] = useState<{ trackId?: string; value: number }>()
   function finish(pointerId?: number, commit = false) {
@@ -138,7 +139,7 @@ export function SeekBar({ mini = false, showFeedback = false }: { mini?: boolean
     if (!pending || (pointerId !== undefined && pointerId !== pending.pointerId)) return
     drag.current = null
     setPreview(undefined)
-    if (commit && pending.value !== undefined && pending.trackId === usePlayer.getState().track?.id)
+    if (commit && pending.value !== undefined && pending.trackId === trackKey(usePlayer.getState().track))
       player.seek(pending.value)
   }
   const safeDuration = Number.isFinite(duration) && duration > 0 ? duration : 0
@@ -448,7 +449,7 @@ function useTrackLyrics(dialogId = '') {
   const bookId = usePlayer(currentBookId)
   const track = usePlayer((s) => s.track)
   const local = track?.providerId === 'local'
-  const lyricId = usePlayer((state) => (state.track ? state.resolvedTrack?.id || state.track.id : ''))
+  const lyricId = usePlayer((state) => (state.track ? trackKey(state.resolvedTrack ?? state.track) : ''))
   const wordLyrics = usePreference('wordLyrics')
   const simulate = usePreference('simulateWordLyrics') && wordLyrics && !bookId
   const duration = usePlayer((s) => (simulate ? s.duration || s.track?.duration || 0 : 0))
@@ -553,7 +554,7 @@ export function MiniPlayer({ compact }: { compact: boolean }) {
   const track = lyric.track
   const error = usePlayer((state) => state.error)
   const navigate = useNavigate()
-  const gesture = useMiniTrackGesture(track?.id, () => navigate('/now-playing'))
+  const gesture = useMiniTrackGesture(trackKey(track), () => navigate('/now-playing'))
   const trackCaption = track ? [track.title, track.artist].filter(Boolean).join(' · ') : '请选择歌曲'
   return (
     <footer className="mini-player player-mini" aria-label="音乐播放器">
@@ -966,7 +967,7 @@ export function NowPlaying() {
   const lyric = useTrackLyrics(localSourceId)
   const track = lyric.track
   const localAudio = usePlayer((state) => state.track?.providerId === 'local' || !!state.localPlaybackId)
-  useEffect(() => setLocalSourceId(''), [track?.id])
+  useEffect(() => setLocalSourceId(''), [trackKey(track)])
   const rate = usePlayer((state) => state.playbackRate)
   const quality = usePlayer((state) => playbackQualityGroup(state.requestedQuality))
   const resolvedQuality = usePlayer((state) => state.resolvedQuality)
@@ -1142,7 +1143,7 @@ export function NowPlaying() {
     >
       <AmbientCanvas
         cover={atmosphereCover ? assetURL(atmosphereCover) : undefined}
-        trackKey={track?.id}
+        trackKey={trackKey(track)}
         playing={playing}
         onTintChange={setPlayerTint}
       />

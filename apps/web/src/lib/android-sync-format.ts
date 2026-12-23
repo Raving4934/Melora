@@ -1,6 +1,7 @@
 import { backupObject, readAndroidBackup } from './android-sync-archive'
 import type { SavedMusic } from './saved-music'
 import type { Collection, Track } from './types'
+import { trackKey } from './track-key'
 
 export interface AndroidSong {
   source: string
@@ -231,6 +232,8 @@ export function toWebTrack(song: AndroidSong): Track | undefined {
   if (song.source === 'mg') id = song.copyrightId || id
   if (song.source === 'kw') id = id.replace(/^MUSIC_/, '')
   if (!safePlatformId(id) || (song.source === 'kg' && !/^[0-9a-f]{32}$/.test(id))) return
+  const bookId = song.isBookChapter ? toWebBookId(song.source, song.albumId) : undefined
+  if (song.isBookChapter && (!bookId || !/^[1-9]\d{0,18}$/.test(id))) return
   const parts = song.interval.split(':')
   const duration =
     parts.length >= 2 && parts.length <= 3 && parts.every((part) => /^\d{1,4}$/.test(part))
@@ -242,9 +245,7 @@ export function toWebTrack(song: AndroidSong): Track | undefined {
   return {
     id: song.source + ':' + id,
     providerId: song.source,
-    bookAlbumId: song.isBookChapter
-      ? toWebBookId(song.source, song.albumId)?.slice('kw:book_album_'.length)
-      : undefined,
+    bookAlbumId: bookId?.slice('kw:book_album_'.length),
     title: song.name || id,
     artist: song.singer,
     album: song.albumName,
@@ -253,6 +254,39 @@ export function toWebTrack(song: AndroidSong): Track | undefined {
     qualities: [],
     canDownload: false,
   }
+}
+
+export function androidUidAssignment() {
+  const assigned = new Map<string, string>()
+  const occupied = new Set<string>()
+  return (key: string, preferredMid?: string) => {
+    const existing = assigned.get(key)
+    if (existing) return existing
+    const match = /^(kw|kg|wy|tx|mg):([A-Za-z0-9_-]{1,100})(?:@([1-9]\d{0,18}))?$/.exec(key)
+    if (!match) return
+    const source = match[1]!
+    const id = match[2]!
+    const mid = preferredMid ?? (match[3] ? 'MUSIC_' + id : id)
+    let uid = source + '_' + mid
+    if (occupied.has(uid)) {
+      // Android 文件按 source_songmid 区分条目。酷我客户端也接受带 MUSIC_ 的编号。
+      const rid = mid.replace(/^MUSIC_/, '')
+      const alternate = mid === rid ? 'kw_MUSIC_' + rid : 'kw_' + rid
+      if (source !== 'kw' || !rid || !/^[1-9]\d{0,18}$/.test(rid) || occupied.has(alternate))
+        throw new Error('安卓备份无法同时保存这些同号曲目，请保留原资料。')
+      uid = alternate
+    }
+    assigned.set(key, uid)
+    occupied.add(uid)
+    return uid
+  }
+}
+
+export type AndroidUidFor = ReturnType<typeof androidUidAssignment>
+
+export function withAndroidSongUid<T extends AndroidSong>(song: T, uidFor: AndroidUidFor): T {
+  const uid = uidFor(trackKey(toWebTrack(song)), song.songmid)
+  return uid ? { ...song, songmid: uid.slice(song.source.length + 1) } : song
 }
 
 function safePlatformId(id: string) {
@@ -299,7 +333,7 @@ export function toAndroidTrack(
   const id = track.id.slice(track.providerId.length + 1)
   if (!safePlatformId(id) || !track.id.startsWith(track.providerId + ':')) return
   const seconds = Number.isFinite(track.duration) ? Math.max(0, Math.floor(track.duration)) : 0
-  const bookId = toWebBookId(track.providerId, albumId || track.bookAlbumId)
+  const bookId = toWebBookId(track.providerId, albumId) ?? toWebBookId(track.providerId, track.bookAlbumId)
   return {
     source: track.providerId,
     songmid: original?.songmid ?? id,

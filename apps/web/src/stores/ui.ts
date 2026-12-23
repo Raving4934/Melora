@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { Track } from '../lib/types'
+import { trackKey } from '../lib/track-key'
 export type SourceGateOperation = 'play' | 'download' | 'batch'
 type TrackSelection = Track | readonly Track[] | null
 
@@ -8,8 +9,9 @@ function selectedTracks(selection: TrackSelection) {
   const tracks = 'id' in selection ? [selection] : selection
   const ids = new Set<string>()
   const unique = tracks.filter((track) => {
-    if (ids.has(track.id)) return false
-    ids.add(track.id)
+    const key = trackKey(track)
+    if (ids.has(key)) return false
+    ids.add(key)
     return true
   })
   return unique.length ? unique : null

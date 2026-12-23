@@ -104,7 +104,7 @@ describe('备份导入与导出', () => {
       if (path === '/library/favorites/tracks') return Response.json(favorites)
       if (path === '/library/favorites/playlists') return Response.json(collections)
       if (path === '/library/history/entries') return Response.json([])
-      if (path === '/library/favorites/tracks/kw%3A220') {
+      if (path === '/library/favorites/tracks/kw%3A220%4042') {
         favorites = [track]
         return Response.json({ ok: true })
       }
@@ -206,7 +206,7 @@ it('在线歌单备份往返保留来源及已移除的歌曲，恢复时整单�
     importSource: { ...binding.importSource, id: 'wy:999' },
     lastSyncedIDs: ['wy:1', 'wy:2'],
     excludedImportedIDs: ['wy:2'],
-    locallyAddedIDs: ['kw:220'],
+    locallyAddedIDs: ['kw:220@42'],
   }
   const writes: unknown[] = []
   vi.stubGlobal(
@@ -229,4 +229,142 @@ it('在线歌单备份往返保留来源及已移除的歌曲，恢复时整单�
   const exported = await exportAndroidBackup()
   expect(exported.library.playlists[0]).toMatchObject({ ...binding, id: input.id })
   expect(exported.library.playlists[0]!.importSource).not.toHaveProperty('id')
+})
+
+it('同号歌曲和不同父书章节导入时各自独立，原始编号不变', async () => {
+  const songs = [
+    { ...chapter, name: '普通歌', isBookChapter: false, albumId: '9' },
+    { ...chapter, songmid: 'MUSIC_220' },
+    { ...chapter, albumId: '99' },
+  ]
+  const preview = await previewAndroidImport(
+    jsonFile({
+      ...original,
+      library: {
+        ...original.library,
+        favorites: songs,
+        recents: songs,
+        playlists: [{ ...original.library.playlists[0]!, songs }],
+      },
+    }),
+  )
+  const ids = ['kw:220', 'kw:220@42', 'kw:220@99']
+  expect(preview.tracks.map((t) => t.trackId)).toEqual(ids)
+  expect(preview.own[0]?.trackIds).toEqual(ids)
+  const rows = mergeRecentEntries([], preview.recents)
+  expect(rows.map((e) => e.track.id)).toEqual(['kw:220', 'kw:220', 'kw:220'])
+  expect(rows.map((e) => e.track.bookAlbumId)).toEqual([undefined, '42', '99'])
+})
+
+it('Web 备份给同号收藏、历史和歌单保留独立安卓编号', async () => {
+  const song: Track = { ...track, title: '同号歌曲', bookAlbumId: undefined }
+  const mixed = [track, song]
+  const history: HistoryEntry[] = mixed.map((entry, index) => ({
+    track: entry,
+    kind: index === 0 ? 'audiobook' : 'track',
+    contextId: index === 0 ? album.id : undefined,
+    playedAt: (chapter.playedAt - index * 1000) * 1_000_000,
+    playCount: 1,
+    completedCount: 0,
+    skipCount: 0,
+    listenedMs: 0,
+  }))
+  const bound: UserPlaylist = {
+    id: 'local:mixed',
+    title: '同号混合',
+    providerId: 'local',
+    trackCount: 2,
+    coverUrl: '',
+    description: '',
+    tracks: mixed,
+    createdAt: '',
+    updatedAt: '',
+    importSource: { source: 'kw', value: 'https://www.kuwo.cn/playlist_detail/99', id: 'kw:playlist_99' },
+    lastSyncedIDs: ['kw:220'],
+    locallyAddedIDs: ['kw:220@42'],
+  }
+  const excluded: UserPlaylist = {
+    ...bound,
+    id: 'local:excluded',
+    trackCount: 1,
+    tracks: [track],
+    excludedImportedIDs: ['kw:220'],
+  }
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string) =>
+      Response.json(
+        url.endsWith('/favorites/tracks')
+          ? mixed
+          : url.endsWith('/history/entries')
+            ? history
+            : url.endsWith('/playlists/local%3Amixed')
+              ? bound
+              : url.endsWith('/playlists/local%3Aexcluded')
+                ? excluded
+                : url.endsWith('/library/playlists')
+                  ? [bound, excluded]
+                  : [],
+      ),
+    ),
+  )
+  recordSyncedBookProgress(track, album.id, 66, 300)
+  const exported = await exportAndroidBackup()
+  for (const songs of [exported.library.favorites, exported.library.recents])
+    expect(songs.map(({ songmid }) => songmid).sort()).toEqual(['220', 'MUSIC_220'])
+  const imported = await previewAndroidImport(jsonFile(exported))
+  expect(imported.tracks.map(({ trackId }) => trackId)).toEqual(['kw:220@42', 'kw:220'])
+  expect(imported.own[0]).toMatchObject({
+    trackIds: ['kw:220@42', 'kw:220'],
+    lastSyncedUids: ['kw_220'],
+    locallyAddedUids: ['kw_MUSIC_220'],
+  })
+  expect(imported.own[1]).toMatchObject({
+    trackIds: ['kw:220@42'],
+    lastSyncedUids: ['kw_220'],
+    excludedImportedUids: ['kw_220'],
+    locallyAddedUids: ['kw_MUSIC_220'],
+  })
+  expect(imported.checkpoints).toEqual([
+    expect.objectContaining({
+      track: expect.objectContaining({ id: 'kw:220', bookAlbumId: '42' }),
+      position: 66,
+    }),
+  ])
+  const book = JSON.parse(String(exported.playbackProgress['book:2:kw:42']))
+  expect(book.uid).toBe('kw_MUSIC_220')
+  expect(imported.skipped).toBe(0)
+})
+
+it('不同专辑的同号章节在安卓断点备份中分别恢复', async () => {
+  const other = { ...track, bookAlbumId: '99' }
+  recordSyncedBookProgress(track, album.id, 61, 300)
+  recordSyncedBookProgress(other, 'kw:book_album_99', 74, 300)
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => Response.json([])),
+  )
+  const exported = await exportAndroidBackup()
+  const first = JSON.parse(String(exported.playbackProgress['book:2:kw:42']))
+  const second = JSON.parse(String(exported.playbackProgress['book:2:kw:99']))
+  expect(first.uid).not.toBe(second.uid)
+  const imported = await previewAndroidImport(jsonFile(exported))
+  expect(imported.checkpoints).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ contextId: album.id, position: 61 }),
+      expect.objectContaining({ contextId: 'kw:book_album_99', position: 74 }),
+    ]),
+  )
+})
+
+it('三条同号记录无法写入两个旧安卓编号时，导出给出明确错误', async () => {
+  const song = { ...track, title: '同号歌曲', bookAlbumId: undefined }
+  const other = { ...track, title: '其它书的同号章', bookAlbumId: '43' }
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string) =>
+      Response.json(url.endsWith('/favorites/tracks') ? [song, track, other] : []),
+    ),
+  )
+  await expect(exportAndroidBackup()).rejects.toThrow('安卓备份无法同时保存这些同号曲目')
 })

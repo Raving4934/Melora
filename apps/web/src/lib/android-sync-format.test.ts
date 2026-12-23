@@ -120,6 +120,29 @@ describe('安卓备份格式', () => {
     })
   })
 
+  it('安卓歌曲与同号章节保留原编号和章节父专辑', async () => {
+    const { library } = await parseAndroidBackup(
+      androidZip({
+        'favorites.json': {
+          favorites: [
+            { ...favorite, name: '同号歌曲', isBookChapter: false },
+            { ...favorite, songmid: 'MUSIC_423' },
+          ],
+        },
+      }),
+    )
+    const [song, chapter] = library.favorites
+    expect(toWebTrack(song!)).toMatchObject({ id: 'kw:423', bookAlbumId: undefined })
+    const track = toWebTrack(chapter!)!
+    expect(track).toMatchObject({ id: 'kw:423', bookAlbumId: '789' })
+    expect(toAndroidTrack(track, undefined, chapter)).toMatchObject({
+      songmid: 'MUSIC_423',
+      isBookChapter: true,
+      albumId: '789',
+    })
+    expect(toWebTrack({ ...chapter!, albumId: undefined })).toBeUndefined()
+  })
+
   it('读取带有字符串化资料库的早期 JSON 备份', async () => {
     const data = new Blob([
       JSON.stringify({ version: 1, library: JSON.stringify({ favorites: [favorite] }) }),

@@ -11,6 +11,7 @@ import {
   type PlayerSession,
 } from './player-session'
 import { setPreference } from './preferences'
+import { trackKey } from './track-key'
 
 const track = {
   id: 'demo:one',
@@ -158,7 +159,7 @@ describe('有界缓存、旧数据和偏好校验', () => {
       track: tracks[61],
       queue: tracks,
       collectionId: 'kw:book_album_7',
-      trackIds: tracks.map((item) => item.id),
+      trackIds: tracks.map(trackKey),
       bookQueue: 'full',
     })
     expect(readPlayerSession()).toMatchObject({
@@ -271,6 +272,84 @@ describe('有界缓存、旧数据和偏好校验', () => {
       playbackRate: 1.5,
     })
   })
+  it('同号歌曲与不同专辑的章节各自恢复，断点只属于保存的章节', () => {
+    const song = { ...track, id: 'kw:81', providerId: 'kw' }
+    const episode = { ...song, bookAlbumId: '99' }
+    const other = { ...song, bookAlbumId: '100' }
+    const queue = [song, episode, other]
+    change({
+      track: episode,
+      queue,
+      collectionId: 'local:mixed',
+      trackIds: ['kw:81', 'kw:81@99', 'kw:81@100'],
+      nextTrackIds: ['kw:81@100'],
+      duration: 90,
+      position: 38,
+      historyRecorded: true,
+      historyGeneration: 4,
+    })
+    expect(readPlayerSession()).toMatchObject({
+      track: episode,
+      queue,
+      trackIds: ['kw:81', 'kw:81@99', 'kw:81@100'],
+      nextTrackIds: ['kw:81@100'],
+      historyRecorded: true,
+      historyGeneration: 4,
+      position: 38,
+    })
+    const progress = JSON.parse(localStorage.getItem(keys.playback)!)
+    expect(progress.trackId).toBe('kw:81@99')
+    seed({ version: 1, track: song, queue }, progress)
+    expect(readPlayerSession()).toMatchObject({
+      queue,
+      track: song,
+      position: 0,
+      historyRecorded: false,
+    })
+  })
+
+  it('仅有一条对应章节时恢复旧版裸编号的队列成员和断点', () => {
+    const episode = { ...track, id: 'kw:81', providerId: 'kw', bookAlbumId: '99' }
+    const next = { ...episode, id: 'kw:82' }
+    seed(
+      {
+        version: 1,
+        track: episode,
+        queue: [episode, next],
+        collectionId: 'kw:book_album_99',
+        trackIds: [episode.id, next.id],
+        nextTrackIds: [next.id],
+      },
+      { version: 1, trackId: episode.id, position: 37, duration: 90, historyRecorded: true },
+    )
+    expect(readPlayerSession()).toMatchObject({
+      track: episode,
+      queue: [episode, next],
+      collectionId: 'kw:book_album_99',
+      bookQueue: 'window',
+      trackIds: ['kw:81@99', 'kw:82@99'],
+      nextTrackIds: ['kw:82@99'],
+      position: 37,
+      historyRecorded: true,
+    })
+  })
+
+  it('旧版混合队列中裸编号保留为歌曲，章节不沿用模糊的断点', () => {
+    const song = { ...track, id: 'kw:81', providerId: 'kw' }
+    const episode = { ...song, bookAlbumId: '99' }
+    seed(
+      { version: 1, track: episode, queue: [episode, song], nextTrackIds: [song.id] },
+      { version: 1, trackId: song.id, position: 37, duration: 90, historyRecorded: true },
+    )
+    expect(readPlayerSession()).toMatchObject({
+      track: episode,
+      queue: [episode, song],
+      nextTrackIds: ['kw:81'],
+      position: 0,
+      historyRecorded: false,
+    })
+  })
+
   it('关闭记住进度后恢复时忽略旧位置，仅保存当前曲目和其它播放偏好', () => {
     change({ track, queue: [track], duration: 90, position: 37 })
     expect(readPlayerSession().position).toBe(37)

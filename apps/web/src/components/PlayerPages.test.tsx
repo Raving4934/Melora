@@ -439,7 +439,7 @@ it.each([false, true])('舞台略过片头和尾奏署名，保留原始光点�
 it('舞台不把听书字幕中的职务或人名当作歌曲署名', () => {
   viewport(1024, 720)
   usePlayer.setState({ track: { ...track, bookAlbumId: '123' } })
-  queryClient.setQueryData([`/tracks/${idPath(track.id)}/lyrics`], {
+  queryClient.setQueryData([`/tracks/${idPath(track.id + '@123')}/lyrics`], {
     ...lyrics,
     lines: [lyrics.lines[0], { time: 12, text: '制作人：请进' }],
   })

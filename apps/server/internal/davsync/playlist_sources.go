@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"slices"
+	"strings"
 
 	"melora/internal/model"
 	"melora/internal/playlistsource"
@@ -40,16 +41,48 @@ func playlistChapterAlbum(song Row) string {
 func playlistMediaConflict(a, b Row) bool {
 	ours, _ := rowSongs(a)
 	theirs, _ := rowSongs(b)
-	albums := make(map[string]string, len(ours))
+	byWire := make(map[string]string, len(ours))
+	ourTracks := make(map[string]bool, len(ours))
+	theirTracks := make(map[string]bool, len(theirs))
 	for _, song := range ours {
-		albums[CanonicalKey("songs", song)] = playlistChapterAlbum(song)
+		key := CanonicalKey("songs", song)
+		byWire[Key("songs", song)], ourTracks[key] = key, true
 	}
 	for _, song := range theirs {
-		if album, exists := albums[CanonicalKey("songs", song)]; exists && album != playlistChapterAlbum(song) {
+		theirTracks[CanonicalKey("songs", song)] = true
+	}
+	for _, song := range theirs {
+		key := CanonicalKey("songs", song)
+		old, reused := byWire[Key("songs", song)]
+		// 允许同号的两个实体共存。只有旧编号被单独改成另一种内容时才保留冲突。
+		if reused && old != key && !ourTracks[key] && !theirTracks[old] {
 			return true
 		}
 	}
 	return false
+}
+
+func appendPlaylistWireSongs(original, additions []Row) ([]Row, bool) {
+	used := make(map[string]bool, len(original)+len(additions))
+	songs := slices.Grow(slices.Clone(original), len(additions))
+	for _, song := range original {
+		used[Key("songs", song)] = true
+	}
+	for _, song := range additions {
+		id := Key("songs", song)
+		if used[id] {
+			mid, kuwo := strings.CutPrefix(id, "kw_")
+			alternate := AlternateKuwoMid(mid)
+			if !kuwo || alternate == "" || used["kw_"+alternate] {
+				return nil, false
+			}
+			song = put(song, "songmid", alternate)
+			id = "kw_" + alternate
+		}
+		used[id] = true
+		songs = append(songs, song)
+	}
+	return songs, true
 }
 
 // ImportedPlaylistSignature covers the portable fields that can replace
@@ -66,9 +99,18 @@ func ImportedPlaylistSignature(row Row) string {
 	songs, _ := rowSongs(row)
 	members := make([][2]string, len(songs))
 	aliases := make(map[string]string, len(songs))
+	counts := make(map[string]int, len(songs))
 	for i, song := range songs {
-		id := CanonicalKey("songs", song)
+		id, _ := model.SplitTrackKey(CanonicalKey("songs", song))
 		members[i] = [2]string{id, playlistChapterAlbum(song)}
+		counts[id]++
+	}
+	for i, song := range songs {
+		id := members[i][0]
+		if counts[id] > 1 {
+			// 同号成员的来源基线和手动加入状态也须分开。旧单成员签名保留版本兼容。
+			id = CanonicalKey("songs", song)
+		}
 		aliases[Key("songs", song)] = id
 	}
 	data := []any{source.Source, identity, members}

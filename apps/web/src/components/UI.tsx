@@ -1,3 +1,4 @@
+import { trackKey } from '../lib/track-key'
 import { useWidePlayer } from './useWidePlayer'
 import { playBook } from '../lib/play-book'
 import {
@@ -269,7 +270,9 @@ export function CollectionPlayButton({
   const playingTrackIds = usePlayer((s) => s.trackIds)
 
   const isCurrent =
-    playingCollectionId === item.id && currentTrack !== null && playingTrackIds.includes(currentTrack.id)
+    playingCollectionId === item.id &&
+    currentTrack !== null &&
+    playingTrackIds.includes(trackKey(currentTrack))
   const isThisPlaying = isCurrent && isPlaying
   const handlePlay = (e: React.MouseEvent) => {
     e.preventDefault()

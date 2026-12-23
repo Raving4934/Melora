@@ -1,6 +1,7 @@
+import { groupFavorites, groupHistory } from './library-groups'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { queryClient } from './api'
-import { activateDataIdentity, CLIENT_DATA_KEYS, readClientData } from './data-identity'
+import { activateDataIdentity, CLIENT_DATA_KEYS, readClientData, writeClientData } from './data-identity'
 import { setFavorite } from './favorites'
 import { clearRecentSources, librarySources, prepareRecentSource } from './library-sources'
 import type { Collection, HistoryEntry, Track } from './types'
@@ -124,4 +125,50 @@ it('切换数据代际清除缓存快照，迟到提交不写入新库', () => {
   delayed?.()
   expect(librarySources().collections.size).toBe(0)
   expect(readClientData(CLIENT_DATA_KEYS.librarySources)).toBeNull()
+})
+
+it('同号歌曲与章节独立归类、收藏和删除，清空历史不丢失父书', async () => {
+  const song = { ...chapter, title: '同号歌曲' }
+  const episode = { ...chapter, bookAlbumId: '7' }
+  const favorited = [song, episode]
+  queryClient.setQueryData([favoritesPath], favorited)
+  const entries: HistoryEntry[] = [
+    { ...entry, track: episode },
+    { ...entry, track: song, kind: 'track', contextId: undefined },
+  ]
+  queryClient.setQueryData([historyPath], entries)
+  const sources = librarySources()
+  const groups = groupHistory(entries, sources, new Map())
+  expect(groups.songs).toEqual([song])
+  expect(groups.programs).toEqual([episode])
+  expect(groupFavorites(favorited, [], groups.chapters)).toMatchObject({ songs: [song], programs: [episode] })
+  clearRecentSources()
+  queryClient.removeQueries({ queryKey: [historyPath] })
+  expect(librarySources().chapters.get('kw:77@7')).toBe(bookId)
+  expect(librarySources().chapters.has('kw:77')).toBe(false)
+  const request = vi.fn(async () => new Response(null, { status: 204 }))
+  vi.stubGlobal('fetch', request)
+  await setFavorite('tracks', episode, false)
+  expect(request).toHaveBeenCalledWith(
+    expect.stringContaining('kw%3A77%407'),
+    expect.objectContaining({ method: 'DELETE' }),
+  )
+  expect(queryClient.getQueryData([favoritesPath])).toEqual([song])
+})
+
+it('旧版收藏归属由已核实的章节接管，取消后同号歌曲仍是单曲', async () => {
+  writeClientData(CLIENT_DATA_KEYS.librarySources, JSON.stringify({ chapters: [[chapter.id, bookId]] }))
+  const song = { ...chapter, title: '同号歌曲' }
+  const episode = { ...chapter, bookAlbumId: '7' }
+  const favorites = [song, episode]
+  queryClient.setQueryData([favoritesPath], favorites)
+  const { chapters } = librarySources()
+  expect([...chapters]).toEqual([['kw:77@7', bookId]])
+  expect(groupFavorites(favorites, [], chapters).songs).toEqual([song])
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response(null, { status: 204 })),
+  )
+  await setFavorite('tracks', episode, false)
+  expect(librarySources().chapters.size).toBe(0)
 })

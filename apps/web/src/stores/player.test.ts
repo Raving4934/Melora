@@ -934,12 +934,12 @@ describe('play-info 共享后端合同', () => {
   })
   it('听书直连在元数据前失败，切到中转后仍定位用户指定的章节进度', async () => {
     const chapter = { ...liveTrack, id: 'kw:112233', providerId: 'kw', bookAlbumId: '5678' }
-    resolve = () => ({ ...live, trackId: chapter.id })
+    resolve = () => ({ ...live, trackId: 'kw:112233@5678' })
     player.setRate(1)
     currentAudio!.play.mockRejectedValueOnce(new DOMException('network', 'NotSupportedError'))
     currentAudio!.autoMetadata = false
     await player.play(chapter, [chapter], { position: 36 })
-    expect(currentAudio!.src).toContain('/kw%3A112233/stream?ref=' + streamId)
+    expect(currentAudio!.src).toContain('/kw%3A112233%405678/stream?ref=' + streamId)
     currentAudio!.metadata()
     expect(currentAudio!.currentTime).toBe(36)
     expect(playedRequests()).toHaveLength(1)
@@ -2717,7 +2717,7 @@ describe('播放设置', () => {
     const history = requests.find(
       ({ init, url }) => init?.method === 'POST' && url.pathname.endsWith('/history'),
     )
-    expect(JSON.parse(String(history?.init?.body))).toEqual({ trackId: direct.id, kind: 'track' })
+    expect(JSON.parse(String(history?.init?.body))).toEqual({ trackId: 'kw:1234@7', kind: 'track' })
   })
 
   it('关闭记录进度后从头播放，不覆盖已保存的听书断点', async () => {
@@ -2759,6 +2759,103 @@ describe('安卓播放队列与听书续播', () => {
       })
     })
   }
+
+  it('同号歌曲与章节可以分别入队、选择下一首和单独移除', async () => {
+    const song = { ...first, id: 'kw:81', providerId: 'kw', title: '同号歌曲' }
+    const episode = { ...song, title: '第八十一集', bookAlbumId: '99' }
+    const otherEpisode = { ...episode, title: '另一专辑的八十一集', bookAlbumId: '100' }
+    expect(player.enqueue([song, episode, otherEpisode, episode])).toBe(3)
+    await player.play(song)
+
+    usePlayer.setState({ mode: 'shuffle' })
+    expect(player.enqueueNext(episode)).toBe(true)
+    expect(usePlayer.getState().nextTrackIds).toEqual(['kw:81@99'])
+    await player.next()
+    expect(usePlayer.getState().track).toEqual(episode)
+    expect(playedRequests().map(({ url }) => decodeURIComponent(url.pathname))).toEqual([
+      '/api/v1/tracks/kw:81/play-info',
+      '/api/v1/tracks/kw:81@99/play-info',
+    ])
+    await vi.waitFor(() =>
+      expect(
+        requests
+          .filter(({ url }) => url.pathname.endsWith('/history'))
+          .map(({ init }) => JSON.parse(String(init?.body))),
+      ).toEqual([
+        { trackId: 'kw:81', kind: 'track' },
+        { trackId: 'kw:81@99', kind: 'track' },
+      ]),
+    )
+    player.remove('kw:81@100')
+    player.remove('kw:81')
+    expect(usePlayer.getState().queue).toEqual([episode])
+  })
+
+  it('混合歌单按所选章节切歌，自动清理仅移除播完的歌曲', async () => {
+    const song = { ...first, id: 'kw:81', providerId: 'kw', title: '同号歌曲' }
+    const episode = { ...song, title: '第八十一集', bookAlbumId: '99' }
+    const mixedCollection = 'local:mixed'
+    const queue = [song, episode]
+    setPreference('clearPlayed', true)
+    await player.playCollection(mixedCollection, queue, episode)
+    expect(usePlayer.getState()).toMatchObject({
+      track: episode,
+      queue,
+      trackIds: ['kw:81', 'kw:81@99'],
+    })
+    await player.playCollection(mixedCollection, queue, song)
+    currentAudio!.end()
+    await vi.waitFor(() =>
+      expect(usePlayer.getState()).toMatchObject({
+        track: episode,
+        queue: [episode],
+        trackIds: ['kw:81@99'],
+        playing: true,
+      }),
+    )
+  })
+
+  it('同号歌曲和章节的自然播放结局分别发送给对应历史', async () => {
+    const song = { ...first, id: 'kw:81', providerId: 'kw', title: '同号歌曲' }
+    const episode = { ...song, title: '第八十一集', bookAlbumId: '99' }
+    const fetchFixture = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const response = await fetchFixture(input, init)
+      if (String(input).endsWith('/library/history') && init?.method === 'POST')
+        return json({ ok: true, historyGeneration: 7 })
+      return response
+    })
+    await player.play(song, [song, episode])
+    currentAudio!.end()
+    await vi.waitFor(() => expect(usePlayer.getState()).toMatchObject({ track: episode, playing: true }))
+    // 播完最后一首时留在当前项，避免循环影响历史回执断言。
+    usePlayer.setState({ queue: [] })
+    currentAudio!.end()
+    await vi.waitFor(() =>
+      expect(
+        requests
+          .filter(({ url }) => url.pathname.endsWith('/outcome'))
+          .map(({ url, init }) => [decodeURIComponent(url.pathname), JSON.parse(String(init?.body))])
+          .sort(),
+      ).toEqual([
+        [
+          '/api/v1/library/history/kw:81/outcome',
+          expect.objectContaining({ historyGeneration: 7, completed: true }),
+        ],
+        [
+          '/api/v1/library/history/kw:81@99/outcome',
+          expect.objectContaining({ historyGeneration: 7, completed: true }),
+        ],
+      ]),
+    )
+  })
+
+  it('单独播放有声章节时不接受裸编号返回的同号媒体', async () => {
+    const episode = { ...first, id: 'kw:81', providerId: 'kw', title: '第八十一集', bookAlbumId: '99' }
+    resolve = () => ({ ...info, trackId: 'kw:81' })
+    await player.play(episode)
+    expect(usePlayer.getState().error).toContain('与请求不匹配')
+  })
 
   it('批量追加按输入顺序去重且保持当前音频；点播新歌插入当前之后', async () => {
     await player.play(second, [first, second, third])
@@ -2894,6 +2991,28 @@ describe('安卓播放队列与听书续播', () => {
       queue: [lastChapter],
       bookQueue: 'window',
       position: 42,
+      playing: false,
+    })
+  })
+
+  it('书内冷恢复按父专辑选择章节，不误选同号歌曲', async () => {
+    const sameNumberSong = { ...track, id: nextChapter.id, providerId: 'kw', title: '同号歌曲' }
+    const queue = [chapter, sameNumberSong, nextChapter]
+    await player.playCollection(album, [chapter, nextChapter])
+    player.pause()
+    // 浏览器曾保存混合队列及整本标记。恢复时断点仍应定位相同父书的章节。
+    usePlayer.setState({
+      queue,
+      trackIds: ['kw:7001@7', 'kw:7002', 'kw:7002@7'],
+      bookQueue: 'window',
+    })
+    recordSyncedBookProgress(nextChapter, album, 43, 90)
+    player.restoreDataSession()
+    expect(usePlayer.getState()).toMatchObject({
+      track: nextChapter,
+      queue,
+      bookQueue: 'window',
+      position: 43,
       playing: false,
     })
   })

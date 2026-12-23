@@ -1,3 +1,4 @@
+import { trackKey } from '../lib/track-key'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   ArrowDownWideNarrow,
@@ -52,7 +53,7 @@ export function BookDetail({
   const remember = usePreference('rememberProgress')
   const current = usePlayer((s) =>
     s.track &&
-    ((s.collectionId === album.id && s.trackIds.includes(s.track.id)) ||
+    ((s.collectionId === album.id && s.trackIds.includes(trackKey(s.track))) ||
       (s.track.bookAlbumId && 'kw:book_album_' + s.track.bookAlbumId === album.id))
       ? s.track
       : null,
@@ -103,7 +104,7 @@ export function BookDetail({
   }
   useLayoutEffect(() => {
     if (!target || target.page !== album.page) return
-    if (target.id) focusRow(root.current, target.id)
+    if (target.id) focusRow(root.current, trackKey(album.tracks?.find((t) => t.id === target.id)))
     else root.current?.querySelector('.detail-list')?.scrollIntoView?.({ block: 'start' })
     setTarget(undefined)
   }, [album, target])

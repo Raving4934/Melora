@@ -266,42 +266,48 @@ func (w window) includes(entry *edit) bool {
 	return w.contains(entry.key.field, timestamp)
 }
 
-func recentEditRow(entry *edit) Row {
+func editRow(entry *edit) Row {
 	if entry.after != nil {
 		return entry.after
 	}
 	return entry.before
 }
 
-func groupRecentVersions(raw rowID, versions []markedEdit) [][]markedEdit {
-	if raw.field != "recents" || !strings.HasPrefix(raw.id, "kw_") {
+func trackWireField(field string) bool {
+	return field == "recents" || field == "favorites"
+}
+
+func groupTrackVersions(raw rowID, versions []markedEdit) [][]markedEdit {
+	if len(versions) < 2 || !trackWireField(raw.field) || !strings.HasPrefix(raw.id, "kw_") {
 		return [][]markedEdit{versions}
 	}
-	// 保留 Android 原始键和对应的分支时钟，但分别判定同号歌曲与听书章节。
-	var tracks, chapters []markedEdit
+	// 保留 Android 的原始键与编辑时钟，在合并时按曲目及父书区分内容。
+	byTrack := make(map[rowID][]markedEdit)
 	for _, version := range versions {
-		known := recentEditRow(version.entry)
-		chapter := isChapter(known)
-		if known == nil && version.entry.deletedPlaybackTime > 0 {
-			// 旧设备冲突决议的删除标记可能没有正文。只依据同一原始键、同一播放时间判断类型。
+		row := editRow(version.entry)
+		if row == nil && raw.field == "recents" && version.entry.deletedPlaybackTime > 0 {
+			// 旧设备的删除决议只有原始键和播放时间。优先依据已经观察到的同一条记录认出其类型。
 			for _, other := range versions {
-				row := recentEditRow(other.entry)
-				if historyTime(raw.field, row) != version.entry.deletedPlaybackTime {
+				candidate := editRow(other.entry)
+				if historyTime(raw.field, candidate) != version.entry.deletedPlaybackTime {
 					continue
 				}
-				chapter = isChapter(row)
-				if !chapter {
+				if row == nil || covers(version.entry.clock, other.entry.clock) {
+					row = candidate
+				}
+				if !isChapter(candidate) && covers(version.entry.clock, other.entry.clock) {
 					break
 				}
 			}
 		}
-		if chapter {
-			chapters = append(chapters, version)
-		} else {
-			tracks = append(tracks, version)
-		}
+		key := groupKey(raw, row)
+		byTrack[key] = append(byTrack[key], version)
 	}
-	return [][]markedEdit{tracks, chapters}
+	groups := make([][]markedEdit, 0, len(byTrack))
+	for _, key := range sortedRows(byTrack) {
+		groups = append(groups, byTrack[key])
+	}
+	return groups
 }
 
 func replayAfterAliasDeletion(key rowID, play, deleted remoteRow) bool {
@@ -342,7 +348,7 @@ func readView(dir directory) (map[rowID]remoteRow, window) {
 				inside = append(inside, version)
 			}
 		}
-		for _, group := range groupRecentVersions(raw, inside) {
+		for _, group := range groupTrackVersions(raw, inside) {
 			if len(group) == 0 {
 				continue
 			}
@@ -361,10 +367,10 @@ func readView(dir directory) (map[rowID]remoteRow, window) {
 			row, conflict := reviewHeads(raw.field, heads)
 			known := row
 			if known == nil {
-				if raw.field == "recents" && strings.HasPrefix(raw.id, "kw_") {
+				if trackWireField(raw.field) && strings.HasPrefix(raw.id, "kw_") {
 					// 同组的正文仍可帮助识别只有原始键的删除标记。旧编辑的前后类型可能不同。
 					for _, candidate := range group {
-						if known = recentEditRow(candidate.entry); known != nil {
+						if known = editRow(candidate.entry); known != nil {
 							break
 						}
 					}
@@ -548,7 +554,11 @@ func newerLocal(field string, local Row, remote remoteRow, prior seenRow) (Row, 
 			additions := newSongs(local, seenMembers(prior.Members, row))
 			if len(additions) != 0 {
 				original, _ := rowSongs(row)
-				return put(row, "songs", append(slices.Clone(original), additions...)), false
+				merged, ok := appendPlaylistWireSongs(original, additions)
+				if !ok {
+					return nil, true
+				}
+				return put(row, "songs", merged), false
 			}
 		}
 	case "books":

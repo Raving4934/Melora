@@ -1,3 +1,4 @@
+import { trackKey } from './track-key'
 import { currentDataGeneration } from './data-identity'
 import { isPlaybackQuality, measuredPlaybackAudio } from './play-quality'
 import { sanitizeSessionTrack, type PlayerSession } from './player-session'
@@ -58,7 +59,7 @@ export function saveReload(
       JSON.stringify({
         time: Date.now(),
         generation: currentDataGeneration(),
-        trackId: session.track.id,
+        trackId: trackKey(session.track),
         playing,
         position: getPreferences().rememberProgress ? position : 0,
         quality: session.quality,
@@ -81,7 +82,7 @@ export function takeReload(session: PlayerSession) {
     const saved = JSON.parse(raw)
     if (
       saved?.generation !== currentDataGeneration() ||
-      saved.trackId !== session.track.id ||
+      saved.trackId !== trackKey(session.track) ||
       typeof saved.playing !== 'boolean' ||
       typeof saved.time !== 'number' ||
       saved.time > Date.now() ||

@@ -1,13 +1,16 @@
 import { useSyncExternalStore } from 'react'
 import { MAX_CATALOG_PAGE } from './api'
 import {
+  androidUidAssignment,
   backupTime,
   parseAndroidSong,
   toAndroidTrack,
   toWebBookId,
   toWebTrack,
+  withAndroidSongUid,
   type AndroidProgress,
   type AndroidSong,
+  type AndroidUidFor,
 } from './android-sync-format'
 import {
   CLIENT_DATA_KEYS,
@@ -296,10 +299,10 @@ export function mergeBookRecords(rows: AndroidBookProgress[]) {
   )
 }
 
-export function exportBookProgress(): AndroidProgress {
+export function exportBookProgress(uidFor: AndroidUidFor = androidUidAssignment()): AndroidProgress {
   const result: AndroidProgress = {}
   for (const point of androidBookProgress()) {
-    const song = point.song
+    const song = withAndroidSongUid(point.song, uidFor)
     const uid = song.source + '_' + song.songmid
     const bookKey = 'book:2:kw:' + song.albumId
     if (!Object.hasOwn(result, bookKey)) {

@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"melora/internal/model"
 )
 
 const (
@@ -152,6 +154,18 @@ func Key(field string, row Row) string {
 	return ""
 }
 
+// AlternateKuwoMid 返回 Android 已支持的同一酷我编号的另一种表示。
+func AlternateKuwoMid(mid string) string {
+	id := strings.TrimPrefix(mid, "MUSIC_")
+	if !decimalID.MatchString(id) {
+		return ""
+	}
+	if mid == id {
+		return "MUSIC_" + id
+	}
+	return id
+}
+
 func platform(source string) bool {
 	switch source {
 	case "kw", "kg", "mg", "tx", "wy":
@@ -186,14 +200,19 @@ func CanonicalKey(field string, row Row) string {
 			}
 		}
 		if trackID.MatchString(id) {
-			if field == "recents" && source == "kw" {
-				// 曲目和听书章节可能使用同一个酷我编号。两个新键避免沿用旧合并记录的同步标记。
-				if isChapter(row) {
-					return "book:" + source + ":" + id
-				}
-				return "track:" + source + ":" + id
+			track := model.Track{ID: source + ":" + id}
+			if source == "kw" && isChapter(row) {
+				track.BookAlbumID = bookAlbumID(source, optionalID(row["albumId"]))
 			}
-			return source + ":" + id
+			key := model.TrackKey(track)
+			if field == "recents" && source == "kw" {
+				// 保留历史同步标记的类型前缀，并区分不同父专辑的章节。
+				if key != track.ID {
+					return "book:" + key
+				}
+				return "track:" + key
+			}
+			return key
 		}
 	case "favoritePlaylists":
 		id := strings.TrimPrefix(optionalID(row["id"]), source+":")

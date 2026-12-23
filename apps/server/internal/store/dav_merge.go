@@ -240,7 +240,7 @@ func mergeDAVFavorites(ctx context.Context, tx *sql.Tx, rows davsync.Rows) (int,
 			return 0, err
 		}
 		count, err := add("INSERT INTO favorite_tracks(id,payload,added_at) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING",
-			track.ID, track)
+			model.TrackKey(track), track)
 		if err != nil {
 			return 0, err
 		}

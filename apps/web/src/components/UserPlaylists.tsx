@@ -1,3 +1,4 @@
+import { trackKey } from '../lib/track-key'
 import { useId, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { Check, ListMusic, LoaderCircle, Plus } from 'lucide-react'
@@ -208,7 +209,7 @@ export function PlaylistEditor({
 
 export function AddToPlaylistDialog() {
   const tracks = useUI((state) => state.playlistTracks)
-  return tracks ? <AddToPlaylist key={JSON.stringify(tracks.map(({ id }) => id))} tracks={tracks} /> : null
+  return tracks ? <AddToPlaylist key={JSON.stringify(tracks.map(trackKey))} tracks={tracks} /> : null
 }
 function AddToPlaylist({ tracks }: { tracks: Track[] }) {
   const [first] = tracks
@@ -256,7 +257,7 @@ function AddToPlaylist({ tracks }: { tracks: Track[] }) {
       try {
         const result = await api<UserPlaylist>(`${userPlaylistPath(target.id)}/tracks`, {
           method: 'POST',
-          body: JSON.stringify(batch ? { trackIds: tracks.map(({ id }) => id) } : { trackId: first.id }),
+          body: JSON.stringify(batch ? { trackIds: tracks.map(trackKey) } : { trackId: trackKey(first) }),
           signal,
           timeoutMs: batch ? playlistWriteTimeout : undefined,
         })

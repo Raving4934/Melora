@@ -278,7 +278,7 @@ func TestPlaylistImportPrivacyAndLiveOnly(t *testing.T) {
 	assertStatus(t, request(demo, "POST", importPreviewPath, map[string]string{"source": "wy:999"}, nil), 422)
 }
 
-func TestPlaylistImportDoesNotDeleteAmbiguousMembers(t *testing.T) {
+func TestPlaylistImportKeepsChapterAndRemoteSongWithSameRID(t *testing.T) {
 	src := model.PlaylistSource{Source: "kw", ID: "kw:playlist_12", Value: "https://www.kuwo.cn/playlist_detail/12"}
 	chapter := model.Track{ID: "kw:1", ProviderID: "kw", Title: "章节", BookAlbumID: "88"}
 	old := model.UserPlaylist{ID: "my", Tracks: []model.Track{chapter, importTestTrack(7)}, LastSyncedIDs: []string{"kw:1", "wy:7"}}
@@ -286,7 +286,7 @@ func TestPlaylistImportDoesNotDeleteAmbiguousMembers(t *testing.T) {
 	song.BookAlbumID = ""
 	song.Title = "歌曲"
 	p, err := mergePlaylist(old, src, model.Collection{Tracks: []model.Track{song}}, false)
-	if err != nil || len(p.Tracks) != 2 || p.Tracks[0].BookAlbumID != "88" || p.SyncWarning == "" {
+	if err != nil || len(p.Tracks) != 2 || p.Tracks[0].Title != "歌曲" || p.Tracks[1].BookAlbumID != "88" || p.SyncWarning != "" || len(p.LocallyAddedIDs) != 1 || p.LocallyAddedIDs[0] != "kw:1@88" {
 		t.Fatal(err, p)
 	}
 }
