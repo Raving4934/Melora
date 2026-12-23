@@ -1,5 +1,11 @@
 package com.leyu.melora.ui.common
 
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.background
@@ -39,6 +45,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
+import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
@@ -64,6 +72,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -100,6 +109,7 @@ import com.leyu.melora.ui.theme.currentMeloraSheetPalette
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.launch
 
 /** 保留同一个状态与档位，手势阈值和业务确认回调始终读取最新值。 */
@@ -260,7 +270,32 @@ internal fun MeloraWaitingIndicator(modifier: Modifier, color: Color, strokeWidt
     }
 }
 
-/** 统一抽屉的边界行为与随位移变化的遮罩，保留原生面板动画、档位及关闭手势。 */
+// Material3 1.5 的展开与松手归位共用空间动效，使用临界阻尼承接手势速度，避免越过锚点。
+// 点击遮罩、返回与主动 hide 走 fastEffects，短距离收尾后立即交还操作。
+private class SheetWindowMotion(base: MotionScheme) : MotionScheme by base {
+    override fun <T> defaultSpatialSpec(): FiniteAnimationSpec<T> =
+        spring(dampingRatio = 1f, stiffness = 2400f)
+
+    override fun <T> fastEffectsSpec(): FiniteAnimationSpec<T> =
+        tween(durationMillis = 160, easing = SheetExitEasing)
+}
+
+private val SheetExitEasing = CubicBezierEasing(0.26f, 0f, 0.18f, 1f)
+
+/** 只改变窗口的位移动效，正文中的开关、按钮及嵌套抽屉仍使用原主题。 */
+@Composable
+private fun SheetMotionScope(
+    motion: MotionScheme,
+    density: Density,
+    content: @Composable () -> Unit,
+) {
+    CompositionLocalProvider(LocalDensity provides density) {
+        if (motion === MaterialTheme.motionScheme) content()
+        else MaterialTheme(motionScheme = motion, content = content)
+    }
+}
+
+/** 统一抽屉的边界行为与随位移变化的遮罩，保留原生档位及关闭手势。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MeloraBottomSheet(
@@ -307,8 +342,23 @@ internal fun MeloraBottomSheet(
         }
     }
     var viewport by remember { mutableStateOf(IntSize.Zero) }
+    val backProgress = remember(sheetState) { Animatable(0f) }
+    var backToHalf by remember(sheetState) { mutableStateOf(false) }
+    val maxPreview = with(contentDensity) { 72.dp.toPx() }
+    // 返回确认后仍沿用同一目标，预览位移随剩余行程自然归零，避免先弹回再关闭。
+    fun backOffset(): Float {
+        val progress = backProgress.value
+        if (progress == 0f) return 0f
+        val target = viewport.height * if (backToHalf) 0.5f else 1f
+        val remaining = (target - sheetState.requireOffset()).coerceAtLeast(0f)
+        return minOf(remaining * 0.24f, maxPreview) * progress
+    }
     var handleHeight by remember(dragHandle != null) { mutableIntStateOf(0) }
-    CompositionLocalProvider(LocalDensity provides windowDensity) {
+    val contentMotion = MaterialTheme.motionScheme
+    val windowMotion = remember(contentMotion, eInk) {
+        if (eInk) contentMotion else SheetWindowMotion(contentMotion)
+    }
+    SheetMotionScope(windowMotion, windowDensity) {
         ModalBottomSheet(
             // 外层位于 Material3 的位移和 Surface 裁剪之前，遮罩不会随面板移动。
             modifier = Modifier
@@ -325,7 +375,7 @@ internal fun MeloraBottomSheet(
                     } else {
                         size.height.coerceAtMost(height)
                     }
-                    val progress = ((height - sheetState.requireOffset()) / visibleHeight)
+                    val progress = ((height - sheetState.requireOffset() - backOffset()) / visibleHeight)
                         .coerceIn(0f, 1f)
                     drawRect(
                         color = panelScrim,
@@ -333,7 +383,9 @@ internal fun MeloraBottomSheet(
                         topLeft = Offset((size.width - viewport.width) / 2f, 0f),
                         size = Size(viewport.width.toFloat(), height),
                     )
-                },
+                }
+                .graphicsLayer { translationY = backOffset() },
+            properties = remember { ModalBottomSheetProperties(shouldDismissOnBackPress = false) },
             onDismissRequest = onDismissRequest,
             sheetState = sheetState,
             sheetMaxWidth = BottomSheetDefaults.SheetMaxWidth * windowScale,
@@ -361,6 +413,34 @@ internal fun MeloraBottomSheet(
                 }
             },
         ) {
+            // 在 Dialog 内先注册，正文中的二级返回处理仍有优先权。
+            val scope = rememberCoroutineScope()
+            fun resetPreview() {
+                if (backProgress.value == 0f) return
+                scope.launch {
+                    if (backOffset() == 0f) backProgress.snapTo(0f)
+                    else backProgress.animateTo(0f, tween(160))
+                }
+            }
+            PredictiveBackHandler { events ->
+                val toHalf = sheetState.currentValue == SheetValue.Expanded && sheetState.hasPartiallyExpandedState
+                events.onCompletion { cause -> if (cause != null) resetPreview() }.collect { event ->
+                    if (!eInk && sheetState.targetValue != SheetValue.Hidden) {
+                        backToHalf = toHalf
+                        backProgress.snapTo(event.progress.coerceIn(0f, 1f))
+                    }
+                }
+                // 下一次返回会取消上次的手势协程。由窗口完成已确认的退场。
+                if (sheetState.targetValue == SheetValue.Hidden) return@PredictiveBackHandler
+                scope.launch {
+                    try {
+                        if (toHalf) sheetState.partialExpand() else sheetState.hide()
+                        if (!sheetState.isVisible) onDismissRequest()
+                    } finally {
+                        resetPreview()
+                    }
+                }
+            }
             SystemBarsVisibility()
             CompositionLocalProvider(
                 LocalOverscrollFactory provides null,
@@ -397,7 +477,7 @@ internal fun MeloraBottomSheet(
                                 .nestedScroll(SheetBoundaryFlingConnection)
                                 // 静态菜单仍通过嵌套滚动交接手势，滚动距离由子列表消费。
                                 .scrollable(rememberScrollableState { 0f }, Orientation.Vertical),
-                            content = content,
+                            content = { SheetMotionScope(contentMotion, contentDensity) { content() } },
                         )
                     }
                 }
