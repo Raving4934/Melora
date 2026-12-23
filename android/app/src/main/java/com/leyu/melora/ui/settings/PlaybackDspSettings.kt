@@ -42,7 +42,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.InputTransformation
@@ -54,7 +53,17 @@ import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderState
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.platform.testTag
+import com.leyu.melora.playback.PlaybackController
+import com.leyu.melora.ui.player.AudioEffectsBottomSheet
+import com.leyu.melora.ui.player.playerColorsFor
+import com.leyu.melora.ui.common.DuotoneIcons
+import com.leyu.melora.ui.common.SheetAction
+import kotlin.math.roundToInt
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -70,6 +79,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -113,10 +123,9 @@ internal fun PlaybackDspSettings(outputMode: AudioOutputMode) {
     val output by AudioOutputSignal.eqDevice.collectAsStateWithLifecycle()
     val device = output?.key
     val name = profiles.nameFor(device)
-    val eq = profiles.effective(name)
+    val selected = profiles.output(device)
     val active = LocalPageActive.current && outputMode != AudioOutputMode.BitPerfect
-    var editing by rememberSaveable(active, name, device) { mutableStateOf(false) }
-    var managing by rememberSaveable(active, name, device) { mutableStateOf(false) }
+    var tuning by rememberSaveable(active) { mutableStateOf(false) }
     val res = LocalResources.current
     SettingsCard(contentPadding = PaddingValues(vertical = 4.dp)) {
         SettingsChoiceMenu(
@@ -149,19 +158,13 @@ internal fun PlaybackDspSettings(outputMode: AudioOutputMode) {
         )
         SettingsDivider()
         SettingsEntryItem(
-            title = stringResource(R.string.dsp_eq),
+            title = stringResource(R.string.dsp_tone_title),
             desc = stringResource(
                 if (outputMode == AudioOutputMode.BitPerfect) R.string.dsp_bypassed else R.string.dsp_eq_hint,
             ),
-            status = stringResource(AudioEffects.tones.firstOrNull { it.equalizer == eq }?.label
-                ?: if (eq.enabled) R.string.dsp_on else R.string.dsp_off),
+            status = stringResource(selected.toneTitle),
             enabled = active,
-            onClick = { editing = true },
-        )
-        SettingsDivider()
-        SwitchItem(
-            title = stringResource(R.string.dsp_hall), checked = profiles.concert, enabled = active,
-            onCheckedChange = MeloraSettings::updateHall,
+            onClick = { tuning = true },
         )
         SettingsDivider()
         SettingsChoiceMenu(
@@ -172,8 +175,6 @@ internal fun PlaybackDspSettings(outputMode: AudioOutputMode) {
             enabled = active && profiles.profiles.size > 1,
             onSelect = { MeloraSettings.updateEqProfiles(profiles.choose(it, device)) },
         )
-        SettingsDivider()
-        SettingsEntryItem(title = stringResource(R.string.eq_manage), enabled = active, onClick = { managing = true })
         SettingsDivider()
         SwitchItem(
             title = stringResource(R.string.eq_bind),
@@ -186,18 +187,19 @@ internal fun PlaybackDspSettings(outputMode: AudioOutputMode) {
         )
     }
 
-    if (active && editing) {
-        ProfileEditor(profiles, name, device) { editing = false }
-    } else if (active && managing) {
-        EqProfileDialog(profiles, name, device) { managing = false }
+    if (active && tuning) {
+        val player by PlaybackController.state.collectAsStateWithLifecycle()
+        val palette = currentMeloraSheetPalette()
+        AudioEffectsBottomSheet(player.playing, onDismiss = { tuning = false },
+            colors = playerColorsFor(palette.isDark, eInk = palette.isEInk))
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun EqProfileDialog(
-    profiles: EqProfiles, name: String, device: String?, draft: ParametricEq? = null,
-    onCancel: (() -> Unit)? = null, dismiss: () -> Unit,
+    profiles: EqProfiles, name: String, device: String?, draft: ParametricEq?,
+    onCancel: () -> Unit, dismiss: () -> Unit,
 ) {
     var deleting by rememberSaveable { mutableStateOf(false) }
     val input = rememberTextFieldState(if (draft == null) name else "")
@@ -209,13 +211,13 @@ private fun EqProfileDialog(
         dismiss()
     }
     if (deleting) {
-        DspEditorSheet(R.string.eq_manage, R.string.eq_delete, true, dismiss, { save(profiles.remove(name)) }) {
+        DspEditorSheet(R.string.eq_manage, R.string.eq_delete, true, { deleting = false }, { save(profiles.remove(name)) }) {
             Text(stringResource(R.string.eq_confirm_delete, name), color = currentMeloraSheetPalette().textMain)
         }
         return
     }
     DspEditorSheet(R.string.eq_manage, R.string.eq_duplicate, !full && profiles.available(value),
-        onCancel ?: dismiss, {
+        onCancel, {
             val copy = profiles.duplicate(value, device)
             save(if (draft == null) copy else copy.edit(value, draft))
         }) {
@@ -265,7 +267,7 @@ internal fun ProfileEditor(profiles: EqProfiles, name: String, device: String?, 
             AudioEffects.preview.value = if (draft == initial && !original) null
                 else AudioEffects.Preview(profiles, device, draft, original)
         }
-    }, restore = restore, saveAs = { draft, cancel ->
+    }, restore = restore, profileAction = { draft, cancel ->
         EqProfileDialog(profiles, name, device, draft, cancel, dismiss)
     }) {
         MeloraSettings.updateEqProfiles(profiles.edit(name, it))
@@ -273,57 +275,57 @@ internal fun ProfileEditor(profiles: EqProfiles, name: String, device: String?, 
     }
 }
 
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+private enum class EqAction { Import, Profile }
+
 @Composable
 internal fun ParametricEqEditor(
     profile: ParametricEq, onDismiss: () -> Unit,
     listen: (ParametricEq, Boolean) -> Unit,
     restore: (() -> Unit)? = null,
-    saveAs: (@Composable (ParametricEq, () -> Unit) -> Unit)? = null,
+    profileAction: (@Composable (ParametricEq?, () -> Unit) -> Unit)? = null,
     onSave: (ParametricEq) -> Unit,
 ) {
     var draft by rememberSaveable(profile, stateSaver = EqDraftSaver) { mutableStateOf(profile) }
     val preamp = rememberSaveable(profile, saver = TextFieldState.Saver) { TextFieldState(profile.preampDb.editText()) }
     var editingBand by rememberSaveable(profile) { mutableIntStateOf(-1) }
-    var importing by rememberSaveable(profile) { mutableStateOf(false) }
-    var graphic by rememberSaveable(profile) { mutableStateOf(profile.points.isNotEmpty() || profile.bands.isEmpty()) }
-    var choosing by rememberSaveable(profile) { mutableStateOf(false) }
-    var copying by rememberSaveable(profile) { mutableStateOf(false) }
-    if (importing) {
-        AutoEqImportDialog(onDismiss = { importing = false }, onImport = {
-            draft = it
-            preamp.setTextAndPlaceCursorAtEnd(it.preampDb.editText())
-            graphic = false
-            importing = false
-        })
-        return
-    }
+    var action by rememberSaveable(profile) { mutableStateOf<EqAction?>(null) }
+    var advanced by rememberSaveable(profile) { mutableStateOf(false) }
     val fixedRate by MeloraSettings.pcmSampleRate.collectAsStateWithLifecycle()
     val sampleRate = fixedRate.takeIf { it > 0 } ?: 48_000
     val preampDb = preamp.text.eqNumber(ParametricEq.PREAMP_DB)
-    val validDraft = preampDb?.let { draft.copy(preampDb = it) }
-    if (copying && saveAs != null && validDraft != null) {
-        saveAs(validDraft) { copying = false }
+    val validDraft = preampDb?.let { draft.copy(enabled = draft.enabled || it != draft.preampDb, preampDb = it) }
+    val graph = if (!advanced && draft.bands.isEmpty()) draft.copy(bands = AudioEffects.flat.equalizer.bands) else draft
+    if (action == EqAction.Import) {
+        AutoEqImportDialog(onDismiss = { action = null }, onImport = {
+            draft = it
+            preamp.setTextAndPlaceCursorAtEnd(it.preampDb.editText())
+            action = null
+        })
         return
     }
-    if (editingBand >= 0) {
+    if (action != null && profileAction != null && validDraft != null) {
+        profileAction(validDraft.takeUnless { it == profile }) { action = null }
+        return
+    }
+    if (editingBand >= 0 && validDraft != null) {
         val index = editingBand
-        val old = draft.bands.getOrNull(index)
-        fun withBand(band: ParametricEq.Band): ParametricEq = draft.copy(
-            bands = draft.bands.toMutableList().apply { if (index == size) add(band) else set(index, band) },
+        val old = graph.bands.getOrNull(index)
+        val initial = old ?: ParametricEq.Band()
+        fun withBand(band: ParametricEq.Band): ParametricEq = if (band == old) draft else graph.copy(
+            enabled = true,
+            bands = graph.bands.toMutableList().apply { if (index == size) add(band) else set(index, band) },
         )
         val removeBand: (() -> Unit)? = if (old == null) null else ({
             draft = draft.copy(bands = draft.bands.toMutableList().apply { removeAt(index) })
             editingBand = -1
         })
         EqBandDialog(
-            old ?: ParametricEq.Band(), sampleRate, onDismiss = { editingBand = -1 }, onRemove = removeBand,
+            initial, sampleRate, gainOnly = !advanced, onDismiss = { editingBand = -1 }, onRemove = removeBand,
             listen = { listen(it, false) },
             preview = { band ->
-                if (band != null && preampDb != null) withBand(band).copy(preampDb = preampDb) else null
+                if (band == initial) validDraft else band?.let { withBand(it).copy(preampDb = validDraft.preampDb) }
             },
         ) { band ->
-            graphic = false
             draft = withBand(band)
             editingBand = -1
         }
@@ -333,82 +335,75 @@ internal fun ParametricEqEditor(
     val palette = currentMeloraSheetPalette()
     val compare = remember { MutableInteractionSource() }
     val pressed by compare.collectIsPressedAsState()
-    var latched by remember { mutableStateOf(false) }
+    var latched by remember(validDraft, advanced) { mutableStateOf(false) }
     val original = pressed || latched
     SideEffect { validDraft?.let { listen(it, original) } }
     val enableLabel = stringResource(R.string.dsp_eq_enabled)
     DspEditorSheet(
         title = R.string.dsp_eq,
-        action = if (restore != null && draft.enabled) R.string.dsp_replace else R.string.dsp_save,
+        action = if (restore != null && (validDraft ?: draft).enabled) R.string.dsp_replace else R.string.dsp_save,
         canConfirm = validDraft != null && validDraft != profile,
         onDismiss = onDismiss,
         onConfirm = { validDraft?.let(onSave) },
         trailing = {
-            Switch(draft.enabled, { draft = draft.copy(enabled = it) },
+            val current = validDraft ?: draft
+            Switch(current.enabled, { draft = current.copy(enabled = it) },
                 modifier = Modifier.semantics { contentDescription = enableLabel }, colors = meloraSwitchColors())
         },
     ) {
-        val preset = AudioEffects.tones.firstOrNull { it.equalizer == validDraft }
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
-            itemVerticalAlignment = Alignment.CenterVertically) {
-            SheetTagChip(stringResource(R.string.dsp_graphic), graphic) { graphic = true }
-            SheetTagChip(stringResource(R.string.dsp_parametric), !graphic) { graphic = false }
-            TextButton(onClick = { choosing = !choosing }) {
-                Text(stringResource(preset?.label ?: R.string.dsp_presets), color = palette.textMain)
-                Icon(MeloraIcons.ChevronRight, null, Modifier.size(17.dp), tint = palette.textSub)
-            }
-        }
-        if (choosing) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                AudioEffects.tones.forEach { tone ->
-                    SheetTagChip(stringResource(tone.label), tone == preset) {
-                        draft = tone.equalizer
-                        preamp.setTextAndPlaceCursorAtEnd("0")
-                        choosing = false
-                    }
-                }
-            }
-        }
         EqResponseChart(validDraft, sampleRate)
-        if (graphic) {
-            val graph = if (draft.bands.isEmpty()) draft.copy(bands = AudioEffects.flat.equalizer.bands) else draft
-            GraphicEqualizer(graph) { draft = it.copy(enabled = true) }
+        if (advanced) {
+            EqNumberField(R.string.dsp_eq_preamp, preamp, ParametricEq.PREAMP_DB)
         } else {
-            draft.bands.forEachIndexed { index, band ->
-                Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable(role = Role.Button) { editingBand = index },
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(stringResource(R.string.dsp_eq_band, index + 1, stringResource(band.type.label)),
-                            color = palette.textMain, fontWeight = FontWeight.Medium, fontSize = 14.sp)
-                        Text(stringResource(R.string.dsp_eq_band_values, band.frequencyHz.editText(),
-                            band.gainDb.editText(), band.q.editText()), color = palette.textSub, fontSize = 12.sp)
-                    }
-                    if (!band.enabled) Text(stringResource(R.string.dsp_off), color = palette.textSub)
-                    Icon(MeloraIcons.ChevronRight, null, Modifier.size(18.dp), tint = palette.textSub)
-                }
-            }
+            GraphicEqualizer(graph, onEditGain = { editingBand = it }) { draft = it.copy(enabled = true) }
         }
-        EqNumberField(R.string.dsp_eq_preamp, preamp, ParametricEq.PREAMP_DB)
-        FlowRow {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            if (advanced) TextButton(onClick = { advanced = false }, enabled = validDraft != null) {
+                Text(stringResource(R.string.dsp_graphic))
+            }
+            TextButton(onClick = {
+                draft = draft.copy(preampDb = 0f, bands = draft.bands.map { it.copy(gainDb = 0f) })
+                preamp.setTextAndPlaceCursorAtEnd("0")
+            }) { Text(stringResource(R.string.dsp_reset)) }
             TextButton(
                 onClick = { latched = false },
                 interactionSource = compare,
-                modifier = Modifier.semantics {
+                modifier = Modifier.testTag("eq-compare").semantics {
                     selected = original
                     onClick { latched = !latched; true }
                 },
                 enabled = validDraft != null,
             ) { Text(stringResource(if (original) R.string.dsp_listening else R.string.dsp_compare)) }
-            if (!graphic || draft.bands.isEmpty()) {
-                TextButton(onClick = { editingBand = draft.bands.size }, enabled = draft.bands.size < ParametricEq.MAX_BANDS) {
+            if (restore != null) TextButton(onClick = restore) { Text(stringResource(R.string.dsp_restore)) }
+        }
+        if (advanced) {
+            FlowRow {
+                TextButton(onClick = { editingBand = draft.bands.size },
+                    enabled = draft.bands.size < ParametricEq.MAX_BANDS && validDraft != null) {
                     Text(stringResource(R.string.dsp_eq_add_band))
                 }
+                TextButton(onClick = { action = EqAction.Import }) { Text(stringResource(R.string.dsp_eq_import)) }
+                if (profileAction != null) {
+                    TextButton(onClick = { action = EqAction.Profile }, enabled = validDraft != null) {
+                        Text(stringResource(if (validDraft == profile) R.string.eq_manage else R.string.eq_duplicate))
+                    }
+                }
             }
-            TextButton(onClick = { importing = true }) { Text(stringResource(R.string.dsp_eq_import)) }
-            if (restore != null) TextButton(onClick = restore) { Text(stringResource(R.string.dsp_restore)) }
-            if (saveAs != null) TextButton(onClick = { copying = true }, enabled = validDraft != null) {
-                Text(stringResource(R.string.eq_duplicate))
+            draft.bands.forEachIndexed { index, band ->
+                Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable(enabled = validDraft != null, role = Role.Button) { editingBand = index },
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.dsp_eq_band, index + 1, stringResource(band.type.label)),
+                            color = palette.textMain, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                        Text(stringResource(R.string.dsp_eq_band_values, band.frequencyHz.editText(),
+                            band.gainDb.editText(), ((band.q * 1000).roundToInt() / 1000f).editText()), color = palette.textSub, fontSize = 12.sp)
+                    }
+                    if (!band.enabled) Text(stringResource(R.string.dsp_off), color = palette.textSub)
+                    Icon(MeloraIcons.ChevronRight, null, Modifier.size(18.dp), tint = palette.textSub)
+                }
             }
+        } else {
+            SheetAction(DuotoneIcons.Tune, stringResource(R.string.dsp_parametric), showArrow = true) { advanced = true }
         }
     }
 }
@@ -417,6 +412,7 @@ internal fun ParametricEqEditor(
 private fun EqBandDialog(
     band: ParametricEq.Band,
     sampleRate: Int,
+    gainOnly: Boolean,
     onDismiss: () -> Unit,
     onRemove: (() -> Unit)?,
     preview: (ParametricEq.Band?) -> ParametricEq?,
@@ -438,36 +434,36 @@ private fun EqBandDialog(
     val response = preview(value)
     SideEffect { response?.let(listen) }
     DspEditorSheet(
-        title = R.string.dsp_eq_filter,
-        action = R.string.dsp_done,
+        title = if (gainOnly) R.string.graphic_eq_enter_gain else R.string.dsp_eq_filter,
+        action = if (gainOnly) R.string.graphic_eq_apply_gain else R.string.dsp_done,
         canConfirm = value != null,
         onDismiss = onDismiss,
         onConfirm = { value?.let(onConfirm) },
     ) {
         EqResponseChart(response, sampleRate)
+        if (gainOnly) {
+            Text(band.frequencyHz.editText() + " Hz", color = currentMeloraSheetPalette().textMain)
+            EqNumberField(R.string.dsp_eq_gain, gain, ParametricEq.GAIN_DB)
+            return@DspEditorSheet
+        }
         val label = stringResource(R.string.dsp_eq_filter_enabled)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(label, Modifier.weight(1f), color = currentMeloraSheetPalette().textMain)
             Switch(enabled, { enabled = it }, Modifier.semantics { contentDescription = label }, colors = meloraSwitchColors())
         }
-        Column(Modifier.selectableGroup()) {
-            Text(stringResource(R.string.dsp_eq_type), Modifier.semantics { heading() }, color = currentMeloraSheetPalette().textSub)
+        val typeLabel = stringResource(R.string.dsp_eq_type)
+        FlowRow(Modifier.selectableGroup().semantics { contentDescription = typeLabel }, horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
             for (option in ParametricEq.Type.entries) {
-                val selected = option == type
-                Row(
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        .selectable(selected, role = Role.RadioButton) { typeName = option.name },
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RadioButton(selected = selected, onClick = null)
-                    Text(stringResource(option.label), color = currentMeloraSheetPalette().textMain)
+                if (option == ParametricEq.Type.Graphic && band.type != option) continue
+                SheetTagChip(stringResource(option.label), option == type, Modifier.semantics { role = Role.RadioButton }) {
+                    typeName = option.name
                 }
             }
         }
-        EqNumberField(R.string.dsp_eq_frequency, frequency, ParametricEq.FREQUENCY_HZ)
+        EqNumberField(R.string.dsp_eq_frequency, frequency, ParametricEq.FREQUENCY_HZ, logarithmic = true)
         EqNumberField(R.string.dsp_eq_gain, gain, ParametricEq.GAIN_DB)
-        EqNumberField(R.string.dsp_eq_q, q, ParametricEq.Q)
+        EqNumberField(R.string.dsp_eq_q, q, ParametricEq.Q, logarithmic = true)
         if (onRemove != null) {
             TextButton(onClick = onRemove) {
                 Text(stringResource(R.string.dsp_eq_remove_band), color = MaterialTheme.colorScheme.error)
@@ -621,7 +617,7 @@ private fun EqResponseChart(profile: ParametricEq?, sampleRate: Int) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun DspEditorSheet(
+private fun DspEditorSheet(
     title: Int,
     action: Int,
     canConfirm: Boolean,
@@ -653,20 +649,52 @@ internal fun DspEditorSheet(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun EqNumberField(label: Int, state: TextFieldState, range: ClosedFloatingPointRange<Float>) {
-    OutlinedTextField(
-        state = state,
-        inputTransformation = InputTransformation.maxLengthReject(24),
-        modifier = Modifier.fillMaxWidth(),
-        label = { Text(stringResource(label)) },
-        supportingText = { Text(stringResource(R.string.dsp_eq_range, range.start.editText(), range.endInclusive.editText())) },
-        keyboardOptions = KeyboardOptions(
-            keyboardType = if (range.start < 0f) KeyboardType.Ascii else KeyboardType.Decimal,
-            imeAction = ImeAction.Done,
-        ),
-        lineLimits = TextFieldLineLimits.SingleLine,
-        isError = state.text.eqNumber(range) == null,
-    )
+private fun EqNumberField(
+    label: Int, state: TextFieldState, range: ClosedFloatingPointRange<Float>, logarithmic: Boolean = false,
+) {
+    val name = stringResource(label)
+    val value = state.text.eqNumber(range)
+    val palette = currentMeloraSheetPalette()
+    val slider = remember(range) { SliderState(trackRange = 0f..1f) }
+    val span = if (logarithmic) ln(range.endInclusive / range.start) else range.endInclusive - range.start
+    if (value != null) SideEffect {
+        slider.value = (if (logarithmic) ln(value / range.start) else value - range.start) / span
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Slider(
+            state = slider,
+            modifier = Modifier.weight(1f).semantics {
+                contentDescription = name
+                stateDescription = state.text.toString()
+            },
+            colors = SliderDefaults.colors(activeTrackColor = palette.brand, inactiveTrackColor = palette.softFill),
+            onValueChange = { fraction ->
+                val raw = if (logarithmic) range.start * exp(fraction * span) else range.start + fraction * span
+                val scale = when (range) {
+                    ParametricEq.FREQUENCY_HZ -> 1f
+                    ParametricEq.Q -> 1000f
+                    else -> 10f
+                }
+                state.setTextAndPlaceCursorAtEnd(((raw * scale).roundToInt() / scale).coerceIn(range).editText())
+            },
+        )
+        OutlinedTextField(
+            state = state,
+            inputTransformation = InputTransformation.maxLengthReject(24),
+            modifier = Modifier.weight(0.85f),
+            label = { Text(name) },
+            supportingText = {
+                if (value == null) Text(stringResource(R.string.dsp_eq_range, range.start.editText(), range.endInclusive.editText()))
+            },
+            keyboardOptions = KeyboardOptions(
+                keyboardType = if (range.start < 0f) KeyboardType.Ascii else KeyboardType.Decimal,
+                imeAction = ImeAction.Done,
+            ),
+            lineLimits = TextFieldLineLimits.SingleLine,
+            isError = value == null,
+        )
+    }
 }
 
 private val ParametricEq.Type.label: Int
@@ -678,5 +706,5 @@ private val ParametricEq.Type.label: Int
     }
 
 internal fun Float.editText(): String = toString().removeSuffix(".0")
-internal fun CharSequence.eqNumber(range: ClosedFloatingPointRange<Float>): Float? =
+private fun CharSequence.eqNumber(range: ClosedFloatingPointRange<Float>): Float? =
     trim().toString().replace(',', '.').toFloatOrNull()?.takeIf { it in range }

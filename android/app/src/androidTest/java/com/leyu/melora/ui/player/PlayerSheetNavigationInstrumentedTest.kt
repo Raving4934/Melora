@@ -597,8 +597,7 @@ class PlayerSheetNavigationInstrumentedTest {
             val title = compose.onNodeWithText(context.getString(R.string.dsp_tone_title))
             val pop = compose.onNode(hasText(context.getString(R.string.dsp_tone_pop)) and hasClickAction())
             val vocal = compose.onNode(hasText(context.getString(R.string.dsp_tone_vocal)) and hasClickAction())
-            // 先完成新窗口的首次 UI 同步，再开始计算几何持续稳定的等待时间。
-            title.assertIsDisplayed()
+            // 抽屉有独立窗口，等待标题可见且稳定后再取样。
             compose.awaitStable(title)
             pop.assertIsSelected()
             vocal.assertIsNotSelected()

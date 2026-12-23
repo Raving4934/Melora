@@ -245,6 +245,7 @@ import com.leyu.melora.playback.PlayerCoverStyle
 import com.leyu.melora.playback.AudioEffects
 import com.leyu.melora.playback.AudioOutputSignal
 import com.leyu.melora.ui.settings.ProfileEditor
+import com.leyu.melora.ui.common.rememberSheetDismiss
 import com.leyu.melora.playback.bookAlbumRef
 import com.leyu.melora.playback.MAX_PLAYBACK_SPEED
 import com.leyu.melora.playback.MIN_PLAYBACK_SPEED
@@ -2843,6 +2844,8 @@ private fun SpeedStepButton(icon: ImageVector, label: String, enabled: Boolean, 
 
 private val audioEffectIcons by lazy {
     mapOf(
+        "flat" to DuotoneIcons.Vinyl,
+        "soft" to DuotoneIcons.Headphones,
         "pop" to DuotoneIcons.Song,
         "vocal" to DuotoneIcons.Vocal,
         "speech" to DuotoneIcons.Book,
@@ -2858,8 +2861,10 @@ internal fun AudioEffectsBottomSheet(
     playing: Boolean,
     onDismiss: () -> Unit,
     directOutput: Boolean = false,
+    colors: PlayerColors = LocalPlayerColors.current,
 ) {
     val sheetState = rememberMeloraBottomSheetState(skipPartiallyExpanded = true)
+    val closeSheet = rememberSheetDismiss(sheetState)
     val profiles by MeloraSettings.eqProfiles.collectAsStateWithLifecycle()
     val device by AudioOutputSignal.eqDevice.collectAsStateWithLifecycle()
     val key = device?.key
@@ -2868,10 +2873,14 @@ internal fun AudioEffectsBottomSheet(
     val current = selectedPreset.id
     var editing by rememberSaveable(directOutput, name, key) { mutableStateOf(false) }
     val effectState by AudioEffects.state.collectAsStateWithLifecycle()
-    val colors = LocalPlayerColors.current
     val currentStatus = !directOutput && effectState.presetId == current
-    val statusText = if (directOutput) stringResource(R.string.audio_output_effects_paused)
-        else AudioEffects.statusText(current, effectState, playing)
+    val statusLabel = AudioEffects.statusLabel(current, effectState, playing)
+    val statusText = when {
+        directOutput -> stringResource(R.string.audio_output_effects_paused)
+        statusLabel == R.string.dsp_failed -> effectState.message ?: stringResource(statusLabel)
+        statusLabel == R.string.dsp_applied_detail -> stringResource(statusLabel, effectState.message.orEmpty())
+        else -> stringResource(statusLabel)
+    }
 
     WithMeloraSheetTheme(darkTheme = colors.isDark) {
         val palette = currentMeloraSheetPalette()
@@ -2892,11 +2901,15 @@ internal fun AudioEffectsBottomSheet(
                     .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
             ) {
                 // 以最长的五字预设标题计宽，给图标、勾选和内边距预留固定空间。
-                val titleWidth = with(LocalDensity.current) { 15.sp.toDp() * 5 }
-                val cardWidth = titleWidth + 62.dp
+                val titleWidth = with(LocalDensity.current) { 14.sp.toDp() * 5 }
+                val cardWidth = titleWidth + 56.dp
                 val gap = 8.dp
-                val columns = ((maxWidth + gap) / (cardWidth + gap)).toInt().coerceIn(1, 3)
-                val cards = remember(columns) { AudioEffects.effectPresets.chunked(columns) }
+                val columns = when {
+                    maxWidth >= cardWidth * 4 + gap * 3 -> 4
+                    maxWidth >= cardWidth * 2 + gap -> 2
+                    else -> 1
+                }
+                val cards = remember(columns) { AudioEffects.tones.chunked(columns) }
                 val statusWidth = with(LocalDensity.current) { 12.sp.toDp() * 18 }
                 val statusLines = if (maxWidth < statusWidth) 2 else 1
 
@@ -2918,16 +2931,15 @@ internal fun AudioEffectsBottomSheet(
                                 modifier = Modifier.weight(1f).semantics { heading() },
                             )
                             Text(
-                                text = when {
-                                    current != AudioEffects.OFF -> stringResource(selectedPreset.label)
-                                    selectedPreset.equalizer.active -> stringResource(R.string.dsp_custom)
-                                    profiles.concert -> stringResource(R.string.dsp_hall)
-                                    else -> stringResource(selectedPreset.label)
-                                },
+                                text = stringResource(selectedPreset.toneTitle),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = palette.textSub,
                             )
+                            IconButton(onClick = { closeSheet(onDismiss) }) {
+                                Icon(MeloraIcons.Close, stringResource(R.string.audio_signal_close),
+                                    Modifier.size(20.dp), tint = palette.textSub)
+                            }
                         }
                         Text(
                             text = statusText,
@@ -2952,10 +2964,9 @@ internal fun AudioEffectsBottomSheet(
                                     selected = preset.id == current,
                                     enabled = !directOutput,
                                     onClick = { MeloraSettings.toggleTone(preset.id, key) },
-                                    modifier = Modifier.weight(1f).heightIn(min = 70.dp).fillMaxHeight(),
+                                    modifier = Modifier.weight(1f).heightIn(min = 52.dp).fillMaxHeight(),
                                 )
                             }
-                            if (row.size < columns) Spacer(Modifier.weight(1f))
                         }
                     }
                     SheetActionDivider()
@@ -2964,8 +2975,9 @@ internal fun AudioEffectsBottomSheet(
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Icon(DuotoneIcons.Tune, null, Modifier.size(21.dp), tint = palette.textSub)
                         Text(stringResource(R.string.dsp_eq), Modifier.weight(1f), color = palette.textMain, fontSize = 15.sp)
-                        Text(stringResource(if (selectedPreset.equalizer.enabled) R.string.dsp_on else R.string.dsp_off),
-                            color = palette.textSub, fontSize = 13.sp)
+                        if (current == AudioEffects.OFF && selectedPreset.equalizer.active) {
+                            Text(stringResource(R.string.dsp_custom), color = palette.textSub, fontSize = 13.sp)
+                        }
                         Icon(MeloraIcons.ChevronRight, null, Modifier.size(18.dp), tint = palette.textSub)
                     }
                     val hall = stringResource(R.string.dsp_hall)
@@ -3020,32 +3032,17 @@ private fun AudioEffectCard(
         },
         modifier = modifier.semantics { role = Role.Button },
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.Center,
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Icon(icon, null, Modifier.size(18.dp), tint = if (selected) tint else palette.textSub)
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    stringResource(preset.label),
-                    Modifier.weight(1f),
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = tint,
-                )
-                Spacer(Modifier.width(4.dp))
-                Box(Modifier.size(14.dp)) {
-                    if (selected) Icon(MeloraIcons.Check, null, Modifier.fillMaxSize(), tint = tint)
-                }
+            Icon(icon, null, Modifier.size(18.dp), tint = if (selected) tint else palette.textSub)
+            Text(stringResource(preset.label), Modifier.weight(1f), fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold, color = tint)
+            Box(Modifier.size(14.dp)) {
+                if (selected) Icon(MeloraIcons.Check, null, Modifier.fillMaxSize(), tint = tint)
             }
-            Text(
-                stringResource(preset.hint),
-                modifier = Modifier.fillMaxWidth().padding(top = 5.dp),
-                fontSize = 11.5.sp,
-                lineHeight = 16.sp,
-                color = palette.textSub,
-            )
         }
     }
 }

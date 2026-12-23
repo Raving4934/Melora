@@ -16,6 +16,8 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.test.espresso.Espresso
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
@@ -53,6 +55,31 @@ class AudioEffectsBottomSheetTest {
     @After fun restore() {
         MeloraSettings.audioOutputMode.value = mode
         MeloraSettings.updateEqProfiles(original)
+    }
+
+    @Test fun dragCompareAndDismissNeverOverwriteTheSavedCurve() {
+        val saved = EqProfiles(concert = true).toggle("vocal", null)
+        MeloraSettings.updateEqProfiles(saved)
+        compose.setContent { AudioEffectsBottomSheet(playing = true, onDismiss = {}) }
+        val editor = compose.onNode(hasText(context.getString(R.string.dsp_eq)) and hasClickAction())
+        compose.awaitStable(editor.performScrollTo())
+        editor.performSemanticsAction(SemanticsActions.OnClick)
+        val slider = compose.onNodeWithTag("eq-graphic-band-0")
+        compose.awaitStable(slider.performScrollTo())
+        slider.performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(2f)) }
+        compose.waitUntil(5_000) { AudioEffects.preview.value?.draft?.bands?.first()?.gainDb == 2f }
+        assertEquals(saved, MeloraSettings.eqProfiles.value)
+        val compare = compose.onNodeWithTag("eq-compare")
+        compose.awaitStable(compare.performScrollTo())
+        compare.performTouchInput { down(center) }
+        compose.waitUntil(5_000) { AudioEffects.preview.value?.original == true }
+        compare.performTouchInput { up() }
+        compose.waitUntil(5_000) { AudioEffects.preview.value?.original == false }
+        assertTrue(saved.output(null, AudioEffects.preview.value).concert)
+        Espresso.pressBack()
+        compose.waitUntil(5_000) { AudioEffects.preview.value == null }
+        compose.awaitStable(editor)
+        assertEquals(saved, MeloraSettings.eqProfiles.value)
     }
 
     @Test fun hallDoesNotReplaceToneAndBothSurviveClosingTheEditor() {
@@ -103,12 +130,12 @@ class AudioEffectsBottomSheetTest {
         }
         compose.awaitStable(compose.onNodeWithText(context.getString(R.string.dsp_tone_title)))
         compose.withDialogViewport(widthDp = 300, heightDp = 220) {
-            val cards = AudioEffects.effectPresets.map { preset ->
+            val cards = AudioEffects.tones.map { preset ->
                 compose.onNode(hasText(context.getString(preset.label)) and hasClickAction()).assertIsDisplayed()
             }
             val bounds = compose.boundsInSameFrame(*cards.toTypedArray())
-            val firstRow = bounds.take(3)
-            val secondRow = bounds.drop(3)
+            val firstRow = bounds.take(4)
+            val secondRow = bounds.drop(4)
             assertTrue(firstRow.first().bottom < secondRow.first().top)
             firstRow.zip(secondRow).forEach { (first, second) ->
                 assertEquals(firstRow.first().top, first.top, 1f)
@@ -143,7 +170,7 @@ class AudioEffectsBottomSheetTest {
         }
         compose.awaitStable(compose.onNodeWithText(context.getString(R.string.dsp_tone_title)))
         compose.withDialogViewport(widthDp = 300, heightDp = 220) {
-            val lastPreset = compose.onNode(hasText(context.getString(R.string.dsp_tone_bass)) and hasClickAction())
+            val lastPreset = compose.onNode(hasText(context.getString(R.string.dsp_tone_speech)) and hasClickAction())
             lastPreset.performScrollTo().assertIsDisplayed().assertIsNotSelected().performClick()
             lastPreset.assertIsSelected().performClick()
             lastPreset.assertIsNotSelected()
@@ -153,7 +180,7 @@ class AudioEffectsBottomSheetTest {
             compose.runOnIdle { directOutput.value = true }
             compose.onNodeWithText(message).performScrollTo().assertIsDisplayed()
             lastPreset.performScrollTo().assertIsSelected().assertIsNotEnabled().performTouchInput { click() }
-            assertEquals("bass", MeloraSettings.eqProfiles.value.output(null).id)
+            assertEquals("speech", MeloraSettings.eqProfiles.value.output(null).id)
 
             compose.runOnIdle { directOutput.value = false }
             lastPreset.performScrollTo().assertIsSelected().assertIsEnabled()
@@ -172,12 +199,12 @@ class AudioEffectsBottomSheetTest {
                 }
             }
             compose.awaitStable(compose.onNodeWithText(context.getString(R.string.dsp_tone_title)))
-            compose.awaitStable(compose.onNodeWithText("等待应用所选预设"))
+            compose.awaitStable(compose.onNodeWithText(context.getString(R.string.dsp_waiting)))
             compose.onNodeWithText("旧预设启用失败").assertDoesNotExist()
 
             // 播放引擎通过 StateFlow 发布状态，等抽屉收到并显示这一阶段再发送下一条。
             compose.runOnIdle { AudioEffects.report(AudioEffects.State("speech", AudioEffects.Phase.Applying)) }
-            compose.awaitStable(compose.onNodeWithText("正在应用…"))
+            compose.awaitStable(compose.onNodeWithText(context.getString(R.string.dsp_applying)))
 
             compose.runOnIdle {
                 AudioEffects.report(AudioEffects.State("speech", AudioEffects.Phase.Failed, "不支持的PCM格式"))
@@ -187,7 +214,7 @@ class AudioEffectsBottomSheetTest {
             compose.runOnIdle {
                 AudioEffects.report(AudioEffects.State("speech", AudioEffects.Phase.Applied, "当前格式使用兼容模式"))
             }
-            compose.awaitStable(compose.onNodeWithText("已启用 · 当前格式使用兼容模式"))
+            compose.awaitStable(compose.onNodeWithText(context.getString(R.string.dsp_applied_detail, "当前格式使用兼容模式")))
             compose.onNode(hasText(context.getString(R.string.dsp_tone_speech)) and hasClickAction()).assertIsSelected()
         } finally {
             AudioEffects.report(prior)

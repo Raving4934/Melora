@@ -18,6 +18,8 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.onNodeWithContentDescription
+import com.leyu.melora.playback.AudioEffects
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
@@ -68,10 +70,23 @@ class PlaybackDspSettingsInstrumentedTest {
     }
 
     private fun editEq() {
-        val row = compose.onNode(hasText(text(R.string.dsp_eq)) and hasClickAction())
+        val row = compose.onNode(hasText(text(R.string.dsp_tone_title)) and hasClickAction())
         compose.awaitStable(row.performScrollTo().assertIsEnabled())
         row.performSemanticsAction(SemanticsActions.OnClick)
-        compose.awaitStable(compose.onNode(isDialog()))
+        for (id in listOf(R.string.dsp_eq, R.string.dsp_parametric)) {
+            val button = action(id)
+            compose.awaitStable(button.performScrollTo())
+            button.performSemanticsAction(SemanticsActions.OnClick)
+        }
+        compose.awaitStable(action(R.string.dsp_eq_import).performScrollTo())
+    }
+
+    private fun closeTuning() {
+        val close = compose.onNodeWithContentDescription(text(R.string.audio_signal_close))
+        compose.awaitStable(close.performScrollTo())
+        close.performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
+        assertEquals(null, AudioEffects.preview.value)
     }
 
     @Test fun profilesCanBeLinkedRenamedAndDeletedInAShortWindow() {
@@ -83,10 +98,11 @@ class PlaybackDspSettingsInstrumentedTest {
             row.performSemanticsAction(SemanticsActions.OnClick)
         }
         fun manage(block: () -> Unit) {
+            editEq()
             click(R.string.eq_manage)
             compose.awaitStable(compose.onNode(isDialog()))
             compose.withDialogViewport(widthDp = 300, heightDp = 220) { block() }
-            compose.onNode(isDialog()).assertDoesNotExist()
+            closeTuning()
         }
         try {
             MeloraSettings.updateEqProfiles(EqProfiles())
@@ -159,7 +175,7 @@ class PlaybackDspSettingsInstrumentedTest {
                     action(R.string.dsp_cancel).performScrollTo().assertIsDisplayed()
                     save.performScrollTo().assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
                 }
-                compose.onNode(isDialog()).assertDoesNotExist()
+                closeTuning()
                 assertEquals(profile, MeloraSettings.eqProfiles.value.forDevice(null))
             }
         } finally {
@@ -232,9 +248,10 @@ class PlaybackDspSettingsInstrumentedTest {
                 ParametricEq.Type.HighShelf, 500f, -1.5f, 1.2f,
             )))
             assertEquals(expected, MeloraSettings.eqProfiles.value.forDevice(null))
+            closeTuning()
 
             compose.runOnIdle { mode.value = AudioOutputMode.BitPerfect }
-            for (setting in listOf(R.string.dsp_sample_rate, R.string.dsp_replay_gain, R.string.dsp_eq)) {
+            for (setting in listOf(R.string.dsp_sample_rate, R.string.dsp_replay_gain, R.string.dsp_tone_title)) {
                 compose.onNode(hasText(text(setting))).performScrollTo().assertIsNotEnabled()
             }
             assertEquals(expected, MeloraSettings.eqProfiles.value.forDevice(null))
@@ -244,6 +261,7 @@ class PlaybackDspSettingsInstrumentedTest {
             action(R.string.dsp_eq_add_band).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
             action(R.string.dsp_done).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
             action(R.string.dsp_cancel).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+            closeTuning()
             assertEquals(expected, MeloraSettings.eqProfiles.value.forDevice(null))
         } finally {
             MeloraSettings.updateEqProfiles(original)

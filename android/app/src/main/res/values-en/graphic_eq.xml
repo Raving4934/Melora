@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="graphic_eq_low">Low</string>
+    <string name="graphic_eq_mid">Mid</string>
+    <string name="graphic_eq_high">High</string>
+    <string name="graphic_eq_gain_hint">Tap a gain to enter a value, or double-tap to reset it.</string>
+    <string name="graphic_eq_enter_gain">Enter gain precisely</string>
+    <string name="graphic_eq_apply_gain">Apply gain</string>
+    <string name="graphic_eq_reset_gain">Reset band gain to zero</string>
+</resources>

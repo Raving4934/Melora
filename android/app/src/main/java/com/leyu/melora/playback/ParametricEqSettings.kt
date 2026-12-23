@@ -131,8 +131,8 @@ internal data class EqProfiles(
         fun migrate(value: EqProfiles, id: String?, presetOnly: Boolean = false): EqProfiles {
             if (id == AudioEffects.OFF) return value.copy(quick = emptyMap(), concert = false)
             val hall = id == AudioEffects.hall.id
-            val preset = if (hall) AudioEffects.stageTone else AudioEffects.effectPresets
-                .firstOrNull { it.id == id && id != "warm" } ?: return value
+            val preset = if (hall) AudioEffects.stageTone else AudioEffects.tones
+                .firstOrNull { it.id == id && id in listOf("pop", "vocal", "rock", "speech", "bass") } ?: return value
             val quick = mutableMapOf<String, String>()
             val profiles = value.profiles.mapValues { (name, eq) ->
                 if (presetOnly || !eq.enabled) {

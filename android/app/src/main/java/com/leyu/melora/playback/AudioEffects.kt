@@ -13,7 +13,6 @@ internal object AudioEffects {
     data class Preset(
         val id: String,
         @StringRes val label: Int = R.string.dsp_tone_off,
-        @StringRes val hint: Int = R.string.dsp_eq_hint,
         val concert: Boolean = false,
         val equalizer: ParametricEq = ParametricEq(),
         val replayGain: Float = 1f,
@@ -23,6 +22,12 @@ internal object AudioEffects {
         val enabled get() = concert || equalizer.active || normalizationGain != 1f
         // 试听归零和原声对比时只切滤波器，避免在短暂旁路时重建输出。
         val needsFloat get() = enabled || auditioning
+        val toneTitle get() = when {
+            id != OFF -> label
+            equalizer.active -> R.string.dsp_custom
+            concert -> R.string.dsp_hall
+            else -> R.string.dsp_tone_off
+        }
     }
 
     // 仅存在于编辑期间。源方案或路由一旦改变，旧草稿对新输出立即失效。
@@ -30,26 +35,26 @@ internal object AudioEffects {
     val preview = MutableStateFlow<Preview?>(null)
 
     private val hz = listOf(31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
-    private fun tone(id: String, @StringRes label: Int, @StringRes hint: Int, vararg gains: Float): Preset {
+    private fun tone(id: String, @StringRes label: Int, vararg gains: Float): Preset {
         require(gains.size == hz.size)
-        return Preset(id, label, hint, equalizer = ParametricEq(true, bands = hz.mapIndexed { i, f ->
+        return Preset(id, label, equalizer = ParametricEq(true, bands = hz.mapIndexed { i, f ->
             ParametricEq.Band(ParametricEq.Type.Graphic, f.toFloat(), gains[i])
         }))
     }
 
-    val effectPresets = listOf(
-        tone("pop", R.string.dsp_tone_pop, R.string.dsp_tone_pop_hint, 1.5f, 2f, 2.4f, .7f, -1.2f, -1f, .5f, 2.4f, 3f, 1f),
-        tone("vocal", R.string.dsp_tone_vocal, R.string.dsp_tone_vocal_hint, -3.5f, -3f, -2.5f, -1f, 1f, 2.8f, 3.8f, 2.6f, -.8f, -2f),
-        tone("speech", R.string.dsp_tone_speech, R.string.dsp_tone_speech_hint, -12f, -11f, -8f, -3f, 1f, 4.5f, 3f, -2.5f, -8f, -10f),
-        tone("rock", R.string.dsp_tone_rock, R.string.dsp_tone_rock_hint, 1f, 2f, 3.5f, 1f, 2.5f, 5.5f, 1f, 5f, 1f, -2f),
-        tone("warm", R.string.dsp_tone_warm, R.string.dsp_tone_warm_hint, 1f, 2f, 2.5f, 2f, 1f, 0f, -.5f, -1f, -1.5f, -1f),
-        tone("bass", R.string.dsp_tone_bass, R.string.dsp_tone_bass_hint, 2f, 4.5f, 6f, 5.5f, 1.5f, -2f, -3f, -1.5f, -1f, -2f),
+    val flat = tone("flat", R.string.dsp_tone_flat, *FloatArray(10))
+    val tones = listOf(
+        flat,
+        tone("pop", R.string.dsp_tone_pop, 1.5f, 2f, 2.4f, .7f, -1.2f, -1f, .5f, 2.4f, 3f, 1f),
+        tone("vocal", R.string.dsp_tone_vocal, -3.5f, -3f, -2.5f, -1f, 1f, 2.8f, 3.8f, 2.6f, -.8f, -2f),
+        tone("bass", R.string.dsp_tone_bass, 2f, 4.5f, 6f, 5.5f, 1.5f, -2f, -3f, -1.5f, -1f, -2f),
+        tone("rock", R.string.dsp_tone_rock, 1f, 2f, 3.5f, 1f, 2.5f, 5.5f, 1f, 5f, 1f, -2f),
+        tone("soft", R.string.dsp_tone_soft, 0f, 1f, 1f, .5f, 0f, 0f, -1f, -2f, -2.5f, -3f),
+        tone("warm", R.string.dsp_tone_warm, 1f, 2f, 2.5f, 2f, 1f, 0f, -.5f, -1f, -1.5f, -1f),
+        tone("speech", R.string.dsp_tone_speech, -12f, -11f, -8f, -3f, 1f, 4.5f, 3f, -2.5f, -8f, -10f),
     )
-    val flat = tone("flat", R.string.dsp_tone_flat, R.string.dsp_eq_hint, *FloatArray(10))
-    val tones = listOf(flat) + effectPresets +
-        tone("soft", R.string.dsp_tone_soft, R.string.dsp_eq_hint, 0f, 1f, 1f, .5f, 0f, 0f, -1f, -2f, -2.5f, -3f)
     // 仅供旧版现场大厅导入。新开关只控制混响。
-    val stageTone = tone("stage", R.string.dsp_tone_stage, R.string.dsp_eq_hint, -2f, -1.5f, -1f, -.5f, 0f, .5f, .5f, 0f, -.5f, -1.5f)
+    val stageTone = tone("stage", R.string.dsp_tone_stage, -2f, -1.5f, -1f, -.5f, 0f, .5f, .5f, 0f, -.5f, -1.5f)
     val hall = Preset("concert", R.string.dsp_hall, concert = true)
     val presets = listOf(Preset(OFF), hall) + tones
     fun preset(id: String): Preset = presets.firstOrNull { it.id == id } ?: presets.first()
@@ -65,16 +70,17 @@ internal object AudioEffects {
     }
     private val mutableState = MutableStateFlow(State())
     val state = mutableState.asStateFlow()
-    fun statusText(selected: String, result: State, playing: Boolean): String = when {
-        result.presetId != selected -> "等待应用所选预设"
-        result.phase == Phase.Idle -> if (selected == OFF && !result.processing) "未启用音效，点击卡片开启" else "开始播放后应用"
-        result.phase == Phase.Applying -> "正在应用…"
-        result.phase == Phase.Failed -> result.message ?: "未能启用，请关闭后重试"
-        result.message != null -> "已启用 · ${result.message}"
-        selected == OFF && result.processing -> "调音已启用"
-        selected == OFF -> "未启用音效，点击卡片开启"
-        playing -> "已启用，再点当前预设取消选择"
-        else -> "音效已就绪，再点当前预设取消选择"
+    @StringRes
+    fun statusLabel(selected: String, result: State, playing: Boolean): Int = when {
+        result.presetId != selected -> R.string.dsp_waiting
+        result.phase == Phase.Applying -> R.string.dsp_applying
+        result.phase == Phase.Failed -> R.string.dsp_failed
+        result.phase == Phase.Applied && result.message != null -> R.string.dsp_applied_detail
+        selected == OFF && !result.processing -> R.string.dsp_inactive
+        result.phase == Phase.Idle -> R.string.dsp_on_play
+        selected == OFF -> R.string.dsp_active
+        playing -> R.string.dsp_selected
+        else -> R.string.dsp_ready
     }
 
     internal fun report(state: State) { mutableState.value = state }

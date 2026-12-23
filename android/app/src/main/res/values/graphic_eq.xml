@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="graphic_eq_low">低频</string>
+    <string name="graphic_eq_mid">中频</string>
+    <string name="graphic_eq_high">高频</string>
+    <string name="graphic_eq_gain_hint">点按数值精调，双击归零</string>
+    <string name="graphic_eq_enter_gain">精确输入增益</string>
+    <string name="graphic_eq_apply_gain">应用增益</string>
+    <string name="graphic_eq_reset_gain">将此频段增益归零</string>
+</resources>

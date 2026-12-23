@@ -1,5 +1,6 @@
 package com.leyu.melora.playback
 
+import com.leyu.melora.R
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Test
@@ -10,7 +11,7 @@ import org.junit.Assert.assertTrue
 class AudioEffectsSupportTest {
     @Test
     fun presetCurvesDescribeToneRatherThanHiddenGlobalAttenuation() {
-        AudioEffects.effectPresets.forEach { preset ->
+        AudioEffects.tones.filterNot { it == AudioEffects.flat }.forEach { preset ->
             val curve = preset.equalizer.bands.map { it.frequencyHz to it.gainDb }
             assertNotNull("${preset.id} 应有曲线", curve.takeIf { it.isNotEmpty() })
             assertTrue(curve.zipWithNext().all { (a, b) -> a.first < b.first })
@@ -23,7 +24,7 @@ class AudioEffectsSupportTest {
     fun offHasNoFiltersOrRoomAndPresetsAreNotDuplicateCurves() {
         assertTrue(AudioEffects.preset("off").equalizer.bands.isEmpty())
         assertFalse(AudioEffects.preset("off").concert)
-        assertEquals(AudioEffects.effectPresets.size, AudioEffects.effectPresets.map { it.equalizer.bands }.toSet().size)
+        assertEquals(AudioEffects.tones.size, AudioEffects.tones.map { it.equalizer.bands }.toSet().size)
     }
     @Test
     fun speechHasOneCatalogEntryAndReducesBassWithoutReverb() {
@@ -51,15 +52,15 @@ class AudioEffectsSupportTest {
         assertTrue(AudioEffects.State("speech", AudioEffects.Phase.Applied).active)
         assertFalse(AudioEffects.State("off", AudioEffects.Phase.Applied).active)
         val applied = AudioEffects.State("speech", AudioEffects.Phase.Applied)
-        assertTrue(AudioEffects.statusText("speech", applied, playing = false).contains("已就绪"))
-        assertTrue(AudioEffects.statusText("speech", applied, playing = true).contains("已启用"))
-        assertTrue(AudioEffects.statusText("speech", AudioEffects.State("pop", AudioEffects.Phase.Applied), playing = false).contains("等待"))
-        assertTrue(AudioEffects.statusText("speech", AudioEffects.State("speech", AudioEffects.Phase.Failed), playing = true).contains("重试"))
+        assertEquals(R.string.dsp_ready, AudioEffects.statusLabel("speech", applied, playing = false))
+        assertEquals(R.string.dsp_selected, AudioEffects.statusLabel("speech", applied, playing = true))
+        assertEquals(R.string.dsp_waiting, AudioEffects.statusLabel("speech", applied.copy(presetId = "pop"), playing = false))
+        assertEquals(R.string.dsp_failed, AudioEffects.statusLabel("speech", applied.copy(phase = AudioEffects.Phase.Failed), playing = true))
     }
 
     @Test
-    fun visibleCardsAreSixEffectsWhileOffRemainsAValidStoredPreset() {
-        assertEquals(listOf("pop", "vocal", "speech", "rock", "warm", "bass"), AudioEffects.effectPresets.map { it.id })
+    fun allEightTonesAreAvailableWithoutAddingReverb() {
+        assertEquals(listOf("flat", "pop", "vocal", "bass", "rock", "soft", "warm", "speech"), AudioEffects.tones.map { it.id })
         assertFalse(AudioEffects.tones.any { it.concert })
     }
 

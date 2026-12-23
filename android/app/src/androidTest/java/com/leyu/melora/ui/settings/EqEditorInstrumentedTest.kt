@@ -22,6 +22,8 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.espresso.Espresso
 import androidx.compose.ui.test.performSemanticsAction
@@ -85,6 +87,7 @@ class EqEditorInstrumentedTest {
         val document = File.createTempFile("AutoEq", ".txt", context.cacheDir)
         try {
             show(ParametricEq())
+            press(R.string.dsp_parametric)
             press(R.string.dsp_eq_import)
             compose.awaitStable(compose.onNode(isDialog()))
             compose.withDialogViewport(widthDp = 300, heightDp = 220) {
@@ -138,6 +141,7 @@ class EqEditorInstrumentedTest {
             compose.awaitStable(compose.onNode(dialog and hasContentDescription(description)).performScrollTo())
         }
         show(ParametricEq(enabled = true, preampDb = -4f))
+        press(R.string.dsp_parametric)
         compose.withDialogViewport(widthDp = 300, heightDp = 220) {
             response(-4.0, -4.0)
             val preamp = compose.onNode(dialog and hasSetTextAction())
@@ -176,13 +180,30 @@ class EqEditorInstrumentedTest {
         compose.runOnIdle { assertEquals(6f, result?.bands?.single()?.gainDb) }
     }
 
+    @Test fun preampAloneCanBeAuditionedAndExplicitlyBypassed() {
+        show(ParametricEq())
+        press(R.string.dsp_parametric)
+        press(R.string.dsp_eq_add_band)
+        compose.runOnIdle { assertEquals(ParametricEq(), audition) }
+        press(R.string.dsp_cancel)
+        val input = compose.onNode(dialog and hasSetTextAction())
+        compose.awaitStable(input.performScrollTo())
+        input.performTextReplacement("-3")
+        input.performImeAction()
+        compose.waitUntil(5_000) { audition == ParametricEq(true, -3f) }
+        compose.onNode(dialog and hasContentDescription(context.getString(R.string.dsp_eq_enabled)))
+            .performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        compose.runOnIdle { assertEquals(ParametricEq(false, -3f), audition) }
+        press(R.string.dsp_save)
+        assertEquals(ParametricEq(false, -3f), result)
+    }
+
     @Test fun graphicChangesTheOriginalBandAndSurvivesSwitchingEditorModes() {
         val original = ParametricEq(true, -2f, listOf(
             ParametricEq.Band(frequencyHz = 8000f, gainDb = 2.125f),
             ParametricEq.Band(ParametricEq.Type.LowShelf, 120f, -1f, 1.25f),
         ))
         show(original)
-        press(R.string.dsp_graphic)
         val slider = compose.onNodeWithTag("eq-graphic-band-1")
         compose.awaitStable(slider.performScrollTo())
         slider.performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(1.1f)) }
@@ -192,6 +213,27 @@ class EqEditorInstrumentedTest {
         compose.runOnIdle {
             assertEquals(original.copy(bands = listOf(original.bands[0], original.bands[1].copy(gainDb = 1.1f))), result)
         }
+    }
+
+    @Test fun preciseGainPreviewsBeforeConfirmationAndDoubleTapClearsOnlyThatBand() {
+        val original = com.leyu.melora.playback.AudioEffects.preset("pop").equalizer
+        show(original)
+        val button = compose.onNodeWithTag("eq-graphic-gain-1")
+        compose.awaitStable(button.performScrollTo())
+        button.performSemanticsAction(SemanticsActions.OnClick)
+        val input = compose.onNode(dialog and hasSetTextAction())
+        compose.awaitStable(input.performScrollTo())
+        input.performTextReplacement("3.125")
+        input.performImeAction()
+        compose.waitUntil(5_000) { audition?.bands?.get(1)?.gainDb == 3.125f }
+        press(R.string.graphic_eq_apply_gain)
+        compose.awaitStable(button.performScrollTo())
+        button.performTouchInput { click(); advanceEventTime(85); click() }
+        compose.waitUntil(5_000) { audition?.bands?.get(1)?.gainDb == 0f }
+        press(R.string.dsp_save)
+        assertEquals(original.copy(bands = original.bands.mapIndexed { index, band ->
+            if (index == 1) band.copy(gainDb = 0f) else band
+        }), result)
     }
 
     private inner class TxtPicker : ActivityResultRegistry(), ActivityResultRegistryOwner {
