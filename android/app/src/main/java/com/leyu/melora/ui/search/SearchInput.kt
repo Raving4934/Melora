@@ -98,7 +98,7 @@ internal fun SearchInputSection(
     val blurred = chromeHeaderBlurred()
     val controlFill = when {
         panel -> CardWhite
-        blurred -> MeloraAppearance.softFill.copy(alpha = 0.54f)
+        blurred -> MeloraAppearance.softFill.copy(alpha = 0.72f)
         else -> MeloraAppearance.softFill
     }
     val placeholderColor = if (blurred) TextMain.copy(alpha = 0.76f) else TextSub

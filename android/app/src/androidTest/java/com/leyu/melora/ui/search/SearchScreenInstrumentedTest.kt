@@ -264,6 +264,13 @@ class SearchScreenInstrumentedTest {
         assertEquals(tabBounds.center.y, fieldBounds.center.y, 1.5f)
         assertTrue(tabBounds.right < fieldBounds.left)
 
+        // 横屏继续变宽时，搜索框整体靠右，分类和输入宽度不变。
+        compose.runOnIdle { viewport.value = IntSize(850, 390) }
+        val wideField = compose.awaitStable(field)
+        assertEquals(fieldBounds.width, wideField.width, 1f)
+        assertEquals(110f * viewportDensity, wideField.right - fieldBounds.right, 1f)
+        assertEquals(tabBounds, compose.awaitStable(tab))
+
         field.performClick().performTextReplacement(keyword)
         compose.awaitStable(compose.onNodeWithText(suggestions.first()))
         val fieldWithQuery = compose.awaitStable(field)
@@ -277,7 +284,10 @@ class SearchScreenInstrumentedTest {
 
         compose.runOnIdle { availableHeight.value = null }
         compose.awaitStable(compose.onNodeWithText(result))
-        compose.runOnIdle { fontScale.value = 2f }
+        compose.runOnIdle {
+            viewport.value = IntSize(740, 390)
+            fontScale.value = 2f
+        }
         assertTrue(compose.awaitStable(field).top > compose.awaitStable(tab).bottom)
 
         compose.runOnIdle {

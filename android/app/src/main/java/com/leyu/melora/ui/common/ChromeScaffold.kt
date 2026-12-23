@@ -127,7 +127,7 @@ internal fun chromeHeaderBlurred(): Boolean = LocalChromeBlurEnabled.current
 internal fun chromeHeaderColor(): Color =
     if (chromeHeaderBlurred()) Color.Transparent else MeloraAppearance.canvas
 
-/** 搜索框独立采样列表背景，保持均匀磨砂，不受顶栏底部淡出遮罩影响。 */
+/** 为浮在模糊顶栏内的圆角胶囊提供均匀高半径磨砂玻璃底（不受顶栏底部淡出遮罩影响）。 */
 @Composable
 internal fun Modifier.chromePillBlur(
     surface: Color,
@@ -138,8 +138,8 @@ internal fun Modifier.chromePillBlur(
     val blurStyle = remember(surface) {
         HazeBlurStyle {
             backgroundColor(surface)
-            colorEffects(listOf(HazeColorEffect.tint(surface.copy(alpha = 0.40f))))
-            blurRadius(18.dp)
+            colorEffects(listOf(HazeColorEffect.tint(surface.copy(alpha = 0.78f))))
+            blurRadius(28.dp)
             noiseFactor(0f)
             fallbackColorEffect(HazeColorEffect.tint(surface))
             progressive(null)
