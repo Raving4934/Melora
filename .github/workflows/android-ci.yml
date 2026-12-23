@@ -254,14 +254,14 @@ jobs:
       fail-fast: false
       matrix:
         api: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.api_matrix && '[26,35,37]' || '[35]') }}
-        shard: [0, 1, 2]
+        shard: [0, 1, 2, 3]
     defaults:
       run:
         shell: bash
     env:
       API_LEVEL: ${{ matrix.api }}
       TEST_SHARD_INDEX: ${{ matrix.shard }}
-      TEST_SHARD_COUNT: 3
+      TEST_SHARD_COUNT: 4
       ANDROID_SERIAL: emulator-5554
       CI_GRADLE_JVM_ARGS: -Xmx4G -XX:MaxMetaspaceSize=1G -XX:ReservedCodeCacheSize=256m -XX:+HeapDumpOnOutOfMemoryError -XX:ActiveProcessorCount=2 -Dfile.encoding=UTF-8
     steps:
@@ -403,13 +403,19 @@ jobs:
           adb devices | tee "$DEVICE_LOG_DIR/devices.log"
           test "$(adb devices | awk 'NR > 1 && NF {print $1}')" = "$ANDROID_SERIAL"
           # boot_completed 不代表 Launcher 已绘制/取得焦点，不能在这里注入解锁按键。
+          # API 35 测试期间避免远程配置同步触发 Launcher 重建。仅本次 AVD 启动有效。
+          if [[ "$API_LEVEL" == 35 ]]; then
+            adb -s "$ANDROID_SERIAL" shell cmd device_config set_sync_disabled_for_tests until_reboot
+            test "$(adb -s "$ANDROID_SERIAL" shell cmd device_config get_sync_disabled_for_tests | tr -d '\r')" = until_reboot
+          fi
           # 编辑弹窗回归必须覆盖真实IME，即使AVD声明了硬件键盘也要允许软键盘显示。
           adb -s "$ANDROID_SERIAL" shell settings put secure show_ime_with_hard_keyboard 1
+          test "$(adb -s "$ANDROID_SERIAL" shell settings get secure show_ime_with_hard_keyboard | tr -d '\r')" = 1
           # 动画回归需要真实时间比例，不能用关闭系统动画掩盖中断/回弹问题。
           for scale in window_animation_scale transition_animation_scale animator_duration_scale; do
             adb -s "$ANDROID_SERIAL" shell settings put global "$scale" 1
           done
-          nohup adb -s "$ANDROID_SERIAL" logcat -v threadtime > "$DEVICE_LOG_DIR/logcat.log" 2>&1 &
+          nohup adb -s "$ANDROID_SERIAL" logcat -b main -b system -b crash -b events -v threadtime > "$DEVICE_LOG_DIR/logcat.log" 2>&1 &
           echo $! > "$DEVICE_LOG_DIR/logcat.pid"
       - name: 准备并验证非计费测试网络
         timeout-minutes: 5
@@ -471,7 +477,7 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf app/build/outputs/androidTest-results/connected app/build/reports/androidTests/connected
-          # runner 自动发现全部测试，再按原生分片划分到三个独立设备。
+          # runner 自动发现全部测试，再按原生分片划分到四个独立设备。
           # 不过滤测试类、不放宽30分钟上限，避免完整串行回归挤占报告收尾时间。
           test_task=:app:connectedDebugAndroidTest
           reports=app/build/outputs/androidTest-results/connected
@@ -584,6 +590,7 @@ jobs:
           if [[ -s "$DEVICE_LOG_DIR/emulator.pid" ]]; then
             timeout 10 adb -s "$ANDROID_SERIAL" shell dumpsys window -a > "$DEVICE_LOG_DIR/window-final.log" 2>&1 || true
             timeout 10 adb -s "$ANDROID_SERIAL" shell dumpsys input > "$DEVICE_LOG_DIR/input-final.log" 2>&1 || true
+            timeout 10 adb -s "$ANDROID_SERIAL" shell dumpsys input_method > "$DEVICE_LOG_DIR/ime-final.log" 2>&1 || true
             timeout 10 adb -s "$ANDROID_SERIAL" shell dumpsys activity activities > "$DEVICE_LOG_DIR/activities-final.log" 2>&1 || true
             timeout 10 adb -s "$ANDROID_SERIAL" exec-out screencap -p > "$DEVICE_LOG_DIR/screen-final.png" 2>/dev/null || true
             timeout 15 adb -s "$ANDROID_SERIAL" shell getprop > "$DEVICE_LOG_DIR/device-properties.log" 2>&1 || true

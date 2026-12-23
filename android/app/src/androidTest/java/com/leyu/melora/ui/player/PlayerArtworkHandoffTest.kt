@@ -348,6 +348,8 @@ class PlayerArtworkHandoffTest {
         val waiting = label()
         assertTrue("切歌应停留在已经混合的封面：$mixed，$waiting", abs(waiting.blue - mixed.blue) < 0.08f)
 
+        // 慢放只用于捕捉并冻结红蓝混合帧。新图按正常速度逐帧检查，避免在软件渲染上放大截图开销。
+        compose.runOnIdle { motionScale.floatValue = 1f }
         local.result.complete(Color.Green)
         val frames = collectUntil { near(it, Color.Green) }
         val takeover = frames.first { it.green > 0.1f }

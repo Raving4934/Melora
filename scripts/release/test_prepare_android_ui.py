@@ -27,6 +27,17 @@ DISMISS_KEYGUARD = ("wm", "dismiss-keyguard")
 CONFIRM_IMMERSIVE = ("settings", "--user", "current", "put", "secure", "immersive_mode_confirmations", "confirmed")
 GET_IMMERSIVE = ("settings", "--user", "current", "get", "secure", "immersive_mode_confirmations")
 DUMP_WINDOWS = ("dumpsys", "window", "-a")
+DUMP_INPUT = ("dumpsys", "input")
+DUMP_IME = ("dumpsys", "input_method")
+INPUT = f"""  FocusedWindows:
+    displayId=0, name='87eb99f {HOME_COMPONENT}'
+  FocusRequests:
+    displayId=0, name='87eb99f {HOME_COMPONENT}' result='OK'
+"""
+IME = """  mCurClient=ClientState{e9f0152 mUid=10179 mPid=1273 mSelfReportedDisplayId=0} mCurSeq=3
+  mFocusedWindowClient=ClientState{e9f0152 mUid=10179 mPid=1273 mSelfReportedDisplayId=0}
+  mCurId=com.example.input/.Keyboard mHaveConnection=true mBoundToMethod=true mVisibleBound=false
+"""
 
 # 从 API 35 的 .superpowers/tmp/ci-v020-20261016/window-verbose.log
 # 抽取当前窗口和相邻壁纸的原始关键行；fixture 内嵌，运行不依赖本地日志。
@@ -193,6 +204,8 @@ class PrepareUiTest(unittest.TestCase):
         self.log_dir = Path(temp.name) / "logs"
         self.home = HOME_COMPONENT
         self.home_output = HOME_PACKAGE + "/.NexusLauncherActivity\n"
+        self.dispatcher = INPUT
+        self.ime = IME
         self.immersive_confirmation = "confirmed\n"
         self.snapshots = iter(())
         self.failures: dict[tuple[str, ...], Exception] = {}
@@ -230,6 +243,10 @@ class PrepareUiTest(unittest.TestCase):
             return self.home_output
         if args == DUMP_WINDOWS:
             return next(self.snapshots)
+        if args == DUMP_INPUT:
+            return self.dispatcher.replace(HOME_COMPONENT, self.home)
+        if args == DUMP_IME:
+            return self.ime
         if args == GET_IMMERSIVE:
             return self.immersive_confirmation
         if args in (STAY_AWAKE, DISMISS_KEYGUARD, CONFIRM_IMMERSIVE, self.stop_command(), self.start_command()):
@@ -237,10 +254,10 @@ class PrepareUiTest(unittest.TestCase):
         # 包括 boot 时注入 MENU(82)/HOME 的旧链路在内，任何额外命令都失败。
         raise AssertionError(f"Unexpected adb shell command: {args!r}")
 
-    def prepare(self, snapshots: list[str], *, timeout: float = 20, serial: str = SERIAL) -> None:
+    def prepare(self, snapshots: list[str], *, timeout: float = 20, serial: str = SERIAL, api_level: int = 35) -> None:
         self.snapshots = iter(snapshots)
         with redirect_stdout(io.StringIO()):
-            ui.prepare_ui(serial, self.log_dir, timeout=timeout)
+            ui.prepare_ui(serial, self.log_dir, api_level=api_level, timeout=timeout)
 
     def assert_poll_count(self, count: int) -> None:
         self.assertEqual(self.shell.call_args_list.count(call(SERIAL, *DUMP_WINDOWS)), count)
@@ -254,10 +271,67 @@ class PrepareUiTest(unittest.TestCase):
             call(SERIAL, *CONFIRM_IMMERSIVE),
             call(SERIAL, *GET_IMMERSIVE),
             *[call(SERIAL, *DUMP_WINDOWS)] * 3,
+            call(SERIAL, *DUMP_INPUT),
+            call(SERIAL, *DUMP_IME),
         ])
         self.assertEqual(self.clock.sleep.call_args_list, [call(1), call(1)])
         self.assertEqual((self.log_dir / "window-before-tests.log").read_text(), READY_SNAPSHOT)
         self.assertFalse((self.log_dir / "window-boot-anr.log").exists())
+
+    def test_first_boot_waits_for_real_launcher_after_temporary_home(self) -> None:
+        for component in ("com.android.settings/.FallbackHome", "com.google.android.googlesdksetup/.DefaultActivity"):
+            with self.subTest(component=component):
+                self.shell.reset_mock()
+                self.now = 0
+                self.home_output = component
+                temporary = READY_SNAPSHOT.replace(HOME_COMPONENT, ui.home_component(component))
+
+                def finish_setup(seconds: float) -> None:
+                    self.advance_time(seconds)
+                    if self.now == 3:
+                        self.home_output = HOME_PACKAGE + "/.NexusLauncherActivity"
+
+                self.clock.sleep.side_effect = finish_setup
+                self.prepare([temporary] * 3 + [READY_SNAPSHOT] * 3, api_level=26)
+                self.assert_poll_count(6)
+                self.assertEqual(self.shell.call_args_list.count(call(SERIAL, *RESOLVE_HOME)), 5)
+
+    def test_setup_anr_never_restarts_settings_as_launcher(self) -> None:
+        self.home_output = "com.android.settings/.FallbackHome"
+        with self.assertRaisesRegex(RuntimeError, "blocked by an ANR window"):
+            self.prepare([anr_snapshot("com.android.settings")])
+        self.assertNotIn(call(SERIAL, "am", "force-stop", "com.android.settings"), self.shell.call_args_list)
+
+    def test_pending_focus_request_does_not_replace_active_window(self) -> None:
+        self.dispatcher = INPUT.replace("87eb99f", "stale", 1)
+        with self.assertRaisesRegex(RuntimeError, "did not become interactable"):
+            self.prepare([READY_SNAPSHOT] * 3, timeout=3)
+        self.assertEqual((self.log_dir / "input-before-tests.log").read_text(), self.dispatcher)
+
+    def test_mismatched_or_unbound_ime_client_cannot_pass(self) -> None:
+        for bad in (IME.replace("e9f0152", "stale", 1), IME.replace("mHaveConnection=true", "mHaveConnection=false"),
+                    IME.replace("mBoundToMethod=true", "mBoundToMethod=false"), ""):
+            with self.subTest(ime=bad):
+                self.ime = bad
+                with self.assertRaisesRegex(RuntimeError, "did not become interactable"):
+                    self.prepare([READY_SNAPSHOT] * 3, timeout=3)
+                self.assertEqual((self.log_dir / "ime-before-tests.log").read_text(), bad)
+
+    def test_waits_for_input_dispatcher_after_home_is_drawn(self) -> None:
+        self.dispatcher = ""
+        def bind(seconds: float) -> None:
+            self.advance_time(seconds)
+            if self.now == 3:
+                self.dispatcher = INPUT
+        self.clock.sleep.side_effect = bind
+        self.prepare([READY_SNAPSHOT] * 6)
+        self.assert_poll_count(6)
+        self.assertEqual(self.shell.call_args_list.count(call(SERIAL, *DUMP_INPUT)), 2)
+
+    def test_other_api_levels_do_not_require_api35_dump_format(self) -> None:
+        for level in (26, 37):
+            self.prepare([READY_SNAPSHOT] * 3, api_level=level)
+        self.assertNotIn(call(SERIAL, *DUMP_INPUT), self.shell.call_args_list)
 
     def test_missing_immersive_confirmation_aborts_preflight(self) -> None:
         self.immersive_confirmation = "null\n"
@@ -310,6 +384,8 @@ class PrepareUiTest(unittest.TestCase):
             call(SERIAL, "am", "start", "-W", "-n", self.home,
                  "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME"),
             *[call(SERIAL, *DUMP_WINDOWS)] * 3,
+            call(SERIAL, *DUMP_INPUT),
+            call(SERIAL, *DUMP_IME),
         ])
         self.assertEqual(self.clock.sleep.call_count, 5)
         self.assertEqual((self.log_dir / "window-boot-anr.log").read_text(), anr)
@@ -390,7 +466,7 @@ class PrepareUiTest(unittest.TestCase):
 
     def test_adb_failures_propagate_at_every_preparation_stage(self) -> None:
         for command in (
-            RESOLVE_HOME, STAY_AWAKE, DISMISS_KEYGUARD, DUMP_WINDOWS,
+            RESOLVE_HOME, STAY_AWAKE, DISMISS_KEYGUARD, DUMP_WINDOWS, DUMP_INPUT, DUMP_IME,
             self.stop_command(), self.start_command(),
         ):
             with self.subTest(command=command):
@@ -401,10 +477,10 @@ class PrepareUiTest(unittest.TestCase):
                 )
                 self.failures = {command: error}
                 with self.assertRaises(subprocess.CalledProcessError) as caught:
-                    self.prepare([anr_snapshot(HOME_PACKAGE)])
+                    self.prepare([anr_snapshot(HOME_PACKAGE)] + [READY_SNAPSHOT] * 3)
                 self.assertIs(caught.exception, error)
                 self.assertEqual(self.shell.call_args_list[-1], call(SERIAL, *command))
-                self.clock.sleep.assert_not_called()
+                self.assertEqual(self.clock.sleep.call_count, 3 if command in (DUMP_INPUT, DUMP_IME) else 0)
 
 
 if __name__ == "__main__":

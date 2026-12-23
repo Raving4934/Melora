@@ -24,7 +24,7 @@ SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 RUN_ID_RE = re.compile(r"^[0-9]+$")
 LOG_LINE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)\s*(.*)$")
 CHECKOUT_COMMAND_RE = re.compile(r"(?:##)?\[command\](?:\S*/)?git log -1 --format=%H")
-DEVICE_JOB_RE = re.compile(r"^device-regression \((26|35|37), ([012])\)$")
+DEVICE_JOB_RE = re.compile(r"^device-regression \((26|35|37), ([0-3])\)$")
 REQUIRED_JOBS = ("prepare", "verify", "release-build", "android-ci-result")
 
 
@@ -155,7 +155,7 @@ def _declared_device_shards(workflow_bytes: bytes) -> tuple[int, ...]:
 
     environment = mapping(device, "env", 4)
     counts = re.findall(r"(?m)^      (?:TEST_SHARD_COUNT|'TEST_SHARD_COUNT'|\"TEST_SHARD_COUNT\")[ \t]*:[^\n]*$", environment)
-    if len(counts) != 1 or re.fullmatch(r"      TEST_SHARD_COUNT: [23]", counts[0]) is None:
+    if len(counts) != 1 or re.fullmatch(r"      TEST_SHARD_COUNT: [2-4]", counts[0]) is None:
         raise VerificationError("source workflow must declare a supported TEST_SHARD_COUNT")
     count = int(counts[0].rsplit(" ", 1)[1])
     expected = list(range(count))
