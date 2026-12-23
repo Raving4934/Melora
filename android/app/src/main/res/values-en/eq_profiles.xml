@@ -12,5 +12,5 @@
     <string name="eq_confirm_delete">Delete “%1$s” and remove its device links?</string>
     <string name="eq_name">Profile name</string>
     <string name="eq_name_error">Invalid or duplicate name</string>
-    <string name="eq_full">Limit of %1$d profiles reached. Delete an unused profile first.</string>
+    <string name="eq_full">Profile limit reached (%1$d). Delete an unused profile first.</string>
 </resources>

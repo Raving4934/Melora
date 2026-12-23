@@ -151,7 +151,10 @@ internal fun CollectionSongSearch(
 ) {
     // 文本框聚焦时 LazyColumn 会保留离屏的整项，吸顶后释放输入，保留筛选词。
     var focused by remember { mutableStateOf(false) }
-    if (focused && scrollingHeader != null && scrollingHeader.firstVisibleItemIndex > 0) {
+    val headerOffscreen by remember(scrollingHeader) {
+        derivedStateOf { scrollingHeader != null && scrollingHeader.firstVisibleItemIndex > 0 }
+    }
+    if (focused && headerOffscreen) {
         val focus = LocalFocusManager.current
         LaunchedEffect(Unit) { focus.clearFocus() }
     }
