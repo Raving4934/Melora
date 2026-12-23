@@ -157,6 +157,7 @@ internal class PlaybackAudioProcessorChain(private val effects: PcmEffectsAudioP
                     put(offset + 2, (value shr 16).toByte())
                 }
                 C.ENCODING_PCM_32BIT -> putInt(offset, (getInt(offset) * gain.toDouble()).roundToInt())
+                else -> error("无效的 PCM 输出编码 ${format.encoding}")
             }
             offset += format.bytesPerFrame / format.channelCount
         }

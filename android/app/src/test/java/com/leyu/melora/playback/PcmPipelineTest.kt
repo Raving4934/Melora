@@ -72,7 +72,8 @@ class PcmPipelineTest {
 
     @Test fun leavingSonicFadesOnlyFourMillisecondsOfRawPcmEvenWithShortWrites() {
         for ((encoding, width) in listOf(C.ENCODING_PCM_16BIT to 2, C.ENCODING_PCM_24BIT to 3,
-            C.ENCODING_PCM_32BIT to 4, C.ENCODING_PCM_FLOAT to 4)) {
+            C.ENCODING_PCM_32BIT to 4, C.ENCODING_PCM_FLOAT to 4,
+            C.ENCODING_PCM_16BIT_BIG_ENDIAN to 2, C.ENCODING_PCM_8BIT to 1)) {
             val format = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_RAW).setPcmEncoding(encoding)
                 .setSampleRate(48000).setChannelCount(1).build()
             val config = AudioSink.AudioSinkConfig.Builder(format).build()
@@ -85,19 +86,24 @@ class PcmPipelineTest {
             assertTrue(fast.write(data(12007 * width), ::discard))
             chain.onSpeedChangeRequested(PlaybackParameters.DEFAULT)
             assertTrue(fast.drain(false, ::discard))
-            val raw = PcmPipeline(config, encoding, 48000, false, false, PlaybackParameters.DEFAULT, chain)
+            val convert = encoding == C.ENCODING_PCM_16BIT_BIG_ENDIAN || encoding == C.ENCODING_PCM_8BIT
+            val target = if (convert) C.ENCODING_PCM_FLOAT else encoding
+            val raw = PcmPipeline(config, target, 48000, false, false, PlaybackParameters.DEFAULT, chain)
             val original = ByteArray(400 * width) { if (it % width == width - 1) 0x3f else 0x45 }
+            val expected = render(encoding, target, data(original.size).put(original).apply { flip() }).array()
+            val stride = if (convert) 4 else width
             val actual = ByteArrayOutputStream()
             for (part in listOf(original.copyOf(73 * width), original.copyOfRange(73 * width, original.size))) {
                 val input = data(part.size).put(part).apply { flip() }
                 while (!raw.write(input) { buffer ->
                     repeat(minOf(53, buffer.remaining())) { actual.write(buffer.get().toInt()) }
                     !buffer.hasRemaining()
-                }) check(actual.size() <= original.size)
+                }) check(actual.size() <= expected.size)
             }
             val result = actual.toByteArray()
-            assertArrayEquals(ByteArray(width), result.copyOf(width))
-            assertArrayEquals(original.copyOfRange(192 * width, original.size), result.copyOfRange(192 * width, result.size))
+            if (convert) assertEquals(0f, ByteBuffer.wrap(result).order(ByteOrder.nativeOrder()).float, 0f)
+            else assertArrayEquals(ByteArray(width), result.copyOf(width))
+            assertArrayEquals(expected.copyOfRange(192 * stride, expected.size), result.copyOfRange(192 * stride, result.size))
             assertFalse(chain.fadingIn)
         }
     }

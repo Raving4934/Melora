@@ -32,7 +32,7 @@ internal class PcmPipeline(
     }
     private val pipeline: AudioProcessingPipeline?
     private var ending = false
-    private val fadeRaw: Boolean
+    private val fadeFormat: AudioProcessor.AudioFormat?
     private var fading: ByteBuffer? = null
 
     init {
@@ -40,7 +40,6 @@ internal class PcmPipeline(
         trim?.let { stages.add(it) }
         config.outputChannelMapping?.let { map -> stages.add(ChannelMappingAudioProcessor().apply { setChannelMap(map) }) }
         chain.applyPlaybackParameters(speed)
-        fadeRaw = !process && chain.fadingIn
         if (process || encoding == C.ENCODING_PCM_FLOAT) {
             if (input.encoding != C.ENCODING_PCM_FLOAT) stages.add(ToFloatPcmAudioProcessor())
             if (rate != input.sampleRate) stages.add(PcmSampleRateProcessor(rate))
@@ -56,27 +55,27 @@ internal class PcmPipeline(
             configure(input)
             flush(AudioProcessor.StreamMetadata.DEFAULT)
         }.takeIf { it.isOperational }
+        fadeFormat = if (!process && chain.fadingIn) pipeline?.outputAudioFormat ?: input else null
+    }
+
+    // 原速旁路没有 Sonic。按实际输出格式淡入，避免漏掉大端、8 位等需要先转换的输入。
+    private fun emit(bytes: ByteBuffer, output: (ByteBuffer) -> Boolean): Boolean {
+        val format = fadeFormat ?: return output(bytes)
+        if (fading == null && !chain.fadingIn) return output(bytes)
+        val copy = fading ?: ByteBuffer.allocateDirect(bytes.remaining()).order(java.nio.ByteOrder.nativeOrder()).apply {
+            put(bytes.duplicate())
+            flip()
+            chain.fadeHead(this, format)
+            fading = this
+        }
+        if (!output(copy)) return false
+        fading = null
+        bytes.position(bytes.limit())
+        return true
     }
 
     fun write(input: ByteBuffer, output: (ByteBuffer) -> Boolean): Boolean {
-        // 回到原速时没有下游 Sonic 节点。只复制淡入涉及的包，短写重试复用同一份数据。
-        if (fadeRaw && (chain.fadingIn || fading != null)) {
-            val copy = fading ?: ByteBuffer.allocateDirect(input.remaining()).order(java.nio.ByteOrder.nativeOrder()).apply {
-                put(input.duplicate())
-                flip()
-                chain.fadeHead(this, this@PcmPipeline.input)
-                fading = this
-            }
-            if (!feed(copy, output)) return false
-            fading = null
-            input.position(input.limit())
-            return true
-        }
-        return feed(input, output)
-    }
-
-    private fun feed(input: ByteBuffer, output: (ByteBuffer) -> Boolean): Boolean {
-        val pipe = pipeline ?: return output(input)
+        val pipe = pipeline ?: return emit(input, output)
         if (!pump(pipe, output)) return false
         pipe.queueInput(input)
         return pump(pipe, output) && !input.hasRemaining()
@@ -94,11 +93,11 @@ internal class PcmPipeline(
         return pump(pipe, output) && pipe.isEnded
     }
 
-    private inline fun pump(pipe: AudioProcessingPipeline, output: (ByteBuffer) -> Boolean): Boolean {
+    private fun pump(pipe: AudioProcessingPipeline, output: (ByteBuffer) -> Boolean): Boolean {
         while (true) {
             val bytes = pipe.output
             if (!bytes.hasRemaining()) return true
-            if (!output(bytes)) return false
+            if (!emit(bytes, output)) return false
         }
     }
 
