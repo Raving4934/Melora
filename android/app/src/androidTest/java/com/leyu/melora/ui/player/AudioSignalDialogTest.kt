@@ -1,5 +1,9 @@
 package com.leyu.melora.ui.player
 
+import android.bluetooth.BluetoothCodecConfig
+import android.media.AudioDeviceInfo
+import androidx.test.filters.SdkSuppress
+import com.leyu.melora.playback.BluetoothPlaybackCodecs
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalDensity
@@ -73,6 +77,57 @@ class AudioSignalDialogTest {
         compose.onNodeWithText(output.decoded).assertDoesNotExist()
         compose.awaitStable(compose.onNodeWithText(output.notice).performScrollTo())
         compose.onNodeWithText(pending).assertDoesNotExist()
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 33)
+    @Suppress("DEPRECATION")
+    fun reportsKnownAndVendorCodecsWithoutGuessing() {
+        val labels = mapOf(
+            BluetoothCodecConfig.SOURCE_CODEC_TYPE_SBC to "SBC",
+            BluetoothCodecConfig.SOURCE_CODEC_TYPE_AAC to "AAC",
+            BluetoothCodecConfig.SOURCE_CODEC_TYPE_APTX to "aptX",
+            BluetoothCodecConfig.SOURCE_CODEC_TYPE_APTX_HD to "aptX HD",
+            BluetoothCodecConfig.SOURCE_CODEC_TYPE_LDAC to "LDAC",
+            BluetoothCodecConfig.SOURCE_CODEC_TYPE_LC3 to "LC3",
+        )
+        for ((id, name) in labels) assertTrue(BluetoothPlaybackCodecs.label(id, null) == name)
+        assertTrue(BluetoothPlaybackCodecs.label(999, " LHDC ") == "LHDC")
+        assertTrue(BluetoothPlaybackCodecs.label(999, "UNKNOWN") == null)
+        assertTrue(BluetoothPlaybackCodecs.label(999, null) == null)
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 33)
+    fun displaysTheReportedCodecForTheCurrentBluetoothDevice() {
+        val signals = MutableStateFlow<OutputSignal?>(output.copy(
+            device = "Bluetooth headset fixture",
+            routeType = AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+            bluetoothDeviceKey = "first-headset",
+        ))
+        val codecs = MutableStateFlow(mapOf("first-headset" to "LDAC"))
+        compose.setContent {
+            PlayerAppearanceProvider(dark = true) {
+                AudioSignalDialog(current, source, onDismiss = {}, signals = signals, codecs = codecs)
+            }
+        }
+        val first = compose.onNodeWithText("LDAC")
+        compose.awaitStable(first)
+        first.performScrollTo().assertIsDisplayed()
+
+        compose.runOnIdle { signals.value = signals.value?.copy(bluetoothDeviceKey = "second-headset") }
+        first.assertDoesNotExist()
+        compose.runOnIdle { codecs.value = codecs.value + ("second-headset" to "AAC") }
+        val second = compose.onNodeWithText("AAC")
+        second.performScrollTo().assertIsDisplayed()
+        compose.runOnIdle { signals.value = signals.value?.copy(routeType = AudioDeviceInfo.TYPE_BLE_HEADSET) }
+        second.assertDoesNotExist()
+        val unknown = compose.onNodeWithText(context.getString(R.string.audio_signal_codec_pending))
+        unknown.performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("LC3").assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.audio_signal_codec_access)).assertDoesNotExist()
+        compose.runOnIdle { signals.value = output }
+        unknown.assertDoesNotExist()
     }
 
     @Test

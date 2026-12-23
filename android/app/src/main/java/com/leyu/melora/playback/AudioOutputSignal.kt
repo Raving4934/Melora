@@ -24,6 +24,7 @@ internal data class OutputSignal(
     val notice: String = "",
     val routeType: Int? = null,
     val usbDeviceId: Int? = null,
+    val bluetoothDeviceKey: String? = null,
 )
 
 internal object AudioOutputSignal {
@@ -105,6 +106,7 @@ private fun AudioTrack.outputSignal(
         device = labels.joinToString(" + ").ifEmpty { context.getString(R.string.audio_pcm_waiting) },
         status = status,
         trackUid = uid,
+        bluetoothDeviceKey = BluetoothPlaybackCodecs.keyForRoute(device),
         routed = routes.isNotEmpty(),
         routeType = device?.type,
         usbDeviceId = device?.takeIf { it.isUsbOutput() && playState == AudioTrack.PLAYSTATE_PLAYING }?.id,

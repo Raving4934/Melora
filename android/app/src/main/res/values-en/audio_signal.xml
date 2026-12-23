@@ -8,6 +8,8 @@
     <string name="audio_signal_processing">Audio processing</string>
     <string name="audio_signal_output">Sent to Android</string>
     <string name="audio_signal_device">Playback device</string>
+    <string name="audio_signal_codec_access">View Bluetooth codec</string>
+    <string name="audio_signal_codec_pending">Codec unconfirmed</string>
     <string name="audio_pcm_gain">Player volume</string>
     <string name="audio_pcm_strict">USB bit-perfect mode</string>
     <string name="audio_pcm_usb">Preferred USB format</string>

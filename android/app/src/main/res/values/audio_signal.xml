@@ -8,6 +8,8 @@
     <string name="audio_signal_processing">音频处理</string>
     <string name="audio_signal_output">提交给 Android</string>
     <string name="audio_signal_device">播放设备</string>
+    <string name="audio_signal_codec_access">查看蓝牙编码</string>
+    <string name="audio_signal_codec_pending">编码未确认</string>
     <string name="audio_pcm_gain">播放器音量</string>
     <string name="audio_pcm_strict">USB 位完美模式</string>
     <string name="audio_pcm_usb">USB 首选格式</string>

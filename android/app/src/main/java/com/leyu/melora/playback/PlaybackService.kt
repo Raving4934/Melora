@@ -50,6 +50,7 @@ class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var sessionCreated = false
     private var playbackProgress: PlaybackProgress? = null
+    private var bluetoothCodecWatch: java.io.Closeable? = null
     private var audioOutputMonitor: AudioOutputMonitor? = null
     private var registeredQueue = emptySet<String>()
     private lateinit var bluetoothOutput: StateFlow<Boolean>
@@ -91,6 +92,7 @@ class PlaybackService : MediaSessionService() {
         )
         val renderers = PlaybackRenderersFactory(this, effects, publish = AudioOutputSignal::publish)
         bluetoothOutput = renderers.bluetoothOutput
+        bluetoothCodecWatch = BluetoothPlaybackCodecs.watch(this)
         val player = ExoPlayer.Builder(this, renderers)
             // 接收解码就绪的即时唤醒；renderer同时保留10ms进度采样，避免逐字歌词抢跑/回退。
             .experimentalSetDynamicSchedulingEnabled(true)
@@ -286,6 +288,8 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun releaseSession() {
+        bluetoothCodecWatch?.close()
+        bluetoothCodecWatch = null
         audioOutputMonitor?.close()
         audioOutputMonitor = null
         PlaybackController.sleepTimer.attach(null)
