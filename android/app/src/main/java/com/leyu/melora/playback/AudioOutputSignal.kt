@@ -3,6 +3,7 @@ package com.leyu.melora.playback
 import android.content.Context
 import com.leyu.melora.R
 import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Build
 import androidx.media3.common.C
@@ -97,6 +98,7 @@ private fun AudioTrack.outputSignal(
     context: Context,
     mode: AudioOutputMode,
     decoded: Format,
+    preferred: Format,
     uid: String,
     routes: List<AudioDeviceInfo>,
     usb: UsbPcmMixer.Selection?,
@@ -126,38 +128,69 @@ private fun AudioTrack.outputSignal(
         audioFormat == C.ENCODING_PCM_FLOAT || AudioSpecification.pcmDepth(audioFormat) > 16 -> context.getString(R.string.audio_pcm_hires)
         else -> context.getString(R.string.audio_pcm_system)
     }
-    val detail = when {
+    val explanation = when {
         matched -> context.getString(R.string.audio_pcm_strict_detail)
         strict && usb != null -> context.getString(R.string.audio_pcm_fallback_usb_detail)
         strict && Build.VERSION.SDK_INT < 34 -> context.getString(R.string.audio_pcm_sdk)
         strict && !unchanged -> context.getString(R.string.audio_pcm_changed)
+        strict && routes.isNotEmpty() && routes.none { it.isUsbOutput() } -> context.getString(R.string.audio_pcm_no_usb)
         strict -> context.getString(R.string.audio_pcm_fallback_detail)
         usb != null -> context.getString(R.string.audio_pcm_usb_detail)
         mode == AudioOutputMode.HiRes -> context.getString(R.string.audio_pcm_hires_detail)
         else -> context.getString(R.string.audio_pcm_system_detail)
     }
-    var eqDevice: EqDevice? = null
+    val detail = buildList {
+        add(explanation)
+        if (preferred.sampleRate != sampleRate || preferred.pcmEncoding != audioFormat) {
+            add(context.getString(R.string.audio_pcm_format_fallback,
+                pcmDescription(preferred.pcmEncoding, preferred.sampleRate, preferred.channelCount)))
+        }
+        if (!matched && routes.isNotEmpty()) {
+            val device = routes.singleOrNull()
+            when {
+                routes.any { isBluetoothAudioOutputDevice(it.type) } -> add(context.getString(R.string.audio_pcm_bt_conversion))
+                usb == null && routes.any { it.sampleRates.excludesRate(sampleRate) } ->
+                    add(context.getString(R.string.audio_pcm_rate_unlisted, sampleRate))
+                device?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> {
+                    val primary = context.getSystemService(AudioManager::class.java)
+                        ?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull()
+                    if (primary != null && primary > 0 && primary != sampleRate) {
+                        add(context.getString(R.string.audio_pcm_primary_rate, primary))
+                    }
+                }
+            }
+        }
+    }.joinToString("\n")
+    val device = routes.singleOrNull()
+    val eqDevice = device?.let {
+        val address = if (Build.VERSION.SDK_INT >= 28) it.address else ""
+        eqDeviceKey(it.type, it.productName.toString(), address)?.let { key -> EqDevice(key, it.label(context)) }
+    }
     return OutputSignal(mode, pcmDescription(decoded.pcmEncoding, decoded.sampleRate, decoded.channelCount),
         processing.joinToString(" · ").ifEmpty { context.getString(R.string.audio_pcm_bypass) },
         pcmDescription(audioFormat, sampleRate, channelCount),
-        routes.joinToString(" + ") { device ->
-            val type = when {
-                isBluetoothAudioOutputDevice(device.type) -> context.getString(R.string.audio_pcm_bt)
-                device.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || device.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ->
-                    context.getString(R.string.audio_pcm_wired)
-                device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> context.getString(R.string.audio_pcm_speaker)
-                device.type == AudioDeviceInfo.TYPE_USB_HEADSET || device.type == AudioDeviceInfo.TYPE_USB_DEVICE -> "USB"
-                else -> context.getString(R.string.audio_pcm_other)
-            }
-            val capabilities = pcmCapabilities(device.sampleRates, device.encodings)
-            val product = device.productName.toString()
-            val label = "$type · $product"
-            if (routes.size == 1) {
-                val address = if (Build.VERSION.SDK_INT >= 28) device.address else ""
-                eqDevice = eqDeviceKey(device.type, product, address)?.let { EqDevice(it, label) }
-            }
+        routes.joinToString(" + ") {
+            val capabilities = pcmCapabilities(it.sampleRates, it.encodings)
+            val label = it.label(context)
             if (capabilities.isEmpty()) label else label + "\n" + context.getString(R.string.audio_pcm_declared, capabilities)
         }.ifEmpty { context.getString(R.string.audio_pcm_waiting) }, status, detail, uid, eqDevice, routes.isNotEmpty())
+}
+
+internal fun IntArray.excludesRate(hz: Int) = any { it > 0 } && hz !in this
+
+private fun AudioDeviceInfo.isUsbOutput() =
+    type == AudioDeviceInfo.TYPE_USB_DEVICE || type == AudioDeviceInfo.TYPE_USB_HEADSET
+
+private fun AudioDeviceInfo.label(context: Context): String {
+    val category = when {
+        isBluetoothAudioOutputDevice(type) -> context.getString(R.string.audio_pcm_bt)
+        type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || type == AudioDeviceInfo.TYPE_WIRED_HEADSET ->
+            context.getString(R.string.audio_pcm_wired)
+        type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> context.getString(R.string.audio_pcm_speaker)
+        isUsbOutput() -> "USB"
+        else -> context.getString(R.string.audio_pcm_other)
+    }
+    return "$category · $productName"
 }
 
 /** 所有状态仅由播放线程及该线程绑定的路由回调更新。重用同一条 AudioTrack 时也要换曲目标识。 */
@@ -174,6 +207,7 @@ internal class PcmOutputRoute(
     private var observedRoute = false
     private var appliedEffects = effects.preset
     private lateinit var decoded: Format
+    private lateinit var preferred: Format
     private var uid = ""
     var mode = AudioOutputMode.Auto
         private set
@@ -199,13 +233,14 @@ internal class PcmOutputRoute(
         }
     }
 
-    fun configure(target: AudioOutputMode, config: AudioSink.AudioSinkConfig, speed: Float, unprocessed: Boolean) {
+    fun configure(target: AudioOutputMode, config: AudioSink.AudioSinkConfig, preferred: Format, speed: Float, unprocessed: Boolean) {
         mode = target
         this.speed = speed
         this.unprocessed = unprocessed
         appliedEffects = effectivePreset
         reopen = false
         decoded = config.format
+        this.preferred = preferred
         uid = config.trackUid()
         track?.let(::refresh)
     }
@@ -238,15 +273,13 @@ internal class PcmOutputRoute(
         if (track !== value) return
         val devices = value.activeRoutes()
         if (devices.isNotEmpty() && mode != AudioOutputMode.Auto) {
-            val usb = devices.singleOrNull()?.takeIf {
-                it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET
-            }?.id
+            val usb = devices.singleOrNull()?.takeIf { it.isUsbOutput() }?.id
             if (observedRoute && usb != usbId) reopen = true
             usbId = usb
             observedRoute = true
         }
         val active = selection?.takeIf { mixer.isActive(value, it) }
-        publish(value.outputSignal(context, mode, decoded, uid, devices, active, appliedEffects, unprocessed, speed, volume))
+        publish(value.outputSignal(context, mode, decoded, preferred, uid, devices, active, appliedEffects, unprocessed, speed, volume))
     }
 
     fun detach(value: AudioTrack) {

@@ -36,4 +36,9 @@
     <string name="audio_pcm_speaker">Speaker</string>
     <string name="audio_pcm_other">System audio</string>
     <string name="audio_pcm_waiting">Waiting for the output route</string>
+    <string name="audio_pcm_no_usb">No USB DAC on the active route. Effects are bypassed on system output.</string>
+    <string name="audio_pcm_format_fallback">The requested %1$s was unavailable. The submitted format is shown above.</string>
+    <string name="audio_pcm_bt_conversion">Bluetooth may encode or resample the stream. Lossless delivery is unconfirmed.</string>
+    <string name="audio_pcm_rate_unlisted">The device does not list %1$d Hz. Android may resample the stream.</string>
+    <string name="audio_pcm_primary_rate">The primary output defaults to %1$d Hz. The submitted rate differs and may be resampled.</string>
 </resources>

@@ -36,4 +36,9 @@
     <string name="audio_pcm_speaker">扬声器</string>
     <string name="audio_pcm_other">系统音频</string>
     <string name="audio_pcm_waiting">等待播放路由</string>
+    <string name="audio_pcm_no_usb">播放未路由到 USB DAC，已旁路音效并使用系统输出。</string>
+    <string name="audio_pcm_format_fallback">首选格式 %1$s 未生效，已使用上方提交格式。</string>
+    <string name="audio_pcm_bt_conversion">蓝牙链路可能重新编码或重采样，无法据此确认无损。</string>
+    <string name="audio_pcm_rate_unlisted">设备声明的采样率不含 %1$d Hz，系统可能重采样。</string>
+    <string name="audio_pcm_primary_rate">系统主输出默认值为 %1$d Hz，与提交格式不同，可能发生重采样。</string>
 </resources>

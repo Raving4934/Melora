@@ -121,7 +121,7 @@ internal class PcmOutputSink(
             stream = null
         }
         val exact = !process && encoding == format.pcmEncoding && request.outputChannelMapping == null
-        route.configure(target, request, speed.speed, exact)
+        route.configure(target, request, outputFormat, speed.speed, exact)
         val current = stream ?: open(outputFormat, format).also { stream = it }
         val start = newTrack && (offsetUs == C.TIME_UNSET || presentationTimeUs <= offsetUs)
         if (!process && processing) effects.reset()

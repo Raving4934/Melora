@@ -42,6 +42,13 @@ class PcmPipelineTest {
 
     private fun data(size: Int) = ByteBuffer.allocateDirect(size).order(ByteOrder.nativeOrder())
 
+    @Test fun resamplingWarningRequiresAnExplicitSetOfDifferentRates() {
+        assertFalse(intArrayOf().excludesRate(44100))
+        assertFalse(intArrayOf(0).excludesRate(44100))
+        assertFalse(intArrayOf(44100, 48000).excludesRate(44100))
+        assertTrue(intArrayOf(48000, 96000).excludesRate(44100))
+    }
+
     @Test fun reportedCapabilitiesKeepRatesAndEncodingsSeparateAndExcludeCompressedFormats() {
         assertEquals("", pcmCapabilities(intArrayOf(), intArrayOf(C.ENCODING_AC3)))
         assertEquals("44.1/48/96 kHz · 16 bit/Float32", pcmCapabilities(
