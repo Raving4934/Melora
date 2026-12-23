@@ -4,7 +4,14 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.net.Uri
+import android.os.BatteryManager
+import android.os.Process
+import android.util.Log
+import androidx.test.filters.SdkSuppress
+import com.leyu.melora.playback.local.pcmHeader
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
@@ -17,8 +24,6 @@ import androidx.media3.session.SessionCommand
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Job
 import androidx.media3.session.SessionResult
@@ -63,14 +68,11 @@ class PlaybackExitInstrumentedTest {
         await { !PlaybackService.isRunning }
         prefs.edit().clear().commit()
         checkpointPrefs.edit().clear().commit()
-        val bytes = 8_000 * 2 * 60
-        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
-            put("RIFF".toByteArray()); putInt(bytes + 36); put("WAVEfmt ".toByteArray())
-            putInt(16); putShort(1); putShort(1); putInt(8_000); putInt(16_000)
-            putShort(2); putShort(16); put("data".toByteArray()); putInt(bytes)
-        }.array()
         audio = File.createTempFile("exit-fixture", ".wav", context.cacheDir).apply {
-            outputStream().use { it.write(header); it.write(ByteArray(bytes)) }
+            outputStream().use {
+                it.write(pcmHeader(8_000, 1, 2, 8_000L * 60))
+                it.write(ByteArray(8_000 * 2 * 60))
+            }
         }
         main { PlaybackController.init(context) }
         await { PlaybackController.state.value.ready }
@@ -111,6 +113,117 @@ class PlaybackExitInstrumentedTest {
         checkpointPrefs.edit().clear().commit()
         if (::audio.isInitialized) audio.delete()
         librarySnapshot?.let(UserLibrary::replaceFromBackup)
+    }
+
+    /** 仅静音样本。可指定 -e hifiSeconds 15，扩大每档采样窗口。 */
+    @SdkSuppress(minSdkVersion = 31)
+    @Test fun linkedEqFollowsRealRouteAndPlaybackSurvivesTransientFocusLoss() {
+        val manager = checkNotNull(context.getSystemService(AudioManager::class.java))
+        val battery = checkNotNull(context.getSystemService(BatteryManager::class.java))
+        val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            .setOnAudioFocusChangeListener { }.build()
+        val profiles = MeloraSettings.eqProfiles.value
+        val mode = MeloraSettings.audioOutputMode.value
+        val preset = MeloraSettings.audioEffectPreset.value
+        val rate = MeloraSettings.pcmSampleRate.value
+        val pause = MeloraSettings.pauseOnOtherAudio.value
+        val seconds = InstrumentationRegistry.getArguments().getString("hifiSeconds")?.toIntOrNull()?.coerceIn(1, 120) ?: 1
+        val eq = ParametricEq(true, -4f, List(10) {
+            ParametricEq.Band(frequencyHz = (30 shl it).toFloat(), gainDb = if (it % 2 == 0) 2f else -2f)
+        })
+        val silence = File.createTempFile("session-", ".wav", context.cacheDir)
+        fun measure(label: String, output: String) {
+            await {
+                controller().isPlaying && AudioOutputSignal.state.value?.let {
+                    it.routed && it.output.startsWith(output) && ("PEQ" in it.processing) == (label == "PEQ" || label == "FloatPreamp") &&
+                        ("SRC" in it.processing) == (label == "SRC")
+                } == true
+            }
+            Thread.sleep(350)
+            val state = checkNotNull(AudioOutputSignal.state.value)
+            val start = SystemClock.elapsedRealtime()
+            val cpu = Process.getElapsedCpuTime()
+            val samples = mutableListOf<Int>()
+            var previous = main { controller().currentPosition }
+            repeat(seconds) {
+                Thread.sleep(1000)
+                val now = main {
+                    assertNull(controller().playerError)
+                    assertTrue(controller().isPlaying)
+                    controller().currentPosition
+                }
+                assertTrue("playback stalled at $now", now != previous)
+                previous = now
+                val current = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+                if (current != Int.MIN_VALUE) samples.add(current)
+            }
+            Log.i("MeloraPcmTest", "sample=$label output=${state.output} wallMs=${SystemClock.elapsedRealtime() - start} " +
+                "cpuMs=${Process.getElapsedCpuTime() - cpu} charging=${battery.isCharging} " +
+                "currentUA=${samples.average()} route=${state.device.substringBefore('·')}")
+        }
+        try {
+            silence.outputStream().use { out ->
+                out.write(pcmHeader(96_000, 2, 3, 96_000L * 30))
+                val second = ByteArray(96_000 * 6)
+                repeat(30) { out.write(second) }
+            }
+            main {
+                MeloraSettings.pauseOnOtherAudio.value = true
+                MeloraSettings.audioEffectPreset.value = AudioEffects.OFF
+                MeloraSettings.audioOutputMode.value = AudioOutputMode.Auto
+                MeloraSettings.eqProfiles.value = EqProfiles()
+                MeloraSettings.pcmSampleRate.value = 0
+                controller().setMediaItem(MediaItem.fromUri(Uri.fromFile(silence)))
+                controller().prepare()
+                controller().repeatMode = Player.REPEAT_MODE_ONE
+                controller().volume = 0f
+                controller().play()
+            }
+            await { controller().isPlaying && AudioOutputSignal.eqDevice.value != null }
+            val device = checkNotNull(AudioOutputSignal.eqDevice.value)
+            val linked = EqProfiles().bind(device.key, true).duplicate("test", device.key)
+            assertEquals(AudioManager.AUDIOFOCUS_REQUEST_GRANTED, manager.requestAudioFocus(focus))
+            try {
+                await { !controller().isPlaying && controller().playWhenReady }
+            } finally {
+                manager.abandonAudioFocusRequest(focus)
+            }
+            await { controller().isPlaying }
+            measure("PCM", "24 bit")
+            MeloraSettings.eqProfiles.value = linked.edit("test", ParametricEq(true, -1f))
+            measure("FloatPreamp", "Float32")
+            MeloraSettings.eqProfiles.value = linked.edit("test", eq)
+            measure("PEQ", "Float32")
+            MeloraSettings.eqProfiles.value = EqProfiles()
+            MeloraSettings.pcmSampleRate.value = 48_000
+            measure("SRC", "Float32")
+            if (InstrumentationRegistry.getArguments().getString("hifiSwitch") == "true") {
+                MeloraSettings.pcmSampleRate.value = 0
+                MeloraSettings.eqProfiles.value = linked.edit("test", eq)
+                await { AudioOutputSignal.state.value?.processing?.contains("PEQ") == true }
+                Log.i("MeloraPcmTest", "switchReady=${device.label.substringBefore('·')}")
+                val deadline = SystemClock.elapsedRealtime() + 180_000
+                while (AudioOutputSignal.eqDevice.value == device && SystemClock.elapsedRealtime() < deadline) {
+                    Thread.sleep(250)
+                }
+                val next = checkNotNull(AudioOutputSignal.eqDevice.value)
+                assertNotEquals(device.key, next.key)
+                await { controller().isPlaying && AudioOutputSignal.state.value?.let {
+                    it.eqDevice == next && "PEQ" !in it.processing
+                } == true }
+                Log.i("MeloraPcmTest", "switchedTo=${next.label.substringBefore('·')} PEQ=off")
+            }
+        } finally {
+            main {
+                controller().pause()
+                MeloraSettings.pauseOnOtherAudio.value = pause
+                MeloraSettings.audioEffectPreset.value = preset
+                MeloraSettings.eqProfiles.value = profiles
+                MeloraSettings.pcmSampleRate.value = rate
+                MeloraSettings.audioOutputMode.value = mode
+            }
+            silence.delete()
+        }
     }
 
     @Test fun continuousPlaybackKeepsLyricSamplesStableAcrossSessionPositionUpdates() {
