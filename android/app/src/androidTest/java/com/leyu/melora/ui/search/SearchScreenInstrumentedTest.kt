@@ -48,6 +48,7 @@ import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.PlaylistPage
 import com.leyu.melora.playback.sdk.SongPage
 import com.leyu.melora.ui.awaitStable
+import com.leyu.melora.ui.common.LocalChromeSystemTopInset
 import com.leyu.melora.ui.common.SongListStateProvider
 import com.leyu.melora.ui.theme.MeloraTheme
 import java.io.File
@@ -217,6 +218,7 @@ class SearchScreenInstrumentedTest {
         val availableHeight = mutableStateOf<Int?>(null)
         val fontScale = mutableStateOf(1f)
         val viewportDensity = 0.45f
+        val statusBarHeight = 24.dp
         val suggestions = (1..8).map { "横屏搜索联想 $it" }
         val result = "横屏联想提交后的结果"
         putFixture("search:tips:$platform:$keyword", suggestions)
@@ -231,7 +233,12 @@ class SearchScreenInstrumentedTest {
                     IntSize(size.width.dp.roundToPx(), size.height.dp.roundToPx())
                 }
             }
-            CompositionLocalProvider(LocalDensity provides density, LocalWindowInfo provides window) {
+            // 状态栏也按模拟窗口的密度布局，避免宿主的物理像素挤压键盘上方的标题栏。
+            CompositionLocalProvider(
+                LocalDensity provides density,
+                LocalWindowInfo provides window,
+                LocalChromeSystemTopInset provides statusBarHeight,
+            ) {
                 InterceptPlatformTextInput(interceptor = { _, _ -> awaitCancellation() }) {
                     MeloraTheme {
                         SongListStateProvider {
@@ -250,7 +257,9 @@ class SearchScreenInstrumentedTest {
         val tabBounds = compose.awaitStable(tab)
         val fieldBounds = compose.awaitStable(field)
         val label = compose.onNodeWithText(SearchCategory.Audiobook.label, useUnmergedTree = true)
-        assertEquals(48f * viewportDensity, compose.awaitStable(title).height, 1f)
+        val titleBounds = compose.awaitStable(title)
+        assertEquals(statusBarHeight.value * viewportDensity, titleBounds.top, 1f)
+        assertEquals(48f * viewportDensity, titleBounds.height, 1f)
         assertEquals(label.fetchSemanticsNode().boundsInRoot.center.y, fieldBounds.center.y, 1.5f)
         assertEquals(tabBounds.center.y, fieldBounds.center.y, 1.5f)
         assertTrue(tabBounds.right < fieldBounds.left)
