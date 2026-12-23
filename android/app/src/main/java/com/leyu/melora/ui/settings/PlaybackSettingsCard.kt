@@ -66,7 +66,8 @@ private fun currentPlaybackArtwork(): PlaybackArtwork {
     val player = PlaybackController.state
     val signal = AudioOutputSignal.state
     val artwork = remember { combine(player, signal, ::playbackArtwork).distinctUntilChanged() }
-    return artwork.collectAsStateWithLifecycle(initialValue = playbackArtwork(player.value, signal.value)).value
+    val initial = remember { playbackArtwork(player.value, signal.value) }
+    return artwork.collectAsStateWithLifecycle(initialValue = initial).value
 }
 
 @Composable
