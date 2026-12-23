@@ -6,8 +6,8 @@
 
 自托管音乐流媒体服务与独立 Android 本地音乐播放器
 
-[![Android](https://img.shields.io/badge/Android-v0.3.2-3567e8?style=flat-square)](https://github.com/Raving4934/Melora/releases/tag/android-v0.3.2)
-[![Web / NAS](https://img.shields.io/badge/Web%20%2F%20NAS-v0.1.6-3567e8?style=flat-square)](https://github.com/Raving4934/Melora/releases/tag/v0.1.6)
+[![Android](https://img.shields.io/badge/Android-v0.3.3-3567e8?style=flat-square)](https://github.com/Raving4934/Melora/releases/tag/android-v0.3.3)
+[![Web / NAS](https://img.shields.io/badge/Web%20%2F%20NAS-v0.1.7-3567e8?style=flat-square)](https://github.com/Raving4934/Melora/releases/tag/v0.1.7)
 [![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/Raving4934/Melora/releases)
 [![Platform](https://img.shields.io/badge/Platform-Android%20%7C%20Web%20%7C%20Docker%20%7C%20fnOS-blue?style=flat-square)](packaging/fpk)
 [![Architecture](https://img.shields.io/badge/Design-Neutral%20Architecture-059669?style=flat-square)](DISCLAIMER.md)
@@ -100,8 +100,8 @@
 4. **演示模式说明**：
    - 演示模式需显式配置环境变量 `MELORA_DEMO_MODE=1` 开启，未配置音源不会自动切换为演示模式。
 5. **发布通道与升级说明**：
-   - Android 与 Web/NAS 使用独立版本标签；当前 Android 基准为 `android-v0.3.2`，Web/NAS 基准为 `v0.1.6`；
-   - Android 正式签名保持不变，`versionCode` 已升至 `32`。可直接覆盖安装新版 APK，无需卸载或清空数据。
+   - Android 与 Web/NAS 使用独立版本标签；当前 Android 基准为 `android-v0.3.3`，Web/NAS 基准为 `v0.1.7`；
+   - Android 正式签名保持不变，`versionCode` 已升至 `33`。可直接覆盖安装新版 APK，无需卸载或清空数据。
 
 ---
 
@@ -109,7 +109,7 @@
 
 ### 📱 Android 客户端
 
-1. **下载安装**：前往 [GitHub Releases](https://github.com/Raving4934/Melora/releases) 下载 `melora-android-v0.3.2-arm64-v8a.apk` 并安装。
+1. **下载安装**：前往 [GitHub Releases](https://github.com/Raving4934/Melora/releases) 下载 `melora-android-v0.3.3-arm64-v8a.apk` 并安装。
 2. **播放本地音乐**：打开应用进入“本地歌曲”，授予存储权限或点击“扫描媒体库”，即可直接离线播放。
 3. **导入音源扩展**：如需在线功能，可在 **设置 → 自定义源** 中导入兼容 LX 规范的 `.js` 脚本。
 
@@ -120,8 +120,8 @@
 #### 方案 A：飞牛私有云 (fnOS) 一键安装（推荐）
 
 1. 前往 [GitHub Releases](https://github.com/Raving4934/Melora/releases) 下载对应架构的安装包：
-   - x86-64 设备：`melora-0.1.6-linux-amd64.fpk`
-   - ARM64 设备：`melora-0.1.6-linux-arm64.fpk`
+   - x86-64 设备：`melora-0.1.7-linux-amd64.fpk`
+   - ARM64 设备：`melora-0.1.7-linux-arm64.fpk`
 2. 打开飞牛桌面端，进入 **应用中心** → **手动安装**，上传 `.fpk` 文件完成安装。
 3. 在飞牛的**应用设置 → 可访问文件**中为乐屿添加音乐目录。读取权限支持浏览、播放和下载副本，从 NAS 删除歌曲需要写入权限。若乐屿尚未显示新授权的目录，在飞牛应用中心重启乐屿即可。
 4. 打开乐屿的**设置 → 本地音乐**，开启本地音乐并从已授权目录中选择音乐文件夹。可分别排除时长小于 60 秒或体积小于 1 MiB 的音频。关闭本地音乐会隐藏侧栏的**本地歌曲**入口，歌曲文件会保留。升级时仍有权限访问的旧目录会自动迁移。

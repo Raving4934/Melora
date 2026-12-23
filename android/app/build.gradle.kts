@@ -36,8 +36,8 @@ android {
         applicationId = "com.leyu.melora"
         minSdk = 26
         targetSdk = 37
-        versionCode = 32
-        versionName = "0.3.2"
+        versionCode = 33
+        versionName = "0.3.3"
         testInstrumentationRunner = "com.leyu.melora.IsolatedTestRunner"
     }
 
