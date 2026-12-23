@@ -346,7 +346,7 @@ class ReleaseWorkflowTest(unittest.TestCase):
                 self.assertIn("cache-dependency-path:", body)
                 self.assertIn("CI_GRADLE_JVM_ARGS: -Xmx4G", body)
                 self.assertIn("--build-cache", body)
-                self.assertIn("cmake;4.1.2", body)
+                self.assertIn("cmake;4.4.5", body)
         self.assertIn("cache: npm", job(self.android, "verify"))
 
     def test_public_asset_naming_and_diagnostic_mapping_are_separate(self) -> None:
@@ -922,7 +922,7 @@ class DeviceWorkflowTest(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 expected = ["--channel=0", "platforms;android-37.2", "ndk;30.0.16248370",
-                            "cmake;4.1.2", "emulator", f"system-images;android-{image_api};google_apis;x86_64"]
+                            "cmake;4.4.5", "emulator", f"system-images;android-{image_api};google_apis;x86_64"]
                 self.assertEqual(calls, [expected] * 3)
                 self.assertEqual(sleeps, ["5", "10"])
 

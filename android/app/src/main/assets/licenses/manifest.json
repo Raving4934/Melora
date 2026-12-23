@@ -113,7 +113,7 @@
       "source": "Actual resolved OkHttp / Okio POM metadata",
       "sourceUrl": "https://github.com/lysine-dev/okhttp",
       "notices": [
-        "OkHttp 5.5.1 与 Okio 3.18.2 的本地 POM 均声明 Apache-2.0，并将 developer metadata 标为 Square, Inc.；未添加 POM 未声明的其他版权所有者。"
+        "OkHttp 5.5.1 与 Okio 3.19.0 的本地 POM 均声明 Apache-2.0，并将 developer metadata 标为 Square, Inc.；未添加 POM 未声明的其他版权所有者。"
       ]
     },
     {
@@ -418,9 +418,9 @@
     }
   ],
   "resolvedModules": [
-    "androidx.activity:activity-compose:1.13.0",
-    "androidx.activity:activity-ktx:1.13.0",
-    "androidx.activity:activity:1.13.0",
+    "androidx.activity:activity-compose:1.13.1",
+    "androidx.activity:activity-ktx:1.13.1",
+    "androidx.activity:activity:1.13.1",
     "androidx.annotation:annotation-experimental:1.4.1",
     "androidx.annotation:annotation-jvm:1.11.0",
     "androidx.annotation:annotation:1.11.0",
@@ -502,15 +502,15 @@
     "androidx.lifecycle:lifecycle-viewmodel-savedstate-android:2.11.1",
     "androidx.lifecycle:lifecycle-viewmodel-savedstate:2.11.1",
     "androidx.lifecycle:lifecycle-viewmodel:2.11.1",
-    "androidx.media3:media3-common:1.11.1",
-    "androidx.media3:media3-container:1.11.1",
-    "androidx.media3:media3-database:1.11.1",
-    "androidx.media3:media3-datasource-okhttp:1.11.1",
-    "androidx.media3:media3-datasource:1.11.1",
-    "androidx.media3:media3-decoder:1.11.1",
-    "androidx.media3:media3-exoplayer:1.11.1",
-    "androidx.media3:media3-extractor:1.11.1",
-    "androidx.media3:media3-session:1.11.1",
+    "androidx.media3:media3-common:1.11.2",
+    "androidx.media3:media3-container:1.11.2",
+    "androidx.media3:media3-database:1.11.2",
+    "androidx.media3:media3-datasource-okhttp:1.11.2",
+    "androidx.media3:media3-datasource:1.11.2",
+    "androidx.media3:media3-decoder:1.11.2",
+    "androidx.media3:media3-exoplayer:1.11.2",
+    "androidx.media3:media3-extractor:1.11.2",
+    "androidx.media3:media3-session:1.11.2",
     "androidx.media:media:1.7.0",
     "androidx.navigationevent:navigationevent-android:1.2.0",
     "androidx.navigationevent:navigationevent-compose-android:1.2.0",
@@ -538,8 +538,8 @@
     "com.google.guava:listenablefuture:9999.0-empty-to-avoid-conflict-with-guava",
     "com.squareup.okhttp3:okhttp-android:5.5.1",
     "com.squareup.okhttp3:okhttp:5.5.1",
-    "com.squareup.okio:okio-jvm:3.18.2",
-    "com.squareup.okio:okio:3.18.2",
+    "com.squareup.okio:okio-jvm:3.19.0",
+    "com.squareup.okio:okio:3.19.0",
     "dev.chrisbanes.haze:haze-android:2.3.0",
     "dev.chrisbanes.haze:haze-blur-android:2.3.0",
     "dev.chrisbanes.haze:haze-blur:2.3.0",
