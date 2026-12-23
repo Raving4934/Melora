@@ -40,6 +40,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.DpSize
@@ -73,7 +75,7 @@ internal fun GraphicEqualizer(profile: ParametricEq, onEditGain: (Int) -> Unit, 
         band.type == ParametricEq.Type.Graphic && band.frequencyHz == standardBands[position].frequencyHz
     }
     val bandWidth = with(LocalDensity.current) {
-        maxOf(34.dp, measurer.measure("+29.9", style = labels).size.width.toDp() + 4.dp)
+        maxOf(34.dp, measurer.measure("+29.9", style = labels.copy(fontWeight = FontWeight.Medium)).size.width.toDp() + 4.dp)
     }
     fun changeGain(index: Int, gain: Float) {
         val band = profile.bands[index]
@@ -119,7 +121,8 @@ internal fun GraphicEqualizer(profile: ParametricEq, onEditGain: (Int) -> Unit, 
                 }
             }
         }
-        Text(stringResource(R.string.graphic_eq_gain_hint), color = palette.textSub, style = labels)
+        Text(stringResource(R.string.graphic_eq_gain_hint), Modifier.fillMaxWidth().padding(top = 4.dp),
+            color = palette.textSub, style = labels, textAlign = TextAlign.Center)
     }
 }
 
@@ -190,7 +193,11 @@ private fun GraphicBand(
                 },
             contentAlignment = Alignment.Center,
         ) {
-            Text(gainLabel, modifier = labelModifier, color = if (band.enabled) palette.brand else palette.textSub,
+            Text(gainLabel, modifier = labelModifier, color = when {
+                !band.enabled -> palette.textMuted
+                gain == 0f -> palette.textSub
+                else -> palette.brand
+            }, fontWeight = FontWeight.Medium,
                 style = labels, maxLines = 1)
         }
         VerticalSlider(
@@ -202,7 +209,7 @@ private fun GraphicBand(
                     onGainChange(snapped)
                 }
             },
-            modifier = Modifier.widthIn(max = 48.dp).fillMaxWidth().height(150.dp)
+            modifier = Modifier.widthIn(max = 48.dp).fillMaxWidth().height(140.dp)
                 .testTag("eq-graphic-band-$index")
                 .semantics {
                     contentDescription = description
@@ -222,12 +229,12 @@ private fun GraphicBand(
             thumb = {
                 SliderDefaults.Thumb(
                     interactionSource = interactions, isVertical = true, colors = colors, enabled = band.enabled,
-                    thumbSize = DpSize(14.dp, 14.dp),
+                    thumbSize = DpSize(13.dp, 13.dp),
                 )
             },
             track = {
                 SliderDefaults.CenteredTrack(
-                    sliderState = it, modifier = Modifier.width(4.dp), enabled = band.enabled, colors = colors,
+                    sliderState = it, modifier = Modifier.width(3.dp), enabled = band.enabled, colors = colors,
                     drawStopIndicator = null, drawTick = { _, _ -> }, thumbTrackGapSize = 0.dp,
                     trackCornerSize = 2.dp, trackInsideCornerSize = 0.dp,
                 )

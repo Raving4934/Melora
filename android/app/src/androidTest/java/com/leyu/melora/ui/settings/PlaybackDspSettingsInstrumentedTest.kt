@@ -62,6 +62,7 @@ class PlaybackDspSettingsInstrumentedTest {
             CompositionLocalProvider(LocalDensity provides Density(density, 1.8f)) {
                 MeloraTheme {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
+                        PlaybackOutputSettings(mode.value)
                         PlaybackDspSettings(mode.value)
                     }
                 }
@@ -139,6 +140,7 @@ class PlaybackDspSettingsInstrumentedTest {
     @Test
     fun preampAndSaveRemainReachableInShortWindowsAcrossAppearances() {
         val original = MeloraSettings.eqProfiles.value
+        val originalAppearance = MeloraAppearance.mode
         val originalTheme = MeloraSettings.themeMode.value
         val originalEInk = MeloraSettings.eInkMode.value
         val originalBlur = MeloraSettings.componentBlurMode.value
@@ -179,10 +181,14 @@ class PlaybackDspSettingsInstrumentedTest {
                 assertEquals(profile, MeloraSettings.eqProfiles.value.forDevice(null))
             }
         } finally {
-            MeloraSettings.updateEqProfiles(original)
-            MeloraSettings.updateThemeMode(originalTheme)
-            MeloraSettings.updateEInkMode(originalEInk)
-            MeloraSettings.updateComponentBlurMode(originalBlur)
+            compose.runOnIdle {
+                MeloraSettings.updateEqProfiles(original)
+                MeloraSettings.updateThemeMode(originalTheme)
+                MeloraSettings.updateEInkMode(originalEInk)
+                MeloraSettings.updateComponentBlurMode(originalBlur)
+            }
+            // 主题流异步更新，退出短窗测试后不能让后续组件继承墨水屏配色。
+            compose.runOnIdle { MeloraAppearance.mode = originalAppearance }
         }
     }
 
@@ -202,6 +208,9 @@ class PlaybackDspSettingsInstrumentedTest {
                 row.performSemanticsAction(SemanticsActions.OnClick)
                 val choice = compose.onNode(radio and hasText(label))
                 compose.waitUntil(5_000) { compose.onAllNodes(radio).fetchSemanticsNodes().isNotEmpty() }
+                if (setting == R.string.dsp_replay_gain) {
+                    compose.onNode(radio and hasText(label) and hasText(text(R.string.dsp_gain_album_hint))).assertExists()
+                }
                 compose.awaitStable(choice.performScrollTo().assertIsEnabled())
                 choice.performSemanticsAction(SemanticsActions.OnClick)
                 compose.waitUntil(5_000) { compose.onAllNodes(radio).fetchSemanticsNodes().isEmpty() }

@@ -155,7 +155,13 @@ private fun AudioTrack.outputSignal(
     val device = routes.singleOrNull()
     val eqDevice = device?.let {
         val address = if (Build.VERSION.SDK_INT >= 28) it.address else ""
-        eqDeviceKey(it.type, it.productName.toString(), address)?.let { key -> EqDevice(key, labels.single()) }
+        eqDeviceKey(it.type, it.productName.toString(), address)?.let { key ->
+            // 内置扬声器的产品名通常是手机型号，仅在信号链详情里保留。
+            val label = if (it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                context.getString(R.string.audio_pcm_speaker)
+            } else labels.single()
+            EqDevice(key, label)
+        }
     }
     return OutputSignal(
         mode = mode,

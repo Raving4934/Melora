@@ -636,10 +636,9 @@ class PlayerSheetNavigationInstrumentedTest {
             val inactiveX = (inactiveCard.left - root.left).roundToInt()
             val inactiveY = (inactiveCard.center.y - root.top).roundToInt()
             val inactiveFill = pixels[inactiveX + inset, inactiveY]
-            val inactiveTint = if (dark) Color.White.copy(alpha = 0.04f) else Color(0xFF0F172A).copy(alpha = 0.045f)
-            val expectedInactiveFill = inactiveTint.compositeOver(pixels[inactiveX - inset, inactiveY])
-            assertTrue("未选音效预设填充，预期 $expectedInactiveFill，实测 $inactiveFill",
-                colorDistance(inactiveFill, expectedInactiveFill) < 0.016f)
+            val inactiveBackdrop = pixels[inactiveX - inset, inactiveY]
+            assertTrue("未选音色预设应透出抽屉底色，底色 $inactiveBackdrop，实测 $inactiveFill",
+                colorDistance(inactiveFill, inactiveBackdrop) < 0.016f)
 
             vocal.performClick()
             compose.waitUntil(5_000) { MeloraSettings.eqProfiles.value.output(null).id == "vocal" }

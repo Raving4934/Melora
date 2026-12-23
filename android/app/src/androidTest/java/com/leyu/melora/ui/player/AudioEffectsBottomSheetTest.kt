@@ -14,6 +14,7 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.onNodeWithTag
@@ -71,10 +72,13 @@ class AudioEffectsBottomSheetTest {
         assertEquals(saved, MeloraSettings.eqProfiles.value)
         val compare = compose.onNodeWithTag("eq-compare")
         compose.awaitStable(compare.performScrollTo())
+        val idleBounds = compare.fetchSemanticsNode().boundsInRoot
         compare.performTouchInput { down(center) }
         compose.waitUntil(5_000) { AudioEffects.preview.value?.original == true }
+        assertEquals(idleBounds, compare.fetchSemanticsNode().boundsInRoot)
         compare.performTouchInput { up() }
         compose.waitUntil(5_000) { AudioEffects.preview.value?.original == false }
+        assertEquals(idleBounds, compare.fetchSemanticsNode().boundsInRoot)
         assertTrue(saved.output(null, AudioEffects.preview.value).concert)
         Espresso.pressBack()
         compose.waitUntil(5_000) { AudioEffects.preview.value == null }
@@ -181,8 +185,14 @@ class AudioEffectsBottomSheetTest {
             compose.onNodeWithText(message).performScrollTo().assertIsDisplayed()
             lastPreset.performScrollTo().assertIsSelected().assertIsNotEnabled().performTouchInput { click() }
             assertEquals("speech", MeloraSettings.eqProfiles.value.output(null).id)
+            val editor = compose.onNode(hasText(context.getString(R.string.dsp_eq)) and hasClickAction())
+            val hall = compose.onNode(hasContentDescription(context.getString(R.string.dsp_hall)))
+            editor.performScrollTo().assertIsDisplayed().assertIsNotEnabled()
+            hall.performScrollTo().assertIsDisplayed().assertIsNotEnabled()
 
             compose.runOnIdle { directOutput.value = false }
+            editor.performScrollTo().assertIsEnabled()
+            hall.performScrollTo().assertIsEnabled()
             lastPreset.performScrollTo().assertIsSelected().assertIsEnabled()
         }
     }
@@ -214,7 +224,11 @@ class AudioEffectsBottomSheetTest {
             compose.runOnIdle {
                 AudioEffects.report(AudioEffects.State("speech", AudioEffects.Phase.Applied, "当前格式使用兼容模式"))
             }
-            compose.awaitStable(compose.onNodeWithText(context.getString(R.string.dsp_applied_detail, "当前格式使用兼容模式")))
+            val detail = context.getString(R.string.dsp_applied_detail, "当前格式使用兼容模式")
+            compose.awaitStable(compose.onNodeWithText(detail))
+            compose.runOnIdle { AudioEffects.report(AudioEffects.State("speech", AudioEffects.Phase.Applied)) }
+            compose.waitUntil(5_000) { compose.onAllNodesWithText(detail).fetchSemanticsNodes().isEmpty() }
+            compose.onNodeWithText(context.getString(R.string.dsp_ready)).assertDoesNotExist()
             compose.onNode(hasText(context.getString(R.string.dsp_tone_speech)) and hasClickAction()).assertIsSelected()
         } finally {
             AudioEffects.report(prior)

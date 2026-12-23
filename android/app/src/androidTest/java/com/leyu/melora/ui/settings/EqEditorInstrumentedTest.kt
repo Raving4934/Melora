@@ -13,6 +13,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
@@ -149,6 +151,8 @@ class EqEditorInstrumentedTest {
             preamp.performImeAction()
             compose.awaitStable(preamp)
             action(R.string.dsp_save).performScrollTo().assertIsNotEnabled()
+            action(R.string.dsp_graphic).performScrollTo().assertIsNotEnabled()
+            action(R.string.dsp_parametric).assertIsSelected()
             val invalid = context.getString(R.string.dsp_eq_response_invalid)
             compose.onNode(dialog and hasContentDescription(invalid)).performScrollTo().assertIsDisplayed()
             preamp.performScrollTo().performTextReplacement("-2")
@@ -207,8 +211,13 @@ class EqEditorInstrumentedTest {
         val slider = compose.onNodeWithTag("eq-graphic-band-1")
         compose.awaitStable(slider.performScrollTo())
         slider.performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(1.1f)) }
+        action(R.string.dsp_graphic).assertIsSelected()
+        action(R.string.dsp_parametric).assertIsNotSelected()
         press(R.string.dsp_parametric)
+        action(R.string.dsp_parametric).assertIsSelected()
+        action(R.string.dsp_graphic).assertIsNotSelected()
         press(R.string.dsp_graphic)
+        action(R.string.dsp_graphic).assertIsSelected()
         press(R.string.dsp_save)
         compose.runOnIdle {
             assertEquals(original.copy(bands = listOf(original.bands[0], original.bands[1].copy(gainDb = 1.1f))), result)

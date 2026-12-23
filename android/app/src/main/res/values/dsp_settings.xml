@@ -1,23 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="dsp_settings_title">音频处理</string>
+    <string name="dsp_settings_title">输出与处理</string>
+    <string name="dsp_effects_title">音效与设备</string>
+    <string name="dsp_output_hint">系统输出或 USB 音频</string>
     <string name="dsp_sample_rate">PCM 采样率</string>
-    <string name="dsp_sample_rate_hint">选择固定采样率时由应用重采样</string>
+    <string name="dsp_sample_rate_hint">固定采样率时重采样</string>
     <string name="dsp_source_rate">原采样率</string>
     <string name="dsp_khz">%1$s kHz</string>
-    <string name="dsp_replay_gain">音量标准化（ReplayGain）</string>
-    <string name="dsp_replay_gain_hint">读取曲目音量标签，专辑标签缺失时使用曲目标签</string>
+    <string name="dsp_replay_gain">音量标准化</string>
+    <string name="dsp_replay_gain_hint">按 ReplayGain 标签调整</string>
+    <string name="dsp_gain_off_hint">保留原始音量</string>
+    <string name="dsp_gain_track_hint">按每首歌的音量标签调整</string>
+    <string name="dsp_gain_album_hint">优先使用专辑标签，缺失时使用曲目标签</string>
     <string name="dsp_replay_gain_track">曲目</string>
     <string name="dsp_replay_gain_album">专辑</string>
     <string name="dsp_off">关闭</string>
     <string name="dsp_bypassed">USB 原始直出期间暂停本组音频处理</string>
     <string name="dsp_eq">手动均衡器</string>
-    <string name="dsp_eq_hint">音色预设、均衡器与现场大厅</string>
+    <string name="dsp_eq_hint">预设、均衡器与现场大厅</string>
     <string name="dsp_eq_enabled">启用均衡器</string>
     <string name="dsp_eq_preamp">前级（dB）</string>
     <string name="dsp_eq_range">范围 %1$s 至 %2$s</string>
     <string name="dsp_eq_band">%1$d. %2$s</string>
-    <string name="dsp_eq_band_values">%1$s Hz · %2$s dB · Q %3$s</string>
+    <string name="dsp_eq_band_values">%1$s Hz · Q %2$s</string>
     <string name="dsp_eq_add_band">添加滤波器</string>
     <string name="dsp_eq_remove_band">删除此滤波器</string>
     <string name="dsp_eq_filter">滤波器</string>
@@ -54,6 +59,7 @@
     <string name="dsp_replace">替换当前方案</string>
     <string name="dsp_tone_off">音效关闭</string>
     <string name="dsp_tone_title">声学调音</string>
+    <string name="dsp_tone_presets">音色预设</string>
     <string name="dsp_tone_pop">流行音乐</string>
     <string name="dsp_tone_vocal">清澈人声</string>
     <string name="dsp_tone_speech">听书增强</string>
