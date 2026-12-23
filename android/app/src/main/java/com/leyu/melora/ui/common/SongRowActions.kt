@@ -70,10 +70,12 @@ internal fun SongRowActions(
     onRemoveFromPlaylist: (() -> Unit)? = null,
     onDeleteLocal: (() -> Unit)? = null,
     beforeMore: (@Composable () -> Unit)? = null,
+    beforeQuickActions: (@Composable () -> Unit)? = null,
     song: () -> OnlineSong,
 ) {
     val compact: @Composable () -> Unit = {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            beforeQuickActions?.invoke()
             if (isFavorite && !selectionMode) {
                 Icon(
                     MeloraIcons.HeartFilled, null, Modifier.padding(end = 6.dp).size(14.dp),
@@ -100,7 +102,8 @@ internal fun SongRowActions(
         var open by remember(item.uid, local?.uri, selectionMode, usePopup) { mutableStateOf(false) }
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (!selectionMode) {
-                if (durationWidth > 0.dp) {
+                beforeQuickActions?.invoke()
+                if (durationWidth > 0.dp && beforeQuickActions == null) {
                     val duration = remember(item.interval) {
                         val seconds = item.intervalSeconds
                         if (seconds > 0) LocalSong.formatDuration(seconds.toLong()) else "—"

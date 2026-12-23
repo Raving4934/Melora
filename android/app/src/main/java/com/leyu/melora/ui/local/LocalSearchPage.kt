@@ -1,9 +1,10 @@
 package com.leyu.melora.ui.local
 
+import com.leyu.melora.ui.common.SongSearchInput
+
 import com.leyu.melora.ui.common.rememberListEdgeEffect
 import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.MeloraBottomSheet
-import com.leyu.melora.ui.common.LocalPageActive
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.SheetActionDivider
 import com.leyu.melora.ui.common.SheetActionTitle
@@ -36,15 +37,11 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.verticalScroll
 
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -53,16 +50,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.leyu.melora.playback.PlaybackController
@@ -77,79 +71,15 @@ import com.leyu.melora.ui.common.toUiTracks
 import com.leyu.melora.ui.common.BrandBlue
 import com.leyu.melora.ui.common.ChromeScaffold
 import com.leyu.melora.ui.common.SongSelectionState
-import com.leyu.melora.ui.common.TextMain
 import com.leyu.melora.ui.common.TextMuted
 import com.leyu.melora.ui.common.TextSub
 import com.leyu.melora.ui.common.chromeContentPadding
 import com.leyu.melora.ui.common.chromeHeaderColor
-import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.currentMeloraSheetPalette
 
 @Composable
 internal fun rememberLocalSearchResults(songs: List<LocalSong>, query: String): List<LocalSong> =
     remember(songs, query) { if (query.isBlank()) songs else songs.filter { it.matches(query) } }
-
-@Composable
-internal fun LocalSearchInput(
-    queryState: TextFieldState,
-    placeholder: String,
-    modifier: Modifier = Modifier,
-    containerColor: Color = MeloraAppearance.softFill,
-    onClear: () -> Unit = { queryState.clearText() },
-) {
-    val empty = queryState.text.isEmpty()
-    val inputStyle = LocalTextStyle.current.copy(
-        fontSize = 13.sp,
-        lineHeight = 18.sp,
-        color = TextMain,
-        platformStyle = PlatformTextStyle(includeFontPadding = false),
-    )
-    Row(
-        modifier = modifier.height(42.dp)
-            .clip(RoundedCornerShape(21.dp)).background(containerColor)
-            .padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(MeloraIcons.Search, contentDescription = null, tint = TextSub, modifier = Modifier.size(17.dp))
-        Spacer(Modifier.width(8.dp))
-        BasicTextField(
-            state = queryState,
-            enabled = LocalPageActive.current,
-            lineLimits = TextFieldLineLimits.SingleLine,
-            textStyle = inputStyle,
-            cursorBrush = SolidColor(BrandBlue),
-            modifier = Modifier.weight(1f).semantics { contentDescription = placeholder },
-            decorator = { field ->
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
-                    if (empty) Text(
-                        placeholder,
-                        style = inputStyle.copy(color = TextSub),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    field()
-                }
-            },
-        )
-        if (!empty) {
-            Box(
-                modifier = Modifier
-                    .size(18.dp)
-                    .clip(CircleShape)
-                    .background(MeloraAppearance.chipBorderColor)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        role = Role.Button,
-                        onClick = onClear,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(MeloraIcons.Close, contentDescription = "清空", tint = TextSub, modifier = Modifier.size(12.dp))
-            }
-        }
-    }
-}
 
 /** 本地搜索页：搜索框 + 结果列表；排序与列表页共用。 */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -187,7 +117,7 @@ internal fun LocalSearchPage(
                         .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    LocalSearchInput(
+                    SongSearchInput(
                         queryState = queryState,
                         placeholder = if (content == null) "搜索本地歌曲" else "在 ${songs.size} 首歌曲中搜索",
                         modifier = Modifier.weight(1f),

@@ -5,8 +5,17 @@ import com.leyu.melora.ui.common.ChromeScaffold
 import com.leyu.melora.ui.common.DetailPageHost
 import com.leyu.melora.ui.common.rememberFastScrollToTop
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -14,6 +23,7 @@ import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -22,9 +32,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leyu.melora.playback.MeloraSettings
@@ -36,24 +50,20 @@ import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.Recommender
+import com.leyu.melora.ui.common.LocalChromeTopInset
 import com.leyu.melora.ui.common.PlaylistDetailContent
 import com.leyu.melora.ui.common.SongMoreSheet
 import com.leyu.melora.ui.common.runCatchingCancellable
 import com.leyu.melora.playback.UiTrack
+import com.leyu.melora.ui.theme.MeloraAppearance
+import com.leyu.melora.ui.theme.WindowLayout
+import com.leyu.melora.ui.theme.currentWindowLayout
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 
-internal val SearchChromeHeaderHeight =
-    SearchTopBarHeight +
-        SearchInputSectionHeight +
-        SearchInputSectionBottomSpacing +
-        SearchInputContainerBottomPadding
-
-internal fun searchExpectedTopBarHeight(suggestionsVisible: Boolean, wide: Boolean = false) = when {
-    suggestionsVisible -> null
-    wide -> SearchChromeHeaderHeight - SearchTopBarHeight
-    else -> SearchChromeHeaderHeight
-}
+internal val SearchPanelContentInset = 24.dp
+private val SearchPanelInset = 16.dp
+private val SearchPanelShape = RoundedCornerShape(20.dp)
 
 private data class SearchPageRequest(val page: Int, val error: String? = null)
 
@@ -66,7 +76,6 @@ fun SearchScreen(
     modifier: Modifier = Modifier,
     initialQuery: String = "",
     excludedKuwoBookId: String? = null,
-    wideRoot: Boolean = false,
 ) {
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -160,7 +169,7 @@ fun SearchScreen(
                     if (category == SearchCategory.Audiobook) audiobookScenarioWords()
                     else Recommender.hotSearch(context, recommendationSources)
                 }
-            }.onSuccess { hotWords = it }
+            }.onSuccess { if (it.isNotEmpty()) hotWords = it }
         } finally {
             hotLoading = false
         }
@@ -238,16 +247,32 @@ fun SearchScreen(
             )
         },
         content = {
-            ChromeScaffold(
-                modifier = Modifier.fillMaxSize(),
-                expectedTopBarHeight = searchExpectedTopBarHeight(suggestions.isNotEmpty(), wideRoot),
-                topBar = {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val window = currentWindowLayout()
+                val density = LocalDensity.current
+                val scale = density.fontScale.coerceAtLeast(1f)
+                val panel = window.wideContent && maxWidth >= 600.dp
+                // 扣除侧栏后的内容宽度决定分栏，大字号时保留可读的搜索和推荐列宽。
+                val split = panel && window == WindowLayout.Expanded && maxWidth >= 760.dp + 268.dp * (scale - 1f)
+                // 使用稳定的窗口方向，避免软键盘压缩高度时切换输入框位置。
+                val size = LocalWindowInfo.current.containerSize
+                val landscape = size.width > size.height
+                val inlineMinWidth = 340.dp + 230.dp * scale
+                val safeDrawing = WindowInsets.safeDrawing
+                val direction = LocalLayoutDirection.current
+                val horizontalInset = with(density) {
+                    (safeDrawing.getLeft(this, direction) + safeDrawing.getRight(this, direction)).toDp()
+                }
+                val inlineHeader = if (panel) maxWidth >= inlineMinWidth
+                    else landscape && maxWidth - horizontalInset >= inlineMinWidth
+                val header: @Composable () -> Unit = {
                     SearchTopBar(
                         navigationIcon = navigationIcon,
                         selectedCategory = category,
                         onCategoryChange = onCategoryChange,
                         onTitleClick = scrollToTop,
-                        wide = wideRoot,
+                        inlineHeader = inlineHeader,
+                        panel = panel,
                     ) {
                         SearchInputSection(
                             category = category,
@@ -265,14 +290,15 @@ fun SearchScreen(
                                 MeloraSettings.updateSearchPlatform(platform.id)
                                 platformMenuExpanded = false
                             },
+                            panel = panel,
                         )
                     }
-                },
-            ) {
-                Box(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+                }
+                val body: @Composable () -> Unit = {
                     if (!searching) {
                         SearchIdleContent(
-                            wide = wideRoot,
+                            panel = panel,
+                            split = split,
                             listState = idleListState,
                             category = category,
                             selectedPlatform = selectedPlatform,
@@ -315,6 +341,47 @@ fun SearchScreen(
                                 PlaybackController.playTrack(context, UiTrack.fromOnline(song))
                             },
                         )
+                    }
+                }
+                ChromeScaffold(
+                    expectedTopBarHeight = if (panel) 0.dp else searchExpectedTopBarHeight(
+                        suggestionsVisible = suggestions.isNotEmpty(),
+                        inlineHeader = inlineHeader,
+                    ),
+                    topBar = { if (!panel) header() },
+                ) {
+                    if (panel) {
+                        Column(
+                            Modifier.fillMaxSize()
+                                .padding(
+                                    start = SearchPanelInset,
+                                    end = SearchPanelInset,
+                                    top = LocalChromeTopInset.current + 12.dp,
+                                    bottom = SearchPanelInset,
+                                )
+                                .clip(SearchPanelShape)
+                                .background(MeloraAppearance.card)
+                                .then(
+                                    if (MeloraAppearance.isEInk) Modifier.border(MeloraAppearance.cardBorder, SearchPanelShape)
+                                    else Modifier,
+                                ),
+                        ) {
+                            header()
+                            HorizontalDivider(
+                                Modifier.padding(horizontal = SearchPanelContentInset),
+                                color = MeloraAppearance.divider,
+                            )
+                            Box(
+                                Modifier.fillMaxWidth().weight(1f)
+                                    .padding(
+                                        horizontal = if (searching) SearchPanelContentInset else 0.dp,
+                                    ),
+                            ) {
+                                CompositionLocalProvider(LocalChromeTopInset provides 0.dp, content = body)
+                            }
+                        }
+                    } else {
+                        Box(Modifier.fillMaxSize().padding(horizontal = SearchPanelInset)) { body() }
                     }
                 }
             }

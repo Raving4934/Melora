@@ -109,6 +109,29 @@ class LeaderboardResponsiveLayoutInstrumentedTest {
         compose.onNodeWithTag("leaderboard-official-header").assertIsDisplayed()
     }
 
+    @Test fun wideFeaturedBoardsShareAPanelAndKeepSeparateOpenAndPlayTargets() {
+        paneWidth.value = 1280.dp
+        sidebarWidth.value = 208.dp
+        show()
+        val panelTag = "leaderboard-featured-panel"
+        val panel = compose.onNodeWithTag(panelTag, useUnmergedTree = true).layoutBoundsInRootPx()
+        for (board in boards.take(3)) {
+            val cardTag = "leaderboard-featured-" + board.bangid
+            val card = compose.onNode(
+                hasTestTag(cardTag) and hasAnyAncestor(hasTestTag(panelTag)), useUnmergedTree = true,
+            ).layoutBoundsInRootPx()
+            val withinCard = hasAnyAncestor(hasTestTag(cardTag))
+            val open = compose.awaitStable(compose.onNode(withinCard and hasText(board.name) and hasClickAction()))
+            val play = compose.awaitStable(compose.onNode(withinCard and hasContentDescription("播放") and hasClickAction()))
+            assertEquals(panel.top, card.top, 0.5f)
+            assertEquals(panel.bottom, card.bottom, 0.5f)
+            assertTrue("长标题和播放按钮都必须留在各自分栏内", open.left >= card.left && play.right <= card.right)
+            assertTrue("查看榜单的区域不能盖住播放按钮", open.right <= play.left)
+            assertEquals(48 * TEST_DENSITY, play.width, 0.5f)
+            assertEquals(48 * TEST_DENSITY, play.height, 0.5f)
+        }
+    }
+
     @Test fun scrolledFeaturedGridStaysAnchoredAsItsCardsExpand() {
         paneWidth.value = 800.dp
         sidebarWidth.value = 208.dp

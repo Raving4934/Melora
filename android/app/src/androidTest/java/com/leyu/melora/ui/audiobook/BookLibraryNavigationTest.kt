@@ -3,26 +3,31 @@ package com.leyu.melora.ui.audiobook
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.unit.Density
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.leyu.melora.playback.sdk.KwBookApi
@@ -71,45 +76,84 @@ class BookLibraryNavigationTest {
         OnlineCache.clear("book.library.")
     }
 
-    @Test fun phoneShowsRecentNextToTwoColumnsOfThreeShortcuts() = checkShortcutLayout(360, 2)
+    @Test fun phoneShowsRecentAboveOneRowOfSixShortcuts() = checkShortcutLayout(360, 6)
 
-    @Test fun expandedPaneAlignsAllSixShortcutsInOneRow() = checkShortcutLayout(1040, 6)
+    @Test fun mediumPaneKeepsOneRowOfSixShortcuts() = checkShortcutLayout(560, 6)
 
-    @Test fun mediumPaneAlignsThreeShortcutColumns() = checkShortcutLayout(560, 3)
+    @Test fun narrowPhoneKeepsOneRowOfSixShortcutsWithoutHistory() =
+        checkShortcutLayout(288, 6, withRecent = false)
 
-    @Test fun portraitTabletAlignsThreeShortcutColumns() = checkShortcutLayout(768, 3)
+    @Test fun expandedPaneUsesOneRowOfSixFullLabelsWithoutHistory() =
+        checkShortcutLayout(1040, 6, withRecent = false, fullNames = true)
 
-    private fun checkShortcutLayout(widthDp: Int, columns: Int) {
+    @Test fun expandedPaneShowsTwoShortcutRowsBesideRecent() =
+        checkShortcutLayout(1040, 3, besideRecent = true)
+
+    @Test fun portraitTabletShowsTwoShortcutRowsBesideRecent() =
+        checkShortcutLayout(768, 3, besideRecent = true)
+
+    @Test fun narrowPaneWithLargeTextWrapsShortcutsWithoutClippingLabels() =
+        checkShortcutLayout(246, 2, fontScale = 1.8f)
+
+    private fun checkShortcutLayout(
+        widthDp: Int,
+        columns: Int,
+        besideRecent: Boolean = false,
+        fontScale: Float = 1f,
+        withRecent: Boolean = true,
+        fullNames: Boolean = besideRecent,
+    ) {
+        val book = if (withRecent) {
+            OnlinePlaylist(JSONObject().put("id", "book_album_recent_layout").put("name", "续听作品")
+                .put("source", "kw").put("kind", "book"))
+        } else null
         var libraryOpened = false
         val openedRanks = mutableListOf<String>()
         compose.setContent {
-            val width = widthDp.dp
-            val widthPx = LocalWindowInfo.current.containerSize.width.toFloat()
-            CompositionLocalProvider(LocalDensity provides Density(widthPx / widthDp)) {
+            val window = LocalWindowInfo.current.containerSize
+            val density = minOf(window.width.toFloat() / widthDp, window.height / 440f)
+            CompositionLocalProvider(LocalDensity provides Density(density, fontScale)) {
                 MeloraTheme {
-                    Box(Modifier.size(width, 240.dp).testTag("book-pane")) {
-                        BookBento(null, null, {}, {}, { libraryOpened = true }, { openedRanks += it })
+                    Box(Modifier.size(widthDp.dp, 440.dp).testTag("book-pane")) {
+                        BookBento(book, null, {}, {}, { libraryOpened = true }, { openedRanks += it })
                     }
                 }
             }
         }
         val ids = listOf("13", "20", "1", "14", "15", "library")
-        val recentCard = compose.onNodeWithTag("book-recent")
+        val unifiedCard = hasTestTag("book-bento")
+        val bento = compose.onNode(unifiedCard)
+        val recentCard = compose.onNode(hasTestTag("book-recent") and hasAnyAncestor(unifiedCard))
         val pane = compose.onNodeWithTag("book-pane")
-        val shortcuts = ids.map { compose.onNodeWithTag("book-shortcut-$it").assertIsDisplayed() }
-        compose.awaitStable(recentCard)
-        val bounds = compose.boundsInSameFrame(pane, recentCard, *shortcuts.toTypedArray())
+        val shortcuts = ids.map { id ->
+            compose.onNode(hasTestTag("book-shortcut-$id") and hasAnyAncestor(unifiedCard)).assertIsDisplayed()
+        }
+        compose.awaitStable(bento)
+        val bounds = compose.boundsInSameFrame(pane, bento, *shortcuts.toTypedArray())
         val paneBounds = bounds[0]
-        val recent = bounds[1]
+        val cardBounds = bounds[1]
         val rows = bounds.drop(2).chunked(columns)
-        assertEquals(paneBounds.left, recent.left, 2f)
-        assertEquals(recent.top, rows.first().first().top, 1f)
-        assertEquals(recent.bottom, rows.last().last().bottom, 2f)
+        assertEquals(paneBounds.left, cardBounds.left, 2f)
+        assertEquals(paneBounds.right, cardBounds.right, 2f)
+        if (withRecent) {
+            val recent = compose.awaitStable(recentCard)
+            assertTrue(recent.left >= cardBounds.left)
+            assertTrue(recent.right <= cardBounds.right)
+            if (besideRecent) {
+                assertTrue(recent.right <= rows.first().first().left)
+                assertTrue(recent.top < rows.last().last().bottom)
+                assertTrue(recent.bottom > rows.first().first().top)
+            } else {
+                assertTrue(recent.bottom <= rows.first().first().top)
+            }
+        } else {
+            compose.onNodeWithTag("book-recent").assertDoesNotExist()
+        }
         rows.forEach { row ->
-            assertTrue(recent.right < row.first().left)
-            assertEquals(paneBounds.right, row.last().right, 2f)
+            assertTrue(row.first().left >= cardBounds.left)
+            assertTrue(row.last().right <= cardBounds.right)
             row.zipWithNext().forEach { (left, right) ->
-                assertTrue(left.right < right.left)
+                assertTrue(left.right <= right.left)
                 assertEquals(left.width, right.width, 2f)
                 assertEquals(left.top, right.top, 1f)
                 assertEquals(left.bottom, right.bottom, 1f)
@@ -117,9 +161,24 @@ class BookLibraryNavigationTest {
         }
         rows.zipWithNext().forEach { (previous, next) ->
             previous.zip(next).forEach { (top, bottom) ->
-                assertTrue(top.bottom < bottom.top)
+                assertTrue(top.bottom <= bottom.top)
                 assertEquals(top.left, bottom.left, 1f)
                 assertEquals(top.right, bottom.right, 1f)
+            }
+        }
+        val fullLabels = listOf("热播榜", "VIP会员榜", "有声小说榜", "口碑榜", "畅销榜", "分类书库")
+        val labels = if (fullNames) fullLabels else listOf("热播榜", "会员榜", "小说榜", "口碑榜", "畅销榜", "书库")
+        labels.forEachIndexed { index, label ->
+            val layouts = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithText(label, useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
+            val layout = layouts.single()
+            assertTrue("$label（${widthDp}dp，字体 ${fontScale} 倍）应完整显示，布局 ${layout.size}，内容 ${layout.multiParagraph.width} × ${layout.multiParagraph.height}", !layout.hasVisualOverflow)
+            assertTrue(label, (0 until layout.lineCount).none { layout.isLineEllipsized(it) })
+            val fullLabel = fullLabels[index]
+            if (label != fullLabel) {
+                val semantics = shortcuts[index].fetchSemanticsNode().config
+                assertEquals(listOf(fullLabel), semantics[SemanticsProperties.ContentDescription])
             }
         }
         shortcuts.forEach { it.performClick() }

@@ -1,11 +1,13 @@
 package com.leyu.melora.ui.search
 
 import com.leyu.melora.ui.common.rememberListEdgeEffect
-import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.submitLibraryWrite
 import com.leyu.melora.ui.common.chromeContentPadding
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,33 +15,43 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.leyu.melora.playback.PlatformSource
@@ -56,7 +68,6 @@ import com.leyu.melora.ui.common.ShimmerBox
 import com.leyu.melora.ui.common.SkeletonCrossfade
 import com.leyu.melora.ui.common.SkeletonSongList
 import com.leyu.melora.ui.common.TextMain
-import com.leyu.melora.ui.common.TextMuted
 import com.leyu.melora.ui.common.TextSub
 import com.leyu.melora.ui.common.horizontalEdgeFade
 import com.leyu.melora.ui.common.lineIcon
@@ -77,7 +88,8 @@ internal fun SearchIdleContent(
     selectedPlatform: PlatformSource,
     searchHistory: List<String>,
     hotWords: List<String>,
-    wide: Boolean = false,
+    panel: Boolean = false,
+    split: Boolean = false,
     hotLoading: Boolean,
     hotPlaylists: List<OnlinePlaylist>,
     hotPlaylistsLoading: Boolean,
@@ -90,204 +102,202 @@ internal fun SearchIdleContent(
     onMoreSong: (OnlineSong) -> Unit,
     onPlaySong: (OnlineSong) -> Unit,
 ) {
+    val hasHistory = searchHistory.isNotEmpty()
+    val hasTrending = if (category == SearchCategory.Playlist) {
+        hotPlaylists.isNotEmpty() || hotPlaylistsLoading
+    } else hotWords.isNotEmpty() || hotLoading
+    val hasRecommendations = if (category == SearchCategory.Song) {
+        recommendSongs.isNotEmpty() || recommendLoading
+    } else recommendedCollections.isNotEmpty()
+
+    val history: @Composable () -> Unit = { SearchHistory(searchHistory, panel, onSubmit) }
+    val trending: @Composable () -> Unit = {
+        Column {
+            SearchSectionHeader(
+                title = when (category) {
+                    SearchCategory.Song -> if (selectedPlatform == PlatformSource.All) {
+                        "多平台实时热搜"
+                    } else {
+                        "${sourceAliasDisplay(selectedPlatform.id, selectedPlatform.label)}实时热搜"
+                    }
+                    SearchCategory.Playlist -> "热门歌单探索"
+                    SearchCategory.Audiobook -> "听书分类导航"
+                },
+                icon = if (category == SearchCategory.Audiobook) MeloraIcons.Search else MeloraIcons.Hot,
+                iconTint = if (category == SearchCategory.Audiobook) TextSub else AccentRed,
+            )
+            if (category == SearchCategory.Playlist) {
+                PlaylistStripRow(hotPlaylists, onOpenPlaylist)
+            } else {
+                HotSearchGrid(hotWords, hotLoading, panel, expanded = panel && !split, onSubmit = onSubmit)
+            }
+        }
+    }
+    val recommendations: @Composable () -> Unit = {
+        Column {
+            when (category) {
+                SearchCategory.Song -> {
+                    GuessYouLikeHeader(trailing = recommendSongs.takeIf { it.isNotEmpty() }?.let { "${it.size} 首" })
+                    RecommendedSongList(recommendSongs, recommendLoading, panel, favoriteUids, onPlaySong, onMoreSong)
+                }
+                SearchCategory.Playlist, SearchCategory.Audiobook -> {
+                    GuessYouLikeHeader(trailing = if (category == SearchCategory.Playlist) "${recommendedCollections.size} 个" else null)
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        val columns = responsiveGridColumns(maxWidth, horizontalSpacing = 10.dp)
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            recommendedCollections.chunked(columns).forEach { row ->
+                                SearchPlaylistRow(row, columns, onOpenPlaylist)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     LazyColumn(
         overscrollEffect = rememberListEdgeEffect(),
         state = listState,
         modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-        contentPadding = chromeContentPadding(PaddingValues(bottom = 24.dp)),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
+        contentPadding = chromeContentPadding(
+            PaddingValues(
+                start = if (panel) SearchPanelContentInset else 0.dp,
+                end = if (panel) SearchPanelContentInset else 0.dp,
+                top = if (panel) 18.dp else 0.dp,
+                bottom = 24.dp,
+            ),
+        ),
     ) {
-        if (searchHistory.isNotEmpty()) {
-            item {
-                Column {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                DuotoneIcons.History,
-                                contentDescription = null,
-                                tint = TextSub,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "搜索历史",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = TextMain,
-                            )
+        if (split) {
+            item(key = "search-columns") {
+                val divider = MeloraAppearance.divider
+                val gap = 36.dp
+                val leftFraction = 0.42f
+                val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+                Row(
+                    modifier = Modifier.fillMaxWidth().drawBehind {
+                        if ((hasHistory || hasTrending) && hasRecommendations) {
+                            val start = (size.width - gap.toPx()) * leftFraction + gap.toPx() / 2f
+                            val x = if (rtl) size.width - start else start
+                            drawLine(divider, Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
                         }
-                        Text(
-                            text = "清空",
-                            fontSize = 12.sp,
-                            color = TextSub,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable { submitLibraryWrite { UserLibrary.clearSearchHistory() } }
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
+                    },
+                    horizontalArrangement = Arrangement.spacedBy(gap),
+                ) {
+                    Column(Modifier.weight(leftFraction)) {
+                        if (hasHistory) history()
+                        if (hasHistory && hasTrending) {
+                            HorizontalDivider(Modifier.padding(vertical = 18.dp), color = divider)
+                        }
+                        if (hasTrending) trending()
                     }
-
-                    Spacer(Modifier.height(8.dp))
-
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        searchHistory.forEach { tag ->
-                            Surface(
-                                onClick = { onSubmit(tag) },
-                                shape = RoundedCornerShape(14.dp),
-                                color = MeloraAppearance.softFill,
-                                shadowElevation = 0.dp,
-                            ) {
-                                Text(
-                                    text = tag,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = TextMain,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                )
-                            }
-                        }
+                    Column(Modifier.weight(1f - leftFraction)) {
+                        if (hasRecommendations) recommendations()
                     }
                 }
             }
+        } else {
+            if (hasHistory) item(key = "history") { history() }
+            if (hasTrending) item(key = "trending") {
+                Column {
+                    if (panel && hasHistory) SearchSectionDivider()
+                    trending()
+                }
+            }
+            if (hasRecommendations) item(key = "recommendations") {
+                Column {
+                    if (panel && (hasHistory || hasTrending)) SearchSectionDivider()
+                    recommendations()
+                }
+            }
         }
+    }
+}
 
-        if (hotWords.isNotEmpty() || hotLoading ||
-            (category == SearchCategory.Playlist && (hotPlaylists.isNotEmpty() || hotPlaylistsLoading))
+@Composable
+private fun SearchSectionDivider() {
+    HorizontalDivider(Modifier.padding(bottom = 16.dp), color = MeloraAppearance.divider)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SearchHistory(history: List<String>, panel: Boolean, onSubmit: (String) -> Unit) {
+    Column {
+        SearchSectionHeader(title = "搜索历史", icon = MeloraIcons.History) {
+            Text(
+                text = "清空",
+                fontSize = 12.sp,
+                color = TextSub,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(role = Role.Button) { submitLibraryWrite { UserLibrary.clearSearchHistory() } }
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+        }
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            item {
-                Column {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            if (category == SearchCategory.Audiobook) MeloraIcons.Search else MeloraIcons.Hot,
-                            contentDescription = null,
-                            tint = if (category == SearchCategory.Audiobook) TextSub else AccentRed,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = when (category) {
-                                SearchCategory.Song -> if (selectedPlatform == PlatformSource.All) {
-                                    "多平台实时热搜"
-                                } else {
-                                    "${sourceAliasDisplay(selectedPlatform.id, selectedPlatform.label)}实时热搜"
-                                }
-                                SearchCategory.Playlist -> "热门歌单探索"
-                                SearchCategory.Audiobook -> "听书分类导航"
-                            },
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = TextMain,
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = when (category) {
-                                SearchCategory.Playlist -> "精选 6"
-                                SearchCategory.Audiobook -> "分类"
-                                SearchCategory.Song -> if (selectedPlatform == PlatformSource.All) "聚合 6" else "TOP 6"
-                            },
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = TextMuted,
-                        )
-                    }
-
-                    if (category == SearchCategory.Playlist) {
-                        // 真实热门歌单（平台推荐位直出），横滑长条卡与"猜你喜欢"同语言
-                        if (hotPlaylists.isEmpty() && !hotPlaylistsLoading) {
-                            Surface(
-                                shape = RoundedCornerShape(20.dp),
-                                color = CardWhite,
-                                shadowElevation = 0.dp,
-                                border = MeloraAppearance.cardBorder,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(
-                                    "平台热门歌单暂时不可用",
-                                    fontSize = 12.sp,
-                                    color = TextMuted,
-                                    modifier = Modifier.padding(14.dp),
-                                )
-                            }
-                        } else {
-                            PlaylistStripRow(hotPlaylists, onOpenPlaylist)
-                        }
-                    } else {
-                        HotSearchGrid(hotWords, hotLoading, wide, onSubmit)
-                    }
+            history.forEach { tag ->
+                Box(
+                    modifier = Modifier
+                        .widthIn(min = 44.dp)
+                        .heightIn(min = 36.dp)
+                        .clip(CircleShape)
+                        .background(if (panel) MeloraAppearance.softFill else CardWhite)
+                        .border(MeloraAppearance.chipBorder, CircleShape)
+                        .clickable(role = Role.Button) { onSubmit(tag) }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = tag,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = TextMain,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
+    }
+}
 
-        // 网格推荐位于列表末尾，等有缓存或真实结果后追加，避免空卡行先撑高滚动范围。
-        when (category) {
-            SearchCategory.Song -> if (recommendSongs.isNotEmpty() || recommendLoading) {
-                item {
-                    Column {
-                        GuessYouLikeHeader(trailing = if (recommendSongs.isNotEmpty()) "${recommendSongs.size} 首" else null)
-
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = CardWhite,
-                            shadowElevation = 0.dp,
-                            border = MeloraAppearance.cardBorder,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            SkeletonCrossfade(
-                                visible = recommendSongs.isEmpty() && recommendLoading,
-                                skeleton = {
-                                    SkeletonSongList(rows = 6, showMore = true, showDividers = true)
-                                },
-                            ) {
-                            Column {
-                                recommendSongs.forEachIndexed { index, song ->
-                                    OnlineSongRow(
-                                        song = song,
-                                        onClick = {
-                                            onPlaySong(song)
-                                        },
-                                        onMore = { onMoreSong(song) },
-                                        isFavorite = song.uid in favoriteUids,
-                                        inCard = true,
-                                    )
-                                    if (index < recommendSongs.lastIndex) {
-                                        HorizontalDivider(
-                                            color = DividerSoft,
-                                            thickness = 0.6.dp,
-                                            modifier = Modifier.padding(horizontal = 14.dp),
-                                        )
-                                    }
-                                }
-                            }
-                            }
-                        }
-                    }
-                }
-            }
-
-            SearchCategory.Playlist, SearchCategory.Audiobook -> if (recommendedCollections.isNotEmpty()) {
-                item {
-                    Column {
-                        GuessYouLikeHeader(trailing = if (category == SearchCategory.Playlist) "${recommendedCollections.size} 个" else null)
-                        BoxWithConstraints(Modifier.fillMaxWidth()) {
-                            val columns = responsiveGridColumns(maxWidth, horizontalSpacing = 10.dp)
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                recommendedCollections.chunked(columns).forEach { row ->
-                                    SearchPlaylistRow(row, columns, onOpenPlaylist)
-                                }
-                            }
+@Composable
+private fun RecommendedSongList(
+    songs: List<OnlineSong>,
+    loading: Boolean,
+    panel: Boolean,
+    favoriteUids: Set<String>,
+    onPlaySong: (OnlineSong) -> Unit,
+    onMoreSong: (OnlineSong) -> Unit,
+) {
+    val spacing = if (panel) 4.dp else 0.dp
+    SearchSectionSurface(panel) {
+        SkeletonCrossfade(
+            visible = songs.isEmpty() && loading,
+            skeleton = { SkeletonSongList(rowSpacing = spacing, showDividers = !panel) },
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(spacing)) {
+                songs.forEachIndexed { index, song ->
+                    key(song.uid) {
+                        OnlineSongRow(
+                            song = song,
+                            onClick = { onPlaySong(song) },
+                            onMore = { onMoreSong(song) },
+                            isFavorite = song.uid in favoriteUids,
+                            inCard = !panel,
+                            highlightContainer = panel,
+                        )
+                        if (!panel && index < songs.lastIndex) {
+                            HorizontalDivider(
+                                color = DividerSoft,
+                                thickness = 0.6.dp,
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                            )
                         }
                     }
                 }
@@ -297,74 +307,113 @@ internal fun SearchIdleContent(
 }
 
 @Composable
-private fun HotSearchGrid(words: List<String>, loading: Boolean, wide: Boolean, onSubmit: (String) -> Unit) {
-    val columns = if (wide) 3 else 2
-    val rows = 6 / columns
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = CardWhite,
-        border = MeloraAppearance.cardBorder,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        SkeletonCrossfade(
-            visible = words.isEmpty() && loading,
-            skeleton = {
-                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                    repeat(columns) {
-                        Column(Modifier.weight(1f)) { repeat(rows) { SkeletonHotRow() } }
-                    }
-                }
-            },
-        ) {
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(vertical = 8.dp)) {
-                repeat(columns) { column ->
-                    if (column > 0) {
-                        Box(Modifier.fillMaxHeight().padding(vertical = 8.dp).width(0.6.dp).background(DividerSoft))
-                    }
-                    Column(Modifier.weight(1f)) {
-                        repeat(rows) { row ->
-                            val index = column * rows + row
-                            words.getOrNull(index)?.let { word ->
-                                HotSearchRowItem(index + 1, word, if (index == 0) "热" else "") { onSubmit(word) }
-                            }
-                        }
-                    }
+private fun SearchSectionSurface(
+    panel: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    if (panel) {
+        Box(Modifier.fillMaxWidth().then(modifier)) { content() }
+    } else {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = CardWhite,
+            border = MeloraAppearance.cardBorder,
+            modifier = Modifier.fillMaxWidth().then(modifier),
+            content = content,
+        )
+    }
+}
+
+@Composable
+private fun HotSearchGrid(
+    words: List<String>,
+    loading: Boolean,
+    panel: Boolean,
+    expanded: Boolean,
+    onSubmit: (String) -> Unit,
+) {
+    val resize = if (panel || MeloraAppearance.isEInk) Modifier else Modifier.animateContentSize(tween(180))
+    SearchSectionSurface(panel, resize) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val readableWidth = maxWidth / LocalDensity.current.fontScale.coerceAtLeast(1f)
+            val columns = when {
+                expanded && readableWidth >= 480.dp -> 3
+                readableWidth >= 260.dp -> 2
+                else -> 1
+            }
+            SkeletonCrossfade(
+                visible = words.isEmpty() && loading,
+                skeleton = { HotSearchColumns(count = 6, columnLimit = columns, rowMajor = panel) { SkeletonHotRow() } },
+            ) {
+                HotSearchColumns(count = words.size, columnLimit = columns, rowMajor = panel) { index ->
+                    val word = words[index]
+                    HotSearchRowItem(index + 1, word, if (index == 0) "热" else "") { onSubmit(word) }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HotSearchColumns(count: Int, columnLimit: Int, rowMajor: Boolean, item: @Composable (Int) -> Unit) {
+    val columns = minOf(count, columnLimit)
+    if (columns == 0) return
+    val rows = count / columns
+    val remainder = count % columns
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = if (rowMajor) 0.dp else 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        repeat(columns) { column ->
+            Column(Modifier.weight(1f)) {
+                val startIndex = column * rows + minOf(column, remainder)
+                repeat(rows + if (column < remainder) 1 else 0) { row ->
+                    item(if (rowMajor) row * columns + column else startIndex + row)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchSectionHeader(
+    title: String,
+    icon: ImageVector,
+    iconTint: Color = TextSub,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 10.dp)
+            .heightIn(min = 26.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(17.dp))
+        Text(
+            text = title,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = TextMain,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        trailing?.invoke()
     }
 }
 
 @Composable
 private fun GuessYouLikeHeader(trailing: String? = null) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                RecommendationIcon,
-                contentDescription = null,
-                tint = BrandBlue,
-                modifier = Modifier.size(16.dp),
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = "猜你喜欢",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
-                color = TextMain,
-            )
-        }
+    SearchSectionHeader("猜你喜欢", RecommendationIcon, BrandBlue) {
         if (!trailing.isNullOrBlank()) {
             Text(
                 text = trailing,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
-                color = TextMuted,
+                color = TextSub,
             )
         }
     }

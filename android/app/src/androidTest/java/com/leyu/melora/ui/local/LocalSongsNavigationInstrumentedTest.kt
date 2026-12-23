@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.key
@@ -28,6 +29,8 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
@@ -36,6 +39,7 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -171,50 +175,82 @@ class LocalSongsNavigationInstrumentedTest {
         }
     }
 
-    @Test
-    fun wideGridKeepsTheSearchAndSelectionWhenTheContentPaneNarrows() {
-        val ready = sortLocalSongs(songs.value, LocalSortField.FileName, ascending = true)
-        val shown = mutableStateOf(LocalSongsContent())
-        val width = mutableStateOf(1040.dp)
-        val height = mutableStateOf(640.dp)
-        compose.setContent {
-            val host = LocalWindowInfo.current
-            val density = Density(minOf(host.containerSize.width / 1040f, host.containerSize.height / 640f), 1f)
-            val window = remember(host, density) {
-                object : WindowInfo by host {
-                    override val containerSize = with(density) { IntSize(1040.dp.roundToPx(), 640.dp.roundToPx()) }
-                }
-            }
-            MaterialTheme {
-                CompositionLocalProvider(
-                    LocalSongListState provides shared,
-                    LocalWindowInfo provides window,
-                    LocalDensity provides density,
-                ) {
-                    Box(Modifier.size(width.value, height.value)) {
-                        LocalSongsPage(content = shown.value, deletion = rememberLocalSongDeletion(), onOpenDrawer = null)
-                    }
+    @Composable
+    private fun LocalLibraryViewport(
+        content: LocalSongsContent?,
+        viewport: DpSize,
+        width: Dp = viewport.width,
+        height: Dp = viewport.height,
+        onOpenDrawer: (() -> Unit)? = null,
+    ) {
+        val host = LocalWindowInfo.current
+        val density = Density(minOf(host.containerSize.width / viewport.width.value, host.containerSize.height / viewport.height.value), 1f)
+        val window = remember(host, viewport, density) {
+            object : WindowInfo by host {
+                override val containerSize = with(density) {
+                    IntSize(viewport.width.roundToPx(), viewport.height.roundToPx())
                 }
             }
         }
+        val library = remember { SongListState(songs, mutableStateOf(true), mutableStateOf(null)) }
+        MaterialTheme {
+            CompositionLocalProvider(
+                LocalSongListState provides library,
+                LocalWindowInfo provides window,
+                LocalDensity provides density,
+            ) {
+                Box(Modifier.size(width, height)) {
+                    LocalSongsPage(content = content, deletion = rememberLocalSongDeletion(), onOpenDrawer = onOpenDrawer)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun wideGridKeepsTheSearchAndSelectionWhenTheContentPaneNarrows() {
+        val ready = sortLocalSongs(songs.value, LocalSortField.FileName, ascending = true)
+        val shown = mutableStateOf<LocalSongsContent?>(null)
+        val width = mutableStateOf(1040.dp)
+        val height = mutableStateOf(640.dp)
+        compose.setContent {
+            LocalLibraryViewport(shown.value, DpSize(1040.dp, 640.dp), width.value, height.value)
+        }
 
         val input = compose.onNode(hasSetTextAction())
-        compose.awaitStable(input)
         val panel = compose.onNodeWithTag("local-song-panel")
-        compose.awaitStable(compose.onNodeWithText("还没有本地歌曲"))
+        val toolbar = compose.onNodeWithTag("local-song-toolbar")
+        val header = compose.onNodeWithTag("local-song-title")
+        val grid = compose.onNodeWithTag("local-song-grid")
         val playAll = compose.onNodeWithText("播放全部")
-        playAll.assertDoesNotExist()
-        val (searchBounds, emptyPanelBounds) = compose.boundsInSameFrame(input, panel)
-        assertTrue(searchBounds.bottom < emptyPanelBounds.top)
+        compose.awaitStable(input)
+        playAll.assertIsDisplayed().assertIsNotEnabled()
+        compose.onNodeWithText("还没有本地歌曲").assertDoesNotExist()
+        val loading = compose.boundsInSameFrame(panel, toolbar, grid)
+        val (searchBounds, playBounds, headerBounds) = compose.boundsInSameFrame(input, playAll, header)
+        val (panelBounds, toolbarBounds, gridBounds) = loading
+        assertTrue(panelBounds.top <= toolbarBounds.top)
+        assertTrue(toolbarBounds.bottom <= gridBounds.top + 1f)
+        assertTrue(gridBounds.bottom <= panelBounds.bottom + 1f)
+        assertTrue(searchBounds.top >= headerBounds.top && searchBounds.bottom <= headerBounds.bottom)
+        assertTrue(headerBounds.bottom <= panelBounds.top)
+        assertTrue(playBounds.top >= toolbarBounds.top && playBounds.bottom <= toolbarBounds.bottom)
+
+        compose.runOnIdle { shown.value = LocalSongsContent() }
+        compose.awaitStable(compose.onNodeWithText("还没有本地歌曲"))
+        playAll.assertIsNotEnabled()
+        assertEquals(loading, compose.boundsInSameFrame(panel, toolbar, grid))
         val pixels = panel.captureToImage().toPixelMap()
         val cardColor = MeloraAppearance.card.toArgb()
-        assertEquals(cardColor, pixels[pixels.width / 4, pixels.height / 16].toArgb())
+        assertEquals(cardColor, pixels[pixels.width / 2, 8].toArgb())
         assertEquals(cardColor, pixels[pixels.width / 2, pixels.height - 24].toArgb())
 
         compose.runOnIdle { shown.value = ready }
         compose.awaitStable(playAll)
-        val (actionsBounds, panelBounds) = compose.boundsInSameFrame(playAll, panel)
-        assertTrue(actionsBounds.bottom < panelBounds.top)
+        playAll.assertIsEnabled()
+        assertEquals(loading, compose.boundsInSameFrame(panel, toolbar, grid))
+        val enabledPlayBounds = compose.boundsInSameFrame(playAll).single()
+        assertEquals(playBounds.width, enabledPlayBounds.width, 1f)
+        assertEquals(playBounds.height, enabledPlayBounds.height, 1f)
         val first = compose.onNodeWithText(ready.songs[0].title)
         val second = compose.onNodeWithText(ready.songs[1].title)
         val (left, right) = compose.boundsInSameFrame(first, second)
@@ -254,6 +290,68 @@ class LocalSongsNavigationInstrumentedTest {
         result.assertIsDisplayed()
         compose.onNodeWithText("已选中 1 项").assertIsDisplayed()
         panel.assertDoesNotExist()
+    }
+
+    @Test
+    fun portraitTabletUsesOneColumnAndKeepsSearchAboveTheLibraryControls() {
+        val ready = sortLocalSongs(songs.value, LocalSortField.FileName, ascending = true)
+        val width = mutableStateOf(800.dp)
+        compose.setContent {
+            LocalLibraryViewport(ready, DpSize(800.dp, 1180.dp), width = width.value, onOpenDrawer = {})
+        }
+
+        val first = compose.onNodeWithText(ready.songs[0].title, useUnmergedTree = true)
+        val second = compose.onNodeWithText(ready.songs[1].title, useUnmergedTree = true)
+        val input = compose.onNode(hasSetTextAction())
+        val play = compose.onNodeWithText("播放全部")
+        compose.awaitStable(second)
+        val (above, below, search, playAll) = compose.boundsInSameFrame(first, second, input, play)
+        assertTrue(above.bottom < below.top)
+        assertEquals(above.left, below.left, 1f)
+        assertTrue(search.bottom <= playAll.top)
+
+        val times = compose.onAllNodesWithText("02:00", useUnmergedTree = true)
+        val (firstTime, secondTime) = compose.boundsInSameFrame(times[0], times[1])
+        assertTrue(firstTime.bottom < secondTime.top)
+        assertEquals(firstTime.right, secondTime.right, 1f)
+        compose.onAllNodesWithContentDescription("收藏到我的列表")[0].assertIsDisplayed()
+        compose.onAllNodesWithContentDescription("下一首播放")[0].assertIsDisplayed()
+        compose.onAllNodesWithContentDescription("更多")[0].assertIsDisplayed()
+
+        compose.runOnIdle { width.value = 700.dp }
+        compose.awaitStable(second)
+        val (narrowAbove, narrowBelow) = compose.boundsInSameFrame(first, second)
+        assertTrue(narrowAbove.bottom < narrowBelow.top)
+        assertEquals(narrowAbove.left, narrowBelow.left, 1f)
+        compose.onNodeWithTag("local-song-panel").assertIsDisplayed()
+        input.assertIsDisplayed()
+        compose.onNodeWithContentDescription("排序方式").assertIsDisplayed()
+        compose.onNodeWithContentDescription("定位当前播放").assertIsDisplayed()
+        compose.onNodeWithContentDescription("批量管理").performClick()
+        compose.onNodeWithText("全选").assertIsDisplayed()
+        compose.onNodeWithText("已选中 0 项").assertIsDisplayed()
+        compose.onNodeWithText("取消").assertIsDisplayed()
+        input.assertIsDisplayed()
+    }
+
+    @Test
+    fun phoneLandscapeSearchSharesTheToolbarWithSortAndStillOpensSearch() {
+        val ready = sortLocalSongs(songs.value, LocalSortField.FileName, ascending = true)
+        compose.setContent {
+            LocalLibraryViewport(ready, DpSize(680.dp, 350.dp), onOpenDrawer = {})
+        }
+
+        val search = compose.onNodeWithContentDescription("搜索本地歌曲")
+        val sort = compose.onNodeWithContentDescription("排序方式")
+        compose.awaitStable(search)
+        val (searchBounds, sortBounds) = compose.boundsInSameFrame(search, sort)
+        assertEquals(searchBounds.center.y, sortBounds.center.y, 1f)
+        assertEquals(searchBounds.width, sortBounds.width, 1f)
+        assertTrue(searchBounds.right <= sortBounds.left)
+
+        search.performClick()
+        compose.awaitStable(compose.onNode(hasSetTextAction()))
+        compose.onNodeWithContentDescription("在 ${ready.songs.size} 首歌曲中搜索").assertIsDisplayed()
     }
 
     @Test
@@ -406,17 +504,30 @@ class LocalSongsNavigationInstrumentedTest {
 
     @Test
     fun moreButtonKeepsItsPositionAndReceivesTouchesBesideTheRail() {
-        showPage(maxWidth = 400.dp)
+        showPage(viewport = DpSize(400.dp, 800.dp))
         val more = compose.onAllNodesWithContentDescription("更多")[3]
-        val originalCenter = compose.awaitStable(more).center.x
-        val rail = compose.onNodeWithTag("local-song-index").fetchSemanticsNode().boundsInRoot
-        assertTrue("更多图标中心不能落入字母触摸区: center=$originalCenter rail=$rail", originalCenter < rail.left)
+        val rail = compose.onNodeWithTag("local-song-index")
+        val (locate, batch, button, index) = compose.boundsInSameFrame(
+            compose.onNodeWithContentDescription("定位当前播放"),
+            compose.onNodeWithContentDescription("批量管理"), more, rail,
+        )
+        // 按压波纹由整颗 IconButton 绘制，单独移动图形不能满足对齐要求。
+        assertEquals(batch.center.x, button.center.x, 1.5f)
+        assertEquals(locate.center.x, button.center.x, 1.5f)
+        assertTrue(button.center.x < index.left)
         more.performTouchInput { click(center) }
+        compose.runOnIdle { assertEquals(1, moreSongs.size) }
+
+        // 按在圆形反馈与索引交叠处，应跳转分组，不触发更多。
+        val overlap = minOf(button.right, index.right) - index.left
+        assertTrue(overlap > 0f && button.center.y in index.top..index.bottom)
+        rail.performTouchInput { click(Offset(overlap / 2, button.center.y - index.top)) }
+        compose.waitUntil(5_000) { list.firstVisibleItemIndex > 0 }
         compose.runOnIdle { assertEquals(1, moreSongs.size) }
         // 非字母排序时索引消失，但操作列不能左右跳动。
         compose.runOnIdle { field.value = LocalSortField.Size }
         val withoutRail = compose.onAllNodesWithContentDescription("更多")[3]
-        assertEquals(originalCenter, withoutRail.fetchSemanticsNode().boundsInRoot.center.x, 0.5f)
+        assertEquals(button.center.x, compose.awaitStable(withoutRail).center.x, 0.5f)
         withoutRail.performTouchInput { click(center) }
         compose.runOnIdle { assertEquals(2, moreSongs.size) }
     }

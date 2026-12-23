@@ -1,11 +1,5 @@
 package com.leyu.melora.ui.discover
 
-import com.leyu.melora.ui.theme.WindowLayout
-import com.leyu.melora.ui.theme.windowLayout
-import com.leyu.melora.ui.common.rememberListEdgeEffect
-import com.leyu.melora.ui.common.MeloraIcons
-import com.leyu.melora.ui.common.playlistGridItems
-import com.leyu.melora.ui.common.PageBackHandler as BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -22,10 +16,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,12 +37,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -62,23 +54,32 @@ import com.leyu.melora.playback.sdk.OnlineRepository
 import com.leyu.melora.playback.sdk.coverKind
 import com.leyu.melora.ui.common.CardPlayButton
 import com.leyu.melora.ui.common.ChromeScaffold
+import com.leyu.melora.ui.common.CoverPlayButton
+import com.leyu.melora.ui.common.EmptyState
+import com.leyu.melora.ui.common.CatalogGridSpacing
+import com.leyu.melora.ui.common.CatalogShelfRow
+import com.leyu.melora.ui.common.ErrorState
+import com.leyu.melora.ui.common.LoadMoreOnScroll
+import com.leyu.melora.ui.common.LoadingState
 import com.leyu.melora.ui.common.LocalChromeTopInset
+import com.leyu.melora.ui.common.MeloraIcons
+import com.leyu.melora.ui.common.PageBackHandler as BackHandler
+import com.leyu.melora.ui.common.ShimmerBox
+import com.leyu.melora.ui.common.SkeletonCrossfade
+import com.leyu.melora.ui.common.SongArtwork
 import com.leyu.melora.ui.common.chromeContentPadding
 import com.leyu.melora.ui.common.chromeHeaderColor
-import com.leyu.melora.ui.common.EmptyState
-import com.leyu.melora.ui.common.ErrorState
-import com.leyu.melora.ui.common.rememberFastScrollToTop
-import com.leyu.melora.ui.common.responsiveGridColumns
-import com.leyu.melora.ui.common.titleScrollToTop
-import com.leyu.melora.ui.common.LoadMoreOnScroll
-import com.leyu.melora.ui.common.SkeletonCrossfade
-import com.leyu.melora.ui.common.ShimmerBox
-import com.leyu.melora.ui.common.LoadingState
-import com.leyu.melora.ui.common.SongArtwork
 import com.leyu.melora.ui.common.collectionQueueId
 import com.leyu.melora.ui.common.playOnlinePlaylist
+import com.leyu.melora.ui.common.playlistGridItems
+import com.leyu.melora.ui.common.rememberFastScrollToTop
+import com.leyu.melora.ui.common.rememberListEdgeEffect
+import com.leyu.melora.ui.common.responsiveGridColumns
 import com.leyu.melora.ui.common.runCatchingCancellable
+import com.leyu.melora.ui.common.titleScrollToTop
 import com.leyu.melora.ui.theme.MeloraAppearance
+import com.leyu.melora.ui.theme.WindowLayout
+import com.leyu.melora.ui.theme.windowLayout
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -88,46 +89,60 @@ internal val CardBg: Color get() = MeloraAppearance.card
 internal val BrandBlue: Color get() = MeloraAppearance.brand
 internal val DividerSoft: Color get() = MeloraAppearance.divider
 
-// 窄屏推荐条的卡片尺寸与横向滚动间距。
-internal const val DISCOVER_TOP_CARD_HEIGHT_DP = 175
-internal const val DISCOVER_TOP_PRIMARY_CARD_WIDTH_DP = 138
-internal const val DISCOVER_TOP_STACK_WIDTH_DP = 116
-internal const val DISCOVER_TOP_HORIZONTAL_GAP_DP = 10
-internal const val DISCOVER_TOP_STACK_GAP_DP = 9
-internal val DiscoverTopMinWidth =
-    (2 * (DISCOVER_TOP_PRIMARY_CARD_WIDTH_DP + DISCOVER_TOP_STACK_WIDTH_DP) + 3 * DISCOVER_TOP_HORIZONTAL_GAP_DP).dp
-
-internal fun discoverStackCardHeightDp(): Int =
-    (DISCOVER_TOP_CARD_HEIGHT_DP - DISCOVER_TOP_STACK_GAP_DP) / 2
-
 internal const val DISCOVER_PLAYLIST_COLUMNS = 6
 internal val DiscoverPlaylistCardWidth = 136.dp
-internal val DiscoverPlaylistGap = 12.dp
 
 internal fun usesWideDiscoverLayout(contentWidth: Dp, windowWidth: Dp, windowHeight: Dp, fontScale: Float = 1f): Boolean =
     windowLayout(windowWidth, windowHeight) == WindowLayout.Expanded &&
         contentWidth >= DiscoverPlaylistCardWidth * DISCOVER_PLAYLIST_COLUMNS * fontScale.coerceAtLeast(1f) +
-            DiscoverPlaylistGap * (DISCOVER_PLAYLIST_COLUMNS - 1)
+            CatalogGridSpacing * (DISCOVER_PLAYLIST_COLUMNS - 1)
 
 internal fun discoverBookColumns(contentWidth: Dp, fontScale: Float, wideRoot: Boolean): Int =
     if (wideRoot && contentWidth >= 640.dp * fontScale.coerceAtLeast(1f)) 2 else 1
 
-// 推荐歌单加载占位和成品卡片共用宽度及方形比例。
+internal fun discoverPlaylistColumns(width: Dp, fontScale: Float, expanded: Boolean): Int {
+    if (expanded) return DISCOVER_PLAYLIST_COLUMNS
+    val available = width / fontScale.coerceAtLeast(1f)
+    return when {
+        available < 260.dp -> 2
+        available < 520.dp -> 3
+        available < 680.dp -> 4
+        else -> 5
+    }
+}
+
 @Composable
-internal fun SkeletonDiscoverPlaylistCard(width: Dp) {
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = CardBg,
-        modifier = Modifier.width(width),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f)
-                .clip(RoundedCornerShape(18.dp)),
-        ) {
-            ShimmerBox(Modifier.fillMaxSize(), cornerRadius = 18.dp)
+internal fun DiscoverPlaylistRow(
+    playlists: List<OnlinePlaylist>?,
+    columns: Int,
+    onOpen: (OnlinePlaylist) -> Unit,
+) {
+    CatalogShelfRow(playlists, columns, Modifier.testTag("discover-playlists")) { playlist, cell ->
+        DiscoverPlaylistCard(playlist, cell, onOpen)
+    }
+}
+
+@Composable
+private fun DiscoverPlaylistCard(playlist: OnlinePlaylist?, cell: Modifier, onOpen: (OnlinePlaylist) -> Unit) {
+    val context = LocalContext.current
+    val click = if (playlist == null) Modifier else Modifier.clickable(role = Role.Button) { onOpen(playlist) }
+    Column(cell.then(click), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp))) {
+            if (playlist == null) {
+                ShimmerBox(Modifier.fillMaxSize(), cornerRadius = 12.dp)
+            } else {
+                SongArtwork(playlist.img, Modifier.fillMaxSize(), cornerRadius = 12, kind = playlist.coverKind)
+                CoverPlayButton(
+                    queueId = collectionQueueId(playlist.source, playlist.id, playlist.isBookAlbum),
+                    onPlay = { playOnlinePlaylist(context, playlist) },
+                )
+            }
         }
+        Text(
+            playlist?.name.orEmpty(), fontSize = 13.sp, lineHeight = 19.sp,
+            fontWeight = FontWeight.Medium, color = TextMain,
+            minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -411,271 +426,5 @@ internal fun MillionPlaylistsPage(
                 }
             }
         }
-    }
-}
-
-// 每日推荐卡片 (对齐参考图：醒目金黄日期角标 + 封面图 + 底部暗影遮罩 + 播放小三角)
-@Composable
-internal fun DailyRecommendCard(
-    day: String,
-    month: String,
-    subtitle: String,
-    loading: Boolean,
-    artwork: String?,
-    queueId: String,
-    onPlay: () -> Unit,
-    onClick: () -> Unit,
-    modifier: Modifier,
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(18.dp),
-        color = Color(0xFF1C1C20),
-        shadowElevation = 0.dp,
-        border = MeloraAppearance.cardBorder,
-        modifier = modifier.height(DISCOVER_TOP_CARD_HEIGHT_DP.dp),
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            // 背景封面底图（关闭单曲封面或未加载时不显示占位图）
-            if (artwork != null) {
-                SongArtwork(
-                    url = artwork,
-                    modifier = Modifier.fillMaxSize(),
-                    cornerRadius = 18,
-                )
-            }
-
-            // 底部暗色渐变遮罩
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(116.dp)
-                    .align(Alignment.BottomCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            0f to Color.Transparent,
-                            0.40f to Color(0x730B0B0D),
-                            0.75f to Color(0xC80B0B0D),
-                            1f to Color(0xEB0B0B0D),
-                        ),
-                    ),
-            )
-
-            // 左上角醒目金黄色日历胶囊 (严格对齐参考图)
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = Color(0xFFFFD600), // Vibrant Golden Yellow
-                modifier = Modifier
-                    .padding(10.dp)
-                    // 字号变化可以扩展，日/月内容变化不能改变徽块宽度。
-                    .width(with(LocalDensity.current) { 26.sp.toDp() } + 16.dp)
-                    .heightIn(min = with(LocalDensity.current) { 28.sp.toDp() } + 6.dp)
-                    .align(Alignment.TopStart),
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                ) {
-                    Text(
-                        text = day,
-                        style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Black,
-                        color = Color(0xFF111827),
-                        lineHeight = 18.sp,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                    Text(
-                        text = month,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFF111827),
-                        lineHeight = 10.sp,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-            }
-
-            // 底部文字与播放钮
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.BottomStart)
-                    .padding(horizontal = 10.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "每日推荐",
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    RecommendationSubtitle(subtitle, loading)
-                }
-
-                // 右下角纯白播放钮：直放该推荐队列，播放中自动切暂停
-                CardPlayButton(
-                    queueId = queueId,
-                    onPlay = onPlay,
-                    size = 24.dp,
-                    iconSize = 22.dp,
-                    background = Color.Transparent,
-                )
-            }
-        }
-    }
-}
-
-// 猜你喜欢卡片 (对齐参考图：封面图 + 底部暗影遮罩 + 标题与副标 + 播放小三角)
-@Composable
-internal fun GuessYouLikeCard(
-    subtitle: String,
-    loading: Boolean,
-    artwork: String?,
-    queueId: String,
-    onPlay: () -> Unit,
-    onClick: () -> Unit,
-    modifier: Modifier,
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(18.dp),
-        color = Color(0xFF1C1C20),
-        shadowElevation = 0.dp,
-        border = MeloraAppearance.cardBorder,
-        modifier = modifier.height(DISCOVER_TOP_CARD_HEIGHT_DP.dp),
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            // 背景封面底图（关闭单曲封面或未加载时不显示占位图）
-            if (artwork != null) {
-                SongArtwork(
-                    url = artwork,
-                    modifier = Modifier.fillMaxSize(),
-                    cornerRadius = 18,
-                )
-            }
-
-            // 底部暗色渐变遮罩
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(116.dp)
-                    .align(Alignment.BottomCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            0f to Color.Transparent,
-                            0.40f to Color(0x730B0B0D),
-                            0.75f to Color(0xC80B0B0D),
-                            1f to Color(0xEB0B0B0D),
-                        ),
-                    ),
-            )
-
-            // 底部文字与播放钮
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.BottomStart)
-                    .padding(horizontal = 10.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "猜你喜欢",
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    RecommendationSubtitle(subtitle, loading)
-                }
-
-                // 右下角纯白播放钮：直放该推荐队列，播放中自动切暂停
-                CardPlayButton(
-                    queueId = queueId,
-                    onPlay = onPlay,
-                    size = 24.dp,
-                    iconSize = 22.dp,
-                    background = Color.Transparent,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-internal fun WatermarkGradientCard(
-    title: String,
-    icon: ImageVector,
-    gradient: Brush,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    compact: Boolean = false,
-) {
-    val eInk = MeloraAppearance.isEInk
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(if (compact) 13.dp else 16.dp),
-        color = if (eInk) MeloraAppearance.card else Color.Transparent,
-        border = if (eInk) MeloraAppearance.cardBorder else null,
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        val background = if (eInk) Modifier else Modifier.background(gradient)
-        Box(Modifier.fillMaxSize().then(background)) {
-            if (!eInk) {
-                Icon(
-                    icon,
-                    contentDescription = null,
-                    tint = Color.White.copy(alpha = if (compact) 0.16f else 0.20f),
-                    modifier = Modifier
-                        .size(if (compact) 48.dp else 72.dp)
-                        .align(Alignment.BottomEnd)
-                        .offset(x = if (compact) 7.dp else 12.dp, y = if (compact) 8.dp else 12.dp),
-                )
-            }
-            Text(
-                title,
-                modifier = if (compact) Modifier.fillMaxWidth().align(Alignment.CenterStart).padding(start = 9.dp, end = 4.dp)
-                    else Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp),
-                color = if (eInk) MeloraAppearance.textMain else Color.White,
-                fontWeight = if (compact) FontWeight.SemiBold else FontWeight.Bold,
-                fontSize = if (compact) 12.5.sp else 16.sp,
-                lineHeight = if (compact) 18.sp else androidx.compose.ui.unit.TextUnit.Unspecified,
-                maxLines = if (compact) 2 else 1,
-                softWrap = compact,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-/** loading/成功/失败共用同一文字行槽，先返回的推荐内容不会使标题和播放按钮跳位。 */
-@Composable
-private fun RecommendationSubtitle(text: String, loading: Boolean) {
-    val lineHeight = with(LocalDensity.current) { 24.sp.toDp() }
-    Box(
-        modifier = Modifier.fillMaxWidth().padding(top = 1.dp).height(lineHeight),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        Text(
-            text = if (loading) "加载中…" else text,
-            fontSize = 11.sp,
-            lineHeight = 24.sp,
-            color = Color.White.copy(alpha = if (loading) 0.58f else 0.85f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            softWrap = false,
-        )
     }
 }

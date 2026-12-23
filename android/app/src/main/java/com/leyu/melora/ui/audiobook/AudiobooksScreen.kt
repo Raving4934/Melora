@@ -35,7 +35,6 @@ import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.sdk.KwBookApi
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
-import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.ui.common.*
 import com.leyu.melora.ui.search.SearchCategory
 import com.leyu.melora.ui.search.SearchScreen
@@ -105,7 +104,6 @@ fun AudiobooksScreen(
     modifier: Modifier = Modifier,
     scrollToTopRequest: Int = 0,
     reselectRequest: Int = 0,
-    wideRoot: Boolean = false,
     primaryHeader: @Composable (onSearch: () -> Unit) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -129,8 +127,11 @@ fun AudiobooksScreen(
     }
     LaunchedEffect(shelves) { shelves.load() }
 
-    val recentChapter = remember(recentSongs) { recentSongs.firstOrNull(OnlineSong::isBookChapter) }
-    val recentPlaylist = remember(recentChapter) { recentChapter?.let(::bookAlbumOf) }
+    val recent = remember(recentSongs) {
+        recentSongs.firstNotNullOfOrNull { chapter ->
+            if (chapter.isBookChapter) bookAlbumOf(chapter)?.let { it to chapter } else null
+        }
+    }
 
     LaunchedEffect(Unit) {
         val cached = OnlineCache.get<List<KwBookApi.BookRankTab>>("book.ranks", BOOK_METADATA_TTL)
@@ -194,16 +195,14 @@ fun AudiobooksScreen(
                 primaryHeader = { primaryHeader(openSearch) },
                 onOpen = openAlbum,
                 onShowAll = { browsePage = BookBrowse.Shelf(it) },
-                wideRoot = wideRoot,
-            ) { searchInCards ->
+            ) {
                 BookBento(
-                    recent = recentPlaylist,
-                    chapter = recentChapter,
-                    onRecent = { if (recentPlaylist == null) openRank("13") else openAlbum(recentPlaylist) },
-                    onRecentPlay = { recentChapter?.let { PlaybackController.playTrack(context, UiTrack.fromOnline(it)) } },
+                    recent = recent?.first,
+                    chapter = recent?.second,
+                    onRecent = { recent?.first?.let(openAlbum) },
+                    onRecentPlay = { recent?.second?.let { PlaybackController.playTrack(context, UiTrack.fromOnline(it)) } },
                     onLibrary = { browsePage = BookBrowse.Library },
                     onRank = openRank,
-                    onSearch = if (searchInCards) openSearch else null,
                 )
             }
         }

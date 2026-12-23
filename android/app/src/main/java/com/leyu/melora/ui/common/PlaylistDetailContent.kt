@@ -24,13 +24,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import com.leyu.melora.playback.BookResumePoint
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.leyu.melora.ui.theme.MeloraAppearance
 import androidx.compose.material3.HorizontalDivider
@@ -93,6 +96,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import org.json.JSONObject
+
+internal fun BookResumePoint.chapterProgressLabel(): String? = when {
+    completed -> "已听完"
+    durationMs > 0 && positionMs > 0 -> "已听 " + (positionMs.toDouble() / durationMs * 100).toInt().coerceIn(0, 99) + "%"
+    else -> null
+}
 
 internal val PlaylistControlsHeight = 50.6.dp
 
@@ -249,7 +258,19 @@ private fun PlaylistDetailPage(
             val sourceUids = remember(songs, isBook) {
                 if (isBook) emptyList() else songs.map(OnlineSong::audioUid)
             }
-            val displaySongs = if (isBook && bookDescending) songs.asReversed() else songs
+            val query = rememberTextFieldState()
+            val filter = if (expanded && !isBook) query.text.toString().trim() else ""
+            val filtered = remember(songs, filter) { FilteredSongs(songs, filter) }
+            val displaySongs = remember(filtered, bookDescending) {
+                if (isBook && bookDescending) songs.asReversed() else filtered.items
+            }
+            val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+            val columns = if (isBook && expanded && maxWidth >= 932.dp * fontScale) 2 else 1
+            val showChapterResume = maxWidth >= 790.dp * fontScale
+            val inlineBookTools = isBook && expanded && maxWidth >= 740.dp * fontScale
+            LaunchedEffect(filter) {
+                if (filter.isNotEmpty()) listState.scrollToItem(0)
+            }
             val bookTotal = bookSnapshot?.total?.takeIf { isBook && it > 0 }
             val totalCount = if (isBook) bookTotal ?: songs.size
                 else songSnapshot?.total?.takeIf { it > 0 } ?: songs.size
@@ -268,7 +289,16 @@ private fun PlaylistDetailPage(
             var loading by remember(detailCacheKey) { mutableStateOf(songs.isEmpty()) }
             var error by remember(detailCacheKey) { mutableStateOf<PlaylistLoadError?>(null) }
             var loadingMore by remember(detailCacheKey) { mutableStateOf(false) }
-            val controlBarHeight = if (expanded) 54.dp else PlaylistControlsHeight
+            val titleActions = useLandscapeDetailActions(maxWidth)
+            // 为目录范围、排序和标题同时留位。翻页时不根据当前目录文字长度切换布局。
+            val chapterToolsWidth = 188.dp + 110.dp * (fontScale - 1f)
+            val separateChapterBar = titleActions && isBook && maxWidth < chapterToolsWidth + 380.dp + 156.dp * (fontScale - 1f)
+            val listToolbar = !titleActions || separateChapterBar
+            val controlBarHeight = when {
+                !listToolbar -> 0.dp
+                expanded -> 54.dp
+                else -> PlaylistControlsHeight
+            }
             val bookScrollInsetPx = with(LocalDensity.current) { (controlBarHeight + 8.dp).roundToPx() }
             val bookIntro = bookSnapshot?.metadata?.description?.takeIf(String::isNotBlank) ?: playlist.description
             val bookHeat = bookSnapshot?.metadata?.playCount?.takeIf { it > 0 }
@@ -516,6 +546,7 @@ private fun PlaylistDetailPage(
                 selection.active,
                 bookDescending,
                 bookScrollInsetPx,
+                columns,
             ) {
                 if (locationUid == null || !bookCatalog.isCurrentRequest(locationGeneration)) return@LaunchedEffect
                 val itemIndex = displaySongs.indexOfFirst { it.uid == locationUid }
@@ -524,16 +555,21 @@ private fun PlaylistDetailPage(
                     pendingBookUid = null
                     return@LaunchedEffect
                 }
-                // 列表开头有资料卡和工具栏两项，定位时让开吸顶工具栏。
+                // 横屏操作合入标题栏时，列表头只剩资料卡。
                 val hasInlineHeaders = !selection.active
                 listState.scrollToItem(
-                    index = itemIndex + if (hasInlineHeaders) 2 else 0,
+                    index = itemIndex / columns + when {
+                        !hasInlineHeaders -> 0
+                        listToolbar -> 2
+                        else -> 1
+                    },
                     scrollOffset = if (hasInlineHeaders) -bookScrollInsetPx else 0,
                 )
                 // 滚动可能挂起，更新目录的后续请求不能继承已取消的定位。
                 if (!bookCatalog.isCurrentRequest(locationGeneration) || pendingBookUid != locationUid) return@LaunchedEffect
                 pendingBookUid = null
-                if (listState.layoutInfo.visibleItemsInfo.any { it.key == locationUid }) {
+                val rowKey = displaySongs[itemIndex / columns * columns].uid
+                if (listState.layoutInfo.visibleItemsInfo.any { it.key == rowKey }) {
                     highlightedBookChapter = BookChapterHighlight(locationUid)
                 }
             }
@@ -596,13 +632,38 @@ private fun PlaylistDetailPage(
                 )
             }
 
+            val bookControls = if (isBook) BookChapterControls(
+                page = activePage,
+                total = bookTotal ?: playlist.total.takeIf { it > 0 },
+                descending = bookDescending,
+                loading = bookPageLoading,
+                onPick = { bookPickerOpen = true },
+                onToggleDirection = {
+                    val descending = !bookDescending
+                    BookCatalogPaging.pageForDirection(1, bookTotal, descending)?.let { page ->
+                        requestBookPage(page, directionOnAccept = descending)
+                    }
+                },
+            ) else null
+            val loadError = error
+            val bookUnavailable = loadError?.bookUnavailable == true
+            val canPlayPlaylist = if (bookUnavailable) {
+                playButton.intent == CollectionPlayIntent.Toggle && queuePlaying
+            } else {
+                songs.isNotEmpty() || playButton.intent != CollectionPlayIntent.PlayAll
+            }
+            val showHeader = !selection.active && (expanded || loadError == null && (loading || songs.isNotEmpty()))
+            val onFavorite: () -> Unit = { submitLibraryWrite { UserLibrary.toggleFavoritePlaylist(detailPlaylist) } }
+            val readyToSelect = displaySongs.isNotEmpty() && loadError == null
+            val initialLoading = loading && songs.isEmpty()
+
             ChromeScaffold(
                 modifier = Modifier.fillMaxSize(),
                 contentSource = controlBarHazeState,
                 expectedTopBarHeight = if (expanded && !selection.active) 0.dp else 64.dp,
                 topBar = {
                     if (!expanded || selection.active) {
-                        SongSelectionTopBar(selection, songs, modifier = stageModifier) {
+                        SongSelectionTopBar(selection, displaySongs, modifier = stageModifier) {
                             Row(
                                 modifier = Modifier.fillMaxWidth().height(64.dp)
                                     .background(chromeHeaderColor()).padding(horizontal = 4.dp),
@@ -619,90 +680,91 @@ private fun PlaylistDetailPage(
                                     Text(playlist.name, fontSize = 17.sp, fontWeight = FontWeight.Medium,
                                         color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
+                                if (titleActions && loadError == null && (loading || songs.isNotEmpty())) {
+                                    if (bookControls != null && !separateChapterBar) {
+                                        Row(
+                                            Modifier.width(chapterToolsWidth).testTag("book-chapter-toolbar"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            BookChapterActions(
+                                                bookControls, bookControls.label, CollectionActionSpacing.Regular,
+                                                placeholder = initialLoading, alignEnd = true,
+                                            )
+                                        }
+                                    }
+                                    LandscapeDetailActions(
+                                        canPlay = canPlayPlaylist, favorite = isFav, onFavorite = onFavorite,
+                                        onSelect = selection::start, onPlay = onPlayButton, playLabel = playButton.label,
+                                        pause = playButton.pause, loading = initialLoading, selectionEnabled = readyToSelect,
+                                    )
+                                }
                             }
                         }
                     }
                 },
-                bottomBar = { SongBatchActionsBar(selection, songs) },
+                bottomBar = { SongBatchActionsBar(selection, displaySongs) },
             ) {
                 val chromeTopInset = LocalChromeTopInset.current
-                val bookControls = if (isBook) BookChapterControls(
-                    page = activePage,
-                    total = bookTotal ?: playlist.total.takeIf { it > 0 },
-                    descending = bookDescending,
-                    loading = bookPageLoading,
-                    onPick = { bookPickerOpen = true },
-                    onToggleDirection = {
-                        val descending = !bookDescending
-                        BookCatalogPaging.pageForDirection(1, bookTotal, descending)?.let { page ->
-                            requestBookPage(page, directionOnAccept = descending)
-                        }
-                    },
-                ) else null
-                val loadError = error
-                val bookUnavailable = loadError?.bookUnavailable == true
-                val canPlayPlaylist = if (bookUnavailable) {
-                    playButton.intent == CollectionPlayIntent.Toggle && queuePlaying
-                } else {
-                    songs.isNotEmpty() || playButton.intent != CollectionPlayIntent.PlayAll
-                }
                 val paginationFooterKey = "loadMore:${songs.size}"
                 val cardRows = expanded && !selection.active
-                val trackPanel = if (cardRows) Modifier.background(MeloraAppearance.card) else Modifier
-                val trackPanelEnd = if (cardRows) {
-                    Modifier.clip(RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp))
-                        .then(trackPanel)
-                } else {
-                    Modifier
+                @Composable
+                fun track(index: Int, modifier: Modifier) {
+                    val song = displaySongs[index]
+                    val number = when {
+                        !expanded -> null
+                        isBook -> song.raw.optInt("bookOrdinal").takeIf { it > 0 } ?: index + 1
+                        else -> filtered.sourceIndex(index) + 1
+                    }
+                    Box(modifier.bookChapterHighlight(highlightedBookChapter?.takeIf { it.uid == song.uid })) {
+                        OnlineSongRow(
+                            song = song,
+                            leadingIndex = number,
+                            isFavorite = song.uid in favoriteUids,
+                            onMore = { moreSong = song },
+                            selectionMode = selection.active,
+                            selected = song.uid in selection.selectedUids,
+                            showAlbum = expanded && !isBook,
+                            highlightContainer = expanded,
+                            onClick = {
+                                if (selection.active) {
+                                    selection.toggle(song.uid)
+                                } else {
+                                    playlist.markCollectionPlayed(playQueueId)
+                                    val selected = UiTrack.fromOnline(song)
+                                    if (isBook) PlaybackController.playTrack(context, selected)
+                                    else PlaybackController.playFromCollection(
+                                        context,
+                                        selected = selected,
+                                        startIndex = filtered.sourceIndex(index),
+                                        queueId = playQueueId,
+                                        sourceUids = sourceUids,
+                                    ) { trackIndex -> UiTrack.fromOnline(songs[trackIndex]) }
+                                }
+                            },
+                        )
+                    }
                 }
 
                 fun LazyListScope.playlistSongItems() {
-                    itemsIndexed(displaySongs, key = { _, song -> song.uid }) { index, song ->
-                        val highlight = highlightedBookChapter?.takeIf { it.uid == song.uid }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .then(bodyHazeModifier)
-                                .then(if (!hasMore && index == displaySongs.lastIndex) trackPanelEnd else trackPanel)
-                                .bookChapterHighlight(highlight),
-                        ) {
-                            OnlineSongRow(
-                                song = song,
-                                isFavorite = song.uid in favoriteUids,
-                                onMore = { moreSong = song },
-                                selectionMode = selection.active,
-                                selected = song.uid in selection.selectedUids,
-                                showAlbum = expanded && !isBook,
-                                highlightContainer = expanded,
-                                onClick = {
-                                    if (selection.active) {
-                                        selection.toggle(song.uid)
-                                    } else {
-                                        playlist.markCollectionPlayed(playQueueId)
-                                        val selected = UiTrack.fromOnline(song)
-                                        if (isBook) {
-                                            PlaybackController.playTrack(context, selected)
-                                        } else {
-                                            PlaybackController.playFromCollection(
-                                                context,
-                                                selected = selected,
-                                                startIndex = index,
-                                                queueId = playQueueId,
-                                                sourceUids = sourceUids,
-                                            ) { trackIndex -> UiTrack.fromOnline(songs[trackIndex]) }
-                                        }
-                                    }
-                                },
-                            )
+                    // 每行首章作为稳定锚点，倒序、选集和定位仍按原始章节 UID 工作。
+                    items(
+                        count = (displaySongs.size + columns - 1) / columns,
+                        key = { displaySongs[it * columns].uid },
+                    ) { row ->
+                        if (columns == 1) track(row, Modifier.fillMaxWidth().then(bodyHazeModifier))
+                        else Row(Modifier.fillMaxWidth().then(bodyHazeModifier)) {
+                            track(row * 2, Modifier.weight(1f))
+                            if (row * 2 + 1 < displaySongs.size) track(row * 2 + 1, Modifier.weight(1f))
+                            else Spacer(Modifier.weight(1f))
                         }
                     }
+                    if (displaySongs.isEmpty()) item { EmptyState("没有匹配的歌曲") }
                     if (hasMore) {
                         item(key = paginationFooterKey) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .then(bodyHazeModifier)
-                                    .then(trackPanelEnd)
                                     .padding(vertical = 16.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -723,18 +785,16 @@ private fun PlaylistDetailPage(
                     }
                 }
 
-                val showHeader = !selection.active && (expanded || loadError == null && (loading || songs.isNotEmpty()))
                 // 读取本页的 inset，吸顶工具栏与状态栏及返回栏共用坐标。
-                val chromeTopInsetPx = with(LocalDensity.current) { chromeTopInset.roundToPx() }
-                val controlBarPinned by remember(listState, chromeTopInsetPx, showHeader) {
-                    derivedStateOf { showHeader && listState.playlistControlsPinned(chromeTopInsetPx) }
+                val chromeTopInsetPx = if (cardRows) 0 else with(LocalDensity.current) { chromeTopInset.roundToPx() }
+                val controlBarPinned by remember(listState, chromeTopInsetPx, showHeader, listToolbar) {
+                    derivedStateOf { listToolbar && showHeader && listState.playlistControlsPinned(chromeTopInsetPx) }
                 }
                 val dividerAlpha by animateFloatAsState(
                     targetValue = if (controlBarPinned && !blurEnabled) 1f else 0f,
                     animationSpec = tween(durationMillis = 200),
                     label = "stuckDivider",
                 )
-                val onFavorite: () -> Unit = { submitLibraryWrite { UserLibrary.toggleFavoritePlaylist(detailPlaylist) } }
                 val count = maxOf(totalCount.takeIf { it > 0 } ?: playlist.total, songs.size)
                 val countLabel = if (count > 0) if (isBook) "$count 章" else "$count 首" else ""
                 val collectionDescription = if (isBook) bookIntro else playlist.description
@@ -749,22 +809,31 @@ private fun PlaylistDetailPage(
                     if (isBook && author.isNotBlank()) "演播：$author" else author,
                     if (count > 0) (if (isBook) "共 $count 集" else "$count 首歌曲") else "",
                 ).filter(String::isNotBlank).joinToString("  ·  ")
-                val readyToSelect = songs.isNotEmpty() && loadError == null
+                val chapterTools: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
+                    if (bookControls != null && loadError == null) {
+                        BookChapterActions(
+                            bookControls, bookControls.label, CollectionActionSpacing.Regular,
+                            placeholder = loading && songs.isEmpty(), alignEnd = true,
+                        )
+                        LocatePlayingButton(
+                            onClick = ::locateCurrentBookChapter,
+                            enabled = currentBookSong != null && !bookPageLoading,
+                            modifier = Modifier.padding(start = 6.dp),
+                        )
+                    } else Spacer(Modifier.weight(1f))
+                    SongSelectionButton(selection::start, enabled = readyToSelect)
+                }
 
                 val controlBar: @Composable (Boolean) -> Unit = { pinned ->
                     ChromeFloatingBar(
                         state = controlBarHazeState,
-                        topOffset = chromeTopInset,
+                        topOffset = chromeTopInset + if (expanded) 10.dp else 0.dp,
                         height = controlBarHeight,
                         pinned = pinned,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         if (expanded) {
-                            val panel = if (pinned) Modifier else Modifier.clip(
-                                RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
-                            )
-                            val background = if (pinned) Modifier else Modifier.background(MeloraAppearance.card)
-                            Column(Modifier.fillMaxSize().then(panel).then(background)) {
+                            Column(Modifier.fillMaxSize()) {
                                 CollectionDetailListHeader(
                                     title = if (pinned) playlist.name else "章节目录",
                                     count = if (pinned) countLabel else "",
@@ -773,36 +842,28 @@ private fun PlaylistDetailPage(
                                     modifier = Modifier.weight(1f)
                                         .then(if (isBook) Modifier.testTag("book-chapter-toolbar") else Modifier),
                                 ) {
-                                    if (bookControls != null && loadError == null) {
-                                        BookChapterActions(
-                                            bookControls,
-                                            bookControls.label,
-                                            CollectionActionSpacing.Regular,
-                                            placeholder = loading && songs.isEmpty(),
-                                            alignEnd = true,
-                                        )
-                                    } else {
+                                    if (isBook) chapterTools()
+                                    else {
                                         Spacer(Modifier.weight(1f))
-                                    }
-                                    if (!isBook) {
                                         PlayAllPill(
                                             enabled = canPlayPlaylist, label = playButton.label, pause = playButton.pause,
                                             filled = true, onClick = onPlayButton,
                                         )
-                                    } else if (loadError == null) {
-                                        LocatePlayingButton(
-                                            onClick = ::locateCurrentBookChapter,
-                                            enabled = currentBookSong != null && !bookPageLoading,
-                                            modifier = Modifier.padding(start = 8.dp),
-                                        )
+                                        SongSelectionButton(selection::start, enabled = readyToSelect)
                                     }
-                                    SongSelectionButton(
-                                        onClick = selection::start,
-                                        enabled = readyToSelect,
-                                        modifier = Modifier.padding(start = 6.dp),
-                                    )
                                 }
                                 HorizontalDivider(thickness = 0.6.dp, color = DividerSoft)
+                            }
+                        } else if (separateChapterBar && bookControls != null) {
+                            Row(
+                                Modifier.fillMaxSize().background(chromeHeaderColor())
+                                    .padding(horizontal = 8.dp).testTag("book-chapter-toolbar"),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                BookChapterActions(
+                                    bookControls, bookControls.label, CollectionActionSpacing.Regular,
+                                    placeholder = initialLoading,
+                                )
                             }
                         } else {
                             Column(Modifier.fillMaxWidth().background(chromeHeaderColor())) {
@@ -814,7 +875,7 @@ private fun PlaylistDetailPage(
                                     playPause = playButton.pause,
                                     onFavorite = onFavorite,
                                     onSelect = selection::start,
-                                    loading = loading && songs.isEmpty(),
+                                    loading = initialLoading,
                                     modifier = if (isBook) Modifier.testTag("book-chapter-toolbar") else Modifier,
                                     bookChapters = bookControls,
                                 )
@@ -849,8 +910,11 @@ private fun PlaylistDetailPage(
                             hasMore = hasMore || loadingMore,
                         ),
                         state = listState,
-                        modifier = stageModifier.fillMaxHeight().testTag("collection-song-list"),
-                        contentPadding = chromeContentPadding(PaddingValues(bottom = 24.dp)),
+                        modifier = stageModifier.fillMaxHeight()
+                            .then(if (cardRows) Modifier.padding(top = chromeTopInset + 10.dp, bottom = 12.dp)
+                                .collectionPanel() else Modifier)
+                            .testTag("collection-song-list"),
+                        contentPadding = PaddingValues(top = if (cardRows) 0.dp else chromeTopInset, bottom = 24.dp),
                         verticalArrangement = Arrangement.spacedBy(if (expanded) 0.dp else 2.dp),
                     ) {
                         if (showHeader) {
@@ -864,8 +928,7 @@ private fun PlaylistDetailPage(
                                         onBack = onBack,
                                         summary = collectionSummary,
                                         description = collectionDescription,
-                                        modifier = Modifier.padding(top = 12.dp, bottom = 18.dp)
-                                            .then(bodyHazeModifier)
+                                        modifier = bodyHazeModifier
                                             .testTag("playlist-detail-banner"),
                                         reserveDescription = isBook,
                                         coverKind = playlist.coverKind,
@@ -879,9 +942,28 @@ private fun PlaylistDetailPage(
                                             favoriteLabel = if (isBook) "收藏专辑" else "收藏歌单",
                                             allowFavorite = !loading || songs.isNotEmpty(),
                                             onFavorite = onFavorite,
-                                            onSelect = if (isBook) null else selection::start,
-                                            canSelect = readyToSelect,
-                                        )
+                                            book = isBook,
+                                        ) {
+                                            if (inlineBookTools) {
+                                                if (showChapterResume) {
+                                                    val ordinal = resumePoint?.song?.raw?.optInt("bookOrdinal") ?: 0
+                                                    if (ordinal > 0) Text(
+                                                        listOfNotNull("第 ${ordinal} 集", resumePoint?.chapterProgressLabel()).joinToString(" · "),
+                                                        maxLines = 1, fontSize = 12.sp, color = TextSub,
+                                                    )
+                                                }
+                                                Row(
+                                                    Modifier.weight(1f).testTag("book-chapter-toolbar"),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    content = chapterTools,
+                                                )
+                                            } else if (!isBook) {
+                                                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                                                    CollectionSongSearch(query, scrollingHeader = listState)
+                                                }
+                                                SongSelectionButton(selection::start, enabled = readyToSelect)
+                                            }
+                                        }
                                     }
                                 } else {
                                     CollectionInfoHeader(
@@ -894,9 +976,9 @@ private fun PlaylistDetailPage(
                                     )
                                 }
                             }
-                            item(key = "controlBar", contentType = "controls") {
-                                if (expanded && !isBook) {
-                                    CollectionPanelTop()
+                            if (listToolbar) item(key = "controlBar", contentType = "controls") {
+                                if (expanded && (!isBook || inlineBookTools)) {
+                                    Spacer(Modifier.height(8.dp))
                                 } else {
                                     Box(Modifier.fillMaxWidth().height(controlBarHeight)) {
                                         if (!controlBarPinned) controlBar(false)
@@ -911,12 +993,12 @@ private fun PlaylistDetailPage(
                                     onRetry = retry,
                                     onSearchVersions = onSearchVersions,
                                     retrying = loading,
-                                    modifier = trackPanelEnd.then(bodyHazeModifier),
+                                    modifier = bodyHazeModifier,
                                 )
                             }
                             loading && songs.isEmpty() -> item(key = "detailSkeleton") {
                                 SkeletonSongList(
-                                    modifier = trackPanelEnd.then(bodyHazeModifier),
+                                    modifier = bodyHazeModifier,
                                     rows = 7,
                                     rowSpacing = if (expanded) 0.dp else 2.dp,
                                     chapters = isBook,
@@ -925,7 +1007,7 @@ private fun PlaylistDetailPage(
                             songs.isEmpty() -> item(key = "detailEmpty") {
                                 EmptyState(
                                     emptyHint,
-                                    trackPanelEnd.then(if (expanded) Modifier else Modifier.fillParentMaxHeight()),
+                                    if (expanded) Modifier else Modifier.fillParentMaxHeight(),
                                 )
                             }
                             else -> playlistSongItems()
@@ -934,7 +1016,9 @@ private fun PlaylistDetailPage(
                     if (controlBarPinned) {
                         Box(
                             stageModifier.align(Alignment.TopCenter)
-                                .padding(top = chromeTopInset).testTag("playlist-pinned-controls"),
+                                .padding(top = chromeTopInset + if (expanded) 10.dp else 0.dp)
+                                .then(if (expanded) Modifier.clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)) else Modifier)
+                                .testTag("playlist-pinned-controls"),
                         ) {
                             controlBar(true)
                         }

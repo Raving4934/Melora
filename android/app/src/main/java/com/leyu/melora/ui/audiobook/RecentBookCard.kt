@@ -1,169 +1,138 @@
 package com.leyu.melora.ui.audiobook
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.leyu.melora.playback.bookAlbumProgressPercent
 import com.leyu.melora.playback.sdk.CoverKind
-import com.leyu.melora.ui.common.CoverImage
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.ui.common.CardPlayButton
-import com.leyu.melora.ui.common.MeloraIcons
+import com.leyu.melora.ui.common.CoverImage
+import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.chapterTitle
 import com.leyu.melora.ui.common.collectionQueueId
 import com.leyu.melora.ui.common.isLoadableArtworkUri
 import com.leyu.melora.ui.common.rememberBookResumePoint
 import com.leyu.melora.ui.theme.MeloraAppearance
 
-private val RecentLight = Brush.linearGradient(listOf(Color(0xFF6268A7), Color(0xFF49447F), Color(0xFF252748)))
-private val RecentDark = Brush.linearGradient(listOf(Color(0xFF494F84), Color(0xFF383668), Color(0xFF1E2038)))
-private val RecentArtworkInk = Color(0xFF161A27)
-private val RecentArtworkShade = Brush.verticalGradient(
-    0f to RecentArtworkInk.copy(alpha = 0.62f),
-    0.32f to RecentArtworkInk.copy(alpha = 0.10f),
-    0.58f to RecentArtworkInk.copy(alpha = 0.58f),
-    1f to RecentArtworkInk.copy(alpha = 0.88f),
-)
+// 只精简首页展示，专辑详情、播放队列仍使用原始标题。
+internal fun recentBookTitle(name: String): String =
+    name.substringBefore('|').substringBefore('｜').trim().removeSurrounding("《", "》").ifBlank { name }
+
+private val EpisodeSeparator = Regex("""^(第\s*\d+\s*[集章节回])\s*[-—:：]\s*(?=\S)""")
+
+internal fun recentChapterLabel(title: String, episode: String): String {
+    val label = episode.removePrefix("《$title》").trimStart(' ', '　', '-', '·', '：', ':')
+    return label.replaceFirst(EpisodeSeparator, "$1 · ").ifBlank { "继续上次的节目" }
+}
 
 @Composable
 internal fun RecentCard(
-    playlist: OnlinePlaylist?,
+    playlist: OnlinePlaylist,
     chapter: OnlineSong?,
     onClick: () -> Unit,
     onPlay: () -> Unit,
     modifier: Modifier,
 ) {
-    val eInk = MeloraAppearance.isEInk
-    val dark = MeloraAppearance.isDark
-    val artwork = playlist?.img?.takeIf(::isLoadableArtworkUri)
-    var hasArtwork by remember(artwork) { mutableStateOf(false) }
-    val plain = eInk && !hasArtwork
-    val ink = if (plain) MeloraAppearance.textMain else Color.White
-    val supportingInk = if (plain) MeloraAppearance.textSub else Color.White.copy(alpha = 0.88f)
-    val position = chapter?.let { rememberBookResumePoint(it, chapterOnly = true) }
+    val title = remember(playlist.name) { recentBookTitle(playlist.name) }
+    val label = remember(title, chapter) { recentChapterLabel(title, chapter?.let(::chapterTitle).orEmpty()) }
+    val foreground = MeloraAppearance.textMain
+    val supporting = MeloraAppearance.textSub
+    BoxWithConstraints(modifier.testTag("book-recent").clickable(role = Role.Button, onClick = onClick)) {
+        val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val compact = maxWidth < 330.dp
+        val showCover = maxWidth >= 144.dp + 76.dp * scale
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = if (compact) 10.dp else 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 14.dp),
+        ) {
+            if (showCover) {
+                val artwork = playlist.img?.takeIf(::isLoadableArtworkUri)
+                Box(
+                    Modifier.size(if (compact) 68.dp else 88.dp)
+                        .clip(RoundedCornerShape(12.dp)).background(MeloraAppearance.softFill),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(DuotoneIcons.Headphones, null, Modifier.fillMaxSize(0.44f), tint = supporting)
+                    if (artwork != null) CoverImage(artwork, CoverKind.Book, Modifier.fillMaxSize())
+                }
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("最近收听", fontSize = 11.sp, lineHeight = 16.sp, color = supporting, maxLines = 1)
+                Text(
+                    title, color = foreground, fontSize = 17.sp, lineHeight = 23.sp,
+                    fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    label, color = supporting, fontSize = 12.sp, lineHeight = 18.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                RecentProgress(chapter)
+            }
+            CardPlayButton(
+                queueId = collectionQueueId(playlist.source, playlist.id, isBook = true),
+                onPlay = onPlay,
+                faceModifier = Modifier.size(48.dp).wrapContentSize(),
+                size = 36.dp, iconSize = 22.dp,
+                background = if (MeloraAppearance.isEInk) foreground else MeloraAppearance.softFill,
+                tint = if (MeloraAppearance.isEInk) MeloraAppearance.card else foreground,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RecentProgress(chapter: OnlineSong?) {
+    val point = chapter?.let { rememberBookResumePoint(it, chapterOnly = true) }
+        ?.takeIf { it.completed || it.positionMs > 0 }
+    val percent = point?.let { bookAlbumProgressPercent(it) }
     val progress = when {
-        position?.completed == true -> 1f
-        position != null && position.durationMs > 0L && position.positionMs > 0L ->
-            (position.positionMs.toDouble() / position.durationMs).toFloat().coerceIn(0f, 1f)
+        percent != null -> percent / 100f
+        point?.completed == true -> 1f
+        point != null && point.durationMs > 0L ->
+            (point.positionMs.toDouble() / point.durationMs).toFloat().coerceIn(0f, 1f)
         else -> null
     }
-
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
-        color = MeloraAppearance.card,
-        border = MeloraAppearance.cardBorder,
-        modifier = modifier.testTag("book-recent"),
+    // 保留进度行高度。总集数未知时只画单集进度，不把它标成整本进度。
+    Row(
+        Modifier.widthIn(max = 224.dp).fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.fillMaxSize()) {
-            if (!eInk) Box(Modifier.matchParentSize().background(if (dark) RecentDark else RecentLight))
-            if (artwork != null) {
-                CoverImage(
-                    url = artwork,
-                    kind = CoverKind.Book,
-                    modifier = Modifier.matchParentSize(),
-                    onSuccess = { hasArtwork = true },
-                    onError = { hasArtwork = false },
-                )
+        val track = Modifier.weight(1f).height(3.dp).clip(CircleShape)
+        if (progress != null) {
+            Box(
+                track.background(MeloraAppearance.textSub.copy(alpha = 0.2f))
+                    .semantics { progressBarRangeInfo = ProgressBarRangeInfo(progress, 0f..1f) },
+            ) {
+                Box(Modifier.fillMaxWidth(progress).fillMaxHeight().background(MeloraAppearance.brand))
             }
-            if (hasArtwork) Box(Modifier.matchParentSize().background(RecentArtworkShade))
-
-            Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
-                Text(
-                    "最近收听",
-                    color = supportingInk,
-                    fontSize = 11.sp, lineHeight = 16.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                    if (!hasArtwork) Icon(
-                        MeloraIcons.Headphones,
-                        contentDescription = null,
-                        tint = if (eInk) ink else ink.copy(alpha = 0.54f),
-                        modifier = Modifier.size(46.dp),
-                    )
-                }
-                Text(
-                    playlist?.name ?: "暂无记录",
-                    color = ink,
-                    fontSize = 16.sp,
-                    lineHeight = 20.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (playlist == null) {
-                    Text(
-                        "从热播榜开始",
-                        color = supportingInk,
-                        fontSize = 11.sp, lineHeight = 16.sp,
-                        modifier = Modifier.padding(top = 4.dp),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                } else {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Text(
-                                chapter?.let(::chapterTitle) ?: "继续上次的节目",
-                                color = supportingInk,
-                                fontSize = 11.sp, lineHeight = 16.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            // 断点异步读取时保留细进度条的高度，章节文案不会跳位。
-                            Box(Modifier.fillMaxWidth().height(3.dp).clip(CircleShape)) {
-                                if (progress != null) {
-                                    Box(Modifier.matchParentSize().background(ink.copy(alpha = 0.18f)))
-                                    Box(
-                                        Modifier.fillMaxWidth(progress).fillMaxHeight().background(ink)
-                                            .semantics { progressBarRangeInfo = ProgressBarRangeInfo(progress, 0f..1f) },
-                                    )
-                                }
-                            }
-                        }
-                        CardPlayButton(
-                            queueId = collectionQueueId(playlist.source, playlist.id, isBook = true),
-                            onPlay = onPlay,
-                            faceModifier = Modifier.size(48.dp).wrapContentSize(Alignment.CenterEnd),
-                        )
-                    }
-                }
-            }
+        } else {
+            Spacer(track)
         }
+        Text(
+            percent?.let { "$it%" }.orEmpty(), Modifier.padding(start = 7.dp),
+            color = MeloraAppearance.textSub, fontSize = 11.sp, lineHeight = 16.sp, maxLines = 1,
+        )
     }
 }

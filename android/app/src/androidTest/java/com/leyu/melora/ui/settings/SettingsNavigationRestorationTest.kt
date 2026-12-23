@@ -31,6 +31,8 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityOptionsCompat
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
@@ -66,7 +68,11 @@ class SettingsNavigationRestorationTest {
                 CompositionLocalProvider(
                     LocalContext provides remember(context) { sourceContext(context, dir) },
                     LocalActivityResultRegistryOwner provides picker,
-                ) { MeloraTheme { SettingsMasterScreen(requestSeq = returnHome.intValue) } }
+                ) {
+                    SettingsTestViewport(DpSize(390.dp, 800.dp)) {
+                        SettingsMasterScreen(requestSeq = returnHome.intValue)
+                    }
+                }
             }
             compose.onNodeWithText("自定义源").performClick()
             fun selectScript() {

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,8 +34,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
@@ -61,7 +65,7 @@ import kotlinx.coroutines.withContext
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun LocalMusicSettingsSubPage(onBack: () -> Unit) {
+internal fun LocalMusicSettingsSubPage(split: Boolean) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val useMediaStore by MeloraSettings.localUseMediaStore.collectAsStateWithLifecycle()
@@ -156,90 +160,219 @@ internal fun LocalMusicSettingsSubPage(onBack: () -> Unit) {
         }
     }
 
-    SettingsSubPageScaffold(title = "本地歌曲", onBack = onBack) {
-        item {
-            SectionCaption("本地媒体库")
+    val compact = LocalCompactSettingsForm.current
+    val supportsFileAccess = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+    val scanButtonWidth = with(LocalDensity.current) { 20.dp + 60.sp.toDp() }
+    val compactRowPadding = if (compact) {
+        Modifier.heightIn(min = SettingsCompactRowHeight).padding(horizontal = 16.dp, vertical = 2.dp)
+    } else Modifier
+    val scan: @Composable () -> Unit = {
+        Row(
+            modifier = Modifier.fillMaxWidth().then(compactRowPadding),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (!compact) {
+                SettingsRowIcon(DuotoneIcons.Local)
+                Spacer(Modifier.width(12.dp))
+            }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "本地音乐索引",
+                    fontSize = 15.sp,
+                    lineHeight = if (compact) 20.sp else TextUnit.Unspecified,
+                    fontWeight = FontWeight.Medium,
+                    color = SettingsTextMain,
+                )
+                Text(
+                    text = when {
+                        permissionPending -> "等待音频读取权限…"
+                        scanState.phase == LocalMediaScanPhase.Scanning -> "正在扫描本地音频…"
+                        scanState.phase == LocalMediaScanPhase.Enriching ->
+                            "正在识别音频信息 ${scanState.completed}/${scanState.total}"
+                        songs.isNotEmpty() -> "已收录 ${songs.size} 首设备音频"
+                        else -> "尚未收录本地音频"
+                    } + if (scanState.rescanPending) "；将按新设置再次扫描" else "",
+                    fontSize = 12.sp,
+                    lineHeight = if (compact) 17.sp else TextUnit.Unspecified,
+                    color = SettingsTextSub,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+            Surface(
+                onClick = { if (!busy) requestScan() },
+                enabled = !busy,
+                modifier = if (compact) Modifier.width(scanButtonWidth) else Modifier,
+                shape = RoundedCornerShape(10.dp),
+                color = if (busy) MeloraAppearance.softFill else MeloraAppearance.tintBlue,
+            ) {
+                Text(
+                    text = when {
+                        permissionPending -> "等待授权…"
+                        scanState.phase == LocalMediaScanPhase.Scanning -> "扫描中…"
+                        scanState.phase == LocalMediaScanPhase.Enriching -> "识别中…"
+                        else -> "开始扫描"
+                    },
+                    fontSize = 12.sp,
+                    textAlign = TextAlign.Center,
+                    fontWeight = FontWeight.Bold,
+                    color = if (busy) SettingsTextSub else SettingsBrandBlue,
+                    modifier = Modifier.padding(horizontal = if (compact) 10.dp else 14.dp, vertical = 7.dp),
+                )
+            }
         }
-        item {
-            SettingsCard {
+    }
+    val fileAccess: @Composable () -> Unit = {
+        SettingsEntryItem(
+            icon = if (compact) null else SettingsIcons.Folder,
+            title = "管理所有文件",
+            desc = when {
+                compact -> "删除本地媒体、写入歌曲信息"
+                hasAllFilesAccess -> "已授权；便于删除本地媒体及写入歌曲信息"
+                else -> "未授权；开启后可直接管理共享存储中的本地媒体文件"
+            },
+            status = when {
+                !compact -> null
+                hasAllFilesAccess -> "已授权"
+                else -> "未授权"
+            },
+            onClick = ::openAllFilesAccessSettings,
+        )
+    }
+    val directorySettings: @Composable () -> Unit = {
+        Row(
+            modifier = Modifier.fillMaxWidth().then(compactRowPadding),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "自定义目录",
+                    fontSize = 15.sp,
+                    lineHeight = if (compact) 20.sp else TextUnit.Unspecified,
+                    fontWeight = FontWeight.Medium,
+                    color = SettingsTextMain,
+                )
+                Text(
+                    text = when {
+                        folders.isNotEmpty() -> "扫描以下文件夹（共 ${folders.size} 个）"
+                        useMediaStore -> if (compact) "尚未添加，当前使用系统媒体库" else "尚未添加自定义目录，当前使用系统媒体库"
+                        else -> "尚未启用任何本地音乐目录"
+                    },
+                    fontSize = 12.sp,
+                    lineHeight = if (compact) 17.sp else TextUnit.Unspecified,
+                    color = SettingsTextSub,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+            Surface(
+                onClick = { context.launchSystemFilePicker { folderPicker.launch(null) } },
+                shape = RoundedCornerShape(10.dp),
+                color = MeloraAppearance.tintBlue,
+            ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    SettingsRowIcon(DuotoneIcons.Local)
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "本地音乐索引",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = SettingsTextMain,
-                        )
-                        Text(
-                            text = when {
-                                permissionPending -> "等待音频读取权限…"
-                                scanState.phase == LocalMediaScanPhase.Scanning -> "正在扫描本地音频…"
-                                scanState.phase == LocalMediaScanPhase.Enriching ->
-                                    "正在识别音频信息 ${scanState.completed}/${scanState.total}"
-                                songs.isNotEmpty() -> "已收录 ${songs.size} 首设备音频"
-                                else -> "尚未收录本地音频"
-                            } + if (scanState.rescanPending) "；将按新设置再次扫描" else "",
-                            fontSize = 12.sp,
-                            color = SettingsTextSub,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
-                    }
-                    Surface(
-                        onClick = { if (!busy) requestScan() },
-                        enabled = !busy,
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (busy) MeloraAppearance.softFill else MeloraAppearance.tintBlue,
-                    ) {
-                        Text(
-                            text = when {
-                                permissionPending -> "等待授权…"
-                                scanState.phase == LocalMediaScanPhase.Scanning -> "扫描中…"
-                                scanState.phase == LocalMediaScanPhase.Enriching -> "识别中…"
-                                else -> "开始扫描"
-                            },
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (busy) SettingsTextSub else SettingsBrandBlue,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                        )
-                    }
-                }
-            }
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            item {
-                SectionCaption("文件访问权限")
-            }
-            item {
-                SettingsCard(contentPadding = PaddingValues(0.dp)) {
-                    SettingsEntryItem(
-                        icon = SettingsIcons.Folder,
-                        title = "管理所有文件",
-                        desc = if (hasAllFilesAccess) {
-                            "已授权；便于删除本地媒体及写入歌曲信息"
-                        } else {
-                            "未授权；开启后可直接管理共享存储中的本地媒体文件"
-                        },
-                        onClick = ::openAllFilesAccessSettings,
+                    Icon(
+                        SettingsIcons.AddFolder,
+                        contentDescription = null,
+                        tint = SettingsBrandBlue,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        "添加",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SettingsBrandBlue,
                     )
                 }
             }
         }
 
-        item {
-            SectionCaption("扫描过滤规则")
+        if (folders.isNotEmpty()) {
+            val padding = if (compact) Modifier.padding(horizontal = 16.dp) else Modifier
+            SettingsDivider(padding.padding(vertical = 10.dp))
+            Column(padding.padding(bottom = if (compact) 12.dp else 0.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                folders.forEach { tree ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MeloraAppearance.softFill)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SettingsRowIcon(SettingsIcons.Folder, slot = 30.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = displayTreeName(tree),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = SettingsTextMain,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = decodedPath(tree),
+                                fontSize = 11.sp,
+                                color = SettingsTextSub,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 1.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Surface(
+                            onClick = {
+                                MeloraSettings.updateLocalFolders(folders - tree)
+                                startScan(rescanIfRunning = true)
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            color = MeloraAppearance.tintRed,
+                        ) {
+                            Text(
+                                text = "移除",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFFDC2626),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    SettingsForm(split) {
+        section("本地媒体库")
+        item {
+            SettingsCard(contentPadding = PaddingValues(if (compact) 0.dp else 16.dp)) {
+                scan()
+                if (compact) {
+                    if (supportsFileAccess) {
+                        SettingsDivider(Modifier.padding(horizontal = 16.dp))
+                        fileAccess()
+                    }
+                    SettingsDivider(Modifier.padding(horizontal = 16.dp))
+                    directorySettings()
+                }
+            }
+        }
+
+        if (!compact && supportsFileAccess) {
+            section("文件访问权限")
+            item { SettingsCard(contentPadding = PaddingValues(0.dp)) { fileAccess() } }
+        }
+
+        section("扫描过滤规则", trailing = true)
         item {
             SettingsCard(contentPadding = PaddingValues(vertical = 4.dp)) {
                 SwitchItem(
                     "使用安卓媒体库",
-                    "自动索引系统媒体库中已收录的音乐；添加自定义目录后会自动关闭",
+                    if (compact) "添加自定义目录后会自动关闭"
+                    else "自动索引系统媒体库中已收录的音乐；添加自定义目录后会自动关闭",
                     useMediaStore,
                 ) {
                     MeloraSettings.updateLocalUseMediaStore(it)
@@ -248,7 +381,8 @@ internal fun LocalMusicSettingsSubPage(onBack: () -> Unit) {
                 SettingsDivider(Modifier.padding(horizontal = 14.dp))
                 SwitchItem(
                     "排除短音频",
-                    "跳过时长小于 60 秒的音频（如通知提示音、语音消息）",
+                    if (compact) "跳过时长小于 60 秒的音频"
+                    else "跳过时长小于 60 秒的音频（如通知提示音、语音消息）",
                     excludeShort,
                 ) {
                     MeloraSettings.updateLocalExcludeShort(it)
@@ -257,7 +391,8 @@ internal fun LocalMusicSettingsSubPage(onBack: () -> Unit) {
                 SettingsDivider(Modifier.padding(horizontal = 14.dp))
                 SwitchItem(
                     "排除小音频",
-                    "跳过体积小于 1 MB 的音频（如缓存片段、短铃声）",
+                    if (compact) "跳过体积小于 1 MB 的音频"
+                    else "跳过体积小于 1 MB 的音频（如缓存片段、短铃声）",
                     excludeSmall,
                 ) {
                     MeloraSettings.updateLocalExcludeSmall(it)
@@ -266,7 +401,7 @@ internal fun LocalMusicSettingsSubPage(onBack: () -> Unit) {
             }
         }
 
-        item { SectionCaption("歌词匹配") }
+        section("歌词匹配", trailing = compact)
         item("local-lyrics-preference") {
             val wordLyrics by MeloraSettings.localFillWordLyrics.collectAsStateWithLifecycle()
             SettingsCard(contentPadding = PaddingValues(vertical = 4.dp)) {
@@ -279,116 +414,12 @@ internal fun LocalMusicSettingsSubPage(onBack: () -> Unit) {
             }
         }
 
-        item { SectionCaption("信息补全（实验性）") }
+        section("信息补全（实验性）", trailing = true)
         item("local-fill-settings") { LocalFillSettingsCard() }
 
-        item {
-            SectionCaption("自定义扫描目录")
-        }
-        item {
-            SettingsCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "自定义目录",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = SettingsTextMain,
-                        )
-                        Text(
-                            text = when {
-                                folders.isNotEmpty() -> "扫描以下文件夹（共 ${folders.size} 个）"
-                                useMediaStore -> "尚未添加自定义目录，当前使用系统媒体库"
-                                else -> "尚未启用任何本地音乐目录"
-                            },
-                            fontSize = 12.sp,
-                            color = SettingsTextSub,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
-                    }
-                    Surface(
-                        onClick = { context.launchSystemFilePicker { folderPicker.launch(null) } },
-                        shape = RoundedCornerShape(10.dp),
-                        color = MeloraAppearance.tintBlue,
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                SettingsIcons.AddFolder,
-                                contentDescription = null,
-                                tint = SettingsBrandBlue,
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            Text(
-                                "添加",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = SettingsBrandBlue,
-                            )
-                        }
-                    }
-                }
-
-                if (folders.isNotEmpty()) {
-                    SettingsDivider(Modifier.padding(vertical = 10.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        folders.forEach { tree ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(MeloraAppearance.softFill)
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                SettingsRowIcon(SettingsIcons.Folder, slot = 30.dp)
-                                Spacer(Modifier.width(10.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        text = displayTreeName(tree),
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = SettingsTextMain,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = decodedPath(tree),
-                                        fontSize = 11.sp,
-                                        color = SettingsTextSub,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(top = 1.dp),
-                                    )
-                                }
-                                Spacer(Modifier.width(8.dp))
-                                Surface(
-                                    onClick = {
-                                        MeloraSettings.updateLocalFolders(folders - tree)
-                                        startScan(rescanIfRunning = true)
-                                    },
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = MeloraAppearance.tintRed,
-                                ) {
-                                    Text(
-                                        text = "移除",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = Color(0xFFDC2626),
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        if (!compact) {
+            section("自定义扫描目录")
+            item { SettingsCard { directorySettings() } }
         }
     }
 }

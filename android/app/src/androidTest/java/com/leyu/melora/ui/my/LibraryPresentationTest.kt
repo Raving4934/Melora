@@ -314,9 +314,10 @@ class LibraryPresentationTest {
         MeloraSettings.rememberProgress.value = true
         BookListeningProgress.persist(prefs, chapter, 1L, 60_000L, completed = false)
         showRecents()
-        compose.onNodeWithText("作者甲 / 主播乙 · 进度 25%").assertIsDisplayed()
+        val progressRow = compose.onNode(hasText("作者甲 / 主播乙", substring = true) and hasText("进度 25%", substring = true))
+        compose.awaitStable(progressRow)
         compose.onNodeWithText("听书 1").performClick()
-        compose.awaitStable(compose.onNodeWithText("作者甲 / 主播乙 · 进度 25%"))
+        compose.awaitStable(progressRow)
         saveScreenshot("recent-book-cards.png")
     }
 
@@ -342,7 +343,7 @@ class LibraryPresentationTest {
         assertEquals(bookTitle.left, programTitle.left, 1f)
         assertEquals(bookTitle.top, programTitle.top, 1f)
         assertEquals(bookTitle.height, programTitle.height, 1f)
-        compose.onNodeWithText("测试有声专辑 · 已听完本集").assertIsDisplayed()
+        compose.onNode(hasText("第26集") and hasText("已听完本集", substring = true)).assertIsDisplayed()
         compose.onNode(hasText("旧记录第5集") and hasText("继续收听")).assertIsDisplayed()
         compose.onAllNodesWithContentDescription("更多").assertCountEquals(2)
         saveScreenshot("recent-program-cards.png")

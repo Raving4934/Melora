@@ -64,7 +64,7 @@ class LocalMusicSettingsPermissionTest {
             LocalMediaStore.setScanning(false)
             compose.setContent {
                 CompositionLocalProvider(LocalActivityResultRegistryOwner provides registryOwner) {
-                    MeloraTheme { LocalMusicSettingsSubPage(onBack = {}) }
+                    MeloraTheme { SettingsPageContent(SettingsSubPage.LocalMusic, onBack = {}) }
                 }
             }
 

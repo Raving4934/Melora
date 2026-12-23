@@ -380,7 +380,9 @@ internal fun CompactLandscapeControls(
         val groupHeight = if (inline) maxOf(title.height, side) else title.height + gap + side
         val height = maxOf(viewport, groupHeight + gap + controls.height)
         val controlsY = height - controls.height
-        val groupY = (controlsY - gap - groupHeight) / 2
+        val centeredY = (controlsY - gap - groupHeight) / 2
+        // 并排封面靠近阅读栏标签，窄栏的纵向标题和封面继续留在播放控制上方。
+        val groupY = if (inline) minOf(centeredY, 12.dp.roundToPx()) else centeredY
         layout(width, height) {
             title.placeRelative(titleOffset, if (inline) groupY + (groupHeight - title.height) / 2 else groupY)
             if (inline) cover.placeRelative(0, groupY + (groupHeight - side) / 2)
@@ -458,6 +460,8 @@ internal val PlayMode.controlIcon
         PlayMode.Shuffle -> MeloraIcons.Shuffle
     }
 
+internal val PlayerSecondaryControlsBottomPadding = 4.dp
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun FullPlayerSecondaryControls(
@@ -477,7 +481,7 @@ internal fun FullPlayerSecondaryControls(
     val mutedTint = FullPlayerTextMuted.copy(alpha = if (compact) 0.72f else 1f)
 
     FlowRow(
-        modifier = modifier.fillMaxWidth().padding(bottom = 4.dp),
+        modifier = modifier.fillMaxWidth().padding(bottom = PlayerSecondaryControlsBottomPadding),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {

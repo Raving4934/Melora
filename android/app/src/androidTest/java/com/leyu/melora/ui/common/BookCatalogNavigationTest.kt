@@ -13,6 +13,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.WindowInfo
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -88,10 +91,10 @@ class BookCatalogNavigationTest {
     }
 
     @Composable
-    private fun TabletViewport(content: @Composable () -> Unit) {
+    private fun TabletViewport(content: @Composable () -> Unit, fontScale: Float = 1.65f) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val scale = minOf(1f, constraints.maxWidth / 960f, constraints.maxHeight / 600f).coerceAtLeast(0.1f)
-            CompositionLocalProvider(LocalDensity provides Density(scale, fontScale = 1.65f)) {
+            CompositionLocalProvider(LocalDensity provides Density(scale, fontScale = fontScale)) {
                 Box(Modifier.requiredSize(960.dp, 600.dp).consumeWindowInsets(WindowInsets.safeDrawing)) {
                     content()
                 }
@@ -413,8 +416,60 @@ class BookCatalogNavigationTest {
         assertTrue("章节范围被截断：${clipped.joinToString()}", clipped.isEmpty())
     }
 
+    @Composable
+    private fun PhoneViewport(width: Int, height: Int, fontScale: Float, content: @Composable () -> Unit) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val scale = minOf(constraints.maxWidth / width.toFloat(), constraints.maxHeight / height.toFloat())
+            val density = Density(scale, fontScale)
+            val window = object : WindowInfo by LocalWindowInfo.current {
+                override val containerSize = with(density) { IntSize(width.dp.roundToPx(), height.dp.roundToPx()) }
+            }
+            CompositionLocalProvider(LocalDensity provides density, LocalWindowInfo provides window) {
+                Box(Modifier.requiredSize(width.dp, height.dp).consumeWindowInsets(WindowInsets.safeDrawing)) {
+                    content()
+                }
+            }
+        }
+    }
+
+    @Test fun phoneLandscapeKeepsPlayLastAndLocatesChaptersBelowTheTitle() {
+        show(viewport = { PhoneViewport(800, 360, 1f, it) })
+        val actions = listOf(
+            compose.onNodeWithText("目录测试专辑"),
+            compose.onNodeWithTag("book-chapter-picker-trigger"),
+            compose.onNodeWithContentDescription("切换为倒序"),
+            compose.onNodeWithContentDescription("收藏"),
+            compose.onNodeWithContentDescription("批量管理"),
+            compose.onNodeWithText("播放全部"),
+        )
+        val bounds = actions.map { it.assertIsDisplayed().fetchSemanticsNode().boundsInRoot }
+        bounds.zipWithNext().forEach { (left, right) ->
+            assertTrue(left.right <= right.left + 1f)
+            assertEquals(left.center.y, right.center.y, 4f)
+        }
+        jump(450)
+        awaitChapter(450)
+        compose.onNodeWithTag("playlist-pinned-controls").assertDoesNotExist()
+        assertEquals(bounds.last().top, actions.last().fetchSemanticsNode().boundsInRoot.top, 1f)
+        compose.onNodeWithContentDescription("批量管理").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("book-chapter-picker-trigger").assertDoesNotExist()
+        compose.onNodeWithText("播放全部").assertDoesNotExist()
+    }
+
+    @Test fun narrowLandscapeKeepsChaptersSeparateFromTitleActionsAtLargeFont() {
+        show(viewport = { PhoneViewport(540, 360, 1.4f, it) })
+        val play = compose.onNodeWithText("播放全部").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val picker = compose.onNodeWithTag("book-chapter-picker-trigger").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val select = compose.onNodeWithContentDescription("批量管理").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(select.right <= play.left && play.bottom < picker.top)
+        jump(450)
+        awaitChapter(450)
+        compose.onNodeWithTag("playlist-pinned-controls").assertIsDisplayed()
+    }
+
     @Test fun singleRowActionsAndSortingKeepTheToolbarAtItsUnpinnedOrPinnedPosition() {
-        show()
+        show(viewport = { PhoneViewport(390, 800, 1f, it) })
         fun switchAndCheck(action: String, range: String) {
             val toolbar = compose.onNodeWithTag("book-chapter-toolbar")
             val before = compose.awaitStable(toolbar)
@@ -489,6 +544,37 @@ class BookCatalogNavigationTest {
             compose.awaitStable(compose.onNodeWithContentDescription("切换为正序"))
             locateAndCheck()
         } finally { state.value = original }
+    }
+
+    @Test fun wideCatalogKeepsItsBannerHeightWhenMetadataArrives() {
+        val delayed = CompletableDeferred<KwBookApi.BookChapters>()
+        try {
+            show(viewport = { TabletViewport(it, fontScale = 1f) }) { delayed.await() }
+            val banner = compose.onNodeWithTag("playlist-detail-banner")
+            val before = compose.awaitStable(banner)
+            val first = page(1)
+            delayed.complete(first.copy(metadata = first.metadata.copy(description = "异步返回的介绍".repeat(20))))
+            awaitChapter(1)
+            assertEquals(before, compose.awaitStable(banner))
+        } finally {
+            delayed.complete(page(1))
+        }
+    }
+
+    @Test fun wideCatalogLocatesTheRightChapterInAPairedRow() {
+        show(viewport = { TabletViewport(it, fontScale = 1f) })
+        fun checkPair(left: Int) {
+            awaitChapter(left + 1)
+            val (first, second) = compose.boundsInSameFrame(
+                compose.onNodeWithText("目录第${left}集"),
+                compose.onNodeWithText("目录第${left + 1}集"),
+            )
+            assertTrue("顺序应从左到右，$first / $second", first.top == second.top && first.right < second.left)
+        }
+        checkPair(1)
+        jump(326)
+        checkPair(325)
+        compose.onNodeWithTag("playlist-pinned-controls").assertIsDisplayed()
     }
 
     @Test fun expandedDetailPinsChapterControlsAndAnchorsTheHighlightedChapter() {

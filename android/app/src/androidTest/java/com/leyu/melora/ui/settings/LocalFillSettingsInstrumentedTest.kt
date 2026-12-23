@@ -73,7 +73,7 @@ class LocalFillSettingsInstrumentedTest {
             MeloraSettings.updateLocalFillFields(LocalFillFields.ALL)
             compose.setContent {
                 CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
-                    MeloraTheme { LocalMusicSettingsSubPage(onBack = {}) }
+                    MeloraTheme { SettingsPageContent(SettingsSubPage.LocalMusic, onBack = {}) }
                 }
             }
             val lyrics = field("歌词")
@@ -119,7 +119,7 @@ class LocalFillSettingsInstrumentedTest {
         val original = MeloraSettings.localFillFields.value
         try {
             MeloraSettings.updateLocalFillFields(LocalFillFields.ALL)
-            compose.setContent { MeloraTheme { LocalMusicSettingsSubPage(onBack = {}) } }
+            compose.setContent { MeloraTheme { SettingsPageContent(SettingsSubPage.LocalMusic, onBack = {}) } }
             openFieldSelection()
             compose.onAllNodes(checkbox, useUnmergedTree = true).assertCountEquals(5)
             val save = action("保存")
@@ -169,7 +169,7 @@ class LocalFillSettingsInstrumentedTest {
                 CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.4f)) {
                     MeloraTheme {
                         Box(Modifier.size(width = 300.dp, height = 220.dp)) {
-                            LocalMusicSettingsSubPage(onBack = {})
+                            SettingsPageContent(SettingsSubPage.LocalMusic, onBack = {})
                         }
                     }
                 }

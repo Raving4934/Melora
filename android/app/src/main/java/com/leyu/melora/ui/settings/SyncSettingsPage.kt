@@ -119,7 +119,7 @@ private class CreateBackupRecoveryDocument : ActivityResultContracts.CreateDocum
 }
 
 @Composable
-internal fun SyncSettingsSubPage(onBack: () -> Unit) {
+internal fun SyncSettingsSubPage(split: Boolean) {
     val context = LocalContext.current.applicationContext
     val requestAccess = rememberWebDavAccess()
     val scope = rememberCoroutineScope()
@@ -243,7 +243,8 @@ internal fun SyncSettingsSubPage(onBack: () -> Unit) {
     val recordsAvailable = ready && !recordsBusy
     val preferencesAvailable = ready && FeedbackArea.PREFERENCES !in busyAreas
     val backupsAvailable = preferencesAvailable && FeedbackArea.BACKUPS !in busyAreas
-    SettingsSubPageScaffold(title = "同步与备份", onBack = onBack) {
+    val compact = LocalCompactSettingsForm.current
+    SettingsForm(split) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 SectionCaption("WebDav设置", Modifier.weight(1f))
@@ -305,7 +306,7 @@ internal fun SyncSettingsSubPage(onBack: () -> Unit) {
                 OperationNotice(recordNotice)
             }
         }
-        item { SectionCaption("备份设置") }
+        section("备份设置", trailing = true)
         item {
             SettingsCard(contentPadding = PaddingValues(0.dp)) {
                 SettingsChoiceMenu(
@@ -345,7 +346,7 @@ internal fun SyncSettingsSubPage(onBack: () -> Unit) {
                 OperationNotice(preferenceNotice)
             }
         }
-        item { SectionCaption("备份与恢复") }
+        section("备份与恢复", trailing = compact)
         item {
             SettingsCard(contentPadding = PaddingValues(0.dp)) {
                 SettingsEntryItem(SettingsIcons.Folder, "本地备份目录",

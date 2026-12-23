@@ -172,6 +172,62 @@ class LibraryHeaderTest {
         compose.onNodeWithText("标题栏测试歌曲").assertIsDisplayed()
     }
 
+    @Test fun recentTabletKeepsMixedRecordColumnsAlignedAcrossOrientations() {
+        val now = System.currentTimeMillis()
+        val recent = OnlineSong(JSONObject(song.raw.toString()).put("playedAt", now))
+        val episode = OnlineSong(JSONObject().put("source", "kw").put("songmid", "library-header-episode")
+            .put("name", "续听测试节目").put("isBookChapter", true).put("playedAt", now - 1))
+        val playlist = UserLibrary.RecentContainer(
+            "playlist", "library-header-recent-playlist", "歌单记录", null, "kw", "recent-playlist", now - 2,
+        )
+        val book = UserLibrary.RecentContainer(
+            "book", "library-header-recent-book", "听书记录", null, "kw", "recent-book", now - 3,
+        )
+        show { RecentsPage(listOf(recent, episode), listOf(playlist, book), {}, {}, {}, {}) }
+
+        for (size in listOf(landscapePane, portraitTablet)) {
+            compose.runOnIdle { viewport.value = size }
+            compose.awaitStable("recent-panel")
+            for (tag in listOf("recent-type-cell", "recent-time-cell")) {
+                val cells = compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes()
+                assertEquals("$size 的四种记录应共用同一列", 4, cells.size)
+                val first = cells.first().boundsInRoot
+                cells.drop(1).forEach {
+                    assertEquals("$size 的 ${tag} 应左对齐", first.left, it.boundsInRoot.left, 1f)
+                    assertEquals("$size 的 ${tag} 应右对齐", first.right, it.boundsInRoot.right, 1f)
+                }
+            }
+        }
+    }
+
+    @Test fun ownedPlaylistSearchKeepsOriginalIndicesAndCanEnterBatchMode() {
+        val other = OnlineSong(JSONObject().put("source", "kw").put("songmid", "library-header-lookup")
+            .put("name", "平板歌单第二首").put("singer", "只搜索此歌手"))
+        val playlist = UserLibrary.UserPlaylist("library-header-owned", "平板自建歌单", listOf(song, other))
+        viewport.value = portraitTablet
+        show { UserPlaylistDetail(playlist, {}, {}, {}, {}) }
+        compose.awaitStable("user-playlist-panel")
+        compose.onNodeWithContentDescription("歌单选项").assertHasClickAction()
+        compose.onNodeWithContentDescription("随机播放全部").assertHasClickAction()
+
+        val search = compose.onNodeWithContentDescription("搜索歌曲、歌手")
+        search.performTextInput("只搜索此歌手")
+        compose.onNodeWithText(song.name).assertDoesNotExist()
+        val result = compose.onNode(hasText(other.name) and hasText("02"))
+        compose.awaitStable(result)
+        compose.onNodeWithContentDescription("批量管理").performClick()
+        compose.onNodeWithText(other.name).performClick()
+        compose.onNodeWithText("已选 1 首").assertIsDisplayed()
+        compose.onNodeWithContentDescription("退出批量管理").performClick()
+        compose.onNodeWithContentDescription("批量管理").assertIsDisplayed()
+        result.assertIsDisplayed()
+
+        compose.runOnIdle { viewport.value = phone }
+        compose.onNodeWithTag("user-playlist-panel").assertDoesNotExist()
+        compose.onNodeWithText(song.name).assertIsDisplayed()
+        compose.onNodeWithContentDescription("歌单选项").assertIsDisplayed()
+    }
+
     private fun showFavorites(songs: List<OnlineSong>, onBack: () -> Unit = {}) {
         val playlist = OnlinePlaylist(JSONObject().put("source", "kw").put("id", "library-header-playlist")
             .put("name", "标题栏测试歌单"))
@@ -232,7 +288,9 @@ class LibraryHeaderTest {
         val (titleBounds, tabBounds) = compose.boundsInSameFrame(title, tabs)
         if (inline) {
             assertTrue("$size 分类应在主标题右侧", titleBounds.right <= tabBounds.left + 1f)
-            assertTrue("$size 分类应与主标题同一行", shareRow(titleBounds, tabBounds))
+            val song = compose.onNodeWithText("单曲 ", substring = true, useUnmergedTree = true)
+            val songCenter = song.fetchSemanticsNode().boundsInRoot.center.y
+            assertTrue("$size 分类文字与标题应居中对齐", kotlin.math.abs(titleBounds.center.y - songCenter) <= 1.5f)
         } else {
             assertTrue("$size 分类应在主标题下方", titleBounds.bottom <= tabBounds.top + 1f)
         }

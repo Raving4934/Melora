@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -31,10 +32,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -43,6 +45,8 @@ import com.leyu.melora.playback.PlatformSource
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.coverKind
+import com.leyu.melora.ui.common.AccentRed
+import com.leyu.melora.ui.common.BrandBlue
 import com.leyu.melora.ui.common.CardWhite
 import com.leyu.melora.ui.common.EmptyState
 import com.leyu.melora.ui.common.ErrorState
@@ -229,7 +233,12 @@ private fun SearchResultHeaderSkeleton(verticalPadding: Dp) {
     }
 }
 
-// 双列热搜单行条目
+private val HotSearchRowHeight = 42.dp
+private val HotSearchRowInset = 12.dp
+
+private val hotSearchRankWidth: Dp
+    @Composable get() = 20.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+
 @Composable
 internal fun HotSearchRowItem(
     rank: Int,
@@ -240,27 +249,30 @@ internal fun HotSearchRowItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 6.dp)
+            .heightIn(min = HotSearchRowHeight)
+            .padding(horizontal = 4.dp)
             .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 9.dp),
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = HotSearchRowInset - 4.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = "$rank",
-            fontSize = 13.sp,
+            fontSize = 14.sp,
             fontWeight = FontWeight.Bold,
-            color = when (rank) {
-                1 -> Color(0xFFDC2626)
-                2 -> Color(0xFFD97706)
-                3 -> Color(0xFF2563EB)
-                else -> TextMuted
+            color = when {
+                MeloraAppearance.isEInk -> if (rank <= 3) TextMain else TextSub
+                rank == 1 -> AccentRed
+                rank == 2 -> if (MeloraAppearance.isDark) Color(0xFFF3AB51) else Color(0xFFB66B14)
+                rank == 3 -> BrandBlue
+                else -> TextSub
             },
-            modifier = Modifier.width(20.dp),
+            maxLines = 1,
+            modifier = Modifier.width(hotSearchRankWidth),
         )
         Text(
             text = title,
-            fontSize = 12.sp,
+            fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
             color = TextMain,
             maxLines = 1,
@@ -268,28 +280,27 @@ internal fun HotSearchRowItem(
             modifier = Modifier.weight(1f, fill = false),
         )
         if (tag.isNotEmpty()) {
-            // 正方形小徽标（固定 16×16，文字居中）
             Surface(
                 shape = RoundedCornerShape(4.dp),
-                color = Color(0xFFFFE4E6),
-                modifier = Modifier
-                    .padding(start = 4.dp)
-                    .size(16.dp),
+                color = MeloraAppearance.tintRed,
+                modifier = Modifier.padding(start = 4.dp),
             ) {
-                Box(contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier
+                        .widthIn(min = 16.dp)
+                        .heightIn(min = 16.dp)
+                        .padding(horizontal = 3.dp, vertical = 2.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Text(
                         text = tag,
                         fontSize = 9.sp,
-                        lineHeight = 9.sp,
+                        lineHeight = 11.sp,
+                        maxLines = 1,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFFE11D48),
-                        // 去掉字体额外行距，让"热"字在方框里真正居中
+                        color = AccentRed,
                         style = LocalTextStyle.current.copy(
                             platformStyle = PlatformTextStyle(includeFontPadding = false),
-                            lineHeightStyle = LineHeightStyle(
-                                alignment = LineHeightStyle.Alignment.Center,
-                                trim = LineHeightStyle.Trim.None,
-                            ),
                         ),
                     )
                 }
@@ -357,22 +368,23 @@ internal fun SkeletonHotRow() {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 9.dp)
+            .heightIn(min = HotSearchRowHeight)
+            .padding(horizontal = HotSearchRowInset, vertical = 8.dp)
             .clearAndSetSemantics {},
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ShimmerTextLine(
             placeholder = "0",
-            fontSize = 13.sp,
+            fontSize = 14.sp,
             fontWeight = FontWeight.Bold,
             shimmerFraction = 0.6f,
             shimmerHeight = 11.dp,
             cornerRadius = 4.dp,
-            modifier = Modifier.width(20.dp),
+            modifier = Modifier.width(hotSearchRankWidth),
         )
         ShimmerTextLine(
             placeholder = "热搜词占位",
-            fontSize = 12.sp,
+            fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
             shimmerFraction = 0.72f,
             shimmerHeight = 12.dp,

@@ -36,8 +36,10 @@ import com.leyu.melora.playback.bookAlbumRef
 import com.leyu.melora.playback.BookListeningProgress
 import com.leyu.melora.ui.common.chapterTitle
 import com.leyu.melora.ui.common.rememberBookAlbumSubtitle
+import com.leyu.melora.ui.common.rememberBookAlbumSummary
 import com.leyu.melora.ui.common.rememberBookResumePoint
 import com.leyu.melora.ui.common.chapterHistorySubtitle
+import com.leyu.melora.ui.common.chapterHistoryStatus
 import com.leyu.melora.ui.common.rememberSheetDismiss
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -88,6 +90,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
@@ -101,10 +104,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -174,12 +179,21 @@ import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.SongPage
 import com.leyu.melora.playback.sdk.coverKind
+import com.leyu.melora.ui.common.CollectionDetailBanner
+import com.leyu.melora.ui.common.CollectionDetailMaxWidth
+import com.leyu.melora.ui.common.CollectionDetailSidePadding
+import com.leyu.melora.ui.common.CollectionSongSearch
+import com.leyu.melora.ui.common.DividerSoft
+import com.leyu.melora.ui.common.FilteredSongs
+import com.leyu.melora.ui.common.SongActionWidth
+import com.leyu.melora.ui.common.collectionPanel
+import com.leyu.melora.ui.common.usesWideCollectionDetail
 import com.leyu.melora.ui.common.SongBatchActionsBar
 import com.leyu.melora.ui.common.SongSelectionButton
 import com.leyu.melora.ui.common.SongSelectionTopBar
 import com.leyu.melora.ui.common.SongSelectionState
 import com.leyu.melora.ui.common.AddToPlaylistSheet
-import com.leyu.melora.ui.common.ChromeActionSurface
+import com.leyu.melora.ui.common.useLandscapeDetailActions
 import com.leyu.melora.ui.common.PlayAllPill
 import com.leyu.melora.ui.common.CollectionPlayIntent
 import com.leyu.melora.ui.common.collectionPlayButton
@@ -465,6 +479,7 @@ fun MyLibraryScreen(
                     onOpenContainer = openContainer,
                     onPlayChapter = playRecentChapter,
                     onMoreSong = { moreSong = it },
+                    onResumeBook = resumeProgram,
                 )
                 MyPage.UserPlaylists -> UserPlaylistsPage(
                     playlists = userPlaylists,
@@ -1209,9 +1224,7 @@ private fun LibraryTitleBar(
         layout(width, height.coerceIn(constraints.minHeight, constraints.maxHeight)) {
             titleBar.placeRelative(0, 0)
             if (inline) {
-                // 短下划线和上间距共占 6dp，按文字中心对齐标题。
-                val free = (titleBar.height - tabBar.height).coerceAtLeast(0)
-                tabBar.placeRelative(titleWidth, minOf(free, free / 2 + 3.dp.roundToPx()))
+                tabBar.placeRelative(titleWidth, (titleBar.height - tabBar.height) / 2)
                 if (gap > 0) divider.placeRelative(titleWidth + tabWidth, (titleBar.height - divider.height) / 2)
             } else {
                 tabBar.placeRelative(0, titleBar.height)
@@ -1579,13 +1592,11 @@ internal fun RecentsPage(
     onOpenContainer: (UserLibrary.RecentContainer) -> Unit,
     onPlayChapter: (OnlineSong) -> Unit,
     onMoreSong: (OnlineSong) -> Unit,
+    onResumeBook: ((OnlineSong) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    val listStates = listOf(
-        rememberLazyListState(), rememberLazyListState(), rememberLazyListState(),
-        rememberLazyListState(), rememberLazyListState(),
-    )
+    val listStates = List(5) { rememberLazyListState() }
     val listState = listStates[tab]
     val scrollToTop = rememberFastScrollToTop(listState)
     val entries = remember(recentSongs, recentContainers) { recentPlaybackEntries(recentSongs, recentContainers) }
@@ -1607,112 +1618,171 @@ internal fun RecentsPage(
         } else listOf(null to visible)
     }
 
-    SubPageScaffold(
-        title = "最近播放",
-        onBack = onBack,
-        onTitleClick = scrollToTop,
-        actions = {
-            if (entries.isNotEmpty()) {
-                TextButton(onClick = { submitLibraryWrite { UserLibrary.clearRecents() } }) {
-                    Text("清空", color = TextSub, fontSize = 13.sp)
-                }
-            }
-        },
-        tabs = {
-            TextTabs(
-                labels = listOf("全部", "单曲", "歌单专辑", "听书", "节目"),
-                counts = counts,
-                selected = tab,
-                onSelect = { tab = it },
-                modifier = Modifier.testTag("recent-tabs"),
-            )
-        },
-    ) {
-        if (visible.isEmpty()) {
-            EmptyState(
-                when (tab) {
-                    2 -> "暂无歌单/专辑播放记录"
-                    3 -> "暂无听书播放记录"
-                    4 -> "暂无节目播放记录"
-                    else -> "暂无播放记录"
-                },
-                Modifier.fillMaxSize().padding(top = LocalChromeTopInset.current),
-            )
-        } else key(tab) {
-            BoxWithConstraints(Modifier.fillMaxSize()) {
-                val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
-                val showType = maxWidth >= 680.dp * fontScale
-                val showTime = maxWidth >= 350.dp * fontScale
-                LazyColumn(
-                    overscrollEffect = rememberListEdgeEffect(),
-                    state = listState,
-                    modifier = Modifier.fillMaxSize().testTag("recent-tab-list"),
-                    contentPadding = chromeContentPadding(
-                        PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp),
-                    ),
-                ) {
-                    if (tab == 1) {
-                        item(key = "play-all", contentType = "controls") {
-                            Box(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
-                                PlayAllPill(
-                                    contentPadding = libraryPlayAllPadding,
-                                    onClick = {
-                                        val tracks = visible.filterIsInstance<RecentPlaybackEntry.Track>()
-                                            .map { it.song }
-                                        PlaybackController.playQueue(context, tracks.toUiTracks(), 0, "library.recents")
-                                    },
-                                )
-                            }
-                        }
+    val header: @Composable () -> Unit = {
+        LibraryTitleBar(
+            title = "最近播放",
+            onBack = onBack,
+            onTitleClick = scrollToTop,
+            tabs = {
+                TextTabs(
+                    labels = listOf("全部", "单曲", "歌单专辑", "听书", "节目"),
+                    counts = counts,
+                    selected = tab,
+                    onSelect = { tab = it },
+                    modifier = Modifier.testTag("recent-tabs"),
+                )
+            },
+            actions = {
+                if (entries.isNotEmpty()) {
+                    TextButton(onClick = { submitLibraryWrite { UserLibrary.clearRecents() } }) {
+                        Text("清空", color = TextSub, fontSize = 13.sp)
                     }
-                    datedEntries.forEach { (day, group) ->
-                        day?.let {
-                            item(key = "day:$it", contentType = "section") {
-                                Text(
-                                    it.label,
-                                    modifier = Modifier
-                                        .padding(start = 4.dp, top = 10.dp, bottom = 8.dp)
-                                        .semantics { heading() },
-                                    color = TextSub,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
-                        }
-                        itemsIndexed(group, key = { _, entry -> entry.key }, contentType = { _, entry -> entry.tab }) { index, entry ->
-                            val columns: (@Composable () -> Unit)? = if (tab == 0 && showTime) {
-                                {
-                                    RecentPlaybackColumns(
-                                        entry = entry, today = today, zone = zone,
-                                        showType = showType, fontScale = fontScale,
-                                    )
-                                }
-                            } else null
-                            Box(Modifier.libraryGroupItem(first = index == 0, last = index == group.lastIndex)) {
-                                when (entry) {
-                                    is RecentPlaybackEntry.Track -> if (entry.song.isBookChapter) {
-                                        val progress = rememberBookResumePoint(entry.song, chapterOnly = true)
-                                        BookProgramRow(
-                                            song = entry.song,
-                                            title = chapterTitle(entry.song),
-                                            subtitle = chapterHistorySubtitle(progress),
-                                            onClick = { onPlayChapter(entry.song) },
-                                            onMore = { onMoreSong(entry.song) },
-                                            trailing = columns,
-                                        )
-                                    } else {
-                                        OnlineSongRow(
-                                            song = entry.song,
-                                            libraryRow = true,
-                                            showAlbum = true,
-                                            onMore = { onMoreSong(entry.song) },
-                                            onClick = { PlaybackController.playTrack(context, UiTrack.fromOnline(entry.song)) },
-                                            beforeMore = columns,
+                }
+            },
+        )
+    }
+    BackHandler(onBack = onBack)
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val panel = usesWideCollectionDetail(maxWidth, maxHeight, fontScale)
+        ChromeScaffold(
+            expectedTopBarHeight = 0.dp.takeIf { panel },
+            topBar = {
+                if (!panel) Box(Modifier.fillMaxWidth().background(chromeHeaderColor())) { header() }
+            },
+        ) {
+            val inset = LocalChromeTopInset.current
+            val panelModifier = if (panel) {
+                Modifier.widthIn(max = CollectionDetailMaxWidth)
+                    .padding(start = CollectionDetailSidePadding, end = CollectionDetailSidePadding,
+                        top = inset + 6.dp, bottom = 12.dp)
+                    .collectionPanel().testTag("recent-panel")
+            } else Modifier
+            Column(Modifier.align(Alignment.TopCenter).then(panelModifier).fillMaxSize()) {
+                if (panel) {
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) { header() }
+                    HorizontalDivider(Modifier.padding(horizontal = 20.dp), thickness = 0.6.dp, color = DividerSoft)
+                }
+                val contentInset = if (panel) 0.dp else inset
+                if (visible.isEmpty()) {
+                    EmptyState(
+                        when (tab) {
+                            2 -> "暂无歌单/专辑播放记录"
+                            3 -> "暂无听书播放记录"
+                            4 -> "暂无节目播放记录"
+                            else -> "暂无播放记录"
+                        },
+                        Modifier.fillMaxSize().padding(top = contentInset),
+                    )
+                } else key(tab) {
+                    BoxWithConstraints(Modifier.fillMaxSize()) {
+                        // 放大字号时优先保留标题宽度，进度回到副标题。
+                        val columns = panel && maxWidth >= 680.dp * fontScale
+                        val time = maxWidth >= 350.dp * fontScale && (tab == 0 || panel)
+                        val splitProgressWidth = (maxWidth * 0.16f).coerceIn(104.dp * fontScale, 176.dp * fontScale)
+                        LazyColumn(
+                            overscrollEffect = rememberListEdgeEffect(),
+                            state = listState,
+                            modifier = Modifier.fillMaxSize().testTag("recent-tab-list"),
+                            contentPadding = PaddingValues(
+                                start = 16.dp, end = 16.dp,
+                                top = contentInset + 6.dp, bottom = if (panel) 12.dp else 24.dp,
+                            ),
+                        ) {
+                            if (tab == 1) {
+                                item(key = "play-all", contentType = "controls") {
+                                    Box(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+                                        PlayAllPill(
+                                            contentPadding = libraryPlayAllPadding,
+                                            onClick = {
+                                                val tracks = visible.filterIsInstance<RecentPlaybackEntry.Track>()
+                                                    .map { it.song }
+                                                PlaybackController.playQueue(context, tracks.toUiTracks(), 0, "library.recents")
+                                            },
                                         )
                                     }
-                                    is RecentPlaybackEntry.Collection -> RecentContainerRow(
-                                        entry.container, onOpenContainer, columns, showType = tab == 0 && showType,
-                                    )
+                                }
+                            }
+                            datedEntries.forEach { (day, group) ->
+                                day?.let {
+                                    item(key = "day:$it", contentType = "section") {
+                                        Column {
+                                            if (panel && it != datedEntries.first().first) {
+                                                HorizontalDivider(
+                                                    Modifier.padding(top = 8.dp),
+                                                    thickness = 0.6.dp, color = DividerSoft,
+                                                )
+                                            }
+                                            Text(
+                                                it.label,
+                                                modifier = Modifier.padding(
+                                                    start = if (panel) 12.dp else 4.dp, top = 10.dp, bottom = 8.dp,
+                                                ).semantics { heading() },
+                                                color = TextSub,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        }
+                                    }
+                                }
+                                itemsIndexed(group, key = { _, entry -> entry.key }, contentType = { _, entry -> entry.tab }) { index, entry ->
+                                    val timeCell: (@Composable () -> Unit)? = if (time) {
+                                        { RecentPlaybackTime(entry.timestamp, today, zone, columns, fontScale) }
+                                    } else null
+                                    val details: (@Composable (String, Int?) -> Unit)? = if (columns) {
+                                        { status, percent ->
+                                            RecentPlaybackDetails(entry, status, percent, splitProgressWidth, fontScale)
+                                        }
+                                    } else null
+                                    val rowModifier = if (panel) Modifier.fillMaxWidth()
+                                    else Modifier.libraryGroupItem(first = index == 0, last = index == group.lastIndex)
+                                    Box(rowModifier) {
+                                        when (entry) {
+                                            is RecentPlaybackEntry.Track -> if (entry.song.isBookChapter) {
+                                                val progress = rememberBookResumePoint(entry.song, chapterOnly = true)
+                                                val album = entry.song.albumName.ifBlank { entry.song.singer }
+                                                BookProgramRow(
+                                                    song = entry.song,
+                                                    title = chapterTitle(entry.song),
+                                                    subtitle = if (columns) album else chapterHistorySubtitle(progress),
+                                                    onClick = { onPlayChapter(entry.song) },
+                                                    onMore = { onMoreSong(entry.song) },
+                                                    trailing = {
+                                                        if (details != null) {
+                                                            details(chapterHistoryStatus(progress), null)
+                                                            RecentPlaybackResume { onPlayChapter(entry.song) }
+                                                        }
+                                                        timeCell?.invoke()
+                                                    },
+                                                )
+                                            } else {
+                                                OnlineSongRow(
+                                                    song = entry.song,
+                                                    libraryRow = true,
+                                                    showAlbum = true,
+                                                    onMore = { onMoreSong(entry.song) },
+                                                    onClick = { PlaybackController.playTrack(context, UiTrack.fromOnline(entry.song)) },
+                                                    beforeMore = timeCell,
+                                                    beforeQuickActions = details?.let { showDetails ->
+                                                        {
+                                                            val seconds = entry.song.intervalSeconds
+                                                            showDetails(
+                                                                if (seconds > 0) LocalSong.formatDuration(seconds.toLong()) else "—",
+                                                                null,
+                                                            )
+                                                        }
+                                                    },
+                                                )
+                                            }
+                                            is RecentPlaybackEntry.Collection -> RecentContainerRow(
+                                                container = entry.container,
+                                                onOpen = onOpenContainer,
+                                                timeCell = timeCell,
+                                                details = details,
+                                                onResumeBook = onResumeBook,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1724,75 +1794,128 @@ internal fun RecentsPage(
 }
 
 @Composable
-private fun RecentPlaybackColumns(
-    entry: RecentPlaybackEntry,
+private fun RecentPlaybackTime(
+    timestamp: Long,
     today: LocalDate,
     zone: ZoneId,
-    showType: Boolean,
+    wide: Boolean,
     fontScale: Float,
 ) {
-    val timestamp = remember(entry.timestamp, today, zone, showType) {
-        entry.timestamp.takeIf { it > 0L }?.let {
+    val date = remember(timestamp, today, zone, wide) {
+        timestamp.takeIf { it > 0L }?.let {
             val time = Instant.ofEpochMilli(it).atZone(zone)
             when {
                 recentPlaybackDay(time.toLocalDate(), today) != RecentPlaybackDay.Earlier ->
                     time.format(recentPlaybackTimeFormat)
-                showType && time.year != today.year -> time.format(recentPlaybackYearDateFormat)
+                wide && time.year != today.year -> time.format(recentPlaybackYearDateFormat)
                 else -> time.format(recentPlaybackDateFormat)
             }
         }.orEmpty()
     }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        if (showType) {
-            val label = when (entry) {
-                is RecentPlaybackEntry.Track -> if (entry.song.isBookChapter) "节目" else "单曲"
-                is RecentPlaybackEntry.Collection -> containerLabel(entry.container.kind)
-            }
-            Text(
-                label, Modifier.width(72.dp * fontScale).padding(horizontal = 8.dp),
-                color = TextSub, fontSize = 11.sp, maxLines = 1,
-                textAlign = TextAlign.Center, overflow = TextOverflow.Ellipsis,
+    Text(
+        date, Modifier.width((if (wide) 84.dp else 54.dp) * fontScale).padding(end = 4.dp)
+            .testTag("recent-time-cell"),
+        color = TextSub, fontSize = 12.sp, maxLines = 1,
+        style = TextStyle(fontFeatureSettings = "tnum"),
+        textAlign = TextAlign.End, overflow = TextOverflow.Ellipsis,
+    )
+}
+
+@Composable
+private fun RecentPlaybackDetails(
+    entry: RecentPlaybackEntry,
+    status: String,
+    percent: Int?,
+    progressWidth: Dp,
+    fontScale: Float,
+) {
+    val type = when (entry) {
+        is RecentPlaybackEntry.Track -> if (entry.song.isBookChapter) "节目" else "单曲"
+        is RecentPlaybackEntry.Collection -> containerLabel(entry.container.kind)
+    }
+    Text(
+        type, Modifier.width(65.dp * fontScale).padding(end = 6.dp).testTag("recent-type-cell"),
+        color = TextSub, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+    )
+    Row(
+        Modifier.width(progressWidth).padding(end = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (percent != null && !MeloraAppearance.isEInk) {
+            LinearProgressIndicator(
+                progress = { percent / 100f },
+                modifier = Modifier.weight(1f).height(3.dp),
+                color = BrandBlue,
+                trackColor = MeloraAppearance.divider,
+                gapSize = 0.dp,
+                drawStopIndicator = {},
             )
         }
         Text(
-            timestamp, Modifier.width((if (showType) 100.dp else 54.dp) * fontScale).padding(end = 8.dp),
-            color = TextSub, fontSize = 11.sp, maxLines = 1,
-            textAlign = TextAlign.End, overflow = TextOverflow.Ellipsis,
+            status, fontSize = 12.sp, maxLines = 1, color = TextSub,
+            style = TextStyle(fontFeatureSettings = "tnum"),
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
 
-/** 全部与分类共用同一行。听书副标题读取本地断点。 */
+/** 音乐的收藏、下一首按钮占两个槽位，节目与整书共用靠右的一个。 */
+@Composable
+private fun RecentPlaybackResume(onClick: (() -> Unit)? = null) {
+    Spacer(Modifier.width(SongActionWidth))
+    if (onClick == null) {
+        Spacer(Modifier.width(SongActionWidth))
+    } else {
+        IconButton(onClick = onClick, modifier = Modifier.size(SongActionWidth)) {
+            Icon(Icons.Rounded.PlayArrow, "继续收听", tint = TextSub, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+/** 全部与分类共用同一行。听书副标题和进度读取同一份本地断点。 */
 @Composable
 private fun RecentContainerRow(
     container: UserLibrary.RecentContainer,
     onOpen: (UserLibrary.RecentContainer) -> Unit,
-    columns: (@Composable () -> Unit)?,
-    showType: Boolean,
+    timeCell: (@Composable () -> Unit)?,
+    details: (@Composable (String, Int?) -> Unit)?,
+    onResumeBook: ((OnlineSong) -> Unit)?,
 ) {
+    val book = if (container.kind == "book") {
+        rememberBookAlbumSummary(container.source, container.id, container.artist)
+    } else null
+    val meta = when {
+        book != null && details != null -> listOfNotNull(
+            book.creator, book.chapter?.let { chapterTitle(it) },
+        ).joinToString(" · ")
+        book != null -> book.subtitle
+        details != null -> container.artist.ifBlank { containerLabel(container.kind) }
+        else -> listOf(containerLabel(container.kind), container.artist).filter(String::isNotBlank).joinToString(" · ")
+    }
     PlaylistListRow(
         name = container.name,
-        meta = if (container.kind == "book") {
-            rememberBookAlbumSubtitle(container.source, container.id, container.artist)
-        } else if (showType) container.artist.ifBlank { containerLabel(container.kind) }
-        else listOf(containerLabel(container.kind), container.artist).filter(String::isNotBlank).joinToString(" · "),
+        meta = meta,
         img = container.img,
         coverKind = container.coverKind,
-        fallback = if (container.kind == "book") DuotoneIcons.Headphones else DuotoneIcons.Playlist,
+        fallback = if (book != null) DuotoneIcons.Headphones else DuotoneIcons.Playlist,
         onClick = { onOpen(container) },
-        trailing = columns?.let { content ->
-            {
-                content()
-                Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                    Icon(
-                        MeloraIcons.ChevronRight,
-                        contentDescription = null,
-                        tint = TextMuted,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
+        trailing = if (timeCell != null || details != null) ({
+            if (details != null) {
+                details(book?.percent?.let { "进度 $it%" }.orEmpty(), book?.percent)
+                val chapter = book?.chapter
+                RecentPlaybackResume(if (chapter != null && onResumeBook != null) ({ onResumeBook(chapter) }) else null)
             }
-        },
+            timeCell?.invoke()
+            Box(Modifier.size(SongActionWidth), contentAlignment = Alignment.Center) {
+                Icon(
+                    MeloraIcons.ChevronRight,
+                    contentDescription = null,
+                    tint = TextMuted,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }) else null,
     )
 }
 
@@ -2584,17 +2707,34 @@ internal fun PlaylistMoreSheet(
 }
 
 @Composable
-private fun UserPlaylistArtwork(playlist: UserLibrary.UserPlaylist) {
+private fun UserPlaylistArtwork(playlist: UserLibrary.UserPlaylist, size: Dp = 48.dp, collage: Boolean = false) {
     val palette = currentMeloraSheetPalette()
-    val cover = rememberOnlineSongCover(playlist.songs.firstOrNull(), enabled = true)
+    val songs = remember(playlist.songs, collage) {
+        if (!collage) emptyList() else playlist.songs.distinctBy { it.img ?: it.audioUid }.take(4)
+    }
+    val shape = RoundedCornerShape(if (collage) 16.dp else 11.dp)
     Box(
-        Modifier.size(48.dp).clip(RoundedCornerShape(11.dp)).background(palette.segmentTrack),
+        Modifier.size(size).clip(shape).background(palette.segmentTrack),
         contentAlignment = Alignment.Center,
     ) {
-        if (cover != null && isLoadableArtworkUri(cover)) {
-            SongArtwork(cover, Modifier.fillMaxSize(), cornerRadius = 11, crossfade = false)
+        if (songs.size == 4) {
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                repeat(2) { row ->
+                    Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(1.dp)) {
+                        repeat(2) { column ->
+                            val cover = rememberOnlineSongCover(songs[row * 2 + column], enabled = true)
+                            SongArtwork(cover, Modifier.weight(1f).fillMaxHeight(), cornerRadius = 0, crossfade = false)
+                        }
+                    }
+                }
+            }
         } else {
-            Icon(DuotoneIcons.Playlist, null, Modifier.size(26.dp), tint = palette.textSub)
+            val cover = rememberOnlineSongCover(playlist.songs.firstOrNull(), enabled = true)
+            if (cover != null && isLoadableArtworkUri(cover)) {
+                SongArtwork(cover, Modifier.fillMaxSize(), cornerRadius = if (collage) 0 else 11, crossfade = false)
+            } else {
+                Icon(DuotoneIcons.Playlist, null, Modifier.size(if (collage) size * 0.5f else 26.dp), tint = palette.textSub)
+            }
         }
     }
 }
@@ -2734,7 +2874,7 @@ private fun UserPlaylistsPage(
 private fun userPlaylistQueueId(id: String) = "user_playlist.$id"
 
 @Composable
-private fun UserPlaylistDetail(
+internal fun UserPlaylistDetail(
     playlist: UserLibrary.UserPlaylist,
     onBack: () -> Unit,
     onRename: (UserLibrary.UserPlaylist) -> Unit,
@@ -2757,102 +2897,131 @@ private fun UserPlaylistDetail(
     val queueId = userPlaylistQueueId(current.id)
     val (queueActive, queuePlaying) = rememberQueuePlayback(queueId)
     val playButton = collectionPlayButton(queueActive, queuePlaying, canResume = false, resumeLabel = "继续播放")
-    // 系统返回手势先退出二级歌单页，而不是直接退出应用
-    BackHandler(onBack = onBack)
-
-    ChromeScaffold(
-        expectedTopBarHeight = 64.dp,
-        topBar = {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(64.dp)
-                    .background(chromeHeaderColor())
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = onBack) {
-                    Icon(MeloraIcons.Back, contentDescription = "返回", tint = TextMain)
-                }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .titleScrollToTop(scrollToTop),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    Text(
-                        current.name,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = TextMain,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (songs.isNotEmpty()) {
-                    ChromeActionSurface(
-                        onClick = {
-                            if (playButton.intent == CollectionPlayIntent.Toggle) PlaybackController.toggle()
-                            else PlaybackController.playQueue(context, songs.toUiTracks(), 0, queueId)
-                        },
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.padding(end = 4.dp),
+    val playAll = {
+        if (playButton.intent == CollectionPlayIntent.Toggle) PlaybackController.toggle()
+        else PlaybackController.playQueue(context, songs.toUiTracks(), 0, queueId)
+    }
+    val currentDensity = LocalDensity.current
+    val query = key(current.id) { rememberTextFieldState() }
+    val selection = remember(current.id) { SongSelectionState() }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val wide = usesWideCollectionDetail(maxWidth, maxHeight, currentDensity.fontScale)
+        val optionsFirst = useLandscapeDetailActions(maxWidth) && songs.isNotEmpty()
+        val searching = if (wide) query.text.toString().trim() else ""
+        val filtered = remember(songs, searching) { FilteredSongs(songs, searching) }
+        val visibleSongs = filtered.items
+        val selecting = wide && selection.active
+        val goBack = {
+            if (selecting) selection.finish() else onBack()
+        }
+        LaunchedEffect(wide, songs.isEmpty()) {
+            if (!wide || songs.isEmpty()) selection.finish()
+        }
+        BackHandler(onBack = goBack)
+        ChromeScaffold(
+            expectedTopBarHeight = if (wide) 0.dp else 64.dp,
+            topBar = {
+                if (!wide) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().height(64.dp).background(chromeHeaderColor())
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                        IconButton(onClick = goBack) {
+                            Icon(MeloraIcons.Back, "返回", tint = TextMain)
+                        }
+                        Box(
+                            modifier = Modifier.weight(1f).fillMaxHeight().titleScrollToTop(scrollToTop),
+                            contentAlignment = Alignment.CenterStart,
                         ) {
-                            Icon(
-                                if (playButton.pause) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = null,
-                                tint = BrandBlue,
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Spacer(Modifier.width(3.dp))
                             Text(
-                                playButton.label,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = BrandBlue,
+                                current.name, fontSize = 17.sp, fontWeight = FontWeight.Medium, color = TextMain,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (optionsFirst) UserPlaylistOptions { showMoreMenu = true }
+                        if (songs.isNotEmpty()) {
+                            PlayAllPill(
+                                modifier = Modifier.padding(end = if (optionsFirst) 8.dp else 4.dp),
+                                label = playButton.label, pause = playButton.pause, onClick = playAll,
+                            )
+                        }
+                        if (!optionsFirst) UserPlaylistOptions { showMoreMenu = true }
+                    }
+                }
+            },
+            bottomBar = {
+                if (wide) SongBatchActionsBar(selection, visibleSongs)
+            },
+        ) {
+            val panel = if (wide) {
+                Modifier.widthIn(max = CollectionDetailMaxWidth)
+                    .padding(
+                        start = CollectionDetailSidePadding, end = CollectionDetailSidePadding,
+                        top = LocalChromeTopInset.current + 10.dp, bottom = 12.dp,
+                    )
+                    .collectionPanel().testTag("user-playlist-panel")
+            } else Modifier
+            Column(Modifier.align(Alignment.TopCenter).then(panel).fillMaxSize()) {
+                if (wide) {
+                    CollectionDetailBanner(
+                        image = null, title = current.name, section = "自建歌单",
+                        contextLine = "我的列表", summary = playlistSongCount(songs.size), description = "",
+                        onBack = goBack,
+                        artwork = { size -> UserPlaylistArtwork(current, size, collage = true) },
+                    ) {
+                        UserPlaylistControls(
+                            query = query,
+                            selection = selection,
+                            songs = visibleSongs,
+                            playlistEmpty = songs.isEmpty(),
+                            playLabel = playButton.label,
+                            pause = playButton.pause,
+                            onPlay = playAll,
+                            onShuffle = {
+                                PlaybackController.playQueue(context, songs.shuffled().toUiTracks(), 0, queueId)
+                            },
+                            onOptions = { showMoreMenu = true },
+                        )
+                    }
+                }
+                if (visibleSongs.isEmpty()) {
+                    val message = if (songs.isEmpty()) {
+                        "歌单还是空的\n在歌曲更多菜单中添加到歌单"
+                    } else "没有找到相关歌曲"
+                    EmptyState(message, Modifier.fillMaxSize().padding(top = if (wide) 0.dp else LocalChromeTopInset.current))
+                } else {
+                    LazyColumn(
+                        overscrollEffect = rememberListEdgeEffect(),
+                        state = listState,
+                        modifier = Modifier.fillMaxSize().testTag("user-playlist-tracks"),
+                        contentPadding = if (wide) PaddingValues(top = 8.dp, bottom = 12.dp)
+                        else chromeContentPadding(PaddingValues(bottom = 24.dp)),
+                    ) {
+                        itemsIndexed(visibleSongs, key = { index, song -> "${song.uid}:${filtered.sourceIndex(index)}" }) { index, song ->
+                            val sourceIndex = filtered.sourceIndex(index)
+                            OnlineSongRow(
+                                song = song,
+                                showAlbum = true,
+                                leadingIndex = (sourceIndex + 1).takeIf { wide },
+                                highlightContainer = wide,
+                                selectionMode = selecting,
+                                selected = song.uid in selection.selectedUids,
+                                onMore = { moreSong = song },
+                                onRemoveFromPlaylist = { pendingRemoval = song },
+                                onClick = {
+                                    if (selecting) selection.toggle(song.uid)
+                                    else PlaybackController.playFromCollection(
+                                        context,
+                                        selected = UiTrack.fromOnline(song),
+                                        startIndex = sourceIndex,
+                                        queueId = queueId,
+                                        sourceUids = sourceUids,
+                                    ) { trackIndex -> UiTrack.fromOnline(songs[trackIndex]) }
+                                },
                             )
                         }
                     }
-                }
-                IconButton(onClick = { showMoreMenu = true }) {
-                    Icon(MeloraIcons.MoreVertical, contentDescription = "歌单选项", tint = TextMain, modifier = Modifier.size(20.dp))
-                }
-            }
-        },
-    ) {
-        if (songs.isEmpty()) {
-            EmptyState(
-                "歌单还是空的\n在歌曲更多菜单中添加到歌单",
-                Modifier.fillMaxSize().padding(top = LocalChromeTopInset.current),
-            )
-        } else {
-            LazyColumn(
-                overscrollEffect = rememberListEdgeEffect(),
-                state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = chromeContentPadding(PaddingValues(bottom = 24.dp)),
-            ) {
-                itemsIndexed(songs, key = { index, song -> "${song.uid}:$index" }) { index, song ->
-                    OnlineSongRow(
-                        song = song,
-                        showAlbum = true,
-                        onMore = { moreSong = song },
-                        onRemoveFromPlaylist = { pendingRemoval = song },
-                        onClick = {
-                            PlaybackController.playFromCollection(
-                                context,
-                                selected = UiTrack.fromOnline(song),
-                                startIndex = index,
-                                queueId = queueId,
-                                sourceUids = sourceUids,
-                            ) { trackIndex -> UiTrack.fromOnline(songs[trackIndex]) }
-                        },
-                    )
                 }
             }
         }
@@ -2894,5 +3063,70 @@ private fun UserPlaylistDetail(
             onDismiss = { moreSong = null },
             onRemoveFromPlaylist = { removeSong(song) },
         )
+    }
+}
+
+@Composable
+private fun UserPlaylistOptions(onClick: () -> Unit) {
+    IconButton(onClick = onClick) {
+        Icon(MeloraIcons.MoreVertical, "歌单选项", tint = TextMain, modifier = Modifier.size(20.dp))
+    }
+}
+
+@Composable
+private fun UserPlaylistControls(
+    query: TextFieldState,
+    selection: SongSelectionState,
+    songs: List<OnlineSong>,
+    playlistEmpty: Boolean,
+    playLabel: String,
+    pause: Boolean,
+    onPlay: () -> Unit,
+    onShuffle: () -> Unit,
+    onOptions: () -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val inline = maxWidth >= 448.dp + 96.dp * (scale - 1f)
+        val hasSecondRow = !inline && !playlistEmpty
+        val barHeight = if (hasSecondRow) 92.dp else 48.dp
+        val playControls: @Composable () -> Unit = {
+            PlayAllPill(
+                filled = true, enabled = !playlistEmpty,
+                label = playLabel, pause = pause, onClick = onPlay,
+            )
+            IconButton(onClick = onShuffle, enabled = !playlistEmpty) {
+                Icon(
+                    MeloraIcons.Shuffle, "随机播放全部",
+                    tint = if (playlistEmpty) TextMuted else TextSub, modifier = Modifier.size(20.dp),
+                )
+            }
+            UserPlaylistOptions(onOptions)
+        }
+        val filterControls: @Composable () -> Unit = {
+            CollectionSongSearch(query, Modifier.width(if (inline) 184.dp else 204.dp))
+            SongSelectionButton(onClick = selection::start, enabled = songs.isNotEmpty(), modifier = Modifier.size(44.dp))
+        }
+        Column(
+            Modifier.fillMaxWidth().height(barHeight),
+            verticalArrangement = Arrangement.Center,
+        ) {
+            if (selection.active) {
+                SongSelectionTopBar(selection, songs, inline = true) {}
+            } else {
+                Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+                    playControls()
+                    if (inline && !playlistEmpty) {
+                        Spacer(Modifier.weight(1f))
+                        filterControls()
+                    }
+                }
+                if (hasSecondRow) {
+                    Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
+                        filterControls()
+                    }
+                }
+            }
+        }
     }
 }

@@ -40,6 +40,14 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
+internal val desktopLyricThemeColors = listOf(
+    AndroidColor.WHITE,
+    0xFF38BDF8.toInt(),
+    0xFF4ADE80.toInt(),
+    0xFFFBBF24.toInt(),
+    0xFFFB7185.toInt(),
+)
+
 /** 桌面歌词悬浮窗：系统级浮层展示当前歌词行，支持拖动、锁定、对齐、主题色与透明度设置。 */
 class DesktopLyricService : Service() {
     private lateinit var windowManager: WindowManager
@@ -85,14 +93,6 @@ class DesktopLyricService : Service() {
             scheduleUpdates()
         }
     }
-
-    private val themeColors = listOf(
-        AndroidColor.WHITE,
-        "#38BDF8".toColorInt(),
-        "#4ADE80".toColorInt(),
-        "#FBBF24".toColorInt(),
-        "#FB7185".toColorInt(),
-    )
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -446,21 +446,15 @@ class DesktopLyricService : Service() {
     private fun applyVisualSettings() {
         val view = lyricView ?: return
         updateScreenBounds()
-        view.configure(MeloraSettings.lyricFontSize.value,
+        view.configure(
+            MeloraSettings.lyricFontSize.value,
             desktopLyricMaxLines(MeloraSettings.singleLineLyric.value, MeloraSettings.lyricMaxLines.value),
-            when (MeloraSettings.lyricHAlign.value) {
-                0 -> Gravity.START or Gravity.CENTER_VERTICAL
-                2 -> Gravity.END or Gravity.CENTER_VERTICAL
-                else -> Gravity.CENTER
-            }, themeColors[MeloraSettings.lyricColorIndex.value.coerceIn(themeColors.indices)],
-            eInk = MeloraSettings.eInkMode.value)
-        view.alpha = (MeloraSettings.lyricAlpha.value / 100f).coerceIn(0.2f, 1f)
-        val density = resources.displayMetrics.density
-        // 仅保留原来的半透明底板，不启用系统窗口模糊。
-        view.background = if (MeloraSettings.lyricBackground.value) {
-            GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf("#66FFFFFF".toColorInt(), "#40FFFFFF".toColorInt()))
-                .apply { cornerRadius = 20f * density }
-        } else null
+            desktopLyricGravity(MeloraSettings.lyricHAlign.value),
+            desktopLyricThemeColors[MeloraSettings.lyricColorIndex.value.coerceIn(desktopLyricThemeColors.indices)],
+            eInk = MeloraSettings.eInkMode.value,
+        )
+        view.alpha = desktopLyricOpacity(MeloraSettings.lyricAlpha.value)
+        view.background = desktopLyricBackdrop(MeloraSettings.lyricBackground.value, resources.displayMetrics.density)
         val locked = MeloraSettings.lockLyrics.value
         if (locked) setPanelVisible(false)
         lockButton?.contentDescription = getString(if (locked) R.string.unlock_lyrics else R.string.lock_lyrics)
@@ -594,6 +588,21 @@ internal inline fun reconcileDesktopLyricSetting(
 
 internal fun desktopLyricMaxLines(singleLine: Boolean, configured: Float): Int =
     if (singleLine) 1 else configured.toInt().coerceIn(1, 8)
+
+internal fun desktopLyricGravity(horizontal: Int): Int = when (horizontal) {
+    0 -> Gravity.START or Gravity.CENTER_VERTICAL
+    2 -> Gravity.END or Gravity.CENTER_VERTICAL
+    else -> Gravity.CENTER
+}
+
+internal fun desktopLyricOpacity(percent: Float): Float =
+    (percent / 100f).coerceIn(0.2f, 1f)
+
+internal fun desktopLyricBackdrop(enabled: Boolean, density: Float): GradientDrawable? =
+    if (enabled) GradientDrawable(
+        GradientDrawable.Orientation.TOP_BOTTOM,
+        intArrayOf(0x66FFFFFF, 0x40FFFFFF),
+    ).apply { cornerRadius = 20f * density } else null
 
 /** 歌词锚点可移动到屏幕边缘；只保留一块可抓取区域，而不是把整个空白窗口锁在屏幕内。 */
 internal data class DesktopLyricGeometry(

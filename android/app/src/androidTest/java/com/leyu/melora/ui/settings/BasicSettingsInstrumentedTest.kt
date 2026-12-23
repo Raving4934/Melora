@@ -262,7 +262,7 @@ class BasicSettingsInstrumentedTest {
             ) {
                 MeloraTheme {
                     Box(Modifier.width(320.dp)) {
-                        BasicSettingsSubPage(onBack = {})
+                        SettingsPageContent(SettingsSubPage.Basic, onBack = {})
                     }
                 }
             }

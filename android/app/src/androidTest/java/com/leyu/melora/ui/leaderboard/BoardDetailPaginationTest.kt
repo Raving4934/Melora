@@ -15,6 +15,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
@@ -90,6 +91,13 @@ class BoardDetailPaginationTest {
         check(compose.awaitStable(title).top >= top.bottom)
         compose.onNodeWithText("播放全部").assertIsDisplayed()
         compose.onNodeWithText("歌曲列表").assertDoesNotExist()
+        val query = compose.onNodeWithContentDescription("搜索歌曲、歌手")
+        query.performTextReplacement("曲 27")
+        compose.awaitStable(compose.onNodeWithText("歌曲 27"))
+        compose.onNodeWithText("27").assertIsDisplayed()
+        compose.onNodeWithText("歌曲 1").assertDoesNotExist()
+        query.performTextReplacement("")
+        compose.awaitStable(compose.onNodeWithText("歌曲 1"))
         val list = compose.onNode(hasScrollToIndexAction())
         list.performScrollToIndex(17)
         val pinned = compose.awaitStable(compose.onNodeWithTag("track-pinned-controls"))

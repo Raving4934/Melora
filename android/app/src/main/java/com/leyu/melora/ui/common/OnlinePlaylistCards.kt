@@ -7,13 +7,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,10 +25,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -97,7 +98,7 @@ fun responsiveGridColumns(
     horizontalSpacing: Dp = 12.dp,
 ): Int = ((availableWidth + horizontalSpacing) / (minCardWidth + horizontalSpacing)).toInt().coerceAtLeast(2)
 
-/** 歌单/专辑双列网格卡（全幅封面版）：封面铺满整卡，标题/作者叠在底部渐变上。 */
+/** 方形歌单保留完整封面。听书目录仍显示演播信息和集数。 */
 @Composable
 fun OnlinePlaylistCard(
     playlist: OnlinePlaylist,
@@ -106,104 +107,91 @@ fun OnlinePlaylistCard(
 ) {
     val context = LocalContext.current
     val isBook = playlist.isBookAlbum
-    val queueId = collectionQueueId(playlist.source, playlist.id, isBook)
+    val ink = MeloraAppearance.isEInk
+    val metadata = listOfNotNull(
+        playlist.author.takeIf { it.isNotBlank() },
+        playlist.total.takeIf { it > 0 }?.let { if (isBook) "$it 集" else "$it 首" },
+    ).joinToString(" · ")
+    val linesHeight = with(LocalDensity.current) {
+        19.sp.toDp() * 2 + if (isBook) 14.sp.toDp() + 2.dp else 0.dp
+    }
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(18.dp),
         color = CardWhite,
-        shadowElevation = 0.dp,
         border = MeloraAppearance.cardBorder,
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().aspectRatio(1f),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f)
-                .clip(RoundedCornerShape(18.dp)),
-        ) {
+        Box {
             SongArtwork(playlist.img, Modifier.fillMaxSize(), cornerRadius = 18, kind = playlist.coverKind)
-
-            // 底部渐变遮罩：保证白色文字在任意封面上可读
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .fillMaxHeight(0.68f)
-                    .align(Alignment.BottomCenter)
-                    .background(
+            // 渐变随字号扩展，长短标题切换时封面亮度保持一致。
+            val shade = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+            if (ink) {
+                Box(shade.height(linesHeight + 16.dp).background(Color.Black))
+            } else {
+                Box(
+                    shade.height(linesHeight + 48.dp).background(
                         Brush.verticalGradient(
                             0f to Color.Transparent,
-                            0.42f to Color.Black.copy(alpha = 0.42f),
-                            0.76f to Color.Black.copy(alpha = 0.76f),
-                            1f to Color.Black.copy(alpha = 0.88f),
+                            0.46f to Color.Black.copy(alpha = 0.53f),
+                            1f to Color.Black.copy(alpha = 0.82f),
                         ),
                     ),
-            )
+                )
+            }
 
             if (playlist.playCountLabel.isNotBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(bottomStart = 8.dp),
-                    color = Color.Black.copy(alpha = 0.45f),
-                    modifier = Modifier.align(Alignment.TopEnd),
+                Row(
+                    modifier = Modifier.align(Alignment.TopEnd)
+                        .padding(8.dp)
+                        .background(Color.Black.copy(alpha = if (ink) 1f else 0.46f), RoundedCornerShape(50))
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            if (isBook) Icons.Outlined.Whatshot else Icons.Outlined.Headphones,
-                            contentDescription = null,
-                            tint = if (isBook) Color(0xFFFF6D00) else Color.White,
-                            modifier = Modifier.size(10.dp),
-                        )
-                        Spacer(Modifier.width(3.dp))
-                        Text(
-                            text = playlist.playCountLabel,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White,
-                        )
-                    }
+                    Icon(
+                        if (isBook) Icons.Outlined.Whatshot else Icons.Outlined.Headphones,
+                        contentDescription = null,
+                        tint = if (isBook && !ink) Color(0xFFFF9D4D) else Color.White,
+                        modifier = Modifier.size(11.dp),
+                    )
+                    Text(
+                        playlist.playCountLabel, fontSize = 10.sp, lineHeight = 14.sp,
+                        fontWeight = FontWeight.Medium, color = Color.White,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            Column(
+                Modifier.align(Alignment.BottomStart).fillMaxWidth()
+                    .padding(start = 11.dp, end = 38.dp, bottom = 10.dp),
+            ) {
+                Text(
+                    playlist.name,
+                    modifier = if (isBook || metadata.isBlank()) Modifier else Modifier.semantics {
+                        contentDescription = "${playlist.name} · $metadata"
+                    },
+                    fontSize = 13.5.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium,
+                    color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+                if (isBook) {
+                    Text(
+                        metadata.ifBlank { "乐屿精选有声" }, modifier = Modifier.padding(top = 2.dp),
+                        fontSize = 11.sp, lineHeight = 14.sp, color = Color.White.copy(alpha = 0.88f),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
 
             CardPlayButton(
-                queueId = queueId,
+                queueId = collectionQueueId(playlist.source, playlist.id, isBook),
                 onPlay = { playOnlinePlaylist(context, playlist) },
-                modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
+                modifier = Modifier.align(Alignment.BottomEnd),
+                faceModifier = Modifier.size(48.dp).wrapContentSize(Alignment.BottomEnd).padding(9.dp),
+                size = 22.dp, iconSize = 14.dp,
+                background = if (ink) Color.Transparent else Color.Black.copy(alpha = 0.38f),
             )
-
-            // 标题/作者叠在封面底部，右侧留出直放按钮空间
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth()
-                    .padding(start = 10.dp, end = 42.dp, bottom = 10.dp),
-            ) {
-                Text(
-                    text = playlist.name,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = Color.White,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    lineHeight = 17.sp,
-                )
-
-                val subtitle = listOfNotNull(
-                    playlist.author.takeIf { it.isNotBlank() },
-                    playlist.total.takeIf { it > 0 }?.let { if (isBook) "$it 集" else "$it 首" },
-                ).joinToString(" · ").ifBlank { if (isBook) "乐屿精选有声" else "乐屿精选" }
-                if (subtitle.isNotEmpty()) {
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        text = subtitle,
-                        fontSize = 11.sp,
-                        color = Color.White.copy(alpha = 0.82f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
         }
     }
 }

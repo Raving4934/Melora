@@ -51,6 +51,7 @@ import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leyu.melora.R
+import com.leyu.melora.playback.desktopLyricThemeColors
 import com.leyu.melora.playback.AudioCacheStore
 import com.leyu.melora.playback.AudioQualityBadge
 import com.leyu.melora.playback.AudioQualityTier
@@ -78,7 +79,7 @@ import com.leyu.melora.playback.withPersistableTreeAccess
 // 1. 二级菜单：基本设置
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun BasicSettingsSubPage(onBack: () -> Unit) {
+internal fun BasicSettingsSubPage(split: Boolean) {
     val hideStatusBar by MeloraSettings.hideStatusBar.collectAsStateWithLifecycle()
     val blurMode by MeloraSettings.componentBlurMode.collectAsStateWithLifecycle()
     val showSongCovers by MeloraSettings.showSongCovers.collectAsStateWithLifecycle()
@@ -94,28 +95,16 @@ internal fun BasicSettingsSubPage(onBack: () -> Unit) {
     val screenProtection by MeloraSettings.screenProtection.collectAsStateWithLifecycle()
     val miniLyricsEnabled by MeloraSettings.miniLyricsEnabled.collectAsStateWithLifecycle()
     val playerCoverStyle by MeloraSettings.playerCoverStyle.collectAsStateWithLifecycle()
+    val cardInsets = Modifier.padding(vertical = if (LocalCompactSettingsForm.current) 0.dp else 4.dp)
 
-    SettingsSubPageScaffold(title = "基本设置", onBack = onBack) {
-        item {
-            SectionCaption("用户界面")
-        }
-        item {
-            SettingsCard {
-                Text("主题模式", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = SettingsTextMain)
-                Text(
-                    "跟随系统自动切换或固定浅色/深色主题",
-                    fontSize = 12.sp,
-                    color = SettingsTextSub,
-                    modifier = Modifier.padding(top = 2.dp, bottom = 12.dp),
-                )
-                ThemeModeVisualSelector(
-                    selected = MeloraAppearance.mode.themeMode,
-                    onSelect = { MeloraSettings.updateThemeMode(it) },
-                )
+    SettingsForm(split) {
+        section("用户界面")
+        groupedCards({
+            SettingsVisualChoice("主题模式", "跟随系统自动切换或固定浅色/深色主题") { modifier ->
+                ThemeModeVisualSelector(MeloraAppearance.mode.themeMode, MeloraSettings::updateThemeMode, modifier)
             }
-        }
-        item {
-            SettingsCard(contentPadding = PaddingValues(vertical = 4.dp)) {
+        }, {
+            Column(cardInsets) {
                 SwitchItem(
                     "使用底部导航栏",
                     "竖屏时在底部显示常用入口，横屏和宽屏使用侧栏",
@@ -148,10 +137,8 @@ internal fun BasicSettingsSubPage(onBack: () -> Unit) {
                     },
                 )
             }
-        }
-        item {
-            SectionCaption("行为")
-        }
+        })
+        section("行为")
         item {
             SettingsCard(contentPadding = PaddingValues(vertical = 4.dp)) {
                 SwitchItem("启动时恢复上次页面", "记住上次离开时所在的页面", restoreLastPage) {
@@ -177,41 +164,17 @@ internal fun BasicSettingsSubPage(onBack: () -> Unit) {
                 }
             }
         }
-        item {
-            SectionCaption("播放界面")
-        }
-        item {
-            SettingsCard {
-                Text("页面主题", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = SettingsTextMain)
-                Text(
-                    "全屏播放页遵循全局或使用独立色彩模式",
-                    fontSize = 12.sp,
-                    color = SettingsTextSub,
-                    modifier = Modifier.padding(top = 2.dp, bottom = 12.dp),
-                )
-                ThemeModeVisualSelector(
-                    selected = playerThemeMode,
-                    onSelect = { MeloraSettings.updatePlayerThemeMode(it) },
-                )
+        section("播放界面", trailing = true)
+        groupedCards({
+            SettingsVisualChoice("页面主题", "全屏播放页遵循全局或使用独立色彩模式") { modifier ->
+                ThemeModeVisualSelector(playerThemeMode, MeloraSettings::updatePlayerThemeMode, modifier)
             }
-        }
-        item {
-            SettingsCard {
-                Text("封面样式", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = SettingsTextMain)
-                Text(
-                    "全屏播放页专辑封面与黑胶展示形态",
-                    fontSize = 12.sp,
-                    color = SettingsTextSub,
-                    modifier = Modifier.padding(top = 2.dp, bottom = 12.dp),
-                )
-                CoverStyleVisualSelector(
-                    selected = playerCoverStyle,
-                    onSelect = { MeloraSettings.updatePlayerCoverStyle(it) },
-                )
+        }, {
+            SettingsVisualChoice("封面样式", "全屏播放页专辑封面与黑胶展示形态") { modifier ->
+                CoverStyleVisualSelector(playerCoverStyle, MeloraSettings::updatePlayerCoverStyle, modifier)
             }
-        }
-        item {
-            SettingsCard(contentPadding = PaddingValues(vertical = 4.dp)) {
+        }, {
+            Column(cardInsets) {
                 SwitchItem("保持屏幕唤醒", "全屏播放页保持亮屏", keepScreenAwake) {
                     MeloraSettings.updateKeepScreenAwake(it)
                 }
@@ -231,7 +194,7 @@ internal fun BasicSettingsSubPage(onBack: () -> Unit) {
                     MeloraSettings.updateMiniLyricsEnabled(it)
                 }
             }
-        }
+        })
     }
 }
 
@@ -269,7 +232,8 @@ internal fun StartupPageSetting(selected: StartupPage, onSelect: (StartupPage) -
 // 下载设置：路径/音质/跳过同名/自动换源/并发数/命名格式/嵌入标签
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun DownloadSettingsSubPage(onBack: () -> Unit) {
+internal fun DownloadSettingsSubPage(split: Boolean) {
+    val compact = LocalCompactSettingsForm.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val downloadPath by MeloraSettings.downloadPath.collectAsStateWithLifecycle()
@@ -308,10 +272,8 @@ internal fun DownloadSettingsSubPage(onBack: () -> Unit) {
         }
     }
 
-    SettingsSubPageScaffold(title = "下载设置", onBack = onBack) {
-        item {
-            SectionCaption("存储位置")
-        }
+    SettingsForm(split) {
+        section("存储位置", trailing = compact)
         item {
             SettingsCard {
                 Text("离线下载存储路径", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = SettingsTextMain)
@@ -357,9 +319,7 @@ internal fun DownloadSettingsSubPage(onBack: () -> Unit) {
             }
         }
 
-        item {
-            SectionCaption("音质偏好")
-        }
+        section("音质偏好", trailing = !compact)
         item {
             SettingsCard(contentPadding = PaddingValues(0.dp)) {
                 AudioQualitySetting(
@@ -372,9 +332,7 @@ internal fun DownloadSettingsSubPage(onBack: () -> Unit) {
             }
         }
 
-        item {
-            SectionCaption("下载行为")
-        }
+        section("下载行为")
         item {
             SettingsCard(contentPadding = PaddingValues(vertical = 4.dp)) {
                 SwitchItem("同曲同音质自动跳过", "仅跳过目标目录中同版本、同音质的文件", skipSameName) { MeloraSettings.updateDownloadSkipSameName(it) }
@@ -395,9 +353,7 @@ internal fun DownloadSettingsSubPage(onBack: () -> Unit) {
             }
         }
 
-        item {
-            SectionCaption("文件命名")
-        }
+        section("文件命名", trailing = true)
         item {
             SettingsCard {
                 Text("文件命名方式", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = SettingsTextMain)
@@ -414,9 +370,7 @@ internal fun DownloadSettingsSubPage(onBack: () -> Unit) {
             }
         }
 
-        item {
-            SectionCaption("文件标签")
-        }
+        section("文件标签", trailing = true)
         item {
             SettingsCard(contentPadding = PaddingValues(vertical = 4.dp)) {
                 SwitchItem("嵌入封面", "把歌曲封面写入音频文件标签", embedCover) { MeloraSettings.updateDownloadEmbedCover(it) }
@@ -430,7 +384,8 @@ internal fun DownloadSettingsSubPage(onBack: () -> Unit) {
 // 3. 二级菜单：播放设置
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun PlaybackSettingsSubPage(onBack: () -> Unit) {
+internal fun PlaybackSettingsSubPage(split: Boolean) {
+    val compact = LocalCompactSettingsForm.current
     val autoPlayOnStart by MeloraSettings.autoPlayOnStart.collectAsStateWithLifecycle()
     val rememberProgress by MeloraSettings.rememberProgress.collectAsStateWithLifecycle()
     val autoClearPlayed by MeloraSettings.autoClearPlayed.collectAsStateWithLifecycle()
@@ -447,10 +402,8 @@ internal fun PlaybackSettingsSubPage(onBack: () -> Unit) {
     var audioCacheBytes by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(Unit) { audioCacheBytes = CacheManager.audioCacheBytes(context) }
 
-    SettingsSubPageScaffold(title = "播放设置", onBack = onBack) {
-        item {
-            SectionCaption("播放行为")
-        }
+    SettingsForm(split) {
+        section("播放行为")
         item {
             SettingsCard(contentPadding = PaddingValues(vertical = 4.dp)) {
                 SwitchItem("启动后自动播放", "打开应用时自动恢复上次播放", autoPlayOnStart) { MeloraSettings.updateAutoPlay(it) }
@@ -473,9 +426,7 @@ internal fun PlaybackSettingsSubPage(onBack: () -> Unit) {
             }
         }
 
-        item {
-            SectionCaption("通知栏与蓝牙")
-        }
+        section("通知栏与蓝牙", trailing = !compact)
         item {
             SettingsCard(contentPadding = PaddingValues(vertical = 4.dp)) {
                 SwitchItem("在通知栏显示歌曲封面", "Media3 系统控制中心展现大图", showLockscreenCover) {
@@ -494,9 +445,7 @@ internal fun PlaybackSettingsSubPage(onBack: () -> Unit) {
             }
         }
 
-        item {
-            SectionCaption("音质偏好")
-        }
+        section("音质偏好", trailing = true)
         item {
             SettingsCard(contentPadding = PaddingValues(0.dp)) {
                 AudioQualitySetting(
@@ -519,9 +468,7 @@ internal fun PlaybackSettingsSubPage(onBack: () -> Unit) {
             }
         }
 
-        item {
-            SectionCaption("缓存管理")
-        }
+        section("缓存管理")
         item {
             AudioCacheSizeSetting(maxCacheMb = maxCacheMb, usedBytes = audioCacheBytes) {
                 MeloraSettings.updateMaxCacheMb(it)
@@ -537,7 +484,7 @@ internal fun PlaybackSettingsSubPage(onBack: () -> Unit) {
 // 4. 二级菜单：桌面歌词
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun DesktopLyricsSubPage(onBack: () -> Unit) {
+internal fun DesktopLyricsSubPage(split: Boolean) {
     val showDesktopLyrics by MeloraSettings.showDesktopLyrics.collectAsStateWithLifecycle()
     val lockLyrics by MeloraSettings.lockLyrics.collectAsStateWithLifecycle()
     val singleLineLyric by MeloraSettings.singleLineLyric.collectAsStateWithLifecycle()
@@ -551,14 +498,12 @@ internal fun DesktopLyricsSubPage(onBack: () -> Unit) {
     val vAlign by MeloraSettings.lyricVAlign.collectAsStateWithLifecycle()
     val selectedColorIndex by MeloraSettings.lyricColorIndex.collectAsStateWithLifecycle()
 
-    val themeColors = listOf(Color.White, Color(0xFF38BDF8), Color(0xFF4ADE80), Color(0xFFFBBF24), Color(0xFFFB7185))
+    val themeColors = remember { desktopLyricThemeColors.map { Color(it) } }
     val colorLabels = stringArrayResource(R.array.lyric_theme_color_labels)
     val toggleDesktopLyrics = rememberDesktopLyricsToggle()
 
-    SettingsSubPageScaffold(title = "桌面歌词", onBack = onBack) {
-        item {
-            SectionCaption("窗口与行为")
-        }
+    SettingsForm(split) {
+        section("窗口与行为")
         item {
             SettingsCard(contentPadding = PaddingValues(vertical = 4.dp)) {
                 SwitchItem("显示桌面歌词", "开启悬浮窗全屏浮动歌词（需悬浮窗权限）", showDesktopLyrics) { toggleDesktopLyrics(it) }
@@ -580,9 +525,7 @@ internal fun DesktopLyricsSubPage(onBack: () -> Unit) {
             }
         }
 
-        item {
-            SectionCaption("外观")
-        }
+        section("外观")
         item {
             SettingsCard {
                 Text("歌词主题色", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = SettingsTextMain)
@@ -619,9 +562,7 @@ internal fun DesktopLyricsSubPage(onBack: () -> Unit) {
             }
         }
 
-        item {
-            SectionCaption("字体与排版")
-        }
+        section("字体与排版", trailing = true)
         item {
             SettingsCard {
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -647,9 +588,7 @@ internal fun DesktopLyricsSubPage(onBack: () -> Unit) {
             }
         }
 
-        item {
-            SectionCaption("对齐方式")
-        }
+        section("对齐方式", trailing = true)
         item {
             SettingsCard {
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -679,7 +618,7 @@ internal fun DesktopLyricsSubPage(onBack: () -> Unit) {
 // 5. 二级菜单：其他设置
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun OtherSettingsSubPage(onBack: () -> Unit) {
+internal fun OtherSettingsSubPage(split: Boolean) {
     val context = LocalContext.current
     val updatePlaylists by MeloraSettings.playlistAutoUpdate.collectAsStateWithLifecycle()
     val checkAppUpdates by MeloraSettings.autoCheckAppUpdates.collectAsStateWithLifecycle()
@@ -735,8 +674,8 @@ internal fun OtherSettingsSubPage(onBack: () -> Unit) {
         }
     }
 
-    SettingsSubPageScaffold(title = "其他设置", onBack = onBack) {
-        item { SectionCaption("显示适配") }
+    SettingsForm(split) {
+        section("显示适配")
         item {
             SettingsCard(contentPadding = PaddingValues(vertical = 4.dp)) {
                 SwitchItem("墨水屏模式", "黑白高对比界面，减少动效，关闭模糊与逐字刷新", MeloraAppearance.isEInk) {
@@ -744,7 +683,7 @@ internal fun OtherSettingsSubPage(onBack: () -> Unit) {
                 }
             }
         }
-        item { SectionCaption("自动更新") }
+        section("自动更新")
         item {
             SettingsCard(contentPadding = PaddingValues(vertical = 4.dp)) {
                 SwitchItem("自动更新导入的歌单", "打开应用时检查原歌单，每天最多一次", updatePlaylists) {
@@ -756,7 +695,7 @@ internal fun OtherSettingsSubPage(onBack: () -> Unit) {
                 }
             }
         }
-        item { SectionCaption("问题排查") }
+        section("问题排查")
         item {
             SettingsCard(contentPadding = PaddingValues(vertical = 4.dp)) {
                 SwitchItem("诊断日志", "将启动步骤和崩溃堆栈写入 ${StartupLogger.DOWNLOAD_FOLDER}", diagnosticLog) { enabled ->
@@ -770,9 +709,7 @@ internal fun OtherSettingsSubPage(onBack: () -> Unit) {
                 }
             }
         }
-        item {
-            SectionCaption("存储空间")
-        }
+        section("存储空间", trailing = true)
         item {
             SettingsCard {
                 Row(

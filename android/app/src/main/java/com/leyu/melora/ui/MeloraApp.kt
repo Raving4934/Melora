@@ -120,7 +120,7 @@ import com.leyu.melora.ui.common.enumNameSaver
 import com.leyu.melora.ui.common.LocalPageActive
 import com.leyu.melora.ui.common.LocalPaneNavigation
 import com.leyu.melora.ui.common.LocalResetRootBack
-import com.leyu.melora.ui.common.PlatformChoice
+import com.leyu.melora.ui.common.catalogPlatformsFit
 import com.leyu.melora.ui.common.PlatformUnderlineRow
 import com.leyu.melora.ui.common.SourceAliasProvider
 import com.leyu.melora.ui.common.dotColor
@@ -305,79 +305,82 @@ internal fun MainPageHeader(
     titleContent: (@Composable () -> Unit)? = null,
     wide: Boolean = false,
 ) {
-    var platformPickerOpen by remember(tab) { mutableStateOf(false) }
-    // 顶栏：普通态（侧栏 + 标题 + 平台）⇄ 平台选择态（取消 + 五个平台下划线）
-    // 平台选择在栏内切换；整条主栏随所属页面一起参与导航过渡。
-    val isPlatformTab = tab == 1 || tab == 3
-    val picking = platformPickerOpen && isPlatformTab
-    PageBackHandler(enabled = picking) { platformPickerOpen = false }
+    val inline = wide && (tab == 1 || tab == 3)
+    var picking by remember(tab, inline) { mutableStateOf(false) }
+    PageBackHandler(enabled = picking) { picking = false }
+    val openPicker: (() -> Unit)? = if (inline) null else ({ picking = true })
     TopAppBar(
         windowInsets = WindowInsets(0.dp, 0.dp, 0.dp, 0.dp),
         // 栏内材质由共享框架统一处理，文字和按钮始终保持清晰。
         colors = TopAppBarDefaults.topAppBarColors(containerColor = chromeHeaderColor()),
         title = {
-            if (picking) {
-                val selectedId by (if (tab == 1) MeloraSettings.leaderboardPlatform else MeloraSettings.playlistPlatform).collectAsStateWithLifecycle()
-                val platforms = if (tab == 1) PlatformSource.boardOrder else PlatformSource.musicPlatforms
-                val choices = platforms.map { platform ->
-                    val label = if (tab == 1) platform.boardLabel else platform.label
-                    PlatformChoice(platform.id, sourceAliasDisplay(platform.id, label), platform.dotColor)
-                }
-                PlatformUnderlineRow(
-                    choices = choices,
-                    selectedId = selectedId,
-                    onSelect = { choice ->
-                        if (choice.id == selectedId) {
-                            platformPickerOpen = false
-                        } else if (tab == 1) {
-                            MeloraSettings.updateLeaderboardPlatform(choice.id)
-                            platformPickerOpen = false
-                        } else {
-                            MeloraSettings.updatePlaylistPlatform(choice.id)
-                            MeloraSettings.updatePlaylistTag("", "全部歌单")
-                            platformPickerOpen = false
-                        }
-                    },
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(PrimaryTopBarHeight)
-                        .titleScrollToTop(onTitleClick),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    if (titleContent != null) titleContent() else if (tab == 3) {
-                        // 先排标题，再把余宽交给筛选栏，避免 actions 抢占标题空间。
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (wide) {
-                                Icon(MeloraIcons.Playlist, null, tint = MeloraAppearance.brand, modifier = Modifier.size(20.dp))
-                                Spacer(Modifier.width(8.dp))
+            Row(
+                Modifier.fillMaxWidth().height(PrimaryTopBarHeight),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (!picking) {
+                    val title = if (tab == 3) Modifier else Modifier.weight(1f)
+                    Row(
+                        title.fillMaxHeight().titleScrollToTop(onTitleClick),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (titleContent != null) titleContent() else Text(
+                            if (inline && tab == 3) "歌单广场" else tabs[tab].label,
+                            fontWeight = if (inline) FontWeight.SemiBold else FontWeight.Medium,
+                            fontSize = 19.sp,
+                            color = TextDark, maxLines = 1,
+                        )
+                        if (tab == 1) {
+                            BoxWithConstraints {
+                                if (maxWidth >= with(LocalDensity.current) { 44.sp.toDp() } + 10.dp) {
+                                    Text(
+                                        "每日更新", Modifier.padding(start = 8.dp),
+                                        color = TextGray, fontSize = if (inline) 13.sp else 11.sp, maxLines = 1,
+                                    )
+                                }
                             }
-                            Text(
-                                if (wide) "歌单广场" else tabs[tab].label,
-                                fontWeight = if (wide) FontWeight.SemiBold else FontWeight.Medium,
-                                fontSize = if (wide) 18.sp else 19.sp,
-                                color = TextDark, maxLines = 1,
-                            )
-                            PlaylistTopBarFilter(wide = wide, onOpenPlatformPicker = { platformPickerOpen = true })
                         }
-                    } else Text(
-                        tabs[tab].label,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 19.sp,
-                        color = TextDark,
-                    )
+                    }
+                }
+                if (picking) {
+                    PlatformUnderlineRow(leaderboard = tab == 1, inline = false, onDismiss = { picking = false })
+                }
+                if (!picking && tab == 3) {
+                    PlaylistTopBarFilter(onOpenPlatformPicker = openPicker)
                 }
             }
         },
         navigationIcon = { if (!picking) navigationIcon() },
         actions = {
-            if (!picking) when (tab) {
-                1 -> LeaderboardPlatformFilter(wide, onOpenPlatformPicker = { platformPickerOpen = true })
+            if (inline) {
+                if (tab == 3) {
+                    Spacer(Modifier.padding(horizontal = 8.dp).width(1.dp).height(16.dp).background(MeloraAppearance.divider))
+                }
+                PlatformUnderlineRow(leaderboard = tab == 1, inline = true, onDismiss = {})
+            } else if (!picking) when (tab) {
+                1 -> LeaderboardPlatformFilter { picking = true }
                 2, 4 -> if (onSearch != null) {
-                    IconButton(onClick = onSearch) {
-                        Icon(MeloraIcons.Search, if (tab == 4) "搜索听书" else "搜索", tint = TextDark)
+                    if (tab == 4 && wide) {
+                        Surface(
+                            onClick = onSearch,
+                            modifier = Modifier.padding(end = 12.dp).width(204.dp),
+                            color = MeloraAppearance.card,
+                            border = MeloraAppearance.cardBorder,
+                            shape = CircleShape,
+                        ) {
+                            Row(
+                                Modifier.heightIn(min = 44.dp).padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(MeloraIcons.Search, null, Modifier.size(18.dp), tint = TextGray)
+                                Text("搜索听书", fontSize = 14.sp, color = TextGray, maxLines = 1)
+                            }
+                        }
+                    } else {
+                        IconButton(onClick = onSearch) {
+                            Icon(MeloraIcons.Search, if (tab == 4) "搜索听书" else "搜索", tint = TextDark)
+                        }
                     }
                 }
                 else -> Unit
@@ -724,6 +727,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                 ) {
                     // 以扣除常驻侧栏后的可用空间计算，分屏和大字号仍保留完整操作入口。
                     val wideRoot = layout == WindowLayout.Expanded && maxWidth >= 640.dp * density.fontScale.coerceAtLeast(1f)
+                    val wideCatalog = layout.wideContent && catalogPlatformsFit(maxWidth, density.fontScale)
                     MainTabHost(rootTab, pushedTab, bottomMode) { visibleTab ->
                         Box(Modifier.fillMaxSize().onGloballyPositioned {
                             if (pendingDrawerTab == visibleTab && currentTab == visibleTab) closeDrawer()
@@ -743,18 +747,19 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                                     }
                                 }
                             }
+                            val discoverSearch: (() -> Unit)? =
+                                if (bottomMode && visibleTab == 2) ({ pushPage(0) }) else null
                             val primaryHeader: @Composable () -> Unit = {
                                 MainPageHeader(
                                     tab = visibleTab,
-                                    wide = wideRoot,
+                                    wide = if (visibleTab == 3) wideCatalog else wideRoot,
                                     onTitleClick = { primaryScrollToTopRequest++ },
                                     navigationIcon = menuIcon,
-                                    onSearch = if (bottomMode && visibleTab == 2) ({ pushPage(0) }) else null,
+                                    onSearch = discoverSearch,
                                 )
                             }
                             when (visibleTab) {
                                 0 -> SearchScreen(
-                                    wideRoot = wideRoot,
                                     category = searchCategory,
                                     onCategoryChange = { searchCategory = it },
                                     navigationIcon = menuIcon,
@@ -763,7 +768,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                                     scrollToTopRequest = primaryScrollToTopRequest,
                                     reselectRequest = reselectRequest,
                                 ) { title ->
-                                    MainPageHeader(1, { primaryScrollToTopRequest++ }, menuIcon, titleContent = title, wide = wideRoot)
+                                    MainPageHeader(1, { primaryScrollToTopRequest++ }, menuIcon, titleContent = title, wide = wideCatalog)
                                 }
                                 2 -> {
                                     var catalog by rememberSaveable(
@@ -784,7 +789,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                                             val header: @Composable () -> Unit = {
                                                 MainPageHeader(
                                                     tab = destination.tab,
-                                                    wide = wideRoot,
+                                                    wide = wideCatalog,
                                                     onTitleClick = { scrollRequest++ },
                                                     navigationIcon = backIcon,
                                                 )
@@ -792,18 +797,20 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                                             when (destination) {
                                                 DiscoverCatalog.Playlists -> PlaylistsScreen(primaryHeader = header, scrollToTopRequest = scrollRequest)
                                                 DiscoverCatalog.Leaderboards -> LeaderboardScreen(scrollToTopRequest = scrollRequest) { title ->
-                                                    MainPageHeader(destination.tab, { scrollRequest++ }, backIcon, titleContent = title, wide = wideRoot)
+                                                    MainPageHeader(destination.tab, { scrollRequest++ }, backIcon, titleContent = title, wide = wideCatalog)
                                                 }
                                                 DiscoverCatalog.Audiobooks -> AudiobooksScreen(
                                                     scrollToTopRequest = scrollRequest,
                                                     primaryHeader = { onSearch ->
-                                                        MainPageHeader(4, { scrollRequest++ }, backIcon, onSearch)
+                                                        MainPageHeader(4, { scrollRequest++ }, backIcon, onSearch, wide = wideRoot)
                                                     },
                                                 )
                                             }
                                         },
                                     ) {
                                         DiscoverScreen(
+                                            navigationIcon = menuIcon,
+                                            onSearch = discoverSearch,
                                             reselectRequest = reselectRequest,
                                             wideRoot = wideRoot,
                                             primaryHeader = primaryHeader,
@@ -818,10 +825,9 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                                 3 -> PlaylistsScreen(primaryHeader = primaryHeader, scrollToTopRequest = primaryScrollToTopRequest)
                                 4 -> AudiobooksScreen(
                                     reselectRequest = reselectRequest,
-                                    wideRoot = wideRoot,
                                     scrollToTopRequest = primaryScrollToTopRequest,
                                     primaryHeader = { onSearch ->
-                                        MainPageHeader(4, { primaryScrollToTopRequest++ }, menuIcon, onSearch)
+                                        MainPageHeader(4, { primaryScrollToTopRequest++ }, menuIcon, onSearch, wide = wideRoot)
                                     },
                                 )
                                 5 -> LocalSongsPage(
@@ -1008,7 +1014,7 @@ private fun PlaybackMessage(playback: State<PlayerUiState>, modifier: Modifier) 
 }
 
 @Composable
-private fun LeaderboardPlatformFilter(wide: Boolean, onOpenPlatformPicker: () -> Unit) {
+private fun LeaderboardPlatformFilter(onOpenPlatformPicker: () -> Unit) {
     val currentId by MeloraSettings.leaderboardPlatform.collectAsStateWithLifecycle()
     val platform = PlatformSource.musicPlatform(currentId) ?: PlatformSource.Kuwo
 
@@ -1033,7 +1039,7 @@ private fun LeaderboardPlatformFilter(wide: Boolean, onOpenPlatformPicker: () ->
                 Spacer(Modifier.width(6.dp))
                 Text(
                     sourceAliasDisplay(platform.id, platform.boardLabel),
-                    fontSize = if (wide) 14.sp else 12.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = TextDark,
                     maxLines = 1,

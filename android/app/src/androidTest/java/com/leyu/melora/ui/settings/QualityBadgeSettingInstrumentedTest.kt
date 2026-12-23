@@ -26,7 +26,7 @@ class QualityBadgeSettingInstrumentedTest {
         val initial = QualityBadgeMode.Compact
         try {
             MeloraSettings.updateQualityBadgeMode(initial)
-            compose.setContent { MeloraTheme { BasicSettingsSubPage(onBack = {}) } }
+            compose.setContent { MeloraTheme { SettingsPageContent(SettingsSubPage.Basic, onBack = {}) } }
 
             val radio = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)
             val modes = QualityBadgeMode.entries

@@ -4,7 +4,6 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.widget.Toast
 import com.leyu.melora.ui.common.rememberListEdgeEffect
-import com.leyu.melora.ui.common.PageBackHandler as BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,7 +21,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,6 +75,9 @@ internal val SettingsTextSub: Color get() = MeloraAppearance.textSub
 internal val SettingsCardBg: Color get() = MeloraAppearance.card
 internal val SettingsBrandBlue: Color get() = MeloraAppearance.brand
 internal val SettingsDividerSoft: Color get() = MeloraAppearance.divider
+
+internal val LocalCompactSettingsForm = compositionLocalOf { false }
+internal val SettingsCompactRowHeight = 54.dp
 
 internal inline fun Context.launchSystemFilePicker(onUnavailable: () -> Unit = {}, launch: () -> Unit) {
     try {
@@ -118,47 +120,67 @@ internal fun AudioQualitySetting(
     )
 }
 
-@Composable
-internal fun SettingsPageContent(
-    subPage: SettingsSubPage,
-    onOpenDrawer: (() -> Unit)?,
-    onNavigate: (SettingsSubPage) -> Unit,
-    onBack: () -> Unit,
-) {
-    when (subPage) {
-        SettingsSubPage.None -> SettingsMainMenu(onOpenDrawer = onOpenDrawer, onNavigate = onNavigate)
-        SettingsSubPage.Basic -> BasicSettingsSubPage(onBack = onBack)
-        SettingsSubPage.CustomSource -> ChromeScaffold(expectedTopBarHeight = 64.dp, topBar = { SubPageTopBar(title = "自定义源管理", onBack = onBack) }) {
-            LxSourceScreen()
+/** 按手机阅读顺序声明，宽屏时整组移到指定列。标题和同组控件始终一起排。 */
+internal class SettingsFormScope(private val compact: Boolean) {
+    class Entry(val key: String?, val trailing: Boolean, val content: @Composable () -> Unit)
+    internal val entries = mutableListOf<Entry>()
+    private var trailing = false
+
+    fun section(title: String, trailing: Boolean = false) {
+        this.trailing = trailing
+        item { SectionCaption(title) }
+    }
+
+    fun item(key: String? = null, content: @Composable () -> Unit) {
+        entries += Entry(key, trailing, content)
+    }
+
+    fun groupedCards(vararg sections: @Composable () -> Unit) {
+        if (compact) {
+            item {
+                SettingsCard(contentPadding = PaddingValues(0.dp)) {
+                    sections.forEachIndexed { index, content ->
+                        if (index > 0) SettingsDivider(Modifier.padding(horizontal = 16.dp))
+                        content()
+                    }
+                }
+            }
+        } else {
+            sections.forEach { content ->
+                item { SettingsCard(contentPadding = PaddingValues(0.dp)) { content() } }
+            }
         }
-        SettingsSubPage.Playback -> PlaybackSettingsSubPage(onBack = onBack)
-        SettingsSubPage.Download -> DownloadSettingsSubPage(onBack = onBack)
-        SettingsSubPage.DesktopLyrics -> DesktopLyricsSubPage(onBack = onBack)
-        SettingsSubPage.Others -> OtherSettingsSubPage(onBack = onBack)
-        SettingsSubPage.About -> AboutSubPage(onBack = onBack)
-        SettingsSubPage.LocalMusic -> LocalMusicSettingsSubPage(onBack = onBack)
-        SettingsSubPage.Sync -> SyncSettingsSubPage(onBack)
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SettingsSubPageScaffold(
-    title: String,
-    onBack: () -> Unit,
-    content: LazyListScope.() -> Unit,
-) {
-    BackHandler(onBack = onBack)
-    ChromeScaffold(expectedTopBarHeight = 64.dp, topBar = { SubPageTopBar(title = title, onBack = onBack) }) {
-        LazyColumn(
-            overscrollEffect = rememberListEdgeEffect(),
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            contentPadding = chromeContentPadding(PaddingValues(top = 8.dp, bottom = 32.dp)),
-            content = content,
-        )
+internal fun SettingsForm(split: Boolean, content: SettingsFormScope.() -> Unit) {
+    val compact = LocalCompactSettingsForm.current
+    val entries = SettingsFormScope(compact).apply(content).entries
+    val spacing = Arrangement.spacedBy(if (compact) 6.dp else 14.dp)
+    LazyColumn(
+        overscrollEffect = rememberListEdgeEffect(),
+        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+        verticalArrangement = spacing,
+        contentPadding = chromeContentPadding(PaddingValues(
+            top = if (compact) 4.dp else 8.dp,
+            bottom = if (compact) 16.dp else 32.dp,
+        )),
+    ) {
+        if (split) {
+            // 一次纵向滚动，两列按各自内容自然排列，避免按行对齐造成大块空白。
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                    for (trailing in listOf(false, true)) {
+                        Column(Modifier.weight(1f), verticalArrangement = spacing) {
+                            entries.forEach { if (it.trailing == trailing) it.content() }
+                        }
+                    }
+                }
+            }
+        } else {
+            entries.forEach { entry -> item(key = entry.key) { entry.content() } }
+        }
     }
 }
 
@@ -186,12 +208,14 @@ internal fun SettingsDivider(modifier: Modifier = Modifier) {
 
 @Composable
 internal fun SectionCaption(text: String, modifier: Modifier = Modifier) {
+    val compact = LocalCompactSettingsForm.current
     Text(
         text = text,
         fontSize = 13.sp,
         fontWeight = FontWeight.SemiBold,
         color = SettingsTextSub,
-        modifier = modifier.padding(start = 6.dp, top = 4.dp),
+        lineHeight = if (compact) 18.sp else TextUnit.Unspecified,
+        modifier = modifier.padding(start = 6.dp, top = if (compact) 2.dp else 4.dp),
     )
 }
 
@@ -200,8 +224,19 @@ private data class SettingsMenuEntry(
     val tone: MenuTone,
     val title: String,
     val description: String,
+    val summary: String,
     val destination: SettingsSubPage,
 )
+
+internal fun landscapeSettingsMenuColumns(width: Dp, fontScale: Float): Int {
+    val cellWidth = 100.dp + 140.dp * fontScale
+    val available = width - 32.dp
+    return when {
+        available >= cellWidth * 3 -> 3
+        available >= cellWidth * 2 -> 2
+        else -> 1
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -209,36 +244,27 @@ internal fun SettingsMainMenu(
     onBackToLibrary: (() -> Unit)? = null,
     onOpenDrawer: (() -> Unit)?,
     onNavigate: (SettingsSubPage) -> Unit,
+    columns: Int = 1,
 ) {
-    val primaryEntries = listOf(
-        SettingsMenuEntry(DuotoneIcons.Tune, MenuTone.Royal, "基本设置", "主题、音质徽标、播放界面与行为", SettingsSubPage.Basic),
-        SettingsMenuEntry(DuotoneIcons.AudioSource, MenuTone.Mint, "自定义源", "管理音源脚本、离线源导入与导出", SettingsSubPage.CustomSource),
-        SettingsMenuEntry(DuotoneIcons.Playback, MenuTone.Amber, "播放设置", "启动播放、播放进度、音质偏好", SettingsSubPage.Playback),
-        SettingsMenuEntry(DuotoneIcons.Download, MenuTone.Teal, "下载设置", "下载路径、音质、命名与嵌入标签", SettingsSubPage.Download),
-        SettingsMenuEntry(DuotoneIcons.Lyrics, MenuTone.Purple, "桌面歌词", "悬浮窗歌词、字体、透明度与排版", SettingsSubPage.DesktopLyrics),
-    )
-    val secondaryEntries = listOf(
-        SettingsMenuEntry(DuotoneIcons.Local, MenuTone.Green, "本地歌曲", "媒体库扫描、自定义文件夹与排除规则", SettingsSubPage.LocalMusic),
-        SettingsMenuEntry(DuotoneIcons.Sync, MenuTone.Royal, "同步与备份", "本地与网络备份、恢复与多设备记录同步", SettingsSubPage.Sync),
-        SettingsMenuEntry(DuotoneIcons.MoreSettings, MenuTone.Sky, "其他设置", "墨水屏模式、自动更新与缓存管理", SettingsSubPage.Others),
-        SettingsMenuEntry(DuotoneIcons.Info, MenuTone.Slate, "关于乐屿", "版本 v${BuildConfig.VERSION_NAME} · Media3 播放引擎", SettingsSubPage.About),
-    )
+    val entries = remember {
+        listOf(
+            SettingsMenuEntry(DuotoneIcons.Tune, MenuTone.Royal, "基本设置", "主题、音质徽标、播放界面与行为", "主题、外观与界面行为", SettingsSubPage.Basic),
+            SettingsMenuEntry(DuotoneIcons.AudioSource, MenuTone.Mint, "自定义源", "管理音源脚本、离线源导入与导出", "音源管理、导入与导出", SettingsSubPage.CustomSource),
+            SettingsMenuEntry(DuotoneIcons.Playback, MenuTone.Amber, "播放设置", "启动播放、播放进度、音质偏好", "启动播放、进度与音质", SettingsSubPage.Playback),
+            SettingsMenuEntry(DuotoneIcons.Download, MenuTone.Teal, "下载设置", "下载路径、音质、命名与嵌入标签", "路径、音质与文件命名", SettingsSubPage.Download),
+            SettingsMenuEntry(DuotoneIcons.Lyrics, MenuTone.Purple, "桌面歌词", "悬浮窗歌词、字体、透明度与排版", "悬浮窗、字体与排版", SettingsSubPage.DesktopLyrics),
+            SettingsMenuEntry(DuotoneIcons.Local, MenuTone.Green, "本地歌曲", "媒体库扫描、自定义文件夹与排除规则", "扫描、目录与排除规则", SettingsSubPage.LocalMusic),
+            SettingsMenuEntry(DuotoneIcons.Sync, MenuTone.Royal, "同步与备份", "本地与网络备份、恢复与多设备记录同步", "同步、备份与恢复", SettingsSubPage.Sync),
+            SettingsMenuEntry(DuotoneIcons.MoreSettings, MenuTone.Sky, "其他设置", "墨水屏模式、自动更新与缓存管理", "墨水屏、更新与缓存", SettingsSubPage.Others),
+            SettingsMenuEntry(DuotoneIcons.Info, MenuTone.Slate, "关于乐屿", "版本 v${BuildConfig.VERSION_NAME} · Media3 播放引擎", "版本 v${BuildConfig.VERSION_NAME} · 常见问题", SettingsSubPage.About),
+        )
+    }
 
     ChromeScaffold(expectedTopBarHeight = 64.dp, topBar = {
         TopAppBar(
             windowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
             colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
-            navigationIcon = {
-                if (onBackToLibrary != null) {
-                    IconButton(onClick = onBackToLibrary) {
-                        Icon(MeloraIcons.Back, contentDescription = "返回我的", tint = SettingsTextMain)
-                    }
-                } else if (onOpenDrawer != null) {
-                    IconButton(onClick = onOpenDrawer) {
-                        Icon(MeloraIcons.Menu, contentDescription = "打开侧栏", tint = SettingsTextMain)
-                    }
-                }
-            },
+            navigationIcon = { SettingsNavigationIcon(onBackToLibrary, onOpenDrawer) },
             title = {
                 Text(
                     text = "设置",
@@ -257,8 +283,12 @@ internal fun SettingsMainMenu(
             verticalArrangement = Arrangement.spacedBy(14.dp),
             contentPadding = chromeContentPadding(PaddingValues(top = 0.dp, bottom = 24.dp)),
         ) {
-            item { SettingsMenuGroup(primaryEntries, onNavigate) }
-            item { SettingsMenuGroup(secondaryEntries, onNavigate) }
+            if (columns > 1) {
+                item { SettingsMenuGroup(entries, onNavigate, columns) }
+            } else {
+                item { SettingsMenuGroup(entries.take(5), onNavigate) }
+                item { SettingsMenuGroup(entries.drop(5), onNavigate) }
+            }
         }
     }
 }
@@ -267,18 +297,27 @@ internal fun SettingsMainMenu(
 private fun SettingsMenuGroup(
     entries: List<SettingsMenuEntry>,
     onNavigate: (SettingsSubPage) -> Unit,
+    columns: Int = 1,
 ) {
+    val compact = columns > 1
+    val rows = entries.chunked(columns)
     SettingsCard(contentPadding = PaddingValues(0.dp)) {
-        entries.forEachIndexed { index, entry ->
-            SettingsEntryItem(
-                icon = entry.icon,
-                title = entry.title,
-                desc = entry.description,
-                menuTone = entry.tone,
-                onClick = { onNavigate(entry.destination) },
-            )
-            if (index < entries.lastIndex) {
-                SettingsDivider(Modifier.padding(start = 60.dp))
+        rows.forEachIndexed { index, row ->
+            Row {
+                row.forEach { entry ->
+                    Column(Modifier.weight(1f)) {
+                        if (index > 0) SettingsDivider(Modifier.padding(start = 60.dp, end = if (compact) 16.dp else 0.dp))
+                        SettingsEntryItem(
+                            icon = entry.icon,
+                            title = entry.title,
+                            desc = if (compact) entry.summary else entry.description,
+                            menuTone = entry.tone,
+                            compactMenu = compact,
+                            onClick = { onNavigate(entry.destination) },
+                        )
+                    }
+                }
+                repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
     }
@@ -307,9 +346,11 @@ internal fun SettingsEntryItem(
     enabled: Boolean = true,
     status: String? = null,
     menuTone: MenuTone? = null,
+    compactMenu: Boolean = false,
     onClick: () -> Unit,
 ) {
     val compact = menuTone != null
+    val condensed = compactMenu || LocalCompactSettingsForm.current
     val chevronTint = when {
         MeloraAppearance.isDark || (compact && MeloraAppearance.isEInk) -> MeloraAppearance.textMuted
         compact -> SettingsTextSub.copy(alpha = 0.80f)
@@ -318,9 +359,18 @@ internal fun SettingsEntryItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp)
+            .heightIn(min = when {
+                compactMenu -> 60.dp
+                condensed -> SettingsCompactRowHeight
+                else -> 48.dp
+            })
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = if (compact) 12.dp else 14.dp),
+            .padding(horizontal = 16.dp, vertical = when {
+                compactMenu -> 8.dp
+                condensed -> 4.dp
+                compact -> 12.dp
+                else -> 14.dp
+            }),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
@@ -328,9 +378,18 @@ internal fun SettingsEntryItem(
             Spacer(Modifier.width(12.dp))
         }
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = SettingsTextMain)
+            val maxLines = if (compactMenu) 1 else Int.MAX_VALUE
+            Text(
+                title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = SettingsTextMain,
+                maxLines = maxLines, overflow = TextOverflow.Ellipsis,
+                lineHeight = if (condensed) 20.sp else TextUnit.Unspecified,
+            )
             if (!desc.isNullOrBlank()) {
-                Text(desc, fontSize = 12.sp, color = SettingsTextSub, modifier = Modifier.padding(top = 2.dp))
+                Text(
+                    desc, fontSize = 12.sp, color = SettingsTextSub, modifier = Modifier.padding(top = 2.dp),
+                    maxLines = maxLines, overflow = TextOverflow.Ellipsis,
+                    lineHeight = if (condensed) 17.sp else TextUnit.Unspecified,
+                )
             }
         }
         if (status != null) {
@@ -366,10 +425,17 @@ internal fun SettingsPreferenceLabel(
     modifier: Modifier = Modifier,
     subtitleSize: TextUnit = 11.sp,
 ) {
+    val compact = LocalCompactSettingsForm.current
     Column(modifier) {
-        Text(title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = SettingsTextMain)
+        Text(
+            title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = SettingsTextMain,
+            lineHeight = if (compact) 20.sp else TextUnit.Unspecified,
+        )
         if (subtitle != null) {
-            Text(subtitle, fontSize = subtitleSize, color = SettingsTextSub, modifier = Modifier.padding(top = 2.dp))
+            Text(
+                subtitle, fontSize = subtitleSize, color = SettingsTextSub, modifier = Modifier.padding(top = 2.dp),
+                lineHeight = if (compact) (subtitleSize.value + 5).sp else TextUnit.Unspecified,
+            )
         }
     }
 }
@@ -384,10 +450,12 @@ internal fun SwitchItem(
     labelEndPadding: Dp = 0.dp,
     onCheckedChange: (Boolean) -> Unit,
 ) {
+    val compact = LocalCompactSettingsForm.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .heightIn(min = if (compact) SettingsCompactRowHeight else 0.dp)
+            .padding(horizontal = 16.dp, vertical = if (compact) 2.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {

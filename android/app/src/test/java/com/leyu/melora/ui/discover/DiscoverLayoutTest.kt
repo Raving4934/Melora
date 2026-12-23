@@ -12,16 +12,18 @@ import org.junit.Test
 class DiscoverLayoutTest {
 
     @Test
-    fun topCardStripKeepsTheOneOneTwoTwoGeometry() {
-        assertEquals(175, DISCOVER_TOP_CARD_HEIGHT_DP)
-        assertEquals(83, discoverStackCardHeightDp())
+    fun featuredShelfAdaptsToWidthAndTextScale() {
+        assertEquals(3, discoverPlaylistColumns(288.dp, 1f, false))
+        assertEquals(2, discoverPlaylistColumns(288.dp, 1.5f, false))
+        assertEquals(4, discoverPlaylistColumns(568.dp, 1f, false))
+        assertEquals(6, discoverPlaylistColumns(866.dp, 1f, true))
     }
 
     @Test
     fun featuredPlaylistsFillTheWideLandscapePane() {
         assertTrue(usesWideDiscoverLayout(1040.dp, 1280.dp, 800.dp))
-        assertTrue(usesWideDiscoverLayout(876.dp, 1116.dp, 800.dp))
-        assertFalse(usesWideDiscoverLayout(875.dp, 1115.dp, 800.dp))
+        assertTrue(usesWideDiscoverLayout(866.dp, 1116.dp, 800.dp))
+        assertFalse(usesWideDiscoverLayout(865.dp, 1115.dp, 800.dp))
         assertFalse(usesWideDiscoverLayout(1040.dp, 1280.dp, 480.dp))
         assertFalse(usesWideDiscoverLayout(1040.dp, 1280.dp, 1600.dp))
         assertFalse(usesWideDiscoverLayout(1040.dp, 1280.dp, 800.dp, fontScale = 1.5f))
@@ -34,6 +36,16 @@ class DiscoverLayoutTest {
         assertEquals(1, discoverBookColumns(800.dp, 1.5f, wideRoot = true))
         assertEquals(2, discoverBookColumns(960.dp, 1.5f, wideRoot = true))
         assertEquals(1, discoverBookColumns(960.dp, 1f, wideRoot = false))
+    }
+
+    @Test
+    fun tabletHeaderRequiresEnoughRoomForRoutesAndRecommendations() {
+        assertTrue(usesTabletDiscoverHeader(1040.dp, 800.dp, 1f))
+        assertTrue(usesTabletDiscoverHeader(720.dp, 1120.dp, 1f))
+        assertFalse(usesTabletDiscoverHeader(623.dp, 800.dp, 1f))
+        assertFalse(usesTabletDiscoverHeader(850.dp, 639.dp, 1f))
+        assertFalse(usesTabletDiscoverHeader(720.dp, 1120.dp, 1.5f))
+        assertTrue(usesTabletDiscoverHeader(950.dp, 800.dp, 1.5f))
     }
 
     @Test

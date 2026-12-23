@@ -42,6 +42,7 @@ import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.playback.MeloraSettings
@@ -64,7 +65,9 @@ class EInkSettingsNavigationTest {
         val original = MeloraSettings.eInkMode.value
         try {
             MeloraSettings.updateEInkMode(false)
-            compose.setContent { MeloraTheme { SettingsMasterScreen() } }
+            compose.setContent {
+                SettingsTestViewport(DpSize(390.dp, 800.dp)) { SettingsMasterScreen() }
+            }
             val entry = hasText("其他设置") and hasClickAction()
             compose.onNode(hasScrollAction()).performScrollToNode(entry)
             val row = compose.onNode(entry)

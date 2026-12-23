@@ -32,6 +32,10 @@ internal fun ImageVector.Builder.roundedLine(path: String, width: Float, alpha: 
 }
 
 internal object DuotoneIcons {
+    val Flame by duotoneIcon("Flame") {
+        shape("M12 1c6 4 9 8 9 13a9 9 0 0 1-18 0c0-2.2 1-5 3-7 .4 1.8 1.4 3.2 2.4 3.5C11 8 12 5 12 1Z", 0.43f)
+        shape("M13.5 10c1 3.5 4 4.8 4 7.4a5.5 5.5 0 0 1-11-.3c0-1.4.6-2.8 1.3-3.7q.6 2.2 2.3 2.4c2-1.9 2.6-3.4 3.4-5.8Z")
+    }
     private const val Disc = "M1.5 12a10.5 10.5 0 1 0 21 0a10.5 10.5 0 1 0-21 0Z"
 
     val Search by duotoneIcon("Search") {

@@ -108,7 +108,7 @@ class SyncSettingsPageInstrumentedTest {
                     LocalDensity provides (fontScale?.let { Density(density.density, it) } ?: density),
                     LocalActivityResultRegistryOwner provides checkNotNull(picker ?: LocalActivityResultRegistryOwner.current),
                 ) {
-                    MeloraTheme { SyncSettingsSubPage {} }
+                    MeloraTheme { SettingsPageContent(SettingsSubPage.Sync, onBack = {}) }
                 }
             }
         }
@@ -504,7 +504,7 @@ class SyncSettingsPageInstrumentedTest {
                 CompositionLocalProvider(LocalContext provides context) {
                     MeloraTheme {
                         // 窄屏上同步说明会换行，忙态也应保持同一排版高度。
-                        Box(Modifier.width(300.dp)) { SyncSettingsSubPage {} }
+                        Box(Modifier.width(300.dp)) { SettingsPageContent(SettingsSubPage.Sync, onBack = {}) }
                     }
                 }
             }

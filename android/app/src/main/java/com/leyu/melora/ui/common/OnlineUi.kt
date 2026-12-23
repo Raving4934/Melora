@@ -343,11 +343,13 @@ fun OnlineSongRow(
     selected: Boolean = false,
     platformDotColor: Color? = null,
     leadingIndex: Int? = null,
+    ranked: Boolean = false,
     highlightContainer: Boolean = false,
     inCard: Boolean = false,
     onRemoveFromPlaylist: (() -> Unit)? = null,
     beforeMore: (@Composable () -> Unit)? = null,
     libraryRow: Boolean = false,
+    beforeQuickActions: (@Composable () -> Unit)? = null,
 ) {
     val shared = LocalSongListState.current
     val showCovers by shared.showCovers
@@ -360,9 +362,11 @@ fun OnlineSongRow(
     val qualityBadge = remember(song, matchedLocal) {
         if (matchedLocal != null) matchedLocal.qualityBadge else song.bestQualityBadge
     }
-    val artwork = if (showCovers && song.source == LocalSong.SOURCE && matchedLocal != null) {
+    val chapter = song.isBookChapter && leadingIndex != null
+    val showArt = showCovers && !chapter
+    val artwork = if (showArt && song.source == LocalSong.SOURCE && matchedLocal != null) {
         rememberLocalSongArtwork(matchedLocal, null)
-    } else rememberOnlineSongCover(song, enabled = showCovers)
+    } else rememberOnlineSongCover(song, enabled = showArt)
     val highlighted = isCurrent ?: isCurrentListSong(song)
     val rowBg = if (highlightContainer && highlighted) {
         BrandBlue.copy(alpha = if (com.leyu.melora.ui.theme.MeloraAppearance.isDark) 0.16f else 0.08f)
@@ -392,19 +396,24 @@ fun OnlineSongRow(
     ) {
         if (leadingIndex != null) {
             Text(
-                text = "%02d".format(leadingIndex),
-                fontSize = 12.5.sp,
-                fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (highlighted) BrandBlue.copy(alpha = 0.85f) else TextMuted,
+                text = if (ranked) leadingIndex.toString() else leadingIndex.toString().padStart(2, '0'),
+                fontSize = if (ranked) 15.sp else 13.sp,
+                fontWeight = if (highlighted || ranked) FontWeight.SemiBold else FontWeight.Normal,
+                color = when {
+                    ranked && leadingIndex == 1 -> MeloraAppearance.accent
+                    ranked && leadingIndex == 2 && !MeloraAppearance.isEInk -> Color(0xFFE28A31)
+                    ranked && leadingIndex == 3 || highlighted -> BrandBlue
+                    else -> TextSub
+                },
                 style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
                 textAlign = TextAlign.Center,
                 maxLines = 1,
-                modifier = Modifier.widthIn(min = 26.dp).padding(end = 8.dp),
+                modifier = Modifier.widthIn(min = if (chapter) 44.dp else 36.dp).padding(end = 8.dp),
             )
         }
         // 关闭单曲封面时整个封面位移除，文字左移，左边缘与表头严格对齐
-        if (showCovers) {
-            SongArtwork(artwork, Modifier.size(if (libraryRow) 48.dp else 42.dp), cornerRadius = 10)
+        if (showArt) {
+            SongArtwork(artwork, Modifier.size(if (libraryRow || leadingIndex != null) 48.dp else 42.dp), cornerRadius = 10)
             Spacer(Modifier.width(12.dp))
         }
         val metadata: @Composable RowScope.(Boolean) -> Unit = { albumColumn ->
@@ -470,7 +479,16 @@ fun OnlineSongRow(
                 )
             }
         }
-        if (!song.isBookChapter && isWideSongListWindow()) {
+        if (chapter) {
+            val point = rememberBookResumePoint(song, chapterOnly = true)
+            Text(song.name, Modifier.weight(1f).padding(end = 10.dp),
+                color = if (highlighted) BrandBlue else TextMain, fontSize = 14.sp,
+                fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!selectionMode) point.chapterProgressLabel()?.let { progress ->
+                Text(progress, Modifier.padding(end = 12.dp), fontSize = 12.sp,
+                    color = if (highlighted) BrandBlue else TextSub, maxLines = 1)
+            }
+        } else if (!song.isBookChapter && isWideSongListWindow() && beforeQuickActions == null) {
             // 操作区、封面和序号扣除后再分栏，空专辑也占同样的列宽。
             BoxWithConstraints(Modifier.weight(1f)) {
                 val split = maxWidth >= 460.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
@@ -483,6 +501,7 @@ fun OnlineSongRow(
             selectionMode, selected, onMore, onClick, matchedLocal, isFavorite,
             compactWithDuration = song.isBookChapter, onRemoveFromPlaylist = onRemoveFromPlaylist,
             beforeMore = beforeMore,
+            beforeQuickActions = beforeQuickActions,
         ) { song }
     }
 }
@@ -603,7 +622,7 @@ internal fun rememberBookAlbumResumePoint(source: String, albumId: String): Pair
 
 /** 最近与收藏听书只读已有元数据/断点，不为展示卡片发起网络请求。 */
 @Composable
-internal fun rememberBookAlbumSubtitle(source: String, albumId: String, author: String, total: Int = 0): String {
+internal fun rememberBookAlbumSummary(source: String, albumId: String, author: String, total: Int = 0): BookAlbumSummary {
     val (point, recentChapter) = rememberBookAlbumResumePoint(source, albumId)
     val id = remember(source, albumId) { canonicalBookId(source, albumId) }
     return remember(source, id, author, total, point, recentChapter) {
@@ -612,20 +631,36 @@ internal fun rememberBookAlbumSubtitle(source: String, albumId: String, author: 
         }
         val resolvedAuthor = listOf(author, point?.song?.singer.orEmpty(), recentChapter?.singer.orEmpty(),
             metadata?.author.orEmpty()).firstOrNull { it.isNotBlank() && !it.equals("null", true) }.orEmpty()
-        bookAlbumSubtitle(resolvedAuthor, point, total.takeIf { it > 0 } ?: metadata?.total ?: 0)
+        val totalChapters = total.takeIf { it > 0 } ?: metadata?.total ?: 0
+        BookAlbumSummary(
+            creator = resolvedAuthor.trim().ifBlank { "未知作者/主播" },
+            percent = point?.let { bookAlbumProgressPercent(it, totalChapters) },
+            chapter = point?.song ?: recentChapter,
+        )
     }
 }
 
+internal data class BookAlbumSummary(val creator: String, val percent: Int?, val chapter: OnlineSong?) {
+    val subtitle: String get() = listOfNotNull(creator, percent?.let { "进度 $it%" }).joinToString(" · ")
+}
+
+@Composable
+internal fun rememberBookAlbumSubtitle(source: String, albumId: String, author: String, total: Int = 0): String =
+    rememberBookAlbumSummary(source, albumId, author, total).subtitle
+
 internal fun bookAlbumSubtitle(author: String, point: BookResumePoint?, total: Int = 0): String {
     val creator = author.trim().ifBlank { "未知作者/主播" }
-    val progress = point?.let { bookAlbumProgressPercent(it, total) }?.let { "进度 $it%" }
-    return listOfNotNull(creator, progress).joinToString(" · ")
+    return BookAlbumSummary(creator, point?.let { bookAlbumProgressPercent(it, total) }, point?.song).subtitle
+}
+
+internal fun chapterHistoryStatus(point: BookResumePoint): String = when {
+    point.completed -> "已听完本集"
+    point.positionMs > 0 -> "已听 ${LocalSong.formatDuration(point.positionMs / 1000)}"
+    else -> "继续收听"
 }
 
 internal fun chapterHistorySubtitle(point: BookResumePoint): String {
-    val status = if (point.completed) "已听完本集" else if (point.positionMs > 0) {
-        "已听 ${LocalSong.formatDuration(point.positionMs / 1000)}"
-    } else "继续收听"
+    val status = chapterHistoryStatus(point)
     val book = point.song.albumName
     return if (book.isBlank()) status else "$book · $status"
 }

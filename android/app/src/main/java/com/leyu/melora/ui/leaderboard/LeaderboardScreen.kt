@@ -10,6 +10,13 @@ import com.leyu.melora.ui.common.PlayAllPill
 import com.leyu.melora.ui.common.ChromeScaffold
 import com.leyu.melora.ui.common.DetailPageHost
 import com.leyu.melora.ui.common.CollectionDetailBanner
+import com.leyu.melora.ui.common.CollectionSongSearch
+import com.leyu.melora.ui.common.FilteredSongs
+import com.leyu.melora.ui.common.SongSelectionState
+import com.leyu.melora.ui.common.SongSelectionTopBar
+import com.leyu.melora.ui.common.SongSelectionButton
+import com.leyu.melora.ui.common.SongBatchActionsBar
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import com.leyu.melora.ui.common.CollectionTrackList
 import com.leyu.melora.ui.common.CollectionDetailMaxWidth
 import com.leyu.melora.ui.common.CollectionDetailSidePadding
@@ -30,6 +37,7 @@ import com.leyu.melora.ui.common.PageBackHandler as BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.OverscrollEffect
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -47,11 +55,11 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -77,12 +85,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -322,10 +327,8 @@ private fun playBoard(context: Context, platform: String, board: BoardItem) {
 private val peakBadges = listOf(Color(0xFFB93253), Color(0xFFAB5014), Color(0xFF315FBF))
 private val peakBadgesDark = listOf(Color(0xFFFF8DA7), Color(0xFFFFB46B), Color(0xFF87B3FF))
 
-private val featuredGradients = listOf(
-    Brush.verticalGradient(listOf(Color(0xFF973E48), Color(0xFF713842), Color(0xFF34202A))),
-    Brush.verticalGradient(listOf(Color(0xFF6228A0), Color(0xFF4C2A80), Color(0xFF241835))),
-    Brush.verticalGradient(listOf(Color(0xFF117498), Color(0xFF185675), Color(0xFF102D43))),
+private val featuredDiscColor = Brush.radialGradient(
+    listOf(Color(0xFF262A35), Color(0xFF171A21), Color(0xFF0E1118)),
 )
 
 private val GenreCoverRadius = 16.dp
@@ -336,7 +339,7 @@ private val genreTagColors = listOf(
 private val FeaturedTopGap = 8.dp
 private const val LIST_COVER_FRACTION = 0.36f
 private const val FEATURED_BOARD_MIN_CARD_WIDTH_DP = 172f
-private const val FEATURED_BOARD_SPACING_DP = 12f
+private const val FEATURED_BOARD_COLUMN_RESERVE_DP = 8f
 private const val GENRE_BOARD_MIN_CARD_WIDTH_DP = 132f
 private const val GENRE_BOARD_SPACING_DP = 8f
 
@@ -348,16 +351,16 @@ internal enum class FeaturedBoardLayout(val columns: Int) {
         List, CompactGrid -> 12.dp
         Grid -> 16.dp
     }
-    val titleSize get() = if (this == CompactGrid) 15.sp else 23.sp
-    val titleLineHeight get() = if (this == CompactGrid) 21.sp else 29.sp
-    val playSize get() = if (this == CompactGrid) 32.dp else 36.dp
+    val titleSize get() = if (this == CompactGrid) 14.sp else 17.sp
+    val titleLineHeight get() = if (this == CompactGrid) 18.sp else 22.sp
+    val playSize get() = if (this == CompactGrid) 30.dp else 32.dp
     val rowGap get() = if (isGrid) 16.dp else 12.dp
-    val coverSize get() = if (this == CompactGrid) 44.dp else 74.dp
-    val coverSpacing get() = if (this == CompactGrid) 7.dp else 18.dp
+    val coverSize get() = if (this == CompactGrid) 40.dp else 54.dp
+    val discInset get() = if (this == CompactGrid) 9.dp else 14.dp
     val sectionsGap get() = 8.dp
 
     fun headerHeight(density: Density) = with(density) {
-        maxOf(coverSize + 12.dp, titleLineHeight.toDp() + playSize + 14.dp)
+        maxOf(48.dp, coverSize, titleLineHeight.toDp() * 2)
     }
 
     fun songHeight(density: Density) = with(density) {
@@ -378,7 +381,7 @@ internal fun leaderboardFeaturedLayout(
     fontScale: Float = 1f,
     compact: Boolean = false,
 ): FeaturedBoardLayout {
-    val cardWidth = (availableWidthDp - 2 * FEATURED_BOARD_SPACING_DP) / 3f
+    val cardWidth = availableWidthDp / 3f - FEATURED_BOARD_COLUMN_RESERVE_DP
     return when {
         cardWidth < FEATURED_BOARD_MIN_CARD_WIDTH_DP * fontScale.coerceAtLeast(1f) -> FeaturedBoardLayout.List
         compact || cardWidth < 248f -> FeaturedBoardLayout.CompactGrid
@@ -505,7 +508,7 @@ fun LeaderboardScreen(
             ChromeScaffold(
                 modifier = Modifier.fillMaxSize(),
                 expectedTopBarHeight = 64.dp,
-                topBar = { primaryHeader { LeaderboardTitle(featuredLayout.isGrid) } },
+                topBar = { primaryHeader { LeaderboardTitle() } },
             ) {
                 PullRefreshContainer(
                     scrollState = page.listState,
@@ -634,25 +637,19 @@ private fun LeaderboardBody(
             items = featuredRows,
             key = featuredRowKey,
         ) { rowItems ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(FEATURED_BOARD_SPACING_DP.dp),
-            ) {
-                rowItems.forEach { board ->
-                    val position = boards.indexOf(board)
-                    key(board.bangid) {
-                        BoardPeekCard(
-                            platform = platform.id,
-                            board = board,
-                            layout = featuredLayout,
-                            position = position,
-                            preview = previewStates.getValue(board.bangid),
-                            onOpen = { onOpen(board) },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
+            FeaturedBoardRow(featuredLayout, rowItems.size) { index, modifier ->
+                val board = rowItems[index]
+                key(board.bangid) {
+                    BoardPeekCard(
+                        platform = platform.id,
+                        board = board,
+                        layout = featuredLayout,
+                        position = boards.indexOf(board),
+                        preview = previewStates.getValue(board.bangid),
+                        onOpen = { onOpen(board) },
+                        modifier = modifier,
+                    )
                 }
-                repeat(featuredColumns - rowItems.size) { Spacer(Modifier.weight(1f)) }
             }
         }
 
@@ -767,7 +764,9 @@ internal fun BoardDetailContent(
     val queueId = "board.${platform.id}.${board.bangid}"
     val listState = rememberLazyListState()
     val scrollToTop = rememberFastScrollToTop(listState)
-    BackHandler(onBack = onBack)
+    val selection = remember { SongSelectionState() }
+    val query = rememberTextFieldState()
+    BackHandler { if (selection.active) selection.finish() else onBack() }
     var page by remember { mutableStateOf(OnlineCache.peek<SongPage>(boardPageCacheKey(platform.id, board.bangid))) }
     var request by remember { mutableStateOf<Int?>(1) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -801,7 +800,7 @@ internal fun BoardDetailContent(
         if (request == null && latest.hasMore()) request = latest.page + 1
     }
 
-    val playAll: () -> Unit = {
+    fun playBoard(tracks: List<OnlineSong>) {
         recordContainerPlayback(
             UserLibrary.PlayContainer(
                 kind = "board",
@@ -814,33 +813,40 @@ internal fun BoardDetailContent(
         )
         PlaybackController.playQueue(
             context,
-            songs.toUiTracks(),
+            tracks.toUiTracks(),
             0,
             queueId,
         )
     }
+    val playAll = { playBoard(songs) }
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        val wide = usesWideCollectionDetail(maxWidth, maxHeight, LocalDensity.current.fontScale)
+        val tablet = usesWideCollectionDetail(maxWidth, maxHeight, LocalDensity.current.fontScale)
+        val wide = tablet && !selection.active
+        val filter = if (tablet) query.text.toString().trim() else ""
+        val filtered = remember(filter, songs) { FilteredSongs(songs, filter) }
+        val results = filtered.items
+        LaunchedEffect(filter) { if (filter.isNotEmpty()) listState.scrollToItem(0) }
         val count = page?.total?.takeIf { it > 0 }?.let { "$it 首" }.orEmpty()
         val detailSource = rememberHazeState()
+        val stage = if (tablet) Modifier.widthIn(max = CollectionDetailMaxWidth)
+            .fillMaxWidth().padding(horizontal = CollectionDetailSidePadding) else Modifier.fillMaxWidth()
         ChromeScaffold(
             contentSource = if (wide) detailSource else null,
-            modifier = if (wide) Modifier.widthIn(max = CollectionDetailMaxWidth).padding(horizontal = CollectionDetailSidePadding) else Modifier,
             expectedTopBarHeight = if (wide) 0.dp else 64.dp,
             topBar = {
-                if (!wide) BoardDetailHeader(board.name, onBack, scrollToTop) {
+                if (selection.active) SongSelectionTopBar(selection, results, modifier = stage) {}
+                else if (!wide) BoardDetailHeader(board.name, onBack, scrollToTop) {
                     if (songs.isNotEmpty()) PlayAllPill(Modifier.padding(end = 8.dp), onClick = playAll)
                 }
             },
+            bottomBar = { SongBatchActionsBar(selection, results) },
         ) {
             LoadMoreOnScroll(
                 listState, enabled = hasMore && songs.isNotEmpty(), loading = request != null, contentCount = songs.size,
-                footerKey = footerKey, fillViewport = true, onLoadMore = ::loadMore,
+                footerKey = footerKey, fillViewport = filter.isEmpty(), onLoadMore = ::loadMore,
             )
             val snapshot = songs
             val sourceUids = remember(snapshot) { snapshot.map(OnlineSong::audioUid) }
-            val panel = if (wide) Modifier.background(MeloraAppearance.card) else Modifier
-            val panelEnd = if (wide) Modifier.clip(RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp)).then(panel) else Modifier
             CollectionTrackList(
                 overscrollEffect = rememberListEdgeEffect(
                     enabled = snapshot.isNotEmpty(),
@@ -851,7 +857,7 @@ internal fun BoardDetailContent(
                 onPlay = playAll.takeIf { snapshot.isNotEmpty() },
                 state = listState, wide = wide, count = count,
                 onBack = onBack, onScrollToTop = scrollToTop,
-                modifier = Modifier.fillMaxSize(),
+                modifier = stage.align(Alignment.TopCenter).fillMaxHeight(),
                 banner = {
                     CollectionDetailBanner(
                         image = board.img ?: songs.firstOrNull()?.img,
@@ -861,16 +867,26 @@ internal fun BoardDetailContent(
                         summary = count,
                         description = "",
                         onBack = onBack,
-                        modifier = Modifier.padding(top = 12.dp, bottom = 18.dp).testTag("board-detail-banner"),
+                        modifier = Modifier.testTag("board-detail-banner"),
+                        compact = true,
                         coverKind = if (board.img != null) CoverKind.Board else CoverKind.Song,
                     ) {
-                        PlayAllPill(enabled = songs.isNotEmpty(), filled = true, onClick = playAll)
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            PlayAllPill(enabled = songs.isNotEmpty(), filled = true, onClick = playAll)
+                            IconButton(onClick = { playBoard(songs.shuffled()) }, enabled = songs.isNotEmpty()) {
+                                Icon(MeloraIcons.Shuffle, "随机播放", tint = TextSub, modifier = Modifier.size(19.dp))
+                            }
+                            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                                CollectionSongSearch(query, scrollingHeader = listState)
+                            }
+                            SongSelectionButton(selection::start, Modifier.padding(start = 8.dp), enabled = results.isNotEmpty())
+                        }
                     }
                 },
             ) {
                 if (snapshot.isEmpty()) {
                     item("board-state") {
-                        val stateModifier = if (wide) panelEnd else Modifier.fillParentMaxHeight()
+                        val stateModifier = if (wide) Modifier else Modifier.fillParentMaxHeight()
                         when {
                             request != null -> SkeletonSongList(modifier = stateModifier)
                             error != null -> ErrorState(error!!, onRetry = { request = 1 }, modifier = stateModifier)
@@ -878,41 +894,48 @@ internal fun BoardDetailContent(
                         }
                     }
                 }
-                itemsIndexed(snapshot, key = { _, song -> song.uid }) { index, song ->
-                    Box(if (index == snapshot.lastIndex && !hasMore) panelEnd else panel) {
-                        OnlineSongRow(
-                            song = song,
-                            showAlbum = true,
-                            leadingIndex = if (wide) index + 1 else null,
-                            highlightContainer = wide,
-                            isFavorite = song.uid in favoriteUids,
-                            onMore = { moreSong = song },
-                            onClick = {
-                                recordContainerPlayback(
-                                    UserLibrary.PlayContainer(
-                                        kind = "board",
-                                        id = board.bangid,
-                                        name = board.name,
-                                        img = board.img ?: snapshot.firstOrNull()?.img,
-                                        source = platform.id,
-                                        queueId = queueId,
-                                    ),
-                                )
-                                PlaybackController.playFromCollection(
-                                    context,
-                                    selected = UiTrack.fromOnline(song),
-                                    startIndex = index,
+                if (snapshot.isNotEmpty() && results.isEmpty()) item { EmptyState("没有匹配的歌曲") }
+                itemsIndexed(results, key = { _, song -> song.uid }) { resultIndex, song ->
+                    val index = filtered.sourceIndex(resultIndex)
+                    OnlineSongRow(
+                        song = song,
+                        showAlbum = true,
+                        leadingIndex = if (tablet) index + 1 else null,
+                        ranked = tablet,
+                        selectionMode = selection.active,
+                        selected = song.uid in selection.selectedUids,
+                        highlightContainer = wide,
+                        isFavorite = song.uid in favoriteUids,
+                        onMore = { moreSong = song },
+                        onClick = play@{
+                            if (selection.active) {
+                                selection.toggle(song.uid)
+                                return@play
+                            }
+                            recordContainerPlayback(
+                                UserLibrary.PlayContainer(
+                                    kind = "board",
+                                    id = board.bangid,
+                                    name = board.name,
+                                    img = board.img ?: snapshot.firstOrNull()?.img,
+                                    source = platform.id,
                                     queueId = queueId,
-                                    sourceUids = sourceUids,
-                                ) { trackIndex -> UiTrack.fromOnline(snapshot[trackIndex]) }
-                            },
-                        )
-                    }
+                                ),
+                            )
+                            PlaybackController.playFromCollection(
+                                context,
+                                selected = UiTrack.fromOnline(song),
+                                startIndex = index,
+                                queueId = queueId,
+                                sourceUids = sourceUids,
+                            ) { trackIndex -> UiTrack.fromOnline(snapshot[trackIndex]) }
+                        },
+                    )
                 }
                 if (hasMore) {
                     item(footerKey) {
                         Row(
-                            modifier = panelEnd
+                            modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable(enabled = request == null, onClick = ::loadMore)
                                 .padding(vertical = 16.dp),
@@ -929,44 +952,60 @@ internal fun BoardDetailContent(
     moreSong?.let { song -> SongMoreSheet(song) { moreSong = null } }
 }
 
-// 加载态和真实榜单共用卡片外框，拉取预览或补齐封面不会改变垂类榜单的位置。
+// 大屏把主榜收进同一张卡片，加载态和实际内容共用分栏与高度。
+@Composable
+private fun FeaturedBoardRow(
+    layout: FeaturedBoardLayout,
+    count: Int,
+    content: @Composable (Int, Modifier) -> Unit,
+) {
+    if (!layout.isGrid) {
+        content(0, Modifier)
+        return
+    }
+    val dividerHeight = layout.cardHeight(LocalDensity.current) - layout.padding * 2
+    Surface(
+        modifier = Modifier.fillMaxWidth().testTag("leaderboard-featured-panel"),
+        shape = RoundedCornerShape(20.dp),
+        color = CardWhite,
+        border = MeloraAppearance.cardBorder,
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            repeat(count) { index ->
+                if (index > 0) {
+                    Spacer(Modifier.size(1.dp, dividerHeight).background(MeloraAppearance.divider))
+                }
+                content(index, Modifier.weight(1f))
+            }
+        }
+    }
+}
+
 @Composable
 private fun FeaturedBoardFrame(
     layout: FeaturedBoardLayout,
     modifier: Modifier = Modifier,
-    brush: Brush? = null,
     header: @Composable BoxScope.() -> Unit,
     previews: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
-    val shape = RoundedCornerShape(if (layout.isGrid) 20.dp else 16.dp)
-    Surface(
-        shape = shape,
-        color = CardWhite,
-        border = if (brush == null) MeloraAppearance.cardBorder else null,
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        val inner = Modifier
-            .fillMaxWidth()
-            .then(if (brush == null) Modifier else Modifier.background(brush).drawWithCache {
-                val light = Brush.radialGradient(
-                    listOf(Color.White.copy(alpha = 0.19f), Color.Transparent),
-                    center = Offset(size.width * 0.56f, size.height * 0.28f),
-                    radius = size.width * 0.53f,
-                )
-                onDrawBehind { drawRect(light) }
-            })
-            .padding(horizontal = layout.padding)
-        if (layout.isGrid) {
-            Column(inner.padding(vertical = layout.padding), verticalArrangement = Arrangement.spacedBy(layout.sectionsGap)) {
-                Box(Modifier.fillMaxWidth().height(layout.headerHeight(density)), content = header)
-                Box(Modifier.fillMaxWidth().height(layout.songHeight(density) * BOARD_PREVIEW_LIMIT)) {
-                    previews()
-                }
-            }
-        } else {
+    if (layout.isGrid) {
+        Column(
+            modifier.padding(layout.padding),
+            verticalArrangement = Arrangement.spacedBy(layout.sectionsGap),
+        ) {
+            Box(Modifier.fillMaxWidth().height(layout.headerHeight(density)), content = header)
+            Box(Modifier.fillMaxWidth().height(layout.songHeight(density) * BOARD_PREVIEW_LIMIT)) { previews() }
+        }
+    } else {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = CardWhite,
+            border = MeloraAppearance.cardBorder,
+            modifier = modifier.fillMaxWidth(),
+        ) {
             Row(
-                modifier = inner.height(layout.cardHeight(density)),
+                modifier = Modifier.fillMaxWidth().height(layout.cardHeight(density)).padding(horizontal = layout.padding),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -982,20 +1021,16 @@ private fun FeaturedBoardFrame(
 }
 
 @Composable
-private fun LeaderboardTitle(wide: Boolean) {
-    Row(
+private fun LeaderboardTitle() {
+    Text(
+        "排行榜",
+        color = TextMain,
+        fontSize = 19.sp,
+        fontWeight = FontWeight.Medium,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
         modifier = Modifier.testTag("leaderboard-official-header").semantics { heading() },
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (wide) {
-            Icon(MeloraIcons.Hot, null, tint = BrandBlue, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.width(8.dp))
-        }
-        Text(if (wide) "官方榜" else "排行榜", color = TextMain, fontSize = if (wide) 18.sp else 19.sp,
-            fontWeight = if (wide) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1)
-        Spacer(Modifier.width(8.dp))
-        Text("每日更新", color = TextSub, fontSize = if (wide) 13.sp else 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
+    )
 }
 
 @Composable
@@ -1037,31 +1072,34 @@ internal fun SkeletonLeaderboard(
         verticalArrangement = Arrangement.spacedBy(featuredLayout.rowGap),
     ) {
         repeat(BOARD_PREVIEW_LIMIT / featuredLayout.columns) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(FEATURED_BOARD_SPACING_DP.dp)) {
-                repeat(featuredLayout.columns) {
-                    FeaturedBoardFrame(
-                        layout = featuredLayout,
-                        modifier = Modifier.weight(1f),
-                        header = {
-                            if (featuredLayout.isGrid) {
+            FeaturedBoardRow(featuredLayout, featuredLayout.columns) { _, cell ->
+                FeaturedBoardFrame(
+                    layout = featuredLayout,
+                    modifier = cell,
+                    header = {
+                        if (featuredLayout.isGrid) {
+                            Row(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 ShimmerBox(
-                                    Modifier.align(Alignment.TopStart).fillMaxWidth(0.34f).height(20.dp),
-                                )
-                                ShimmerBox(
-                                    Modifier.align(Alignment.BottomStart).size(featuredLayout.playSize),
-                                    cornerRadius = featuredLayout.playSize / 2,
-                                )
-                                ShimmerBox(
-                                    Modifier.align(Alignment.CenterEnd).size(featuredLayout.coverSize),
+                                    Modifier.size(featuredLayout.coverSize + featuredLayout.discInset, featuredLayout.coverSize),
                                     cornerRadius = 10.dp,
                                 )
-                            } else {
-                                ShimmerBox(Modifier.fillMaxWidth().aspectRatio(1f).align(Alignment.CenterStart), cornerRadius = 12.dp)
+                                Box(Modifier.weight(1f)) {
+                                    ShimmerBox(Modifier.fillMaxWidth(0.72f).height(17.dp))
+                                }
+                                Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                                    ShimmerBox(Modifier.size(featuredLayout.playSize), cornerRadius = featuredLayout.playSize / 2)
+                                }
                             }
-                        },
-                        previews = { BoardPreviewSkeleton(featuredLayout) },
-                    )
-                }
+                        } else {
+                            ShimmerBox(Modifier.fillMaxWidth().aspectRatio(1f).align(Alignment.CenterStart), cornerRadius = 12.dp)
+                        }
+                    },
+                    previews = { BoardPreviewSkeleton(featuredLayout) },
+                )
             }
         }
         GenreHeading(featuredLayout, loading = true)
@@ -1074,7 +1112,7 @@ internal fun SkeletonLeaderboard(
 }
 
 @Composable
-private fun BoardPreviewSkeleton(layout: FeaturedBoardLayout, ink: Color? = null) {
+private fun BoardPreviewSkeleton(layout: FeaturedBoardLayout) {
     val height = layout.songHeight(LocalDensity.current)
     WithSkeletonPulse {
         Column(Modifier.fillMaxWidth().testTag("leaderboard-preview-loading").clearAndSetSemantics {}) {
@@ -1084,16 +1122,9 @@ private fun BoardPreviewSkeleton(layout: FeaturedBoardLayout, ink: Color? = null
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    ShimmerBox(
-                        Modifier.fillMaxWidth(0.54f).height(11.dp),
-                        baseColor = ink?.copy(alpha = 0.12f),
-                        highlightColor = ink?.copy(alpha = 0.22f),
-                    )
-                    ShimmerBox(
-                        Modifier.fillMaxWidth(0.42f).height(9.dp),
-                        baseColor = ink?.copy(alpha = 0.10f),
-                        highlightColor = ink?.copy(alpha = 0.18f),
-                    )
+                    if (layout.isGrid) ShimmerBox(Modifier.size(8.dp, 11.dp))
+                    ShimmerBox(Modifier.fillMaxWidth(0.54f).height(11.dp))
+                    ShimmerBox(Modifier.fillMaxWidth(0.42f).height(9.dp))
                 }
             }
         }
@@ -1120,44 +1151,36 @@ private fun BoardPeekCard(
     LaunchedEffect(preview, attempt) { preview.load(context) }
 
     val eInk = MeloraAppearance.isEInk
-    val useGradient = layout.isGrid && !eInk
-    val ink = if (useGradient) Color.White else TextMain
-    val secondaryInk = if (useGradient) Color.White.copy(alpha = 0.76f) else TextSub
     val previewCoverKind = if (isBookChart) CoverKind.Book else CoverKind.Song
     val accent = peakBadges[position % peakBadges.size]
+    val previewCover = entries.firstNotNullOfOrNull { it.artwork?.takeIf(::isLoadableArtworkUri) }
+        ?: rememberOnlineSongCover(entries.firstOrNull()?.song, enabled = true)
     val queueId = "board.$platform.${board.bangid}"
     val onPlay: () -> Unit = { playBoard(context, platform, board) }
     FeaturedBoardFrame(
         layout = layout,
         modifier = modifier.testTag("leaderboard-featured-${board.bangid}"),
-        brush = featuredGradients[position % featuredGradients.size].takeIf { useGradient },
         header = {
             if (layout.isGrid) {
-                val covers = entries.take(BOARD_PREVIEW_LIMIT).mapNotNull { entry ->
-                    entry.artwork ?: rememberOnlineSongCover(entry.song, enabled = true)
-                }.filter(::isLoadableArtworkUri).distinct()
                 FeaturedBoardHeader(
                     title = board.name,
-                    covers = covers.ifEmpty { listOf(board.img) },
-                    coverKind = if (covers.isEmpty()) CoverKind.Board else previewCoverKind,
+                    cover = previewCover ?: board.img,
+                    coverKind = if (previewCover == null) CoverKind.Board else previewCoverKind,
                     layout = layout,
-                    ink = ink,
                     onOpen = onOpen,
-                    play = { button ->
+                    play = {
                         if (!isBookChart) CardPlayButton(
                             queueId = queueId,
                             onPlay = onPlay,
-                            modifier = button,
+                            faceModifier = Modifier.size(48.dp).wrapContentSize(),
                             size = layout.playSize,
-                            iconSize = if (layout == FeaturedBoardLayout.CompactGrid) 21.dp else 22.dp,
-                            background = if (eInk) TextMain else Color.White,
-                            tint = if (eInk) CardWhite else Color(0xFF19212D),
+                            iconSize = 18.dp,
+                            background = if (eInk) TextMain else TextSub.copy(alpha = 0.10f),
+                            tint = if (eInk) CardWhite else TextMain,
                         )
                     },
                 )
             } else {
-                val previewCover = entries.firstNotNullOfOrNull { it.artwork?.takeIf(::isLoadableArtworkUri) }
-                    ?: rememberOnlineSongCover(entries.firstOrNull()?.song, enabled = true)
                 CompactBoardHeader(
                     title = board.name,
                     cover = previewCover ?: board.img?.takeIf { loaded || failed },
@@ -1188,13 +1211,7 @@ private fun BoardPeekCard(
                         1 -> BoardPreviewSongs(
                             entries = entries,
                             layout = layout,
-                            ink = ink,
-                            secondaryInk = secondaryInk,
-                            rankInk = when {
-                                layout.isGrid || eInk -> ink
-                                MeloraAppearance.isDark -> peakBadgesDark[position % peakBadgesDark.size]
-                                else -> accent
-                            },
+                            position = position,
                             onClick = { entry ->
                                 val song = entry.song
                                 if (song != null) PlaybackController.playTrack(context, UiTrack.fromOnline(song))
@@ -1213,7 +1230,7 @@ private fun BoardPeekCard(
                             Text(
                                 text = "榜单数据暂不可用，点击重试",
                                 fontSize = 12.sp,
-                                color = if (useGradient) ink else BrandBlue,
+                                color = BrandBlue,
                                 maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -1221,11 +1238,11 @@ private fun BoardPeekCard(
                         3 -> Text(
                             text = if (isBookChart) "榜单暂无有声作品" else "榜单暂无歌曲",
                             fontSize = 12.sp,
-                            color = secondaryInk,
+                            color = TextSub,
                             maxLines = 3,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        else -> BoardPreviewSkeleton(layout, ink.takeIf { useGradient })
+                        else -> BoardPreviewSkeleton(layout)
                     }
                 }
             }
@@ -1236,67 +1253,63 @@ private fun BoardPeekCard(
 @Composable
 private fun FeaturedBoardHeader(
     title: String,
-    covers: List<String?>,
+    cover: String?,
     coverKind: CoverKind,
     layout: FeaturedBoardLayout,
-    ink: Color,
     onOpen: () -> Unit,
-    play: @Composable (Modifier) -> Unit,
+    play: @Composable () -> Unit,
 ) {
     val eInk = MeloraAppearance.isEInk
-    val radius = if (layout == FeaturedBoardLayout.CompactGrid) 8 else 11
-    val endInset = 6.dp
-    val stackWidth = layout.coverSize + layout.coverSpacing * (BOARD_PREVIEW_LIMIT - 1) + endInset * 2
-    Box(Modifier.fillMaxSize()) {
-        Box(
-            Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp))
+    val coverShape = RoundedCornerShape(10.dp)
+    Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.weight(1f).fillMaxHeight().clip(coverShape)
                 .clickable(role = Role.Button, onClickLabel = "查看榜单", onClick = onOpen),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(end = stackWidth).align(Alignment.TopStart),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    title,
-                    color = ink,
-                    fontSize = layout.titleSize,
-                    lineHeight = layout.titleLineHeight,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                Icon(
-                    MeloraIcons.ChevronRight,
-                    contentDescription = null,
-                    tint = ink.copy(alpha = 0.76f),
-                    modifier = Modifier.size(if (layout == FeaturedBoardLayout.CompactGrid) 14.dp else 18.dp),
-                )
-            }
-            covers.indices.reversed().forEach { index ->
-                val turning = when {
-                    eInk -> 0f
-                    covers.size == 1 -> 7f
-                    index == 0 -> -9f
-                    index == covers.lastIndex -> 9f
-                    else -> -1f
+            Box(Modifier.size(layout.coverSize + layout.discInset, layout.coverSize)) {
+                Canvas(Modifier.align(Alignment.CenterEnd).size(layout.coverSize - 4.dp)) {
+                    val radius = size.minDimension / 2
+                    if (eInk) {
+                        drawCircle(Color.Black)
+                    } else {
+                        drawCircle(featuredDiscColor)
+                        for (groove in 1..5) {
+                            drawCircle(
+                                Color.White.copy(alpha = 0.11f),
+                                radius = radius * (0.30f + groove * 0.12f),
+                                style = Stroke(width = 0.6.dp.toPx()),
+                            )
+                        }
+                    }
                 }
-                SongArtwork(
-                    covers[index],
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .offset(x = -(endInset + layout.coverSpacing * (covers.lastIndex - index)))
-                        .rotate(turning)
-                        .size(layout.coverSize)
-                        .shadow(if (eInk) 0.dp else 5.dp, RoundedCornerShape(radius.dp))
-                        .background(ink.copy(alpha = 0.12f), RoundedCornerShape(radius.dp)),
-                    cornerRadius = radius,
-                    kind = coverKind,
-                )
+                Box(Modifier.size(layout.coverSize).clip(coverShape).background(TextSub.copy(alpha = 0.12f))) {
+                    Icon(
+                        DuotoneIcons.Chart, null,
+                        tint = TextSub, modifier = Modifier.align(Alignment.Center).size(17.dp),
+                    )
+                    if (cover != null && isLoadableArtworkUri(cover)) {
+                        SongArtwork(cover, Modifier.fillMaxSize(), cornerRadius = 10, crossfade = !eInk, kind = coverKind)
+                    }
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                title,
+                color = TextMain,
+                fontSize = layout.titleSize,
+                lineHeight = layout.titleLineHeight,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (layout == FeaturedBoardLayout.Grid) {
+                Spacer(Modifier.width(3.dp))
+                Icon(MeloraIcons.ChevronRight, null, tint = TextSub, modifier = Modifier.size(14.dp))
             }
         }
-        play(Modifier.align(Alignment.BottomStart).padding(bottom = 4.dp))
+        play()
     }
 }
 
@@ -1350,12 +1363,12 @@ private fun CompactBoardHeader(
 private fun BoardPreviewSongs(
     entries: List<BoardPreviewEntry>,
     layout: FeaturedBoardLayout,
-    ink: Color,
-    secondaryInk: Color,
-    rankInk: Color,
+    position: Int,
     onClick: (BoardPreviewEntry) -> Unit,
 ) {
     val grid = layout.isGrid
+    val eInk = MeloraAppearance.isEInk
+    val rankColors = if (MeloraAppearance.isDark) peakBadgesDark else peakBadges
     val rankWidth = if (layout == FeaturedBoardLayout.Grid) 22.dp else 18.dp
     val songHeight = layout.songHeight(LocalDensity.current)
     Column(Modifier.fillMaxWidth()) {
@@ -1370,7 +1383,7 @@ private fun BoardPreviewSongs(
                 if (current) {
                     PlaybackBars(
                         advancing = LocalSongListState.current.advancing.value,
-                        color = if (grid) ink else BrandBlue,
+                        color = BrandBlue,
                         modifier = Modifier.width(rankWidth).padding(end = rankWidth - 14.dp),
                         motionEnabled = !MeloraAppearance.isEInk,
                     )
@@ -1378,8 +1391,13 @@ private fun BoardPreviewSongs(
                     Text(
                         text = "${index + 1}",
                         fontSize = if (layout == FeaturedBoardLayout.Grid) 14.sp else 12.sp,
-                        fontWeight = if (index == 0) FontWeight.Bold else FontWeight.Medium,
-                        color = if (index == 0) rankInk else secondaryInk,
+                        fontWeight = if (grid || index == 0) FontWeight.Bold else FontWeight.Medium,
+                        color = when {
+                            eInk -> if (grid || index == 0) TextMain else TextSub
+                            grid -> rankColors[index]
+                            index == 0 -> rankColors[position % rankColors.size]
+                            else -> TextSub
+                        },
                         modifier = Modifier.width(rankWidth),
                     )
                 }
@@ -1387,17 +1405,17 @@ private fun BoardPreviewSongs(
                     text = entry.name,
                     fontSize = if (layout == FeaturedBoardLayout.Grid) 15.sp else 13.sp,
                     fontWeight = FontWeight.Medium,
-                    color = if (current && !grid) BrandBlue else ink,
+                    color = if (current) BrandBlue else TextMain,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 if (entry.subtitle.isNotBlank()) {
-                    Spacer(Modifier.padding(horizontal = 5.dp).size(2.dp).background(secondaryInk, CircleShape))
+                    Spacer(Modifier.padding(horizontal = 5.dp).size(2.dp).background(TextSub, CircleShape))
                     Text(
                         text = entry.subtitle,
                         fontSize = if (layout == FeaturedBoardLayout.Grid) 12.sp else 11.sp,
-                        color = secondaryInk,
+                        color = TextSub,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         // 只限制歌手的最大宽度，短名字省下的空间全部留给歌名。

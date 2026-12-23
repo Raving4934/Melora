@@ -215,8 +215,11 @@ class PlayerCollectionGestureTest {
             compose.awaitStable("player-page-1")
         }
         // 宽屏初始是歌词页，信息在右侧；不能套用手机从封面向右划的页序。
-        if (compose.onAllNodesWithTag("player-page-tab-0").fetchSemanticsNodes().isNotEmpty()) {
-            compose.onNodeWithTag("player-page-tab-0").performClick()
+        val infoTab = listOf("player-compact-tab-0", "player-page-tab-0").firstOrNull {
+            compose.onAllNodesWithTag(it).fetchSemanticsNodes().isNotEmpty()
+        }
+        if (infoTab != null) {
+            compose.onNodeWithTag(infoTab).performClick()
         } else {
             compose.onNodeWithTag("player-pages").performTouchInput { swipeRight() }
         }

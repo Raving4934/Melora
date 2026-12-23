@@ -44,6 +44,8 @@ import com.leyu.melora.ui.common.TextSub
 import com.leyu.melora.ui.theme.MeloraAppearance
 import kotlin.math.ceil
 
+internal val LocalSongIndexWidth = 18.dp
+
 /** 短窗减少可见字母，拖动坐标与无障碍动作仍覆盖所有分组。 */
 @Composable
 internal fun LocalSongIndex(
@@ -87,7 +89,7 @@ internal fun LocalSongIndex(
         val cellHeight = (maxHeight - edgeInset * 2) / labelCount
         val labelStride = if (fitsAll) 1 else ceil(markerSpacing / cellHeight).toInt()
         Box(
-            Modifier.align(Alignment.CenterEnd).width(18.dp).fillMaxHeight()
+            Modifier.align(Alignment.CenterEnd).width(LocalSongIndexWidth).fillMaxHeight()
                 .testTag("local-song-index")
                 .pointerInput(sections, edgeInset) {
                     awaitEachGesture {

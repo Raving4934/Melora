@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
@@ -12,6 +13,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
@@ -31,6 +33,7 @@ import com.leyu.melora.playback.sdk.Tag
 import com.leyu.melora.playback.sdk.TagInfo
 import com.leyu.melora.ui.MainPageHeader
 import com.leyu.melora.ui.boundsInSameFrame
+import com.leyu.melora.ui.common.catalogPlatformsFit
 import com.leyu.melora.ui.theme.MeloraTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -122,17 +125,87 @@ class PlaylistTopBarTest {
         }
     }
 
-    private fun showHeader(widthDp: Int = 380, scale: Float = 1f) {
+    @Test fun catalogTabsKeepTheirOrderAndSeparateSelectionAcrossResize() {
+        val originalBoard = MeloraSettings.leaderboardPlatform.value
+        val tab = mutableStateOf(3)
+        val labels = listOf("盒子音乐", "小狗音乐", "企鹅音乐", "小云音乐", "咕咕音乐")
+        val choices = labels.map { compose.onNodeWithText(it) }
+        try {
+            MeloraSettings.updatePlaylistTag("pop", "流行")
+            MeloraSettings.updateLeaderboardPlatform("kw")
+            showHeader(800, tab = tab)
+            labels.forEach(::assertSingleLine)
+            assertSingleLine("歌单广场")
+            assertInlineSort()
+            compose.onNodeWithContentDescription("切换平台").assertDoesNotExist()
+            val texts = listOf("歌单广场", "最热", "最新", "流行") + labels
+            val centers = compose.boundsInSameFrame(
+                *texts.map { compose.onNodeWithText(it, useUnmergedTree = true) }.toTypedArray(),
+            ).map { it.center.y }
+            assertTrue("顶栏文字未对齐：$centers", centers.max() - centers.min() <= 1f)
+            val positions = compose.boundsInSameFrame(*choices.toTypedArray())
+            assertTrue(positions.zipWithNext().all { (left, right) -> left.right <= right.left })
+            val filters = arrayOf(
+                compose.onNodeWithText("歌单广场", useUnmergedTree = true),
+                compose.onNodeWithText("最热"), compose.onNodeWithText("最新"),
+                compose.onNodeWithContentDescription("选择歌单分类"), choices.first(),
+            )
+            val bounds = compose.boundsInSameFrame(*filters)
+            assertTrue(bounds.zipWithNext().all { (left, right) -> left.right <= right.left })
+            val (heading, sort, _, category, firstPlatform) = bounds
+            assertTrue(sort.left - heading.right > firstPlatform.left - category.right)
+            compose.runOnIdle { MeloraSettings.updatePlaylistTag("pop", "适合在初秋傍晚长途旅行时收听的华语民谣歌单") }
+            assertEquals(bounds, compose.boundsInSameFrame(*filters))
+            choices[1].assertIsSelected().performClick()
+            compose.runOnIdle { assertEquals("pop", MeloraSettings.playlistTagId.value) }
+            choices[3].performClick()
+            choices[3].assertIsSelected()
+            assertEquals("wy", MeloraSettings.playlistPlatform.value)
+            assertEquals("", MeloraSettings.playlistTagId.value)
+            assertEquals(positions, compose.boundsInSameFrame(*choices.toTypedArray()))
+            compose.runOnIdle { tab.value = 1 }
+            assertSingleLine("排行榜")
+            val (title, update, platform) = compose.boundsInSameFrame(
+                compose.onNodeWithText("排行榜", useUnmergedTree = true),
+                compose.onNodeWithText("每日更新", useUnmergedTree = true),
+                choices.first(),
+            )
+            val boardLabel = compose.onNodeWithText(labels.first(), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            assertEquals(title.center.y, boardLabel.center.y, 1.5f)
+            assertEquals(update.center.y, boardLabel.center.y, 1.5f)
+            assertTrue(title.right <= update.left && update.right < platform.left)
+            assertTrue(update.left - title.right < title.width)
+            choices[0].assertIsSelected()
+            assertEquals(positions, compose.boundsInSameFrame(*choices.toTypedArray()))
+            choices[2].performClick()
+            choices[2].assertIsSelected()
+            assertEquals("tx", MeloraSettings.leaderboardPlatform.value)
+            assertEquals("wy", MeloraSettings.playlistPlatform.value)
+            resize(800, 1.5f)
+            compose.onNodeWithContentDescription("切换平台").assertIsDisplayed().performClick()
+            choices[2].assertIsSelected()
+            resize(800, 1f)
+            compose.onNodeWithText("每日更新").assertIsDisplayed()
+            choices[2].assertIsSelected()
+            resize(480, 1f)
+            compose.onNodeWithContentDescription("切换平台").assertIsDisplayed()
+        } finally {
+            MeloraSettings.updateLeaderboardPlatform(originalBoard)
+        }
+    }
+
+    private fun showHeader(widthDp: Int = 380, scale: Float = 1f, tab: State<Int> = mutableStateOf(3)) {
         width.value = widthDp.dp
         fontScale.floatValue = scale
         compose.setContent {
             MeloraTheme {
                 BoxWithConstraints {
-                    val density = minOf(LocalDensity.current.density, constraints.maxWidth / 380f)
+                    val density = minOf(LocalDensity.current.density, constraints.maxWidth / maxOf(380, widthDp).toFloat())
                     CompositionLocalProvider(LocalDensity provides Density(density, fontScale.floatValue)) {
                         Box(Modifier.width(width.value)) {
                             MainPageHeader(
-                                tab = 3,
+                                tab = tab.value,
+                                wide = catalogPlatformsFit(width.value, fontScale.floatValue),
                                 onTitleClick = {},
                                 navigationIcon = { Box(Modifier.size(48.dp)) },
                             )

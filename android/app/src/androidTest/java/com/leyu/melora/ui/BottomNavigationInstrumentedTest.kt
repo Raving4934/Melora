@@ -22,6 +22,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
@@ -210,11 +211,20 @@ class BottomNavigationInstrumentedTest {
         item(2).performTouchInput { click() }
         val search = compose.onNodeWithContentDescription("搜索")
         compose.awaitStable(search)
+        // 切到横屏后仅侧栏提供搜索，即使底栏偏好仍为开启状态。
+        compose.runOnIdle { viewport.value = DpSize(1280.dp, 800.dp) }
+        compose.awaitStable("discover-tablet-bar")
+        search.assertDoesNotExist()
+        compose.runOnIdle { viewport.value = DpSize(800.dp, 1120.dp) }
+        compose.awaitStable("main-bottom-navigation")
+        compose.awaitStable(search)
         search.performClick()
         val backToDiscovery = compose.onNodeWithContentDescription("返回发现")
         compose.awaitStable(backToDiscovery)
         compose.onNode(hasSetTextAction()).assertIsDisplayed()
         backToDiscovery.performClick()
+        compose.awaitStable(search)
+        compose.runOnIdle { viewport.value = DpSize(390.dp, 780.dp) }
         compose.awaitStable(search)
         item(2).assertIsSelected()
 
@@ -395,11 +405,12 @@ class BottomNavigationInstrumentedTest {
         back.assertDoesNotExist()
 
         val audiobookShortcut = compose.onNodeWithText("听书广场")
-        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("听书广场"))
+        compose.onNode(hasScrollToIndexAction() and hasAnyDescendant(hasTestTag("discover-top-cards")))
+            .performScrollToNode(hasText("听书广场"))
         compose.awaitStable(audiobookShortcut)
         audiobookShortcut.performClick()
         compose.awaitStable(back)
-        compose.onNode(hasText("分类书库") and hasClickAction()).performScrollTo().performClick()
+        compose.onNode(hasTestTag("book-shortcut-library") and hasClickAction()).performScrollTo().performClick()
         val bookBack = compose.onNodeWithContentDescription("返回听书")
         compose.awaitStable(bookBack)
         item(2).performClick()
@@ -414,7 +425,7 @@ class BottomNavigationInstrumentedTest {
         val search = compose.onNodeWithContentDescription("搜索听书")
         val back = compose.onNodeWithContentDescription("返回听书")
         compose.awaitStable(search)
-        compose.onNode(hasText("分类书库") and hasClickAction()).performScrollTo().performClick()
+        compose.onNode(hasTestTag("book-shortcut-library") and hasClickAction()).performScrollTo().performClick()
         compose.awaitStable(back)
 
         item(5).performClick()

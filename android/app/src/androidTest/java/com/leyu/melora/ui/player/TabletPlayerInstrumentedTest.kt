@@ -97,6 +97,8 @@ class TabletPlayerInstrumentedTest {
         assertEquals(heading.left, title.left, 1f)
         assertEquals(reader.right, button.right, 1f)
         assertEquals(info.center.y, button.center.y, 1f)
+        val infoLabel = compose.onNodeWithText("信息", useUnmergedTree = true)
+        assertEquals(button.center.y, infoLabel.fetchSemanticsNode().boundsInRoot.center.y, 1.5f)
         assertTrue(info.right < button.left && button.width >= 48f && button.height >= 48f)
         collapse.performTouchInput { click() }
         assertTrue(collapsed)

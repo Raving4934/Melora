@@ -1,9 +1,8 @@
 package com.leyu.melora.ui.audiobook
 
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.requiredWidth
-import androidx.compose.material3.TextButton
+import com.leyu.melora.ui.MainPageHeader
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -18,6 +17,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.sdk.KwBookApi
 import com.leyu.melora.playback.sdk.KwBookAvailability
 import com.leyu.melora.playback.sdk.KwBookUnavailableException
@@ -41,6 +41,7 @@ import org.junit.Test
 class BookShelvesTest {
     @get:Rule val compose = createComposeRule()
     private val visible = mutableStateOf(true)
+    private val previousRecents = UserLibrary.recents.value
     private val ranksKey = "book.ranks"
     private val rankKey = "book.rank.13.27"
     private val albumKey = "playlistDetail.book.book_album_home1"
@@ -58,6 +59,7 @@ class BookShelvesTest {
     @After fun cleanup() {
         compose.runOnIdle { visible.value = false }
         compose.waitForIdle()
+        UserLibrary.recents.value = previousRecents
         KwBookAvailability.clear()
         backups.forEach { (key, data) -> if (data == null) OnlineCache.clear(key) else OnlineCache.put(key, data) }
     }
@@ -80,7 +82,7 @@ class BookShelvesTest {
         compose.awaitStable(compose.onNodeWithText("作品1"))
     }
 
-    @Test fun wideHomeKeepsSearchAndLibraryInTheSecondRowAndRestoresToolbarWhenNeeded() {
+    @Test fun searchStaysInTheToolbarWhenPaneSizeOrFontChanges() {
         cacheShelves()
         val width = mutableStateOf(1040.dp)
         val font = mutableStateOf(1f)
@@ -92,11 +94,8 @@ class BookShelvesTest {
                         SongListStateProvider {
                             AudiobooksScreen(
                                 modifier = Modifier.requiredWidth(width.value),
-                                wideRoot = true,
                                 primaryHeader = { onSearch ->
-                                    TextButton(onClick = onSearch, modifier = Modifier.height(64.dp)) {
-                                        Text("标题栏搜索")
-                                    }
+                                    MainPageHeader(4, {}, {}, onSearch, wide = width.value >= 640.dp * font.value)
                                 },
                             )
                         }
@@ -105,34 +104,28 @@ class BookShelvesTest {
             }
         }
 
-        val search = compose.onNodeWithTag("book-shortcut-search")
-        val library = compose.onNodeWithTag("book-shortcut-library")
-        val firstRank = compose.onNodeWithTag("book-shortcut-13")
-        val lastRank = compose.onNodeWithTag("book-shortcut-1")
-        val recent = compose.onNodeWithTag("book-recent")
-        val toolbar = compose.onNodeWithText("标题栏搜索")
-        compose.awaitStable(search)
-        toolbar.assertDoesNotExist()
-        val bounds = compose.boundsInSameFrame(recent, firstRank, lastRank, library, search)
-        assertEquals(bounds[0].top, bounds[1].top, 1f)
-        assertTrue(bounds[2].bottom < bounds[3].top)
-        assertEquals(bounds[2].left, bounds[3].left, 1f)
-        assertEquals(bounds[3].top, bounds[4].top, 1f)
-        assertEquals(bounds[2].right, bounds[4].right, 2f)
-        assertEquals(bounds[0].bottom, bounds[4].bottom, 2f)
+        val toolbar = compose.onNodeWithText("搜索听书")
+        val shortcutsCard = compose.onNodeWithTag("book-bento")
 
-        search.performClick()
+        compose.awaitStable(shortcutsCard)
+        val (headerBounds, cardBounds) = compose.boundsInSameFrame(toolbar, shortcutsCard)
+        assertTrue(headerBounds.bottom <= cardBounds.top)
+        toolbar.performClick()
         val back = compose.onNodeWithContentDescription("返回听书")
         compose.awaitStable(back)
         back.performClick()
-        compose.awaitStable(search)
 
-        compose.runOnIdle { width.value = 560.dp }
         compose.awaitStable(toolbar)
-        search.assertDoesNotExist()
-        compose.runOnIdle { width.value = 1040.dp; font.value = 1.8f }
-        compose.awaitStable(toolbar)
-        search.assertDoesNotExist()
+        for ((pane, scale) in listOf(560.dp to 1f, 1040.dp to 1.8f)) {
+            compose.runOnIdle {
+                width.value = pane
+                font.value = scale
+            }
+            compose.awaitStable(shortcutsCard)
+            val (resizedHeader, resizedCard) = compose.boundsInSameFrame(compose.onNodeWithContentDescription("搜索听书"), shortcutsCard)
+            assertTrue(resizedHeader.bottom <= resizedCard.top)
+            compose.onNodeWithText("搜索听书").assertDoesNotExist()
+        }
     }
 
     @Test fun hotRankIsAnIndependentShortcutAndEachShelfOpensItsOwnFullList() {
@@ -221,7 +214,51 @@ class BookShelvesTest {
         compose.onNodeWithContentDescription("返回").performClick()
         compose.awaitStable(compose.onNodeWithText("共 10 部"))
         compose.onNodeWithContentDescription("返回听书").performClick()
-        compose.awaitStable(compose.onNodeWithText("最近收听"))
+        compose.awaitStable("book-bento")
+    }
+
+    @Test fun shortcutsStayAndTheRecentRowTracksAudiobookHistory() {
+        val song = OnlineSong(JSONObject().put("source", "kw").put("songmid", "fixture-music")
+            .put("name", "测试歌曲"))
+        val chapter = OnlineSong(JSONObject().put("source", "kw").put("songmid", "fixture-recent")
+            .put("name", "续听测试作品 第116集").put("albumId", "home1")
+            .put("albumName", "续听测试作品").put("isBookChapter", true))
+        OnlineCache.put(albumKey, KwBookApi.BookChapters(listOf(chapter), false))
+        UserLibrary.recents.value = listOf(song)
+        show()
+
+        val bento = compose.onNodeWithTag("book-bento")
+        val recent = compose.onNodeWithTag("book-recent")
+        val divider = compose.onNodeWithTag("book-recent-divider")
+        val shelf = compose.onNodeWithTag("book-shelf-小编推荐")
+        val library = compose.onNodeWithTag("book-shortcut-library")
+        recent.assertDoesNotExist()
+        divider.assertDoesNotExist()
+        compose.onNodeWithText("暂无记录").assertDoesNotExist()
+        library.assertIsDisplayed()
+        val original = compose.awaitStable(bento)
+        val shelfTop = compose.awaitStable(shelf).top
+
+        compose.runOnIdle { UserLibrary.recents.value = listOf(song, chapter) }
+        compose.awaitStable(recent)
+        divider.assertIsDisplayed()
+        compose.onNodeWithText("续听测试作品").assertIsDisplayed()
+        compose.onNodeWithText("第116集").assertIsDisplayed()
+        assertTrue(compose.awaitStable(bento).height > original.height)
+        library.assertIsDisplayed()
+
+        compose.onNodeWithText("续听测试作品").performClick()
+        val back = compose.onNodeWithContentDescription("返回")
+        compose.awaitStable(back)
+        back.performClick()
+        compose.awaitStable(recent)
+
+        compose.runOnIdle { UserLibrary.recents.value = listOf(song) }
+        recent.assertDoesNotExist()
+        divider.assertDoesNotExist()
+        library.assertIsDisplayed()
+        assertEquals(original, compose.awaitStable(bento))
+        assertEquals(shelfTop, compose.awaitStable(shelf).top, 1f)
     }
 
     @Test fun recentCardAndContinueButtonKeepSeparateActionsAfterResizing() {
@@ -321,11 +358,13 @@ class BookShelvesTest {
                 val play = compose.onNode(hasAnyAncestor(card) and hasContentDescription("播放") and hasClickAction())
                 val (cardBounds, coverBounds, titleBounds, playBounds) =
                     compose.boundsInSameFrame(compose.onNode(card), cover, title, play)
-                assertEquals(coverBounds, cardBounds)
+                assertEquals(cardBounds.left, coverBounds.left, 1f)
+                assertEquals(cardBounds.top, coverBounds.top, 1f)
+                assertEquals(cardBounds.width, coverBounds.width, 1f)
                 assertEquals(coverBounds.width, coverBounds.height, 1f)
-                assertTrue("$size：书名应位于封面底部", titleBounds.center.y >= coverBounds.center.y)
+                assertTrue("$size：书名应位于封面下方", titleBounds.top >= coverBounds.bottom)
                 assertTrue(titleBounds.left >= coverBounds.left && titleBounds.right <= coverBounds.right)
-                assertTrue(titleBounds.top >= coverBounds.top && titleBounds.bottom <= coverBounds.bottom)
+                assertTrue(titleBounds.bottom <= cardBounds.bottom)
                 assertEquals(48f * density, playBounds.width, 1f)
                 assertEquals(48f * density, playBounds.height, 1f)
                 assertTrue(playBounds.left >= coverBounds.left && playBounds.right <= coverBounds.right)
@@ -334,9 +373,9 @@ class BookShelvesTest {
 
                 val textLayouts = mutableListOf<TextLayoutResult>()
                 title.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(textLayouts)) }
-                val lines = textLayouts.single().lineCount
-                assertTrue("$size：书名最多显示两行", lines in 1..2)
-                if (book == longBook && size.second == 1f) assertEquals(2, lines)
+                val layout = textLayouts.single()
+                assertEquals("$size：书名应固定为一行", 1, layout.lineCount)
+                if (book == longBook) assertTrue(layout.isLineEllipsized(0))
                 coverBounds
             }
             assertEquals(shortCover.top, longCover.top, 1f)

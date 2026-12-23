@@ -14,7 +14,7 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -28,7 +28,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
@@ -37,9 +36,32 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.leyu.melora.ui.theme.MeloraAppearance
+
+private val defaultTabPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+
+/** 文字上下等距，下划线只占用下方留白，不参与文字居中。 */
+@Composable
+internal fun UnderlinedTabLabel(
+    indicatorColor: Color,
+    modifier: Modifier = Modifier,
+    indicatorWidth: Dp = 16.dp,
+    indicatorHeight: Dp = 3.dp,
+    verticalInset: Dp = 6.dp,
+    label: @Composable () -> Unit,
+) {
+    Box(modifier, contentAlignment = Alignment.Center) {
+        Box(Modifier.padding(vertical = verticalInset)) { label() }
+        Box(
+            Modifier.align(Alignment.BottomCenter)
+                .size(indicatorWidth, indicatorHeight)
+                .background(indicatorColor, RoundedCornerShape(percent = 50)),
+        )
+    }
+}
 
 // 轻量级"呼吸感"文本 Tab：无底槽、无涟漪
 // 选中 = 钴蓝文字 + 底部微弧指示条；未选中 = 静谧灰。可带小号计数（存活才显示）。
@@ -50,6 +72,7 @@ fun TextTabItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     count: Int? = null,
+    contentPadding: PaddingValues = defaultTabPadding,
 ) {
     val active = BrandBlue
     val eInk = MeloraAppearance.isEInk
@@ -68,7 +91,8 @@ fun TextTabItem(
         animationSpec = if (eInk) snap() else tween(durationMillis = 200),
         label = "textTabIndicator",
     )
-    Column(
+    UnderlinedTabLabel(
+        indicatorColor = active.copy(alpha = active.alpha * indicatorAlpha),
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
             .selectable(
@@ -78,8 +102,7 @@ fun TextTabItem(
                 role = Role.Tab,
                 onClick = onClick,
             )
-            .padding(horizontal = 6.dp, vertical = 2.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+            .padding(contentPadding),
     ) {
         Text(
             text = countedTabLabel(label, count, countColor),
@@ -89,14 +112,6 @@ fun TextTabItem(
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis,
-        )
-        Box(
-            modifier = Modifier
-                .padding(top = 3.dp)
-                .size(width = 16.dp, height = 3.dp)
-                .alpha(indicatorAlpha)
-                .clip(RoundedCornerShape(percent = 50))
-                .background(active),
         )
     }
 }
@@ -110,6 +125,7 @@ fun TextTabs(
     modifier: Modifier = Modifier,
     counts: List<Int>? = null,
     horizontalArrangement: Arrangement.Horizontal = Arrangement.SpaceEvenly,
+    itemPadding: PaddingValues = defaultTabPadding,
 ) {
     val requesters = remember(labels.size) { List(labels.size) { BringIntoViewRequester() } }
     LaunchedEffect(selected, labels, counts) {
@@ -122,7 +138,7 @@ fun TextTabs(
             .fillMaxWidth()
             .selectableGroup()
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .padding(horizontal = 10.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = horizontalArrangement,
     ) {
@@ -131,6 +147,7 @@ fun TextTabs(
                 label = label,
                 selected = selected == index,
                 count = counts?.getOrNull(index),
+                contentPadding = itemPadding,
                 onClick = { onSelect(index) },
                 modifier = Modifier.bringIntoViewRequester(requesters[index]),
             )

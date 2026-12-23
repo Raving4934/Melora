@@ -63,7 +63,7 @@ class ThemeModeTransitionTest {
                 if (mounted.value) CompositionLocalProvider(LocalDensity provides Density(scale, 1f)) {
                     MeloraTheme {
                         Box(Modifier.size(360.dp, 720.dp).testTag("settings-page")) {
-                            BasicSettingsSubPage(onBack = {})
+                            SettingsPageContent(SettingsSubPage.Basic, onBack = {})
                             // 代表播放栏等直接使用 Material 配色的区域。
                             Box(Modifier.align(Alignment.BottomCenter).size(16.dp).background(MaterialTheme.colorScheme.surface))
                         }

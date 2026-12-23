@@ -79,8 +79,6 @@ import com.leyu.melora.ui.theme.LightSheetFrost
 import com.leyu.melora.ui.theme.MeloraAppearance
 
 internal val SearchInputSectionHeight = 48.dp
-internal val SearchInputSectionBottomSpacing = 14.dp
-internal val SearchInputContainerBottomPadding = 8.dp
 
 @Composable
 internal fun SearchInputSection(
@@ -93,11 +91,16 @@ internal fun SearchInputSection(
     onClear: () -> Unit,
     onPlatformMenuExpandedChange: (Boolean) -> Unit,
     onPlatformChange: (PlatformSource) -> Unit,
+    panel: Boolean = false,
 ) {
     var capsuleWidthPx by remember { mutableIntStateOf(0) }
     val eInk = MeloraAppearance.isEInk
     val blurred = chromeHeaderBlurred()
-    val controlFill = if (blurred) MeloraAppearance.softFill.copy(alpha = 0.72f) else MeloraAppearance.softFill
+    val controlFill = when {
+        panel -> CardWhite
+        blurred -> MeloraAppearance.softFill.copy(alpha = 0.72f)
+        else -> MeloraAppearance.softFill
+    }
     val placeholderColor = if (blurred) TextMain.copy(alpha = 0.76f) else TextSub
     Column(modifier = Modifier.fillMaxWidth()) {
         // --- 1. 跑道型一体化搜索胶囊 ---
@@ -109,12 +112,12 @@ internal fun SearchInputSection(
                 color = Color.Transparent,
                 shadowElevation = 0.dp,
                 // 模糊栏内不加外围描边，避免胶囊两端出现额外暗沿；内部控件边界保留。
-                border = if (blurred) null else MeloraAppearance.cardBorder,
+                border = if (blurred || (panel && !eInk)) null else MeloraAppearance.cardBorder,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(SearchInputSectionHeight)
                     .clip(RoundedCornerShape(24.dp))
-                    .chromePillBlur(CardWhite),
+                    .then(if (panel) Modifier.background(MeloraAppearance.softFill) else Modifier.chromePillBlur(CardWhite)),
             ) {
                 Row(
                     modifier = Modifier
@@ -293,8 +296,6 @@ internal fun SearchInputSection(
                 }
             }
         }
-
-        Spacer(Modifier.height(SearchInputSectionBottomSpacing))
     }
 }
 

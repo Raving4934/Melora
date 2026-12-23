@@ -58,7 +58,6 @@ import com.leyu.melora.playback.ApkUpdater
 import com.leyu.melora.playback.CrashLogger
 import com.leyu.melora.playback.UpdateChecker
 import com.leyu.melora.ui.common.rememberListEdgeEffect
-import com.leyu.melora.ui.common.ChromeScaffold
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.chromeContentPadding
 import com.leyu.melora.ui.theme.MeloraAppearance
@@ -81,30 +80,28 @@ private enum class AboutLayout(
 }
 
 @Composable
-internal fun AboutSubPage(onBack: () -> Unit) {
+internal fun AboutSubPage() {
     val updater: ApkUpdater = viewModel(factory = ApkUpdater.factory)
     var modal by remember { mutableStateOf<AboutModal?>(null) }
 
-    ChromeScaffold(expectedTopBarHeight = 64.dp, topBar = { SubPageTopBar(title = "关于乐屿", onBack = onBack) }) {
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            // 使用扣除常驻侧栏后的内容宽度。高而窄的平板窗口仍按阅读顺序纵排。
-            val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
-            val short = maxHeight < 480.dp
-            val layout = when {
-                short && maxWidth >= 340.dp + 280.dp * fontScale -> AboutLayout.Short
-                short -> AboutLayout.ShortSingle
-                maxWidth < 632.dp * fontScale -> AboutLayout.Phone
-                maxHeight > maxWidth * 1.2f -> AboutLayout.PortraitTablet
-                else -> AboutLayout.Wide
-            }
-            LazyColumn(
-                overscrollEffect = rememberListEdgeEffect(),
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = chromeContentPadding(PaddingValues(horizontal = 16.dp, vertical = if (short) 4.dp else 10.dp)),
-            ) {
-                item {
-                    AboutPanels(layout, updater::checkForUpdates) { modal = it }
-                }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        // 使用扣除常驻侧栏后的内容宽度。高而窄的平板窗口仍按阅读顺序纵排。
+        val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val short = maxHeight < 480.dp
+        val layout = when {
+            short && maxWidth >= 340.dp + 280.dp * fontScale -> AboutLayout.Short
+            short -> AboutLayout.ShortSingle
+            maxWidth < 632.dp * fontScale -> AboutLayout.Phone
+            maxHeight > maxWidth * 1.2f -> AboutLayout.PortraitTablet
+            else -> AboutLayout.Wide
+        }
+        LazyColumn(
+            overscrollEffect = rememberListEdgeEffect(),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = chromeContentPadding(PaddingValues(horizontal = 16.dp, vertical = if (short) 4.dp else 10.dp)),
+        ) {
+            item {
+                AboutPanels(layout, updater::checkForUpdates) { modal = it }
             }
         }
     }

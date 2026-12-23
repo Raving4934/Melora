@@ -59,6 +59,8 @@ import com.leyu.melora.ui.common.SongBatchActionsBar
 import com.leyu.melora.ui.common.SongSelectionTopBar
 import com.leyu.melora.ui.common.SongSelectionState
 import com.leyu.melora.ui.common.CollectionActionsRow
+import com.leyu.melora.ui.common.LandscapeDetailActions
+import com.leyu.melora.ui.common.useLandscapeDetailActions
 import com.leyu.melora.ui.common.CollectionInfoHeader
 import com.leyu.melora.ui.common.MeloraSheetHandle
 import com.leyu.melora.ui.common.albumHeaderCopy
@@ -221,6 +223,8 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.LineHeightStyle
@@ -256,6 +260,7 @@ import com.leyu.melora.ui.common.CollectionTwoPane
 import com.leyu.melora.ui.common.CollectionShowcaseActions
 import com.leyu.melora.ui.common.SkeletonSongList
 import com.leyu.melora.ui.common.SongMoreSheet
+import com.leyu.melora.ui.common.UnderlinedTabLabel
 import com.leyu.melora.ui.common.sourceAliasDisplay
 import com.leyu.melora.ui.common.toUiTracks
 import com.leyu.melora.ui.common.runCatchingCancellable
@@ -473,8 +478,20 @@ internal fun FullPlayerPageContent(
                 .graphicsLayer { alpha = if (stageLyricsMode) 1f - stagePageFraction else 1f }
                 .testTag("immersive-title-watermark"),
         )
+        val compactControlsWeight = 0.44f
+        val compactPaneGap = 20.dp
+        val compactReadingInset = 18.dp
+        val compactToolsInHeader = compactLandscapeNormal && with(LocalDensity.current) {
+            val direction = LocalLayoutDirection.current
+            val systemPadding = (playerInsets.getLeft(this, direction) + playerInsets.getRight(this, direction)).toDp()
+            val readingWidth = (maxWidth - systemPadding - compactPaneGap) * (1f - compactControlsWeight)
+            val tabWidth = maxOf(CompactReadingTabMinWidth, CompactReadingTabSize.toDp() * 2)
+            // 给两个标签、歌词设置按钮和至少一个展开工具留位。
+            readingWidth >= compactReadingInset * 2 + tabWidth * 2 + CompactReadingTabGap +
+                CompactReadingBarHeight + 40.dp
+        }
         val pagePadding = when {
-            compactLandscapeNormal -> PaddingValues(horizontal = 18.dp)
+            compactLandscapeNormal -> PaddingValues(horizontal = compactReadingInset)
             compactLandscape -> PaddingValues(horizontal = 16.dp)
             expandedLayout -> PaddingValues(horizontal = 20.dp)
             else -> playerPaneContentPadding(twoPanes = false, controls = false)
@@ -492,6 +509,7 @@ internal fun FullPlayerPageContent(
                     track = track,
                     layout = rememberHeadingLayout(compact = compactLandscapeNormal),
                     animate = motionEnabled && !eInk,
+                    compact = compactLandscapeNormal,
                     modifier = Modifier.weight(1f)
                         .graphicsLayer { alpha = topTitleAlpha }
                         .then(if (posterMode && awayFromCover < 0.5f) Modifier.clearAndSetSemantics {} else Modifier),
@@ -734,6 +752,7 @@ internal fun FullPlayerPageContent(
                             onNext = onNext,
                             largeDisplay = largePortrait || expandedLayout,
                             compactLandscape = compactLandscapeNormal,
+                            toolsInHeader = compactToolsInHeader,
                             lyricsTestTag = if (expandedLayout && immersive) "player-stage-lyrics" else "player-full-lyrics",
                         )
                     }
@@ -845,7 +864,6 @@ internal fun FullPlayerPageContent(
                                     horizontalPadding = if (twoPanes) 0.dp else 18.dp,
                                     modifier = when {
                                         compactLandscape -> Modifier
-                                            .windowInsetsPadding(playerInsets.only(WindowInsetsSides.End + WindowInsetsSides.Bottom))
                                             .padding(start = 12.dp, end = 24.dp, top = 12.dp, bottom = 8.dp)
                                         expandedLayout -> Modifier.padding(controlsPadding)
                                         else -> portraitStageModifier.windowInsetsPadding(normalInsets.only(WindowInsetsSides.Top))
@@ -913,12 +931,11 @@ internal fun FullPlayerPageContent(
             val compactTopInset = compactLandscapeTopInsetDp(playerTopInset.value, maxHeight.value).dp
             Row(
                 Modifier.fillMaxSize().padding(top = compactTopInset)
-                    .testTag("player-phone-landscape"),
-                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    .testTag("player-phone-landscape").windowInsetsPadding(playerInsets),
+                horizontalArrangement = Arrangement.spacedBy(compactPaneGap),
             ) {
                 Box(
-                    Modifier.weight(0.43f).fillMaxHeight().clipToBounds()
-                        .windowInsetsPadding(playerInsets.only(WindowInsetsSides.Start + WindowInsetsSides.Bottom))
+                    Modifier.weight(compactControlsWeight).fillMaxHeight().clipToBounds()
                         .testTag("player-compact-controls")
                         .padding(start = 20.dp, end = 4.dp, top = 12.dp, bottom = 8.dp)
                         .onGloballyPositioned { viewport ->
@@ -934,20 +951,38 @@ internal fun FullPlayerPageContent(
                         Spacer(Modifier.fillMaxSize().then(artworkAnchor))
                     }
                 }
-                playerAndQueue(Modifier.weight(0.57f).fillMaxHeight().nestedScroll(readingScroll).testTag("player-compact-content")) {
+                playerAndQueue(
+                    Modifier.weight(1f - compactControlsWeight).fillMaxHeight()
+                        .nestedScroll(readingScroll).testTag("player-compact-content"),
+                ) {
                     Column(
                         Modifier.fillMaxSize()
-                            .windowInsetsPadding(playerInsets.only(WindowInsetsSides.End + WindowInsetsSides.Bottom))
-                            .padding(top = 12.dp, bottom = 8.dp),
+                            .padding(top = 12.dp, bottom = 8.dp + PlayerSecondaryControlsBottomPadding),
                     ) {
-                        PlayerReadingTabs(
-                            pages = pages,
-                            selectedPage = currentPage,
-                            modifier = Modifier.padding(top = 2.dp, bottom = 4.dp),
-                            tabTagPrefix = "player-compact-tab-",
-                            compact = true,
-                            onSelect = ::selectReadingTab,
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = compactReadingInset)
+                                .heightIn(min = CompactReadingBarHeight),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            PlayerReadingTabs(
+                                pages = pages,
+                                selectedPage = currentPage,
+                                modifier = Modifier,
+                                tabTagPrefix = "player-compact-tab-",
+                                compact = true,
+                                onSelect = ::selectReadingTab,
+                            )
+                            if (compactToolsInHeader && pages[coverPagerState.settledPage] == 2) {
+                                LyricsSettingsTools(
+                                    lyrics = lyricLines,
+                                    config = lyricsConfig,
+                                    onConfigChange = MeloraSettings::updatePlayerLyrics,
+                                    onOpenSource = { showLyricsSource = true },
+                                    modifier = Modifier.weight(1f),
+                                    trailing = true,
+                                )
+                            }
+                        }
                         pane(Modifier.fillMaxWidth().weight(1f).then(readingEdge))
                     }
                 }
@@ -1480,6 +1515,7 @@ internal fun SongsCollectionPage(
         val twoPane = paneWidth >= 840.dp && paneHeight >= 480.dp
         val largeSinglePane = !twoPane && paneWidth >= 600.dp && paneHeight >= 480.dp
         val isLargeScreen = twoPane || largeSinglePane
+        val titleActions = !isLargeScreen && useLandscapeDetailActions(paneWidth)
         val selectionBarModifier = when {
             twoPane -> Modifier.widthIn(max = 1160.dp).padding(horizontal = 16.dp)
             largeSinglePane -> Modifier.widthIn(max = 720.dp)
@@ -1515,6 +1551,12 @@ internal fun SongsCollectionPage(
                                     color = titleTint,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (titleActions) {
+                                LandscapeDetailActions(
+                                    canPlay = songs.isNotEmpty(), favorite = isFavorite, onFavorite = onFavorite,
+                                    onSelect = selection::start, onPlay = playAll, loading = loading,
                                 )
                             }
                         }
@@ -1694,9 +1736,9 @@ internal fun SongsCollectionPage(
                 }
             } else {
                 val headerBottom = with(LocalDensity.current) { topInset.roundToPx() }
-                val pinned by remember(listState, headerBottom) {
+                val pinned by remember(listState, headerBottom, titleActions) {
                     derivedStateOf {
-                        !selection.active && listState.playlistControlsPinned(headerBottom)
+                        !titleActions && !selection.active && listState.playlistControlsPinned(headerBottom)
                     }
                 }
                 val dividerAlpha by animateFloatAsState(if (pinned && !blurEnabled) 1f else 0f, tween(200), label = "collectionDivider")
@@ -1785,7 +1827,7 @@ internal fun SongsCollectionPage(
                                     )
                                 }
                             }
-                            item(key = "controlBar", contentType = "controls") {
+                            if (!titleActions) item(key = "controlBar", contentType = "controls") {
                                 Box(Modifier.fillMaxWidth().height(PlaylistControlsHeight)) { if (!pinned) controls(false) }
                             }
                         }
@@ -1821,6 +1863,11 @@ private fun Modifier.readingEdgeFade(pager: PagerState): Modifier =
         }
     }
 
+private val CompactReadingTabMinWidth = 48.dp
+private val CompactReadingTabSize = 13.5.sp
+private val CompactReadingTabGap = 10.dp
+private val CompactReadingBarHeight = 44.dp
+
 @Composable
 private fun PlayerReadingTabs(
     pages: List<Int>,
@@ -1833,41 +1880,40 @@ private fun PlayerReadingTabs(
     val ink = FullPlayerTextPrimary
     val haptics = LocalHapticFeedback.current
     Row(
-        modifier = modifier.fillMaxWidth().selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 28.dp, Alignment.CenterHorizontally),
+        modifier = (if (compact) modifier else modifier.fillMaxWidth()).selectableGroup(),
+        horizontalArrangement = if (compact) Arrangement.spacedBy(CompactReadingTabGap)
+            else Arrangement.spacedBy(28.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         pages.forEachIndexed { index, page ->
             val active = selectedPage == page
             val title = when (page) { 0 -> "信息"; 1 -> "封面"; else -> "歌词" }
-            Column(
+            Box(
                 Modifier
-                    .widthIn(min = if (compact) 48.dp else 56.dp)
-                    .heightIn(min = if (compact) 28.dp else 48.dp)
+                    .widthIn(min = if (compact) CompactReadingTabMinWidth else 56.dp)
+                    .heightIn(min = if (compact) CompactReadingBarHeight else 48.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .testTag("$tabTagPrefix$page")
                     .selectable(selected = active, role = Role.Tab) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onSelect(index)
                     },
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
+                contentAlignment = if (compact) Alignment.CenterStart else Alignment.Center,
             ) {
-                Text(
-                    text = title,
-                    fontSize = if (compact) 13.5.sp else 14.5.sp,
-                    maxLines = 1,
-                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (active) ink else FullPlayerTextMuted.copy(alpha = 0.62f),
-                )
-                Box(
-                    Modifier
-                        .padding(top = if (compact) 3.dp else 4.dp)
-                        .width(if (compact) 14.dp else 16.dp)
-                        .height(2.dp)
-                        .clip(CircleShape)
-                        .background(if (active) ink.copy(alpha = 0.72f) else Color.Transparent),
-                )
+                UnderlinedTabLabel(
+                    indicatorColor = if (active) ink.copy(alpha = 0.72f) else Color.Transparent,
+                    indicatorWidth = if (compact) 14.dp else 16.dp,
+                    indicatorHeight = 2.dp,
+                    verticalInset = if (compact) 3.dp else 6.dp,
+                ) {
+                    Text(
+                        text = title,
+                        fontSize = if (compact) CompactReadingTabSize else 14.5.sp,
+                        maxLines = 1,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (active) ink else FullPlayerTextMuted.copy(alpha = 0.62f),
+                    )
+                }
             }
         }
     }
@@ -1944,6 +1990,11 @@ private fun rememberHeadingLayout(poster: Boolean = false, compact: Boolean = fa
     }
 }
 
+private val compactPlayerVersionSuffix = Regex(
+    """[(（](?:DJ[^()（）]*|Live(?:[ -][^()（）]+)?|(?:[^()（）]+\s)?Remix|Demo|[^()（）]+版)[)）]\s*$""",
+    RegexOption.IGNORE_CASE,
+)
+
 @Composable
 private fun PlayerHeading(
     track: UiTrack?,
@@ -1951,6 +2002,7 @@ private fun PlayerHeading(
     animate: Boolean,
     modifier: Modifier,
     centered: Boolean = false,
+    compact: Boolean = false,
 ) {
     val scale = rememberPlayerMotionScale()
     AnimatedContent(
@@ -1961,13 +2013,28 @@ private fun PlayerHeading(
         label = "playerHeading",
     ) { item ->
         val align = if (centered) TextAlign.Center else TextAlign.Start
+        val rawTitle = item?.title ?: "未在播放"
+        val versionColor = FullPlayerTextMuted
+        val title = remember(rawTitle, compact, versionColor) {
+            val versionStart = if (compact) compactPlayerVersionSuffix.find(rawTitle)?.range?.first else null
+            buildAnnotatedString {
+                append(rawTitle)
+                if (versionStart != null && rawTitle.take(versionStart).isNotBlank()) {
+                    // 文案与无障碍名称仍是完整歌名。版本后缀共用原有两行高度预算。
+                    addStyle(
+                        SpanStyle(fontSize = 16.sp, fontWeight = FontWeight.Medium, color = versionColor),
+                        versionStart, rawTitle.length,
+                    )
+                }
+            }
+        }
         Column(
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
         ) {
             Text(
-                text = item?.title ?: "未在播放",
+                text = title,
                 style = layout.title,
                 color = FullPlayerTextPrimary,
                 textAlign = align,
@@ -2266,6 +2333,7 @@ private fun LyricsPage(
     onNext: () -> Unit = {},
     largeDisplay: Boolean = false,
     compactLandscape: Boolean = false,
+    toolsInHeader: Boolean = false,
     lyricsTestTag: String = "player-full-lyrics",
 ) {
     val hasLyrics = lyrics.isNotEmpty()
@@ -2334,19 +2402,21 @@ private fun LyricsPage(
                 motionEnabled = motionEnabled,
                 immersive = immersive,
                 modifier = Modifier.weight(1f).fillMaxWidth().testTag(lyricsTestTag)
-                    .lyricViewportFade(0.16f),
+                    .lyricViewportFade(if (compactLandscape) 0.12f else 0.16f),
                 onLineClick = if (hasLyrics) seekToLyric else null,
                 onPlayLine = if (hasLyrics) playFromLyric else null,
                 onTogglePlayback = if (hasLyrics) PlaybackController::toggle else null,
             )
         }
-        Box(Modifier.immersionChrome(immersion).padding(toolsPadding), contentAlignment = Alignment.CenterStart) {
-            LyricsSettingsTools(lyrics, config, onConfigChange, onOpenSource)
+        if (!toolsInHeader) {
+            Box(Modifier.immersionChrome(immersion).padding(toolsPadding), contentAlignment = Alignment.CenterStart) {
+                LyricsSettingsTools(lyrics, config, onConfigChange, onOpenSource)
+            }
         }
     }
 }
 
-/** 固定高度的行内工具条；展开只占用右侧空白，不移动歌词或进度条。 */
+/** 工具在同一行内展开。窄栏可以横向滚动选项，歌词视口高度不变。 */
 @Composable
 private fun LyricsSettingsTools(
     lyrics: List<LyricLine>,
@@ -2354,6 +2424,7 @@ private fun LyricsSettingsTools(
     onConfigChange: (LyricsUiConfig) -> Unit,
     onOpenSource: () -> Unit,
     modifier: Modifier = Modifier,
+    trailing: Boolean = false,
 ) {
     val desktopLyricsEnabled by MeloraSettings.showDesktopLyrics.collectAsStateWithLifecycle()
     val onDesktopLyricsChanged = rememberDesktopLyricsToggle()
@@ -2362,15 +2433,22 @@ private fun LyricsSettingsTools(
     val ink = FullPlayerTextPrimary
     val chipInteraction = remember { MutableInteractionSource() }
     val haptics = LocalHapticFeedback.current
+    val panel: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
+        Box(
+            Modifier.weight(1f).height(36.dp).padding(start = if (trailing) 8.dp else 2.dp),
+            contentAlignment = if (trailing) Alignment.CenterEnd else Alignment.CenterStart,
+        ) {
+            LyricsToolsPanel(expanded, lyrics, config, onConfigChange, onOpenSource, desktopLyricsEnabled, onDesktopLyricsChanged)
+        }
+    }
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(36.dp),
+        modifier = modifier.fillMaxWidth().height(if (trailing) CompactReadingBarHeight else 36.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (trailing) panel()
         Box(
             modifier = Modifier
-                .size(36.dp)
+                .size(if (trailing) CompactReadingBarHeight else 36.dp)
                 .clickable(
                     interactionSource = chipInteraction,
                     indication = null,
@@ -2380,7 +2458,7 @@ private fun LyricsSettingsTools(
                     expanded = !expanded
                 }
                 .semantics { contentDescription = if (expanded) "收起歌词设置" else "展开歌词设置" },
-            contentAlignment = Alignment.CenterStart,
+            contentAlignment = if (trailing) Alignment.CenterEnd else Alignment.CenterStart,
         ) {
             Box(
                 modifier = Modifier
@@ -2412,11 +2490,7 @@ private fun LyricsSettingsTools(
                 )
             }
         }
-        Spacer(Modifier.width(2.dp))
-        // 外层由起点揭示；横向滚动不越界
-        Box(Modifier.weight(1f).height(36.dp), contentAlignment = Alignment.CenterStart) {
-            LyricsToolsPanel(expanded, lyrics, config, onConfigChange, onOpenSource, desktopLyricsEnabled, onDesktopLyricsChanged)
-        }
+        if (!trailing) panel()
     }
 }
 

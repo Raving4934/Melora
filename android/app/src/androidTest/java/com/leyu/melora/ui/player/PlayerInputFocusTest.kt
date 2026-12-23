@@ -30,7 +30,7 @@ import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.common.LocalPageActive
 import com.leyu.melora.ui.common.LocalSongListState
 import com.leyu.melora.ui.common.SongListState
-import com.leyu.melora.ui.local.LocalSearchInput
+import com.leyu.melora.ui.common.SongSearchInput
 import com.leyu.melora.ui.search.SearchCategory
 import com.leyu.melora.ui.search.SearchInputSection
 import com.leyu.melora.ui.theme.MeloraTheme
@@ -66,7 +66,7 @@ class PlayerInputFocusTest {
                                         onSubmit = {}, onClear = {}, onPlatformMenuExpandedChange = {}, onPlatformChange = {},
                                     )
                                 } else {
-                                    LocalSearchInput(query, "搜索本地歌曲")
+                                    SongSearchInput(query, "搜索本地歌曲")
                                 }
                             }
                         }

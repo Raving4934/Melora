@@ -42,6 +42,8 @@ import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.ui.theme.MeloraAppearance
 
+internal val CompactSongActionSize = 36.dp
+
 /** 在线与本地行尾共用一个进度；每帧只更新图层，文字和封面不随淡入淡出重组。 */
 @Composable
 internal fun SongRowSelectionAction(
@@ -77,7 +79,7 @@ internal fun SongRowSelectionAction(
         }
     }
     // 两个图形只负责绘制，共用一个点击入口；退场中的勾选圈不能挡住“更多”。
-    Box(modifier.size(36.dp), contentAlignment = Alignment.Center) {
+    Box(modifier.size(CompactSongActionSize), contentAlignment = Alignment.Center) {
         if (selectionMode || onMore != null) {
             IconButton(
                 onClick = { if (selectionMode) onToggle() else onMore?.invoke() },

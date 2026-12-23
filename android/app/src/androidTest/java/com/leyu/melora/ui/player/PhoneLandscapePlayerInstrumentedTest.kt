@@ -31,6 +31,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -249,8 +250,8 @@ class PhoneLandscapePlayerInstrumentedTest {
             compose.onNodeWithTag("player-compact-controls"),
         )
         assertTrue(lyricsTab.right <= infoTab.left)
-        assertEquals("标签组应居中于右栏", reader.center.x, (lyricsTab.center.x + infoTab.center.x) / 2, 1f)
-        assertEquals("歌词与标签应共用中轴", reader.center.x, lyrics.center.x, 1f)
+        assertEquals("歌词标签应和正文左边缘对齐", lyrics.left, lyricsTab.left, 1f)
+        assertEquals("歌词视口保留左右内边距", reader.center.x, lyrics.center.x, 1f)
         assertTrue("封面与控制区应常驻左侧，歌词位于右侧", controls.right <= lyrics.left && cover.right < lyrics.left)
         assertTrue("歌词应位于标签下方", lyrics.top >= lyricsTab.bottom)
         val before = leftControlBounds()
@@ -272,6 +273,56 @@ class PhoneLandscapePlayerInstrumentedTest {
         tab(2).assertIsSelected()
         assertEquals(before, leftControlBounds())
         capture("lyrics")
+    }
+
+    @Test
+    fun landscapeLyricsToolsStayInTheHeaderWithoutChangingPlayerBounds() {
+        val original = MeloraSettings.playerLyrics.value
+        try {
+            MeloraSettings.playerLyrics.value = original.copy(isCentered = false)
+            showPlayer(viewport = DpSize(780.dp, 380.dp), simulateHiddenBars = true)
+            val settings = compose.onNodeWithContentDescription("展开歌词设置").assertHasClickAction()
+            val lyrics = compose.onNodeWithTag("player-full-lyrics")
+            val cover = compose.onNodeWithTag("player-artwork")
+            val more = playerControl("更多操作")
+            val bounds = compose.boundsInSameFrame(
+                tab(2), tab(0), settings, lyrics, more, cover,
+            )
+            val (lyricsTab, info, button, viewport, bottomAction) = bounds
+            val artwork = bounds.last()
+            assertTrue("封面顶部应落在标签栏高度内", artwork.top in lyricsTab.top..lyricsTab.bottom)
+            assertTrue("歌词设置应位于右栏顶栏末端", button.left >= info.right && button.bottom <= viewport.top)
+            assertEquals(viewport.right, button.right, 1f)
+            assertEquals("歌词视口与底部操作按钮同高", bottomAction.bottom, viewport.bottom, 1f)
+
+            val before = leftControlBounds() + compose.boundsInSameFrame(lyrics, tab(2), tab(0))
+            settings.performClick()
+            compose.onNodeWithContentDescription("歌词来源与写入").assertIsDisplayed()
+            val center = compose.onNodeWithContentDescription("居中对齐")
+            center.performScrollTo().performClick()
+            compose.runOnIdle { assertTrue(MeloraSettings.playerLyrics.value.isCentered) }
+            assertEquals(before, leftControlBounds() + compose.boundsInSameFrame(lyrics, tab(2), tab(0)))
+            capture("lyrics-tools")
+
+            compose.onNodeWithContentDescription("收起歌词设置").performClick()
+            selectTab(0)
+            settings.assertDoesNotExist()
+            selectTab(2)
+            settings.assertIsDisplayed()
+        } finally {
+            MeloraSettings.updatePlayerLyrics(original)
+        }
+    }
+
+    @Test
+    fun narrowLandscapeKeepsLyricsSettingsReachableBelowTheLyrics() {
+        showPlayer(viewport = DpSize(380.dp, 280.dp), simulateHiddenBars = true)
+        val settings = compose.onNodeWithContentDescription("展开歌词设置").assertIsDisplayed()
+        val lyrics = compose.onNodeWithTag("player-full-lyrics")
+        val (button, viewport) = compose.boundsInSameFrame(settings, lyrics)
+        assertTrue("空间不足时仍可从歌词下方打开设置", button.top >= viewport.bottom)
+        settings.performClick()
+        compose.onNodeWithContentDescription("歌词来源与写入").assertIsDisplayed()
     }
 
     @Test
@@ -371,6 +422,20 @@ class PhoneLandscapePlayerInstrumentedTest {
         assertEquals("这一视口应能单行显示完整歌名，实测宽度 ${text.size.width}", 1, text.lineCount)
         assertFalse("歌名结尾应完整可见", text.isLineEllipsized(0))
         assertEquals(tracks[1].title.length, text.getLineEnd(0, visibleEnd = true))
+        assertTrue("普通歌名保留原有样式", text.layoutInput.text.spanStyles.isEmpty())
+
+        val before = leftControlBounds()
+        val title = "一曲相思浓 (DJ阿诺版)"
+        compose.runOnIdle { state = state.copy(current = tracks[2].copy(title = title), currentIndex = 2) }
+        val suffixedTitle = playerTitle(title)
+        compose.awaitStable(suffixedTitle)
+        val versionLayout = mutableListOf<TextLayoutResult>()
+        suffixedTitle.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(versionLayout)) }
+        val span = versionLayout.single().layoutInput.text.spanStyles.single()
+        assertEquals(title.indexOf('('), span.start)
+        assertEquals(title.length, span.end)
+        assertEquals(16.sp, span.item.fontSize)
+        assertEquals(before, leftControlBounds())
     }
 
     @Test

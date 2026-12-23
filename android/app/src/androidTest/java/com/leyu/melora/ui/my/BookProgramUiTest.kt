@@ -173,8 +173,8 @@ class BookProgramUiTest {
                 }
             }
 
-            val olderRow = compose.onNode(hasText("第128集") and hasText("$albumName · 已听 01:02"))
-            val newerRow = compose.onNode(hasText("第27集") and hasText("$albumName · 已听 03:13"))
+            val olderRow = compose.onNode(hasText("第128集") and hasText("已听 01:02", substring = true))
+            val newerRow = compose.onNode(hasText("第27集") and hasText("已听 03:13", substring = true))
             val olderMore = compose.onNode(hasContentDescription("更多") and hasAnyAncestor(hasText("第128集")))
             for (tab in listOf("全部 2", "节目 2")) {
                 compose.onNodeWithText(tab).assertIsDisplayed().performClick()

@@ -86,13 +86,14 @@ import kotlinx.coroutines.delay
 private val AllPlaylists = Tag("", "全部歌单")
 
 /**
- * 歌单页顶栏右侧三件套（互相独立）：
+ * 歌单页顶栏筛选项（互相独立）：
  * 1. 当前平台与分类支持的排序段选
  * 2. 分类筛选胶囊 → 底部面板
- * 3. 平台胶囊 → 顶栏平台选择态（由宿主切换，五个平台）
+ * 3. 平台仅在空间不足以常驻时显示折叠入口
  */
 @Composable
-fun PlaylistTopBarFilter(wide: Boolean = false, onOpenPlatformPicker: () -> Unit) {
+fun PlaylistTopBarFilter(onOpenPlatformPicker: (() -> Unit)?) {
+    val wide = onOpenPlatformPicker == null
     val labelSize = if (wide) 14.sp else 11.sp
     val platformId by MeloraSettings.playlistPlatform.collectAsStateWithLifecycle()
     val platform = PlatformSource.musicPlatform(platformId) ?: PlatformSource.Kuwo
@@ -111,7 +112,7 @@ fun PlaylistTopBarFilter(wide: Boolean = false, onOpenPlatformPicker: () -> Unit
     }
 
     BoxWithConstraints(
-        Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 4.dp),
+        Modifier.fillMaxWidth().height(48.dp).padding(start = if (wide) 16.dp else 4.dp, end = 4.dp),
         contentAlignment = Alignment.CenterEnd,
     ) {
         // 按默认分类预留固定位置，切换长标签和排序时不改变档位或按钮位置。
@@ -122,14 +123,14 @@ fun PlaylistTopBarFilter(wide: Boolean = false, onOpenPlatformPicker: () -> Unit
         val arrow = if (wide) 18.dp else 14.dp
         val fullCategory = textWidth(AllPlaylists.name) + 30.dp
         val fullSource = textWidth(platformName) + arrow + 28.dp
-        val compact = maxWidth < tabs + fullCategory + fullSource + (if (sortable) 12.dp else 6.dp)
+        val compact = !wide && maxWidth < tabs + fullCategory + fullSource + (if (sortable) 12.dp else 6.dp)
         val sourceLabel = if (compact) platformName.removeSuffix("音乐") else platformName
-        val sourceWidth = if (compact) textWidth(sourceLabel) + arrow + 20.dp else fullSource
+        val sourceWidth = if (wide) 0.dp else if (compact) textWidth(sourceLabel) + arrow + 20.dp else fullSource
         val categoryMin = maxOf(48.dp, textWidth("全部") + 22.dp)
         val collapsed = sortable && maxWidth < tabs + categoryMin + sourceWidth
         val sortWidth = if (collapsed) maxOf(48.dp, sortLabel + 22.dp) else tabs
         val gap = if (compact) 0.dp else 6.dp
-        val available = maxWidth - sortWidth - sourceWidth - gap * (if (sortable) 2 else 1)
+        val available = maxWidth - sortWidth - sourceWidth - (if (sortable) gap else 0.dp) - (if (wide) 0.dp else gap)
         val tight = available < categoryMin
         // 极窄分屏叠加大字号时，用图标保留两个下拉入口和完整的平台名称。
         val cell = maxOf(48.dp, maxWidth / (if (sortable) 3 else 2))
@@ -155,10 +156,20 @@ fun PlaylistTopBarFilter(wide: Boolean = false, onOpenPlatformPicker: () -> Unit
                             ) { MeloraSettings.updatePlaylistSort(index) },
                             contentAlignment = Alignment.Center,
                         ) {
+                            if (selected && !wide) {
+                                Box(
+                                    Modifier.align(Alignment.BottomCenter).padding(bottom = 5.dp)
+                                        .size(17.dp, 3.dp).background(MeloraAppearance.brand, CircleShape),
+                                )
+                            }
                             Text(
                                 option.label, style = style, maxLines = 1,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) MeloraAppearance.brand else MeloraAppearance.textSub,
+                                color = when {
+                                    !selected -> MeloraAppearance.textSub
+                                    wide -> MeloraAppearance.textMain
+                                    else -> MeloraAppearance.brand
+                                },
                             )
                         }
                     }
@@ -170,7 +181,7 @@ fun PlaylistTopBarFilter(wide: Boolean = false, onOpenPlatformPicker: () -> Unit
                 icon = if (tight) MeloraIcons.Playlist else null, expanded = showCategorySheet,
                 onClick = { showCategorySheet = true },
             )
-            PlaylistFilterButton(
+            if (onOpenPlatformPicker != null) PlaylistFilterButton(
                 label = sourceLabel, description = "切换平台", style = style,
                 width = if (tight) cell else sourceWidth, arrow = if (tight) 0.dp else arrow,
                 platform = if (tight) null else platform, onClick = onOpenPlatformPicker,

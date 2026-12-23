@@ -20,6 +20,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
@@ -217,7 +219,8 @@ class AdaptiveNavigationInstrumentedTest {
         val brand = compose.onNodeWithText("乐屿 Melora")
         val openDrawer = compose.onNodeWithContentDescription("打开侧栏")
         val settings = compose.onNodeWithTag("main-navigation-item-7")
-        val settingsContent = compose.onNodeWithText("基本设置")
+        val basicTab = compose.onNode(hasText("基本") and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab))
+        val basicEntry = compose.onNodeWithText("基本设置")
 
         fun awaitExpandedDrawer() {
             compose.awaitStable(drawer)
@@ -234,7 +237,8 @@ class AdaptiveNavigationInstrumentedTest {
         val local = compose.onNodeWithTag("main-navigation-item-5")
         val before = compose.boundsInSameFrame(local, settings)
         settings.performClick()
-        compose.awaitStable(settingsContent)
+        compose.awaitStable(basicTab)
+        basicTab.assertIsSelected()
         settings.assertIsSelected()
         local.assertIsNotSelected()
         assertEquals("切换选中项不应移动导航行", before, compose.boundsInSameFrame(local, settings))
@@ -248,7 +252,8 @@ class AdaptiveNavigationInstrumentedTest {
         settings.assertIsSelected()
         Espresso.pressBack()
         compose.waitUntil(5_000) { !brand.isDisplayed() }
-        compose.awaitStable(settingsContent)
+        compose.awaitStable(basicTab)
+        basicTab.assertIsSelected()
 
         compose.runOnIdle { viewport.value = DpSize(390.dp, 780.dp) }
         compose.awaitStable(openDrawer)
@@ -262,14 +267,15 @@ class AdaptiveNavigationInstrumentedTest {
         settings.assertIsSelected()
         settings.performClick()
         compose.waitUntil(5_000) { !brand.isDisplayed() }
-        compose.awaitStable(settingsContent)
+        compose.awaitStable(basicEntry)
 
         compose.runOnIdle { viewport.value = landscape }
         awaitExpandedDrawer()
         settings.performScrollTo()
         compose.awaitStable(settings)
         settings.assertIsSelected()
-        compose.awaitStable(settingsContent)
+        compose.awaitStable(basicTab)
+        basicTab.assertIsSelected()
     }
 
     @Test fun floatingWindowRetainsNavigationAndSplitScreenUsesOneRow() {
@@ -503,6 +509,9 @@ class AdaptiveNavigationInstrumentedTest {
             assertTrue("退出墨水屏后选中项恢复分类色", iconColorDifference(local) > 0.20f)
             assertTrue("退出墨水屏后未选中项恢复分类色", iconColorDifference(search) > 0.20f)
 
+            // 手机的分类入口保留彩色图标，平板标题栏使用纯文字页签。
+            compose.runOnIdle { viewport.value = DpSize(390.dp, 800.dp) }
+            compose.awaitStable(compose.onNodeWithText("乐屿 Melora"))
             compose.onNodeWithTag("main-navigation-item-7").performScrollTo().performClick()
             val basic = compose.onNodeWithText("基本设置")
             compose.awaitStable(basic)

@@ -3,10 +3,16 @@ package com.leyu.melora.ui.search
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.InterceptPlatformTextInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
@@ -22,10 +28,13 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.playback.MeloraSettings
@@ -48,12 +57,14 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -199,6 +210,126 @@ class SearchScreenInstrumentedTest {
         field.performImeAction()
         compose.awaitStable(compose.onNodeWithText("没有找到「$keyword」相关歌单"))
         field.assertTextContains(keyword)
+    }
+
+    @Test fun phoneLandscapeSearchKeepsInputInTheHeaderWithLessHeight() {
+        val viewport = mutableStateOf(IntSize(740, 390))
+        val availableHeight = mutableStateOf<Int?>(null)
+        val fontScale = mutableStateOf(1f)
+        val suggestions = (1..8).map { "横屏搜索联想 $it" }
+        val result = "横屏联想提交后的结果"
+        putFixture("search:tips:$platform:$keyword", suggestions)
+        cachePage(1, result, query = suggestions.last(), allPages = 1)
+
+        compose.setContent {
+            val hostWindow = LocalWindowInfo.current
+            val density = Density(0.45f, fontScale.value)
+            val size = viewport.value
+            val window = object : WindowInfo by hostWindow {
+                override val containerSize = with(density) {
+                    IntSize(size.width.dp.roundToPx(), size.height.dp.roundToPx())
+                }
+            }
+            CompositionLocalProvider(LocalDensity provides density, LocalWindowInfo provides window) {
+                InterceptPlatformTextInput(interceptor = { _, _ -> awaitCancellation() }) {
+                    MeloraTheme {
+                        SongListStateProvider {
+                            Box(Modifier.size(size.width.dp, (availableHeight.value ?: size.height).dp)) {
+                                SearchScreen(SearchCategory.Song, {}, { Box(Modifier.size(48.dp)) })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val field = compose.onNode(hasSetTextAction())
+        val tab = compose.onNodeWithText(SearchCategory.Audiobook.label)
+        val tabBounds = compose.awaitStable(tab)
+        val fieldBounds = compose.awaitStable(field)
+        val label = compose.onNodeWithText(SearchCategory.Audiobook.label, useUnmergedTree = true)
+        assertEquals(label.fetchSemanticsNode().boundsInRoot.center.y, fieldBounds.center.y, 1.5f)
+        assertEquals(tabBounds.center.y, fieldBounds.center.y, 1.5f)
+        assertTrue(tabBounds.right < fieldBounds.left)
+
+        field.performClick().performTextReplacement(keyword)
+        compose.awaitStable(compose.onNodeWithText(suggestions.first()))
+        val fieldWithQuery = compose.awaitStable(field)
+        // 模拟键盘使内容高度缩小，窗口宽高及当前输入会话保持原状。
+        compose.runOnIdle { availableHeight.value = 180 }
+        assertEquals(fieldWithQuery, compose.awaitStable(field))
+        assertEquals(tabBounds, compose.awaitStable(tab))
+        field.assertIsFocused()
+        compose.onNodeWithText(suggestions.last()).performScrollTo().assertIsDisplayed().performClick()
+        field.assertTextContains(suggestions.last())
+
+        compose.runOnIdle { availableHeight.value = null }
+        compose.awaitStable(compose.onNodeWithText(result))
+        compose.runOnIdle { fontScale.value = 2f }
+        assertTrue(compose.awaitStable(field).top > compose.awaitStable(tab).bottom)
+
+        compose.runOnIdle {
+            fontScale.value = 1f
+            viewport.value = IntSize(520, 340)
+        }
+        assertTrue(compose.awaitStable(field).top > compose.awaitStable(tab).bottom)
+    }
+
+    @Test fun tabletSearchReflowsIdleSectionsAndKeepsResultsFullWidth() {
+        val history = listOf("搜索记录")
+        val recommendation = "平板推荐歌曲"
+        val result = "平板搜索结果"
+        val landscape = IntSize(1060, 760)
+        val viewport = mutableStateOf(landscape)
+        UserLibrary.searchHistory.value = history
+        putFixture(
+            "searchRecommend.songs.$platform.${history.hashCode()}",
+            songPage(1, listOf(recommendation), query = "tablet-recommendation", allPages = 1).list,
+        )
+        cachePage(1, result, allPages = 1)
+
+        compose.setContent {
+            val hostWindow = LocalWindowInfo.current
+            val density = Density(0.45f)
+            val size = viewport.value
+            val window = object : WindowInfo by hostWindow {
+                override val containerSize = with(density) {
+                    IntSize(size.width.dp.roundToPx(), size.height.dp.roundToPx())
+                }
+            }
+            CompositionLocalProvider(LocalDensity provides density, LocalWindowInfo provides window) {
+                MeloraTheme {
+                    SongListStateProvider {
+                        Box(Modifier.size(size.width.dp, size.height.dp)) {
+                            SearchScreen(SearchCategory.Song, {}, {})
+                        }
+                    }
+                }
+            }
+        }
+
+        val historyHeader = compose.onNodeWithText("搜索历史")
+        val recommendedHeader = compose.onNodeWithText("猜你喜欢")
+        val hotWord = compose.onNodeWithText(keyword)
+        val historyWide = compose.awaitStable(historyHeader)
+        val recommendWide = compose.awaitStable(recommendedHeader)
+        assertTrue(recommendWide.left > historyWide.right)
+        assertEquals(historyWide.center.y, recommendWide.center.y, 2f)
+
+        compose.runOnIdle { viewport.value = IntSize(800, 1120) }
+        val historyTall = compose.awaitStable(historyHeader)
+        val recommendTall = compose.awaitStable(recommendedHeader)
+        assertEquals(historyTall.left, recommendTall.left, 2f)
+        assertTrue(recommendTall.top > compose.awaitStable(hotWord).bottom)
+
+        compose.runOnIdle { viewport.value = landscape }
+        compose.awaitStable(hotWord)
+        hotWord.performClick()
+        val firstResult = compose.onNode(hasText(result) and hasClickAction())
+        val bounds = compose.awaitStable(firstResult)
+        assertTrue(bounds.left < recommendWide.left)
+        assertTrue(bounds.width > landscape.width * 0.45f * 0.8f)
+        recommendedHeader.assertDoesNotExist()
     }
 
     @Test fun failedNextPageKeepsRowsAndRetryAppendsTheSamePage() {
