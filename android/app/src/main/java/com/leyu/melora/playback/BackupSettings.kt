@@ -56,7 +56,6 @@ internal object BackupSettings {
         field("autoClearPlayed", MeloraSettings.KEY_AUTO_CLEAR_PLAYED, MeloraSettings.autoClearPlayed, ::backupBoolean),
         field("pauseOnOtherAudio", MeloraSettings.KEY_PAUSE_OTHER_AUDIO, MeloraSettings.pauseOnOtherAudio, ::backupBoolean),
         field("simulateWordLyrics", MeloraSettings.KEY_SIMULATE_WORD_LYRICS, MeloraSettings.simulateWordLyrics, ::backupBoolean),
-        field("audioEffectPreset", MeloraSettings.KEY_AUDIO_EFFECT, MeloraSettings.audioEffectPreset, { AudioEffects.restoreId(it as? String, MeloraSettings.audioEffectPreset.value) }),
         field("audioOutputMode", MeloraSettings.KEY_AUDIO_OUTPUT_MODE, MeloraSettings.audioOutputMode,
             { AudioOutputMode.restore(backupEnumText(it), MeloraSettings.audioOutputMode.value) }, AudioOutputMode::storageValue),
         field("pcmSampleRate", MeloraSettings.KEY_PCM_SAMPLE_RATE, MeloraSettings.pcmSampleRate, {
@@ -168,6 +167,12 @@ internal object BackupSettings {
             put("componentBlurMode", ComponentBlurMode.fromLegacy(backupBoolean(it)).storageValue)
         }
         if (!node.has("playQualityWifi")) put("playQualityWifi", node.opt("playQuality"))
+        val old = node.opt("audioEffectPreset") as? String
+        if (old != null) {
+            val migrated = if (node.has("parametricEq")) EqProfiles.decode(node.getJSONObject("parametricEq"), old)
+                else EqProfiles.migrate(MeloraSettings.eqProfiles.value, old, presetOnly = true)
+            put("parametricEq", migrated.encode())
+        }
         fields.forEach { field ->
             (opt(field.name) ?: node.opt(field.name))?.let { put(field.name, field.normalize(it)) }
         }

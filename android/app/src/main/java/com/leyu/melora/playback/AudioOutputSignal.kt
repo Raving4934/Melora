@@ -108,7 +108,7 @@ private fun AudioTrack.outputSignal(
     volume: Float,
 ): OutputSignal {
     val processing = buildList {
-        if (preset.id != AudioEffects.OFF) add(context.getString(R.string.audio_pcm_effects))
+        if (preset.concert) add(context.getString(R.string.audio_pcm_effects))
         if (preset.equalizer.active) add("PEQ")
         if (preset.normalizationGain != 1f) add("ReplayGain")
         if (decoded.sampleRate != sampleRate) add("SRC → $sampleRate Hz")

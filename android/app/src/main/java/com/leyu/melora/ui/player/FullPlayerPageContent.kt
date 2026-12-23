@@ -242,6 +242,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leyu.melora.playback.LyricLine
 import com.leyu.melora.playback.PlayerCoverStyle
 import com.leyu.melora.playback.AudioEffects
+import com.leyu.melora.playback.AudioOutputSignal
 import com.leyu.melora.playback.bookAlbumRef
 import com.leyu.melora.playback.MAX_PLAYBACK_SPEED
 import com.leyu.melora.playback.MIN_PLAYBACK_SPEED
@@ -367,7 +368,6 @@ internal fun FullPlayerPageContent(
     }
 
     // 音效预设与歌词由全局设置/播放层统一提供，切换歌曲不会丢失。
-    val audioEffectPreset by MeloraSettings.audioEffectPreset.collectAsStateWithLifecycle()
     val audioEffectState by AudioEffects.state.collectAsStateWithLifecycle()
     val outputMode by MeloraSettings.audioOutputMode.collectAsStateWithLifecycle()
     val directOutput = outputMode == AudioOutputMode.BitPerfect
@@ -1092,14 +1092,12 @@ internal fun FullPlayerPageContent(
 
     // 3. 音效设置底部抽屉（软件均衡/混响预设）
     if (showAudioEffects) {
+        val profiles by MeloraSettings.eqProfiles.collectAsStateWithLifecycle()
+        val device by AudioOutputSignal.eqDevice.collectAsStateWithLifecycle()
         AudioEffectsBottomSheet(
-            current = audioEffectPreset,
+            current = profiles.output(device?.key).id,
             playing = state.playing,
-            onToggle = { preset ->
-                if (MeloraSettings.audioOutputMode.value != AudioOutputMode.BitPerfect) {
-                    MeloraSettings.toggleAudioEffectPreset(preset)
-                }
-            },
+            onToggle = { MeloraSettings.toggleTone(it, device?.key) },
             onDismiss = { showAudioEffects = false },
             directOutput = directOutput,
         )
@@ -2850,7 +2848,7 @@ private val audioEffectIcons by lazy {
         "vocal" to DuotoneIcons.Vocal,
         "speech" to DuotoneIcons.Book,
         "rock" to DuotoneIcons.Rock,
-        "concert" to DuotoneIcons.Concert,
+        "warm" to DuotoneIcons.Concert,
         "bass" to DuotoneIcons.Bass,
     )
 }

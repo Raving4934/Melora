@@ -47,6 +47,7 @@ import coil3.fetch.ImageFetchResult
 import coil3.request.Options
 import coil3.size.Size
 import com.leyu.melora.playback.AudioEffects
+import com.leyu.melora.playback.EqProfiles
 import com.leyu.melora.playback.ComponentBlurMode
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlayerCoverStyle
@@ -573,13 +574,13 @@ class PlayerSheetNavigationInstrumentedTest {
         val originalBlur = MeloraSettings.componentBlurMode.value
         val originalAppTheme = MeloraSettings.themeMode.value
         val originalPlayerTheme = MeloraSettings.playerThemeMode.value
-        val originalPreset = MeloraSettings.audioEffectPreset.value
+        val originalPreset = MeloraSettings.eqProfiles.value
         val dark = theme == ThemeMode.Dark
         try {
             MeloraSettings.componentBlurMode.value = ComponentBlurMode.All
             MeloraSettings.themeMode.value = if (dark) ThemeMode.Light else ThemeMode.Dark
             MeloraSettings.playerThemeMode.value = theme
-            MeloraSettings.audioEffectPreset.value = "pop"
+            MeloraSettings.eqProfiles.value = EqProfiles().toggle("pop", null)
             show(glassSheets = true)
             expand()
 
@@ -636,18 +637,18 @@ class PlayerSheetNavigationInstrumentedTest {
                 colorDistance(inactiveFill, expectedInactiveFill) < 0.016f)
 
             vocal.performClick()
-            compose.waitUntil(5_000) { MeloraSettings.audioEffectPreset.value == "vocal" }
+            compose.waitUntil(5_000) { MeloraSettings.eqProfiles.value.output(null).id == "vocal" }
             vocal.assertIsSelected()
             pop.assertIsNotSelected()
             vocal.performClick()
-            compose.waitUntil(5_000) { MeloraSettings.audioEffectPreset.value == AudioEffects.OFF }
+            compose.waitUntil(5_000) { MeloraSettings.eqProfiles.value.output(null).id == AudioEffects.OFF }
             vocal.assertIsNotSelected()
             compose.onNodeWithText("音效关闭").assertIsDisplayed()
             Espresso.pressBack()
             dialog.assertDoesNotExist()
         } finally {
             MeloraSettings.componentBlurMode.value = originalBlur
-            MeloraSettings.updateAudioEffectPreset(originalPreset)
+            MeloraSettings.updateEqProfiles(originalPreset)
             MeloraSettings.playerThemeMode.value = originalPlayerTheme
             MeloraSettings.themeMode.value = originalAppTheme
         }

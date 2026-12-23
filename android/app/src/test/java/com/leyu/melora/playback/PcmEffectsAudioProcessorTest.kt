@@ -91,7 +91,7 @@ class PcmEffectsAudioProcessorTest {
         sample: ByteBuffer,
         preset: String,
     ): ByteArray {
-        processor.select(preset)
+        processor.select(AudioEffects.preset(preset))
         feedSample(pipeline, sample)
         return feedSample(pipeline, sample)
     }
@@ -142,17 +142,17 @@ class PcmEffectsAudioProcessorTest {
         val states = mutableListOf<AudioEffects.State>()
         val processor = configured(report = states::add)
         assertEquals(AudioEffects.Phase.Idle, states.last().phase)
-        processor.select("rock")
+        processor.select(AudioEffects.preset("rock"))
         processor.queueInput(pcm(200)); processor.output
         assertEquals(AudioEffects.Phase.Applying, states.last().phase)
-        processor.select("concert")
-        processor.select("speech")
+        processor.select(AudioEffects.preset("concert"))
+        processor.select(AudioEffects.preset("speech"))
         assertEquals("speech", states.last().presetId)
         assertEquals(AudioEffects.Phase.Applying, states.last().phase)
         repeat(30) { processor.queueInput(pcm(200)); processor.output }
         assertEquals(AudioEffects.State("speech", AudioEffects.Phase.Applied), states.last())
         val reports = states.size
-        processor.select("speech")
+        processor.select(AudioEffects.preset("speech"))
         processor.queueInput(pcm(200)); processor.output
         assertEquals("stable state should not churn UI flows", reports, states.size)
     }
@@ -161,7 +161,7 @@ class PcmEffectsAudioProcessorTest {
     fun bufferBoundariesDoNotChangeProcessedAudio() {
         val all = configured(preset = "concert")
         val chunked = configured(preset = "concert")
-        all.select("bass"); chunked.select("bass")
+        all.select(AudioEffects.preset("bass")); chunked.select(AudioEffects.preset("bass"))
         val source = pcm(7_000).apply {
             for (i in 0 until capacity() / 2) putShort(i * 2, ((i * 7919) % 32768 - 16384).toShort())
         }
@@ -249,7 +249,7 @@ class PcmEffectsAudioProcessorTest {
     fun selectingBeforeFormatPreparationUsesLatestSavedChoice() {
         val states = mutableListOf<AudioEffects.State>()
         val processor = PcmEffectsAudioProcessor(report = states::add)
-        processor.select("concert"); processor.select("vocal")
+        processor.select(AudioEffects.preset("concert")); processor.select(AudioEffects.preset("vocal"))
         assertEquals(AudioEffects.State("vocal", AudioEffects.Phase.Idle), states.last())
         processor.configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_16BIT))
         processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
@@ -290,7 +290,7 @@ class PcmEffectsAudioProcessorTest {
         val vocal = stablePresetOutput(processor, pipeline, sample, "vocal")
         val speech = stablePresetOutput(processor, pipeline, sample, "speech")
 
-        processor.select(AudioEffects.OFF)
+        processor.select(AudioEffects.preset(AudioEffects.OFF))
         feedSample(pipeline, sample)
         val off = feedSample(pipeline, sample)
         val eosTail = finishPipeline(pipeline)

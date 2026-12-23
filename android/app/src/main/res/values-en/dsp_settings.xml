@@ -46,4 +46,5 @@
     <string name="dsp_save">Save</string>
     <string name="dsp_cancel">Cancel</string>
     <string name="dsp_done">Done</string>
+    <string name="dsp_graphic_point">Graphic band</string>
 </resources>

@@ -87,7 +87,7 @@ internal fun PlaybackDspSettings(outputMode: AudioOutputMode) {
     val output by AudioOutputSignal.eqDevice.collectAsStateWithLifecycle()
     val device = output?.key
     val name = profiles.nameFor(device)
-    val eq = profiles.profiles.getValue(name)
+    val eq = profiles.effective(name)
     val active = LocalPageActive.current && outputMode != AudioOutputMode.BitPerfect
     var editing by rememberSaveable(active) { mutableStateOf<String?>(null) }
     var managing by rememberSaveable(active, name, device) { mutableStateOf(false) }
@@ -157,7 +157,7 @@ internal fun PlaybackDspSettings(outputMode: AudioOutputMode) {
     val target = editing
     if (active && target != null && target in profiles.profiles) {
         ParametricEqEditor(
-            profile = profiles.profiles.getValue(target),
+            profile = profiles.effective(target),
             onDismiss = { editing = null },
             onSave = {
                 MeloraSettings.updateEqProfiles(profiles.edit(target, it))
@@ -528,6 +528,7 @@ private fun EqNumberField(label: Int, state: TextFieldState, range: ClosedFloati
 
 private val ParametricEq.Type.label: Int
     get() = when (this) {
+        ParametricEq.Type.Graphic -> R.string.dsp_graphic_point
         ParametricEq.Type.Peak -> R.string.dsp_eq_peak
         ParametricEq.Type.LowShelf -> R.string.dsp_eq_low_shelf
         ParametricEq.Type.HighShelf -> R.string.dsp_eq_high_shelf

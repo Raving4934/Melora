@@ -124,7 +124,6 @@ class PlaybackExitInstrumentedTest {
             .setOnAudioFocusChangeListener { }.build()
         val profiles = MeloraSettings.eqProfiles.value
         val mode = MeloraSettings.audioOutputMode.value
-        val preset = MeloraSettings.audioEffectPreset.value
         val rate = MeloraSettings.pcmSampleRate.value
         val pause = MeloraSettings.pauseOnOtherAudio.value
         val seconds = InstrumentationRegistry.getArguments().getString("hifiSeconds")?.toIntOrNull()?.coerceIn(1, 120) ?: 1
@@ -169,7 +168,6 @@ class PlaybackExitInstrumentedTest {
             }
             main {
                 MeloraSettings.pauseOnOtherAudio.value = true
-                MeloraSettings.audioEffectPreset.value = AudioEffects.OFF
                 MeloraSettings.audioOutputMode.value = AudioOutputMode.Auto
                 MeloraSettings.eqProfiles.value = EqProfiles()
                 MeloraSettings.pcmSampleRate.value = 0
@@ -217,7 +215,6 @@ class PlaybackExitInstrumentedTest {
             main {
                 controller().pause()
                 MeloraSettings.pauseOnOtherAudio.value = pause
-                MeloraSettings.audioEffectPreset.value = preset
                 MeloraSettings.eqProfiles.value = profiles
                 MeloraSettings.pcmSampleRate.value = rate
                 MeloraSettings.audioOutputMode.value = mode

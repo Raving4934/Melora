@@ -435,7 +435,7 @@ class BackupRoundTripTest {
     @Test
     fun bitPerfectTemporarilyBypassesSpeedAndEffects() = runBlocking<Unit> {
         MeloraSettings.updatePlaybackSpeed(false, 1.5f)
-        MeloraSettings.updateAudioEffectPreset("concert")
+        MeloraSettings.updateEqProfiles(EqProfiles(concert = true))
         val player = withContext(Dispatchers.Main) { ExoPlayer.Builder(context).build() }
         val job = player.followPlaybackSpeedSettings(this)
         try {
@@ -453,10 +453,10 @@ class BackupRoundTripTest {
                     assertEquals(PlaybackParameters.DEFAULT, player.playbackParameters)
                 }
                 assertEquals(1.5f, MeloraSettings.musicPlaybackSpeed.value, 0f)
-                assertEquals("concert", MeloraSettings.audioEffectPreset.value)
+                assertTrue(MeloraSettings.eqProfiles.value.concert)
                 val profile = ParametricEq(true, -2f)
-                val applied = outputPreset(mode, MeloraSettings.audioEffectPreset.value, profile)
-                assertEquals(if (strict) AudioEffects.OFF else "concert", applied.id)
+                val applied = outputPreset(mode, MeloraSettings.eqProfiles.value.edit("", profile), null)
+                assertEquals(!strict, applied.concert)
                 assertEquals(!strict, applied.equalizer.active)
             }
         } finally {
@@ -494,6 +494,31 @@ class BackupRoundTripTest {
         assertTrue(prefs.edit().putInt(key, 3).commit())
         MeloraSettings.reloadAfterRestore()
         assertEquals(AudioOutputMode.Auto, MeloraSettings.audioOutputMode.value)
+    }
+
+    @Test fun legacyToneMigratesOnceAcrossDevicesAndSurvivesBackup() = runBlocking<Unit> {
+        val prefs = context.getSharedPreferences(MeloraSettings.PREFS, Context.MODE_PRIVATE)
+        val device = "e".repeat(32)
+        val inactive = ParametricEq(false, -5f, listOf(ParametricEq.Band(gainDb = 3f)))
+        val old = EqProfiles().edit("", inactive).bind(device, true).duplicate("Headphones", device)
+            .edit("Headphones", inactive.copy(enabled = true))
+        val legacy = old.encode().apply { remove("quick"); remove("concert") }
+        assertTrue(prefs.edit().putString(MeloraSettings.KEY_PARAMETRIC_EQ, legacy.toString())
+            .putString(MeloraSettings.KEY_AUDIO_EFFECT, "vocal").commit())
+        settingsInitialized.setBoolean(MeloraSettings, false)
+        MeloraSettings.init(context)
+        val migrated = MeloraSettings.eqProfiles.value
+        assertFalse(prefs.contains(MeloraSettings.KEY_AUDIO_EFFECT))
+        assertEquals(11, migrated.forDevice(device).bands.size)
+        assertEquals(inactive, migrated.toggle("vocal", null).forDevice(null))
+        assertEquals(AudioEffects.preset("vocal").equalizer, migrated.forDevice(null))
+        val snapshot = BackupManager.snapshot(context)
+        MeloraSettings.updateEqProfiles(EqProfiles())
+        BackupManager.restore(context, snapshot.bytes)
+        repeat(2) {
+            MeloraSettings.reloadAfterRestore()
+            assertEquals(migrated, MeloraSettings.eqProfiles.value)
+        }
     }
 
     @Test

@@ -11,12 +11,15 @@ internal data class ParametricEq(
         require(bands.size <= MAX_BANDS)
     }
 
+    // 图示频点与参数滤波器共享可编辑列表。提前排序，音频线程不分配临时集合。
+    val points = bands.filter { it.type == Type.Graphic && it.enabled }.sortedBy { it.frequencyHz }
     val active = enabled && (preampDb != 0f || bands.any { it.enabled && it.gainDb != 0f })
 
     enum class Type {
         Peak,
         LowShelf,
         HighShelf,
+        Graphic,
     }
 
     data class Band(
@@ -34,7 +37,8 @@ internal data class ParametricEq(
     }
 
     companion object {
-        const val MAX_BANDS = 20
+        const val MAX_AUTO_EQ_BANDS = 20
+        const val MAX_BANDS = MAX_AUTO_EQ_BANDS + 10 // 旧档还可能包含一条十段曲线
         const val MAX_AUTO_EQ_TEXT = 64 * 1024
         val FREQUENCY_HZ = 10f..24_000f
         val GAIN_DB = -30f..30f
@@ -69,7 +73,7 @@ internal data class ParametricEq(
                 val match = requireNotNull(filterLine.matchEntire(line)) { errorMessage }
                 val (number, toggle, kind, frequency, gain, quality) = match.destructured
                 val id = number.toIntOrNull()
-                require(id != null && id > 0 && indexes.add(id) && bands.size < MAX_BANDS) { errorMessage }
+                require(id != null && id > 0 && indexes.add(id) && bands.size < MAX_AUTO_EQ_BANDS) { errorMessage }
                 val type = when {
                     kind.equals("PK", ignoreCase = true) -> Type.Peak
                     kind.startsWith("L", ignoreCase = true) -> Type.LowShelf

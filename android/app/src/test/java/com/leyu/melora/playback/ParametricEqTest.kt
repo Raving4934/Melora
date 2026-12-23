@@ -45,7 +45,7 @@ class ParametricEqTest {
             row.replace("Gain 5", "Gain 31"),
             row.replace("Q 0.7", "Q -1"),
             row.replace("PK", "AP"),
-            (1..ParametricEq.MAX_BANDS + 1).joinToString("\n") { row.replace("Filter 1", "Filter $it") },
+            (1..ParametricEq.MAX_AUTO_EQ_BANDS + 1).joinToString("\n") { row.replace("Filter 1", "Filter $it") },
             "#".repeat(ParametricEq.MAX_AUTO_EQ_TEXT + 1) + "\n$row",
         )) {
             assertThrows(IllegalArgumentException::class.java) { ParametricEq.parseAutoEq(text) }
@@ -78,9 +78,9 @@ class ParametricEqTest {
     fun selectedPresetAndEqualizerShareTheSameSignalWithoutExtraVoicing() {
         val voice = AudioEffects.preset("vocal")
         val eq = ParametricEq(true, -4f, listOf(Band(gainDb = 6f, q = 2f)))
-        val stacked = levelDb(voice.copy(equalizer = eq), 1000.0)
+        val stacked = levelDb(EqProfiles.migrate(EqProfiles().edit("", eq), "vocal").output(null), 1000.0)
         assertEquals(levelDb(voice, 1000.0) + 2.0, stacked, 0.006)
-        val disabled = voice.copy(equalizer = eq.copy(enabled = false))
+        val disabled = EqProfiles.migrate(EqProfiles().edit("", eq.copy(enabled = false)), "vocal").output(null)
         assertEquals(levelDb(voice, 1000.0), levelDb(disabled, 1000.0), 0.0)
     }
 

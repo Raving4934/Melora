@@ -88,7 +88,7 @@ class PlaybackService : MediaSessionService() {
 
         val effects = PcmEffectsAudioProcessor(
             initialPreset = outputPreset(MeloraSettings.audioOutputMode.value,
-                MeloraSettings.audioEffectPreset.value, MeloraSettings.eqProfiles.value.forDevice(null)),
+                MeloraSettings.eqProfiles.value, AudioOutputSignal.eqDevice.value?.key),
             report = AudioEffects::report,
         )
         val renderers = PlaybackRenderersFactory(this, effects,
@@ -172,10 +172,9 @@ class PlaybackService : MediaSessionService() {
         })
         serviceScope.launch { UserLibrary.favoriteUids.collectLatest { refreshCustomLayout() } }
         serviceScope.launch {
-            combine(MeloraSettings.audioOutputMode, MeloraSettings.audioEffectPreset, MeloraSettings.eqProfiles,
-                AudioOutputSignal.eqDevice) { mode, preset, profiles, device ->
-                outputPreset(mode, preset, profiles.forDevice(device?.key))
-            }.distinctUntilChanged().collect { effects.select(it.id, it.equalizer) }
+            combine(MeloraSettings.audioOutputMode, MeloraSettings.eqProfiles, AudioOutputSignal.eqDevice) { mode, profiles, device ->
+                outputPreset(mode, profiles, device?.key)
+            }.distinctUntilChanged().collect(effects::select)
         }
         // 目录或设置变动时同步整队；时钟只更新实际播放器当前窗口的歌词。
         TrackRegistry.onArtwork(artworkListener)
@@ -404,9 +403,9 @@ internal class PlaybackSessionCallback(
     }
 }
 
-internal fun outputPreset(mode: AudioOutputMode, preset: String, eq: ParametricEq): AudioEffects.Preset =
+internal fun outputPreset(mode: AudioOutputMode, profiles: EqProfiles, device: String?): AudioEffects.Preset =
     if (mode == AudioOutputMode.BitPerfect) AudioEffects.preset(AudioEffects.OFF)
-    else AudioEffects.preset(preset).copy(equalizer = eq)
+    else profiles.output(device)
 
 /** 切歌和自动接集时，根据实际播放条目选择倍速。 */
 internal fun Player.followPlaybackSpeedSettings(scope: CoroutineScope) = scope.launch(Dispatchers.Main.immediate) {

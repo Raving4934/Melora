@@ -46,4 +46,5 @@
     <string name="dsp_save">保存</string>
     <string name="dsp_cancel">取消</string>
     <string name="dsp_done">完成</string>
+    <string name="dsp_graphic_point">图示频点</string>
 </resources>

@@ -11,7 +11,7 @@ class AudioEffectsSupportTest {
     @Test
     fun presetCurvesDescribeToneRatherThanHiddenGlobalAttenuation() {
         AudioEffects.effectPresets.forEach { preset ->
-            val curve = preset.curve
+            val curve = preset.equalizer.bands.map { it.frequencyHz to it.gainDb }
             assertNotNull("${preset.id} 应有曲线", curve.takeIf { it.isNotEmpty() })
             assertTrue(curve.zipWithNext().all { (a, b) -> a.first < b.first })
             assertTrue(curve.all { it.second.isFinite() && it.second in -12f..6f })
@@ -21,15 +21,15 @@ class AudioEffectsSupportTest {
 
     @Test
     fun offHasNoFiltersOrRoomAndPresetsAreNotDuplicateCurves() {
-        assertTrue(AudioEffects.preset("off").curve.isEmpty())
+        assertTrue(AudioEffects.preset("off").equalizer.bands.isEmpty())
         assertFalse(AudioEffects.preset("off").concert)
-        assertEquals(AudioEffects.effectPresets.size, AudioEffects.effectPresets.map { it.curve }.toSet().size)
+        assertEquals(AudioEffects.effectPresets.size, AudioEffects.effectPresets.map { it.equalizer.bands }.toSet().size)
     }
     @Test
     fun speechHasOneCatalogEntryAndReducesBassWithoutReverb() {
         assertEquals(AudioEffects.presets.size, AudioEffects.presets.map { it.id }.toSet().size)
         val speech = AudioEffects.preset("speech")
-        val curve = speech.curve.toMap()
+        val curve = speech.equalizer.bands.associate { it.frequencyHz to it.gainDb }
         assertFalse(speech.concert)
         assertTrue(curve.getValue(62f) < curve.getValue(2000f))
         assertTrue(curve.getValue(8000f) < curve.getValue(2000f))
@@ -38,12 +38,9 @@ class AudioEffectsSupportTest {
     @Test
     fun oldPresetIdsArePreservedAndUnknownSettingsHaveADefinedFallback() {
         for (id in listOf("off", "pop", "vocal", "rock", "concert", "bass", "speech")) {
-            assertEquals(id, AudioEffects.restoreId(id))
+            assertEquals(id, AudioEffects.preset(id).id)
         }
-        assertEquals("off", AudioEffects.restoreId("broken"))
-        assertEquals("vocal", AudioEffects.restoreId(null, "vocal"))
-        assertEquals("speech", AudioEffects.restoreId("unknown", "speech"))
-        assertEquals("off", AudioEffects.restoreId(null, "unknown"))
+        assertEquals("off", AudioEffects.preset("broken").id)
     }
 
     @Test
@@ -62,57 +59,85 @@ class AudioEffectsSupportTest {
 
     @Test
     fun visibleCardsAreSixEffectsWhileOffRemainsAValidStoredPreset() {
-        assertEquals(listOf("pop", "vocal", "speech", "rock", "concert", "bass"), AudioEffects.effectPresets.map { it.id })
-        assertEquals(7, AudioEffects.presets.size)
-        assertEquals("off", AudioEffects.restoreId("off"))
-        assertFalse(AudioEffects.effectPresets.any { it.id == AudioEffects.OFF })
+        assertEquals(listOf("pop", "vocal", "speech", "rock", "warm", "bass"), AudioEffects.effectPresets.map { it.id })
+        assertFalse(AudioEffects.tones.any { it.concert })
     }
 
-    @Test
-    fun cardsToggleImmediatelyAndSelectingAnotherEffectRemainsExclusive() {
-        val original = MeloraSettings.audioEffectPreset.value
+    @Test fun quickTonesTemporarilyReplaceCalibrationAndKeepRoomIndependent() {
+        val custom = ParametricEq(true, -4f)
+        val start = EqProfiles(concert = true).edit("", custom)
+        for (tone in AudioEffects.tones) {
+            val selected = start.toggle("pop", null).let { if (tone.id == "pop") it else it.toggle(tone.id, null) }
+            assertEquals(tone.equalizer, selected.forDevice(null))
+            assertTrue(selected.output(null).concert)
+            assertEquals(start, selected.toggle(tone.id, null))
+            assertEquals(selected, EqProfiles.decode(selected.encode()))
+        }
+    }
+
+    @Test fun oldBackupCollapsesIntoOneEditableChainExactlyOnce() {
+        val old = JSONObject().put("audioEffectPreset", "concert")
+            .put("parametricEq", ParametricEq(true, -3f, List(20) { ParametricEq.Band(gainDb = 1f) }).encodeSettings())
+        val normalized = BackupSettings.normalize(old)
+        assertFalse(normalized.has("audioEffectPreset"))
+        val profiles = EqProfiles.decode(normalized.getJSONObject("parametricEq"))
+        assertTrue(profiles.concert)
+        assertEquals(30, profiles.forDevice(null).bands.size)
+        assertEquals(profiles, EqProfiles.decode(BackupSettings.normalize(normalized).getJSONObject("parametricEq")))
+        assertTrue(old.has("audioEffectPreset"))
+    }
+
+    @Test fun disablingAnImportedHallToneNeverReplacesDormantCalibration() {
+        val original = ParametricEq(false, -5f, listOf(ParametricEq.Band(gainDb = 3f)))
+        val migrated = EqProfiles.migrate(EqProfiles().edit("", original), "concert")
+        assertEquals(original, migrated.edit("", migrated.effective("").copy(enabled = false)).effective(""))
+        assertEquals(original, migrated.restore("").effective(""))
+        assertTrue(migrated.restore("").concert)
+    }
+
+    @Test fun partialLegacyRestoreIsIdempotentAndDoesNotAppendFiltersToModernProfiles() {
+        val original = MeloraSettings.eqProfiles.value
+        val device = "e".repeat(32)
+        val full = ParametricEq(true, -3f, List(30) { ParametricEq.Band(gainDb = 1f) })
+        val start = EqProfiles().bind(device, true).duplicate("DAC", device).edit("DAC", full)
         try {
-            MeloraSettings.updateAudioEffectPreset("off")
-            for (effect in AudioEffects.effectPresets) {
-                repeat(3) {
-                    MeloraSettings.toggleAudioEffectPreset(effect.id)
-                    assertEquals(effect.id, MeloraSettings.audioEffectPreset.value)
-                    MeloraSettings.toggleAudioEffectPreset(effect.id)
-                    assertEquals("off", MeloraSettings.audioEffectPreset.value)
-                }
+            MeloraSettings.updateEqProfiles(start)
+            repeat(2) {
+                BackupSettings.apply(BackupSettings.normalize(JSONObject().put("audioEffectPreset", "concert")))
+                val now = MeloraSettings.eqProfiles.value
+                assertTrue(now.concert)
+                assertEquals(start.profiles, now.profiles)
+                assertEquals(AudioEffects.stageTone.equalizer, now.forDevice(device))
+                assertEquals(full, now.restore("DAC").forDevice(device))
             }
-            MeloraSettings.toggleAudioEffectPreset("vocal")
-            MeloraSettings.toggleAudioEffectPreset("speech")
-            assertEquals("speech", MeloraSettings.audioEffectPreset.value)
-            MeloraSettings.toggleAudioEffectPreset("speech")
-            val offBackup = BackupSettings.collect()
-            assertEquals("off", offBackup.getString("audioEffectPreset"))
-            MeloraSettings.toggleAudioEffectPreset("bass")
-            BackupSettings.apply(BackupSettings.prepare(offBackup, emptySet(), emptySet()).first)
-            assertEquals("off", MeloraSettings.audioEffectPreset.value)
-            MeloraSettings.toggleAudioEffectPreset("unknown")
-            assertEquals("off", MeloraSettings.audioEffectPreset.value)
-        } finally { MeloraSettings.updateAudioEffectPreset(original) }
+            BackupSettings.apply(BackupSettings.normalize(JSONObject().put("audioEffectPreset", "off")))
+            assertEquals(start, MeloraSettings.eqProfiles.value)
+            assertEquals(start, EqProfiles.decode(start.encode(), "vocal"))
+        } finally { MeloraSettings.updateEqProfiles(original) }
     }
 
-    @Test
-    fun presetBackupRoundTripsAndOldOrInvalidBackupsKeepTheCurrentChoice() {
-        val original = MeloraSettings.audioEffectPreset.value
+    @Test fun togglesAndBackupRespectStoredDeviceBindingsAndUnknownIds() {
+        val original = MeloraSettings.eqProfiles.value
+        val device = "a".repeat(32)
         try {
-            MeloraSettings.updateAudioEffectPreset("speech")
+            val start = EqProfiles().bind(device, true).duplicate("DAC", device)
+            MeloraSettings.updateEqProfiles(start)
+            repeat(3) {
+                MeloraSettings.toggleTone("speech", device)
+                assertEquals("speech", MeloraSettings.eqProfiles.value.output(device).id)
+                assertEquals("off", MeloraSettings.eqProfiles.value.output(null).id)
+                MeloraSettings.toggleTone("speech", device)
+                assertEquals(start, MeloraSettings.eqProfiles.value)
+            }
+            MeloraSettings.toggleTone("speech", device)
             val backup = BackupSettings.collect()
-            assertEquals("speech", backup.getString("audioEffectPreset"))
-            MeloraSettings.updateAudioEffectPreset("pop")
-            BackupSettings.apply(BackupSettings.prepare(backup, emptySet(), emptySet()).first)
-            assertEquals("speech", MeloraSettings.audioEffectPreset.value)
-            BackupSettings.apply(BackupSettings.prepare(backup, emptySet(), emptySet()).first)
-            BackupSettings.apply(BackupSettings.prepare(JSONObject(), emptySet(), emptySet()).first)
-            BackupSettings.apply(BackupSettings.prepare(JSONObject().put("audioEffectPreset", "invalid"), emptySet(), emptySet()).first)
-            BackupSettings.apply(BackupSettings.prepare(JSONObject().put("audioEffectPreset", 17), emptySet(), emptySet()).first)
-            assertEquals("speech", MeloraSettings.audioEffectPreset.value)
-            MeloraSettings.updateAudioEffectPreset("invalid")
-            assertEquals("off", MeloraSettings.audioEffectPreset.value)
-        } finally { MeloraSettings.updateAudioEffectPreset(original) }
+            MeloraSettings.toggleTone("pop", device)
+            BackupSettings.apply(BackupSettings.normalize(backup))
+            for (id in listOf("invalid", 17)) {
+                BackupSettings.apply(BackupSettings.normalize(JSONObject().put("audioEffectPreset", id)))
+                assertEquals("speech", MeloraSettings.eqProfiles.value.output(device).id)
+            }
+        } finally { MeloraSettings.updateEqProfiles(original) }
     }
 
     @Test

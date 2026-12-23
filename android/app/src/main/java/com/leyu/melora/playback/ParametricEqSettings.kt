@@ -42,20 +42,44 @@ internal data class EqProfiles(
     val profiles: Map<String, ParametricEq> = mapOf("" to ParametricEq()),
     val selected: String = "",
     val bindings: Map<String, String> = emptyMap(),
+    val concert: Boolean = false,
+    val quick: Map<String, String> = emptyMap(),
 ) {
     init {
         require("" in profiles && selected in profiles && profiles.size <= MAX_PROFILES)
         require(profiles.keys.all { it.isEmpty() || validName(it) })
         require(profiles.keys.map { it.lowercase() }.distinct().size == profiles.size)
+        require(quick.all { (name, id) -> name in profiles && tone(id) != null })
         require(bindings.all { (key, name) -> key.matches(deviceKey) && name in profiles })
     }
 
     fun nameFor(device: String?): String = device?.let(bindings::get) ?: selected
-    fun forDevice(device: String?) = profiles.getValue(nameFor(device))
+    fun effective(name: String) = quick[name]?.let { tone(it)?.equalizer } ?: profiles.getValue(name)
+    fun forDevice(device: String?) = effective(nameFor(device))
+
+    fun output(device: String?): AudioEffects.Preset {
+        val eq = forDevice(device)
+        val preset = AudioEffects.tones.firstOrNull { it.equalizer == eq } ?: AudioEffects.preset(AudioEffects.OFF)
+        return preset.copy(equalizer = eq, concert = concert)
+    }
+
+    /** 快捷选择临时替代该方案。再次点击时恢复，绝不把预设追加到耳机校正上。 */
+    fun toggle(id: String, device: String?): EqProfiles {
+        val name = nameFor(device)
+        val preset = AudioEffects.tones.first { it.id == id }
+        if (effective(name) != preset.equalizer) return copy(quick = quick + (name to id))
+        return if (name in quick) restore(name)
+            else edit(name, preset.equalizer.copy(enabled = false))
+    }
+
+    fun restore(name: String) = copy(quick = quick - name)
 
     fun edit(name: String, value: ParametricEq): EqProfiles {
         require(name in profiles)
-        return copy(profiles = profiles + (name to value))
+        // 关闭临时预设时保留原校正参数，不能用临时曲线覆盖它。
+        val saved = if (name in quick && !value.enabled && value == effective(name).copy(enabled = false))
+            profiles.getValue(name).copy(enabled = false) else value
+        return copy(profiles = profiles + (name to saved), quick = quick - name)
     }
 
     fun choose(name: String, device: String?): EqProfiles =
@@ -75,19 +99,21 @@ internal data class EqProfiles(
 
     fun rename(old: String, name: String): EqProfiles {
         require(old.isNotEmpty() && old in profiles && available(name, old))
-        return EqProfiles(profiles.mapKeys { if (it.key == old) name else it.key },
-            if (selected == old) name else selected, bindings.mapValues { if (it.value == old) name else it.value })
+        return copy(profiles.mapKeys { if (it.key == old) name else it.key },
+            if (selected == old) name else selected, bindings.mapValues { if (it.value == old) name else it.value },
+            quick = quick.mapKeys { if (it.key == old) name else it.key })
     }
 
     fun remove(name: String): EqProfiles {
         require(name.isNotEmpty())
-        return EqProfiles(profiles - name, if (selected == name) "" else selected, bindings.filterValues { it != name })
+        return copy(profiles - name, if (selected == name) "" else selected, bindings.filterValues { it != name },
+            quick = quick - name)
     }
 
     fun encode() = JSONObject().put("selected", selected)
         .put("profiles", JSONArray().apply {
             for ((name, eq) in profiles) put(eq.encodeSettings().put("name", name))
-        }).put("devices", JSONObject(bindings))
+        }).put("devices", JSONObject(bindings)).put("concert", concert).put("quick", JSONObject(quick))
 
     companion object {
         const val MAX_PROFILES = 32
@@ -96,7 +122,32 @@ internal data class EqProfiles(
         private fun validName(name: String) = name.length in 1..MAX_NAME && name == name.trim() &&
             name.none(Char::isISOControl) && name != "默认" && !name.equals("Default", ignoreCase = true)
 
-        fun decode(value: JSONObject): EqProfiles {
+        private fun tone(id: String) = if (id == AudioEffects.stageTone.id) AudioEffects.stageTone
+            else AudioEffects.tones.firstOrNull { it.id == id }
+
+        /** 全量旧档合并实际串联的滤波器。只含旧音效字段的部分备份只切换预设，不改任何方案。 */
+        fun migrate(value: EqProfiles, id: String?, presetOnly: Boolean = false): EqProfiles {
+            if (id == AudioEffects.OFF) return value.copy(quick = emptyMap(), concert = false)
+            val hall = id == AudioEffects.hall.id
+            val preset = if (hall) AudioEffects.stageTone else AudioEffects.effectPresets
+                .firstOrNull { it.id == id && id != "warm" } ?: return value
+            val quick = mutableMapOf<String, String>()
+            val profiles = value.profiles.mapValues { (name, eq) ->
+                if (presetOnly || !eq.enabled) {
+                    quick[name] = preset.id
+                    eq
+                } else eq.copy(bands = preset.equalizer.bands + eq.bands)
+            }
+            return value.copy(profiles = profiles, concert = hall, quick = quick)
+        }
+
+        fun decode(value: JSONObject, old: String? = null): EqProfiles {
+            val decoded = parse(value)
+            // 恢复后即使磁盘仍遗留旧键，也不能再次叠加音色。
+            return if (value.has("quick") || old == null) decoded else migrate(decoded, old)
+        }
+
+        private fun parse(value: JSONObject): EqProfiles {
             if (!value.has("profiles")) return EqProfiles(mapOf("" to decodeParametricEqSettings(value)))
             val entries = value.getJSONArray("profiles")
             require(entries.length() in 1..MAX_PROFILES)
@@ -106,9 +157,13 @@ internal data class EqProfiles(
                     require(put(entry.get("name") as String, decodeParametricEqSettings(entry)) == null)
                 }
             }
-            val devices = value.getJSONObject("devices")
+            fun names(key: String): Map<String, String> {
+                val obj = value.getJSONObject(key)
+                return obj.keys().asSequence().associateWith { obj.get(it) as String }
+            }
             return EqProfiles(profiles, value.get("selected") as String,
-                devices.keys().asSequence().associateWith { devices.get(it) as String })
+                names("devices"), if (value.has("concert")) value.getBoolean("concert") else false,
+                if (value.has("quick")) names("quick") else emptyMap())
         }
     }
 }

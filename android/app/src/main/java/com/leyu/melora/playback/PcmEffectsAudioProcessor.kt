@@ -26,8 +26,8 @@ internal class PcmEffectsAudioProcessor(
     private var inputFrame = FloatArray(0)
     private var outputFrame = FloatArray(0)
 
-    fun select(id: String, equalizer: ParametricEq = ParametricEq()) = synchronized(requestLock) {
-        selectPreset(AudioEffects.preset(id).copy(equalizer = equalizer, replayGain = preset.replayGain))
+    fun select(value: AudioEffects.Preset) = synchronized(requestLock) {
+        selectPreset(value.copy(replayGain = preset.replayGain))
     }
 
     fun setReplayGain(gain: Float) {
@@ -122,7 +122,7 @@ internal class PcmEffectsAudioProcessor(
     private fun publish(request: Selection, phase: AudioEffects.Phase, message: String? = null) = synchronized(requestLock) {
         // select与状态回报共用短锁，旧buffer完成不得把新请求覆盖为“已启用”。
         if (selection !== request) return@synchronized
-        val next = AudioEffects.State(request.preset.id, phase, message, request.preset.equalizer.active)
+        val next = AudioEffects.State(request.preset.id, phase, message, request.preset.equalizer.active || request.preset.concert)
         if (lastReported != next) {
             lastReported = next
             report(next)

@@ -133,8 +133,6 @@ object MeloraSettings {
     internal val musicPlaybackSpeed = MutableStateFlow(1f)
     internal val bookPlaybackSpeed = MutableStateFlow(1f)
     val playerLyrics = MutableStateFlow(LyricsUiConfig())
-    // 音效预设ID由AudioEffects唯一目录校验，实际应用结果由播放服务发布。
-    val audioEffectPreset = MutableStateFlow("off")
     internal val audioOutputMode = MutableStateFlow(AudioOutputMode.Auto)
     internal val pcmSampleRate = MutableStateFlow(0)
     internal val replayGainMode = MutableStateFlow(ReplayGainMode.Off)
@@ -245,13 +243,17 @@ object MeloraSettings {
         playerLyrics.value = runCatching {
             LyricsUiConfig.fromJson(org.json.JSONObject(string(KEY_PLAYER_LYRICS, null) ?: "{}"))
         }.getOrDefault(LyricsUiConfig())
-        audioEffectPreset.value = AudioEffects.restoreId(string(KEY_AUDIO_EFFECT, null))
         audioOutputMode.value = AudioOutputMode.restore(string(KEY_AUDIO_OUTPUT_MODE))
         pcmSampleRate.value = int(KEY_PCM_SAMPLE_RATE, 0).takeIf { it in PCM_SAMPLE_RATES } ?: 0
         replayGainMode.value = ReplayGainMode.restore(string(KEY_REPLAY_GAIN_MODE))
-        eqProfiles.value = string(KEY_PARAMETRIC_EQ)?.let { raw ->
-            runCatching { EqProfiles.decode(JSONObject(raw)) }.getOrNull()
-        } ?: EqProfiles()
+        val raw = string(KEY_PARAMETRIC_EQ)
+        val old = string(KEY_AUDIO_EFFECT)
+        val stored = raw?.let { runCatching { EqProfiles.decode(JSONObject(it), old) }.getOrNull() }
+        val profiles = stored ?: EqProfiles.migrate(EqProfiles(), old)
+        if (old != null && migrate && (raw == null || stored != null)) {
+            prefs.edit { putString(KEY_PARAMETRIC_EQ, profiles.encode().toString()); remove(KEY_AUDIO_EFFECT) }
+        }
+        eqProfiles.value = profiles
         showNotificationCover.value = boolean(KEY_NOTIFICATION_COVER, true)
         // 旧版单一音质键迁移为 WiFi 音质
         playQualityWifi.value = string(KEY_QUALITY_WIFI, string(KEY_QUALITY, "320k")) ?: "320k"
@@ -366,14 +368,11 @@ object MeloraSettings {
         state.value = normalized
         persist { putFloat(key, normalized) }
     }
-    fun toggleAudioEffectPreset(value: String) = update {
-        // 读取即时值而不是UI捕获的快照，连续两次点击也能正确开/关。
-        updateAudioEffectPreset(if (audioEffectPreset.value == value) AudioEffects.OFF else value)
+    internal fun toggleTone(id: String, device: String?) = update {
+        if (audioOutputMode.value != AudioOutputMode.BitPerfect) updateEqProfiles(eqProfiles.value.toggle(id, device))
     }
-    fun updateAudioEffectPreset(value: String) = update {
-        val id = AudioEffects.restoreId(value)
-        audioEffectPreset.value = id
-        persist { putString(KEY_AUDIO_EFFECT, id) }
+    internal fun updateHall(enabled: Boolean) = update {
+        if (audioOutputMode.value != AudioOutputMode.BitPerfect) updateEqProfiles(eqProfiles.value.copy(concert = enabled))
     }
     internal fun updateAudioOutputMode(mode: AudioOutputMode) = update {
         audioOutputMode.value = mode
@@ -390,7 +389,7 @@ object MeloraSettings {
     }
     internal fun updateEqProfiles(value: EqProfiles) = update {
         val json = value.encode().toString()
-        persist { putString(KEY_PARAMETRIC_EQ, json) }
+        persist { putString(KEY_PARAMETRIC_EQ, json); remove(KEY_AUDIO_EFFECT) }
         eqProfiles.value = value
     }
     fun updateNotificationCover(value: Boolean) = update { showNotificationCover.value = value; persist { putBoolean(KEY_NOTIFICATION_COVER, value) } }
