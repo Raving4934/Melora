@@ -69,7 +69,9 @@ class AudioOutputRecoveryInstrumentedTest {
         val resourceId = "lx:fixture:output-${System.nanoTime()}"
         val attempts = AtomicInteger()
         withController(fixture, track) { controller ->
-            val failingThenHealthy = source(track.uid, 20_000L, attempts,
+            // 两种断流都留足 20 秒无样本区间，避免下一项在 5 秒检测窗口结束前接管输出。
+            val chapterMs = lastOutputMs + 20_000L
+            val failingThenHealthy = source(track.uid, chapterMs, attempts,
                 firstPcmDurationMs = firstPcmDurationMs, resourceId = resourceId)
             val following = source("next", 20_000L)
             var outputStarted = false
@@ -98,7 +100,7 @@ class AudioOutputRecoveryInstrumentedTest {
                 fixture.player.isPlaying && fixture.player.currentPosition >= startPositionMs + 500L &&
                     fixture.player.currentTracks.groups.any { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
             }
-            main { assertTrue("夹具须保留已知时长，不能退化为零时长文件", fixture.player.duration >= 19_000L) }
+            main { assertEquals("夹具须保留声明的章节时长", chapterMs, fixture.player.duration) }
             if (firstPcmDurationMs > startPositionMs) {
                 await(fixture, "中途断流前音轨已实际开始输出") {
                     outputStarted && fixture.player.currentPosition < firstPcmDurationMs
