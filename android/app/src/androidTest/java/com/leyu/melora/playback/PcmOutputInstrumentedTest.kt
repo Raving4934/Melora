@@ -112,7 +112,7 @@ class PcmOutputInstrumentedTest {
                     assertEquals(target, state.mode)
                     assertEquals("dac-$rate-$bytes", state.trackUid)
                     assertTrue(state.device, state.device.startsWith("USB"))
-                    assertTrue(state.output, state.output.contains("$rate Hz"))
+                    assertTrue(state.output, state.output.contains(" · ${(rate / 1000f).toString().removeSuffix(".0")} kHz · "))
                     if (target == AudioOutputMode.Auto) assertNull(applied)
                     if (state.status == context.getString(R.string.audio_pcm_strict)) {
                         assertEquals(AudioOutputMode.BitPerfect, target)
@@ -174,8 +174,10 @@ class PcmOutputInstrumentedTest {
                 }) SystemClock.sleep(30)
             assertEquals(Player.STATE_ENDED, main { player.playbackState })
             assertEquals(1, tracks.get())
-            val applied = seen.filter { it.output.startsWith("Float32 · 48000 Hz") && it.processing.contains("1.25×") &&
-                it.processing.contains("PEQ") && it.processing.contains("SRC") && !it.processing.contains("ReplayGain") }
+            val applied = seen.filter { it.output.startsWith("Float32 · 48 kHz") && it.processing.contains("1.25×") &&
+                it.processing.contains(context.getString(R.string.audio_pcm_eq)) &&
+                it.processing.contains(context.getString(R.string.audio_pcm_resampled, 48_000)) &&
+                !it.processing.contains("ReplayGain") }
             assertEquals(seen.toString(), listOf("part-0", "part-1", "part-2"), applied.map { it.trackUid }.distinct())
             Log.i("MeloraPcmTest", "queue=3 tracks=${tracks.get()} ${applied.last()}")
         } finally {
@@ -230,11 +232,25 @@ class PcmOutputInstrumentedTest {
             }
             val first = await(0) { it.decoded.startsWith("24 bit") }
             assertTrue(first.output, first.output.startsWith("24 bit") || first.output.startsWith("Float32"))
-            assertTrue(first.output.contains("96000 Hz"))
+            assertTrue(first.output.contains(" · 96 kHz · "))
             main { player.pause(); player.seekTo(1300); player.play() }
             await(0) { main { player.currentPosition >= 1450 } }
             effects.select(AudioEffects.preset("concert"))
-            await(0) { it.output.startsWith("Float32") && it.processing.contains(context.getString(R.string.audio_pcm_effects)) }
+            val hall = context.getString(R.string.dsp_hall)
+            await(0) { it.output.startsWith("Float32") && hall in it.processing }
+            val profiles = EqProfiles(concert = true)
+            val vocal = AudioEffects.preset("vocal")
+            val tone = context.getString(vocal.label)
+            val preview = AudioEffects.Preview(profiles, null, vocal.equalizer, original = false)
+            effects.select(profiles.output(null, preview))
+            await(0) { tone in it.processing && hall in it.processing }
+            effects.select(profiles.output(null, preview.copy(original = true)))
+            await(0) {
+                it.output.startsWith("Float32") && tone !in it.processing && hall !in it.processing &&
+                    context.getString(R.string.audio_pcm_effects_pending) !in it.processing
+            }
+            effects.select(profiles.output(null, preview))
+            await(0) { tone in it.processing && hall in it.processing }
             effects.select(AudioEffects.preset(AudioEffects.OFF))
             await(0) { it.output == first.output }
             main { player.setPlaybackSpeed(1.5f) }
@@ -250,8 +266,8 @@ class PcmOutputInstrumentedTest {
             effects.select(AudioEffects.hall.copy(equalizer = ParametricEq(true, -6f)))
             val strict = await(2) { it.mode == AudioOutputMode.BitPerfect && it.status == context.getString(R.string.audio_pcm_fallback) }
             assertEquals(strict.decoded, strict.output)
-            assertFalse(strict.processing.contains("PEQ"))
-            assertFalse(strict.processing.contains(context.getString(R.string.audio_pcm_effects)))
+            assertFalse(strict.processing.contains(context.getString(R.string.audio_pcm_eq)))
+            assertFalse(strict.processing.contains(context.getString(R.string.dsp_hall)))
             effects.select(AudioEffects.preset(AudioEffects.OFF))
             mode.set(AudioOutputMode.Auto)
             main { player.seekTo(3, 0) }

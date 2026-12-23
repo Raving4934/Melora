@@ -70,9 +70,9 @@ internal class PcmOutputSink(
             listener?.onPositionDiscontinuity()
             discontinuity = false
         }
-        route.updateProcessing()
         current.timeUs = presentationTimeUs
         writing = !checkNotNull(pipeline).write(buffer, current::write)
+        if (!writing) route.updateProcessing()
         if (current.output.isStalled) {
             flush()
             return true
@@ -123,7 +123,7 @@ internal class PcmOutputSink(
         // stop() 会同步发布旧曲目的输出信息。只在旧流排空后切换增益和曲目标识。
         effects.setReplayGain(nextGain)
         val exact = !process && encoding == format.pcmEncoding && request.outputChannelMapping == null
-        route.configure(target, request, outputFormat, speed.speed, exact)
+        route.configure(target, request, outputFormat, speed.speed, exact, process)
         val current = stream ?: open(outputFormat, format).also { stream = it }
         val start = newTrack && (offsetUs == C.TIME_UNSET || presentationTimeUs <= offsetUs)
         if (!process && processing) effects.reset()

@@ -45,13 +45,14 @@ class AudioSignalDialogTest {
     private val source = AudioSpecification("audio/flac", 96_000, -1, bitDepth = 24)
     private val output = OutputSignal(
         mode = AudioOutputMode.BitPerfect,
-        decoded = "24 bit · 96000 Hz · 2 ch",
+        decoded = "24 bit · 96 kHz · Stereo",
         processing = "DSP bypass fixture",
-        output = "32 bit · 96000 Hz · 2 ch",
+        output = "32 bit · 96 kHz · Stereo",
         device = "USB DAC · Desktop Audio Interface With Extended Device Name",
         status = "USB fallback fixture",
         detail = "Android has reported the output route.",
         trackUid = current,
+        notice = "Fallback to system output fixture",
     )
 
     @Test
@@ -66,14 +67,18 @@ class AudioSignalDialogTest {
         val status = compose.onNodeWithText(pending)
         compose.awaitStable(status)
         status.assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
-        compose.onNodeWithText("24-bit · 96 kHz · FLAC").assertIsDisplayed()
+        compose.onNodeWithText("FLAC · 24 bit · 96 kHz").assertIsDisplayed()
         compose.onNodeWithText(output.status).assertDoesNotExist()
         compose.onNodeWithText(output.decoded).assertDoesNotExist()
 
         compose.runOnIdle { signals.value = output }
         compose.awaitStable(compose.onNodeWithText(output.status))
-        compose.onNodeWithText(output.decoded).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(output.output).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(output.decoded).assertDoesNotExist()
+        compose.onNodeWithText(output.detail).assertDoesNotExist()
+        compose.awaitStable(compose.onNodeWithText(output.notice).performScrollTo())
+        compose.onNodeWithText(context.getString(R.string.audio_signal_details)).performScrollTo().performClick()
+        compose.awaitStable(compose.onNodeWithText(output.decoded).performScrollTo())
         compose.onNodeWithText(pending).assertDoesNotExist()
     }
 
@@ -111,8 +116,11 @@ class AudioSignalDialogTest {
                     .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
                 assertTrue(layouts.single().lineCount > 1)
                 assertFalse(layouts.single().hasVisualOverflow)
+                val details = compose.onNodeWithText(context.getString(R.string.audio_signal_details))
+                compose.awaitStable(details.performScrollTo())
+                details.assertHasClickAction().performClick()
                 compose.awaitStable(compose.onNodeWithText(output.detail).performScrollTo())
-                val close = compose.onNodeWithText(context.getString(R.string.audio_signal_close))
+                val close = compose.onNodeWithContentDescription(context.getString(R.string.audio_signal_close))
                 compose.awaitStable(close.performScrollTo())
                 close.assertHasClickAction().performClick()
                 compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }

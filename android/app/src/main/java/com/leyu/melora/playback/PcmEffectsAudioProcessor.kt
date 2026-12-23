@@ -18,6 +18,9 @@ internal class PcmEffectsAudioProcessor(
     private val requestLock = Any()
     @Volatile private var selection = Selection(initialPreset)
     val preset get() = selection.preset
+    // 仅由播放线程在输入处理结束后读取，未完成淡化时不确认目标音色。
+    var renderedPreset: AudioEffects.Preset? = null
+        private set
     @Volatile private var configured = false
     private var lastReported: AudioEffects.State? = null
     var retainHistoryOnNextFlush = false
@@ -52,6 +55,7 @@ internal class PcmEffectsAudioProcessor(
     }
 
     override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
+        renderedPreset = null
         val retainHistory = retainHistoryOnNextFlush
         retainHistoryOnNextFlush = false
         // Media3 Pipeline在reset时先flush；尚未配置/配置失败时不能用无效格式建立DSP。
@@ -100,16 +104,19 @@ internal class PcmEffectsAudioProcessor(
                 }
             }
             output.flip()
-            publish(request, if (processor.settledPresetId == request.preset.id) {
+            renderedPreset = request.preset.takeIf { processor.settledPresetId == it.id }
+            publish(request, if (renderedPreset != null) {
                 AudioEffects.Phase.Applied
             } else AudioEffects.Phase.Applying)
         } catch (error: RuntimeException) {
+            renderedPreset = null
             publish(request, AudioEffects.Phase.Failed, error.message ?: "PCM音效处理失败")
             throw error
         }
     }
 
     override fun onReset() {
+        renderedPreset = null
         retainHistoryOnNextFlush = false
         configured = false
         engine = null

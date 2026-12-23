@@ -157,10 +157,12 @@ internal fun AudioSpecification.playerSpecificationLabel(): String = buildList {
     if (bitDepth > 0) add("$bitDepth-bit")
     sampleRateLabel?.let { add(it) }
     codecLabel?.let { add(it) }
-    val kbps = displayBitrateKbps
-    if (kbps != null) add(String.format(Locale.ROOT, "%,d kbps", kbps))
-    else if (bitrate > 0) add("$bitrate bps")
+    bitrateLabel()?.let { add(it) }
 }.joinToString(" · ")
+
+internal fun AudioSpecification.bitrateLabel(): String? =
+    displayBitrateKbps?.let { String.format(Locale.ROOT, "%,d kbps", it) }
+        ?: bitrate.takeIf { it > 0 }?.let { "$it bps" }
 
 @Composable
 internal fun AudioSpecificationLine(specification: AudioSpecification?, modifier: Modifier = Modifier) {
