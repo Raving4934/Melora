@@ -24,7 +24,7 @@ class PageNavigationTest {
     }
 
     @Test
-    fun panePagesFadeInSequenceWithoutOverlappingText() {
+    fun paneHandoffKeepsContentVisibleInBothDirections() {
         for (detail in listOf(false, true)) {
             val positions = (0..100).map { panePageAlpha(if (detail) it / 100f else 1f - it / 100f, detail) }
             assertEquals(0f, positions.first(), 0f)
@@ -34,7 +34,11 @@ class PageNavigationTest {
         }
         for (step in 0..100) {
             val progress = step / 100f
-            assertEquals(0f, panePageAlpha(progress, false) * panePageAlpha(progress, true), 0f)
+            val base = panePageAlpha(progress, false)
+            val detail = panePageAlpha(progress, true)
+            // 上层也会遮盖下层。即使在交接中点，底色透出量也不应超过四分之一。
+            assertTrue(detail + base * (1f - detail) >= 0.75f)
+            if (progress <= 0.2f || progress >= 0.8f) assertEquals(0f, base * detail, 0f)
         }
     }
 

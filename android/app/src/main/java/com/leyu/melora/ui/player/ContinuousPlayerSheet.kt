@@ -391,10 +391,12 @@ internal fun ContinuousPlayerSheet(
                 (coverPersistsAcrossQueue || verticalPagerState.currentPage == 0),
             dimWhenIdle = screenProtection && !eInkMode,
         )
+        // 详情覆盖期间只交还系统栏，保留沉浸模式和所在分页。返回开始时同步恢复隐藏。
+        val immersiveBars = immersive && expanded && !detailCovered
         SystemBarsAppearance(
             darkStatusIcons = darkStatusIcons,
             darkNavigationIcons = darkNavIcons,
-            forceHideStatusBar = immersive && expanded,
+            forceHideStatusBar = immersiveBars,
             hideStatusBarOnly = protection?.dimmed == true,
         )
 
@@ -474,7 +476,7 @@ internal fun ContinuousPlayerSheet(
                 CompositionLocalProvider(LocalViewConfiguration provides viewConfiguration) {
                     CompositionLocalProvider(
                         LocalListEdgeEnabled provides false,
-                        LocalForceHideStatusBar provides (immersive && expanded),
+                        LocalForceHideStatusBar provides immersiveBars,
                         // 静止展开时保留内部弹窗/歌词/详情的返回优先级；转场时只由外层消费。
                         LocalPageActive provides (LocalPageActive.current && expanded &&
                             backState.transition == null),

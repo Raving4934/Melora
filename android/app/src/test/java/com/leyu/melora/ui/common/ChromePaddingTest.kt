@@ -93,24 +93,30 @@ class ChromePaddingTest {
     }
 
     @Test
-    fun startupSystemInsetUsesStableFallbackBeforeComposeInsetsArrive() {
-        assertEquals(96, resolveSystemTopInsetPx(0, 96, 88))
-        assertEquals(96, resolveSystemTopInsetPx(96, 0, 88))
-        assertEquals(88, resolveSystemTopInsetPx(0, 0, 88))
+    fun compactTitlesKeepFullTouchTargetsAndTabletHeight() {
+        assertEquals(56.dp, chromeTitleHeight(406.dp, 880.dp, 1f))
+        assertEquals(48.dp, chromeTitleHeight(880.dp, 406.dp, 1f))
+        assertEquals(48.dp, chromeTitleHeight(640.dp, 360.dp, 0.85f))
+        assertEquals(64.dp, chromeTitleHeight(800.dp, 1280.dp, 1f))
+        assertEquals(64.dp, chromeTitleHeight(1280.dp, 800.dp, 1f))
+        assertEquals(64.dp, chromeTitleHeight(880.dp, 406.dp, 2f))
     }
 
     @Test
-    fun hiddenStatusBarKeepsTheSameStableLayoutInset() {
-        val visible = resolveStableSystemTopInsetPx(0, 96, 96, 88)
-        val hidden = resolveStableSystemTopInsetPx(visible, 0, 0, 88)
-        assertEquals(visible, hidden)
+    fun measuredInsetsOverrideLargerStartupResourceAndSurviveBarVisibilityChanges() {
+        val top = StableSystemTopInset()
+        assertEquals(170, top.resolve(0, 0) { 170 })
+        assertEquals(76, top.resolve(0, 76) { 170 })
+        assertEquals(76, top.resolve(0, 0) { 170 })
+        assertEquals(96, top.resolve(96, 76) { 170 })
+        assertEquals(96, top.resolve(0, 0) { 0 })
     }
 
     @Test
-    fun orientationStartsWithResourceFallbackUntilRealInsetsArrive() {
-        val initial = resolveStableSystemTopInsetPx(0, 0, 0, 88)
-        assertEquals(88, initial)
-        assertEquals(96, resolveStableSystemTopInsetPx(initial, 96, 96, 88))
+    fun realStatusAndCutoutInsetsAlwaysWinOverFallback() {
+        assertEquals(170, StableSystemTopInset().resolve(126, 170) { 88 })
+        assertEquals(170, StableSystemTopInset().resolve(170, 126) { 88 })
+        assertEquals(76, StableSystemTopInset().resolve(76, 0) { error("不应查询资源") })
     }
 
     @Test

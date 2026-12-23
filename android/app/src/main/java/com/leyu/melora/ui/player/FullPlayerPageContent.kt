@@ -1,5 +1,8 @@
 package com.leyu.melora.ui.player
 
+import com.leyu.melora.ui.common.ChromeBackButton
+import com.leyu.melora.ui.common.ChromeTitle
+import com.leyu.melora.ui.common.chromeTitleHeight
 import com.leyu.melora.ui.common.rememberListEdgeEffect
 import com.leyu.melora.ui.common.submitLibraryWrite
 import com.leyu.melora.ui.common.LocalPageActive
@@ -348,7 +351,7 @@ internal fun FullPlayerPageContent(
         }
     }
     // 音乐聚合页保留旧详情；听书专辑统一进入公共目录页。
-    var pendingBookCollection by remember(isCollapsed) { mutableStateOf<SongsCollection?>(null) }
+    var pendingBookCollection by remember(isCollapsed, immersive, track?.audioUid) { mutableStateOf<SongsCollection?>(null) }
     LaunchedEffect(pendingBookCollection) {
         val pending = pendingBookCollection ?: return@LaunchedEffect
         val destination = runCatchingCancellable {
@@ -672,7 +675,6 @@ internal fun FullPlayerPageContent(
                             lyricSource = lyricSource,
                             onOpenAudioSignal = { showAudioSignal = true },
                             onOpenAlbum = { album ->
-                                onImmersiveChange(false)
                                 val raw = track?.raw
                                 val isBookChapter = raw?.optBoolean("isBookChapter") == true
                                 val bookAlbumId = raw?.optString("albumId")
@@ -703,7 +705,6 @@ internal fun FullPlayerPageContent(
                                 }
                             },
                             onOpenArtist = if (track?.source == "tx" && track.raw?.optBoolean("isBookChapter") == true) null else { artist ->
-                                onImmersiveChange(false)
                                 pendingBookCollection = null
                                 onDetailChange(FullPlayerDetailTarget.Collection(artistCollection(track, artist)))
                             },
@@ -1560,17 +1561,15 @@ internal fun SongsCollectionPage(
         ChromeScaffold(
             modifier = Modifier.fillMaxSize(),
             contentSource = controlBarHazeState,
-            expectedTopBarHeight = 64.dp,
+            expectedTopBarHeight = chromeTitleHeight(),
             topBar = {
                 SongSelectionTopBar(selection, songs, modifier = selectionBarModifier) {
                     val topBarContent: @Composable (Modifier, String, Color, FontWeight) -> Unit = { barModifier, titleText, titleTint, titleWeight ->
                         Row(
-                            modifier = barModifier.height(64.dp),
+                            modifier = barModifier.height(chromeTitleHeight()),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            IconButton(onClick = onBack) {
-                                Icon(MeloraIcons.Back, "返回", tint = MeloraAppearance.textMain)
-                            }
+                            ChromeBackButton(onBack)
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
@@ -1579,13 +1578,11 @@ internal fun SongsCollectionPage(
                                     .titleScrollToTop(scrollToTop),
                                 contentAlignment = Alignment.CenterStart,
                             ) {
-                                Text(
-                                    text = titleText,
+                                ChromeTitle(
+                                    titleText,
                                     fontSize = if (twoPane) 15.sp else 17.sp,
                                     fontWeight = titleWeight,
                                     color = titleTint,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             if (titleActions) {

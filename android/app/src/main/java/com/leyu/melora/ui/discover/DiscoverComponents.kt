@@ -22,8 +22,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -52,6 +50,9 @@ import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineRepository
 import com.leyu.melora.playback.sdk.coverKind
+import com.leyu.melora.ui.common.ChromeBackButton
+import com.leyu.melora.ui.common.ChromeTitle
+import com.leyu.melora.ui.common.chromeTitleHeight
 import com.leyu.melora.ui.common.CardPlayButton
 import com.leyu.melora.ui.common.ChromeScaffold
 import com.leyu.melora.ui.common.CoverPlayButton
@@ -62,7 +63,6 @@ import com.leyu.melora.ui.common.ErrorState
 import com.leyu.melora.ui.common.LoadMoreOnScroll
 import com.leyu.melora.ui.common.LoadingState
 import com.leyu.melora.ui.common.LocalChromeTopInset
-import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.PageBackHandler as BackHandler
 import com.leyu.melora.ui.common.ShimmerBox
 import com.leyu.melora.ui.common.SkeletonCrossfade
@@ -331,31 +331,25 @@ internal fun MillionPlaylistsPage(
     ChromeScaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = MeloraAppearance.canvas,
-        expectedTopBarHeight = 64.dp,
+        expectedTopBarHeight = chromeTitleHeight(),
         topBar = {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(64.dp)
+                    .height(chromeTitleHeight())
                     .background(chromeHeaderColor())
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onBack) {
-                    Icon(
-                        MeloraIcons.Back,
-                        contentDescription = "返回",
-                        tint = MeloraAppearance.textMain,
-                    )
-                }
+                ChromeBackButton(onBack)
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .height(64.dp)
+                        .height(chromeTitleHeight())
                         .titleScrollToTop(scrollToTop),
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    Text("百万热播", fontSize = 17.sp, fontWeight = FontWeight.Medium, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    ChromeTitle("百万热播")
                     Text("真实播放量 ≥ 100 万的平台歌单", fontSize = 11.sp, color = TextSub, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }

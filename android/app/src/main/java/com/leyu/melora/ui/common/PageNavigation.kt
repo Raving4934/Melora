@@ -53,11 +53,10 @@ internal fun pageMotionSpec(entering: Boolean, inPane: Boolean) = tween<Float>(
     easing = if (entering || inPane) PageEnterEasing else PageReturnEasing,
 )
 
-/** 两页在同一进度点交接，避免字影重叠。反向操作沿原轨迹返回。 */
+/** 只在交接处短暂交叉淡化。详情自带不透明底色，底页无需提前退到全透明。 */
 internal fun panePageAlpha(progress: Float, detail: Boolean): Float {
-    val handoff = 0.4f
-    return (if (detail) (progress - handoff) / (1f - handoff) else 1f - progress / handoff)
-        .coerceIn(0f, 1f)
+    val blend = ((progress - 0.2f) / 0.6f).coerceIn(0f, 1f)
+    return if (detail) blend else 1f - blend
 }
 
 /** 两页共享整数像素位移；页边始终相接，避免各自取整产生细缝或重叠。 */
@@ -115,19 +114,30 @@ internal fun <T : Any> DetailPageHost(
     }
     val viewportOutsets = remember(startBleed) { LayerOutsets(horizontal = startBleed, vertical = 0.dp) }
     val progress = remember(inPane) { Animatable(if (target == null) 0f else 1f) }
-    var retained by remember { mutableStateOf(target) }
-    // 同一key的详情数据更新不重启转场，退出时仍使用最后展示的那份数据。
-    SideEffect { if (target != null) retained = target }
-    LaunchedEffect(target != null, progress, animate) {
-        // 推入完成才暂停底页的绘制时钟，返回开始前就恢复，反向操作沿用当前进度。
-        if (target == null) onCoveredChange(false)
-        val destination = if (target == null) 0f else 1f
+    var retained by remember(progress) { mutableStateOf(target) }
+    var returning by remember(progress) { mutableStateOf(false) }
+    // 同一页可沿原轨迹折返。不同页等旧页退出，期间只取最新目标，不重启退场。
+    val waiting = returning && animate && target != null && retained?.let(contentKey) != contentKey(target)
+    val next = if (waiting) null else target
+    val entering = next != null
+    SideEffect {
+        if (next != null) retained = next
+        returning = !entering && retained != null
+    }
+    LaunchedEffect(entering, progress, animate) {
+        // 推入完成才暂停底页的绘制时钟，返回开始前就恢复。
+        if (!entering) onCoveredChange(false)
+        val destination = if (entering) 1f else 0f
         if (progress.value != destination) {
             if (!animate || !ValueAnimator.areAnimatorsEnabled()) progress.snapTo(destination)
-            else progress.animateTo(destination, pageMotionSpec(entering = target != null, inPane = inPane))
+            else progress.animateTo(destination, pageMotionSpec(entering, inPane))
         }
-        // 中途重新进入会取消这次退出，不能提前清掉仍在画面上的详情。
-        if (target == null) retained = null else onCoveredChange(true)
+        if (entering) {
+            onCoveredChange(true)
+        } else {
+            retained = null
+            returning = false
+        }
     }
     fun Modifier.pageLayer(detail: Boolean) = fillMaxSize().graphicsLayer {
         val fraction = progress.value
@@ -143,7 +153,7 @@ internal fun <T : Any> DetailPageHost(
         clip = true
         outsets = viewportOutsets
     }
-    val visible = target ?: retained
+    val visible = next ?: retained
     Box(modifier.fillMaxSize().graphicsLayer {
         shape = viewportShape
         clip = true
@@ -154,7 +164,7 @@ internal fun <T : Any> DetailPageHost(
             Box(Modifier.pageLayer(detail = false).pageInput(baseActive)) { content() }
         }
         if (visible != null) key(contentKey(visible)) {
-            val active = parentActive && target != null
+            val active = parentActive && entering
             CompositionLocalProvider(LocalPageActive provides active) {
                 Box(Modifier.pageLayer(detail = true).background(MeloraAppearance.canvas).pageInput(active)) {
                     detail(visible)
@@ -163,5 +173,5 @@ internal fun <T : Any> DetailPageHost(
         }
     }
     // 返回途中重复Back只消费本次退场，不穿透到底页退出Activity。
-    PageBackHandler(enabled = pageReturnInProgress(target != null, visible != null)) { }
+    PageBackHandler(enabled = pageReturnInProgress(entering, visible != null)) { }
 }

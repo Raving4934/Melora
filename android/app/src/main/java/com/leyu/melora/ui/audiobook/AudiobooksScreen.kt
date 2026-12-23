@@ -24,7 +24,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -160,6 +159,7 @@ fun AudiobooksScreen(
                     var category by remember { mutableStateOf(SearchCategory.Audiobook) }
                     SearchScreen(
                         category = category,
+                        isDetail = true,
                         onCategoryChange = { category = it },
                         navigationIcon = {
                             IconButton(onClick = { detail = null }) {
@@ -285,7 +285,7 @@ internal fun BookCatalogContent(
     }
     ChromeScaffold(
         modifier = Modifier.fillMaxSize(),
-        expectedTopBarHeight = 64.dp,
+        expectedTopBarHeight = chromeTitleHeight(),
         topBar = { primaryHeader(listState) },
     ) {
         PullRefreshContainer(
@@ -322,17 +322,16 @@ internal fun BookAuthorPage(author: String, onBack: () -> Unit, standalone: Bool
             primaryHeader = { listState ->
                 val scrollToTop = rememberFastScrollToTop(listState)
                 Row(
-                    Modifier.fillMaxWidth().background(chromeHeaderColor()).height(64.dp)
+                    Modifier.fillMaxWidth().background(chromeHeaderColor()).height(chromeTitleHeight())
                         .padding(start = 4.dp, end = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = onBack) { Icon(MeloraIcons.Back, "返回", tint = TextMain) }
+                    ChromeBackButton(onBack)
                     Column(
                         Modifier.weight(1f).fillMaxHeight().titleScrollToTop(scrollToTop),
                         verticalArrangement = Arrangement.Center,
                     ) {
-                        Text(author, fontSize = 18.sp, fontWeight = FontWeight.Medium, color = TextMain,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        ChromeTitle(author, fontSize = 18.sp)
                         Text("听书作品", fontSize = 12.sp, color = TextSub)
                     }
                 }
@@ -361,11 +360,11 @@ private fun RankPage(tab: KwBookApi.BookRankTab, onBack: () -> Unit, onOpen: (On
                 Modifier
                     .fillMaxWidth()
                     .background(chromeHeaderColor())
-                    .height(64.dp)
+                    .height(chromeTitleHeight())
                     .padding(start = 4.dp, end = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onBack) { Icon(MeloraIcons.Back, "返回", tint = TextMain) }
+                ChromeBackButton(onBack)
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -373,7 +372,7 @@ private fun RankPage(tab: KwBookApi.BookRankTab, onBack: () -> Unit, onOpen: (On
                         .titleScrollToTop(scrollToTop),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    Text(tab.name, fontSize = 18.sp, fontWeight = FontWeight.Medium, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    ChromeTitle(tab.name, fontSize = 18.sp)
                 }
                 if (hasCategories) {
                     ChromeActionSurface(onClick = { showCategories = true }, shape = RoundedCornerShape(12.dp), modifier = Modifier.height(32.dp)) {

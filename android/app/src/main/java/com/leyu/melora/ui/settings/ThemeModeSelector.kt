@@ -164,6 +164,13 @@ private fun <T> VisualChoiceCards(
     }
 }
 
+internal val ThemeMode.settingsLabel: String
+    get() = when (this) {
+        ThemeMode.Auto -> "跟随系统"
+        ThemeMode.Light -> "浅色模式"
+        ThemeMode.Dark -> "深色模式"
+    }
+
 @Composable
 internal fun ThemeModeVisualSelector(
     selected: ThemeMode,
@@ -172,9 +179,9 @@ internal fun ThemeModeVisualSelector(
 ) {
     val items = remember {
         listOf(
-            VisualChoiceItem(ThemeMode.Auto, "跟随系统", SettingsIcons.SystemTheme),
-            VisualChoiceItem(ThemeMode.Light, "浅色模式", SettingsIcons.Sun),
-            VisualChoiceItem(ThemeMode.Dark, "深色模式", SettingsIcons.Moon),
+            VisualChoiceItem(ThemeMode.Auto, ThemeMode.Auto.settingsLabel, SettingsIcons.SystemTheme),
+            VisualChoiceItem(ThemeMode.Light, ThemeMode.Light.settingsLabel, SettingsIcons.Sun),
+            VisualChoiceItem(ThemeMode.Dark, ThemeMode.Dark.settingsLabel, SettingsIcons.Moon),
         )
     }
     VisualChoiceCards(

@@ -137,7 +137,7 @@ internal fun SongSelectionTopBar(
         } else {
             // 三槽位布局：左「全选」与列表内容左缘对齐，标题绝对居中，右关闭与列表内容右缘对齐
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                BoxWithConstraints(modifier.fillMaxWidth().height(64.dp)) {
+                BoxWithConstraints(modifier.fillMaxWidth().height(chromeTitleHeight())) {
                     // 给两侧各预留「取消全选」的宽度，大字号窄窗也能保持计数居中。
                     val labelSize = with(LocalDensity.current) {
                         if (inline) minOf(15.sp.toDp(), (maxWidth - 32.dp) / 16f).toSp() else 15.sp

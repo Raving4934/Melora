@@ -58,6 +58,7 @@ import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.Recommender
+import com.leyu.melora.ui.common.chromeTitleHeight
 import com.leyu.melora.ui.common.ChromeScaffold
 import com.leyu.melora.ui.common.DetailPageHost
 import com.leyu.melora.ui.common.ErrorState
@@ -384,7 +385,7 @@ fun DiscoverScreen(
                     }
                     ChromeScaffold(
                         modifier = Modifier.fillMaxSize(),
-                        expectedTopBarHeight = if (wideRoot && !tabletHeader) 0.dp else DiscoverTabletBarHeight,
+                        expectedTopBarHeight = if (wideRoot && !tabletHeader) 0.dp else chromeTitleHeight(),
                         topBar = {
                             if (tabletHeader) {
                                 DiscoverTabletBar(

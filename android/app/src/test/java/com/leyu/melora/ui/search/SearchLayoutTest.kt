@@ -9,17 +9,15 @@ class SearchLayoutTest {
 
     @Test
     fun baseChromeHeightMatchesTheRenderedSearchHeader() {
-        assertEquals(134.dp, SearchChromeHeaderHeight)
-        assertEquals(
-            SearchChromeHeaderHeight,
-            searchExpectedTopBarHeight(suggestionsVisible = false, inlineHeader = false),
-        )
-        assertEquals(64.dp, searchExpectedTopBarHeight(suggestionsVisible = false, inlineHeader = true))
+        for ((titleHeight, stackedHeight) in listOf(48.dp to 110.dp, 56.dp to 122.dp, 64.dp to 134.dp)) {
+            assertEquals(stackedHeight, searchExpectedTopBarHeight(titleHeight, suggestionsVisible = false, inlineHeader = false))
+            assertEquals(titleHeight, searchExpectedTopBarHeight(titleHeight, suggestionsVisible = false, inlineHeader = true))
+        }
     }
 
     @Test
     fun suggestionPanelUsesTheMeasuredHeaderHeight() {
-        assertNull(searchExpectedTopBarHeight(suggestionsVisible = true, inlineHeader = false))
-        assertNull(searchExpectedTopBarHeight(suggestionsVisible = true, inlineHeader = true))
+        assertNull(searchExpectedTopBarHeight(56.dp, suggestionsVisible = true, inlineHeader = false))
+        assertNull(searchExpectedTopBarHeight(48.dp, suggestionsVisible = true, inlineHeader = true))
     }
 }

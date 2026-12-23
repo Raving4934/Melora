@@ -6,7 +6,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -110,7 +109,7 @@ internal fun BookLibraryPage(
             padding = PaddingValues(16.dp, 8.dp, 16.dp, 24.dp),
         )
     } else {
-        ChromeScaffold(expectedTopBarHeight = 64.dp, topBar = { header(null) }) {
+        ChromeScaffold(expectedTopBarHeight = chromeTitleHeight(), topBar = { header(null) }) {
             Box(Modifier.fillMaxSize().padding(chromeContentPadding(PaddingValues(16.dp))), contentAlignment = Alignment.Center) {
                 if (error != null) ErrorState(checkNotNull(error), onRetry = { retry++ }, retrying = loading)
                 else CircularProgressIndicator(Modifier.size(24.dp), color = BrandBlue, strokeWidth = 2.dp)
@@ -136,13 +135,12 @@ private fun BookLibraryHeader(
 ) {
     val titleModifier = listState?.let { Modifier.titleScrollToTop(rememberFastScrollToTop(it)) } ?: Modifier
     Row(
-        Modifier.fillMaxWidth().background(chromeHeaderColor()).height(64.dp).padding(start = 4.dp, end = 12.dp),
+        Modifier.fillMaxWidth().background(chromeHeaderColor()).height(chromeTitleHeight()).padding(start = 4.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onBack) { Icon(MeloraIcons.Back, "返回听书", tint = TextMain) }
+        ChromeBackButton(onBack, "返回听书")
         Box(Modifier.weight(1f).fillMaxHeight().then(titleModifier), contentAlignment = Alignment.CenterStart) {
-            Text("分类书库", fontSize = 18.sp, fontWeight = FontWeight.Medium, color = TextMain,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            ChromeTitle("分类书库", fontSize = 18.sp)
         }
         ChromeActionSurface(
             onClick = onFilters, enabled = enabled, shape = RoundedCornerShape(12.dp),

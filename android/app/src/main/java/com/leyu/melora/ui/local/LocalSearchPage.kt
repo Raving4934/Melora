@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.local
 
+import com.leyu.melora.ui.common.chromeTitleHeight
 import com.leyu.melora.ui.common.SongSearchInput
 
 import com.leyu.melora.ui.common.rememberListEdgeEffect
@@ -100,9 +101,10 @@ internal fun LocalSearchPage(
     val query = queryState.text.toString()
     val filtered = rememberLocalSearchResults(songs, query)
 
+    val titleHeight = chromeTitleHeight()
     val hasActions = query.isNotBlank() && filtered.isNotEmpty()
     ChromeScaffold(
-        expectedTopBarHeight = if (hasActions) 64.dp + LocalListActionsHeight else 64.dp,
+        expectedTopBarHeight = if (hasActions) titleHeight + LocalListActionsHeight else titleHeight,
         hasSecondaryRow = hasActions,
         topBar = {
             Column(
@@ -113,7 +115,7 @@ internal fun LocalSearchPage(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(64.dp)
+                        .height(titleHeight)
                         .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

@@ -40,6 +40,7 @@ import com.leyu.melora.playback.sdk.toCatalogSnapshot
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineRepository
 import com.leyu.melora.playback.sdk.PlaylistPage
+import com.leyu.melora.ui.common.chromeTitleHeight
 import com.leyu.melora.ui.common.rememberListEdgeEffect
 import com.leyu.melora.ui.common.playlistGridItems
 import com.leyu.melora.ui.common.BrandBlue
@@ -214,7 +215,7 @@ fun PlaylistsScreen(
     ) {
         ChromeScaffold(
             modifier = Modifier.fillMaxSize(),
-            expectedTopBarHeight = 64.dp,
+            expectedTopBarHeight = chromeTitleHeight(),
             topBar = primaryHeader,
         ) {
             PullRefreshContainer(

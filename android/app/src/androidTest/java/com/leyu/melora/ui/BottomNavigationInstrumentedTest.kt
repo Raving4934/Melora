@@ -14,12 +14,15 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.assertTouchHeightIsEqualTo
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
@@ -40,10 +43,14 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -161,6 +168,55 @@ class BottomNavigationInstrumentedTest {
         assertTrue(MeloraSettings.useBottomNavigation.value)
     }
 
+    @Test fun phonePortraitTitlesKeepAlignedAtEachNavigationLevel() {
+        val contentTag = "main-navigation-content"
+        val content = compose.onNodeWithTag(contentTag)
+        val pageHeading = hasAnyAncestor(hasTestTag(contentTag)) and
+            SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)
+
+        fun checkTitle(label: String, size: TextUnit, navigationLabel: String? = null): Float {
+            val title = compose.onNode(pageHeading and hasText(label), useUnmergedTree = true)
+            compose.awaitStable(title)
+            val layouts = mutableListOf<TextLayoutResult>()
+            title.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
+            val layout = layouts.single()
+            assertEquals("$label 标题字号", size, layout.layoutInput.style.fontSize)
+            assertEquals("$label 标题字重", FontWeight.Medium, layout.layoutInput.style.fontWeight)
+            assertFalse("$label 标题应完整显示", layout.isLineEllipsized(0))
+
+            val density = layout.layoutInput.density.density
+            val (page, heading) = compose.boundsInSameFrame(content, title)
+            val expectedStart = if (navigationLabel == null) 16f else 56f
+            assertEquals("$label 标题左缘", expectedStart * density, heading.left - page.left, 1f)
+            if (navigationLabel != null) {
+                val navigation = compose.onNodeWithContentDescription(navigationLabel)
+                    .assertIsDisplayed().assertHasClickAction().assertTouchHeightIsEqualTo(48.dp)
+                val (titleBounds, button) = compose.boundsInSameFrame(title, navigation)
+                assertEquals("$label 标题与导航按钮的中线", titleBounds.center.y, button.center.y, 1f)
+            }
+            return heading.center.y
+        }
+
+        showApp()
+        val center = checkTitle("本地歌曲", 19.sp, "打开侧栏")
+        compose.runOnIdle { MeloraSettings.updateUseBottomNavigation(true) }
+        compose.awaitStable("main-bottom-navigation")
+        assertEquals(center, checkTitle("本地歌曲", 19.sp), 1f)
+
+        item(2).performClick()
+        assertEquals(center, checkTitle("发现", 19.sp), 1f)
+        compose.onNodeWithContentDescription("搜索").performClick()
+        assertEquals(center, checkTitle("搜索", 18.sp, "返回发现"), 1f)
+        compose.onNodeWithContentDescription("返回发现").performClick()
+
+        item(6).performClick()
+        assertEquals(center, checkTitle("我的列表", 19.sp), 1f)
+        compose.onNodeWithContentDescription("设置").performClick()
+        assertEquals(center, checkTitle("设置", 18.sp, "返回我的"), 1f)
+        compose.onNodeWithText("基本设置").performClick()
+        assertEquals(center, checkTitle("基本设置", 18.sp, "返回"), 1f)
+    }
+
     @Test fun landscapeSidebarsRespectExitPreferenceEvenWithBottomNavigationEnabled() {
         val exit = compose.onNodeWithTag("main-navigation-exit")
         MeloraSettings.updateShowExit(true)
@@ -247,6 +303,46 @@ class BottomNavigationInstrumentedTest {
         Espresso.pressBack()
         compose.awaitStable(settings)
         item(6).assertIsSelected()
+    }
+
+    @Test fun discoverySearchToolbarBackSurvivesCompactLandscape() {
+        showBottomNavigation()
+        item(2).performClick()
+        val search = compose.onNodeWithContentDescription("搜索")
+        val back = compose.onNodeWithContentDescription("返回发现")
+        compose.awaitStable(search)
+        search.performClick()
+        compose.awaitStable(back)
+
+        compose.runOnIdle { viewport.value = DpSize(780.dp, 390.dp) }
+        compose.awaitStable(back)
+        compose.onNodeWithTag("main-bottom-navigation").assertDoesNotExist()
+        back.performClick()
+        compose.awaitStable("discover-top-cards")
+        back.assertDoesNotExist()
+    }
+
+    @Test fun librarySettingsSystemBackSurvivesExpandedLandscape() {
+        showBottomNavigation()
+        item(6).performClick()
+        val settings = compose.onNodeWithContentDescription("设置")
+        val back = compose.onNodeWithContentDescription("返回我的")
+        compose.awaitStable(settings)
+        settings.performClick()
+        compose.awaitStable(back)
+
+        compose.runOnIdle { viewport.value = DpSize(1280.dp, 800.dp) }
+        compose.awaitStable("main-navigation-drawer")
+        compose.awaitStable(back)
+        compose.onNodeWithTag("main-bottom-navigation").assertDoesNotExist()
+        Espresso.pressBack()
+        compose.awaitStable("library-shortcuts")
+        compose.onNodeWithTag("main-navigation-item-6").assertIsSelected()
+        back.assertDoesNotExist()
+
+        compose.onNodeWithTag("main-navigation-item-7").performScrollTo().performClick()
+        compose.awaitStable("settings-tabs")
+        back.assertDoesNotExist()
     }
 
     @Test fun titleActionsSlideBothWaysWithoutMovingNavigation() {
@@ -479,7 +575,8 @@ class BottomNavigationInstrumentedTest {
             item(1).performClick()
             val entry = compose.onNode(hasText(board.name) and hasClickAction())
             compose.awaitStable(entry)
-            entry.performClick()
+            // 封面右下角有独立播放热区，明确执行榜单入口自身的点击动作。
+            entry.performSemanticsAction(SemanticsActions.OnClick)
             val back = compose.onNodeWithContentDescription("返回")
             compose.awaitStable(back)
             item(1).performClick()

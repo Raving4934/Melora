@@ -53,6 +53,11 @@ class LxScriptStore(context: Context) {
         return dir.listFiles { it.isFile && it.name.endsWith(".js") }
     }
 
+    /** 设置首页只统计已安装的音源，无需读取脚本正文。 */
+    internal fun installedCount(): Int? = synchronized(enabledStateLock) {
+        scriptFiles()?.size
+    }
+
     fun list(): List<LxScript> = synchronized(enabledStateLock) {
         scriptFiles().orEmpty().map { script(it) }.sortedBy(LxScript::name)
     }

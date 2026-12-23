@@ -1,5 +1,9 @@
 package com.leyu.melora.ui.local
 
+import com.leyu.melora.ui.common.ChromeTitle
+import com.leyu.melora.ui.common.chromeActionTint
+import com.leyu.melora.ui.common.isPhonePortrait
+import com.leyu.melora.ui.common.chromeTitleHeight
 import com.leyu.melora.ui.common.SongSearchInput
 
 import com.leyu.melora.ui.common.OnBottomTabReselect
@@ -457,9 +461,11 @@ internal fun LocalSongsListContent(
             }
         }
     }
+    val portrait = isPhonePortrait()
+    val hasNavigation = onBack != null || onOpenDrawer != null
     val title: @Composable RowScope.() -> Unit = {
         navigation()
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(if (portrait && hasNavigation) 4.dp else 12.dp))
         Row(
             modifier = Modifier
                 .weight(1f)
@@ -467,14 +473,7 @@ internal fun LocalSongsListContent(
                 .titleScrollToTop(scrollToTop),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                "本地歌曲",
-                fontSize = if (singleRow) 18.sp else 19.sp,
-                fontWeight = FontWeight.Medium,
-                color = TextMain,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            ChromeTitle("本地歌曲", primary = onBack == null, fontSize = if (singleRow) 18.sp else 19.sp)
             if (singleRow && content != null) {
                 Spacer(Modifier.width(8.dp))
                 Text(
@@ -490,7 +489,7 @@ internal fun LocalSongsListContent(
             LocalToolbarAction(MeloraIcons.Search, null, "搜索本地歌曲", onClick = onOpenSearch)
         } else {
             IconButton(onClick = onOpenSearch) {
-                Icon(MeloraIcons.Search, contentDescription = "搜索本地歌曲", tint = TextMain)
+                Icon(MeloraIcons.Search, contentDescription = "搜索本地歌曲", tint = chromeActionTint())
             }
         }
     }
@@ -498,13 +497,13 @@ internal fun LocalSongsListContent(
         PlaybackController.playQueue(context, songs.shuffled().map { it.toOnlineSong() }.toUiTracks(), 0, queueId)
     }
     val twoRows = !expanded && !singleRow
-    val titleHeight = if (singleRow) LocalListActionsHeight else 64.dp
+    val titleHeight = if (singleRow) LocalListActionsHeight else chromeTitleHeight()
     val header: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth().background(chromeHeaderColor())) {
             if (!singleRow) {
                 Row(
                     modifier = Modifier.fillMaxWidth().height(titleHeight).padding(
-                        start = 0.5.dp,
+                        start = if (portrait) 4.dp else 0.5.dp,
                         end = if (locateInToolbar) 0.dp else LocalToolbarInset,
                     ),
                     verticalAlignment = Alignment.CenterVertically,
@@ -612,7 +611,7 @@ internal fun LocalSongsListContent(
                 header()
             } else {
                 LocalPanelTitle(
-                    navigation = navigation.takeIf { onBack != null || onOpenDrawer != null },
+                    navigation = navigation.takeIf { hasNavigation },
                     onScrollToTop = scrollToTop,
                     count = if (content == null) "" else if (filtering) "${songs.size} 首匹配" else "${songs.size} 首歌曲",
                     query = inlineQuery,

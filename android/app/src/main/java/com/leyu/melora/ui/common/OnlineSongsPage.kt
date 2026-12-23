@@ -17,8 +17,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -34,7 +32,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -130,22 +127,19 @@ fun OnlineSongsPage(
         val detailSource = rememberHazeState()
         ChromeScaffold(
             contentSource = if (expanded) detailSource else null,
-            expectedTopBarHeight = if (expanded) 0.dp else 64.dp,
+            expectedTopBarHeight = if (expanded) 0.dp else chromeTitleHeight(),
             topBar = {
                 if (!expanded) Box(Modifier.fillMaxWidth().background(chromeHeaderColor()), contentAlignment = Alignment.Center) {
                     Row(
-                        modifier = stage.height(64.dp).padding(horizontal = 4.dp),
+                        modifier = stage.height(chromeTitleHeight()).padding(horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        IconButton(onClick = onBack) {
-                            Icon(MeloraIcons.Back, contentDescription = "返回", tint = TextMain)
-                        }
+                        ChromeBackButton(onBack)
                         Column(
                             modifier = Modifier.weight(1f).fillMaxHeight().titleScrollToTop(scrollToTop),
                             verticalArrangement = Arrangement.Center,
                         ) {
-                            Text(title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = TextMain,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            ChromeTitle(title, fontWeight = FontWeight.SemiBold)
                             Text(subtitle, fontSize = 11.sp, color = TextMuted, maxLines = 1)
                         }
                         if (snapshot.isNotEmpty()) {
