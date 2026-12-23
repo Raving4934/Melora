@@ -62,6 +62,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -193,6 +194,7 @@ private fun EqProfileDialog(profiles: EqProfiles, name: String, device: String?,
             inputTransformation = InputTransformation.maxLengthReject(EqProfiles.MAX_NAME),
             modifier = Modifier.fillMaxWidth(),
             label = { Text(stringResource(R.string.eq_name)) },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             lineLimits = TextFieldLineLimits.SingleLine,
             isError = value.isNotEmpty() && !valid,
             supportingText = {
@@ -515,7 +517,10 @@ private fun EqNumberField(label: Int, state: TextFieldState, range: ClosedFloati
         modifier = Modifier.fillMaxWidth(),
         label = { Text(stringResource(label)) },
         supportingText = { Text(stringResource(R.string.dsp_eq_range, range.start.editText(), range.endInclusive.editText())) },
-        keyboardOptions = KeyboardOptions(keyboardType = if (range.start < 0f) KeyboardType.Ascii else KeyboardType.Decimal),
+        keyboardOptions = KeyboardOptions(
+            keyboardType = if (range.start < 0f) KeyboardType.Ascii else KeyboardType.Decimal,
+            imeAction = ImeAction.Done,
+        ),
         lineLimits = TextFieldLineLimits.SingleLine,
         isError = state.text.eqNumber(range) == null,
     )

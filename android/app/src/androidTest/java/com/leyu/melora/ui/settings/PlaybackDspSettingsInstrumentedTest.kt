@@ -16,6 +16,8 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
@@ -91,15 +93,19 @@ class PlaybackDspSettingsInstrumentedTest {
             AudioOutputSignal.publish(OutputSignal(AudioOutputMode.Auto, "", "", "", "", "", "",
                 eqDevice = device, routed = true))
             show()
-            click(R.string.eq_bind)
+            val toggle = compose.onNode(hasContentDescription(text(R.string.eq_bind)) and hasClickAction())
+            compose.awaitStable(toggle.performScrollTo())
+            toggle.performSemanticsAction(SemanticsActions.OnClick)
             manage {
                 compose.onNode(inDialog and hasSetTextAction()).performScrollTo().performTextReplacement("DAC")
+                compose.onNode(inDialog and hasSetTextAction()).performImeAction()
                 click(R.string.eq_duplicate)
             }
             assertEquals("DAC", MeloraSettings.eqProfiles.value.nameFor(device.key))
             assertEquals("", MeloraSettings.eqProfiles.value.selected)
             manage {
                 compose.onNode(inDialog and hasSetTextAction()).performScrollTo().performTextReplacement("Desk")
+                compose.onNode(inDialog and hasSetTextAction()).performImeAction()
                 click(R.string.eq_rename)
             }
             assertEquals("Desk", MeloraSettings.eqProfiles.value.nameFor(device.key))
@@ -145,6 +151,8 @@ class PlaybackDspSettingsInstrumentedTest {
                     field.performScrollTo().assertIsDisplayed().performTextReplacement("99")
                     save.performScrollTo().assertIsDisplayed().assertIsNotEnabled()
                     field.performScrollTo().performTextReplacement(profile.preampDb.toString())
+                    field.performImeAction()
+                    compose.awaitStable(field)
                     compose.runOnIdle { assertEquals(previous, MeloraSettings.eqProfiles.value.forDevice(null)) }
                     action(R.string.dsp_cancel).performScrollTo().assertIsDisplayed()
                     save.performScrollTo().assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
