@@ -177,13 +177,16 @@ private val PlayerPaneHorizontalInset = 22.dp
 /** 海报页先给两行曲目信息留位。短窗口仍需容纳五个按钮，足够宽时再让文字和进度条对齐封面。 */
 internal data class PlayerPosterLayout(val side: Dp, val column: Dp, val gap: Dp, val reservedHeight: Dp)
 
-internal fun playerPosterLayout(width: Dp, height: Dp, heading: Dp, roundness: Float): PlayerPosterLayout {
+internal fun Density.playerPosterLayout(width: Dp, height: Dp, heading: Dp, roundness: Float): PlayerPosterLayout {
+    // 五个 48dp 触控区之间各留 8dp。大字号再给曲名和时间留出更多宽度。
+    val controlsWidth = 48.dp * 5 + 8.dp * 4
+    val minimumColumn = (controlsWidth * fontScale).coerceIn(controlsWidth, 320.dp)
     val available = (height - heading).coerceAtLeast(0.dp)
     val reduction = ((width + 36.dp - available) / 2).coerceIn(0.dp, 8.dp)
-    val gap = 20.dp - reduction + (available - 340.dp).coerceIn(0.dp, reduction) * (1f - roundness)
+    val gap = 20.dp - reduction + (available - minimumColumn - 20.dp).coerceIn(0.dp, reduction) * (1f - roundness)
     val reserved = heading + gap + (16.dp - reduction)
     val side = (height - reserved).coerceIn(0.dp, width)
-    val column = side.coerceAtLeast(320.dp).coerceAtMost(width)
+    val column = side.coerceAtLeast(minimumColumn).coerceAtMost(width)
     return PlayerPosterLayout(side * (1f - 0.04f * roundness), column + (width - column) * roundness, gap, reserved)
 }
 

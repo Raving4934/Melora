@@ -501,7 +501,7 @@ internal fun wordRuns(line: LyricLine, layout: TextLayoutResult): List<Pair<Lyri
 private const val IMMERSIVE_LYRICS_FONT_SIZE_SP = 30f
 private const val IMMERSIVE_LYRICS_LINE_HEIGHT_MULTIPLIER = 1.22f
 private const val IMMERSIVE_LYRICS_SPACING_MULTIPLIER = 0.44f
-internal const val ORDINARY_LYRICS_FOCUS_FRACTION = 0.38f
+internal const val ORDINARY_LYRICS_FOCUS_FRACTION = 0.42f
 private const val INTERLUDE_MIN_DURATION_MS = 4_000L
 private const val EInkContextAlpha = 0.66f
 

@@ -2179,7 +2179,7 @@ private fun PlayerCoverPage(
         val normalPaneHeight = if (!immersive && t == 0f) maxHeight else portraitSpace?.normal ?: maxHeight
         val immersivePaneHeight = portraitSpace?.immersive ?: maxHeight
         val coverLimit = if (maxWidth >= 600.dp) minOf(maxWidth, 480.dp) else maxWidth
-        val album = poster?.let { playerPosterLayout(coverLimit, normalPaneHeight, it.height, c) }
+        val album = poster?.let { LocalDensity.current.playerPosterLayout(coverLimit, normalPaneHeight, it.height, c) }
         val normalSide = album?.side ?: lerp(
             minOf(coverLimit, (normalPaneHeight - normalLyricsHeight).coerceAtLeast(0.dp)),
             playerCoverSideDp(maxWidth.value, normalPaneHeight.value, normalLyricsHeight.value).dp, c,

@@ -73,7 +73,8 @@ class ImmersiveLyricsTest {
         val secondLine = textBounds("普通二")
         assertEquals("ordinary viewport top changed", firstViewport.top, secondViewport.top, 0.5f)
         assertEquals("ordinary viewport height changed", firstViewport.height, secondViewport.height, 0.5f)
-        assertEquals("ordinary focus lost its center anchor", firstLine.center.y, secondLine.center.y, 2f)
+        assertEquals("普通歌词应落在视口高度的 42%", firstViewport.top + firstViewport.height * 0.42f, firstLine.center.y, 2f)
+        assertEquals("切换行后普通歌词焦点应保持稳定", firstLine.center.y, secondLine.center.y, 2f)
     }
 
     @Test
