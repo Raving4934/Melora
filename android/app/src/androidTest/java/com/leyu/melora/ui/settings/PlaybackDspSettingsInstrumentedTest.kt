@@ -82,9 +82,9 @@ class PlaybackDspSettingsInstrumentedTest {
     }
 
     private fun closeTuning() {
-        val close = compose.onNodeWithContentDescription(text(R.string.audio_signal_close))
-        compose.awaitStable(close.performScrollTo())
-        close.performSemanticsAction(SemanticsActions.OnClick)
+        val handle = compose.onNodeWithContentDescription(text(R.string.bottom_sheet_drag_handle))
+        compose.awaitStable(handle)
+        handle.performSemanticsAction(SemanticsActions.Dismiss)
         compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
         assertEquals(null, AudioEffects.preview.value)
     }

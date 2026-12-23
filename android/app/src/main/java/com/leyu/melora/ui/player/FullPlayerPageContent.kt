@@ -223,7 +223,6 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -245,7 +244,6 @@ import com.leyu.melora.playback.PlayerCoverStyle
 import com.leyu.melora.playback.AudioEffects
 import com.leyu.melora.playback.AudioOutputSignal
 import com.leyu.melora.ui.settings.ProfileEditor
-import com.leyu.melora.ui.common.rememberSheetDismiss
 import com.leyu.melora.playback.bookAlbumRef
 import com.leyu.melora.playback.MAX_PLAYBACK_SPEED
 import com.leyu.melora.playback.MIN_PLAYBACK_SPEED
@@ -2864,7 +2862,6 @@ internal fun AudioEffectsBottomSheet(
     colors: PlayerColors = LocalPlayerColors.current,
 ) {
     val sheetState = rememberMeloraBottomSheetState(skipPartiallyExpanded = true)
-    val closeSheet = rememberSheetDismiss(sheetState)
     val profiles by MeloraSettings.eqProfiles.collectAsStateWithLifecycle()
     val device by AudioOutputSignal.eqDevice.collectAsStateWithLifecycle()
     val key = device?.key
@@ -2923,23 +2920,13 @@ internal fun AudioEffectsBottomSheet(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = stringResource(R.string.dsp_tone_title),
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = palette.textMain,
-                                modifier = Modifier.weight(1f).semantics { heading() },
-                            )
+                            SheetActionTitle(null, stringResource(R.string.dsp_tone_title), Modifier.weight(1f))
                             Text(
                                 text = stringResource(selectedPreset.toneTitle),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = palette.textSub,
                             )
-                            IconButton(onClick = { closeSheet(onDismiss) }) {
-                                Icon(MeloraIcons.Close, stringResource(R.string.audio_signal_close),
-                                    Modifier.size(20.dp), tint = palette.textSub)
-                            }
                         }
                         Text(
                             text = statusText,

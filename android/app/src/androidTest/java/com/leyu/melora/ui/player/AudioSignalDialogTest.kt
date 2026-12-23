@@ -83,7 +83,7 @@ class AudioSignalDialogTest {
     }
 
     @Test
-    fun shortWindowKeepsLongRouteAndCloseReachableWithLargeText() {
+    fun shortWindowKeepsLongRouteAndHandleDismissalReachableWithLargeText() {
         val shown = mutableStateOf(true)
         val signals = MutableStateFlow<OutputSignal?>(output)
         val originalInk = MeloraSettings.eInkMode.value
@@ -108,8 +108,8 @@ class AudioSignalDialogTest {
             compose.withDialogViewport(widthDp = 300, heightDp = 220) {
                 title.performScrollTo().assertIsDisplayed()
                     .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
-                compose.onNodeWithContentDescription(context.getString(R.string.bottom_sheet_drag_handle))
-                    .assertIsDisplayed().assert(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss))
+                val handle = compose.onNodeWithContentDescription(context.getString(R.string.bottom_sheet_drag_handle))
+                handle.assertIsDisplayed().assert(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss))
                 compose.onNodeWithText(output.processing).performScrollTo().assertIsDisplayed()
                 val layouts = mutableListOf<TextLayoutResult>()
                 compose.onNodeWithText(output.device).performScrollTo().assertIsDisplayed()
@@ -120,9 +120,7 @@ class AudioSignalDialogTest {
                 compose.awaitStable(details.performScrollTo())
                 details.assertHasClickAction().performClick()
                 compose.awaitStable(compose.onNodeWithText(output.detail).performScrollTo())
-                val close = compose.onNodeWithContentDescription(context.getString(R.string.audio_signal_close))
-                compose.awaitStable(close.performScrollTo())
-                close.assertHasClickAction().performClick()
+                handle.assertIsDisplayed().performSemanticsAction(SemanticsActions.Dismiss)
                 compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
             }
         } finally {

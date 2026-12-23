@@ -18,7 +18,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -54,7 +53,6 @@ import com.leyu.melora.ui.common.MeloraBottomSheet
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.SheetActionTitle
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
-import com.leyu.melora.ui.common.rememberSheetDismiss
 import com.leyu.melora.ui.theme.LightSheetFrost
 import com.leyu.melora.ui.theme.WithMeloraSheetTheme
 import com.leyu.melora.ui.theme.currentMeloraSheetPalette
@@ -75,7 +73,6 @@ internal fun AudioSignalDialog(
     val signal = snapshot?.takeIf { trackUid != null && it.trackUid == trackUid }
     val colors = LocalPlayerColors.current
     val sheet = rememberMeloraBottomSheetState(skipPartiallyExpanded = true)
-    val close = rememberSheetDismiss(sheet)
     WithMeloraSheetTheme(darkTheme = colors.isDark) {
         val palette = currentMeloraSheetPalette()
         MeloraBottomSheet(
@@ -88,16 +85,7 @@ internal fun AudioSignalDialog(
                 Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
                     .padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    SheetActionTitle(null, stringResource(R.string.audio_signal_title), Modifier.weight(1f))
-                    IconButton(onClick = { close(onDismiss) }) {
-                        Icon(
-                            MeloraIcons.Close, stringResource(R.string.audio_signal_close),
-                            Modifier.size(32.dp).background(palette.softFill, CircleShape).padding(7.dp),
-                            tint = palette.textSub,
-                        )
-                    }
-                }
+                SheetActionTitle(null, stringResource(R.string.audio_signal_title))
                 AudioSignalStatus(signal)
                 AudioSignalChain(specification, signal, sourceName)
                 signal?.notice?.takeIf(String::isNotBlank)?.let { notice ->

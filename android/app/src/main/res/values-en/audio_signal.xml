@@ -2,7 +2,6 @@
 <resources>
     <string name="audio_signal_title">Audio signal chain</string>
     <string name="audio_signal_open">View audio signal chain</string>
-    <string name="audio_signal_close">Close</string>
     <string name="audio_signal_pending">Waiting for this track’s output information</string>
     <string name="audio_signal_unknown">Unknown</string>
     <string name="audio_signal_mode">Output mode</string>
