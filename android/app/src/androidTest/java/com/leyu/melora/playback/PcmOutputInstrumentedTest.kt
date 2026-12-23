@@ -64,7 +64,7 @@ class PcmOutputInstrumentedTest {
     }
 
     /** 全零样本。仅连接 USB DAC 时核对系统的真实支持列表，不能用音量衰减模拟原始输出。 */
-    @Test(timeout = 45_000)
+    @Test(timeout = 150_000)
     @SdkSuppress(minSdkVersion = 34)
     fun usbSilentPcmNegotiatesAndReleases() {
         val manager = checkNotNull(context.getSystemService(AudioManager::class.java))
@@ -83,14 +83,15 @@ class PcmOutputInstrumentedTest {
             ExoPlayer.Builder(context, PlaybackRenderersFactory(context, effects, mode::get, signal::set)).build()
         }
         try {
-            for (bytes in listOf(2, 3, 4)) {
+            for (rate in listOf(44_100, 48_000, 88_200, 96_000, 176_400, 192_000)) for (bytes in 2..4) {
                 file.outputStream().use {
-                    it.write(pcmHeader(96_000, 2, bytes, 96_000 * 6L))
-                    it.write(ByteArray(96_000 * 6 * 2 * bytes))
+                    it.write(pcmHeader(rate, 2, bytes, rate * 6L))
+                    val second = ByteArray(rate * 2 * bytes)
+                    repeat(6) { _ -> it.write(second) }
                 }
                 mode.set(AudioOutputMode.HiRes)
                 main {
-                    player.setMediaItem(MediaItem.Builder().setMediaId("dac-$bytes").setUri(Uri.fromFile(file)).build())
+                    player.setMediaItem(MediaItem.Builder().setMediaId("dac-$rate-$bytes").setUri(Uri.fromFile(file)).build())
                     player.prepare()
                     player.play()
                 }
@@ -100,16 +101,18 @@ class PcmOutputInstrumentedTest {
                     while (SystemClock.elapsedRealtime() < until) {
                         val state = signal.get()
                         main { player.playerError?.let { throw it } }
-                        if (state?.trackUid == "dac-$bytes" && state.mode == target && state.device.startsWith("USB")) break
+                        if (state?.trackUid == "dac-$rate-$bytes" && state.mode == target && state.device.startsWith("USB")) break
                         SystemClock.sleep(25)
                     }
                     val state = checkNotNull(signal.get())
                     val applied = manager.getPreferredMixerAttributes(attributes, dac)
-                    Log.i("MeloraPcmTest", "$state preferred=$applied")
+                    Log.i("MeloraPcmTest", "dac=$rate/${bytes * 8} mode=$target output=${state.output} " +
+                        "status=${state.status} preferred=${applied?.mixerBehavior}")
+                    assertTrue(state.decoded, state.decoded.startsWith("${bytes * 8} bit"))
                     assertEquals(target, state.mode)
-                    assertEquals("dac-$bytes", state.trackUid)
+                    assertEquals("dac-$rate-$bytes", state.trackUid)
                     assertTrue(state.device, state.device.startsWith("USB"))
-                    assertTrue(state.output, state.output.contains("96000 Hz"))
+                    assertTrue(state.output, state.output.contains("$rate Hz"))
                     if (target == AudioOutputMode.Auto) assertNull(applied)
                     if (state.status == context.getString(R.string.audio_pcm_strict)) {
                         assertEquals(AudioOutputMode.BitPerfect, target)
@@ -118,7 +121,7 @@ class PcmOutputInstrumentedTest {
                     }
                     if (applied != null) {
                         assertTrue(supported.contains(applied))
-                        assertEquals(96_000, applied.format.sampleRate)
+                        assertEquals(rate, applied.format.sampleRate)
                     }
                     val pos = main { player.currentPosition }
                     SystemClock.sleep(240)
