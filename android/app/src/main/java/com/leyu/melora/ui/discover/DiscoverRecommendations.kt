@@ -57,6 +57,7 @@ import com.leyu.melora.R
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.sdk.OnlineSong
+import com.leyu.melora.ui.common.chromeTitleHeight
 import com.leyu.melora.ui.common.CardPlayButton
 import com.leyu.melora.ui.common.CatalogShortcut
 import com.leyu.melora.ui.common.DuotoneIcons
@@ -70,7 +71,6 @@ import com.leyu.melora.ui.common.titleScrollToTop
 import com.leyu.melora.ui.theme.MeloraAppearance
 import kotlin.math.roundToInt
 
-internal val DiscoverTabletBarHeight = 64.dp
 private val RecommendationShape = RoundedCornerShape(20.dp)
 
 internal fun usesTabletDiscoverHeader(width: Dp, windowHeight: Dp, fontScale: Float): Boolean =
@@ -109,7 +109,7 @@ internal fun DiscoverTabletBar(
     onScrollToTop: () -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().height(DiscoverTabletBarHeight)
+        modifier = Modifier.fillMaxWidth().height(chromeTitleHeight())
             .background(chromeHeaderColor()).testTag("discover-tablet-bar")
             .padding(start = 16.dp, end = 8.dp),
         verticalAlignment = Alignment.CenterVertically,

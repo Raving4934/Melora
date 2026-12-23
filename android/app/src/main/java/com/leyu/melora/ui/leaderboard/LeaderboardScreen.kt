@@ -2,6 +2,9 @@ package com.leyu.melora.ui.leaderboard
 
 import com.leyu.melora.ui.theme.currentWindowLayout
 import dev.chrisbanes.haze.rememberHazeState
+import com.leyu.melora.ui.common.ChromeBackButton
+import com.leyu.melora.ui.common.ChromeTitle
+import com.leyu.melora.ui.common.chromeTitleHeight
 import com.leyu.melora.ui.common.OnHomeListReselect
 import com.leyu.melora.ui.common.rememberListEdgeEffect
 import com.leyu.melora.ui.common.DuotoneIcons
@@ -402,6 +405,7 @@ fun LeaderboardScreen(
     modifier: Modifier = Modifier,
     scrollToTopRequest: Int = 0,
     reselectRequest: Int = 0,
+    isDetail: Boolean = false,
     primaryHeader: @Composable (title: @Composable () -> Unit) -> Unit = { it() },
 ) {
     val context = LocalContext.current
@@ -507,8 +511,8 @@ fun LeaderboardScreen(
             val visible = visibleLeaderboard(page)
             ChromeScaffold(
                 modifier = Modifier.fillMaxSize(),
-                expectedTopBarHeight = 64.dp,
-                topBar = { primaryHeader { LeaderboardTitle() } },
+                expectedTopBarHeight = chromeTitleHeight(),
+                topBar = { primaryHeader { LeaderboardTitle(isDetail) } },
             ) {
                 PullRefreshContainer(
                     scrollState = page.listState,
@@ -734,17 +738,15 @@ private fun BoardDetailHeader(
     action: @Composable () -> Unit = {},
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 4.dp),
+        modifier = Modifier.fillMaxWidth().height(chromeTitleHeight()).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onBack) {
-            Icon(MeloraIcons.Back, contentDescription = "返回", tint = TextMain)
-        }
+        ChromeBackButton(onBack)
         Column(
             modifier = Modifier.weight(1f).fillMaxHeight().titleScrollToTop(scrollToTop),
             verticalArrangement = Arrangement.Center,
         ) {
-            Text(title, fontSize = 17.sp, fontWeight = FontWeight.Medium, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            ChromeTitle(title)
         }
         action()
     }
@@ -832,7 +834,7 @@ internal fun BoardDetailContent(
             .fillMaxWidth().padding(horizontal = CollectionDetailSidePadding) else Modifier.fillMaxWidth()
         ChromeScaffold(
             contentSource = if (wide) detailSource else null,
-            expectedTopBarHeight = if (wide) 0.dp else 64.dp,
+            expectedTopBarHeight = if (wide) 0.dp else chromeTitleHeight(),
             topBar = {
                 if (selection.active) SongSelectionTopBar(selection, results, modifier = stage) {}
                 else if (!wide) BoardDetailHeader(board.name, onBack, scrollToTop) {
@@ -1021,16 +1023,8 @@ private fun FeaturedBoardFrame(
 }
 
 @Composable
-private fun LeaderboardTitle() {
-    Text(
-        "排行榜",
-        color = TextMain,
-        fontSize = 19.sp,
-        fontWeight = FontWeight.Medium,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.testTag("leaderboard-official-header").semantics { heading() },
-    )
+private fun LeaderboardTitle(isDetail: Boolean) {
+    ChromeTitle("排行榜", Modifier.testTag("leaderboard-official-header"), primary = !isDetail, fontSize = 19.sp)
 }
 
 @Composable

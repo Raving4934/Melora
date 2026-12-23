@@ -216,6 +216,7 @@ class SearchScreenInstrumentedTest {
         val viewport = mutableStateOf(IntSize(740, 390))
         val availableHeight = mutableStateOf<Int?>(null)
         val fontScale = mutableStateOf(1f)
+        val viewportDensity = 0.45f
         val suggestions = (1..8).map { "横屏搜索联想 $it" }
         val result = "横屏联想提交后的结果"
         putFixture("search:tips:$platform:$keyword", suggestions)
@@ -223,7 +224,7 @@ class SearchScreenInstrumentedTest {
 
         compose.setContent {
             val hostWindow = LocalWindowInfo.current
-            val density = Density(0.45f, fontScale.value)
+            val density = Density(viewportDensity, fontScale.value)
             val size = viewport.value
             val window = object : WindowInfo by hostWindow {
                 override val containerSize = with(density) {
@@ -244,10 +245,12 @@ class SearchScreenInstrumentedTest {
         }
 
         val field = compose.onNode(hasSetTextAction())
+        val title = compose.onNode(hasText("搜索") and hasClickAction())
         val tab = compose.onNodeWithText(SearchCategory.Audiobook.label)
         val tabBounds = compose.awaitStable(tab)
         val fieldBounds = compose.awaitStable(field)
         val label = compose.onNodeWithText(SearchCategory.Audiobook.label, useUnmergedTree = true)
+        assertEquals(48f * viewportDensity, compose.awaitStable(title).height, 1f)
         assertEquals(label.fetchSemanticsNode().boundsInRoot.center.y, fieldBounds.center.y, 1.5f)
         assertEquals(tabBounds.center.y, fieldBounds.center.y, 1.5f)
         assertTrue(tabBounds.right < fieldBounds.left)
@@ -272,6 +275,9 @@ class SearchScreenInstrumentedTest {
             fontScale.value = 1f
             viewport.value = IntSize(520, 340)
         }
+        assertTrue(compose.awaitStable(field).top > compose.awaitStable(tab).bottom)
+        compose.runOnIdle { viewport.value = IntSize(390, 740) }
+        assertEquals(56f * viewportDensity, compose.awaitStable(title).height, 1f)
         assertTrue(compose.awaitStable(field).top > compose.awaitStable(tab).bottom)
     }
 

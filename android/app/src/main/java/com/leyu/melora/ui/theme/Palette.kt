@@ -34,6 +34,11 @@ internal class MeloraThemePalette(val isDark: Boolean, val isEInk: Boolean = fal
         isDark -> Color(0xFFEBEBEF)
         else -> Color(0xFF111827)
     }
+    val titleAction: Color = when {
+        isEInk -> textMain
+        isDark -> Color(0xFFB1B1B8)
+        else -> Color(0xFF505764)
+    }
     val textSub: Color = when {
         isEInk -> Color(0xFF222222)
         isDark -> Color(0xFF9898A0)
@@ -141,6 +146,7 @@ object MeloraAppearance {
     internal val sheet: Color get() = current.sheet
     internal val sheetCard: Color get() = current.sheetCard
     val textMain: Color get() = current.textMain
+    internal val titleAction: Color get() = current.titleAction
     val textSub: Color get() = current.textSub
     val textMuted: Color get() = current.textMuted
     val divider: Color get() = current.divider

@@ -37,7 +37,10 @@ class SearchRecommendationLayoutTest {
             CompositionLocalProvider(LocalDensity provides Density(1f, 1.6f)) {
                 MeloraTheme {
                     Box(Modifier.size(320.dp, 240.dp)) {
-                        SearchTopBar({ Box(Modifier.size(48.dp)) }, SearchCategory.Song, {}, {}, inlineHeader = false) {}
+                        SearchTopBar(
+                            { Box(Modifier.size(48.dp)) }, SearchCategory.Song, {}, {},
+                            inlineHeader = false, titleHeight = 56.dp,
+                        ) {}
                     }
                 }
             }
@@ -70,7 +73,8 @@ class SearchRecommendationLayoutTest {
                 MeloraTheme {
                     Box(Modifier.size(850.dp, 380.dp)) {
                         SearchTopBar(
-                            {}, category.value, { category.value = it }, { scrolled = true }, inlineHeader = true, panel = true,
+                            {}, category.value, { category.value = it }, { scrolled = true },
+                            inlineHeader = true, titleHeight = 64.dp, panel = true,
                         ) {
                             SearchInputSection(
                                 category.value, rememberTextFieldState(), PlatformSource.All, false, suggestions.value,

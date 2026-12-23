@@ -114,6 +114,9 @@ import com.leyu.melora.playback.PlatformSource
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.startup.StartupPage
+import com.leyu.melora.ui.common.ChromeTitle
+import com.leyu.melora.ui.common.chromeActionTint
+import com.leyu.melora.ui.common.chromeTitleHeight
 import com.leyu.melora.ui.common.OnBottomTabReselect
 import com.leyu.melora.ui.common.PageBackHandler
 import com.leyu.melora.ui.common.enumNameSaver
@@ -162,7 +165,6 @@ import com.leyu.melora.ui.common.MenuIcon
 import com.leyu.melora.ui.common.MenuTone
 import com.leyu.melora.ui.common.DuotoneIcons
 
-private val PrimaryTopBarHeight = 64.dp
 // 统一全局背景底色：高端暖灰画布 (0xFFF4F5F7)
 private val CanvasBackground: Color get() = MeloraAppearance.canvas
 private val TextDark: Color get() = MeloraAppearance.textMain
@@ -304,18 +306,21 @@ internal fun MainPageHeader(
     onSearch: (() -> Unit)? = null,
     titleContent: (@Composable () -> Unit)? = null,
     wide: Boolean = false,
+    isDetail: Boolean = false,
 ) {
     val inline = wide && (tab == 1 || tab == 3)
     var picking by remember(tab, inline) { mutableStateOf(false) }
     PageBackHandler(enabled = picking) { picking = false }
     val openPicker: (() -> Unit)? = if (inline) null else ({ picking = true })
+    val titleHeight = chromeTitleHeight()
     TopAppBar(
+        modifier = Modifier.height(titleHeight),
         windowInsets = WindowInsets(0.dp, 0.dp, 0.dp, 0.dp),
         // 栏内材质由共享框架统一处理，文字和按钮始终保持清晰。
         colors = TopAppBarDefaults.topAppBarColors(containerColor = chromeHeaderColor()),
         title = {
             Row(
-                Modifier.fillMaxWidth().height(PrimaryTopBarHeight),
+                Modifier.fillMaxWidth().fillMaxHeight(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (!picking) {
@@ -324,11 +329,12 @@ internal fun MainPageHeader(
                         title.fillMaxHeight().titleScrollToTop(onTitleClick),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (titleContent != null) titleContent() else Text(
+                        if (titleContent != null) titleContent() else ChromeTitle(
                             if (inline && tab == 3) "歌单广场" else tabs[tab].label,
+                            primary = !isDetail,
                             fontWeight = if (inline) FontWeight.SemiBold else FontWeight.Medium,
                             fontSize = 19.sp,
-                            color = TextDark, maxLines = 1,
+                            color = TextDark,
                         )
                         if (tab == 1) {
                             BoxWithConstraints {
@@ -379,7 +385,7 @@ internal fun MainPageHeader(
                         }
                     } else {
                         IconButton(onClick = onSearch) {
-                            Icon(MeloraIcons.Search, if (tab == 4) "搜索听书" else "搜索", tint = TextDark)
+                            Icon(MeloraIcons.Search, if (tab == 4) "搜索听书" else "搜索", tint = chromeActionTint())
                         }
                     }
                 }
@@ -752,6 +758,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                             val primaryHeader: @Composable () -> Unit = {
                                 MainPageHeader(
                                     tab = visibleTab,
+                                    isDetail = showBack,
                                     wide = if (visibleTab == 3) wideCatalog else wideRoot,
                                     onTitleClick = { primaryScrollToTopRequest++ },
                                     navigationIcon = menuIcon,
@@ -763,6 +770,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                                     category = searchCategory,
                                     onCategoryChange = { searchCategory = it },
                                     navigationIcon = menuIcon,
+                                    isDetail = showBack,
                                 )
                                 1 -> LeaderboardScreen(
                                     scrollToTopRequest = primaryScrollToTopRequest,
@@ -789,6 +797,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                                             val header: @Composable () -> Unit = {
                                                 MainPageHeader(
                                                     tab = destination.tab,
+                                                    isDetail = true,
                                                     wide = wideCatalog,
                                                     onTitleClick = { scrollRequest++ },
                                                     navigationIcon = backIcon,
@@ -796,13 +805,13 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                                             }
                                             when (destination) {
                                                 DiscoverCatalog.Playlists -> PlaylistsScreen(primaryHeader = header, scrollToTopRequest = scrollRequest)
-                                                DiscoverCatalog.Leaderboards -> LeaderboardScreen(scrollToTopRequest = scrollRequest) { title ->
+                                                DiscoverCatalog.Leaderboards -> LeaderboardScreen(scrollToTopRequest = scrollRequest, isDetail = true) { title ->
                                                     MainPageHeader(destination.tab, { scrollRequest++ }, backIcon, titleContent = title, wide = wideCatalog)
                                                 }
                                                 DiscoverCatalog.Audiobooks -> AudiobooksScreen(
                                                     scrollToTopRequest = scrollRequest,
                                                     primaryHeader = { onSearch ->
-                                                        MainPageHeader(4, { scrollRequest++ }, backIcon, onSearch, wide = wideRoot)
+                                                        MainPageHeader(4, { scrollRequest++ }, backIcon, onSearch, wide = wideRoot, isDetail = true)
                                                     },
                                                 )
                                             }

@@ -1,5 +1,8 @@
 package com.leyu.melora.ui.player
 
+import com.leyu.melora.ui.common.ChromeBackButton
+import com.leyu.melora.ui.common.ChromeTitle
+import com.leyu.melora.ui.common.chromeTitleHeight
 import com.leyu.melora.ui.common.rememberListEdgeEffect
 import com.leyu.melora.ui.common.submitLibraryWrite
 import com.leyu.melora.ui.common.LocalPageActive
@@ -1525,17 +1528,15 @@ internal fun SongsCollectionPage(
         ChromeScaffold(
             modifier = Modifier.fillMaxSize(),
             contentSource = controlBarHazeState,
-            expectedTopBarHeight = 64.dp,
+            expectedTopBarHeight = chromeTitleHeight(),
             topBar = {
                 SongSelectionTopBar(selection, songs, modifier = selectionBarModifier) {
                     val topBarContent: @Composable (Modifier, String, Color, FontWeight) -> Unit = { barModifier, titleText, titleTint, titleWeight ->
                         Row(
-                            modifier = barModifier.height(64.dp),
+                            modifier = barModifier.height(chromeTitleHeight()),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            IconButton(onClick = onBack) {
-                                Icon(MeloraIcons.Back, "返回", tint = MeloraAppearance.textMain)
-                            }
+                            ChromeBackButton(onBack)
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
@@ -1544,13 +1545,11 @@ internal fun SongsCollectionPage(
                                     .titleScrollToTop(scrollToTop),
                                 contentAlignment = Alignment.CenterStart,
                             ) {
-                                Text(
-                                    text = titleText,
+                                ChromeTitle(
+                                    titleText,
                                     fontSize = if (twoPane) 15.sp else 17.sp,
                                     fontWeight = titleWeight,
                                     color = titleTint,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             if (titleActions) {

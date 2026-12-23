@@ -53,6 +53,7 @@ import com.leyu.melora.playback.sdk.Recommender
 import com.leyu.melora.ui.common.LocalChromeTopInset
 import com.leyu.melora.ui.common.PlaylistDetailContent
 import com.leyu.melora.ui.common.SongMoreSheet
+import com.leyu.melora.ui.common.chromeTitleHeight
 import com.leyu.melora.ui.common.runCatchingCancellable
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.ui.theme.MeloraAppearance
@@ -76,6 +77,7 @@ fun SearchScreen(
     modifier: Modifier = Modifier,
     initialQuery: String = "",
     excludedKuwoBookId: String? = null,
+    isDetail: Boolean = false,
 ) {
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -265,6 +267,7 @@ fun SearchScreen(
                 }
                 val inlineHeader = if (panel) maxWidth >= inlineMinWidth
                     else landscape && maxWidth - horizontalInset >= inlineMinWidth
+                val titleHeight = chromeTitleHeight()
                 val header: @Composable () -> Unit = {
                     SearchTopBar(
                         navigationIcon = navigationIcon,
@@ -272,7 +275,9 @@ fun SearchScreen(
                         onCategoryChange = onCategoryChange,
                         onTitleClick = scrollToTop,
                         inlineHeader = inlineHeader,
+                        titleHeight = titleHeight,
                         panel = panel,
+                        isDetail = isDetail,
                     ) {
                         SearchInputSection(
                             category = category,
@@ -345,6 +350,7 @@ fun SearchScreen(
                 }
                 ChromeScaffold(
                     expectedTopBarHeight = if (panel) 0.dp else searchExpectedTopBarHeight(
+                        titleHeight = titleHeight,
                         suggestionsVisible = suggestions.isNotEmpty(),
                         inlineHeader = inlineHeader,
                     ),

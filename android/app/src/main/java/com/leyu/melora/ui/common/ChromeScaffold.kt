@@ -57,6 +57,8 @@ import androidx.compose.ui.unit.offset
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.leyu.melora.ui.theme.MeloraAppearance
+import com.leyu.melora.ui.theme.WindowLayout
+import com.leyu.melora.ui.theme.windowLayout
 import dev.chrisbanes.haze.ExperimentalHazeApi
 import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.HazePerformanceMode
@@ -75,6 +77,19 @@ internal val LocalChromeTopInset = compositionLocalOf { 0.dp }
 internal val LocalChromeStartBleed = compositionLocalOf { 0.dp }
 // 系统安全区与导航栏高度分离：替换导航的详情页不能继承上一帧仍可见的主栏高度。
 internal val LocalChromeSystemTopInset = compositionLocalOf<Dp?> { null }
+
+/** 标题与正文占位共用窗口尺寸。横屏单行仍保留完整按钮高度，大字号为双行标题留空间。 */
+internal fun chromeTitleHeight(width: Dp, height: Dp, fontScale: Float): Dp {
+    if (windowLayout(width, height) != WindowLayout.Compact) return 64.dp
+    val base = if (width > height) 48.dp else 56.dp
+    return (40.dp * fontScale).coerceIn(base, 64.dp)
+}
+
+@Composable
+internal fun chromeTitleHeight(): Dp = with(LocalDensity.current) {
+    val window = LocalWindowInfo.current.containerSize
+    chromeTitleHeight(window.width.toDp(), window.height.toDp(), fontScale)
+}
 
 internal fun chromeHeaderTopInset(parentHeader: Dp, systemTop: Dp, stackOnParent: Boolean): Dp =
     if (stackOnParent) parentHeader else systemTop
@@ -190,23 +205,15 @@ internal fun chromeContentTopInset(
     topBarHeight: Dp?,
 ): Dp = topBarHeight?.let { headerTop + (if (root) systemTop else 0.dp) + it } ?: measured
 
-/**
- * Compose Insets 在冷启动的首次 composition 可能暂时为 0。根栏始终保留稳定状态栏占位，
- * 系统栏显隐只改变图标可见性，不能触发整个页面上下重排。
- */
-internal fun resolveSystemTopInsetPx(
-    composeInset: Int,
-    platformInset: Int,
-    resourceInset: Int,
-): Int = maxOf(composeInset, platformInset, resourceInset)
+/** 仅记忆真实安全区，首帧的资源兜底不能锁住横屏高度。系统栏临时隐藏时沿用已测高度。 */
+internal class StableSystemTopInset {
+    private var measured = 0
 
-/** 同一窗口尺寸和方向内只允许系统顶部占位增大，状态栏隐藏时不得因 OEM 返回 0 而缩小正文起点。 */
-internal fun resolveStableSystemTopInsetPx(
-    previousInset: Int,
-    composeInset: Int,
-    platformInset: Int,
-    resourceInset: Int,
-): Int = maxOf(previousInset, resolveSystemTopInsetPx(composeInset, platformInset, resourceInset))
+    fun resolve(composeInset: Int, platformInset: Int, fallback: () -> Int): Int {
+        measured = maxOf(measured, composeInset, platformInset)
+        return if (measured > 0) measured else fallback()
+    }
+}
 
 // 首帧Insets尚未分发、或OEM隐藏状态栏返回0时的尺寸兜底；不是替代正常Insets的数据通道。
 @android.annotation.SuppressLint("InternalInsetResource", "DiscouragedApi")
@@ -221,18 +228,14 @@ internal fun stableSystemTopInset(): Dp {
     val view = LocalView.current
     val orientation = LocalConfiguration.current.orientation
     val size = LocalWindowInfo.current.containerSize
-    val stableTopPx = remember(view, orientation, size) { intArrayOf(0) }
+    val stableTop = remember(view, orientation, size) { StableSystemTopInset() }
     val stableTypes = WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout()
     val platformTop = ViewCompat.getRootWindowInsets(view)?.getInsetsIgnoringVisibility(stableTypes)?.top ?: 0
     return with(LocalDensity.current) {
-        val resolved = resolveStableSystemTopInsetPx(
-            previousInset = stableTopPx[0],
+        stableTop.resolve(
             composeInset = maxOf(WindowInsets.statusBarsIgnoringVisibility.getTop(this), WindowInsets.safeDrawing.getTop(this)),
             platformInset = platformTop,
-            resourceInset = view.context.statusBarHeightPx(),
-        )
-        stableTopPx[0] = resolved
-        resolved.toDp()
+        ) { view.context.statusBarHeightPx() }.toDp()
     }
 }
 

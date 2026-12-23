@@ -11,7 +11,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -23,7 +22,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -168,13 +166,12 @@ internal fun BookShelfPage(
     val books = KwBookAvailability.visible(shelves.books[title].orEmpty(), exclusions)
     ShelfScaffold(shelves, pullEnabled, list, hasContent = books.isNotEmpty(), header = {
         Row(
-            Modifier.fillMaxWidth().background(chromeHeaderColor()).height(64.dp).padding(start = 4.dp, end = 16.dp),
+            Modifier.fillMaxWidth().background(chromeHeaderColor()).height(chromeTitleHeight()).padding(start = 4.dp, end = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack) { Icon(MeloraIcons.Back, "返回听书", tint = TextMain) }
+            ChromeBackButton(onBack, "返回听书")
             Box(Modifier.weight(1f).fillMaxHeight().titleScrollToTop(scrollToTop), contentAlignment = Alignment.CenterStart) {
-                Text(title, fontSize = 18.sp, color = TextMain, fontWeight = FontWeight.Medium,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                ChromeTitle(title, fontSize = 18.sp)
             }
             if (books.isNotEmpty()) Text("共 ${books.size} 部", color = TextSub, fontSize = 12.sp)
         }
@@ -205,7 +202,7 @@ private fun ShelfScaffold(
 ) {
     val scope = rememberCoroutineScope()
     val refresh: () -> Unit = { scope.launch { shelves.load(refresh = true) } }
-    ChromeScaffold(modifier = Modifier.fillMaxSize(), expectedTopBarHeight = 64.dp, topBar = header) {
+    ChromeScaffold(modifier = Modifier.fillMaxSize(), expectedTopBarHeight = chromeTitleHeight(), topBar = header) {
         PullRefreshContainer(
             scrollState = list,
             enabled = pullEnabled,

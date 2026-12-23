@@ -9,6 +9,10 @@ import java.time.format.DateTimeFormatter
 import java.time.ZoneId
 import java.time.LocalDate
 import java.time.Instant
+import com.leyu.melora.ui.common.ChromeBackButton
+import com.leyu.melora.ui.common.ChromeTitle
+import com.leyu.melora.ui.common.chromeActionTint
+import com.leyu.melora.ui.common.isPhonePortrait
 import com.leyu.melora.ui.common.OnHomeListReselect
 import com.leyu.melora.ui.common.rememberListEdgeEffect
 import androidx.compose.foundation.layout.BoxScope
@@ -204,6 +208,7 @@ import com.leyu.melora.ui.common.titleScrollToTop
 import com.leyu.melora.ui.common.LocalChromeTopInset
 import com.leyu.melora.ui.common.chromeContentPadding
 import com.leyu.melora.ui.common.chromeHeaderColor
+import com.leyu.melora.ui.common.chromeTitleHeight
 import com.leyu.melora.ui.common.BrandBlue
 import com.leyu.melora.ui.common.AccentRed
 import com.leyu.melora.ui.common.CardWhite
@@ -494,11 +499,12 @@ fun MyLibraryScreen(
                 MyPage.Downloads -> DownloadsPage(onBack = { page = null })
             }
         }) {
+            val titleHeight = chromeTitleHeight()
             ChromeScaffold(
-                expectedTopBarHeight = 64.dp,
+                expectedTopBarHeight = titleHeight,
                 topBar = {
                     Row(
-                        Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 4.dp),
+                        Modifier.fillMaxWidth().height(titleHeight).padding(horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (onOpenDrawer != null) {
@@ -507,15 +513,15 @@ fun MyLibraryScreen(
                             }
                         }
                         Box(
-                            Modifier.weight(1f).height(64.dp).padding(start = if (onOpenDrawer == null) 12.dp else 4.dp)
+                            Modifier.weight(1f).fillMaxHeight().padding(start = if (onOpenDrawer == null) 12.dp else 4.dp)
                                 .titleScrollToTop(scrollToTop),
                             contentAlignment = Alignment.CenterStart,
                         ) {
-                            Text("我的列表", fontSize = 19.sp, fontWeight = FontWeight.Medium, color = TextMain)
+                            ChromeTitle("我的列表", primary = true)
                         }
                         if (onSettings != null) {
                             IconButton(onClick = onSettings) {
-                                Icon(MeloraIcons.SettingsOutline, "设置", tint = TextMain)
+                                Icon(MeloraIcons.SettingsOutline, "设置", tint = chromeActionTint())
                             }
                         }
                     }
@@ -1172,26 +1178,21 @@ private fun LibraryTitleBar(
     onTitleClick: () -> Unit,
     tabs: @Composable () -> Unit,
     actions: @Composable () -> Unit,
+    headerHeight: Dp = chromeTitleHeight(),
 ) {
-    val headerHeight = 64.dp
     Layout(
         modifier = Modifier.fillMaxWidth(),
         content = {
             Row(
-                Modifier.height(headerHeight).padding(start = 0.5.dp),
+                Modifier.height(headerHeight).padding(start = if (isPhonePortrait()) 4.dp else 0.5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onBack) {
-                    Icon(MeloraIcons.Back, contentDescription = "返回", tint = TextMain)
-                }
+                ChromeBackButton(onBack)
                 Box(
                     Modifier.weight(1f).fillMaxHeight().titleScrollToTop(onTitleClick),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    Text(
-                        title, fontSize = 17.sp, fontWeight = FontWeight.Medium,
-                        color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
+                    ChromeTitle(title)
                 }
             }
             Box { tabs() }
@@ -1239,7 +1240,7 @@ private fun SubPageScaffold(
     title: String,
     onBack: () -> Unit,
     onTitleClick: () -> Unit = {},
-    expectedTopBarHeight: Dp? = null,
+    singleRow: Boolean = false,
     actions: @Composable () -> Unit = {},
     tabs: @Composable () -> Unit = {},
     topBarContent: @Composable () -> Unit = {},
@@ -1247,6 +1248,7 @@ private fun SubPageScaffold(
     content: @Composable () -> Unit,
 ) {
     BackHandler(onBack = onBack)
+    val titleHeight = chromeTitleHeight()
     ChromeScaffold(
         topBar = {
             Column(
@@ -1254,11 +1256,11 @@ private fun SubPageScaffold(
                     .fillMaxWidth()
                     .background(chromeHeaderColor()),
             ) {
-                LibraryTitleBar(title, onBack, onTitleClick, tabs, actions)
+                LibraryTitleBar(title, onBack, onTitleClick, tabs, actions, titleHeight)
                 topBarContent()
             }
         },
-        expectedTopBarHeight = expectedTopBarHeight,
+        expectedTopBarHeight = titleHeight.takeIf { singleRow },
         bottomBar = bottomBar,
     ) {
         content()
@@ -2024,7 +2026,7 @@ internal fun DownloadsPage(onBack: () -> Unit) {
                 scrollToTop()
                 if (split) scrollCompletedToTop()
             },
-            expectedTopBarHeight = 64.dp,
+            singleRow = true,
             actions = {
                 if (records.any { it.status.isTerminal }) {
                     Text(
@@ -2813,7 +2815,7 @@ private fun UserPlaylistsPage(
         title = "自建歌单",
         onBack = onBack,
         onTitleClick = scrollToTop,
-        expectedTopBarHeight = 64.dp,
+        singleRow = true,
         actions = {
             IconButton(onClick = onImport) {
                 Icon(MeloraIcons.Link, stringResource(R.string.playlist_import_action), Modifier.size(23.dp), tint = TextMain)
@@ -2906,6 +2908,7 @@ internal fun UserPlaylistDetail(
     val selection = remember(current.id) { SongSelectionState() }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = usesWideCollectionDetail(maxWidth, maxHeight, currentDensity.fontScale)
+        val titleHeight = chromeTitleHeight()
         val optionsFirst = useLandscapeDetailActions(maxWidth) && songs.isNotEmpty()
         val searching = if (wide) query.text.toString().trim() else ""
         val filtered = remember(songs, searching) { FilteredSongs(songs, searching) }
@@ -2919,25 +2922,20 @@ internal fun UserPlaylistDetail(
         }
         BackHandler(onBack = goBack)
         ChromeScaffold(
-            expectedTopBarHeight = if (wide) 0.dp else 64.dp,
+            expectedTopBarHeight = if (wide) 0.dp else titleHeight,
             topBar = {
                 if (!wide) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().height(64.dp).background(chromeHeaderColor())
+                        modifier = Modifier.fillMaxWidth().height(titleHeight).background(chromeHeaderColor())
                             .padding(horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        IconButton(onClick = goBack) {
-                            Icon(MeloraIcons.Back, "返回", tint = TextMain)
-                        }
+                        ChromeBackButton(goBack)
                         Box(
                             modifier = Modifier.weight(1f).fillMaxHeight().titleScrollToTop(scrollToTop),
                             contentAlignment = Alignment.CenterStart,
                         ) {
-                            Text(
-                                current.name, fontSize = 17.sp, fontWeight = FontWeight.Medium, color = TextMain,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            )
+                            ChromeTitle(current.name)
                         }
                         if (optionsFirst) UserPlaylistOptions { showMoreMenu = true }
                         if (songs.isNotEmpty()) {

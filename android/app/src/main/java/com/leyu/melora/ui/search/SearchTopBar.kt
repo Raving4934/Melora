@@ -14,31 +14,27 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.leyu.melora.ui.common.ChromeTitle
 import com.leyu.melora.ui.common.CardWhite
-import com.leyu.melora.ui.common.TextMain
 import com.leyu.melora.ui.common.TextTabItem
 import com.leyu.melora.ui.common.chromeHeaderColor
 import com.leyu.melora.ui.common.titleScrollToTop
 
-internal val SearchTopBarHeight = 64.dp
-private val SearchInputInset = (SearchTopBarHeight - SearchInputSectionHeight) / 2
 private val SearchInputBottomSpacing = 14.dp
-internal val SearchChromeHeaderHeight =
-    SearchTopBarHeight + SearchInputSectionHeight + SearchInputInset + SearchInputBottomSpacing
 
-internal fun searchExpectedTopBarHeight(suggestionsVisible: Boolean, inlineHeader: Boolean): Dp? = when {
+private fun searchInputInset(titleHeight: Dp) = (titleHeight - SearchInputSectionHeight) / 2
+
+internal fun searchExpectedTopBarHeight(titleHeight: Dp, suggestionsVisible: Boolean, inlineHeader: Boolean): Dp? = when {
     suggestionsVisible -> null
-    inlineHeader -> SearchTopBarHeight
-    else -> SearchChromeHeaderHeight
+    inlineHeader -> titleHeight
+    else -> titleHeight + SearchInputSectionHeight + searchInputInset(titleHeight) + SearchInputBottomSpacing
 }
 
 @Composable
@@ -48,10 +44,13 @@ internal fun SearchTopBar(
     onCategoryChange: (SearchCategory) -> Unit,
     onTitleClick: () -> Unit,
     inlineHeader: Boolean,
+    titleHeight: Dp,
     panel: Boolean = false,
+    isDetail: Boolean = false,
     input: @Composable () -> Unit,
 ) {
     val header = Modifier.fillMaxWidth().background(if (panel) CardWhite else chromeHeaderColor())
+    val inputInset = searchInputInset(titleHeight)
     val tabs: @Composable (Dp) -> Unit = { gap ->
         Row(Modifier.selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
             SearchCategory.entries.forEachIndexed { index, category ->
@@ -71,7 +70,7 @@ internal fun SearchTopBar(
             modifier = Modifier.fillMaxHeight().titleScrollToTop(onTitleClick),
             contentAlignment = Alignment.CenterStart,
         ) {
-            Text("搜索", fontSize = if (panel) 20.sp else 19.sp, fontWeight = FontWeight.Medium, color = TextMain, maxLines = 1)
+            ChromeTitle("搜索", primary = !isDetail, fontSize = if (panel) 20.sp else 19.sp)
         }
     }
     if (inlineHeader) {
@@ -81,7 +80,7 @@ internal fun SearchTopBar(
                 end = if (panel) SearchPanelContentInset else 16.dp,
             ),
         ) {
-            Row(Modifier.height(SearchTopBarHeight), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.height(titleHeight), verticalAlignment = Alignment.CenterVertically) {
                 navigationIcon()
                 if (!panel) Spacer(Modifier.width(4.dp))
                 title()
@@ -92,7 +91,7 @@ internal fun SearchTopBar(
             Box(
                 Modifier.weight(1f).padding(
                     start = 20.dp,
-                    top = SearchInputInset,
+                    top = inputInset,
                     bottom = if (panel) SearchInputBottomSpacing else 0.dp,
                 ),
             ) { input() }
@@ -100,7 +99,7 @@ internal fun SearchTopBar(
     } else {
         Column(header) {
             Row(
-                modifier = Modifier.fillMaxWidth().height(SearchTopBarHeight)
+                modifier = Modifier.fillMaxWidth().height(titleHeight)
                     .padding(start = if (panel) SearchPanelContentInset else 4.dp, end = if (panel) SearchPanelContentInset else 18.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -117,7 +116,7 @@ internal fun SearchTopBar(
             Box(
                 Modifier.fillMaxWidth()
                     .padding(horizontal = if (panel) SearchPanelContentInset else 16.dp)
-                    .padding(bottom = SearchInputInset + SearchInputBottomSpacing),
+                    .padding(bottom = inputInset + SearchInputBottomSpacing),
             ) {
                 input()
             }

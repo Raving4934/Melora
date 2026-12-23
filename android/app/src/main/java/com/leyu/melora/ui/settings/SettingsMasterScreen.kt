@@ -37,6 +37,7 @@ import com.leyu.melora.ui.common.DetailPageHost
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.PageBackHandler
 import com.leyu.melora.ui.common.TextTabs
+import com.leyu.melora.ui.common.chromeTitleHeight
 import com.leyu.melora.ui.common.enumNameSaver
 import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.isShortWindow
@@ -133,18 +134,18 @@ internal fun SettingsPageContent(
     val stacked = layout == SettingsLayout.StackedTabs
     val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
     val tabsHeight = 32.dp + 26.dp * scale
-    val titleHeight = if (stacked) 52.dp else maxOf(64.dp, tabsHeight)
+    val titleHeight = when {
+        !tablet -> chromeTitleHeight()
+        stacked -> 52.dp
+        else -> maxOf(64.dp, tabsHeight)
+    }
     PageBackHandler(enabled = !tablet, onBack = onBack)
     ChromeScaffold(
-        expectedTopBarHeight = when {
-            !tablet -> 64.dp
-            stacked -> titleHeight + tabsHeight
-            else -> titleHeight
-        },
+        expectedTopBarHeight = if (stacked) titleHeight + tabsHeight else titleHeight,
         hasSecondaryRow = stacked,
         topBar = {
             if (!tablet) {
-                SubPageTopBar(subPage.title, onBack)
+                SubPageTopBar(subPage.title, titleHeight, onBack)
             } else {
                 val tabs = @Composable {
                     TextTabs(

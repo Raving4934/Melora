@@ -65,7 +65,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -174,6 +173,7 @@ fun PlaylistDetailContent(
                         }
                     },
                     initialQuery = query,
+                    isDetail = true,
                     excludedKuwoBookId = book.id,
                 )
             },
@@ -660,25 +660,22 @@ private fun PlaylistDetailPage(
             ChromeScaffold(
                 modifier = Modifier.fillMaxSize(),
                 contentSource = controlBarHazeState,
-                expectedTopBarHeight = if (expanded && !selection.active) 0.dp else 64.dp,
+                expectedTopBarHeight = if (expanded && !selection.active) 0.dp else chromeTitleHeight(),
                 topBar = {
                     if (!expanded || selection.active) {
                         SongSelectionTopBar(selection, displaySongs, modifier = stageModifier) {
                             Row(
-                                modifier = Modifier.fillMaxWidth().height(64.dp)
+                                modifier = Modifier.fillMaxWidth().height(chromeTitleHeight())
                                     .background(chromeHeaderColor()).padding(horizontal = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                IconButton(onClick = onBack) {
-                                    Icon(MeloraIcons.Back, contentDescription = "返回", tint = TextMain)
-                                }
+                                ChromeBackButton(onBack)
                                 Box(
                                     modifier = Modifier.weight(1f).fillMaxHeight().padding(end = 16.dp)
                                         .titleScrollToTop(scrollToTop),
                                     contentAlignment = Alignment.CenterStart,
                                 ) {
-                                    Text(playlist.name, fontSize = 17.sp, fontWeight = FontWeight.Medium,
-                                        color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    ChromeTitle(playlist.name)
                                 }
                                 if (titleActions && loadError == null && (loading || songs.isNotEmpty())) {
                                     if (bookControls != null && !separateChapterBar) {

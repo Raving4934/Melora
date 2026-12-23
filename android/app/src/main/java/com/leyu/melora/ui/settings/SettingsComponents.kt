@@ -3,7 +3,6 @@ package com.leyu.melora.ui.settings
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.widget.Toast
-import com.leyu.melora.ui.common.rememberListEdgeEffect
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -46,8 +45,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -57,16 +56,15 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.leyu.melora.ui.common.ChromeScaffold
-import com.leyu.melora.ui.common.MeloraIcons
-import com.leyu.melora.ui.common.MenuIcon
-import com.leyu.melora.ui.common.MenuTone
-import com.leyu.melora.ui.common.DuotoneIcons
-import com.leyu.melora.ui.common.chromeContentPadding
-import com.leyu.melora.BuildConfig
 import com.leyu.melora.playback.QualityBadgeMode
 import com.leyu.melora.playback.sdk.qualityBadgeForCapabilities
 import com.leyu.melora.ui.common.BadgePill
+import com.leyu.melora.ui.common.ChromeTitle
+import com.leyu.melora.ui.common.MeloraIcons
+import com.leyu.melora.ui.common.MenuIcon
+import com.leyu.melora.ui.common.MenuTone
+import com.leyu.melora.ui.common.chromeContentPadding
+import com.leyu.melora.ui.common.rememberListEdgeEffect
 import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.meloraSwitchColors
 
@@ -219,114 +217,11 @@ internal fun SectionCaption(text: String, modifier: Modifier = Modifier) {
     )
 }
 
-private data class SettingsMenuEntry(
-    val icon: ImageVector,
-    val tone: MenuTone,
-    val title: String,
-    val description: String,
-    val summary: String,
-    val destination: SettingsSubPage,
-)
-
-internal fun landscapeSettingsMenuColumns(width: Dp, fontScale: Float): Int {
-    val cellWidth = 100.dp + 140.dp * fontScale
-    val available = width - 32.dp
-    return when {
-        available >= cellWidth * 3 -> 3
-        available >= cellWidth * 2 -> 2
-        else -> 1
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SettingsMainMenu(
-    onBackToLibrary: (() -> Unit)? = null,
-    onOpenDrawer: (() -> Unit)?,
-    onNavigate: (SettingsSubPage) -> Unit,
-    columns: Int = 1,
-) {
-    val entries = remember {
-        listOf(
-            SettingsMenuEntry(DuotoneIcons.Tune, MenuTone.Royal, "基本设置", "主题、音质徽标、播放界面与行为", "主题、外观与界面行为", SettingsSubPage.Basic),
-            SettingsMenuEntry(DuotoneIcons.AudioSource, MenuTone.Mint, "自定义源", "管理音源脚本、离线源导入与导出", "音源管理、导入与导出", SettingsSubPage.CustomSource),
-            SettingsMenuEntry(DuotoneIcons.Playback, MenuTone.Amber, "播放设置", "启动播放、播放进度、音质偏好", "启动播放、进度与音质", SettingsSubPage.Playback),
-            SettingsMenuEntry(DuotoneIcons.Download, MenuTone.Teal, "下载设置", "下载路径、音质、命名与嵌入标签", "路径、音质与文件命名", SettingsSubPage.Download),
-            SettingsMenuEntry(DuotoneIcons.Lyrics, MenuTone.Purple, "桌面歌词", "悬浮窗歌词、字体、透明度与排版", "悬浮窗、字体与排版", SettingsSubPage.DesktopLyrics),
-            SettingsMenuEntry(DuotoneIcons.Local, MenuTone.Green, "本地歌曲", "媒体库扫描、自定义文件夹与排除规则", "扫描、目录与排除规则", SettingsSubPage.LocalMusic),
-            SettingsMenuEntry(DuotoneIcons.Sync, MenuTone.Royal, "同步与备份", "本地与网络备份、恢复与多设备记录同步", "同步、备份与恢复", SettingsSubPage.Sync),
-            SettingsMenuEntry(DuotoneIcons.MoreSettings, MenuTone.Sky, "其他设置", "墨水屏模式、自动更新与缓存管理", "墨水屏、更新与缓存", SettingsSubPage.Others),
-            SettingsMenuEntry(DuotoneIcons.Info, MenuTone.Slate, "关于乐屿", "版本 v${BuildConfig.VERSION_NAME} · Media3 播放引擎", "版本 v${BuildConfig.VERSION_NAME} · 常见问题", SettingsSubPage.About),
-        )
-    }
-
-    ChromeScaffold(expectedTopBarHeight = 64.dp, topBar = {
-        TopAppBar(
-            windowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
-            colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
-            navigationIcon = { SettingsNavigationIcon(onBackToLibrary, onOpenDrawer) },
-            title = {
-                Text(
-                    text = "设置",
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = SettingsTextMain,
-                )
-            },
-        )
-    }) {
-        LazyColumn(
-            overscrollEffect = rememberListEdgeEffect(),
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            contentPadding = chromeContentPadding(PaddingValues(top = 0.dp, bottom = 24.dp)),
-        ) {
-            if (columns > 1) {
-                item { SettingsMenuGroup(entries, onNavigate, columns) }
-            } else {
-                item { SettingsMenuGroup(entries.take(5), onNavigate) }
-                item { SettingsMenuGroup(entries.drop(5), onNavigate) }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SettingsMenuGroup(
-    entries: List<SettingsMenuEntry>,
-    onNavigate: (SettingsSubPage) -> Unit,
-    columns: Int = 1,
-) {
-    val compact = columns > 1
-    val rows = entries.chunked(columns)
-    SettingsCard(contentPadding = PaddingValues(0.dp)) {
-        rows.forEachIndexed { index, row ->
-            Row {
-                row.forEach { entry ->
-                    Column(Modifier.weight(1f)) {
-                        if (index > 0) SettingsDivider(Modifier.padding(start = 60.dp, end = if (compact) 16.dp else 0.dp))
-                        SettingsEntryItem(
-                            icon = entry.icon,
-                            title = entry.title,
-                            desc = if (compact) entry.summary else entry.description,
-                            menuTone = entry.tone,
-                            compactMenu = compact,
-                            onClick = { onNavigate(entry.destination) },
-                        )
-                    }
-                }
-                repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun SubPageTopBar(title: String, onBack: () -> Unit) {
+internal fun SubPageTopBar(title: String, height: Dp, onBack: () -> Unit) {
     TopAppBar(
+        modifier = Modifier.height(height),
         windowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
         colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
         navigationIcon = {
@@ -334,7 +229,7 @@ internal fun SubPageTopBar(title: String, onBack: () -> Unit) {
                 Icon(MeloraIcons.Back, contentDescription = "返回", tint = SettingsTextMain)
             }
         },
-        title = { Text(title, fontSize = 19.sp, fontWeight = FontWeight.Medium, color = SettingsTextMain) },
+        title = { ChromeTitle(title, fontSize = 19.sp, color = SettingsTextMain) },
     )
 }
 
