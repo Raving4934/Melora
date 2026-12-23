@@ -98,7 +98,7 @@ fun SettingsMasterScreen(
         val navigate: (SettingsSubPage) -> Unit = { current = it }
         DetailPageHost(
             target = selected,
-            contentKey = { Unit },
+            contentKey = { if (tablet) Unit else it },
             animateTransition = !tablet,
             detail = { page ->
                 SettingsPageContent(

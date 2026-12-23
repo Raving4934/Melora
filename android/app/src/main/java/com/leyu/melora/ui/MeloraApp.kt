@@ -738,8 +738,10 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                         Box(Modifier.fillMaxSize().onGloballyPositioned {
                             if (pendingDrawerTab == visibleTab && currentTab == visibleTab) closeDrawer()
                         }) {
-                            val parent = bottomParent(visibleTab)
-                            val showBack = bottomMode && parent != visibleTab
+                            // 推入的页面随窗口重排，返回仍走原来的入口。底栏中的独立页沿用对应标签。
+                            val pushed = visibleTab != rootTab
+                            val parent = if (pushed) rootTab else bottomParent(visibleTab)
+                            val showBack = pushed || (bottomMode && parent != visibleTab)
                             val returnToParent = { navigateToTab(parent) }
                             PageBackHandler(enabled = showBack, onBack = returnToParent)
                             val menuIcon: @Composable () -> Unit = {

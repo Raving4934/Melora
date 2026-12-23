@@ -305,6 +305,46 @@ class BottomNavigationInstrumentedTest {
         item(6).assertIsSelected()
     }
 
+    @Test fun discoverySearchToolbarBackSurvivesCompactLandscape() {
+        showBottomNavigation()
+        item(2).performClick()
+        val search = compose.onNodeWithContentDescription("搜索")
+        val back = compose.onNodeWithContentDescription("返回发现")
+        compose.awaitStable(search)
+        search.performClick()
+        compose.awaitStable(back)
+
+        compose.runOnIdle { viewport.value = DpSize(780.dp, 390.dp) }
+        compose.awaitStable(back)
+        compose.onNodeWithTag("main-bottom-navigation").assertDoesNotExist()
+        back.performClick()
+        compose.awaitStable("discover-top-cards")
+        back.assertDoesNotExist()
+    }
+
+    @Test fun librarySettingsSystemBackSurvivesExpandedLandscape() {
+        showBottomNavigation()
+        item(6).performClick()
+        val settings = compose.onNodeWithContentDescription("设置")
+        val back = compose.onNodeWithContentDescription("返回我的")
+        compose.awaitStable(settings)
+        settings.performClick()
+        compose.awaitStable(back)
+
+        compose.runOnIdle { viewport.value = DpSize(1280.dp, 800.dp) }
+        compose.awaitStable("main-navigation-drawer")
+        compose.awaitStable(back)
+        compose.onNodeWithTag("main-bottom-navigation").assertDoesNotExist()
+        Espresso.pressBack()
+        compose.awaitStable("library-shortcuts")
+        compose.onNodeWithTag("main-navigation-item-6").assertIsSelected()
+        back.assertDoesNotExist()
+
+        compose.onNodeWithTag("main-navigation-item-7").performScrollTo().performClick()
+        compose.awaitStable("settings-tabs")
+        back.assertDoesNotExist()
+    }
+
     @Test fun titleActionsSlideBothWaysWithoutMovingNavigation() {
         org.junit.Assume.assumeTrue(android.animation.ValueAnimator.areAnimatorsEnabled())
         MeloraSettings.updateUseBottomNavigation(true)
@@ -535,7 +575,8 @@ class BottomNavigationInstrumentedTest {
             item(1).performClick()
             val entry = compose.onNode(hasText(board.name) and hasClickAction())
             compose.awaitStable(entry)
-            entry.performClick()
+            // 封面右下角有独立播放热区，明确执行榜单入口自身的点击动作。
+            entry.performSemanticsAction(SemanticsActions.OnClick)
             val back = compose.onNodeWithContentDescription("返回")
             compose.awaitStable(back)
             item(1).performClick()

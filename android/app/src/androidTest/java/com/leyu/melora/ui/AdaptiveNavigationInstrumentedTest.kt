@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -385,6 +386,45 @@ class AdaptiveNavigationInstrumentedTest {
         compose.onNodeWithTag("main-navigation-exit").assertDoesNotExist()
     }
 
+    @Test fun returningDetailKeepsItsContentUntilExitAndOnlyOpensTheLatestRequest() {
+        org.junit.Assume.assumeTrue(android.animation.ValueAnimator.areAnimatorsEnabled())
+        val target = mutableStateOf<String?>("first")
+        val shown = mutableListOf<String>()
+        compose.setContent {
+            DetailPageHost(target.value, detail = { page ->
+                DisposableEffect(page) {
+                    shown.add(page)
+                    onDispose { }
+                }
+                Box(Modifier.fillMaxSize().testTag(page))
+            }) {}
+        }
+        compose.waitForIdle()
+        compose.mainClock.autoAdvance = false
+        try {
+            target.value = null
+            compose.mainClock.advanceTimeBy(112)
+            target.value = "second"
+            compose.mainClock.advanceTimeBy(48)
+            target.value = "third"
+            compose.mainClock.advanceTimeBy(48)
+            compose.runOnUiThread { assertEquals(listOf("first"), shown) }
+            compose.mainClock.advanceTimeBy(600)
+            compose.onNodeWithTag("third").assertIsDisplayed()
+            compose.runOnUiThread { assertEquals(listOf("first", "third"), shown) }
+
+            // 返回途中点回同一项，直接折返且不重建页面。
+            target.value = null
+            compose.mainClock.advanceTimeBy(112)
+            target.value = "third"
+            compose.mainClock.advanceTimeBy(400)
+            compose.onNodeWithTag("third").assertIsDisplayed()
+            compose.runOnUiThread { assertEquals(listOf("first", "third"), shown) }
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+    }
+
     @Test fun paneTransitionKeepsBaseStillAndReversesInsideThePane() {
         val target = mutableStateOf<String?>(null)
         compose.setContent {
@@ -398,7 +438,7 @@ class AdaptiveNavigationInstrumentedTest {
                         DetailPageHost(target.value, detail = {
                             Box(Modifier.fillMaxSize().background(Color.Blue).testTag("detail"))
                         }) {
-                            Box(Modifier.size(12.dp, 80.dp).background(Color.Red).testTag("base"))
+                            Box(Modifier.size(40.dp, 80.dp).background(Color.Red).testTag("base"))
                         }
                     }
                 }
@@ -412,7 +452,11 @@ class AdaptiveNavigationInstrumentedTest {
                     compose.mainClock.advanceTimeByFrame()
                     val pixels = compose.onNodeWithTag("fixture").captureToImage().toPixelMap()
                     assertTrue("侧栏留白不能被推页覆盖", pixels[38, 40].green > 0.95f)
-                    assertEquals("底页原地淡出", pixels[40, 40].red, pixels[51, 40].red, 0.02f)
+                    // 避开详情左缘移动的 24dp，检查底页色块右边缘始终在原位。
+                    val inside = pixels[79, 40]
+                    assertEquals("底页原地淡出", pixels[64, 40].red, inside.red, 0.02f)
+                    assertTrue("底页不能向右移动", pixels[80, 40].red < 0.02f)
+                    assertTrue("交接时不能闪空", inside.red + inside.blue >= 0.74f)
                     assertTrue("详情位移不得超过 24dp", pixels[279, 40].blue - pixels[64, 40].blue < 0.02f)
                 }
             }
