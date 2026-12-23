@@ -100,5 +100,7 @@ internal class ReplayGain private constructor(
         private const val ALBUM_PEAK = "REPLAYGAIN_ALBUM_PEAK"
         private const val OPUS_TRACK_GAIN = "R128_TRACK_GAIN"
         private const val OPUS_ALBUM_GAIN = "R128_ALBUM_GAIN"
+
+        val nativeTagKeys = listOf(TRACK_GAIN, TRACK_PEAK, ALBUM_GAIN, ALBUM_PEAK)
     }
 }

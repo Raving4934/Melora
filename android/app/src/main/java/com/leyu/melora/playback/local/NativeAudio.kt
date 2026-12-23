@@ -2,7 +2,11 @@ package com.leyu.melora.playback.local
 
 import android.content.Context
 import android.net.Uri
+import androidx.media3.common.Metadata
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.extractor.metadata.vorbis.VorbisComment
 import com.leyu.melora.playback.AudioSpecification
+import com.leyu.melora.playback.ReplayGain
 import java.io.Closeable
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -54,6 +58,18 @@ internal class DecodedAudio private constructor(private var handle: Long, info: 
     private var position = 0L
 
     @Synchronized
+    @androidx.annotation.OptIn(UnstableApi::class)
+    fun replayGainMetadata(): Metadata? {
+        if (handle == 0L) return null
+        val values = arrayOfNulls<String>(replayGainKeys.size * 2)
+        NativeAudio.replayGainTags(handle, replayGainKeys, values)
+        val entries = values.mapIndexedNotNull { index, value ->
+            value?.let { VorbisComment(replayGainKeys[index % replayGainKeys.size], it) }
+        }
+        return if (entries.isEmpty()) null else Metadata(entries)
+    }
+
+    @Synchronized
     fun seek(bytes: Long) {
         if (bytes !in 0..length || handle == 0L) throw IOException("本地音频位置超出范围")
         val payload = (bytes - header.size).coerceAtLeast(0)
@@ -93,6 +109,8 @@ internal class DecodedAudio private constructor(private var handle: Long, info: 
     }
 
     companion object {
+        private val replayGainKeys = ReplayGain.nativeTagKeys.toTypedArray()
+
         fun open(context: Context, uri: Uri, playback: Boolean): DecodedAudio? {
             if (uri.scheme != "file" && uri.scheme != "content") return null
             val info = LongArray(9)
@@ -122,6 +140,7 @@ internal class DecodedAudio private constructor(private var handle: Long, info: 
 private object NativeAudio {
     init { System.loadLibrary("melora_audio") }
     external fun open(fd: Int, startOffset: Long, length: Long, info: LongArray, playback: Boolean): Long
+    external fun replayGainTags(handle: Long, keys: Array<String>, values: Array<String?>)
     external fun read(handle: Long, target: ByteArray, offset: Int, size: Int): Int
     external fun seek(handle: Long, sample: Long): Boolean
     external fun close(handle: Long)

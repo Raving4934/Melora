@@ -30,6 +30,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import java.util.concurrent.atomic.AtomicInteger
 import com.leyu.melora.MainActivity
 import com.leyu.melora.R
+import com.leyu.melora.playback.local.LocalPlaybackExtractors
 import com.leyu.melora.playback.sdk.OnlineSong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -98,7 +99,7 @@ class PlaybackService : MediaSessionService() {
             // 接收解码就绪的即时唤醒；renderer同时保留10ms进度采样，避免逐字歌词抢跑/回退。
             .experimentalSetDynamicSchedulingEnabled(true)
             .setLoadControl(playbackLoadControl())
-            .setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory, LocalPlaybackExtractors()))
             .setHandleAudioBecomingNoisy(true)
             .build()
         audioOutputMonitor = AudioOutputMonitor(player, renderers.outputProbe)

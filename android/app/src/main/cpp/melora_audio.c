@@ -13,6 +13,7 @@
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/avstring.h>
+#include <libavutil/dict.h>
 #include <libavutil/intreadwrite.h>
 #include <libavutil/mathematics.h>
 #include <libavutil/mem.h>
@@ -567,6 +568,46 @@ JNIEXPORT jlong JNICALL Java_com_leyu_melora_playback_local_NativeAudio_open(
         return 0;
     }
     return (jlong)(intptr_t)audio;
+}
+
+static jstring read_gain_tag(JNIEnv *env, const AVDictionary *metadata, const char *key)
+{
+    const AVDictionaryEntry *tag = av_dict_get(metadata, key, NULL, 0);
+    if (!tag || strnlen(tag->value, 64) == 64)
+        return NULL;
+    // Gain and peak values are ASCII. Avoid feeding arbitrary tag bytes to NewStringUTF.
+    for (const unsigned char *byte = (const unsigned char *)tag->value; *byte; byte++) {
+        if (*byte > 127)
+            return NULL;
+    }
+    return (*env)->NewStringUTF(env, tag->value);
+}
+
+JNIEXPORT void JNICALL Java_com_leyu_melora_playback_local_NativeAudio_replayGainTags(
+    JNIEnv *env, jobject self, jlong handle, jobjectArray keys, jobjectArray values)
+{
+    (void)self;
+    const MeloraAudio *audio = (const MeloraAudio *)(intptr_t)handle;
+    const jsize count = (*env)->GetArrayLength(env, keys);
+    // Keep both scopes so Kotlin can prefer the first valid tag for each field.
+    const AVDictionary *metadata[] = { audio->stream->metadata, audio->format->metadata };
+    for (jsize i = 0; i < count && !(*env)->ExceptionCheck(env); i++) {
+        jstring name = (*env)->GetObjectArrayElement(env, keys, i);
+        if (!name)
+            return;
+        const char *key = (*env)->GetStringUTFChars(env, name, NULL);
+        if (!key)
+            return;
+        for (jsize scope = 0; scope < 2 && !(*env)->ExceptionCheck(env); scope++) {
+            jstring tag = read_gain_tag(env, metadata[scope], key);
+            if (!tag)
+                continue;
+            (*env)->SetObjectArrayElement(env, values, scope * count + i, tag);
+            (*env)->DeleteLocalRef(env, tag);
+        }
+        (*env)->ReleaseStringUTFChars(env, name, key);
+        (*env)->DeleteLocalRef(env, name);
+    }
 }
 
 JNIEXPORT jint JNICALL Java_com_leyu_melora_playback_local_NativeAudio_read(
