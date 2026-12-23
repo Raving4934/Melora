@@ -646,7 +646,9 @@ class PlayerSheetNavigationInstrumentedTest {
             compose.waitUntil(5_000) { MeloraSettings.soundTuning.value.tone == "vocal" }
             vocal.assertIsSelected()
             pop.assertIsNotSelected()
-            compose.onNode(hasText(context.getString(R.string.dsp_tone_off)) and hasClickAction()).performClick()
+            val off = compose.onNode(hasText(context.getString(R.string.dsp_tone_off)) and hasClickAction())
+            compose.awaitStable(off)
+            off.performClick()
             compose.waitUntil(5_000) { MeloraSettings.soundTuning.value.tone == AudioEffects.OFF }
             vocal.assertIsNotSelected()
             Espresso.pressBack()

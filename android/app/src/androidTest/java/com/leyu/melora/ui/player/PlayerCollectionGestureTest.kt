@@ -83,7 +83,7 @@ class PlayerCollectionGestureTest {
         // 听书专辑必须复用共享详情：缓存章节与选集工具栏都由公共目录页提供。
         compose.awaitStable(compose.onNodeWithTag("book-chapter-toolbar"))
         compose.onNodeWithTag("book-chapter-toolbar").assertIsDisplayed()
-        compose.onNodeWithText("测试章节2").assertIsDisplayed()
+        compose.awaitStable(compose.onNodeWithText("测试章节2"))
         assertDetailKeepsItsPositionDuringScroll()
         compose.onNodeWithContentDescription("返回").performClick()
         compose.awaitStable(compose.onNodeWithText("收录专辑"))
@@ -93,7 +93,7 @@ class PlayerCollectionGestureTest {
 
     @Test fun artistScrollCannotCollapsePlayerAndSystemBackStillWorks() {
         show()
-        compose.onNodeWithContentDescription("查看歌手歌曲").performClick()
+        openArtist()
         assertDetailKeepsItsPositionDuringScroll()
         Espresso.pressBack()
         compose.awaitStable(compose.onNodeWithText("主创艺术家"))
@@ -137,14 +137,14 @@ class PlayerCollectionGestureTest {
         compose.onNodeWithTag("immersive-album").performScrollTo().performClick()
         val toolbar = compose.onNodeWithTag("book-chapter-toolbar")
         compose.awaitStable(toolbar)
-        compose.onNodeWithText("测试章节2").assertIsDisplayed()
+        compose.awaitStable(compose.onNodeWithText("测试章节2"))
         awaitSystemBars(visible = true)
         assertKeepAwake(false)
 
         compose.runOnIdle { viewport.value = DpSize(900.dp, 600.dp) }
         restoration.emulateSavedInstanceStateRestore()
         compose.awaitStable(toolbar)
-        compose.onNodeWithText("测试章节2").assertIsDisplayed()
+        compose.awaitStable(compose.onNodeWithText("测试章节2"))
         awaitSystemBars(visible = true)
         assertKeepAwake(false)
 
@@ -169,7 +169,7 @@ class PlayerCollectionGestureTest {
 
     @Test fun normalArtistDetailSurvivesBackgroundAndStateRestoration() {
         show()
-        compose.onNodeWithContentDescription("查看歌手歌曲").performClick()
+        openArtist()
         val works = compose.onNodeWithText("听书作品")
         compose.awaitStable(works)
         assertKeepAwake(false)
@@ -396,7 +396,10 @@ class PlayerCollectionGestureTest {
         compose.awaitStable("player-pages")
         assertKeepAwake(true)
         if (immersive) {
-            compose.onNodeWithTag("player-artwork").performTouchInput { longClick() }
+            val artwork = compose.onNodeWithTag("player-artwork")
+            compose.awaitStable(artwork)
+            artwork.performTouchInput { longClick() }
+            compose.awaitStable("player-cover-picker")
             val immersion = compose.onNodeWithTag("player-cover-immersive").performScrollTo()
             compose.awaitStable(immersion)
             immersion.performSemanticsAction(SemanticsActions.OnClick)
@@ -426,6 +429,12 @@ class PlayerCollectionGestureTest {
         compose.awaitStable(compose.onNodeWithText("收录专辑"))
         compose.onNodeWithText("收录专辑").assertIsDisplayed()
         assertKeepAwake(true)
+    }
+
+    private fun openArtist() {
+        val artistAction = compose.onNodeWithContentDescription("查看歌手歌曲")
+        compose.awaitStable(artistAction)
+        artistAction.performClick()
     }
 
     private fun assertDetailKeepsItsPositionDuringScroll() {
