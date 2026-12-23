@@ -57,6 +57,7 @@ import com.leyu.melora.R
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.sdk.OnlineSong
+import com.leyu.melora.ui.common.pageLink
 import com.leyu.melora.ui.common.chromeTitleHeight
 import com.leyu.melora.ui.common.CardPlayButton
 import com.leyu.melora.ui.common.CatalogShortcut
@@ -125,7 +126,7 @@ internal fun DiscoverTabletBar(
         DiscoverShortcut.entries.forEach { shortcut ->
             Row(
                 modifier = Modifier.height(48.dp).clip(RoundedCornerShape(12.dp))
-                    .clickable(role = Role.Button) { onShortcut(shortcut) }
+                    .pageLink { onShortcut(shortcut) }
                     .padding(horizontal = 9.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -248,7 +249,7 @@ internal fun DiscoverTabletRecommendations(
                         Text(
                             guess.type.title,
                             modifier = Modifier.weight(1f).clip(RoundedCornerShape(8.dp))
-                                .clickable(role = Role.Button) { onOpen(guess.type) }
+                                .pageLink { onOpen(guess.type) }
                                 .heightIn(min = 48.dp).wrapContentSize(Alignment.CenterStart),
                             color = TextMain, fontSize = 16.sp, lineHeight = 22.sp,
                             fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -259,7 +260,7 @@ internal fun DiscoverTabletRecommendations(
                         // 空、失败和加载态保留两行高度，首次取数和刷新时下面的歌单不跳位。
                         Box(
                             Modifier.fillMaxWidth().height(rowHeight * 2).clip(RoundedCornerShape(10.dp))
-                                .clickable(enabled = !guess.loading, role = Role.Button) { onOpen(guess.type) },
+                                .pageLink(enabled = !guess.loading) { onOpen(guess.type) },
                             contentAlignment = Alignment.CenterStart,
                         ) {
                             Text(guess.description, color = TextSub, fontSize = 13.sp, maxLines = 2,
@@ -300,7 +301,7 @@ private fun DailyRecommendationPanel(
     }
     BoxWithConstraints(
         modifier.background(Brush.horizontalGradient(listOf(tint, Color.Transparent)))
-            .clickable(role = Role.Button) { onOpen(daily.type) },
+            .pageLink { onOpen(daily.type) },
     ) {
         val sleeveSize = (maxWidth * 0.29f).coerceIn(82.dp, 130.dp)
         Row(
@@ -450,13 +451,12 @@ private fun RecommendationCard(
     val (recommendation, _, artwork, _, _, date) = card
     val ink = MeloraAppearance.isEInk
     Surface(
-        onClick = { onOpen(recommendation) },
         shape = RoundedCornerShape(17.dp),
         color = Color(0xFF232936),
         border = MeloraAppearance.cardBorder,
         modifier = modifier,
     ) {
-        Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().pageLink { onOpen(recommendation) }) {
             if (artwork != null) SongArtwork(artwork, Modifier.fillMaxSize(), cornerRadius = 17)
             if (date != null) {
                 Column(

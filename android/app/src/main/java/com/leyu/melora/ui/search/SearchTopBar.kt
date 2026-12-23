@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.runtime.Composable
@@ -87,13 +88,14 @@ internal fun SearchTopBar(
                 Spacer(Modifier.width(16.dp))
                 tabs(10.dp)
             }
-            // 联想沿输入框向下展开，标题与输入框保持同一中线。
+            // 同排时让留白落在分类与搜索框之间，联想列表沿用输入框宽度。
+            Spacer(Modifier.weight(1f))
             Box(
-                Modifier.weight(1f).padding(
+                Modifier.padding(
                     start = 20.dp,
                     top = inputInset,
                     bottom = if (panel) SearchInputBottomSpacing else 0.dp,
-                ),
+                ).widthIn(max = if (panel) 400.dp else 360.dp),
             ) { input() }
         }
     } else {

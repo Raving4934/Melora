@@ -1,7 +1,6 @@
 package com.leyu.melora.ui.settings
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -22,10 +21,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.leyu.melora.ui.common.pageLink
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.theme.MeloraAppearance
 
@@ -42,7 +41,7 @@ internal fun PlaybackSettingsCard(onClick: () -> Unit) {
     )
     SettingsCard(contentPadding = PaddingValues(0.dp)) {
         Row(
-            Modifier.fillMaxWidth().then(background).clickable(role = Role.Button, onClick = onClick),
+            Modifier.fillMaxWidth().then(background).pageLink(onClick = onClick),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(

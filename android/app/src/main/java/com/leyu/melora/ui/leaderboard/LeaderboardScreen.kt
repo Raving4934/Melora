@@ -2,6 +2,7 @@ package com.leyu.melora.ui.leaderboard
 
 import com.leyu.melora.ui.theme.currentWindowLayout
 import dev.chrisbanes.haze.rememberHazeState
+import com.leyu.melora.ui.common.pageLink
 import com.leyu.melora.ui.common.ChromeBackButton
 import com.leyu.melora.ui.common.ChromeTitle
 import com.leyu.melora.ui.common.chromeTitleHeight
@@ -1206,11 +1207,8 @@ private fun BoardPeekCard(
                             entries = entries,
                             layout = layout,
                             position = position,
-                            onClick = { entry ->
-                                val song = entry.song
-                                if (song != null) PlaybackController.playTrack(context, UiTrack.fromOnline(song))
-                                else onOpen()
-                            },
+                            onOpen = onOpen,
+                            onPlay = { PlaybackController.playTrack(context, UiTrack.fromOnline(it)) },
                         )
                         2 -> Box(
                             modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)).clickable(
@@ -1258,7 +1256,7 @@ private fun FeaturedBoardHeader(
     Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
         Row(
             modifier = Modifier.weight(1f).fillMaxHeight().clip(coverShape)
-                .clickable(role = Role.Button, onClickLabel = "查看榜单", onClick = onOpen),
+                .pageLink(onClickLabel = "查看榜单", onClick = onOpen),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(Modifier.size(layout.coverSize + layout.discInset, layout.coverSize)) {
@@ -1326,7 +1324,7 @@ private fun CompactBoardHeader(
         )
     }
     Box(
-        modifier = Modifier.fillMaxSize().clickable(role = Role.Button, onClickLabel = "查看榜单", onClick = onOpen),
+        modifier = Modifier.fillMaxSize().pageLink(onClickLabel = "查看榜单", onClick = onOpen),
         contentAlignment = Alignment.CenterStart,
     ) {
         Box(
@@ -1358,7 +1356,8 @@ private fun BoardPreviewSongs(
     entries: List<BoardPreviewEntry>,
     layout: FeaturedBoardLayout,
     position: Int,
-    onClick: (BoardPreviewEntry) -> Unit,
+    onOpen: () -> Unit,
+    onPlay: (OnlineSong) -> Unit,
 ) {
     val grid = layout.isGrid
     val eInk = MeloraAppearance.isEInk
@@ -1367,10 +1366,12 @@ private fun BoardPreviewSongs(
     val songHeight = layout.songHeight(LocalDensity.current)
     Column(Modifier.fillMaxWidth()) {
         entries.take(BOARD_PREVIEW_LIMIT).forEachIndexed { index, entry ->
+            val action = if (entry.song == null) Modifier.pageLink(onClick = onOpen)
+                else Modifier.clickable(role = Role.Button) { onPlay(entry.song) }
             Row(
                 modifier = Modifier.fillMaxWidth().height(songHeight)
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable(role = Role.Button, onClick = { onClick(entry) }),
+                    .then(action),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val current = entry.song?.let { isCurrentListSong(it) } == true
@@ -1480,13 +1481,12 @@ private fun GenreBoardCard(
         Brush.linearGradient(listOf(base.copy(alpha = 0.85f), base.copy(alpha = 0.45f)))
     }
     Surface(
-        onClick = onClick,
         shape = RoundedCornerShape(GenreCoverRadius),
         color = CardWhite,
         border = MeloraAppearance.cardBorder,
         modifier = modifier.fillMaxWidth().aspectRatio(1f),
     ) {
-        Box(Modifier.fillMaxSize().background(background)) {
+        Box(Modifier.fillMaxSize().pageLink(onClick = onClick).background(background)) {
             val cover = board.img?.takeIf(::isLoadableArtworkUri)
             if (cover != null) {
                 SongArtwork(cover, Modifier.fillMaxSize(), cornerRadius = 16, crossfade = !ink, kind = CoverKind.Board)

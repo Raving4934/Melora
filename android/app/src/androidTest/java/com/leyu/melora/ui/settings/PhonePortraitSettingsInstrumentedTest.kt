@@ -7,7 +7,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
@@ -87,6 +91,26 @@ class PhonePortraitSettingsInstrumentedTest {
     }
 
     @Test
+    fun cancellingMenuPressDoesNotNavigateOrMoveTheNextTap() {
+        val destinations = mutableListOf<SettingsSubPage>()
+        showMenu(onNavigate = { destinations += it })
+        for (label in listOf("播放设置", "基本设置")) {
+            val row = entry(label)
+            val initial = compose.awaitStable(row)
+            row.performTouchInput { down(center) }
+            try {
+                assertEquals(initial, compose.awaitStable(row))
+            } finally {
+                row.performTouchInput { cancel() }
+            }
+            assertEquals(initial, compose.awaitStable(row))
+            compose.runOnIdle { assertTrue(destinations.isEmpty()) }
+        }
+        entry("基本设置").performTouchInput { click() }
+        compose.runOnIdle { assertEquals(listOf(SettingsSubPage.Basic), destinations) }
+    }
+
+    @Test
     fun shortPortraitLargeTextScrollsToAboutAndBackToPlayback() {
         val destinations = mutableListOf<SettingsSubPage>()
         var returnedToLibrary = false
@@ -121,6 +145,7 @@ class PhonePortraitSettingsInstrumentedTest {
 
     private fun entry(label: String): SemanticsNodeInteraction =
         compose.onNodeWithText(label).assertIsDisplayed().assertHasClickAction()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
 
     private fun showMenu(
         size: DpSize = DpSize(406.dp, 880.dp),

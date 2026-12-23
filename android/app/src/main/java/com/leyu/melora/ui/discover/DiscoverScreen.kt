@@ -4,7 +4,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -58,6 +57,7 @@ import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.Recommender
+import com.leyu.melora.ui.common.pageLink
 import com.leyu.melora.ui.common.chromeTitleHeight
 import com.leyu.melora.ui.common.ChromeScaffold
 import com.leyu.melora.ui.common.DetailPageHost
@@ -482,7 +482,7 @@ fun DiscoverScreen(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     modifier = Modifier
                                                         .clip(RoundedCornerShape(6.dp))
-                                                        .clickable { onNavigateToTab(3) }
+                                                        .pageLink { onNavigateToTab(3) }
                                                         .padding(horizontal = 4.dp, vertical = 2.dp),
                                                 ) {
                                                     Text("查看更多", fontSize = 12.sp, color = TextSub)
@@ -530,7 +530,7 @@ fun DiscoverScreen(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     modifier = Modifier
                                                         .clip(RoundedCornerShape(6.dp))
-                                                        .clickable { onNavigateToTab(4) }
+                                                        .pageLink { onNavigateToTab(4) }
                                                         .padding(horizontal = 4.dp, vertical = 2.dp),
                                                 ) {
                                                     Text("听书广场", fontSize = 12.sp, color = TextSub)

@@ -2,7 +2,6 @@ package com.leyu.melora.ui.audiobook
 
 import android.os.SystemClock
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -18,7 +17,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -141,7 +139,7 @@ private fun ShelfHeading(title: String, enabled: Boolean, onShowAll: () -> Unit)
         )
         Row(
             Modifier.clip(RoundedCornerShape(10.dp))
-                .clickable(enabled = enabled, role = Role.Button, onClickLabel = "查看全部$title", onClick = onShowAll)
+                .pageLink(enabled = enabled, onClickLabel = "查看全部$title", onClick = onShowAll)
                 .heightIn(min = 48.dp).padding(start = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

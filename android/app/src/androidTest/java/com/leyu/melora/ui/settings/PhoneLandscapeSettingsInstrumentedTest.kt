@@ -11,6 +11,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
@@ -51,7 +52,8 @@ class PhoneLandscapeSettingsInstrumentedTest {
     fun landscapeMenuShowsAllNineEntriesAbovePlayerAndReflowsWhenNarrowed() {
         showSettings()
         val titles = listOf("基本设置", "自定义源", "播放设置", "下载设置", "桌面歌词", "本地歌曲", "同步与备份", "其他设置", "关于乐屿")
-        val entries = titles.map { compose.onNodeWithText(it).assertIsDisplayed().assertHasClickAction() }
+        val button = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)
+        val entries = titles.map { compose.onNodeWithText(it).assertIsDisplayed().assertHasClickAction().assert(button) }
         val bounds = compose.boundsInSameFrame(*entries.toTypedArray())
         val player = compose.onNodeWithTag(playerBar).fetchSemanticsNode().boundsInRoot
         for (row in bounds.chunked(3)) {

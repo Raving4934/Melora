@@ -1,7 +1,6 @@
 package com.leyu.melora.ui.common
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -12,7 +11,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -36,7 +34,7 @@ internal fun CatalogShortcut(
     val tint = if (ink) MeloraAppearance.textMain else color
     val button = modifier
         .clip(RoundedCornerShape(14.dp))
-        .clickable(role = Role.Button, onClick = onClick)
+        .pageLink(onClick = onClick)
         .semantics { if (!split && shortTitle != title) contentDescription = title }
     val glyph = @Composable {
         val backdrop = if (showIconBackground) {
