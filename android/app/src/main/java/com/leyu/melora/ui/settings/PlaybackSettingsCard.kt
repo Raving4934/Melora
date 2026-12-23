@@ -110,21 +110,25 @@ internal fun PlaybackSettingsCard(
                     animationSpec = tween(260),
                     label = "PlaybackArtwork",
                 ) { device ->
-                    Spacer(Modifier.fillMaxSize().soundWave(dark, device))
+                    val art = Modifier.fillMaxSize()
+                    Spacer(
+                        if (device == PlaybackArtwork.Wave) art.soundWave(dark)
+                        else art.playbackDeviceArt(device, dark),
+                    )
                 }
             }
         }
     }
 }
 
-private fun Modifier.soundWave(dark: Boolean, artwork: PlaybackArtwork) = drawWithCache {
+private fun Modifier.soundWave(dark: Boolean) = drawWithCache {
     val w = size.width
     val h = size.height
     if (w < 64.dp.toPx()) return@drawWithCache onDrawBehind {}
     val blue = if (dark) Color(0xFF91BFFF) else Color(0xFF467AE7)
     val violet = if (dark) Color(0xFF988EFF) else Color(0xFF768AEA)
     val aqua = if (dark) Color(0xFF65D4EA) else Color(0xFF4AADD5)
-    val strength = (if (dark) .70f else .80f) * (if (artwork == PlaybackArtwork.Wave) 1f else .42f)
+    val strength = if (dark) .70f else .80f
     fun ink(a: Color, b: Color, intensity: Float): Brush {
         val opacity = intensity * strength
         return Brush.horizontalGradient(
@@ -159,6 +163,5 @@ private fun Modifier.soundWave(dark: Boolean, artwork: PlaybackArtwork) = drawWi
     onDrawBehind {
         bands.forEachIndexed { i, (path, brush) -> drawPath(path, brush, style = if (i == 0) lead else fine) }
         threads.forEach { (path, brush) -> drawPath(path, brush, style = thread) }
-        if (artwork != PlaybackArtwork.Wave) drawPlaybackDevice(artwork, dark)
     }
 }
