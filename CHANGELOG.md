@@ -17,17 +17,18 @@
 
 - 在「设置 → 基本设置」开启「使用底部导航栏」，竖屏下可在发现、排行、听书、本地和我的之间切换。默认仍用侧栏，横屏和宽屏也保留侧栏。
 - 听书推荐支持横向浏览，遇到失效专辑可查找其他版本。调整收藏、最近播放、自建歌单与下载页的布局，改善平板、横屏和大字号下的阅读与操作。
-- 减少上下滚动时误触下拉刷新。侧滑返回时，底部抽屉保持原宽度跟手下移，取消手势后平滑归位。
+- 减少上下滚动时误触下拉刷新。侧滑返回时，底部抽屉保持原宽度跟手下移，取消手势后平滑归位。切换主题或墨水屏模式时，抽屉会保留已展开的内容和未确认的选择。
 
 【播放与护屏】
 
 - 切歌时封面、歌名和迷你歌词过渡更平稳。修复沉浸模式切换和回到前台时的歌词跳动，以及关闭系统动效后偶尔无法下滑收起播放器的问题。从专辑或歌手详情返回时可回到原来的沉浸播放页。
 - 「保持屏幕唤醒」仅在全屏播放页生效。开启常亮后默认启用「长亮护屏」，静置 3 分钟后画面渐暗并隐藏状态栏，轻触即可恢复。墨水屏模式下不启用护屏。
 
-【下载与同步】
+【下载、同步与诊断】
 
 - 下载换源时跳过已失效的地址，必要时可使用已校验的完整缓存。减少切换榜单时的封面闪白。
 - Android 17 连接局域网 WebDAV 时按需申请权限，撤销权限后可按提示恢复。
+- 修复重新开启诊断日志后，下载目录偶尔漏写启动或崩溃记录的问题。
 
 ### 提交追溯
 
@@ -38,6 +39,7 @@ Android 版本号为 0.3.3，versionCode 为 33。完整提交区间见 [android
 - 底部导航、听书与多尺寸布局。[`7b5c8b99`](https://github.com/Raving4934/Melora/commit/7b5c8b995f920b0ca427b0cfd5ccf44ef46d5c36)、[`a587f0f7`](https://github.com/Raving4934/Melora/commit/a587f0f7624ff40fd41b88d850e6e6a1655cc97a)、[`247fb033`](https://github.com/Raving4934/Melora/commit/247fb03322087c41730941f3d753352f574e6114)、[`e1e9edb8`](https://github.com/Raving4934/Melora/commit/e1e9edb8dde056ace0676d6fea7c177e892ec16a)、[`41e67e31`](https://github.com/Raving4934/Melora/commit/41e67e31ef87b2b59b0d02004c0599f09b43d6e8)
 - 播放、护屏及返回手势。[`d9c0c567`](https://github.com/Raving4934/Melora/commit/d9c0c567204ec03f209e6d8d84134c3023526a98)、[`1f0526d5`](https://github.com/Raving4934/Melora/commit/1f0526d51d49151b6f59ca75041ec681749ce7ab)、[`857fbf05`](https://github.com/Raving4934/Melora/commit/857fbf0566605d28201630f4dd906140cf3660e0)、[`1bd9b3d8`](https://github.com/Raving4934/Melora/commit/1bd9b3d88553c9fef891be3a5425648b6cb2b04e)、[`1e1cdf28`](https://github.com/Raving4934/Melora/commit/1e1cdf28214d789a4e80519264803d44ddd7040b)、[`64286f19`](https://github.com/Raving4934/Melora/commit/64286f197c8b32c2c95b9cc31da6893fb6ce2365)、[`dec97f89`](https://github.com/Raving4934/Melora/commit/dec97f89b5b9467c5c930ba5cac0418729b77818)
 - 封面缓存、下载与局域网权限。[`926013f0`](https://github.com/Raving4934/Melora/commit/926013f0235b0eb1fc243f4f3afb9f24e5e8fd72)、[`83eddced`](https://github.com/Raving4934/Melora/commit/83eddcedd0edd2a57a06dab74f1dcae6dea9ffe8)、[`868904d0`](https://github.com/Raving4934/Melora/commit/868904d0b851b341abb4515b4482ca02496725a2)、[`4aab1467`](https://github.com/Raving4934/Melora/commit/4aab14673ed100caa219df13ecd045467b4ab028)
+- 抽屉状态与诊断日志。[`fdd085d2`](https://github.com/Raving4934/Melora/commit/fdd085d27d853207f7088fddfd06b93d4d9a206d)、[`eee22933`](https://github.com/Raving4934/Melora/commit/eee22933f6cc1b477cc8cb4b307c87772fa6e375)
 
 ## [Web 0.1.7] - 2026-12-23
 
