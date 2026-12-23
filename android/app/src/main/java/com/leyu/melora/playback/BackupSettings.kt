@@ -59,6 +59,18 @@ internal object BackupSettings {
         field("audioEffectPreset", MeloraSettings.KEY_AUDIO_EFFECT, MeloraSettings.audioEffectPreset, { AudioEffects.restoreId(it as? String, MeloraSettings.audioEffectPreset.value) }),
         field("audioOutputMode", MeloraSettings.KEY_AUDIO_OUTPUT_MODE, MeloraSettings.audioOutputMode,
             { AudioOutputMode.restore(backupEnumText(it), MeloraSettings.audioOutputMode.value) }, AudioOutputMode::storageValue),
+        field("pcmSampleRate", MeloraSettings.KEY_PCM_SAMPLE_RATE, MeloraSettings.pcmSampleRate, {
+            val rate = finiteBackupNumber("PCM 采样率", it)
+            require(rate == rate.toInt().toDouble() && rate.toInt() in MeloraSettings.PCM_SAMPLE_RATES) {
+                "PCM 采样率无效"
+            }
+            rate.toInt()
+        }),
+        field("replayGainMode", MeloraSettings.KEY_REPLAY_GAIN_MODE, MeloraSettings.replayGainMode,
+            { ReplayGainMode.restore(backupEnumText(it), MeloraSettings.replayGainMode.value) }, ReplayGainMode::storageValue),
+        field("parametricEq", MeloraSettings.KEY_PARAMETRIC_EQ, MeloraSettings.parametricEq, {
+            decodeParametricEqSettings(it as? JSONObject ?: error("参数均衡器设置无效"))
+        }, ParametricEq::encodeSettings),
         field("playerThemeMode", MeloraSettings.KEY_PLAYER_THEME_MODE, MeloraSettings.playerThemeMode, { ThemeMode.restore(backupEnumText(it), null, MeloraSettings.playerThemeMode.value) }, ThemeMode::storageValue),
         field("keepScreenAwake", MeloraSettings.KEY_KEEP_SCREEN_AWAKE, MeloraSettings.keepScreenAwake, ::backupBoolean),
         field("screenProtection", MeloraSettings.KEY_SCREEN_PROTECTION, MeloraSettings.screenProtection, ::backupBoolean),
