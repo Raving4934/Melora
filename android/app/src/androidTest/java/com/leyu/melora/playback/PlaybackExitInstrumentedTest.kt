@@ -118,29 +118,28 @@ class PlaybackExitInstrumentedTest {
 
     /** 仅静音样本。可指定 -e hifiSeconds 15，扩大每档采样窗口。 */
     @SdkSuppress(minSdkVersion = 31)
-    @Test fun linkedEqFollowsRealRouteAndPlaybackSurvivesTransientFocusLoss() {
+    @Test fun graphicEqRetainsSourceRateAndPlaybackSurvivesTransientFocusLoss() {
         val manager = checkNotNull(context.getSystemService(AudioManager::class.java))
         val battery = checkNotNull(context.getSystemService(BatteryManager::class.java))
         val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
             .setOnAudioFocusChangeListener { }.build()
-        val profiles = MeloraSettings.eqProfiles.value
-        val mode = MeloraSettings.audioOutputMode.value
-        val rate = MeloraSettings.pcmSampleRate.value
+        val saved = MeloraSettings.soundTuning.value
         val pause = MeloraSettings.pauseOnOtherAudio.value
         val seconds = InstrumentationRegistry.getArguments().getString("hifiSeconds")?.toIntOrNull()?.coerceIn(1, 120) ?: 1
-        val eq = ParametricEq(true, -4f, List(10) {
-            ParametricEq.Band(frequencyHz = (30 shl it).toFloat(), gainDb = if (it % 2 == 0) 2f else -2f)
-        })
+        val eq = GraphicEq(List(10) { if (it % 2 == 0) 2f else -2f })
         val silence = File.createTempFile("session-", ".wav", context.cacheDir)
         val equalizer = context.getString(R.string.audio_pcm_eq)
-        val resampled = context.getString(R.string.audio_pcm_resampled, 48_000)
+        val manual = context.getString(R.string.dsp_eq)
         val pending = context.getString(R.string.audio_pcm_effects_pending)
         fun measure(label: String, output: String) {
             await {
                 controller().isPlaying && AudioOutputSignal.state.value?.let {
                     it.routed && it.output.startsWith(output) && pending !in it.processing &&
-                        (equalizer in it.processing) == (label == "PEQ" || label == "FloatPreamp") &&
-                        (resampled in it.processing) == (label == "SRC")
+                        "96 kHz" in it.output && when (label) {
+                            "manual" -> manual in it.processing
+                            "pop" -> context.getString(R.string.dsp_tone_pop) in it.processing
+                            else -> equalizer !in it.processing && manual !in it.processing
+                        }
                 } == true
             }
             Thread.sleep(350)
@@ -173,18 +172,14 @@ class PlaybackExitInstrumentedTest {
             }
             main {
                 MeloraSettings.pauseOnOtherAudio.value = true
-                MeloraSettings.audioOutputMode.value = AudioOutputMode.Auto
-                MeloraSettings.eqProfiles.value = EqProfiles()
-                MeloraSettings.pcmSampleRate.value = 0
+                MeloraSettings.soundTuning.value = SoundTuning()
                 controller().setMediaItem(MediaItem.fromUri(Uri.fromFile(silence)))
                 controller().prepare()
                 controller().repeatMode = Player.REPEAT_MODE_ONE
                 controller().volume = 0f
                 controller().play()
             }
-            await { controller().isPlaying && AudioOutputSignal.eqDevice.value != null }
-            val device = checkNotNull(AudioOutputSignal.eqDevice.value)
-            val linked = EqProfiles().bind(device.key, true).create("test", ParametricEq()).choose("test", device.key)
+            await { controller().isPlaying && AudioOutputSignal.state.value?.routed == true }
             assertEquals(AudioManager.AUDIOFOCUS_REQUEST_GRANTED, manager.requestAudioFocus(focus))
             try {
                 await { !controller().isPlaying && controller().playWhenReady }
@@ -193,52 +188,17 @@ class PlaybackExitInstrumentedTest {
             }
             await { controller().isPlaying }
             measure("PCM", "24 bit")
-            val saved = MeloraSettings.eqProfiles.value
-            val preview = AudioEffects.Preview(saved, device.key, eq, original = false)
-            AudioEffects.preview.value = preview
-            await { AudioOutputSignal.state.value?.processing?.contains(equalizer) == true }
-            AudioEffects.preview.value = preview.copy(original = true)
-            await { AudioOutputSignal.state.value?.let {
-                it.output.startsWith("24 bit") && pending !in it.processing && equalizer !in it.processing
-            } == true }
-            AudioEffects.preview.value = preview
-            await { AudioOutputSignal.state.value?.processing?.contains(equalizer) == true }
-            AudioEffects.preview.value = null
-            await { AudioOutputSignal.state.value?.let {
-                it.output.startsWith("24 bit") && pending !in it.processing && equalizer !in it.processing
-            } == true }
-            assertSame(saved, MeloraSettings.eqProfiles.value)
-            MeloraSettings.eqProfiles.value = linked.edit("test", ParametricEq(true, -1f))
-            measure("FloatPreamp", "24 bit")
-            MeloraSettings.eqProfiles.value = linked.edit("test", eq)
-            measure("PEQ", "24 bit")
-            MeloraSettings.eqProfiles.value = EqProfiles()
-            MeloraSettings.pcmSampleRate.value = 48_000
-            measure("SRC", "Float32")
-            if (InstrumentationRegistry.getArguments().getString("hifiSwitch") == "true") {
-                MeloraSettings.pcmSampleRate.value = 0
-                MeloraSettings.eqProfiles.value = linked.edit("test", eq)
-                await { AudioOutputSignal.state.value?.processing?.contains(equalizer) == true }
-                Log.i("MeloraPcmTest", "switchReady=${device.label.substringBefore('·')}")
-                val deadline = SystemClock.elapsedRealtime() + 180_000
-                while (AudioOutputSignal.eqDevice.value == device && SystemClock.elapsedRealtime() < deadline) {
-                    Thread.sleep(250)
-                }
-                val next = checkNotNull(AudioOutputSignal.eqDevice.value)
-                assertNotEquals(device.key, next.key)
-                await { controller().isPlaying && AudioOutputSignal.state.value?.let {
-                    it.eqDevice == next && pending !in it.processing && equalizer !in it.processing
-                } == true }
-                Log.i("MeloraPcmTest", "switchedTo=${next.label.substringBefore('·')} PEQ=off")
-            }
+            MeloraSettings.soundTuning.value = SoundTuning(SoundTuning.MANUAL, eq)
+            measure("manual", "24 bit")
+            MeloraSettings.soundTuning.value = SoundTuning("pop")
+            measure("pop", "24 bit")
+            MeloraSettings.soundTuning.value = SoundTuning()
+            measure("PCM", "24 bit")
         } finally {
             main {
                 controller().pause()
-                AudioEffects.preview.value = null
                 MeloraSettings.pauseOnOtherAudio.value = pause
-                MeloraSettings.eqProfiles.value = profiles
-                MeloraSettings.pcmSampleRate.value = rate
-                MeloraSettings.audioOutputMode.value = mode
+                MeloraSettings.soundTuning.value = saved
             }
             silence.delete()
         }

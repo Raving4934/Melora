@@ -43,7 +43,7 @@ class UsbPcmMixerInstrumentedTest {
     }
 
     @Test
-    fun automaticAndEncodedOutputsDoNotRequestUsbPreferences() {
+    fun encodedOutputsDoNotRequestUsbPreferences() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         assertEquals(PackageManager.PERMISSION_GRANTED, context.checkSelfPermission(Manifest.permission.MODIFY_AUDIO_SETTINGS))
         val usb = UsbPcmMixer(context)
@@ -52,8 +52,7 @@ class UsbPcmMixerInstrumentedTest {
             .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
             .setEncoding(C.ENCODING_PCM_24BIT)
             .build()
-        assertNull(usb.prepare(output, AudioOutputMode.Auto))
-        assertNull(usb.prepare(output.buildUpon().setEncoding(C.ENCODING_AC3).build(), AudioOutputMode.BitPerfect))
+        assertNull(usb.prepare(output.buildUpon().setEncoding(C.ENCODING_AC3).build(), exact = true, clean = true))
     }
 
     @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)

@@ -26,13 +26,9 @@ internal class PcmOutputSink(
     private val effects: PcmEffectsAudioProcessor,
     private val probe: AudioOutputProbe,
     private val route: PcmOutputRoute,
-    private val mode: () -> AudioOutputMode,
     private val tracks: AudioTrackAudioOutputProvider,
-    private val sampleRate: () -> Int,
-    private val gainMode: () -> ReplayGainMode,
 ) : AudioSink {
     var flacBits = 0
-    var replayGain = ReplayGain.None
     private val processors = PlaybackAudioProcessorChain(effects)
     private var config: AudioSink.AudioSinkConfig? = null
     private var stream: Stream? = null
@@ -43,8 +39,6 @@ internal class PcmOutputSink(
     private var attributes = AudioAttributes.DEFAULT
     private var parameters = PlaybackParameters.DEFAULT
     private var applied = PlaybackParameters.DEFAULT
-    private var rate = 0
-    private var gain = ReplayGainMode.Off
     private var newTrack = false
     private var reopen = false
     private var draining = false
@@ -82,31 +76,26 @@ internal class PcmOutputSink(
 
     private fun prepare(presentationTimeUs: Long): Boolean {
         val request = checkNotNull(config)
-        val target = mode()
-        val strict = target == AudioOutputMode.BitPerfect
-        val desiredRate = if (strict) 0 else sampleRate()
-        val desiredGain = if (strict) ReplayGainMode.Off else gainMode()
-        val speed = if (strict) PlaybackParameters.DEFAULT else parameters
         val format = request.format
-        val outputRate = desiredRate.takeIf { it > 0 } ?: format.sampleRate
+        val speed = parameters
+        val clean = speed == PlaybackParameters.DEFAULT && !effects.requestedPreset.enabled && route.volume == 1f
         // 非阻塞短写必须先用原配置续写，排空一旦开始即使新请求撤回也要完成。
-        val changeOutput = reopen || route.reopen || target != route.mode
-        if (!newTrack && !draining && !changeOutput &&
-            applied == speed && rate == desiredRate && gain == desiredGain) return true
+        // Float32 可精确承载 24 位 FLAC，但无法恢复解码器已丢失的 32 位整数精度。
+        val sourceEncoding = if (format.pcmEncoding == C.ENCODING_PCM_FLOAT && flacBits == 24)
+            C.ENCODING_PCM_24BIT else format.pcmEncoding
+        val exact = request.outputChannelMapping == null && !(format.pcmEncoding == C.ENCODING_PCM_FLOAT && flacBits > 24)
+        val changeOutput = reopen || route.needsReopen(clean && exact, sourceEncoding)
+        if (!newTrack && !draining && !changeOutput && applied == speed) return true
         draining = true
         if (!drain(newTrack)) return false
-        if (newTrack || strict) processors.onDiscontinuity()
-        val encoding = when {
-            outputRate != format.sampleRate -> C.ENCODING_PCM_FLOAT
-            format.pcmEncoding == C.ENCODING_PCM_16BIT -> C.ENCODING_PCM_16BIT
-            Build.VERSION.SDK_INT >= 31 && format.pcmEncoding in
-                intArrayOf(C.ENCODING_PCM_24BIT, C.ENCODING_PCM_32BIT) -> format.pcmEncoding
-            Build.VERSION.SDK_INT >= 31 && target != AudioOutputMode.Auto &&
-                format.pcmEncoding == C.ENCODING_PCM_FLOAT && flacBits == 24 -> C.ENCODING_PCM_24BIT
+        if (newTrack) processors.onDiscontinuity()
+        val encoding = when (sourceEncoding) {
+            C.ENCODING_PCM_16BIT -> sourceEncoding
+            C.ENCODING_PCM_24BIT, C.ENCODING_PCM_32BIT -> if (Build.VERSION.SDK_INT >= 31) sourceEncoding else C.ENCODING_PCM_FLOAT
             else -> C.ENCODING_PCM_FLOAT
         }
         val channels = request.outputChannelMapping?.length() ?: format.channelCount
-        val outputFormat = format.buildUpon().setSampleRate(outputRate).setChannelCount(channels)
+        val outputFormat = format.buildUpon().setChannelCount(channels)
             .setChannelMask(if (request.outputChannelMapping == null) format.channelMask else Format.NO_VALUE)
             .setPcmEncoding(encoding).build()
         val previous = stream
@@ -115,18 +104,14 @@ internal class PcmOutputSink(
             if (previous.pending) return false
             releaseStream()
         }
-        // stop() 会同步发布旧曲目的输出信息。只在旧流排空后切换增益和曲目标识。
-        effects.setReplayGain(replayGain.linearGain(desiredGain))
-        val exact = strict && encoding == format.pcmEncoding && request.outputChannelMapping == null
-        route.configure(target, request, outputFormat, speed.speed, exact)
+        // stop() 会同步发布旧曲目的输出信息。只在旧流排空后切换曲目标识。
+        route.configure(request, speed.speed, clean && exact, sourceEncoding)
         val current = stream ?: open(outputFormat, format).also { stream = it }
         val start = newTrack && (offsetUs == C.TIME_UNSET || presentationTimeUs <= offsetUs)
-        if (strict && effects.isActive) effects.reset()
-        pipeline = PcmPipeline(request, current.format.pcmEncoding, current.format.sampleRate, start,
-            effectsEnabled = !strict, speed = speed, chain = processors)
+        if (route.direct && effects.isActive) effects.reset()
+        pipeline = PcmPipeline(request, current.format.pcmEncoding, start,
+            effectsEnabled = !route.direct, speed = speed, chain = processors)
         current.mark(presentationTimeUs, speed.speed)
-        rate = desiredRate
-        gain = desiredGain
         applied = speed
         newTrack = false
         discontinuity = false
@@ -142,8 +127,8 @@ internal class PcmOutputSink(
             C.ENCODING_PCM_FLOAT -> listOf(C.ENCODING_PCM_FLOAT, C.ENCODING_PCM_16BIT)
             else -> listOf(preferred.pcmEncoding, C.ENCODING_PCM_FLOAT, C.ENCODING_PCM_16BIT)
         }
-        for (hz in setOf(preferred.sampleRate, input.sampleRate)) for (encoding in encodings) {
-            val format = preferred.buildUpon().setSampleRate(hz).setPcmEncoding(encoding).build()
+        for (encoding in encodings) {
+            val format = preferred.buildUpon().setPcmEncoding(encoding).build()
             val spec = AudioOutputProvider.FormatConfig.Builder(format).setAudioAttributes(attributes)
                 .setAudioSessionId(sessionId).setEnableHighResolutionPcmOutput(true).build()
             try {
@@ -213,7 +198,7 @@ internal class PcmOutputSink(
     }
 
     override fun setPlaybackParameters(playbackParameters: PlaybackParameters) {
-        parameters = if (mode() == AudioOutputMode.BitPerfect) PlaybackParameters.DEFAULT else playbackParameters
+        parameters = playbackParameters
         processors.onSpeedChangeRequested(parameters)
     }
 

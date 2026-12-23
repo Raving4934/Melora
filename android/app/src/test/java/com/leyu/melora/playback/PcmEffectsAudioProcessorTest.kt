@@ -117,18 +117,19 @@ class PcmEffectsAudioProcessorTest {
     }
 
     @Test
-    fun offCopiesOnlyRemainingBytesExactlyForBothEncodings() {
-        for (encoding in listOf(C.ENCODING_PCM_16BIT, C.ENCODING_PCM_FLOAT)) {
+    fun offCopiesOnlyRemainingBytesExactlyForEveryEncoding() {
+        val encodings = listOf(
+            C.ENCODING_PCM_16BIT to 2, C.ENCODING_PCM_24BIT to 3,
+            C.ENCODING_PCM_32BIT to 4, C.ENCODING_PCM_FLOAT to 4,
+        )
+        for ((encoding, stride) in encodings) {
             val processor = configured(encoding = encoding)
-            val bytes = if (encoding == C.ENCODING_PCM_FLOAT) 32 else 16
-            val input = ByteBuffer.allocateDirect(bytes + 8).order(ByteOrder.nativeOrder())
+            val bytes = stride * 8
+            val input = ByteBuffer.allocateDirect(bytes + 4).order(ByteOrder.nativeOrder())
             input.putInt(0x12345678)
-            if (encoding == C.ENCODING_PCM_FLOAT) {
-                for (sample in floatArrayOf(-1f, -0f, 0f, .25f, -.25f, 1f, .9999695f, -.9999695f)) input.putFloat(sample)
-            } else {
-                for (sample in shortArrayOf(Short.MIN_VALUE, -1, 0, 1, 8192, -8192, Short.MAX_VALUE, 19)) input.putShort(sample)
-            }
-            input.flip(); input.position(4)
+            repeat(bytes) { input.put((it * 109).toByte()) }
+            input.flip()
+            input.position(4)
             val expected = input.duplicate().bytes()
             processor.queueInput(input)
             assertFalse(input.hasRemaining())
@@ -138,42 +139,28 @@ class PcmEffectsAudioProcessorTest {
     }
 
     @Test
-    fun liveDraftChangesSamplesWithoutSavingAndCompareRestoresThem() {
-        val saved = EqProfiles()
-        val draft = ParametricEq(true, -6f)
-        val audition = AudioEffects.Preview(saved, "speaker", draft, false)
+    fun movingTheSameManualCurveUpdatesAudioAndOffRestoresInputBytes() {
         val processor = configured()
-        fun sample(preview: AudioEffects.Preview?): Int {
-            processor.select(outputPreset(AudioOutputMode.Auto, saved, "speaker", preview))
-            processor.queueInput(pcm(4800))
-            val out = processor.output
-            return out.getShort(out.limit() - 2).toInt()
+        val source = compositePcm()
+        val dry = source.duplicate().bytes()
+        val boosted = AudioEffects.Preset("manual", equalizer = GraphicEq(List(10) { if (it == 6) 9f else 0f }))
+        val reduced = boosted.copy(equalizer = GraphicEq(List(10) { if (it == 6) -9f else 0f }))
+        fun sample(preset: AudioEffects.Preset): ByteArray {
+            processor.select(preset)
+            assertEquals(preset, processor.requestedPreset)
+            repeat(2) {
+                processor.queueInput(source.duplicate().order(ByteOrder.nativeOrder()))
+                processor.output
+            }
+            assertEquals(preset, processor.renderedPreset)
+            processor.queueInput(source.duplicate().order(ByteOrder.nativeOrder()))
+            return processor.output.bytes()
         }
-        assertEquals(8192, sample(null))
-        assertTrue(sample(audition) in 4104..4107)
-        assertEquals(8192, sample(audition.copy(original = true)))
-        assertEquals(AudioEffects.preset(AudioEffects.OFF), processor.renderedPreset)
-        assertTrue(sample(audition) in 4104..4107)
-        assertEquals(8192, sample(null))
-        assertEquals(saved.output("speaker"), processor.renderedPreset)
-        assertEquals(EqProfiles(), saved)
-    }
 
-    @Test
-    fun previewCannotFollowAnotherRouteOverrideDirectOutputOrSurviveSaving() {
-        val saved = EqProfiles(concert = true).toggle("pop", null)
-        val draft = AudioEffects.preset("rock").equalizer
-        val audition = AudioEffects.Preview(saved, "usb", draft, false)
-        val output = outputPreset(AudioOutputMode.HiRes, saved, "usb", audition)
-        assertEquals(draft, output.equalizer)
-        assertTrue(output.concert)
-        assertFalse(saved.output("usb", audition.copy(original = true)).concert)
-        assertEquals(saved.output(null), saved.output("speaker", audition))
-        assertEquals(AudioEffects.preset(AudioEffects.OFF), outputPreset(AudioOutputMode.BitPerfect, saved, "usb", audition))
-        val updated = saved.toggle("speech", null)
-        assertEquals(updated.output("usb"), updated.output("usb", audition))
-        assertEquals(output, saved.applyQuick(draft, "usb").output("usb"))
-        assertEquals(saved.output("usb"), saved.edit("", draft).output("usb"))
+        val up = sample(boosted)
+        val down = sample(reduced)
+        assertTrue(componentDb(up, 2_000.0) - componentDb(down, 2_000.0) > 3.0)
+        assertArrayEquals(dry, sample(AudioEffects.preset(AudioEffects.OFF)))
     }
 
     @Test

@@ -16,7 +16,7 @@ internal class PcmEffectsAudioProcessor(
     private class Selection(val preset: AudioEffects.Preset)
     private val requestLock = Any()
     @Volatile private var selection = Selection(initialPreset)
-    val preset get() = selection.preset
+    val requestedPreset get() = selection.preset
     // 仅由播放线程在输入处理结束后读取，未完成淡化时不确认目标音色。
     var renderedPreset: AudioEffects.Preset? = null
         private set
@@ -27,18 +27,11 @@ internal class PcmEffectsAudioProcessor(
     private var inputFrame = FloatArray(0)
     private var outputFrame = FloatArray(0)
 
-    fun select(value: AudioEffects.Preset) = synchronized(requestLock) {
-        selectPreset(value.copy(replayGain = preset.replayGain))
-    }
-
-    fun setReplayGain(gain: Float) {
-        if (gain == preset.replayGain) return
-        synchronized(requestLock) { selectPreset(preset.copy(replayGain = gain)) }
-    }
-
-    private fun selectPreset(preset: AudioEffects.Preset) {
-        if (preset == selection.preset && lastReported?.phase in
-            listOf(AudioEffects.Phase.Applied, AudioEffects.Phase.Applying)) return
+    fun select(preset: AudioEffects.Preset) = synchronized(requestLock) {
+        val phase = lastReported?.phase
+        if (preset == selection.preset && (phase == AudioEffects.Phase.Applied || phase == AudioEffects.Phase.Applying)) {
+            return@synchronized
+        }
         selection = Selection(preset)
         publish(selection, if (configured) AudioEffects.Phase.Applying else AudioEffects.Phase.Idle)
     }
@@ -126,7 +119,7 @@ internal class PcmEffectsAudioProcessor(
     private fun publish(request: Selection, phase: AudioEffects.Phase, message: String? = null) = synchronized(requestLock) {
         // select与状态回报共用短锁，旧buffer完成不得把新请求覆盖为“已启用”。
         if (selection !== request) return@synchronized
-        val next = AudioEffects.State(request.preset.id, phase, message, request.preset.equalizer.active || request.preset.concert)
+        val next = AudioEffects.State(request.preset.id, phase, message, request.preset.enabled)
         if (lastReported != next) {
             lastReported = next
             report(next)

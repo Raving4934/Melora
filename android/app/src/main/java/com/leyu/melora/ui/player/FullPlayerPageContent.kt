@@ -45,7 +45,6 @@ import com.leyu.melora.ui.common.SheetActionDivider
 import com.leyu.melora.ui.common.SheetActionTitle
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
 import com.leyu.melora.R
-import com.leyu.melora.playback.AudioOutputMode
 import com.leyu.melora.playback.AudioSpecification
 
 import org.json.JSONObject
@@ -222,7 +221,6 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -241,8 +239,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leyu.melora.playback.LyricLine
 import com.leyu.melora.playback.PlayerCoverStyle
 import com.leyu.melora.playback.AudioEffects
-import com.leyu.melora.playback.AudioOutputSignal
-import com.leyu.melora.ui.settings.ProfileEditor
+import com.leyu.melora.playback.GraphicEq
+import com.leyu.melora.playback.SoundTuning
+import com.leyu.melora.ui.settings.GraphicEqualizer
 import com.leyu.melora.playback.bookAlbumRef
 import com.leyu.melora.playback.MAX_PLAYBACK_SPEED
 import com.leyu.melora.playback.MIN_PLAYBACK_SPEED
@@ -369,8 +368,6 @@ internal fun FullPlayerPageContent(
 
     // 音效预设与歌词由全局设置/播放层统一提供，切换歌曲不会丢失。
     val audioEffectState by AudioEffects.state.collectAsStateWithLifecycle()
-    val outputMode by MeloraSettings.audioOutputMode.collectAsStateWithLifecycle()
-    val directOutput = outputMode == AudioOutputMode.BitPerfect
 
     LaunchedEffect(immersive) { if (immersive) queuePagerState.scrollToPage(0) }
 
@@ -814,7 +811,7 @@ internal fun FullPlayerPageContent(
             // 底部 5 个次要控制钮（循环模式、定时设置、音效、队列、更多操作）
             FullPlayerSecondaryControls(
                 mode = state.mode,
-                effectActive = !directOutput && audioEffectState.active,
+                effectActive = audioEffectState.active,
                 onCycleMode = { PlaybackController.cycleMode() },
                 onShowTimer = { showTimerSettings = true },
                 onOpenEffects = { showAudioEffects = true },
@@ -1071,10 +1068,9 @@ internal fun FullPlayerPageContent(
         TimerSettingsBottomSheet(
             speedRow = {
                 key(track?.audioUid, state.ready) {
-                    PlaybackSpeedRow(state.speed, directOutput = directOutput) { update ->
+                    PlaybackSpeedRow(state.speed) { update ->
                         val latest = PlaybackController.state.value
-                        MeloraSettings.audioOutputMode.value != AudioOutputMode.BitPerfect &&
-                            latest.current?.audioUid == track?.audioUid &&
+                        latest.current?.audioUid == track?.audioUid &&
                             PlaybackController.setSpeed(update(latest.speed))
                     }
                 }
@@ -1096,7 +1092,6 @@ internal fun FullPlayerPageContent(
         AudioEffectsBottomSheet(
             playing = state.playing,
             onDismiss = { showAudioEffects = false },
-            directOutput = directOutput,
         )
     }
     }
@@ -2749,12 +2744,11 @@ private fun TimerSwitchRow(
 @Composable
 internal fun PlaybackSpeedRow(
     currentSpeed: Float,
-    directOutput: Boolean = false,
     onSpeedChange: ((Float) -> Float) -> Boolean,
 ) {
     val palette = currentMeloraSheetPalette()
     val haptics = LocalHapticFeedback.current
-    val speed = if (directOutput) 1f else currentSpeed
+    val speed = currentSpeed
     val speedText = speed.toString().removeSuffix(".0") + "×"
     fun step(delta: Float): Boolean {
         val changed = onSpeedChange { normalizePlaybackSpeed(it + delta) }
@@ -2776,33 +2770,24 @@ internal fun PlaybackSpeedRow(
                 .then(if (palette.isEInk) Modifier.border(1.dp, palette.textSub, CircleShape) else Modifier),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            SpeedStepButton(MeloraIcons.Minus, "降低 $PLAYBACK_SPEED_STEP 倍速", !directOutput && speed > MIN_PLAYBACK_SPEED) {
+            SpeedStepButton(MeloraIcons.Minus, "降低 $PLAYBACK_SPEED_STEP 倍速", speed > MIN_PLAYBACK_SPEED) {
                 step(-PLAYBACK_SPEED_STEP)
             }
             Box(
                 modifier = Modifier.width(speedWidth).heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .clickable(enabled = !directOutput, role = Role.Button, onClickLabel = "恢复 1 倍速") {
+                    .clickable(role = Role.Button, onClickLabel = "恢复 1 倍速") {
                         val _ = onSpeedChange { 1f }
                     },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(speedText, fontSize = 16.sp, fontWeight = FontWeight.Medium,
-                    color = if (directOutput) palette.textMuted else palette.textMain,
+                    color = palette.textMain,
                     style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"), maxLines = 1)
             }
-            SpeedStepButton(MeloraIcons.Add, "提高 $PLAYBACK_SPEED_STEP 倍速", !directOutput && speed < MAX_PLAYBACK_SPEED) {
+            SpeedStepButton(MeloraIcons.Add, "提高 $PLAYBACK_SPEED_STEP 倍速", speed < MAX_PLAYBACK_SPEED) {
                 step(PLAYBACK_SPEED_STEP)
             }
-        }
-        if (directOutput) {
-            Text(
-                stringResource(R.string.audio_output_speed_paused),
-                modifier = Modifier.fillMaxWidth(),
-                color = palette.textSub,
-                fontSize = 12.sp,
-                lineHeight = 18.sp,
-            )
         }
     }
 }
@@ -2841,7 +2826,7 @@ private fun SpeedStepButton(icon: ImageVector, label: String, enabled: Boolean, 
 
 private val audioEffectIcons by lazy {
     mapOf(
-        "flat" to DuotoneIcons.Vinyl,
+        AudioEffects.OFF to DuotoneIcons.Vinyl,
         "soft" to DuotoneIcons.Headphones,
         "pop" to DuotoneIcons.Song,
         "vocal" to DuotoneIcons.Vocal,
@@ -2854,42 +2839,28 @@ private val audioEffectIcons by lazy {
 
 private val ToneIconSize = 42.dp
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun AudioEffectsBottomSheet(
     playing: Boolean,
     onDismiss: () -> Unit,
-    directOutput: Boolean = false,
     colors: PlayerColors = LocalPlayerColors.current,
 ) {
     val sheetState = rememberMeloraBottomSheetState(skipPartiallyExpanded = true)
-    val profiles by MeloraSettings.eqProfiles.collectAsStateWithLifecycle()
-    val device by AudioOutputSignal.eqDevice.collectAsStateWithLifecycle()
-    val deviceKey = device?.key
-    val name = profiles.nameFor(deviceKey)
-    var editing by rememberSaveable(directOutput, name, deviceKey) { mutableStateOf(false) }
-    val activeTone = profiles.activeTone(deviceKey)
-    val names = profiles.savedNames
-    val preset = profiles.output(deviceKey)
+    val tuning by MeloraSettings.soundTuning.collectAsStateWithLifecycle()
+    val preset = tuning.preset
     val effectState by AudioEffects.state.collectAsStateWithLifecycle()
     val statusLabel = AudioEffects.statusLabel(preset.id, effectState, playing)
-    val status = when {
-        directOutput -> stringResource(R.string.audio_output_effects_paused)
-        preset.id == AudioEffects.OFF && !preset.enabled -> null
-        else -> when (statusLabel) {
-            R.string.dsp_failed -> effectState.message ?: stringResource(statusLabel)
-            R.string.dsp_applied_detail -> stringResource(statusLabel, effectState.message.orEmpty())
-            R.string.dsp_waiting, R.string.dsp_applying, R.string.dsp_on_play -> stringResource(statusLabel)
-            else -> null
-        }
+    val status = if (!preset.enabled) null else when (statusLabel) {
+        R.string.dsp_failed -> effectState.message ?: stringResource(statusLabel)
+        R.string.dsp_applied_detail -> stringResource(statusLabel, effectState.message.orEmpty())
+        R.string.dsp_waiting, R.string.dsp_applying, R.string.dsp_on_play -> stringResource(statusLabel)
+        else -> null
     }
+    val presets = remember { listOf(AudioEffects.preset(AudioEffects.OFF)) + AudioEffects.tones }
 
     WithMeloraSheetTheme(darkTheme = colors.isDark) {
         val palette = currentMeloraSheetPalette()
-        if (editing && !directOutput) {
-            ProfileEditor(profiles, deviceKey) { editing = false }
-            return@WithMeloraSheetTheme
-        }
         MeloraBottomSheet(
             onDismissRequest = onDismiss,
             sheetState = sheetState,
@@ -2901,8 +2872,8 @@ internal fun AudioEffectsBottomSheet(
                     .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
             ) {
                 val labelStyle = LocalTextStyle.current.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                val measurer = rememberTextMeasurer(cacheSize = AudioEffects.tones.size)
-                val widestLabel = AudioEffects.tones.maxOf {
+                val measurer = rememberTextMeasurer(cacheSize = presets.size)
+                val widestLabel = presets.maxOf {
                     measurer.measure(stringResource(it.label), style = labelStyle, softWrap = false).size.width
                 }
                 val cellWidth = maxOf(48.dp, with(LocalDensity.current) { widestLabel.toDp() } + 4.dp)
@@ -2912,33 +2883,8 @@ internal fun AudioEffectsBottomSheet(
                     maxWidth >= cellWidth * 2 + gap -> 2
                     else -> 1
                 }
-                val rows = remember(columns) { AudioEffects.tones.chunked(columns) }
-                val chipWidth = minOf(216.dp, maxWidth)
-                val adjusted = profiles.hasQuickAdjustment(deviceKey)
-                val highlight = if (palette.isDark) DarkGlass.selectedText else LightSheetFrost.activeText
-
                 Column(Modifier.fillMaxWidth()) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(start = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        SheetActionTitle(null, stringResource(R.string.dsp_tone_title), Modifier.weight(1f))
-                        IconButton(
-                            onClick = { editing = true },
-                            enabled = !directOutput,
-                            modifier = Modifier.semantics { selected = adjusted },
-                        ) {
-                            Icon(
-                                DuotoneIcons.Tune, stringResource(R.string.dsp_eq), Modifier.size(23.dp),
-                                tint = when {
-                                    directOutput -> palette.textMuted
-                                    adjusted && !palette.isEInk -> highlight
-                                    else -> palette.titleAction
-                                },
-                            )
-                        }
-                    }
-                    // 为应用状态留出一行，状态变化时预设与设备方案的点击位置保持稳定。
+                    SheetActionTitle(null, stringResource(R.string.dsp_tone_title))
                     Text(
                         status.orEmpty(),
                         Modifier.padding(start = 4.dp, bottom = 6.dp).then(
@@ -2947,15 +2893,13 @@ internal fun AudioEffectsBottomSheet(
                         ),
                         fontSize = 12.sp,
                         lineHeight = 16.sp,
-                        color = if (!directOutput && statusLabel == R.string.dsp_failed) {
-                            palette.accent
-                        } else palette.textSub,
+                        color = if (statusLabel == R.string.dsp_failed) palette.accent else palette.textSub,
                     )
                     Column(
                         Modifier.fillMaxWidth().selectableGroup(),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        rows.forEach { row ->
+                        presets.chunked(columns).forEach { row ->
                             Row(
                                 Modifier.fillMaxWidth().height(IntrinsicSize.Min),
                                 horizontalArrangement = Arrangement.spacedBy(gap),
@@ -2963,56 +2907,16 @@ internal fun AudioEffectsBottomSheet(
                                 row.forEach { item ->
                                     AudioToneTile(
                                         preset = item,
-                                        selected = item.id == activeTone,
-                                        enabled = !directOutput,
-                                        onClick = { MeloraSettings.toggleTone(item.id, deviceKey) },
+                                        selected = tuning.tone == item.id &&
+                                            (item.id != AudioEffects.OFF || !tuning.concert),
+                                        onClick = {
+                                            val latest = MeloraSettings.soundTuning.value
+                                            MeloraSettings.updateSoundTuning(if (item.id == AudioEffects.OFF) {
+                                                latest.copy(tone = item.id, concert = false)
+                                            } else latest.copy(tone = item.id))
+                                        },
                                         modifier = Modifier.weight(1f).fillMaxHeight(),
                                     )
-                                }
-                            }
-                        }
-                        if (names.isNotEmpty()) {
-                            Text(
-                                stringResource(R.string.audio_my_effects),
-                                Modifier.padding(start = 4.dp, top = 8.dp).semantics { heading() },
-                                color = palette.textSub,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            Row(
-                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                                    .padding(horizontal = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                names.forEach { savedName ->
-                                    key(savedName) {
-                                        val selected = profiles.isProfileActive(savedName, deviceKey)
-                                        val fill = when {
-                                            !selected -> palette.textMain.copy(alpha = if (palette.isEInk) 0.08f else 0.06f)
-                                            palette.isEInk -> palette.textMain
-                                            palette.isDark -> DarkGlass.selectedFill
-                                            else -> LightSheetFrost.activeCard
-                                        }
-                                        Text(
-                                            savedName.ifEmpty { stringResource(R.string.eq_default) },
-                                            Modifier.widthIn(min = minOf(48.dp, chipWidth), max = chipWidth).clip(RoundedCornerShape(20.dp))
-                                                .background(fill)
-                                                .selectable(selected, enabled = !directOutput, role = Role.Button) {
-                                                    MeloraSettings.updateEqProfiles(profiles.choose(savedName, deviceKey))
-                                                }
-                                                .heightIn(min = 48.dp).wrapContentSize()
-                                                .padding(horizontal = 14.dp, vertical = 8.dp),
-                                            fontSize = 13.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            color = when {
-                                                selected && palette.isEInk -> palette.sheet
-                                                directOutput -> palette.textMuted
-                                                selected -> highlight
-                                                else -> palette.textMain
-                                            },
-                                        )
-                                    }
                                 }
                             }
                         }
@@ -3028,13 +2932,65 @@ internal fun AudioEffectsBottomSheet(
                         Icon(DuotoneIcons.Concert, null, Modifier.size(20.dp), tint = palette.titleAction)
                         Text(
                             hall, Modifier.weight(1f),
-                            color = if (directOutput) palette.textMuted else palette.textMain,
-                            fontSize = 15.sp,
+                            color = palette.textMain, fontSize = 15.sp,
                         )
                         Switch(
-                            profiles.concert, MeloraSettings::updateHall,
+                            checked = tuning.concert,
+                            onCheckedChange = {
+                                MeloraSettings.updateSoundTuning(MeloraSettings.soundTuning.value.copy(concert = it))
+                            },
                             modifier = Modifier.semantics { contentDescription = hall },
-                            enabled = !directOutput, colors = meloraSwitchColors(),
+                            colors = meloraSwitchColors(),
+                        )
+                    }
+                    SheetActionDivider()
+                    val manual = tuning.tone == SoundTuning.MANUAL
+                    val manualFill = when {
+                        !manual -> Color.Transparent
+                        palette.isEInk -> palette.textMain
+                        palette.isDark -> DarkGlass.selectedFill
+                        else -> LightSheetFrost.activeCard
+                    }
+                    FlowRow(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            stringResource(R.string.dsp_eq),
+                            Modifier.clip(RoundedCornerShape(12.dp)).background(manualFill)
+                                .selectable(manual, role = Role.Button) {
+                                    MeloraSettings.updateSoundTuning(
+                                        MeloraSettings.soundTuning.value.copy(tone = SoundTuning.MANUAL),
+                                    )
+                                }
+                                .heightIn(min = 48.dp).wrapContentSize().padding(horizontal = 8.dp),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = when {
+                                !manual -> palette.textMain
+                                palette.isEInk -> palette.sheet
+                                palette.isDark -> DarkGlass.selectedText
+                                else -> LightSheetFrost.activeText
+                            },
+                        )
+                        TextButton(
+                            onClick = {
+                                MeloraSettings.updateSoundTuning(
+                                    MeloraSettings.soundTuning.value.copy(manual = GraphicEq()),
+                                )
+                            },
+                            enabled = manual && tuning.manual.active,
+                        ) {
+                            Text(stringResource(R.string.dsp_reset))
+                        }
+                    }
+                    GraphicEqualizer(tuning.curve) { index, gain ->
+                        val latest = MeloraSettings.soundTuning.value
+                        val gains = latest.curve.gains.toMutableList()
+                        gains[index] = gain
+                        MeloraSettings.updateSoundTuning(
+                            latest.copy(tone = SoundTuning.MANUAL, manual = GraphicEq(gains)),
                         )
                     }
                 }
@@ -3047,7 +3003,6 @@ internal fun AudioEffectsBottomSheet(
 private fun AudioToneTile(
     preset: AudioEffects.Preset,
     selected: Boolean,
-    enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier,
 ) {
@@ -3059,14 +3014,13 @@ private fun AudioToneTile(
         else -> LightSheetFrost.activeCard
     }
     val tint = when {
-        !enabled -> palette.textMuted
         !selected || palette.isEInk -> palette.textMain
         palette.isDark -> DarkGlass.selectedText
         else -> LightSheetFrost.activeText
     }
     Column(
         modifier.clip(RoundedCornerShape(12.dp))
-            .selectable(selected, enabled = enabled, role = Role.Button, onClick = onClick)
+            .selectable(selected, role = Role.Button, onClick = onClick)
             .padding(horizontal = 2.dp, vertical = 3.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -3079,7 +3033,7 @@ private fun AudioToneTile(
                 audioEffectIcons.getValue(preset.id), null, Modifier.size(24.dp),
                 tint = when {
                     selected && palette.isEInk -> palette.sheet
-                    selected || !enabled -> tint
+                    selected -> tint
                     else -> palette.titleAction
                 },
             )
@@ -3089,7 +3043,7 @@ private fun AudioToneTile(
             textAlign = TextAlign.Center,
             fontSize = 12.sp,
             lineHeight = 17.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            fontWeight = FontWeight.SemiBold,
             color = tint,
         )
     }

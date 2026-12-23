@@ -25,7 +25,6 @@ internal object LocalFillFields {
 object MeloraSettings {
     internal const val PREFS = "melora-settings"
     internal val DOWNLOAD_TASKS = 1..4
-    internal val PCM_SAMPLE_RATES = listOf(0, 44_100, 48_000, 96_000)
     internal val DESKTOP_LYRIC_FONT_SIZE = 12f..36f
     internal val DESKTOP_LYRIC_LINES = 1f..8f
     internal val DESKTOP_LYRIC_ALPHA = 20f..100f
@@ -133,10 +132,7 @@ object MeloraSettings {
     internal val musicPlaybackSpeed = MutableStateFlow(1f)
     internal val bookPlaybackSpeed = MutableStateFlow(1f)
     val playerLyrics = MutableStateFlow(LyricsUiConfig())
-    internal val audioOutputMode = MutableStateFlow(AudioOutputMode.Auto)
-    internal val pcmSampleRate = MutableStateFlow(0)
-    internal val replayGainMode = MutableStateFlow(ReplayGainMode.Off)
-    internal val eqProfiles = MutableStateFlow(EqProfiles())
+    internal val soundTuning = MutableStateFlow(SoundTuning())
     val showNotificationCover = MutableStateFlow(true)
     val playQualityWifi = MutableStateFlow("320k")
     val playQualityMobile = MutableStateFlow("128k")
@@ -243,17 +239,9 @@ object MeloraSettings {
         playerLyrics.value = runCatching {
             LyricsUiConfig.fromJson(org.json.JSONObject(string(KEY_PLAYER_LYRICS, null) ?: "{}"))
         }.getOrDefault(LyricsUiConfig())
-        audioOutputMode.value = AudioOutputMode.restore(string(KEY_AUDIO_OUTPUT_MODE))
-        pcmSampleRate.value = int(KEY_PCM_SAMPLE_RATE, 0).takeIf { it in PCM_SAMPLE_RATES } ?: 0
-        replayGainMode.value = ReplayGainMode.restore(string(KEY_REPLAY_GAIN_MODE))
-        val raw = string(KEY_PARAMETRIC_EQ)
-        val old = string(KEY_AUDIO_EFFECT)
-        val stored = raw?.let { runCatching { EqProfiles.decode(JSONObject(it), old) }.getOrNull() }
-        val profiles = stored ?: EqProfiles.migrate(EqProfiles(), old)
-        if (old != null && migrate && (raw == null || stored != null)) {
-            prefs.edit { putString(KEY_PARAMETRIC_EQ, profiles.encode().toString()); remove(KEY_AUDIO_EFFECT) }
-        }
-        eqProfiles.value = profiles
+        soundTuning.value = string(KEY_SOUND_TUNING)?.let { raw ->
+            runCatching { SoundTuning.decode(JSONObject(raw)) }.getOrNull()
+        } ?: SoundTuning()
         showNotificationCover.value = boolean(KEY_NOTIFICATION_COVER, true)
         // 旧版单一音质键迁移为 WiFi 音质
         playQualityWifi.value = string(KEY_QUALITY_WIFI, string(KEY_QUALITY, "320k")) ?: "320k"
@@ -368,29 +356,10 @@ object MeloraSettings {
         state.value = normalized
         persist { putFloat(key, normalized) }
     }
-    internal fun toggleTone(id: String, device: String?) = update {
-        if (audioOutputMode.value != AudioOutputMode.BitPerfect) updateEqProfiles(eqProfiles.value.toggle(id, device))
-    }
-    internal fun updateHall(enabled: Boolean) = update {
-        if (audioOutputMode.value != AudioOutputMode.BitPerfect) updateEqProfiles(eqProfiles.value.copy(concert = enabled))
-    }
-    internal fun updateAudioOutputMode(mode: AudioOutputMode) = update {
-        audioOutputMode.value = mode
-        persist { putString(KEY_AUDIO_OUTPUT_MODE, mode.storageValue) }
-    }
-    internal fun updatePcmSampleRate(value: Int) = update {
-        require(value in PCM_SAMPLE_RATES)
-        pcmSampleRate.value = value
-        persist { putInt(KEY_PCM_SAMPLE_RATE, value) }
-    }
-    internal fun updateReplayGainMode(value: ReplayGainMode) = update {
-        replayGainMode.value = value
-        persist { putString(KEY_REPLAY_GAIN_MODE, value.storageValue) }
-    }
-    internal fun updateEqProfiles(value: EqProfiles) = update {
-        val json = value.encode().toString()
-        persist { putString(KEY_PARAMETRIC_EQ, json); remove(KEY_AUDIO_EFFECT) }
-        eqProfiles.value = value
+    internal fun updateSoundTuning(value: SoundTuning) = update {
+        if (value == soundTuning.value) return@update
+        soundTuning.value = value
+        persist { putString(KEY_SOUND_TUNING, value.encode().toString()) }
     }
     fun updateNotificationCover(value: Boolean) = update { showNotificationCover.value = value; persist { putBoolean(KEY_NOTIFICATION_COVER, value) } }
     fun updatePlayQualityWifi(value: String) = update { playQualityWifi.value = value; persist { putString(KEY_QUALITY_WIFI, value) } }
@@ -549,11 +518,7 @@ object MeloraSettings {
     internal const val KEY_MUSIC_PLAY_MODE = "playback.musicPlayMode"
     internal const val KEY_MUSIC_PLAYBACK_SPEED = "playback.musicSpeed"
     internal const val KEY_BOOK_PLAYBACK_SPEED = "playback.bookSpeed"
-    internal const val KEY_AUDIO_EFFECT = "playback.audioEffect"
-    internal const val KEY_AUDIO_OUTPUT_MODE = "playback.audioOutputMode"
-    internal const val KEY_PCM_SAMPLE_RATE = "playback.pcmSampleRate"
-    internal const val KEY_REPLAY_GAIN_MODE = "playback.replayGainMode"
-    internal const val KEY_PARAMETRIC_EQ = "playback.parametricEq"
+    internal const val KEY_SOUND_TUNING = "playback.soundTuning"
     internal const val KEY_NOTIFICATION_COVER = "playback.notificationCover"
     private const val KEY_QUALITY = "playback.quality"
     internal const val KEY_QUALITY_WIFI = "playback.qualityWifi"

@@ -56,20 +56,9 @@ internal object BackupSettings {
         field("autoClearPlayed", MeloraSettings.KEY_AUTO_CLEAR_PLAYED, MeloraSettings.autoClearPlayed, ::backupBoolean),
         field("pauseOnOtherAudio", MeloraSettings.KEY_PAUSE_OTHER_AUDIO, MeloraSettings.pauseOnOtherAudio, ::backupBoolean),
         field("simulateWordLyrics", MeloraSettings.KEY_SIMULATE_WORD_LYRICS, MeloraSettings.simulateWordLyrics, ::backupBoolean),
-        field("audioOutputMode", MeloraSettings.KEY_AUDIO_OUTPUT_MODE, MeloraSettings.audioOutputMode,
-            { AudioOutputMode.restore(backupEnumText(it), MeloraSettings.audioOutputMode.value) }, AudioOutputMode::storageValue),
-        field("pcmSampleRate", MeloraSettings.KEY_PCM_SAMPLE_RATE, MeloraSettings.pcmSampleRate, {
-            val rate = finiteBackupNumber("PCM 采样率", it)
-            require(rate == rate.toInt().toDouble() && rate.toInt() in MeloraSettings.PCM_SAMPLE_RATES) {
-                "PCM 采样率无效"
-            }
-            rate.toInt()
-        }),
-        field("replayGainMode", MeloraSettings.KEY_REPLAY_GAIN_MODE, MeloraSettings.replayGainMode,
-            { ReplayGainMode.restore(backupEnumText(it), MeloraSettings.replayGainMode.value) }, ReplayGainMode::storageValue),
-        field("parametricEq", MeloraSettings.KEY_PARAMETRIC_EQ, MeloraSettings.eqProfiles, {
-            EqProfiles.decode(it as? JSONObject ?: error("参数均衡器设置无效"))
-        }, EqProfiles::encode),
+        field("soundTuning", MeloraSettings.KEY_SOUND_TUNING, MeloraSettings.soundTuning, {
+            SoundTuning.decode(it as? JSONObject ?: error("音效设置无效"))
+        }, SoundTuning::encode),
         field("playerThemeMode", MeloraSettings.KEY_PLAYER_THEME_MODE, MeloraSettings.playerThemeMode, { ThemeMode.restore(backupEnumText(it), null, MeloraSettings.playerThemeMode.value) }, ThemeMode::storageValue),
         field("keepScreenAwake", MeloraSettings.KEY_KEEP_SCREEN_AWAKE, MeloraSettings.keepScreenAwake, ::backupBoolean),
         field("screenProtection", MeloraSettings.KEY_SCREEN_PROTECTION, MeloraSettings.screenProtection, ::backupBoolean),
@@ -167,12 +156,6 @@ internal object BackupSettings {
             put("componentBlurMode", ComponentBlurMode.fromLegacy(backupBoolean(it)).storageValue)
         }
         if (!node.has("playQualityWifi")) put("playQualityWifi", node.opt("playQuality"))
-        val old = node.opt("audioEffectPreset") as? String
-        if (old != null) {
-            val migrated = if (node.has("parametricEq")) EqProfiles.decode(node.getJSONObject("parametricEq"), old)
-                else EqProfiles.migrate(MeloraSettings.eqProfiles.value, old, presetOnly = true)
-            put("parametricEq", migrated.encode())
-        }
         fields.forEach { field ->
             (opt(field.name) ?: node.opt(field.name))?.let { put(field.name, field.normalize(it)) }
         }

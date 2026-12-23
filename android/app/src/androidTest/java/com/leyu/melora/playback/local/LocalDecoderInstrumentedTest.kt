@@ -18,13 +18,11 @@ import com.leyu.melora.playback.DownloadMetadataWriter
 import com.leyu.melora.playback.EmbeddedLyrics
 import com.leyu.melora.playback.PcmEffectsAudioProcessor
 import com.leyu.melora.playback.PlaybackRenderersFactory
-import com.leyu.melora.playback.ReplayGainMode
 import com.leyu.melora.playback.TrackRegistry
 import com.leyu.melora.playback.UiTrack
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.json.JSONObject
@@ -229,24 +227,9 @@ class LocalDecoderInstrumentedTest {
         play(files.map { fixture("audio/$it") }, listOf("ALAC", null, "WMA", null))
     }
 
-    @Test fun nativeReplayGainMatchesEachPlayingItemAndClearsWhenTagsAreMissing() {
-        val files = listOf(
-            fixture("audio/replay-gain/gain-alac.m4a"),
-            fixture("audio/fixture-alac.m4a"),
-            fixture("audio/replay-gain/gain.wma"),
-            fixture("audio/replay-gain/gain.ape"),
-            fixture("audio/fixture-128.mp3"),
-        )
-        val codecs = listOf("ALAC", "ALAC", "WMA", "APE", null)
-        play(files, codecs, ReplayGainMode.Track, listOf(1.25f, 1f, 0.5011872f, 0.3548134f, 1f))
-        play(files, codecs, ReplayGainMode.Album, listOf(0.7079458f, 1f, 0.7943282f, 0.3548134f, 1f))
-    }
-
     private fun play(
         files: List<File>,
         codecs: List<String?>,
-        gainMode: ReplayGainMode = ReplayGainMode.Off,
-        gains: List<Float> = List(files.size) { 1f },
     ) {
         val items = files.map { file ->
             val uid = "local_" + root.name + file.name
@@ -255,17 +238,14 @@ class LocalDecoderInstrumentedTest {
             MediaItem.Builder().setMediaId(uid).setUri(TrackRegistry.songUri(uid)).build()
         }
         val done = CountDownLatch(1)
-        val actualGains = ConcurrentHashMap<String, Float>()
         var failure: PlaybackException? = null
         lateinit var player: ExoPlayer
         try {
             instrumentation.runOnMainSync {
                 val effects = PcmEffectsAudioProcessor()
-                val renderers = PlaybackRenderersFactory(context, effects, gainMode = { gainMode }, publish = { signal ->
-                    signal?.let { actualGains[it.trackUid] = effects.preset.normalizationGain }
-                })
+                val renderers = PlaybackRenderersFactory(context, effects)
                 player = ExoPlayer.Builder(context, renderers)
-                    .setMediaSourceFactory(DefaultMediaSourceFactory(factory, LocalPlaybackExtractors())).build()
+                    .setMediaSourceFactory(DefaultMediaSourceFactory(factory)).build()
                 player.volume = 0f
                 player.addListener(object : Player.Listener {
                     override fun onPlayerError(error: PlaybackException) { failure = error; done.countDown() }
@@ -282,10 +262,6 @@ class LocalDecoderInstrumentedTest {
             items.forEachIndexed { index, item ->
                 val result = requireNotNull(TrackRegistry.resolved(item.mediaId))
                 assertEquals(files[index].name, codecs[index], result.decodedSource?.codecLabel)
-                assertEquals(
-                    "$gainMode ${files[index].name}", gains[index],
-                    requireNotNull(actualGains[item.mediaId]) { "没有采集到 ${item.mediaId} 的增益" }, 1e-6f,
-                )
             }
         } finally {
             instrumentation.runOnMainSync { player.release() }

@@ -13,12 +13,11 @@ import androidx.media3.exoplayer.audio.TrimmingAudioProcessor
 import com.google.common.collect.ImmutableList
 import java.nio.ByteBuffer
 
-/** 一段连续的 PCM。裁剪和声道映射保持原始字宽，音效、SRC、Sonic 之间只传浮点样本。 */
+/** 一段连续的 PCM。裁剪和声道映射保持原始字宽，音效和 Sonic 之间只传浮点样本。 */
 @androidx.annotation.OptIn(UnstableApi::class)
 internal class PcmPipeline(
     config: AudioSink.AudioSinkConfig,
     encoding: Int,
-    rate: Int,
     start: Boolean,
     effectsEnabled: Boolean,
     speed: PlaybackParameters,
@@ -39,11 +38,10 @@ internal class PcmPipeline(
         config.outputChannelMapping?.let { map -> stages.add(ChannelMappingAudioProcessor().apply { setChannelMap(map) }) }
         chain.applyPlaybackParameters(speed)
         // 原速同格式时音效节点直接读写原字宽，切换预设不改变硬件输出。
-        val floating = speed != PlaybackParameters.DEFAULT || rate != input.sampleRate ||
+        val floating = speed != PlaybackParameters.DEFAULT ||
             input.encoding == C.ENCODING_PCM_FLOAT || encoding == C.ENCODING_PCM_FLOAT ||
             (effectsEnabled && input.encoding != encoding)
         if (floating && input.encoding != C.ENCODING_PCM_FLOAT) stages.add(ToFloatPcmAudioProcessor())
-        if (rate != input.sampleRate) stages.add(PcmSampleRateProcessor(rate))
         if (effectsEnabled) {
             // Sonic 只在变速时参与，不向它提交原生的 24/32 位整数。
             if (speed == PlaybackParameters.DEFAULT) stages.add(chain.audioProcessors.first())

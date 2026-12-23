@@ -1685,7 +1685,6 @@ object PlaybackController {
     }
 
     fun setSpeed(speed: Float): Boolean {
-        if (MeloraSettings.audioOutputMode.value == AudioOutputMode.BitPerfect) return false
         val player = controller ?: return false
         if (!player.isConnected || !player.isCommandAvailable(Player.COMMAND_SET_SPEED_AND_PITCH)) return false
         val parameters = pitchCorrectedPlaybackParameters(speed)
@@ -1702,10 +1701,6 @@ object PlaybackController {
             delay(200)
             speedJob = null
             if (controller !== player || !player.isConnected) return@launch
-            if (MeloraSettings.audioOutputMode.value == AudioOutputMode.BitPerfect) {
-                publish(refreshQueue = false, refreshOrder = false)
-                return@launch
-            }
             if (player.isCommandAvailable(Player.COMMAND_SET_SPEED_AND_PITCH)) {
                 player.setPlaybackParameters(parameters)
             }

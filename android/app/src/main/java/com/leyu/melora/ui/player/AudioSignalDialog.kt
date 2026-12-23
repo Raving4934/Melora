@@ -1,15 +1,11 @@
 package com.leyu.melora.ui.player
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -21,21 +17,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.unit.LayoutDirection
@@ -48,8 +38,6 @@ import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.playback.OutputSignal
 import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.MeloraBottomSheet
-import com.leyu.melora.ui.common.MeloraIcons
-import com.leyu.melora.ui.common.SheetActionDivider
 import com.leyu.melora.ui.common.SheetActionTitle
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
 import com.leyu.melora.ui.theme.LightSheetFrost
@@ -87,7 +75,9 @@ internal fun AudioSignalDialog(
             ) {
                 SheetActionTitle(null, stringResource(R.string.audio_signal_title))
                 AudioSignalStatus(signal)
-                AudioSignalChain(specification, signal, sourceName)
+                AudioSignalChain(
+                    specification, signal, sourceName,
+                )
                 signal?.notice?.takeIf(String::isNotBlank)?.let { notice ->
                     Text(
                         notice, Modifier.fillMaxWidth().background(palette.softFill, RoundedCornerShape(14.dp))
@@ -95,41 +85,29 @@ internal fun AudioSignalDialog(
                         color = palette.textSub, style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                SheetActionDivider()
-                AudioSignalDetails(trackUid, signal)
             }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AudioSignalStatus(signal: OutputSignal?) {
     val palette = currentMeloraSheetPalette()
     val statusFill = if (palette.isEInk) palette.softFill else palette.textMain.copy(alpha = 0.06f)
-    FlowRow(
-        Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 18.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-        itemVerticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            signal?.status?.takeIf(String::isNotBlank) ?: stringResource(R.string.audio_signal_pending),
-            Modifier.semantics { liveRegion = LiveRegionMode.Polite }.background(statusFill, SignalIconShape)
-                .padding(horizontal = 10.dp, vertical = 5.dp),
-            color = palette.textMain, style = MaterialTheme.typography.labelMedium,
-        )
-        signal?.mode?.let { mode ->
-            Text(
-                stringResource(R.string.audio_signal_mode_value, stringResource(mode.title)),
-                color = palette.textSub, style = MaterialTheme.typography.labelMedium,
-            )
-        }
-    }
+    Text(
+        signal?.status?.takeIf(String::isNotBlank) ?: stringResource(R.string.audio_signal_pending),
+        Modifier.padding(top = 2.dp, bottom = 18.dp).semantics { liveRegion = LiveRegionMode.Polite }
+            .background(statusFill, SignalIconShape).padding(horizontal = 10.dp, vertical = 5.dp),
+        color = palette.textMain, style = MaterialTheme.typography.labelMedium,
+    )
 }
 
 @Composable
-private fun AudioSignalChain(specification: AudioSpecification?, signal: OutputSignal?, sourceName: String?) {
+private fun AudioSignalChain(
+    specification: AudioSpecification?,
+    signal: OutputSignal?,
+    sourceName: String?,
+) {
     val palette = currentMeloraSheetPalette()
     val unknown = stringResource(R.string.audio_signal_unknown)
     val format = specification?.sourceFormatParts()?.joinToString(" · ")
@@ -178,37 +156,6 @@ private fun AudioSignalChain(specification: AudioSpecification?, signal: OutputS
                     Text(origin, color = palette.textSub, style = MaterialTheme.typography.bodySmall)
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun AudioSignalDetails(trackUid: String?, signal: OutputSignal?) {
-    val palette = currentMeloraSheetPalette()
-    var open by rememberSaveable(trackUid) { mutableStateOf(false) }
-    val state = stringResource(if (open) R.string.audio_signal_details_expanded else R.string.audio_signal_details_collapsed)
-    Row(
-        Modifier.fillMaxWidth().clickable(role = Role.Button) { open = !open }
-            .heightIn(min = 48.dp).semantics { stateDescription = state },
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            stringResource(R.string.audio_signal_details), Modifier.weight(1f),
-            color = palette.textMain, style = MaterialTheme.typography.titleSmall,
-        )
-        Icon(MeloraIcons.ChevronDown, null, Modifier.size(18.dp).rotate(if (open) 180f else 0f), tint = palette.textSub)
-    }
-    if (open) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(stringResource(R.string.audio_signal_decoder), color = palette.textSub, style = MaterialTheme.typography.labelMedium)
-            Text(
-                signal?.decoded?.takeIf(String::isNotBlank) ?: stringResource(R.string.audio_signal_unknown),
-                color = palette.textMain, style = MaterialTheme.typography.bodyMedium,
-            )
-            listOfNotNull(
-                signal?.detail?.takeIf(String::isNotBlank),
-                stringResource(R.string.audio_signal_output_note),
-            ).forEach { Text(it, color = palette.textSub, style = MaterialTheme.typography.bodySmall) }
         }
     }
 }

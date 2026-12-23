@@ -4,13 +4,9 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
-import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
-
-private fun ParametricEq.Band.appliesAt(rate: Double): Boolean =
-    enabled && gainDb != 0f && frequencyHz < rate * 0.5
 
 /**
  * 单一软件音效链，仅由音频线程访问。系数在一段转场中保持固定，交叉淡化的是输出，
@@ -81,41 +77,33 @@ internal class PcmEffectsEngine(
         return processed
     }
 
-    companion object {
-        /** 频响预览使用播放链的滤波系数和前级。限幅、混响等与输入信号有关的处理不计入。 */
-        fun equalizerResponseDb(equalizer: ParametricEq, sampleRate: Int, frequenciesHz: DoubleArray): DoubleArray {
-            if (!equalizer.active) return DoubleArray(frequenciesHz.size)
-            val bank = Filters(sampleRate, 0)
-            // 前级已是 dB，避免无滤波时经过 pow/log10 往返产生舍入误差。
-            bank.configure(equalizer.copy(preampDb = 0f))
-            return DoubleArray(frequenciesHz.size) { equalizer.preampDb + bank.response(frequenciesHz[it]) }
-        }
-    }
-
     private class Filters(sampleRate: Int, channels: Int) {
         private val rate = sampleRate.toDouble()
-        private val filters = Array(ParametricEq.MAX_BANDS) { Biquad(channels) }
+        private val filters = Array(GraphicEq.frequencies.lastIndex) { Biquad(channels) }
         private var filterCount = 0
         private var gain = 1.0
         val active get() = filterCount > 0 || gain != 1.0
 
-        fun configure(eq: ParametricEq, normalization: Float = 1f) {
+        fun configure(eq: GraphicEq) {
             filterCount = 0
             gain = 1.0
-            if (eq.active) {
-                if (eq.points.size > 1) configureVoicing(eq.points)
-                else eq.points.singleOrNull()?.takeIf { it.appliesAt(rate) }?.let {
-                    filters[filterCount++].configure(rate, it.frequencyHz.toDouble(), it.gainDb.toDouble(),
-                        ParametricEq.Type.Peak, it.q.toDouble())
-                }
-                gain *= 10.0.pow(eq.preampDb / 20.0)
-                for (band in eq.bands) {
-                    if (band.type != ParametricEq.Type.Graphic && band.appliesAt(rate)) {
-                        filters[filterCount++].configure(rate, band)
-                    }
+            if (!eq.active) return
+
+            // 相邻频点之间用架式滤波渐变。
+            val frequencies = GraphicEq.frequencies
+            gain = 10.0.pow(eq.gains.first() / 20.0)
+            for (i in 1 until frequencies.size) {
+                val frequency = sqrt(frequencies[i - 1].toDouble() * frequencies[i])
+                val delta = (eq.gains[i] - eq.gains[i - 1]).toDouble()
+                if (frequency < rate * 0.45 && abs(delta) > 0.0001) {
+                    filters[filterCount++].configure(rate, frequency, delta)
                 }
             }
-            gain *= normalization
+            // 以等权对数频带估算宽带能量，减少切换曲线造成的总体电平变化。
+            val upperHz = minOf(12_000.0, rate * 0.45)
+            var sum = 0.0
+            for (i in 0 until 64) sum += power(60.0 * (upperHz / 60.0).pow((i + 0.5) / 64.0))
+            gain /= sqrt(sum / 64.0)
         }
 
         private fun power(hz: Double): Double {
@@ -127,34 +115,11 @@ internal class PcmEffectsEngine(
             return power
         }
 
-        fun response(hz: Double) = 10.0 * log10(power(hz))
-
         fun process(sample: Double, channel: Int): Double {
             var value = sample * gain
             for (i in 0 until filterCount) value = filters[i].process(value, channel)
             return value
         }
-
-        private fun configureVoicing(curve: List<ParametricEq.Band>) {
-            // 相邻频点之间用架式滤波渐变，只实现一条音色曲线。
-            gain = 10.0.pow(curve.first().gainDb / 20.0)
-            for (i in 1 until curve.size) {
-                val frequency = sqrt(curve[i - 1].frequencyHz.toDouble() * curve[i].frequencyHz)
-                val delta = (curve[i].gainDb - curve[i - 1].gainDb).toDouble()
-                if (frequency < rate * 0.45 && abs(delta) > 0.0001) {
-                    // 两侧频点共同决定过渡斜率，默认值保持原有 S=0.8。
-                    val q = sqrt(curve[i].q.toDouble() * curve[i - 1].q)
-                    filters[filterCount++].configure(rate, frequency, delta, ParametricEq.Type.HighShelf, null, q)
-                }
-            }
-            // 固定参考频谱的能量校准，不跟随歌曲起伏做AGC，也不再次扣除最高频段增益。
-            // 每个对数频带等权，近似宽带音乐的谱分布；不是LUFS测量，单频响度仍应随EQ改变。
-            val upperHz = minOf(12_000.0, rate * 0.45)
-            var sum = 0.0
-            for (i in 0 until 64) sum += power(60.0 * (upperHz / 60.0).pow((i + 0.5) / 64.0))
-            gain /= sqrt(sum / 64.0)
-        }
-
     }
 
     private class Bank(sampleRate: Int, private val channels: Int) {
@@ -175,7 +140,7 @@ internal class PcmEffectsEngine(
             peakGain = 1.0
             peakHold = 0
             if (preset.concert) room.clear()
-            filters.configure(preset.equalizer, preset.normalizationGain)
+            filters.configure(preset.equalizer)
             active = preset.concert || filters.active
         }
 
@@ -225,38 +190,22 @@ internal class PcmEffectsEngine(
         private val z1 = DoubleArray(channels)
         private val z2 = DoubleArray(channels)
 
-        fun configure(rate: Double, band: ParametricEq.Band) {
-            configure(rate, band.frequencyHz.toDouble(), band.gainDb.toDouble(), band.type, band.q.toDouble())
-        }
-
-        fun configure(rate: Double, frequency: Double, db: Double, type: ParametricEq.Type, q: Double?, pointQ: Double = 0.70710677f.toDouble()) {
+        fun configure(rate: Double, frequency: Double, db: Double) {
             val a = 10.0.pow(db / 40.0)
             val omega = 2.0 * PI * frequency / rate
             val c = cos(omega)
-            if (type == ParametricEq.Type.Peak) {
-                val alpha = sin(omega) / (2.0 * checkNotNull(q))
-                val d = 1.0 + alpha / a
-                b0 = (1.0 + alpha * a) / d
-                b1 = -2.0 * c / d
-                b2 = (1.0 - alpha * a) / d
-                a1 = b1
-                a2 = (1.0 - alpha / a) / d
-            } else {
-                val sign = if (type == ParametricEq.Type.HighShelf) 1.0 else -1.0
-                // 内建曲线沿用 S=0.8。导入和编辑的架式滤波共用 AutoEQ 的 Q 定义。
-                val damp = if (q != null) 1.0 / q else sqrt((a + 1.0 / a) * 0.25 + 2.0) * (0.70710677f.toDouble() / pointQ)
-                val beta = sqrt(a) * sin(omega) * damp
-                val plus = a + 1.0
-                val minus = a - 1.0
-                val numerator = plus + sign * minus * c
-                val denominator = plus - sign * minus * c
-                val d = denominator + beta
-                b0 = a * (numerator + beta) / d
-                b1 = -2.0 * sign * a * (minus + sign * plus * c) / d
-                b2 = a * (numerator - beta) / d
-                a1 = 2.0 * sign * (minus - sign * plus * c) / d
-                a2 = (denominator - beta) / d
-            }
+            // 架式滤波，过渡斜率 S=0.8。
+            val beta = sqrt(a) * sin(omega) * sqrt((a + 1.0 / a) * 0.25 + 2.0)
+            val plus = a + 1.0
+            val minus = a - 1.0
+            val numerator = plus + minus * c
+            val denominator = plus - minus * c
+            val d = denominator + beta
+            b0 = a * (numerator + beta) / d
+            b1 = -2.0 * a * (minus + plus * c) / d
+            b2 = a * (numerator - beta) / d
+            a1 = 2.0 * (minus - plus * c) / d
+            a2 = (denominator - beta) / d
             z1.fill(0.0)
             z2.fill(0.0)
         }

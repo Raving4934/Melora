@@ -1,7 +1,6 @@
 package com.leyu.melora.ui.settings
 
 import android.media.AudioDeviceInfo
-import com.leyu.melora.playback.AudioOutputMode
 import com.leyu.melora.playback.OutputSignal
 import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.playback.UiTrack
@@ -14,8 +13,8 @@ class PlaybackArtworkTest {
         positionAdvancing = true,
     )
     private val signal = OutputSignal(
-        mode = AudioOutputMode.Auto, decoded = "", processing = "", output = "",
-        device = "Speaker", status = "", detail = "", trackUid = "track", routed = true,
+        decoded = "", processing = "", output = "",
+        device = "Speaker", status = "", trackUid = "track", routed = true,
         routeType = AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
     )
 

@@ -385,7 +385,7 @@ internal fun DownloadSettingsSubPage(split: Boolean) {
 // 3. 二级菜单：播放设置
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun PlaybackSettingsSubPage(split: Boolean, onProfiles: () -> Unit) {
+internal fun PlaybackSettingsSubPage(split: Boolean) {
     val compact = LocalCompactSettingsForm.current
     val autoPlayOnStart by MeloraSettings.autoPlayOnStart.collectAsStateWithLifecycle()
     val rememberProgress by MeloraSettings.rememberProgress.collectAsStateWithLifecycle()
@@ -397,9 +397,6 @@ internal fun PlaybackSettingsSubPage(split: Boolean, onProfiles: () -> Unit) {
     val bluetoothLyrics by MeloraSettings.bluetoothLyrics.collectAsStateWithLifecycle()
     val wifiQuality by MeloraSettings.playQualityWifi.collectAsStateWithLifecycle()
     val mobileQuality by MeloraSettings.playQualityMobile.collectAsStateWithLifecycle()
-    val outputMode by MeloraSettings.audioOutputMode.collectAsStateWithLifecycle()
-    val dspTitle = stringResource(R.string.dsp_settings_title)
-    val toneTitle = stringResource(R.string.dsp_effects_title)
     val maxCacheMb by MeloraSettings.maxCacheMb.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -471,12 +468,6 @@ internal fun PlaybackSettingsSubPage(split: Boolean, onProfiles: () -> Unit) {
                 )
             }
         }
-
-        section(dspTitle, trailing = true)
-        item("playback-output") { PlaybackOutputSettings(outputMode) }
-
-        section(toneTitle)
-        item("playback-dsp") { PlaybackDspSettings(outputMode, onProfiles) }
 
         section("缓存管理")
         item {

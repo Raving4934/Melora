@@ -129,17 +129,7 @@ internal fun SettingsPageContent(
         SettingsMainMenu(onBackToLibrary, onOpenDrawer, onNavigate)
         return
     }
-    if (subPage != SettingsSubPage.Playback) {
-        SettingsFormPage(subPage, onOpenDrawer, onNavigate, onBack, layout, onBackToLibrary) {}
-        return
-    }
-    var managing by rememberSaveable { mutableStateOf(false) }
-    DetailPageHost(
-        target = Unit.takeIf { managing },
-        detail = { EqProfilePage { managing = false } },
-    ) {
-        SettingsFormPage(subPage, onOpenDrawer, onNavigate, onBack, layout, onBackToLibrary) { managing = true }
-    }
+    SettingsFormPage(subPage, onOpenDrawer, onNavigate, onBack, layout, onBackToLibrary)
 }
 
 @Composable
@@ -150,7 +140,6 @@ private fun SettingsFormPage(
     onBack: () -> Unit,
     layout: SettingsLayout,
     onBackToLibrary: (() -> Unit)?,
-    onProfiles: () -> Unit,
 ) {
     val tablet = layout.tabbed
     val split = layout.split
@@ -212,7 +201,7 @@ private fun SettingsFormPage(
                     when (subPage) {
                         SettingsSubPage.Basic -> BasicSettingsSubPage(split)
                         SettingsSubPage.CustomSource -> LxSourceScreen()
-                        SettingsSubPage.Playback -> PlaybackSettingsSubPage(split, onProfiles)
+                        SettingsSubPage.Playback -> PlaybackSettingsSubPage(split)
                         SettingsSubPage.Download -> DownloadSettingsSubPage(split)
                         SettingsSubPage.DesktopLyrics -> DesktopLyricsSubPage(split)
                         SettingsSubPage.LocalMusic -> LocalMusicSettingsSubPage(split)

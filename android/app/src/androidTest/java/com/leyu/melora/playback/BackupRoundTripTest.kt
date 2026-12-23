@@ -433,32 +433,19 @@ class BackupRoundTripTest {
     }
 
     @Test
-    fun bitPerfectTemporarilyBypassesSpeedAndEffects() = runBlocking<Unit> {
+    fun speedAndTuningRemainIndependent() = runBlocking<Unit> {
         MeloraSettings.updatePlaybackSpeed(false, 1.5f)
-        MeloraSettings.updateEqProfiles(EqProfiles(concert = true))
         val player = withContext(Dispatchers.Main) { ExoPlayer.Builder(context).build() }
         val job = player.followPlaybackSpeedSettings(this)
         try {
-            for (mode in listOf(AudioOutputMode.Auto, AudioOutputMode.BitPerfect, AudioOutputMode.HiRes)) {
-                MeloraSettings.updateAudioOutputMode(mode)
-                val strict = mode == AudioOutputMode.BitPerfect
-                val expected = if (strict) 1f else 1.5f
-                kotlinx.coroutines.withTimeout(3000) {
-                    while (withContext(Dispatchers.Main) { player.playbackParameters.speed } != expected) {
-                        kotlinx.coroutines.delay(10)
-                    }
+            kotlinx.coroutines.withTimeout(3000) {
+                while (withContext(Dispatchers.Main) { player.playbackParameters.speed } != 1.5f) {
+                    kotlinx.coroutines.delay(10)
                 }
-                if (strict) withContext(Dispatchers.Main) {
-                    player.setPlaybackSpeed(2f)
-                    assertEquals(PlaybackParameters.DEFAULT, player.playbackParameters)
-                }
-                assertEquals(1.5f, MeloraSettings.musicPlaybackSpeed.value, 0f)
-                assertTrue(MeloraSettings.eqProfiles.value.concert)
-                val profile = ParametricEq(true, -2f)
-                val applied = outputPreset(mode, MeloraSettings.eqProfiles.value.edit("", profile), null)
-                assertEquals(!strict, applied.concert)
-                assertEquals(!strict, applied.equalizer.active)
             }
+            MeloraSettings.updateSoundTuning(SoundTuning("vocal", concert = true))
+            assertEquals(1.5f, withContext(Dispatchers.Main) { player.playbackParameters.speed }, 0f)
+            assertTrue(MeloraSettings.soundTuning.value.preset.equalizer.active)
         } finally {
             job.cancel()
             job.join()
@@ -466,127 +453,30 @@ class BackupRoundTripTest {
         }
     }
 
-    @Test
-    fun audioOutputModeSurvivesReloadAndBackupRestore() = runBlocking<Unit> {
-        val prefs = context.getSharedPreferences(MeloraSettings.PREFS, Context.MODE_PRIVATE)
-        val key = MeloraSettings.KEY_AUDIO_OUTPUT_MODE
-        assertEquals(AudioOutputMode.Auto, MeloraSettings.audioOutputMode.value)
-
-        for (mode in AudioOutputMode.entries) {
-            MeloraSettings.updateAudioOutputMode(mode)
-            assertEquals(mode.storageValue, prefs.getString(key, null))
-            MeloraSettings.audioOutputMode.value = AudioOutputMode.entries.first { it != mode }
-            MeloraSettings.reloadAfterRestore()
-            assertEquals(mode, MeloraSettings.audioOutputMode.value)
-        }
-
-        MeloraSettings.updateAudioOutputMode(AudioOutputMode.BitPerfect)
-        val snapshot = BackupManager.snapshot(context)
-        MeloraSettings.updateAudioOutputMode(AudioOutputMode.HiRes)
-        BackupManager.restore(context, """{"settings":{"showExitButton":false}}""".encodeUtf8())
-        assertEquals(AudioOutputMode.HiRes, MeloraSettings.audioOutputMode.value)
-        BackupManager.restore(context, """{"settings":{"audioOutputMode":"future-mode"}}""".encodeUtf8())
-        assertEquals(AudioOutputMode.HiRes, MeloraSettings.audioOutputMode.value)
-        BackupManager.restore(context, snapshot.bytes)
-        assertEquals(AudioOutputMode.BitPerfect, MeloraSettings.audioOutputMode.value)
-        assertEquals(AudioOutputMode.BitPerfect.storageValue, prefs.getString(key, null))
-
-        assertTrue(prefs.edit().putInt(key, 3).commit())
+    @Test fun tuningPersistsAndSurvivesBackupRestore() = runBlocking<Unit> {
+        val tuning = SoundTuning("warm", GraphicEq(List(10) { it / 10f }), concert = true)
+        MeloraSettings.updateSoundTuning(tuning)
+        MeloraSettings.soundTuning.value = SoundTuning()
         MeloraSettings.reloadAfterRestore()
-        assertEquals(AudioOutputMode.Auto, MeloraSettings.audioOutputMode.value)
-    }
-
-    @Test fun legacyToneMigratesOnceAcrossDevicesAndSurvivesBackup() = runBlocking<Unit> {
-        val prefs = context.getSharedPreferences(MeloraSettings.PREFS, Context.MODE_PRIVATE)
-        val device = "e".repeat(32)
-        val inactive = ParametricEq(false, -5f, listOf(ParametricEq.Band(gainDb = 3f)))
-        val old = EqProfiles().edit("", inactive).bind(device, true)
-            .create("Headphones", inactive.copy(enabled = true)).choose("Headphones", device)
-        val legacy = old.encode().apply { remove("overrides"); remove("concert") }
-        assertTrue(prefs.edit().putString(MeloraSettings.KEY_PARAMETRIC_EQ, legacy.toString())
-            .putString(MeloraSettings.KEY_AUDIO_EFFECT, "vocal").commit())
-        settingsInitialized.setBoolean(MeloraSettings, false)
-        MeloraSettings.init(context)
-        val migrated = MeloraSettings.eqProfiles.value
-        assertFalse(prefs.contains(MeloraSettings.KEY_AUDIO_EFFECT))
-        assertEquals(11, migrated.forDevice(device).bands.size)
-        assertEquals(inactive, migrated.toggle("vocal", null).forDevice(null))
-        assertEquals(AudioEffects.preset("vocal").equalizer, migrated.forDevice(null))
-        val snapshot = BackupManager.snapshot(context)
-        MeloraSettings.updateEqProfiles(EqProfiles())
-        BackupManager.restore(context, snapshot.bytes)
-        repeat(2) {
-            MeloraSettings.reloadAfterRestore()
-            assertEquals(migrated, MeloraSettings.eqProfiles.value)
-        }
-    }
-
-    @Test
-    fun dspPreferencesReloadAndRestoreWithoutChangingLegacyBackups() = runBlocking<Unit> {
-        val prefs = context.getSharedPreferences(MeloraSettings.PREFS, Context.MODE_PRIVATE)
-        val profile = ParametricEq(
-            enabled = false,
-            preampDb = -4.5f,
-            bands = listOf(
-                ParametricEq.Band(ParametricEq.Type.Peak, 475.2f, 1.75f, 1.2f),
-                ParametricEq.Band(ParametricEq.Type.HighShelf, 7500f, -3.25f, 0.7f, enabled = false),
-            ),
-        )
-
-        fun assertPreferences() {
-            assertEquals(96_000, MeloraSettings.pcmSampleRate.value)
-            assertEquals(ReplayGainMode.Album, MeloraSettings.replayGainMode.value)
-            assertEquals(profile, MeloraSettings.eqProfiles.value.forDevice(null))
-        }
-
-        assertEquals(0, MeloraSettings.pcmSampleRate.value)
-        assertEquals(ReplayGainMode.Off, MeloraSettings.replayGainMode.value)
-        assertEquals(ParametricEq(), MeloraSettings.eqProfiles.value.forDevice(null))
-        MeloraSettings.updatePcmSampleRate(96_000)
-        MeloraSettings.updateReplayGainMode(ReplayGainMode.Album)
-        val profiles = EqProfiles().edit("", profile).create("DAC", profile).choose("DAC", null).bind("a".repeat(32), true)
-        MeloraSettings.updateEqProfiles(profiles)
-        MeloraSettings.pcmSampleRate.value = 0
-        MeloraSettings.replayGainMode.value = ReplayGainMode.Off
-        MeloraSettings.eqProfiles.value = EqProfiles()
-        MeloraSettings.reloadAfterRestore()
-        assertPreferences()
-
-        BackupManager.restore(context, """{"settings":{"audioOutputMode":"bit-perfect"}}""".encodeUtf8())
-        assertEquals(AudioOutputMode.BitPerfect, MeloraSettings.audioOutputMode.value)
-        assertPreferences()
+        assertEquals(tuning, MeloraSettings.soundTuning.value)
         val backup = BackupManager.snapshot(context)
-        MeloraSettings.updatePcmSampleRate(44_100)
-        MeloraSettings.updateReplayGainMode(ReplayGainMode.Track)
-        MeloraSettings.updateEqProfiles(EqProfiles())
+        MeloraSettings.updateSoundTuning(SoundTuning())
         BackupManager.restore(context, backup.bytes)
         MeloraSettings.reloadAfterRestore()
-        assertPreferences()
+        assertEquals(tuning, MeloraSettings.soundTuning.value)
+        val legacy = """{"settings":{"musicPlaybackSpeed":1.25}}"""
+        BackupManager.restore(context, legacy.encodeUtf8())
+        assertEquals(tuning, MeloraSettings.soundTuning.value)
+        assertEquals(1.3f, MeloraSettings.musicPlaybackSpeed.value, 0f)
+    }
 
-        assertEquals(profiles, MeloraSettings.eqProfiles.value)
-        val legacy = JSONObject().put("settings", JSONObject().put("parametricEq", profile.encodeSettings()))
-        BackupManager.restore(context, legacy.toString().encodeUtf8())
-        assertEquals(profile, MeloraSettings.eqProfiles.value.forDevice(null))
-        MeloraSettings.updateEqProfiles(profiles)
-        val invalid = profile.encodeSettings().put("preampDb", 99)
-        val settings = JSONObject().put("parametricEq", invalid).put("pcmSampleRate", 48_000)
-        val result = runCatching {
-            BackupManager.restore(context, JSONObject().put("settings", settings).toString().encodeUtf8())
-        }
-        assertTrue(result.isFailure)
-        MeloraSettings.reloadAfterRestore()
-        assertPreferences()
-
-        assertTrue(prefs.edit()
-            .putInt(MeloraSettings.KEY_PCM_SAMPLE_RATE, 12345)
-            .putInt(MeloraSettings.KEY_REPLAY_GAIN_MODE, 7)
-            .putString(MeloraSettings.KEY_PARAMETRIC_EQ, invalid.toString())
-            .commit())
-        MeloraSettings.reloadAfterRestore()
-        assertEquals(0, MeloraSettings.pcmSampleRate.value)
-        assertEquals(ReplayGainMode.Off, MeloraSettings.replayGainMode.value)
-        assertEquals(ParametricEq(), MeloraSettings.eqProfiles.value.forDevice(null))
-        assertEquals(AudioOutputMode.BitPerfect, MeloraSettings.audioOutputMode.value)
+    @Test fun invalidTuningDoesNotPartiallyRestoreSettings() = runBlocking<Unit> {
+        val current = MeloraSettings.soundTuning.value
+        val speed = MeloraSettings.musicPlaybackSpeed.value
+        val invalid = """{"settings":{"musicPlaybackSpeed":1.75,"soundTuning":{"tone":"manual","concert":true,"manual":[]}}}"""
+        assertTrue(runCatching { BackupManager.restore(context, invalid.encodeUtf8()) }.isFailure)
+        assertEquals(current, MeloraSettings.soundTuning.value)
+        assertEquals(speed, MeloraSettings.musicPlaybackSpeed.value, 0f)
     }
 
     @Test

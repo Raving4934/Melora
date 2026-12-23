@@ -38,13 +38,8 @@
     <string name="playlist_delete_cancel">Cancel</string>
     <string name="playlist_import_action">Import playlist</string>
     <string name="playlist_create_action">Create playlist</string>
-    <string name="audio_output_mode_title">Audio output</string>
-    <string name="audio_output_mode_auto">Auto</string>
-    <string name="audio_output_mode_hi_res">Hi-Res</string>
-    <string name="audio_output_mode_bit_perfect">USB direct</string>
-    <string name="audio_output_auto_hint">Preserves sample precision where possible and uses the default system routing.</string>
-    <string name="audio_output_hi_res_hint">Matches the USB sample rate and bit depth when supported. Effects and speed changes use Float32 processing.</string>
-    <string name="audio_output_usb_volume_hint">Uses 1× speed and bypasses audio processing. Adjust the volume on your USB DAC when direct output is active.</string>
-    <string name="audio_output_speed_paused">USB direct mode plays at 1× speed</string>
-    <string name="audio_output_effects_paused">USB direct mode suspends audio effects</string>
+    <string name="usb_direct_title">Enable bit-perfect USB audio?</string>
+    <string name="usb_direct_warning">At normal speed with effects off, direct output can bypass system volume. Turn down your USB device first. Keep system volume if your device has no volume control.</string>
+    <string name="usb_direct_allow">Enable for this connection</string>
+    <string name="usb_direct_skip">Keep system volume</string>
 </resources>
