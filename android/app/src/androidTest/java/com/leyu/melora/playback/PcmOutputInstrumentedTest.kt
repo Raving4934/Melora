@@ -153,7 +153,12 @@ class PcmOutputInstrumentedTest {
     }
 
     @Test(timeout = 30_000)
-    fun compatibleTracksReuseOneOutputDuringSourceRateEqAndSpeedPlayback() {
+    fun compatibleTracksReuseOneOutputDuringSourceRateEqAndSpeedPlayback() = playQueue(44_100, 2)
+
+    @Test(timeout = 30_000)
+    fun highRateQueueKeepsNegotiatedOutputThroughEqAndSpeed() = playQueue(384_000, 3)
+
+    private fun playQueue(rate: Int, width: Int) {
         val file = File.createTempFile("queue-", ".wav", context.cacheDir)
         val seen = CopyOnWriteArrayList<OutputSignal>()
         effects.select(AudioEffects.preset("vocal"))
@@ -165,8 +170,8 @@ class PcmOutputInstrumentedTest {
         }
         try {
             file.outputStream().use {
-                it.write(pcmHeader(44100, 2, 2, 44100L))
-                it.write(ByteArray(44100 * 4))
+                it.write(pcmHeader(rate, 2, width, rate.toLong()))
+                it.write(ByteArray(rate * 2 * width))
             }
             main {
                 player.volume = 0f
@@ -182,8 +187,19 @@ class PcmOutputInstrumentedTest {
                 }) SystemClock.sleep(30)
             assertEquals(Player.STATE_ENDED, main { player.playbackState })
             assertEquals(1, tracks.get())
-            val applied = seen.filter { it.output.startsWith("16 bit · 44.1 kHz") &&
-                it.processing.contains("1.25×") && it.processing.contains(context.getString(R.string.audio_pcm_eq)) }
+            val applied = seen.filter { it.processing.contains("1.25×") &&
+                it.processing.contains(context.getString(R.string.audio_pcm_eq)) }
+            val output = applied.map { it.output }.distinct().single()
+            if (rate == 44_100) {
+                assertTrue(output, output.startsWith("16 bit · 44.1 kHz"))
+            } else {
+                val khz = output.substringAfter(" · ").substringBefore(" kHz")
+                assertTrue(output, khz in listOf("384", "192", "96", "48"))
+                for (state in applied) {
+                    assertTrue(state.decoded, state.decoded.contains("384 kHz"))
+                    assertEquals(khz != "384", state.processing.contains("384 → $khz kHz"))
+                }
+            }
             assertEquals(seen.toString(), listOf("part-0", "part-1", "part-2"), applied.map { it.trackUid }.distinct())
             Log.i("MeloraPcmTest", "queue=3 tracks=${tracks.get()} ${applied.last()}")
         } finally {

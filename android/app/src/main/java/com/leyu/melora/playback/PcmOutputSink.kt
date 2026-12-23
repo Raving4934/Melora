@@ -110,7 +110,7 @@ internal class PcmOutputSink(
         val start = newTrack && (offsetUs == C.TIME_UNSET || presentationTimeUs <= offsetUs)
         if (route.direct && effects.isActive) effects.reset()
         pipeline = PcmPipeline(request, current.format.pcmEncoding, start,
-            effectsEnabled = !route.direct, speed = speed, chain = processors)
+            effectsEnabled = !route.direct, speed = speed, chain = processors, outputRate = current.format.sampleRate)
         current.mark(presentationTimeUs, speed.speed)
         applied = speed
         newTrack = false
@@ -127,26 +127,36 @@ internal class PcmOutputSink(
             C.ENCODING_PCM_FLOAT -> listOf(C.ENCODING_PCM_FLOAT, C.ENCODING_PCM_16BIT)
             else -> listOf(preferred.pcmEncoding, C.ENCODING_PCM_FLOAT, C.ENCODING_PCM_16BIT)
         }
-        for (encoding in encodings) {
-            val format = preferred.buildUpon().setPcmEncoding(encoding).build()
+        // 先试完源采样率的所有字宽。部分系统只接受最高 192 kHz 的 AudioTrack。
+        val rate = preferred.sampleRate
+        val rates = when (rate) {
+            352_800, 384_000 -> intArrayOf(rate, rate / 2, rate / 4, rate / 8)
+            else -> intArrayOf(rate)
+        }
+        for (sampleRate in rates) for (encoding in encodings) {
+            val format = preferred.buildUpon().setSampleRate(sampleRate).setPcmEncoding(encoding).build()
             val spec = AudioOutputProvider.FormatConfig.Builder(format).setAudioAttributes(attributes)
                 .setAudioSessionId(sessionId).setEnableHighResolutionPcmOutput(true).build()
-            try {
-                val config = outputs.getOutputConfig(spec)
-                val output = outputs.getAudioOutput(config)
-                val result = Stream(output, format, config)
-                output.setVolume(route.volume)
-                if (playing) output.play()
-                return result
+            val config: AudioOutputProvider.OutputConfig
+            val output = try {
+                config = outputs.getOutputConfig(spec)
+                outputs.getAudioOutput(config)
             } catch (error: AudioOutputProvider.ConfigurationException) {
                 failure = error
+                continue
             } catch (error: AudioOutputProvider.InitializationException) {
-                failure = error
                 route.clearPreference()
+                failure = error
+                continue
             } catch (error: IllegalStateException) {
                 // 个别设备的 getMinBufferSize 拒绝了声明支持的格式。
                 failure = error
+                continue
             }
+            val result = Stream(output, preferred, format, config)
+            output.setVolume(route.volume)
+            if (playing) output.play()
+            return result
         }
         throw AudioSink.InitializationException("PCM output unavailable", 0, input, false, failure)
     }
@@ -257,7 +267,7 @@ internal class PcmOutputSink(
     private data class Point(val startUs: Long, val mediaUs: Long, val speed: Float)
 
     private inner class Stream(
-        val output: AudioOutput, val format: Format, config: AudioOutputProvider.OutputConfig,
+        val output: AudioOutput, private val requested: Format, val format: Format, config: AudioOutputProvider.OutputConfig,
     ) : AudioOutput.Listener {
         private val track = AudioSink.AudioTrackConfig(config.encoding, config.sampleRate, config.channelMask,
             false, false, config.bufferSize)
@@ -299,8 +309,9 @@ internal class PcmOutputSink(
             return point.mediaUs + ((head - point.startUs) * point.speed.toDouble()).toLong()
         }
 
-        fun matches(target: Format) = format.sampleRate == target.sampleRate && format.pcmEncoding == target.pcmEncoding &&
-            format.channelCount == target.channelCount && format.channelMask == target.channelMask
+        // 同规格的下一段沿用本次协商结果。时钟和帧长仍以实际输出为准。
+        fun matches(target: Format) = requested.sampleRate == target.sampleRate && requested.pcmEncoding == target.pcmEncoding &&
+            requested.channelCount == target.channelCount && requested.channelMask == target.channelMask
 
         fun mark(timeUs: Long, speed: Float) {
             points.addLast(Point(durationUs, timeUs, speed))

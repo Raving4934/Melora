@@ -8,7 +8,9 @@ import androidx.media3.exoplayer.audio.AudioSink
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.sin
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -17,12 +19,13 @@ class PcmPipelineTest {
         encoding: Int, target: Int, data: ByteBuffer,
         speed: Float = 1f, delay: Int = 0, padding: Int = 0, end: Boolean = true,
         start: Boolean = true, maxWrite: Int = 37,
+        rate: Int = 48000, outputRate: Int = rate, channels: Int = 1, chunkFrames: Int = 0,
     ): ByteBuffer {
         val format = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_RAW).setPcmEncoding(encoding)
-            .setSampleRate(48000).setChannelCount(1).setEncoderDelay(delay).setEncoderPadding(padding).build()
+            .setSampleRate(rate).setChannelCount(channels).setEncoderDelay(delay).setEncoderPadding(padding).build()
         val effects = PcmEffectsAudioProcessor()
         val pipeline = PcmPipeline(AudioSink.AudioSinkConfig.Builder(format).build(), target, start,
-            true, PlaybackParameters(speed), PlaybackAudioProcessorChain(effects))
+            true, PlaybackParameters(speed), PlaybackAudioProcessorChain(effects), outputRate)
         val results = ByteArrayOutputStream()
         fun write(bytes: ByteBuffer): Boolean {
             val part = ByteArray(minOf(maxWrite, bytes.remaining()))
@@ -31,7 +34,11 @@ class PcmPipelineTest {
             return !bytes.hasRemaining()
         }
         var n = 0
-        while (!pipeline.write(data, ::write)) check(++n < 50000)
+        val limit = data.limit()
+        while (data.position() < limit) {
+            if (chunkFrames > 0) data.limit(minOf(limit, data.position() + chunkFrames * channels * Float.SIZE_BYTES))
+            while (!pipeline.write(data, ::write)) check(++n < 50000)
+        }
         while (!pipeline.drain(end, ::write)) check(++n < 50000)
         assertTrue(pipeline.drain(end, ::write))
         assertFalse(data.hasRemaining())
@@ -40,6 +47,41 @@ class PcmPipelineTest {
     }
 
     private fun data(size: Int) = ByteBuffer.allocateDirect(size).order(ByteOrder.nativeOrder())
+
+    @Test fun highRateFallbackFiltersUltrasonicContentAndKeepsStereoAcrossPacketBoundaries() {
+        val frames = 16_387
+        val samples = data(frames * 8)
+        fun tone(frame: Int, hz: Int) = (0.5 * sin(2 * PI * hz * frame / 384_000)).toFloat()
+        repeat(frames) { samples.putFloat(tone(it, 20_000)).putFloat(tone(it, 133_000)) }
+        for (factor in listOf(2, 4, 8)) {
+            fun convert(chunk: Int) = render(C.ENCODING_PCM_FLOAT, C.ENCODING_PCM_FLOAT,
+                samples.apply { rewind() }, rate = 384_000, outputRate = 384_000 / factor,
+                channels = 2, chunkFrames = chunk, maxWrite = if (chunk == 0) Int.MAX_VALUE else 37)
+            val output = convert(17)
+            assertArrayEquals(convert(0).array(), output.array())
+            val count = (frames + factor / 2) / factor
+            assertEquals(count * 8, output.remaining())
+            for (i in 48 until count - 48) {
+                assertEquals(tone(i * factor, 20_000), output.getFloat(i * 8), 0.0001f)
+                assertEquals(0f, output.getFloat(i * 8 + 4), 0.00001f)
+            }
+        }
+    }
+
+    @Test fun highRateTrimUsesSourceFramesBeforeDecimationAndSpeed() {
+        val frames = 35_280
+        fun convert(speed: Float) = render(C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT,
+            data((frames + 137) * 3), rate = 352_800, outputRate = 176_400, delay = 101, padding = 36, speed = speed)
+        assertEquals(frames / 2 * 3, convert(1f).remaining())
+        assertEquals(frames / 3.0, convert(1.5f).remaining() / 3.0, 100.0)
+        val pcm16 = render(C.ENCODING_PCM_16BIT, C.ENCODING_PCM_16BIT,
+            data(12).putShort(0, 16384), rate = 384_000, outputRate = 192_000)
+        assertEquals(6, pcm16.remaining())
+        assertTrue(pcm16.short > 7000)
+        val original = ByteArray(1200) { (it * 37).toByte() }
+        assertArrayEquals(original, render(C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT,
+            data(original.size).put(original).apply { flip() }, rate = 384_000).array())
+    }
 
     @Test fun rawPcmIsByteExactAcrossShortWritesAndTrimOnlyRemovesSongPadding() {
         val bytes = ByteArray(4800) { (it * 197).toByte() }

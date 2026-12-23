@@ -48,6 +48,8 @@ internal fun AudioSink.AudioSinkConfig.trackUid(): String {
     return timeline.getWindow(window, Timeline.Window()).mediaItem.mediaId
 }
 
+private fun khz(rate: Int) = (rate / 1000f).toString().removeSuffix(".0")
+
 @androidx.annotation.OptIn(UnstableApi::class)
 private fun Context.pcmDescription(encoding: Int, rate: Int, channels: Int): String {
     val layout = when (channels) {
@@ -55,8 +57,7 @@ private fun Context.pcmDescription(encoding: Int, rate: Int, channels: Int): Str
         2 -> getString(R.string.audio_pcm_stereo)
         else -> getString(R.string.audio_pcm_channels, channels)
     }
-    val khz = (rate / 1000f).toString().removeSuffix(".0")
-    return "${pcmLabel(encoding) ?: "PCM"} · $khz kHz · $layout"
+    return "${pcmLabel(encoding) ?: "PCM"} · ${khz(rate)} kHz · $layout"
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -75,6 +76,7 @@ private fun AudioTrack.outputSignal(
     volume: Float,
 ): OutputSignal {
     val processing = buildList {
+        if (decoded.sampleRate != sampleRate) add("${khz(decoded.sampleRate)} → ${khz(sampleRate)} kHz")
         if (preset == null) add(context.getString(R.string.audio_pcm_effects_pending))
         if (preset != null && preset.equalizer.active) add(
             if (preset.id == SoundTuning.MANUAL) context.getString(R.string.dsp_eq)

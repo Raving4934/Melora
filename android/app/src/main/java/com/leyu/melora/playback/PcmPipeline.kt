@@ -4,6 +4,7 @@ import androidx.media3.common.C
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.audio.AudioProcessingPipeline
 import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.audio.ToInt16PcmAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.audio.AudioSink
@@ -12,6 +13,9 @@ import androidx.media3.exoplayer.audio.ToFloatPcmAudioProcessor
 import androidx.media3.exoplayer.audio.TrimmingAudioProcessor
 import com.google.common.collect.ImmutableList
 import java.nio.ByteBuffer
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 /** 一段连续的 PCM。裁剪和声道映射保持原始字宽，音效和 Sonic 之间只传浮点样本。 */
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -22,6 +26,7 @@ internal class PcmPipeline(
     effectsEnabled: Boolean,
     speed: PlaybackParameters,
     chain: PlaybackAudioProcessorChain,
+    outputRate: Int = config.format.sampleRate,
 ) {
     private val input = AudioProcessor.AudioFormat(config.format)
     private val trim = config.format.let { format ->
@@ -38,10 +43,12 @@ internal class PcmPipeline(
         config.outputChannelMapping?.let { map -> stages.add(ChannelMappingAudioProcessor().apply { setChannelMap(map) }) }
         chain.applyPlaybackParameters(speed)
         // 原速同格式时音效节点直接读写原字宽，切换预设不改变硬件输出。
-        val floating = speed != PlaybackParameters.DEFAULT ||
+        val downsample = input.sampleRate != outputRate
+        val floating = downsample || speed != PlaybackParameters.DEFAULT ||
             input.encoding == C.ENCODING_PCM_FLOAT || encoding == C.ENCODING_PCM_FLOAT ||
             (effectsEnabled && input.encoding != encoding)
         if (floating && input.encoding != C.ENCODING_PCM_FLOAT) stages.add(ToFloatPcmAudioProcessor())
+        if (downsample) stages.add(PcmDecimator(input.sampleRate / outputRate))
         if (effectsEnabled) {
             // Sonic 只在变速时参与，不向它提交原生的 24/32 位整数。
             if (speed == PlaybackParameters.DEFAULT) stages.add(chain.audioProcessors.first())
@@ -87,4 +94,72 @@ internal class PcmPipeline(
     }
 
     fun reset() { pipeline?.reset() }
+}
+
+/** 仅在超高采样率被拒绝时按 2、4 或 8 倍抽取。对称 Blackman 窗低通，跨包保留左右样本。 */
+@androidx.annotation.OptIn(UnstableApi::class)
+private class PcmDecimator(private val factor: Int) : BaseAudioProcessor() {
+    private val radius = 48 * factor
+    private val weights = DoubleArray(radius) { i ->
+        val angle = PI * i / radius
+        val cutoff = 0.94 / factor
+        val sinc = if (i == 0) cutoff else sin(PI * i * cutoff) / (PI * i)
+        sinc * (0.42 + 0.5 * cos(angle) + 0.08 * cos(2 * angle))
+    }.apply {
+        val gain = 2 * sum() - first()
+        for (i in indices) this[i] /= gain
+    }
+    private var samples = FloatArray(0)
+    private var retained = 0
+
+    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat) =
+        AudioProcessor.AudioFormat(inputAudioFormat.sampleRate / factor, inputAudioFormat.channelCount, C.ENCODING_PCM_FLOAT)
+
+    override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
+        retained = radius
+        samples = FloatArray(2 * radius * inputAudioFormat.channelCount)
+    }
+
+    override fun queueInput(inputBuffer: ByteBuffer) {
+        if (inputBuffer.hasRemaining()) convert(inputBuffer)
+    }
+
+    override fun onQueueEndOfStream() {
+        // 下游短写期间上游会重复发送结束信号，不能再次填零或覆盖待取尾包。
+        if (retained > 0) convert(null)
+        retained = 0
+    }
+
+    private fun convert(input: ByteBuffer?) {
+        val channels = inputAudioFormat.channelCount
+        val start = retained * channels
+        val frames = input?.remaining()?.div(inputAudioFormat.bytesPerFrame) ?: radius
+        val size = (retained + frames) * channels
+        if (size > samples.size) samples = samples.copyOf(size + radius * channels)
+        if (input == null) samples.fill(0f, start, size)
+        else {
+            input.asFloatBuffer().get(samples, start, frames * channels)
+            input.position(input.limit())
+        }
+        retained += frames
+        // 途中只输出右侧样本已齐的帧。曲尾补零，按整段时长四舍五入一次。
+        val rounding = if (input == null) factor / 2 else factor - 1
+        val count = (retained - 2 * radius + rounding) / factor
+        if (count <= 0) return
+        val output = replaceOutputBuffer(count * outputAudioFormat.bytesPerFrame)
+        repeat(count) { frame ->
+            for (channel in 0 until channels) {
+                val center = (radius + frame * factor) * channels + channel
+                var sum = weights[0] * samples[center]
+                for (i in 1 until radius) {
+                    val offset = i * channels
+                    sum += weights[i] * (samples[center - offset] + samples[center + offset])
+                }
+                output.putFloat(sum.toFloat().coerceIn(-1f, 1f))
+            }
+        }
+        output.flip()
+        samples.copyInto(samples, 0, count * factor * channels, size)
+        retained -= count * factor
+    }
 }
