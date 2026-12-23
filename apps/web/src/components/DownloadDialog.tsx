@@ -1,3 +1,4 @@
+import { trackKey } from '../lib/track-key'
 import { fetchAttachment, saveAttachment } from '../lib/browser-download'
 import { SettingsChoice } from './SettingsChoice'
 import { useEffect, useRef, useState } from 'react'
@@ -58,7 +59,7 @@ function DownloadForm({
   const queued = useRef(new Set<string>())
   const settings = useAPI<Settings>('/settings')
   // 当前播放器/队列可能来自旧LX源，弹窗必须重新读取当前可用能力。
-  const details = useAPI<Track>(`/tracks/${idPath(first.id)}`, !batch)
+  const details = useAPI<Track>(`/tracks/${idPath(trackKey(first))}`, !batch)
   const defaultQuality = settings.data?.defaultQuality ?? 'standard'
   const qualities = batch
     ? [...new Set([defaultQuality, 'standard', ...tracks.flatMap((track) => track.qualities ?? [])])]
@@ -92,11 +93,7 @@ function DownloadForm({
       owner.addEventListener('abort', cancel, { once: true })
       try {
         if (!active()) return
-        const attachment = await fetchAttachment(
-          tracks.map((track) => track.id),
-          selectedQuality,
-          controller.signal,
-        )
+        const attachment = await fetchAttachment(tracks.map(trackKey), selectedQuality, controller.signal)
         if (!active() || controller.signal.aborted) return
         saveAttachment(attachment)
         useUI.getState().openDownload(null)
@@ -117,11 +114,11 @@ function DownloadForm({
     let failure = ''
     try {
       for (const track of tracks) {
-        if (queued.current.has(track.id)) continue
+        if (queued.current.has(trackKey(track))) continue
         try {
           // 只读取将要提交的曲目，避免打开批量弹窗时同时向目录发送大量请求。
           const current = batch
-            ? await api<Track>(`/tracks/${idPath(track.id)}`, { signal: owner })
+            ? await api<Track>(`/tracks/${idPath(trackKey(track))}`, { signal: owner })
             : details.data
           if (!active()) return
           if (!current?.canDownload || !current.qualities?.length) {
@@ -132,7 +129,7 @@ function DownloadForm({
             '/downloads',
             'POST',
             {
-              trackId: track.id,
+              trackId: trackKey(track),
               quality: downloadQuality(current.qualities, selectedQuality),
               // 保存方式由弹窗统一设置，独立歌词和封面文件关闭。
               writeLyrics: false,
@@ -142,7 +139,7 @@ function DownloadForm({
             owner,
           )
           if (!active()) return
-          queued.current.add(track.id)
+          queued.current.add(trackKey(track))
         } catch (cause) {
           if (!active()) return
           if (!batch) {

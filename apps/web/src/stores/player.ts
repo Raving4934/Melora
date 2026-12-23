@@ -4,6 +4,7 @@ import { apiURL } from '../lib/base'
 import { getAudioTransport, type AudioTransport } from '../lib/audio-transport'
 import { api, APIError, idPath, invalidate, queryClient, send } from '../lib/api'
 import type { AudioSpec, HistoryEntry, PlayInfo, Settings, Track } from '../lib/types'
+import { trackKey } from '../lib/track-key'
 import type { SourcesState } from '../lib/source-types'
 import {
   declaredLosslessFormats,
@@ -150,7 +151,7 @@ function queueBookId(
   track: Track,
   { collectionId, trackIds }: Pick<PlayerSession, 'collectionId' | 'trackIds'>,
 ) {
-  return isAudiobookCollection(collectionId) && trackIds.includes(track.id) ? collectionId : undefined
+  return isAudiobookCollection(collectionId) && trackIds.includes(trackKey(track)) ? collectionId : undefined
 }
 export function currentBookId(state: PlayerState) {
   const { track } = state
@@ -170,19 +171,23 @@ function readRestoredSession() {
   const contextId = saved && queueBookId(saved, session)
   const point =
     contextId && session.bookQueue && getPreferences().rememberProgress && readBookResumePoint(contextId)
-  if (point && point.track.id !== saved?.id) {
-    const queued = session.queue.find((item) => item.id === point.track.id)
-    const target = queued ?? sanitizeSessionTrack(point.track)
-    if (target) {
-      session.track = target
-      session.position = 0
-      session.duration = target.duration
-      session.historyRecorded = false
-      session.historyGeneration = undefined
-      if (!queued) {
-        session.queue = [target]
-        session.trackIds = [target.id]
-        session.bookQueue = 'window'
+  if (point && saved) {
+    const targetKey = trackKey({ id: point.track.id, bookAlbumId: contextId })
+    const savedKey = trackKey({ id: saved.id, bookAlbumId: saved.bookAlbumId ?? contextId })
+    if (targetKey !== savedKey) {
+      const queued = session.queue.find((item) => trackKey(item) === targetKey)
+      const target = queued ?? sanitizeSessionTrack({ ...point.track, bookAlbumId: contextId })
+      if (target) {
+        session.track = target
+        session.position = 0
+        session.duration = target.duration
+        session.historyRecorded = false
+        session.historyGeneration = undefined
+        if (!queued) {
+          session.queue = [target]
+          session.trackIds = [targetKey]
+          session.bookQueue = 'window'
+        }
       }
     }
   }
@@ -316,7 +321,7 @@ function createPlayOutcomeSession(
 
 let playOutcomeSession = restoredSession.track
   ? createPlayOutcomeSession(
-      restoredSession.track.id,
+      trackKey(restoredSession.track),
       restoredSession.historyRecorded,
       restoredSession.historyGeneration,
     )
@@ -341,8 +346,10 @@ function stopPlayClock(session = playOutcomeSession) {
     session.clockStartedAt = 0
   }
 }
-function resetPlayOutcome(trackId: string | null, historyRecorded = false, historyGeneration?: number) {
-  playOutcomeSession = trackId ? createPlayOutcomeSession(trackId, historyRecorded, historyGeneration) : null
+function resetPlayOutcome(track: Track | null, historyRecorded = false, historyGeneration?: number) {
+  playOutcomeSession = track
+    ? createPlayOutcomeSession(trackKey(track), historyRecorded, historyGeneration)
+    : null
 }
 function bindHistoryWrite(
   session: PlayOutcomeSession,
@@ -364,7 +371,8 @@ function bindHistoryWrite(
         transaction.rollbackState = { ...transaction.rollbackState, ...history }
         syncCommittedSession(usePlayer.getState())
       }
-      if (playOutcomeSession === session && usePlayer.getState().track?.id === session.trackId) set(history)
+      const track = usePlayer.getState().track
+      if (playOutcomeSession === session && track && trackKey(track) === session.trackId) set(history)
       saveSource?.()
       void Promise.all([invalidate('/library/history'), invalidate('/library/summary')]).catch(() => {})
       // 页面退出时暂存的 outcome 可能先于 history 到达；记录建立后立即补发。
@@ -453,9 +461,13 @@ function resumeOutcomeAfterPageShow(event: PageTransitionEvent) {
   void flushPendingPlayOutcomes()
   if (!event.persisted) return
   const state = usePlayer.getState()
-  const trackId = state.track?.id
-  if (!trackId || !playOutcomeSession?.sent) return
-  playOutcomeSession = createPlayOutcomeSession(trackId, state.historyRecorded, state.historyGeneration)
+  const { track } = state
+  if (!track || !playOutcomeSession?.sent) return
+  playOutcomeSession = createPlayOutcomeSession(
+    trackKey(track),
+    state.historyRecorded,
+    state.historyGeneration,
+  )
   if (state.playing) startPlayClock(playOutcomeSession)
 }
 
@@ -517,7 +529,7 @@ function checkpointBookProgress(reason: 'tick' | 'seek' | 'ended' | 'checkpoint'
   const session = transaction ? transaction.previousOutcome : playOutcomeSession
   const state = transaction?.rollbackState ?? usePlayer.getState()
   const { track } = state
-  if (!track || !session || session.owner.aborted || session.trackId !== track.id) return
+  if (!track || !session || session.owner.aborted || session.trackId !== trackKey(track)) return
   const contextId = chapterContextId(track, queueBookId(track, state))
   if (!contextId) return
   const completed = reason === 'ended'
@@ -552,15 +564,16 @@ function currentQueueTrack(state: PlayerState) {
     : state.track
 }
 function unqueuedTracks(queue: Track[], tracks: Track[]) {
-  const queued = new Set(queue.map((item) => item.id))
+  const queued = new Set(queue.map(trackKey))
   return tracks.filter((item) => {
-    if (queued.has(item.id)) return false
-    queued.add(item.id)
+    const key = trackKey(item)
+    if (queued.has(key)) return false
+    queued.add(key)
     return true
   })
 }
 function placeAfterCurrent(queue: Track[], track: Track, currentId?: string) {
-  const next = queue.findIndex((item) => item.id === currentId) + 1
+  const next = queue.findIndex((item) => trackKey(item) === currentId) + 1
   return [...queue.slice(0, next), track, ...queue.slice(next)]
 }
 function failPlayback(message: string) {
@@ -742,13 +755,14 @@ function getAudio() {
     const track = state.track
     updateMediaSession(track, true)
     if (!track) return
-    const session = ensurePlayOutcomeSession(track.id, state.historyRecorded, state.historyGeneration)
+    const key = trackKey(track)
+    const session = ensurePlayOutcomeSession(key, state.historyRecorded, state.historyGeneration)
     startPlayClock(session)
     const book = chapterContextId(track, queueBookId(track, state))
     if (book && getPreferences().rememberProgress)
       selectSyncedBookChapter(track, book, bookChapterPage(book, track.id))
     if (!state.historyRecorded && !session.historyReady) {
-      const kind = historyKindFor(state.collectionId, state.trackIds, track.id)
+      const kind = historyKindFor(state.collectionId, state.trackIds, key)
       const contextId = kind === 'track' ? undefined : state.collectionId
       const directoryTitle = directoryIntent?.id === contextId ? directoryIntent?.title : undefined
       bindHistoryWrite(
@@ -756,7 +770,7 @@ function getAudio() {
         send(
           '/library/history',
           'POST',
-          { trackId: track.id, kind, ...(contextId ? { contextId } : {}) },
+          { trackId: key, kind, ...(contextId ? { contextId } : {}) },
           session.owner,
         ),
         contextId ? prepareRecentSource(contextId, track, directoryTitle) : undefined,
@@ -808,7 +822,7 @@ function getAudio() {
     flushPlayOutcome(true)
     if (mode === 'single' && !bookQueue) {
       // 单曲循环属于再次播放：重置历史标记与结局统计，重复强度才会累加。
-      resetPlayOutcome(track?.id ?? null)
+      resetPlayOutcome(track)
       set({ historyRecorded: false, historyGeneration: undefined })
       player.seek(0)
       void resumeAudio()
@@ -1011,7 +1025,7 @@ function recoverMedia(mediaFormatFailure?: MediaFormatFailure) {
     pendingSeek = { version: requestVersion, value: position, explicit: pendingSeek?.explicit }
     try {
       audio.pause()
-      loadMedia(audio, streamURL(state.track.id, ref.id), { ...ref, mode: 'relay' })
+      loadMedia(audio, streamURL(trackKey(state.track), ref.id), { ...ref, mode: 'relay' })
       set({ position, playing: false, loading: true })
       if (audio.readyState >= 1) restorePosition()
       void resumeAudio()
@@ -1168,7 +1182,7 @@ async function requestPlayInfo(
   if (excluded.length) query.set('excludeSources', excluded.join(','))
   // 原 play-info handler 已承接音质与换源参数，不探测别名或吞掉真实解析错误。
   const request = (owner: AbortSignal) =>
-    api<PlayInfo>(`/tracks/${idPath(track.id)}/play-info?${query}`, {
+    api<PlayInfo>(`/tracks/${idPath(trackKey(track))}/play-info?${query}`, {
       signal: owner,
     })
   if (timeoutMs === undefined) return request(signal)
@@ -1208,7 +1222,7 @@ async function readAudioSpec(track: Track, id: PlayInfo['audioSpecId'], version:
   try {
     const { audioSpec } =
       (await api<{ audioSpec?: AudioSpec }>(
-        `/tracks/${idPath(track.id)}/audio-spec?ref=${encodeURIComponent(id)}`,
+        `/tracks/${idPath(trackKey(track))}/audio-spec?ref=${encodeURIComponent(id)}`,
         { signal: controller.signal, timeoutMs: 4_000 },
       )) ?? {}
     if (controller.signal.aborted || version !== requestVersion || !activeMedia()) return
@@ -1270,12 +1284,13 @@ async function onlinePlayback(
   version: number,
   playbackDeadline: number,
 ) {
+  const key = trackKey(track)
   const stream = options.stream
   if (stream && transport !== 'direct') {
     // 只从已校验的歌曲 ID 和短期引用构造本站路径，不接受缓存中的任意 URL。
-    const url = streamURL(track.id, stream.id)
+    const url = streamURL(key, stream.id)
     const info: PlayInfo = {
-      trackId: track.id,
+      trackId: key,
       direct: true,
       url,
       mimeType: '',
@@ -1444,11 +1459,11 @@ async function onlinePlayback(
       throw new Error('音源未切换成功，请检查可用音源后重试。')
     // HTTPS 页面不能播放 HTTP。只在混合内容错误时排除已返回的源。
     try {
-      url = validatePlayInfo(info, track.id)
+      url = validatePlayInfo(info, key)
       if (transport === 'relay') {
         if (!validStreamId(info.streamId))
           throw new Error('未取得服务器中转地址，请检查服务端版本或切换音频传输方式。')
-        url = streamURL(track.id, info.streamId)
+        url = streamURL(key, info.streamId)
       }
       const rank = playbackRank(info.verifiedTier)
       if ((!rank && !best) || rank >= playbackRank(tier))
@@ -1506,11 +1521,10 @@ async function resolveTrack(track: Track, options: ResolveOptions): Promise<Reso
   const previousDesiredPlaying = previousTransaction?.previousDesiredPlaying ?? desiredPlaying
   const rollbackState = previousTransaction?.rollbackState ?? options.rollbackState ?? snapshot
   const commitSelection = options.commitSelection ?? previousTransaction?.commitSelection
+  const key = trackKey(track)
+  const previousKey = trackKey(rollbackState.track)
   const switchingCurrentQuality =
-    options.reason === 'quality' &&
-    previousMediaActive &&
-    !commitSelection &&
-    rollbackState.track?.id === track.id
+    options.reason === 'quality' && previousMediaActive && !commitSelection && previousKey === key
   const version = ++requestVersion
   const transaction: ResolveTransaction = {
     version,
@@ -1590,7 +1604,7 @@ async function resolveTrack(track: Track, options: ResolveOptions): Promise<Reso
     if (
       options.reason === 'track' &&
       previousMediaActive &&
-      rollbackState.track?.id !== track.id &&
+      previousKey !== key &&
       transaction.oldMediaWaiting &&
       !transaction.oldMediaInterrupted
     ) {
@@ -1752,25 +1766,31 @@ async function requestDirectory(
 async function playCollectionSelection(
   collectionId: string,
   tracks: Track[],
-  startId?: string,
+  start?: Track,
   bookMode?: BookMode,
   directory?: DirectoryIntent,
 ) {
-  const selected = startId ? tracks.find((track) => track.id === startId) : tracks[0]
+  const isBook = isAudiobookCollection(collectionId)
+  const startRequested = !!start || !!directory?.startId
+  const selected = startRequested
+    ? directory
+      ? start
+      : tracks.find((track) => trackKey(track) === trackKey(start))
+    : tracks[0]
   if (!selected) {
-    if (startId) notify('未在目录中找到所选条目，请刷新后重试。', 'error')
+    if (startRequested) notify('未在目录中找到所选条目，请刷新后重试。', 'error')
     return
   }
   if (!canMatchLocal(selected) && !guardOnlineOperation(selected, 'batch')) return
   const state = usePlayer.getState()
-  const isBook = isAudiobookCollection(collectionId)
+  const selectedKey = trackKey(selected)
   const bookQueue = isBook && directory?.bookWindow ? 'window' : undefined
   if (
-    startId &&
+    startRequested &&
     !bookMode &&
     state.collectionId === collectionId &&
     (!isBook || state.bookQueue === 'full') &&
-    state.queue.some((track) => track.id === selected.id)
+    state.queue.some((track) => trackKey(track) === selectedKey)
   ) {
     return player.play(selected, undefined, { preserveCollection: true, directory })
   }
@@ -1825,7 +1845,7 @@ async function playCollectionSelection(
       set({
         queue,
         collectionId,
-        trackIds: queue.map((track) => track.id),
+        trackIds: queue.map(trackKey),
         bookQueue: bookQueue ?? 'full',
         nextTrackIds: [],
       })
@@ -1858,7 +1878,7 @@ async function loadFollowingBookEpisodes(
 ) {
   const current = await findBookChapter(id, chapterId, signal)
   if (!current) throw new Error('未找到当前章节，请重新打开目录后重试。')
-  const known = new Set(knownTracks.map((track) => track.id))
+  const known = new Set(knownTracks.map(trackKey))
   let hasMore = false
   const tracks = await loadBookEpisodes(
     current,
@@ -1867,13 +1887,13 @@ async function loadFollowingBookEpisodes(
       const items = page.tracks ?? []
       const start = page.page === current.page ? items.findIndex((track) => track.id === chapterId) + 1 : 0
       hasMore = page.page * page.pageSize < page.total
-      return items.slice(start).some((track) => !known.has(track.id))
+      return items.slice(start).some((track) => !known.has(trackKey(track)))
     },
     current.page,
   )
   const index = tracks.findIndex((track) => track.id === chapterId)
   if (index === -1) throw new Error('未找到当前章节，请重新打开目录后重试。')
-  const following = tracks.slice(index + 1).filter((track) => !known.has(track.id))
+  const following = tracks.slice(index + 1).filter((track) => !known.has(trackKey(track)))
   if (!following.length && hasMore) throw new Error('目录未返回新的章节，请重新打开目录后重试。')
   return { tracks: following, hasMore }
 }
@@ -1887,6 +1907,7 @@ function continueBookWindow(state: PlayerState, chapter: Track, automatic: boole
     startId: chapter.id,
     continuation: true,
   }
+  const key = trackKey(chapter)
   let hasMore = false
   return requestDirectory(
     intent,
@@ -1898,16 +1919,18 @@ function continueBookWindow(state: PlayerState, chapter: Track, automatic: boole
     { empty: '这本书已听完', error: '后续章节加载失败' },
     async (tracks) => {
       const latest = usePlayer.getState()
+      const current = currentQueueTrack(latest)
       if (
         latest.collectionId !== intent.id ||
         latest.bookQueue !== 'window' ||
-        currentQueueTrack(latest)?.id !== chapter.id
+        !current ||
+        trackKey(current) !== key
       )
         return
       const known = new Set(latest.trackIds)
       const additions = unqueuedTracks(
         latest.queue,
-        tracks.filter((track) => !known.has(track.id)),
+        tracks.filter((track) => !known.has(trackKey(track))),
       )
       if (!additions.length) {
         if (hasMore) throw new Error('目录未返回新的章节，请重新打开目录后重试。')
@@ -1917,7 +1940,7 @@ function continueBookWindow(state: PlayerState, chapter: Track, automatic: boole
       }
       set({
         queue: [...latest.queue, ...additions],
-        trackIds: [...new Set([...latest.trackIds, ...additions.map((track) => track.id)])],
+        trackIds: [...new Set([...latest.trackIds, ...additions.map(trackKey)])],
         bookQueue: hasMore ? 'window' : 'full',
       })
       return player.play(additions[0]!, undefined, { preserveCollection: true, directory: intent, automatic })
@@ -2085,10 +2108,10 @@ export const player = {
     const history = { historyRecorded: false, historyGeneration: undefined }
     const transaction = activeResolveTransaction
     if (transaction && !transaction.committing) {
-      resetPlayOutcome(transaction.previousTrack?.id ?? null)
+      resetPlayOutcome(transaction.previousTrack)
       transaction.previousOutcome = playOutcomeSession
       transaction.rollbackState = { ...transaction.rollbackState, ...history }
-    } else resetPlayOutcome(usePlayer.getState().track?.id ?? null)
+    } else resetPlayOutcome(usePlayer.getState().track)
     set(history)
   },
   // 退出登录时一并重置本机的播放偏好。
@@ -2106,7 +2129,7 @@ export const player = {
     sessionPersistence.withoutSaving(() => {
       resetPlayback()
       const restored = readRestoredSession()
-      resetPlayOutcome(restored.track?.id ?? null, restored.historyRecorded, restored.historyGeneration)
+      resetPlayOutcome(restored.track, restored.historyRecorded, restored.historyGeneration)
       set({
         ...restored,
         requestedQuality: restored.quality,
@@ -2131,13 +2154,12 @@ export const player = {
     const intent: DirectoryIntent = { id, title, controller: new AbortController(), startId, bookMode }
     return requestDirectory(intent, load, messages, (tracks) => {
       intent.bookWindow = typeof bookWindow === 'function' ? bookWindow() : bookWindow
-      return player.playCollection(
-        id,
-        tracks,
-        tracks.find((track) => track.id === startId),
-        bookMode,
-        intent,
-      )
+      const start = startId
+        ? tracks.find(
+            (track) => trackKey(track) === startId || (isAudiobookCollection(id) && track.id === startId),
+          )
+        : undefined
+      return player.playCollection(id, tracks, start, bookMode, intent)
     })
   },
   // 集合身份和队列随同一次曲目选择提交。
@@ -2149,7 +2171,7 @@ export const player = {
     directory?: DirectoryIntent,
   ) {
     if (!directory) changeDirectoryIntent()
-    return playCollectionSelection(collectionId, tracks, directory?.startId ?? start?.id, bookMode, directory)
+    return playCollectionSelection(collectionId, tracks, start, bookMode, directory)
   },
   play(track: Track, queue?: Track[], options: PlayOptions = {}): Promise<void> {
     const directory = options.directory
@@ -2158,12 +2180,14 @@ export const player = {
     if (!canMatchLocal(track) && !guardOnlineOperation(track, 'play')) return Promise.resolve()
     const previousState = usePlayer.getState()
     const previousTrack = currentQueueTrack(previousState)
+    const previousKey = trackKey(previousTrack)
+    const key = trackKey(track)
     const requestedQueue =
       queue?.length && !options.preserveCollection ? unqueuedTracks([], queue) : undefined
     if (
       !requestedQueue &&
       !options.preserveCollection &&
-      previousTrack?.id === track.id &&
+      previousKey === key &&
       activeMedia() &&
       !audio?.ended
     )
@@ -2173,9 +2197,7 @@ export const player = {
     const chapterContext =
       options.collectionId ?? (!requestedQueue ? queueBookId(track, previousState) : undefined)
     const playedId =
-      options.automatic && previousTrack?.id !== track.id && getPreferences().clearPlayed
-        ? previousTrack?.id
-        : undefined
+      options.automatic && previousKey !== key && getPreferences().clearPlayed ? previousKey : undefined
     let selectionCommitted = false
     return resolveTrack(track, {
       position: options.restart ? 0 : (options.position ?? chapterPosition(track, chapterContext) ?? 0),
@@ -2189,25 +2211,21 @@ export const player = {
         if (selectionCommitted) return
         selectionCommitted = true
         flushPlayOutcome(false)
-        resetPlayOutcome(track.id)
+        resetPlayOutcome(track)
         set((state) => {
           // 解析时编辑的队列优先，成功和普通失败都只补入选中的曲目。
           const replacement = deletedTrackIds
-            ? requestedQueue?.filter((item) => !deletedTrackIds.has(item.id))
+            ? requestedQueue?.filter((item) => !deletedTrackIds.has(trackKey(item)))
             : requestedQueue
           const replace = replacement && state.queue === previousState.queue
           let nextQueue = replace ? replacement : state.queue
-          const alreadyQueued = nextQueue.some((item) => item.id === track.id)
+          const alreadyQueued = nextQueue.some((item) => trackKey(item) === key)
           if (!alreadyQueued)
-            nextQueue = placeAfterCurrent(nextQueue, track, requestedQueue ? undefined : previousTrack?.id)
+            nextQueue = placeAfterCurrent(nextQueue, track, requestedQueue ? undefined : previousKey)
           const preserve = options.preserveCollection || (!requestedQueue && alreadyQueued)
           const collectionId = options.collectionId ?? (preserve ? state.collectionId : null)
           const trackIds =
-            replacement && options.collectionId
-              ? replacement.map((item) => item.id)
-              : preserve
-                ? state.trackIds
-                : []
+            replacement && options.collectionId ? replacement.map(trackKey) : preserve ? state.trackIds : []
           const bookQueue =
             options.bookQueue !== undefined
               ? options.bookQueue
@@ -2220,11 +2238,9 @@ export const player = {
           return {
             collectionId,
             trackIds: playedId ? trackIds.filter((id) => id !== playedId) : trackIds,
-            bookQueue: members && nextQueue.every((item) => members.has(item.id)) ? bookQueue : null,
-            queue: playedId ? nextQueue.filter((item) => item.id !== playedId) : nextQueue,
-            nextTrackIds: replace
-              ? []
-              : state.nextTrackIds.filter((id) => id !== track.id && id !== playedId),
+            bookQueue: members && nextQueue.every((item) => members.has(trackKey(item))) ? bookQueue : null,
+            queue: playedId ? nextQueue.filter((item) => trackKey(item) !== playedId) : nextQueue,
+            nextTrackIds: replace ? [] : state.nextTrackIds.filter((id) => id !== key && id !== playedId),
             // 暂停取消和普通失败也会提交选曲，重试与会话恢复要沿用新曲目的音质。
             quality: state.requestedQuality,
             historyRecorded: false,
@@ -2359,7 +2375,8 @@ export const player = {
     const { queue, mode, bookQueue, nextTrackIds } = state
     if (!queue.length) return
     const track = currentQueueTrack(state)
-    const current = queue.findIndex((item) => item.id === track?.id)
+    const key = trackKey(track)
+    const current = queue.findIndex((item) => trackKey(item) === key)
     if (bookQueue && track && direction === 1 && current + 1 >= queue.length) {
       if (automatic) {
         desiredPlaying = false
@@ -2371,7 +2388,7 @@ export const player = {
     }
     const upcoming =
       !bookQueue && direction === 1 && mode === 'shuffle' && nextTrackIds.length
-        ? queue.find((item) => item.id === nextTrackIds[0])
+        ? queue.find((item) => trackKey(item) === nextTrackIds[0])
         : undefined
     const offset =
       !bookQueue && current >= 0 && mode === 'shuffle' && queue.length > 1
@@ -2460,27 +2477,30 @@ export const player = {
   enqueueNext(track: Track) {
     const state = usePlayer.getState()
     const current = currentQueueTrack(state)
-    if (current?.id === track.id) return false
+    const currentKey = current ? trackKey(current) : undefined
+    const key = trackKey(track)
+    if (currentKey === key) return false
     const { queue, nextTrackIds, mode } = state
-    const index = queue.findIndex((item) => item.id === track.id)
-    const currentIndex = queue.findIndex((item) => item.id === current?.id)
+    const index = queue.findIndex((item) => trackKey(item) === key)
+    const currentIndex = queue.findIndex((item) => trackKey(item) === currentKey)
     if (index === currentIndex + 1 && mode !== 'shuffle') return true
-    const remaining = queue.filter((item) => item.id !== track.id)
+    const remaining = queue.filter((item) => trackKey(item) !== key)
     cancelStartupPlayback()
     if (directoryIntent?.continuation) changeDirectoryIntent()
     set({
-      queue: placeAfterCurrent(remaining, queue[index] ?? track, current?.id),
+      queue: placeAfterCurrent(remaining, queue[index] ?? track, currentKey),
       bookQueue: null,
-      nextTrackIds: [track.id, ...nextTrackIds.filter((id) => id !== track.id)],
+      nextTrackIds: [key, ...nextTrackIds.filter((id) => id !== key)],
     })
     return true
   },
   remove(id: string) {
     cancelStartupPlayback()
     const state = usePlayer.getState()
-    if (currentQueueTrack(state)?.id !== id)
+    const current = currentQueueTrack(state)
+    if (!current || trackKey(current) !== id)
       set({
-        queue: state.queue.filter((item) => item.id !== id),
+        queue: state.queue.filter((item) => trackKey(item) !== id),
         nextTrackIds: state.nextTrackIds.filter((item) => item !== id),
       })
   },
@@ -2490,18 +2510,18 @@ export const player = {
     const state = usePlayer.getState()
     const current = currentQueueTrack(state)
     const remaining: QueueItems = {
-      queue: state.queue.filter((item) => !deleted.has(item.id)),
+      queue: state.queue.filter((item) => !deleted.has(trackKey(item))),
       trackIds: state.trackIds.filter((id) => !deleted.has(id)),
       nextTrackIds: state.nextTrackIds.filter((id) => !deleted.has(id)),
     }
-    if (current && deleted.has(current.id)) {
+    if (current && deleted.has(trackKey(current))) {
       // 删除正在播放的文件时停止媒体，并直接提交删减后的队列。
       resetPlayback(remaining)
       return
     }
     const transaction = activeResolveTransaction
     if (resolving && transaction?.version === requestVersion && !transaction.committing) {
-      if (state.track && deleted.has(state.track.id)) {
+      if (state.track && deleted.has(trackKey(state.track))) {
         cancelSelection(transaction)
         changeDirectoryIntent()
       } else if (transaction.commitSelection) {

@@ -133,7 +133,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v7.2.0
         with:
-          node-version: '26.15.0'
+          node-version: '26.15.1'
           cache: npm
           cache-dependency-path: android/tools/sdk/package-lock.json
       - name: 校验公开全源码 baseline
@@ -170,7 +170,7 @@ jobs:
         run: |
           set -euo pipefail
           yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager 'platforms;android-37.2' 'ndk;30.0.16248370' 'cmake;4.1.2'
+          sdkmanager 'platforms;android-37.2' 'ndk;30.0.16248370' 'cmake;4.4.5'
       - name: 校验 Android 发布脚本
         run: |
           set -euo pipefail
@@ -316,7 +316,7 @@ jobs:
           (set +o pipefail; yes | sdkmanager --licenses > "$DEVICE_LOG_DIR/sdk-licenses.log" 2>&1)
           for attempt in 1 2 3; do
             install_log="$DEVICE_LOG_DIR/sdk-install-attempt-${attempt}.log"
-            if sdkmanager --channel=0 'platforms;android-37.2' 'ndk;30.0.16248370' 'cmake;4.1.2' 'emulator' "$image" \
+            if sdkmanager --channel=0 'platforms;android-37.2' 'ndk;30.0.16248370' 'cmake;4.4.5' 'emulator' "$image" \
               2>&1 | tee "$install_log"; then
               break
             else
@@ -695,7 +695,7 @@ jobs:
         run: |
           set -euo pipefail
           yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager 'platforms;android-37.2' 'ndk;30.0.16248370' 'cmake;4.1.2'
+          sdkmanager 'platforms;android-37.2' 'ndk;30.0.16248370' 'cmake;4.4.5'
       - name: 解码临时正式 keystore
         shell: bash
         run: |

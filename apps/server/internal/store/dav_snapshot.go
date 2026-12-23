@@ -48,7 +48,7 @@ func (s *Store) DAVSnapshot(ctx context.Context) (davsync.Rows, error) {
 	}
 	out["favorites"] = []davsync.Row{}
 	err = davReadPayload(ctx, tx, "SELECT payload FROM favorite_tracks ORDER BY added_at DESC,id", func(track model.Track) {
-		if row := davSong(track, "", aliases[track.ID]); row != nil {
+		if row := davSong(track, aliases[model.TrackKey(track)]); row != nil {
 			out["favorites"] = append(out["favorites"], row)
 		}
 	})
@@ -93,8 +93,12 @@ func snapshotDAVPlaylists(ctx context.Context, tx *sql.Tx, aliases map[string]st
 	if err != nil {
 		return nil, err
 	}
-	result := make([]davsync.Row, 0)
-	byID := make(map[string]davsync.Row)
+	type playlist struct {
+		p        model.UserPlaylist
+		remoteID string
+	}
+	playlists := make([]playlist, 0)
+	byID := make(map[string]int)
 	for rows.Next() {
 		var p model.UserPlaylist
 		var source model.PlaylistSource
@@ -110,20 +114,29 @@ func snapshotDAVPlaylists(ctx context.Context, tx *sql.Tx, aliases map[string]st
 				return nil, err
 			}
 		}
-		item := projectDAVPlaylist(p, linked, aliases)
-		byID[p.ID] = item
-		result = append(result, item)
+		byID[p.ID] = len(playlists)
+		playlists = append(playlists, playlist{p, linked})
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	// 基线只读一次，避免将万首歌单的成员记录复制到每行曲目中。
+	// 按顺序读取，每次仅留一张歌单的原始曲目，正文与来源基线一起投影。
 	rows, err = tx.QueryContext(ctx, "SELECT playlist_id,payload FROM user_playlist_tracks ORDER BY playlist_id,position")
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	result := make([]davsync.Row, len(playlists))
+	project := func(index int, tracks []model.Track) error {
+		item := playlists[index]
+		item.p.Tracks = tracks
+		row, err := projectDAVPlaylist(item.p, item.remoteID, aliases)
+		result[index] = row
+		return err
+	}
+	current := -1
+	var tracks []model.Track
 	for rows.Next() {
 		var id, raw string
 		var track model.Track
@@ -133,12 +146,34 @@ func snapshotDAVPlaylists(ctx context.Context, tx *sql.Tx, aliases map[string]st
 		if err := json.Unmarshal([]byte(raw), &track); err != nil {
 			return nil, err
 		}
-		if song := davSong(track, "", aliases[track.ID]); song != nil {
-			item := byID[id]
-			item["songs"] = append(item["songs"].([]davsync.Row), song)
+		index := byID[id]
+		if index != current {
+			if current != -1 {
+				if err := project(current, tracks); err != nil {
+					return nil, err
+				}
+			}
+			current = index
+			tracks = tracks[:0]
+		}
+		tracks = append(tracks, track)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if current != -1 {
+		if err := project(current, tracks); err != nil {
+			return nil, err
 		}
 	}
-	return result, rows.Err()
+	for i, row := range result {
+		if row == nil {
+			if err := project(i, nil); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return result, nil
 }
 
 func snapshotDAVHistory(ctx context.Context, tx *sql.Tx, collections map[string]model.Collection, aliases map[string]string) ([]davsync.Row, []davsync.Row, error) {
@@ -161,11 +196,7 @@ func snapshotDAVHistory(ctx context.Context, tx *sql.Tx, collections map[string]
 			entry.PlayedAt /= 1_000_000
 		}
 		entry.PlayedAt = davTimestamp(entry.PlayedAt)
-		fallbackAlbum := ""
-		if entry.Kind == model.HistoryKindAudiobook {
-			fallbackAlbum = entry.ContextID
-		}
-		if song := davSong(entry.Track, fallbackAlbum, aliases[entry.Track.ID]); song != nil {
+		if song := davSong(entry.Track, aliases[model.TrackKey(entry.Track)]); song != nil {
 			song["playedAt"] = entry.PlayedAt
 			recents = append(recents, song)
 		}

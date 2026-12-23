@@ -1,4 +1,4 @@
-import { player, usePlayer } from '../stores/player'
+import { currentBookId, player, usePlayer } from '../stores/player'
 import { readBookResumePoint } from './android-sync-progress'
 import { fetchBookPage, findBookChapter, loadBookEpisodes } from './book-episodes'
 import { getPreferences } from './preferences'
@@ -12,13 +12,8 @@ export function playBook(
   mode?: 'resume' | 'restart',
   page?: BookAlbum,
 ) {
-  const { collectionId, track, trackIds } = usePlayer.getState()
-  const current =
-    track &&
-    ((collectionId === id && trackIds.includes(track.id)) ||
-      (track.bookAlbumId && 'kw:book_album_' + track.bookAlbumId === id))
-      ? track.id
-      : undefined
+  const state = usePlayer.getState()
+  const current = currentBookId(state) === id ? state.track?.id : undefined
   const saved = mode === 'resume' && getPreferences().rememberProgress ? readBookResumePoint(id) : undefined
   const target = mode === 'resume' ? (current ?? saved?.track.id ?? startId) : startId
   let windowed = false

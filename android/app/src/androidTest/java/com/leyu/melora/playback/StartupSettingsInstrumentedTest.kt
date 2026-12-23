@@ -348,7 +348,12 @@ class StartupSettingsInstrumentedTest {
     fun existingDiagnosticLogKeepsHistoryAfterTransientOpenFailure() =
         verifyDiagnosticAppend(DiagnosticOpenRace.FAIL_EXISTING_OPEN)
 
-    private enum class DiagnosticOpenRace { REMOVE_BEFORE_OPEN, REMOVE_AFTER_OPEN, FAIL_EXISTING_OPEN }
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q)
+    @Test
+    fun diagnosticLogSurvivesAStaleMediaStorePathAndReusesItsNumberedFile() =
+        verifyDiagnosticAppend(DiagnosticOpenRace.INSERT_CONFLICT)
+
+    private enum class DiagnosticOpenRace { REMOVE_BEFORE_OPEN, REMOVE_AFTER_OPEN, FAIL_EXISTING_OPEN, INSERT_CONFLICT }
 
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
     private fun verifyDiagnosticAppend(race: DiagnosticOpenRace? = null) = withDiagnosticLogOff {
@@ -360,7 +365,15 @@ class StartupSettingsInstrumentedTest {
             override fun query(uri: Uri, projection: Array<out String>?, selection: String?,
                 selectionArgs: Array<out String>?, sortOrder: String?): Cursor? =
                 downloads.query(uri, projection, selection, selectionArgs, sortOrder)
-            override fun insert(uri: Uri, values: ContentValues?) = downloads.insert(uri, values)
+            override fun insert(uri: Uri, values: ContentValues?): Uri? {
+                if (race == DiagnosticOpenRace.INSERT_CONFLICT &&
+                    values?.getAsString(MediaStore.MediaColumns.DISPLAY_NAME) == StartupLogger.STARTUP_FILE
+                ) {
+                    pendingRace = null
+                    throw SQLiteConstraintException("UNIQUE constraint failed: files._data")
+                }
+                return downloads.insert(uri, values)
+            }
             override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) =
                 downloads.delete(uri, selection, selectionArgs)
             override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {

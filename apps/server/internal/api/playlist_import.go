@@ -166,12 +166,12 @@ func (s *Server) importDuplicates(ctx context.Context, src *model.PlaylistSource
 func playlistDiff(tracks, previous []model.Track) ([]model.Track, int) {
 	known := make(map[string]bool, len(previous))
 	for _, t := range previous {
-		known[t.ID] = true
+		known[model.TrackKey(t)] = true
 	}
 	changed := []model.Track{}
 	count := 0
 	for _, t := range tracks {
-		if !known[t.ID] {
+		if !known[model.TrackKey(t)] {
 			count++
 			if count <= 100 {
 				changed = append(changed, t)

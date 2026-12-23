@@ -1,3 +1,4 @@
+import { trackKey } from './track-key'
 import { api } from './api'
 import {
   CLIENT_DATA_KEYS,
@@ -154,7 +155,7 @@ export function startClientState(
       bindQueue(saved, local, seed, false)
       disconnectedPosition = undefined
       if (seed.queue) migration = seed
-      else if (queueKey && unsentPlayback && unsentPlayback.trackId === local.track?.id)
+      else if (queueKey && unsentPlayback && unsentPlayback.trackId === trackKey(local.track))
         pending = { ...pending, queueKey, playback: unsentPlayback }
       unsentPlayback = undefined
       void flush()

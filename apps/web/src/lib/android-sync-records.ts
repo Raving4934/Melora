@@ -1,3 +1,4 @@
+import { trackKey } from './track-key'
 import { useMemo, useSyncExternalStore } from 'react'
 import { useAPI } from './api'
 import {
@@ -74,7 +75,8 @@ export function latest<T>(old: T[], incoming: T[], key: (row: T) => string, time
   return { rows: [...rows.values()], added }
 }
 
-export const songIdentity = (row: AndroidSong) => JSON.stringify([toWebTrack(row)?.id, !!row.isBookChapter])
+export const songIdentity = (row: AndroidSong) =>
+  JSON.stringify([trackKey(toWebTrack(row)), !!row.isBookChapter])
 export const containerIdentity = (row: AndroidRecent) => JSON.stringify([row.source, row.kind, row.id])
 
 export function mergeBackupRecords(update: Partial<BackupRecords>) {
@@ -159,7 +161,12 @@ export function toImportedEntry(song: AndroidSong): HistoryEntry | undefined {
 }
 
 export function mergeRecentEntries(remote: HistoryEntry[], local: AndroidSong[], kind?: 'audiobook') {
-  const key = (entry: HistoryEntry) => (entry.kind === 'audiobook' ? 'book:' : '') + entry.track.id
+  const key = (entry: HistoryEntry) =>
+    trackKey(
+      entry.track.bookAlbumId || entry.kind !== 'audiobook'
+        ? entry.track
+        : { id: entry.track.id, bookAlbumId: entry.contextId },
+    )
   const entries = new Map(remote.map((entry) => [key(entry), entry]))
   for (const song of local) {
     const entry = toImportedEntry(song)

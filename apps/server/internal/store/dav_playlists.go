@@ -11,47 +11,97 @@ import (
 	"melora/internal/model"
 )
 
-func davPlaylistUID(id string, aliases map[string]string) string {
+func davPlaylistUID(key string, aliases map[string]string) string {
+	id, album := model.SplitTrackKey(key)
 	platform, mid, ok := strings.Cut(id, ":")
 	if !ok || !davPlatform(platform) || !davPlatformID.MatchString(mid) {
 		return ""
 	}
-	if originalMid := aliases[id]; originalMid != "" {
-		mid = originalMid
+	if original := aliases[key]; original != "" {
+		mid = original
+	} else if album != "" {
+		mid = "MUSIC_" + mid
 	}
 	return platform + "_" + mid
 }
 
-func projectDAVPlaylist(p model.UserPlaylist, remoteID string, aliases map[string]string) davsync.Row {
-	row := davsync.Row{"id": remoteID, "name": p.Title, "songs": []davsync.Row{}}
-	if source := p.ImportSource; source != nil {
-		row["importSource"] = davsync.Row{"source": source.Source, "value": source.Value}
-		for field, ids := range map[string][]string{
-			"lastSyncedUids": p.LastSyncedIDs, "excludedImportedUids": p.ExcludedImportedIDs, "locallyAddedUids": p.LocallyAddedIDs,
-		} {
-			if ids == nil {
-				continue
+func projectDAVPlaylist(p model.UserPlaylist, remoteID string, aliases map[string]string) (davsync.Row, error) {
+	row := davsync.Row{"id": remoteID, "name": p.Title}
+	assigned := make(map[string]string, len(p.Tracks))
+	used := make(map[string]bool, len(p.Tracks))
+	// 一个歌单内的章节和单曲须使用不同的安卓编号，成员基线与曲目共用这张映射。
+	uidFor := func(key string) (string, error) {
+		if uid := assigned[key]; uid != "" {
+			return uid, nil
+		}
+		uid := davPlaylistUID(key, aliases)
+		if uid == "" {
+			return "", nil
+		}
+		if used[uid] {
+			mid, kuwo := strings.CutPrefix(uid, "kw_")
+			alternate := davsync.AlternateKuwoMid(mid)
+			if !kuwo || alternate == "" || used["kw_"+alternate] {
+				return "", ErrPlaylistConflict
 			}
-			values := make([]string, 0, len(ids))
-			seen := make(map[string]bool, len(ids))
-			for _, id := range ids {
-				if uid := davPlaylistUID(id, aliases); uid != "" && !seen[uid] {
-					values = append(values, uid)
-					seen[uid] = true
+			uid = "kw_" + alternate
+		}
+		used[uid], assigned[key] = true, uid
+		return uid, nil
+	}
+	// 安卓按原编号跟踪来源曲目。先为来源基线中的歌曲保留编号，
+	// 即使这首歌已被排除、只剩同号章节在列表里。
+	for _, keys := range [][]string{p.LastSyncedIDs, p.ExcludedImportedIDs} {
+		for _, key := range keys {
+			if _, album := model.SplitTrackKey(key); album == "" {
+				if _, err := uidFor(key); err != nil {
+					return nil, err
 				}
 			}
-			row[field] = values
 		}
 	}
+	songs := make([]davsync.Row, 0, len(p.Tracks))
 	for _, track := range p.Tracks {
-		if song := davSong(track, "", aliases[track.ID]); song != nil {
-			row["songs"] = append(row["songs"].([]davsync.Row), song)
+		song := davSong(track, "")
+		if song == nil {
+			continue
+		}
+		uid, err := uidFor(model.TrackKey(track))
+		if err != nil {
+			return nil, err
+		}
+		_, song["songmid"], _ = strings.Cut(uid, "_")
+		songs = append(songs, song)
+	}
+	row["songs"] = songs
+	if source := p.ImportSource; source != nil {
+		row["importSource"] = davsync.Row{"source": source.Source, "value": source.Value}
+		for _, field := range []struct {
+			name string
+			keys []string
+		}{
+			{"lastSyncedUids", p.LastSyncedIDs}, {"excludedImportedUids", p.ExcludedImportedIDs}, {"locallyAddedUids", p.LocallyAddedIDs},
+		} {
+			if field.keys == nil {
+				continue
+			}
+			values := make([]string, 0, len(field.keys))
+			for _, key := range field.keys {
+				uid, err := uidFor(key)
+				if err != nil {
+					return nil, err
+				}
+				if uid != "" {
+					values = append(values, uid)
+				}
+			}
+			row[field.name] = values
 		}
 	}
-	return row
+	return row, nil
 }
 
-func davPlaylistIDs(raw any, aliases map[string]string) []string {
+func davPlaylistIDs(raw any, members, aliases map[string]string) []string {
 	var uids []string
 	switch values := raw.(type) {
 	case []string:
@@ -67,7 +117,10 @@ func davPlaylistIDs(raw any, aliases map[string]string) []string {
 	ids := make([]string, 0, len(uids))
 	seen := make(map[string]bool, len(uids))
 	for _, uid := range uids {
-		id := aliases[uid]
+		id := members[uid]
+		if id == "" {
+			id = aliases[uid]
+		}
 		if id == "" {
 			platform, mid, ok := strings.Cut(uid, "_")
 			if !ok || !davPlatform(platform) || !davPlatformID.MatchString(mid) {
@@ -93,6 +146,7 @@ func readDAVPlaylist(ctx context.Context, tx *sql.Tx, row davsync.Row, aliases m
 	songs := davPlaylistSongs(row)
 	result.Tracks = make([]model.Track, 0, len(songs))
 	ids := make(map[string]bool, len(songs))
+	members := make(map[string]string, len(songs))
 	for _, song := range songs {
 		track, _, ok := davTrack(song)
 		if !ok {
@@ -101,18 +155,17 @@ func readDAVPlaylist(ctx context.Context, tx *sql.Tx, row davsync.Row, aliases m
 		if err := rememberDAVSong(ctx, tx, song); err != nil {
 			return model.UserPlaylist{}, err
 		}
-		if uid := davsync.Key("songs", song); uid != "" {
-			aliases[uid] = track.ID
-		}
-		if !ids[track.ID] {
+		key := model.TrackKey(track)
+		members[davsync.Key("songs", song)] = key
+		if !ids[key] {
 			result.Tracks = append(result.Tracks, track)
-			ids[track.ID] = true
+			ids[key] = true
 		}
 	}
 	if result.ImportSource != nil {
-		result.LastSyncedIDs = davPlaylistIDs(row["lastSyncedUids"], aliases)
-		result.ExcludedImportedIDs = davPlaylistIDs(row["excludedImportedUids"], aliases)
-		result.LocallyAddedIDs = davPlaylistIDs(row["locallyAddedUids"], aliases)
+		result.LastSyncedIDs = davPlaylistIDs(row["lastSyncedUids"], members, aliases)
+		result.ExcludedImportedIDs = davPlaylistIDs(row["excludedImportedUids"], members, aliases)
+		result.LocallyAddedIDs = davPlaylistIDs(row["locallyAddedUids"], members, aliases)
 		// 旧版 Android 只保存来源基线。缺字段时按与 Android 相同的差集迁移，
 		// 显式的空数组则表示用户没有排除或手动添加任何歌曲。
 		if row["excludedImportedUids"] == nil {
@@ -125,8 +178,8 @@ func readDAVPlaylist(ctx context.Context, tx *sql.Tx, row davsync.Row, aliases m
 		if row["locallyAddedUids"] == nil {
 			baseline := trackIDSet(result.LastSyncedIDs)
 			for _, track := range result.Tracks {
-				if !baseline[track.ID] {
-					result.LocallyAddedIDs = append(result.LocallyAddedIDs, track.ID)
+				if key := model.TrackKey(track); !baseline[key] {
+					result.LocallyAddedIDs = append(result.LocallyAddedIDs, key)
 				}
 			}
 		}
@@ -141,7 +194,12 @@ func davPlaylistAliases(aliases map[string]string) map[string]string {
 	ids := make(map[string]string, len(aliases))
 	for id := range aliases {
 		if uid := davPlaylistUID(id, aliases); uid != "" {
-			ids[uid] = id
+			if previous, exists := ids[uid]; exists && previous != id {
+				// 原始别名有歧义时，当前歌单正文才可区分其含义。
+				ids[uid] = ""
+			} else {
+				ids[uid] = id
+			}
 		}
 	}
 	return ids
@@ -160,7 +218,7 @@ func mergeDAVPlaylistAppends(ctx context.Context, tx *sql.Tx, p *model.UserPlayl
 	excluded := trackIDSet(p.ExcludedImportedIDs)
 	tracks := make([]model.Track, 0, len(remote.Tracks))
 	for _, track := range remote.Tracks {
-		if !excluded[track.ID] {
+		if !excluded[model.TrackKey(track)] {
 			tracks = append(tracks, track)
 		}
 	}
@@ -173,7 +231,7 @@ func mergeDAVPlaylistAppends(ctx context.Context, tx *sql.Tx, p *model.UserPlayl
 		// The existing local list is retained when binding for the first time.
 		// An exclusion cannot simultaneously apply to one of those retained songs.
 		for _, track := range p.Tracks {
-			delete(excluded, track.ID)
+			delete(excluded, model.TrackKey(track))
 		}
 		var kept []string
 		for _, id := range p.ExcludedImportedIDs {
@@ -268,18 +326,16 @@ func (s *Store) RestoreImportedPlaylist(ctx context.Context, row davsync.Row) (m
 	return p, nil
 }
 
-func replaceDAVPlaylist(ctx context.Context, tx *sql.Tx, p *model.UserPlaylist, remote model.UserPlaylist, aliases map[string]string) error {
+func replaceDAVPlaylist(ctx context.Context, tx *sql.Tx, p *model.UserPlaylist, remote model.UserPlaylist) error {
 	online := make(map[string]model.Track, len(p.Tracks))
 	for _, t := range p.Tracks {
-		online[t.ID] = t
+		online[model.TrackKey(t)] = t
 	}
 	incoming := make(map[string]bool, len(remote.Tracks))
 	for i, t := range remote.Tracks {
-		incoming[t.ID] = true
-		if prior, ok := online[t.ID]; ok {
-			if prior.BookAlbumID != t.BookAlbumID {
-				return ErrPlaylistConflict
-			}
+		key := model.TrackKey(t)
+		incoming[key] = true
+		if prior, ok := online[key]; ok {
 			remote.Tracks[i].CanDownload = prior.CanDownload
 			remote.Tracks[i].CatalogQualities = prior.CatalogQualities
 			remote.Tracks[i].Qualities = prior.Qualities
@@ -289,7 +345,7 @@ func replaceDAVPlaylist(ctx context.Context, tx *sql.Tx, p *model.UserPlaylist, 
 	tracks := make([]model.Track, 0, len(remote.Tracks))
 	next := 0
 	for _, track := range p.Tracks {
-		if !incoming[track.ID] && davSong(track, "", aliases[track.ID]) == nil {
+		if !incoming[model.TrackKey(track)] && davSong(track, "") == nil {
 			tracks = append(tracks, track)
 		} else if next < len(remote.Tracks) {
 			tracks = append(tracks, remote.Tracks[next])
@@ -312,7 +368,7 @@ func replaceDAVPlaylist(ctx context.Context, tx *sql.Tx, p *model.UserPlaylist, 
 	// Preserve device-only additions as well as the remote metadata.
 	for _, id := range p.LocallyAddedIDs {
 		if !incoming[id] {
-			if track, ok := online[id]; ok && davSong(track, "", aliases[id]) == nil {
+			if track, ok := online[id]; ok && davSong(track, "") == nil {
 				remote.LocallyAddedIDs = append(remote.LocallyAddedIDs, id)
 			}
 		}
@@ -359,9 +415,13 @@ func mergeDAVPlaylistUpdates(ctx context.Context, tx *sql.Tx, updates []davsync.
 		if err != nil {
 			return 0, err
 		}
+		projected, err := projectDAVPlaylist(current, remoteID, aliases)
+		if err != nil {
+			return 0, err
+		}
 		source := davsync.PlaylistBinding(update.Next)
 		if update.Expected == "" || !davsync.SamePlaylistBinding(current.ImportSource, source) ||
-			davsync.ImportedPlaylistSignature(projectDAVPlaylist(current, remoteID, aliases)) != update.Expected {
+			davsync.ImportedPlaylistSignature(projected) != update.Expected {
 			return 0, ErrPlaylistConflict
 		}
 		remote, err := readDAVPlaylist(ctx, tx, update.Next, ids)
@@ -372,7 +432,7 @@ func mergeDAVPlaylistUpdates(ctx context.Context, tx *sql.Tx, updates []davsync.
 			// Replacing a list with an incomplete projection would remove tracks.
 			return 0, ErrInvalidPlaylistImport
 		}
-		if err := replaceDAVPlaylist(ctx, tx, &current, remote, aliases); err != nil {
+		if err := replaceDAVPlaylist(ctx, tx, &current, remote); err != nil {
 			return 0, err
 		}
 	}

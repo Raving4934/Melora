@@ -45,12 +45,20 @@ func MergeCatalogMetadata(previous, incoming CatalogMetadata) (CatalogMetadata, 
 		return incoming, false
 	}
 	// 精确 RID 可在音乐检索里出现。只有父书一致的目录元数据能更新已核实的章节。
+	// 不同专辑的完整歌曲与已核实章节允许同号。原始 RID 供歌曲和旧客户端
+	// 查询，章节通过含父书的成员键精确查询。
 	switch {
 	case incoming.Track.BookAlbumID != "":
+		if previous.Track.BookAlbumID == "" && previous.kuwoAlbumID() != "" && previous.kuwoAlbumID() != incoming.Track.BookAlbumID {
+			return previous, true
+		}
 		if previous.kuwoAlbumID() != incoming.Track.BookAlbumID {
 			return incoming, false
 		}
 	case previous.Track.BookAlbumID != "":
+		if incoming.kuwoAlbumID() != "" && incoming.kuwoAlbumID() != previous.Track.BookAlbumID {
+			return incoming, false
+		}
 		if incoming.kuwoAlbumID() != previous.Track.BookAlbumID {
 			return previous, true
 		}

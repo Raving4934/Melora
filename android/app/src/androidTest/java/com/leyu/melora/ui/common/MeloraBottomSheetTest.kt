@@ -2,6 +2,9 @@ package com.leyu.melora.ui.common
 
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
+import androidx.activity.BackEventCompat
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.core.graphics.ColorUtils
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -14,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
@@ -22,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -60,6 +65,8 @@ import com.leyu.melora.ui.theme.LocalComponentBlurMode
 import com.leyu.melora.ui.theme.MeloraTheme
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -130,6 +137,142 @@ class MeloraBottomSheetTest {
         list.performScrollToNode(hasText("应用选择"))
         compose.onNodeWithText("应用选择").assertIsDisplayed().performClick()
         assertEquals(1, confirms)
+    }
+
+    @Test
+    fun backPreviewTranslatesWithoutScalingAndCanBeCancelledOrCommitted() {
+        lateinit var dispatcher: OnBackPressedDispatcher
+        var dismissed = 0
+        compose.setContent {
+            MeloraTheme {
+                MeloraBottomSheet(
+                    onDismissRequest = { dismissed++ },
+                    sheetState = rememberMeloraBottomSheetState(skipPartiallyExpanded = true),
+                ) {
+                    val owner = checkNotNull(LocalOnBackPressedDispatcherOwner.current)
+                    SideEffect { dispatcher = owner.onBackPressedDispatcher }
+                    Box(Modifier.fillMaxWidth().height(240.dp)) {
+                        Box(Modifier.fillMaxWidth().height(48.dp).testTag(SHEET_CONTENT_TAG))
+                    }
+                }
+            }
+        }
+        compose.awaitStable(SHEET_CONTENT_TAG)
+        fun bounds() = compose.onNodeWithTag(SHEET_CONTENT_TAG).fetchSemanticsNode().boundsInRoot
+        fun preview() {
+            compose.runOnIdle {
+                dispatcher.dispatchOnBackStarted(BackEventCompat(0f, 100f, 0f, BackEventCompat.EDGE_LEFT))
+                dispatcher.dispatchOnBackProgressed(BackEventCompat(200f, 100f, 0.8f, BackEventCompat.EDGE_LEFT))
+            }
+            compose.waitForIdle()
+        }
+        val initial = bounds()
+        preview()
+        val moving = bounds()
+        assertTrue("返回时抽屉应向下移动 $initial -> $moving", moving.top > initial.top)
+        assertEquals(initial.left, moving.left, 1f)
+        assertEquals(initial.width, moving.width, 1f)
+        assertEquals(initial.height, moving.height, 1f)
+        compose.runOnIdle { dispatcher.dispatchOnBackCancelled() }
+        compose.waitForIdle()
+        assertEquals(initial.top, bounds().top, 1f)
+        assertEquals(0, dismissed)
+        preview()
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.runOnUiThread { dispatcher.onBackPressed() }
+            compose.mainClock.advanceTimeBy(48)
+            assertTrue(bounds().top >= moving.top)
+            compose.runOnUiThread { dispatcher.onBackPressed() }
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        compose.runOnIdle { assertEquals(1, dismissed) }
+    }
+
+    @Test
+    fun backRespectsPartialAnchorAndDismissVeto() {
+        lateinit var dispatcher: OnBackPressedDispatcher
+        lateinit var state: SheetState
+        lateinit var scope: CoroutineScope
+        var allowDismiss = false
+        var dismissed = 0
+        compose.setContent {
+            MeloraTheme {
+                state = rememberMeloraBottomSheetState { it != SheetValue.Hidden || allowDismiss }
+                scope = rememberCoroutineScope()
+                MeloraBottomSheet(onDismissRequest = { dismissed++ }, sheetState = state) {
+                    val owner = checkNotNull(LocalOnBackPressedDispatcherOwner.current)
+                    SideEffect { dispatcher = owner.onBackPressedDispatcher }
+                    Box(Modifier.fillMaxSize().testTag(SHEET_CONTENT_TAG))
+                }
+            }
+        }
+        compose.awaitStable(SHEET_CONTENT_TAG)
+        compose.runOnIdle { scope.launch { state.expand() } }
+        compose.runOnIdle {
+            assertEquals(SheetValue.Expanded, state.currentValue)
+            dispatcher.onBackPressed()
+        }
+        compose.runOnIdle {
+            assertEquals(SheetValue.PartiallyExpanded, state.currentValue)
+            dispatcher.onBackPressed()
+        }
+        compose.runOnIdle {
+            assertEquals(SheetValue.PartiallyExpanded, state.currentValue)
+            assertEquals(0, dismissed)
+            allowDismiss = true
+            dispatcher.onBackPressed()
+        }
+        compose.runOnIdle { assertEquals(1, dismissed) }
+    }
+
+    @Test
+    fun windowMovesQuicklyWithoutOvershootOrRetimingItsControls() {
+        lateinit var state: SheetState
+        lateinit var scope: CoroutineScope
+        var controlsUseOriginalMotion = false
+        compose.setContent {
+            MeloraTheme {
+                state = rememberMeloraBottomSheetState(skipPartiallyExpanded = true)
+                scope = rememberCoroutineScope()
+                val original = MaterialTheme.motionScheme
+                MeloraBottomSheet(onDismissRequest = {}, sheetState = state) {
+                    val contentMotion = MaterialTheme.motionScheme
+                    SideEffect { controlsUseOriginalMotion = contentMotion === original }
+                    Box(Modifier.fillMaxWidth().height(300.dp).testTag(SHEET_CONTENT_TAG))
+                }
+            }
+        }
+        compose.awaitStable(SHEET_CONTENT_TAG)
+        compose.runOnIdle { assertTrue(controlsUseOriginalMotion) }
+        val clock = compose.mainClock
+        val autoAdvance = clock.autoAdvance
+        try {
+            clock.autoAdvance = false
+            // 保持真实 Dialog 挂载，逐帧采样同一个窗口在两个锚点之间的运动。
+            fun offset() = compose.runOnUiThread { state.requireOffset() }
+            fun sample() = List(20) {
+                clock.advanceTimeByFrame()
+                offset()
+            }
+            val expanded = offset()
+            compose.runOnUiThread { scope.launch { state.hide() } }
+            val exit = sample()
+            val hidden = offset()
+            assertTrue(hidden > expanded)
+            compose.runOnUiThread { scope.launch { state.show() } }
+            val enter = sample()
+            val travel = hidden - expanded
+            for (frames in listOf(exit.map { (it - expanded) / travel }, enter.map { (hidden - it) / travel })) {
+                assertTrue("运动中途应可见且已走过近半行程 $frames", frames[5] in 0.4f..0.98f)
+                assertTrue("面板不应越过锚点或反向 $frames", frames.zipWithNext().all { (a, b) -> a <= b + 0.0001f })
+                assertEquals(1f, frames.last(), 0.0001f)
+            }
+            assertEquals(expanded, offset(), 0.5f)
+        } finally {
+            clock.autoAdvance = autoAdvance
+        }
     }
 
     @Test

@@ -4,7 +4,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leyu.melora.ui.awaitStable
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -91,7 +93,14 @@ class PlayerLyricsPagingTest {
         val position = mutableLongStateOf(2_000)
         compose.setContent {
             // 在竖屏测试设备内承载720dp宽视口，不让requiredSize溢出物理屏幕影响手势坐标。
-            val density = testDensity.value ?: if (wide || tall) Density(1f) else LocalDensity.current
+            val host = LocalDensity.current
+            val density = testDensity.value ?: if (wide || tall) Density(1f) else host
+            // requiredSize 模拟分屏时系统栏仍以宿主像素传入，补偿密度差，保证它只占真实的 dp 高度。
+            val insetAdjustment = testDensity.value?.let { simulated ->
+                val bars = WindowInsets.safeDrawing
+                val pixels = bars.getTop(host) + bars.getBottom(host)
+                with(simulated) { pixels.toDp() } - with(host) { pixels.toDp() }
+            } ?: 0.dp
             CompositionLocalProvider(LocalDensity provides density) {
             PlayerAppearanceProvider(dark = !MeloraAppearance.isEInk) {
                 FullPlayerPageContent(
@@ -107,7 +116,7 @@ class PlayerLyricsPagingTest {
                     coverStyle = coverStyleState.value, artworkRotation = { 0f },
                     detailTarget = null, onDetailChange = {},
                     onPageVisualChanged = { lastVisual = it },
-                    modifier = (resizedViewport.value?.let { Modifier.requiredSize(it.width, it.height) } ?: when {
+                    modifier = (resizedViewport.value?.let { Modifier.requiredSize(it.width, it.height + insetAdjustment) } ?: when {
                         wide -> Modifier.requiredSize(720.dp, 360.dp)
                         tall -> Modifier.requiredSize(400.dp, 900.dp)
                         // 本组默认验证手机的封面page1→歌词page2；不能随平板宿主变成双栏两页。
@@ -286,6 +295,13 @@ class PlayerLyricsPagingTest {
             compose.runOnIdle { resizedViewport.value = size }
             checkColumn()
         }
+        // 固定封面区可用高度，复现大安全区下封面刚好小于 320dp 的情形。
+        val pane = compose.awaitStable("player-page-1")
+        compose.runOnIdle {
+            resizedViewport.value = DpSize(600.dp, 840.dp + (380f - pane.height).dp)
+        }
+        checkColumn()
+        assertTrue(bounds("player-artwork").width in 272f..319f)
         compose.runOnIdle {
             resizedViewport.value = DpSize(720.dp, 560.dp)
             testDensity.value = Density(1f, 1.5f)

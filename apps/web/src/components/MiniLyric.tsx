@@ -1,3 +1,4 @@
+import { trackKey } from '../lib/track-key'
 import { useLayoutEffect, useRef } from 'react'
 import type { LyricLine, LyricWord } from '../lib/types'
 import { player, usePlayer } from '../stores/player'
@@ -79,7 +80,7 @@ export function MiniLyric({
         !overflow ||
         !visible ||
         document.hidden ||
-        (state.resolvedTrack?.id || state.track?.id) !== trackId
+        trackKey(state.resolvedTrack ?? state.track) !== trackId
       ) {
         stop()
         return

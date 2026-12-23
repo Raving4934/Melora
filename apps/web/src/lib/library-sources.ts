@@ -1,3 +1,4 @@
+import { trackKey } from './track-key'
 import { queryClient } from './api'
 import { CLIENT_DATA_KEYS, currentDataSignal, readClientData, writeClientData } from './data-identity'
 import { isAudiobookCollection } from './history-kind'
@@ -54,6 +55,20 @@ function storedSources(): LibrarySources {
   } catch {
     // 浏览器禁用存储时，仍可从本次查询和播放记录判断归属。
   }
+  // 旧收藏只按 RID 保存归属。服务端返回已核实的章节后，把旧关联转给对应章节，
+  // 以免同号歌曲也被归入听书。下次写入（含取消收藏）会一并持久化。
+  const favorites = queryClient.getQueryData<Track[]>([favoriteTracksPath])
+  if (chapters.size && Array.isArray(favorites)) {
+    for (const track of favorites) {
+      if (!track?.bookAlbumId) continue
+      const albumId = chapters.get(track.id)
+      const key = trackKey(track)
+      if (albumId && key !== track.id && trackKey({ id: track.id, bookAlbumId: albumId }) === key) {
+        chapters.delete(track.id)
+        chapters.set(key, albumId)
+      }
+    }
+  }
   return { collections, chapters }
 }
 
@@ -79,7 +94,7 @@ export function librarySources(): LibrarySources {
   if (Array.isArray(history)) {
     for (const entry of history) {
       if (entry?.kind !== 'audiobook') continue
-      const id = nonEmptyText(entry.track?.id, 200)
+      const id = nonEmptyText(trackKey(entry.track), 200)
       const albumId = nonEmptyText(entry.contextId, 200)
       if (id && albumId && isAudiobookCollection(albumId) && !result.chapters.has(id))
         result.chapters.set(id, albumId)
@@ -109,7 +124,7 @@ export function librarySources(): LibrarySources {
       })
       if (path.startsWith(bookPath) && isAudiobookCollection(id) && Array.isArray(collection.tracks)) {
         for (const track of collection.tracks) {
-          const trackId = nonEmptyText(track?.id, 200)
+          const trackId = nonEmptyText(trackKey(track), 200)
           if (trackId && !result.chapters.has(trackId)) result.chapters.set(trackId, id)
         }
       }
@@ -173,7 +188,7 @@ export function clearRecentSources() {
     const knownChapters = librarySources().chapters
     saved.chapters.clear()
     for (const track of favorites) {
-      const id = nonEmptyText(track?.id, 200)
+      const id = nonEmptyText(trackKey(track), 200)
       if (!id) continue
       const albumId = knownChapters.get(id)
       if (albumId) saved.chapters.set(id, albumId)

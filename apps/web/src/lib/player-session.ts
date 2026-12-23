@@ -6,6 +6,7 @@ import {
   type ClientDataKey,
 } from './data-identity'
 import type { Track } from './types'
+import { trackKey } from './track-key'
 import { isAudiobookCollection, validHistoryGeneration } from './history-kind'
 import { getPreferences } from './preferences'
 import { isPlaybackQuality } from './play-quality'
@@ -125,12 +126,9 @@ function safeCover(value: unknown): string {
   }
 }
 export function trackBookAlbumId(value: { providerId?: unknown; bookAlbumId?: unknown }) {
-  if (
-    value.providerId === 'kw' &&
-    typeof value.bookAlbumId === 'string' &&
-    /^[1-9]\d{0,18}$/.test(value.bookAlbumId)
-  )
-    return value.bookAlbumId
+  if (value.providerId !== 'kw' || typeof value.bookAlbumId !== 'string') return
+  const album = value.bookAlbumId.replace(/^kw:book_album_/, '')
+  if (/^[1-9]\d{0,18}$/.test(album)) return album
 }
 /** 读和写共用字段白名单，绝不展开 Track/PlayInfo 等外部对象。 */
 export function sanitizeSessionTrack(value: unknown): Track | null {
@@ -171,29 +169,54 @@ export function sanitizeSessionTrack(value: unknown): Track | null {
     ...(bookAlbumId ? { bookAlbumId } : {}),
   }
 }
-function metadata(value: {
-  track?: unknown
-  queue?: unknown
-  collectionId?: unknown
-  trackIds?: unknown
-  bookQueue?: unknown
-  nextTrackIds?: unknown
-}) {
+function sessionTrackKey(value: unknown) {
+  if (!record(value) || !identifier(value.id)) return
+  return trackKey({ id: value.id, bookAlbumId: trackBookAlbumId(value) })
+}
+
+function metadata(
+  value: {
+    track?: unknown
+    queue?: unknown
+    collectionId?: unknown
+    trackIds?: unknown
+    bookQueue?: unknown
+    nextTrackIds?: unknown
+  },
+  restoreLegacyReferences = false,
+) {
   const track = sanitizeSessionTrack(value.track)
+  const currentKey = track ? trackKey(track) : undefined
   const source: unknown[] = Array.isArray(value.queue) ? value.queue : []
-  const members =
-    identifier(value.collectionId) && Array.isArray(value.trackIds) ? new Set(value.trackIds) : null
+  const sourceKeys = source.map(sessionTrackKey)
+  const aliases = new Map<string, string | null>()
+  if (restoreLegacyReferences) {
+    // 旧快照只保存了原编号。存在普通歌曲时裸编号仍指向歌曲，多个同号章节则不推测。
+    const keys = new Set([...sourceKeys, currentKey])
+    for (const key of keys) {
+      if (!key?.includes('@')) continue
+      const id = key.slice(0, key.indexOf('@'))
+      if (!keys.has(id)) aliases.set(id, aliases.has(id) ? null : key)
+    }
+  }
+  const references = (value: unknown) =>
+    new Set(
+      Array.isArray(value)
+        ? value.filter((id): id is string => typeof id === 'string').map((id) => aliases.get(id) ?? id)
+        : [],
+    )
+  const members = identifier(value.collectionId) ? references(value.trackIds) : null
   const collectionId = members ? String(value.collectionId) : null
   const bookOrder =
     isAudiobookCollection(collectionId) &&
-    (!track || members?.has(track.id)) &&
-    source.length > 0 &&
-    source.every((item) => record(item) && members?.has(item.id))
+    (!currentKey || members?.has(currentKey)) &&
+    sourceKeys.length > 0 &&
+    sourceKeys.every((key) => key !== undefined && members?.has(key))
   // 旧版只保存章节窗口，没有完整目录标记。
   const bookQueue =
     bookOrder && (value.bookQueue === undefined || value.bookQueue === 'window' || value.bookQueue === 'full')
-  const nextTrackIds = new Set(Array.isArray(value.nextTrackIds) ? value.nextTrackIds : [])
-  const current = track ? source.findIndex((item) => record(item) && item.id === track.id) : -1
+  const nextTrackIds = references(value.nextTrackIds)
+  const current = currentKey ? sourceKeys.indexOf(currentKey) : -1
   const queue = new Map<string, { index: number; item: Track }>()
   let length = JSON.stringify({
     version,
@@ -207,19 +230,20 @@ function metadata(value: {
   let memberCount = 0
   let nextCount = 0
   function retain(index: number, item: Track) {
-    if (queue.has(item.id)) return true
-    const member = members?.has(item.id)
-    const next = nextTrackIds.has(item.id) && item.id !== track?.id
+    const key = trackKey(item)
+    if (queue.has(key)) return true
+    const member = members?.has(key)
+    const next = nextTrackIds.has(key) && key !== currentKey
     const added =
       JSON.stringify(item).length +
       Number(queue.size > 0) +
-      (member ? JSON.stringify(item.id).length + Number(memberCount > 0) : 0) +
-      (next ? JSON.stringify(item.id).length + Number(nextCount > 0) : 0)
+      (member ? JSON.stringify(key).length + Number(memberCount > 0) : 0) +
+      (next ? JSON.stringify(key).length + Number(nextCount > 0) : 0)
     if ((length + added) * 2 > PLAYER_SESSION_MAX_BYTES) return false
     length += added
     if (member) memberCount++
     if (next) nextCount++
-    queue.set(item.id, { index, item })
+    queue.set(key, { index, item })
     return true
   }
   if (track) retain(current < 0 ? source.length : current, track)
@@ -239,9 +263,9 @@ function metadata(value: {
     if (item && !retain(index, item)) break
   }
   const ordered = [...queue.values()].sort((a, b) => a.index - b.index).map(({ item }) => item)
-  const trackIds = ordered.map((item) => item.id).filter((id) => members?.has(id))
-  const tail = source.at(-1)
-  const keepsBookTail = record(tail) && typeof tail.id === 'string' && queue.has(tail.id)
+  const trackIds = ordered.map(trackKey).filter((id) => members?.has(id))
+  const tail = sourceKeys.at(-1)
+  const keepsBookTail = tail !== undefined && queue.has(tail)
   const retainedBookQueue: PlayerSession['bookQueue'] =
     bookQueue && trackIds.length ? (value.bookQueue !== 'full' || !keepsBookTail ? 'window' : 'full') : null
   return {
@@ -250,9 +274,7 @@ function metadata(value: {
     collectionId: trackIds.length ? collectionId : null,
     trackIds,
     bookQueue: retainedBookQueue,
-    nextTrackIds: [...nextTrackIds].filter(
-      (id): id is string => typeof id === 'string' && id !== track?.id && queue.has(id),
-    ),
+    nextTrackIds: [...nextTrackIds].filter((id) => id !== currentKey && queue.has(id)),
   }
 }
 // 包括 window/localStorage 属性 getter 在内的全部存储访问都留在安全边界内。
@@ -292,7 +314,7 @@ export function readPlayerSession(onQueueUnavailable?: () => void): PlayerSessio
   const savedQueue = read(PLAYER_SESSION_KEYS.queue, PLAYER_SESSION_MAX_BYTES, onQueueUnavailable)
   const saved = read(PLAYER_SESSION_KEYS.playback, 4096)
   if (savedQueue) {
-    Object.assign(result, metadata(savedQueue))
+    Object.assign(result, metadata(savedQueue, true))
     if (
       !result.queue.length &&
       (!Array.isArray(savedQueue.queue) || savedQueue.queue.length || savedQueue.track != null)
@@ -315,7 +337,16 @@ export function readPlayerSession(onQueueUnavailable?: () => void): PlayerSessio
   result.playbackRate = number(saved.playbackRate, 0.5, 2, 1)
   if (isPlaybackQuality(saved.quality)) result.quality = saved.quality
   if (saved.mode === 'list' || saved.mode === 'single' || saved.mode === 'shuffle') result.mode = saved.mode
-  const sameTrack = !!result.track && saved.trackId === result.track.id
+  const track = result.track
+  const currentKey = track && trackKey(track)
+  const sameTrack =
+    !!track &&
+    (saved.trackId === currentKey ||
+      (saved.trackId === track.id &&
+        Array.isArray(savedQueue?.queue) &&
+        !savedQueue.queue.some(
+          (item) => record(item) && item.id === track.id && sessionTrackKey(item) !== currentKey,
+        )))
   result.duration = sameTrack
     ? number(saved.duration, 0, maxDuration, result.track?.duration ?? 0)
     : (result.track?.duration ?? 0)
@@ -333,7 +364,7 @@ function playback(state: PlayerSession) {
   const duration = number(state.duration, 0, maxDuration, 0)
   return {
     version,
-    trackId: identifier(state.track?.id) ? state.track.id : null,
+    trackId: state.track && identifier(state.track.id) ? trackKey(state.track) : null,
     position: getPreferences().rememberProgress ? number(state.position, 0, duration || maxDuration, 0) : 0,
     duration,
     volume,
@@ -352,7 +383,7 @@ function playback(state: PlayerSession) {
 export function queueSnapshot(
   state: Pick<PlayerSession, 'track' | 'queue' | 'collectionId' | 'trackIds' | 'bookQueue' | 'nextTrackIds'>,
 ) {
-  return { version, ...metadata(state) }
+  return { version, ...metadata(state, 'version' in state) }
 }
 function shareablePlayback(snapshot: ReturnType<typeof playback>) {
   const { volume, muted, volumeBeforeMute, ...shared } = snapshot
@@ -370,7 +401,7 @@ export function listenSessionEdits(listener?: typeof onFlush) {
 
 export function cacheSharedSession(queue: QueueSnapshot, progress: PlaybackSnapshot) {
   const local = readPlayerSession()
-  const safe = metadata(queue)
+  const safe = metadata(queue, true)
   if (!safe.queue.length && queue.queue.length) throw new Error('播放队列无效')
   const settings = playback(local)
   write(PLAYER_SESSION_KEYS.queue, { version, ...safe }, PLAYER_SESSION_MAX_BYTES)

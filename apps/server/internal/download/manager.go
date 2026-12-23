@@ -353,7 +353,7 @@ func (m *Manager) createLocked(track model.Track, quality string, options downlo
 func (m *Manager) checkDuplicateLocked(track model.Track, quality, currentID string) (model.DownloadJob, error) {
 	for _, e := range m.jobs {
 		job := e.job
-		if e.root != m.root || job.ID == currentID || job.Track.ID != track.ID || job.Track.ProviderID != track.ProviderID ||
+		if e.root != m.root || job.ID == currentID || model.TrackKey(job.Track) != model.TrackKey(track) || job.Track.ProviderID != track.ProviderID ||
 			job.Quality != quality || job.State == "cancelled" || job.State == "failed" {
 			continue
 		}

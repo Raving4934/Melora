@@ -1,3 +1,4 @@
+import { trackKey } from './track-key'
 import { QueryObserver, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { api, APIError, idPath } from './api'
 import type { Collection, Track } from './types'
@@ -43,7 +44,7 @@ function collectionQuery(client: QueryClient, kind: Kind, id: string) {
       for (;;) {
         if (page.id !== id || page.trackCount !== first.trackCount)
           throw new ChangedCollection('曲目列表已变化，请刷新后重试。')
-        for (const t of page.tracks ?? []) if (!seen.has(t.id)) seen.set(t.id, t)
+        for (const t of page.tracks ?? []) if (!seen.has(trackKey(t))) seen.set(trackKey(t), t)
         const next = page.nextOffset
         if (!next) return { ...first, tracks: [...seen.values()], nextOffset: undefined }
         if (!Number.isSafeInteger(next) || next <= offset || next >= first.trackCount)
@@ -124,6 +125,6 @@ export function playDirectoryCollection(
       }
     },
     { empty: `该${label}暂无可播放内容`, error: `无法加载${label}` },
-    start?.id,
+    start && trackKey(start),
   )
 }

@@ -1,3 +1,4 @@
+import { trackKey } from '../lib/track-key'
 import { DrawerHeading } from '../components/DrawerMenu'
 import { playBook } from '../lib/play-book'
 import { useMemo, useRef, useLayoutEffect, useState, type ReactNode } from 'react'
@@ -451,7 +452,7 @@ function ProgramRow({
   favorite: boolean
   onMore: () => void
 }) {
-  const current = usePlayer((s) => s.track?.id === track.id)
+  const current = usePlayer((s) => trackKey(s.track) === trackKey(track))
   const playing = usePlayer((s) => s.playing)
   const loading = usePlayer((s) => s.loading)
   const link = album ? '/audiobooks/albums/' + idPath(album) : ''
@@ -524,9 +525,9 @@ function ProgramRows({
     <div className="library-rows">
       {items.map((track) => (
         <ProgramRow
-          key={track.id}
+          key={trackKey(track)}
           track={track}
-          album={chapters.get(track.id)}
+          album={track.bookAlbumId ? 'kw:book_album_' + track.bookAlbumId : chapters.get(trackKey(track))}
           favorite={favorite}
           onMore={() => setSelected(track)}
         />
@@ -535,7 +536,7 @@ function ProgramRows({
         <TrackActionDialog
           track={selected}
           title="节目操作"
-          liked={!!saved.data?.some((track) => track.id === selected.id)}
+          liked={!!saved.data?.some((track) => trackKey(track) === trackKey(selected))}
           loading={saved.isPending}
           onClose={() => setSelected(null)}
         />

@@ -1,3 +1,4 @@
+import { trackKey } from '../lib/track-key'
 import { QualityBadge } from './QualityBadge'
 import { usePreference } from '../lib/preferences'
 import { memo, useCallback, useMemo, useState, type ReactNode } from 'react'
@@ -87,7 +88,7 @@ export function FavoriteButton({
   menu?: boolean
 }) {
   const favorites = useAPI<Track[]>(favoritesPath)
-  const liked = favorites.data?.some((item) => item.id === track.id) || false
+  const liked = favorites.data?.some((item) => trackKey(item) === trackKey(track)) || false
   return <FavoriteControl track={track} liked={liked} loading={favorites.isPending} size={size} menu={menu} />
 }
 
@@ -199,7 +200,7 @@ export function TrackArtist({
 export function useTrackPlayback(trackId: string) {
   // 使用稳定的数字 selector；播放进度、音量等更新不会让无关歌曲行重渲染。
   const playbackState = usePlayer((state) => {
-    if (state.track?.id !== trackId) return 0
+    if (trackKey(state.track) !== trackId) return 0
     return 1 | (state.playing ? 2 : 0) | (state.loading ? 4 : 0)
   })
   return {
@@ -279,14 +280,14 @@ const TrackRow = memo(function TrackRow({
   onOpenActions: (track: Track) => void
   downloadsEnabled: boolean
 }) {
-  const { current, playing, loading } = useTrackPlayback(track.id)
+  const { current, playing, loading } = useTrackPlayback(trackKey(track))
   const showCovers = usePreference('showCovers')
   const measured = measuredPlaybackAudio(localMatch?.audioSpec, null)
   const quality = localMatch
     ? measured && catalogQualityBadge([measured.resolvedQuality])
     : catalogQualityBadge(track.catalogQualities)
   const chapter = detail?.kind === '听书'
-  const selected = detail?.selected?.has(track.id)
+  const selected = detail?.selected?.has(trackKey(track))
   const ordinal = detail?.kind === '收藏' ? undefined : detail?.ordinal(track, index)
   const position = usePlayer((state) => (chapter && current ? Math.floor(state.position) : 0))
   const progress = position
@@ -308,7 +309,7 @@ const TrackRow = memo(function TrackRow({
 
   return (
     <div
-      data-track-id={detail && track.id}
+      data-track-id={detail && trackKey(track)}
       className={`track-row ${current ? 'is-current' : ''} ${selected ? 'is-picked' : ''}`}
     >
       <button
@@ -450,7 +451,7 @@ export function TrackList({
   const [actionTrack, setActionTrack] = useState<Track | null>(null)
   const downloadsEnabled = useDownloadMode() !== 'disabled'
   const favorites = useAPI<Track[]>(favoritesPath, !actions)
-  const favoriteIds = useMemo(() => new Set(favorites.data?.map((track) => track.id) ?? []), [favorites.data])
+  const favoriteIds = useMemo(() => new Set(favorites.data?.map(trackKey) ?? []), [favorites.data])
   const openActions = useCallback((track: Track) => setActionTrack(track), [])
 
   return (
@@ -466,15 +467,15 @@ export function TrackList({
         )}
         {tracks.map((track, index) => (
           <TrackRow
-            key={track.id}
+            key={trackKey(track)}
             track={track}
-            localMatch={localMatches.get(track.id)}
+            localMatch={!track.bookAlbumId ? localMatches.get(track.id) : undefined}
             tracks={members.has(track) ? matches : tracks}
             index={index}
             detail={detail}
             showPlatform={showPlatform}
             single={single}
-            liked={favoriteIds.has(track.id)}
+            liked={favoriteIds.has(trackKey(track))}
             favoritesPending={favorites.isPending}
             actions={actions}
             collectionId={music && members.has(track) ? music.kind + ':' + music.id : collectionId}
@@ -488,7 +489,7 @@ export function TrackList({
           title={detail?.kind === '听书' ? '章节操作' : '歌曲操作'}
           track={actionTrack}
           onClose={() => setActionTrack(null)}
-          liked={favoriteIds.has(actionTrack.id)}
+          liked={favoriteIds.has(trackKey(actionTrack))}
           loading={favorites.isPending}
         />
       )}

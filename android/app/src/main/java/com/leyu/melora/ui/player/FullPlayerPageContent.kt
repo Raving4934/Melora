@@ -412,7 +412,11 @@ internal fun FullPlayerPageContent(
         val pages = remember(splitTwoPages) { if (splitTwoPages) listOf(2, 0) else listOf(0, 1, 2) }
         // 只保存 selectedPage；分页索引与页数只在当前布局中有效。
         val coverPagerState = remember(pages) {
-            val targetPage = if (landscapeImmersivePager) 1 else selectedPage
+            val targetPage = when {
+                detailTarget != null -> 0
+                landscapeImmersivePager -> 1
+                else -> selectedPage
+            }
             PagerState(currentPage = pages.indexOf(targetPage).coerceAtLeast(0), pageCount = { pages.size })
         }
         val currentPage = pages[coverPagerState.currentPage]
@@ -2199,7 +2203,7 @@ private fun PlayerCoverPage(
         val normalPaneHeight = if (!immersive && t == 0f) maxHeight else portraitSpace?.normal ?: maxHeight
         val immersivePaneHeight = portraitSpace?.immersive ?: maxHeight
         val coverLimit = if (maxWidth >= 600.dp) minOf(maxWidth, 480.dp) else maxWidth
-        val album = poster?.let { playerPosterLayout(coverLimit, normalPaneHeight, it.height, c) }
+        val album = poster?.let { LocalDensity.current.playerPosterLayout(coverLimit, normalPaneHeight, it.height, c) }
         val normalSide = album?.side ?: lerp(
             minOf(coverLimit, (normalPaneHeight - normalLyricsHeight).coerceAtLeast(0.dp)),
             playerCoverSideDp(maxWidth.value, normalPaneHeight.value, normalLyricsHeight.value).dp, c,

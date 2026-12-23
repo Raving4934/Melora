@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM node:26.15.0-bookworm-slim AS web
+FROM node:26.15.1-bookworm-slim AS web
 WORKDIR /src
 COPY package.json package-lock.json ./
 COPY apps/web/package.json apps/web/

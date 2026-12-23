@@ -1,3 +1,4 @@
+import { trackKey } from '../lib/track-key'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { ChevronRight, Compass, Flame } from 'lucide-react'
 import { Link, useSearchParams } from 'react-router'
@@ -15,9 +16,9 @@ const featuredCount = 3
 const previewCount = 3
 
 function BoardSong({ track, rank }: { track: Track; rank: number }) {
-  const current = usePlayer((s) => s.track?.id === track.id)
-  const playing = usePlayer((s) => s.playing && s.track?.id === track.id)
-  const loading = usePlayer((s) => s.loading && s.track?.id === track.id)
+  const current = usePlayer((s) => trackKey(s.track) === trackKey(track))
+  const playing = usePlayer((s) => s.playing && trackKey(s.track) === trackKey(track))
+  const loading = usePlayer((s) => s.loading && trackKey(s.track) === trackKey(track))
   return (
     <button
       type="button"

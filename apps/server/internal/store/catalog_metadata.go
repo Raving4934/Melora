@@ -74,7 +74,7 @@ func decodeCatalogMetadata(id, raw string) (model.CatalogMetadata, error) {
 	}
 	dec := json.NewDecoder(bytes.NewBufferString(raw))
 	dec.UseNumber()
-	if dec.Decode(&item) != nil || item.Track.ID != id {
+	if dec.Decode(&item) != nil || item.Track.ID != id && model.TrackKey(item.Track) != id {
 		return model.CatalogMetadata{}, errCatalogMetadata
 	}
 	if _, err := encodeCatalogMetadata(item); err != nil {
@@ -131,6 +131,9 @@ func (s *Store) SaveCatalogMetadata(ctx context.Context, items []model.CatalogMe
 			return err
 		}
 		prepared = append(prepared, storedCatalogMetadata{item, string(raw), now.Unix()})
+		if key := model.TrackKey(item.Track); key != item.Track.ID {
+			ids = append(ids, key)
+		}
 		if item.Track.ProviderID == "kw" || !item.HasCompleteMusicInfo() {
 			ids = append(ids, item.Track.ID)
 		}
@@ -145,23 +148,34 @@ func (s *Store) SaveCatalogMetadata(ctx context.Context, items []model.CatalogMe
 		return err
 	}
 	args := make([]any, 0, len(items)*3)
-	for i, next := range prepared {
-		id := next.item.Track.ID
-		if prior, ok := current[id]; ok &&
-			(!next.item.HasCompleteMusicInfo() || prior.item.Track.BookAlbumID != "" || next.item.Track.BookAlbumID != "") {
+	merge := func(id string, next storedCatalogMetadata) storedCatalogMetadata {
+		if prior, ok := current[id]; ok {
 			merged, keepAge := model.MergeCatalogMetadata(prior.item, next.item)
 			if keepAge {
-				next = prior
+				next.updatedAt = prior.updatedAt
 			}
 			if raw, err := encodeCatalogMetadata(merged); err == nil {
 				next.item, next.payload = merged, string(raw)
 			}
 		}
-		prepared[i] = next
 		current[id] = next
 		args = append(args, id, next.payload, next.updatedAt)
+		return next
 	}
-	values := strings.Repeat("(?,?,?),", len(items)-1) + "(?,?,?)"
+	for i, next := range prepared {
+		id := next.item.Track.ID
+		// 保留旧客户端按 RID 查询的语义，强类型查询只使用已核实的父书。
+		legacy := merge(id, next)
+		if key := model.TrackKey(next.item.Track); key != id {
+			if model.TrackKey(legacy.item.Track) == key {
+				next = legacy
+			}
+			prepared[i] = merge(key, next)
+		} else {
+			prepared[i] = legacy
+		}
+	}
+	values := strings.Repeat("(?,?,?),", len(args)/3-1) + "(?,?,?)"
 	if _, err = tx.ExecContext(ctx, `INSERT INTO catalog_metadata(id,payload,updated_at) VALUES`+values+`
  ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, updated_at=excluded.updated_at`, args...); err != nil {
 		return err

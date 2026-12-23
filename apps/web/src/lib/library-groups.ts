@@ -1,3 +1,4 @@
+import { trackKey } from './track-key'
 import { idPath } from './api'
 import { historyMillis } from './android-sync-records'
 import { recommendations } from './discovery'
@@ -74,11 +75,16 @@ export function groupHistory(
   const seenChapters = new Set<string>()
   const chapters = new Map(sources.chapters)
   for (const { track, contextId, kind, playedAt } of entries) {
-    const bookId = isAudiobookCollection(contextId) ? contextId : chapters.get(track.id)
+    const key = trackKey(track)
+    const bookId = isAudiobookCollection(contextId)
+      ? contextId
+      : track.bookAlbumId
+        ? 'kw:book_album_' + track.bookAlbumId
+        : chapters.get(key)
     if (bookId || kind === 'audiobook') {
-      if (bookId) chapters.set(track.id, bookId)
-      if (!seenChapters.has(track.id)) programs.push(track)
-      seenChapters.add(track.id)
+      if (bookId) chapters.set(key, bookId)
+      if (!seenChapters.has(key)) programs.push(track)
+      seenChapters.add(key)
     } else songs.push(track)
 
     const id = contextId || bookId
@@ -111,9 +117,10 @@ export function groupHistory(
 export type RecentGroups = ReturnType<typeof groupHistory>
 
 export function groupFavorites(tracks: Track[], saved: Collection[], chapters: Map<string, string>) {
+  const isChapter = (track: Track) => !!track.bookAlbumId || chapters.has(trackKey(track))
   return {
-    songs: tracks.filter((track) => !chapters.has(track.id)),
-    programs: tracks.filter((track) => chapters.has(track.id)),
+    songs: tracks.filter((track) => !isChapter(track)),
+    programs: tracks.filter(isChapter),
     playlists: saved.filter((item) => !isAudiobookCollection(item.id)),
     books: saved.filter((item) => isAudiobookCollection(item.id)),
   }

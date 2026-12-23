@@ -1,3 +1,4 @@
+import { trackKey } from '../lib/track-key'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { ChevronDown, Minus, Repeat, Repeat1, Shuffle } from 'lucide-react'
 import { player, usePlayer } from '../stores/player'
@@ -32,7 +33,8 @@ export function PlayerQueue({
   const close = useRef<HTMLButtonElement>(null)
   const cancel = useRef<HTMLButtonElement>(null)
   const followCurrent = useRef(true)
-  const index = queue.findIndex((item) => item.id === track?.id)
+  const currentKey = trackKey(track)
+  const index = queue.findIndex((item) => trackKey(item) === currentKey)
   const pages = Math.max(1, Math.ceil(queue.length / playlistPageSize))
   const playingPage = Math.floor(Math.max(0, index) / playlistPageSize)
   const page = Math.min(browsingPage ?? playingPage, pages - 1)
@@ -51,7 +53,7 @@ export function PlayerQueue({
     if (followCurrent.current && scroll && current && scroll.scrollHeight > scroll.clientHeight) {
       scroll.scrollTop += current.getBoundingClientRect().top - scroll.getBoundingClientRect().top
     }
-  }, [track?.id, page])
+  }, [currentKey, page])
 
   return (
     <section className="player-queue-page" aria-label="播放队列" data-beside-transport={besideTransport}>
@@ -105,7 +107,7 @@ export function PlayerQueue({
           }}
         >
           {rows.map((item, position) => {
-            const current = item.id === track?.id
+            const current = trackKey(item) === currentKey
             return (
               <li
                 className="player-queue-row"
@@ -113,7 +115,7 @@ export function PlayerQueue({
                 data-playing={current && playing}
                 aria-posinset={pages > 1 ? offset + position + 1 : undefined}
                 aria-setsize={pages > 1 ? queue.length : undefined}
-                key={item.id}
+                key={trackKey(item)}
               >
                 <button
                   className="queue-track"
@@ -135,7 +137,7 @@ export function PlayerQueue({
                   type="button"
                   aria-label={`移出队列 ${item.title}`}
                   disabled={current}
-                  onClick={() => player.remove(item.id)}
+                  onClick={() => player.remove(trackKey(item))}
                 >
                   <Minus size={20} aria-hidden="true" />
                 </button>

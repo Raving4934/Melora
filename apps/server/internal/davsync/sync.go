@@ -9,6 +9,8 @@ import (
 	"math"
 	"slices"
 	"strings"
+
+	"melora/internal/model"
 )
 
 type publication struct {
@@ -16,33 +18,46 @@ type publication struct {
 	body []byte
 }
 
-// 酷我历史的线格式仍使用 Android 原始键。同号的两种记录无法占用同一键时使用另一种既有别名。
-func recentWireRow(key rowID, row Row, view map[rowID]remoteRow, owned map[rowID]*edit) Row {
-	mid := optionalID(row["songmid"])
-	id := strings.TrimPrefix(mid, "MUSIC_")
-	if key.field != "recents" || row["source"] != "kw" || !decimalID.MatchString(id) {
-		return row
-	}
-	other := rowID{key.field, CanonicalKey(key.field, put(row, "isBookChapter", !isChapter(row)))}
-	inUse := func(mid string) bool {
-		raw := rowID{key.field, "kw_" + mid}
-		if view[other].id == raw.id {
-			return true
+// 按原始键追踪可见分支和本设备已写入的记录，避免用同一个 Android 键写两个实体。
+func wireTrackOwners(view map[rowID]remoteRow, owned map[rowID]*edit) map[rowID]rowID {
+	owners := make(map[rowID]rowID)
+	claim := func(raw, key rowID) {
+		if !trackWireField(raw.field) || !strings.HasPrefix(raw.id, "kw_") {
+			return
 		}
-		entry := owned[raw]
-		return entry != nil && groupKey(raw, recentEditRow(entry)) == other
+		if prior, exists := owners[raw]; exists && prior != key {
+			owners[raw] = rowID{}
+		} else {
+			owners[raw] = key
+		}
 	}
-	if !inUse(mid) {
+	for key, record := range view {
+		claim(rowID{key.field, record.id}, key)
+	}
+	for raw, entry := range owned {
+		claim(raw, groupKey(raw, editRow(entry)))
+	}
+	return owners
+}
+
+func wireTrackRow(key rowID, row Row, owners map[rowID]rowID) Row {
+	if !trackWireField(key.field) || row["source"] != "kw" {
 		return row
 	}
-	alias := "MUSIC_" + id
-	if mid == alias {
-		alias = id
+	mid := optionalID(row["songmid"])
+	available := func(mid string) bool {
+		owner, exists := owners[rowID{key.field, "kw_" + mid}]
+		return !exists || owner == key
 	}
-	if inUse(alias) {
-		return nil
+	if !available(mid) {
+		mid = AlternateKuwoMid(mid)
+		if mid == "" || !available(mid) {
+			return nil
+		}
+		row = put(row, "songmid", mid)
 	}
-	return put(row, "songmid", alias)
+	owners[rowID{key.field, "kw_" + mid}] = key
+	return row
 }
 
 func planPublication(ctx context.Context, device string, dir directory, current map[rowID]Row, view map[rowID]remoteRow, prior checkout, window window, conflicts map[rowID]bool) (publication, error) {
@@ -57,6 +72,7 @@ func planPublication(ctx context.Context, device string, dir directory, current 
 			break
 		}
 	}
+	owners := wireTrackOwners(view, owned)
 	for _, key := range sortedRows(current) {
 		if err := ctx.Err(); err != nil {
 			return publication{}, err
@@ -76,7 +92,7 @@ func planPublication(ctx context.Context, device string, dir directory, current 
 				continue
 			}
 		}
-		row = recentWireRow(key, row, view, owned)
+		row = wireTrackRow(key, row, owners)
 		if row == nil {
 			conflicts[key] = true
 			continue
@@ -86,7 +102,7 @@ func planPublication(ctx context.Context, device string, dir directory, current 
 		}
 		record.sequence = dir.ownSequence + 1
 		raw := rowID{key.field, Key(key.field, row)}
-		if key.field == "recents" && previous.row != nil && previous.id != raw.id {
+		if trackWireField(key.field) && previous.row != nil && previous.id != raw.id {
 			// 沿用已经观察到的分支时钟。设备文件要求前后正文使用同一个原始键。
 			previous.row = put(previous.row, "songmid", row["songmid"])
 		}
@@ -204,6 +220,36 @@ func collectIncoming(view map[rowID]remoteRow, current map[rowID]Row, prior chec
 	return incoming, updates, observed
 }
 
+// v4 已区分收听类型，但旧章的观察标记没有父书。仅在同一标记能
+// 唯一对应当前章时沿用，避免清空历史后升级导致旧记录重新出现。
+func migrateRecentObservations(prior checkout, view map[rowID]remoteRow) {
+	type match struct {
+		key   string
+		state seenRow
+	}
+	matches := make(map[string]match)
+	for key, remote := range view {
+		chapter, ok := strings.CutPrefix(key.id, "book:")
+		if key.field != "recents" || !ok {
+			continue
+		}
+		id, _ := model.SplitTrackKey(chapter)
+		legacy := rowID{key.field, "book:" + id}.baselineKey()
+		if old := prior.Rows[legacy]; old.Stamp != "" && old.Stamp == remote.stamp {
+			if _, ambiguous := matches[legacy]; ambiguous {
+				matches[legacy] = match{}
+			} else {
+				matches[legacy] = match{key.baselineKey(), old}
+			}
+		}
+	}
+	for _, item := range matches {
+		if _, exists := prior.Rows[item.key]; item.key != "" && !exists {
+			prior.Rows[item.key] = item.state
+		}
+	}
+}
+
 // Sync merges portable local rows with the Android records directory and returns
 // additions and updates to apply. Store the returned baseline together with those
 // rows only after applying them successfully. The caller owns per-device serialization.
@@ -226,6 +272,7 @@ func Sync(ctx context.Context, files, legacy Files, deviceID string, local Rows,
 		return Result{}, err
 	}
 	view, window := readView(dir)
+	migrateRecentObservations(prior, view)
 	current := localView(local, view)
 	conflicts := make(map[rowID]bool)
 	for key, row := range view {

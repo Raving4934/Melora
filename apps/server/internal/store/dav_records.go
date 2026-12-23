@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"melora/internal/davsync"
+	"melora/internal/model"
 )
 
 const davSchema = `
@@ -24,17 +25,6 @@ const davSchema = `
  CREATE TABLE IF NOT EXISTS dav_song_aliases (
    track_id TEXT PRIMARY KEY, song_mid TEXT NOT NULL, book_album TEXT NOT NULL DEFAULT ''
  );
-`
-
-// 重开数据库时重新归类旧版共用 kw: 键的历史记录。旧格式的较早副本不能覆盖新记录。
-const migrateDAVRecentKeys = `
- INSERT INTO dav_extra_records(field,item_key,event_time,payload)
- SELECT field, CASE json_type(payload,'$.isBookChapter') WHEN 'true' THEN 'book:' ELSE 'track:' END || item_key,
-        event_time,payload
- FROM dav_extra_records WHERE field='recents' AND item_key GLOB 'kw:*'
- ON CONFLICT(field,item_key) DO UPDATE SET event_time=excluded.event_time,payload=excluded.payload
- WHERE excluded.event_time > dav_extra_records.event_time;
- DELETE FROM dav_extra_records WHERE field='recents' AND item_key GLOB 'kw:*';
 `
 
 var (
@@ -129,10 +119,9 @@ func rememberDAVSong(ctx context.Context, tx *sql.Tx, row davsync.Row) error {
 	if !ok || mid == strings.TrimPrefix(track.ID, track.ProviderID+":") && track.BookAlbumID == "" {
 		return nil
 	}
-	// 为同一曲目保留首个安卓编号，避免服务端的规范编号分裂远端收藏。
-	// 旧版本也读取 book_album，继续保存该字段供降级使用。
-	_, err := tx.ExecContext(ctx, "INSERT INTO dav_song_aliases(track_id,song_mid,book_album) VALUES(?,?,?) ON CONFLICT(track_id) DO NOTHING",
-		track.ID, mid, track.BookAlbumID)
+	// 为同一内容保留首个安卓编号，避免规范编号分裂远端记录。
+	_, err := tx.ExecContext(ctx, "INSERT INTO dav_song_aliases(track_id,song_mid) VALUES(?,?) ON CONFLICT(track_id) DO NOTHING",
+		model.TrackKey(track), mid)
 	return err
 }
 
@@ -143,7 +132,7 @@ func davExtraRow(field string, row davsync.Row) (davsync.Row, int64, bool) {
 		if !ok {
 			return nil, 0, false
 		}
-		song := davSong(track, "", mid)
+		song := davSong(track, mid)
 		stamp := davTimestamp(row["playedAt"])
 		song["playedAt"] = stamp
 		return song, stamp, true
@@ -165,7 +154,7 @@ func davExtraRow(field string, row davsync.Row) (davsync.Row, int64, bool) {
 		}
 		stamp := davTimestamp(row["updatedAt"])
 		return davsync.Row{
-			"song": davSong(track, "", mid), "positionMs": position, "durationMs": dur,
+			"song": davSong(track, mid), "positionMs": position, "durationMs": dur,
 			"completed": completed, "updatedAt": stamp,
 		}, stamp, true
 	case "favoriteArtists", "favoriteAlbums", "recentContainers":

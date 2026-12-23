@@ -110,17 +110,13 @@ func davBookAlbumID(id string) string {
 
 func davTrack(row davsync.Row) (model.Track, string, bool) {
 	source, mid := davString(row["source"]), davID(row["songmid"])
-	key := davsync.CanonicalKey("songs", row)
+	key, albumID := model.SplitTrackKey(davsync.CanonicalKey("songs", row))
 	id, canonical := strings.CutPrefix(key, source+":")
 	if !canonical || !davPlatform(source) || !davPlatformID.MatchString(mid) {
 		return model.Track{}, "", false
 	}
-	albumID := ""
-	if row["isBookChapter"] == true {
-		albumID = davBookAlbumID(davID(row["albumId"]))
-		if source != "kw" || albumID == "" || !davNumberID.MatchString(id) {
-			return model.Track{}, "", false
-		}
+	if row["isBookChapter"] == true && albumID == "" {
+		return model.Track{}, "", false
 	}
 	title := davDisplay(row["name"], 500)
 	if title == "" {
@@ -151,7 +147,7 @@ func davTrack(row davsync.Row) (model.Track, string, bool) {
 	return track, mid, true
 }
 
-func davSong(track model.Track, fallbackAlbum, originalMid string) davsync.Row {
+func davSong(track model.Track, originalMid string) davsync.Row {
 	source := track.ProviderID
 	raw, hasSource := strings.CutPrefix(track.ID, source+":")
 	if !hasSource || !davPlatform(source) || !davPlatformID.MatchString(raw) {
@@ -175,12 +171,8 @@ func davSong(track model.Track, fallbackAlbum, originalMid string) davsync.Row {
 	}
 	switch source {
 	case "kw":
-		// 同一编号也可能用于普通歌曲。章节归属以当前曲目或播放语境为准。
-		for _, album := range [...]string{fallbackAlbum, track.BookAlbumID} {
-			if book := davBookAlbumID(album); book != "" {
-				row["albumId"], row["isBookChapter"] = book, true
-				break
-			}
+		if _, album := model.SplitTrackKey(model.TrackKey(track)); album != "" {
+			row["albumId"], row["isBookChapter"] = album, true
 		}
 	case "kg":
 		row["hash"] = strings.ToLower(raw)

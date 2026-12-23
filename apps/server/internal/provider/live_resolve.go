@@ -515,7 +515,7 @@ func (l *Live) resolveWithOptions(ctx context.Context, track model.Track, qualit
 			metadataCtx, stop = context.WithTimeout(ctx, 3*time.Second)
 		}
 		var err error
-		originalInfo, err = l.resolveMusicInfo(metadataCtx, track.ID)
+		originalInfo, err = l.resolveMusicInfo(metadataCtx, model.TrackKey(track))
 		stop()
 		if err != nil {
 			last = err

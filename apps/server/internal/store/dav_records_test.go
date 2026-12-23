@@ -364,7 +364,7 @@ func TestDAVSnapshotKeepsSameNumberSongAndChapterTypes(t *testing.T) {
 	tracks := davPlaylistSongs(playlists[music.ID])
 	baseline, _ := playlists[music.ID]["lastSyncedUids"].([]string)
 	if len(tracks) != 2 || tracks[0]["name"] != song.Title || tracks[1]["name"] != other.Title ||
-		!slices.Equal(baseline, []string{"kw_MUSIC_81", "kw_82"}) {
+		!slices.Equal(baseline, []string{"kw_81", "kw_82"}) {
 		t.Fatalf("在线歌单曲序或基线变化: %v", playlists[music.ID])
 	}
 	if len(rows["favorites"]) != 1 {
@@ -399,7 +399,7 @@ func TestDAVRecentKeysUpgradePreservesMusicAndChapterHistory(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		key := davsync.CanonicalKey("songs", row) // 旧版历史和曲库共用同一种键。
+		key, _ := model.SplitTrackKey(davsync.CanonicalKey("songs", row)) // v4 历史还使用裸编号。
 		if _, err := db.db.ExecContext(ctx, "INSERT INTO dav_extra_records VALUES('recents',?,?,?)", key, row["playedAt"], string(raw)); err != nil {
 			t.Fatal(err)
 		}
@@ -408,6 +408,9 @@ func TestDAVRecentKeysUpgradePreservesMusicAndChapterHistory(t *testing.T) {
 	latestChapter["playedAt"], latestChapter["name"] = 250, "最新章节"
 	if changed, err := db.MergeDAVRecords(ctx, davsync.Rows{"recents": {latestChapter}}); err != nil || changed != 1 {
 		t.Fatalf("写入较新的章节 %d %v", changed, err)
+	}
+	if _, err := db.db.ExecContext(ctx, "PRAGMA user_version=4"); err != nil {
+		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)

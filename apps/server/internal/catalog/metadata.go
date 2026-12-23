@@ -43,6 +43,12 @@ func (m *metadataMemory) put(snapshot model.CatalogMetadata) {
 	}
 	snapshot.Track.CanDownload = false
 	snapshot.Track.Qualities = []string{}
+	if key := model.TrackKey(snapshot.Track); key != snapshot.Track.ID {
+		m.putAt(key, snapshot)
+	}
+	m.putAt(snapshot.Track.ID, snapshot)
+}
+func (m *metadataMemory) putAt(id string, snapshot model.CatalogMetadata) {
 	payload, err := json.Marshal(snapshot)
 	if err != nil {
 		return
@@ -54,7 +60,6 @@ func (m *metadataMemory) put(snapshot model.CatalogMetadata) {
 	if m.entries == nil {
 		m.entries = make(map[string]metadataEntry)
 	}
-	id := snapshot.Track.ID
 	old, exists := m.entries[id]
 	if exists && now.Before(old.expires) &&
 		(!snapshot.HasCompleteMusicInfo() || old.bookAlbumID != "" || entry.bookAlbumID != "") {
@@ -96,12 +101,14 @@ func (m *metadataMemory) get(id string) (model.CatalogMetadata, bool) {
 func (r *Registry) SetMetadataStore(store MetadataStore) { r.metadataStore = store }
 func (r *Registry) cachedMetadata(ctx context.Context, id string, needsMusicInfo bool) (model.CatalogMetadata, bool) {
 	current, cached := r.metadata.get(id)
-	if cached && (current.HasCompleteMusicInfo() || len(current.MusicInfo) == 0 && !needsMusicInfo) {
+	// 旧客户端可能按裸 RID 命中章节。持久层可能另有同号歌曲，
+	// 只有精确命中的成员才可直接复用内存结果。
+	if cached && model.TrackKey(current.Track) == id && (current.HasCompleteMusicInfo() || len(current.MusicInfo) == 0 && !needsMusicInfo) {
 		return current, true
 	}
 	if r.metadataStore != nil {
 		item, err := r.metadataStore.CatalogMetadata(ctx, id)
-		if err == nil && item.Track.ID == id && strings.HasPrefix(id, item.Track.ProviderID+":") {
+		if err == nil && (item.Track.ID == id || model.TrackKey(item.Track) == id) && strings.HasPrefix(id, item.Track.ProviderID+":") {
 			if cached {
 				item, _ = model.MergeCatalogMetadata(item, current)
 			}
@@ -133,7 +140,7 @@ func (r *Registry) rememberTracks(ctx context.Context, tracks []model.Track) {
 		if err != nil || track.ProviderID == "" {
 			continue
 		}
-		item, ok := adapterMetadata(a, track.ID)
+		item, ok := adapterMetadata(a, model.TrackKey(track))
 		if !ok || track.BookAlbumID != "" && item.Track.BookAlbumID != track.BookAlbumID {
 			item = model.CatalogMetadata{Track: track}
 		}

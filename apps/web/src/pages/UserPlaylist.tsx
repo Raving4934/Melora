@@ -1,3 +1,4 @@
+import { trackKey } from '../lib/track-key'
 import { useState } from 'react'
 import {
   ArrowDown,
@@ -73,7 +74,7 @@ function PlaylistDetail({ id }: { id: string }) {
     }
   }
   const move = (index: number, direction: number) => {
-    const ids = tracks.map((track) => track.id)
+    const ids = tracks.map(trackKey)
     const destination = index + direction
     if (destination < 0 || destination >= ids.length || busy) return
     ;[ids[index], ids[destination]] = [ids[destination]!, ids[index]!]
@@ -292,7 +293,7 @@ function PlaylistDetail({ id }: { id: string }) {
               className="button danger fixed-action"
               disabled={busy}
               onClick={() => {
-                void updateTracks('DELETE', `/${idPath(removing.id)}`)
+                void updateTracks('DELETE', `/${idPath(trackKey(removing))}`)
               }}
             >
               {busy && <LoaderCircle className="spin" size={15} />}确认移除

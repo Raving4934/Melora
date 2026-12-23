@@ -298,6 +298,10 @@ func (s *Server) playInfo(w http.ResponseWriter, r *http.Request) {
 			s.liveError(w, err)
 			return
 		}
+		// 临时音频引用与请求使用同一成员键，音源仍然只接收裸 RID。
+		if key := model.TrackKey(track); key == r.PathValue("id") && info.TrackID == track.ID {
+			info.TrackID = key
+		}
 		response := s.audioRefs.playbackResponse(info)
 		if query.Get("stream") == "1" {
 			response.StreamID = s.playbackStreams.issue(info)

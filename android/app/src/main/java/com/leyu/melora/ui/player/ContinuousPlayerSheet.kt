@@ -125,7 +125,19 @@ internal fun ContinuousPlayerSheet(
     val keepScreenAwake by MeloraSettings.keepScreenAwake.collectAsStateWithLifecycle()
     val screenProtection by MeloraSettings.screenProtection.collectAsStateWithLifecycle()
     val playerCoverStyle by MeloraSettings.playerCoverStyle.collectAsStateWithLifecycle()
-    var detailCovered by remember { mutableStateOf(false) }
+    val sheetState = backState.sheet
+    val collapsed by remember(sheetState) {
+        derivedStateOf {
+            val progress = playerSheetProgress(sheetState.offset, sheetState.anchors.positionOf(PlayerSheetAnchor.Collapsed))
+            playerSheetIsCollapsed(sheetState.settledValue, sheetState.targetValue, progress)
+        }
+    }
+    // 收起才结束当前浏览；详情里切歌仍保留详情，过期的保存状态不能恢复到另一首歌上。
+    val detailSaver = remember(track.audioUid, collapsed) { playerDetailSaver(track.audioUid, collapsed) }
+    var detailTarget by rememberSaveable(collapsed, stateSaver = detailSaver) {
+        mutableStateOf<FullPlayerDetailTarget?>(null)
+    }
+    var detailCovered by remember { mutableStateOf(detailTarget != null) }
     val playerMotionEnabled = rememberPlayerMotionEnabled(isVisible = !detailCovered)
     val playerIsDark = !eInkMode && playerThemeMode.isDark(MeloraAppearance.isDark)
     // 迷你条属于普通页面，全屏页面主题不能改变其底色、前景和系统栏。
@@ -146,7 +158,6 @@ internal fun ContinuousPlayerSheet(
         eInkTimeline = timeline.takeIf { eInkMode },
     )
     val lyricFrameState = rememberLyricFrame(displayLyricLines, lyricPosition, timeline)
-    val sheetState = backState.sheet
     val swipeOffset = remember(track.uid) { mutableFloatStateOf(0f) }
     val currentPrevious by rememberUpdatedState(onPrevious)
     val currentNext by rememberUpdatedState(onNext)
@@ -157,7 +168,9 @@ internal fun ContinuousPlayerSheet(
     LaunchedEffect(verticalPagerState.settledPage) {
         if (verticalPagerState.settledPage == 0) queueReturnTarget = PlayerSheetAnchor.Expanded
     }
-    var pageVisual by remember { mutableStateOf(PlayerPageVisual(isLight = !playerIsDark)) }
+    var pageVisual by remember {
+        mutableStateOf(PlayerPageVisual(isLight = playerPageIsLight(detailTarget != null, playerIsDark, MeloraAppearance.isDark)))
+    }
     var sheetCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var miniBounds by remember { mutableStateOf<Rect?>(null) }
     var fullBounds by remember { mutableStateOf<Rect?>(null) }
@@ -221,9 +234,6 @@ internal fun ContinuousPlayerSheet(
         val queueGestureActive = LocalPageActive.current && backState.transition == null &&
             sheetState.settledValue == PlayerSheetAnchor.Expanded
         val expanded by remember(progress) { derivedStateOf { progress() >= 0.99f } }
-        val collapsed by remember(progress, sheetState) {
-            derivedStateOf { playerSheetIsCollapsed(sheetState.settledValue, sheetState.targetValue, progress()) }
-        }
         val showMini by remember(progress) { derivedStateOf { progress() < 0.22f } }
         LaunchedEffect(collapsed) {
             if (collapsed) immersive = false
@@ -385,9 +395,8 @@ internal fun ContinuousPlayerSheet(
             derivedStateOf { if (backdropAlpha() < 0.5f) baseIsLight else pageIsLight }
         }
         // 详情覆盖播放器时面板仍处于展开态，常亮与护屏只属于实际可见的播放页。
-        var detailTarget by remember(collapsed) { mutableStateOf<FullPlayerDetailTarget?>(null) }
         val protection = rememberPlayerScreenProtection(
-            keepAwake = keepScreenAwake && expanded && detailTarget == null &&
+            keepAwake = keepScreenAwake && expanded && detailTarget == null && !detailCovered &&
                 (coverPersistsAcrossQueue || verticalPagerState.currentPage == 0),
             dimWhenIdle = screenProtection && !eInkMode,
         )

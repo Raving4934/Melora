@@ -3,6 +3,7 @@ package com.leyu.melora.playback
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
+import android.database.sqlite.SQLiteConstraintException
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -210,12 +211,14 @@ internal object StartupLogger {
         val resolver = context.contentResolver
         // 直接分配最终路径，避免发布 pending 行重命名引发路径冲突。
         repeat(2) { attempt ->
-            val existing = findDownload(context, name)
-            val uri = existing ?: checkNotNull(resolver.insert(downloads(), ContentValues().apply {
-                put(MediaStore.MediaColumns.RELATIVE_PATH, "$DOWNLOAD_FOLDER/")
-                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-                put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
-            }))
+            var existing = findDownload(context, name)
+            val uri = existing ?: try {
+                insertDownload(context, name)
+            } catch (_: SQLiteConstraintException) {
+                // 媒体扫描可能仍占用刚删除的路径。先复查本应用的记录，再用可识别的编号另建。
+                existing = findDownload(context, name)
+                existing ?: insertDownload(context, "${name.substringBeforeLast('.')} (${System.currentTimeMillis()}).txt")
+            }
             var opened = false
             try {
                 checkNotNull(resolver.openFileDescriptor(uri, "rw")).use {
@@ -247,6 +250,14 @@ internal object StartupLogger {
 
     @RequiresApi(Build.VERSION_CODES.Q)
     private fun downloads() = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun insertDownload(context: Context, name: String) =
+        checkNotNull(context.contentResolver.insert(downloads(), ContentValues().apply {
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "$DOWNLOAD_FOLDER/")
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+        }))
 
     @RequiresApi(Build.VERSION_CODES.Q)
     private fun findDownload(context: Context, name: String): Uri? {

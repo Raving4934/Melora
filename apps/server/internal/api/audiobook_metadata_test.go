@@ -116,6 +116,15 @@ func TestKuwoChapterRefinesSparseMetadataOnlyWhenResolutionNeedsIt(t *testing.T)
 					t.Fatalf("reopening reused stale details; details=%d, script attempts=%d", fixture.details, source.calls)
 				}
 			}
+			if tc.status == 200 {
+				var info model.PlayInfo
+				const key = "kw:193883469@10250871"
+				w := request(s, "GET", "/api/v1/tracks/"+url.PathEscape(key)+"/play-info?quality=128k", nil, nil)
+				assertStatus(t, w, 200)
+				if err := json.Unmarshal(w.Body.Bytes(), &info); err != nil || info.TrackID != key {
+					t.Fatalf("chapter response %+v %v", info, err)
+				}
+			}
 			saved, err := db.CatalogMetadata(t.Context(), "kw:193883469")
 			if err != nil || saved.Track.BookAlbumID != "10250871" || saved.MusicInfo["albumId"] != "10250871" ||
 				tc.status != 200 && (saved.Track.Duration != 0 || saved.Track.Artist != "") {
@@ -311,5 +320,77 @@ func TestVerifiedChapterNoLongerUsesPreviouslyCachedMusicLyrics(t *testing.T) {
 	assertStatus(t, request(s, "GET", lyrics, nil, nil), 404)
 	if tx.searches != 1 {
 		t.Fatalf("verified chapter triggered music fallback: %d searches", tx.searches)
+	}
+}
+
+func TestSameRIDMusicAndChapterStaySeparateAcrossCatalogAndLibrary(t *testing.T) {
+	for _, reverse := range []bool{false, true} {
+		s, db, _ := setup(t, "")
+		reopen := func() {
+			registry := catalog.NewRegistry(map[string]catalog.Adapter{"kw": catalog.NewKW(&verifiedChapterCatalog{})})
+			s.UseLiveSources(nil, &provider.Live{Catalog: registry})
+		}
+		reopen()
+		const rid = "kw:193883469"
+		const key = rid + "@10250871"
+		const album = "/api/v1/audiobooks/albums/kw:book_album_10250871?page=1"
+		song := model.CatalogMetadata{Track: model.Track{ID: rid, ProviderID: "kw", Title: "同号歌曲", Album: "歌曲专辑", Artist: "歌手", Duration: 202}, MusicInfo: map[string]any{"source": "kw", "songmid": "193883469", "albumId": "876"}}
+		if reverse {
+			assertStatus(t, request(s, "GET", album, nil, nil), 200)
+		}
+		if err := db.SaveCatalogMetadata(t.Context(), []model.CatalogMetadata{song}); err != nil {
+			t.Fatal(err)
+		}
+		if !reverse {
+			assertStatus(t, request(s, "GET", album, nil, nil), 200)
+		}
+		for range 2 {
+			for id, want := range map[string]string{rid: "同号歌曲", key: "第001集"} {
+				w := request(s, "GET", "/api/v1/tracks/"+url.PathEscape(id), nil, nil)
+				assertStatus(t, w, 200)
+				var tr model.Track
+				if json.Unmarshal(w.Body.Bytes(), &tr) != nil || tr.Title != want || tr.ID != rid || model.TrackKey(tr) != id {
+					t.Fatalf("id=%s reverse=%v got %+v", id, reverse, tr)
+				}
+				info, err := s.live.Catalog.MusicInfo(t.Context(), id)
+				if err != nil || (info["albumId"] == "10250871") != (id == key) {
+					t.Fatalf("music info %s %+v %v", id, info, err)
+				}
+			}
+			reopen()
+		}
+		assertStatus(t, request(s, "POST", "/api/v1/library/history", map[string]string{"trackId": key, "kind": "audiobook", "contextId": "kw:book_album_9"}, nil), 400)
+		const fav = "/api/v1/library/favorites/tracks/"
+		for _, id := range []string{rid, key} {
+			assertStatus(t, request(s, "POST", fav+url.PathEscape(id), nil, nil), 200)
+			assertStatus(t, request(s, "POST", "/api/v1/library/history", map[string]string{"trackId": id}, nil), 200)
+		}
+		if tracks, err := db.FavoriteTracks(t.Context()); err != nil || len(tracks) != 2 {
+			t.Fatalf("favorites %+v %v", tracks, err)
+		}
+		assertStatus(t, request(s, "DELETE", fav+url.PathEscape(key), nil, nil), 200)
+		if tracks, err := db.FavoriteTracks(t.Context()); err != nil || len(tracks) != 1 || tracks[0].Title != "同号歌曲" {
+			t.Fatalf("favorites %+v %v", tracks, err)
+		}
+		assertStatus(t, request(s, "POST", "/api/v1/library/history", map[string]string{"trackId": rid, "kind": "audiobook", "contextId": "kw:book_album_10250871"}, nil), 200)
+		if entries, err := db.History(t.Context(), ""); err != nil || len(entries) != 2 || entries[0].Track.Title != "第001集" || entries[0].PlayCount != 2 || entries[1].PlayCount != 1 {
+			t.Fatalf("history %+v %v", entries, err)
+		}
+	}
+}
+
+func TestChapterLookupRequiresMatchingParentOnColdStart(t *testing.T) {
+	s, _, _ := setup(t, "")
+	source := &sparseChapterCatalog{otherBook: true}
+	registry := catalog.NewRegistry(map[string]catalog.Adapter{"kw": catalog.NewKW(source)})
+	s.UseLiveSources(nil, &provider.Live{Catalog: registry})
+	const path = "/api/v1/tracks/kw:193883469@10250871"
+	assertStatus(t, request(s, "GET", path, nil, nil), 404)
+	source.otherBook = false
+	w := request(s, "GET", path, nil, nil)
+	assertStatus(t, w, 200)
+	var tr model.Track
+	if json.Unmarshal(w.Body.Bytes(), &tr) != nil || tr.BookAlbumID != "10250871" || tr.ID != "kw:193883469" {
+		t.Fatalf("unexpected chapter: %+v", tr)
 	}
 }

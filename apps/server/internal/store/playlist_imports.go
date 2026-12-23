@@ -70,10 +70,12 @@ func recordManualPlaylistAdditions(p *model.UserPlaylist, added []model.Track) {
 	local := trackIDSet(p.LocallyAddedIDs)
 	for _, track := range added {
 		// 恢复仍属原歌单的歌曲时取消排除，继续随来源更新。
-		if !(baseline[track.ID] && excluded[track.ID]) && !local[track.ID] {
-			p.LocallyAddedIDs = append(p.LocallyAddedIDs, track.ID)
+		key := model.TrackKey(track)
+		if !(baseline[key] && excluded[key]) && !local[key] {
+			p.LocallyAddedIDs = append(p.LocallyAddedIDs, key)
+			local[key] = true
 		}
-		delete(excluded, track.ID)
+		delete(excluded, key)
 	}
 	p.ExcludedImportedIDs = slices.DeleteFunc(p.ExcludedImportedIDs, func(id string) bool { return !excluded[id] })
 }
@@ -104,10 +106,11 @@ func validatePlaylistImport(p model.UserPlaylist) error {
 	}
 	tracks := make(map[string]bool, len(p.Tracks))
 	for _, track := range p.Tracks {
-		if !validPlaylistTrackID(track.ID) || tracks[track.ID] {
+		key := model.TrackKey(track)
+		if !validPlaylistTrackID(key) || tracks[key] {
 			return ErrInvalidUserPlaylistTrack
 		}
-		tracks[track.ID] = true
+		tracks[key] = true
 	}
 	for _, ids := range [][]string{p.LastSyncedIDs, p.ExcludedImportedIDs, p.LocallyAddedIDs} {
 		seen := make(map[string]bool, len(ids))

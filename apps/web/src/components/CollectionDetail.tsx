@@ -1,3 +1,4 @@
+import { trackKey } from '../lib/track-key'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Link } from 'react-router'
@@ -81,7 +82,9 @@ export function DetailHeader({
   canResume?: boolean
   disabled: boolean
 }) {
-  const active = usePlayer((s) => s.collectionId === item.id && !!s.track && s.trackIds.includes(s.track.id))
+  const active = usePlayer(
+    (s) => s.collectionId === item.id && !!s.track && s.trackIds.includes(trackKey(s.track)),
+  )
   const playing = usePlayer((s) => active && s.playing)
   const loading = usePlayer((s) => s.pendingCollectionId === item.id || (active && s.loading))
   const book = kind === '听书'
@@ -215,10 +218,10 @@ export function DetailList({
     setSelected(null)
   }, [id])
   const anchor = useRef<string>(undefined)
-  const current = usePlayer((s) => s.track?.id)
+  const current = usePlayer((s) => trackKey(s.track))
   useEffect(() => {
     if (book) return
-    const ids = new Set(tracks.map((track) => track.id))
+    const ids = new Set(tracks.map(trackKey))
     setSelected((previous) => {
       if (!previous || [...previous.keys()].every((key) => ids.has(key))) return previous
       if (!removeFavorites) return null
@@ -234,7 +237,7 @@ export function DetailList({
         : tracks,
     [keyword, tracks],
   )
-  const numbers = useMemo(() => new Map(tracks.map((t, i) => [t.id, i + 1])), [tracks])
+  const numbers = useMemo(() => new Map(tracks.map((t, i) => [trackKey(t), i + 1])), [tracks])
   const pages = paginate ? Math.max(1, Math.ceil(visible.length / playlistPageSize)) : 1
   const currentPage = Math.min(page, pages - 1)
   const offset = currentPage * playlistPageSize
@@ -244,24 +247,24 @@ export function DetailList({
   )
   // 定位目标可能在其他页，等当页 DOM 更新后再滚动和聚焦。
   useLayoutEffect(() => {
-    if (locate.current && rows.some((track) => track.id === locate.current)) {
+    if (locate.current && rows.some((track) => trackKey(track) === locate.current)) {
       focusRow(root.current, locate.current)
       locate.current = undefined
     }
   }, [rows])
-  const number = ordinal ?? ((t: Track) => numbers.get(t.id)!)
+  const number = ordinal ?? ((t: Track) => numbers.get(trackKey(t))!)
   const picked =
     selected &&
     (removeFavorites
-      ? tracks.filter((track) => selected.has(track.id))
+      ? tracks.filter((track) => selected.has(trackKey(track)))
       : [...selected.values()].sort((a, b) => a.order - b.order).map((v) => v.track))
   const [saving, setSaving] = useState(false)
   const favoriteLabel = removeFavorites ? '取消收藏' : '收藏'
   const localDownloads = picked?.filter((track) => track.providerId === 'local' && track.canDownload) ?? []
   async function favorite() {
     if (!picked?.length || saving) return
-    const ids = new Set(queryClient.getQueryData<Track[]>(['/library/favorites/tracks'])?.map((t) => t.id))
-    const fresh = picked.filter((item) => ids.has(item.id) === removeFavorites)
+    const ids = new Set(queryClient.getQueryData<Track[]>(['/library/favorites/tracks'])?.map(trackKey))
+    const fresh = picked.filter((item) => ids.has(trackKey(item)) === removeFavorites)
     if (!fresh.length) {
       notify(removeFavorites ? '所选歌曲已移出收藏' : '所选内容已收藏')
       return
@@ -299,18 +302,18 @@ export function DetailList({
     const next = new Map(selected)
     for (let i = from; i <= to; i++) {
       const track = visible[i]!
-      if (add) next.set(track.id, { track, order: number(track, i) })
-      else next.delete(track.id)
+      if (add) next.set(trackKey(track), { track, order: number(track, i) })
+      else next.delete(trackKey(track))
     }
     setSelected(next)
   }
   function toggle(track: Track, index: number, range: boolean) {
-    const start = range ? visible.findIndex((t) => t.id === anchor.current) : -1
-    anchor.current = track.id
+    const start = range ? visible.findIndex((t) => trackKey(t) === anchor.current) : -1
+    anchor.current = trackKey(track)
     if (start >= 0) select(Math.min(index, start), Math.max(index, start), true)
-    else select(index, index, !selected?.has(track.id))
+    else select(index, index, !selected?.has(trackKey(track)))
   }
-  const all = !!visible.length && visible.every((t) => selected?.has(t.id))
+  const all = !!visible.length && visible.every((t) => selected?.has(trackKey(t)))
   function apply(action: 'play' | 'queue' | 'download' | 'playlist') {
     if (!picked?.length) return
     if (action === 'play') {
@@ -477,7 +480,7 @@ export function DetailList({
           <TrackList
             tracks={rows}
             collectionId={id}
-            actions={rowActions && ((track) => rowActions(track, numbers.get(track.id)! - 1))}
+            actions={rowActions && ((track) => rowActions(track, numbers.get(trackKey(track))! - 1))}
             detail={{
               kind,
               ordinal: (track, index) => number(track, index + offset),

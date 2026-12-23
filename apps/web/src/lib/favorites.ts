@@ -1,3 +1,4 @@
+import { trackKey } from './track-key'
 import { idPath, invalidate, queryClient, send } from './api'
 import { currentDataSignal } from './data-identity'
 import { prepareFavoriteChapter } from './library-sources'
@@ -25,16 +26,17 @@ export async function saveFavorites(
   const saved: (Track | Collection)[] = []
   let failure: unknown
   for (const item of items) {
+    const key = trackKey(item)
     const saveChapter =
       kind === 'tracks'
         ? prepareFavoriteChapter(
-            item.id,
+            key,
             selected,
-            bookId ?? (trackIds.includes(item.id) ? (collectionId ?? undefined) : undefined),
+            bookId ?? (trackIds.includes(key) ? (collectionId ?? undefined) : undefined),
           )
         : undefined
     try {
-      await send(`${path}/${idPath(item.id)}`, selected ? 'POST' : 'DELETE', undefined, signal)
+      await send(`${path}/${idPath(key)}`, selected ? 'POST' : 'DELETE', undefined, signal)
     } catch (error) {
       if (!isCurrent()) return false
       if (!saved.length) throw error
@@ -47,17 +49,17 @@ export async function saveFavorites(
   }
   await queryClient.cancelQueries(filter)
   if (!isCurrent()) return false
-  const ids = new Set(saved.map((item) => item.id))
+  const ids = new Set(saved.map(trackKey))
   let count: number | undefined
   queryClient.setQueryData<(Track | Collection)[]>([path], (current) => {
     if (!current) return current
-    const existing = new Set(current.map((entry) => entry.id))
+    const existing = new Set(current.map(trackKey))
     const additions = saved
-      .filter((item) => !existing.has(item.id))
+      .filter((item) => !existing.has(trackKey(item)))
       .map((item) => (kind === 'playlists' ? { ...item, tracks: undefined, nextOffset: undefined } : item))
     const next = selected
       ? [...additions.reverse(), ...current]
-      : current.filter((entry) => !ids.has(entry.id))
+      : current.filter((entry) => !ids.has(trackKey(entry)))
     count = next.length
     return next
   })

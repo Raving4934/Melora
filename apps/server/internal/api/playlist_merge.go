@@ -112,21 +112,18 @@ func mergePlaylist(old model.UserPlaylist, source model.PlaylistSource, remote m
 	baseline, excluded, added := songSet(old.LastSyncedIDs), songSet(old.ExcludedImportedIDs), songSet(old.LocallyAddedIDs)
 	details := make(map[string]model.Track, len(remote.Tracks))
 	for _, t := range remote.Tracks {
-		details[t.ID] = t
+		details[model.TrackKey(t)] = t
 	}
 	for _, t := range old.Tracks {
-		current, ok := details[t.ID]
+		current, ok := details[model.TrackKey(t)]
 		if !ok {
 			continue
 		}
-		if t.BookAlbumID != "" {
-			partial = true
-			delete(details, t.ID)
-		} else if source.Source == "kw" && t.CoverURL != current.CoverURL &&
+		if source.Source == "kw" && t.CoverURL != current.CoverURL &&
 			kuwoCoverHost.MatchString(t.CoverURL) && kuwoCoverHost.MatchString(current.CoverURL) &&
 			kuwoCoverHost.ReplaceAllString(t.CoverURL, "") == kuwoCoverHost.ReplaceAllString(current.CoverURL, "") {
 			current.CoverURL = t.CoverURL
-			details[t.ID] = current
+			details[model.TrackKey(t)] = current
 		}
 	}
 	p.SyncWarning = ""
@@ -143,32 +140,31 @@ func mergePlaylist(old model.UserPlaylist, source model.PlaylistSource, remote m
 	members := songSet(p.LastSyncedIDs)
 	used := make(map[string]bool)
 	appendTrack := func(t model.Track) {
-		if !used[t.ID] && !excluded[t.ID] {
+		key := model.TrackKey(t)
+		if !used[key] && !excluded[key] {
 			p.Tracks = append(p.Tracks, t)
-			used[t.ID] = true
+			used[key] = true
 		}
 	}
 	for _, t := range remote.Tracks {
-		t, ok := details[t.ID]
-		if !ok {
-			continue
-		}
-		if !members[t.ID] {
-			p.LastSyncedIDs = append(p.LastSyncedIDs, t.ID)
-			members[t.ID] = true
+		key := model.TrackKey(t)
+		if !members[key] {
+			p.LastSyncedIDs = append(p.LastSyncedIDs, key)
+			members[key] = true
 		}
 		if !partial {
-			appendTrack(t)
+			appendTrack(details[key])
 		}
 	}
 	for _, t := range old.Tracks {
-		current, incoming := details[t.ID]
-		manual := added[t.ID] || !baseline[t.ID] || t.BookAlbumID != ""
-		if len(old.LastSyncedIDs) == 0 && incoming && !added[t.ID] {
+		key := model.TrackKey(t)
+		current, incoming := details[key]
+		manual := added[key] || !baseline[key] || t.BookAlbumID != ""
+		if len(old.LastSyncedIDs) == 0 && incoming && !added[key] {
 			manual = false
 		}
-		if manual && !excluded[t.ID] {
-			p.LocallyAddedIDs = append(p.LocallyAddedIDs, t.ID)
+		if manual && !excluded[key] {
+			p.LocallyAddedIDs = append(p.LocallyAddedIDs, key)
 		}
 		if partial || manual {
 			if incoming {
@@ -179,9 +175,7 @@ func mergePlaylist(old model.UserPlaylist, source model.PlaylistSource, remote m
 	}
 	if partial {
 		for _, t := range remote.Tracks {
-			if t, ok := details[t.ID]; ok {
-				appendTrack(t)
-			}
+			appendTrack(details[model.TrackKey(t)])
 		}
 	}
 	if len(p.Tracks) > store.MaxUserPlaylistTracks || len(p.LastSyncedIDs) > store.MaxUserPlaylistTracks {
