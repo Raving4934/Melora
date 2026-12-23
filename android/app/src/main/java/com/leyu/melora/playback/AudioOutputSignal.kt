@@ -27,6 +27,7 @@ internal data class OutputSignal(
     val eqDevice: EqDevice? = null,
     val routed: Boolean = false,
     val notice: String = "",
+    val routeType: Int? = null,
 )
 
 internal object AudioOutputSignal {
@@ -195,6 +196,7 @@ private fun AudioTrack.outputSignal(
         trackUid = uid,
         eqDevice = eqDevice,
         routed = routes.isNotEmpty(),
+        routeType = device?.type,
         notice = notice,
     )
 }
