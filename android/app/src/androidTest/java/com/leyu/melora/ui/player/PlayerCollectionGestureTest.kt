@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.player
 
+import android.animation.ValueAnimator
 import android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.rememberUpdatedState
@@ -10,6 +11,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.ui.boundsInSameFrame
 import androidx.compose.foundation.layout.fillMaxSize
@@ -36,6 +39,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -45,16 +49,20 @@ import org.junit.runner.RunWith
 class PlayerCollectionGestureTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val originalKeepAwake = MeloraSettings.keepScreenAwake.value
+    private val originalHideStatusBar = MeloraSettings.hideStatusBar.value
     private val artist = "手势测试作者"
     private val album = "手势测试专辑"
     private val shared = SongListState(mutableStateOf(emptyList()), mutableStateOf(false), mutableStateOf(null))
 
     @After fun cleanup() {
         MeloraSettings.keepScreenAwake.value = originalKeepAwake
+        MeloraSettings.hideStatusBar.value = originalHideStatusBar
         OnlineCache.clear("book.author.$artist")
         OnlineCache.clear("catalog.artist.$artist")
         OnlineCache.clear("playlistDetail.book.book_album_gesture-fixture")
         OnlineCache.clear("playlistDetail.book.book_album_gesture-fixture.window.1")
+        OnlineCache.clear("playlistDetail.book.book_album_gesture-1")
+        OnlineCache.clear("playlistDetail.book.book_album_gesture-1.window.1")
     }
 
     @Test fun albumScrollCannotCollapsePlayerAndToolbarBackStillWorks() {
@@ -81,13 +89,84 @@ class PlayerCollectionGestureTest {
         assertNormalPlayerCanStillCollapse()
     }
 
-    @Test fun immersivePagesKeepScreenOnUntilOpeningDetails() {
+    @Test fun immersiveAlbumReturnsToTheSameNotesPageWithSystemBarsRestored() {
+        MeloraSettings.hideStatusBar.value = false
         show(immersive = true)
-        compose.onNodeWithTag("immersive-album").performScrollTo().performClick()
+        awaitSystemBars(visible = false)
+        val albumEntry = compose.onNodeWithTag("immersive-album").performScrollTo()
+        val initialAlbumBounds = compose.awaitStable(albumEntry)
+        val notes = compose.onNodeWithTag("immersive-track-notes", useUnmergedTree = true)
+        compose.mainClock.autoAdvance = false
+        try {
+            albumEntry.performClick()
+            compose.mainClock.advanceTimeBy(48)
+            notes.assertExists()
+            compose.mainClock.advanceTimeBy(500)
+            notes.assertExists().assertIsNotDisplayed()
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
         compose.awaitStable("book-chapter-toolbar")
+        awaitSystemBars(visible = true)
+        assertKeepAwake(false)
+
+        compose.onNodeWithContentDescription("返回").performClick()
+        awaitSystemBars(visible = false)
+        assertEquals(initialAlbumBounds, compose.awaitStable(albumEntry))
+        notes.assertIsDisplayed()
+        compose.onNodeWithTag("book-chapter-toolbar").assertDoesNotExist()
+        assertKeepAwake(true)
+    }
+
+    @Test fun immersiveArtistAndAlbumReturnOneLevelAtATime() {
+        OnlineCache.put("playlistDetail.book.book_album_gesture-1", KwBookApi.BookChapters(
+            listOf(OnlineSong(JSONObject().put("source", "kw").put("songmid", "author-first-chapter")
+                .put("name", "测试作品首集").put("singer", artist).put("albumId", "gesture-1")
+                .put("albumName", "测试作品1").put("isBookChapter", true))),
+            false,
+        ))
+        show(immersive = true)
+        val notes = compose.onNodeWithTag("immersive-track-notes", useUnmergedTree = true)
+        compose.onNodeWithTag("immersive-artist").performScrollTo().performClick()
+        val works = compose.onNodeWithText("听书作品")
+        compose.awaitStable(works)
+        notes.assertExists().assertIsNotDisplayed()
+        assertKeepAwake(false)
+
+        compose.onNodeWithText("测试作品1").performClick()
+        compose.awaitStable(compose.onNodeWithText("测试作品首集"))
         assertKeepAwake(false)
         Espresso.pressBack()
-        compose.awaitStable("player-pages")
+        compose.awaitStable(works)
+        notes.assertIsNotDisplayed()
+        assertKeepAwake(false)
+
+        Espresso.pressBack()
+        compose.awaitStable(notes)
+        notes.assertIsDisplayed()
+        works.assertDoesNotExist()
+        assertKeepAwake(true)
+    }
+
+    @Test fun cancelingImmersiveArtistPushRestoresTheNotesPage() {
+        assumeTrue(ValueAnimator.areAnimatorsEnabled() && !MeloraSettings.eInkMode.value)
+        show(immersive = true)
+        val artistEntry = compose.onNodeWithTag("immersive-artist").performScrollTo()
+        val notes = compose.onNodeWithTag("immersive-track-notes", useUnmergedTree = true)
+        val back = compose.onNodeWithContentDescription("返回")
+        compose.mainClock.autoAdvance = false
+        try {
+            artistEntry.performClick()
+            compose.mainClock.advanceTimeBy(48)
+            notes.assertExists()
+            back.assertExists()
+            Espresso.pressBack()
+            compose.mainClock.advanceTimeBy(500)
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        notes.assertIsDisplayed()
+        back.assertDoesNotExist()
         assertKeepAwake(true)
     }
 
@@ -164,6 +243,16 @@ class PlayerCollectionGestureTest {
         val cached = Class.forName("com.leyu.melora.playback.sdk.CatalogMetadata\$Cached")
             .declaredConstructors.single().apply { isAccessible = true }.newInstance(null)
         OnlineCache.put("catalog.artist.$artist", cached)
+    }
+
+    private fun awaitSystemBars(visible: Boolean) {
+        compose.waitUntil("状态栏和导航栏可见性应为 $visible", 5_000) {
+            compose.runOnUiThread {
+                val insets = ViewCompat.getRootWindowInsets(compose.activity.window.decorView)
+                insets != null && insets.isVisible(WindowInsetsCompat.Type.statusBars()) == visible &&
+                    insets.isVisible(WindowInsetsCompat.Type.navigationBars()) == visible
+            }
+        }
     }
 
     private fun assertKeepAwake(expected: Boolean) {

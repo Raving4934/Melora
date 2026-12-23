@@ -342,7 +342,7 @@ internal fun FullPlayerPageContent(
     LaunchedEffect(track?.audioUid, isVisible, isCollapsed) { showLyricsSource = false }
     LaunchedEffect(isVisible, isCollapsed) { if (!isVisible || isCollapsed) showCoverPicker = false }
     // 音乐聚合页保留旧详情；听书专辑统一进入公共目录页。
-    var pendingBookCollection by remember(isCollapsed) { mutableStateOf<SongsCollection?>(null) }
+    var pendingBookCollection by remember(isCollapsed, immersive, track?.audioUid) { mutableStateOf<SongsCollection?>(null) }
     LaunchedEffect(pendingBookCollection) {
         val pending = pendingBookCollection ?: return@LaunchedEffect
         val destination = runCatchingCancellable {
@@ -663,7 +663,6 @@ internal fun FullPlayerPageContent(
                             source = playbackSourceInfo(state, autoSwitch),
                             lyricSource = lyricSource,
                             onOpenAlbum = { album ->
-                                onImmersiveChange(false)
                                 val raw = track?.raw
                                 val isBookChapter = raw?.optBoolean("isBookChapter") == true
                                 val bookAlbumId = raw?.optString("albumId")
@@ -694,7 +693,6 @@ internal fun FullPlayerPageContent(
                                 }
                             },
                             onOpenArtist = if (track?.source == "tx" && track.raw?.optBoolean("isBookChapter") == true) null else { artist ->
-                                onImmersiveChange(false)
                                 pendingBookCollection = null
                                 onDetailChange(FullPlayerDetailTarget.Collection(artistCollection(track, artist)))
                             },
