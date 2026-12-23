@@ -18,8 +18,11 @@ class AudioOutputWatchdogTest {
         generation: Long = 0L,
         progress: Long = 0L,
         bytes: Long = 0L,
+        inputEnded: Boolean = false,
+        current: Boolean = true,
     ): Boolean = watchdog.update(
-        AudioOutputWatchdog.Observation(uid, position, duration, playing, AudioOutputProbe.Snapshot(generation, bytes, progress)),
+        AudioOutputWatchdog.Observation(uid, position, duration, playing,
+            AudioOutputProbe.Snapshot(generation, bytes, progress, inputEnded = inputEnded), inputEnded && current),
         time,
     )
 
@@ -33,6 +36,29 @@ class AudioOutputWatchdogTest {
         for (time in 0L..3_000L step 500) assertFalse(tick(time, progress = time / 500))
         for (time in 3_500L..7_500L step 500) assertFalse(tick(time, progress = 6))
         assertTrue(tick(8_000, progress = 6))
+    }
+
+    @Test fun truncatedShortChapterRecoversBeforeReadAheadAndKeepsLastPlayedPosition() {
+        assertFalse(tick(0, 5_500, duration = 20_000, bytes = 64_000))
+        for (t in 500L..1_500L step 500) {
+            assertFalse(tick(t, 5_500 + t, duration = 20_000, progress = 32_000, bytes = 64_000, inputEnded = true))
+        }
+        assertTrue(tick(2_000, 7_500, duration = 20_000, progress = 32_000, bytes = 64_000, inputEnded = true))
+        assertEquals(6_000, watchdog.resumePositionMs)
+        assertFalse(tick(3_000, 8_500, duration = 20_000, progress = 32_000, bytes = 64_000, inputEnded = true))
+    }
+
+    @Test fun emptyUnknownOrOtherPeriodAndNaturalTailDoNotUseEarlyRecovery() {
+        for (t in 0L..4_500L step 500) {
+            assertFalse(tick(t, duration = 20_000, inputEnded = true))
+        }
+        for (duration in listOf(0L, -1L, 10_000L, 20_000L)) {
+            watchdog.reset()
+            for (t in 0L..4_500L step 500) {
+                assertFalse(tick(t, 6_000 + t, duration = duration, bytes = 64_000,
+                    inputEnded = true, current = duration != 20_000L))
+            }
+        }
     }
 
     @Test fun normalOutputRemainsHealthyWithoutRepeatedStartCallbacks() {

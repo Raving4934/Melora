@@ -95,7 +95,11 @@ internal class PlaybackRenderersFactory(
                     return
                 }
                 val track = outputRoute.track
-                outputProbe.sample(track?.playbackHeadPosition, track?.let { (it.sampleRate / 20).coerceAtLeast(1) } ?: 1)
+                outputProbe.sample(
+                    track?.playbackHeadPosition,
+                    track?.let { (it.sampleRate / 20).coerceAtLeast(1) } ?: 1,
+                    inputEnded = track != null && hasReadStreamToEnd(),
+                )
                 val failure = message as? AudioOutputProbe.Failure ?: return
                 // 有效播放令牌由主线程暂停/切项时取消；renderer提前disabled本身可能就是故障，不能永久排除。
                 if (outputProbe.stillStalled(failure)) {

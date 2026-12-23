@@ -8,6 +8,7 @@ internal class AudioOutputWatchdog(private val timeoutMs: Long = 5_000L) {
         val durationMs: Long,
         val playing: Boolean,
         val output: AudioOutputProbe.Snapshot,
+        val currentInputEnded: Boolean = false,
     )
 
     private var previous: Observation? = null
@@ -41,7 +42,11 @@ internal class AudioOutputWatchdog(private val timeoutMs: Long = 5_000L) {
             reported = false
             return false
         }
-        if (!reported && observation.positionMs > old.positionMs && nowMs - startedAtMs >= timeoutMs &&
+        // 已读到流尾，写入和播放头同时停滞且明显早于曲终。等满常规超时可能被下一项预读抢先切走。
+        val truncated = observation.currentInputEnded && observation.output.writtenBytes > 0 &&
+            observation.durationMs >= startedPositionMs + timeoutMs
+        val graceMs = if (truncated) minOf(timeoutMs, 1_500L) else timeoutMs
+        if (!reported && observation.positionMs > old.positionMs && nowMs - startedAtMs >= graceMs &&
             observation.positionMs - startedPositionMs >= 1_000) {
             reported = true
             return true

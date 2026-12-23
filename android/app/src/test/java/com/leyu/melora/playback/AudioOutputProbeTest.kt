@@ -17,6 +17,16 @@ class AudioOutputProbeTest {
         assertFalse(probe.stillStalled(failure))
     }
 
+    @Test fun resumedInputInvalidatesTheQueuedEndOfStreamFailure() {
+        val probe = AudioOutputProbe()
+        probe.wrote(320)
+        probe.sample(100, 10, inputEnded = true)
+        val failure = probe.failure()
+        assertTrue(probe.stillStalled(failure))
+        probe.sample(100, 10, inputEnded = false)
+        assertFalse(probe.stillStalled(failure))
+    }
+
     @Test fun replacementOrSeekCannotReceiveThePreviousStreamsLateFailure() {
         val probe = AudioOutputProbe()
         val failure = probe.failure()

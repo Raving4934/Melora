@@ -54,13 +54,19 @@ class AudioOutputRecoveryInstrumentedTest {
 
     @Test(timeout = 45_000L)
     fun selectedTrackWithoutSamplesRecoversSameResourceAtStartPosition() =
-        assertRecoveryRestartsNearLastOutput(firstPcmDurationMs = 0)
+        assertRecoveryRestartsNearLastOutput(firstPcmDurationMs = 0, chapterMs = 22_000)
 
     @Test(timeout = 45_000L)
     fun outputStopsMidChapterAndRecoversSameResourceNearLastPlayedAudio() =
-        assertRecoveryRestartsNearLastOutput(firstPcmDurationMs = 6_000)
+        assertRecoveryRestartsNearLastOutput(firstPcmDurationMs = 6_000, chapterMs = 26_000)
 
-    private fun assertRecoveryRestartsNearLastOutput(firstPcmDurationMs: Long) = withPlayer { fixture ->
+    @Test(timeout = 45_000L)
+    fun shortChapterRecoversBeforeTheFollowingItemTakesOver() =
+        assertRecoveryRestartsNearLastOutput(firstPcmDurationMs = 6_000, chapterMs = 20_000)
+
+    private fun assertRecoveryRestartsNearLastOutput(
+        firstPcmDurationMs: Long, chapterMs: Long,
+    ) = withPlayer { fixture ->
         val startPositionMs = 2_000L
         val lastOutputMs = maxOf(startPositionMs, firstPcmDurationMs)
         val song = OnlineSong(JSONObject().put("source", "kw").put("songmid", "output-${System.nanoTime()}")
@@ -69,8 +75,6 @@ class AudioOutputRecoveryInstrumentedTest {
         val resourceId = "lx:fixture:output-${System.nanoTime()}"
         val attempts = AtomicInteger()
         withController(fixture, track) { controller ->
-            // 两种断流都留足 20 秒无样本区间，避免下一项在 5 秒检测窗口结束前接管输出。
-            val chapterMs = lastOutputMs + 20_000L
             val failingThenHealthy = source(track.uid, chapterMs, attempts,
                 firstPcmDurationMs = firstPcmDurationMs, resourceId = resourceId)
             val following = source("next", 20_000L)
@@ -106,11 +110,12 @@ class AudioOutputRecoveryInstrumentedTest {
                     outputStarted && fixture.player.currentPosition < firstPcmDurationMs
                 }
             }
-            await(fixture, "输出检测必须触发真实 Media3 错误", 12_000L) { fixture.failures.isNotEmpty() }
+            await(fixture, "输出检测必须触发真实 Media3 错误", 12_000L, intervalMs = 500L) { fixture.failures.isNotEmpty() }
             val failure = fixture.failures.single()
             assertEquals(ERROR_CODE_AUDIO_OUTPUT_STALLED, failure.code)
             assertEquals("错误回调前应已进入 IDLE，才能真正 prepare", Player.STATE_IDLE, failure.state)
             assertEquals(track.uid, failure.uid)
+            assertEquals(0, main { fixture.player.currentMediaItemIndex })
             assertTrue("须在进度静音空跑时检出，故障位置=${failure.positionMs}", failure.positionMs >= lastOutputMs + 1_000L)
             await(fixture, "同资源重新准备后继续播放", 8_000L) {
                 attempts.get() >= 2 && outputResumed && resumedAtMs != C.TIME_UNSET && fixture.player.isPlaying &&
@@ -390,11 +395,13 @@ class AudioOutputRecoveryInstrumentedTest {
         )
     }
 
-    private fun await(fixture: Fixture, description: String, timeoutMs: Long = 5_000L, predicate: () -> Boolean) {
+    private fun await(
+        fixture: Fixture, description: String, timeoutMs: Long = 5_000L, intervalMs: Long = 100L, predicate: () -> Boolean,
+    ) {
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
         while (!main { fixture.monitor.check(); predicate() }) {
             assertTrue("等待超时：$description；errors=${fixture.failures}", SystemClock.elapsedRealtime() < deadline)
-            Thread.sleep(100L)
+            Thread.sleep(intervalMs)
         }
     }
 

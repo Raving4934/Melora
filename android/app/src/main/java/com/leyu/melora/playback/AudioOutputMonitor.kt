@@ -21,7 +21,13 @@ internal const val ERROR_CODE_AUDIO_PREVIEW = PlaybackException.CUSTOM_ERROR_COD
 /** 字节和播放头均在播放线程采集，主线程只观察不可变快照。 */
 @androidx.annotation.OptIn(UnstableApi::class)
 internal class AudioOutputProbe {
-    data class Snapshot(val generation: Long = 0, val writtenBytes: Long = 0, val playedFrames: Long = 0, val periodUid: Any? = null)
+    data class Snapshot(
+        val generation: Long = 0,
+        val writtenBytes: Long = 0,
+        val playedFrames: Long = 0,
+        val periodUid: Any? = null,
+        val inputEnded: Boolean = false,
+    )
     class Failure(
         val snapshot: Snapshot,
         val uid: String,
@@ -47,14 +53,14 @@ internal class AudioOutputProbe {
     fun wrote(bytes: Int) { writtenBytes += bytes }
 
     // AudioTrack 的播放头是会回绕的 32 位帧计数。保留高水位，小幅回落和反弹不算输出。
-    fun sample(head: Int?, minimumFrames: Int) {
+    fun sample(head: Int?, minimumFrames: Int, inputEnded: Boolean = false) {
         val old = snapshot
         val previous = lastHead
         val delta = if (head != null && previous != null) head - previous else 0
         val advanced = delta.takeIf { it >= minimumFrames } ?: 0
         if (previous == null || advanced > 0) lastHead = head
-        if (advanced > 0 || writtenBytes != old.writtenBytes) {
-            snapshot = old.copy(writtenBytes = writtenBytes, playedFrames = old.playedFrames + advanced)
+        if (advanced > 0 || writtenBytes != old.writtenBytes || inputEnded != old.inputEnded) {
+            snapshot = old.copy(writtenBytes = writtenBytes, playedFrames = old.playedFrames + advanced, inputEnded = inputEnded)
         }
     }
 
@@ -154,6 +160,7 @@ internal class AudioOutputMonitor(
                 durationMs = player.duration,
                 playing = player.isPlaying,
                 output = output,
+                currentInputEnded = output.inputEnded && isCurrentPeriod(output),
             ), nowMs) || uid == null) {
             if (player.isPlaying) player.createMessage(probe.renderer).setType(AudioOutputProbe.CHECK_OUTPUT).send()
             return
