@@ -73,6 +73,9 @@ internal class PlaybackDataDiagnostics(
         })
     }
 
+    // Kotlin 的接口委托不会转发 Java 默认方法，必须保留数据源交给提取器的流信息。
+    override fun getResponseHeaders(): Map<String, List<String>> = upstream.responseHeaders
+
     override fun open(dataSpec: DataSpec): Long {
         val current = Attempt(ids.incrementAndGet(), dataSpec)
         attempt = current

@@ -97,8 +97,8 @@ internal class PcmOutputSink(
         draining = true
         if (!drain(newTrack)) return false
         if (newTrack || strict) processors.onDiscontinuity()
-        effects.setReplayGain(replayGain.linearGain(desiredGain))
-        val process = processAudio()
+        val nextGain = replayGain.linearGain(desiredGain)
+        val process = needsFloat || !strict && effects.preset.copy(replayGain = nextGain).enabled
         val encoding = when {
             process -> C.ENCODING_PCM_FLOAT
             format.pcmEncoding == C.ENCODING_PCM_16BIT -> C.ENCODING_PCM_16BIT
@@ -120,6 +120,8 @@ internal class PcmOutputSink(
             previous.output.release()
             stream = null
         }
+        // stop() 会同步发布旧曲目的输出信息。只在旧流排空后切换增益和曲目标识。
+        effects.setReplayGain(nextGain)
         val exact = !process && encoding == format.pcmEncoding && request.outputChannelMapping == null
         route.configure(target, request, outputFormat, speed.speed, exact)
         val current = stream ?: open(outputFormat, format).also { stream = it }

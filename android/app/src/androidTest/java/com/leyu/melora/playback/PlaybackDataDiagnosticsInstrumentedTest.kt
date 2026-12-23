@@ -29,6 +29,7 @@ class PlaybackDataDiagnosticsInstrumentedTest {
         try {
             assertEquals(100L, diagnostics.open(spec))
             assertSame(spec, source.openedSpec)
+            assertEquals(source.responseHeaders, diagnostics.responseHeaders)
             assertEquals(7, diagnostics.read(ByteArray(20), 0, 20))
             // 模拟预读另一项更新来源；本次日志必须保持原open的资源与规格。
             TrackRegistry.notifyResolved(uid, "192k", "lx:other:good", "320k", "kg")
