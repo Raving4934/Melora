@@ -32,8 +32,16 @@
     <string name="dsp_eq_q">Q factor</string>
     <string name="dsp_eq_import">Import AutoEQ</string>
     <string name="dsp_eq_import_file">ParametricEQ.txt contents</string>
-    <string name="dsp_eq_import_hint">Paste the file contents to replace the draft. Review and save it to apply the changes.</string>
+    <string name="dsp_eq_import_hint">Choose a TXT file or paste its contents. Save the equalizer to apply the imported settings.</string>
+    <string name="dsp_eq_choose_file">Choose TXT file</string>
+    <string name="dsp_eq_reading_file">Reading file</string>
+    <string name="dsp_eq_import_file_error">Unable to read the file. Choose a UTF-8 TXT file up to 65,536 characters.</string>
     <string name="dsp_eq_import_error">Unable to read the equalizer settings. Check the filter types and parameter ranges.</string>
+    <string name="dsp_eq_response">Frequency response</string>
+    <string name="dsp_eq_response_rate">%1$s kHz preview · Gain (dB, including preamp)</string>
+    <string name="dsp_eq_response_summary">%3$s kHz response preview, gain %1$.1f to %2$.1f dB, including preamp</string>
+    <string name="dsp_eq_response_invalid">Enter valid equalizer settings to view the frequency response</string>
+    <string name="dsp_eq_hz">%1$d Hz</string>
     <string name="dsp_import">Import</string>
     <string name="dsp_save">Save</string>
     <string name="dsp_cancel">Cancel</string>

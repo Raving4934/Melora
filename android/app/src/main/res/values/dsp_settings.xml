@@ -32,8 +32,16 @@
     <string name="dsp_eq_q">Q 值</string>
     <string name="dsp_eq_import">导入 AutoEQ</string>
     <string name="dsp_eq_import_file">ParametricEQ.txt 内容</string>
-    <string name="dsp_eq_import_hint">粘贴文件内容以替换当前草稿。返回后保存才会应用。</string>
+    <string name="dsp_eq_import_hint">选择 TXT 文件或粘贴内容。导入后保存均衡器以应用更改。</string>
+    <string name="dsp_eq_choose_file">选择 TXT 文件</string>
+    <string name="dsp_eq_reading_file">正在读取文件</string>
+    <string name="dsp_eq_import_file_error">无法读取文件。请选择 UTF-8 格式的 TXT，最多 65,536 字符。</string>
     <string name="dsp_eq_import_error">无法读取均衡参数。请检查滤波器类型和参数范围。</string>
+    <string name="dsp_eq_response">频率响应</string>
+    <string name="dsp_eq_response_rate">%1$s kHz 预览 · 增益（dB，含前级）</string>
+    <string name="dsp_eq_response_summary">%3$s kHz 频响预览，增益 %1$.1f 至 %2$.1f dB，含前级</string>
+    <string name="dsp_eq_response_invalid">输入有效的均衡器参数后显示频率响应</string>
+    <string name="dsp_eq_hz">%1$d Hz</string>
     <string name="dsp_import">导入</string>
     <string name="dsp_save">保存</string>
     <string name="dsp_cancel">取消</string>

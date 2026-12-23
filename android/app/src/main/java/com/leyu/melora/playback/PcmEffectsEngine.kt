@@ -4,9 +4,13 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
+import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
+
+private fun ParametricEq.Band.appliesAt(rate: Double): Boolean =
+    enabled && gainDb != 0f && frequencyHz < rate * 0.5
 
 /**
  * 单一软件音效链，仅由音频线程访问。系数在一段转场中保持固定，交叉淡化的是输出，
@@ -74,6 +78,25 @@ internal class PcmEffectsEngine(
         }
     }
 
+    companion object {
+        /** 频响预览使用播放链的滤波系数和前级。限幅、混响等与输入信号有关的处理不计入。 */
+        fun equalizerResponseDb(equalizer: ParametricEq, sampleRate: Int, frequenciesHz: DoubleArray): DoubleArray {
+            if (!equalizer.active) return DoubleArray(frequenciesHz.size)
+            val rate = sampleRate.toDouble()
+            val filters = equalizer.bands.filter { it.appliesAt(rate) }.map { band ->
+                Biquad(0).apply { configure(rate, band) }
+            }
+            return DoubleArray(frequenciesHz.size) { index ->
+                val omega = 2.0 * PI * frequenciesHz[index] / rate
+                val real = cos(omega)
+                val imaginary = sin(omega)
+                var power = 1.0
+                for (filter in filters) power *= filter.powerAt(real, imaginary)
+                equalizer.preampDb + 10.0 * log10(power)
+            }
+        }
+    }
+
     private class Bank(sampleRate: Int, private val channels: Int) {
         private val rate = sampleRate.toDouble()
         private val filters = Array(9 + ParametricEq.MAX_BANDS) { Biquad(channels) }
@@ -103,10 +126,8 @@ internal class PcmEffectsEngine(
                 gain *= 10.0.pow(eq.preampDb / 20.0)
                 for (band in eq.bands) {
                     // 超出源音频的奈奎斯特频率时跳过，换回高采样率会重新生效。
-                    if (band.enabled && band.gainDb != 0f && band.frequencyHz < rate * 0.5) {
-                        filters[filterCount++].configure(
-                            rate, band.frequencyHz.toDouble(), band.gainDb.toDouble(), band.type, band.q.toDouble(),
-                        )
+                    if (band.appliesAt(rate)) {
+                        filters[filterCount++].configure(rate, band)
                     }
                 }
             }
@@ -188,6 +209,10 @@ internal class PcmEffectsEngine(
         private var a2 = 0.0
         private val z1 = DoubleArray(channels)
         private val z2 = DoubleArray(channels)
+
+        fun configure(rate: Double, band: ParametricEq.Band) {
+            configure(rate, band.frequencyHz.toDouble(), band.gainDb.toDouble(), band.type, band.q.toDouble())
+        }
 
         fun configure(rate: Double, frequency: Double, db: Double, type: ParametricEq.Type, q: Double? = null) {
             val a = 10.0.pow(db / 40.0)

@@ -1,5 +1,31 @@
 package com.leyu.melora.ui.settings
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import com.leyu.melora.playback.PcmEffectsEngine
+import com.leyu.melora.playback.openPickedDocument
+import com.leyu.melora.playback.readBoundedBytes
+import com.leyu.melora.ui.common.runCatchingCancellable
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.exp
+import kotlin.math.ln
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -192,7 +218,7 @@ private val EqDraftSaver = Saver<ParametricEq, String>(
 )
 
 @Composable
-private fun ParametricEqEditor(profile: ParametricEq, onDismiss: () -> Unit, onSave: (ParametricEq) -> Unit) {
+internal fun ParametricEqEditor(profile: ParametricEq, onDismiss: () -> Unit, onSave: (ParametricEq) -> Unit) {
     var draft by rememberSaveable(profile, stateSaver = EqDraftSaver) { mutableStateOf(profile) }
     val preamp = rememberSaveable(profile, saver = TextFieldState.Saver) { TextFieldState(profile.preampDb.editText()) }
     var editingBand by rememberSaveable(profile) { mutableIntStateOf(-1) }
@@ -205,29 +231,40 @@ private fun ParametricEqEditor(profile: ParametricEq, onDismiss: () -> Unit, onS
         })
         return
     }
+    val fixedRate by MeloraSettings.pcmSampleRate.collectAsStateWithLifecycle()
+    val sampleRate = fixedRate.takeIf { it > 0 } ?: 48_000
+    val preampDb = preamp.text.eqNumber(ParametricEq.PREAMP_DB)
+    val validDraft = preampDb?.let { draft.copy(preampDb = it) }
     if (editingBand >= 0) {
         val index = editingBand
         val old = draft.bands.getOrNull(index)
+        fun withBand(band: ParametricEq.Band): ParametricEq = draft.copy(
+            bands = draft.bands.toMutableList().apply { if (index == size) add(band) else set(index, band) },
+        )
         val removeBand: (() -> Unit)? = if (old == null) null else ({
             draft = draft.copy(bands = draft.bands.toMutableList().apply { removeAt(index) })
             editingBand = -1
         })
-        EqBandDialog(old ?: ParametricEq.Band(), onDismiss = { editingBand = -1 }, onRemove = removeBand) { band ->
-            val bands = draft.bands.toMutableList().apply { if (index == size) add(band) else set(index, band) }
-            draft = draft.copy(bands = bands)
+        EqBandDialog(
+            old ?: ParametricEq.Band(), sampleRate, onDismiss = { editingBand = -1 }, onRemove = removeBand,
+            preview = { band ->
+                if (band != null && preampDb != null) withBand(band).copy(preampDb = preampDb) else null
+            },
+        ) { band ->
+            draft = withBand(band)
             editingBand = -1
         }
         return
     }
 
-    val preampDb = preamp.text.eqNumber(ParametricEq.PREAMP_DB)
     DspEditorDialog(
         title = R.string.dsp_eq,
         action = R.string.dsp_save,
-        canConfirm = preampDb != null && draft.copy(preampDb = preampDb) != profile,
+        canConfirm = validDraft != null && validDraft != profile,
         onDismiss = onDismiss,
-        onConfirm = { preampDb?.let { onSave(draft.copy(preampDb = it)) } },
+        onConfirm = { validDraft?.let(onSave) },
     ) {
+        EqResponseChart(validDraft, sampleRate)
         SwitchItem(title = stringResource(R.string.dsp_eq_enabled), checked = draft.enabled) {
             draft = draft.copy(enabled = it)
         }
@@ -252,8 +289,10 @@ private fun ParametricEqEditor(profile: ParametricEq, onDismiss: () -> Unit, onS
 @Composable
 private fun EqBandDialog(
     band: ParametricEq.Band,
+    sampleRate: Int,
     onDismiss: () -> Unit,
     onRemove: (() -> Unit)?,
+    preview: (ParametricEq.Band?) -> ParametricEq?,
     onConfirm: (ParametricEq.Band) -> Unit,
 ) {
     var enabled by rememberSaveable(band) { mutableStateOf(band.enabled) }
@@ -275,6 +314,7 @@ private fun EqBandDialog(
         onDismiss = onDismiss,
         onConfirm = { value?.let(onConfirm) },
     ) {
+        EqResponseChart(preview(value), sampleRate)
         SwitchItem(title = stringResource(R.string.dsp_eq_filter_enabled), checked = enabled) { enabled = it }
         Column(Modifier.selectableGroup()) {
             Text(stringResource(R.string.dsp_eq_type), Modifier.semantics { heading() }, color = SettingsTextSub)
@@ -305,13 +345,34 @@ private fun EqBandDialog(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AutoEqImportDialog(onDismiss: () -> Unit, onImport: (ParametricEq) -> Unit) {
+    val scope = rememberCoroutineScope()
+    val resolver = LocalContext.current.contentResolver
+    val fileError = stringResource(R.string.dsp_eq_import_file_error)
     val input = rememberTextFieldState()
     val text = input.text
     var invalid by remember(text) { mutableStateOf(false) }
+    var readFailed by remember(text) { mutableStateOf(false) }
+    var reading by remember { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            reading = true
+            readFailed = false
+            runCatchingCancellable {
+                withContext(Dispatchers.IO) {
+                    resolver.openPickedDocument(uri, fileError).use { stream ->
+                        checkNotNull(stream.readBoundedBytes(ParametricEq.MAX_AUTO_EQ_TEXT * 3))
+                            .decodeToString(throwOnInvalidSequence = true)
+                            .also { require(it.isNotBlank() && it.length <= ParametricEq.MAX_AUTO_EQ_TEXT) }
+                    }
+                }
+            }.onSuccess(input::setTextAndPlaceCursorAtEnd).onFailure { readFailed = true }
+            reading = false
+        }
+    }
     DspEditorDialog(
         title = R.string.dsp_eq_import,
         action = R.string.dsp_import,
-        canConfirm = text.isNotBlank(),
+        canConfirm = !reading && text.isNotBlank(),
         onDismiss = onDismiss,
         onConfirm = {
             val imported = runCatching { ParametricEq.parseAutoEq(text.toString()) }.getOrNull()
@@ -319,17 +380,108 @@ private fun AutoEqImportDialog(onDismiss: () -> Unit, onImport: (ParametricEq) -
         },
     ) {
         Text(stringResource(R.string.dsp_eq_import_hint), color = SettingsTextSub)
+        TextButton(
+            enabled = !reading,
+            onClick = {
+                runCatchingCancellable { picker.launch(arrayOf("text/plain", "application/octet-stream")) }
+                    .onFailure { readFailed = true }
+            },
+        ) { Text(stringResource(R.string.dsp_eq_choose_file)) }
         OutlinedTextField(
             state = input,
+            enabled = !reading,
             inputTransformation = InputTransformation.maxLengthReject(ParametricEq.MAX_AUTO_EQ_TEXT),
             modifier = Modifier.fillMaxWidth(),
             label = { Text(stringResource(R.string.dsp_eq_import_file)) },
             lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 2, maxHeightInLines = 5),
-            isError = invalid,
+            isError = invalid || readFailed,
             supportingText = {
-                if (invalid) Text(stringResource(R.string.dsp_eq_import_error))
+                when {
+                    reading -> Text(stringResource(R.string.dsp_eq_reading_file))
+                    readFailed -> Text(fileError)
+                    invalid -> Text(stringResource(R.string.dsp_eq_import_error))
+                }
             },
         )
+    }
+}
+
+@Composable
+private fun EqResponseChart(profile: ParametricEq?, sampleRate: Int) {
+    val minHz = ParametricEq.FREQUENCY_HZ.start.toDouble()
+    val maxHz = minOf(ParametricEq.FREQUENCY_HZ.endInclusive.toDouble(), sampleRate / 2.0)
+    val logWidth = ln(maxHz / minHz)
+    val bands = profile?.bands.orEmpty()
+    val frequencies = remember(maxHz, bands) {
+        // 把滤波器中心纳入采样点，避免窄带滤波器的峰值落在网格点之间。
+        val grid = List(193) { minHz * exp(logWidth * it / 192) }
+        (grid + bands.filter { it.enabled && it.frequencyHz < maxHz }.map { it.frequencyHz.toDouble() })
+            .sorted().toDoubleArray()
+    }
+    val response = remember(profile, sampleRate, frequencies) {
+        profile?.let { PcmEffectsEngine.equalizerResponseDb(it, sampleRate, frequencies) }
+    }
+    val minDb = response?.minOrNull() ?: 0.0
+    val maxDb = response?.maxOrNull() ?: 0.0
+    val limit = ceil(maxOf(12.0, abs(minDb), abs(maxDb)) / 6.0).toInt() * 6
+    val axisStyle = MaterialTheme.typography.labelSmall
+    val axisLineHeight = with(LocalDensity.current) { axisStyle.lineHeight.toDp() }
+    val chartHeight = maxOf(96.dp, axisLineHeight * 3)
+    val ink = SettingsTextSub
+    val curveColor = SettingsBrandBlue
+    val previewRate = (sampleRate / 1000f).editText()
+    val summary = if (response == null) stringResource(R.string.dsp_eq_response_invalid)
+        else stringResource(R.string.dsp_eq_response_summary, minDb, maxDb, previewRate)
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            stringResource(R.string.dsp_eq_response), Modifier.semantics { heading() },
+            color = SettingsTextMain, style = MaterialTheme.typography.titleSmall,
+        )
+        Text(stringResource(R.string.dsp_eq_response_rate, previewRate), color = ink, style = axisStyle)
+        Row(Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = summary }) {
+            Column(
+                Modifier.height(chartHeight).padding(end = 8.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+                horizontalAlignment = Alignment.End,
+            ) {
+                for (label in listOf("+$limit", "0", "−$limit")) {
+                    Text(label, style = axisStyle, color = ink, maxLines = 1)
+                }
+            }
+            Column(Modifier.weight(1f)) {
+                Spacer(Modifier.fillMaxWidth().height(chartHeight).drawWithCache {
+                    val top = axisLineHeight.toPx() / 2
+                    val bottom = size.height - top
+                    fun x(hz: Double): Float = (ln(hz / minHz) / logWidth).toFloat() * size.width
+                    fun y(db: Double): Float = top + ((1 - db / limit) / 2).toFloat() * (bottom - top)
+                    val columns = listOf(minHz, 100.0, 1000.0, 10_000.0, maxHz).map(::x)
+                    val rows = listOf(-limit.toDouble(), 0.0, limit.toDouble()).map(::y)
+                    val path = Path()
+                    response?.forEachIndexed { index, db ->
+                        val px = x(frequencies[index])
+                        if (index == 0) path.moveTo(px, y(db)) else path.lineTo(px, y(db))
+                    }
+                    val gridColor = ink.copy(alpha = 0.22f)
+                    onDrawBehind {
+                        for (px in columns) {
+                            drawLine(gridColor, Offset(px, top), Offset(px, bottom))
+                        }
+                        for (py in rows) {
+                            drawLine(gridColor, Offset(0f, py), Offset(size.width, py))
+                        }
+                        if (response != null) drawPath(path, curveColor, style = Stroke(width = 2.dp.toPx()))
+                    }
+                })
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(stringResource(R.string.dsp_eq_hz, minHz.toInt()), style = axisStyle, color = ink, maxLines = 1)
+                    Text(
+                        stringResource(R.string.dsp_khz, (maxHz / 1000).toFloat().editText()),
+                        style = axisStyle, color = ink, maxLines = 1,
+                    )
+                }
+            }
+        }
     }
 }
 
