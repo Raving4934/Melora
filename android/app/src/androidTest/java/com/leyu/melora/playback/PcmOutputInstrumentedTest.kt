@@ -86,7 +86,9 @@ class PcmOutputInstrumentedTest {
         assumeTrue(before == null)
         val file = File.createTempFile("usb-silence-", ".wav", context.cacheDir)
         val player = main {
-            ExoPlayer.Builder(context, PlaybackRenderersFactory(context, effects, mode::get, signal::set)).build()
+            ExoPlayer.Builder(context, PlaybackRenderersFactory(context, effects, mode::get, signal::set)).build().apply {
+                addAnalyticsListener(trackCounter)
+            }
         }
         try {
             for (rate in listOf(44_100, 48_000, 88_200, 96_000, 176_400, 192_000)) for (bytes in 2..4) {
@@ -128,6 +130,18 @@ class PcmOutputInstrumentedTest {
                     if (applied != null) {
                         assertTrue(supported.contains(applied))
                         assertEquals(rate, applied.format.sampleRate)
+                        // 先快进，再在原始输出下回拖，跳转后仍须保留同一条 USB 音轨。
+                        val opened = tracks.get()
+                        val seekMs = if (target == AudioOutputMode.HiRes) 2_000L else 500L
+                        main { player.seekTo(seekMs) }
+                        val deadline = SystemClock.elapsedRealtime() + 4_000
+                        while (SystemClock.elapsedRealtime() < deadline && main {
+                                player.playerError?.let { throw it }
+                                !player.isPlaying || player.currentPosition <= seekMs
+                            }) SystemClock.sleep(20)
+                        assertTrue(main { player.isPlaying && player.currentPosition > seekMs })
+                        assertEquals("USB 跳转意外重建音轨", opened, tracks.get())
+                        assertEquals(applied, manager.getPreferredMixerAttributes(attributes, dac))
                     }
                     val pos = main { player.currentPosition }
                     SystemClock.sleep(240)

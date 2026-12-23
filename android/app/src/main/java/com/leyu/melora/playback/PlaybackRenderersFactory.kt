@@ -64,6 +64,12 @@ internal class PlaybackRenderersFactory(
             context, audioCodecFactory, mediaCodecSelector, enableDecoderFallback,
             eventHandler, eventListener, audioSink,
         ) {
+            override fun onDisabled() {
+                // 停用和跳转都会触发 flush，停用时需要一并释放设备路由。
+                (audioSink as PcmOutputSink).releaseStream()
+                super.onDisabled()
+            }
+
             override fun onStreamChanged(formats: Array<Format>, startPositionUs: Long, offsetUs: Long,
                 mediaPeriodId: MediaSource.MediaPeriodId) {
                 outputProbe.reset(mediaPeriodId.periodUid)

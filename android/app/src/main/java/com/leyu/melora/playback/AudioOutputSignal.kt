@@ -229,6 +229,7 @@ internal class PcmOutputRoute(
     private val mixer = UsbPcmMixer(context)
     private var track: AudioTrack? = null
     private var selection: UsbPcmMixer.Selection? = null
+    val hasUsbPreference get() = selection != null
     private var usbId: Int? = null
     private var observedRoute = false
     private val bypassedEffects = AudioEffects.preset(AudioEffects.OFF)

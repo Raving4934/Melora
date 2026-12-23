@@ -73,6 +73,7 @@ internal class PcmOutputSink(
         writing = !checkNotNull(pipeline).write(buffer, current::write)
         if (!writing) route.updateProcessing()
         if (current.output.isStalled) {
+            releaseStream()
             flush()
             return true
         }
@@ -89,7 +90,8 @@ internal class PcmOutputSink(
         val format = request.format
         val outputRate = desiredRate.takeIf { it > 0 } ?: format.sampleRate
         // 非阻塞短写必须先用原配置续写，排空一旦开始即使新请求撤回也要完成。
-        if (!newTrack && !draining && !reopen && !route.reopen && target == route.mode &&
+        val changeOutput = reopen || route.reopen || target != route.mode
+        if (!newTrack && !draining && !changeOutput &&
             applied == speed && rate == desiredRate && gain == desiredGain) return true
         draining = true
         if (!drain(newTrack)) return false
@@ -108,12 +110,10 @@ internal class PcmOutputSink(
             .setChannelMask(if (request.outputChannelMapping == null) format.channelMask else Format.NO_VALUE)
             .setPcmEncoding(encoding).build()
         val previous = stream
-        if (previous != null && (reopen || route.reopen || target != route.mode ||
-                !previous.matches(outputFormat) || previous.stopped)) {
+        if (previous != null && (changeOutput || previous.stopped || !previous.matches(outputFormat))) {
             previous.stop()
             if (previous.pending) return false
-            previous.output.release()
-            stream = null
+            releaseStream()
         }
         // stop() 会同步发布旧曲目的输出信息。只在旧流排空后切换增益和曲目标识。
         effects.setReplayGain(replayGain.linearGain(desiredGain))
@@ -223,19 +223,25 @@ internal class PcmOutputSink(
         discontinuity = true
     }
 
+    fun releaseStream() {
+        stream?.output?.release()
+        stream = null
+    }
+
     override fun flush() {
         processors.onDiscontinuity()
         pipeline?.reset()
         pipeline = null
         probe.reset()
-        stream?.output?.release()
-        stream = null
+        // 同曲跳转时渲染器已暂停。保留已协商的 USB 输出，避免清除、重新申请混音格式。
+        if (route.hasUsbPreference && !playing && stream?.stopped == false) stream?.flush() else releaseStream()
         writing = false
         draining = false
         newTrack = true
     }
 
     override fun reset() {
+        releaseStream()
         flush()
         playing = false
         config = null
@@ -313,6 +319,13 @@ internal class PcmOutputSink(
 
         fun mark(timeUs: Long, speed: Float) {
             points.addLast(Point(durationUs, timeUs, speed))
+        }
+
+        // 跳转丢弃旧 PCM 和倍速时间锚点。下一帧仍由 prepare 校验格式和路由。
+        fun flush() {
+            output.flush()
+            written = 0
+            points.clear()
         }
 
         fun stop() {
