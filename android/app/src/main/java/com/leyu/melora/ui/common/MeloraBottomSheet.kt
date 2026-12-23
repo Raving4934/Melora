@@ -7,6 +7,7 @@ import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
@@ -289,9 +290,16 @@ private fun SheetMotionScope(
     density: Density,
     content: @Composable () -> Unit,
 ) {
-    CompositionLocalProvider(LocalDensity provides density) {
-        if (motion === MaterialTheme.motionScheme) content()
-        else MaterialTheme(motionScheme = motion, content = content)
+    // 切换墨水屏时保持 Dialog 和正文的组合位置，沿用上层的焦点反馈和文字样式。
+    val indication = LocalIndication.current
+    val textStyle = LocalTextStyle.current
+    MaterialTheme(motionScheme = motion) {
+        CompositionLocalProvider(
+            LocalDensity provides density,
+            LocalIndication provides indication,
+            LocalTextStyle provides textStyle,
+            content = content,
+        )
     }
 }
 
