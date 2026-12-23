@@ -80,10 +80,16 @@ class AudioEffectsBottomSheetTest {
             assertEquals(expected, MeloraSettings.soundTuning.value.curve.gains)
         }
 
-        option(R.string.dsp_reset).performScrollTo().performClick().assertIsNotEnabled()
-        compose.runOnIdle {
-            assertEquals(GraphicEq(), MeloraSettings.soundTuning.value.curve)
-        }
+        resetManualCurve()
+    }
+
+    private fun resetManualCurve() {
+        val reset = option(R.string.dsp_reset)
+        compose.awaitStable(reset.performScrollTo())
+        reset.assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(GraphicEq(), MeloraSettings.soundTuning.value.curve) }
+        compose.awaitStable(reset)
+        reset.assertIsNotEnabled()
     }
 
     @Test fun draggingChangesOnlyTheTouchedBandBeforeRelease() {
@@ -192,9 +198,7 @@ class AudioEffectsBottomSheetTest {
                     assertEquals(SoundTuning.MANUAL, MeloraSettings.soundTuning.value.tone)
                     assertEquals(3f, MeloraSettings.soundTuning.value.curve.gains.last())
                 }
-                val reset = option(R.string.dsp_reset)
-                reset.performScrollTo().assertIsDisplayed().performClick()
-                compose.awaitStable(reset.assertIsNotEnabled())
+                resetManualCurve()
                 val off = option(R.string.dsp_tone_off)
                 compose.awaitStable(off.performScrollTo())
                 off.performClick().assertIsSelected()
