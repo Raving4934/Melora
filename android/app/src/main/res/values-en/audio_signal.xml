@@ -19,6 +19,8 @@
     <string name="audio_pcm_fallback">Fallback · System output</string>
     <string name="audio_pcm_usb">Preferred USB format</string>
     <string name="audio_pcm_dsp">Float32 processing</string>
+    <string name="audio_pcm_wired">Wired headphones</string>
+    <string name="audio_pcm_declared">Reported capabilities (not measured) · %1$s</string>
     <string name="audio_pcm_hires">High-resolution PCM</string>
     <string name="audio_pcm_system">System output</string>
     <string name="audio_pcm_strict_detail">Android accepted bit-perfect mode. The route and PCM format match. Samples at the DAC have not been verified.</string>

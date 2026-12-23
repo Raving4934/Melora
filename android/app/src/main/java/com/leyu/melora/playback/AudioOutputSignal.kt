@@ -42,10 +42,21 @@ internal fun AudioSink.AudioSinkConfig.trackUid(): String {
 
 @androidx.annotation.OptIn(UnstableApi::class)
 internal fun pcmDescription(encoding: Int, rate: Int, channels: Int): String {
-    val bits = if (encoding == C.ENCODING_PCM_FLOAT) "Float32"
-        else AudioSpecification.pcmDepth(encoding).takeIf { it > 0 }?.let { "$it bit" } ?: "PCM"
-    return "$bits · $rate Hz · $channels ch"
+    return "${pcmLabel(encoding) ?: "PCM"} · $rate Hz · $channels ch"
 }
+
+@androidx.annotation.OptIn(UnstableApi::class)
+private fun pcmLabel(encoding: Int): String? = if (encoding == C.ENCODING_PCM_FLOAT) "Float32"
+    else AudioSpecification.pcmDepth(encoding).takeIf { it > 0 }?.let { "$it bit" }
+
+/** 设备上报的是独立的能力列表，不能把最高位深与最高采样率拼成一个已验证的输出格式。 */
+@androidx.annotation.OptIn(UnstableApi::class)
+internal fun pcmCapabilities(rates: IntArray, encodings: IntArray): String = buildList {
+    val hz = rates.filter { it > 0 }.toSortedSet()
+    if (hz.isNotEmpty()) add(hz.joinToString("/") { (it / 1000f).toString().removeSuffix(".0") } + " kHz")
+    val pcm = encodings.asList().mapNotNull { pcmLabel(it) }.distinct()
+    if (pcm.isNotEmpty()) add(pcm.joinToString("/"))
+}.joinToString(" · ")
 
 @androidx.annotation.OptIn(UnstableApi::class)
 private fun AudioTrack.outputSignal(
@@ -97,11 +108,15 @@ private fun AudioTrack.outputSignal(
         routes.joinToString(" + ") { device ->
             val type = when {
                 isBluetoothAudioOutputDevice(device.type) -> context.getString(R.string.audio_pcm_bt)
+                device.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || device.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ->
+                    context.getString(R.string.audio_pcm_wired)
                 device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> context.getString(R.string.audio_pcm_speaker)
                 device.type == AudioDeviceInfo.TYPE_USB_HEADSET || device.type == AudioDeviceInfo.TYPE_USB_DEVICE -> "USB"
                 else -> context.getString(R.string.audio_pcm_other)
             }
-            "$type · ${device.productName}"
+            val capabilities = pcmCapabilities(device.sampleRates, device.encodings)
+            val label = "$type · ${device.productName}"
+            if (capabilities.isEmpty()) label else label + "\n" + context.getString(R.string.audio_pcm_declared, capabilities)
         }.ifEmpty { context.getString(R.string.audio_pcm_waiting) }, status, detail, uid)
 }
 

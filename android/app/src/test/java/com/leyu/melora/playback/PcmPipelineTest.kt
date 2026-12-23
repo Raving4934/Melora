@@ -42,6 +42,13 @@ class PcmPipelineTest {
 
     private fun data(size: Int) = ByteBuffer.allocateDirect(size).order(ByteOrder.nativeOrder())
 
+    @Test fun reportedCapabilitiesKeepRatesAndEncodingsSeparateAndExcludeCompressedFormats() {
+        assertEquals("", pcmCapabilities(intArrayOf(), intArrayOf(C.ENCODING_AC3)))
+        assertEquals("44.1/48/96 kHz · 16 bit/Float32", pcmCapabilities(
+            intArrayOf(96000, 48000, 44100, 0, 44100),
+            intArrayOf(C.ENCODING_PCM_16BIT, C.ENCODING_AC3, C.ENCODING_PCM_FLOAT, C.ENCODING_PCM_16BIT)))
+    }
+
     @Test fun rawPcmIsByteExactAcrossShortWritesAndTrimOnlyRemovesSongPadding() {
         val bytes = ByteArray(4800) { (it * 197).toByte() }
         fun render24(start: Boolean, end: Boolean) = render(C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT,
