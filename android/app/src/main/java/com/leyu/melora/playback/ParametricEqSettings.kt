@@ -57,10 +57,12 @@ internal data class EqProfiles(
     fun effective(name: String) = quick[name]?.let { tone(it)?.equalizer } ?: profiles.getValue(name)
     fun forDevice(device: String?) = effective(nameFor(device))
 
-    fun output(device: String?): AudioEffects.Preset {
-        val eq = forDevice(device)
+    fun output(device: String?, preview: AudioEffects.Preview? = null): AudioEffects.Preset {
+        val listening = preview?.takeIf { it.device == device && it.source === this }
+        if (listening?.original == true) return AudioEffects.preset(AudioEffects.OFF).copy(auditioning = true)
+        val eq = listening?.draft ?: forDevice(device)
         val preset = AudioEffects.tones.firstOrNull { it.equalizer == eq } ?: AudioEffects.preset(AudioEffects.OFF)
-        return preset.copy(equalizer = eq, concert = concert)
+        return preset.copy(equalizer = eq, concert = concert, auditioning = listening != null && !eq.active && !concert)
     }
 
     /** 快捷选择临时替代该方案。再次点击时恢复，绝不把预设追加到耳机校正上。 */

@@ -17,10 +17,17 @@ internal object AudioEffects {
         val concert: Boolean = false,
         val equalizer: ParametricEq = ParametricEq(),
         val replayGain: Float = 1f,
+        val auditioning: Boolean = false,
     ) {
         val normalizationGain = replayGain.takeIf { it.isFinite() && it > 0f } ?: 1f
         val enabled get() = concert || equalizer.active || normalizationGain != 1f
+        // 试听归零和原声对比时只切滤波器，避免在短暂旁路时重建输出。
+        val needsFloat get() = enabled || auditioning
     }
+
+    // 仅存在于编辑期间。源方案或路由一旦改变，旧草稿对新输出立即失效。
+    data class Preview(val source: EqProfiles, val device: String?, val draft: ParametricEq, val original: Boolean)
+    val preview = MutableStateFlow<Preview?>(null)
 
     private val hz = listOf(31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
     private fun tone(id: String, @StringRes label: Int, @StringRes hint: Int, vararg gains: Float): Preset {

@@ -138,6 +138,44 @@ class PcmEffectsAudioProcessorTest {
     }
 
     @Test
+    fun liveDraftChangesSamplesWithoutSavingAndCompareRestoresThem() {
+        val saved = EqProfiles()
+        val draft = ParametricEq(true, -6f)
+        val audition = AudioEffects.Preview(saved, "speaker", draft, false)
+        val processor = configured()
+        fun sample(preview: AudioEffects.Preview?): Int {
+            processor.select(outputPreset(AudioOutputMode.Auto, saved, "speaker", preview))
+            processor.queueInput(pcm(4800))
+            val out = processor.output
+            return out.getShort(out.limit() - 2).toInt()
+        }
+        assertEquals(8192, sample(null))
+        assertTrue(sample(audition) in 4104..4107)
+        assertEquals(8192, sample(audition.copy(original = true)))
+        assertTrue(processor.preset.needsFloat)
+        assertTrue(sample(audition) in 4104..4107)
+        assertEquals(8192, sample(null))
+        assertFalse(processor.preset.needsFloat)
+        assertEquals(EqProfiles(), saved)
+    }
+
+    @Test
+    fun previewCannotFollowAnotherRouteOverrideDirectOutputOrSurviveSaving() {
+        val saved = EqProfiles(concert = true).toggle("pop", null)
+        val draft = AudioEffects.preset("rock").equalizer
+        val audition = AudioEffects.Preview(saved, "usb", draft, false)
+        val output = outputPreset(AudioOutputMode.HiRes, saved, "usb", audition)
+        assertEquals(draft, output.equalizer)
+        assertTrue(output.concert)
+        assertFalse(saved.output("usb", audition.copy(original = true)).concert)
+        assertEquals(saved.output(null), saved.output("speaker", audition))
+        assertEquals(AudioEffects.preset(AudioEffects.OFF), outputPreset(AudioOutputMode.BitPerfect, saved, "usb", audition))
+        val updated = saved.toggle("speech", null)
+        assertEquals(updated.output("usb"), updated.output("usb", audition))
+        assertEquals(output, saved.edit("", draft).output("usb"))
+    }
+
+    @Test
     fun selectionIsNotAppliedUntilPcmPassesAndRapidRequestsConvergeToLatest() {
         val states = mutableListOf<AudioEffects.State>()
         val processor = configured(report = states::add)

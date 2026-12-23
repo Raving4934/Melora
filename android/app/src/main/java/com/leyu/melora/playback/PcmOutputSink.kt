@@ -90,7 +90,7 @@ internal class PcmOutputSink(
         val format = request.format
         val outputRate = desiredRate.takeIf { it > 0 } ?: format.sampleRate
         val needsFloat = speed != PlaybackParameters.DEFAULT || outputRate != format.sampleRate
-        fun processAudio() = needsFloat || !strict && effects.enabled
+        fun processAudio() = needsFloat || !strict && effects.preset.needsFloat
         // 非阻塞短写必须先用原配置续写，排空一旦开始即使新请求撤回也要完成。
         if (!newTrack && !draining && !reopen && !route.reopen && target == route.mode &&
             applied == speed && rate == desiredRate && gain == desiredGain && processing == processAudio()) return true
@@ -98,7 +98,7 @@ internal class PcmOutputSink(
         if (!drain(newTrack)) return false
         if (newTrack || strict) processors.onDiscontinuity()
         val nextGain = replayGain.linearGain(desiredGain)
-        val process = needsFloat || !strict && effects.preset.copy(replayGain = nextGain).enabled
+        val process = needsFloat || !strict && effects.preset.copy(replayGain = nextGain).needsFloat
         val encoding = when {
             process -> C.ENCODING_PCM_FLOAT
             format.pcmEncoding == C.ENCODING_PCM_16BIT -> C.ENCODING_PCM_16BIT

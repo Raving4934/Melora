@@ -49,6 +49,7 @@ class EqEditorInstrumentedTest {
     private val picker = TxtPicker()
     private val dialog = hasAnyAncestor(isDialog())
     private var result: ParametricEq? = null
+    private var audition: ParametricEq? = null
 
     private fun show(profile: ParametricEq) {
         val visible = mutableStateOf(true)
@@ -59,7 +60,8 @@ class EqEditorInstrumentedTest {
                 LocalDensity provides Density(density.density, 1.8f),
             ) {
                 MeloraTheme {
-                    if (visible.value) ParametricEqEditor(profile, { visible.value = false }) {
+                    if (visible.value) ParametricEqEditor(profile, { visible.value = false },
+                        listen = { eq, _ -> audition = eq }) {
                         result = it
                         visible.value = false
                     }
@@ -163,6 +165,10 @@ class EqEditorInstrumentedTest {
             fields[1].performImeAction()
             compose.awaitStable(fields[1])
             response(-2.0, 4.0)
+            compose.runOnIdle {
+                assertEquals(6f, audition?.bands?.single()?.gainDb)
+                assertNull(result)
+            }
             press(R.string.dsp_done)
         }
         response(-2.0, 4.0)

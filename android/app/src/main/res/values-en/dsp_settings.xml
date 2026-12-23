@@ -71,4 +71,6 @@
     <string name="dsp_tone_flat">Flat</string>
     <string name="dsp_tone_soft">Gentle</string>
     <string name="dsp_tone_stage">Hall tone</string>
+    <string name="dsp_compare">Hold for original</string>
+    <string name="dsp_listening">Original audio</string>
 </resources>

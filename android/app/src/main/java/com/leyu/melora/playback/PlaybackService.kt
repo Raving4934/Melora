@@ -88,7 +88,7 @@ class PlaybackService : MediaSessionService() {
 
         val effects = PcmEffectsAudioProcessor(
             initialPreset = outputPreset(MeloraSettings.audioOutputMode.value,
-                MeloraSettings.eqProfiles.value, AudioOutputSignal.eqDevice.value?.key),
+                MeloraSettings.eqProfiles.value, AudioOutputSignal.eqDevice.value?.key, AudioEffects.preview.value),
             report = AudioEffects::report,
         )
         val renderers = PlaybackRenderersFactory(this, effects,
@@ -172,8 +172,9 @@ class PlaybackService : MediaSessionService() {
         })
         serviceScope.launch { UserLibrary.favoriteUids.collectLatest { refreshCustomLayout() } }
         serviceScope.launch {
-            combine(MeloraSettings.audioOutputMode, MeloraSettings.eqProfiles, AudioOutputSignal.eqDevice) { mode, profiles, device ->
-                outputPreset(mode, profiles, device?.key)
+            combine(MeloraSettings.audioOutputMode, MeloraSettings.eqProfiles, AudioOutputSignal.eqDevice,
+                AudioEffects.preview) { mode, profiles, device, preview ->
+                outputPreset(mode, profiles, device?.key, preview)
             }.distinctUntilChanged().collect(effects::select)
         }
         // 目录或设置变动时同步整队；时钟只更新实际播放器当前窗口的歌词。
@@ -403,9 +404,10 @@ internal class PlaybackSessionCallback(
     }
 }
 
-internal fun outputPreset(mode: AudioOutputMode, profiles: EqProfiles, device: String?): AudioEffects.Preset =
-    if (mode == AudioOutputMode.BitPerfect) AudioEffects.preset(AudioEffects.OFF)
-    else profiles.output(device)
+internal fun outputPreset(
+    mode: AudioOutputMode, profiles: EqProfiles, device: String?, preview: AudioEffects.Preview? = null,
+): AudioEffects.Preset = if (mode == AudioOutputMode.BitPerfect) AudioEffects.preset(AudioEffects.OFF)
+    else profiles.output(device, preview)
 
 /** 切歌和自动接集时，根据实际播放条目选择倍速。 */
 internal fun Player.followPlaybackSpeedSettings(scope: CoroutineScope) = scope.launch(Dispatchers.Main.immediate) {

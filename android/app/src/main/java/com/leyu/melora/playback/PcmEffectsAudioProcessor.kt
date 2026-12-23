@@ -18,7 +18,6 @@ internal class PcmEffectsAudioProcessor(
     private val requestLock = Any()
     @Volatile private var selection = Selection(initialPreset)
     val preset get() = selection.preset
-    val enabled get() = preset.enabled
     @Volatile private var configured = false
     private var lastReported: AudioEffects.State? = null
     var retainHistoryOnNextFlush = false

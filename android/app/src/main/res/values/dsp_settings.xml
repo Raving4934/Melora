@@ -71,4 +71,6 @@
     <string name="dsp_tone_flat">平直</string>
     <string name="dsp_tone_soft">柔和耐听</string>
     <string name="dsp_tone_stage">大厅音色</string>
+    <string name="dsp_compare">按住听原声</string>
+    <string name="dsp_listening">原声试听中</string>
 </resources>

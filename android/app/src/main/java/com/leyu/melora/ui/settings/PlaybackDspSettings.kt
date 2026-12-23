@@ -2,6 +2,15 @@ package com.leyu.melora.ui.settings
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.selected
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
@@ -246,7 +255,17 @@ internal fun ProfileEditor(profiles: EqProfiles, name: String, device: String?, 
         MeloraSettings.updateEqProfiles(profiles.restore(name))
         dismiss()
     })
-    ParametricEqEditor(profiles.effective(name), dismiss, restore = restore, saveAs = { draft, cancel ->
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    LifecycleResumeEffect(profiles, device) {
+        onPauseOrDispose { AudioEffects.preview.value = null }
+    }
+    val initial = profiles.effective(name)
+    ParametricEqEditor(initial, dismiss, listen = { draft, original ->
+        if (lifecycle == Lifecycle.State.RESUMED) {
+            AudioEffects.preview.value = if (draft == initial && !original) null
+                else AudioEffects.Preview(profiles, device, draft, original)
+        }
+    }, restore = restore, saveAs = { draft, cancel ->
         EqProfileDialog(profiles, name, device, draft, cancel, dismiss)
     }) {
         MeloraSettings.updateEqProfiles(profiles.edit(name, it))
@@ -258,6 +277,7 @@ internal fun ProfileEditor(profiles: EqProfiles, name: String, device: String?, 
 @Composable
 internal fun ParametricEqEditor(
     profile: ParametricEq, onDismiss: () -> Unit,
+    listen: (ParametricEq, Boolean) -> Unit,
     restore: (() -> Unit)? = null,
     saveAs: (@Composable (ParametricEq, () -> Unit) -> Unit)? = null,
     onSave: (ParametricEq) -> Unit,
@@ -298,6 +318,7 @@ internal fun ParametricEqEditor(
         })
         EqBandDialog(
             old ?: ParametricEq.Band(), sampleRate, onDismiss = { editingBand = -1 }, onRemove = removeBand,
+            listen = { listen(it, false) },
             preview = { band ->
                 if (band != null && preampDb != null) withBand(band).copy(preampDb = preampDb) else null
             },
@@ -310,6 +331,11 @@ internal fun ParametricEqEditor(
     }
 
     val palette = currentMeloraSheetPalette()
+    val compare = remember { MutableInteractionSource() }
+    val pressed by compare.collectIsPressedAsState()
+    var latched by remember { mutableStateOf(false) }
+    val original = pressed || latched
+    SideEffect { validDraft?.let { listen(it, original) } }
     val enableLabel = stringResource(R.string.dsp_eq_enabled)
     DspEditorSheet(
         title = R.string.dsp_eq,
@@ -364,6 +390,15 @@ internal fun ParametricEqEditor(
         }
         EqNumberField(R.string.dsp_eq_preamp, preamp, ParametricEq.PREAMP_DB)
         FlowRow {
+            TextButton(
+                onClick = { latched = false },
+                interactionSource = compare,
+                modifier = Modifier.semantics {
+                    selected = original
+                    onClick { latched = !latched; true }
+                },
+                enabled = validDraft != null,
+            ) { Text(stringResource(if (original) R.string.dsp_listening else R.string.dsp_compare)) }
             if (!graphic || draft.bands.isEmpty()) {
                 TextButton(onClick = { editingBand = draft.bands.size }, enabled = draft.bands.size < ParametricEq.MAX_BANDS) {
                     Text(stringResource(R.string.dsp_eq_add_band))
@@ -385,6 +420,7 @@ private fun EqBandDialog(
     onDismiss: () -> Unit,
     onRemove: (() -> Unit)?,
     preview: (ParametricEq.Band?) -> ParametricEq?,
+    listen: (ParametricEq) -> Unit,
     onConfirm: (ParametricEq.Band) -> Unit,
 ) {
     var enabled by rememberSaveable(band) { mutableStateOf(band.enabled) }
@@ -399,6 +435,8 @@ private fun EqBandDialog(
     val value = if (frequencyHz != null && gainDb != null && quality != null) {
         ParametricEq.Band(type, frequencyHz, gainDb, quality, enabled)
     } else null
+    val response = preview(value)
+    SideEffect { response?.let(listen) }
     DspEditorSheet(
         title = R.string.dsp_eq_filter,
         action = R.string.dsp_done,
@@ -406,7 +444,7 @@ private fun EqBandDialog(
         onDismiss = onDismiss,
         onConfirm = { value?.let(onConfirm) },
     ) {
-        EqResponseChart(preview(value), sampleRate)
+        EqResponseChart(response, sampleRate)
         val label = stringResource(R.string.dsp_eq_filter_enabled)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(label, Modifier.weight(1f), color = currentMeloraSheetPalette().textMain)
@@ -583,7 +621,7 @@ private fun EqResponseChart(profile: ParametricEq?, sampleRate: Int) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun DspEditorSheet(
+internal fun DspEditorSheet(
     title: Int,
     action: Int,
     canConfirm: Boolean,
@@ -615,7 +653,7 @@ private fun DspEditorSheet(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun EqNumberField(label: Int, state: TextFieldState, range: ClosedFloatingPointRange<Float>) {
+internal fun EqNumberField(label: Int, state: TextFieldState, range: ClosedFloatingPointRange<Float>) {
     OutlinedTextField(
         state = state,
         inputTransformation = InputTransformation.maxLengthReject(24),
@@ -639,6 +677,6 @@ private val ParametricEq.Type.label: Int
         ParametricEq.Type.HighShelf -> R.string.dsp_eq_high_shelf
     }
 
-private fun Float.editText(): String = toString().removeSuffix(".0")
-private fun CharSequence.eqNumber(range: ClosedFloatingPointRange<Float>): Float? =
+internal fun Float.editText(): String = toString().removeSuffix(".0")
+internal fun CharSequence.eqNumber(range: ClosedFloatingPointRange<Float>): Float? =
     trim().toString().replace(',', '.').toFloatOrNull()?.takeIf { it in range }
