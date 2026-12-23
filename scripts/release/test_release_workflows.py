@@ -598,9 +598,9 @@ class DeviceWorkflowTest(unittest.TestCase):
         self.assertIsNotNone(choices)
         self.assertEqual(json.loads(choices.group(1)), [26, 35, 37])
         self.assertEqual(json.loads(choices.group(2)), [35])
-        self.assertIn("        shard: [0, 1, 2]\n", self.job)
+        self.assertIn("        shard: [0, 1, 2, 3]\n", self.job)
         self.assertIn("      TEST_SHARD_INDEX: ${{ matrix.shard }}\n", self.job)
-        self.assertIn("      TEST_SHARD_COUNT: 3\n", self.job)
+        self.assertIn("      TEST_SHARD_COUNT: 4\n", self.job)
         self.assertIn("    needs: prepare\n", self.job)
         self.assertIn("    timeout-minutes: 60\n", self.job)
         self.assertIn("      fail-fast: false\n", self.job)
@@ -666,7 +666,7 @@ class DeviceWorkflowTest(unittest.TestCase):
         script = dedent(initialize.split("        run: |\n", 1)[1])
         with tempfile.TemporaryDirectory(prefix="melora workflow ") as directory:
             shard_paths = []
-            for shard_index in (0, 1, 2):
+            for shard_index in range(4):
                 env_file = Path(directory) / f"github-env-{shard_index}"
                 subprocess.run(["bash", "-euc", script], check=True, env={
                     "RUNNER_TEMP": directory, "GITHUB_ENV": str(env_file),
@@ -679,7 +679,7 @@ class DeviceWorkflowTest(unittest.TestCase):
                     f"DEVICE_LOG_DIR={directory}/melora-device-35-{shard_index}",
                 ])
                 shard_paths.append(tuple(values))
-            self.assertEqual(len(set(shard_paths)), 3)
+            self.assertEqual(len(set(shard_paths)), 4)
         self.assertLess(self.job.index("- name: 初始化设备诊断目录"), self.job.index("- uses:"))
 
     def test_native_avd_uses_official_images_and_fresh_writable_storage(self) -> None:
@@ -1110,14 +1110,14 @@ class DeviceWorkflowTest(unittest.TestCase):
                     ["bash", "-euc", script], cwd=root, capture_output=True, text=True, timeout=10,
                     env={**os.environ, "PATH": str(root) + os.pathsep + os.environ["PATH"],
                          "DEVICE_LOG_DIR": directory, "CI_GRADLE_JVM_ARGS": "-Xmx4G",
-                         "TEST_SHARD_COUNT": "3", "TEST_SHARD_INDEX": "2",
+                         "TEST_SHARD_COUNT": "4", "TEST_SHARD_INDEX": "3",
                          "ANDROID_SERIAL": "emulator-5554", "GRADLE_RESULTS": json.dumps(attempts)},
                 )
                 self.assertEqual(result.returncode, expected_exit, result.stdout + result.stderr)
                 calls = [json.loads(line) for line in (root / "gradle-calls.jsonl").read_text().splitlines()]
                 self.assertEqual(len(calls), len(attempts))
-                self.assertIn("-Pandroid.testInstrumentationRunnerArguments.numShards=3", calls[0])
-                self.assertIn("-Pandroid.testInstrumentationRunnerArguments.shardIndex=2", calls[0])
+                self.assertIn("-Pandroid.testInstrumentationRunnerArguments.numShards=4", calls[0])
+                self.assertIn("-Pandroid.testInstrumentationRunnerArguments.shardIndex=3", calls[0])
                 self.assertNotIn("--init-script", calls[0])
                 if expected_waits:
                     retry = [*calls[0][:-1], "--init-script", "../scripts/release/android-ci-mirror.init.gradle", calls[0][-1]]
@@ -1162,6 +1162,10 @@ class DeviceWorkflowTest(unittest.TestCase):
     def test_emulator_boot_is_bounded_and_checks_runtime_api_and_abi(self) -> None:
         boot = step(self.workflow, "启动并校验独立模拟器")
         self.assertIn('adb -s "$ANDROID_SERIAL" shell settings put secure show_ime_with_hard_keyboard 1', boot)
+        for required in ('if [[ "$API_LEVEL" == 35 ]]', 'set_sync_disabled_for_tests until_reboot',
+                         'get_sync_disabled_for_tests', 'settings get secure show_ime_with_hard_keyboard',
+                         'logcat -b main -b system -b crash -b events'):
+            self.assertIn(required, boot)
         for required in ("timeout 360 bash -c", "-port 5554", "-no-snapshot", "-gpu swangle", "-accel on",
                          "getprop sys.boot_completed", "getprop ro.build.version.sdk", '= "$API_LEVEL"',
                          "getprop ro.product.cpu.abi", "= x86_64", 'adb -s "$ANDROID_SERIAL"',
@@ -1207,7 +1211,7 @@ class DeviceWorkflowTest(unittest.TestCase):
             self.assertIn(required, cleanup)
         for required in ('adb-server.log', 'adb-server-final.log', 'devices-final.log',
                          'host-state.log', 'host-kernel.log', 'logcat -d -v threadtime -t 2000',
-                         'window-final.log', 'input-final.log', 'activities-final.log', 'screen-final.png'):
+                         'window-final.log', 'input-final.log', 'ime-final.log', 'activities-final.log', 'screen-final.png'):
             self.assertIn(required, cleanup)
         upload = step(self.workflow, "上传设备回归诊断")
         artifact_name = re.search(r"(?m)^          name: (.+)$", upload)
@@ -1217,9 +1221,9 @@ class DeviceWorkflowTest(unittest.TestCase):
         self.assertIn("-shard${{ matrix.shard }}", template)
         artifact_names = {
             template.replace("${{ matrix.api }}", "35").replace("${{ matrix.shard }}", str(shard))
-            for shard in (0, 1, 2)
+            for shard in range(4)
         }
-        self.assertEqual(len(artifact_names), 3)
+        self.assertEqual(len(artifact_names), 4)
         for required in ("${{ env.DEVICE_LOG_DIR }}/", "android/app/build/outputs/androidTest-results/connected/",
                          "android/app/build/reports/androidTests/connected/", "retention-days: 3",
                          "if-no-files-found: error", "api${{ matrix.api }}", "-shard${{ matrix.shard }}"):

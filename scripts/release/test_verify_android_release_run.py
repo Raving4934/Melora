@@ -88,7 +88,7 @@ class FakeApi:
             ("release-build", 103),
             ("android-ci-result", 104),
         )]
-        self.set_device_shards(3)
+        self.set_device_shards(4)
         self.artifacts = [{
             "id": 11703074332,
             "name": f"android-release-assets-{RUN_ID}-{ATTEMPT}",
@@ -187,9 +187,12 @@ class VerifyAndroidReleaseRunTest(unittest.TestCase):
         paginated = [call for call in self.api.calls if call[0] == "get_paginated"]
         self.assertEqual(len(paginated), 2)
 
-    def test_historical_two_shard_run_remains_eligible(self) -> None:
-        self.api.set_device_shards(2)
-        self.assertEqual(self.verify()["artifact_id"], 11703074332)
+    def test_historical_shard_layouts_remain_eligible(self) -> None:
+        for count in (2, 3):
+            with self.subTest(count=count):
+                self.setUp()
+                self.api.set_device_shards(count)
+                self.assertEqual(self.verify()["artifact_id"], 11703074332)
 
     def test_source_workflow_requires_an_immutable_full_head_sha(self) -> None:
         for value in (None, "main", "a" * 39, "a" * 40 + "?ref=main"):
@@ -200,27 +203,27 @@ class VerifyAndroidReleaseRunTest(unittest.TestCase):
                     self.verify()
                 self.assertFalse(any(call[0] == "get_bytes" for call in self.api.calls))
 
-    def test_checked_in_workflow_has_the_supported_three_shard_layout(self) -> None:
+    def test_checked_in_workflow_has_the_supported_four_shard_layout(self) -> None:
         workflow = Path(__file__).resolve().parents[2] / ".github/workflows/android-ci.yml"
-        self.assertEqual(_declared_device_shards(workflow.read_bytes()), (0, 1, 2))
+        self.assertEqual(_declared_device_shards(workflow.read_bytes()), (0, 1, 2, 3))
 
     def test_source_workflow_rejects_inconsistent_or_dynamic_shard_declarations(self) -> None:
-        original = device_workflow(3)
+        original = device_workflow(4)
         invalid = (
-            original.replace(b"TEST_SHARD_COUNT: 3", b"TEST_SHARD_COUNT: 2"),
-            original.replace(b"shard: [0, 1, 2]", b"shard: [0, 1]"),
-            original.replace(b"shard: [0, 1, 2]", b"shard: [0, 2, 3]"),
-            original.replace(b"shard: [0, 1, 2]", b"shard: [1, 0, 2]"),
-            original.replace(b"shard: [0, 1, 2]", b"shard: [0, 1, 1]"),
-            original.replace(b"shard: [0, 1, 2]", b"shard: [0, true, 2]"),
-            original.replace(b"shard: [0, 1, 2]", b"shard: ${{ fromJSON(inputs.shards) }}"),
-            original.replace(b"TEST_SHARD_COUNT: 3", b"TEST_SHARD_COUNT: ${{ inputs.count }}"),
-            original.replace(b"TEST_SHARD_COUNT: 3", b"TEST_SHARD_COUNT: 3\n      TEST_SHARD_COUNT: 2"),
-            original.replace(b"TEST_SHARD_COUNT: 3", b"TEST_SHARD_COUNT: 3\n      'TEST_SHARD_COUNT': 2"),
+            original.replace(b"TEST_SHARD_COUNT: 4", b"TEST_SHARD_COUNT: 3"),
+            original.replace(b"shard: [0, 1, 2, 3]", b"shard: [0, 1, 2]"),
+            original.replace(b"shard: [0, 1, 2, 3]", b"shard: [0, 2, 3, 4]"),
+            original.replace(b"shard: [0, 1, 2, 3]", b"shard: [1, 0, 2, 3]"),
+            original.replace(b"shard: [0, 1, 2, 3]", b"shard: [0, 1, 2, 2]"),
+            original.replace(b"shard: [0, 1, 2, 3]", b"shard: [0, true, 2, 3]"),
+            original.replace(b"shard: [0, 1, 2, 3]", b"shard: ${{ fromJSON(inputs.shards) }}"),
+            original.replace(b"TEST_SHARD_COUNT: 4", b"TEST_SHARD_COUNT: ${{ inputs.count }}"),
+            original.replace(b"TEST_SHARD_COUNT: 4", b"TEST_SHARD_COUNT: 4\n      TEST_SHARD_COUNT: 3"),
+            original.replace(b"TEST_SHARD_COUNT: 4", b"TEST_SHARD_COUNT: 4\n      'TEST_SHARD_COUNT': 3"),
             original.replace(b"    env:\n", b"        exclude: []\n    env:\n"),
             original.replace(b"      matrix:\n", b"      matrix: &shared\n"),
             original.replace(b"  device-regression:\n", b"  device-regression:\n  device-regression:\n"),
-            device_workflow(4),
+            device_workflow(5),
         )
         for workflow in invalid:
             with self.subTest(workflow=workflow.decode()):
@@ -281,7 +284,7 @@ class VerifyAndroidReleaseRunTest(unittest.TestCase):
                     self.verify()
 
     def test_full_api_matrix_requires_all_shards_declared_by_its_source_workflow(self) -> None:
-        for count in (2, 3):
+        for count in (2, 3, 4):
             with self.subTest(count=count):
                 self.setUp()
                 self.api.set_device_shards(count, (26, 35, 37))
@@ -291,11 +294,11 @@ class VerifyAndroidReleaseRunTest(unittest.TestCase):
                     self.verify()
 
     def test_duplicate_or_undeclared_device_shards_are_rejected(self) -> None:
-        self.api.jobs.append(FakeApi.job("device-regression (35, 0)", 108, "success"))
+        self.api.jobs.append(FakeApi.job("device-regression (35, 0)", 109, "success"))
         with self.assertRaisesRegex(VerificationError, "duplicate device-regression"):
             self.verify()
         self.setUp()
-        self.api.jobs.append(FakeApi.job("device-regression (35, 3)", 108, "success"))
+        self.api.jobs.append(FakeApi.job("device-regression (35, 4)", 109, "success"))
         with self.assertRaisesRegex(VerificationError, "unrecognized device-regression"):
             self.verify()
         self.setUp()
