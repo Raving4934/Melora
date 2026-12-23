@@ -3,10 +3,16 @@ package com.leyu.melora.ui.player
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -18,7 +24,10 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.R
 import com.leyu.melora.playback.AudioOutputMode
 import com.leyu.melora.playback.AudioSpecification
+import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.OutputSignal
+import com.leyu.melora.ui.awaitStable
+import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.MeloraTheme
 import com.leyu.melora.ui.withDialogViewport
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -54,13 +63,15 @@ class AudioSignalDialogTest {
             }
         }
         val pending = context.getString(R.string.audio_signal_pending)
-        compose.onNodeWithText(pending).assertIsDisplayed()
+        val status = compose.onNodeWithText(pending)
+        compose.awaitStable(status)
+        status.assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
         compose.onNodeWithText("24-bit · 96 kHz · FLAC").assertIsDisplayed()
         compose.onNodeWithText(output.status).assertDoesNotExist()
         compose.onNodeWithText(output.decoded).assertDoesNotExist()
 
         compose.runOnIdle { signals.value = output }
-        compose.onNodeWithText(output.status).assertIsDisplayed()
+        compose.awaitStable(compose.onNodeWithText(output.status))
         compose.onNodeWithText(output.decoded).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(output.output).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(pending).assertDoesNotExist()
@@ -70,29 +81,47 @@ class AudioSignalDialogTest {
     fun shortWindowKeepsLongRouteAndCloseReachableWithLargeText() {
         val shown = mutableStateOf(true)
         val signals = MutableStateFlow<OutputSignal?>(output)
-        compose.setContent {
-            MeloraTheme {
-                val density = LocalDensity.current
-                CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 1.8f)) {
-                    PlayerAppearanceProvider(dark = false, eInk = true) {
-                        if (shown.value) AudioSignalDialog(current, source, onDismiss = { shown.value = false }, signals = signals)
+        val originalInk = MeloraSettings.eInkMode.value
+        val originalAppearance = MeloraAppearance.mode
+        try {
+            compose.runOnIdle { MeloraSettings.eInkMode.value = true }
+            compose.setContent {
+                MeloraTheme {
+                    val density = LocalDensity.current
+                    CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 1.8f)) {
+                        PlayerAppearanceProvider(dark = false) {
+                            if (shown.value) AudioSignalDialog(
+                                current, source, onDismiss = { shown.value = false }, signals = signals,
+                            )
+                        }
                     }
                 }
             }
-        }
-        compose.withDialogViewport(widthDp = 300, heightDp = 220) {
-            val title = context.getString(R.string.audio_signal_title)
-            compose.onNodeWithText(title).performScrollTo().assertIsDisplayed()
-            compose.onNodeWithText(output.processing).performScrollTo().assertIsDisplayed()
-            val layouts = mutableListOf<TextLayoutResult>()
-            compose.onNodeWithText(output.device).performScrollTo().assertIsDisplayed()
-                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
-            assertTrue(layouts.single().lineCount > 1)
-            assertFalse(layouts.single().hasVisualOverflow)
-            compose.onNodeWithText(output.detail).performScrollTo().assertIsDisplayed()
-            compose.onNodeWithText(context.getString(R.string.audio_signal_close)).performScrollTo()
-                .assertIsDisplayed().performClick()
-            compose.onNode(isDialog()).assertDoesNotExist()
+            compose.waitUntil(5_000) { MeloraAppearance.isEInk }
+            val title = compose.onNodeWithText(context.getString(R.string.audio_signal_title))
+            compose.awaitStable(title)
+            compose.withDialogViewport(widthDp = 300, heightDp = 220) {
+                title.performScrollTo().assertIsDisplayed()
+                    .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
+                compose.onNodeWithContentDescription(context.getString(R.string.bottom_sheet_drag_handle))
+                    .assertIsDisplayed().assert(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss))
+                compose.onNodeWithText(output.processing).performScrollTo().assertIsDisplayed()
+                val layouts = mutableListOf<TextLayoutResult>()
+                compose.onNodeWithText(output.device).performScrollTo().assertIsDisplayed()
+                    .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
+                assertTrue(layouts.single().lineCount > 1)
+                assertFalse(layouts.single().hasVisualOverflow)
+                compose.onNodeWithText(output.detail).performScrollTo().assertIsDisplayed()
+                compose.onNodeWithText(context.getString(R.string.audio_signal_close)).performScrollTo()
+                    .assertIsDisplayed().assertHasClickAction().performClick()
+                compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
+            }
+        } finally {
+            compose.runOnIdle {
+                shown.value = false
+                MeloraSettings.eInkMode.value = originalInk
+                MeloraAppearance.mode = originalAppearance
+            }
         }
     }
 }
