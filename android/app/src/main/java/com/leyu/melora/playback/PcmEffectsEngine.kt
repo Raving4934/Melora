@@ -33,10 +33,12 @@ internal class PcmEffectsEngine(
     init { current.configure(initialPreset) }
 
     val settledPresetId: String?
-        get() = current.id.takeIf { transitionPosition < 0 && it == requested.id }
-    val isBypassed: Boolean get() = settledPresetId == AudioEffects.OFF
+        get() = current.preset.id.takeIf { transitionPosition < 0 && current.preset == requested }
+    val isBypassed: Boolean get() = settledPresetId != null && !current.active
 
-    fun request(preset: AudioEffects.Preset) { requested = preset }
+    fun request(preset: AudioEffects.Preset) {
+        if (requested != preset) requested = preset
+    }
 
     /** seek/真实格式变化才清理状态；普通预设点击不调用reset/flush。 */
     fun reset(preset: AudioEffects.Preset) {
@@ -47,7 +49,7 @@ internal class PcmEffectsEngine(
 
     fun processFrame(input: FloatArray, output: FloatArray) {
         require(input.size >= channelCount && output.size >= channelCount)
-        if (transitionPosition < 0 && current.id != requested.id) {
+        if (transitionPosition < 0 && current.preset != requested) {
             next.configure(requested)
             transitionPosition = 0
         }
@@ -74,35 +76,52 @@ internal class PcmEffectsEngine(
 
     private class Bank(sampleRate: Int, private val channels: Int) {
         private val rate = sampleRate.toDouble()
-        private val filters = Array(9) { Shelf(channels) }
+        private val filters = Array(9 + ParametricEq.MAX_BANDS) { Biquad(channels) }
         private val room = Room(sampleRate, channels)
         private val wetFrame = FloatArray(channels)
         private var filterCount = 0
         private var gain = 1.0
-        private var concert = false
         private val peakRelease = 1.0 - exp(-1.0 / (sampleRate * 0.12))
         private val peakHoldFrames = (sampleRate * 0.015).toInt()
         private var peakGain = 1.0
         private var peakHold = 0
-        var id: String = AudioEffects.OFF
+        var preset = AudioEffects.preset(AudioEffects.OFF)
+            private set
+        var active = false
             private set
 
         fun configure(preset: AudioEffects.Preset) {
-            id = preset.id
-            concert = preset.concert
+            this.preset = preset
             filterCount = 0
             peakGain = 1.0
             peakHold = 0
-            room.clear()
-            if (id == AudioEffects.OFF) { gain = 1.0; return }
-            val curve = preset.curve
+            if (preset.concert) room.clear()
+            gain = 1.0
+            if (preset.id != AudioEffects.OFF) configureVoicing(preset.curve)
+            val eq = preset.equalizer
+            if (eq.active) {
+                gain *= 10.0.pow(eq.preampDb / 20.0)
+                for (band in eq.bands) {
+                    // 超出源音频的奈奎斯特频率时跳过，换回高采样率会重新生效。
+                    if (band.enabled && band.gainDb != 0f && band.frequencyHz < rate * 0.5) {
+                        filters[filterCount++].configure(
+                            rate, band.frequencyHz.toDouble(), band.gainDb.toDouble(), band.type, band.q.toDouble(),
+                        )
+                    }
+                }
+            }
+            gain *= preset.normalizationGain
+            active = preset.id != AudioEffects.OFF || filterCount > 0 || gain != 1.0
+        }
+
+        private fun configureVoicing(curve: List<Pair<Float, Float>>) {
             // 相邻频点之间用架式滤波渐变，只实现一条音色曲线。
             gain = 10.0.pow((curve.firstOrNull()?.second ?: 0f) / 20.0)
             for (i in 1 until curve.size) {
                 val frequency = sqrt(curve[i - 1].first.toDouble() * curve[i].first)
                 val delta = (curve[i].second - curve[i - 1].second).toDouble()
                 if (frequency < rate * 0.45 && abs(delta) > 0.0001) {
-                    filters[filterCount++].configure(rate, frequency, delta)
+                    filters[filterCount++].configure(rate, frequency, delta, ParametricEq.Type.HighShelf)
                 }
             }
             // 固定参考频谱的能量校准，不跟随歌曲起伏做AGC，也不再次扣除最高频段增益。
@@ -125,20 +144,20 @@ internal class PcmEffectsEngine(
             for (channel in 0 until channels) {
                 val raw = input[channel]
                 var sample = if (raw.isFinite()) raw.toDouble().coerceIn(-1.0, 1.0) else 0.0
-                if (id != AudioEffects.OFF) {
+                if (active) {
                     sample *= gain
                     for (i in 0 until filterCount) sample = filters[i].process(sample, channel)
                 }
                 output[channel] = sample.toFloat()
             }
-            if (concert) {
+            if (preset.concert) {
                 room.process(output, wetFrame)
                 for (channel in 0 until channels) {
                     // 保留直接声，混响左右独立延迟形成空间，不再通过压低中置人声换宽度。
                     output[channel] = (output[channel] + wetFrame[channel] * 0.45f) * 0.9119215f
                 }
             }
-            if (id != AudioEffects.OFF) {
+            if (active) {
                 // EQ提升后的峰值用声道联动限幅，不逐采样切平波峰，也不按RMS自动抬高安静段。
                 // 快速衰减 + 短保持 + 平滑释放，状态属于bank并参与已有交叉淡化；不引入延迟。
                 var peak = 0.0
@@ -160,8 +179,8 @@ internal class PcmEffectsEngine(
         }
     }
 
-    /** RBJ Audio EQ Cookbook架式滤波；固定系数的direct-form-II转置，各声道独立状态。 */
-    private class Shelf(channels: Int) {
+    /** RBJ 双二阶滤波器。转置 Direct Form II 的延迟状态按声道隔离。 */
+    private class Biquad(channels: Int) {
         private var b0 = 1.0
         private var b1 = 0.0
         private var b2 = 0.0
@@ -170,19 +189,34 @@ internal class PcmEffectsEngine(
         private val z1 = DoubleArray(channels)
         private val z2 = DoubleArray(channels)
 
-        fun configure(rate: Double, frequency: Double, db: Double) {
+        fun configure(rate: Double, frequency: Double, db: Double, type: ParametricEq.Type, q: Double? = null) {
             val a = 10.0.pow(db / 40.0)
             val omega = 2.0 * PI * frequency / rate
             val c = cos(omega)
-            val beta = sqrt(a) * sin(omega) * sqrt((a + 1.0 / a) * (1.0 / 0.8 - 1.0) + 2.0)
-            val plus = a + 1.0
-            val minus = a - 1.0
-            val d = plus - minus * c + beta
-            b0 = a * (plus + minus * c + beta) / d
-            b1 = -2.0 * a * (minus + plus * c) / d
-            b2 = a * (plus + minus * c - beta) / d
-            a1 = 2.0 * (minus - plus * c) / d
-            a2 = (plus - minus * c - beta) / d
+            if (type == ParametricEq.Type.Peak) {
+                val alpha = sin(omega) / (2.0 * checkNotNull(q))
+                val d = 1.0 + alpha / a
+                b0 = (1.0 + alpha * a) / d
+                b1 = -2.0 * c / d
+                b2 = (1.0 - alpha * a) / d
+                a1 = b1
+                a2 = (1.0 - alpha / a) / d
+            } else {
+                val sign = if (type == ParametricEq.Type.HighShelf) 1.0 else -1.0
+                // 内建曲线沿用 S=0.8。导入和编辑的架式滤波共用 AutoEQ 的 Q 定义。
+                val damp = if (q != null) 1.0 / q else sqrt((a + 1.0 / a) * (1.0 / 0.8 - 1.0) + 2.0)
+                val beta = sqrt(a) * sin(omega) * damp
+                val plus = a + 1.0
+                val minus = a - 1.0
+                val numerator = plus + sign * minus * c
+                val denominator = plus - sign * minus * c
+                val d = denominator + beta
+                b0 = a * (numerator + beta) / d
+                b1 = -2.0 * sign * a * (minus + sign * plus * c) / d
+                b2 = a * (numerator - beta) / d
+                a1 = 2.0 * sign * (minus - sign * plus * c) / d
+                a2 = (denominator - beta) / d
+            }
             z1.fill(0.0)
             z2.fill(0.0)
         }

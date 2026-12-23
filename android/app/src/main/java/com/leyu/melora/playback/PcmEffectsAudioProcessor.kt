@@ -17,7 +17,8 @@ internal class PcmEffectsAudioProcessor(
     private class Selection(val preset: AudioEffects.Preset)
     private val requestLock = Any()
     @Volatile private var selection = Selection(initialPreset)
-    val enabled get() = selection.preset.id != AudioEffects.OFF
+    val preset get() = selection.preset
+    val enabled get() = preset.enabled
     @Volatile private var configured = false
     private var lastReported: AudioEffects.State? = null
     var retainHistoryOnNextFlush = false
@@ -25,10 +26,18 @@ internal class PcmEffectsAudioProcessor(
     private var inputFrame = FloatArray(0)
     private var outputFrame = FloatArray(0)
 
-    fun select(id: String) = synchronized(requestLock) {
-        val preset = AudioEffects.preset(id)
-        if (preset.id == selection.preset.id && lastReported?.phase in
-            listOf(AudioEffects.Phase.Applied, AudioEffects.Phase.Applying)) return@synchronized
+    fun select(id: String, equalizer: ParametricEq = ParametricEq()) = synchronized(requestLock) {
+        selectPreset(AudioEffects.preset(id).copy(equalizer = equalizer, replayGain = preset.replayGain))
+    }
+
+    fun setReplayGain(gain: Float) {
+        if (gain == preset.replayGain) return
+        synchronized(requestLock) { selectPreset(preset.copy(replayGain = gain)) }
+    }
+
+    private fun selectPreset(preset: AudioEffects.Preset) {
+        if (preset == selection.preset && lastReported?.phase in
+            listOf(AudioEffects.Phase.Applied, AudioEffects.Phase.Applying)) return
         selection = Selection(preset)
         publish(selection, if (configured) AudioEffects.Phase.Applying else AudioEffects.Phase.Idle)
     }
@@ -113,7 +122,7 @@ internal class PcmEffectsAudioProcessor(
     private fun publish(request: Selection, phase: AudioEffects.Phase, message: String? = null) = synchronized(requestLock) {
         // select与状态回报共用短锁，旧buffer完成不得把新请求覆盖为“已启用”。
         if (selection !== request) return@synchronized
-        val next = AudioEffects.State(request.preset.id, phase, message)
+        val next = AudioEffects.State(request.preset.id, phase, message, request.preset.equalizer.active)
         if (lastReported != next) {
             lastReported = next
             report(next)

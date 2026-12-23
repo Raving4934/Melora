@@ -14,7 +14,12 @@ internal object AudioEffects {
         val hint: String,
         val curve: List<Pair<Float, Float>> = emptyList(),
         val concert: Boolean = false,
-    )
+        val equalizer: ParametricEq = ParametricEq(),
+        val replayGain: Float = 1f,
+    ) {
+        val normalizationGain = replayGain.takeIf { it.isFinite() && it > 0f } ?: 1f
+        val enabled get() = id != OFF || equalizer.active || normalizationGain != 1f
+    }
 
     val presets = listOf(
         Preset(OFF, "音效关闭", "不附加均衡、低音与混响处理"),
@@ -50,17 +55,23 @@ internal object AudioEffects {
         presets.firstOrNull { it.id == value }?.id ?: preset(fallback).id
 
     enum class Phase { Idle, Applying, Applied, Failed }
-    data class State(val presetId: String = OFF, val phase: Phase = Phase.Idle, val message: String? = null) {
-        val active get() = phase == Phase.Applied && presetId != OFF
+    data class State(
+        val presetId: String = OFF,
+        val phase: Phase = Phase.Idle,
+        val message: String? = null,
+        val equalizerActive: Boolean = false,
+    ) {
+        val active get() = phase == Phase.Applied && (presetId != OFF || equalizerActive)
     }
     private val mutableState = MutableStateFlow(State())
     val state = mutableState.asStateFlow()
     fun statusText(selected: String, result: State, playing: Boolean): String = when {
         result.presetId != selected -> "等待应用所选预设"
-        result.phase == Phase.Idle -> if (selected == OFF) "未启用音效，点击卡片开启" else "开始播放后应用"
+        result.phase == Phase.Idle -> if (selected == OFF && !result.equalizerActive) "未启用音效，点击卡片开启" else "开始播放后应用"
         result.phase == Phase.Applying -> "正在应用…"
         result.phase == Phase.Failed -> result.message ?: "未能启用，请关闭后重试"
         result.message != null -> "已启用 · ${result.message}"
+        selected == OFF && result.equalizerActive -> "参数均衡器已启用"
         selected == OFF -> "未启用音效，点击卡片开启"
         playing -> "已启用，再点当前预设恢复原声"
         else -> "音效已就绪，再点当前预设恢复原声"
