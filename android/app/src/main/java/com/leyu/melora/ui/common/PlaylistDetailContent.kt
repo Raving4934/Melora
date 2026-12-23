@@ -47,6 +47,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -135,6 +136,14 @@ internal fun LazyListState.playlistControlsPinned(headerBottom: Int): Boolean {
         ?.let { it.offset - layout.viewportStartOffset }
     return shouldPinPlaylistControls(first, top, headerBottom)
 }
+
+internal fun restoreBookAlbumDetail(raw: JSONObject): OnlinePlaylist? =
+    OnlinePlaylist.from(raw)?.takeIf { it.isBookAlbum && bookAlbumRef(it.source, it.id) != null }
+
+internal val bookAlbumDetailSaver = Saver<OnlinePlaylist?, String>(
+    save = { it?.raw?.toString() },
+    restore = { runCatching { restoreBookAlbumDetail(JSONObject(it)) }.getOrNull() },
+)
 
 /**
  * 通用歌单/专辑详情：头部信息 + 播放全部 + 歌曲列表。

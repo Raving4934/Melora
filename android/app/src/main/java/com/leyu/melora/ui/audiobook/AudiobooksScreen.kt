@@ -303,7 +303,7 @@ internal fun BookCatalogContent(
 /** 创作者先展示整部作品；选书后复用统一章节详情，返回保留原作品列表位置。 */
 @Composable
 internal fun BookAuthorPage(author: String, onBack: () -> Unit, standalone: Boolean = false) = key(author) {
-    var openedAlbum by remember { mutableStateOf<OnlinePlaylist?>(null) }
+    var openedAlbum by rememberSaveable(stateSaver = bookAlbumDetailSaver) { mutableStateOf<OnlinePlaylist?>(null) }
     val pullEnabled by MeloraSettings.pullToRefresh.collectAsStateWithLifecycle()
     BackHandler(onBack = onBack)
     DetailPageHost(

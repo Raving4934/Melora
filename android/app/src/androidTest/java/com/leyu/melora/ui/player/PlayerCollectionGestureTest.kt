@@ -7,21 +7,27 @@ import androidx.compose.runtime.rememberUpdatedState
 import com.leyu.melora.ui.awaitStable
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.Lifecycle
 import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.ui.boundsInSameFrame
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.unit.DpSize
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.leyu.melora.playback.MeloraSettings
@@ -48,6 +54,8 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class PlayerCollectionGestureTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    private val restoration = StateRestorationTester(compose)
+    private val viewport = mutableStateOf<DpSize?>(null)
     private val originalKeepAwake = MeloraSettings.keepScreenAwake.value
     private val originalHideStatusBar = MeloraSettings.hideStatusBar.value
     private val artist = "手势测试作者"
@@ -118,7 +126,65 @@ class PlayerCollectionGestureTest {
         assertKeepAwake(true)
     }
 
-    @Test fun immersiveArtistAndAlbumReturnOneLevelAtATime() {
+    @Test fun immersiveAlbumSurvivesRecreationInLandscapeAndReturnsToNotes() {
+        MeloraSettings.hideStatusBar.value = false
+        viewport.value = DpSize(390.dp, 800.dp)
+        show(immersive = true)
+        compose.onNodeWithTag("immersive-album").performScrollTo().performClick()
+        val toolbar = compose.onNodeWithTag("book-chapter-toolbar")
+        compose.awaitStable(toolbar)
+        compose.onNodeWithText("测试章节2").assertIsDisplayed()
+        awaitSystemBars(visible = true)
+        assertKeepAwake(false)
+
+        compose.runOnIdle { viewport.value = DpSize(900.dp, 600.dp) }
+        restoration.emulateSavedInstanceStateRestore()
+        compose.awaitStable(toolbar)
+        compose.onNodeWithText("测试章节2").assertIsDisplayed()
+        awaitSystemBars(visible = true)
+        assertKeepAwake(false)
+
+        Espresso.pressBack()
+        val notes = compose.onNodeWithTag("immersive-track-notes", useUnmergedTree = true)
+        compose.awaitStable(notes)
+        notes.assertIsDisplayed()
+        awaitSystemBars(visible = false)
+        assertKeepAwake(true)
+        toolbar.assertDoesNotExist()
+
+        Espresso.pressBack()
+        compose.awaitStable("player-expanded-layout")
+        Espresso.pressBack()
+        compose.awaitStable("player-mini-track")
+        restoration.emulateSavedInstanceStateRestore()
+        compose.awaitStable("player-mini-track")
+        toolbar.assertDoesNotExist()
+        awaitSystemBars(visible = true)
+        assertKeepAwake(false)
+    }
+
+    @Test fun normalArtistDetailSurvivesBackgroundAndStateRestoration() {
+        show()
+        compose.onNodeWithContentDescription("查看歌手歌曲").performClick()
+        val works = compose.onNodeWithText("听书作品")
+        compose.awaitStable(works)
+        assertKeepAwake(false)
+
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        compose.waitUntil(5_000) { compose.runOnUiThread { compose.activity.hasWindowFocus() } }
+        restoration.emulateSavedInstanceStateRestore()
+        compose.awaitStable(works)
+        works.assertIsDisplayed()
+        assertKeepAwake(false)
+
+        Espresso.pressBack()
+        compose.awaitStable(compose.onNodeWithText("主创艺术家"))
+        works.assertDoesNotExist()
+        assertKeepAwake(true)
+    }
+
+    @Test fun immersiveArtistAndAlbumRestoreAndReturnOneLevelAtATime() {
         OnlineCache.put("playlistDetail.book.book_album_gesture-1", KwBookApi.BookChapters(
             listOf(OnlineSong(JSONObject().put("source", "kw").put("songmid", "author-first-chapter")
                 .put("name", "测试作品首集").put("singer", artist).put("albumId", "gesture-1")
@@ -134,7 +200,12 @@ class PlayerCollectionGestureTest {
         assertKeepAwake(false)
 
         compose.onNodeWithText("测试作品1").performClick()
-        compose.awaitStable(compose.onNodeWithText("测试作品首集"))
+        val chapter = compose.onNodeWithText("测试作品首集")
+        compose.awaitStable(chapter)
+        assertKeepAwake(false)
+        restoration.emulateSavedInstanceStateRestore()
+        compose.awaitStable(chapter)
+        chapter.assertIsDisplayed()
         assertKeepAwake(false)
         Espresso.pressBack()
         compose.awaitStable(works)
@@ -273,10 +344,25 @@ class PlayerCollectionGestureTest {
             OnlinePlaylist(JSONObject().put("id", "book_album_gesture-$index").put("name", "测试作品$index")
                 .put("kind", "book").put("source", "kw").put("author", artist))
         }, page = 1, hasMore = false))
-        compose.setContent {
+        val state = PlayerUiState(current = UiTrack.fromOnline(chapters.first()))
+        restoration.setContent {
             CompositionLocalProvider(LocalSongListState provides shared) {
                 MeloraTheme {
-                    ContinuousPlayerSheet(rememberUpdatedState(PlayerUiState(current = UiTrack.fromOnline(chapters.first()))), Modifier.fillMaxSize())
+                    val player: @Composable () -> Unit = {
+                        ContinuousPlayerSheet(rememberUpdatedState(state), Modifier.fillMaxSize())
+                    }
+                    val size = viewport.value
+                    if (size == null) player()
+                    else BoxWithConstraints(Modifier.fillMaxSize()) {
+                        val portrait = size.width < size.height
+                        val density = if (portrait) LocalDensity.current else Density(
+                            minOf(constraints.maxWidth / size.width.value, constraints.maxHeight / size.height.value),
+                        )
+                        val width = if (portrait) minOf(size.width, maxHeight * 0.65f) else size.width
+                        CompositionLocalProvider(LocalDensity provides density) {
+                            Box(Modifier.size(width, size.height)) { player() }
+                        }
+                    }
                 }
             }
         }
@@ -288,7 +374,9 @@ class PlayerCollectionGestureTest {
         assertKeepAwake(true)
         if (immersive) {
             compose.onNodeWithTag("player-artwork").performTouchInput { longClick() }
-            compose.onNodeWithTag("player-cover-immersive").performScrollTo().also { compose.awaitStable(it) }.performClick()
+            val immersion = compose.onNodeWithTag("player-cover-immersive").performScrollTo()
+            compose.awaitStable(immersion)
+            immersion.performSemanticsAction(SemanticsActions.OnClick)
             // 封面选择器是独立窗口，等它完全退出并归还焦点，才能检查宿主的常亮标记。
             compose.waitUntil(5_000) {
                 compose.onAllNodesWithTag("player-cover-picker").fetchSemanticsNodes().isEmpty() &&

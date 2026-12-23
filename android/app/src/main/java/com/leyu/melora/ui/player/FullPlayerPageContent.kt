@@ -405,7 +405,11 @@ internal fun FullPlayerPageContent(
         val pages = remember(splitTwoPages) { if (splitTwoPages) listOf(2, 0) else listOf(0, 1, 2) }
         // 只保存 selectedPage；分页索引与页数只在当前布局中有效。
         val coverPagerState = remember(pages) {
-            val targetPage = if (landscapeImmersivePager) 1 else selectedPage
+            val targetPage = when {
+                detailTarget != null -> 0
+                landscapeImmersivePager -> 1
+                else -> selectedPage
+            }
             PagerState(currentPage = pages.indexOf(targetPage).coerceAtLeast(0), pageCount = { pages.size })
         }
         val currentPage = pages[coverPagerState.currentPage]
