@@ -602,7 +602,9 @@ class PlayerSheetNavigationInstrumentedTest {
             pop.assertIsSelected()
             vocal.assertIsNotSelected()
 
-            val (root, card, inactiveCard) = compose.boundsInSameFrame(dialog, pop, vocal)
+            val selectedIcon = compose.onNodeWithTag("tone-icon-pop", useUnmergedTree = true)
+            val inactiveIcon = compose.onNodeWithTag("tone-icon-vocal", useUnmergedTree = true)
+            val (root, selected, inactive) = compose.boundsInSameFrame(dialog, selectedIcon, inactiveIcon)
             val screenshot = dialog.captureToImage()
             val cache = context.cacheDir
             val filename = if (dark) "dark-player-eq.png" else "light-plan-b-player-eq.png"
@@ -611,8 +613,8 @@ class PlayerSheetNavigationInstrumentedTest {
             }
             val pixels = screenshot.toPixelMap()
             val inset = with(compose.density) { 6.dp.roundToPx() }
-            val left = (card.left - root.left).roundToInt()
-            val y = (card.center.y - root.top).roundToInt()
+            val left = (selected.left - root.left).roundToInt()
+            val y = (selected.center.y - root.top).roundToInt()
             val panel = pixels[left - inset, y]
             val actual = pixels[left + inset, y]
             val selectedTint = if (dark) Color(0xFF72A0FF).copy(alpha = 0.20f) else Color(0xFF3567E8).copy(alpha = 0.12f)
@@ -633,8 +635,8 @@ class PlayerSheetNavigationInstrumentedTest {
             }
             assertTrue("已选音效预设填充，预期 $expected，实测 $actual",
                 colorDistance(actual, expected) < if (dark) 0.04f else 0.027f)
-            val inactiveX = (inactiveCard.left - root.left).roundToInt()
-            val inactiveY = (inactiveCard.center.y - root.top).roundToInt()
+            val inactiveX = (inactive.left - root.left).roundToInt()
+            val inactiveY = (inactive.center.y - root.top).roundToInt()
             val inactiveFill = pixels[inactiveX + inset, inactiveY]
             val inactiveBackdrop = pixels[inactiveX - inset, inactiveY]
             assertTrue("未选音色预设应透出抽屉底色，底色 $inactiveBackdrop，实测 $inactiveFill",
@@ -647,7 +649,6 @@ class PlayerSheetNavigationInstrumentedTest {
             vocal.performClick()
             compose.waitUntil(5_000) { MeloraSettings.eqProfiles.value.output(null).id == AudioEffects.OFF }
             vocal.assertIsNotSelected()
-            compose.onNodeWithText(context.getString(R.string.dsp_tone_off)).assertIsDisplayed()
             Espresso.pressBack()
             dialog.assertDoesNotExist()
         } finally {

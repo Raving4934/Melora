@@ -184,7 +184,7 @@ class PlaybackExitInstrumentedTest {
             }
             await { controller().isPlaying && AudioOutputSignal.eqDevice.value != null }
             val device = checkNotNull(AudioOutputSignal.eqDevice.value)
-            val linked = EqProfiles().bind(device.key, true).duplicate("test", device.key)
+            val linked = EqProfiles().bind(device.key, true).create("test", ParametricEq()).choose("test", device.key)
             assertEquals(AudioManager.AUDIOFOCUS_REQUEST_GRANTED, manager.requestAudioFocus(focus))
             try {
                 await { !controller().isPlaying && controller().playWhenReady }

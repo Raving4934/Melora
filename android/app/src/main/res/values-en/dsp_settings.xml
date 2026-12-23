@@ -17,7 +17,6 @@
     <string name="dsp_off">Off</string>
     <string name="dsp_bypassed">These settings are paused during USB direct output</string>
     <string name="dsp_eq">Manual equalizer</string>
-    <string name="dsp_eq_hint">Presets, EQ and hall effect</string>
     <string name="dsp_eq_enabled">Enable equalizer</string>
     <string name="dsp_eq_preamp">Preamp (dB)</string>
     <string name="dsp_eq_range">Range %1$s to %2$s</string>
@@ -56,10 +55,8 @@
     <string name="dsp_hall">Concert hall</string>
     <string name="dsp_custom">Custom</string>
     <string name="dsp_restore">Restore profile</string>
-    <string name="dsp_replace">Replace profile</string>
     <string name="dsp_tone_off">Effects off</string>
     <string name="dsp_tone_title">Sound tuning</string>
-    <string name="dsp_tone_presets">Tone presets</string>
     <string name="dsp_tone_pop">Pop</string>
     <string name="dsp_tone_vocal">Clear vocals</string>
     <string name="dsp_tone_speech">Audiobooks</string>

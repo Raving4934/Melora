@@ -12,6 +12,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -21,6 +22,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.test.espresso.Espresso
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -30,6 +32,7 @@ import com.leyu.melora.playback.AudioEffects
 import com.leyu.melora.playback.AudioOutputMode
 import com.leyu.melora.playback.EqProfiles
 import com.leyu.melora.playback.MeloraSettings
+import com.leyu.melora.playback.ParametricEq
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.boundsInSameFrame
 import com.leyu.melora.ui.withDialogViewport
@@ -62,7 +65,7 @@ class AudioEffectsBottomSheetTest {
         val saved = EqProfiles(concert = true).toggle("vocal", null)
         MeloraSettings.updateEqProfiles(saved)
         compose.setContent { AudioEffectsBottomSheet(playing = true, onDismiss = {}) }
-        val editor = compose.onNode(hasText(context.getString(R.string.dsp_eq)) and hasClickAction())
+        val editor = compose.onNode(hasContentDescription(context.getString(R.string.dsp_eq)) and hasClickAction())
         compose.awaitStable(editor.performScrollTo())
         editor.performSemanticsAction(SemanticsActions.OnClick)
         val slider = compose.onNodeWithTag("eq-graphic-band-0")
@@ -86,6 +89,41 @@ class AudioEffectsBottomSheetTest {
         assertEquals(saved, MeloraSettings.eqProfiles.value)
     }
 
+    @Test fun quickAdjustmentsOnlyCreateANamedCurveWhenSavedAs() {
+        val curve = AudioEffects.tones[1].equalizer
+        val saved = EqProfiles().create("Studio", curve).choose("Studio", null)
+        MeloraSettings.updateEqProfiles(saved)
+        compose.setContent { AudioEffectsBottomSheet(playing = true, onDismiss = {}) }
+        fun open() {
+            val editor = compose.onNode(hasContentDescription(context.getString(R.string.dsp_eq)) and hasClickAction())
+            compose.awaitStable(editor.performScrollTo())
+            editor.performSemanticsAction(SemanticsActions.OnClick)
+            compose.awaitStable(compose.onNodeWithTag("eq-graphic-band-0").performScrollTo())
+            compose.onNodeWithText(context.getString(R.string.dsp_parametric)).assertDoesNotExist()
+        }
+        fun click(label: Int) {
+            val button = compose.onNode(hasText(context.getString(label)) and hasClickAction())
+            compose.awaitStable(button.performScrollTo())
+            button.performSemanticsAction(SemanticsActions.OnClick)
+        }
+        open()
+        compose.onNodeWithTag("eq-graphic-band-0").performSemanticsAction(SemanticsActions.SetProgress) {
+            assertTrue(it(-5f))
+        }
+        click(R.string.eq_apply)
+        compose.waitUntil(5_000) { MeloraSettings.eqProfiles.value.hasQuickAdjustment(null) && AudioEffects.preview.value == null }
+        val adjusted = MeloraSettings.eqProfiles.value.forDevice(null)
+        assertEquals(-5f, adjusted.bands.first().gainDb)
+        assertEquals(saved.profiles, MeloraSettings.eqProfiles.value.profiles)
+        open()
+        click(R.string.eq_save_as)
+        compose.onNode(hasSetTextAction()).performTextReplacement("Studio 2")
+        click(R.string.eq_duplicate)
+        compose.waitUntil(5_000) { MeloraSettings.eqProfiles.value.isProfileActive("Studio 2", null) }
+        assertEquals(curve, MeloraSettings.eqProfiles.value.profiles["Studio"])
+        assertEquals(adjusted, MeloraSettings.eqProfiles.value.profiles["Studio 2"])
+    }
+
     @Test fun hallDoesNotReplaceToneAndBothSurviveClosingTheEditor() {
         compose.setContent {
             CompositionLocalProvider(LocalPlayerColors provides DarkPlayerColors) {
@@ -98,7 +136,7 @@ class AudioEffectsBottomSheetTest {
         compose.onNode(hasContentDescription(context.getString(R.string.dsp_hall)))
             .performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
         vocal.assertIsSelected()
-        compose.onNode(hasText(context.getString(R.string.dsp_eq)) and hasClickAction())
+        compose.onNode(hasContentDescription(context.getString(R.string.dsp_eq)) and hasClickAction())
             .performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
         compose.awaitStable(compose.onNodeWithText(context.getString(R.string.dsp_cancel)))
         compose.onNodeWithText(context.getString(R.string.dsp_cancel)).performClick()
@@ -107,7 +145,7 @@ class AudioEffectsBottomSheetTest {
         assertTrue(MeloraSettings.eqProfiles.value.concert)
         assertEquals(AudioEffects.preset("vocal").equalizer, MeloraSettings.eqProfiles.value.forDevice(null))
 
-        val editor = compose.onNode(hasText(context.getString(R.string.dsp_eq)) and hasClickAction())
+        val editor = compose.onNode(hasContentDescription(context.getString(R.string.dsp_eq)) and hasClickAction())
         editor.performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
         val restore = compose.onNodeWithText(context.getString(R.string.dsp_restore))
         compose.awaitStable(restore.performScrollTo())
@@ -178,14 +216,13 @@ class AudioEffectsBottomSheetTest {
             lastPreset.performScrollTo().assertIsDisplayed().assertIsNotSelected().performClick()
             lastPreset.assertIsSelected().performClick()
             lastPreset.assertIsNotSelected()
-            compose.onNodeWithText(context.getString(R.string.dsp_tone_off)).assertExists()
 
             lastPreset.performScrollTo().performClick().assertIsSelected()
             compose.runOnIdle { directOutput.value = true }
             compose.onNodeWithText(message).performScrollTo().assertIsDisplayed()
             lastPreset.performScrollTo().assertIsSelected().assertIsNotEnabled().performTouchInput { click() }
             assertEquals("speech", MeloraSettings.eqProfiles.value.output(null).id)
-            val editor = compose.onNode(hasText(context.getString(R.string.dsp_eq)) and hasClickAction())
+            val editor = compose.onNode(hasContentDescription(context.getString(R.string.dsp_eq)) and hasClickAction())
             val hall = compose.onNode(hasContentDescription(context.getString(R.string.dsp_hall)))
             editor.performScrollTo().assertIsDisplayed().assertIsNotEnabled()
             hall.performScrollTo().assertIsDisplayed().assertIsNotEnabled()
@@ -195,6 +232,39 @@ class AudioEffectsBottomSheetTest {
             hall.performScrollTo().assertIsEnabled()
             lastPreset.performScrollTo().assertIsSelected().assertIsEnabled()
         }
+    }
+
+    @Test
+    fun savedEffectsAreSelectableWithoutReplacingTheirCurve() {
+        val directOutput = mutableStateOf(false)
+        val name = "夜间听歌"
+        val heading = context.getString(R.string.audio_my_effects)
+        val savedCurve = AudioEffects.preset("soft").equalizer
+        compose.setContent {
+            AudioEffectsBottomSheet(playing = true, onDismiss = {}, directOutput = directOutput.value)
+        }
+        compose.awaitStable(compose.onNodeWithText(context.getString(R.string.dsp_tone_title)))
+        compose.onNodeWithText(heading).assertDoesNotExist()
+        compose.runOnIdle {
+            MeloraSettings.updateEqProfiles(EqProfiles(profiles = mapOf("" to ParametricEq(), name to savedCurve)))
+        }
+        val saved = compose.onNode(hasText(name) and hasClickAction())
+        val soft = compose.onNode(hasText(context.getString(R.string.dsp_tone_soft)) and hasClickAction())
+        val pop = compose.onNode(hasText(context.getString(R.string.dsp_tone_pop)) and hasClickAction())
+
+        saved.performScrollTo().assertIsNotSelected().performClick().assertIsSelected()
+        soft.assertIsNotSelected()
+        assertEquals(savedCurve, MeloraSettings.eqProfiles.value.forDevice(null))
+
+        pop.performScrollTo().performClick().assertIsSelected()
+        saved.assertIsNotSelected()
+        assertEquals(savedCurve, MeloraSettings.eqProfiles.value.profiles[name])
+        saved.performScrollTo().performClick().assertIsSelected()
+        pop.assertIsNotSelected()
+        assertEquals(savedCurve, MeloraSettings.eqProfiles.value.forDevice(null))
+
+        compose.runOnIdle { directOutput.value = true }
+        saved.performScrollTo().assertIsNotEnabled()
     }
 
     @Test

@@ -17,7 +17,6 @@
     <string name="dsp_off">关闭</string>
     <string name="dsp_bypassed">USB 原始直出期间暂停本组音频处理</string>
     <string name="dsp_eq">手动均衡器</string>
-    <string name="dsp_eq_hint">预设、均衡器与现场大厅</string>
     <string name="dsp_eq_enabled">启用均衡器</string>
     <string name="dsp_eq_preamp">前级（dB）</string>
     <string name="dsp_eq_range">范围 %1$s 至 %2$s</string>
@@ -56,10 +55,8 @@
     <string name="dsp_hall">现场大厅</string>
     <string name="dsp_custom">自定义</string>
     <string name="dsp_restore">恢复原方案</string>
-    <string name="dsp_replace">替换当前方案</string>
     <string name="dsp_tone_off">音效关闭</string>
     <string name="dsp_tone_title">声学调音</string>
-    <string name="dsp_tone_presets">音色预设</string>
     <string name="dsp_tone_pop">流行音乐</string>
     <string name="dsp_tone_vocal">清澈人声</string>
     <string name="dsp_tone_speech">听书增强</string>

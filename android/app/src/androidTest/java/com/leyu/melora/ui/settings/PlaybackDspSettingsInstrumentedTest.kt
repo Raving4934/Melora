@@ -5,6 +5,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -61,32 +64,40 @@ class PlaybackDspSettingsInstrumentedTest {
             val density = LocalDensity.current.density
             CompositionLocalProvider(LocalDensity provides Density(density, 1.8f)) {
                 MeloraTheme {
-                    Column(Modifier.verticalScroll(rememberScrollState())) {
-                        PlaybackOutputSettings(mode.value)
-                        PlaybackDspSettings(mode.value)
+                    val manage = remember { mutableStateOf(false) }
+                    if (manage.value) {
+                        EqProfilePage { manage.value = false }
+                    } else {
+                        Column(Modifier.verticalScroll(rememberScrollState())) {
+                            PlaybackOutputSettings(mode.value)
+                            PlaybackDspSettings(mode.value) { manage.value = true }
+                        }
                     }
                 }
             }
         }
     }
 
-    private fun editEq() {
-        val row = compose.onNode(hasText(text(R.string.dsp_tone_title)) and hasClickAction())
+    private fun library() {
+        val row = compose.onNode(hasText(text(R.string.eq_library)) and hasClickAction())
         compose.awaitStable(row.performScrollTo().assertIsEnabled())
         row.performSemanticsAction(SemanticsActions.OnClick)
-        for (id in listOf(R.string.dsp_eq, R.string.dsp_parametric)) {
-            val button = action(id)
-            compose.awaitStable(button.performScrollTo())
-            button.performSemanticsAction(SemanticsActions.OnClick)
-        }
+        compose.awaitStable(compose.onNodeWithContentDescription(text(R.string.eq_add)))
+    }
+
+    private fun editEq() {
+        library()
+        compose.onNodeWithText("DAC").performClick()
+        val button = action(R.string.dsp_parametric)
+        compose.awaitStable(button.performScrollTo())
+        button.performSemanticsAction(SemanticsActions.OnClick)
         compose.awaitStable(action(R.string.dsp_eq_import).performScrollTo())
     }
 
     private fun closeTuning() {
-        val handle = compose.onNodeWithContentDescription(text(R.string.bottom_sheet_drag_handle))
-        compose.awaitStable(handle)
-        handle.performSemanticsAction(SemanticsActions.Dismiss)
         compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.awaitStable(compose.onNode(hasText(text(R.string.eq_library)) and hasClickAction()))
         assertEquals(null, AudioEffects.preview.value)
     }
 
@@ -94,45 +105,72 @@ class PlaybackDspSettingsInstrumentedTest {
         val original = MeloraSettings.eqProfiles.value
         val device = EqDevice("c".repeat(32), "USB")
         fun click(id: Int) {
-            val row = compose.onNode(hasText(text(id)) and hasClickAction())
+            val row = action(id)
             compose.awaitStable(row.performScrollTo())
             row.performSemanticsAction(SemanticsActions.OnClick)
         }
-        fun manage(block: () -> Unit) {
-            editEq()
-            click(R.string.eq_manage)
+        fun manage(name: String, block: () -> Unit) {
+            compose.onNodeWithContentDescription(context.getString(R.string.eq_more, name)).performClick()
             compose.awaitStable(compose.onNode(isDialog()))
             compose.withDialogViewport(widthDp = 300, heightDp = 220) { block() }
-            closeTuning()
+            compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
+        }
+        fun saveAs(label: String, id: Int) {
+            val input = compose.onNode(inDialog and hasSetTextAction())
+            input.performScrollTo().performTextReplacement(label)
+            input.performImeAction()
+            click(id)
         }
         try {
-            MeloraSettings.updateEqProfiles(EqProfiles())
+            val curve = AudioEffects.tones[1].equalizer
+            MeloraSettings.updateEqProfiles(EqProfiles().create("DAC", curve).choose("DAC", null))
             AudioOutputSignal.publish(OutputSignal(AudioOutputMode.Auto, "", "", "", "", "", "",
                 eqDevice = device, routed = true))
             show()
             val toggle = compose.onNode(hasContentDescription(text(R.string.eq_bind)) and hasClickAction())
             compose.awaitStable(toggle.performScrollTo())
             toggle.performSemanticsAction(SemanticsActions.OnClick)
-            manage {
-                compose.onNode(inDialog and hasSetTextAction()).performScrollTo().performTextReplacement("DAC")
-                compose.onNode(inDialog and hasSetTextAction()).performImeAction()
-                click(R.string.eq_duplicate)
+            library()
+            manage("DAC") {
+                click(R.string.eq_copy)
+                saveAs("Copy", R.string.eq_copy)
             }
+            assertEquals(curve, MeloraSettings.eqProfiles.value.profiles["Copy"])
             assertEquals("DAC", MeloraSettings.eqProfiles.value.nameFor(device.key))
-            assertEquals("", MeloraSettings.eqProfiles.value.selected)
-            manage {
-                compose.onNode(inDialog and hasSetTextAction()).performScrollTo().performTextReplacement("Desk")
-                compose.onNode(inDialog and hasSetTextAction()).performImeAction()
+            manage("DAC") {
                 click(R.string.eq_rename)
+                saveAs("Desk", R.string.eq_rename)
             }
             assertEquals("Desk", MeloraSettings.eqProfiles.value.nameFor(device.key))
-            manage {
+            manage("Desk") {
                 click(R.string.eq_delete)
                 click(R.string.eq_delete)
             }
-            assertEquals(EqProfiles(), MeloraSettings.eqProfiles.value)
+            assertEquals(EqProfiles().create("Copy", curve), MeloraSettings.eqProfiles.value)
+            closeTuning()
         } finally {
             AudioOutputSignal.reset()
+            MeloraSettings.updateEqProfiles(original)
+        }
+    }
+
+    @Test fun creatingAProfileDoesNotReplaceTheCurrentSound() {
+        val original = MeloraSettings.eqProfiles.value
+        try {
+            val playing = EqProfiles().toggle("pop", null)
+            MeloraSettings.updateEqProfiles(playing)
+            show()
+            library()
+            compose.onNodeWithContentDescription(text(R.string.eq_add)).performClick()
+            action(R.string.eq_new).performScrollTo().performClick()
+            action(R.string.dsp_save).performScrollTo().performClick()
+            val input = compose.onNode(inDialog and hasSetTextAction())
+            input.performScrollTo().performTextReplacement("Desk")
+            input.performImeAction()
+            action(R.string.dsp_save).performScrollTo().performClick()
+            closeTuning()
+            assertEquals(playing.create("Desk", AudioEffects.flat.equalizer), MeloraSettings.eqProfiles.value)
+        } finally {
             MeloraSettings.updateEqProfiles(original)
         }
     }
@@ -146,7 +184,7 @@ class PlaybackDspSettingsInstrumentedTest {
         val originalBlur = MeloraSettings.componentBlurMode.value
         try {
             var profile = ParametricEq(enabled = true, preampDb = -3f)
-            MeloraSettings.updateEqProfiles(EqProfiles().edit("", profile))
+            MeloraSettings.updateEqProfiles(EqProfiles().create("DAC", profile).choose("DAC", null))
             show()
             val appearances = listOf(ThemeMode.Light to false, ThemeMode.Dark to false, ThemeMode.Light to true)
             for ((theme, ink) in appearances) {
@@ -234,7 +272,7 @@ class PlaybackDspSettingsInstrumentedTest {
         val original = MeloraSettings.eqProfiles.value
         val baseline = ParametricEq()
         try {
-            MeloraSettings.updateEqProfiles(EqProfiles().edit("", baseline))
+            MeloraSettings.updateEqProfiles(EqProfiles().create("DAC", baseline).choose("DAC", null))
             show()
             editEq()
             action(R.string.dsp_eq_import).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
@@ -260,7 +298,7 @@ class PlaybackDspSettingsInstrumentedTest {
             closeTuning()
 
             compose.runOnIdle { mode.value = AudioOutputMode.BitPerfect }
-            for (setting in listOf(R.string.dsp_sample_rate, R.string.dsp_replay_gain, R.string.dsp_tone_title)) {
+            for (setting in listOf(R.string.dsp_sample_rate, R.string.dsp_replay_gain, R.string.eq_library)) {
                 compose.onNode(hasText(text(setting))).performScrollTo().assertIsNotEnabled()
             }
             assertEquals(expected, MeloraSettings.eqProfiles.value.forDevice(null))

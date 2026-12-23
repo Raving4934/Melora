@@ -220,7 +220,7 @@ internal fun SectionCaption(text: String, modifier: Modifier = Modifier) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SubPageTopBar(title: String, height: Dp, onBack: () -> Unit) {
+internal fun SubPageTopBar(title: String, height: Dp, onBack: () -> Unit, actions: @Composable () -> Unit = {}) {
     TopAppBar(
         modifier = Modifier.height(height),
         windowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
@@ -231,6 +231,7 @@ internal fun SubPageTopBar(title: String, height: Dp, onBack: () -> Unit) {
             }
         },
         title = { ChromeTitle(title, fontSize = 19.sp, color = SettingsTextMain) },
+        actions = { actions() },
     )
 }
 

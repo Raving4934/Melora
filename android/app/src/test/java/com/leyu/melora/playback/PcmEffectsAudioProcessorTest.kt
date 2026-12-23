@@ -172,7 +172,8 @@ class PcmEffectsAudioProcessorTest {
         assertEquals(AudioEffects.preset(AudioEffects.OFF), outputPreset(AudioOutputMode.BitPerfect, saved, "usb", audition))
         val updated = saved.toggle("speech", null)
         assertEquals(updated.output("usb"), updated.output("usb", audition))
-        assertEquals(output, saved.edit("", draft).output("usb"))
+        assertEquals(output, saved.applyQuick(draft, "usb").output("usb"))
+        assertEquals(saved.output("usb"), saved.edit("", draft).output("usb"))
     }
 
     @Test

@@ -500,9 +500,9 @@ class BackupRoundTripTest {
         val prefs = context.getSharedPreferences(MeloraSettings.PREFS, Context.MODE_PRIVATE)
         val device = "e".repeat(32)
         val inactive = ParametricEq(false, -5f, listOf(ParametricEq.Band(gainDb = 3f)))
-        val old = EqProfiles().edit("", inactive).bind(device, true).duplicate("Headphones", device)
-            .edit("Headphones", inactive.copy(enabled = true))
-        val legacy = old.encode().apply { remove("quick"); remove("concert") }
+        val old = EqProfiles().edit("", inactive).bind(device, true)
+            .create("Headphones", inactive.copy(enabled = true)).choose("Headphones", device)
+        val legacy = old.encode().apply { remove("overrides"); remove("concert") }
         assertTrue(prefs.edit().putString(MeloraSettings.KEY_PARAMETRIC_EQ, legacy.toString())
             .putString(MeloraSettings.KEY_AUDIO_EFFECT, "vocal").commit())
         settingsInitialized.setBoolean(MeloraSettings, false)
@@ -544,7 +544,7 @@ class BackupRoundTripTest {
         assertEquals(ParametricEq(), MeloraSettings.eqProfiles.value.forDevice(null))
         MeloraSettings.updatePcmSampleRate(96_000)
         MeloraSettings.updateReplayGainMode(ReplayGainMode.Album)
-        val profiles = EqProfiles().edit("", profile).duplicate("DAC", null).bind("a".repeat(32), true)
+        val profiles = EqProfiles().edit("", profile).create("DAC", profile).choose("DAC", null).bind("a".repeat(32), true)
         MeloraSettings.updateEqProfiles(profiles)
         MeloraSettings.pcmSampleRate.value = 0
         MeloraSettings.replayGainMode.value = ReplayGainMode.Off

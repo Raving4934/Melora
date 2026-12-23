@@ -91,16 +91,18 @@ class AudioEffectsSupportTest {
     @Test fun disablingAnImportedHallToneNeverReplacesDormantCalibration() {
         val original = ParametricEq(false, -5f, listOf(ParametricEq.Band(gainDb = 3f)))
         val migrated = EqProfiles.migrate(EqProfiles().edit("", original), "concert")
-        assertEquals(original, migrated.edit("", migrated.effective("").copy(enabled = false)).effective(""))
-        assertEquals(original, migrated.restore("").effective(""))
-        assertTrue(migrated.restore("").concert)
+        val disabled = migrated.applyQuick(migrated.forDevice(null).copy(enabled = false), null)
+        assertFalse(disabled.forDevice(null).active)
+        assertEquals(original, disabled.profiles.getValue(""))
+        assertEquals(original, migrated.restoreFor(null).forDevice(null))
+        assertTrue(migrated.restoreFor(null).concert)
     }
 
     @Test fun partialLegacyRestoreIsIdempotentAndDoesNotAppendFiltersToModernProfiles() {
         val original = MeloraSettings.eqProfiles.value
         val device = "e".repeat(32)
         val full = ParametricEq(true, -3f, List(30) { ParametricEq.Band(gainDb = 1f) })
-        val start = EqProfiles().bind(device, true).duplicate("DAC", device).edit("DAC", full)
+        val start = EqProfiles().bind(device, true).create("DAC", full).choose("DAC", device)
         try {
             MeloraSettings.updateEqProfiles(start)
             repeat(2) {
@@ -109,7 +111,7 @@ class AudioEffectsSupportTest {
                 assertTrue(now.concert)
                 assertEquals(start.profiles, now.profiles)
                 assertEquals(AudioEffects.stageTone.equalizer, now.forDevice(device))
-                assertEquals(full, now.restore("DAC").forDevice(device))
+                assertEquals(full, now.restoreFor(device).forDevice(device))
             }
             BackupSettings.apply(BackupSettings.normalize(JSONObject().put("audioEffectPreset", "off")))
             assertEquals(start, MeloraSettings.eqProfiles.value)
@@ -121,7 +123,7 @@ class AudioEffectsSupportTest {
         val original = MeloraSettings.eqProfiles.value
         val device = "a".repeat(32)
         try {
-            val start = EqProfiles().bind(device, true).duplicate("DAC", device)
+            val start = EqProfiles().bind(device, true).create("DAC", ParametricEq()).choose("DAC", device)
             MeloraSettings.updateEqProfiles(start)
             repeat(3) {
                 MeloraSettings.toggleTone("speech", device)

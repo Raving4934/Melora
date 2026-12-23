@@ -361,6 +361,31 @@ class SettingsContentWidthInstrumentedTest {
     }
 
     @Test
+    fun customEffectsOpensOnItsOwnAndReturnsToPlaybackSettings() {
+        val previous = MeloraSettings.audioOutputMode.value
+        try {
+            MeloraSettings.audioOutputMode.value = AudioOutputMode.Auto
+            widthDp.value = 360
+            page.value = SettingsSubPage.Playback
+            showSettings(fontScale = 1.4f)
+            val entry = hasText(compose.activity.getString(R.string.eq_library)) and hasClickAction()
+            compose.onNode(hasScrollAction()).performScrollToNode(entry)
+            compose.awaitStable(compose.onNode(entry))
+            compose.onNode(entry).performClick()
+            val add = compose.onNodeWithContentDescription(compose.activity.getString(R.string.eq_add))
+            compose.awaitStable(add)
+            add.assertIsDisplayed()
+            compose.onNodeWithText(compose.activity.getString(R.string.dsp_tone_pop)).assertDoesNotExist()
+            compose.onNodeWithContentDescription("返回").performClick()
+            compose.awaitStable(compose.onNode(entry))
+            compose.onNode(entry).assertIsDisplayed()
+            assertEquals(SettingsSubPage.Playback, page.value)
+        } finally {
+            MeloraSettings.audioOutputMode.value = previous
+        }
+    }
+
+    @Test
     fun outputModesStayReachableInShortWindowsAcrossAppearances() {
         val originalMode = MeloraSettings.audioOutputMode.value
         val originalTheme = MeloraSettings.themeMode.value
