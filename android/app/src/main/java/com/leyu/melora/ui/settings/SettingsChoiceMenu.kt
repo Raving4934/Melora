@@ -76,6 +76,7 @@ internal fun <T> SettingsChoiceMenu(
     optionEnabled: (T) -> Boolean = { true },
     optionPreview: (@Composable (T) -> Unit)? = null,
     edgePadding: PaddingValues = PaddingValues(0.dp),
+    optionSubtitle: ((T) -> String)? = null,
 ) {
     val active = LocalPageActive.current
     var expanded by remember(active) { mutableStateOf(false) }
@@ -150,13 +151,18 @@ internal fun <T> SettingsChoiceMenu(
                                     modifier = Modifier.size(20.dp),
                                 )
                             }
-                            Text(
-                                label(option),
-                                color = tint,
-                                fontSize = 15.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                modifier = Modifier.weight(1f),
-                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    label(option),
+                                    color = tint,
+                                    fontSize = 15.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                )
+                                optionSubtitle?.let {
+                                    Text(it(option), color = SettingsTextSub, fontSize = 12.sp,
+                                        modifier = Modifier.padding(top = 2.dp))
+                                }
+                            }
                             if (optionPreview != null) {
                                 Box(Modifier.clearAndSetSemantics {}) { optionPreview(option) }
                             }

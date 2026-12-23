@@ -42,8 +42,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringArrayResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -53,6 +55,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leyu.melora.R
 import com.leyu.melora.playback.desktopLyricThemeColors
 import com.leyu.melora.playback.AudioCacheStore
+import com.leyu.melora.playback.AudioOutputMode
 import com.leyu.melora.playback.AudioQualityBadge
 import com.leyu.melora.playback.AudioQualityTier
 import com.leyu.melora.playback.CacheManager
@@ -396,6 +399,7 @@ internal fun PlaybackSettingsSubPage(split: Boolean) {
     val bluetoothLyrics by MeloraSettings.bluetoothLyrics.collectAsStateWithLifecycle()
     val wifiQuality by MeloraSettings.playQualityWifi.collectAsStateWithLifecycle()
     val mobileQuality by MeloraSettings.playQualityMobile.collectAsStateWithLifecycle()
+    val outputMode by MeloraSettings.audioOutputMode.collectAsStateWithLifecycle()
     val maxCacheMb by MeloraSettings.maxCacheMb.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -464,6 +468,20 @@ internal fun PlaybackSettingsSubPage(split: Boolean) {
                     value = mobileQuality,
                     onSelect = MeloraSettings::updatePlayQualityMobile,
                     edgePadding = PaddingValues(bottom = 4.dp),
+                )
+            }
+        }
+
+        item {
+            SettingsCard(contentPadding = PaddingValues(vertical = 4.dp)) {
+                val resources = LocalResources.current
+                SettingsChoiceMenu(
+                    title = stringResource(R.string.audio_output_mode_title),
+                    value = outputMode,
+                    options = AudioOutputMode.entries,
+                    label = { resources.getString(it.title) },
+                    onSelect = MeloraSettings::updateAudioOutputMode,
+                    optionSubtitle = { resources.getString(it.hint) },
                 )
             }
         }

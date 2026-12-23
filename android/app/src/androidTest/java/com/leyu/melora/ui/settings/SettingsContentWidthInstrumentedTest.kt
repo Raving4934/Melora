@@ -14,6 +14,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
@@ -34,6 +36,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -45,8 +48,12 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.leyu.melora.R
+import com.leyu.melora.playback.AudioOutputMode
+import com.leyu.melora.playback.ComponentBlurMode
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.ThemeMode
 import com.leyu.melora.ui.awaitStable
@@ -69,7 +76,7 @@ class SettingsContentWidthInstrumentedTest {
     private val widthDp = mutableStateOf(1280)
     private val heightDp = mutableStateOf(800)
     private var density = 1f
-    private fun showSettings(fontScale: Float? = null) {
+    private fun showSettings(fontScale: Float? = null, constrainPopup: Boolean = false) {
         compose.setContent {
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 // 用真实像素构造逻辑窗口，在同一台模拟器上复测不同宽高。
@@ -79,7 +86,17 @@ class SettingsContentWidthInstrumentedTest {
                 )
                 val logicalFontScale = fontScale ?: LocalDensity.current.fontScale
                 density = logicalDensity
-                CompositionLocalProvider(LocalDensity provides Density(logicalDensity, logicalFontScale)) {
+                val window = LocalWindowInfo.current
+                val viewport = if (constrainPopup) object : WindowInfo by window {
+                    override val containerSize = IntSize(
+                        (widthDp.value * logicalDensity).roundToInt(),
+                        (heightDp.value * logicalDensity).roundToInt(),
+                    )
+                } else window
+                CompositionLocalProvider(
+                    LocalDensity provides Density(logicalDensity, logicalFontScale),
+                    LocalWindowInfo provides viewport,
+                ) {
                     MeloraTheme {
                         Box(
                             Modifier.requiredSize(widthDp.value.dp, heightDp.value.dp)
@@ -340,6 +357,62 @@ class SettingsContentWidthInstrumentedTest {
             assertTrue(MeloraSettings.simulateWordLyrics.value)
         } finally {
             MeloraSettings.updateSimulateWordLyrics(previous)
+        }
+    }
+
+    @Test
+    fun outputModesStayReachableInShortWindowsAcrossAppearances() {
+        val originalMode = MeloraSettings.audioOutputMode.value
+        val originalTheme = MeloraSettings.themeMode.value
+        val originalEInk = MeloraSettings.eInkMode.value
+        val originalBlur = MeloraSettings.componentBlurMode.value
+        try {
+            MeloraSettings.updateAudioOutputMode(AudioOutputMode.Auto)
+            widthDp.value = 300
+            heightDp.value = 220
+            page.value = SettingsSubPage.Playback
+            showSettings(fontScale = 1.8f, constrainPopup = true)
+
+            val title = compose.activity.getString(R.string.audio_output_mode_title)
+            val labels = AudioOutputMode.entries.associateWith { compose.activity.getString(it.title) }
+            val radio = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)
+            val appearances = listOf(
+                Triple(ThemeMode.Light, false, AudioOutputMode.HiRes),
+                Triple(ThemeMode.Dark, false, AudioOutputMode.BitPerfect),
+                Triple(ThemeMode.Light, true, AudioOutputMode.Auto),
+            )
+            for ((theme, ink, nextMode) in appearances) {
+                val selected = MeloraSettings.audioOutputMode.value
+                compose.runOnIdle {
+                    MeloraSettings.updateThemeMode(theme)
+                    MeloraSettings.updateEInkMode(ink)
+                    MeloraSettings.updateComponentBlurMode(
+                        if (theme == ThemeMode.Dark) ComponentBlurMode.All else ComponentBlurMode.Off,
+                    )
+                }
+                compose.waitUntil(5_000) {
+                    MeloraAppearance.isEInk == ink && MeloraAppearance.isDark == (theme == ThemeMode.Dark)
+                }
+                compose.onNode(hasScrollAction()).performScrollToNode(hasText(title))
+                val row = compose.onNode(hasText(title) and hasText(labels.getValue(selected)))
+                compose.awaitStable(row.performScrollTo())
+                compose.waitUntil(5_000) { compose.activity.hasWindowFocus() }
+                row.assertIsDisplayed().assertHasClickAction().performSemanticsAction(SemanticsActions.OnClick)
+                compose.waitUntil(5_000) { compose.onAllNodes(radio).fetchSemanticsNodes().size == labels.size }
+                compose.onNode(radio and hasText(labels.getValue(selected))).performScrollTo().assertIsSelected()
+                val next = compose.onNode(radio and hasText(labels.getValue(nextMode)))
+                compose.awaitStable(next.performScrollTo())
+                next.assertIsDisplayed().assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+                compose.waitUntil(5_000) {
+                    compose.activity.hasWindowFocus() && compose.onAllNodes(isPopup()).fetchSemanticsNodes().isEmpty()
+                }
+                assertEquals(nextMode, MeloraSettings.audioOutputMode.value)
+            }
+        } finally {
+            MeloraSettings.updateAudioOutputMode(originalMode)
+            MeloraSettings.updateThemeMode(originalTheme)
+            MeloraSettings.updateEInkMode(originalEInk)
+            MeloraSettings.updateComponentBlurMode(originalBlur)
         }
     }
 
