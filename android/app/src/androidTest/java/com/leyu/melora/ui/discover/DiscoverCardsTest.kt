@@ -66,6 +66,9 @@ class DiscoverCardsTest {
                     }
                 }
             }
+            // 真实触摸独立播放热区时，父卡片不能同时打开详情。
+            compose.onAllNodesWithContentDescription("播放")[0].performTouchInput { click(center) }
+            compose.runOnIdle { assertEquals(listOf("play"), actions) }
             listOf("每日推荐", "猜你喜欢", "百万热播", "新歌推荐", "歌单广场", "官方榜单").forEach {
                 compose.onNodeWithText(it).assertIsDisplayed().performClick()
             }
@@ -74,7 +77,7 @@ class DiscoverCardsTest {
             compose.runOnIdle { MeloraSettings.eInkMode.value = true }
             compose.onNodeWithText("官方榜单").performClick()
             compose.runOnIdle {
-                assertEquals(listOf("daily", "guess", "Million", "New", "Playlists", "Charts", "Playlists", "Charts"), actions)
+                assertEquals(listOf("play", "daily", "guess", "Million", "New", "Playlists", "Charts", "Playlists", "Charts"), actions)
             }
         } finally {
             MeloraSettings.eInkMode.value = ink

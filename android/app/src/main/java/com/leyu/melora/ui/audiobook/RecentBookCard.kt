@@ -1,7 +1,6 @@
 package com.leyu.melora.ui.audiobook
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -15,7 +14,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -26,6 +24,7 @@ import com.leyu.melora.playback.bookAlbumProgressPercent
 import com.leyu.melora.playback.sdk.CoverKind
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineSong
+import com.leyu.melora.ui.common.pageLink
 import com.leyu.melora.ui.common.CardPlayButton
 import com.leyu.melora.ui.common.CoverImage
 import com.leyu.melora.ui.common.DuotoneIcons
@@ -58,7 +57,7 @@ internal fun RecentCard(
     val label = remember(title, chapter) { recentChapterLabel(title, chapter?.let(::chapterTitle).orEmpty()) }
     val foreground = MeloraAppearance.textMain
     val supporting = MeloraAppearance.textSub
-    BoxWithConstraints(modifier.testTag("book-recent").clickable(role = Role.Button, onClick = onClick)) {
+    BoxWithConstraints(modifier.testTag("book-recent").pageLink(onClick = onClick)) {
         val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
         val compact = maxWidth < 330.dp
         val showCover = maxWidth >= 144.dp + 76.dp * scale

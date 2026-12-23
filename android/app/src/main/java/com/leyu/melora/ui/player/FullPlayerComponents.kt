@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.setValue
 
+import com.leyu.melora.ui.common.pageLink
 import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.BadgePill
 
@@ -15,7 +16,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -36,7 +36,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -241,7 +240,7 @@ private fun CreditRow(
     }
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(11.dp))
-            .clickable(enabled = enabled, role = Role.Button) { if (name != null) onOpen?.invoke(name) },
+            .pageLink(enabled = enabled) { if (name != null) onOpen?.invoke(name) },
         horizontalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 16.dp),
     ) {
         artwork()

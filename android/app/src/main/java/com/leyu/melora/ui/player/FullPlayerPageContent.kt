@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.player
 
+import com.leyu.melora.ui.common.pageLink
 import com.leyu.melora.ui.common.ChromeBackButton
 import com.leyu.melora.ui.common.ChromeTitle
 import com.leyu.melora.ui.common.chromeTitleHeight
@@ -1167,7 +1168,7 @@ internal fun ImmersiveTrackNotes(
                 fontWeight = FontWeight.Bold,
                 color = FullPlayerTextPrimary)
             Row(Modifier.fillMaxWidth().testTag("immersive-artist")
-                .clickable(enabled = canOpenArtist, role = Role.Button, onClickLabel = "查看歌手歌曲") {
+                .pageLink(enabled = canOpenArtist, onClickLabel = "查看歌手歌曲") {
                     if (artist != null) onOpenArtist?.invoke(artist)
                 }.padding(vertical = if (twoColumn) 10.dp else 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(artist ?: "未知艺术家", fontSize = 18.sp, lineHeight = 26.sp,
@@ -1182,7 +1183,7 @@ internal fun ImmersiveTrackNotes(
         }
         val metadataBlock: @Composable () -> Unit = {
             Column(Modifier.fillMaxWidth().testTag("immersive-album")
-                .clickable(enabled = album != null, role = Role.Button, onClickLabel = "查看专辑歌曲") {
+                .pageLink(enabled = album != null, onClickLabel = "查看专辑歌曲") {
                     album?.let(onOpenAlbum)
                 }.padding(vertical = 8.dp)) {
                 Text("收录专辑", fontSize = 11.sp, color = FullPlayerTextMuted.copy(alpha = 0.65f))

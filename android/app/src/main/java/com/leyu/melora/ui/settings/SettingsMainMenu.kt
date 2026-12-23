@@ -1,6 +1,5 @@
 package com.leyu.melora.ui.settings
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -31,7 +30,6 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -43,6 +41,7 @@ import com.leyu.melora.BuildConfig
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.local.LocalMediaStore
 import com.leyu.melora.playback.lx.LxScriptStore
+import com.leyu.melora.ui.common.pageLink
 import com.leyu.melora.ui.common.ChromeScaffold
 import com.leyu.melora.ui.common.ChromeTitle
 import com.leyu.melora.ui.common.DuotoneIcons
@@ -211,7 +210,7 @@ private fun PortraitSettingsRow(entry: SettingsMenuEntry, stacked: Boolean, onCl
     val status = menuStatus(entry.destination)
     Row(
         Modifier.fillMaxWidth().heightIn(min = 51.dp)
-            .clickable(role = Role.Button, onClick = onClick)
+            .pageLink(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

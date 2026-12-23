@@ -9,6 +9,7 @@ import java.time.format.DateTimeFormatter
 import java.time.ZoneId
 import java.time.LocalDate
 import java.time.Instant
+import com.leyu.melora.ui.common.pageLink
 import com.leyu.melora.ui.common.ChromeBackButton
 import com.leyu.melora.ui.common.ChromeTitle
 import com.leyu.melora.ui.common.chromeActionTint
@@ -633,7 +634,7 @@ private fun MyHubPage(
                             }
                             Row(
                                 Modifier.clip(RoundedCornerShape(10.dp))
-                                    .clickable(role = Role.Button, onClickLabel = "查看全部最近播放") { onOpenPage(MyPage.Recents) }
+                                    .pageLink(onClickLabel = "查看全部最近播放") { onOpenPage(MyPage.Recents) }
                                     .heightIn(min = 48.dp).padding(start = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -763,7 +764,8 @@ private fun CreatedPlaylistPreview(
         if (playlists.isEmpty()) {
             PlaylistListRow(
                 name = "新建歌单", meta = "创建专属歌单，收藏心动旋律",
-                img = null, fallback = MeloraIcons.Add, previewSize = coverSize, onClick = onCreatePlaylist,
+                img = null, fallback = MeloraIcons.Add, previewSize = coverSize,
+                action = Modifier.clickable(onClick = onCreatePlaylist),
             )
         } else {
             playlists.take(LibraryPreviewLimit).forEachIndexed { index, playlist ->
@@ -776,7 +778,7 @@ private fun CreatedPlaylistPreview(
                     img = cover ?: first?.img,
                     fallback = DuotoneIcons.Playlist,
                     previewSize = coverSize,
-                    onClick = { onOpen(playlist) },
+                    action = Modifier.pageLink { onOpen(playlist) },
                 )
             }
         }
@@ -823,7 +825,7 @@ private fun RowScope.QuickEntry(
 ) {
     val target = Modifier.weight(weight).clip(RoundedCornerShape(14.dp))
         .semantics { stateDescription = count.toString() }
-        .clickable(role = Role.Button, onClick = onClick)
+        .pageLink(onClick = onClick)
     if (horizontal) {
         Row(target.heightIn(min = 56.dp), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically) {
@@ -848,7 +850,7 @@ private fun SectionHeader(
 ) {
     val showMore = count > LibraryPreviewLimit
     val open = Modifier.clip(RoundedCornerShape(10.dp))
-        .clickable(role = Role.Button, onClickLabel = "查看全部$title", onClick = onMore)
+        .pageLink(onClickLabel = "查看全部$title", onClick = onMore)
         .heightIn(min = 48.dp)
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).then(if (showMore) Modifier else open),
@@ -897,7 +899,7 @@ private fun RecentAggregateCard(
     Box(
         Modifier.testTag("library-recent-songs").size(width, height)
             .clip(RoundedCornerShape(17.dp)).then(background)
-            .clickable(role = Role.Button, onClick = onOpenRecents),
+            .pageLink(onClick = onOpenRecents),
     ) {
         // 叠放区域不参与测量卡宽，缺图和缓存命中时保持相同的点击区域。
         val side = minOf(height * 0.46f, width * 0.47f)
@@ -939,8 +941,10 @@ private fun RecentContainerCard(
     val ink = MeloraAppearance.isEInk
     Box(
         modifier.clip(RoundedCornerShape(17.dp)).background(MeloraAppearance.segmentTrack)
-            .then(if (program) Modifier else Modifier.semantics { stateDescription = label })
-            .clickable(role = Role.Button, onClick = onClick),
+            .then(
+                if (program) Modifier.clickable(role = Role.Button, onClick = onClick)
+                else Modifier.semantics { stateDescription = label }.pageLink(onClick = onClick)
+            ),
     ) {
         SongArtwork(cover, Modifier.fillMaxSize(), cornerRadius = 0, crossfade = false, kind = coverKind)
         val shade = if (ink) Modifier.background(Color.Black) else Modifier.background(
@@ -1062,14 +1066,14 @@ private fun LibraryCover(
     meta: String,
     img: String?,
     fallback: ImageVector,
-    onClick: () -> Unit,
+    action: Modifier,
     circle: Boolean = false,
     coverKind: CoverKind = CoverKind.Song,
     play: (@Composable BoxScope.(Boolean) -> Unit)? = null,
 ) {
     val hasCover = !img.isNullOrBlank() && isLoadableArtworkUri(img)
     Column(
-        Modifier.fillMaxWidth().clickable(onClick = onClick),
+        Modifier.fillMaxWidth().then(action),
         horizontalAlignment = if (circle) Alignment.CenterHorizontally else Alignment.Start,
     ) {
         Box(
@@ -1098,7 +1102,7 @@ private fun PlaylistListRow(
     meta: String,
     img: String?,
     fallback: ImageVector,
-    onClick: () -> Unit,
+    action: Modifier,
     titlePrefix: @Composable () -> Unit = {},
     trailing: (@Composable () -> Unit)? = null,
     previewSize: Dp? = null,
@@ -1108,13 +1112,13 @@ private fun PlaylistListRow(
     play: (@Composable BoxScope.(Boolean) -> Unit)? = null,
 ) {
     if (shelf) {
-        LibraryCover(name, meta, img, fallback, onClick, circle, coverKind, play)
+        LibraryCover(name, meta, img, fallback, action, circle, coverKind, play)
         return
     }
     val preview = previewSize != null
     Row(
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+            .then(action)
             .padding(
                 if (previewSize != null) PaddingValues(vertical = if (previewSize >= 60.dp) 12.dp else 8.dp)
                 else PaddingValues(start = 12.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
@@ -1407,7 +1411,7 @@ internal fun FavoritesPage(
                                 meta = album.artist.ifBlank { "专辑" },
                                 img = album.img,
                                 fallback = DuotoneIcons.Vinyl,
-                                onClick = { onOpenAlbum(album) },
+                                action = Modifier.pageLink { onOpenAlbum(album) },
                                 shelf = shelf,
                             )
                         }
@@ -1435,7 +1439,7 @@ internal fun FavoritesPage(
                                 meta = platformLabel(artist.source),
                                 img = artist.img,
                                 fallback = DuotoneIcons.Account,
-                                onClick = { onOpenArtist(artist) },
+                                action = Modifier.pageLink { onOpenArtist(artist) },
                                 circle = true,
                                 shelf = shelf,
                             )
@@ -1456,7 +1460,7 @@ internal fun FavoritesPage(
                                 subtitle = if (progress.completed || progress.positionMs > 0) {
                                     chapterHistorySubtitle(progress)
                                 } else song.albumName.ifBlank { song.singer },
-                                onClick = { bookAlbumOf(song)?.let(onOpenPlaylist) },
+                                action = Modifier.pageLink { bookAlbumOf(song)?.let(onOpenPlaylist) },
                                 onMore = { onMoreSong(song) },
                             )
                         }
@@ -1519,7 +1523,7 @@ private fun FavoritePlaylistRow(
                 size = 48.dp, iconSize = 20.dp, background = Color.Transparent, tint = BrandBlue,
             )
         }) else null,
-        onClick = { onOpen(playlist) },
+        action = Modifier.pageLink { onOpen(playlist) },
     )
 }
 
@@ -1747,7 +1751,7 @@ internal fun RecentsPage(
                                                     song = entry.song,
                                                     title = chapterTitle(entry.song),
                                                     subtitle = if (columns) album else chapterHistorySubtitle(progress),
-                                                    onClick = { onPlayChapter(entry.song) },
+                                                    action = Modifier.clickable { onPlayChapter(entry.song) },
                                                     onMore = { onMoreSong(entry.song) },
                                                     trailing = {
                                                         if (details != null) {
@@ -1901,7 +1905,7 @@ private fun RecentContainerRow(
         img = container.img,
         coverKind = container.coverKind,
         fallback = if (book != null) DuotoneIcons.Headphones else DuotoneIcons.Playlist,
-        onClick = { onOpen(container) },
+        action = Modifier.pageLink { onOpen(container) },
         trailing = if (timeCell != null || details != null) ({
             if (details != null) {
                 details(book?.percent?.let { "进度 $it%" }.orEmpty(), book?.percent)
@@ -1927,7 +1931,7 @@ private fun BookProgramRow(
     song: OnlineSong,
     title: String,
     subtitle: String,
-    onClick: () -> Unit,
+    action: Modifier,
     onMore: () -> Unit,
     trailing: (@Composable () -> Unit)? = null,
 ) {
@@ -1938,7 +1942,7 @@ private fun BookProgramRow(
         img = cover ?: song.img,
         coverKind = CoverKind.Book,
         fallback = DuotoneIcons.Headphones,
-        onClick = onClick,
+        action = action,
         titlePrefix = { SongPlaybackPrefix(isCurrentListSong(song)) },
         trailing = {
             trailing?.invoke()
@@ -2833,7 +2837,7 @@ private fun UserPlaylistsPage(
         } else {
             LibraryItems(playlists, listState, { it.id }) { playlist, _ ->
                 Row(
-                    modifier = Modifier.fillMaxWidth().clickable { onOpen(playlist) }
+                    modifier = Modifier.fillMaxWidth().pageLink { onOpen(playlist) }
                         .padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

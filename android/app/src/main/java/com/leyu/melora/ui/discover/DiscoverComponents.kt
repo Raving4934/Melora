@@ -40,7 +40,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -50,6 +49,7 @@ import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineRepository
 import com.leyu.melora.playback.sdk.coverKind
+import com.leyu.melora.ui.common.pageLink
 import com.leyu.melora.ui.common.ChromeBackButton
 import com.leyu.melora.ui.common.ChromeTitle
 import com.leyu.melora.ui.common.chromeTitleHeight
@@ -125,7 +125,7 @@ internal fun DiscoverPlaylistRow(
 @Composable
 private fun DiscoverPlaylistCard(playlist: OnlinePlaylist?, cell: Modifier, onOpen: (OnlinePlaylist) -> Unit) {
     val context = LocalContext.current
-    val click = if (playlist == null) Modifier else Modifier.clickable(role = Role.Button) { onOpen(playlist) }
+    val click = if (playlist == null) Modifier else Modifier.pageLink { onOpen(playlist) }
     Column(cell.then(click), verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp))) {
             if (playlist == null) {
@@ -190,7 +190,7 @@ private fun DiscoverAudiobookRows(
                     key(book?.source, book?.id ?: columnIndex) {
                         Row(
                             modifier = Modifier.weight(1f)
-                                .then(if (book == null) Modifier else Modifier.clickable { onOpen(book) })
+                                .then(if (book == null) Modifier else Modifier.pageLink { onOpen(book) })
                                 .padding(horizontal = 14.dp, vertical = 11.dp)
                                 .heightIn(min = height),
                             verticalAlignment = Alignment.CenterVertically,

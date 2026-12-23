@@ -2,7 +2,6 @@ package com.leyu.melora.ui.audiobook
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -14,7 +13,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -49,7 +47,7 @@ private fun BookShelfCard(
     onOpen: (OnlinePlaylist) -> Unit,
 ) {
     // 书名和封面各自占位，列表数据、封面加载和横滑都不改变整行高度。
-    val action = if (book == null) Modifier else Modifier.clickable(role = Role.Button) { onOpen(book) }
+    val action = if (book == null) Modifier else Modifier.pageLink { onOpen(book) }
     Column(modifier.then(action), verticalArrangement = Arrangement.spacedBy(7.dp)) {
         val cover = Modifier.fillMaxWidth().aspectRatio(1f)
         if (book == null) CoverSkeleton(cover) else ShelfCover(book, cover)

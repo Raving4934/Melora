@@ -116,13 +116,12 @@ fun OnlinePlaylistCard(
         19.sp.toDp() * 2 + if (isBook) 14.sp.toDp() + 2.dp else 0.dp
     }
     Surface(
-        onClick = onClick,
         shape = RoundedCornerShape(18.dp),
         color = CardWhite,
         border = MeloraAppearance.cardBorder,
         modifier = modifier.fillMaxWidth().aspectRatio(1f),
     ) {
-        Box {
+        Box(Modifier.fillMaxSize().pageLink(onClick = onClick)) {
             SongArtwork(playlist.img, Modifier.fillMaxSize(), cornerRadius = 18, kind = playlist.coverKind)
             // 渐变随字号扩展，长短标题切换时封面亮度保持一致。
             val shade = Modifier.align(Alignment.BottomCenter).fillMaxWidth()

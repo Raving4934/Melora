@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.leyu.melora.playback.QualityBadgeMode
 import com.leyu.melora.playback.sdk.qualityBadgeForCapabilities
+import com.leyu.melora.ui.common.pageLink
 import com.leyu.melora.ui.common.BadgePill
 import com.leyu.melora.ui.common.ChromeTitle
 import com.leyu.melora.ui.common.MeloraIcons
@@ -259,7 +260,10 @@ internal fun SettingsEntryItem(
                 condensed -> SettingsCompactRowHeight
                 else -> 48.dp
             })
-            .clickable(enabled = enabled, onClick = onClick)
+            .then(
+                if (menuTone != null) Modifier.pageLink(enabled = enabled, onClick = onClick)
+                else Modifier.clickable(enabled = enabled, onClick = onClick)
+            )
             .padding(horizontal = 16.dp, vertical = when {
                 compactMenu -> 8.dp
                 condensed -> 4.dp

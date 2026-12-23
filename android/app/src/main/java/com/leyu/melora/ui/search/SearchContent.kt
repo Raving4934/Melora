@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.search
 
+import com.leyu.melora.ui.common.pageLink
 import com.leyu.melora.ui.common.rememberListEdgeEffect
 import com.leyu.melora.ui.common.chromeContentPadding
 import com.leyu.melora.ui.common.LocalChromeTopInset
@@ -318,7 +319,6 @@ internal fun PlaylistStripCard(
     onClick: () -> Unit,
 ) {
     Surface(
-        onClick = onClick,
         shape = RoundedCornerShape(16.dp),
         color = CardWhite,
         shadowElevation = 0.dp,
@@ -330,6 +330,7 @@ internal fun PlaylistStripCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .pageLink(onClick = onClick)
                 .padding(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
