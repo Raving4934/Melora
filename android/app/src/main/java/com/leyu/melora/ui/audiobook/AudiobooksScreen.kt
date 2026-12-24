@@ -31,6 +31,10 @@ import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.UserLibrary
+import com.leyu.melora.playback.sdk.BOOK_RANK_TABS_KEY
+import com.leyu.melora.playback.sdk.BookCatalogSnapshot
+import com.leyu.melora.playback.sdk.BookShelfTitles
+import com.leyu.melora.playback.sdk.bookCatalogTtlMs
 import com.leyu.melora.playback.sdk.KwBookApi
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
@@ -40,14 +44,11 @@ import com.leyu.melora.ui.search.SearchScreen
 import com.leyu.melora.ui.theme.LightSheetFrost
 import com.leyu.melora.ui.theme.MeloraAppearance
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import android.os.SystemClock
 import org.json.JSONObject
 
-internal const val BOOK_METADATA_TTL = 24 * 60 * 60 * 1000L
-private const val LIST_TTL = 15 * 60 * 1000L
 private val DefaultRanks = listOf(
     KwBookApi.BookRankTab("13", "热播榜", listOf(KwBookApi.BookTag("27", "总榜"))),
     KwBookApi.BookRankTab("20", "VIP会员榜", listOf(KwBookApi.BookTag("128", "总榜"))),
@@ -109,7 +110,7 @@ fun AudiobooksScreen(
     val pullEnabled by MeloraSettings.pullToRefresh.collectAsStateWithLifecycle()
     val recentSongs by UserLibrary.recents.collectAsStateWithLifecycle()
     var ranks by remember {
-        mutableStateOf(OnlineCache.peek<List<KwBookApi.BookRankTab>>("book.ranks")?.takeIf { it.isNotEmpty() } ?: DefaultRanks)
+        mutableStateOf(OnlineCache.peek<List<KwBookApi.BookRankTab>>(BOOK_RANK_TABS_KEY)?.takeIf { it.isNotEmpty() } ?: DefaultRanks)
     }
     var browsePage by rememberSaveable(stateSaver = BookBrowseSaver) { mutableStateOf<BookBrowse?>(null) }
     var detail by rememberSaveable(stateSaver = BookDetailSaver) { mutableStateOf<BookDetail?>(null) }
@@ -118,7 +119,9 @@ fun AudiobooksScreen(
         browsePage = null
         detail = null
     }
-    val shelves = remember { BookShelves() }
+    val shelves = remember(context) {
+        BookShelves { refresh, onCached -> KwBookApi.homeSections(context, refresh, onCached) }
+    }
     val openAlbum: (OnlinePlaylist) -> Unit = { detail = BookDetail.Album(it) }
     val openSearch: () -> Unit = { detail = BookDetail.Search() }
     val openRank: (String) -> Unit = { id ->
@@ -133,9 +136,8 @@ fun AudiobooksScreen(
     }
 
     LaunchedEffect(Unit) {
-        val cached = OnlineCache.get<List<KwBookApi.BookRankTab>>("book.ranks", BOOK_METADATA_TTL)
-        if (!cached.isNullOrEmpty()) ranks = cached else runCatchingCancellable { KwBookApi.ranks() }.onSuccess {
-            if (it.isNotEmpty()) { ranks = it; OnlineCache.put("book.ranks", it) }
+        runCatchingCancellable { OnlineCache.bookRankTabs(context) }.onSuccess {
+            if (it.isNotEmpty()) ranks = it
         }
     }
     DetailPageHost(
@@ -209,21 +211,6 @@ fun AudiobooksScreen(
     }
 }
 
-/** 缓存数据与分页游标一起恢复，不能把已翻页的列表当成第一页。 */
-internal data class BookCatalogSnapshot(
-    val items: List<OnlinePlaylist> = emptyList(),
-    val page: Int = 0,
-    val hasMore: Boolean = false,
-    val total: Int? = null,
-) {
-    fun withPage(result: KwBookApi.BookPage, number: Int) = BookCatalogSnapshot(
-        items = (if (number == 1) result.items else items + result.items).distinctBy(OnlinePlaylist::id),
-        page = number,
-        hasMore = result.hasMore,
-        total = result.total,
-    )
-}
-
 private enum class BookLoad { Idle, Initial, Refresh, More }
 
 /** 书库、榜单与创作者作品各自持有状态，共用加载/分页/卡片渲染链路。 */
@@ -246,17 +233,20 @@ internal fun BookCatalogContent(
     var firstPageGeneration by remember { mutableIntStateOf(0) }
 
     suspend fun load(number: Int) {
+        val token = OnlineCache.capturePageSnapshot(cacheKey)
         val skeletonSince = if (loadState in setOf(BookLoad.Initial, BookLoad.Refresh) && snapshot.items.isEmpty() && error == null) SystemClock.uptimeMillis() else null
         try {
             val result = runCatchingCancellable { loadPage(number) }
             // 首次空白页骨架至少完整显示300ms；缓存刷新不延迟、不清空已有卡片。
-            skeletonSince?.let { delay((300L - (SystemClock.uptimeMillis() - it)).coerceAtLeast(0L)) }
+            skeletonSince?.let { finishSkeleton(it) }
             currentCoroutineContext().ensureActive()
+            if (token != null && !OnlineCache.isPageSnapshotCurrent(token, cacheKey)) return
             result.onSuccess {
                     error = null
-                    snapshot = snapshot.withPage(it, number)
+                    val previous = snapshot
+                    snapshot = previous.withPage(it, number)
                     if (number == 1) firstPageGeneration++
-                    OnlineCache.put(cacheKey, snapshot)
+                    OnlineCache.storeBookPage(context, cacheKey, token, previous, snapshot)
                 }
                 .onFailure {
                     if (snapshot.items.isEmpty()) error = it.message ?: "听书内容加载失败"
@@ -277,7 +267,14 @@ internal fun BookCatalogContent(
         scope.launch { load(snapshot.page + 1) }
     }
     LaunchedEffect(Unit) {
-        val cached = OnlineCache.get<BookCatalogSnapshot>(cacheKey, LIST_TTL)
+        if (snapshot.page == 0) {
+            val since = SystemClock.uptimeMillis()
+            OnlineCache.hydrateBookPage(context, cacheKey)?.let {
+                finishSkeleton(since)
+                snapshot = it
+            }
+        }
+        val cached = OnlineCache.get<BookCatalogSnapshot>(cacheKey, bookCatalogTtlMs(cacheKey))
         if (cached != null) { snapshot = cached; loadState = BookLoad.Idle } else {
             loadState = BookLoad.Initial
             load(1)

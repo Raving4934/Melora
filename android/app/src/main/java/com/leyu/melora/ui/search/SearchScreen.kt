@@ -201,7 +201,7 @@ fun SearchScreen(
     LaunchedEffect(category, searching) {
         if (searching || category != SearchCategory.Audiobook) return@LaunchedEffect
         runCatchingCancellable {
-            Recommender.cachedSearch(bookRecommendKey) { Recommender.searchAudiobooks() }
+            Recommender.cachedSearch(bookRecommendKey) { Recommender.searchAudiobooks(context) }
         }.onSuccess { if (it.isNotEmpty()) recommendBooks = it }
     }
 

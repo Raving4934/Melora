@@ -79,7 +79,7 @@ object SdkSmoke {
         }
         // 发现页听书专区数据源（KwBookApi homeSections）解析验证
         try {
-            val sections = kotlinx.coroutines.runBlocking { KwBookApi.homeSections() }
+            val sections = kotlinx.coroutines.runBlocking { KwBookApi.homeSections(context) }
             Log.i(TAG, "[diag/books] sections=${sections.size} ${sections.joinToString { "${it.title}(${it.items.size})" }}")
             sections.firstOrNull()?.items?.take(3)?.forEach { item ->
                 Log.i(TAG, "[diag/books] id=${item.id} name=${item.name} author=${item.author} total=${item.total}")

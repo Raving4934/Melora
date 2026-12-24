@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.audiobook
 
+import com.leyu.melora.playback.sdk.BookCatalogSnapshot
 import com.leyu.melora.playback.sdk.KwBookApi
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist

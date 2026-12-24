@@ -335,6 +335,150 @@ class OnlineCacheTest {
         assertFalse(snapshotRoot.resolve(SNAPSHOT_DIRECTORY).exists())
     }
 
+    private fun bookSections(name: String) = (BookShelfTitles + "其他推荐").mapIndexed { index, title ->
+        val book = OnlinePlaylist(JSONObject().put("source", "kw").put("kind", "book")
+            .put("id", "book_album_123").put("name", name).put("author", "作者")
+            .put("img", "https://example.org/cover.jpg").put("total", 23))
+        KwBookApi.BookSection("book_18_$index", title, listOf(book))
+    }
+
+    @Test fun bookShelvesRestoredFromDiskKeepTheirOriginalTwelveHourWindow() = runBlocking {
+        val key = KwBookApi.HOME_SECTIONS_KEY
+        val writtenAt = System.currentTimeMillis() - 11L * 60 * 60 * 1000
+        val sections = bookSections("原书目")
+        assertTrue(OnlineCache.persistBookSections(snapshotContext, sections, snapshotToken(key), writtenAt))
+        OnlineCache.clear()
+        val cached = KwBookApi.homeSections(snapshotContext) { error("11 小时内不应重新请求") }
+        assertEquals(sections.map { it.title }, cached.map { it.title })
+        val book = cached.first().items.single()
+        assertEquals("原书目", book.name)
+        assertEquals("https://example.org/cover.jpg", book.img)
+        assertEquals(23, book.total)
+        assertTrue(book.isBookAlbum)
+        assertNull(OnlineCache.get<List<KwBookApi.BookSection>>(key, 10L * 60 * 60 * 1000))
+        KwBookApi.homeSections(snapshotContext, refresh = true) { bookSections("手动刷新") }
+        OnlineCache.clear()
+        val after = KwBookApi.homeSections(snapshotContext) { error("刷新结果应已持久化") }
+        assertEquals("手动刷新", after.first().items.single().name)
+    }
+
+    @Test fun staleBookShelvesAppearBeforeRequestAndSurviveEmptyOrPartialRefresh() = runBlocking {
+        val key = KwBookApi.HOME_SECTIONS_KEY
+        val writtenAt = System.currentTimeMillis() - 13L * 60 * 60 * 1000
+        assertTrue(OnlineCache.persistBookSections(snapshotContext, bookSections("旧书"), snapshotToken(key), writtenAt))
+        for (response in listOf(emptyList(), bookSections("缺栏").drop(1), bookSections("新书"))) {
+            OnlineCache.clear()
+            var shown: String? = null
+            val result = KwBookApi.homeSections(snapshotContext, onCached = {
+                shown = it.first().items.single().name
+            }) {
+                assertEquals("旧书", shown)
+                response
+            }
+            assertSame(response, result)
+        }
+        OnlineCache.clear()
+        val restored = KwBookApi.homeSections(snapshotContext) { error("新书已落盘") }
+        assertEquals("新书", restored.first().items.single().name)
+    }
+
+    @Test fun invalidBookSnapshotsAreDiscardedAndClearFencesLateWrites() = runBlocking {
+        val key = KwBookApi.HOME_SECTIONS_KEY
+        val sections = bookSections("完整内容")
+        KwBookApi.homeSections(snapshotContext) { sections }
+        val file = snapshotRoot.resolve(SNAPSHOT_DIRECTORY).listFiles()!!.single()
+        file.writeText(file.readText().replace("book_album_123", "music_123"))
+        OnlineCache.clear()
+        val token = snapshotToken(key)
+        assertNull(OnlineCache.hydrateBookSections(snapshotContext, token))
+        assertFalse(file.exists())
+        OnlineCache.clearDisk(snapshotContext)
+        assertFalse(OnlineCache.persistBookSections(snapshotContext, sections, token, System.currentTimeMillis()))
+        assertFalse(file.exists())
+    }
+
+    @Test fun firstPagesKeepSeparateClocksAndOnlyMemoryAdvancesTheCursor() = runBlocking {
+        val hour = 60L * 60 * 1000
+        val rank = "book.rank.13.27"
+        val library = "book.library.42.tsScore"
+        assertEquals(6 * hour, bookCatalogTtlMs(rank))
+        assertEquals(12 * hour, bookCatalogTtlMs(library))
+        assertEquals(OnlineCache.CATALOG_TTL_MS, bookCatalogTtlMs("book.author.fixture"))
+        val keys = listOf(rank, "book.rank.13.29", library, "book.library.42.pubDate", "book.library.0.tsScore")
+        for (key in keys) {
+            val first = BookCatalogSnapshot(bookSections(key).first().items, 1, hasMore = true, total = 28)
+            OnlineCache.storeBookPage(snapshotContext, key, snapshotToken(key), BookCatalogSnapshot(), first)
+        }
+        val files = snapshotRoot.resolve(SNAPSHOT_DIRECTORY).listFiles()!!
+        assertEquals(keys.size, files.size)
+        val written = System.currentTimeMillis() - 7 * hour
+        files.forEach { it.writeText(JSONObject(it.readText()).put("writtenAt", written).toString()) }
+        OnlineCache.clear()
+        for (key in keys) {
+            val first = checkNotNull(OnlineCache.hydrateBookPage(snapshotContext, key))
+            assertEquals(key, first.items.single().name)
+            assertTrue(first.hasMore)
+            assertEquals(28, first.total)
+            val second = first.withPage(KwBookApi.BookPage(emptyList(), hasMore = false, total = 28), 2)
+            OnlineCache.storeBookPage(snapshotContext, key, snapshotToken(key), first, second)
+            assertSame(second, OnlineCache.peek<BookCatalogSnapshot>(key))
+            val cached = OnlineCache.get<BookCatalogSnapshot>(key, bookCatalogTtlMs(key))
+            if (key.startsWith("book.rank.")) assertNull(cached) else assertSame(second, cached)
+            OnlineCache.clear(key)
+            val restored = checkNotNull(OnlineCache.hydrateBookPage(snapshotContext, key))
+            assertEquals(1, restored.page)
+            assertTrue(restored.hasMore)
+            assertEquals(key, restored.items.single().name)
+        }
+    }
+
+    @Test fun bookMetadataPersistsSevenDaysWithSortsScopedToCategory() = runBlocking {
+        val day = 24L * 60 * 60 * 1000
+        assertEquals(7 * day, BOOK_METADATA_TTL)
+        val categories = listOf(KwBookApi.BookTag("0", "全部"), KwBookApi.BookTag("42", "都市"))
+        val sorts = listOf(KwBookApi.BookTag("tsScore", "综合"), KwBookApi.BookTag("pubDate", "最新"))
+        val tabs = listOf(KwBookApi.BookRankTab("13", "热播榜", listOf(KwBookApi.BookTag("27", "总榜"))))
+        OnlineCache.bookRankTabs(snapshotContext) { tabs }
+        OnlineCache.bookLibraryTags(snapshotContext) { categories }
+        OnlineCache.bookLibraryTags(snapshotContext, "0") { sorts }
+        OnlineCache.bookLibraryTags(snapshotContext, "42") { sorts.reversed() }
+        val files = snapshotRoot.resolve(SNAPSHOT_DIRECTORY).listFiles()!!
+        assertEquals(4, files.size)
+        fun age(days: Int) {
+            OnlineCache.clear()
+            files.forEach { it.writeText(JSONObject(it.readText()).put("writtenAt", System.currentTimeMillis() - days * day).toString()) }
+        }
+        age(6)
+        assertEquals(tabs, OnlineCache.bookRankTabs(snapshotContext) { error("榜单分类应命中磁盘") })
+        assertEquals(categories, OnlineCache.bookLibraryTags(snapshotContext) { error("分类应命中磁盘") })
+        assertEquals(sorts, OnlineCache.bookLibraryTags(snapshotContext, "0") { error("排序应命中磁盘") })
+        assertEquals(sorts.reversed(), OnlineCache.bookLibraryTags(snapshotContext, "42") { error("题材独立") })
+        age(8)
+        assertEquals(sorts, OnlineCache.bookLibraryTags(snapshotContext, "42") { sorts })
+        assertEquals(categories.reversed(), OnlineCache.bookLibraryTags(snapshotContext) { categories.reversed() })
+        assertEquals(emptyList<KwBookApi.BookRankTab>(), OnlineCache.bookRankTabs(snapshotContext) { emptyList() })
+        assertNull(OnlineCache.peek<Any>(BOOK_RANK_TABS_KEY))
+    }
+
+    @Test fun bookCachePreservesFilteredPagesAndRejectsInvalidDataOrLateWrites() = runBlocking {
+        val key = "book.rank.13.27"
+        val first = BookCatalogSnapshot(page = 1, hasMore = true, total = 51)
+        val token = snapshotToken(key)
+        OnlineCache.storeBookPage(snapshotContext, key, token, BookCatalogSnapshot(), first)
+        OnlineCache.clear()
+        assertEquals(first, OnlineCache.hydrateBookPage(snapshotContext, key))
+        val file = snapshotRoot.resolve(SNAPSHOT_DIRECTORY).listFiles()!!.single()
+        file.writeText(JSONObject(file.readText()).put("page", 2).toString())
+        OnlineCache.clear()
+        assertNull(OnlineCache.hydrateBookPage(snapshotContext, key))
+        assertFalse(file.exists())
+        val pending = snapshotToken(key)
+        OnlineCache.clearDisk(snapshotContext)
+        OnlineCache.storeBookPage(snapshotContext, key, pending, BookCatalogSnapshot(), first)
+        assertNull(OnlineCache.peek<Any>(key))
+        assertFalse(file.exists())
+    }
+
     @Test fun corruptedDiskSnapshotFallsBackToNetwork() = runBlocking {
         val key = "boards.kg.disk"
         assertTrue(

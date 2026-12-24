@@ -18,6 +18,8 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.leyu.melora.playback.UserLibrary
+import com.leyu.melora.playback.sdk.BOOK_RANK_TABS_KEY
+import com.leyu.melora.playback.sdk.BookCatalogSnapshot
 import com.leyu.melora.playback.sdk.KwBookApi
 import com.leyu.melora.playback.sdk.KwBookAvailability
 import com.leyu.melora.playback.sdk.KwBookUnavailableException
@@ -42,7 +44,7 @@ class BookShelvesTest {
     @get:Rule val compose = createComposeRule()
     private val visible = mutableStateOf(true)
     private val previousRecents = UserLibrary.recents.value
-    private val ranksKey = "book.ranks"
+    private val ranksKey = BOOK_RANK_TABS_KEY
     private val rankKey = "book.rank.13.27"
     private val albumKey = "playlistDetail.book.book_album_home1"
     private val titles = listOf("小编推荐", "新书推荐", "男频热门推荐", "女频热门推荐")
@@ -292,7 +294,7 @@ class BookShelvesTest {
     @Test fun resizingChangesThePreviewCountAndKeepsTheRemainingCardsInTheSameRow() {
         val width = mutableStateOf(360)
         val font = mutableStateOf(1f)
-        val state = BookShelves(sections)
+        val state = BookShelves(sections) { _, _ -> sections }
         compose.setContent {
             if (visible.value) CompositionLocalProvider(LocalDensity provides Density(0.8f, font.value)) {
                 MeloraTheme {
@@ -320,7 +322,7 @@ class BookShelvesTest {
         val loadedSections = listOf(firstShelf.copy(items = listOf(shortBook, longBook) + firstShelf.items.drop(2))) +
             sections.drop(1)
         val response = CompletableDeferred<List<KwBookApi.BookSection>>()
-        val shelves = BookShelves(initial = emptyList()) { response.await() }
+        val shelves = BookShelves(initial = emptyList()) { _, _ -> response.await() }
         val sizes = listOf(360 to 1f, 640 to 1f, 360 to 1.6f, 246 to 1.8f)
         val viewport = mutableStateOf(sizes.first())
         val density = 0.5f
@@ -385,9 +387,23 @@ class BookShelvesTest {
         compose.runOnIdle { assertEquals(shortBook.id, opened?.id) }
     }
 
+    @Test fun coldStartShowsCachedBooksBeforeNetworkAndKeepsThemOnFailure() = runBlocking {
+        lateinit var shelves: BookShelves
+        var shownBeforeRefresh = false
+        shelves = BookShelves(emptyList()) { _, onCached ->
+            onCached(sections)
+            shownBeforeRefresh = shelves.books.keys.toList() == titles
+            throw java.io.IOException("offline")
+        }
+        shelves.load()
+        assertTrue(shownBeforeRefresh)
+        assertEquals(sections.first().items, shelves.books[titles.first()])
+        assertFalse(shelves.refreshing)
+    }
+
     @Test fun failedOrPartialRefreshPreservesPreviouslyShownBooks() = runBlocking {
         var response = emptyList<KwBookApi.BookSection>()
-        val state = BookShelves(sections) { force -> check(force); response }
+        val state = BookShelves(sections) { force, _ -> check(force); response }
         state.load(refresh = true)
         assertTrue(state.failed)
         assertEquals(sections.last().items, state.books[titles.last()])

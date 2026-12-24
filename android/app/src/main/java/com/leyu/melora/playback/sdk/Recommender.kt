@@ -152,13 +152,13 @@ object Recommender {
     }
 
     /** 搜索页听书猜你喜欢：优先找最近收听专辑的同类结果，专区目录负责冷启动。 */
-    suspend fun searchAudiobooks(): List<OnlinePlaylist> {
+    suspend fun searchAudiobooks(context: Context): List<OnlinePlaylist> {
         val recentAlbums = bookAlbumSeeds().take(3)
         val searched = recentAlbums.flatMap { seed ->
             recoverOr(emptyList()) { KwBookApi.search(seed, 1).items }
         }
         return fillCollectionCards(searched, books = true) {
-            val sections = recoverOr(emptyList()) { KwBookApi.homeSections() }
+            val sections = recoverOr(emptyList()) { KwBookApi.homeSections(context) }
             roundRobinDistinct(sections.map { it.items.filter(OnlinePlaylist::isBookAlbum) }, CARD_LIMIT, ::collectionCardKey)
         }
     }
@@ -179,7 +179,7 @@ object Recommender {
     }
 
     /** 发现页精选听书：收听偏好与榜单合并，唯一候选不足时由专区补足。 */
-    suspend fun discoverAudiobooks(refresh: Boolean = false): List<OnlinePlaylist> {
+    suspend fun discoverAudiobooks(context: Context, refresh: Boolean = false): List<OnlinePlaylist> {
         val affinitySeeds = bookAlbumSeeds().take(2)
         val key = "recommend.discover.books.${seedToken(affinitySeeds)}"
         return refreshShared(key, BASE_TTL_MS, refresh) {
@@ -197,7 +197,7 @@ object Recommender {
                     }
                 }
                 fillCollectionCards(affinity.await() + ranked.await(), books = true) {
-                    val sections = recoverOr(emptyList()) { KwBookApi.homeSections(refresh) }
+                    val sections = recoverOr(emptyList()) { KwBookApi.homeSections(context, refresh) }
                     sections.flatMap { it.items.take(3) } + sections.flatMap { it.items.drop(3) }
                 }
             }

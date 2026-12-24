@@ -37,7 +37,7 @@ import com.leyu.melora.playback.sdk.KwBookApi
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineSong
-import com.leyu.melora.ui.audiobook.BookCatalogSnapshot
+import com.leyu.melora.playback.sdk.BookCatalogSnapshot
 import com.leyu.melora.ui.common.LocalSongListState
 import com.leyu.melora.ui.common.SongListState
 import com.leyu.melora.ui.theme.MeloraTheme

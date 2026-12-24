@@ -1,5 +1,6 @@
 package com.leyu.melora.playback.sdk
 
+import android.content.Context
 import com.leyu.melora.playback.canonicalBookId
 import com.leyu.melora.playback.sharedNetworkClient
 import com.leyu.melora.playback.readResponse
@@ -12,6 +13,7 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 internal const val BOOK_CATALOG_PAGE_SIZE = 100
+internal val BookShelfTitles = listOf("小编推荐", "新书推荐", "男频热门推荐", "女频热门推荐")
 
 private const val RESTRICTED_MESSAGE = "应版权方要求，该资源仅限新版酷我APP内收听哦"
 
@@ -38,8 +40,9 @@ object KwBookApi {
     private const val LIBRARY_API = "https://tingshu.kuwo.cn/v2/api/search/filter/kw"
     private const val CHANNEL_SECTIONS_ID = "18"
     internal const val HOME_SECTIONS_KEY = "book.home.sections"
-    private const val HOME_SECTION_LIMIT = 30
-    private const val HOME_SECTION_ITEM_LIMIT = 30
+    internal const val HOME_SECTIONS_TTL_MS = 12L * 60 * 60 * 1000
+    internal const val HOME_SECTION_LIMIT = 30
+    internal const val HOME_SECTION_ITEM_LIMIT = 30
     private val RANK_WHITELIST = listOf("13", "20", "1", "14", "15")
 
     private val client: OkHttpClient by lazy {
@@ -378,17 +381,38 @@ object KwBookApi {
 
     // ---------- 专区橱窗 ----------
 
-    suspend fun homeSections(refresh: Boolean = false): List<BookSection> =
-        OnlineCache.refresh(
+    internal fun completeHomeSections(sections: List<BookSection>): Boolean =
+        BookShelfTitles.all { title -> sections.any { it.title == title && it.items.isNotEmpty() } }
+
+    internal suspend fun homeSections(
+        context: Context,
+        refresh: Boolean = false,
+        onCached: suspend (List<BookSection>) -> Unit = {},
+        fetch: suspend () -> List<BookSection> = ::fetchHomeSections,
+    ): List<BookSection> {
+        val token = checkNotNull(OnlineCache.capturePageSnapshot(HOME_SECTIONS_KEY))
+        if (OnlineCache.peek<List<BookSection>>(HOME_SECTIONS_KEY) == null) {
+            OnlineCache.hydrateBookSections(context, token)
+        }
+        OnlineCache.peek<List<BookSection>>(HOME_SECTIONS_KEY)?.let { onCached(it) }
+        if (!OnlineCache.isPageSnapshotCurrent(token, HOME_SECTIONS_KEY)) return emptyList()
+        return OnlineCache.refresh(
             HOME_SECTIONS_KEY,
-            OnlineCache.CATALOG_TTL_MS,
+            HOME_SECTIONS_TTL_MS,
             acceptCached = { !refresh },
             cancelWhenUnobserved = true,
-        ) {
-            val url = "https://mobileinterfaces.kuwo.cn/er.s?type=get_pc_qz_data&f=web" +
-                "&id=$CHANNEL_SECTIONS_ID&prod=pc&ver=1"
-            homeSectionsFromResponse(get(url, ::JSONArray))
-        }
+            // 缺栏时只让页面局部更新，避免残缺响应覆盖完整目录并续期 12 小时。
+            cacheResult = ::completeHomeSections,
+            onStored = { sections, writtenAt -> OnlineCache.persistBookSections(context, sections, token, writtenAt) },
+            load = fetch,
+        )
+    }
+
+    private suspend fun fetchHomeSections(): List<BookSection> {
+        val url = "https://mobileinterfaces.kuwo.cn/er.s?type=get_pc_qz_data&f=web" +
+            "&id=$CHANNEL_SECTIONS_ID&prod=pc&ver=1"
+        return homeSectionsFromResponse(get(url, ::JSONArray))
+    }
 
     internal fun homeSectionsFromResponse(rows: JSONArray?): List<BookSection> {
         if (rows == null) return emptyList()

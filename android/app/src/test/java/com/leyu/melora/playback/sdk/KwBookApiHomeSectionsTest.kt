@@ -1,5 +1,6 @@
 package com.leyu.melora.playback.sdk
 
+import android.content.ContextWrapper
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
@@ -94,7 +95,7 @@ class KwBookApiHomeSectionsTest {
         val key = KwBookApi.HOME_SECTIONS_KEY
         OnlineCache.put(key, sections)
         try {
-            assertSame(sections, KwBookApi.homeSections())
+            assertSame(sections, KwBookApi.homeSections(ContextWrapper(null)) { error("应命中内存缓存") })
         } finally {
             OnlineCache.clear(key)
         }

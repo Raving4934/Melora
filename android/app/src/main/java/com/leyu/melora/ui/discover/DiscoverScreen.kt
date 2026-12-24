@@ -277,7 +277,7 @@ fun DiscoverScreen(
                     } else {
                         audiobooksLoading = audiobooks.isEmpty()
                         try {
-                            runCatchingCancellable { Recommender.discoverAudiobooks(refresh = force) }
+                            runCatchingCancellable { Recommender.discoverAudiobooks(context, refresh = force) }
                                 .onSuccess { list ->
                                     if (list.isNotEmpty()) {
                                         audiobooks = list

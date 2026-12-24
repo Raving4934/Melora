@@ -117,6 +117,91 @@ object OnlineCache {
             OnlineCacheSnapshotCodec.decodePlaylistFirstPage(key, bytes, nowMs)
         }
 
+    internal suspend fun bookRankTabs(
+        context: Context,
+        load: suspend () -> List<KwBookApi.BookRankTab> = KwBookApi::ranks,
+    ) = bookMetadata(context, BOOK_RANK_TABS_KEY, OnlineCacheSnapshotCodec::decodeBookRanks,
+        OnlineCacheSnapshotCodec::encodeBookRanks, load)
+
+    internal suspend fun bookLibraryTags(
+        context: Context,
+        categoryId: String? = null,
+        load: suspend () -> List<KwBookApi.BookTag>,
+    ) = bookMetadata(context, categoryId?.let { "book.library.sorts.$it" } ?: BOOK_CATEGORIES_KEY,
+        OnlineCacheSnapshotCodec::decodeBookTags, OnlineCacheSnapshotCodec::encodeBookTags, load)
+
+    private suspend fun <T> bookMetadata(
+        context: Context,
+        key: String,
+        decode: (String, ByteArray, Long) -> OnlineCacheDecodedSnapshot<List<T>>?,
+        encode: (String, List<T>, Long) -> ByteArray,
+        load: suspend () -> List<T>,
+    ): List<T> {
+        val token = checkNotNull(capturePageSnapshot(key))
+        if (peek<List<T>>(key) == null) {
+            readDiskSnapshot(context, key, token) { bytes, now -> decode(key, bytes, now) }
+        }
+        if (!isPageSnapshotCurrent(token, key)) return emptyList()
+        return refresh(key, BOOK_METADATA_TTL, cancelWhenUnobserved = true,
+            acceptCached = { it.isNotEmpty() },
+            onStored = { result, written ->
+                writeDiskSnapshot(context, key, token, written) { encode(key, result, written) }
+            },
+            load = load,
+        )
+    }
+
+    internal suspend fun hydrateBookPage(context: Context, key: String): BookCatalogSnapshot? {
+        if (!isBookPage(key)) return null
+        return readDiskSnapshot(context, key) { bytes, now ->
+            OnlineCacheSnapshotCodec.decodeBookPage(key, bytes, now)
+        }
+    }
+
+    private fun isBookPage(key: String) =
+        (key.startsWith("book.rank.") && key != BOOK_RANK_TABS_KEY) ||
+            (key.startsWith("book.library.") && key != BOOK_CATEGORIES_KEY && !key.startsWith("book.library.sorts."))
+
+    /** 仅首屏写磁盘。翻页只延长内存列表，不能重置首页时间或在清理后恢复旧内容。 */
+    internal suspend fun storeBookPage(
+        context: Context,
+        key: String,
+        token: PageSnapshotToken?,
+        previous: BookCatalogSnapshot,
+        page: BookCatalogSnapshot,
+    ) {
+        if (!isBookPage(key)) {
+            put(key, page)
+            return
+        }
+        if (token == null) return
+        if (page.page > 1) {
+            synchronized(lock) {
+                val current = store[key] ?: return@synchronized
+                if (current.value === previous && isPageSnapshotCurrentLocked(token, key)) {
+                    store[key] = Entry(page, current.time)
+                }
+            }
+            return
+        }
+        val written = putPageIfCurrent(token, key, page) ?: return
+        writeDiskSnapshot(context, key, token, written) {
+            OnlineCacheSnapshotCodec.encodeBookPage(key, page, written)
+        }
+    }
+
+    internal suspend fun hydrateBookSections(context: Context, token: PageSnapshotToken): List<KwBookApi.BookSection>? =
+        readDiskSnapshot(context, KwBookApi.HOME_SECTIONS_KEY, token, OnlineCacheSnapshotCodec::decodeBookSections)
+
+    internal suspend fun persistBookSections(
+        context: Context,
+        value: List<KwBookApi.BookSection>,
+        token: PageSnapshotToken,
+        writtenAtMs: Long,
+    ): Boolean = writeDiskSnapshot(context, KwBookApi.HOME_SECTIONS_KEY, token, writtenAtMs) {
+        OnlineCacheSnapshotCodec.encodeBookSections(value, writtenAtMs)
+    }
+
     internal suspend fun hydrateDailyRecommendation(
         context: Context,
         key: String,
@@ -212,6 +297,7 @@ object OnlineCache {
         cancelWhenUnobserved: Boolean = false,
         acceptCached: (T) -> Boolean = { true },
         cacheResult: (T) -> Boolean = { true },
+        onStored: (suspend (T, Long) -> Unit)? = null,
         load: suspend () -> T,
     ): T {
         var previous: Entry? = null
@@ -227,12 +313,14 @@ object OnlineCache {
         ) {
             val value = load()
             val task = currentCoroutineContext()[Job]
-            synchronized(lock) {
+            val writtenAt = synchronized(lock) {
                 if (refreshing.pending(key) === task && store[key] === previous &&
                     (value !is Collection<*> || value.isNotEmpty()) && cacheResult(value)) {
                     put(key, value)
-                }
+                } else null
             }
+            // 仅由实际回填内存的请求在锁外落盘，命中缓存和合并的等待者不重复续期。
+            if (writtenAt != null) onStored?.invoke(value, writtenAt)
             value
         } as T
     }
@@ -260,8 +348,9 @@ object OnlineCache {
             withContext(Dispatchers.IO) {
                 diskMutex.withLock {
                     if (!isPageSnapshotCurrent(token, key)) return@withLock null
-                    // 卡片与猜你喜欢可同时冷读日推，避免重复解码并替换正在补齐的内存条目。
-                    if (token.family == PageSnapshotFamily.DAILY_RECOMMENDATION && peek<T>(key) != null) return@withLock null
+                    // 多个推荐入口可能同时冷读，避免重复解码并替换正在刷新的内存条目。
+                    if (token.family != PageSnapshotFamily.BOARDS && token.family != PageSnapshotFamily.PLAYLISTS &&
+                        peek<T>(key) != null) return@withLock null
                     val file = snapshotFile(context, key)
                     if (!file.isFile) return@withLock null
                     if (file.length() > token.family.maxBytes) {
@@ -459,6 +548,9 @@ internal enum class PageSnapshotFamily(
 ) {
     BOARDS("boards"),
     PLAYLISTS("playlists"),
+    BOOK_HOME("book.home"),
+    BOOK_RANK("book.rank"),
+    BOOK_LIBRARY("book.library"),
     DAILY_RECOMMENDATION(DAILY_RECOMMENDATION_NAMESPACE, DAILY_RECOMMENDATION_SNAPSHOT_MAX_BYTES),
 }
 
