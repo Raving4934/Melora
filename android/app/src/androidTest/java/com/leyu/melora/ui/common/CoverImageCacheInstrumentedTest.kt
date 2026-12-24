@@ -407,7 +407,7 @@ class CoverImageCacheInstrumentedTest {
         }
     }
 
-    private class ImageServer : Closeable {
+    internal class ImageServer : Closeable {
         data class Response(
             val body: ByteArray,
             val status: String = "200 OK",
@@ -421,7 +421,7 @@ class CoverImageCacheInstrumentedTest {
         val replacementPng = renderPng(0xffdc721a.toInt())
         @Volatile var response = Response(png)
 
-        private fun renderPng(color: Int) = ByteArrayOutputStream().use { output ->
+        fun renderPng(color: Int) = ByteArrayOutputStream().use { output ->
             val bitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
             bitmap.eraseColor(color)
             // 防止高压缩率的纯色小图低于写入音频要求的 200 字节下限。

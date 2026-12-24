@@ -31,6 +31,9 @@ class LibraryTabsTest {
         assertEquals(images.take(3), recentSongCovers(music))
         assertEquals(images.take(2), recentSongCovers(music.take(4)))
         assertEquals(images.take(1), recentSongCovers(music.take(3)))
+        assertEquals(images.drop(1), recentSongCovers(music, failed = setOf(images.first())))
+        val resolved = "https://example.org/resolved"
+        assertEquals(listOf(images[0], resolved, images[1]), recentSongCovers(music, live = listOf(images[0], resolved)))
         assertTrue(recentSongCovers(listOf(chapter).musicOnly()).isEmpty())
     }
 
