@@ -78,7 +78,6 @@ class LeaderboardResponsiveLayoutInstrumentedTest {
         compose.runOnIdle { visible.value = false }
         compose.waitForIdle()
         OnlineCache.clear("boardSongsPage.kw.$fixturePrefix")
-        OnlineCache.clear("boardSongsPreview.kw.$fixturePrefix")
         if (previousBoards == null) OnlineCache.clear("boards.kw")
         else OnlineCache.put("boards.kw", previousBoards)
         MeloraSettings.leaderboardPlatform.value = previousPlatform
@@ -313,7 +312,6 @@ class LeaderboardResponsiveLayoutInstrumentedTest {
             }
             val page = SongPage(songs, total = songs.size, page = 1, allPage = 1)
             OnlineCache.put("boardSongsPage.kw.${board.bangid}", page)
-            OnlineCache.put("boardSongsPreview.kw.${board.bangid}", page)
         }
     }
 

@@ -242,12 +242,14 @@ internal fun BookCatalogContent(
             currentCoroutineContext().ensureActive()
             if (token != null && !OnlineCache.isPageSnapshotCurrent(token, cacheKey)) return
             result.onSuccess {
-                    error = null
-                    val previous = snapshot
-                    snapshot = previous.withPage(it, number)
-                    if (number == 1) firstPageGeneration++
-                    OnlineCache.storeBookPage(context, cacheKey, token, previous, snapshot)
-                }
+                error = null
+                val previous = snapshot
+                // 全部被过滤但仍有后页时继续分页，临时空结果不覆盖已有的可见列表。
+                if (number == 1 && it.items.isEmpty() && !it.hasMore && previous.items.isNotEmpty()) return@onSuccess
+                snapshot = previous.withPage(it, number)
+                if (number == 1) firstPageGeneration++
+                OnlineCache.storeBookPage(context, cacheKey, token, previous, snapshot)
+            }
                 .onFailure {
                     if (snapshot.items.isEmpty()) error = it.message ?: "听书内容加载失败"
                     else PlaybackController.postMessage(context, it.message ?: "听书内容同步失败")

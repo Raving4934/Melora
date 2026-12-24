@@ -569,7 +569,6 @@ class BottomNavigationInstrumentedTest {
             MeloraSettings.eInkMode.value = true
             OnlineCache.put("boards.kw", listOf(board))
             OnlineCache.put("boardSongsPage.kw.$id", page)
-            OnlineCache.put("boardSongsPreview.kw.$id", page)
             showBottomNavigation()
             compose.waitUntil(5_000) { MeloraAppearance.isEInk }
             item(1).performClick()
@@ -586,7 +585,6 @@ class BottomNavigationInstrumentedTest {
             compose.runOnIdle { visible.value = false }
             compose.waitForIdle()
             OnlineCache.clear("boardSongsPage.kw.$id")
-            OnlineCache.clear("boardSongsPreview.kw.$id")
             if (old == null) OnlineCache.clear("boards.kw") else OnlineCache.put("boards.kw", old)
         }
     }

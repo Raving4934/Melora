@@ -308,7 +308,7 @@ class SearchScreenInstrumentedTest {
         val viewport = mutableStateOf(landscape)
         UserLibrary.searchHistory.value = history
         putFixture(
-            "searchRecommend.songs.$platform.${history.hashCode()}",
+            searchRecommendationKey(SearchCategory.Song, platform, searchIntentKey(history)),
             songPage(1, listOf(recommendation), query = "tablet-recommendation", allPages = 1).list,
         )
         cachePage(1, result, allPages = 1)
@@ -322,7 +322,11 @@ class SearchScreenInstrumentedTest {
                     IntSize(size.width.dp.roundToPx(), size.height.dp.roundToPx())
                 }
             }
-            CompositionLocalProvider(LocalDensity provides density, LocalWindowInfo provides window) {
+            CompositionLocalProvider(
+                LocalDensity provides density,
+                LocalWindowInfo provides window,
+                LocalChromeSystemTopInset provides 24.dp,
+            ) {
                 MeloraTheme {
                     SongListStateProvider {
                         Box(Modifier.size(size.width.dp, size.height.dp)) {
@@ -552,13 +556,13 @@ class SearchScreenInstrumentedTest {
     }
 
     private fun seedIdlePanels(source: String) {
-        val intent = previousHistory.take(3).hashCode()
-        putFixture("searchHot.Song.$source", listOf(keyword))
-        putFixture("searchHot.Audiobook.$source", emptyList<String>())
-        putFixture("searchHotPlaylists.$source", emptyList<OnlinePlaylist>())
-        putFixture("searchRecommend.songs.$source.$intent", emptyList<OnlineSong>())
-        putFixture("searchRecommend.playlists.$source.$intent", emptyList<OnlinePlaylist>())
-        putFixture("searchRecommend.books", emptyList<OnlinePlaylist>())
+        val intent = searchIntentKey(previousHistory)
+        putFixture(searchHotKey(SearchCategory.Song, source), listOf(keyword))
+        putFixture(searchHotKey(SearchCategory.Audiobook, PlatformSource.Kuwo.id), emptyList<String>())
+        putFixture(searchHotPlaylistKey(source), emptyList<OnlinePlaylist>())
+        putFixture(searchRecommendationKey(SearchCategory.Song, source, intent), emptyList<OnlineSong>())
+        putFixture(searchRecommendationKey(SearchCategory.Playlist, source, intent), emptyList<OnlinePlaylist>())
+        putFixture(SEARCH_BOOK_RECOMMENDATION_KEY, emptyList<OnlinePlaylist>())
     }
 
     private fun putFixture(key: String, value: Any) {

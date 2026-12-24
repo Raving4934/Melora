@@ -69,6 +69,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.leyu.melora.playback.BookListeningProgress
+import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.PlatformSource
 import com.leyu.melora.playback.UiTrack
@@ -77,12 +79,15 @@ import com.leyu.melora.playback.bookAlbumRef
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.KwBookApi
+import com.leyu.melora.playback.sdk.BookChapterCache
+import com.leyu.melora.playback.sdk.KwBookPageUnavailableException
 import com.leyu.melora.playback.sdk.KwBookUnavailableException
-import com.leyu.melora.playback.sdk.bookCatalogPageCacheKey
 import com.leyu.melora.playback.sdk.OnlineRepository
 import com.leyu.melora.playback.sdk.formatPlayCountLabel
 import com.leyu.melora.playback.sdk.OnlineSong
+import com.leyu.melora.playback.sdk.PLAYLIST_DETAIL_TTL_MS
 import com.leyu.melora.playback.sdk.SongPage
+import com.leyu.melora.playback.sdk.songPageCodec
 import com.leyu.melora.playback.sdk.coverKind
 import com.leyu.melora.ui.search.SearchCategory
 import com.leyu.melora.ui.search.SearchScreen
@@ -90,9 +95,11 @@ import dev.chrisbanes.haze.ExperimentalHazeApi
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import org.json.JSONObject
@@ -238,28 +245,33 @@ private fun PlaylistDetailPage(
                     context, playlist.source, checkNotNull(book) { "此平台暂未接入听书目录" }.id, page,
                 )
             }
-            var activeBookPage by rememberSaveable(detailCacheKey) { mutableIntStateOf(1) }
+            var activeBookPage by rememberSaveable(detailCacheKey) { mutableIntStateOf(0) }
+            val pullEnabled by MeloraSettings.pullToRefresh.collectAsStateWithLifecycle()
             var bookDescending by rememberSaveable(detailCacheKey) { mutableStateOf(false) }
             var bookPickerOpen by remember { mutableStateOf(false) }
             var pendingBookUid by remember { mutableStateOf<String?>(null) }
             var highlightedBookChapter by remember { mutableStateOf<BookChapterHighlight?>(null) }
             var bookPageLoading by remember { mutableStateOf(false) }
+            var refreshingBook by remember { mutableStateOf(false) }
+            var refreshingSongs by remember(detailCacheKey) { mutableStateOf(false) }
             var bookRequestJob by remember(detailCacheKey) { mutableStateOf<Job?>(null) }
             val selection = remember { SongSelectionState() }
-            // 目录连续展示，缓存仍按原始页保存；detailCacheKey 只存第1页供播放队列续页。
+            // 目录连续展示；每个上游分页只存一份快照。
             val initialBookWindow = remember(detailCacheKey) {
-                if (!isBook) null else OnlineCache.peek<KwBookApi.BookChapters>(
-                    bookCatalogPageCacheKey(detailCacheKey, activeBookPage),
-                ) ?: if (activeBookPage == 1) {
-                    OnlineCache.peek<KwBookApi.BookChapters>(detailCacheKey)?.takeIf { it.page == 1 }
+                if (activeBookPage > 0 || !MeloraSettings.rememberProgress.value) {
+                    book?.let { BookChapterCache.peek(it, activeBookPage.coerceAtLeast(1)) }
                 } else null
             }
             var bookCatalog by remember(detailCacheKey) {
                 mutableStateOf(BookCatalogState(initialBookWindow?.let { mapOf(it.page to it) }.orEmpty()))
             }
-            val bookSnapshot = bookCatalog.pages.values.lastOrNull()
+            var bookMetadata by remember(detailCacheKey) { mutableStateOf(initialBookWindow?.metadata) }
+            val entryKey = OnlineRepository.playlistEntryPageKey(playlist)
+            fun playlistWindow(ttlMs: Long) = OnlineCache.newest<SongPage>(detailCacheKey, entryKey, ttlMs) {
+                it.list.isNotEmpty()
+            }
             var songSnapshot by remember(detailCacheKey) {
-                mutableStateOf(if (!isBook) OnlineCache.peek<SongPage>(detailCacheKey) else null)
+                mutableStateOf(if (!isBook) playlistWindow(Long.MAX_VALUE) else null)
             }
             val songs = remember(bookCatalog, songSnapshot) {
                 if (isBook) bookCatalog.items else songSnapshot?.list.orEmpty()
@@ -280,7 +292,7 @@ private fun PlaylistDetailPage(
             LaunchedEffect(filter) {
                 if (filter.isNotEmpty()) listState.scrollToItem(0)
             }
-            val bookTotal = bookSnapshot?.total?.takeIf { isBook && it > 0 }
+            val bookTotal = bookMetadata?.total?.takeIf { isBook && it > 0 }
             val totalCount = if (isBook) bookTotal ?: songs.size
                 else songSnapshot?.total?.takeIf { it > 0 } ?: songs.size
             val chapterPages = remember(bookCatalog) {
@@ -293,7 +305,7 @@ private fun PlaylistDetailPage(
                     else listState.layoutInfo.visibleItemsInfo.firstNotNullOfOrNull { chapterPages[it.key] }
                 }
             }
-            val activePage = visibleBookPage ?: activeBookPage
+            val activePage = visibleBookPage ?: activeBookPage.coerceAtLeast(1)
             val hasMore = if (isBook) bookCatalog.nextPage(bookDescending) != null else songSnapshot?.hasMore() ?: false
             var loading by remember(detailCacheKey) { mutableStateOf(songs.isEmpty()) }
             var error by remember(detailCacheKey) { mutableStateOf<PlaylistLoadError?>(null) }
@@ -309,8 +321,8 @@ private fun PlaylistDetailPage(
                 else -> PlaylistControlsHeight
             }
             val bookScrollInsetPx = with(LocalDensity.current) { (controlBarHeight + 8.dp).roundToPx() }
-            val bookIntro = bookSnapshot?.metadata?.description?.takeIf(String::isNotBlank) ?: playlist.description
-            val bookHeat = bookSnapshot?.metadata?.playCount?.takeIf { it > 0 }
+            val bookIntro = bookMetadata?.description?.takeIf(String::isNotBlank) ?: playlist.description
+            val bookHeat = bookMetadata?.playCount?.takeIf { it > 0 }
                 ?.let { formatPlayCountLabel(it.toString()) } ?: playlist.playCountLabel
             val favoriteUids by UserLibrary.favoriteUids.collectAsStateWithLifecycle()
             val initialTrack = remember { PlaybackController.state.value.current }
@@ -361,13 +373,15 @@ private fun PlaylistDetailPage(
                     }
                     return
                 }
-                val previousMetadata = bookSnapshot?.metadata
-                    ?: OnlineCache.peek<KwBookApi.BookChapters>(detailCacheKey)?.metadata
+                val previousMetadata = bookMetadata
+                    ?: book?.let { BookChapterCache.peek(it, 1)?.metadata }
                 val advertisedTotal = playlist.total.takeIf { it > 0 }
                 val metadata = response.metadata.copy(
                     description = response.metadata.description.ifBlank { previousMetadata?.description.orEmpty() },
                     playCount = response.metadata.playCount.takeIf { it > 0 } ?: previousMetadata?.playCount ?: 0,
-                    total = response.metadata.total.takeIf { it > 0 }
+                    total = response.metadata.total.takeIf { it > 0 }?.let {
+                        if (response.hasMore && requestedPage > 1) maxOf(it, previousMetadata?.total ?: 0) else it
+                    }
                         ?: previousMetadata?.total?.takeIf { it > 0 }
                         ?: advertisedTotal ?: 0,
                     author = response.metadata.author.ifBlank { previousMetadata?.author.orEmpty() },
@@ -382,11 +396,9 @@ private fun PlaylistDetailPage(
                     return
                 }
                 bookCatalog = nextWindow
-                val accepted = checkNotNull(nextWindow.pages[requestedPage])
+                bookMetadata = metadata
                 if (!append) activeBookPage = requestedPage
                 directionOnAccept?.let { bookDescending = it }
-                OnlineCache.put(bookCatalogPageCacheKey(detailCacheKey, requestedPage), accepted)
-                if (requestedPage == 1) OnlineCache.put(detailCacheKey, accepted)
                 error = null
                 if (!preserveScroll && !append) {
                     pendingBookUid = targetUid
@@ -409,8 +421,15 @@ private fun PlaylistDetailPage(
                 preserveScroll: Boolean = false,
                 directionOnAccept: Boolean? = null,
                 append: Boolean = false,
+                refresh: Boolean = false,
+                fallbackToFirst: Boolean = false,
             ) {
                 if (!isBook) return
+                if (book == null) {
+                    loading = false
+                    error = PlaylistLoadError("此平台暂未接入听书目录")
+                    return
+                }
                 val hasTarget = targetUid != null || targetEpisode != null
                 val matches: (OnlineSong) -> Boolean = { song ->
                     if (targetUid != null) song.uid == targetUid else bookEpisodeNumber(song.name) == targetEpisode
@@ -422,17 +441,21 @@ private fun PlaylistDetailPage(
                         pendingBookUid = loaded.uid
                         bookRequestJob = null
                         bookPageLoading = false
+                        refreshingBook = false
                         loading = false
                         return
                     }
                 }
                 bookPageLoading = true
-                loading = bookSnapshot?.items.isNullOrEmpty()
+                refreshingBook = refresh
+                loading = songs.isEmpty()
                 error = null
                 bookRequestJob = scope.launch {
                     try {
                         if (hasTarget) {
-                            val found = findBookChapterPage(requestedPage, matches, loadChapters)
+                            val found = findBookChapterPage(requestedPage, matches) { page, validate ->
+                                BookChapterCache.load(context, book, page, validate = validate) { loadChapters(page) }
+                            }
                             if (!bookCatalog.isCurrentRequest(generation)) return@launch
                             if (found == null) {
                                 val target = targetEpisode?.let { "第 $it 集／章" } ?: "当前章节"
@@ -442,23 +465,38 @@ private fun PlaylistDetailPage(
                                     false, directionOnAccept, false)
                             }
                         } else {
-                            val windowKey = bookCatalogPageCacheKey(detailCacheKey, requestedPage)
-                            // 续载只在新页成功后一次性追加，旧末页缓存不能提前关闭重试入口。
-                            val cached = if (append) null else {
-                                OnlineCache.peek<KwBookApi.BookChapters>(windowKey)
-                                    ?.takeIf { it.page == requestedPage && it.items.isNotEmpty() }
-                                    ?: if (requestedPage == 1) OnlineCache.peek<KwBookApi.BookChapters>(detailCacheKey)
-                                        ?.takeIf { it.page == 1 && it.items.isNotEmpty() } else null
+                            var preview: KwBookApi.BookChapters? = null
+                            val seen = if (append) songs.mapTo(hashSetOf(), OnlineSong::uid) else emptySet()
+                            suspend fun loadWindow(page: Int): KwBookApi.BookChapters {
+                                val knownTotal = maxOf(bookTotal ?: 0, BookChapterCache.peek(book, 1)?.total ?: 0)
+                                return BookChapterCache.load(
+                                    context, book, page,
+                                    force = refresh,
+                                    acceptCached = { it.hasMore || knownTotal.toLong() <= page.toLong() * BookCatalogPaging.PAGE_SIZE },
+                                    validate = { result ->
+                                        check(!append || result.items.any { it.uid !in seen }) { "目录返回了重复内容，请稍后重试" }
+                                    },
+                                    onCached = { cached ->
+                                        // 续载只在新页可用后追加，旧末页缓存不能提前关闭重试入口。
+                                        if (!append && !refresh) {
+                                            preview = cached
+                                            applyBookResponse(generation, page, cached, null, preserveScroll, directionOnAccept, false)
+                                        }
+                                    },
+                                ) { loadChapters(page) }
                             }
-                            if (cached != null) {
-                                applyBookResponse(generation, requestedPage, cached, null,
-                                    preserveScroll, directionOnAccept, append)
+                            val fresh = try {
+                                loadWindow(requestedPage)
+                            } catch (unavailable: KwBookPageUnavailableException) {
+                                if (!fallbackToFirst || requestedPage == 1) throw unavailable
+                                loadWindow(1)
                             }
-                            val fresh = loadChapters(requestedPage)
                             if (!bookCatalog.isCurrentRequest(generation)) return@launch
-                            applyBookResponse(generation, requestedPage, fresh, null,
-                                preserveScroll = preserveScroll || cached != null,
-                                directionOnAccept = directionOnAccept, append = append)
+                            if (fresh !== preview) {
+                                applyBookResponse(generation, fresh.page, fresh, null,
+                                    preserveScroll = preserveScroll || preview != null,
+                                    directionOnAccept = directionOnAccept, append = append || refresh && fresh.page in bookCatalog.pages)
+                            }
                         }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
@@ -479,22 +517,33 @@ private fun PlaylistDetailPage(
                         if (bookCatalog.isCurrentRequest(generation)) {
                             loading = false
                             bookPageLoading = false
+                            refreshingBook = false
                             bookRequestJob = null
                         }
                     }
                 }
             }
 
-            suspend fun loadFirstPage() {
-                val previous = songSnapshot
+            suspend fun loadFirstPage(force: Boolean = false) {
+                if (force && refreshingSongs) return
+                if (force) refreshingSongs = true
+                var previous = songSnapshot
                 try {
-                    val cached = OnlineCache.get<SongPage>(detailCacheKey, OnlineCache.CATALOG_TTL_MS)
-                    val first = cached ?: OnlineCache.refresh(
-                        OnlineRepository.playlistEntryPageKey(playlist), OnlineCache.CATALOG_TTL_MS,
+                    val first = (if (force) null else playlistWindow(PLAYLIST_DETAIL_TTL_MS)) ?: OnlineCache.refreshPage(
+                        context, entryKey, PLAYLIST_DETAIL_TTL_MS, songPageCodec,
+                        force = force,
+                        acceptCached = { it.list.isNotEmpty() },
+                        onCached = { restored ->
+                            if (songSnapshot == null && restored.list.isNotEmpty()) {
+                                previous = restored
+                                songSnapshot = restored
+                                OnlineCache.rememberPlaylistWindow(entryKey, detailCacheKey, restored)
+                            }
+                        },
                     ) { OnlineRepository.playlistEntryPage(context, playlist) }
-                    if (songSnapshot === previous) {
+                    if (force || songSnapshot === previous) {
                         songSnapshot = first
-                        if (cached == null) OnlineCache.put(detailCacheKey, first)
+                        OnlineCache.rememberPlaylistWindow(entryKey, detailCacheKey, first)
                     }
                     error = null
                 } catch (cancelled: CancellationException) {
@@ -503,20 +552,33 @@ private fun PlaylistDetailPage(
                     if (songSnapshot?.list.isNullOrEmpty()) songSnapshot = empty.snapshot
                     error = null
                 } catch (failure: Exception) {
-                    if (songSnapshot?.list.isNullOrEmpty()) error = PlaylistLoadError(failure.message ?: "歌单加载失败")
+                    if (songSnapshot?.list.isNullOrEmpty()) {
+                        error = PlaylistLoadError(failure.message ?: "歌单加载失败")
+                    } else if (force) {
+                        PlaybackController.postMessage(context, failure.message ?: "歌单同步失败")
+                    }
                 } finally {
                     loading = false
+                    refreshingSongs = false
                 }
             }
 
             LaunchedEffect(detailCacheKey) {
-                if (isBook) requestBookPage(activeBookPage, preserveScroll = true) else loadFirstPage()
+                if (isBook) {
+                    val savedPage = if (activeBookPage == 0 && book != null && MeloraSettings.rememberProgress.value) {
+                        withContext(Dispatchers.IO) {
+                            BookListeningProgress.readAlbum(context, book.source, book.id)?.song?.let(::knownBookPage)
+                        }
+                    } else null
+                    requestBookPage(savedPage ?: activeBookPage.coerceAtLeast(1), preserveScroll = true,
+                        fallbackToFirst = savedPage != null)
+                } else loadFirstPage()
             }
 
             val retry: () -> Unit = {
                 if (!loading) {
                     loading = true
-                    if (isBook) requestBookPage(activeBookPage, preserveScroll = true)
+                    if (isBook) requestBookPage(activeBookPage.coerceAtLeast(1), preserveScroll = true, refresh = true)
                     else scope.launch { loadFirstPage() }
                 }
             }
@@ -539,7 +601,9 @@ private fun PlaylistDetailPage(
                             OnlineRepository.playlistSongs(context, playlist.source, playlist.id, nextPage)
                         }.onSuccess { result ->
                             if (songSnapshot !== previousSongs) return@onSuccess
-                            songSnapshot = previousSongs.append(result, nextPage).also { OnlineCache.put(detailCacheKey, it) }
+                            songSnapshot = previousSongs.append(result, nextPage).also {
+                                OnlineCache.replaceIfSame(detailCacheKey, previousSongs, it)
+                            }
                         }.onFailure { PlaybackController.postMessage(context, it.message ?: "加载更多失败") }
                     } finally {
                         loadingMore = false
@@ -591,10 +655,7 @@ private fun PlaylistDetailPage(
 
             fun locateCurrentBookChapter() {
                 val chapter = currentBookSong ?: return
-                val ordinal = chapter.raw.optInt("bookOrdinal").takeIf { it > 0 }
-                val page = ordinal?.let { BookCatalogPaging.pageForOrdinal(it) }
-                    ?: chapter.raw.optInt("bookPage").takeIf { it > 0 }
-                requestBookPage(page ?: 1, targetUid = chapter.uid)
+                requestBookPage(knownBookPage(chapter) ?: 1, targetUid = chapter.uid)
             }
 
             BackHandler { if (selection.active) selection.finish() else onBack() }
@@ -810,7 +871,7 @@ private fun PlaylistDetailPage(
                 val collectionContext = listOf(
                     sourceLabel, collectionHeat.takeIf(String::isNotBlank)?.let { "$it 次播放" }.orEmpty(),
                 ).filter(String::isNotBlank).joinToString("  ·  ")
-                val author = if (isBook) bookSnapshot?.metadata?.author.orEmpty().ifBlank { playlist.author } else playlist.author
+                val author = if (isBook) bookMetadata?.author.orEmpty().ifBlank { playlist.author } else playlist.author
                 val collectionSummary = listOf(
                     if (isBook && author.isNotBlank()) "演播：$author" else author,
                     if (count > 0) (if (isBook) "共 $count 集" else "$count 首歌曲") else "",
@@ -905,18 +966,25 @@ private fun PlaylistDetailPage(
                         onLoadMore = ::loadMore,
                     )
                 }
-                Box(
-                    Modifier.fillMaxSize()
-                        .then(if (expanded) Modifier.testTag("playlist-wide-detail") else Modifier),
-                    contentAlignment = Alignment.TopCenter,
+                PullRefreshContainer(
+                    scrollState = listState,
+                    enabled = pullEnabled,
+                    refreshing = if (isBook) refreshingBook else refreshingSongs,
+                    canPull = !(if (isBook) bookPageLoading else loading || loadingMore || refreshingSongs) &&
+                        !selection.active && loadError == null && songs.isNotEmpty(),
+                    onRefresh = {
+                        if (isBook) requestBookPage(activePage, preserveScroll = true, refresh = true)
+                        else scope.launch { loadFirstPage(force = true) }
+                    },
+                    modifier = if (expanded) Modifier.testTag("playlist-wide-detail") else Modifier,
                 ) {
                     LazyColumn(
                         overscrollEffect = rememberListEdgeEffect(
-                            enabled = readyToSelect && !loading && !bookPageLoading && pendingBookUid == null,
+                            enabled = readyToSelect && !loading && (!bookPageLoading || refreshingBook) && pendingBookUid == null,
                             hasMore = hasMore || loadingMore,
                         ),
                         state = listState,
-                        modifier = stageModifier.fillMaxHeight()
+                        modifier = stageModifier.fillMaxHeight().align(Alignment.TopCenter)
                             .then(if (cardRows) Modifier.padding(top = chromeTopInset + 10.dp, bottom = 12.dp)
                                 .collectionPanel() else Modifier)
                             .testTag("collection-song-list"),
@@ -927,7 +995,7 @@ private fun PlaylistDetailPage(
                             item(key = "detailHeader") {
                                 if (expanded) {
                                     CollectionDetailBanner(
-                                        image = bookSnapshot?.metadata?.artwork ?: playlist.img,
+                                        image = bookMetadata?.artwork ?: playlist.img,
                                         title = playlist.name,
                                         section = if (isBook) "听书" else "歌单",
                                         contextLine = collectionContext,
@@ -1045,7 +1113,7 @@ private fun PlaylistDetailPage(
                 }
             }
 
-            if (bookPickerOpen && isBook) {
+            if (bookPickerOpen && book != null) {
                 BookChapterPicker(
                     total = bookTotal,
                     currentPage = activePage,
@@ -1055,9 +1123,13 @@ private fun PlaylistDetailPage(
                         requestBookPage(BookCatalogPaging.pageForOrdinal(episode) ?: 1, targetEpisode = episode)
                     },
                     onSelectPage = { page -> requestBookPage(page) },
-                    searchPages = { OnlineCache.cachedBookChapterPages(detailCacheKey) },
-                    loadSearchPage = loadChapters,
-                    detailCacheKey = detailCacheKey,
+                    searchPages = {
+                        BookChapterCache.checkAvailable(book)
+                        OnlineCache.cachedBookChapterPages(detailCacheKey)
+                    },
+                    loadSearchPage = { page, validate ->
+                        BookChapterCache.load(context, book, page, validate = validate) { loadChapters(page) }
+                    },
                     onSelectChapter = { match ->
                         val generation = beginBookRequest()
                         bookRequestJob = null
@@ -1078,6 +1150,10 @@ private fun PlaylistDetailPage(
 }
 
 private data class PlaylistLoadError(val message: String, val bookUnavailable: Boolean = false)
+
+private fun knownBookPage(chapter: OnlineSong): Int? =
+    BookCatalogPaging.pageForOrdinal(chapter.raw.optInt("bookOrdinal"))
+        ?: chapter.raw.optInt("bookPage").takeIf { it > 0 }
 
 @Composable
 private fun PlaylistLoadErrorState(

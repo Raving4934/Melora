@@ -82,12 +82,8 @@ object OnlineRepository {
         bangId: String,
         page: Int = 1,
         background: Boolean = false,
-        limit: Int? = null,
     ): SongPage {
-        val params = JSONObject()
-            .put("bangId", bangId)
-            .put("page", page)
-        limit?.let { params.put("limit", it) }
+        val params = JSONObject().put("bangId", bangId).put("page", page)
         val data = MusicSdkEngine.call(context, "boardSongs", source, params, background = background)
         return songPage(data)
     }

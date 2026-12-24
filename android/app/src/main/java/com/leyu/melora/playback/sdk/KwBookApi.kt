@@ -64,6 +64,7 @@ object KwBookApi {
         val artwork: String? = null,
         val releaseDate: String = "",
         val language: String = "",
+        val completed: Boolean = false,
     )
     data class BookChapters(
         val items: List<OnlineSong>,
@@ -597,6 +598,7 @@ object KwBookApi {
         artwork = normalizeImage(optText(data, "pic", "img", "albumpic")).takeIf { it.isNotBlank() },
         releaseDate = clean(optText(data, "releaseDate", "publish", "publishTime")),
         language = clean(optText(data, "lang", "language")),
+        completed = BookChapterCache.explicitCompletion(clean(optText(data, "album"))),
     )
 
     internal fun chapter(row: JSONObject, albumTitle: String, albumId: String, metadata: BookMetadata): OnlineSong? {

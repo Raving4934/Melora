@@ -22,6 +22,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -125,8 +126,8 @@ fun PlaylistsScreen(
     val pullEnabled by MeloraSettings.pullToRefresh.collectAsStateWithLifecycle()
     var openedPlaylist by remember { mutableStateOf<OnlinePlaylist?>(null) }
 
-    val sortId = playlistSorting(selectedPlatform.id, selectedTagId, sortOrder).selected.id
-    val pageKey = "playlists.${selectedPlatform.id}.$sortId.$selectedTagId"
+    val sort = playlistSorting(selectedPlatform.id, selectedTagId, sortOrder).selected
+    val pageKey = "playlists.${selectedPlatform.id}.${sort.id}.$selectedTagId"
     val listState = key(pageKey) { rememberLazyListState() }
     FastScrollToTopEffect(scrollToTopRequest, listState)
     val requests = remember(pageKey) { PlaylistPageRequests() }
@@ -135,7 +136,10 @@ fun PlaylistsScreen(
     val loadingMore = requests.active?.kind == PlaylistLoad.More
     // 秒开优先：内存页先渲染；冷启动按当前页懒读磁盘，过期快照展示后后台静默刷新。
     var catalog by remember(pageKey) {
-        mutableStateOf(OnlineCache.peek<CachedPlaylistPage>(pageKey) ?: CachedPlaylistPage(emptyList(), 0, false))
+        mutableStateOf(
+            OnlineCache.peek<CachedPlaylistPage>(pageKey) ?: CachedPlaylistPage(emptyList(), 0, false),
+            referentialEqualityPolicy(),
+        )
     }
     val playlists = catalog.list
     val hasMore = catalog.hasMore
@@ -155,7 +159,7 @@ fun PlaylistsScreen(
                         loading = false
                     }
                 }
-                OnlineCache.get<CachedPlaylistPage>(pageKey, OnlineCache.CATALOG_TTL_MS)?.let {
+                OnlineCache.get<CachedPlaylistPage>(pageKey, sort.cacheTtlMs)?.let {
                     catalog = it
                     error = null
                     return
@@ -168,15 +172,21 @@ fun PlaylistsScreen(
             val requestedPage = (previous?.page ?: 0) + 1
             val requestToken = requireNotNull(OnlineCache.capturePageSnapshot(pageKey))
             runCatchingCancellable {
-                loadPage(context, selectedPlatform.id, sortId, selectedTagId, requestedPage)
+                loadPage(context, selectedPlatform.id, sort.id, selectedTagId, requestedPage)
             }.onSuccess { result ->
-                if (!requests.isCurrent(request)) return@onSuccess
+                if (!requests.isCurrent(request) || !OnlineCache.isPageSnapshotCurrent(requestToken, pageKey)) return@onSuccess
                 val snapshot = result.toCatalogSnapshot(requestedPage, previous)
-                val writtenAtMs = OnlineCache.putPageIfCurrent(requestToken, pageKey, snapshot.takeIf { it.list.isNotEmpty() })
-                    ?: return@onSuccess
+                if (snapshot.list.isEmpty() && catalog.list.isNotEmpty()) return@onSuccess
+                val writtenAtMs = if (previous != null) {
+                    OnlineCache.replaceIfSame(pageKey, previous, snapshot)
+                    0L
+                } else {
+                    OnlineCache.putPageIfCurrent(requestToken, pageKey, snapshot.takeIf { it.list.isNotEmpty() })
+                        ?: return@onSuccess
+                }
                 catalog = snapshot
                 loading = false
-                if (requestedPage == 1 && writtenAtMs > 0L) {
+                if (writtenAtMs > 0L) {
                     OnlineCache.persistPlaylistFirstPage(context, pageKey, snapshot, requestToken, writtenAtMs)
                 }
             }.onFailure {

@@ -1,5 +1,9 @@
 package com.leyu.melora.ui.common
 
+import android.content.Context
+import android.content.ContextWrapper
+import com.leyu.melora.playback.BookAlbumRef
+import com.leyu.melora.playback.sdk.BookChapterCache
 import com.leyu.melora.playback.sdk.KwBookApi
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlineSong
@@ -20,9 +24,21 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class BookChapterSearchTest {
+    @get:Rule val tempCacheDir = TemporaryFolder()
+    private val context = object : ContextWrapper(null) {
+        override fun getApplicationContext(): Context = this
+        override fun getCacheDir() = tempCacheDir.root
+    }
+    private val album = BookAlbumRef("kw", "chapter-search-fixture")
+
+    private fun cachedLoader(fetch: suspend (Int) -> KwBookApi.BookChapters): BookChapterSearchLoader =
+        { page, validate -> BookChapterCache.load(context, album, page, validate = validate) { fetch(page) } }
+
     @Test
     fun blankQueryParsesToEmptyNameQuery() {
         assertEquals(BookChapterQuery("", isEpisode = false, episode = null), parseBookChapterQuery(" \n\t "))
@@ -94,7 +110,7 @@ class BookChapterSearchTest {
         searchBookChapters(
             query = " \n\t ",
             pages = mutableMapOf(),
-            load = {
+            load = { _, _ ->
                 loadCount++
                 error("blank queries must not load pages")
             },
@@ -115,7 +131,7 @@ class BookChapterSearchTest {
         searchBookChapters(
             query = "目标",
             pages = pages,
-            load = { pageNumber ->
+            load = { pageNumber, _ ->
                 loadedPages += pageNumber
                 events += "load:$pageNumber"
                 bookPage(pageNumber, listOf(song("page-$pageNumber", "普通章节$pageNumber")), hasMore = true)
@@ -143,7 +159,7 @@ class BookChapterSearchTest {
         searchBookChapters(
             query = "目标",
             pages = mutableMapOf(),
-            load = { pageNumber ->
+            load = { pageNumber, _ ->
                 requests += pageNumber
                 bookPage(
                     pageNumber,
@@ -165,7 +181,7 @@ class BookChapterSearchTest {
         searchBookChapters(
             query = "章节",
             pages = mutableMapOf(),
-            load = { pageNumber ->
+            load = { pageNumber, _ ->
                 knownTotalRequests += pageNumber
                 bookPage(
                     pageNumber,
@@ -195,7 +211,7 @@ class BookChapterSearchTest {
         searchBookChapters(
             query = "相同章节名",
             pages = mutableMapOf(),
-            load = { if (it == 1) firstPage else secondPage },
+            load = { page, _ -> if (page == 1) firstPage else secondPage },
             onUpdate = { updates += it },
         )
 
@@ -215,7 +231,7 @@ class BookChapterSearchTest {
         searchBookChapters(
             query = "  mIxEd  ",
             pages = mutableMapOf(),
-            load = { bookPage(it, listOf(match), hasMore = false) },
+            load = { page, _ -> bookPage(page, listOf(match), hasMore = false) },
             onUpdate = { updates += it },
         )
 
@@ -232,7 +248,7 @@ class BookChapterSearchTest {
         searchBookChapters(
             query = "alpha",
             pages = pages,
-            load = { pageNumber ->
+            load = { pageNumber, _ ->
                 loadedPages += pageNumber
                 if (pageNumber == 1) {
                     bookPage(1, listOf(alpha), hasMore = true)
@@ -246,8 +262,8 @@ class BookChapterSearchTest {
         searchBookChapters(
             query = "beta",
             pages = pages,
-            load = {
-                loadedPages += it
+            load = { page, _ ->
+                loadedPages += page
                 error("cached pages should be reused for another query")
             },
             onUpdate = { updates += it },
@@ -271,7 +287,7 @@ class BookChapterSearchTest {
             searchBookChapters(
                 query = "目标",
                 pages = pages,
-                load = { pageNumber ->
+                load = { pageNumber, _ ->
                     requested += pageNumber
                     if (pageNumber == 1) bookPage(1, listOf(firstMatch), hasMore = true) else throw failure
                 },
@@ -290,7 +306,7 @@ class BookChapterSearchTest {
         searchBookChapters(
             query = "目标",
             pages = pages,
-            load = { pageNumber ->
+            load = { pageNumber, _ ->
                 requested += pageNumber
                 assertEquals(2, pageNumber)
                 bookPage(2, listOf(secondMatch), hasMore = false)
@@ -315,7 +331,7 @@ class BookChapterSearchTest {
             searchBookChapters(
                 query = "目标",
                 pages = pages,
-                load = { pageNumber ->
+                load = { pageNumber, _ ->
                     requested += pageNumber
                     if (pageNumber == 1) {
                         bookPage(1, listOf(firstMatch), hasMore = true)
@@ -351,7 +367,7 @@ class BookChapterSearchTest {
             searchBookChapters(
                 query = "目标",
                 pages = pages,
-                load = { pageNumber ->
+                load = { pageNumber, _ ->
                     if (pageNumber == 1) firstPage else bookPage(2, listOf(song("repeated", "目标章节")), hasMore = true)
                 },
                 onUpdate = { updates += it },
@@ -372,7 +388,7 @@ class BookChapterSearchTest {
             1 to bookPage(1, listOf(old), hasMore = true),
             2 to bookPage(2, listOf(old), hasMore = true),
         )
-        val cacheKey = "playlistDetail.book.repeat-recovery"
+        val cacheKey = album.detailCacheKey
         val repeatedKey = bookCatalogPageCacheKey(cacheKey, 2)
         OnlineCache.put(repeatedKey, pages.getValue(2))
         val requested = mutableListOf<Int>()
@@ -382,11 +398,10 @@ class BookChapterSearchTest {
             searchBookChapters(
                 query = "目标",
                 pages = pages,
-                load = { page ->
+                load = cachedLoader { page ->
                     requested += page
                     bookPage(2, listOf(recovered), hasMore = false)
                 },
-                detailCacheKey = cacheKey,
                 onUpdate = updates::add,
             )
 
@@ -403,18 +418,18 @@ class BookChapterSearchTest {
     @Test
     fun validatedLateChapterPageDoesNotReviveClearedOrReplaceNewerCache() = runBlocking {
         for (clear in listOf(true, false)) {
-            val cacheKey = "playlistDetail.book.concurrent-check-$clear"
+            val cacheKey = album.detailCacheKey
             val pageKey = bookCatalogPageCacheKey(cacheKey, 1)
             val started = CompletableDeferred<Unit>()
             val release = CompletableDeferred<Unit>()
             val latest = bookPage(1, listOf(song("latest", "新的目标")), hasMore = false)
             val search = async {
                 runCatching {
-                    searchBookChapters("目标", mutableMapOf(), load = {
+                    searchBookChapters("目标", mutableMapOf(), load = cachedLoader {
                         started.complete(Unit)
                         withContext(NonCancellable) { release.await() }
                         bookPage(1, listOf(song("outdated", "原来的目标")), hasMore = false)
-                    }, detailCacheKey = cacheKey, onUpdate = {})
+                    }, onUpdate = {})
                 }
             }
             try {
@@ -448,7 +463,7 @@ class BookChapterSearchTest {
             searchBookChapters(
                 query = "missing",
                 pages = pages,
-                load = { pageNumber -> bookPage(pageNumber, emptyList(), hasMore = false) },
+                load = { pageNumber, _ -> bookPage(pageNumber, emptyList(), hasMore = false) },
                 onUpdate = { updates += it },
             )
         }.exceptionOrNull()
@@ -462,6 +477,8 @@ class BookChapterSearchTest {
         JSONObject()
             .put("source", "kw")
             .put("songmid", id)
+            .put("albumId", album.id)
+            .put("isBookChapter", true)
             .put("name", name),
     )
 

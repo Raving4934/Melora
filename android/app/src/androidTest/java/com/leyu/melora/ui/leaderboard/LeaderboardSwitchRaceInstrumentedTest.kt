@@ -116,7 +116,6 @@ class LeaderboardSwitchRaceInstrumentedTest {
     @Test
     fun coldEntryAndNewPreviewBothHaveContentFromTheFirstFrame() = withFixture { fixture, _ ->
         MeloraSettings.leaderboardPlatform.value = A_SOURCE
-        OnlineCache.clear("boardSongsPreview.kw.A1")
         OnlineCache.clear("boardSongsPage.kw.A1")
         show()
         compose.waitUntil(5_000) { fixture.refreshedAReached.count == 0L }

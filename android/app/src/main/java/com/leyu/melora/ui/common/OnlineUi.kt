@@ -87,8 +87,7 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.leyu.melora.playback.Downloader
 import com.leyu.melora.playback.bookAlbumProgressPercent
-import com.leyu.melora.playback.sdk.KwBookApi
-import com.leyu.melora.playback.sdk.OnlineCache
+import com.leyu.melora.playback.sdk.BookChapterCache
 import com.leyu.melora.playback.BookListeningProgress
 import com.leyu.melora.playback.BookResumePoint
 import com.leyu.melora.playback.canonicalBookId
@@ -627,7 +626,7 @@ internal fun rememberBookAlbumSummary(source: String, albumId: String, author: S
     val id = remember(source, albumId) { canonicalBookId(source, albumId) }
     return remember(source, id, author, total, point, recentChapter) {
         val metadata = id?.let { bookAlbumRef(source, it) }?.let {
-            OnlineCache.peek<KwBookApi.BookChapters>(it.detailCacheKey)?.metadata
+            BookChapterCache.peek(it, 1)?.metadata
         }
         val resolvedAuthor = listOf(author, point?.song?.singer.orEmpty(), recentChapter?.singer.orEmpty(),
             metadata?.author.orEmpty()).firstOrNull { it.isNotBlank() && !it.equals("null", true) }.orEmpty()

@@ -46,6 +46,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -92,7 +93,7 @@ class PlaylistPaginationTest {
             val first = CachedPlaylistPage(page(1).list, page = 1, hasMore = true)
             assertTrue(OnlineCache.persistPlaylistFirstPage(
                 context, key, first, checkNotNull(OnlineCache.capturePageSnapshot(key)),
-                System.currentTimeMillis() - OnlineCache.CATALOG_TTL_MS - 60_000,
+                System.currentTimeMillis() - PlaylistSort.Hot.cacheTtlMs - 60_000,
             ))
         }
         OnlineCache.clear(key)
@@ -155,7 +156,13 @@ class PlaylistPaginationTest {
     }
 
     @Test fun aFailedNextPageWaitsForAnotherSwipeAndThenRetriesTheSamePage() {
-        OnlineCache.put(key, CachedPlaylistPage(page(1).list, page = 1, hasMore = true))
+        runBlocking {
+            val first = CachedPlaylistPage(page(1).list, page = 1, hasMore = true)
+            assertTrue(OnlineCache.persistPlaylistFirstPage(
+                context, key, first, checkNotNull(OnlineCache.capturePageSnapshot(key)),
+                System.currentTimeMillis() - 2 * 60 * 60 * 1_000L,
+            ))
+        }
         val failure = CompletableDeferred<Unit>()
         show { number ->
             check(number == 2)
@@ -180,7 +187,36 @@ class PlaylistPaginationTest {
             compose.waitUntil(5_000) { calls == listOf(2, 2) }
             compose.waitUntil(5_000) { OnlineCache.peek<CachedPlaylistPage>(key)?.page == 2 }
             assertEquals(24, OnlineCache.peek<CachedPlaylistPage>(key)?.list?.size)
+            assertNull(OnlineCache.get<CachedPlaylistPage>(key, 60 * 60 * 1_000L))
         } finally { failure.complete(Unit) }
+    }
+
+    @Test fun anEmptyRefreshKeepsTheVisibleFirstPage() {
+        val previous = MeloraSettings.pullToRefresh.value
+        MeloraSettings.pullToRefresh.value = true
+        val refresh = CompletableDeferred<PlaylistPage>()
+        val first = page(1, count = 1).copy(hasMore = false)
+        val cached = CachedPlaylistPage(first.list, page = 1, hasMore = false)
+        OnlineCache.put(key, cached)
+        try {
+            show { number ->
+                assertEquals(1, number)
+                refresh.await()
+            }
+            val row = compose.onNodeWithText("测试歌单 1")
+            compose.awaitStable(row)
+            list().performTouchInput { swipeDown(startY = height * 0.2f, endY = height * 0.9f) }
+            compose.waitUntil(5_000) { calls == listOf(1) }
+            val busy = compose.onNodeWithContentDescription(context.getString(R.string.refresh_busy))
+            compose.awaitStable(busy)
+            refresh.complete(first.copy(list = emptyList(), total = 0))
+            compose.waitUntil(5_000) { !busy.isDisplayed() }
+            row.assertIsDisplayed()
+            assertEquals(cached, OnlineCache.peek<CachedPlaylistPage>(key))
+        } finally {
+            refresh.complete(first)
+            MeloraSettings.pullToRefresh.value = previous
+        }
     }
 
     @Test fun emptyCategoryKeepsItsListAndRefreshesOnlyAfterAnIntentionalPull() {

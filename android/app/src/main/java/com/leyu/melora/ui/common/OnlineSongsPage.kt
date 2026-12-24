@@ -55,10 +55,14 @@ internal enum class RecommendationSongs(val kind: String, val title: String, val
         New -> Recommender.peekNewSongs()
     }.orEmpty()
 
-    suspend fun load(context: Context, refresh: Boolean = false): List<OnlineSong> = when (this) {
-        Daily -> Recommender.daily(context, refresh)
-        Guess -> Recommender.guess(context, refresh)
-        New -> Recommender.newSongs(context, refresh)
+    suspend fun load(
+        context: Context,
+        refresh: Boolean = false,
+        onCached: (List<OnlineSong>) -> Unit = {},
+    ): List<OnlineSong> = when (this) {
+        Daily -> Recommender.daily(context, refresh, onCached)
+        Guess -> Recommender.guess(context, refresh, onCached)
+        New -> Recommender.newSongs(context, refresh, onCached)
     }
 
     fun container() = UserLibrary.PlayContainer(kind, queueId, title, null, "kw", queueId)

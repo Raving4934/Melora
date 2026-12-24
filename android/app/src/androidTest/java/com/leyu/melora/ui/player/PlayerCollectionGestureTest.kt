@@ -38,6 +38,7 @@ import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.BookCatalogSnapshot
+import com.leyu.melora.playback.sdk.bookCatalogPageCacheKey
 import com.leyu.melora.ui.common.LocalSongListState
 import com.leyu.melora.ui.common.SongListState
 import com.leyu.melora.ui.theme.MeloraTheme
@@ -185,7 +186,7 @@ class PlayerCollectionGestureTest {
     }
 
     @Test fun immersiveArtistAndAlbumRestoreAndReturnOneLevelAtATime() {
-        OnlineCache.put("playlistDetail.book.book_album_gesture-1", KwBookApi.BookChapters(
+        OnlineCache.put(bookCatalogPageCacheKey("playlistDetail.book.book_album_gesture-1", 1), KwBookApi.BookChapters(
             listOf(OnlineSong(JSONObject().put("source", "kw").put("songmid", "author-first-chapter")
                 .put("name", "测试作品首集").put("singer", artist).put("albumId", "gesture-1")
                 .put("albumName", "测试作品1").put("isBookChapter", true))),
@@ -339,7 +340,7 @@ class PlayerCollectionGestureTest {
             .put("source", "kw").put("songmid", "gesture-$index").put("name", "测试章节$index")
             .put("singer", artist).put("albumName", album).put("albumId", "gesture-fixture")
             .put("img", "file:///android_asset/gesture-fixture.png").put("isBookChapter", true)) }
-        OnlineCache.put("playlistDetail.book.book_album_gesture-fixture", KwBookApi.BookChapters(chapters, false))
+        OnlineCache.put(bookCatalogPageCacheKey("playlistDetail.book.book_album_gesture-fixture", 1), KwBookApi.BookChapters(chapters, false))
         OnlineCache.put("book.author.$artist", BookCatalogSnapshot((1..20).map { index ->
             OnlinePlaylist(JSONObject().put("id", "book_album_gesture-$index").put("name", "测试作品$index")
                 .put("kind", "book").put("source", "kw").put("author", artist))

@@ -5,7 +5,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal const val ONLINE_CACHE_SNAPSHOT_VERSION = 1
-internal const val ONLINE_CACHE_SNAPSHOT_MAX_ENTRIES = 32
+internal const val ONLINE_CACHE_SNAPSHOT_MAX_ENTRIES = 128
 internal const val ONLINE_CACHE_SNAPSHOT_MAX_BYTES = 8L * 1024L * 1024L
 internal const val ONLINE_CACHE_SNAPSHOT_MAX_AGE_MS = 7L * 24L * 60L * 60L * 1000L
 
@@ -27,7 +27,8 @@ internal fun dailyRecommendationCacheKey(epochDay: Long): String =
     "$DAILY_RECOMMENDATION_NAMESPACE.v$DAILY_RECOMMENDATION_POLICY_VERSION.$epochDay"
 
 internal fun bookCatalogTtlMs(key: String): Long = when {
-    key.startsWith("book.rank.") -> 6L * 60 * 60 * 1000
+    key.startsWith("book.author.") -> 12L * 60 * 60 * 1000
+    key.startsWith("book.rank.") || key.startsWith("boardBooksPage.") -> 6L * 60 * 60 * 1000
     key.startsWith("book.library.") -> 12L * 60 * 60 * 1000
     else -> OnlineCache.CATALOG_TTL_MS
 }
@@ -82,6 +83,15 @@ internal data class OnlineCacheDecodedSnapshot<T>(
  * 版本或字段不完整时整条快照作废，回退到网络加载。
  */
 internal object OnlineCacheSnapshotCodec {
+    fun <T : Any> encodePage(key: String, codec: PageCodec<T>, value: T, writtenAtMs: Long): ByteArray =
+        snapshotRoot(key, codec.kind, writtenAtMs).put("data", codec.encode(value)).toString().toByteArray()
+
+    fun <T : Any> decodePage(key: String, codec: PageCodec<T>, bytes: ByteArray, nowMs: Long): OnlineCacheDecodedSnapshot<T>? {
+        val root = parseAndValidate(key, codec.kind, bytes, nowMs) ?: return null
+        val value = codec.decode(root.optJSONObject("data") ?: return null) ?: return null
+        return OnlineCacheDecodedSnapshot(value, root.writtenAtMs)
+    }
+
     fun encodeBoardList(key: String, value: List<BoardItem>, writtenAtMs: Long): ByteArray =
         snapshotRoot(key, ONLINE_CACHE_BOARD_LIST_KIND, writtenAtMs)
             .put("items", JSONArray().apply {
@@ -163,15 +173,16 @@ internal object OnlineCacheSnapshotCodec {
         // 上游按原始记录分页，过滤后即使本页为空也可能还有下一页。
         val items = root.optJSONArray("items") ?: return null
         if (total != null && (items.length() > total || (hasMore && items.length() >= total))) return null
-        val books = decodeBooks(items) ?: return null
+        val books = decodeBooks(items, if (key.startsWith("boardBooksPage.tx.")) "tx" else "kw") ?: return null
         return OnlineCacheDecodedSnapshot(BookCatalogSnapshot(books, 1, hasMore, total), root.writtenAtMs)
     }
 
-    private fun decodeBooks(items: JSONArray): List<OnlinePlaylist>? {
+    private fun decodeBooks(items: JSONArray, source: String = "kw"): List<OnlinePlaylist>? {
         val seen = mutableSetOf<String>()
         return List(items.length()) { index ->
             val book = OnlinePlaylist.from(items.optJSONObject(index)) ?: return null
-            if (book.source != "kw" || !book.id.startsWith("book_album_") || !seen.add(book.id)) return null
+            if (book.source != source || !book.isBookAlbum ||
+                (source == "kw" && !book.id.startsWith("book_album_")) || !seen.add(book.id)) return null
             book
         }
     }
@@ -331,7 +342,7 @@ internal object OnlineCacheSnapshotCodec {
         )
     }
 
-    private fun playlistToJson(playlist: OnlinePlaylist): JSONObject = JSONObject()
+    internal fun playlistToJson(playlist: OnlinePlaylist): JSONObject = JSONObject()
         .put("id", playlist.id)
         .put("name", playlist.name)
         .put("img", playlist.img ?: JSONObject.NULL)
@@ -354,7 +365,7 @@ internal object OnlineCacheSnapshotCodec {
         val root = parseRoot(bytes) ?: return null
         val metadata = readMetadata(root) ?: return null
         if (metadata.key != expectedKey || metadata.kind != expectedKind) return null
-        if (nowMs >= metadata.writtenAtMs &&
+        if (nowMs < metadata.writtenAtMs ||
             nowMs - metadata.writtenAtMs > ONLINE_CACHE_SNAPSHOT_MAX_AGE_MS
         ) return null
         return JSONObjectWithTimestamp(root, metadata.writtenAtMs)
@@ -373,3 +384,63 @@ internal object OnlineCacheSnapshotCodec {
         fun optJSONObject(name: String): JSONObject? = root.optJSONObject(name)
     }
 }
+
+/** 类型只负责内容，版本、时间、来源键及清理代次由 OnlineCache 统一处理。 */
+internal class PageCodec<T : Any>(
+    val kind: String,
+    val encode: (T) -> JSONObject,
+    val decode: (JSONObject) -> T?,
+)
+
+private fun <T : Any> listCodec(
+    kind: String,
+    encodeItem: (T) -> Any,
+    decodeItem: (Any) -> T?,
+) = PageCodec<List<T>>(kind, { list ->
+    require(list.isNotEmpty())
+    JSONObject().put("items", JSONArray().apply { list.forEach { put(encodeItem(it)) } })
+}, decode@{ json ->
+    val items = json.optJSONArray("items") ?: return@decode null
+    if (items.length() == 0) return@decode null
+    List(items.length()) { i -> decodeItem(items.get(i)) ?: return@decode null }
+})
+
+internal val wordListCodec = listCodec<String>("hot_words", { it }) {
+    (it as? String)?.takeIf(String::isNotBlank)
+}
+internal val playlistListCodec = listCodec<OnlinePlaylist>("playlist_list", OnlineCacheSnapshotCodec::playlistToJson) {
+    OnlinePlaylist.from(it as? JSONObject)
+}
+internal val songListCodec = listCodec<OnlineSong>("song_list", OnlineSong::raw) {
+    OnlineSong.from(it as? JSONObject)?.takeIf { song -> song.source in PlatformSource.musicIds && !song.isBookChapter }
+}
+
+internal const val PLAYLIST_DETAIL_TTL_MS = 2L * 60 * 60 * 1000
+
+/** 保存首个有可播曲目的窗口。过滤后页码可能大于 1，不能按展示条目数推算下一页。 */
+internal val songPageCodec = PageCodec<SongPage>("song_page", { page ->
+    songListCodec.encode(page.entries)
+        .put("page", page.page).put("total", page.total).put("allPage", page.allPage)
+        .put("pageSize", page.pageSize).put("rawCount", page.rawCount).put("received", page.receivedCount)
+        .put("more", page.hasMore()).put("title", page.playlistName).put("cover", page.playlistCover)
+        .apply { page.memberUids?.let { put("members", JSONArray(it)) } }
+}, decode@{ json ->
+    val songs = songListCodec.decode(json) ?: return@decode null
+    fun count(name: String) = (json.opt(name) as? Int)?.takeIf { it >= 0 }
+    val received = count("received") ?: return@decode null
+    val raw = count("rawCount") ?: return@decode null
+    if (received < raw || received < songs.size) return@decode null
+    val members = json.optJSONArray("members")
+    SongPage(
+        entries = songs,
+        total = count("total") ?: return@decode null,
+        page = count("page")?.takeIf { it > 0 } ?: return@decode null,
+        allPage = count("allPage") ?: return@decode null,
+        snapshotHasMore = json.opt("more") as? Boolean ?: return@decode null,
+        playlistName = json.opt("title") as? String,
+        playlistCover = json.opt("cover") as? String,
+        pageSize = count("pageSize") ?: return@decode null,
+        rawCount = raw, receivedCount = received,
+        memberUids = members?.let { List(it.length()) { index -> it.opt(index) as? String } },
+    )
+})

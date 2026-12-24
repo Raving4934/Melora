@@ -25,18 +25,26 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.os.Build
+import androidx.compose.ui.platform.LocalContext
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.nio.file.Files
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.playback.UiTrack
 import kotlinx.coroutines.flow.MutableStateFlow
+import com.leyu.melora.playback.BookAlbumRef
+import com.leyu.melora.playback.BookListeningProgress
+import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.UserLibrary
+import com.leyu.melora.playback.sdk.BookChapterCache
 import com.leyu.melora.playback.sdk.KwBookApi
 import com.leyu.melora.playback.sdk.KwBookUnavailableException
 import com.leyu.melora.playback.sdk.bookCatalogPageCacheKey
@@ -49,8 +57,10 @@ import com.leyu.melora.ui.theme.MeloraTheme
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -61,6 +71,13 @@ class BookCatalogNavigationTest {
     @get:Rule val compose = createComposeRule()
     private val id = "catalog-${System.nanoTime()}"
     private val requests = CopyOnWriteArrayList<Int>()
+    private val testContext = FixtureContext(InstrumentationRegistry.getInstrumentation().targetContext)
+
+    @After fun cleanup() {
+        OnlineCache.clear("playlistDetail.book.book_album_$id")
+        runBlocking { OnlineCache.clearDisk(testContext) }
+        testContext.root.deleteRecursively()
+    }
 
     private fun show(
         total: Int = 1500,
@@ -74,14 +91,16 @@ class BookCatalogNavigationTest {
         val album = OnlinePlaylist(JSONObject().put("source", "kw").put("id", "book_album_$id")
             .put("name", "目录测试专辑").put("total", total).put("img", "file:///catalog-fixture.jpg"))
         compose.setContent {
-            viewport {
-                MeloraTheme {
-                    SongListStateProvider {
-                        PlaylistDetailContent(
-                            album, {}, modifier = Modifier.testTag("catalog-fixture"),
-                            loadBookPage = { _, number -> requests += number; load(number) },
-                            standalone = standalone,
-                        )
+            CompositionLocalProvider(LocalContext provides testContext) {
+                viewport {
+                    MeloraTheme {
+                        SongListStateProvider {
+                            PlaylistDetailContent(
+                                album, {}, modifier = Modifier.testTag("catalog-fixture"),
+                                loadBookPage = { _, number -> requests += number; load(number) },
+                                standalone = standalone,
+                            )
+                        }
                     }
                 }
             }
@@ -130,14 +149,24 @@ class BookCatalogNavigationTest {
     @Test fun missingBookOffersOtherVersionsAndKeepsTheOriginalDetailOnReturn() {
         val failure = KwBookUnavailableException(restricted = false)
         val playing = PlaybackController.state.value.current?.uid
-        val directoryCacheKey = "playlistDetail.book.book_album_$id"
+        val albumRef = BookAlbumRef("kw", id)
+        val directoryCacheKey = albumRef.detailCacheKey
+        val page1Key = BookChapterCache.key(albumRef, 1)
         val searchCacheKey = "search:books:kw:目录测试专辑:1"
         val previousSearch = OnlineCache.peek<KwBookApi.BookPage>(searchCacheKey)
         val alternative = OnlinePlaylist(JSONObject().put("source", "kw")
             .put("id", "book_album_alternative-$id").put("kind", "book").put("name", "另一位主播的版本"))
         val original = OnlinePlaylist(JSONObject().put("source", "kw")
             .put("id", "kw:book_album_$id").put("kind", "book").put("name", "已失效的原版"))
-        OnlineCache.put(directoryCacheKey, page(1))
+        runBlocking {
+            val token = checkNotNull(OnlineCache.capturePageSnapshot(page1Key))
+            assertTrue(OnlineCache.persist(
+                testContext, page1Key, page(1), token,
+                System.currentTimeMillis() - 2 * 60 * 60 * 1_000L,
+                BookChapterCache.codec(albumRef, 1),
+            ))
+        }
+        OnlineCache.clear(directoryCacheKey)
         OnlineCache.put(searchCacheKey, KwBookApi.BookPage(listOf(original, alternative), hasMore = false))
         try {
             show(waitForPicker = false) { throw failure }
@@ -298,7 +327,9 @@ class BookCatalogNavigationTest {
             segment.performSemanticsAction(SemanticsActions.OnClick)
             compose.waitUntil(5_000) {
                 clock.advanceTimeByFrame()
-                requests.contains(2) && compose.onAllNodesWithTag("book-chapter-picker").fetchSemanticsNodes().isEmpty()
+                requests.contains(2) &&
+                    compose.onAllNodesWithTag("book-chapter-picker").fetchSemanticsNodes().isEmpty() &&
+                    compose.onNodeWithText("目录第101集").isDisplayed()
             }
             compose.onNodeWithText("目录第101集").assertIsDisplayed()
             highlighted.assertCountEquals(0)
@@ -648,7 +679,7 @@ class BookCatalogNavigationTest {
             show(viewport = { TabletViewport(it) }, standalone = true, waitForPicker = false) {
                 KwBookApi.BookChapters(emptyList(), false, page = it)
             }
-            compose.onNodeWithText("听书目录加载失败，请重试").assertIsDisplayed()
+            compose.onNodeWithText("目录读取不完整，请重试").assertIsDisplayed()
             compose.onNodeWithText("暂停播放").performScrollTo().assertIsEnabled()
             compose.onNodeWithContentDescription("批量管理").assertIsNotEnabled()
         } finally { state.value = original }
@@ -717,7 +748,7 @@ class BookCatalogNavigationTest {
             locate.performClick()
             awaitChapter(205)
             compose.onNodeWithText("目录第305集").assertDoesNotExist()
-            assertEquals(listOf(1, 4, 1, 2, 3), requests.toList())
+            assertEquals(listOf(1, 4, 2, 3), requests.toList())
             assertEquals(chapter.uid, state.value.current?.uid)
         } finally { state.value = original }
     }
@@ -740,7 +771,7 @@ class BookCatalogNavigationTest {
             compose.awaitStable(locate)
             locate.performClick()
             awaitChapter(106)
-            assertEquals(listOf(1, 11, 1, 2), requests.toList())
+            assertEquals(listOf(1, 11, 2), requests.toList())
             assertEquals(chapter.uid, state.value.current?.uid)
         } finally { state.value = original }
     }
@@ -758,7 +789,7 @@ class BookCatalogNavigationTest {
             compose.awaitStable(locate)
             locate.performClick()
             awaitChapter(106)
-            assertEquals(listOf(1, 1, 2), requests.toList())
+            assertEquals(listOf(1, 2), requests.toList())
         } finally { state.value = original }
     }
 
@@ -829,7 +860,7 @@ class BookCatalogNavigationTest {
         jump(101)
         compose.awaitStable(compose.onNodeWithText("第101集 龙岭迷窟 42 流沙门"))
         compose.onNodeWithText("第101集 龙岭迷窟 42 流沙门").assertIsDisplayed()
-        assertEquals(listOf(1, 1, 2), requests.toList())
+        assertEquals(listOf(1, 2), requests.toList())
     }
 
     @Test fun selectingAnAlreadyLoadedEpisodeCancelsAnOlderSlowJump() {
@@ -915,6 +946,7 @@ class BookCatalogNavigationTest {
 
         // 同一详情缓存失效后，服务端把旧末页延长为 page 1 -> page 2。
         OnlineCache.clear(detailCacheKey)
+        runBlocking { OnlineCache.clearDisk(testContext) }
         queryField().performTextReplacement("目录新增章节")
         compose.waitUntil(5_000) { requests.contains(2) }
         compose.awaitStable(compose.onNodeWithText("找到 1 条"))
@@ -1042,6 +1074,91 @@ class BookCatalogNavigationTest {
         assertEquals(playing, PlaybackController.state.value.current?.uid)
     }
 
+    @Test fun reopeningWithinTtlReusesCachedChapterPageAndPullRefreshesIt() {
+        val previousPull = MeloraSettings.pullToRefresh.value
+        MeloraSettings.pullToRefresh.value = true
+        val visible = mutableStateOf(true)
+        var edition = 1
+        val album = OnlinePlaylist(JSONObject().put("source", "kw").put("id", "book_album_$id")
+            .put("name", "目录测试专辑").put("total", 1500).put("img", "file:///catalog-fixture.jpg"))
+        try {
+            compose.setContent {
+                CompositionLocalProvider(LocalContext provides testContext) {
+                    MeloraTheme {
+                        SongListStateProvider {
+                            if (visible.value) PlaylistDetailContent(
+                                album, {}, modifier = Modifier.testTag("catalog-fixture"),
+                                loadBookPage = { _, number ->
+                                    requests += number
+                                    page(number).let { base ->
+                                        if (edition == 1) base else base.copy(
+                                            items = base.items.map {
+                                                OnlineSong(JSONObject(it.raw.toString()).put("name", "刷新后${it.name}"))
+                                            },
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            awaitChapter(1)
+            assertEquals(listOf(1), requests.toList())
+
+            compose.runOnIdle { visible.value = false }
+            compose.waitForIdle()
+            OnlineCache.clear("playlistDetail.book.book_album_$id")
+            compose.runOnIdle { visible.value = true }
+            awaitChapter(1)
+            assertEquals(listOf(1), requests.toList())
+
+            edition = 2
+            compose.onNodeWithTag("collection-song-list").performTouchInput {
+                swipeDown(startY = height * 0.25f, endY = height * 0.9f)
+            }
+            compose.awaitStable(compose.onNodeWithText("刷新后目录第1集"))
+            assertEquals(listOf(1, 1), requests.toList())
+        } finally {
+            MeloraSettings.pullToRefresh.value = previousPull
+        }
+    }
+
+    @Test fun openingBookWithSavedProgressLoadsTheResumePageDirectly() {
+        val previousRemember = MeloraSettings.rememberProgress.value
+        val prefs = testContext.getSharedPreferences(BookListeningProgress.PREFS, android.content.Context.MODE_PRIVATE)
+        val resumeChapter = page(12).items[49] // ordinal 1150, page 12
+        val bookKey = "book:2:kw:$id"
+        val uid = resumeChapter.uid
+        MeloraSettings.rememberProgress.value = true
+        BookListeningProgress.persist(prefs, resumeChapter, positionMs = 45_000L, durationMs = 300_000L, completed = false)
+        try {
+            val album = OnlinePlaylist(JSONObject().put("source", "kw").put("id", "book_album_$id")
+                .put("name", "目录测试专辑").put("total", 1500).put("img", "file:///catalog-fixture.jpg"))
+            compose.setContent {
+                CompositionLocalProvider(LocalContext provides testContext) {
+                    MeloraTheme {
+                        SongListStateProvider {
+                            PlaylistDetailContent(
+                                album, {}, modifier = Modifier.testTag("catalog-fixture"),
+                                loadBookPage = { _, number -> requests += number; page(number) },
+                            )
+                        }
+                    }
+                }
+            }
+            compose.waitUntil(5_000) { requests.contains(12) }
+            awaitChapter(1101)
+            compose.onNodeWithTag("collection-song-list").performScrollToNode(hasText("目录第1150集"))
+            awaitChapter(1150)
+            assertEquals(listOf(12), requests.toList())
+        } finally {
+            prefs.edit().remove(bookKey).remove("updated:$bookKey")
+                .remove(uid).remove("duration:$uid").remove("kind:$uid").remove("completed:$uid").commit()
+            MeloraSettings.rememberProgress.value = previousRemember
+        }
+    }
+
     private fun page(number: Int) = KwBookApi.BookChapters(
         items = ((number - 1) * 100 + 1..number * 100).map { ordinal -> OnlineSong(JSONObject()
             .put("source", "kw").put("songmid", "$id-$ordinal").put("albumId", id)
@@ -1051,4 +1168,10 @@ class BookCatalogNavigationTest {
             .put("img", "file:///catalog-fixture.jpg")) },
         hasMore = number < 15, metadata = KwBookApi.BookMetadata(total = 1500), page = number,
     )
+
+    private class FixtureContext(base: Context) : ContextWrapper(base) {
+        val root: File = Files.createTempDirectory(base.cacheDir.toPath(), "book-catalog-nav-").toFile()
+        override fun getApplicationContext(): Context = this
+        override fun getCacheDir(): File = File(root, "cache").apply { mkdirs() }
+    }
 }

@@ -103,7 +103,7 @@ class BookChapterPagingTest {
     @Test fun staleOrdinalIsOnlyAHintAndExactUidIsFoundInAnotherPage() = kotlinx.coroutines.runBlocking {
         val requests = mutableListOf<Int>()
         val target = chapter(203, 3)
-        val found = findBookChapterPage(2, { it.uid == target.uid }) { page ->
+        val found = findBookChapterPage(2, { it.uid == target.uid }) { page, _ ->
             requests += page
             chapters(page, ((page - 1) * 100 + 1)..(page * 100))
         }
@@ -115,7 +115,7 @@ class BookChapterPagingTest {
     @Test fun pastEndHintRestartsAtTheFirstPageAndFindsTheOriginalChapter() = kotlinx.coroutines.runBlocking {
         val requests = mutableListOf<Int>()
         val target = chapter(905, 10)
-        val found = findBookChapterPage(10, { it.uid == target.uid }) { page ->
+        val found = findBookChapterPage(10, { it.uid == target.uid }) { page, _ ->
             requests += page
             val response = when (page) {
                 10 -> JSONObject("""{"code":-1,"msg":"没有此专辑"}""")
@@ -141,7 +141,7 @@ class BookChapterPagingTest {
         )) {
             val requests = mutableListOf<Int>()
             val failure = runCatching {
-                findBookChapterPage(10, { false }) { page ->
+                findBookChapterPage(10, { false }) { page, _ ->
                     requests += page
                     KwBookApi.albumPageFromResponse("42", page, response)
                 }
@@ -154,7 +154,7 @@ class BookChapterPagingTest {
     @Test fun missingFirstPageAfterStaleHintStillReportsUnavailableAlbum() = kotlinx.coroutines.runBlocking {
         val requests = mutableListOf<Int>()
         val failure = runCatching {
-            findBookChapterPage(10, { false }) { page ->
+            findBookChapterPage(10, { false }) { page, _ ->
                 requests += page
                 KwBookApi.albumPageFromResponse("42", page, JSONObject("""{"code":-1,"msg":"没有此专辑"}"""))
             }
@@ -166,14 +166,14 @@ class BookChapterPagingTest {
     @Test fun missingUidNeverFallsBackToAnotherChapterAndRepeatedPagesStopSearch() = kotlinx.coroutines.runBlocking {
         val requests = mutableListOf<Int>()
         val repeated = runCatching {
-            findBookChapterPage(1, { it.uid == "missing" }) { page ->
+            findBookChapterPage(1, { it.uid == "missing" }) { page, _ ->
                 requests += page
                 chapters(page, 1..100)
             }
         }.exceptionOrNull()
         assertEquals("目录返回了重复内容，请重试", repeated?.message)
         assertEquals(listOf(1, 2), requests)
-        assertNull(findBookChapterPage(5, { it.uid == "missing" }) { page ->
+        assertNull(findBookChapterPage(5, { it.uid == "missing" }) { page, _ ->
             chapters(page, 1..100).copy(hasMore = false)
         })
     }
@@ -181,12 +181,12 @@ class BookChapterPagingTest {
     @Test fun incompleteCatalogCanRetryInsteadOfDeclaringTheChapterMissing() = kotlinx.coroutines.runBlocking {
         val target = chapter(101, 2)
         val failure = runCatching {
-            findBookChapterPage(2, { it.uid == target.uid }) { page ->
+            findBookChapterPage(2, { it.uid == target.uid }) { page, _ ->
                 if (page == 1) chapters(1, 1..100) else KwBookApi.BookChapters(emptyList(), false, page = page)
             }
         }.exceptionOrNull()
         assertEquals("目录读取不完整，请重试", failure?.message)
-        val found = findBookChapterPage(2, { it.uid == target.uid }) { page -> chapters(page, 101..200) }
+        val found = findBookChapterPage(2, { it.uid == target.uid }) { page, _ -> chapters(page, 101..200) }
         assertEquals(2, found?.page)
         assertTrue(found!!.items.any { it.uid == target.uid })
     }
@@ -218,11 +218,11 @@ class BookChapterPagingTest {
         )
         for (episode in listOf(100, 101)) {
             val matches: (OnlineSong) -> Boolean = { bookEpisodeNumber(it.name) == episode }
-            val result = findBookChapterPage(BookCatalogPaging.pageForOrdinal(episode)!!, matches) { sourcePages.getValue(it) }
+            val result = findBookChapterPage(BookCatalogPaging.pageForOrdinal(episode)!!, matches) { page, _ -> sourcePages.getValue(page) }
             assertEquals(2, result?.page)
             assertEquals(episode, bookEpisodeNumber(result!!.items.first(matches).name))
         }
-        assertNull(findBookChapterPage(1, { bookEpisodeNumber(it.name) == 96 }) { sourcePages.getValue(it) })
+        assertNull(findBookChapterPage(1, { bookEpisodeNumber(it.name) == 96 }) { page, _ -> sourcePages.getValue(page) })
     }
 
     private fun named(name: String) = OnlineSong(JSONObject().put("source", "kw").put("songmid", name).put("name", name))

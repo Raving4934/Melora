@@ -2,14 +2,14 @@ package com.leyu.melora.ui.common
 
 import com.leyu.melora.playback.sdk.KwBookApi
 import com.leyu.melora.playback.sdk.KwBookPageUnavailableException
-import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlineSong
-import com.leyu.melora.playback.sdk.bookCatalogPageCacheKey
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.yield
 
 internal data class BookChapterMatch(val song: OnlineSong, val page: KwBookApi.BookChapters)
+internal typealias BookChapterSearchLoader =
+    suspend (Int, (KwBookApi.BookChapters) -> Unit) -> KwBookApi.BookChapters
 
 internal data class BookChapterSearchProgress(
     val matches: List<BookChapterMatch> = emptyList(),
@@ -22,8 +22,7 @@ internal data class BookChapterSearchProgress(
 internal suspend fun searchBookChapters(
     query: String,
     pages: MutableMap<Int, KwBookApi.BookChapters>,
-    load: suspend (Int) -> KwBookApi.BookChapters,
-    detailCacheKey: String? = null,
+    load: BookChapterSearchLoader,
     onUpdate: (BookChapterSearchProgress) -> Unit,
 ) {
     val keyword = query.trim()
@@ -44,7 +43,7 @@ internal suspend fun searchBookChapters(
     pages.toSortedMap().forEach { (page, data) -> collect(page, data) }
     currentCoroutineContext().ensureActive()
     publish()
-    scanBookChapterPages(load, pages, detailCacheKey) {
+    scanBookChapterPages(load, pages) {
         collect(it.page, it)
         publish(complete = !it.hasMore)
         false
@@ -55,11 +54,11 @@ internal suspend fun searchBookChapters(
 internal suspend fun findBookChapterPage(
     hintPage: Int,
     matches: (OnlineSong) -> Boolean,
-    load: suspend (Int) -> KwBookApi.BookChapters,
+    load: BookChapterSearchLoader,
 ): KwBookApi.BookChapters? {
     val hint = hintPage.coerceAtLeast(1)
     val hinted = try {
-        load(hint).copy(page = hint)
+        load(hint) { check(it.items.isNotEmpty()) { "目录读取不完整，请重试" } }.copy(page = hint)
     } catch (unavailable: KwBookPageUnavailableException) {
         if (hint == 1) throw unavailable
         null
@@ -67,13 +66,14 @@ internal suspend fun findBookChapterPage(
     currentCoroutineContext().ensureActive()
     if (hinted != null && hinted.items.any(matches)) return hinted
     // 只定位一章时保留提示页和已见 UID；不用为一次跳转在内存保留整本目录。
-    return scanBookChapterPages(load = { if (it == hint && hinted != null) hinted else load(it) }) { it.items.any(matches) }
+    return scanBookChapterPages(
+        load = { page, validate -> if (page == hint && hinted != null) hinted else load(page, validate) },
+    ) { it.items.any(matches) }
 }
 
 private suspend fun scanBookChapterPages(
-    load: suspend (Int) -> KwBookApi.BookChapters,
+    load: BookChapterSearchLoader,
     pages: MutableMap<Int, KwBookApi.BookChapters>? = null,
-    detailCacheKey: String? = null,
     stopAt: (KwBookApi.BookChapters) -> Boolean,
 ): KwBookApi.BookChapters? {
     val seen = hashSetOf<String>()
@@ -88,13 +88,7 @@ private suspend fun scanBookChapterPages(
         // 章节接口的失败响应也是空页，不允许据此宣布“整本没找到”。
         val data = pages?.get(page)?.takeIf(::containsNewChapter) ?: run {
             pages?.remove(page)
-            detailCacheKey?.let { key ->
-                OnlineCache.refresh<KwBookApi.BookChapters>(
-                    bookCatalogPageCacheKey(key, page), OnlineCache.CATALOG_TTL_MS,
-                    cancelWhenUnobserved = true,
-                    acceptCached = { it.page == page && containsNewChapter(it) },
-                ) { load(page).copy(page = page).also(::validate) }
-            } ?: load(page)
+            load(page, ::validate)
         }
         currentCoroutineContext().ensureActive()
         validate(data)

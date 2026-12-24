@@ -38,7 +38,7 @@ class BookChapterPickerInstrumentedTest {
         val selections = mutableListOf<Int>()
         compose.setContent {
             MeloraTheme {
-                if (open.value) BookChapterPicker(1568, 1, false, { open.value = false }, selections::add, {}, { mutableMapOf() }, { error("unexpected search") }, {})
+                if (open.value) BookChapterPicker(1568, 1, false, { open.value = false }, selections::add, {}, { mutableMapOf() }, { _, _ -> error("unexpected search") }, {})
             }
         }
         val field = compose.onNodeWithTag("book-chapter-query")
@@ -62,7 +62,7 @@ class BookChapterPickerInstrumentedTest {
         val open = mutableStateOf(true)
         compose.setContent {
             MeloraTheme {
-                if (open.value) BookChapterPicker(1568, 16, true, { open.value = false }, {}, selected::add, { mutableMapOf() }, { error("unexpected search") }, {})
+                if (open.value) BookChapterPicker(1568, 16, true, { open.value = false }, {}, selected::add, { mutableMapOf() }, { _, _ -> error("unexpected search") }, {})
             }
         }
         val range = compose.onNodeWithContentDescription("目录 1501–1568")
@@ -79,7 +79,7 @@ class BookChapterPickerInstrumentedTest {
             if (open.value) BookChapterPicker(
                 2393, 19, false, { open.value = false },
                 { error("定位当前不应按集号猜测") }, { error("定位当前不应选择分段") },
-                { mutableMapOf() }, { error("定位当前不应搜索标题") }, {},
+                { mutableMapOf() }, { _, _ -> error("定位当前不应搜索标题") }, {},
                 onLocateCurrent = { locations++ },
             )
         } }
@@ -109,7 +109,7 @@ class BookChapterPickerInstrumentedTest {
         val selected = mutableListOf<Int>()
         compose.setContent { MeloraTheme {
             if (open.value) BookChapterPicker(1568, 1, false, { open.value = false }, selected::add, {},
-                { mutableMapOf() }, { error("preview search interrupted") }, {})
+                { mutableMapOf() }, { _, _ -> error("preview search interrupted") }, {})
         } }
         val field = compose.onNodeWithTag("book-chapter-query")
         val action = compose.onNodeWithTag("book-chapter-query-action")
@@ -152,7 +152,7 @@ class BookChapterPickerInstrumentedTest {
             MeloraTheme {
                 if (open.value) BookChapterPicker(
                     1568, 1, false, { open.value = false }, {}, {}, { mutableMapOf() },
-                    { requestedPage ->
+                    { requestedPage, _ ->
                         loadCalls++
                         if (loadCalls == 1) {
                             loadEntered.complete(requestedPage)
@@ -210,7 +210,7 @@ class BookChapterPickerInstrumentedTest {
 
     @Test fun shortCatalogWrapsItsSingleRowInsteadOfKeepingEmptyHalfScreen() {
         compose.setContent { MeloraTheme {
-            BookChapterPicker(297, 1, false, {}, {}, {}, { mutableMapOf() }, { error("unexpected search") }, {})
+            BookChapterPicker(297, 1, false, {}, {}, {}, { mutableMapOf() }, { _, _ -> error("unexpected search") }, {})
         } }
         val drawer = compose.onNodeWithTag("book-chapter-picker")
         compose.awaitStable(drawer)
@@ -229,7 +229,7 @@ class BookChapterPickerInstrumentedTest {
         compose.setContent { MeloraTheme {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 1.6f)) {
                 BookChapterPicker(2393, 24, false, {}, {}, {}, { mutableMapOf() },
-                    { error("unexpected search") }, {})
+                    { _, _ -> error("unexpected search") }, {})
             }
         } }
         compose.awaitStable(compose.onNodeWithContentDescription("目录 2301–2393"))
@@ -263,7 +263,7 @@ class BookChapterPickerInstrumentedTest {
         val song = OnlineSong(JSONObject().put("source", "kw").put("songmid", "numeric-title").put("name", "1984"))
         compose.setContent { MeloraTheme {
             if (open.value) BookChapterPicker(297, 1, false, { open.value = false }, episodes::add, {},
-                { mutableMapOf() }, { loads++; KwBookApi.BookChapters(listOf(song), false) }, selected::add)
+                { mutableMapOf() }, { _, _ -> loads++; KwBookApi.BookChapters(listOf(song), false) }, selected::add)
         } }
         val field = compose.onNodeWithTag("book-chapter-query")
         compose.awaitStable(field)
@@ -283,7 +283,7 @@ class BookChapterPickerInstrumentedTest {
         val pending = CompletableDeferred<KwBookApi.BookChapters>()
         compose.setContent { MeloraTheme {
             BookChapterPicker(297, 1, false, {}, {}, {}, { mutableMapOf() },
-                { started.complete(Unit); pending.await() }, {})
+                { _, _ -> started.complete(Unit); pending.await() }, {})
         } }
         val field = compose.onNodeWithTag("book-chapter-query")
         compose.awaitStable(field)
@@ -303,7 +303,7 @@ class BookChapterPickerInstrumentedTest {
     }
 
     @Test fun invalidOrdinalCannotBeSubmittedAndUnknownTotalDoesNotInventRanges() {
-        compose.setContent { MeloraTheme { BookChapterPicker(null, 1, false, {}, {}, {}, { mutableMapOf() }, { error("unexpected search") }, {}) } }
+        compose.setContent { MeloraTheme { BookChapterPicker(null, 1, false, {}, {}, {}, { mutableMapOf() }, { _, _ -> error("unexpected search") }, {}) } }
         compose.onNodeWithContentDescription("目录 1–100").assertDoesNotExist()
         compose.onNodeWithContentDescription("定位当前").assertIsNotEnabled()
         val field = compose.onNode(hasSetTextAction())

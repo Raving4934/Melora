@@ -19,6 +19,9 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -27,6 +30,18 @@ class SearchDataTest {
     private val keyword = "search-pagination-regression"
 
     @After fun cleanup() = OnlineCache.clear("search:songs:")
+
+    @Test fun homeRecommendationsCanPersistAndHistoryTermsStayOutOfTheKey() {
+        val history = listOf("私有关键词", "包含:边界")
+        val intent = searchIntentKey(history)
+        val key = searchRecommendationKey(SearchCategory.Song, "kw", intent)
+        assertTrue(history.none { it in key })
+        assertNotEquals(intent, searchIntentKey(history.reversed()))
+        assertNotEquals(searchIntentKey(listOf("ab", "c")), searchIntentKey(listOf("a", "bc")))
+        assertNotNull(OnlineCache.capturePageSnapshot(key))
+        assertNull(OnlineCache.capturePageSnapshot(songSearchCacheKey("kw", history.first(), 1)))
+        assertNull(OnlineCache.capturePageSnapshot("search:tips:kw:${history.first()}"))
+    }
 
     @Test fun playlistSearchStopsAtTheReportedTotalAndSupportsSourcesWithoutTotals() {
         val list = listOf(OnlinePlaylist(JSONObject().put("source", "tx").put("id", "42").put("name", "测试")))

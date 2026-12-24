@@ -71,7 +71,9 @@ import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlatformSource
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlineRepository
+import com.leyu.melora.playback.sdk.PageCodec
 import com.leyu.melora.playback.sdk.Tag
+import com.leyu.melora.playback.sdk.TagGroup
 import com.leyu.melora.playback.sdk.TagInfo
 import com.leyu.melora.ui.common.CardWhite
 import com.leyu.melora.ui.common.ChromeActionSurface
@@ -82,8 +84,39 @@ import com.leyu.melora.ui.common.runCatchingCancellable
 import com.leyu.melora.ui.theme.LightSheetFrost
 import com.leyu.melora.ui.theme.MeloraAppearance
 import kotlinx.coroutines.delay
+import org.json.JSONArray
+import org.json.JSONObject
 
 private val AllPlaylists = Tag("", "全部歌单")
+private const val PLAYLIST_TAGS_TTL_MS = 7L * 24 * 60 * 60 * 1_000
+
+private fun TagInfo.hasTags() = hotTag.isNotEmpty() || tags.any { it.list.isNotEmpty() }
+
+private fun List<Tag>.encodeTags() = JSONArray().apply {
+    forEach { tag -> put(JSONObject().put("id", tag.id).put("name", tag.name)) }
+}
+
+private fun JSONArray.decodeTags(): List<Tag> = List(length()) { index ->
+    val tag = getJSONObject(index)
+    Tag(tag.getString("id"), tag.getString("name"))
+}
+
+internal val playlistTagsCodec = PageCodec<TagInfo>(
+    "playlist_tags",
+    { value ->
+        val groups = JSONArray().apply {
+            value.tags.forEach { group -> put(JSONObject().put("name", group.name).put("tags", group.list.encodeTags())) }
+        }
+        JSONObject().put("hot", value.hotTag.encodeTags()).put("groups", groups)
+    },
+    { data ->
+        val groups = data.getJSONArray("groups")
+        TagInfo(data.getJSONArray("hot").decodeTags(), List(groups.length()) { index ->
+            val group = groups.getJSONObject(index)
+            TagGroup(group.getString("name"), group.getJSONArray("tags").decodeTags())
+        }).takeIf(TagInfo::hasTags)
+    },
+)
 
 /**
  * 歌单页顶栏筛选项（互相独立）：
@@ -283,14 +316,16 @@ private fun PlaylistCategorySheet(onDismiss: () -> Unit) {
     val cacheKey = "playlistTags.$platformId"
     var tagInfo by remember(cacheKey) { mutableStateOf(OnlineCache.peek<TagInfo>(cacheKey)) }
     LaunchedEffect(cacheKey) {
-        val cached = OnlineCache.get<TagInfo>(cacheKey, OnlineCache.CATALOG_TTL_MS)
-        if (cached != null) {
-            tagInfo = cached
-            return@LaunchedEffect
-        }
-        val fresh = runCatchingCancellable { OnlineRepository.playlistTags(context, platformId) }.getOrNull()
-        if (fresh != null && (fresh.hotTag.isNotEmpty() || fresh.tags.any { it.list.isNotEmpty() })) {
-            OnlineCache.put(cacheKey, fresh)
+        val fresh = runCatchingCancellable {
+            OnlineCache.refreshPage(
+                context, cacheKey, PLAYLIST_TAGS_TTL_MS, playlistTagsCodec,
+                cancelWhenUnobserved = true,
+                acceptCached = TagInfo::hasTags,
+                cacheResult = TagInfo::hasTags,
+                onCached = { tagInfo = it },
+            ) { OnlineRepository.playlistTags(context, platformId) }
+        }.getOrNull()
+        if (fresh?.hasTags() == true) {
             tagInfo = fresh
         } else if (tagInfo == null) {
             tagInfo = TagInfo(emptyList(), emptyList())

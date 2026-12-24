@@ -299,10 +299,9 @@ internal fun BookChapterPicker(
     onSelectEpisode: (Int) -> Unit,
     onSelectPage: (Int) -> Unit,
     searchPages: () -> MutableMap<Int, KwBookApi.BookChapters>,
-    loadSearchPage: suspend (Int) -> KwBookApi.BookChapters,
+    loadSearchPage: BookChapterSearchLoader,
     onSelectChapter: (BookChapterMatch) -> Unit,
     onLocateCurrent: (() -> Unit)? = null,
-    detailCacheKey: String? = null,
 ) {
     val sheetState = rememberMeloraBottomSheetState(skipPartiallyExpanded = true)
     val closeSheet = rememberSheetDismiss(sheetState)
@@ -323,7 +322,7 @@ internal fun BookChapterPicker(
         progress = progress.copy(complete = false)
         try {
             delay(300)
-            searchBookChapters(input.keyword, searchPages(), loadSearchPage, detailCacheKey) { progress = it }
+            searchBookChapters(input.keyword, searchPages(), loadSearchPage) { progress = it }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {

@@ -1,17 +1,25 @@
 package com.leyu.melora.ui.discover
 
+import android.content.Context
+import android.content.ContextWrapper
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
+import java.io.File
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class MillionPlaylistsSnapshotTest {
+    @get:Rule val temporaryFolder = TemporaryFolder()
+
     @After fun cleanup() = OnlineCache.clear(MILLION_PLAYLISTS_CACHE_KEY)
 
     private fun playlist(id: String, count: Long = 1_000_000, source: String = "kw") = OnlinePlaylist(
-        JSONObject().put("id", id).put("source", source).put("play_num", count),
+        JSONObject().put("id", id).put("name", id).put("source", source).put("play_num", count),
     )
 
     @Test fun firstPageKeepsTheExistingMillionThreshold() {
@@ -30,6 +38,31 @@ class MillionPlaylistsSnapshotTest {
         assertEquals(3, restored.page + 1)
         assertTrue(restored.hasMore)
         assertEquals(listOf("a"), first.items.map { it.id })
+    }
+
+    @Test fun restartRestoresOnlyTheFirstPageAndAppendingDoesNotExtendItsFreshness() = runBlocking {
+        val directory = temporaryFolder.newFolder()
+        val context = object : ContextWrapper(null) {
+            override fun getCacheDir(): File = directory
+            override fun getApplicationContext(): Context = this
+        }
+        val key = MILLION_PLAYLISTS_CACHE_KEY
+        val first = millionPlaylistsSnapshot(null, listOf(playlist("first")), 1)
+        val writtenAt = System.currentTimeMillis() - MILLION_PLAYLISTS_TTL_MS - 60_000L
+        assertTrue(OnlineCache.persist(context, key, first, checkNotNull(OnlineCache.capturePageSnapshot(key)),
+            writtenAt, millionPlaylistsCodec))
+
+        val restored = checkNotNull(OnlineCache.hydrate(context, key, millionPlaylistsCodec))
+        val appended = millionPlaylistsSnapshot(restored, listOf(playlist("next")), 2)
+        assertTrue(OnlineCache.replaceIfSame(key, restored, appended))
+        assertEquals(listOf("first", "next"), OnlineCache.peek<MillionPlaylistsSnapshot>(key)?.items?.map { it.id })
+        assertNull(OnlineCache.get<MillionPlaylistsSnapshot>(key, MILLION_PLAYLISTS_TTL_MS))
+
+        OnlineCache.clear(key)
+        val afterRestart = checkNotNull(OnlineCache.hydrate(context, key, millionPlaylistsCodec))
+        assertEquals(listOf("first"), afterRestart.items.map { it.id })
+        assertEquals(1, afterRestart.page)
+        assertTrue(afterRestart.hasMore)
     }
 
     @Test fun lastPageAndEmptyResultsStayTerminalWhenCached() {

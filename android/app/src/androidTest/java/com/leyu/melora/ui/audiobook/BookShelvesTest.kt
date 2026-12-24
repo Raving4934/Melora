@@ -26,6 +26,7 @@ import com.leyu.melora.playback.sdk.KwBookUnavailableException
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineSong
+import com.leyu.melora.playback.sdk.bookCatalogPageCacheKey
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.boundsInSameFrame
 import com.leyu.melora.ui.common.SongListStateProvider
@@ -46,7 +47,7 @@ class BookShelvesTest {
     private val previousRecents = UserLibrary.recents.value
     private val ranksKey = BOOK_RANK_TABS_KEY
     private val rankKey = "book.rank.13.27"
-    private val albumKey = "playlistDetail.book.book_album_home1"
+    private val albumKey = bookCatalogPageCacheKey("playlistDetail.book.book_album_home1", 1)
     private val titles = listOf("小编推荐", "新书推荐", "男频热门推荐", "女频热门推荐")
     private val sections = titles.mapIndexed { i, label ->
         KwBookApi.BookSection("section-$i", label, (1..10).map { n ->

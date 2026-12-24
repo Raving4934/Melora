@@ -32,16 +32,18 @@ import org.junit.runner.RunWith
 class BoardBookDetailInstrumentedTest {
     @get:Rule val compose = createComposeRule()
     private val mounted = mutableStateOf(true)
+    private val fixtureId = System.nanoTime()
+    private val chartId = "fixture-$fixtureId"
+    private val albumId = "UiFixtureAlbum$fixtureId"
 
     @After fun cleanup() {
         compose.runOnIdle { mounted.value = false }
         compose.waitForIdle()
-        OnlineCache.clear("boardBooksPage.tx.75")
-        OnlineCache.clear("playlistDetail.book.tx.$ALBUM_ID")
+        OnlineCache.clear("boardBooksPage.tx.$chartId")
+        OnlineCache.clear("playlistDetail.book.tx.$albumId")
     }
 
     @Test fun retriesTheBookChartAndReturnsFromASecondPageAlbum() {
-        OnlineCache.clear("boardBooksPage.tx.75")
         val requestedPages = CopyOnWriteArrayList<Int>()
         val requestedChapters = CopyOnWriteArrayList<Pair<String, Int>>()
         var exitedChart = false
@@ -51,13 +53,13 @@ class BoardBookDetailInstrumentedTest {
                     SongListStateProvider {
                         BoardBookDetailContent(
                             PlatformSource.Tencent,
-                            BoardItem("tx__75", "有声榜", "75"),
+                            BoardItem("tx__$chartId", "有声榜", chartId),
                             onBack = { exitedChart = true },
                             loadPage = { _, source, id, page ->
-                                assertEquals("tx" to "75", source to id)
+                                assertEquals("tx" to chartId, source to id)
                                 requestedPages += page
                                 if (requestedPages.size == 1) error("榜单暂时读取失败")
-                                val bookId = if (page == 1) "UiFixtureFirst01" else ALBUM_ID
+                                val bookId = if (page == 1) "UiFixtureFirst$fixtureId" else albumId
                                 PlaylistPage(listOf(book(bookId, "榜单作品 $page")), 2, page, hasMore = page == 1)
                             },
                             loadChapters = { id, page ->
@@ -79,7 +81,7 @@ class BoardBookDetailInstrumentedTest {
         compose.awaitStable(secondBook)
         secondBook.performClick()
         compose.awaitStable(compose.onNodeWithText(CHAPTER_TITLE))
-        assertEquals(listOf(ALBUM_ID to 1), requestedChapters.toList())
+        assertEquals(listOf(albumId to 1), requestedChapters.toList())
 
         pressBack()
         compose.awaitStable(secondBook)
@@ -96,7 +98,6 @@ class BoardBookDetailInstrumentedTest {
         .put("albumId", id).put("albumName", "榜单作品 2").put("isBookChapter", true))
 
     private companion object {
-        const val ALBUM_ID = "UiFixtureAlbum01"
         const val CHAPTER_TITLE = "测试专辑第一章"
     }
 }

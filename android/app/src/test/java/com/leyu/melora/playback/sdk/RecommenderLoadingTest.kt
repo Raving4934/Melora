@@ -1,5 +1,8 @@
 package com.leyu.melora.playback.sdk
 
+import android.content.Context
+import android.content.ContextWrapper
+import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -18,14 +21,47 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class RecommenderLoadingTest {
+    @get:Rule val temporaryFolder = TemporaryFolder()
+
     private val testCachePrefix = "recommend.test.loading"
 
     @After
     fun cleanup() {
         OnlineCache.clear(testCachePrefix)
+    }
+
+    @Test
+    fun `new songs restore the saved discovery list and explicit refresh can replace it`() = runBlocking {
+        val directory = temporaryFolder.newFolder()
+        val context = object : ContextWrapper(null) {
+            override fun getCacheDir(): File = directory
+            override fun getApplicationContext(): Context = this
+        }
+        val boardKey = "recommend.base.board-songs.kw\u001f17\u001f1"
+        val first = listOf(song("saved-new-song", "original"))
+        val replacement = listOf(song("next-new-song", "next"))
+
+        try {
+            OnlineCache.put(boardKey, first)
+            assertEquals(first.map { it.uid }, Recommender.newSongs(context).map { it.uid })
+            OnlineCache.clear(Recommender.DISCOVER_NEW_SONGS_KEY)
+            Recommender.beginDiscoveryRefresh()
+            Recommender.refreshShared(boardKey, 60_000L, refresh = true) { replacement }
+
+            val displayed = mutableListOf<String>()
+            val restored = Recommender.newSongs(context, onCached = { displayed += it.map(OnlineSong::uid) })
+            assertEquals(first.map { it.uid }, restored.map { it.uid })
+            assertEquals(first.map { it.uid }, displayed)
+            assertEquals(replacement.map { it.uid }, Recommender.newSongs(context, refresh = true).map { it.uid })
+        } finally {
+            OnlineCache.clear(boardKey)
+            OnlineCache.clear(Recommender.DISCOVER_NEW_SONGS_KEY)
+        }
     }
 
     @Test
