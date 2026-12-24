@@ -27,7 +27,7 @@ import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.annotation.DelicateCoilApi
 import coil3.decode.DataSource
-import coil3.disk.DiskCache
+import com.leyu.melora.playback.BudgetImageCache
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import com.leyu.melora.CoverCacheLifecycle
@@ -54,7 +54,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import okio.Path.Companion.toOkioPath
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -374,7 +373,7 @@ class CoverImageCacheInstrumentedTest {
             private set
         private fun createLoader(): ImageLoader = MeloraApplication().newImageLoader(context).newBuilder()
             // 仅隔离测试存储位置；网络组件、缓存策略和淡入均来自生产工厂。
-            .diskCache(DiskCache.Builder().directory(directory.toOkioPath()).build())
+            .diskCache(BudgetImageCache(directory))
             .eventListener(object : EventListener() {
                 override fun onSuccess(request: ImageRequest, result: SuccessResult) {
                     results.add(request.data.toString() to result.dataSource)

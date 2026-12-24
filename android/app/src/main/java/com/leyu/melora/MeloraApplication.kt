@@ -10,8 +10,8 @@ import android.content.Intent
 import android.util.Log
 import androidx.core.content.edit
 import coil3.ImageLoader
-import coil3.disk.DiskCache
-import okio.Path.Companion.toOkioPath
+import com.leyu.melora.playback.BudgetImageCache
+import com.leyu.melora.playback.CacheBudget
 import com.leyu.melora.playback.CacheManager
 import coil3.annotation.ExperimentalCoilApi
 import coil3.network.DeDupeConcurrentRequestStrategy
@@ -104,6 +104,7 @@ class MeloraApplication : Application(), SingletonImageLoader.Factory {
             return
         }
         if (startupRecoveryPending) initializeSettings()
+        val _ = CacheBudget.start(this)
         startupRecoveryPending = false
 
         // 用户库、下载记录和一次性音源迁移互不依赖，并行放到 IO 线程；
@@ -201,12 +202,7 @@ class MeloraApplication : Application(), SingletonImageLoader.Factory {
     @OptIn(ExperimentalCoilApi::class)
     override fun newImageLoader(context: PlatformContext): ImageLoader =
         ImageLoader.Builder(context)
-            .diskCache {
-                DiskCache.Builder()
-                    .directory(context.cacheDir.resolve(CacheManager.IMAGE_DIR).toOkioPath())
-                    .maximumMaxSizeBytes(512L * 1024 * 1024)
-                    .build()
-            }
+            .diskCache { BudgetImageCache(context.cacheDir.resolve(CacheManager.IMAGE_DIR)) }
             .components {
                 add(OkHttpNetworkFetcherFactory(concurrentRequestStrategy = { DeDupeConcurrentRequestStrategy() }))
             }

@@ -43,7 +43,9 @@ enum class LyricSourceMode(val storageValue: String) {
 
 /** 唯一渐进加载链路：先显示已有歌词，匹配结果只更新缓存；物理标签写入由用户单独确认。 */
 object LyricRepository {
-    private val cache = LyricCacheStore()
+    private val cache = LyricCacheStore(onDiskChanged = CacheBudget::changed)
+
+    private fun cacheDirectory(context: Context) = File(context.cacheDir, "lyrics")
 
     private fun choices(context: Context) = LyricChoiceStore(File(context.filesDir, "lyric_choices"))
 
@@ -82,7 +84,7 @@ object LyricRepository {
         }
         val identity = matchedVersion(app, local)
         val version = identity.forWordPreference(preferWords)
-        val directory = File(app.cacheDir, "lyrics")
+        val directory = cacheDirectory(app)
         val snapshot = cache.peek(directory, track.audioUid, version)
         // 离线切换偏好时保留同一文件的可用歌词，旧策略的缓存不能阻止本次匹配。
         val cached = snapshot?.lyric ?: if (local != null && localLyric == null) {
@@ -119,7 +121,7 @@ object LyricRepository {
         app: Context, track: UiTrack, local: LocalPlaybackFile?, version: String,
         preferWords: Boolean, force: Boolean, background: Boolean,
     ): PlayerLyric? {
-        val directory = File(app.cacheDir, "lyrics")
+        val directory = cacheDirectory(app)
         while (true) {
             val generation = cache.generation()
             try {
@@ -148,8 +150,11 @@ object LyricRepository {
 
     suspend fun clear(context: Context) = withContext(Dispatchers.IO) {
         com.leyu.melora.playback.sdk.OnlineCache.clear(SourceResolver.LYRIC_LOOKUP_PREFIX)
-        cache.clear(File(context.cacheDir, "lyrics"))
+        cache.clear(cacheDirectory(context))
     }
+
+    internal fun trimDisk(context: Context, maxBytes: Long): Long =
+        cache.trimDisk(cacheDirectory(context), maxBytes)
 
     private fun readEmbedded(context: Context, track: UiTrack, local: LocalPlaybackFile): PlayerLyric? {
         val source = LocalTagReader.embeddedLyrics(context, local.uri)?.parse().orEmpty()
@@ -205,20 +210,22 @@ internal fun chooseLyric(track: UiTrack, embedded: PlayerLyric?, matched: Player
 internal class LyricCacheStore(
     private val maxEntries: Int = 64,
     private val maxMemoryBytes: Long = 4L * 1024 * 1024,
-    private val maxDiskFiles: Int = 500,
-    private val maxDiskBytes: Long = 16L * 1024 * 1024,
+    private val maxDiskFiles: Int = 3000,
+    private val diskByteLimit: () -> Long = { CacheBudget.limits.lyricBytes },
     private val ttlMs: Long = 7L * 24 * 60 * 60 * 1000,
     private val now: () -> Long = System::currentTimeMillis,
+    private val onDiskChanged: () -> Unit = {},
 ) {
     private data class Entry(val lyric: PlayerLyric, val savedAt: Long, val bytes: Long, val cacheVersion: Int)
     private data class Result(val lyric: PlayerLyric?)
     private data class DiskEntry(val file: File, val bytes: Long, val modified: Long, val obsolete: Boolean)
+    private data class DiskUsage(val directory: File, var count: Int, var bytes: Long, var modified: Long)
+    private fun currentUsage(directory: File) =
+        diskUsage?.takeIf { it.directory == directory && it.modified == directory.lastModified() }
     private val lock = Any()
     private val entries = LinkedHashMap<String, Entry>(16, .75f, true)
     private var memoryBytes = 0L
-    private var diskDirectory: File? = null
-    private var spareFiles = 0
-    private var spareBytes = 0L
+    private var diskUsage: DiskUsage? = null
     @Volatile private var epoch = 0L
     private val flights = SingleFlight<String, Result>(CoroutineScope(SupervisorJob() + Dispatchers.IO), lock)
 
@@ -274,8 +281,21 @@ internal class LyricCacheStore(
         epoch = flights.fence()
         entries.clear()
         memoryBytes = 0
-        diskDirectory = null
-        if (directory.exists() && !directory.deleteRecursively()) throw IOException("部分歌词缓存无法删除，请重试")
+        diskUsage = null
+        if (directory.exists()) {
+            try {
+                if (!directory.deleteRecursively()) throw IOException("部分歌词缓存无法删除，请重试")
+            } finally {
+                onDiskChanged()
+            }
+        }
+    }
+
+    fun trimDisk(directory: File, maxBytes: Long): Long = synchronized(lock) {
+        val limit = maxBytes.coerceAtLeast(0L)
+        val usage = currentUsage(directory)
+        if (usage != null && usage.bytes <= limit && usage.count <= fileLimit(limit)) usage.bytes
+        else scanAndTrim(directory, limit)
     }
 
     /** 调用方持有lock；peek和load共用同一磁盘/内存读取与LRU路径。 */
@@ -304,8 +324,9 @@ internal class LyricCacheStore(
     private fun read(directory: File, key: String, uid: String, version: String): Entry? {
         val file = File(directory, "$key.json")
         if (!file.isFile) return null
+        val size = file.length()
         val entry = try {
-            if (file.length() > MAX_FILE_BYTES) null else {
+            if (size > MAX_FILE_BYTES) null else {
                 val text = file.readText()
                 val obj = JSONObject(text)
                 val savedAt = obj.optLong("savedAt", -1)
@@ -315,40 +336,71 @@ internal class LyricCacheStore(
                 else decodePlayerLyric(obj)?.let { Entry(it, savedAt, text.length * 2L, cacheVersion) }
             }
         } catch (_: Exception) { null }
-        if (entry == null) file.delete()
+        if (entry == null && file.delete()) {
+            diskUsage = null
+            onDiskChanged()
+        }
         return entry
     }
 
     private fun write(directory: File, key: String, bytes: ByteArray) {
+        val limit = diskByteLimit().coerceAtLeast(0L)
+        if (fileLimit(limit) == 0 || bytes.size > limit) return
+        val file = File(directory, "$key.json")
+        val usage = currentUsage(directory)
+        val previousBytes = if (usage == null) 0L else file.length()
+        val newFile = usage != null && previousBytes == 0L && !file.exists()
         writeLyricFile(directory, key, bytes).setLastModified(now())
-        // 两次盘点之间用新增文件大小保守扣减余量。覆盖写至多让下一次盘点提前。
-        if (directory == diskDirectory && spareFiles > 0 && bytes.size <= spareBytes) {
-            spareFiles--
-            spareBytes -= bytes.size
-            return
+        if (usage != null) {
+            if (newFile) usage.count++
+            usage.bytes = (usage.bytes + bytes.size - previousBytes).coerceAtLeast(0L)
+            usage.modified = directory.lastModified()
         }
-        // 首次写入和触及容量预算时再盘点；mtime 仍是磁盘淘汰的依据。
+        if (usage == null || usage.count > maxDiskFiles || usage.bytes > limit) {
+            scanAndTrim(directory, limit, file, bytes.size.toLong())
+        }
+        onDiskChanged()
+    }
+
+    private fun fileLimit(maxBytes: Long): Int = if (maxBytes == 0L) 0 else maxDiskFiles
+
+    /** 首次访问与超限时盘点；每次容量淘汰留出少量余量，用于后续写入。 */
+    private fun scanAndTrim(directory: File, maxBytes: Long, keep: File? = null, keepBytes: Long = 0L): Long {
         val files = directory.listFiles()?.mapNotNull { file ->
             try {
                 val stat = Files.readAttributes(file.toPath(), BasicFileAttributes::class.java)
-                if (stat.isRegularFile) DiskEntry(file, stat.size(), stat.lastModifiedTime().toMillis(), !CACHE_FILE.matches(file.name)) else null
+                if (stat.isRegularFile) {
+                    val size = stat.size()
+                    DiskEntry(file, size, stat.lastModifiedTime().toMillis(), !CACHE_FILE.matches(file.name) || size > MAX_FILE_BYTES)
+                } else null
             } catch (_: IOException) { null }
         }.orEmpty()
-        var diskBytes = files.sumOf { it.bytes }
-        var count = files.size
-        if (count > maxDiskFiles || diskBytes > maxDiskBytes || files.any { it.obsolete }) for (entry in files.sortedBy { it.modified }) {
-            // 旧命名缓存只回收，不保留双套协议；保持原有mtime淘汰次序。
-            if (!entry.obsolete && count <= maxDiskFiles && diskBytes <= maxDiskBytes) continue
-            if (entry.file.delete()) { count--; diskBytes -= entry.bytes }
+        val usage = DiskUsage(directory, files.size, files.sumOf { it.bytes }, 0L)
+        val fileCap = fileLimit(maxBytes)
+        val targetCount = if (usage.count > fileCap) fileCap - fileCap / 10 else fileCap
+        val targetBytes = if (usage.bytes > maxBytes && maxBytes >= MIN_BATCH_BYTES) {
+            maxOf(maxBytes - maxBytes / 10, keepBytes)
+        } else maxBytes
+        if (usage.count > fileCap || usage.bytes > maxBytes || files.any { it.obsolete }) {
+            val oldestFirst = compareBy<DiskEntry>({ !it.obsolete }, { it.file == keep }, { it.modified })
+            for (entry in files.sortedWith(oldestFirst)) {
+                if (!entry.obsolete && usage.count <= targetCount && usage.bytes <= targetBytes) break
+                if (entry.file.delete()) {
+                    usage.count--
+                    usage.bytes -= entry.bytes
+                }
+            }
         }
-        diskDirectory = directory
-        spareFiles = maxDiskFiles - count
-        spareBytes = maxDiskBytes - diskBytes
+        usage.modified = directory.lastModified()
+        diskUsage = usage
+        if (keep == null && usage.count != files.size) onDiskChanged()
+        return usage.bytes
     }
 
     private companion object {
         const val CACHE_VERSION = 3
         const val MAX_FILE_BYTES = 2L * 1024 * 1024
+        const val MIN_BATCH_BYTES = 1024L * 1024
         val CACHE_FILE = Regex("[a-f0-9]{64}\\.json")
     }
 }

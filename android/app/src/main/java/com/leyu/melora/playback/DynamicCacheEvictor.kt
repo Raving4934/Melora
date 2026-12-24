@@ -7,11 +7,19 @@ import androidx.media3.datasource.cache.CacheSpan
 import java.util.LinkedHashMap
 import java.io.IOException
 
-/** 可在运行时读取容量设置的按资源 LRU 淘汰器。 */
+/** 可在运行时读取可用额度的按资源 LRU 淘汰器。 */
 @androidx.annotation.OptIn(UnstableApi::class)
-class DynamicCacheEvictor(private val maxBytesProvider: () -> Long) : CacheEvictor {
+class DynamicCacheEvictor(
+    private val isPlaying: (String) -> Boolean = { false },
+    private val onWrite: () -> Unit = {},
+    private val maxBytesProvider: () -> Long,
+) : CacheEvictor {
     private val sizes = LinkedHashMap<String, Long>()
+    private val activeResources = mutableMapOf<String, Int>()
+    @Volatile
     private var currentBytes = 0L
+    @Volatile
+    private var blocked = false
     private var cache: Cache? = null
     private var initialized = false
 
@@ -24,7 +32,6 @@ class DynamicCacheEvictor(private val maxBytesProvider: () -> Long) : CacheEvict
     @Synchronized
     override fun onStartFile(cache: Cache, key: String, position: Long, length: Long) {
         this.cache = cache
-        trimLocked(cache)
     }
 
     @Synchronized
@@ -32,7 +39,10 @@ class DynamicCacheEvictor(private val maxBytesProvider: () -> Long) : CacheEvict
         this.cache = cache
         recordAddedLocked(span.key, span.length)
         // 初始化按磁盘枚举顺序回放分片；收齐真实访问时间后才能决定淘汰谁。
-        if (initialized) trimLocked(cache)
+        if (initialized) {
+            trimLocked(cache)
+            onWrite()
+        }
     }
 
     @Synchronized
@@ -49,7 +59,6 @@ class DynamicCacheEvictor(private val maxBytesProvider: () -> Long) : CacheEvict
             recordRemovedLocked(oldSpan.key, oldSpan.length)
             recordAddedLocked(newSpan.key, newSpan.length)
         }
-        trimLocked(cache)
     }
 
     /**
@@ -63,12 +72,34 @@ class DynamicCacheEvictor(private val maxBytesProvider: () -> Long) : CacheEvict
         trimLocked(cache)
     }
 
-    /** 立即按当前设置值收缩缓存（设置页调整大小时调用）。 */
+    /** 账本已随分片回调更新。容量变化时仅裁剪，避免重扫目录。 */
     fun trimNow(target: Cache) {
         withCacheLock(target) {
-            refreshFromCacheLocked(target)
             trimLocked(target)
         }
+    }
+
+    @Synchronized
+    internal fun retain(key: String) {
+        activeResources[key] = (activeResources[key] ?: 0) + 1
+    }
+
+    /** 返回是否可能有先前因保护而无法回收的资源。 */
+    @Synchronized
+    internal fun release(key: String): Boolean {
+        val holders = activeResources[key] ?: return false
+        if (holders > 1) {
+            activeResources[key] = holders - 1
+            return false
+        }
+        activeResources.remove(key)
+        return blocked && key in sizes
+    }
+
+    /** 音频缓冲不参与额度。只在全部可回收空间耗尽时暂停新分片落盘。 */
+    internal fun canWrite(): Boolean {
+        val max = maxBytesProvider()
+        return max > 0L && (!blocked || currentBytes < max)
     }
 
     /** 清空全部缓存内容（播放服务运行中安全清理）。 */
@@ -89,6 +120,9 @@ class DynamicCacheEvictor(private val maxBytesProvider: () -> Long) : CacheEvict
 
     @Synchronized
     internal fun trackedBytes(key: String? = null): Long = if (key == null) currentBytes else sizes[key] ?: 0L
+
+    @Synchronized
+    internal fun initializedBytes(): Long? = currentBytes.takeIf { initialized }
 
     private inline fun withCacheLock(cache: Cache, action: () -> Unit) {
         synchronized(cache) {
@@ -121,17 +155,20 @@ class DynamicCacheEvictor(private val maxBytesProvider: () -> Long) : CacheEvict
     }
 
     private fun trimLocked(cache: Cache) {
-        val max = maxBytesProvider()
-        if (max == 0L) return
-        while (currentBytes > max && sizes.isNotEmpty()) {
-            val key = sizes.keys.first()
+        val max = maxBytesProvider().coerceAtLeast(0L)
+        while (currentBytes > max) {
+            val key = sizes.keys.firstOrNull { !isProtected(it) } ?: break
             val before = currentBytes
             val removed = runCatching { cache.removeResource(key) }.isSuccess
             // 淘汰失败不能阻断正常播放，也不能丢弃失败资源的大小账本或陷入死循环。
             if (!removed || currentBytes >= before) {
                 refreshFromCacheLocked(cache)
-                break
+                blocked = true
+                return
             }
         }
+        blocked = currentBytes >= max && sizes.keys.all(::isProtected)
     }
+
+    private fun isProtected(key: String): Boolean = key in activeResources || isPlaying(key)
 }

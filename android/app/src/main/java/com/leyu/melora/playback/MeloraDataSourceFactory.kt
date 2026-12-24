@@ -107,7 +107,7 @@ object TrackRegistry {
         resolved(uid)?.takeIf { it.itemUri == null || it.itemUri == itemUri }
 
     internal fun cacheResourceFor(uid: String, itemUri: Uri?): AudioCacheResource? =
-        itemUri?.let { current -> resolved(uid, current)?.cacheResource }
+        itemUri?.let { current -> resolved(uid, current)?.takeUnless { it.fromCompleteCache }?.cacheResource }
 
     /** 本地资源（下载文件或本地媒体文件）：播放层据此跳过网络预取/重试。 */
     fun isLocalResource(uid: String): Boolean = resolved(uid)?.resourceId in LOCAL_RESOURCE_IDS
@@ -265,7 +265,7 @@ class MeloraDataSourceFactory(context: Context, base: DataSource.Factory) : Data
         AudioCacheStore.cachedPlaybackResource(appContext, song, preferredQuality)?.let { cached ->
             TrackRegistry.notifyResolved(uid, cached.actualQuality, audioResourceId(cached.key), preferredQuality,
                 cached.sourceIdentity.substringBefore('_'), fromCompleteCache = true, sourceQuality = cached.sourceQuality,
-                itemUri = uri, entry = entry)
+                cacheResource = cached, itemUri = uri, entry = entry)
             return AudioCacheStore.applyToDataSpec(cached, dataSpec)
         }
 

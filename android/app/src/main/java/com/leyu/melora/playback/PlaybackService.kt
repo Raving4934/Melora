@@ -295,6 +295,7 @@ class PlaybackService : MediaSessionService() {
             player.release()
         }
         mediaSession = null
+        AudioCacheStore.protectPlayingResource(null)
         PlaybackController.forgetRetiredTracks(registeredQueue)
         registeredQueue = emptySet()
     }

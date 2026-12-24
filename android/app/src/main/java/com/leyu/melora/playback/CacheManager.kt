@@ -48,7 +48,7 @@ private fun formatCacheUnit(value: Double, unit: String): String {
 object CacheManager {
     // Coil 3 默认磁盘缓存目录；统计口径必须与真实 ImageLoader 保持一致。
     internal const val IMAGE_DIR = "coil3_disk_cache"
-    private const val AUDIO_DIR = "audio_cache"
+    private const val AUDIO_DIR = AudioCacheStore.AUDIO_DIR
     private const val LYRIC_DIR = "lyrics"
 
     @Volatile
@@ -78,10 +78,6 @@ object CacheManager {
         )
         cachedStats = res
         res
-    }
-
-    suspend fun audioCacheBytes(context: Context): Long = withContext(Dispatchers.IO) {
-        directorySize(File(context.cacheDir, AUDIO_DIR))
     }
 
     /** 封面/图片缓存：Coil 内存 + 磁盘。 */

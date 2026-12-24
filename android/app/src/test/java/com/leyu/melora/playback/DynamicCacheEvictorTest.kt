@@ -1,6 +1,8 @@
 package com.leyu.melora.playback
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DynamicCacheEvictorTest {
@@ -59,9 +61,9 @@ class DynamicCacheEvictorTest {
     }
 
     @Test
-    fun zeroKeepsEveryResourceAndASmallPositiveLimitTrimsImmediately() {
+    fun unlimitedKeepsEveryResourceAndZeroDisablesAudioDiskWrites() {
         val mib = 1024L * 1024
-        var limit = 0L
+        var limit = Long.MAX_VALUE
         val evictor = DynamicCacheEvictor { limit }
         val cache = fakeCache(evictor, linkedMapOf("old" to 100 * mib, "recent" to 4 * mib), "unused")
         evictor.attach(cache)
@@ -72,6 +74,41 @@ class DynamicCacheEvictorTest {
         evictor.trimNow(cache)
         assertEquals(setOf("recent"), cache.keys)
         assertEquals(4 * mib, evictor.trackedBytes())
+
+        limit = 0L
+        evictor.trimNow(cache)
+        assertEquals(emptySet<String>(), cache.keys)
+        assertFalse(evictor.canWrite())
+    }
+
+    @Test
+    fun shrinkingLimitSkipsPlaybackAndDownloadUntilBothRelease() {
+        var playing: String? = "playing"
+        var limit = Long.MAX_VALUE
+        val evictor = DynamicCacheEvictor(isPlaying = { it == playing }) { limit }
+        val cache = fakeCache(evictor, linkedMapOf("playing" to 100L, "download" to 200L, "idle" to 80L), "unused")
+        evictor.attach(cache)
+        evictor.retain("download")
+        evictor.retain("download")
+
+        limit = 100L
+        evictor.trimNow(cache)
+        assertEquals(setOf("playing", "download"), cache.keys)
+        assertFalse(evictor.canWrite())
+        assertFalse(evictor.release("download"))
+        evictor.trimNow(cache)
+        assertEquals(setOf("playing", "download"), cache.keys)
+        assertTrue(evictor.release("download"))
+        evictor.trimNow(cache)
+        assertEquals(setOf("playing"), cache.keys)
+        assertFalse(evictor.canWrite())
+
+        playing = null
+        evictor.trimNow(cache)
+        assertTrue(evictor.canWrite())
+        limit = 0
+        evictor.trimNow(cache)
+        assertEquals(emptySet<String>(), cache.keys)
     }
 
     @Test

@@ -8,6 +8,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.util.Log
 import androidx.core.net.toUri
+import androidx.media3.datasource.DataSink
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -74,7 +75,7 @@ private const val META_RECORDING = META_PREFIX + "recording"
  */
 object AudioCacheStore {
     private const val TAG = "AudioCacheStore"
-    private const val AUDIO_DIR = "audio_cache"
+    internal const val AUDIO_DIR = "audio_cache"
     private const val CACHE_FRAGMENT_BYTES = 1024L * 1024L
     internal const val USER_AGENT = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36"
 
@@ -112,6 +113,9 @@ object AudioCacheStore {
     @Volatile
     private var evictor: DynamicCacheEvictor? = null
 
+    @Volatile
+    private var playingResource: String? = null
+
     private var prefetchJob: Job? = null
     private var prefetchKey: String? = null
 
@@ -124,7 +128,7 @@ object AudioCacheStore {
             upstream = mediaUpstreamFactory(appContext),
             blockOnCache = false,
         )
-        return MeloraDataSourceFactory(appContext, cacheFactory)
+        return MeloraDataSourceFactory(appContext) { cacheFactory.createDataSource().protectResource() }
     }
 
     /**
@@ -207,7 +211,7 @@ object AudioCacheStore {
     /** 普通歌曲形成有效播放记录后，在非计费网络后台补齐当前实际资源。 */
     internal fun prefetchCurrent(context: Context, resource: AudioCacheResource) {
         val appContext = context.applicationContext
-        if (!NetworkState.isUnmetered(appContext)) return
+        if (CacheBudget.audioBytes == 0L || evictor?.canWrite() == false || !NetworkState.isUnmetered(appContext)) return
         synchronized(prefetchLock) {
             if (prefetchKey == resource.key && prefetchJob?.isActive == true) return
             val previous = prefetchJob
@@ -238,19 +242,23 @@ object AudioCacheStore {
         }
     }
 
-    /** 设置变化后按当前容量上限在 IO 线程收缩。 */
-    fun trimNow(context: Context): Job = scope.launch {
-        try {
-            val target = obtainCache(context.applicationContext)
-            checkNotNull(evictor).trimNow(target)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            Log.w(TAG, "音频缓存裁剪失败", error)
-            PlaybackController.postMessage(context, "缓存上限已保存，暂时无法整理缓存")
-        } finally {
-            CacheManager.invalidateCachedStats()
-        }
+    /** 缓冲和暂停期间保留当前物理资源，切歌或停止后交回 LRU。 */
+    internal fun protectPlayingResource(key: String?) {
+        val previous = playingResource
+        if (previous == key) return
+        playingResource = key
+        if (evictor?.canWrite() == false) CacheBudget.changed()
+    }
+
+    /** 供共享额度的后台整理使用。 */
+    internal fun trackedBytes(): Long? = evictor?.initializedBytes()
+
+    internal fun trimBudget(context: Context): Long {
+        val target = obtainCache(context.applicationContext)
+        target.checkInitialization()
+        val tracker = checkNotNull(evictor)
+        tracker.trimNow(target)
+        return tracker.trackedBytes()
     }
 
     /** 等待后台补齐完全退出后安全清空共享缓存。 */
@@ -268,6 +276,7 @@ object AudioCacheStore {
         // 直接传已取得的实例，不依赖异步attach是否已完成。
         checkNotNull(evictor).clearAll(sharedCache)
         synchronized(metadataLock) { index = null }
+        CacheBudget.changed()
     }
 
     /** 播放解析后的真实 URL 与物理 key。 */
@@ -301,25 +310,31 @@ object AudioCacheStore {
 
     private suspend fun openComplete(context: Context, resource: AudioCacheResource): CachedAudioInput? {
         val sharedCache = obtainCache(context)
-        val metadata = sharedCache.getContentMetadata(resource.key)
-        val length = ContentMetadata.getContentLength(metadata)
-        if (length <= 0L || !sharedCache.isCached(resource.key, 0L, length)) return null
-        val complete = resource.withMetadata(metadata)
-        val dataSpec = DataSpec.Builder()
-            .setUri(complete.sourceUrl?.toUri() ?: "cache://melora/audio".toUri())
-            .setKey(complete.key)
-            .setLength(length)
-            .build()
         val dataSource = CacheDataSource.Factory()
             .setCache(sharedCache)
             .setFlags(CacheDataSource.FLAG_BLOCK_ON_CACHE)
             .createDataSource()
+        val release = retainResource(resource.key)
+        var opened = false
         return try {
-            runInterruptible { dataSource.openAsInput(dataSpec, complete, completeCacheHit = true) }
+            val metadata = sharedCache.getContentMetadata(resource.key)
+            val length = ContentMetadata.getContentLength(metadata)
+            if (length <= 0L || !sharedCache.isCached(resource.key, 0L, length)) return null
+            val complete = resource.withMetadata(metadata)
+            val dataSpec = DataSpec.Builder()
+                .setUri(complete.sourceUrl?.toUri() ?: "cache://melora/audio".toUri())
+                .setKey(complete.key)
+                .setLength(length)
+                .build()
+            runInterruptible {
+                dataSource.openAsInput(dataSpec, complete, completeCacheHit = true, onClose = release)
+            }.also { opened = true }
         } catch (error: Throwable) {
             val _ = runCatching { dataSource.close() }
             if (error is CancellationException) throw error
             null
+        } finally {
+            if (!opened) release()
         }
     }
 
@@ -335,7 +350,7 @@ object AudioCacheStore {
         val transfer = Job(currentCoroutineContext()[Job])
         val dataSource = readThroughFactory(
             sharedCache, mediaUpstreamFactory(context, tagDownloadFailures = true, transfer = transfer),
-        ).createDataSource()
+        ).createDataSource().protectResource()
         return try {
             runInterruptible {
                 dataSource.openAsInput(dataSpec, resource, completeCacheHit = false) { transfer.complete() }
@@ -350,6 +365,7 @@ object AudioCacheStore {
     private suspend fun cacheWhole(context: Context, resource: AudioCacheResource) {
         val sourceUrl = requireNotNull(resource.sourceUrl)
         val sharedCache = obtainCache(context)
+        val tracker = checkNotNull(evictor)
         val dataSpec = DataSpec.Builder()
             .setUri(sourceUrl)
             .setKey(resource.key)
@@ -359,15 +375,18 @@ object AudioCacheStore {
             )
             .build()
         val transfer = Job(currentCoroutineContext()[Job])
-        val dataSource = readThroughFactory(sharedCache, mediaUpstreamFactory(context, transfer = transfer))
-            .createDataSourceForDownloading()
         lateinit var writer: CacheWriter
+        val dataSource = readThroughFactory(
+            sharedCache,
+            mediaUpstreamFactory(context, transfer = transfer),
+            onCacheFull = { writer.cancel() },
+        ).createDataSourceForDownloading()
         writer = CacheWriter(
             dataSource,
             dataSpec,
             null,
             CacheWriter.ProgressListener { _, _, _ ->
-                if (!NetworkState.isUnmetered(context)) writer.cancel()
+                if (!tracker.canWrite() || !NetworkState.isUnmetered(context)) writer.cancel()
             },
         )
         val networkManager = context.getSystemService(ConnectivityManager::class.java)
@@ -384,14 +403,19 @@ object AudioCacheStore {
                 }
             }
         }
-        val _ = runCatching { networkManager?.registerDefaultNetworkCallback(callback) }
+        val release = retainResource(resource.key)
         try {
-            if (!NetworkState.isUnmetered(context)) return
+            val _ = runCatching { networkManager?.registerDefaultNetworkCallback(callback) }
+            if (!tracker.canWrite() || !NetworkState.isUnmetered(context)) return
             runInterruptible { writer.cache() }
         } finally {
-            transfer.complete()
-            writer.cancel()
-            val _ = runCatching { networkManager?.unregisterNetworkCallback(callback) }
+            try {
+                transfer.complete()
+                writer.cancel()
+                val _ = runCatching { networkManager?.unregisterNetworkCallback(callback) }
+            } finally {
+                release()
+            }
         }
     }
 
@@ -411,9 +435,10 @@ object AudioCacheStore {
         cache?.let { return it }
         synchronized(initLock) {
             cache?.let { return it }
-            val dynamicEvictor = DynamicCacheEvictor {
-                MeloraSettings.maxCacheMb.value.toLong() * 1024L * 1024L
-            }
+            val dynamicEvictor = DynamicCacheEvictor(
+                isPlaying = { playingResource == it },
+                onWrite = CacheBudget::changed,
+            ) { CacheBudget.audioBytes }
             val created = SimpleCache(
                 File(context.cacheDir, AUDIO_DIR),
                 dynamicEvictor,
@@ -430,16 +455,48 @@ object AudioCacheStore {
         cache: SimpleCache,
         upstream: DataSource.Factory,
         blockOnCache: Boolean = true,
-    ): CacheDataSource.Factory = CacheDataSource.Factory()
-        .setCache(cache)
-        .setCacheWriteDataSinkFactory(
-            CacheDataSink.Factory()
-                .setCache(cache)
-                .setFragmentSize(CACHE_FRAGMENT_BYTES)
-                .setBufferSize(AUDIO_TRANSFER_BUFFER_BYTES),
-        )
-        .setUpstreamDataSourceFactory(upstream)
-        .setFlags(cacheDataSourceFlags(blockOnCache))
+        onCacheFull: () -> Unit = {},
+    ): CacheDataSource.Factory {
+        val tracker = checkNotNull(evictor)
+        val sink = CacheDataSink.Factory()
+            .setCache(cache)
+            .setFragmentSize(CACHE_FRAGMENT_BYTES)
+            .setBufferSize(AUDIO_TRANSFER_BUFFER_BYTES)
+        return CacheDataSource.Factory()
+            .setCache(cache)
+            .setCacheWriteDataSinkFactory { AudioCacheSink(sink.createDataSink(), tracker::canWrite, onCacheFull) }
+            .setUpstreamDataSourceFactory(upstream)
+            .setFlags(cacheDataSourceFlags(blockOnCache))
+    }
+
+    private fun retainResource(key: String): () -> Unit {
+        val tracker = checkNotNull(evictor)
+        tracker.retain(key)
+        return { if (tracker.release(key)) CacheBudget.changed() }
+    }
+
+    /** 一次数据源打开期间，阻止清理器移除正在读取的分片。 */
+    private fun DataSource.protectResource(): DataSource {
+        val source = this
+        return object : DataSource by source {
+            private var release: (() -> Unit)? = null
+
+            override fun open(dataSpec: DataSpec): Long {
+                release = dataSpec.key?.let(::retainResource)
+                return source.open(dataSpec)
+            }
+
+            override fun close() {
+                try {
+                    source.close()
+                } finally {
+                    val held = release
+                    release = null
+                    held?.invoke()
+                }
+            }
+        }
+    }
 
     private fun mediaUpstreamFactory(
         context: Context,
@@ -717,6 +774,7 @@ private class OpenedDataSourceInputStream(
     private val onClose: () -> Unit,
 ) : InputStream() {
     private val singleByte = ByteArray(1)
+    private var closed = false
 
     override fun read(): Int {
         val read = read(singleByte, 0, 1)
@@ -727,7 +785,43 @@ private class OpenedDataSourceInputStream(
         dataSource.read(buffer, offset, length)
 
     override fun close() {
+        if (closed) return
+        closed = true
         try { dataSource.close() } finally { onClose() }
+    }
+}
+
+/** 额度耗尽时结束当前磁盘分片，让数据源继续向播放器或下载器传输。 */
+internal class AudioCacheSink(
+    private val sink: DataSink,
+    private val canWrite: () -> Boolean,
+    private val onFull: () -> Unit = {},
+) : DataSink {
+    private var opened = false
+
+    override fun open(dataSpec: DataSpec) {
+        if (!canWrite()) {
+            onFull()
+            return
+        }
+        opened = true
+        sink.open(dataSpec)
+    }
+
+    override fun write(buffer: ByteArray, offset: Int, length: Int) {
+        if (!opened) return
+        if (canWrite()) {
+            sink.write(buffer, offset, length)
+        } else {
+            onFull()
+            close()
+        }
+    }
+
+    override fun close() {
+        if (!opened) return
+        opened = false
+        sink.close()
     }
 }
 

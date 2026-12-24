@@ -208,10 +208,10 @@ object BackupManager {
             warning
         }
 
-    private fun applyRuntimeSettings(context: Context) {
+    private suspend fun applyRuntimeSettings(context: Context) {
         PlaybackController.applyMusicPlayMode()
         AudioCacheStore.cancelPrefetch()
-        AudioCacheStore.trimNow(context)
+        CacheBudget.applyLimit(context).join()
         PlaylistAutoUpdate.onSettingsRestored(context)
         DesktopLyricService.setEnabled(context)
     }

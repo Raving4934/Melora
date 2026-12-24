@@ -91,7 +91,7 @@ internal fun AudioCacheSizeSetting(maxCacheMb: Int, usedBytes: Long?, onSave: (I
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text("播放缓存", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = SettingsTextMain)
+                Text("缓存上限", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = SettingsTextMain)
                 Text(
                     usage,
                     fontSize = 12.sp,
@@ -139,7 +139,7 @@ private fun CacheLimitDialog(maxCacheMb: Int, onDismiss: () -> Unit, onSave: (In
 
     MeloraAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("缓存上限", color = SettingsTextMain, fontWeight = FontWeight.SemiBold) },
+        title = { Text("设置缓存上限", color = SettingsTextMain, fontWeight = FontWeight.SemiBold) },
         text = {
             Column(
                 modifier = Modifier.widthIn(max = 288.dp).fillMaxWidth(),

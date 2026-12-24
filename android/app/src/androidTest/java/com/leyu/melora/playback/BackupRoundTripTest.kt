@@ -301,6 +301,21 @@ class BackupRoundTripTest {
     }
 
     @Test
+    fun restoredCacheLimitIsAppliedToAllStoresBeforeReturning() = runBlocking<Unit> {
+        val previous = MeloraSettings.maxCacheMb.value
+        try {
+            for (mb in listOf(5120, 0)) {
+                BackupManager.restore(context, """{"settings":{"maxCacheMb":$mb}}""".encodeUtf8())
+                assertEquals(mb, MeloraSettings.maxCacheMb.value)
+                assertEquals(cacheLimits(mb), CacheBudget.limits)
+            }
+        } finally {
+            MeloraSettings.updateMaxCacheMb(previous)
+            CacheBudget.applyLimit(context).join()
+        }
+    }
+
+    @Test
     fun simulatedWordLyricsPersistsAndSurvivesOlderBackups() = runBlocking<Unit> {
         val prefs = context.getSharedPreferences(MeloraSettings.PREFS, Context.MODE_PRIVATE)
         val key = MeloraSettings.KEY_SIMULATE_WORD_LYRICS

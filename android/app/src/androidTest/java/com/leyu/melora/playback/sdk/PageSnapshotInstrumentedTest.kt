@@ -81,6 +81,22 @@ class PageSnapshotInstrumentedTest {
         assertEquals(boards, OnlineCache.hydrateBoardList(context, pageKey))
     }
 
+    @Test fun sharedBudgetRetainsNewestPageAndCountsDailySnapshot() = runBlocking {
+        val now = System.currentTimeMillis()
+        val newer = "boards.fixture2"
+        for ((name, time) in listOf(key to now - 5000, newer to now)) {
+            assertTrue(OnlineCache.persistBoardList(context, name, boards, OnlineCache.capturePageSnapshot(name)!!, time))
+        }
+        val dir = File(context.cacheDir, SNAPSHOT_DIRECTORY)
+        val pageSize = dir.listFiles()!!.maxOf { it.length() }
+        File(dir, "daily-recommendation.json").writeText("{}")
+        assertEquals(pageSize + 2, OnlineCache.trimDisk(context, pageSize + 2))
+        OnlineCache.clear()
+        assertNull(OnlineCache.hydrateBoardList(context, key))
+        assertEquals(boards, OnlineCache.hydrateBoardList(context, newer))
+        assertEquals(0L, OnlineCache.trimDisk(context, 0))
+    }
+
     @Test fun clearReportsFilesystemFailureInsteadOfSuccess() = runBlocking {
         assertTrue(OnlineCache.persistBoardList(context, key, boards, OnlineCache.capturePageSnapshot(key)!!))
         val dir = File(context.cacheDir, SNAPSHOT_DIRECTORY)

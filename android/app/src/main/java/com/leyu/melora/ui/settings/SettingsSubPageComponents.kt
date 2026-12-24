@@ -52,7 +52,7 @@ import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leyu.melora.R
 import com.leyu.melora.playback.desktopLyricThemeColors
-import com.leyu.melora.playback.AudioCacheStore
+import com.leyu.melora.playback.CacheBudget
 import com.leyu.melora.playback.AudioQualityBadge
 import com.leyu.melora.playback.AudioQualityTier
 import com.leyu.melora.playback.CacheManager
@@ -398,9 +398,8 @@ internal fun PlaybackSettingsSubPage(split: Boolean) {
     val mobileQuality by MeloraSettings.playQualityMobile.collectAsStateWithLifecycle()
     val maxCacheMb by MeloraSettings.maxCacheMb.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var audioCacheBytes by remember { mutableStateOf<Long?>(null) }
-    LaunchedEffect(Unit) { audioCacheBytes = CacheManager.audioCacheBytes(context) }
+    val usedBytes by CacheBudget.usedBytes.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { CacheBudget.changed() }
 
     SettingsForm(split) {
         section("播放行为")
@@ -470,13 +469,9 @@ internal fun PlaybackSettingsSubPage(split: Boolean) {
 
         section("缓存管理")
         item {
-            AudioCacheSizeSetting(maxCacheMb = maxCacheMb, usedBytes = audioCacheBytes) {
+            AudioCacheSizeSetting(maxCacheMb = maxCacheMb, usedBytes = usedBytes) {
                 MeloraSettings.updateMaxCacheMb(it)
-                val trim = AudioCacheStore.trimNow(context)
-                scope.launch {
-                    trim.join()
-                    audioCacheBytes = CacheManager.audioCacheBytes(context)
-                }
+                CacheBudget.applyLimit(context)
             }
         }
     }

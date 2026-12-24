@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.SystemClock
 import androidx.core.net.toUri
 import com.leyu.melora.playback.AudioSpecification
+import com.leyu.melora.playback.CacheBudget
 import com.leyu.melora.playback.EmbeddedLyrics
 import com.leyu.melora.playback.FlacAudioMetadata
 import com.leyu.melora.playback.Id3Writer
@@ -65,9 +66,7 @@ object LocalTagReader {
 
     private const val MAX_MEMORY_COVERS = 256
     private const val MAX_DISK_COVERS = 512
-    private const val MAX_DISK_COVER_BYTES = 64L * 1024L * 1024L
     private const val MAX_THUMBNAILS = 4096
-    private const val MAX_THUMBNAIL_BYTES = 32L * 1024 * 1024
     private const val MISSING_TTL_MS = 5 * 60_000L
     // 限制解码线程数量，避免在整个 IO 线程池上积累解码缓冲；离开曲库后回收空闲线程。
     private val coverWorkers = ThreadPoolExecutor(
@@ -349,8 +348,10 @@ object LocalTagReader {
         return coverLock.withLock {
             missing.remove(key)
             val prefix = key.substringBefore('-') + "-"
-            diskThumbnails?.let { index ->
+            diskThumbnails?.takeIf { it.directory == thumbnailDir(context) }?.let { index ->
+                val before = index.totalBytes
                 index.entries.keys.filter { it.name.startsWith(prefix) }.forEach { removeCoverLocked(index, it) }
+                if (index.totalBytes != before) CacheBudget.changed()
             }
             writeCoverLocked(context, key, bytes, previousVersionPrefix = prefix)
         }
@@ -360,7 +361,7 @@ object LocalTagReader {
     internal fun coverCacheKey(song: LocalSong): String =
         "${song.uri.sha256Hex(16)}-${song.modifiedAt}-${song.sizeBytes}" + (song.tagEditId?.let { "-${it.sha256Hex(8)}" } ?: "")
 
-    fun clearCoverCache(context: Context) {
+    fun clearCoverCache(context: Context) = try {
         val directory = coverDir(context)
         coverLock.withLock {
             coverGeneration++
@@ -384,7 +385,26 @@ object LocalTagReader {
                 failure = failure?.also { it.addSuppressed(error) } ?: error
             }
             failure?.let { throw it }
+            Unit
         }
+    } finally {
+        CacheBudget.changed()
+    }
+
+    /** 后台整理复用写入侧目录索引。两个目录分别按各自的字节和文件数限制淘汰。 */
+    internal fun trimDisk(context: Context, coverBytes: Long, thumbnailBytes: Long): Long = coverLock.withLock {
+        val covers = diskCoverIndexLocked(coverDir(context), small = false)
+        val thumbnails = diskCoverIndexLocked(thumbnailDir(context), small = true)
+        trimDiskCacheLocked(covers, MAX_DISK_COVERS, coverBytes)
+        trimDiskCacheLocked(thumbnails, MAX_THUMBNAILS, thumbnailBytes)
+        covers.totalBytes + thumbnails.totalBytes
+    }
+
+    private fun diskCoverIndexLocked(directory: File, small: Boolean): DiskCoverIndex {
+        val existing = if (small) diskThumbnails else diskCovers
+        // 系统清理缓存或切换目录时重新盘点。平时通过写入、删除增量维护。
+        return existing?.takeIf { it.directory == directory && it.directoryModified == directory.lastModified() }
+            ?: DiskCoverIndex(directory).also { if (small) diskThumbnails = it else diskCovers = it }
     }
 
     private fun writeCoverLocked(
@@ -393,42 +413,45 @@ object LocalTagReader {
         bytes: ByteArray,
         previousVersionPrefix: String? = null,
         small: Boolean = false,
-    ): String? = runCatching {
-        val dir = if (small) thumbnailDir(context) else coverDir(context)
-        if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) {
-            throw IOException("无法创建本地封面缓存目录：${dir.absolutePath}")
-        }
-        // 系统清理缓存或切换目录时重新盘点。平时通过本次写入、删除增量维护。
-        val existing = if (small) diskThumbnails else diskCovers
-        val index = existing?.takeIf { it.directory == dir && it.directoryModified == dir.lastModified() }
-            ?: DiskCoverIndex(dir).also { if (small) diskThumbnails = it else diskCovers = it }
-        val cached = writeCacheFile(File(dir, "$key.img"), bytes)
-        index.put(cached, bytes.size.toLong(), cached.lastModified())
-        if (previousVersionPrefix != null) {
-            index.entries.keys.filter { it != cached && it.name.startsWith(previousVersionPrefix) }
-                .forEach { removeCoverLocked(index, it) }
-        }
-        val uri = Uri.fromFile(cached).toString()
-        if (!small) coverCache[key] = uri
-        trimDiskCacheLocked(index, cached, small)
-        index.directoryModified = dir.lastModified()
-        uri
-    }.getOrNull()
+    ): String? {
+        val limits = CacheBudget.limits
+        val maxBytes = if (small) limits.thumbnailBytes else limits.localCoverBytes
+        if (bytes.isEmpty() || bytes.size.toLong() > maxBytes) return null
+        return runCatching {
+            val dir = if (small) thumbnailDir(context) else coverDir(context)
+            if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) {
+                throw IOException("无法创建本地封面缓存目录：${dir.absolutePath}")
+            }
+            val index = diskCoverIndexLocked(dir, small)
+            val cached = writeCacheFile(File(dir, "$key.img"), bytes)
+            index.put(cached, bytes.size.toLong(), cached.lastModified())
+            if (previousVersionPrefix != null) {
+                index.entries.keys.filter { it != cached && it.name.startsWith(previousVersionPrefix) }
+                    .forEach { removeCoverLocked(index, it) }
+            }
+            val uri = Uri.fromFile(cached).toString()
+            if (!small) coverCache[key] = uri
+            trimDiskCacheLocked(index, if (small) MAX_THUMBNAILS else MAX_DISK_COVERS, maxBytes, keep = cached)
+            CacheBudget.changed()
+            uri
+        }.getOrNull()
+    }
 
-    private fun trimDiskCacheLocked(index: DiskCoverIndex, keep: File, small: Boolean) {
-        val count = if (small) MAX_THUMBNAILS else MAX_DISK_COVERS
-        val bytes = if (small) MAX_THUMBNAIL_BYTES else MAX_DISK_COVER_BYTES
-        fun fits() = index.entries.size <= count && index.totalBytes <= bytes
-        if (fits()) return
-        // 通常只需淘汰一张，避免大曲库每插入一张就重新排序整个索引。
-        val oldest = index.entries.minByOrNull { if (it.key == keep) Long.MAX_VALUE else it.value.lastModified }?.key
-        if (oldest != null && oldest != keep) removeCoverLocked(index, oldest)
+    private fun trimDiskCacheLocked(index: DiskCoverIndex, maxCount: Int, maxBytes: Long, keep: File? = null) {
+        val count = if (maxBytes > 0L) maxCount else 0
+        fun fits() = index.entries.size <= count && index.totalBytes <= maxBytes
+        if (!fits()) {
+            // 通常只需淘汰一张，避免大曲库每插入一张就重新排序整个索引。
+            val oldest = index.entries.minByOrNull { if (it.key == keep) Long.MAX_VALUE else it.value.lastModified }?.key
+            if (oldest != null && oldest != keep) removeCoverLocked(index, oldest)
+        }
         if (!fits()) {
             for ((file, _) in index.entries.entries.sortedBy { it.value.lastModified }) {
                 if (fits()) break
                 if (file != keep) removeCoverLocked(index, file)
             }
         }
+        index.directoryModified = index.directory.lastModified()
     }
 
     private fun removeCoverLocked(index: DiskCoverIndex, file: File) {

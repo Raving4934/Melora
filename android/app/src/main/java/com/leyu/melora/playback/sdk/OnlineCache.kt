@@ -1,6 +1,7 @@
 package com.leyu.melora.playback.sdk
 
 import android.content.Context
+import com.leyu.melora.playback.CacheBudget
 import com.leyu.melora.playback.sha256Hex
 import com.leyu.melora.playback.writeCacheFile
 import java.io.File
@@ -270,6 +271,7 @@ object OnlineCache {
                 diskMutex.withLock {
                     clear()
                     deleteSnapshotDirectory(snapshotDirectory(context))
+                    CacheBudget.changed()
                 }
             }
         } catch (cancelled: CancellationException) {
@@ -354,7 +356,7 @@ object OnlineCache {
                     val file = snapshotFile(context, key)
                     if (!file.isFile) return@withLock null
                     if (file.length() > token.family.maxBytes) {
-                        if (isPageSnapshotCurrent(token, key)) file.delete()
+                        if (isPageSnapshotCurrent(token, key) && file.delete()) CacheBudget.changed()
                         return@withLock null
                     }
                     val decoded = runCatching {
@@ -362,7 +364,7 @@ object OnlineCache {
                     }.getOrNull()
                     if (!isPageSnapshotCurrent(token, key)) return@withLock null
                     if (decoded == null) {
-                        file.delete()
+                        if (file.delete()) CacheBudget.changed()
                         return@withLock null
                     }
                     if (installStoredValue(token, key, decoded.value, decoded.writtenAtMs)) {
@@ -397,7 +399,8 @@ object OnlineCache {
                 diskMutex.withLock {
                     if (!isPageSnapshotCurrent(token, key)) return@withLock false
                     val bytes = runCatching { encode() }.getOrNull() ?: return@withLock false
-                    if (bytes.isEmpty() || bytes.size.toLong() > token.family.maxBytes) {
+                    val limit = CacheBudget.limits.pageBytes
+                    if (bytes.isEmpty() || bytes.size.toLong() > minOf(limit, token.family.maxBytes)) {
                         return@withLock false
                     }
                     if (!isPageSnapshotCurrent(token, key)) return@withLock false
@@ -408,14 +411,13 @@ object OnlineCache {
                     val target = snapshotFile(context, key)
                     if (!canReplace(target) || !isPageSnapshotCurrent(token, key)) return@withLock false
                     writeCacheFile(target, bytes, durable = true)
+                    CacheBudget.changed()
                     if (!isPageSnapshotCurrent(token, key)) {
                         deleteIfMatches(target, key, writtenAtMs)
                         return@withLock false
                     }
-                    if (token.family != PageSnapshotFamily.DAILY_RECOMMENDATION) {
-                        pruneDiskSnapshots(directory, target)
-                    }
-                    isPageSnapshotCurrent(token, key)
+                    pruneDiskSnapshots(directory, target, limit)
+                    target.exists() && isPageSnapshotCurrent(token, key)
                 }
             }
         } catch (cancelled: CancellationException) {
@@ -454,16 +456,26 @@ object OnlineCache {
         return runCatching { OnlineCacheSnapshotCodec.readMetadata(file.readBytes()) }.getOrNull()
     }
 
-    private fun pruneDiskSnapshots(directory: File, protectedFile: File) {
+    internal suspend fun trimDisk(context: Context, maxBytes: Long): Long = diskMutex.withLock {
+        val directory = snapshotDirectory(context)
+        fun size() = directory.listFiles()?.sumOf { if (it.extension == "json") it.length() else 0L } ?: 0L
+        val used = size()
+        if (used <= maxBytes) return@withLock used
+        pruneDiskSnapshots(directory, null, maxBytes)
+        size()
+    }
+
+    private fun pruneDiskSnapshots(directory: File, protectedFile: File?, maxBytes: Long) {
         val nowMs = System.currentTimeMillis()
+        val daily = directory.resolve(DAILY_RECOMMENDATION_SNAPSHOT_FILE)
+        if (daily.isFile && (isExpired(daily.lastModified(), nowMs) ||
+                daily.length() > minOf(maxBytes, DAILY_RECOMMENDATION_SNAPSHOT_MAX_BYTES))) daily.delete()
+        val available = (maxBytes - daily.length()).coerceAtLeast(0)
         val valid = mutableListOf<DiskFile>()
         directory.listFiles { file -> file.isFile && file.name.endsWith(".json") }
             ?.forEach { file ->
-                if (file.name == DAILY_RECOMMENDATION_SNAPSHOT_FILE) {
-                    if (isExpired(file.lastModified(), nowMs)) file.delete()
-                    return@forEach
-                }
-                if (file.length() > ONLINE_CACHE_SNAPSHOT_MAX_BYTES) {
+                if (file == daily) return@forEach
+                if (file.length() > minOf(available, ONLINE_CACHE_SNAPSHOT_MAX_BYTES)) {
                     file.delete()
                     return@forEach
                 }
@@ -488,12 +500,12 @@ object OnlineCache {
         valid.filterNot { it.file in keepPaths }.forEach { it.file.delete() }
 
         var totalBytes = keep.sumOf(DiskFile::size)
-        if (totalBytes > ONLINE_CACHE_SNAPSHOT_MAX_BYTES) {
+        if (totalBytes > available) {
             keep.asSequence()
                 .filterNot { it.file == protectedFile }
                 .sortedBy { it.metadata.writtenAtMs }
                 .forEach { entry ->
-                    if (totalBytes > ONLINE_CACHE_SNAPSHOT_MAX_BYTES) {
+                    if (totalBytes > available) {
                         if (entry.file.delete()) totalBytes -= entry.size
                     }
                 }

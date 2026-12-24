@@ -498,6 +498,8 @@ object PlaybackController {
         val audioSpec = selectedSpec?.withKnownFileFields(fileSpec)
         val playWhenReady = player.playWhenReady
         val playbackState = player.playbackState
+        AudioCacheStore.protectPlayingResource(resolution?.cacheResource?.key
+            ?.takeIf { playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_READY })
         val buffering = playbackState == Player.STATE_BUFFERING
         val isPlayingIntent = playWhenReady && (playbackState == Player.STATE_READY || buffering)
         val sameTrack = currentTrack != null && previous.current?.audioUid == currentTrack.audioUid
