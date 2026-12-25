@@ -6,6 +6,7 @@ import com.leyu.melora.playback.sdk.BoardItem
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.SongPage
+import com.leyu.melora.playback.sdk.songPageCodec
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -16,6 +17,7 @@ import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -29,15 +31,10 @@ class LeaderboardCachePolicyTest {
     @After fun cleanup() {
         OnlineCache.clear(DIRECTORY_KEY)
         OnlineCache.clear(FULL_KEY)
-        OnlineCache.clear(PREVIEW_KEY)
     }
 
     @Test fun coldDirectoryUsesOriginalAgeAndKeepsExpiredDataForDisplay() = runBlocking {
-        val folder = temporary.newFolder()
-        val context = object : ContextWrapper(null) {
-            override fun getApplicationContext(): Context = this
-            override fun getCacheDir(): File = folder
-        }
+        val context = cacheContext()
         val boards = listOf(BoardItem(BOARD_ID, "测试榜单", BOARD_ID, "https://example.test/poster.jpg"))
         suspend fun restoreSnapshot(ageMs: Long) {
             val token = requireNotNull(OnlineCache.capturePageSnapshot(DIRECTORY_KEY))
@@ -56,45 +53,67 @@ class LeaderboardCachePolicyTest {
         assertEquals(boards, OnlineCache.get<List<BoardItem>>(DIRECTORY_KEY, BOARD_DIRECTORY_TTL_MS))
     }
 
-    @Test fun manualRefreshBypassesFreshFullPageAndPublishesOnlyPreview() = runBlocking {
+    @Test fun manualRefreshBypassesFreshPageAndReplacesTheCompleteFirstPage() = runBlocking {
+        val context = cacheContext()
         val old = songPage("old", 5)
         OnlineCache.put(FULL_KEY, old)
         val started = CompletableDeferred<Unit>()
         val new = CompletableDeferred<SongPage>()
 
-        assertEquals(old.list.take(3), loadBoardPreview(PLATFORM, BOARD_ID, force = false) {
-            error("A fresh full page already contains the preview")
+        assertEquals(old.list, loadBoardFirstPage(context, PLATFORM, BOARD_ID) {
+            error("The existing first page should be reused")
         }.list)
         val request = async {
-            loadBoardPreview(PLATFORM, BOARD_ID, force = true) {
+            loadBoardFirstPage(context, PLATFORM, BOARD_ID, force = true) {
                 started.complete(Unit)
                 new.await()
             }
         }
         withTimeout(5_000) { started.await() }
         assertSame(old, OnlineCache.peek<SongPage>(FULL_KEY))
-        assertNull(OnlineCache.peek<SongPage>(PREVIEW_KEY))
 
-        val refreshed = songPage("new", 4)
+        val refreshed = songPage("new", 4).copy(allPage = 2)
         new.complete(refreshed)
-        assertEquals(refreshed.list.take(3), request.await().list)
-        assertSame(old, OnlineCache.peek<SongPage>(FULL_KEY))
-        assertEquals(refreshed.list.take(3), loadBoardPreview(PLATFORM, BOARD_ID, force = false) {
-            error("The newer preview should win over a previously cached full page")
-        }.list)
+        assertEquals(refreshed.list, request.await().list)
+        OnlineCache.clear(FULL_KEY)
+        val restored = loadBoardFirstPage(context, PLATFORM, BOARD_ID) {
+            error("Reopening in a cold process should reuse the cached full page")
+        }
+        assertEquals(refreshed.list.map(OnlineSong::uid), restored.list.map(OnlineSong::uid))
+        assertEquals(1, restored.page)
+        assertTrue(restored.hasMore())
     }
 
-    @Test fun emptyResultsAndCancelledRetryLeaveTheSuccessfulPreviewAvailable() = runBlocking {
+    @Test fun staleDiskPageStaysVisibleWhenTheSourceReturnsEmpty() = runBlocking {
+        val context = cacheContext()
+        val old = songPage("old", 6)
+        assertTrue(OnlineCache.persist(
+            context, FULL_KEY, old, checkNotNull(OnlineCache.capturePageSnapshot(FULL_KEY)),
+            System.currentTimeMillis() - BOARD_PREVIEW_TTL_MS - 60_000, songPageCodec,
+        ))
+        var shown: SongPage? = null
+        val response = loadBoardFirstPage(context, PLATFORM, BOARD_ID, onCached = { shown = it }) {
+            assertEquals(old.list.map(OnlineSong::uid), shown?.list?.map(OnlineSong::uid))
+            songPage("empty", 0)
+        }
+        assertTrue(response.list.isEmpty())
+        assertNotNull(shown)
+        assertSame(shown, OnlineCache.peek<SongPage>(FULL_KEY))
+        assertNull(OnlineCache.get<SongPage>(FULL_KEY, BOARD_PREVIEW_TTL_MS))
+    }
+
+    @Test fun emptyResultsAndCancelledRetryLeaveTheSuccessfulPageAvailable() = runBlocking {
+        val context = cacheContext()
         val old = songPage("old", 3)
-        OnlineCache.put(PREVIEW_KEY, old)
-        val empty = loadBoardPreview(PLATFORM, BOARD_ID, force = true) { songPage("empty", 0) }
+        OnlineCache.put(FULL_KEY, old)
+        val empty = loadBoardFirstPage(context, PLATFORM, BOARD_ID, force = true) { songPage("empty", 0) }
         assertTrue(empty.list.isEmpty())
-        assertSame(old, OnlineCache.peek<SongPage>(PREVIEW_KEY))
+        assertSame(old, OnlineCache.peek<SongPage>(FULL_KEY))
 
         val started = CompletableDeferred<Unit>()
         val stopped = CompletableDeferred<Unit>()
         val request = async {
-            loadBoardPreview(PLATFORM, BOARD_ID, force = true) {
+            loadBoardFirstPage(context, PLATFORM, BOARD_ID, force = true) {
                 started.complete(Unit)
                 try {
                     awaitCancellation()
@@ -106,7 +125,15 @@ class LeaderboardCachePolicyTest {
         withTimeout(5_000) { started.await() }
         request.cancelAndJoin()
         withTimeout(5_000) { stopped.await() }
-        assertSame(old, OnlineCache.peek<SongPage>(PREVIEW_KEY))
+        assertSame(old, OnlineCache.peek<SongPage>(FULL_KEY))
+    }
+
+    private fun cacheContext(): Context {
+        val folder = temporary.newFolder()
+        return object : ContextWrapper(null) {
+            override fun getApplicationContext(): Context = this
+            override fun getCacheDir(): File = folder
+        }
     }
 
     private fun songPage(prefix: String, count: Int): SongPage = SongPage(
@@ -122,7 +149,6 @@ class LeaderboardCachePolicyTest {
         const val PLATFORM = "kw"
         const val BOARD_ID = "cache-policy-test"
         const val DIRECTORY_KEY = "boards.$PLATFORM.$BOARD_ID"
-        const val PREVIEW_KEY = "boardSongsPreview.$PLATFORM.$BOARD_ID"
         const val FULL_KEY = "boardSongsPage.$PLATFORM.$BOARD_ID"
     }
 }

@@ -50,6 +50,9 @@ import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.Recommender
+import com.leyu.melora.playback.sdk.playlistListCodec
+import com.leyu.melora.playback.sdk.songListCodec
+import com.leyu.melora.playback.sdk.wordListCodec
 import com.leyu.melora.ui.common.LocalChromeTopInset
 import com.leyu.melora.ui.common.PlaylistDetailContent
 import com.leyu.melora.ui.common.SongMoreSheet
@@ -96,12 +99,12 @@ fun SearchScreen(
     var suggestions by remember(suggestionText, selectedPlatform, category) { mutableStateOf(emptyList<String>()) }
     val recommendationSources = selectedPlatform.searchSources
     val sourceKey = selectedPlatform.id
-    val hotKey = "searchHot.${category.name}.$sourceKey"
+    val hotKey = searchHotKey(category, sourceKey)
     // 搜索意图改变后不能继续命中另一组热词/历史的推荐结果。
-    val intentKey = searchHistory.take(3).hashCode()
-    val songRecommendKey = "searchRecommend.songs.$sourceKey.$intentKey"
-    val playlistRecommendKey = "searchRecommend.playlists.$sourceKey.$intentKey"
-    val hotPlaylistKey = "searchHotPlaylists.$sourceKey"
+    val intentKey = remember(searchHistory) { searchIntentKey(searchHistory) }
+    val songRecommendKey = searchRecommendationKey(SearchCategory.Song, sourceKey, intentKey)
+    val playlistRecommendKey = searchRecommendationKey(SearchCategory.Playlist, sourceKey, intentKey)
+    val hotPlaylistKey = searchHotPlaylistKey(sourceKey)
     var hotWords by remember(hotKey) { mutableStateOf(OnlineCache.peek<List<String>>(hotKey).orEmpty()) }
     var hotLoading by remember(hotKey) { mutableStateOf(hotWords.isEmpty()) }
     var recommendSongs by remember(songRecommendKey) { mutableStateOf(OnlineCache.peek<List<OnlineSong>>(songRecommendKey).orEmpty()) }
@@ -109,8 +112,9 @@ fun SearchScreen(
     var recommendPlaylists by remember(playlistRecommendKey) {
         mutableStateOf(OnlineCache.peek<List<OnlinePlaylist>>(playlistRecommendKey).orEmpty())
     }
-    val bookRecommendKey = "searchRecommend.books"
-    var recommendBooks by remember { mutableStateOf(OnlineCache.peek<List<OnlinePlaylist>>(bookRecommendKey).orEmpty()) }
+    var recommendBooks by remember {
+        mutableStateOf(OnlineCache.peek<List<OnlinePlaylist>>(SEARCH_BOOK_RECOMMENDATION_KEY).orEmpty())
+    }
     var hotPlaylists by remember(hotPlaylistKey) {
         mutableStateOf(OnlineCache.peek<List<OnlinePlaylist>>(hotPlaylistKey).orEmpty())
     }
@@ -156,7 +160,7 @@ fun SearchScreen(
         }
     }
 
-    // 空闲态：热搜与推荐（内存缓存秒显 + 过期静默刷新，避免进页"折叠再展开"）
+    // 空闲态先恢复热搜和推荐快照，再按有效期更新。
     LaunchedEffect(hotKey, searching) {
         if (searching) return@LaunchedEffect
         // 歌单分类不取热词：该区块直接展示真实热门歌单
@@ -167,11 +171,17 @@ fun SearchScreen(
         hotLoading = hotWords.isEmpty()
         try {
             runCatchingCancellable {
-                Recommender.cachedSearch(hotKey) {
+                OnlineCache.refreshPage(
+                    context, hotKey, SEARCH_HOT_TTL_MS, wordListCodec, cancelWhenUnobserved = true,
+                    onCached = { if (it.isNotEmpty()) hotWords = it },
+                ) {
                     if (category == SearchCategory.Audiobook) audiobookScenarioWords()
                     else Recommender.hotSearch(context, recommendationSources)
                 }
-            }.onSuccess { if (it.isNotEmpty()) hotWords = it }
+            }.onSuccess { words ->
+                if (words.isNotEmpty()) hotWords = words
+                else if (category == SearchCategory.Audiobook && hotWords.isEmpty()) hotWords = DefaultAudiobookKeywords
+            }
         } finally {
             hotLoading = false
         }
@@ -182,7 +192,11 @@ fun SearchScreen(
         recommendLoading = recommendSongs.isEmpty()
         try {
             runCatchingCancellable {
-                Recommender.cachedSearch(songRecommendKey) { Recommender.searchSongs(context, recommendationSources) }
+                OnlineCache.refreshPage(
+                    context, songRecommendKey, SEARCH_SONG_RECOMMENDATION_TTL_MS, songListCodec,
+                    cancelWhenUnobserved = true,
+                    onCached = { if (it.isNotEmpty()) recommendSongs = it },
+                ) { Recommender.searchSongs(context, recommendationSources) }
             }.onSuccess { if (it.isNotEmpty()) recommendSongs = it }
         } finally {
             recommendLoading = false
@@ -193,7 +207,11 @@ fun SearchScreen(
     LaunchedEffect(category, playlistRecommendKey, searching) {
         if (searching || category != SearchCategory.Playlist) return@LaunchedEffect
         runCatchingCancellable {
-            Recommender.cachedSearch(playlistRecommendKey) { Recommender.searchPlaylists(context, recommendationSources) }
+            OnlineCache.refreshPage(
+                context, playlistRecommendKey, SEARCH_PLAYLIST_TTL_MS, playlistListCodec,
+                cancelWhenUnobserved = true,
+                onCached = { if (it.isNotEmpty()) recommendPlaylists = it },
+            ) { Recommender.searchPlaylists(context, recommendationSources) }
         }.onSuccess { if (it.isNotEmpty()) recommendPlaylists = it }
     }
 
@@ -201,7 +219,11 @@ fun SearchScreen(
     LaunchedEffect(category, searching) {
         if (searching || category != SearchCategory.Audiobook) return@LaunchedEffect
         runCatchingCancellable {
-            Recommender.cachedSearch(bookRecommendKey) { Recommender.searchAudiobooks() }
+            OnlineCache.refreshPage(
+                context, SEARCH_BOOK_RECOMMENDATION_KEY, SEARCH_BOOK_RECOMMENDATION_TTL_MS, playlistListCodec,
+                cancelWhenUnobserved = true,
+                onCached = { if (it.isNotEmpty()) recommendBooks = it },
+            ) { Recommender.searchAudiobooks(context) }
         }.onSuccess { if (it.isNotEmpty()) recommendBooks = it }
     }
 
@@ -211,8 +233,12 @@ fun SearchScreen(
         hotPlaylistsLoading = hotPlaylists.isEmpty()
         try {
             runCatchingCancellable {
-                Recommender.cachedSearch(hotPlaylistKey) { Recommender.hotPlaylists(context, recommendationSources) }
-            }.onSuccess { hotPlaylists = it }
+                OnlineCache.refreshPage(
+                    context, hotPlaylistKey, SEARCH_PLAYLIST_TTL_MS, playlistListCodec,
+                    cancelWhenUnobserved = true,
+                    onCached = { if (it.isNotEmpty()) hotPlaylists = it },
+                ) { Recommender.hotPlaylists(context, recommendationSources) }
+            }.onSuccess { if (it.isNotEmpty()) hotPlaylists = it }
         } finally {
             hotPlaylistsLoading = false
         }

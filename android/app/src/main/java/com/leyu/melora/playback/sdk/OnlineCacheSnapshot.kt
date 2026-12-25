@@ -5,12 +5,19 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal const val ONLINE_CACHE_SNAPSHOT_VERSION = 1
-internal const val ONLINE_CACHE_SNAPSHOT_MAX_ENTRIES = 32
+internal const val ONLINE_CACHE_SNAPSHOT_MAX_ENTRIES = 128
 internal const val ONLINE_CACHE_SNAPSHOT_MAX_BYTES = 8L * 1024L * 1024L
 internal const val ONLINE_CACHE_SNAPSHOT_MAX_AGE_MS = 7L * 24L * 60L * 60L * 1000L
 
 internal const val ONLINE_CACHE_BOARD_LIST_KIND = "board_list"
 internal const val ONLINE_CACHE_PLAYLIST_FIRST_PAGE_KIND = "playlist_first_page"
+private const val BOOK_SECTIONS_KIND = "book_home_sections"
+private const val BOOK_PAGE_KIND = "book_first_page"
+private const val BOOK_TAGS_KIND = "book_tags"
+private const val BOOK_RANKS_KIND = "book_rank_tabs"
+internal const val BOOK_RANK_TABS_KEY = "book.rank.tabs"
+internal const val BOOK_CATEGORIES_KEY = "book.library.categories"
+internal const val BOOK_METADATA_TTL = 7L * 24 * 60 * 60 * 1000
 internal const val DAILY_RECOMMENDATION_NAMESPACE = "recommend.daily"
 private const val DAILY_RECOMMENDATION_KIND = "daily_recommendation"
 private const val DAILY_RECOMMENDATION_POLICY_VERSION = 1
@@ -18,6 +25,28 @@ private const val DAILY_RECOMMENDATION_MAX_SONGS = 30
 
 internal fun dailyRecommendationCacheKey(epochDay: Long): String =
     "$DAILY_RECOMMENDATION_NAMESPACE.v$DAILY_RECOMMENDATION_POLICY_VERSION.$epochDay"
+
+internal fun bookCatalogTtlMs(key: String): Long = when {
+    key.startsWith("book.author.") -> 12L * 60 * 60 * 1000
+    key.startsWith("book.rank.") || key.startsWith("boardBooksPage.") -> 6L * 60 * 60 * 1000
+    key.startsWith("book.library.") -> 12L * 60 * 60 * 1000
+    else -> OnlineCache.CATALOG_TTL_MS
+}
+
+/** 缓存数据与分页游标一起恢复，不能把已翻页的列表当成第一页。 */
+internal data class BookCatalogSnapshot(
+    val items: List<OnlinePlaylist> = emptyList(),
+    val page: Int = 0,
+    val hasMore: Boolean = false,
+    val total: Int? = null,
+) {
+    fun withPage(result: KwBookApi.BookPage, number: Int) = BookCatalogSnapshot(
+        items = (if (number == 1) result.items else items + result.items).distinctBy(OnlinePlaylist::id),
+        page = number,
+        hasMore = result.hasMore,
+        total = result.total,
+    )
+}
 
 /** 歌单广场的内存页快照；磁盘只接受 page=1，后续页仅存在于进程内。 */
 data class CachedPlaylistPage(
@@ -54,6 +83,15 @@ internal data class OnlineCacheDecodedSnapshot<T>(
  * 版本或字段不完整时整条快照作废，回退到网络加载。
  */
 internal object OnlineCacheSnapshotCodec {
+    fun <T : Any> encodePage(key: String, codec: PageCodec<T>, value: T, writtenAtMs: Long): ByteArray =
+        snapshotRoot(key, codec.kind, writtenAtMs).put("data", codec.encode(value)).toString().toByteArray()
+
+    fun <T : Any> decodePage(key: String, codec: PageCodec<T>, bytes: ByteArray, nowMs: Long): OnlineCacheDecodedSnapshot<T>? {
+        val root = parseAndValidate(key, codec.kind, bytes, nowMs) ?: return null
+        val value = codec.decode(root.optJSONObject("data") ?: return null) ?: return null
+        return OnlineCacheDecodedSnapshot(value, root.writtenAtMs)
+    }
+
     fun encodeBoardList(key: String, value: List<BoardItem>, writtenAtMs: Long): ByteArray =
         snapshotRoot(key, ONLINE_CACHE_BOARD_LIST_KIND, writtenAtMs)
             .put("items", JSONArray().apply {
@@ -83,6 +121,111 @@ internal object OnlineCacheSnapshotCodec {
         })
         .toString()
         .toByteArray(Charsets.UTF_8)
+
+    fun encodeBookSections(sections: List<KwBookApi.BookSection>, writtenAtMs: Long): ByteArray =
+        snapshotRoot(KwBookApi.HOME_SECTIONS_KEY, BOOK_SECTIONS_KIND, writtenAtMs)
+            .put("sections", JSONArray().apply {
+                sections.forEach { section ->
+                    val items = JSONArray()
+                    section.items.forEach { items.put(playlistToJson(it)) }
+                    put(JSONObject().put("id", section.id).put("title", section.title).put("items", items))
+                }
+            }).toString().toByteArray(Charsets.UTF_8)
+
+    fun decodeBookSections(
+        bytes: ByteArray,
+        nowMs: Long,
+    ): OnlineCacheDecodedSnapshot<List<KwBookApi.BookSection>>? {
+        val root = parseAndValidate(KwBookApi.HOME_SECTIONS_KEY, BOOK_SECTIONS_KIND, bytes, nowMs) ?: return null
+        val rows = root.optJSONArray("sections") ?: return null
+        if (rows.length() !in BookShelfTitles.size..KwBookApi.HOME_SECTION_LIMIT) return null
+        val titles = mutableSetOf<String>()
+        val sections = List(rows.length()) { index ->
+            val row = rows.optJSONObject(index) ?: return null
+            val id = row.optString("id").takeIf { it.isNotBlank() } ?: return null
+            val title = row.optString("title").takeIf { it.isNotBlank() && titles.add(it) } ?: return null
+            val items = row.optJSONArray("items") ?: return null
+            if (items.length() !in 1..KwBookApi.HOME_SECTION_ITEM_LIMIT) return null
+            val books = decodeBooks(items) ?: return null
+            KwBookApi.BookSection(id, title, books)
+        }
+        if (!KwBookApi.completeHomeSections(sections)) return null
+        return OnlineCacheDecodedSnapshot(sections, root.writtenAtMs)
+    }
+
+    fun encodeBookPage(key: String, page: BookCatalogSnapshot, writtenAtMs: Long): ByteArray {
+        require(page.page == 1)
+        return snapshotRoot(key, BOOK_PAGE_KIND, writtenAtMs)
+            .put("page", page.page).put("hasMore", page.hasMore).put("total", page.total ?: JSONObject.NULL)
+            .put("items", JSONArray().apply { page.items.forEach { put(playlistToJson(it)) } })
+            .toString().toByteArray()
+    }
+
+    fun decodeBookPage(key: String, bytes: ByteArray, nowMs: Long): OnlineCacheDecodedSnapshot<BookCatalogSnapshot>? {
+        val root = parseAndValidate(key, BOOK_PAGE_KIND, bytes, nowMs) ?: return null
+        if (root.opt("page") != 1) return null
+        val hasMore = root.opt("hasMore") as? Boolean ?: return null
+        val total = when (val count = root.opt("total") ?: return null) {
+            is Int -> count.takeIf { it >= 0 } ?: return null
+            JSONObject.NULL -> null
+            else -> return null
+        }
+        // 上游按原始记录分页，过滤后即使本页为空也可能还有下一页。
+        val items = root.optJSONArray("items") ?: return null
+        if (total != null && (items.length() > total || (hasMore && items.length() >= total))) return null
+        val books = decodeBooks(items, if (key.startsWith("boardBooksPage.tx.")) "tx" else "kw") ?: return null
+        return OnlineCacheDecodedSnapshot(BookCatalogSnapshot(books, 1, hasMore, total), root.writtenAtMs)
+    }
+
+    private fun decodeBooks(items: JSONArray, source: String = "kw"): List<OnlinePlaylist>? {
+        val seen = mutableSetOf<String>()
+        return List(items.length()) { index ->
+            val book = OnlinePlaylist.from(items.optJSONObject(index)) ?: return null
+            if (book.source != source || !book.isBookAlbum ||
+                (source == "kw" && !book.id.startsWith("book_album_")) || !seen.add(book.id)) return null
+            book
+        }
+    }
+
+    private fun tagsJson(tags: List<KwBookApi.BookTag>) = JSONArray().apply {
+        tags.forEach { put(JSONObject().put("id", it.id).put("name", it.name)) }
+    }
+
+    private fun readTags(array: JSONArray): List<KwBookApi.BookTag>? {
+        if (array.length() == 0) return null
+        val seen = mutableSetOf<String>()
+        return List(array.length()) { i ->
+            val item = array.optJSONObject(i) ?: return null
+            val id = item.opt("id") as? String ?: return null
+            val name = item.opt("name") as? String ?: return null
+            if (id.isBlank() || name.isBlank() || !seen.add(id)) return null
+            KwBookApi.BookTag(id, name)
+        }
+    }
+
+    fun encodeBookTags(key: String, tags: List<KwBookApi.BookTag>, writtenAtMs: Long): ByteArray =
+        snapshotRoot(key, BOOK_TAGS_KIND, writtenAtMs).put("items", tagsJson(tags)).toString().toByteArray()
+
+    fun decodeBookTags(key: String, bytes: ByteArray, nowMs: Long): OnlineCacheDecodedSnapshot<List<KwBookApi.BookTag>>? {
+        val root = parseAndValidate(key, BOOK_TAGS_KIND, bytes, nowMs) ?: return null
+        val tags = readTags(root.optJSONArray("items") ?: return null) ?: return null
+        return OnlineCacheDecodedSnapshot(tags, root.writtenAtMs)
+    }
+
+    fun encodeBookRanks(key: String, tabs: List<KwBookApi.BookRankTab>, writtenAtMs: Long): ByteArray =
+        snapshotRoot(key, BOOK_RANKS_KIND, writtenAtMs).put("items", JSONArray().apply {
+            tabs.forEach { put(JSONObject().put("id", it.id).put("name", it.name).put("tags", tagsJson(it.tags))) }
+        }).toString().toByteArray()
+
+    fun decodeBookRanks(key: String, bytes: ByteArray, nowMs: Long): OnlineCacheDecodedSnapshot<List<KwBookApi.BookRankTab>>? {
+        val root = parseAndValidate(key, BOOK_RANKS_KIND, bytes, nowMs) ?: return null
+        val rows = root.optJSONArray("items") ?: return null
+        val tabs = readTags(rows)?.mapIndexed { index, tab ->
+            val tags = readTags(rows.getJSONObject(index).optJSONArray("tags") ?: return null) ?: return null
+            KwBookApi.BookRankTab(tab.id, tab.name, tags)
+        } ?: return null
+        return OnlineCacheDecodedSnapshot(tabs, root.writtenAtMs)
+    }
 
     fun encodeDailyRecommendation(
         key: String,
@@ -199,7 +342,7 @@ internal object OnlineCacheSnapshotCodec {
         )
     }
 
-    private fun playlistToJson(playlist: OnlinePlaylist): JSONObject = JSONObject()
+    internal fun playlistToJson(playlist: OnlinePlaylist): JSONObject = JSONObject()
         .put("id", playlist.id)
         .put("name", playlist.name)
         .put("img", playlist.img ?: JSONObject.NULL)
@@ -222,7 +365,7 @@ internal object OnlineCacheSnapshotCodec {
         val root = parseRoot(bytes) ?: return null
         val metadata = readMetadata(root) ?: return null
         if (metadata.key != expectedKey || metadata.kind != expectedKind) return null
-        if (nowMs >= metadata.writtenAtMs &&
+        if (nowMs < metadata.writtenAtMs ||
             nowMs - metadata.writtenAtMs > ONLINE_CACHE_SNAPSHOT_MAX_AGE_MS
         ) return null
         return JSONObjectWithTimestamp(root, metadata.writtenAtMs)
@@ -241,3 +384,63 @@ internal object OnlineCacheSnapshotCodec {
         fun optJSONObject(name: String): JSONObject? = root.optJSONObject(name)
     }
 }
+
+/** 类型只负责内容，版本、时间、来源键及清理代次由 OnlineCache 统一处理。 */
+internal class PageCodec<T : Any>(
+    val kind: String,
+    val encode: (T) -> JSONObject,
+    val decode: (JSONObject) -> T?,
+)
+
+private fun <T : Any> listCodec(
+    kind: String,
+    encodeItem: (T) -> Any,
+    decodeItem: (Any) -> T?,
+) = PageCodec<List<T>>(kind, { list ->
+    require(list.isNotEmpty())
+    JSONObject().put("items", JSONArray().apply { list.forEach { put(encodeItem(it)) } })
+}, decode@{ json ->
+    val items = json.optJSONArray("items") ?: return@decode null
+    if (items.length() == 0) return@decode null
+    List(items.length()) { i -> decodeItem(items.get(i)) ?: return@decode null }
+})
+
+internal val wordListCodec = listCodec<String>("hot_words", { it }) {
+    (it as? String)?.takeIf(String::isNotBlank)
+}
+internal val playlistListCodec = listCodec<OnlinePlaylist>("playlist_list", OnlineCacheSnapshotCodec::playlistToJson) {
+    OnlinePlaylist.from(it as? JSONObject)
+}
+internal val songListCodec = listCodec<OnlineSong>("song_list", OnlineSong::raw) {
+    OnlineSong.from(it as? JSONObject)?.takeIf { song -> song.source in PlatformSource.musicIds && !song.isBookChapter }
+}
+
+internal const val PLAYLIST_DETAIL_TTL_MS = 2L * 60 * 60 * 1000
+
+/** 保存首个有可播曲目的窗口。过滤后页码可能大于 1，不能按展示条目数推算下一页。 */
+internal val songPageCodec = PageCodec<SongPage>("song_page", { page ->
+    songListCodec.encode(page.entries)
+        .put("page", page.page).put("total", page.total).put("allPage", page.allPage)
+        .put("pageSize", page.pageSize).put("rawCount", page.rawCount).put("received", page.receivedCount)
+        .put("more", page.hasMore()).put("title", page.playlistName).put("cover", page.playlistCover)
+        .apply { page.memberUids?.let { put("members", JSONArray(it)) } }
+}, decode@{ json ->
+    val songs = songListCodec.decode(json) ?: return@decode null
+    fun count(name: String) = (json.opt(name) as? Int)?.takeIf { it >= 0 }
+    val received = count("received") ?: return@decode null
+    val raw = count("rawCount") ?: return@decode null
+    if (received < raw || received < songs.size) return@decode null
+    val members = json.optJSONArray("members")
+    SongPage(
+        entries = songs,
+        total = count("total") ?: return@decode null,
+        page = count("page")?.takeIf { it > 0 } ?: return@decode null,
+        allPage = count("allPage") ?: return@decode null,
+        snapshotHasMore = json.opt("more") as? Boolean ?: return@decode null,
+        playlistName = json.opt("title") as? String,
+        playlistCover = json.opt("cover") as? String,
+        pageSize = count("pageSize") ?: return@decode null,
+        rawCount = raw, receivedCount = received,
+        memberUids = members?.let { List(it.length()) { index -> it.opt(index) as? String } },
+    )
+})

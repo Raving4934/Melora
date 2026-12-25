@@ -1976,7 +1976,7 @@ class PlaybackQueueAppendInstrumentedTest {
     ): BookPlaybackQueue = BookPlaybackQueue(
         controller, scope, TrackRegistry::get,
         { MediaItem.Builder().setMediaId(it.audioUid).setUri(TrackRegistry.songUri(it.audioUid)).build() },
-        load, {}, { error(it) },
+        { album, page, _, _ -> load(album, page) }, {}, { error(it) },
     ).also { field("bookQueue").set(PlaybackController, it) }
 
     private fun writeQueueSnapshot(tracks: List<UiTrack>, index: Int, positionMs: Long?) {

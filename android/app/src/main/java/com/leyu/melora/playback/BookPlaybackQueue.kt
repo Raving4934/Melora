@@ -4,9 +4,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import com.leyu.melora.playback.sdk.KwBookApi
-import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlineSong
-import com.leyu.melora.playback.sdk.bookCatalogPageCacheKey
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -35,10 +33,13 @@ internal fun bookAlbumRef(source: String, albumId: String): BookAlbumRef? {
 internal fun OnlineSong.bookAlbumRef(): BookAlbumRef? =
     if (isBookChapter) bookAlbumRef(source, albumId) else null
 
+internal typealias BookContinuationLoader =
+    suspend (BookAlbumRef, Int, Boolean, (KwBookApi.BookChapters) -> Unit) -> KwBookApi.BookChapters
+
 /** 旧记录逐页定位；持久化尾页终态只是提示，必须新鲜读取原尾页再决定是否结束。 */
 internal suspend fun followingBookChapters(
     tail: OnlineSong,
-    load: suspend (BookAlbumRef, Int) -> KwBookApi.BookChapters,
+    load: BookContinuationLoader,
 ): List<OnlineSong> {
     val album = checkNotNull(tail.bookAlbumRef())
     val knownPage = tail.raw.optInt("bookPage", 0)
@@ -49,26 +50,19 @@ internal suspend fun followingBookChapters(
     val visited = mutableSetOf<String>()
     while (true) {
         currentCoroutineContext().ensureActive()
-        val fetch: suspend () -> KwBookApi.BookChapters = {
-            load(album, page).also { result ->
-                check(result.items.isNotEmpty()) { "后续章节加载失败，请点击播放或下一集重试" }
-                check(result.items.all { it.bookAlbumRef() == album }) { "章节目录不匹配，请重试" }
-                check(!refreshTail || page != knownPage || result.items.any { it.uid == tail.uid }) {
-                    "未找到当前章节，请重新打开目录选择章节"
-                }
-            }.copy(page = page)
-        }
-        val result = if (refreshTail && page == knownPage) {
-            val key = album.detailCacheKey
-            OnlineCache.refresh(bookCatalogPageCacheKey(key, page), OnlineCache.CATALOG_TTL_MS,
-                force = true, cancelWhenUnobserved = true) {
-                // 第一页有两个既有缓存入口；同时强刷，不能让任一旧终态充当网络结果。
-                if (page == 1) OnlineCache.refresh(key, OnlineCache.CATALOG_TTL_MS,
-                    force = true, cancelWhenUnobserved = true, load = fetch)
-                else fetch()
+        val fetchPage = page
+        val validate: (KwBookApi.BookChapters) -> Unit = { result ->
+            check(result.items.isNotEmpty()) { "后续章节加载失败，请点击播放或下一集重试" }
+            check(result.page == fetchPage && result.items.all { it.bookAlbumRef() == album }) {
+                "章节目录不匹配，请重试"
             }
-        } else fetch()
-        check(visited.add(result.items.last().uid)) { "章节目录重复，请重新打开目录后重试" }
+            check(located || knownPage <= 0 || result.items.any { it.uid == tail.uid }) {
+                "未找到当前章节，请重新打开目录选择章节"
+            }
+            check(result.items.last().uid !in visited) { "章节目录重复，请重新打开目录后重试" }
+        }
+        val result = load(album, fetchPage, refreshTail && fetchPage == knownPage, validate).also(validate)
+        visited.add(result.items.last().uid)
         val index = if (located) -1 else result.items.indexOfFirst { it.uid == tail.uid }
         if (located || index >= 0) {
             val following = result.items.drop(index + 1)
@@ -99,7 +93,7 @@ internal class BookPlaybackQueue(
     private val scope: CoroutineScope,
     private val trackFor: (String) -> UiTrack?,
     private val itemFor: (UiTrack) -> MediaItem,
-    private val loadPage: suspend (BookAlbumRef, Int) -> KwBookApi.BookChapters,
+    private val loadPage: BookContinuationLoader,
     private val changed: () -> Unit,
     private val reportError: (String) -> Unit,
 ) {

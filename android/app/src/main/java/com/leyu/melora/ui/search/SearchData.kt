@@ -2,6 +2,7 @@ package com.leyu.melora.ui.search
 
 import android.content.Context
 import com.leyu.melora.playback.PlatformSource
+import com.leyu.melora.playback.sha256Hex
 import com.leyu.melora.playback.sdk.KwBookApi
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
@@ -25,7 +26,7 @@ enum class SearchCategory(val label: String) {
 }
 
 // 听书场景关键词兜底（真词优先取酷我有声小说子榜名）
-private val audiobookKeywords = listOf("有声书", "广播剧", "相声", "评书", "助眠", "儿童故事")
+internal val DefaultAudiobookKeywords = listOf("有声书", "广播剧", "相声", "评书", "助眠", "儿童故事")
 
 internal suspend fun audiobookScenarioWords(): List<String> {
     val tabs = runCatchingCancellable { KwBookApi.ranks() }.getOrNull().orEmpty()
@@ -33,8 +34,30 @@ internal suspend fun audiobookScenarioWords(): List<String> {
     val words = tab?.tags.orEmpty()
         .map { it.name.removeSuffix("榜") }
         .filter { it.isNotBlank() && it != "总榜" }
-    return if (words.isNotEmpty()) words.take(6) else audiobookKeywords
+    return words.take(6)
 }
+
+internal const val SEARCH_HOT_TTL_MS = 15 * 60_000L
+internal const val SEARCH_SONG_RECOMMENDATION_TTL_MS = 60 * 60_000L
+internal const val SEARCH_PLAYLIST_TTL_MS = 3 * 60 * 60_000L
+internal const val SEARCH_BOOK_RECOMMENDATION_TTL_MS = 6 * 60 * 60_000L
+internal const val SEARCH_BOOK_RECOMMENDATION_KEY = "search.home.recommend.books"
+
+internal fun searchHotKey(category: SearchCategory, source: String) = "search.home.hot.${category.name}.$source"
+
+internal fun searchHotPlaylistKey(source: String) = "search.home.hot.playlists.$source"
+
+// 快照记录缓存键。对历史词的顺序和边界做摘要，避免保存原始搜索词。
+internal fun searchIntentKey(history: List<String>): String = buildString {
+    history.take(3).forEach { term ->
+        append(term.length)
+        append(':')
+        append(term)
+    }
+}.sha256Hex()
+
+internal fun searchRecommendationKey(category: SearchCategory, source: String, intent: String) =
+    "search.home.recommend.${category.name}.$source.$intent"
 
 internal data class SearchResults(
     val page: Int = 0,

@@ -1,12 +1,17 @@
 package com.leyu.melora.playback
 
 import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.ByteArrayDataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.cache.CacheDataSink
+import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.io.RandomAccessFile
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -83,6 +88,42 @@ class DynamicCacheEvictorInstrumentedTest {
         evictor.trimNow(cache)
         assertEquals(setOf("first"), cache.keys)
         assertEquals(CHUNK, evictor.trackedBytes())
+    }
+
+    @Test fun disablingCacheMidReadDoesNotInterruptTransfer() {
+        val input = ByteArray(4096) { it.toByte() }
+        val output = ByteArray(input.size)
+        var quotaReached = 0
+        val source = CacheDataSource.Factory()
+            .setCache(cache)
+            .setUpstreamDataSourceFactory { ByteArrayDataSource(input) }
+            .setCacheWriteDataSinkFactory {
+                AudioCacheSink(CacheDataSink.Factory().setCache(cache).createDataSink(), evictor::canWrite) {
+                    quotaReached++
+                }
+            }
+            .createDataSource()
+        evictor.retain("test")
+        try {
+            source.open(DataSpec.Builder().setUri("https://fixture.invalid/audio").setKey("test").build())
+            val first = source.read(output, 0, 1024)
+            assertEquals(1024, first)
+            limit = 0
+            var position = first
+            while (position < output.size) {
+                val read = source.read(output, position, output.size - position)
+                assertTrue(read > 0)
+                position += read
+            }
+            assertArrayEquals(input, output)
+            assertEquals(1024L, cache.cacheSpace)
+            assertEquals(1, quotaReached)
+        } finally {
+            source.close()
+            evictor.release("test")
+        }
+        evictor.trimNow(cache)
+        assertEquals(0L, cache.cacheSpace)
     }
 
     private companion object {

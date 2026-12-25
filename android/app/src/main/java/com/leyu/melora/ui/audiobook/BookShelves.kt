@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.leyu.melora.playback.sdk.BookShelfTitles
 import com.leyu.melora.playback.sdk.KwBookApi
 import com.leyu.melora.playback.sdk.KwBookAvailability
 import com.leyu.melora.playback.sdk.KwBookApi.BookSection
@@ -37,15 +38,13 @@ import kotlinx.coroutines.launch
 
 private val ShelfMargin = 16.dp
 
-internal val BookShelfTitles = listOf("小编推荐", "新书推荐", "男频热门推荐", "女频热门推荐")
-
 private fun List<BookSection>.byTitle() = filter { it.title in BookShelfTitles && it.items.isNotEmpty() }
     .associate { it.title to it.items }
 
 /** 专区一次返回各栏完整书目。首页和二级页共用快照，接口行号不作为导航标识。 */
 internal class BookShelves(
     initial: List<BookSection> = OnlineCache.peek<List<BookSection>>(KwBookApi.HOME_SECTIONS_KEY).orEmpty(),
-    private val request: suspend (Boolean) -> List<BookSection> = KwBookApi::homeSections,
+    private val request: suspend (Boolean, suspend (List<BookSection>) -> Unit) -> List<BookSection>,
 ) {
     var books by mutableStateOf(initial.byTitle())
         private set
@@ -62,8 +61,15 @@ internal class BookShelves(
         refreshing = refresh
         val skeletonSince = if (books.isEmpty() && !failed) SystemClock.uptimeMillis() else null
         try {
-            val next = runCatchingCancellable { request(refresh).byTitle() }.getOrNull().orEmpty()
-            skeletonSince?.let { finishSkeleton(it) }
+            val next = runCatchingCancellable {
+                request(refresh) { cached ->
+                    if (books.isEmpty()) {
+                        skeletonSince?.let { finishSkeleton(it) }
+                        books = cached.byTitle()
+                    }
+                }.byTitle()
+            }.getOrNull().orEmpty()
+            if (books.isEmpty()) skeletonSince?.let { finishSkeleton(it) }
             currentCoroutineContext().ensureActive()
             // 上游偶尔漏栏，保留该栏已有书目，不能用其他榜单或栏目代替。
             if (next.isNotEmpty()) books = books + next

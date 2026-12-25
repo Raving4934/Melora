@@ -27,7 +27,7 @@ import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.annotation.DelicateCoilApi
 import coil3.decode.DataSource
-import coil3.disk.DiskCache
+import com.leyu.melora.playback.BudgetImageCache
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import com.leyu.melora.CoverCacheLifecycle
@@ -54,7 +54,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import okio.Path.Companion.toOkioPath
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -374,7 +373,7 @@ class CoverImageCacheInstrumentedTest {
             private set
         private fun createLoader(): ImageLoader = MeloraApplication().newImageLoader(context).newBuilder()
             // 仅隔离测试存储位置；网络组件、缓存策略和淡入均来自生产工厂。
-            .diskCache(DiskCache.Builder().directory(directory.toOkioPath()).build())
+            .diskCache(BudgetImageCache(directory))
             .eventListener(object : EventListener() {
                 override fun onSuccess(request: ImageRequest, result: SuccessResult) {
                     results.add(request.data.toString() to result.dataSource)
@@ -407,7 +406,7 @@ class CoverImageCacheInstrumentedTest {
         }
     }
 
-    private class ImageServer : Closeable {
+    internal class ImageServer : Closeable {
         data class Response(
             val body: ByteArray,
             val status: String = "200 OK",
@@ -421,7 +420,7 @@ class CoverImageCacheInstrumentedTest {
         val replacementPng = renderPng(0xffdc721a.toInt())
         @Volatile var response = Response(png)
 
-        private fun renderPng(color: Int) = ByteArrayOutputStream().use { output ->
+        fun renderPng(color: Int) = ByteArrayOutputStream().use { output ->
             val bitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
             bitmap.eraseColor(color)
             // 防止高压缩率的纯色小图低于写入音频要求的 200 字节下限。

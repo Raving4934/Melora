@@ -1,5 +1,8 @@
 package com.leyu.melora.playback
 
+import android.content.Context
+import android.content.ContextWrapper
+import com.leyu.melora.playback.sdk.BookChapterCache
 import com.leyu.melora.playback.sdk.KwBookApi
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.OnlineCache
@@ -21,11 +24,25 @@ import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 @androidx.annotation.OptIn(UnstableApi::class)
 class BookPlaybackQueueTest {
     private val fixture = BookAlbumRef("kw", "fixture")
+
+    @get:Rule val tempCacheDir = TemporaryFolder()
+    private val context = object : ContextWrapper(null) {
+        override fun getApplicationContext(): Context = this
+        override fun getCacheDir() = tempCacheDir.root
+    }
+
+    private suspend fun following(
+        tail: OnlineSong, fetch: suspend (BookAlbumRef, Int) -> KwBookApi.BookChapters,
+    ): List<OnlineSong> = followingBookChapters(tail) { album, page, force, validate ->
+        BookChapterCache.load(context, album, page, force = force, validate = validate) { fetch(album, page) }
+    }
 
     @After fun clearBookCache() { OnlineCache.clear("playlistDetail.book.") }
 
@@ -38,7 +55,7 @@ class BookPlaybackQueueTest {
 
     @Test fun chapter100Loads101WithoutFetchingPreviousPages() = runBlocking {
         val calls = mutableListOf<Int>()
-        val result = followingBookChapters(chapter(100)) { id, page ->
+        val result = following(chapter(100)) { id, page ->
             assertEquals(fixture, id)
             calls += page
             page(page)
@@ -52,7 +69,7 @@ class BookPlaybackQueueTest {
         fun qq(song: OnlineSong) = OnlineSong(JSONObject(song.raw.toString()).put("source", "tx"))
         val tail = qq(chapter(100))
         val album = BookAlbumRef("tx", "fixture")
-        val next = followingBookChapters(tail) { requestedAlbum, page ->
+        val next = following(tail) { requestedAlbum, page ->
             assertEquals(album, requestedAlbum)
             assertEquals(2, page)
             val result = page(page)
@@ -62,14 +79,15 @@ class BookPlaybackQueueTest {
         assertEquals("tx_chapter_200", next.last().uid)
         assertNull(Queue(tail, chapter(1)).player.bookAlbumRef(album.queueId, TrackRegistry::get))
         assertEquals(album, Queue(tail, next.first()).player.bookAlbumRef(album.queueId, TrackRegistry::get))
+        OnlineCache.clearDisk(context)
         assertThrows(IllegalStateException::class.java) {
-            runBlocking { followingBookChapters(tail) { _, page -> page(page) } }
+            runBlocking { following(tail) { _, page -> page(page) } }
         }
     }
 
     @Test fun middleOfPageStartsWithFollowingChapter() = runBlocking {
         val calls = mutableListOf<Int>()
-        val result = followingBookChapters(chapter(155)) { _, p -> calls += p; page(p) }
+        val result = following(chapter(155)) { _, p -> calls += p; page(p) }
         assertEquals(listOf(2), calls)
         assertEquals((156..200).map { "kw_chapter_$it" }, result.map { it.uid })
     }
@@ -77,7 +95,7 @@ class BookPlaybackQueueTest {
     @Test fun trimmedPersistedWindowDoesNotSkipUnsavedRemainderOfPage() = runBlocking {
         // 原队列有1000章，只保存第501..700章或第556..755章，恢复以实际保存的尾章为准。
         for (tail in listOf(700, 755)) {
-            val result = followingBookChapters(chapter(tail)) { _, p -> page(p) }
+            val result = following(chapter(tail)) { _, p -> page(p) }
             assertEquals("kw_chapter_${tail + 1}", result.first().uid)
         }
     }
@@ -85,7 +103,7 @@ class BookPlaybackQueueTest {
     @Test fun finalChapterRevalidatesItsPageAndDoesNotWrapToBeginning() = runBlocking {
         val final = chapter(237, end = true, more = false)
         val calls = mutableListOf<Int>()
-        assertTrue(followingBookChapters(final) { _, requested ->
+        assertTrue(following(final) { _, requested ->
             calls += requested
             terminalPage(requested, 237)
         }.isEmpty())
@@ -96,7 +114,7 @@ class BookPlaybackQueueTest {
         val key = "playlistDetail.book.book_album_fixture.window.3"
         OnlineCache.put(key, terminalPage(3, 237))
         val calls = mutableListOf<Int>()
-        val result = followingBookChapters(chapter(237, end = true, more = false)) { _, requested ->
+        val result = following(chapter(237, end = true, more = false)) { _, requested ->
             calls += requested
             terminalPage(requested, 240)
         }
@@ -107,7 +125,7 @@ class BookPlaybackQueueTest {
 
     @Test fun staleExactBoundaryRefreshesOldPageBeforeRequestingNextPage() = runBlocking {
         val calls = mutableListOf<Int>()
-        val result = followingBookChapters(chapter(300, end = true, more = false)) { _, requested ->
+        val result = following(chapter(300, end = true, more = false)) { _, requested ->
             calls += requested
             if (requested == 3) terminalPage(3, 300).copy(hasMore = true)
             else terminalPage(4, 301)
@@ -116,36 +134,32 @@ class BookPlaybackQueueTest {
         assertEquals(listOf("kw_chapter_301"), result.map { it.uid })
     }
 
-    @Test fun staleFirstPageRefreshesBothAliasesWithOnlyOneNetworkRequest() = runBlocking {
-        val key = "playlistDetail.book.book_album_fixture"
+    @Test fun staleFirstPageUsesOneCacheKeyAndOneNetworkRequest() = runBlocking {
+        val key = BookChapterCache.key(fixture, 1)
         val old = terminalPage(1, 37)
         OnlineCache.put(key, old)
-        OnlineCache.put("$key.window.1", old)
         var calls = 0
-        val result = followingBookChapters(chapter(37, end = true, more = false)) { _, requested ->
+        val result = following(chapter(37, end = true, more = false)) { _, requested ->
             calls++
             terminalPage(requested, 40)
         }
         assertEquals(1, calls)
         assertEquals((38..40).map { "kw_chapter_$it" }, result.map { it.uid })
         assertEquals("kw_chapter_40", OnlineCache.peek<KwBookApi.BookChapters>(key)?.items?.last()?.uid)
-        assertSame(OnlineCache.peek<KwBookApi.BookChapters>(key),
-            OnlineCache.peek<KwBookApi.BookChapters>("$key.window.1"))
+        assertNull(OnlineCache.peek<KwBookApi.BookChapters>(fixture.detailCacheKey))
     }
 
-    @Test fun failedTailRefreshDoesNotOverwriteEitherCachedSnapshot() = runBlocking {
-        val key = "playlistDetail.book.book_album_fixture"
+    @Test fun failedTailRefreshDoesNotOverwriteTheCachedFirstPage() = runBlocking {
+        val key = BookChapterCache.key(fixture, 1)
         val old = terminalPage(1, 37)
         OnlineCache.put(key, old)
-        OnlineCache.put("$key.window.1", old)
         val failure = runCatching {
-            followingBookChapters(chapter(37, end = true, more = false)) { _, _ ->
+            following(chapter(37, end = true, more = false)) { _, _ ->
                 KwBookApi.BookChapters(emptyList(), false)
             }
         }.exceptionOrNull()
         assertTrue(failure is IllegalStateException)
         assertSame(old, OnlineCache.peek<KwBookApi.BookChapters>(key))
-        assertSame(old, OnlineCache.peek<KwBookApi.BookChapters>("$key.window.1"))
     }
 
     @Test fun confirmedEndDoesNotPollButExplicitNextCanDiscoverNewChapters() = runBlocking {
@@ -175,7 +189,7 @@ class BookPlaybackQueueTest {
             OnlineCache.refresh(key, -1L) { started.complete(Unit); oldResponse.await() }
         }
         started.await()
-        followingBookChapters(chapter(237, end = true, more = false)) { _, requested ->
+        following(chapter(237, end = true, more = false)) { _, requested ->
             terminalPage(requested, 240)
         }
         oldResponse.complete(terminalPage(3, 237))
@@ -188,14 +202,14 @@ class BookPlaybackQueueTest {
         val old = terminalPage(3, 237)
         OnlineCache.put(key, old)
         val failure = runCatching {
-            followingBookChapters(chapter(237, end = true, more = false)) { _, _ -> terminalPage(1, 100) }
+            following(chapter(237, end = true, more = false)) { _, _ -> terminalPage(1, 100) }
         }.exceptionOrNull()
         assertTrue(failure is IllegalStateException)
         assertSame(old, OnlineCache.peek<KwBookApi.BookChapters>(key))
     }
 
     @Test fun lastPagePartialRemainderStopsAtRealEnd() = runBlocking {
-        val result = followingBookChapters(chapter(230, more = false)) { _, p ->
+        val result = following(chapter(230, more = false)) { _, p ->
             assertEquals(3, p)
             KwBookApi.BookChapters((201..237).map { chapter(it, end = it == 237, more = false) }, false, page = p)
         }
@@ -209,7 +223,7 @@ class BookPlaybackQueueTest {
             put("name", "序章 / 无数字的章节名")
         })
         val calls = mutableListOf<Int>()
-        val result = followingBookChapters(legacy) { _, p -> calls += p; page(p) }
+        val result = following(legacy) { _, p -> calls += p; page(p) }
         assertEquals(listOf(1, 2), calls)
         assertEquals("kw_chapter_156", result.first().uid)
     }
@@ -217,20 +231,20 @@ class BookPlaybackQueueTest {
     @Test fun legacyPageTailContinuesOnNextPage() = runBlocking {
         val legacy = OnlineSong(JSONObject(chapter(100).raw.toString()).apply { remove("bookPage") })
         val calls = mutableListOf<Int>()
-        val result = followingBookChapters(legacy) { _, p -> calls += p; page(p) }
+        val result = following(legacy) { _, p -> calls += p; page(p) }
         assertEquals(listOf(1, 2), calls)
         assertEquals("kw_chapter_101", result.first().uid)
     }
 
     @Test fun emptyResponseIsRetryableNotMistakenForBookFinished() {
         assertThrows(IllegalStateException::class.java) {
-            runBlocking { followingBookChapters(chapter(100)) { _, _ -> KwBookApi.BookChapters(emptyList(), false) } }
+            runBlocking { following(chapter(100)) { _, _ -> KwBookApi.BookChapters(emptyList(), false) } }
         }
     }
 
     @Test fun wrongAlbumCannotPolluteQueue() {
         assertThrows(IllegalStateException::class.java) {
-            runBlocking { followingBookChapters(chapter(100)) { _, _ ->
+            runBlocking { following(chapter(100)) { _, _ ->
                 KwBookApi.BookChapters(listOf(OnlineSong(JSONObject(chapter(101).raw.toString()).put("albumId", "other"))), true)
             } }
         }
@@ -238,7 +252,7 @@ class BookPlaybackQueueTest {
 
     @Test fun movedChapterIsNotSilentlySkipped() {
         assertThrows(IllegalStateException::class.java) {
-            runBlocking { followingBookChapters(chapter(155)) { _, _ -> page(3) } }
+            runBlocking { following(chapter(155)) { _, _ -> page(3) } }
         }
     }
 
@@ -246,7 +260,7 @@ class BookPlaybackQueueTest {
         var calls = 0
         val legacy = OnlineSong(JSONObject(chapter(355).raw.toString()).apply { remove("bookPage") })
         assertThrows(IllegalStateException::class.java) {
-            runBlocking { followingBookChapters(legacy) { _, _ -> calls++; page(1) } }
+            runBlocking { following(legacy) { _, _ -> calls++; page(1) } }
         }
         assertEquals(2, calls)
     }
@@ -255,7 +269,7 @@ class BookPlaybackQueueTest {
         var calls = 0
         val legacy = OnlineSong(JSONObject(chapter(355).raw.toString()).apply { remove("bookPage") })
         assertThrows(CancellationException::class.java) {
-            runBlocking { followingBookChapters(legacy) { _, _ ->
+            runBlocking { following(legacy) { _, _ ->
                 calls++
                 currentCoroutineContext().cancel()
                 page(1)
@@ -509,7 +523,7 @@ class BookPlaybackQueueTest {
         load: suspend (BookAlbumRef, Int) -> KwBookApi.BookChapters,
     ) = BookPlaybackQueue(
         queue.player, scope, TrackRegistry::get, { MediaItem.Builder().setMediaId(it.audioUid).build() },
-        load, {}, { errors += it },
+        { album, page, _, _ -> load(album, page) }, {}, { errors += it },
     )
 
     private suspend fun await(condition: () -> Boolean) = withTimeout(3_000) {

@@ -53,7 +53,6 @@ import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.sdk.KwBookAvailability
-import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.Recommender
@@ -87,8 +86,6 @@ import java.util.Locale
 import java.util.TimeZone
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-
-private const val CACHE_TTL = 15 * 60 * 1000L
 
 internal data class DiscoverDateInfo(
     val day: String,
@@ -138,8 +135,8 @@ fun DiscoverScreen(
     var dailySongs by remember { mutableStateOf(RecommendationSongs.Daily.peek()) }
     var guessSongs by remember { mutableStateOf(RecommendationSongs.Guess.peek()) }
     var newSongs by remember { mutableStateOf(RecommendationSongs.New.peek()) }
-    var playlists by remember { mutableStateOf(OnlineCache.peek<List<OnlinePlaylist>>("discover.playlists").orEmpty()) }
-    var audiobooks by remember { mutableStateOf(OnlineCache.peek<List<OnlinePlaylist>>("discover.books").orEmpty()) }
+    var playlists by remember { mutableStateOf(Recommender.peekDiscoverPlaylists().orEmpty()) }
+    var audiobooks by remember { mutableStateOf(Recommender.peekDiscoverAudiobooks().orEmpty()) }
     var dailyLoading by remember { mutableStateOf(dailySongs.isEmpty()) }
     var guessLoading by remember { mutableStateOf(guessSongs.isEmpty()) }
     var dailyFailed by remember { mutableStateOf(false) }
@@ -210,8 +207,8 @@ fun DiscoverScreen(
     ): List<OnlineSong> {
         val round = refreshTick
         val started = ZonedDateTime.now()
-        val songs = recommendation.load(context, refresh = force)
-        if (songs.isNotEmpty() && refreshTick == round && LocalDate.now() == started.toLocalDate()) {
+        fun show(songs: List<OnlineSong>) {
+            if (songs.isEmpty() || refreshTick != round || LocalDate.now() != started.toLocalDate()) return
             when (recommendation) {
                 RecommendationSongs.Daily -> {
                     dailySongs = songs
@@ -221,7 +218,7 @@ fun DiscoverScreen(
                 RecommendationSongs.New -> newSongs = songs
             }
         }
-        return songs
+        return recommendation.load(context, refresh = force, onCached = ::show).also(::show)
     }
 
     // 每块独立启动/显示；猜你喜欢的每日池去重依赖由推荐域处理，不在页面串行等待。
@@ -252,40 +249,26 @@ fun DiscoverScreen(
                     runCatchingCancellable { loadSongs(RecommendationSongs.New, force) }
                 }
                 launch {
-                    val fresh = OnlineCache.get<List<OnlinePlaylist>>("discover.playlists", CACHE_TTL)
-                    if (!force && !fresh.isNullOrEmpty()) {
-                        playlists = fresh
-                        playlistsLoading = false
-                    } else {
-                        playlistsLoading = playlists.isEmpty()
-                        try {
-                            runCatchingCancellable { Recommender.discoverPlaylists(context, refresh = force) }
-                                .onSuccess { list ->
-                                    if (list.isNotEmpty()) {
-                                        playlists = list
-                                        OnlineCache.put("discover.playlists", list)
-                                    }
-                                }
-                        } finally { if (refreshTick == round) playlistsLoading = false }
+                    playlistsLoading = playlists.isEmpty()
+                    fun show(list: List<OnlinePlaylist>) {
+                        if (list.isNotEmpty() && refreshTick == round) playlists = list
                     }
+                    try {
+                        runCatchingCancellable {
+                            Recommender.discoverPlaylists(context, refresh = force, onCached = ::show)
+                        }.onSuccess(::show)
+                    } finally { if (refreshTick == round) playlistsLoading = false }
                 }
                 launch {
-                    val fresh = OnlineCache.get<List<OnlinePlaylist>>("discover.books", CACHE_TTL)
-                    if (!force && !fresh.isNullOrEmpty()) {
-                        audiobooks = fresh
-                        audiobooksLoading = false
-                    } else {
-                        audiobooksLoading = audiobooks.isEmpty()
-                        try {
-                            runCatchingCancellable { Recommender.discoverAudiobooks(refresh = force) }
-                                .onSuccess { list ->
-                                    if (list.isNotEmpty()) {
-                                        audiobooks = list
-                                        OnlineCache.put("discover.books", list)
-                                    }
-                                }
-                        } finally { if (refreshTick == round) audiobooksLoading = false }
+                    audiobooksLoading = audiobooks.isEmpty()
+                    fun show(list: List<OnlinePlaylist>) {
+                        if (list.isNotEmpty() && refreshTick == round) audiobooks = list
                     }
+                    try {
+                        runCatchingCancellable {
+                            Recommender.discoverAudiobooks(context, refresh = force, onCached = ::show)
+                        }.onSuccess(::show)
+                    } finally { if (refreshTick == round) audiobooksLoading = false }
                 }
             }
         } finally { if (refreshTick == round) refreshing = false }

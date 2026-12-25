@@ -25,8 +25,14 @@ object Recommender {
     private const val SONG_LIMIT = 30
     private const val CARD_LIMIT = 6
     private const val PERSONALIZED_ARTIST_LIMIT = 4
-    private const val GUESS_TTL_MS = 15 * 60 * 1000L
+    private const val DISCOVER_SONG_TTL_MS = 60 * 60_000L
+    private const val DISCOVER_PLAYLIST_TTL_MS = 3 * 60 * 60_000L
+    private const val DISCOVER_BOOK_TTL_MS = 6 * 60 * 60_000L
     private const val BASE_TTL_MS = 15 * 60 * 1000L
+    private const val DISCOVER_GUESS_KEY = "discover.home.guess"
+    internal const val DISCOVER_NEW_SONGS_KEY = "discover.home.new"
+    private const val DISCOVER_PLAYLISTS_KEY = "discover.home.playlists"
+    private const val DISCOVER_BOOKS_KEY = "discover.home.books"
     private val guessFallbackBoards = listOf("93", "17", "16")
     private val refreshLock = Any()
     private var discoveryRefreshGeneration: Long? = null
@@ -45,22 +51,29 @@ object Recommender {
 
     private fun today() = LocalDate.now().toEpochDay()
 
-    private fun guessKey(day: Long) = "recommend.guess.$day"
-
     fun peekDaily(): List<OnlineSong>? = OnlineCache.peek(dailyRecommendationCacheKey(today()))
 
-    fun peekGuess(): List<OnlineSong>? = OnlineCache.peek(guessKey(today()))
+    fun peekGuess(): List<OnlineSong>? = OnlineCache.peek(DISCOVER_GUESS_KEY)
 
     /** 当天已展示的顺序固定。下拉时只补空缺，满额后直接复用。 */
-    suspend fun daily(context: Context, refresh: Boolean = false): List<OnlineSong> =
-        dailyForDay(context, today(), refresh)
+    suspend fun daily(
+        context: Context,
+        refresh: Boolean = false,
+        onCached: (List<OnlineSong>) -> Unit = {},
+    ): List<OnlineSong> = dailyForDay(context, today(), refresh, onCached)
 
-    private suspend fun dailyForDay(context: Context, day: Long, refresh: Boolean): List<OnlineSong> {
+    private suspend fun dailyForDay(
+        context: Context,
+        day: Long,
+        refresh: Boolean,
+        onCached: (List<OnlineSong>) -> Unit = {},
+    ): List<OnlineSong> {
         val key = dailyRecommendationCacheKey(day)
         val token = checkNotNull(OnlineCache.capturePageSnapshot(key))
         if (OnlineCache.peek<List<OnlineSong>>(key) == null) {
             OnlineCache.hydrateDailyRecommendation(context, key, token)
         }
+        OnlineCache.peek<List<OnlineSong>>(key)?.let(onCached)
         return OnlineCache.refresh<List<OnlineSong>>(key, Long.MAX_VALUE,
             acceptCached = { !refresh || it.size >= SONG_LIMIT },
         ) {
@@ -80,10 +93,16 @@ object Recommender {
     }
 
     /** 到期或下拉时读取最新口味，同一天再次生成时优先展示上一批之外的歌曲。 */
-    suspend fun guess(context: Context, refresh: Boolean = false): List<OnlineSong> {
+    suspend fun guess(
+        context: Context,
+        refresh: Boolean = false,
+        onCached: (List<OnlineSong>) -> Unit = {},
+    ): List<OnlineSong> {
         val day = today()
-        val key = guessKey(day)
-        val songs = refreshShared(key, GUESS_TTL_MS, refresh) {
+        val songs = OnlineCache.refreshPage(
+            context, DISCOVER_GUESS_KEY, DISCOVER_SONG_TTL_MS, songListCodec,
+            force = refresh, onCached = onCached,
+        ) {
             buildGuessSongs(
                 known = knownMusicSongs(),
                 fallbackBoards = guessFallbackBoards,
@@ -99,11 +118,11 @@ object Recommender {
                     )
                 },
                 board = { boardId -> cachedBoardSongs(context, "kw", boardId, 1, refresh) },
-                previous = OnlineCache.peek<List<OnlineSong>>(key).orEmpty(),
+                previous = peekGuess().orEmpty(),
                 day = day,
             )
         }
-        return songs.ifEmpty { OnlineCache.peek<List<OnlineSong>>(key).orEmpty() }
+        return songs.ifEmpty { peekGuess().orEmpty() }
     }
 
     /** 搜索页歌曲猜你喜欢：搜索意图优先，不复用发现页池。 */
@@ -152,64 +171,82 @@ object Recommender {
     }
 
     /** 搜索页听书猜你喜欢：优先找最近收听专辑的同类结果，专区目录负责冷启动。 */
-    suspend fun searchAudiobooks(): List<OnlinePlaylist> {
+    suspend fun searchAudiobooks(context: Context): List<OnlinePlaylist> {
         val recentAlbums = bookAlbumSeeds().take(3)
         val searched = recentAlbums.flatMap { seed ->
             recoverOr(emptyList()) { KwBookApi.search(seed, 1).items }
         }
         return fillCollectionCards(searched, books = true) {
-            val sections = recoverOr(emptyList()) { KwBookApi.homeSections() }
+            val sections = recoverOr(emptyList()) { KwBookApi.homeSections(context) }
             roundRobinDistinct(sections.map { it.items.filter(OnlinePlaylist::isBookAlbum) }, CARD_LIMIT, ::collectionCardKey)
         }
     }
 
+    fun peekDiscoverPlaylists(): List<OnlinePlaylist>? = OnlineCache.peek(DISCOVER_PLAYLISTS_KEY)
+
     /** 发现页精选歌单：收藏歌单和最近歌手形成偏好，跨平台热门数据补足。 */
-    suspend fun discoverPlaylists(context: Context, refresh: Boolean = false): List<OnlinePlaylist> {
+    suspend fun discoverPlaylists(
+        context: Context,
+        refresh: Boolean = false,
+        onCached: (List<OnlinePlaylist>) -> Unit = {},
+    ): List<OnlinePlaylist> = OnlineCache.refreshPage(
+        context, DISCOVER_PLAYLISTS_KEY, DISCOVER_PLAYLIST_TTL_MS, playlistListCodec,
+        force = refresh, onCached = onCached,
+    ) {
         val seeds = (
             UserLibrary.favoritePlaylists.value.filterNot(OnlinePlaylist::isBookAlbum).map { it.name }.take(3) +
                 artistSeeds(emptyList(), UserLibrary.recents.value.musicOnly(), 0, 3).take(2)
             ).filter(String::isNotBlank).distinct().take(4)
-        val key = "recommend.discover.playlists.${seedToken(seeds)}"
-        return refreshShared(key, BASE_TTL_MS, refresh) {
-            val sources = listOf("kw", "kg", "tx")
-            fillCollectionCards(discoverPlaylistsBySeeds(context, sources, seeds, refresh), books = false) {
-                discoverHotPlaylists(context, sources, refresh)
-            }
+        val sources = listOf("kw", "kg", "tx")
+        fillCollectionCards(discoverPlaylistsBySeeds(context, sources, seeds, refresh), books = false) {
+            discoverHotPlaylists(context, sources, refresh)
         }
     }
+
+    fun peekDiscoverAudiobooks(): List<OnlinePlaylist>? = OnlineCache.peek(DISCOVER_BOOKS_KEY)
 
     /** 发现页精选听书：收听偏好与榜单合并，唯一候选不足时由专区补足。 */
-    suspend fun discoverAudiobooks(refresh: Boolean = false): List<OnlinePlaylist> {
-        val affinitySeeds = bookAlbumSeeds().take(2)
-        val key = "recommend.discover.books.${seedToken(affinitySeeds)}"
-        return refreshShared(key, BASE_TTL_MS, refresh) {
-            coroutineScope {
-                val affinity = async {
-                    parallel(affinitySeeds) { seed ->
-                        refreshShared(baseKey("book-search", seed, 1), BASE_TTL_MS, refresh) {
-                            KwBookApi.search(seed, 1).items
-                        }
-                    }.flatten()
-                }
-                val ranked = async {
-                    refreshShared(baseKey("book-rank", "13", "27", 1), BASE_TTL_MS, refresh) {
-                        recoverOr(emptyList()) { KwBookApi.rank("13", "27", 1).items }
+    suspend fun discoverAudiobooks(
+        context: Context,
+        refresh: Boolean = false,
+        onCached: (List<OnlinePlaylist>) -> Unit = {},
+    ): List<OnlinePlaylist> = OnlineCache.refreshPage(
+        context, DISCOVER_BOOKS_KEY, DISCOVER_BOOK_TTL_MS, playlistListCodec,
+        force = refresh, onCached = onCached,
+    ) {
+        coroutineScope {
+            val affinity = async {
+                parallel(bookAlbumSeeds().take(2)) { seed ->
+                    refreshShared(baseKey("book-search", seed, 1), BASE_TTL_MS, refresh) {
+                        KwBookApi.search(seed, 1).items
                     }
+                }.flatten()
+            }
+            val ranked = async {
+                refreshShared(baseKey("book-rank", "13", "27", 1), BASE_TTL_MS, refresh) {
+                    recoverOr(emptyList()) { KwBookApi.rank("13", "27", 1).items }
                 }
-                fillCollectionCards(affinity.await() + ranked.await(), books = true) {
-                    val sections = recoverOr(emptyList()) { KwBookApi.homeSections(refresh) }
-                    sections.flatMap { it.items.take(3) } + sections.flatMap { it.items.drop(3) }
-                }
+            }
+            fillCollectionCards(affinity.await() + ranked.await(), books = true) {
+                val sections = recoverOr(emptyList()) { KwBookApi.homeSections(context, refresh) }
+                sections.flatMap { it.items.take(3) } + sections.flatMap { it.items.drop(3) }
             }
         }
     }
 
-    fun peekNewSongs(): List<OnlineSong>? =
-        OnlineCache.peek<List<OnlineSong>>(baseKey("board-songs", "kw", "17", 1))?.take(SONG_LIMIT)
+    fun peekNewSongs(): List<OnlineSong>? = OnlineCache.peek(DISCOVER_NEW_SONGS_KEY)
 
     /** 发现页新歌：与推荐回退共用酷我榜单基础请求，返回和原 list.take(30) 一致。 */
-    suspend fun newSongs(context: Context, refresh: Boolean = false): List<OnlineSong> =
+    suspend fun newSongs(
+        context: Context,
+        refresh: Boolean = false,
+        onCached: (List<OnlineSong>) -> Unit = {},
+    ): List<OnlineSong> = OnlineCache.refreshPage(
+        context, DISCOVER_NEW_SONGS_KEY, DISCOVER_SONG_TTL_MS, songListCodec,
+        force = refresh, onCached = onCached,
+    ) {
         cachedBoardSongs(context, "kw", "17", 1, refresh).take(SONG_LIMIT)
+    }
 
     /** 多平台实时热搜，按平台轮询交错，避免第一个平台垄断。 */
     suspend fun hotSearch(context: Context, sources: List<String>): List<String> {
@@ -465,8 +502,6 @@ object Recommender {
             .filter(String::isNotBlank)
             .distinct()
             .toList()
-
-    private fun seedToken(values: List<String>): String = values.joinToString("\u001f")
 
     private fun distinctSearchSeeds(values: Iterable<String>, limit: Int): List<String> {
         if (limit <= 0) return emptyList()

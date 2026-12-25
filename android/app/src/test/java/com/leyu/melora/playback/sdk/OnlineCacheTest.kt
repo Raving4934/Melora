@@ -2,6 +2,7 @@ package com.leyu.melora.playback.sdk
 
 import android.content.Context
 import android.content.ContextWrapper
+import com.leyu.melora.playback.sha256Hex
 import java.io.File
 import java.nio.file.Files
 import java.time.LocalDate
@@ -335,6 +336,151 @@ class OnlineCacheTest {
         assertFalse(snapshotRoot.resolve(SNAPSHOT_DIRECTORY).exists())
     }
 
+    private fun bookSections(name: String) = (BookShelfTitles + "其他推荐").mapIndexed { index, title ->
+        val book = OnlinePlaylist(JSONObject().put("source", "kw").put("kind", "book")
+            .put("id", "book_album_123").put("name", name).put("author", "作者")
+            .put("img", "https://example.org/cover.jpg").put("total", 23))
+        KwBookApi.BookSection("book_18_$index", title, listOf(book))
+    }
+
+    @Test fun bookShelvesRestoredFromDiskKeepTheirOriginalTwelveHourWindow() = runBlocking {
+        val key = KwBookApi.HOME_SECTIONS_KEY
+        val writtenAt = System.currentTimeMillis() - 11L * 60 * 60 * 1000
+        val sections = bookSections("原书目")
+        assertTrue(OnlineCache.persistBookSections(snapshotContext, sections, snapshotToken(key), writtenAt))
+        OnlineCache.clear()
+        val cached = KwBookApi.homeSections(snapshotContext) { error("11 小时内不应重新请求") }
+        assertEquals(sections.map { it.title }, cached.map { it.title })
+        val book = cached.first().items.single()
+        assertEquals("原书目", book.name)
+        assertEquals("https://example.org/cover.jpg", book.img)
+        assertEquals(23, book.total)
+        assertTrue(book.isBookAlbum)
+        assertNull(OnlineCache.get<List<KwBookApi.BookSection>>(key, 10L * 60 * 60 * 1000))
+        KwBookApi.homeSections(snapshotContext, refresh = true) { bookSections("手动刷新") }
+        OnlineCache.clear()
+        val after = KwBookApi.homeSections(snapshotContext) { error("刷新结果应已持久化") }
+        assertEquals("手动刷新", after.first().items.single().name)
+    }
+
+    @Test fun staleBookShelvesAppearBeforeRequestAndSurviveEmptyOrPartialRefresh() = runBlocking {
+        val key = KwBookApi.HOME_SECTIONS_KEY
+        val writtenAt = System.currentTimeMillis() - 13L * 60 * 60 * 1000
+        assertTrue(OnlineCache.persistBookSections(snapshotContext, bookSections("旧书"), snapshotToken(key), writtenAt))
+        for (response in listOf(emptyList(), bookSections("缺栏").drop(1), bookSections("新书"))) {
+            OnlineCache.clear()
+            var shown: String? = null
+            val result = KwBookApi.homeSections(snapshotContext, onCached = {
+                shown = it.first().items.single().name
+            }) {
+                assertEquals("旧书", shown)
+                response
+            }
+            assertSame(response, result)
+        }
+        OnlineCache.clear()
+        val restored = KwBookApi.homeSections(snapshotContext) { error("新书已落盘") }
+        assertEquals("新书", restored.first().items.single().name)
+    }
+
+    @Test fun invalidBookSnapshotsAreDiscardedAndClearFencesLateWrites() = runBlocking {
+        val key = KwBookApi.HOME_SECTIONS_KEY
+        val sections = bookSections("完整内容")
+        KwBookApi.homeSections(snapshotContext) { sections }
+        val file = snapshotRoot.resolve(SNAPSHOT_DIRECTORY).listFiles()!!.single()
+        file.writeText(file.readText().replace("book_album_123", "music_123"))
+        OnlineCache.clear()
+        val token = snapshotToken(key)
+        assertNull(OnlineCache.hydrateBookSections(snapshotContext, token))
+        assertFalse(file.exists())
+        OnlineCache.clearDisk(snapshotContext)
+        assertFalse(OnlineCache.persistBookSections(snapshotContext, sections, token, System.currentTimeMillis()))
+        assertFalse(file.exists())
+    }
+
+    @Test fun firstPagesKeepSeparateClocksAndOnlyMemoryAdvancesTheCursor() = runBlocking {
+        val hour = 60L * 60 * 1000
+        val rank = "book.rank.13.27"
+        val library = "book.library.42.tsScore"
+        assertEquals(6 * hour, bookCatalogTtlMs(rank))
+        assertEquals(12 * hour, bookCatalogTtlMs(library))
+        assertEquals(12 * hour, bookCatalogTtlMs("book.author.fixture"))
+        assertEquals(6 * hour, bookCatalogTtlMs("boardBooksPage.tx.42"))
+        val keys = listOf(rank, "book.rank.13.29", library, "book.library.42.pubDate", "book.library.0.tsScore", "book.author.fixture", "boardBooksPage.kw.3")
+        for (key in keys) {
+            val first = BookCatalogSnapshot(bookSections(key).first().items, 1, hasMore = true, total = 28)
+            OnlineCache.storeBookPage(snapshotContext, key, snapshotToken(key), BookCatalogSnapshot(), first)
+        }
+        val files = snapshotRoot.resolve(SNAPSHOT_DIRECTORY).listFiles()!!
+        assertEquals(keys.size, files.size)
+        val written = System.currentTimeMillis() - 7 * hour
+        files.forEach { it.writeText(JSONObject(it.readText()).put("writtenAt", written).toString()) }
+        OnlineCache.clear()
+        for (key in keys) {
+            val first = checkNotNull(OnlineCache.hydrateBookPage(snapshotContext, key))
+            assertEquals(key, first.items.single().name)
+            assertTrue(first.hasMore)
+            assertEquals(28, first.total)
+            val second = first.withPage(KwBookApi.BookPage(emptyList(), hasMore = false, total = 28), 2)
+            OnlineCache.storeBookPage(snapshotContext, key, snapshotToken(key), first, second)
+            assertSame(second, OnlineCache.peek<BookCatalogSnapshot>(key))
+            val cached = OnlineCache.get<BookCatalogSnapshot>(key, bookCatalogTtlMs(key))
+            if (bookCatalogTtlMs(key) == 6 * hour) assertNull(cached) else assertSame(second, cached)
+            OnlineCache.clear(key)
+            val restored = checkNotNull(OnlineCache.hydrateBookPage(snapshotContext, key))
+            assertEquals(1, restored.page)
+            assertTrue(restored.hasMore)
+            assertEquals(key, restored.items.single().name)
+        }
+    }
+
+    @Test fun bookMetadataPersistsSevenDaysWithSortsScopedToCategory() = runBlocking {
+        val day = 24L * 60 * 60 * 1000
+        assertEquals(7 * day, BOOK_METADATA_TTL)
+        val categories = listOf(KwBookApi.BookTag("0", "全部"), KwBookApi.BookTag("42", "都市"))
+        val sorts = listOf(KwBookApi.BookTag("tsScore", "综合"), KwBookApi.BookTag("pubDate", "最新"))
+        val tabs = listOf(KwBookApi.BookRankTab("13", "热播榜", listOf(KwBookApi.BookTag("27", "总榜"))))
+        OnlineCache.bookRankTabs(snapshotContext) { tabs }
+        OnlineCache.bookLibraryTags(snapshotContext) { categories }
+        OnlineCache.bookLibraryTags(snapshotContext, "0") { sorts }
+        OnlineCache.bookLibraryTags(snapshotContext, "42") { sorts.reversed() }
+        val files = snapshotRoot.resolve(SNAPSHOT_DIRECTORY).listFiles()!!
+        assertEquals(4, files.size)
+        fun age(days: Int) {
+            OnlineCache.clear()
+            files.forEach { it.writeText(JSONObject(it.readText()).put("writtenAt", System.currentTimeMillis() - days * day).toString()) }
+        }
+        age(6)
+        assertEquals(tabs, OnlineCache.bookRankTabs(snapshotContext) { error("榜单分类应命中磁盘") })
+        assertEquals(categories, OnlineCache.bookLibraryTags(snapshotContext) { error("分类应命中磁盘") })
+        assertEquals(sorts, OnlineCache.bookLibraryTags(snapshotContext, "0") { error("排序应命中磁盘") })
+        assertEquals(sorts.reversed(), OnlineCache.bookLibraryTags(snapshotContext, "42") { error("题材独立") })
+        age(8)
+        assertEquals(sorts, OnlineCache.bookLibraryTags(snapshotContext, "42") { sorts })
+        assertEquals(categories.reversed(), OnlineCache.bookLibraryTags(snapshotContext) { categories.reversed() })
+        assertEquals(emptyList<KwBookApi.BookRankTab>(), OnlineCache.bookRankTabs(snapshotContext) { emptyList() })
+        assertNull(OnlineCache.peek<Any>(BOOK_RANK_TABS_KEY))
+    }
+
+    @Test fun bookCachePreservesFilteredPagesAndRejectsInvalidDataOrLateWrites() = runBlocking {
+        val key = "book.rank.13.27"
+        val first = BookCatalogSnapshot(page = 1, hasMore = true, total = 51)
+        val token = snapshotToken(key)
+        OnlineCache.storeBookPage(snapshotContext, key, token, BookCatalogSnapshot(), first)
+        OnlineCache.clear()
+        assertEquals(first, OnlineCache.hydrateBookPage(snapshotContext, key))
+        val file = snapshotRoot.resolve(SNAPSHOT_DIRECTORY).listFiles()!!.single()
+        file.writeText(JSONObject(file.readText()).put("page", 2).toString())
+        OnlineCache.clear()
+        assertNull(OnlineCache.hydrateBookPage(snapshotContext, key))
+        assertFalse(file.exists())
+        val pending = snapshotToken(key)
+        OnlineCache.clearDisk(snapshotContext)
+        OnlineCache.storeBookPage(snapshotContext, key, pending, BookCatalogSnapshot(), first)
+        assertNull(OnlineCache.peek<Any>(key))
+        assertFalse(file.exists())
+    }
+
     @Test fun corruptedDiskSnapshotFallsBackToNetwork() = runBlocking {
         val key = "boards.kg.disk"
         assertTrue(
@@ -396,6 +542,120 @@ class OnlineCacheTest {
 
         assertFalse(snapshotRoot.resolve("online-cache-v1").exists())
         assertNull(OnlineCache.hydrateBoardList(snapshotContext, key))
+    }
+
+    @Test fun diskEvictionProtectsRecentHomeSnapshotsAheadOfDetailPages() = runBlocking {
+        val now = System.currentTimeMillis()
+        val homeKeys = (0 until 32).map { index -> "discover.home.slot$index" }
+        val detailKeys = (0 until 110).map { index -> "playlistSongs.kw.detail$index" }
+        val sampleSongs = listOf(recommendedSong("song-1"))
+        val samplePage = SongPage(sampleSongs, total = 10, page = 1, allPage = 2)
+
+        homeKeys.forEachIndexed { index, key ->
+            val token = snapshotToken(key)
+            val savedAt = now - 60_000L - (32 - index) * 1_000L
+            assertTrue(OnlineCache.persist(snapshotContext, key, sampleSongs, token, savedAt, songListCodec))
+        }
+        detailKeys.forEachIndexed { index, key ->
+            val token = snapshotToken(key)
+            val savedAt = now - (110 - index) * 10L
+            assertTrue(OnlineCache.persist(snapshotContext, key, samplePage, token, savedAt, songPageCodec))
+        }
+
+        val directory = snapshotRoot.resolve(SNAPSHOT_DIRECTORY)
+        val files = directory.listFiles()!!.filter { it.extension == "json" }
+        assertEquals(ONLINE_CACHE_SNAPSHOT_MAX_ENTRIES, files.size)
+        OnlineCache.clear()
+        for (key in homeKeys) {
+            assertNotNull("home snapshot must survive detail churn: $key",
+                OnlineCache.hydrate(snapshotContext, key, songListCodec))
+        }
+        assertNull("oldest detail should be evicted first",
+            OnlineCache.hydrate(snapshotContext, detailKeys.first(), songPageCodec))
+        assertNotNull("newest detail should remain cached",
+            OnlineCache.hydrate(snapshotContext, detailKeys.last(), songPageCodec))
+    }
+
+    @Test fun trimDiskRetainsPriorityHomeSnapshotBeforeNewerDetailSnapshot() = runBlocking {
+        val now = System.currentTimeMillis()
+        val homeKey = "search.home.hot.Song.kw"
+        val detailKey = "playlistSongs.kw.large-detail"
+        val homeWords = listOf("热搜词")
+        val detailPage = SongPage((1..20).map { recommendedSong("s$it") }, total = 20, page = 1, allPage = 1)
+        assertTrue(OnlineCache.persist(snapshotContext, homeKey, homeWords, snapshotToken(homeKey), now - 30_000L, wordListCodec))
+        assertTrue(OnlineCache.persist(snapshotContext, detailKey, detailPage, snapshotToken(detailKey), now, songPageCodec))
+
+        val dir = snapshotRoot.resolve(SNAPSHOT_DIRECTORY)
+        val homeSize = dir.listFiles()!!.single { !it.name.startsWith("detail-") }.length()
+        assertEquals(homeSize, OnlineCache.trimDisk(snapshotContext, homeSize))
+        OnlineCache.clear()
+        assertEquals(homeWords, OnlineCache.hydrate(snapshotContext, homeKey, wordListCodec))
+        assertNull(OnlineCache.hydrate(snapshotContext, detailKey, songPageCodec))
+    }
+
+    @Test fun songPageCodecAndPlaylistWindowPreserveFreshnessAndRejectStaleAppends() = runBlocking {
+        val songs = listOf(recommendedSong("a"), recommendedSong("b"))
+        val page = SongPage(
+            entries = songs,
+            total = 40,
+            page = 2,
+            allPage = 4,
+            snapshotHasMore = true,
+            playlistName = "测试歌单",
+            playlistCover = "https://example.test/cover.jpg",
+            pageSize = 20,
+            rawCount = 2,
+            receivedCount = 22,
+            memberUids = listOf("kw_a", null, "kw_b"),
+        )
+        val encoded = songPageCodec.encode(page)
+        val decoded = requireNotNull(songPageCodec.decode(encoded))
+        assertEquals(songs.map(OnlineSong::uid), decoded.list.map(OnlineSong::uid))
+        assertEquals(2, decoded.page)
+        assertEquals(40, decoded.total)
+        assertEquals(4, decoded.allPage)
+        assertEquals(20, decoded.pageSize)
+        assertEquals(2, decoded.rawCount)
+        assertEquals(22, decoded.receivedCount)
+        assertTrue(decoded.hasMore())
+        assertEquals("测试歌单", decoded.playlistName)
+        assertEquals("https://example.test/cover.jpg", decoded.playlistCover)
+        assertEquals(listOf("kw_a", null, "kw_b"), decoded.memberUids)
+        assertNull(songPageCodec.decode(encoded.put("received", 0)))
+        assertNull(songPageCodec.decode(JSONObject().put("items", org.json.JSONArray())))
+
+        val entryKey = "playlistSongs.kw.window-test"
+        val detailKey = "playlistDetail.kw.window-test"
+        val first = SongPage(listOf(recommendedSong("1")), total = 2, page = 1, allPage = 2)
+        val writtenAt = System.currentTimeMillis() - PLAYLIST_DETAIL_TTL_MS - 60_000L
+        assertTrue(OnlineCache.persist(snapshotContext, entryKey, first, snapshotToken(entryKey), writtenAt, songPageCodec))
+        OnlineCache.clear(entryKey)
+        val hydrated = requireNotNull(OnlineCache.hydrate(snapshotContext, entryKey, songPageCodec))
+        OnlineCache.rememberPlaylistWindow(entryKey, detailKey, hydrated)
+        val appended = hydrated.append(SongPage(listOf(recommendedSong("2")), total = 2, page = 2, allPage = 2), 2)
+        assertTrue(OnlineCache.replaceIfSame(detailKey, hydrated, appended))
+        assertEquals(listOf("kw_1", "kw_2"), OnlineCache.peek<SongPage>(detailKey)?.list?.map(OnlineSong::uid))
+        assertNull(OnlineCache.get<SongPage>(detailKey, PLAYLIST_DETAIL_TTL_MS))
+
+        val replacement = SongPage(listOf(recommendedSong("3")), total = 1, page = 1, allPage = 1)
+        OnlineCache.put(detailKey, replacement)
+        assertFalse(OnlineCache.replaceIfSame(detailKey, appended, hydrated))
+        assertSame(replacement, OnlineCache.peek<SongPage>(detailKey))
+    }
+
+    @Test fun futureTimestampedDiskSnapshotAndEntryAreNotTreatedAsFresh() = runBlocking {
+        val key = "discover.home.clock-skew"
+        val songs = listOf(recommendedSong("skew-1"))
+        val future = System.currentTimeMillis() + 60_000L
+        val encoded = OnlineCacheSnapshotCodec.encodePage(key, songListCodec, songs, future)
+        assertNull(OnlineCacheSnapshotCodec.decodePage(key, songListCodec, encoded, System.currentTimeMillis()))
+
+        val staleKey = "search.home.hot.Song.kw"
+        val words = listOf("未来时间")
+        val file = snapshotRoot.resolve(SNAPSHOT_DIRECTORY).apply { mkdirs() }
+            .resolve("${staleKey.sha256Hex()}.json")
+        file.writeBytes(OnlineCacheSnapshotCodec.encodePage(staleKey, wordListCodec, words, future))
+        assertNull(OnlineCache.hydrate(snapshotContext, staleKey, wordListCodec))
     }
 
     @Test fun staleRefreshIsSingleFlightAndDoesNotMutatePlayingSnapshot() = runBlocking {

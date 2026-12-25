@@ -30,10 +30,12 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.leyu.melora.playback.sdk.BookCatalogSnapshot
 import com.leyu.melora.playback.sdk.KwBookApi
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineSong
+import com.leyu.melora.playback.sdk.bookCatalogPageCacheKey
 import com.leyu.melora.ui.player.SongsCollectionPage
 import com.leyu.melora.ui.player.artistCollection
 import com.leyu.melora.playback.UiTrack
@@ -55,7 +57,7 @@ class BookAuthorNavigationTest {
 
     @After fun cleanup() {
         OnlineCache.clear("book.author.$author")
-        OnlineCache.clear("playlistDetail.book.book_album_fixture")
+        OnlineCache.clear("playlistDetail.book.book_album_fixture1")
     }
 
     @Test fun audiobookArtistShowsWholeWorksThenOpensChaptersAndReturns() {
@@ -110,7 +112,7 @@ class BookAuthorNavigationTest {
         val chapter = OnlineSong(JSONObject().put("source", "kw").put("songmid", "fixture-chapter")
             .put("name", "测试章节100").put("singer", author).put("albumId", "fixture1")
             .put("isBookChapter", true).put("albumName", "测试长篇作品"))
-        OnlineCache.put("playlistDetail.book.book_album_fixture1", KwBookApi.BookChapters(listOf(chapter), false))
+        OnlineCache.put(bookCatalogPageCacheKey("playlistDetail.book.book_album_fixture1", 1), KwBookApi.BookChapters(listOf(chapter), false))
         val collection = artistCollection(UiTrack.fromOnline(chapter), author)
         compose.setContent {
             BoxWithConstraints(Modifier.fillMaxSize()) {

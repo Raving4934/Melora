@@ -40,7 +40,9 @@ import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineRepository
+import com.leyu.melora.playback.sdk.PLAYLIST_DETAIL_TTL_MS
 import com.leyu.melora.playback.sdk.SongPage
+import com.leyu.melora.playback.sdk.songPageCodec
 import com.leyu.melora.playback.sdk.coverKind
 import com.leyu.melora.ui.theme.MeloraAppearance
 
@@ -86,7 +88,10 @@ fun playOnlinePlaylist(context: android.content.Context, playlist: OnlinePlaylis
     }
     val queueId = collectionQueueId(playlist.source, playlist.id, playlist.isBookAlbum)
     playlist.markCollectionPlayed(queueId)
-    PlaybackController.requestQueue(context, queueId, OnlineRepository.playlistEntryPageKey(playlist), SongPage::list) {
+    PlaybackController.requestQueue(
+        context, queueId, OnlineRepository.playlistEntryPageKey(playlist), SongPage::list,
+        cacheTtlMs = PLAYLIST_DETAIL_TTL_MS, codec = songPageCodec,
+    ) {
         OnlineRepository.playlistEntryPage(context, playlist)
     }
 }

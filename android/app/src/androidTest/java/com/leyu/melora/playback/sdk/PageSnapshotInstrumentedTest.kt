@@ -69,16 +69,49 @@ class PageSnapshotInstrumentedTest {
     }
 
     @Test fun snapshotCountIsBoundedAndUnrelatedSourceCacheClearPreservesPages() = runBlocking {
-        repeat(35) { i ->
-            val pageKey = "boards.fixture$i"
-            assertTrue(OnlineCache.persistBoardList(context, pageKey, boards, OnlineCache.capturePageSnapshot(pageKey)!!))
+        val now = System.currentTimeMillis()
+        val homeKeys = (0 until 20).map { i -> "boards.fixture$i" }
+        homeKeys.forEachIndexed { i, pageKey ->
+            assertTrue(OnlineCache.persistBoardList(
+                context, pageKey, boards, OnlineCache.capturePageSnapshot(pageKey)!!, now - 60_000L - i * 100L,
+            ))
         }
-        assertTrue(File(context.cacheDir, SNAPSHOT_DIRECTORY).listFiles()!!.size <= ONLINE_CACHE_SNAPSHOT_MAX_ENTRIES)
-        val pageKey = "boards.fixture34"
+        val song = OnlineSong(JSONObject().put("source", "kw").put("songmid", "detail-song").put("name", "详情歌曲"))
+        val detailPage = SongPage(listOf(song), total = 1, page = 1, allPage = 1)
+        repeat(120) { i ->
+            val detailKey = "playlistSongs.kw.detail$i"
+            assertTrue(OnlineCache.persist(
+                context, detailKey, detailPage, OnlineCache.capturePageSnapshot(detailKey)!!,
+                now - (120 - i) * 10L, songPageCodec,
+            ))
+        }
+        val files = File(context.cacheDir, SNAPSHOT_DIRECTORY).listFiles()!!.filter { it.extension == "json" }
+        assertTrue(files.size <= ONLINE_CACHE_SNAPSHOT_MAX_ENTRIES)
+        OnlineCache.clear()
+        for (homeKey in homeKeys) {
+            assertEquals(boards, OnlineCache.hydrateBoardList(context, homeKey))
+        }
+        val pageKey = homeKeys.last()
         val token = OnlineCache.capturePageSnapshot(pageKey)!!
         OnlineCache.clear("resolver:matches:")
         assertTrue(OnlineCache.isPageSnapshotCurrent(token, pageKey))
         assertEquals(boards, OnlineCache.hydrateBoardList(context, pageKey))
+    }
+
+    @Test fun sharedBudgetRetainsNewestPageAndCountsDailySnapshot() = runBlocking {
+        val now = System.currentTimeMillis()
+        val newer = "boards.fixture2"
+        for ((name, time) in listOf(key to now - 5000, newer to now)) {
+            assertTrue(OnlineCache.persistBoardList(context, name, boards, OnlineCache.capturePageSnapshot(name)!!, time))
+        }
+        val dir = File(context.cacheDir, SNAPSHOT_DIRECTORY)
+        val pageSize = dir.listFiles()!!.maxOf { it.length() }
+        File(dir, "daily-recommendation.json").writeText("{}")
+        assertEquals(pageSize + 2, OnlineCache.trimDisk(context, pageSize + 2))
+        OnlineCache.clear()
+        assertNull(OnlineCache.hydrateBoardList(context, key))
+        assertEquals(boards, OnlineCache.hydrateBoardList(context, newer))
+        assertEquals(0L, OnlineCache.trimDisk(context, 0))
     }
 
     @Test fun clearReportsFilesystemFailureInsteadOfSuccess() = runBlocking {

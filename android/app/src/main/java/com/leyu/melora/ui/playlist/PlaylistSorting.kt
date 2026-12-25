@@ -1,9 +1,9 @@
 package com.leyu.melora.ui.playlist
 
-internal enum class PlaylistSort(val id: String, val label: String) {
-    Hot("hot", "最热"),
-    New("new", "最新"),
-    Recommended("recommend", "推荐"),
+internal enum class PlaylistSort(val id: String, val label: String, val cacheTtlMs: Long) {
+    Hot("hot", "最热", 3 * 60 * 60 * 1_000L),
+    New("new", "最新", 30 * 60 * 1_000L),
+    Recommended("recommend", "推荐", 3 * 60 * 60 * 1_000L),
 }
 
 internal data class PlaylistSorting(

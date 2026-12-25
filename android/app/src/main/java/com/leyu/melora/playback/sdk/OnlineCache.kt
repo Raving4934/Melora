@@ -1,6 +1,7 @@
 package com.leyu.melora.playback.sdk
 
 import android.content.Context
+import com.leyu.melora.playback.CacheBudget
 import com.leyu.melora.playback.sha256Hex
 import com.leyu.melora.playback.writeCacheFile
 import java.io.File
@@ -23,21 +24,15 @@ internal const val SNAPSHOT_DIRECTORY = "online-cache-v1"
 private const val DAILY_RECOMMENDATION_SNAPSHOT_FILE = "daily-recommendation.json"
 private const val DAILY_RECOMMENDATION_SNAPSHOT_MAX_BYTES = 512L * 1024L
 
-private fun bookCatalogPagePrefix(detailCacheKey: String) = "$detailCacheKey.window."
-
 internal fun bookCatalogPageCacheKey(detailCacheKey: String, page: Int): String =
-    bookCatalogPagePrefix(detailCacheKey) + page.coerceAtLeast(1)
+    "$detailCacheKey.window.${page.coerceAtLeast(1)}"
 
 object OnlineCache {
     const val CATALOG_TTL_MS = 15 * 60 * 1000L
     internal const val MAX_ENTRIES = 256
 
     private data class Entry(val value: Any, val time: Long)
-    private data class DiskFile(
-        val file: File,
-        val metadata: OnlineCacheSnapshotMetadata,
-        val size: Long,
-    )
+    private data class DiskFile(val file: File, val writtenAt: Long, val size: Long)
 
     private val lock = Any()
     private val store = LinkedHashMap<String, Entry>(32, 0.75f, true)
@@ -50,7 +45,7 @@ object OnlineCache {
 
     @Suppress("UNCHECKED_CAST")
     fun <T : Any> get(key: String, ttlMs: Long): T? = synchronized(lock) {
-        store[key]?.takeIf { System.currentTimeMillis() - it.time <= ttlMs }?.value as? T
+        store[key]?.takeIf { System.currentTimeMillis() - it.time in 0..ttlMs }?.value as? T
     }
 
     /** 仅取旧快照，不代表仍然新鲜；使用方须通过 get / refresh 检查有效期。 */
@@ -67,17 +62,73 @@ object OnlineCache {
     ): T? = synchronized(lock) {
         val now = System.currentTimeMillis()
         listOfNotNull(store[key], store[otherKey])
-            .filter { now - it.time <= ttlMs && accept(it.value as T) }
+            .filter { now - it.time in 0..ttlMs && accept(it.value as T) }
             .maxByOrNull(Entry::time)?.value as? T
     }
 
     internal fun cachedBookChapterPages(detailCacheKey: String): MutableMap<Int, KwBookApi.BookChapters> = synchronized(lock) {
-        val prefix = bookCatalogPagePrefix(detailCacheKey)
         val now = System.currentTimeMillis()
-        store.asSequence()
-            .filter { (key, entry) -> key.startsWith(prefix) && now - entry.time <= CATALOG_TTL_MS }
-            .mapNotNull { (_, entry) -> entry.value as? KwBookApi.BookChapters }
-            .associateByTo(linkedMapOf(), KwBookApi.BookChapters::page)
+        val prefix = "$detailCacheKey.window."
+        val pages = linkedMapOf<Int, KwBookApi.BookChapters>()
+        for ((key, entry) in store) {
+            if (!key.startsWith(prefix)) continue
+            val page = entry.value as? KwBookApi.BookChapters ?: continue
+            if (now - entry.time in 0..BookChapterCache.ttlMs(page)) pages[page.page] = page
+        }
+        pages
+    }
+
+    /** 详情分页仅在进程内累积。与卡片共用首屏时间，不能因进入详情重新计时。 */
+    internal fun rememberPlaylistWindow(entryKey: String, detailKey: String, page: SongPage) = synchronized(lock) {
+        val entry = store[entryKey] ?: return@synchronized
+        if (entry.value === page) {
+            store[detailKey] = entry
+            trimMemoryLocked()
+        }
+    }
+
+    /** 续页只合并到原列表，首屏写入时间不变。清理或刷新后拒绝迟到的分页。 */
+    internal fun replaceIfSame(key: String, previous: Any, value: Any): Boolean = synchronized(lock) {
+        val current = store[key] ?: return@synchronized false
+        if (current.value !== previous) return@synchronized false
+        store[key] = current.copy(value = value)
+        true
+    }
+
+    internal suspend fun <T : Any> hydrate(context: Context, key: String, codec: PageCodec<T>): T? {
+        peek<T>(key)?.let { return it }
+        return readDiskSnapshot(context, key) { bytes, now ->
+            OnlineCacheSnapshotCodec.decodePage(key, codec, bytes, now)
+        } ?: peek(key)
+    }
+
+    internal suspend fun <T : Any> persist(
+        context: Context, key: String, value: T, token: PageSnapshotToken, writtenAtMs: Long, codec: PageCodec<T>,
+    ): Boolean = writeDiskSnapshot(context, key, token, writtenAtMs) {
+        OnlineCacheSnapshotCodec.encodePage(key, codec, value, writtenAtMs)
+    }
+
+    /** 页面命中先回显，过期或下拉才发请求。只有实际发起且仍有回填资格的请求能更新磁盘。 */
+    internal suspend fun <T : Any> refreshPage(
+        context: Context,
+        key: String,
+        ttlMs: Long,
+        codec: PageCodec<T>,
+        force: Boolean = false,
+        cancelWhenUnobserved: Boolean = false,
+        acceptCached: (T) -> Boolean = { true },
+        cacheResult: (T) -> Boolean = { true },
+        onCached: (T) -> Unit = {},
+        load: suspend () -> T,
+    ): T {
+        val token = requireNotNull(capturePageSnapshot(key))
+        hydrate(context, key, codec)?.let(onCached)
+        if (!isPageSnapshotCurrent(token, key)) throw FlightFencedException()
+        return refresh(key, ttlMs, force, cancelWhenUnobserved, acceptCached,
+            cacheResult = { isPageSnapshotCurrent(token, key) && cacheResult(it) },
+            onStored = { value, time -> persist(context, key, value, token, time, codec) },
+            load = load,
+        )
     }
 
     /** 写入进程缓存并返回本次写入时间，供对应磁盘快照沿用网络结果时间。 */
@@ -116,6 +167,83 @@ object OnlineCache {
         readDiskSnapshot(context, key) { bytes, nowMs ->
             OnlineCacheSnapshotCodec.decodePlaylistFirstPage(key, bytes, nowMs)
         }
+
+    internal suspend fun bookRankTabs(
+        context: Context,
+        load: suspend () -> List<KwBookApi.BookRankTab> = KwBookApi::ranks,
+    ) = bookMetadata(context, BOOK_RANK_TABS_KEY, OnlineCacheSnapshotCodec::decodeBookRanks,
+        OnlineCacheSnapshotCodec::encodeBookRanks, load)
+
+    internal suspend fun bookLibraryTags(
+        context: Context,
+        categoryId: String? = null,
+        load: suspend () -> List<KwBookApi.BookTag>,
+    ) = bookMetadata(context, categoryId?.let { "book.library.sorts.$it" } ?: BOOK_CATEGORIES_KEY,
+        OnlineCacheSnapshotCodec::decodeBookTags, OnlineCacheSnapshotCodec::encodeBookTags, load)
+
+    private suspend fun <T> bookMetadata(
+        context: Context,
+        key: String,
+        decode: (String, ByteArray, Long) -> OnlineCacheDecodedSnapshot<List<T>>?,
+        encode: (String, List<T>, Long) -> ByteArray,
+        load: suspend () -> List<T>,
+    ): List<T> {
+        val token = checkNotNull(capturePageSnapshot(key))
+        if (peek<List<T>>(key) == null) {
+            readDiskSnapshot(context, key, token) { bytes, now -> decode(key, bytes, now) }
+        }
+        if (!isPageSnapshotCurrent(token, key)) return emptyList()
+        return refresh(key, BOOK_METADATA_TTL, cancelWhenUnobserved = true,
+            acceptCached = { it.isNotEmpty() },
+            onStored = { result, written ->
+                writeDiskSnapshot(context, key, token, written) { encode(key, result, written) }
+            },
+            load = load,
+        )
+    }
+
+    internal suspend fun hydrateBookPage(context: Context, key: String): BookCatalogSnapshot? {
+        if (!isBookPage(key)) return null
+        return readDiskSnapshot(context, key) { bytes, now ->
+            OnlineCacheSnapshotCodec.decodeBookPage(key, bytes, now)
+        }
+    }
+
+    private fun isBookPage(key: String) =
+        key.startsWith("book.author.") || key.startsWith("boardBooksPage.") ||
+            (key.startsWith("book.rank.") && key != BOOK_RANK_TABS_KEY) ||
+            (key.startsWith("book.library.") && key != BOOK_CATEGORIES_KEY && !key.startsWith("book.library.sorts."))
+
+    /** 仅首屏写磁盘。翻页只延长内存列表，不能重置首页时间或在清理后恢复旧内容。 */
+    internal suspend fun storeBookPage(
+        context: Context,
+        key: String,
+        token: PageSnapshotToken?,
+        previous: BookCatalogSnapshot,
+        page: BookCatalogSnapshot,
+    ) {
+        if (token == null || !isBookPage(key)) return
+        if (page.page > 1) {
+            if (isPageSnapshotCurrent(token, key)) replaceIfSame(key, previous, page)
+            return
+        }
+        val written = putPageIfCurrent(token, key, page) ?: return
+        writeDiskSnapshot(context, key, token, written) {
+            OnlineCacheSnapshotCodec.encodeBookPage(key, page, written)
+        }
+    }
+
+    internal suspend fun hydrateBookSections(context: Context, token: PageSnapshotToken): List<KwBookApi.BookSection>? =
+        readDiskSnapshot(context, KwBookApi.HOME_SECTIONS_KEY, token, OnlineCacheSnapshotCodec::decodeBookSections)
+
+    internal suspend fun persistBookSections(
+        context: Context,
+        value: List<KwBookApi.BookSection>,
+        token: PageSnapshotToken,
+        writtenAtMs: Long,
+    ): Boolean = writeDiskSnapshot(context, KwBookApi.HOME_SECTIONS_KEY, token, writtenAtMs) {
+        OnlineCacheSnapshotCodec.encodeBookSections(value, writtenAtMs)
+    }
 
     internal suspend fun hydrateDailyRecommendation(
         context: Context,
@@ -185,6 +313,7 @@ object OnlineCache {
                 diskMutex.withLock {
                     clear()
                     deleteSnapshotDirectory(snapshotDirectory(context))
+                    CacheBudget.changed()
                 }
             }
         } catch (cancelled: CancellationException) {
@@ -212,6 +341,7 @@ object OnlineCache {
         cancelWhenUnobserved: Boolean = false,
         acceptCached: (T) -> Boolean = { true },
         cacheResult: (T) -> Boolean = { true },
+        onStored: (suspend (T, Long) -> Unit)? = null,
         load: suspend () -> T,
     ): T {
         var previous: Entry? = null
@@ -227,12 +357,14 @@ object OnlineCache {
         ) {
             val value = load()
             val task = currentCoroutineContext()[Job]
-            synchronized(lock) {
+            val writtenAt = synchronized(lock) {
                 if (refreshing.pending(key) === task && store[key] === previous &&
                     (value !is Collection<*> || value.isNotEmpty()) && cacheResult(value)) {
                     put(key, value)
-                }
+                } else null
             }
+            // 仅由实际回填内存的请求在锁外落盘，命中缓存和合并的等待者不重复续期。
+            if (writtenAt != null) onStored?.invoke(value, writtenAt)
             value
         } as T
     }
@@ -260,12 +392,13 @@ object OnlineCache {
             withContext(Dispatchers.IO) {
                 diskMutex.withLock {
                     if (!isPageSnapshotCurrent(token, key)) return@withLock null
-                    // 卡片与猜你喜欢可同时冷读日推，避免重复解码并替换正在补齐的内存条目。
-                    if (token.family == PageSnapshotFamily.DAILY_RECOMMENDATION && peek<T>(key) != null) return@withLock null
+                    // 多个推荐入口可能同时冷读，避免重复解码并替换正在刷新的内存条目。
+                    if (token.family != PageSnapshotFamily.BOARDS && token.family != PageSnapshotFamily.PLAYLISTS &&
+                        peek<T>(key) != null) return@withLock null
                     val file = snapshotFile(context, key)
                     if (!file.isFile) return@withLock null
                     if (file.length() > token.family.maxBytes) {
-                        if (isPageSnapshotCurrent(token, key)) file.delete()
+                        if (isPageSnapshotCurrent(token, key) && file.delete()) CacheBudget.changed()
                         return@withLock null
                     }
                     val decoded = runCatching {
@@ -273,7 +406,7 @@ object OnlineCache {
                     }.getOrNull()
                     if (!isPageSnapshotCurrent(token, key)) return@withLock null
                     if (decoded == null) {
-                        file.delete()
+                        if (file.delete()) CacheBudget.changed()
                         return@withLock null
                     }
                     if (installStoredValue(token, key, decoded.value, decoded.writtenAtMs)) {
@@ -308,7 +441,8 @@ object OnlineCache {
                 diskMutex.withLock {
                     if (!isPageSnapshotCurrent(token, key)) return@withLock false
                     val bytes = runCatching { encode() }.getOrNull() ?: return@withLock false
-                    if (bytes.isEmpty() || bytes.size.toLong() > token.family.maxBytes) {
+                    val limit = CacheBudget.limits.pageBytes
+                    if (bytes.isEmpty() || bytes.size.toLong() > minOf(limit, token.family.maxBytes)) {
                         return@withLock false
                     }
                     if (!isPageSnapshotCurrent(token, key)) return@withLock false
@@ -319,14 +453,15 @@ object OnlineCache {
                     val target = snapshotFile(context, key)
                     if (!canReplace(target) || !isPageSnapshotCurrent(token, key)) return@withLock false
                     writeCacheFile(target, bytes, durable = true)
+                    // 淘汰只读文件属性，避免每次保存都解码所有章节、榜单与首页 JSON。
+                    target.setLastModified(writtenAtMs)
+                    CacheBudget.changed()
                     if (!isPageSnapshotCurrent(token, key)) {
                         deleteIfMatches(target, key, writtenAtMs)
                         return@withLock false
                     }
-                    if (token.family != PageSnapshotFamily.DAILY_RECOMMENDATION) {
-                        pruneDiskSnapshots(directory, target)
-                    }
-                    isPageSnapshotCurrent(token, key)
+                    pruneDiskSnapshots(directory, target, limit)
+                    target.exists() && isPageSnapshotCurrent(token, key)
                 }
             }
         } catch (cancelled: CancellationException) {
@@ -356,7 +491,13 @@ object OnlineCache {
             if (pageSnapshotFamily(key) == PageSnapshotFamily.DAILY_RECOMMENDATION) {
                 DAILY_RECOMMENDATION_SNAPSHOT_FILE
             } else {
-                "${key.sha256Hex()}.json"
+                val prefix = when (pageSnapshotFamily(key)) {
+                    PageSnapshotFamily.BOOK_CHAPTERS, PageSnapshotFamily.PLAYLIST_SONGS,
+                    PageSnapshotFamily.BOOK_AUTHOR, PageSnapshotFamily.BOARD_BOOKS,
+                    PageSnapshotFamily.BOARD_SONGS -> "detail-"
+                    else -> ""
+                }
+                "$prefix${key.sha256Hex()}.json"
             },
         )
 
@@ -365,49 +506,42 @@ object OnlineCache {
         return runCatching { OnlineCacheSnapshotCodec.readMetadata(file.readBytes()) }.getOrNull()
     }
 
-    private fun pruneDiskSnapshots(directory: File, protectedFile: File) {
+    internal suspend fun trimDisk(context: Context, maxBytes: Long): Long = diskMutex.withLock {
+        val directory = snapshotDirectory(context)
+        fun size() = directory.listFiles()?.sumOf { if (it.extension == "json") it.length() else 0L } ?: 0L
+        val used = size()
+        if (used <= maxBytes) return@withLock used
+        pruneDiskSnapshots(directory, null, maxBytes)
+        size()
+    }
+
+    private fun pruneDiskSnapshots(directory: File, protectedFile: File?, maxBytes: Long) {
         val nowMs = System.currentTimeMillis()
-        val valid = mutableListOf<DiskFile>()
-        directory.listFiles { file -> file.isFile && file.name.endsWith(".json") }
-            ?.forEach { file ->
-                if (file.name == DAILY_RECOMMENDATION_SNAPSHOT_FILE) {
-                    if (isExpired(file.lastModified(), nowMs)) file.delete()
-                    return@forEach
-                }
-                if (file.length() > ONLINE_CACHE_SNAPSHOT_MAX_BYTES) {
-                    file.delete()
-                    return@forEach
-                }
-                val metadata = metadataOf(file)
-                if (metadata == null || isExpired(metadata.writtenAtMs, nowMs)) {
-                    file.delete()
-                    return@forEach
-                }
-                valid += DiskFile(file, metadata, file.length())
+        val daily = directory.resolve(DAILY_RECOMMENDATION_SNAPSHOT_FILE)
+        if (daily.isFile && (isExpired(daily.lastModified(), nowMs) ||
+                daily.length() > minOf(maxBytes, DAILY_RECOMMENDATION_SNAPSHOT_MAX_BYTES))) daily.delete()
+        val available = (maxBytes - daily.length()).coerceAtLeast(0)
+        val pages = directory.listFiles().orEmpty().mapNotNull { file ->
+            if (file == daily || file.extension != "json") return@mapNotNull null
+            val size = file.length()
+            val written = file.lastModified()
+            if (size > minOf(available, ONLINE_CACHE_SNAPSHOT_MAX_BYTES) || isExpired(written, nowMs)) {
+                file.delete()
+                return@mapNotNull null
             }
-
-        val protected = valid.firstOrNull { it.file == protectedFile }
-        val keep = mutableListOf<DiskFile>()
-        protected?.let(keep::add)
-        valid.asSequence()
-            .filterNot { it.file == protectedFile }
-            .sortedByDescending { it.metadata.writtenAtMs }
-            .take((ONLINE_CACHE_SNAPSHOT_MAX_ENTRIES - keep.size).coerceAtLeast(0))
-            .forEach(keep::add)
-
-        val keepPaths = keep.map { it.file }.toSet()
-        valid.filterNot { it.file in keepPaths }.forEach { it.file.delete() }
-
-        var totalBytes = keep.sumOf(DiskFile::size)
-        if (totalBytes > ONLINE_CACHE_SNAPSHOT_MAX_BYTES) {
-            keep.asSequence()
-                .filterNot { it.file == protectedFile }
-                .sortedBy { it.metadata.writtenAtMs }
-                .forEach { entry ->
-                    if (totalBytes > ONLINE_CACHE_SNAPSHOT_MAX_BYTES) {
-                        if (entry.file.delete()) totalBytes -= entry.size
-                    }
-                }
+            DiskFile(file, written, size)
+        }
+        if (pages.size <= ONLINE_CACHE_SNAPSHOT_MAX_ENTRIES && pages.sumOf { it.size } <= available) return
+        // 只在发生竞争时优先保留最近的首页和筛选项，其余空间所有页面共享。
+        val recent = pages.sortedByDescending { it.writtenAt }
+        val priority = recent.filterNot { it.file.name.startsWith("detail-") }.take(32).toSet()
+        var remaining = available
+        var slots = ONLINE_CACHE_SNAPSHOT_MAX_ENTRIES
+        for (page in recent.sortedBy { if (it in priority) 0 else if (it.file == protectedFile) 1 else 2 }) {
+            if (slots > 0 && page.size <= remaining) {
+                remaining -= page.size
+                slots--
+            } else page.file.delete()
         }
     }
 
@@ -458,7 +592,19 @@ internal enum class PageSnapshotFamily(
     val maxBytes: Long = ONLINE_CACHE_SNAPSHOT_MAX_BYTES,
 ) {
     BOARDS("boards"),
+    BOARD_SONGS("boardSongsPage"),
+    BOARD_BOOKS("boardBooksPage"),
+    BOARD_BOOK_PREVIEW("boardBooksPreview"),
+    PLAYLIST_TAGS("playlistTags"),
+    PLAYLIST_SONGS("playlistSongs"),
+    BOOK_AUTHOR("book.author"),
+    BOOK_CHAPTERS("playlistDetail.book"),
+    SEARCH_HOME("search.home"),
+    DISCOVER_HOME("discover.home"),
     PLAYLISTS("playlists"),
+    BOOK_HOME("book.home"),
+    BOOK_RANK("book.rank"),
+    BOOK_LIBRARY("book.library"),
     DAILY_RECOMMENDATION(DAILY_RECOMMENDATION_NAMESPACE, DAILY_RECOMMENDATION_SNAPSHOT_MAX_BYTES),
 }
 

@@ -130,6 +130,8 @@ import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.PlaylistPage
 import com.leyu.melora.playback.sdk.SongPage
 import com.leyu.melora.playback.sdk.loadUntilPlayable
+import com.leyu.melora.playback.sdk.playlistListCodec
+import com.leyu.melora.playback.sdk.songPageCodec
 import com.leyu.melora.ui.audiobook.BookCatalogContent
 import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.common.BrandBlue
@@ -166,7 +168,6 @@ import kotlinx.coroutines.launch
 internal const val BOARD_DIRECTORY_TTL_MS = 12 * 60 * 60 * 1000L
 internal const val BOARD_PREVIEW_TTL_MS = 30 * 60 * 1000L
 private const val BOARD_PREVIEW_LIMIT = 3
-private fun boardPreviewCacheKey(platform: String, boardId: String) = "boardSongsPreview.$platform.$boardId"
 private fun boardPageCacheKey(platform: String, boardId: String) = "boardSongsPage.$platform.$boardId"
 private fun bookBoardPreviewCacheKey(platform: String, boardId: String) = "boardBooksPreview.$platform.$boardId"
 
@@ -198,43 +199,22 @@ private class LeaderboardPage(val platform: PlatformSource, val listState: LazyL
 
 private data class BoardSelection(val platform: PlatformSource, val board: BoardItem)
 
-/** 详情与播放只使用完整第一页快照，预览使用独立的三首快照，避免内容边界互相污染。 */
-private suspend fun loadBoardPage(context: Context, platform: String, boardId: String, page: Int): SongPage {
-    if (page > 1) return OnlineRepository.boardSongs(context, platform, boardId, page)
-    return OnlineCache.refresh<SongPage>(
-        boardPageCacheKey(platform, boardId),
-        OnlineCache.CATALOG_TTL_MS,
-    ) {
-        OnlineRepository.boardSongs(context, platform, boardId, 1)
-    }
-}
-
-private fun newestBoardSongs(platform: String, boardId: String, ttlMs: Long = Long.MAX_VALUE): SongPage? =
-    OnlineCache.newest<SongPage>(boardPreviewCacheKey(platform, boardId), boardPageCacheKey(platform, boardId), ttlMs) {
-        it.list.isNotEmpty()
-    }
-
-internal suspend fun loadBoardPreview(
+/** 榜单只保存完整首屏。前三条预览从同一份首屏截取。 */
+internal suspend fun loadBoardFirstPage(
+    context: Context,
     platform: String,
     boardId: String,
-    force: Boolean,
+    force: Boolean = false,
+    onCached: (SongPage) -> Unit = {},
     fetch: suspend () -> SongPage,
-): SongPage {
-    if (!force) newestBoardSongs(platform, boardId, BOARD_PREVIEW_TTL_MS)?.let {
-        return it.copy(entries = it.list.take(BOARD_PREVIEW_LIMIT))
-    }
-    return OnlineCache.refresh<SongPage>(
-        boardPreviewCacheKey(platform, boardId),
-        BOARD_PREVIEW_TTL_MS,
-        force = force,
-        cancelWhenUnobserved = true,
-        acceptCached = { it.list.isNotEmpty() },
-        cacheResult = { it.list.isNotEmpty() },
-    ) {
-        val page = fetch()
-        page.copy(entries = page.list.take(BOARD_PREVIEW_LIMIT))
-    }
-}
+): SongPage = OnlineCache.refreshPage(
+    context, boardPageCacheKey(platform, boardId), BOARD_PREVIEW_TTL_MS, songPageCodec,
+    force = force,
+    cancelWhenUnobserved = true,
+    acceptCached = { it.list.isNotEmpty() },
+    cacheResult = { it.list.isNotEmpty() },
+    onCached = onCached,
+) { fetch().forRequestedPage(1) }
 
 private data class BoardPreviewEntry(
     val name: String,
@@ -245,14 +225,14 @@ private data class BoardPreviewEntry(
 
 private fun OnlineSong.boardPreviewEntry() = BoardPreviewEntry(name, singer, img, song = this)
 private fun OnlinePlaylist.boardPreviewEntry() = BoardPreviewEntry(name, author, img)
+private fun SongPage.previewEntries() = list.take(BOARD_PREVIEW_LIMIT).map(OnlineSong::boardPreviewEntry)
 
 private fun cachedBoardPreview(platform: String, board: BoardItem): List<BoardPreviewEntry> =
     if (board.isBookChart(platform)) {
-        OnlineCache.peek<PlaylistPage>(bookBoardPreviewCacheKey(platform, board.bangid))
-            ?.list.orEmpty().map { it.boardPreviewEntry() }
+        OnlineCache.peek<List<OnlinePlaylist>>(bookBoardPreviewCacheKey(platform, board.bangid))
+            .orEmpty().take(BOARD_PREVIEW_LIMIT).map(OnlinePlaylist::boardPreviewEntry)
     } else {
-        newestBoardSongs(platform, board.bangid)
-            ?.list.orEmpty().take(BOARD_PREVIEW_LIMIT).map { it.boardPreviewEntry() }
+        OnlineCache.peek<SongPage>(boardPageCacheKey(platform, board.bangid))?.previewEntries().orEmpty()
     }
 
 private suspend fun loadBoardPreviewEntries(
@@ -260,22 +240,22 @@ private suspend fun loadBoardPreviewEntries(
     platform: String,
     board: BoardItem,
     force: Boolean,
+    onCached: (List<BoardPreviewEntry>) -> Unit,
 ): List<BoardPreviewEntry> =
     if (board.isBookChart(platform)) {
-        OnlineCache.refresh<PlaylistPage>(
-            bookBoardPreviewCacheKey(platform, board.bangid),
-            BOARD_PREVIEW_TTL_MS,
+        OnlineCache.refreshPage(
+            context, bookBoardPreviewCacheKey(platform, board.bangid), BOARD_PREVIEW_TTL_MS, playlistListCodec,
             force = force,
             cancelWhenUnobserved = true,
-            acceptCached = { it.list.isNotEmpty() },
-            cacheResult = { it.list.isNotEmpty() },
+            onCached = { onCached(it.map(OnlinePlaylist::boardPreviewEntry)) },
         ) {
             OnlineRepository.boardBooks(context, platform, board.bangid, page = 1, limit = BOARD_PREVIEW_LIMIT)
-        }.list.map { it.boardPreviewEntry() }
+                .list.take(BOARD_PREVIEW_LIMIT)
+        }.map(OnlinePlaylist::boardPreviewEntry)
     } else {
-        loadBoardPreview(platform, board.bangid, force) {
-            OnlineRepository.boardSongs(context, platform, board.bangid, page = 1, limit = BOARD_PREVIEW_LIMIT)
-        }.list.map { it.boardPreviewEntry() }
+        loadBoardFirstPage(context, platform, board.bangid, force, onCached = { onCached(it.previewEntries()) }) {
+            OnlineRepository.boardSongs(context, platform, board.bangid, page = 1)
+        }.previewEntries()
     }
 
 private class BoardPreview(private val platform: String, private val board: BoardItem) {
@@ -294,7 +274,11 @@ private class BoardPreview(private val platform: String, private val board: Boar
         try {
             val started = SystemClock.uptimeMillis()
             if (entries.isEmpty()) failed = false
-            val result = runCatchingCancellable { loadBoardPreviewEntries(context, platform, board, force) }
+            val result = runCatchingCancellable {
+                loadBoardPreviewEntries(context, platform, board, force) { cached ->
+                    if (request === current && entries.isEmpty()) entries = cached
+                }
+            }
             if (entries.isEmpty()) finishSkeleton(started)
             if (request !== current) return
             result.onSuccess {
@@ -323,8 +307,11 @@ private fun playBoard(context: Context, platform: String, board: BoardItem) {
             queueId = queueId,
         ),
     )
-    PlaybackController.requestQueue(context, queueId, cacheKey, songs = SongPage::list) {
-        OnlineRepository.boardSongs(context, platform, board.bangid, 1)
+    PlaybackController.requestQueue(
+        context, queueId, cacheKey, songs = SongPage::list,
+        cacheTtlMs = BOARD_PREVIEW_TTL_MS, codec = songPageCodec,
+    ) {
+        OnlineRepository.boardSongs(context, platform, board.bangid, 1).forRequestedPage(1)
     }
 }
 
@@ -753,17 +740,22 @@ private fun BoardDetailHeader(
     }
 }
 
+private data class BoardDetailRequest(val page: Int, val force: Boolean = false)
+
 // 榜单歌曲详情
 @Composable
 internal fun BoardDetailContent(
     platform: PlatformSource,
     board: BoardItem,
     onBack: () -> Unit,
-    loadPage: suspend (Context, String, String, Int) -> SongPage = ::loadBoardPage,
+    loadPage: suspend (Context, String, String, Int) -> SongPage = { context, source, id, page ->
+        OnlineRepository.boardSongs(context, source, id, page)
+    },
 ): Unit = if (board.isBookChart(platform.id)) {
     BoardBookDetailContent(platform, board, onBack)
 } else key(platform.id, board.bangid) {
     val context = LocalContext.current
+    val pullEnabled by MeloraSettings.pullToRefresh.collectAsStateWithLifecycle()
     val queueId = "board.${platform.id}.${board.bangid}"
     val listState = rememberLazyListState()
     val scrollToTop = rememberFastScrollToTop(listState)
@@ -771,24 +763,32 @@ internal fun BoardDetailContent(
     val query = rememberTextFieldState()
     BackHandler { if (selection.active) selection.finish() else onBack() }
     var page by remember { mutableStateOf(OnlineCache.peek<SongPage>(boardPageCacheKey(platform.id, board.bangid))) }
-    var request by remember { mutableStateOf<Int?>(1) }
+    var request by remember { mutableStateOf<BoardDetailRequest?>(BoardDetailRequest(1)) }
     var error by remember { mutableStateOf<String?>(null) }
     var moreSong by remember { mutableStateOf<OnlineSong?>(null) }
     val favoriteUids by UserLibrary.favoriteUids.collectAsStateWithLifecycle()
 
     LaunchedEffect(request) {
-        val target = request ?: return@LaunchedEffect
+        val current = request ?: return@LaunchedEffect
+        val target = current.page
         val previous = page.takeIf { target > 1 }
         error = null
         suspend fun fetch(number: Int) = loadPage(context, platform.id, board.bangid, number)
         try {
             runCatchingCancellable {
-                val result = fetch(target)
-                val merged = previous?.append(result, target) ?: result.forRequestedPage(target)
+                val result = if (target == 1) {
+                    loadBoardFirstPage(context, platform.id, board.bangid, force = current.force, onCached = { cached ->
+                        if (page?.list.isNullOrEmpty()) page = cached
+                    }) { fetch(1) }
+                } else fetch(target)
+                val merged = previous?.append(result, target) ?: result
                 merged.loadUntilPlayable(previous?.list?.size ?: 0, ::fetch)
-            }.onSuccess { page = it }.onFailure {
+            }.onSuccess {
+                if (it.list.isNotEmpty() || page?.list.isNullOrEmpty()) page = it
+            }.onFailure {
                 if (page?.list.isNullOrEmpty()) error = it.message ?: "榜单歌曲加载失败"
                 else if (previous != null) PlaybackController.postMessage(context, it.message ?: "加载更多失败")
+                else if (current.force) PlaybackController.postMessage(context, it.message ?: "榜单同步失败")
             }
         } finally {
             request = null
@@ -800,7 +800,7 @@ internal fun BoardDetailContent(
     val footerKey = "board-more:${page?.page}:${songs.size}"
     fun loadMore() {
         val latest = page ?: return
-        if (request == null && latest.hasMore()) request = latest.page + 1
+        if (request == null && latest.hasMore()) request = BoardDetailRequest(latest.page + 1)
     }
 
     fun playBoard(tracks: List<OnlineSong>) {
@@ -850,101 +850,109 @@ internal fun BoardDetailContent(
             )
             val snapshot = songs
             val sourceUids = remember(snapshot) { snapshot.map(OnlineSong::audioUid) }
-            CollectionTrackList(
-                overscrollEffect = rememberListEdgeEffect(
-                    enabled = snapshot.isNotEmpty(),
-                    hasMore = hasMore || request != null,
-                ),
-                title = board.name,
-                source = detailSource,
-                onPlay = playAll.takeIf { snapshot.isNotEmpty() },
-                state = listState, wide = wide, count = count,
-                onBack = onBack, onScrollToTop = scrollToTop,
-                modifier = stage.align(Alignment.TopCenter).fillMaxHeight(),
-                banner = {
-                    CollectionDetailBanner(
-                        image = board.img ?: songs.firstOrNull()?.img,
-                        title = board.name,
-                        section = "排行榜",
-                        contextLine = sourceAliasDisplay(platform.id, platform.boardLabel),
-                        summary = count,
-                        description = "",
-                        onBack = onBack,
-                        modifier = Modifier.testTag("board-detail-banner"),
-                        compact = true,
-                        coverKind = if (board.img != null) CoverKind.Board else CoverKind.Song,
-                    ) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            PlayAllPill(enabled = songs.isNotEmpty(), filled = true, onClick = playAll)
-                            IconButton(onClick = { playBoard(songs.shuffled()) }, enabled = songs.isNotEmpty()) {
-                                Icon(MeloraIcons.Shuffle, "随机播放", tint = TextSub, modifier = Modifier.size(19.dp))
-                            }
-                            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                                CollectionSongSearch(query, scrollingHeader = listState)
-                            }
-                            SongSelectionButton(selection::start, Modifier.padding(start = 8.dp), enabled = results.isNotEmpty())
-                        }
-                    }
-                },
+            PullRefreshContainer(
+                scrollState = listState,
+                enabled = pullEnabled,
+                refreshing = request?.force == true,
+                canPull = request == null && !selection.active && error == null && songs.isNotEmpty(),
+                onRefresh = { if (request == null) request = BoardDetailRequest(1, force = true) },
             ) {
-                if (snapshot.isEmpty()) {
-                    item("board-state") {
-                        val stateModifier = if (wide) Modifier else Modifier.fillParentMaxHeight()
-                        when {
-                            request != null -> SkeletonSongList(modifier = stateModifier)
-                            error != null -> ErrorState(error!!, onRetry = { request = 1 }, modifier = stateModifier)
-                            else -> EmptyState("榜单暂无歌曲", stateModifier)
+                CollectionTrackList(
+                    overscrollEffect = rememberListEdgeEffect(
+                        enabled = snapshot.isNotEmpty(),
+                        hasMore = hasMore || request != null,
+                    ),
+                    title = board.name,
+                    source = detailSource,
+                    onPlay = playAll.takeIf { snapshot.isNotEmpty() },
+                    state = listState, wide = wide, count = count,
+                    onBack = onBack, onScrollToTop = scrollToTop,
+                    modifier = stage.align(Alignment.TopCenter).fillMaxHeight(),
+                    banner = {
+                        CollectionDetailBanner(
+                            image = board.img ?: songs.firstOrNull()?.img,
+                            title = board.name,
+                            section = "排行榜",
+                            contextLine = sourceAliasDisplay(platform.id, platform.boardLabel),
+                            summary = count,
+                            description = "",
+                            onBack = onBack,
+                            modifier = Modifier.testTag("board-detail-banner"),
+                            compact = true,
+                            coverKind = if (board.img != null) CoverKind.Board else CoverKind.Song,
+                        ) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                PlayAllPill(enabled = songs.isNotEmpty(), filled = true, onClick = playAll)
+                                IconButton(onClick = { playBoard(songs.shuffled()) }, enabled = songs.isNotEmpty()) {
+                                    Icon(MeloraIcons.Shuffle, "随机播放", tint = TextSub, modifier = Modifier.size(19.dp))
+                                }
+                                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                                    CollectionSongSearch(query, scrollingHeader = listState)
+                                }
+                                SongSelectionButton(selection::start, Modifier.padding(start = 8.dp), enabled = results.isNotEmpty())
+                            }
+                        }
+                    },
+                ) {
+                    if (snapshot.isEmpty()) {
+                        item("board-state") {
+                            val stateModifier = if (wide) Modifier else Modifier.fillParentMaxHeight()
+                            when {
+                                request != null -> SkeletonSongList(modifier = stateModifier)
+                                error != null -> ErrorState(error!!, onRetry = { request = BoardDetailRequest(1) }, modifier = stateModifier)
+                                else -> EmptyState("榜单暂无歌曲", stateModifier)
+                            }
                         }
                     }
-                }
-                if (snapshot.isNotEmpty() && results.isEmpty()) item { EmptyState("没有匹配的歌曲") }
-                itemsIndexed(results, key = { _, song -> song.uid }) { resultIndex, song ->
-                    val index = filtered.sourceIndex(resultIndex)
-                    OnlineSongRow(
-                        song = song,
-                        showAlbum = true,
-                        leadingIndex = if (tablet) index + 1 else null,
-                        ranked = tablet,
-                        selectionMode = selection.active,
-                        selected = song.uid in selection.selectedUids,
-                        highlightContainer = wide,
-                        isFavorite = song.uid in favoriteUids,
-                        onMore = { moreSong = song },
-                        onClick = play@{
-                            if (selection.active) {
-                                selection.toggle(song.uid)
-                                return@play
-                            }
-                            recordContainerPlayback(
-                                UserLibrary.PlayContainer(
-                                    kind = "board",
-                                    id = board.bangid,
-                                    name = board.name,
-                                    img = board.img ?: snapshot.firstOrNull()?.img,
-                                    source = platform.id,
+                    if (snapshot.isNotEmpty() && results.isEmpty()) item { EmptyState("没有匹配的歌曲") }
+                    itemsIndexed(results, key = { _, song -> song.uid }) { resultIndex, song ->
+                        val index = filtered.sourceIndex(resultIndex)
+                        OnlineSongRow(
+                            song = song,
+                            showAlbum = true,
+                            leadingIndex = if (tablet) index + 1 else null,
+                            ranked = tablet,
+                            selectionMode = selection.active,
+                            selected = song.uid in selection.selectedUids,
+                            highlightContainer = wide,
+                            isFavorite = song.uid in favoriteUids,
+                            onMore = { moreSong = song },
+                            onClick = play@{
+                                if (selection.active) {
+                                    selection.toggle(song.uid)
+                                    return@play
+                                }
+                                recordContainerPlayback(
+                                    UserLibrary.PlayContainer(
+                                        kind = "board",
+                                        id = board.bangid,
+                                        name = board.name,
+                                        img = board.img ?: snapshot.firstOrNull()?.img,
+                                        source = platform.id,
+                                        queueId = queueId,
+                                    ),
+                                )
+                                PlaybackController.playFromCollection(
+                                    context,
+                                    selected = UiTrack.fromOnline(song),
+                                    startIndex = index,
                                     queueId = queueId,
-                                ),
-                            )
-                            PlaybackController.playFromCollection(
-                                context,
-                                selected = UiTrack.fromOnline(song),
-                                startIndex = index,
-                                queueId = queueId,
-                                sourceUids = sourceUids,
-                            ) { trackIndex -> UiTrack.fromOnline(snapshot[trackIndex]) }
-                        },
-                    )
-                }
-                if (hasMore) {
-                    item(footerKey) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(enabled = request == null, onClick = ::loadMore)
-                                .padding(vertical = 16.dp),
-                            horizontalArrangement = Arrangement.Center,
-                        ) {
-                            Text(if (request != null) "加载中…" else "加载更多", fontSize = 13.sp, color = BrandBlue)
+                                    sourceUids = sourceUids,
+                                ) { trackIndex -> UiTrack.fromOnline(snapshot[trackIndex]) }
+                            },
+                        )
+                    }
+                    if (hasMore) {
+                        item(footerKey) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = request == null, onClick = ::loadMore)
+                                    .padding(vertical = 16.dp),
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Text(if (request != null) "加载中…" else "加载更多", fontSize = 13.sp, color = BrandBlue)
+                            }
                         }
                     }
                 }

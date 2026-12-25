@@ -12,6 +12,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -26,8 +27,6 @@ import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.*
 import com.leyu.melora.ui.common.PageBackHandler as BackHandler
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 
 private data class LibraryMetadata(
     val categories: List<KwBookApi.BookTag>,
@@ -45,6 +44,7 @@ internal fun BookLibraryPage(
     loadBooks: suspend (String, String, Int) -> KwBookApi.BookPage = KwBookApi::libraryBooks,
 ) {
     BackHandler(onBack = onBack)
+    val context = LocalContext.current
     val pullEnabled by MeloraSettings.pullToRefresh.collectAsStateWithLifecycle()
     var selectedCategory by rememberSaveable { mutableStateOf("0") }
     var selectedSort by rememberSaveable { mutableStateOf("") }
@@ -60,26 +60,13 @@ internal fun BookLibraryPage(
         loading = true
         try {
             runCatchingCancellable {
-                val categoryKey = "book.library.categories"
-                val categories = OnlineCache.get<List<KwBookApi.BookTag>>(categoryKey, BOOK_METADATA_TTL)
-                    ?.takeIf { it.isNotEmpty() }
-                    ?: loadCategories().also {
-                        currentCoroutineContext().ensureActive()
-                        check(it.isNotEmpty()) { "听书分类读取失败，请重试" }
-                        OnlineCache.put(categoryKey, it)
-                    }
+                val categories = OnlineCache.bookLibraryTags(context, load = loadCategories)
                 val category = categories.firstOrNull { it.id == selectedCategory }
                     ?: checkNotNull(categories.firstOrNull()) { "听书分类读取失败，请重试" }
                 // 排序读取失败时仍可选择其他题材；不同题材的元数据不会混用。
                 metadata = LibraryMetadata(categories, category)
-                val sortKey = "book.library.sorts.${category.id}"
-                val sorts = OnlineCache.get<List<KwBookApi.BookTag>>(sortKey, BOOK_METADATA_TTL)
-                    ?.takeIf { it.isNotEmpty() }
-                    ?: loadSorts(category.id).also {
-                        currentCoroutineContext().ensureActive()
-                        check(it.isNotEmpty()) { "听书排序读取失败，请重试" }
-                        OnlineCache.put(sortKey, it)
-                    }
+                val sorts = OnlineCache.bookLibraryTags(context, category.id) { loadSorts(category.id) }
+                check(sorts.isNotEmpty()) { "听书排序读取失败，请重试" }
                 LibraryMetadata(categories, category, sorts)
             }.onSuccess { metadata = it }
                 .onFailure { error = it.message ?: "听书分类读取失败，请重试" }

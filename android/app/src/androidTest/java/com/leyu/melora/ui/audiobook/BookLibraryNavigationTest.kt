@@ -1,10 +1,12 @@
 package com.leyu.melora.ui.audiobook
 
+import android.content.ContextWrapper
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
@@ -30,12 +32,15 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.leyu.melora.playback.sdk.BookCatalogSnapshot
 import com.leyu.melora.playback.sdk.KwBookApi
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.boundsInSameFrame
 import com.leyu.melora.ui.theme.MeloraTheme
+import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
@@ -55,6 +60,12 @@ import org.junit.runner.RunWith
 class BookLibraryNavigationTest {
     @get:Rule val compose = createComposeRule()
     private val mounted = mutableStateOf(true)
+    private val base = InstrumentationRegistry.getInstrumentation().targetContext
+    private val root = Files.createTempDirectory(base.cacheDir.toPath(), "book-library-").toFile()
+    private val context = object : ContextWrapper(base) {
+        override fun getApplicationContext() = this
+        override fun getCacheDir() = root
+    }
     private val categoryCalls = CopyOnWriteArrayList<Unit>()
     private val sortCalls = CopyOnWriteArrayList<String>()
     private val bookCalls = CopyOnWriteArrayList<BookRequest>()
@@ -74,6 +85,7 @@ class BookLibraryNavigationTest {
         compose.runOnIdle { mounted.value = false }
         compose.waitForIdle()
         OnlineCache.clear("book.library.")
+        root.deleteRecursively()
     }
 
     @Test fun phoneShowsRecentAboveOneRowOfSixShortcuts() = checkShortcutLayout(360, 6)
@@ -185,6 +197,26 @@ class BookLibraryNavigationTest {
         compose.runOnIdle {
             assertEquals(ids.dropLast(1), openedRanks)
             assertTrue(libraryOpened)
+        }
+    }
+
+    @Test fun reopeningAfterMemoryClearRestoresOnlyFirstPageAndFiltersFromDisk() {
+        show()
+        awaitBook("0", "tsScore")
+        loadNextPage("0", "tsScore", 2)
+        compose.runOnIdle { mounted.value = false }
+        compose.waitForIdle()
+        OnlineCache.clear("book.library.")
+        assertEquals(listOf(1, 2), bookCalls.map { it.page })
+        bookCalls.clear()
+        compose.runOnIdle { mounted.value = true }
+        awaitBook("0", "tsScore")
+        assertSnapshot("0", "tsScore", 1)
+        loadNextPage("0", "tsScore", 2)
+        compose.runOnIdle {
+            assertEquals(1, categoryCalls.size)
+            assertEquals(listOf("0"), sortCalls.toList())
+            assertEquals(listOf(2), bookCalls.map { it.page })
         }
     }
 
@@ -328,17 +360,19 @@ class BookLibraryNavigationTest {
     ) {
         compose.setContent {
             MeloraTheme {
-                if (mounted.value) Box(Modifier.size(360.dp, 600.dp)) {
-                    BookLibraryPage(
-                        onBack = {}, onOpen = {},
-                        loadCategories = { categoryCalls += Unit; categories },
-                        loadSorts = { category -> sortCalls += category; loadSorts(category) },
-                        loadBooks = { category, sort, number ->
-                            val request = BookRequest(category, sort, number)
-                            bookCalls += request
-                            loadBooks(request)
-                        },
-                    )
+                if (mounted.value) CompositionLocalProvider(LocalContext provides context) {
+                    Box(Modifier.size(360.dp, 600.dp)) {
+                        BookLibraryPage(
+                            onBack = {}, onOpen = {},
+                            loadCategories = { categoryCalls += Unit; categories },
+                            loadSorts = { category -> sortCalls += category; loadSorts(category) },
+                            loadBooks = { category, sort, number ->
+                                val request = BookRequest(category, sort, number)
+                                bookCalls += request
+                                loadBooks(request)
+                            },
+                        )
+                    }
                 }
             }
         }

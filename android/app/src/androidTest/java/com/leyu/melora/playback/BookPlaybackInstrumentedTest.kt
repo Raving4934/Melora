@@ -21,6 +21,7 @@ import com.google.common.util.concurrent.Futures
 import com.leyu.melora.playback.sdk.KwBookApi
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlineSong
+import com.leyu.melora.playback.sdk.bookCatalogPageCacheKey
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -59,7 +60,7 @@ class BookPlaybackInstrumentedTest {
                 .put("bookPageEnd", number == 2))
         }
         val page = KwBookApi.BookChapters(chapters, hasMore = false)
-        val cacheKey = "playlistDetail.book.book_album_$bookId"
+        val cacheKey = bookCatalogPageCacheKey("playlistDetail.book.book_album_$bookId", 1)
         OnlineCache.put(cacheKey, page)
         try {
             withBook(load = { _, _ -> page }, resolveQueueItems = true) { player, controller, queue, item ->
@@ -483,7 +484,7 @@ class BookPlaybackInstrumentedTest {
                 MediaItem.Builder().setMediaId(it.audioUid).setUri(Uri.fromFile(file)).build()
             }
             val active = main {
-                BookPlaybackQueue(remote, scope, TrackRegistry::get, item, load, {}, { error(it) }).also { book ->
+                BookPlaybackQueue(remote, scope, TrackRegistry::get, item, { album, page, _, _ -> load(album, page) }, {}, { error(it) }).also { book ->
                     remote.addListener(object : Player.Listener {
                         override fun onEvents(player: Player, events: Player.Events) { book.check() }
                     })

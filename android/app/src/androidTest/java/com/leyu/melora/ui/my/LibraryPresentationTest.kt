@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -23,18 +24,29 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.R
 import com.leyu.melora.playback.BookListeningProgress
 import com.leyu.melora.playback.DownloadCenter
+import com.leyu.melora.playback.Id3Writer
 import com.leyu.melora.playback.MeloraSettings
+import com.leyu.melora.playback.ThemeMode
 import com.leyu.melora.playback.UserLibrary
+import com.leyu.melora.playback.local.LocalMediaStore
+import com.leyu.melora.playback.local.LocalSong
+import com.leyu.melora.playback.sdk.CoverLoader
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.boundsInSameFrame
+import com.leyu.melora.ui.common.CoverImageCacheInstrumentedTest.ImageServer
 import com.leyu.melora.ui.common.SongListStateProvider
+import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.MeloraTheme
 import java.io.File
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
@@ -238,6 +250,76 @@ class LibraryPresentationTest {
                 visible.value = false
                 UserLibrary.recents.value = previousRecents
                 UserLibrary.recentContainers.value = previousContainers
+            }
+        }
+    }
+
+    @Test fun recentStackSkipsBrokenImagesAndShowsLateAndEmbeddedCovers(): Unit = runBlocking {
+        val previous = UserLibrary.recents.value
+        val index = LocalMediaStore.songs.value
+        val theme = MeloraSettings.themeMode.value
+        val ink = MeloraSettings.eInkMode.value
+        val visible = mutableStateOf(true)
+        val audio = File(context.cacheDir, "$id.mp3")
+        val green = File(context.cacheDir, "$id.png")
+        val delayed = OnlineSong(JSONObject().put("source", "fixture").put("songmid", id))
+        val release = CompletableDeferred<Unit>()
+        ImageServer().use { server ->
+            try {
+                InstrumentationRegistry.getInstrumentation().context.assets.open("audio/fixture-128.mp3").use { input ->
+                    audio.outputStream().use(input::copyTo)
+                }
+                Id3Writer.write(audio, null, null, null, server.replacementPng, null)
+                val local = LocalSong(id, android.net.Uri.fromFile(audio).toString(), "内嵌封面", "", "",
+                    1000, audio.length(), "audio/mpeg", 44100, 128000, 1, 1, folder = context.cacheDir.path)
+                LocalMediaStore.replaceAll(index + local)
+                green.writeBytes(server.renderPng(0xff00ff00.toInt()))
+                server.response = ImageServer.Response(server.renderPng(0xffff00ff.toInt()))
+                fun fileSong(file: File) = OnlineSong(JSONObject().put("source", "fixture")
+                    .put("songmid", file.name).put("img", android.net.Uri.fromFile(file).toString()))
+                val started = CompletableDeferred<Unit>()
+                val lookup = async {
+                    CoverLoader.resolveAddress(delayed.audioUid, false) {
+                        started.complete(Unit)
+                        release.await()
+                        server.url(1)
+                    }
+                }
+                withTimeout(5_000) { started.await() }
+                UserLibrary.recents.value = listOf(fileSong(File(context.cacheDir, "$id-missing")), delayed,
+                    local.toOnlineSong(), fileSong(green))
+                compose.setContent {
+                    if (visible.value) MeloraTheme { SongListStateProvider { MyLibraryScreen() } }
+                }
+                val card = compose.onNodeWithTag("library-recent-songs")
+                compose.awaitStable(card)
+                // 坏图不能遮住橙色内嵌图。洋红色回填后，绿色尾图仍需可见。
+                fun checkStack(filled: Boolean) = compose.waitUntil(5_000) {
+                    val pixels = card.captureToImage().toPixelMap()
+                    val row = (0 until pixels.width).map { pixels[it, pixels.height * 3 / 10] }
+                    val orange = row.indexOfFirst { it.red > 0.75f && it.green < 0.6f && it.blue < 0.25f }
+                    val last = row.indexOfFirst { it.green > 0.9f && it.red < 0.1f }
+                    val first = row.indexOfFirst { it.red > 0.9f && it.blue > 0.9f && it.green < 0.1f }
+                    orange >= 0 && last > orange && (if (filled) first in 0 until orange else first == -1)
+                }
+                checkStack(false)
+                release.complete(Unit)
+                assertEquals(server.url(1), lookup.await())
+                for ((mode, paper) in listOf(ThemeMode.Light to false, ThemeMode.Dark to false, ThemeMode.Light to true)) {
+                    MeloraSettings.themeMode.value = mode
+                    MeloraSettings.eInkMode.value = paper
+                    compose.waitUntil(5_000) { MeloraAppearance.isEInk == paper && MeloraAppearance.isDark == (mode == ThemeMode.Dark) }
+                    checkStack(true)
+                }
+            } finally {
+                release.complete(Unit)
+                compose.runOnIdle { visible.value = false }
+                MeloraSettings.themeMode.value = theme
+                MeloraSettings.eInkMode.value = ink
+                LocalMediaStore.replaceAll(index)
+                UserLibrary.recents.value = previous
+                audio.delete()
+                green.delete()
             }
         }
     }

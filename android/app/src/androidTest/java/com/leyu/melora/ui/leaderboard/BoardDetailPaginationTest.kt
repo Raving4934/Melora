@@ -1,10 +1,13 @@
 package com.leyu.melora.ui.leaderboard
 
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.assertIsDisplayed
@@ -17,19 +20,29 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlatformSource
 import com.leyu.melora.playback.sdk.BoardItem
+import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.SongPage
+import com.leyu.melora.playback.sdk.songPageCodec
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.common.SongListStateProvider
 import com.leyu.melora.ui.theme.MeloraTheme
+import java.io.File
+import java.nio.file.Files
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -39,16 +52,26 @@ import java.util.concurrent.CopyOnWriteArrayList
 class BoardDetailPaginationTest {
     @get:Rule val compose = createComposeRule()
     private val requests = CopyOnWriteArrayList<Int>()
+    private val boardId = "fixture-${System.nanoTime()}"
+    private val testContext = FixtureContext(InstrumentationRegistry.getInstrumentation().targetContext)
+
+    @After fun clearFixture() {
+        OnlineCache.clear("boardSongsPage.kw.$boardId")
+        runBlocking { OnlineCache.clearDisk(testContext) }
+        testContext.root.deleteRecursively()
+    }
 
     private fun show(fetch: suspend (Int) -> SongPage) {
         compose.setContent {
-            MeloraTheme {
-                Box(Modifier.size(340.dp, 440.dp)) {
-                    SongListStateProvider {
-                        BoardDetailContent(
-                            PlatformSource.Kuwo, BoardItem("fixture", "测试榜", "fixture"), onBack = {},
-                            loadPage = { _, _, _, page -> requests += page; fetch(page) },
-                        )
+            CompositionLocalProvider(LocalContext provides testContext) {
+                MeloraTheme {
+                    Box(Modifier.size(340.dp, 440.dp)) {
+                        SongListStateProvider {
+                            BoardDetailContent(
+                                PlatformSource.Kuwo, BoardItem(boardId, "测试榜", boardId), onBack = {},
+                                loadPage = { _, _, _, page -> requests += page; fetch(page) },
+                            )
+                        }
                     }
                 }
             }
@@ -71,7 +94,7 @@ class BoardDetailPaginationTest {
                     Box(Modifier.size(if (wide.value) 900.dp else 370.dp, 700.dp)) {
                         SongListStateProvider {
                             BoardDetailContent(
-                                PlatformSource.Kuwo, BoardItem("wide", "测试榜", "wide"), onBack = { returned = true },
+                                PlatformSource.Kuwo, BoardItem(boardId, "测试榜", boardId), onBack = { returned = true },
                                 loadPage = { _, _, _, page -> requests += page; result.await() },
                             )
                         }
@@ -159,5 +182,41 @@ class BoardDetailPaginationTest {
         compose.awaitStable(compose.onNodeWithText("歌曲 2"))
         footer.assertDoesNotExist()
         assertEquals(listOf(1, 2, 2), requests.toList())
+    }
+
+    @Test fun persistedFirstPageIsReusedUntilPulledToRefresh() {
+        val previousPull = MeloraSettings.pullToRefresh.value
+        MeloraSettings.pullToRefresh.value = true
+        val key = "boardSongsPage.kw.$boardId"
+        val cached = songs(1..12, 1).forRequestedPage(1)
+        runBlocking {
+            val token = checkNotNull(OnlineCache.capturePageSnapshot(key))
+            assertTrue(OnlineCache.persist(testContext, key, cached, token, System.currentTimeMillis(), songPageCodec))
+        }
+        OnlineCache.clear(key)
+        try {
+            show {
+                SongPage(
+                    (1..12).map { OnlineSong(JSONObject().put("source", "kw").put("songmid", "ref-$it").put("name", "刷新歌曲 $it")) },
+                    total = 12, page = 1, allPage = 1,
+                )
+            }
+            compose.awaitStable(compose.onNodeWithText("歌曲 1"))
+            compose.runOnIdle { assertEquals(emptyList<Int>(), requests.toList()) }
+
+            compose.onNode(hasScrollToIndexAction()).performTouchInput {
+                swipeDown(startY = height * 0.25f, endY = height * 0.9f)
+            }
+            compose.awaitStable(compose.onNodeWithText("刷新歌曲 1"))
+            assertEquals(listOf(1), requests.toList())
+        } finally {
+            MeloraSettings.pullToRefresh.value = previousPull
+        }
+    }
+
+    private class FixtureContext(base: Context) : ContextWrapper(base) {
+        val root: File = Files.createTempDirectory(base.cacheDir.toPath(), "board-detail-").toFile()
+        override fun getApplicationContext(): Context = this
+        override fun getCacheDir(): File = File(root, "cache").apply { mkdirs() }
     }
 }

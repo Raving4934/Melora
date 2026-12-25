@@ -1,9 +1,22 @@
 package com.leyu.melora.ui.playlist
 
+import com.leyu.melora.playback.sdk.Tag
+import com.leyu.melora.playback.sdk.TagGroup
+import com.leyu.melora.playback.sdk.TagInfo
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class PlaylistSortingTest {
+    @Test fun categorySnapshotPreservesGroupAndTagOrder() {
+        val tags = TagInfo(
+            listOf(Tag("hot", "热门")),
+            listOf(TagGroup("语种", listOf(Tag("cn", "华语"), Tag("en", "英语"))), TagGroup("风格", listOf(Tag("rock", "摇滚")))),
+        )
+        assertEquals(tags, playlistTagsCodec.decode(playlistTagsCodec.encode(tags)))
+        assertNull(playlistTagsCodec.decode(playlistTagsCodec.encode(TagInfo(emptyList(), emptyList()))))
+    }
+
     @Test fun verifiedListsExposeHotAndNewAndHonorTheSavedPreference() {
         for ((source, category) in listOf("kg" to "", "kg" to "10", "kw" to "")) {
             val hot = playlistSorting(source, category, 0)
@@ -12,6 +25,8 @@ class PlaylistSortingTest {
             assertEquals(hot.options, newest.options)
             assertEquals("hot", hot.selected.id)
             assertEquals("new", newest.selected.id)
+            assertEquals(3 * 60 * 60 * 1_000L, hot.selected.cacheTtlMs)
+            assertEquals(30 * 60 * 1_000L, newest.selected.cacheTtlMs)
         }
     }
 

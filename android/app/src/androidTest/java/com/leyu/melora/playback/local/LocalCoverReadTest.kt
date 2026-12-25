@@ -150,4 +150,33 @@ class LocalCoverReadTest {
         embed()
         assertNotNull(LocalTagReader.listCoverUri(context, song.copy(sizeBytes = audio.length())))
     }
+
+    @Test fun diskBudgetShrinksOriginalsAndThumbnailsIndependently() {
+        val covers = File(root, LOCAL_COVER_CACHE_DIR).apply { mkdirs() }
+        val thumbnails = File(covers, "thumbs").apply { mkdirs() }
+        fun fixture(directory: File, name: String, bytes: Int, modifiedAt: Long) =
+            File(directory, name).apply {
+                writeBytes(ByteArray(bytes))
+                assertTrue(setLastModified(modifiedAt))
+            }
+        val old = System.currentTimeMillis() - 120_000
+        val recent = old + 60_000
+        val oldCover = fixture(covers, "old.img", 20, old)
+        val newCover = fixture(covers, "new.img", 20, recent)
+        val oldThumbnail = fixture(thumbnails, "old.img", 10, old)
+        val newThumbnail = fixture(thumbnails, "new.img", 10, recent)
+        val otherFile = fixture(covers, "unmanaged.txt", 10, old)
+
+        assertEquals(60L, LocalTagReader.trimDisk(context, Long.MAX_VALUE, Long.MAX_VALUE))
+        assertEquals(30L, LocalTagReader.trimDisk(context, coverBytes = 20, thumbnailBytes = 10))
+        assertFalse(oldCover.exists())
+        assertTrue(newCover.isFile)
+        assertFalse(oldThumbnail.exists())
+        assertTrue(newThumbnail.isFile)
+        assertEquals(0L, LocalTagReader.trimDisk(context, coverBytes = 0, thumbnailBytes = 0))
+        assertFalse(newCover.exists())
+        assertFalse(newThumbnail.exists())
+        assertTrue(audio.isFile)
+        assertTrue(otherFile.isFile)
+    }
 }

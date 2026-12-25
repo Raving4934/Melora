@@ -79,6 +79,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -124,12 +125,14 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -223,6 +226,9 @@ import com.leyu.melora.ui.common.SheetAction
 import com.leyu.melora.ui.common.SheetActionDivider
 import com.leyu.melora.ui.common.SongActions
 import com.leyu.melora.ui.common.SongArtwork
+import com.leyu.melora.ui.common.CoverImage
+import com.leyu.melora.ui.common.LocalSongListState
+import com.leyu.melora.ui.common.rememberLocalSongArtwork
 import com.leyu.melora.ui.common.SongMoreSheet
 import com.leyu.melora.ui.common.SongPlaybackPrefix
 import com.leyu.melora.ui.leaderboard.BoardDetailContent
@@ -874,13 +880,63 @@ private fun SectionHeader(
     }
 }
 
-// 只读取最近单曲已有的封面和本地缓存，不为叠放封面发起一批网络请求。
-internal fun recentSongCovers(songs: List<OnlineSong>): List<String> = songs.asSequence()
-    .mapNotNull(CoverLoader::cachedUrl)
+private const val RecentCoverCount = 3
+
+// 最近三首实时补图，每次失败再顺延一首，最多再试一组。其余历史仅复用已有地址。
+internal fun recentSongCovers(
+    songs: List<OnlineSong>,
+    live: List<String?> = emptyList(),
+    failed: Set<String> = emptySet(),
+): List<String> = songs.asSequence()
+    .mapIndexedNotNull { index, song -> if (index < live.size) live[index] else CoverLoader.cachedUrl(song) }
     .filter(::isLoadableArtworkUri)
     .distinct()
-    .take(3)
+    .take(RecentCoverCount * 2)
+    .filterNot { it in failed }
+    .take(RecentCoverCount)
     .toList()
+
+@Composable
+private fun RecentSongArtwork(songs: List<OnlineSong>, side: Dp, modifier: Modifier) {
+    val shared = LocalSongListState.current
+    val ink = MeloraAppearance.isEInk
+    var failed by remember(songs) { mutableStateOf(emptySet<String>()) }
+    val limit = RecentCoverCount + failed.size.coerceAtMost(RecentCoverCount)
+    val live = songs.take(limit).map { song ->
+        key(song.audioUid) {
+            if (song.source == LocalSong.SOURCE) {
+                val local = remember(song, shared.localSongs.value) { LocalMediaStore.matchSong(song) }
+                val playing = shared.currentTrack.value?.takeIf { it.audioUid == song.audioUid }
+                if (local == null) playing?.artwork ?: song.img else rememberLocalSongArtwork(local, playing?.artwork)
+            } else {
+                rememberOnlineSongCover(song, enabled = true)
+            }
+        }
+    }
+    val candidates = remember(songs, live, failed) { recentSongCovers(songs, live, failed) }
+    // 按地址保留已解码的图层。新图就绪再替换旧图，加载中和失败的图都不能遮挡后面的封面。
+    val loaded = remember { mutableStateListOf<String>() }
+    val stack = (candidates.filter { it in loaded } + loaded).distinct().take(candidates.size)
+    val step = side * 0.36f
+    val shape = RoundedCornerShape(9.dp)
+    Box(modifier.width(side + step * stack.lastIndex.coerceAtLeast(0))) {
+        if (stack.isEmpty()) SongArtwork(null, Modifier.size(side), cornerRadius = 9)
+        for (url in (stack + candidates).distinct().asReversed()) key(url) {
+            val index = stack.indexOf(url)
+            DisposableEffect(url) { onDispose { loaded.remove(url) } }
+            val layer = if (index < 0) Modifier.size(side).alpha(0f) else
+                Modifier.offset(x = step * index, y = side * (0.04f * index)).size(side)
+                    .rotate(if (ink) 0f else -6f + index * 8f)
+                    .background(Color(0xFF405D80), shape)
+                    .border(1.dp, Color.White.copy(alpha = 0.35f), shape)
+            CoverImage(
+                url, CoverKind.Song, layer.clip(shape),
+                onSuccess = { if (url !in loaded) loaded.add(url) },
+                onError = { failed = failed + url },
+            )
+        }
+    }
+}
 
 @Composable
 private fun RecentAggregateCard(
@@ -890,7 +946,6 @@ private fun RecentAggregateCard(
     onOpenRecents: () -> Unit,
     onPlay: () -> Unit,
 ) {
-    val covers = remember(songs) { recentSongCovers(songs) }
     val ink = MeloraAppearance.isEInk
     val background = if (ink) Modifier.libraryPanel() else Modifier.background(
         Brush.linearGradient(listOf(Color(0xFF81ACDA), Color(0xFF28456F))),
@@ -903,21 +958,7 @@ private fun RecentAggregateCard(
     ) {
         // 叠放区域不参与测量卡宽，缺图和缓存命中时保持相同的点击区域。
         val side = minOf(height * 0.46f, width * 0.47f)
-        val step = side * 0.36f
-        val stack = covers.ifEmpty { listOf(rememberOnlineSongCover(songs.first(), enabled = true)) }
-        Box(Modifier.align(Alignment.TopCenter).padding(top = height * 0.105f)
-            .width(side + step * stack.lastIndex)) {
-            for (index in stack.lastIndex downTo 0) {
-                SongArtwork(
-                    stack[index],
-                    Modifier.offset(x = step * index, y = side * (0.04f * index)).size(side)
-                        .rotate(if (ink) 0f else -6f + index * 8f)
-                        .background(Color(0xFF405D80), RoundedCornerShape(9.dp))
-                        .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(9.dp)),
-                    cornerRadius = 9, crossfade = false,
-                )
-            }
-        }
+        RecentSongArtwork(songs, side, Modifier.align(Alignment.TopCenter).padding(top = height * 0.105f))
         Column(Modifier.align(Alignment.BottomStart).padding(start = 11.dp, end = 43.dp, bottom = 9.dp)) {
             Text("已播歌曲", fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold,
                 color = foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)

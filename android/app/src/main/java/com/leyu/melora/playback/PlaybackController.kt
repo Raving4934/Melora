@@ -31,6 +31,9 @@ import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import com.leyu.melora.playback.sdk.CoverLoader
+import com.leyu.melora.playback.sdk.BookChapterCache
+import com.leyu.melora.playback.sdk.KwBookUnavailableException
+import com.leyu.melora.playback.sdk.PageCodec
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.KwBookApi
 import com.leyu.melora.playback.sdk.OnlinePlaylist
@@ -256,10 +259,22 @@ object PlaybackController {
         }
     }
 
+    private suspend fun loadBookWindow(
+        album: BookAlbumRef,
+        page: Int,
+        force: Boolean,
+        validate: (KwBookApi.BookChapters) -> Unit,
+    ): KwBookApi.BookChapters {
+        val context = checkNotNull(appContext)
+        return BookChapterCache.load(context, album, page, force = force, validate = validate) {
+            OnlineRepository.bookChapters(context, album.source, album.id, page)
+        }
+    }
+
     private fun attach(player: MediaController) {
         bookQueue = BookPlaybackQueue(
             player, scope, TrackRegistry::get, ::buildItem,
-            { album, page -> OnlineRepository.bookChapters(checkNotNull(appContext), album.source, album.id, page) },
+            ::loadBookWindow,
             changed = { saveQueue(force = true); publish() },
             reportError = { showMessage(it) },
         )
@@ -501,6 +516,8 @@ object PlaybackController {
         val audioSpec = selectedSpec?.withKnownFileFields(fileSpec)
         val playWhenReady = player.playWhenReady
         val playbackState = player.playbackState
+        AudioCacheStore.protectPlayingResource(resolution?.cacheResource?.key
+            ?.takeIf { playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_READY })
         val buffering = playbackState == Player.STATE_BUFFERING
         val isPlayingIntent = playWhenReady && (playbackState == Player.STATE_READY || buffering)
         val sameTrack = currentTrack != null && previous.current?.audioUid == currentTrack.audioUid
@@ -989,22 +1006,37 @@ object PlaybackController {
      * 无缓存时发布 pending，切换卡片取消旧等待者，网络结果不抢播。
      * 推荐器负责缓存时可直接加载，不再写一份队列目录缓存。
      */
-    fun <T : Any> requestQueue(
+    internal fun <T : Any> requestQueue(
         context: Context,
         queueId: String,
         cacheKey: String?,
         songs: (T) -> List<OnlineSong>,
         container: ((List<OnlineSong>) -> UserLibrary.PlayContainer)? = null,
+        cacheTtlMs: Long = OnlineCache.CATALOG_TTL_MS,
+        codec: PageCodec<T>? = null,
+        acceptCached: (T) -> Boolean = { true },
         load: suspend () -> T,
     ) {
-        val cached = cacheKey?.let { OnlineCache.peek<T>(it) }?.let(songs)
-        if (cacheKey != null && !cached.isNullOrEmpty()) {
-            playQueue(context, cached.map(UiTrack::fromOnline), 0, queueId, container?.invoke(cached))
-            if (OnlineCache.get<T>(cacheKey, OnlineCache.CATALOG_TTL_MS) == null) {
-                scope.launch(Dispatchers.IO) {
-                    recoverableOrNull { OnlineCache.refresh(cacheKey, OnlineCache.CATALOG_TTL_MS, load = load) }
-                }
+        val valid: (T) -> Boolean = { songs(it).isNotEmpty() && acceptCached(it) }
+        suspend fun fetch(): T = when {
+            cacheKey == null -> load()
+            codec == null -> OnlineCache.refresh(cacheKey, cacheTtlMs, acceptCached = valid, cacheResult = valid, load = load)
+            else -> OnlineCache.refreshPage(
+                context, cacheKey, cacheTtlMs, codec,
+                acceptCached = valid, cacheResult = { songs(it).isNotEmpty() }, load = load,
+            )
+        }
+        fun playSnapshot(value: T) {
+            val snapshot = songs(value)
+            check(snapshot.isNotEmpty()) { "暂无可播放内容" }
+            playQueue(context, snapshot.map(UiTrack::fromOnline), 0, queueId, container?.invoke(snapshot))
+            if (cacheKey != null && OnlineCache.get<T>(cacheKey, cacheTtlMs)?.let(valid) != true) {
+                scope.launch(Dispatchers.IO) { recoverableOrNull { fetch() } }
             }
+        }
+        val cached = cacheKey?.let { OnlineCache.peek<T>(it) }
+        if (cached != null && songs(cached).isNotEmpty()) {
+            playSnapshot(cached)
             return
         }
         if (_state.value.pendingQueueId == queueId) return
@@ -1014,14 +1046,14 @@ object PlaybackController {
         // 先登记任务身份，再启动，避免同步缓存完成或旧请求取消回调抢占新请求。
         queueLoadJob = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                val fetched = if (cacheKey == null) load()
-                    else OnlineCache.refresh(cacheKey, OnlineCache.CATALOG_TTL_MS, load = load)
-                val snapshot = songs(fetched)
-                check(snapshot.isNotEmpty()) { "暂无可播放内容" }
+                val restored = if (cacheKey != null && codec != null) OnlineCache.hydrate(context, cacheKey, codec) else null
+                if (queueLoadJob !== coroutineContext[Job]) return@launch
+                val fetched = restored?.takeIf { songs(it).isNotEmpty() } ?: fetch()
+                check(songs(fetched).isNotEmpty()) { "暂无可播放内容" }
                 if (queueLoadJob === coroutineContext[Job]) {
                     queueLoadJob = null
                     // 冷/热目录都必须经过同一个本地资源与音源检查入口。
-                    playQueue(context, snapshot.map(UiTrack::fromOnline), 0, queueId, container?.invoke(snapshot))
+                    playSnapshot(fetched)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -1045,9 +1077,23 @@ object PlaybackController {
         val container = UserLibrary.PlayContainer("book", book.playlistId, playlist.name, playlist.img,
             book.source, book.queueId, artist = playlist.author)
         UserLibrary.enqueueWrite { UserLibrary.markContainerPlayed(container) }
+        try {
+            BookChapterCache.checkAvailable(book)
+        } catch (error: KwBookUnavailableException) {
+            showMessage(error.message)
+            return
+        }
+        val key = BookChapterCache.key(book, 1)
         requestQueue<KwBookApi.BookChapters>(
-            context, book.queueId, book.detailCacheKey, { it.items },
-        ) { OnlineRepository.bookChapters(context, book.source, book.id, 1) }
+            context, book.queueId, key, { it.items },
+            cacheTtlMs = Long.MAX_VALUE,
+            codec = BookChapterCache.codec(book, 1),
+            acceptCached = { OnlineCache.get<KwBookApi.BookChapters>(key, BookChapterCache.ttlMs(it)) === it },
+        ) {
+            OnlineRepository.bookChapters(context, book.source, book.id, 1).also {
+                check(BookChapterCache.accepts(book, 1, it)) { "听书目录加载失败，请重试" }
+            }
+        }
     }
 
     /** 任意单章入口都在这里接入同书目录；不会把听书语义散落到各个页面。 */
@@ -1073,7 +1119,8 @@ object PlaybackController {
                 return
             }
         }
-        val cached = OnlineCache.peek<KwBookApi.BookChapters>(book.detailCacheKey)?.items.orEmpty()
+        val page = OnlineSong.from(track.raw)?.raw?.optInt("bookPage", 0)?.takeIf { it > 0 } ?: 1
+        val cached = BookChapterCache.peek(book, page)?.items.orEmpty()
         val index = cached.indexOfFirst { it.audioUid == track.audioUid }
         val tracks = if (index >= 0) cached.mapIndexed { i, song -> if (i == index) track else UiTrack.fromOnline(song) }
             else listOf(track)
@@ -1132,9 +1179,7 @@ object PlaybackController {
                 val chapter = saved?.song ?: song
                 val completed = ended || saved?.completed == true
                 val following = if (completed) withContext(Dispatchers.IO) {
-                    followingBookChapters(chapter) { album, page ->
-                        OnlineRepository.bookChapters(context, album.source, album.id, page)
-                    }
+                    followingBookChapters(chapter, ::loadBookWindow)
                 } else emptyList()
                 if (queueLoadJob !== coroutineContext[Job]) return@launch
                 queueLoadJob = null

@@ -202,7 +202,7 @@ class LyricCacheStoreTest {
 
     @Test fun diskByteBudgetAndLegacyFilesAreReclaimed() = runBlocking {
         File(root, "old_sanitized_uid.json").writeText("legacy")
-        val store = LyricCacheStore(maxDiskBytes = 700)
+        val store = LyricCacheStore(diskByteLimit = { 700L })
         repeat(4) { index -> store.load(root, "$index") { lyric("$index", "long".repeat(50)) } }
         assertTrue(root.listFiles()!!.sumOf { it.length() } <= 700)
         assertFalse(File(root, "old_sanitized_uid.json").exists())
@@ -249,6 +249,52 @@ class LyricCacheStoreTest {
             assertArrayEquals("redundant file queries: $name", intArrayOf(0, 0, 0), counts.copyOfRange(1, 4))
         }
         assertEquals(setOf("4", "5", "6").map { file(it).name }.toSet(), root.list()!!.toSet())
+    }
+
+    @Test fun crossingTheDiskCountLimitReclaimsABatchAndAvoidsRescanningOnNextWrites() = runBlocking {
+        var scans = 0
+        var now = 1_000L
+        val directory = object : File(root.path) {
+            override fun listFiles(): Array<File>? {
+                scans++
+                return super.listFiles()
+            }
+        }
+        val store = LyricCacheStore(maxDiskFiles = 20, now = { now++ })
+        repeat(21) { index -> store.load(directory, "$index") { lyric("$index") } }
+        assertEquals(18, root.listFiles()!!.size)
+        assertFalse(file("2").exists())
+        assertTrue(file("3").exists())
+        assertTrue(file("20").exists())
+        assertEquals(2, scans)
+
+        for (index in 21..22) store.load(directory, "$index") { lyric("$index") }
+        assertEquals(root.listFiles()!!.sumOf { it.length() }, store.trimDisk(directory, Long.MAX_VALUE))
+        assertEquals(20, root.listFiles()!!.size)
+        assertEquals(2, scans)
+    }
+
+    @Test fun dynamicDiskBudgetTracksOverwriteAndDisablesDiskWithoutDroppingMemory() = runBlocking {
+        var budget = Long.MAX_VALUE
+        var notifications = 0
+        val store = LyricCacheStore(diskByteLimit = { budget }, onDiskChanged = { notifications++ })
+        store.load(root, "a") { lyric("a", "旧歌词") }
+        val fresh = lyric("a", "重新匹配的内容")
+        store.load(root, "a", force = true) { fresh }
+        assertEquals(file("a").length(), store.trimDisk(root, budget))
+        assertEquals(2, notifications)
+        assertEquals(fresh, store.load(root, "a") { error("memory miss") })
+        assertEquals(2, notifications)
+
+        budget = 0
+        assertEquals(0L, store.trimDisk(root, budget))
+        assertFalse(file("a").exists())
+        assertEquals(3, notifications)
+        assertEquals(fresh, store.peek(root, "a")?.lyric)
+        assertEquals(lyric("b"), store.load(root, "b") { lyric("b") })
+        assertFalse(file("b").exists())
+        assertEquals(lyric("b"), store.peek(root, "b")?.lyric)
+        assertEquals(3, notifications)
     }
 
     @Test fun danglingLinksAndDirectoriesDoNotAbortDiskTrimming() = runBlocking {

@@ -45,10 +45,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.leyu.melora.playback.MeloraSettings
+import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineRepository
+import com.leyu.melora.playback.sdk.PageCodec
 import com.leyu.melora.playback.sdk.coverKind
+import com.leyu.melora.playback.sdk.playlistListCodec
 import com.leyu.melora.ui.common.pageLink
 import com.leyu.melora.ui.common.ChromeBackButton
 import com.leyu.melora.ui.common.ChromeTitle
@@ -64,6 +69,7 @@ import com.leyu.melora.ui.common.LoadMoreOnScroll
 import com.leyu.melora.ui.common.LoadingState
 import com.leyu.melora.ui.common.LocalChromeTopInset
 import com.leyu.melora.ui.common.PageBackHandler as BackHandler
+import com.leyu.melora.ui.common.PullRefreshContainer
 import com.leyu.melora.ui.common.ShimmerBox
 import com.leyu.melora.ui.common.SkeletonCrossfade
 import com.leyu.melora.ui.common.SongArtwork
@@ -248,13 +254,28 @@ private fun DiscoverAudiobookRows(
     }
 }
 
-internal const val MILLION_PLAYLISTS_CACHE_KEY = "discover.million.playlists"
+internal const val MILLION_PLAYLISTS_CACHE_KEY = "discover.home.million"
+internal const val MILLION_PLAYLISTS_TTL_MS = 6 * 60 * 60_000L
 
 /** 一份快照同时保存内容与游标，重入后不能拿第N页的列表配第1页游标。 */
 internal data class MillionPlaylistsSnapshot(
     val items: List<OnlinePlaylist>,
     val page: Int,
     val hasMore: Boolean,
+)
+
+internal val millionPlaylistsCodec = PageCodec<MillionPlaylistsSnapshot>(
+    kind = "million_playlists",
+    encode = { snapshot ->
+        require(snapshot.page == 1 && snapshot.items.isNotEmpty())
+        playlistListCodec.encode(snapshot.items).put("hasMore", snapshot.hasMore)
+    },
+    decode = { payload ->
+        val items = playlistListCodec.decode(payload)?.takeIf { it.isNotEmpty() }
+        val hasMore = payload.opt("hasMore") as? Boolean
+        if (items == null || hasMore == null || items.any { it.playNum < 1_000_000L }) null
+        else MillionPlaylistsSnapshot(items, page = 1, hasMore = hasMore)
+    },
 )
 
 internal fun millionPlaylistsSnapshot(
@@ -280,37 +301,60 @@ internal fun MillionPlaylistsPage(
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val scrollToTop = rememberFastScrollToTop(listState)
+    val pullEnabled by MeloraSettings.pullToRefresh.collectAsStateWithLifecycle()
     BackHandler(onBack = onBack)
     var snapshot by remember {
         mutableStateOf(OnlineCache.peek<MillionPlaylistsSnapshot>(MILLION_PLAYLISTS_CACHE_KEY))
     }
     var loading by remember { mutableStateOf(false) }
+    var refreshing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val items = snapshot?.items.orEmpty()
     val hasMore = snapshot?.hasMore == true
 
-    fun load(targetPage: Int, append: Boolean) {
-        if (loading || (append && (!hasMore || targetPage > 6))) return
+    fun load(targetPage: Int, force: Boolean = false) {
+        val previous = snapshot
+        if (loading || (targetPage > 1 && (previous?.hasMore != true || targetPage > 6))) return
         loading = true
+        if (force) refreshing = true
         error = null
         scope.launch {
             try {
                 runCatchingCancellable {
-                    OnlineRepository.playlists(context, "kw", "hot", "", targetPage).list
-                }.onSuccess { list ->
-                    snapshot = millionPlaylistsSnapshot(if (append) snapshot else null, list, targetPage)
-                    OnlineCache.put(MILLION_PLAYLISTS_CACHE_KEY, checkNotNull(snapshot))
-                    error = null
-                }.onFailure { if (items.isEmpty()) error = it.message ?: "加载失败" }
+                    if (targetPage == 1) {
+                        OnlineCache.refreshPage(
+                            context, MILLION_PLAYLISTS_CACHE_KEY, MILLION_PLAYLISTS_TTL_MS, millionPlaylistsCodec,
+                            force = force,
+                            cancelWhenUnobserved = true, cacheResult = { it.items.isNotEmpty() },
+                            onCached = { snapshot = it },
+                        ) {
+                            val list = OnlineRepository.playlists(context, "kw", "hot", "", 1).list
+                            millionPlaylistsSnapshot(null, list, 1)
+                        }
+                    } else {
+                        val token = checkNotNull(OnlineCache.capturePageSnapshot(MILLION_PLAYLISTS_CACHE_KEY))
+                        val list = OnlineRepository.playlists(context, "kw", "hot", "", targetPage).list
+                        if (!OnlineCache.isPageSnapshotCurrent(token, MILLION_PLAYLISTS_CACHE_KEY)) null
+                        else millionPlaylistsSnapshot(previous, list, targetPage).also { next ->
+                            // 续页只扩充内存列表，首页时间和磁盘文件都保持原样。
+                            OnlineCache.replaceIfSame(MILLION_PLAYLISTS_CACHE_KEY, checkNotNull(previous), next)
+                        }
+                    }
+                }.onSuccess { next ->
+                    if (next != null && (targetPage > 1 || next.items.isNotEmpty() || snapshot == null)) snapshot = next
+                }.onFailure {
+                    if (snapshot?.items.isNullOrEmpty()) error = it.message ?: "加载失败"
+                    else if (force) PlaybackController.postMessage(context, it.message ?: "歌单同步失败")
+                }
             } finally {
                 loading = false
+                refreshing = false
             }
         }
     }
 
     LaunchedEffect(Unit) {
-        val fresh = OnlineCache.get<MillionPlaylistsSnapshot>(MILLION_PLAYLISTS_CACHE_KEY, OnlineCache.CATALOG_TTL_MS)
-        if (fresh != null) snapshot = fresh else load(1, append = false)
+        load(1)
     }
     // 不让短请求在推页途中闪出整屏骨架；慢请求才出现反馈，不延迟网络与内容交付。
     var showLoading by remember { mutableStateOf(false) }
@@ -368,7 +412,7 @@ internal fun MillionPlaylistsPage(
                 )
                 error != null && items.isEmpty() -> ErrorState(
                     error!!,
-                    onRetry = { load(1, append = false) },
+                    onRetry = { load(1) },
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(top = LocalChromeTopInset.current),
@@ -387,32 +431,40 @@ internal fun MillionPlaylistsPage(
                         loading = loading,
                         contentCount = items.size,
                         footerKey = footerKey,
-                        onLoadMore = { load(checkNotNull(snapshot).page + 1, append = true) },
+                        onLoadMore = { load(checkNotNull(snapshot).page + 1) },
                     )
-                    LazyColumn(
-                        overscrollEffect = rememberListEdgeEffect(hasMore = hasMore || loading),
-                        state = listState,
-                        modifier = Modifier.fillMaxSize().graphicsLayer { alpha = contentAlpha.value },
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        contentPadding = chromeContentPadding(PaddingValues(bottom = 24.dp)),
+                    PullRefreshContainer(
+                        scrollState = listState,
+                        enabled = pullEnabled,
+                        refreshing = refreshing,
+                        canPull = !loading && items.isNotEmpty(),
+                        onRefresh = { load(1, force = true) },
                     ) {
-                        playlistGridItems(items, columns, onOpen = onOpen)
-                        if (hasMore) {
-                            item(key = footerKey) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 16.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        if (loading) "正在加载…" else "上滑加载更多",
-                                        fontSize = 13.sp,
-                                        color = BrandBlue,
-                                        modifier = Modifier.clickable(enabled = !loading) {
-                                            load(checkNotNull(snapshot).page + 1, append = true)
-                                        },
-                                    )
+                        LazyColumn(
+                            overscrollEffect = rememberListEdgeEffect(hasMore = hasMore || loading),
+                            state = listState,
+                            modifier = Modifier.fillMaxSize().graphicsLayer { alpha = contentAlpha.value },
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            contentPadding = chromeContentPadding(PaddingValues(bottom = 24.dp)),
+                        ) {
+                            playlistGridItems(items, columns, onOpen = onOpen)
+                            if (hasMore) {
+                                item(key = footerKey) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 16.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            if (loading) "正在加载…" else "上滑加载更多",
+                                            fontSize = 13.sp,
+                                            color = BrandBlue,
+                                            modifier = Modifier.clickable(enabled = !loading) {
+                                                load(checkNotNull(snapshot).page + 1)
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
