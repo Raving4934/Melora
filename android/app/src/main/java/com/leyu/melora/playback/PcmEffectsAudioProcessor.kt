@@ -24,8 +24,8 @@ internal class PcmEffectsAudioProcessor(
     private var lastReported: AudioEffects.State? = null
     var retainHistoryOnNextFlush = false
     private var engine: PcmEffectsEngine? = null
-    private var inputFrame = FloatArray(0)
-    private var outputFrame = FloatArray(0)
+    private var floatBlock = FloatArray(0)
+    private var byteBlock = ByteArray(0)
 
     fun select(preset: AudioEffects.Preset) = synchronized(requestLock) {
         val phase = lastReported?.phase
@@ -65,8 +65,6 @@ internal class PcmEffectsAudioProcessor(
             if (!retainHistory) current.reset(request.preset)
         } else {
             engine = PcmEffectsEngine(rate, channels, request.preset)
-            inputFrame = FloatArray(channels)
-            outputFrame = FloatArray(channels)
         }
         configured = true
         publish(request, AudioEffects.Phase.Idle)
@@ -77,23 +75,117 @@ internal class PcmEffectsAudioProcessor(
         val request = selection
         try {
             val processor = checkNotNull(engine) { "PCM处理器尚未配置" }
-            check(inputBuffer.remaining() % inputAudioFormat.bytesPerFrame == 0) { "PCM帧不完整" }
+            val frameBytes = inputAudioFormat.bytesPerFrame
+            val totalBytes = inputBuffer.remaining()
+            check(totalBytes % frameBytes == 0) { "PCM帧不完整" }
             processor.request(request.preset)
-            val output = replaceOutputBuffer(inputBuffer.remaining())
-            output.put(inputBuffer).flip()
+            val output = replaceOutputBuffer(totalBytes)
             val encoding = inputAudioFormat.encoding
-            val stride = inputAudioFormat.bytesPerFrame / inputFrame.size
-            var offset = 0
-            while (offset < output.limit() && !processor.isBypassed) {
-                for (channel in inputFrame.indices) {
-                    inputFrame[channel] = output.pcmSample(offset + channel * stride, encoding).toFloat()
-                }
-                if (processor.processFrame(inputFrame, outputFrame)) {
-                    for (channel in outputFrame.indices) {
-                        output.putPcmSample(offset + channel * stride, encoding, outputFrame[channel].toDouble())
+            val channels = inputAudioFormat.channelCount
+            if (processor.isBypassed) {
+                output.put(inputBuffer).flip()
+            } else if (encoding == C.ENCODING_PCM_FLOAT) {
+                val totalFrames = totalBytes / frameBytes
+                val totalSamples = totalFrames * channels
+                if (floatBlock.size < totalSamples) floatBlock = FloatArray(totalSamples)
+                inputBuffer.asFloatBuffer().get(floatBlock, 0, totalSamples)
+                inputBuffer.position(inputBuffer.limit())
+                processor.processBlock(floatBlock, totalFrames)
+                output.asFloatBuffer().put(floatBlock, 0, totalSamples)
+                output.position(0)
+                output.limit(totalBytes)
+            } else {
+                output.put(inputBuffer).flip()
+                val totalFrames = totalBytes / frameBytes
+                val totalSamples = totalFrames * channels
+                if (byteBlock.size < totalBytes) byteBlock = ByteArray(totalBytes)
+                if (floatBlock.size < totalSamples) floatBlock = FloatArray(totalSamples)
+                output.get(byteBlock, 0, totalBytes)
+                val bytes = byteBlock
+                val floats = floatBlock
+                when (encoding) {
+                    C.ENCODING_PCM_16BIT -> {
+                        var bi = 0
+                        for (si in 0 until totalSamples) {
+                            val s = ((bytes[bi].toInt() and 0xFF) or (bytes[bi + 1].toInt() shl 8)).toShort()
+                            floats[si] = (s / 32768.0).toFloat()
+                            bi += 2
+                        }
                     }
+                    C.ENCODING_PCM_24BIT -> {
+                        var bi = 0
+                        for (si in 0 until totalSamples) {
+                            val v = (bytes[bi].toInt() and 0xFF) or
+                                ((bytes[bi + 1].toInt() and 0xFF) shl 8) or
+                                (bytes[bi + 2].toInt() shl 16)
+                            floats[si] = (v / 8388608.0).toFloat()
+                            bi += 3
+                        }
+                    }
+                    C.ENCODING_PCM_32BIT -> {
+                        var bi = 0
+                        for (si in 0 until totalSamples) {
+                            val v = (bytes[bi].toInt() and 0xFF) or
+                                ((bytes[bi + 1].toInt() and 0xFF) shl 8) or
+                                ((bytes[bi + 2].toInt() and 0xFF) shl 16) or
+                                (bytes[bi + 3].toInt() shl 24)
+                            floats[si] = (v / 2147483648.0).toFloat()
+                            bi += 4
+                        }
+                    }
+                    else -> error("无效的 PCM 编码 $encoding")
                 }
-                offset += inputAudioFormat.bytesPerFrame
+                if (processor.processBlock(floats, totalFrames)) {
+                    val modStart = processor.modifiedStartFrame
+                    val modEnd = processor.modifiedEndFrame
+                    val startSample = modStart * channels
+                    val endSample = modEnd * channels
+                    val startByte = modStart * frameBytes
+                    val byteCount = (modEnd - modStart) * frameBytes
+                    when (encoding) {
+                        C.ENCODING_PCM_16BIT -> {
+                            var bi = startByte
+                            for (si in startSample until endSample) {
+                                val f = floats[si]
+                                val d = if (f.isFinite()) f.toDouble() else 0.0
+                                val v = (d * 32768.0).roundToInt().coerceIn(-32768, 32767)
+                                bytes[bi] = v.toByte()
+                                bytes[bi + 1] = (v shr 8).toByte()
+                                bi += 2
+                            }
+                        }
+                        C.ENCODING_PCM_24BIT -> {
+                            var bi = startByte
+                            for (si in startSample until endSample) {
+                                val f = floats[si]
+                                val d = if (f.isFinite()) f.toDouble() else 0.0
+                                val v = (d * 8388608.0).roundToInt().coerceIn(-8388608, 8388607)
+                                bytes[bi] = v.toByte()
+                                bytes[bi + 1] = (v shr 8).toByte()
+                                bytes[bi + 2] = (v shr 16).toByte()
+                                bi += 3
+                            }
+                        }
+                        C.ENCODING_PCM_32BIT -> {
+                            var bi = startByte
+                            for (si in startSample until endSample) {
+                                val f = floats[si]
+                                val d = if (f.isFinite()) f.toDouble() else 0.0
+                                val v = (d * 2147483648.0).roundToInt()
+                                bytes[bi] = v.toByte()
+                                bytes[bi + 1] = (v shr 8).toByte()
+                                bytes[bi + 2] = (v shr 16).toByte()
+                                bytes[bi + 3] = (v shr 24).toByte()
+                                bi += 4
+                            }
+                        }
+                        else -> error("无效的 PCM 编码 $encoding")
+                    }
+                    output.position(startByte)
+                    output.put(bytes, startByte, byteCount)
+                }
+                output.position(0)
+                output.limit(totalBytes)
             }
             renderedPreset = request.preset.takeIf { processor.settledPresetId == it.id }
             publish(request, if (renderedPreset != null) {
@@ -111,8 +203,8 @@ internal class PcmEffectsAudioProcessor(
         retainHistoryOnNextFlush = false
         configured = false
         engine = null
-        inputFrame = FloatArray(0)
-        outputFrame = FloatArray(0)
+        floatBlock = FloatArray(0)
+        byteBlock = ByteArray(0)
         publish(selection, AudioEffects.Phase.Idle)
     }
 
@@ -137,15 +229,16 @@ internal fun ByteBuffer.pcmSample(offset: Int, encoding: Int): Double = when (en
 }
 
 internal fun ByteBuffer.putPcmSample(offset: Int, encoding: Int, sample: Double) {
+    val safe = if (sample.isFinite()) sample else 0.0
     when (encoding) {
-        C.ENCODING_PCM_FLOAT -> putFloat(offset, sample.toFloat())
-        C.ENCODING_PCM_16BIT -> putShort(offset, (sample * 32768).roundToInt().coerceIn(-32768, 32767).toShort())
+        C.ENCODING_PCM_FLOAT -> putFloat(offset, safe.toFloat())
+        C.ENCODING_PCM_16BIT -> putShort(offset, (safe * 32768).roundToInt().coerceIn(-32768, 32767).toShort())
         C.ENCODING_PCM_24BIT -> {
-            val value = (sample * 8388608).roundToInt().coerceIn(-8388608, 8388607)
+            val value = (safe * 8388608).roundToInt().coerceIn(-8388608, 8388607)
             putShort(offset, value.toShort())
             put(offset + 2, (value shr 16).toByte())
         }
-        C.ENCODING_PCM_32BIT -> putInt(offset, (sample * 2147483648.0).roundToInt())
+        C.ENCODING_PCM_32BIT -> putInt(offset, (safe * 2147483648.0).roundToInt())
         else -> error("无效的 PCM 编码 $encoding")
     }
 }

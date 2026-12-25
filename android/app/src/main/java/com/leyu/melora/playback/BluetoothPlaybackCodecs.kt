@@ -15,6 +15,7 @@ import android.media.AudioDeviceInfo
 import android.os.Build
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
+import com.leyu.melora.R
 import java.io.Closeable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -68,7 +69,7 @@ internal object BluetoothPlaybackCodecs {
             when (intent.action) {
                 CODEC_CHANGED -> {
                     val label = intent.getParcelableExtra(BluetoothCodecStatus.EXTRA_CODEC_STATUS, BluetoothCodecStatus::class.java)
-                        ?.codecConfig?.label()
+                        ?.codecConfig?.let { formatConfig(context, it) }
                     codecs.update { previous -> if (label == null) previous - key else previous + (key to label) }
                 }
                 BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED -> {
@@ -85,9 +86,47 @@ internal object BluetoothPlaybackCodecs {
 
     @RequiresApi(33)
     @Suppress("DEPRECATION")
-    private fun BluetoothCodecConfig.label() = label(
-        codecType, if (Build.VERSION.SDK_INT >= 35) extendedCodecType?.codecName else null,
+    private fun formatConfig(context: Context, config: BluetoothCodecConfig): String? = formatConfig(
+        context = context,
+        codecType = config.codecType,
+        vendorName = if (Build.VERSION.SDK_INT >= 35) config.extendedCodecType?.codecName else null,
+        bitsPerSample = config.bitsPerSample,
+        sampleRate = config.sampleRate,
+        channelMode = config.channelMode,
     )
+
+    @RequiresApi(33)
+    internal fun formatConfig(
+        context: Context,
+        codecType: Int,
+        vendorName: String?,
+        bitsPerSample: Int,
+        sampleRate: Int,
+        channelMode: Int,
+    ): String? {
+        val codec = label(codecType, vendorName) ?: return null
+        val bits = when (bitsPerSample) {
+            BluetoothCodecConfig.BITS_PER_SAMPLE_16 -> "16 bit"
+            BluetoothCodecConfig.BITS_PER_SAMPLE_24 -> "24 bit"
+            BluetoothCodecConfig.BITS_PER_SAMPLE_32 -> "32 bit"
+            else -> null
+        }
+        val rate = when (sampleRate) {
+            BluetoothCodecConfig.SAMPLE_RATE_44100 -> "44.1 kHz"
+            BluetoothCodecConfig.SAMPLE_RATE_48000 -> "48 kHz"
+            BluetoothCodecConfig.SAMPLE_RATE_88200 -> "88.2 kHz"
+            BluetoothCodecConfig.SAMPLE_RATE_96000 -> "96 kHz"
+            BluetoothCodecConfig.SAMPLE_RATE_176400 -> "176.4 kHz"
+            BluetoothCodecConfig.SAMPLE_RATE_192000 -> "192 kHz"
+            else -> null
+        }
+        val channel = when (channelMode) {
+            BluetoothCodecConfig.CHANNEL_MODE_MONO -> context.getString(R.string.audio_pcm_mono)
+            BluetoothCodecConfig.CHANNEL_MODE_STEREO -> context.getString(R.string.audio_pcm_stereo)
+            else -> null
+        }
+        return listOfNotNull(codec, bits, rate, channel).joinToString(" · ")
+    }
 
     @RequiresApi(33)
     @Suppress("DEPRECATION")

@@ -2,23 +2,20 @@ package com.leyu.melora.playback
 
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.audio.AudioProcessor
-import androidx.media3.common.audio.SonicAudioProcessor
+import androidx.media3.common.audio.AudioProcessorChain
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.audio.DefaultAudioSink
-import androidx.media3.exoplayer.audio.SilenceSkippingAudioProcessor
 import java.nio.ByteBuffer
 import kotlin.math.PI
 import kotlin.math.cos
 
 /** 仅处理切速时 Sonic 补零排空的尾包及下一段的开头，保持原有帧数和媒体时钟。 */
 @androidx.annotation.OptIn(UnstableApi::class)
-internal class PlaybackAudioProcessorChain(private val effects: PcmEffectsAudioProcessor) :
-    DefaultAudioSink.DefaultAudioProcessorChain(effects) {
+internal class PlaybackAudioProcessorChain(private val effects: PcmEffectsAudioProcessor) : AudioProcessorChain {
     // AudioSink / AudioProcessor 的请求、排空、flush 与取样都由 Media3 播放线程串行调用。
     private enum class SpeedDrain { Idle, Requested, SonicTail }
 
-    // 静音跳过未启用，Media3 的该节点只接受 16 位，不能进入浮点管线。
-    private val stages = super.getAudioProcessors().filterNot { it is SilenceSkippingAudioProcessor }
+    private val sonic = FastSonicAudioProcessor()
+    private val stages = listOf<AudioProcessor>(effects, sonic)
     private var applied = PlaybackParameters.DEFAULT
     private var speedDrain = SpeedDrain.Idle
     private var nextFadeFrames = 0
@@ -36,7 +33,7 @@ internal class PlaybackAudioProcessorChain(private val effects: PcmEffectsAudioP
             override fun flush() = flush(AudioProcessor.StreamMetadata.DEFAULT)
 
             override fun flush(streamMetadata: AudioProcessor.StreamMetadata) {
-                if (stage is SonicAudioProcessor && speedDrain == SpeedDrain.SonicTail) speedDrain = SpeedDrain.Idle
+                if (stage === sonic && speedDrain == SpeedDrain.SonicTail) speedDrain = SpeedDrain.Idle
                 format = nextFormat
                 stage.flush(streamMetadata)
             }
@@ -49,13 +46,13 @@ internal class PlaybackAudioProcessorChain(private val effects: PcmEffectsAudioP
             }
 
             override fun queueEndOfStream() {
-                if (stage is SonicAudioProcessor && speedDrain == SpeedDrain.Requested) speedDrain = SpeedDrain.SonicTail
+                if (stage === sonic && speedDrain == SpeedDrain.Requested) speedDrain = SpeedDrain.SonicTail
                 stage.queueEndOfStream()
             }
 
             override fun getOutput(): ByteBuffer {
                 val buffer = stage.output
-                val smoothingTail = stage is SonicAudioProcessor && speedDrain == SpeedDrain.SonicTail
+                val smoothingTail = stage === sonic && speedDrain == SpeedDrain.SonicTail
                 if ((!smoothingTail && headOffset >= headFrames) || !buffer.hasRemaining()) return buffer
                 val frames = buffer.remaining() / format.bytesPerFrame
                 if (frames == 0) return buffer
@@ -78,7 +75,8 @@ internal class PlaybackAudioProcessorChain(private val effects: PcmEffectsAudioP
     }
 
     override fun applyPlaybackParameters(playbackParameters: PlaybackParameters): PlaybackParameters {
-        val next = super.applyPlaybackParameters(playbackParameters)
+        sonic.setSpeed(playbackParameters.speed)
+        sonic.setPitch(playbackParameters.pitch)
         effects.retainHistoryOnNextFlush = speedDrain != SpeedDrain.Idle
         if (nextFadeFrames > 0) {
             headFrames = nextFadeFrames
@@ -86,9 +84,16 @@ internal class PlaybackAudioProcessorChain(private val effects: PcmEffectsAudioP
         }
         nextFadeFrames = 0
         speedDrain = SpeedDrain.Idle
-        applied = next
-        return next
+        applied = playbackParameters
+        return playbackParameters
     }
+
+    override fun applySkipSilenceEnabled(skipSilenceEnabled: Boolean): Boolean = false
+
+    override fun getMediaDuration(playoutDuration: Long): Long =
+        if (sonic.isActive) sonic.getMediaDuration(playoutDuration) else playoutDuration
+
+    override fun getSkippedOutputFrameCount(): Long = 0L
 
     fun onDiscontinuity() {
         effects.retainHistoryOnNextFlush = false

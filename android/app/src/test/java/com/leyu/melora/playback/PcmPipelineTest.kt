@@ -4,7 +4,6 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackParameters
-import androidx.media3.exoplayer.audio.AudioSink
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -24,7 +23,7 @@ class PcmPipelineTest {
         val format = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_RAW).setPcmEncoding(encoding)
             .setSampleRate(rate).setChannelCount(channels).setEncoderDelay(delay).setEncoderPadding(padding).build()
         val effects = PcmEffectsAudioProcessor()
-        val pipeline = PcmPipeline(AudioSink.AudioSinkConfig.Builder(format).build(), target, start,
+        val pipeline = PcmPipeline(format, null, target, start,
             true, PlaybackParameters(speed), PlaybackAudioProcessorChain(effects), outputRate)
         val results = ByteArrayOutputStream()
         fun write(bytes: ByteBuffer): Boolean {
@@ -98,7 +97,7 @@ class PcmPipelineTest {
             val format = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_RAW).setPcmEncoding(encoding)
                 .setSampleRate(48000).setChannelCount(2).build()
             val effects = PcmEffectsAudioProcessor()
-            val pipe = PcmPipeline(AudioSink.AudioSinkConfig.Builder(format).build(), encoding,
+            val pipe = PcmPipeline(format, null, encoding,
                 true, true, PlaybackParameters.DEFAULT, PlaybackAudioProcessorChain(effects))
             // 左右声道正负交替，低位不能经 Float32 往返丢失。
             val frame = ByteArray(2 * width).apply { this[0] = 2; this[width - 1] = 32; this[lastIndex] = -32 }
@@ -144,11 +143,10 @@ class PcmPipelineTest {
             C.ENCODING_PCM_16BIT_BIG_ENDIAN to 2, C.ENCODING_PCM_8BIT to 1)) {
             val format = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_RAW).setPcmEncoding(encoding)
                 .setSampleRate(48000).setChannelCount(1).build()
-            val config = AudioSink.AudioSinkConfig.Builder(format).build()
             val chain = PlaybackAudioProcessorChain(PcmEffectsAudioProcessor())
             val convert = encoding == C.ENCODING_PCM_16BIT_BIG_ENDIAN || encoding == C.ENCODING_PCM_8BIT
             val target = if (convert) C.ENCODING_PCM_FLOAT else encoding
-            val fast = PcmPipeline(config, target, true, true, PlaybackParameters(1.5f), chain)
+            val fast = PcmPipeline(format, null, target, true, true, PlaybackParameters(1.5f), chain)
             fun discard(buffer: ByteBuffer): Boolean {
                 buffer.position(buffer.limit())
                 return true
@@ -156,7 +154,7 @@ class PcmPipelineTest {
             assertTrue(fast.write(data(12007 * width), ::discard))
             chain.onSpeedChangeRequested(PlaybackParameters.DEFAULT)
             assertTrue(fast.drain(false, ::discard))
-            val raw = PcmPipeline(config, target, false, true, PlaybackParameters.DEFAULT, chain)
+            val raw = PcmPipeline(format, null, target, false, true, PlaybackParameters.DEFAULT, chain)
             val original = ByteArray(400 * width) { if (it % width == width - 1) 0x3f else 0x45 }
             val expected = render(encoding, target, data(original.size).put(original).apply { flip() }).array()
             val stride = if (convert) 4 else width
@@ -178,9 +176,8 @@ class PcmPipelineTest {
     @Test fun changingOnlyPcmWidthForSpeedKeepsReverbUntilDiscontinuity() {
         val format = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_RAW).setPcmEncoding(C.ENCODING_PCM_24BIT)
             .setSampleRate(48000).setChannelCount(1).build()
-        val config = AudioSink.AudioSinkConfig.Builder(format).build()
         val chain = PlaybackAudioProcessorChain(PcmEffectsAudioProcessor(AudioEffects.hall))
-        val normal = PcmPipeline(config, C.ENCODING_PCM_24BIT, true, true, PlaybackParameters.DEFAULT, chain)
+        val normal = PcmPipeline(format, null, C.ENCODING_PCM_24BIT, true, true, PlaybackParameters.DEFAULT, chain)
         fun consume(bytes: ByteBuffer): Boolean {
             bytes.position(bytes.limit())
             return true
@@ -190,7 +187,7 @@ class PcmPipelineTest {
         chain.onSpeedChangeRequested(speed)
         assertTrue(normal.drain(false, ::consume))
         fun renderTail(): Boolean {
-            val fast = PcmPipeline(config, C.ENCODING_PCM_24BIT, false, true, speed, chain)
+            val fast = PcmPipeline(format, null, C.ENCODING_PCM_24BIT, false, true, speed, chain)
             var audible = false
             fun collect(bytes: ByteBuffer): Boolean {
                 while (bytes.hasRemaining()) if (bytes.get().toInt() != 0) audible = true
@@ -219,5 +216,145 @@ class PcmPipelineTest {
         var peak = 0f
         while (floats.hasRemaining()) peak = maxOf(peak, abs(floats.get()))
         assertTrue("peak=$peak", peak in 8e-7f..2e-6f)
+    }
+
+    @Test fun highRate192kVariableSpeedWithEffectsAnd24BitShortWritesProducesCleanAudio() {
+        val rate = 192_000
+        val channels = 2
+        val frames = rate // 1 second
+        val input = data(frames * channels * Float.SIZE_BYTES)
+        repeat(frames) { i ->
+            val s = (0.35 * sin(2.0 * PI * 440.0 * i / rate)).toFloat()
+            input.putFloat(s).putFloat(-s)
+        }
+        input.flip()
+        val format = Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_RAW)
+            .setPcmEncoding(C.ENCODING_PCM_FLOAT)
+            .setSampleRate(rate)
+            .setChannelCount(channels)
+            .build()
+        val preset = AudioEffects.hall.copy(equalizer = AudioEffects.preset("bass").equalizer)
+        val effects = PcmEffectsAudioProcessor(preset)
+        val pipeline = PcmPipeline(
+            format, null, C.ENCODING_PCM_24BIT, true,
+            true, PlaybackParameters(1.2f), PlaybackAudioProcessorChain(effects), rate,
+        )
+        val results = ByteArrayOutputStream()
+        fun write(bytes: ByteBuffer): Boolean {
+            val take = minOf(6_000, bytes.remaining())
+            val aligned = (take / 6) * 6
+            if (aligned == 0) return false
+            val part = ByteArray(aligned)
+            bytes.get(part)
+            results.write(part)
+            return !bytes.hasRemaining()
+        }
+        val startNs = System.nanoTime()
+        val limit = input.limit()
+        val chunkBytes = 2_048 * channels * Float.SIZE_BYTES
+        var spins = 0
+        while (input.position() < limit) {
+            input.limit(minOf(limit, input.position() + chunkBytes))
+            while (!pipeline.write(input, ::write)) check(++spins < 200_000)
+        }
+        while (!pipeline.drain(true, ::write)) check(++spins < 200_000)
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+        pipeline.reset()
+
+        val out = results.toByteArray()
+        assertTrue("output must be non-empty", out.isNotEmpty())
+        assertEquals("output must stay 6-byte stereo 24-bit frame aligned", 0, out.size % 6)
+        val outFrames = out.size / 6
+        val expectedFrames = rate / 1.2
+        assertEquals("duration=$outFrames", expectedFrames, outFrames.toDouble(), 2_000.0)
+        var energy = 0.0
+        var maxSample = 0.0
+        var bi = 0
+        val totalSamples = outFrames * channels
+        repeat(totalSamples) {
+            val v = (out[bi].toInt() and 0xFF) or
+                ((out[bi + 1].toInt() and 0xFF) shl 8) or
+                (out[bi + 2].toInt() shl 16)
+            val s = v / 8_388_608.0
+            assertTrue("sample out of range: $s", s.isFinite() && abs(s) <= 1.0)
+            energy += s * s
+            maxSample = maxOf(maxSample, abs(s))
+            bi += 3
+        }
+        val rms = kotlin.math.sqrt(energy / totalSamples)
+        assertTrue("rms too low: $rms", rms > 0.05)
+        assertTrue("peak too high: $maxSample", maxSample <= 0.995)
+        assertTrue("processing 1s of 192kHz stereo took ${elapsedMs}ms (must be <1000ms)", elapsedMs < 1_000L)
+    }
+
+    @Test fun highRate384kVariableSpeedWithEffectsAnd24BitShortWritesProducesCleanAudio() {
+        val rate = 384_000
+        val channels = 2
+        val frames = rate // 1 second
+        val input = data(frames * channels * Float.SIZE_BYTES)
+        repeat(frames) { i ->
+            val s = (0.35 * sin(2.0 * PI * 440.0 * i / rate)).toFloat()
+            input.putFloat(s).putFloat(-s)
+        }
+        input.flip()
+        val format = Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_RAW)
+            .setPcmEncoding(C.ENCODING_PCM_FLOAT)
+            .setSampleRate(rate)
+            .setChannelCount(channels)
+            .build()
+        val preset = AudioEffects.hall.copy(equalizer = AudioEffects.preset("bass").equalizer)
+        val effects = PcmEffectsAudioProcessor(preset)
+        val pipeline = PcmPipeline(
+            format, null, C.ENCODING_PCM_24BIT, true,
+            true, PlaybackParameters(1.5f), PlaybackAudioProcessorChain(effects), rate,
+        )
+        val results = ByteArrayOutputStream()
+        fun write(bytes: ByteBuffer): Boolean {
+            val take = minOf(12_000, bytes.remaining())
+            val aligned = (take / 6) * 6
+            if (aligned == 0) return false
+            val part = ByteArray(aligned)
+            bytes.get(part)
+            results.write(part)
+            return !bytes.hasRemaining()
+        }
+        val startNs = System.nanoTime()
+        val limit = input.limit()
+        val chunkBytes = 4_096 * channels * Float.SIZE_BYTES
+        var spins = 0
+        while (input.position() < limit) {
+            input.limit(minOf(limit, input.position() + chunkBytes))
+            while (!pipeline.write(input, ::write)) check(++spins < 200_000)
+        }
+        while (!pipeline.drain(true, ::write)) check(++spins < 200_000)
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+        pipeline.reset()
+
+        val out = results.toByteArray()
+        assertTrue("output must be non-empty", out.isNotEmpty())
+        assertEquals("output must stay 6-byte stereo 24-bit frame aligned", 0, out.size % 6)
+        val outFrames = out.size / 6
+        val expectedFrames = rate / 1.5
+        assertEquals("duration=$outFrames", expectedFrames, outFrames.toDouble(), 4_000.0)
+        var energy = 0.0
+        var maxSample = 0.0
+        var bi = 0
+        val totalSamples = outFrames * channels
+        repeat(totalSamples) {
+            val v = (out[bi].toInt() and 0xFF) or
+                ((out[bi + 1].toInt() and 0xFF) shl 8) or
+                (out[bi + 2].toInt() shl 16)
+            val s = v / 8_388_608.0
+            assertTrue("sample out of range: $s", s.isFinite() && abs(s) <= 1.0)
+            energy += s * s
+            maxSample = maxOf(maxSample, abs(s))
+            bi += 3
+        }
+        val rms = kotlin.math.sqrt(energy / totalSamples)
+        assertTrue("rms too low: $rms", rms > 0.05)
+        assertTrue("peak too high: $maxSample", maxSample <= 0.995)
+        assertTrue("processing 1s of 384kHz stereo took ${elapsedMs}ms (must be <500ms)", elapsedMs < 500L)
     }
 }

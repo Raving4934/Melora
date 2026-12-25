@@ -14,14 +14,18 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.playback.LyricLine
 import com.leyu.melora.playback.MeloraDataSourceFactory
 import com.leyu.melora.playback.PlaybackController
+import com.leyu.melora.playback.AudioOutputSignal
 import com.leyu.melora.playback.DownloadMetadataWriter
 import com.leyu.melora.playback.EmbeddedLyrics
+import com.leyu.melora.playback.OutputSignal
 import com.leyu.melora.playback.PcmEffectsAudioProcessor
 import com.leyu.melora.playback.PlaybackRenderersFactory
 import com.leyu.melora.playback.TrackRegistry
 import com.leyu.melora.playback.UiTrack
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -177,7 +181,7 @@ class LocalDecoderInstrumentedTest {
     @Test fun dsfTagSizeDoesNotChangePcmDurationOrSamples() {
         val file = File(root, "block.dsf")
         val size = 92 + 8192
-        file.writeBytes(java.nio.ByteBuffer.allocate(size).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+        file.writeBytes(ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN).apply {
             put("DSD ".toByteArray()).putLong(28).putLong(size.toLong()).putLong(0)
             put("fmt ".toByteArray()).putLong(52).putInt(1).putInt(0).putInt(2).putInt(2)
             putInt(2822400).putInt(1).putLong(32768).putInt(4096).putInt(0)
@@ -185,11 +189,111 @@ class LocalDecoderInstrumentedTest {
         }.array())
         val spec = DataSpec(Uri.fromFile(file))
         val before = read(spec)
-        assertEquals(44 + 1024 * 8, before.size)
+        assertEquals("MDSD", String(before, 0, 4, Charsets.US_ASCII))
+        assertEquals(MELORA_DSD_HEADER_SIZE + 4096 * 2, before.size)
+        // 0x55 LSB-first reverses to 0xAA MSB-first in canonical AV_SAMPLE_FMT_DSD.
+        assertEquals(0xAA.toByte(), before[MELORA_DSD_HEADER_SIZE])
+        assertEquals(0xAA.toByte(), before.last())
         val lyric = EmbeddedLyrics("[00:00.00]" + "测试".repeat(1500))
         DownloadMetadataWriter.write(file, ".dsf", "", "", "", null, lyric)
         assertEquals(lyric, LocalTagReader.embeddedLyrics(context, spec.uri.toString()))
         assertArrayEquals(before, read(spec))
+    }
+
+    @Test fun nativeDsdToPcmConverterAndExoPlayerDsfFallbackWork() {
+        // 1. Direct libswresample AV_SAMPLE_FMT_DSD -> S32 PCM sanity check.
+        NativeDsdToPcm(352_800, 2, 88_200).use { conv ->
+            assertTrue("NativeDsdToPcm failed to open", conv.isOpen)
+            val silenceIn = ByteBuffer.allocateDirect(4096)
+            repeat(4096) { silenceIn.put(0x69.toByte()) }
+            silenceIn.flip()
+            val pcmOut = ByteBuffer.allocateDirect(65_536).order(ByteOrder.LITTLE_ENDIAN)
+            val wroteSil = conv.convert(silenceIn, silenceIn.remaining(), pcmOut)
+            assertTrue("expected silence PCM bytes, got $wroteSil", wroteSil > 0)
+            pcmOut.flip()
+            var maxAbsSil = 0L
+            while (pcmOut.remaining() >= 4) {
+                val sample = kotlin.math.abs(pcmOut.int.toLong())
+                if (sample > maxAbsSil) maxAbsSil = sample
+            }
+            assertTrue("DSD 0x69 silence amplitude too high: $maxAbsSil", maxAbsSil < (1L shl 26))
+
+            // Alternating 0xFF/0x00 yields strong audible PCM energy.
+            val toneIn = ByteBuffer.allocateDirect(8192)
+            for (i in 0 until 8192) toneIn.put(if ((i / 8) % 2 == 0) 0xFF.toByte() else 0x00.toByte())
+            toneIn.flip()
+            pcmOut.clear()
+            val wroteTone = conv.convert(toneIn, toneIn.remaining(), pcmOut)
+            assertTrue("expected tone PCM bytes, got $wroteTone", wroteTone > 0)
+            pcmOut.flip()
+            var maxAbsTone = 0L
+            while (pcmOut.remaining() >= 4) {
+                val sample = kotlin.math.abs(pcmOut.int.toLong())
+                if (sample > maxAbsTone) maxAbsTone = sample
+            }
+            assertTrue("DSD tone amplitude too low: $maxAbsTone", maxAbsTone > (1L shl 24))
+        }
+
+        // 2. End-to-end ExoPlayer DSF playback + mid-track seek + honest DSD -> PCM signal reporting.
+        val block = 4096
+        val blocksPerCh = 44 // ~0.51s at DSD64
+        val audioBytes = blocksPerCh * block * 2
+        val totalSamplesPerCh = blocksPerCh.toLong() * block.toLong() * 8L
+        val file = File(root, "playback.dsf")
+        file.writeBytes(ByteBuffer.allocate(92 + audioBytes).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("DSD ".toByteArray()).putLong(28).putLong((92 + audioBytes).toLong()).putLong(0)
+            put("fmt ".toByteArray()).putLong(52).putInt(1).putInt(0).putInt(2).putInt(2)
+            putInt(2822400).putInt(1).putLong(totalSamplesPerCh).putInt(block).putInt(0)
+            put("data".toByteArray()).putLong((12 + audioBytes).toLong())
+            put(ByteArray(audioBytes) { 0x69 })
+        }.array())
+
+        val uid = "local_dsf_" + root.name
+        val raw = JSONObject().put("localUri", Uri.fromFile(file).toString())
+        TrackRegistry.register(UiTrack(uid, file.name, "", "", LocalSong.SOURCE, raw = raw))
+        val item = MediaItem.Builder().setMediaId(uid).setUri(TrackRegistry.songUri(uid)).build()
+        val done = CountDownLatch(1)
+        val seenSignals = mutableListOf<OutputSignal>()
+        var failure: PlaybackException? = null
+        var sought = false
+        lateinit var player: ExoPlayer
+        try {
+            instrumentation.runOnMainSync {
+                val renderers = PlaybackRenderersFactory(
+                    context,
+                    PcmEffectsAudioProcessor(),
+                    publish = { sig -> sig?.let(seenSignals::add) },
+                )
+                player = ExoPlayer.Builder(context, renderers)
+                    .setMediaSourceFactory(DefaultMediaSourceFactory(factory, meloraExtractorsFactory()))
+                    .build()
+                player.volume = 0f
+                player.addListener(object : Player.Listener {
+                    override fun onPlayerError(error: PlaybackException) { failure = error; done.countDown() }
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        if (playbackState == Player.STATE_READY && !sought) {
+                            sought = true
+                            player.seekTo(200L)
+                        }
+                        if (playbackState == Player.STATE_ENDED) done.countDown()
+                    }
+                })
+                player.setMediaItem(item)
+                player.prepare()
+                player.play()
+            }
+            assertTrue("DSF playback timed out", done.await(20, TimeUnit.SECONDS))
+            failure?.let { throw it }
+            assertTrue("expected seek during playback", sought)
+            assertTrue(
+                "expected DSD64 -> PCM in signals: $seenSignals",
+                seenSignals.any { it.processing.contains("DSD64 → PCM") },
+            )
+            AudioOutputSignal.reset()
+        } finally {
+            instrumentation.runOnMainSync { player.release() }
+            TrackRegistry.forget(listOf(uid))
+        }
     }
 
     @Test fun rewrittenWmaKeepsPcmAndSeekRanges() {

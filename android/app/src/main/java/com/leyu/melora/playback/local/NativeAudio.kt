@@ -9,6 +9,9 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
 
+internal const val MELORA_DSD_MIME_TYPE = "audio/x-melora-dsd"
+internal const val MELORA_DSD_HEADER_SIZE = 32
+
 /** 只尝试本地候选文件。容器扩展名只用于初筛，最终编码由解封装器确认。 */
 internal fun needsNativeProbe(uri: Uri, mime: String?, name: String? = null): Boolean {
     if (uri.scheme != "content" && uri.scheme != "file") return false
@@ -29,11 +32,13 @@ internal class DecodedAudio private constructor(private var handle: Long, info: 
     private val rate = info[0].toInt()
     private val channels = info[1].toInt()
     private val frames = info[2]
+    private val codec = info[7].toInt()
     private val sampleSize = info[8].toInt()
+    private val isRawDsd = sampleSize == 1 && (codec == 4 || codec == 6) && channels == 2
     private val frameSize = channels * sampleSize
     val metadata = LocalAudioFileMetadata(
         AudioSpecification(
-            when (info[7].toInt()) {
+            when (codec) {
                 1 -> "audio/ape"
                 2 -> "audio/alac"
                 3 -> "audio/x-ms-wma"
@@ -48,8 +53,11 @@ internal class DecodedAudio private constructor(private var handle: Long, info: 
         frames * 1000L / rate,
     )
 
-    // 用标准 WAV/RF64 描述 PCM，复用 Media3 的寻址、缓冲、倍速和音效链，不落盘。
-    private val header by lazy { pcmHeader(rate, channels, sampleSize, frames) }
+    // PCM 使用标准 WAV/RF64；立体声 DSD 使用内部 MDSD 原始帧头，绝不伪装成普通 WAV PCM。
+    private val header by lazy {
+        if (isRawDsd) dsdHeader(rate, channels, frames, codec)
+        else pcmHeader(rate, channels, sampleSize, frames)
+    }
     val length: Long get() = header.size + frames * frameSize
     private var position = 0L
 
@@ -109,8 +117,11 @@ internal class DecodedAudio private constructor(private var handle: Long, info: 
                 return null
             }
             if (handle == 0L) return null
-            if (info[0] !in 1L..768_000L || info[1] !in 1L..2L || info[2] !in 1L..Long.MAX_VALUE / 1000 ||
-                info[7] !in 1L..6L || (info[8] != 2L && info[8] != 4L)
+            val rawDsd = info[8] == 1L && (info[7] == 4L || info[7] == 6L) && info[1] == 2L
+            val rateValid = if (rawDsd) info[0] in 352_800L..6_144_000L else info[0] in 1L..768_000L
+            val sampleSizeValid = rawDsd || info[8] == 2L || info[8] == 4L
+            if (!rateValid || info[1] !in 1L..2L || info[2] !in 1L..Long.MAX_VALUE / 1000 ||
+                info[7] !in 1L..6L || !sampleSizeValid
             ) {
                 NativeAudio.close(handle)
                 return null
@@ -126,7 +137,63 @@ private object NativeAudio {
     external fun read(handle: Long, target: ByteArray, offset: Int, size: Int): Int
     external fun seek(handle: Long, sample: Long): Boolean
     external fun close(handle: Long)
+    external fun dsdToPcmOpen(dsdByteRate: Int, channels: Int, pcmRate: Int): Long
+    external fun dsdToPcmConvert(
+        handle: Long,
+        src: ByteBuffer?,
+        srcOffset: Int,
+        srcBytes: Int,
+        dst: ByteBuffer,
+        dstOffset: Int,
+        dstCap: Int,
+    ): Int
+    external fun dsdToPcmClose(handle: Long)
 }
+
+internal class NativeDsdToPcm(
+    val dsdByteRate: Int,
+    val channels: Int,
+    val pcmRate: Int,
+) : Closeable {
+    private var handle: Long = NativeAudio.dsdToPcmOpen(dsdByteRate, channels, pcmRate)
+
+    val isOpen: Boolean @Synchronized get() = handle != 0L
+
+    @Synchronized
+    fun convert(src: ByteBuffer?, srcBytes: Int, dst: ByteBuffer): Int {
+        val h = handle
+        if (h == 0L) return -1
+        val srcOffset = src?.position() ?: 0
+        val dstOffset = dst.position()
+        val dstCap = dst.remaining()
+        val wrote = NativeAudio.dsdToPcmConvert(h, src, srcOffset, srcBytes, dst, dstOffset, dstCap)
+        if (wrote > 0) {
+            dst.position(dstOffset + wrote)
+        }
+        if (src != null && wrote >= 0 && srcBytes > 0) {
+            src.position(srcOffset + srcBytes)
+        }
+        return wrote
+    }
+
+    @Synchronized
+    override fun close() {
+        val h = handle
+        handle = 0L
+        if (h != 0L) NativeAudio.dsdToPcmClose(h)
+    }
+}
+
+internal fun dsdHeader(dsdByteRate: Int, channels: Int, totalByteFrames: Long, codec: Int): ByteArray =
+    ByteBuffer.allocate(MELORA_DSD_HEADER_SIZE).order(ByteOrder.LITTLE_ENDIAN).apply {
+        put("MDSD".toByteArray(Charsets.US_ASCII))
+        putInt(1)
+        putInt(dsdByteRate)
+        putInt(channels)
+        putLong(totalByteFrames)
+        putInt(codec)
+        putInt(0)
+    }.array()
 
 internal fun pcmHeader(rate: Int, channels: Int, sampleSize: Int, frames: Long): ByteArray {
     val frameSize = channels * sampleSize

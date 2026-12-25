@@ -24,9 +24,15 @@ import androidx.compose.ui.unit.Density
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.R
+import androidx.media3.common.C
 import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.OutputSignal
+import com.leyu.melora.playback.formatAndroidEndpointDetail
+import com.leyu.melora.playback.formatUsbExclusiveEndpointDetail
+import com.leyu.melora.playback.usb.DsdOutputMode
+import com.leyu.melora.playback.usb.UsbExclusiveAudio
+import com.leyu.melora.playback.usb.UsbSyncType
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.MeloraTheme
@@ -95,6 +101,157 @@ class AudioSignalDialogTest {
         assertTrue(BluetoothPlaybackCodecs.label(999, " LHDC ") == "LHDC")
         assertTrue(BluetoothPlaybackCodecs.label(999, "UNKNOWN") == null)
         assertTrue(BluetoothPlaybackCodecs.label(999, null) == null)
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 33)
+    fun formatsBluetoothCodecConfigWithRealRateBitsAndChannels() {
+        val stereo = context.getString(R.string.audio_pcm_stereo)
+        val full = BluetoothPlaybackCodecs.formatConfig(
+            context = context,
+            codecType = BluetoothCodecConfig.SOURCE_CODEC_TYPE_LDAC,
+            vendorName = null,
+            bitsPerSample = BluetoothCodecConfig.BITS_PER_SAMPLE_24,
+            sampleRate = BluetoothCodecConfig.SAMPLE_RATE_96000,
+            channelMode = BluetoothCodecConfig.CHANNEL_MODE_STEREO,
+        )
+        assertTrue("unexpected=$full", full == "LDAC · 24 bit · 96 kHz · $stereo")
+        val minimal = BluetoothPlaybackCodecs.formatConfig(
+            context = context,
+            codecType = BluetoothCodecConfig.SOURCE_CODEC_TYPE_AAC,
+            vendorName = null,
+            bitsPerSample = BluetoothCodecConfig.BITS_PER_SAMPLE_NONE,
+            sampleRate = BluetoothCodecConfig.SAMPLE_RATE_NONE,
+            channelMode = BluetoothCodecConfig.CHANNEL_MODE_NONE,
+        )
+        assertTrue("unexpected=$minimal", minimal == "AAC")
+    }
+
+    @Test
+    fun displaysEndpointDeviceDetailAcrossSpeakerUsbAndBluetoothInShortWindow() {
+        val stereo = context.getString(R.string.audio_pcm_stereo)
+        val specLabel = context.getString(R.string.audio_device_spec)
+        val supportedLabel = context.getString(R.string.audio_device_supported)
+        val systemHalLabel = context.getString(R.string.audio_device_system_hal)
+        val negotiatedLabel = context.getString(R.string.audio_device_negotiated)
+        val bitPerfectLabel = context.getString(R.string.audio_device_mixer_bit_perfect)
+        val activeLabel = context.getString(R.string.audio_device_active)
+        val asyncLabel = context.getString(R.string.audio_usb_sync_async)
+
+        val speakerDetail = formatAndroidEndpointDetail(
+            context = context,
+            deviceType = AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
+            bitDepths = intArrayOf(16),
+            hasFloat = false,
+            sampleRates = intArrayOf(48_000),
+            channelCounts = intArrayOf(2),
+            systemOutputRate = 48_000,
+        )
+        assertTrue("speaker=$speakerDetail", speakerDetail == "$specLabel · 16 bit · 48 kHz · $stereo")
+        assertFalse(speakerDetail.contains(systemHalLabel))
+
+        val wiredDetail = formatAndroidEndpointDetail(
+            context = context,
+            deviceType = AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            bitDepths = intArrayOf(16, 24),
+            hasFloat = false,
+            sampleRates = intArrayOf(44_100, 48_000, 96_000, 192_000),
+            channelCounts = intArrayOf(2),
+            systemOutputRate = 48_000,
+        )
+        assertTrue("wired=$wiredDetail", wiredDetail.contains("$systemHalLabel · 48 kHz"))
+        assertTrue("wired=$wiredDetail", wiredDetail.contains("$supportedLabel · 16/24 bit · 44.1–192 kHz · $stereo"))
+
+        val usbAndroidDetail = formatAndroidEndpointDetail(
+            context = context,
+            deviceType = AudioDeviceInfo.TYPE_USB_DEVICE,
+            bitDepths = intArrayOf(16, 24, 32),
+            hasFloat = false,
+            sampleRates = intArrayOf(44_100, 48_000, 96_000, 192_000),
+            channelCounts = intArrayOf(2),
+            systemOutputRate = 48_000,
+            negotiatedEncoding = C.ENCODING_PCM_24BIT,
+            negotiatedRate = 96_000,
+            negotiatedChannels = 2,
+            negotiatedBitPerfect = true,
+        )
+        assertTrue("usb=$usbAndroidDetail", usbAndroidDetail.contains("$negotiatedLabel · 24 bit · 96 kHz · $stereo · $bitPerfectLabel"))
+
+        val usbExclusivePcm = formatUsbExclusiveEndpointDetail(
+            context = context,
+            uacVersion = 2,
+            dsdMode = DsdOutputMode.PCM_FALLBACK,
+            dsdLabel = null,
+            bitResolution = 24,
+            subslotSize = 3,
+            activeRate = 192_000,
+            syncType = UsbSyncType.ASYNC,
+            supportedBitDepths = intArrayOf(16, 24, 32),
+            supportedRates = intArrayOf(16_000, 44_100, 48_000, 96_000, 192_000, 384_000),
+            supportsDsd = true,
+        )
+        assertTrue("exPcm=$usbExclusivePcm", usbExclusivePcm.contains("$activeLabel · UAC2 · 24 bit · 192 kHz · $asyncLabel"))
+        assertTrue("exPcm=$usbExclusivePcm", usbExclusivePcm.contains("$supportedLabel · 16/24/32 bit · 16–384 kHz · DSD"))
+
+        val usbExclusiveDsd = formatUsbExclusiveEndpointDetail(
+            context = context,
+            uacVersion = 2,
+            dsdMode = DsdOutputMode.NATIVE_U32_BE,
+            dsdLabel = "DSD128",
+            bitResolution = 32,
+            subslotSize = 4,
+            activeRate = 176_400,
+            syncType = UsbSyncType.ASYNC,
+            supportedBitDepths = intArrayOf(16, 24, 32),
+            supportedRates = intArrayOf(44_100, 48_000, 176_400, 384_000),
+            supportsDsd = true,
+        )
+        assertTrue("exDsd=$usbExclusiveDsd", usbExclusiveDsd.contains("Native DSD128 (32 bit RAW)"))
+
+        val signals = MutableStateFlow<OutputSignal?>(output.copy(deviceDetail = usbExclusivePcm))
+        val shown = mutableStateOf(true)
+        val originalInk = MeloraSettings.eInkMode.value
+        val originalAppearance = MeloraAppearance.mode
+        try {
+            compose.setContent {
+                MeloraTheme {
+                    val density = LocalDensity.current
+                    CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 1.6f)) {
+                        PlayerAppearanceProvider(dark = true) {
+                            if (shown.value) {
+                                AudioSignalDialog(current, source, onDismiss = { shown.value = false }, signals = signals)
+                            }
+                        }
+                    }
+                }
+            }
+            val title = compose.onNodeWithText(context.getString(R.string.audio_signal_title))
+            compose.awaitStable(title)
+            compose.withDialogViewport(widthDp = 300, heightDp = 220) {
+                val node = compose.onNodeWithText(usbExclusivePcm)
+                val layouts = mutableListOf<TextLayoutResult>()
+                node.performScrollTo()
+                    .assertIsDisplayed()
+                    .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
+                assertFalse(layouts.single().hasVisualOverflow)
+            }
+            compose.runOnIdle { MeloraSettings.eInkMode.value = true }
+            compose.waitUntil(5_000) { MeloraAppearance.isEInk }
+            compose.withDialogViewport(widthDp = 300, heightDp = 220) {
+                val node = compose.onNodeWithText(usbExclusivePcm)
+                val layouts = mutableListOf<TextLayoutResult>()
+                node.performScrollTo()
+                    .assertIsDisplayed()
+                    .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
+                assertFalse(layouts.single().hasVisualOverflow)
+            }
+        } finally {
+            compose.runOnIdle {
+                shown.value = false
+                MeloraSettings.eInkMode.value = originalInk
+                MeloraAppearance.mode = originalAppearance
+            }
+        }
     }
 
     @Test
@@ -174,6 +331,148 @@ class AudioSignalDialogTest {
                 MeloraSettings.eInkMode.value = originalInk
                 MeloraAppearance.mode = originalAppearance
             }
+        }
+    }
+
+    @Test
+    fun displaysUsbExclusiveLabelAndToggleInShortWindow() {
+        val signals = MutableStateFlow<OutputSignal?>(
+            output.copy(
+                output = "24 bit · 96 kHz · Stereo",
+                status = context.getString(R.string.audio_pcm_usb_exclusive, 2),
+                notice = context.getString(R.string.audio_pcm_usb_exclusive_hw_vol, "-6.0"),
+                routeType = AudioDeviceInfo.TYPE_USB_DEVICE,
+                usbExclusive = true,
+            ),
+        )
+        val usbState = MutableStateFlow(
+            UsbExclusiveAudio.Snapshot(
+                enabled = true,
+                deviceName = "NICEHCK HiFi Audio",
+                uacVersion = 2,
+                userVolumeFraction = 0.5f,
+                userMuted = false,
+            ),
+        )
+        val shown = mutableStateOf(true)
+        try {
+            compose.setContent {
+                MeloraTheme {
+                    val density = LocalDensity.current
+                    CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 1.6f)) {
+                        PlayerAppearanceProvider(dark = true) {
+                            if (shown.value) {
+                                AudioSignalDialog(
+                                    current,
+                                    source,
+                                    onDismiss = { shown.value = false },
+                                    signals = signals,
+                                    usbExclusive = usbState,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            val title = compose.onNodeWithText(context.getString(R.string.audio_signal_title))
+            compose.awaitStable(title)
+            compose.withDialogViewport(widthDp = 300, heightDp = 220) {
+                compose.onNodeWithText(context.getString(R.string.audio_signal_output_usb))
+                    .performScrollTo()
+                    .assertIsDisplayed()
+                compose.onNodeWithText(context.getString(R.string.audio_pcm_usb_exclusive, 2))
+                    .performScrollTo()
+                    .assertIsDisplayed()
+                compose.onNodeWithText(context.getString(R.string.usb_exclusive_volume_label))
+                    .performScrollTo()
+                    .assertIsDisplayed()
+                compose.onNodeWithContentDescription(context.getString(R.string.usb_exclusive_volume_label))
+                    .performScrollTo()
+                    .assertIsDisplayed()
+                val toggle = compose.onNodeWithText(context.getString(R.string.usb_exclusive_disable))
+                val layouts = mutableListOf<TextLayoutResult>()
+                toggle.performScrollTo()
+                    .assertIsDisplayed()
+                    .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
+                val layout = layouts.single()
+                assertFalse(
+                    "overflow w=${layout.didOverflowWidth} h=${layout.didOverflowHeight} lines=${layout.lineCount} " +
+                        "size=${layout.size} lineR=${layout.getLineRight(0)} maxL=${layout.layoutInput.maxLines} soft=${layout.layoutInput.softWrap}",
+                    layout.hasVisualOverflow,
+                )
+            }
+        } finally {
+            compose.runOnIdle { shown.value = false }
+        }
+    }
+
+    @Test
+    fun displaysDsdDirectAndFallbackSignalsInShortWindow() {
+        val nativeStatus = context.getString(R.string.audio_dsd_usb_native, "DSD128", 2)
+        val dopStatus = context.getString(R.string.audio_dsd_usb_dop, "DSD64", 2)
+        val fallbackNotice = context.getString(R.string.audio_dsd_fallback_no_dac)
+        val signals = MutableStateFlow<OutputSignal?>(
+            OutputSignal(
+                decoded = "DSD128 · 1 bit · 5.6448 MHz · Stereo",
+                processing = context.getString(R.string.audio_dsd_bypass),
+                output = context.getString(R.string.audio_dsd_output_native, "DSD128", "5.6448", "Stereo"),
+                device = "USB · XMOS DAC",
+                status = nativeStatus,
+                trackUid = current,
+                routed = true,
+                notice = context.getString(R.string.audio_dsd_usb_native_hw_vol, "-3.0"),
+                routeType = AudioDeviceInfo.TYPE_USB_DEVICE,
+                usbExclusive = true,
+            ),
+        )
+        val usbState = MutableStateFlow(UsbExclusiveAudio.Snapshot(enabled = true, deviceName = "XMOS DAC", uacVersion = 2))
+        val shown = mutableStateOf(true)
+        try {
+            compose.setContent {
+                MeloraTheme {
+                    val density = LocalDensity.current
+                    CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 1.6f)) {
+                        PlayerAppearanceProvider(dark = true) {
+                            if (shown.value) {
+                                AudioSignalDialog(
+                                    current,
+                                    AudioSpecification("audio/dsf", 5_644_800, 11_289_600, bitDepth = 1, channelCount = 2),
+                                    onDismiss = { shown.value = false },
+                                    signals = signals,
+                                    usbExclusive = usbState,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            compose.awaitStable(compose.onNodeWithText(nativeStatus))
+            compose.withDialogViewport(widthDp = 300, heightDp = 220) {
+                compose.onNodeWithText(nativeStatus).performScrollTo().assertIsDisplayed()
+                compose.runOnIdle {
+                    signals.value = signals.value?.copy(
+                        status = dopStatus,
+                        processing = context.getString(R.string.audio_dsd_dop_pack),
+                        output = context.getString(R.string.audio_dsd_output_dop, 24, "176.4", "DSD64", "Stereo"),
+                    )
+                }
+                compose.onNodeWithText(dopStatus).performScrollTo().assertIsDisplayed()
+                compose.runOnIdle {
+                    signals.value = signals.value?.copy(
+                        status = context.getString(R.string.audio_pcm_usb_exclusive, 2),
+                        processing = context.getString(R.string.audio_dsd_to_pcm, "DSD64"),
+                        notice = fallbackNotice,
+                    )
+                }
+                val noticeNode = compose.onNodeWithText(fallbackNotice)
+                val layouts = mutableListOf<TextLayoutResult>()
+                noticeNode.performScrollTo()
+                    .assertIsDisplayed()
+                    .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
+                assertFalse(layouts.single().hasVisualOverflow)
+            }
+        } finally {
+            compose.runOnIdle { shown.value = false }
         }
     }
 }

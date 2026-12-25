@@ -372,6 +372,9 @@ data class AudioSpecification(
         /** 将当前选中音轨的Media3格式映射为实测规格；不使用Format.bitrate的峰值优先语义。 */
         @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
         fun fromFormat(format: Format): AudioSpecification {
+            if (format.sampleMimeType == com.leyu.melora.playback.local.MELORA_DSD_MIME_TYPE) {
+                return AudioSpecification("audio/dsd", format.sampleRate * 8, format.averageBitrate, bitDepth = 1, channelCount = format.channelCount)
+            }
             return AudioSpecification(format.sampleMimeType, format.sampleRate, format.averageBitrate, pcmDepth(format.pcmEncoding), format.channelCount)
         }
 

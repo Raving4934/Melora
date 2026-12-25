@@ -153,6 +153,74 @@ abstract class BuildMeloraAudio @Inject constructor(private val execOperations: 
     }
 }
 
+abstract class BuildMeloraUsbAudio @Inject constructor(private val execOperations: ExecOperations) : DefaultTask() {
+    @get:Input
+    abstract val abi: Property<String>
+
+    @get:Input
+    abstract val minApi: Property<Int>
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val ndkInfo: RegularFileProperty
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val uacCoreSource: RegularFileProperty
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val dsdPackerSource: RegularFileProperty
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val jniSource: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val jniLibsDirectory: DirectoryProperty
+
+    @TaskAction
+    fun build() {
+        val target = when (abi.get()) {
+            "arm64-v8a" -> "aarch64-linux-android"
+            "x86_64" -> "x86_64-linux-android"
+            else -> error("Unsupported ABI: ${abi.get()}")
+        }
+        val toolsDir = ndkInfo.get().asFile.parentFile.resolve("toolchains/llvm/prebuilt/linux-x86_64/bin")
+        val clang = toolsDir.resolve("$target${minApi.get()}-clang")
+        val strip = toolsDir.resolve("llvm-strip")
+        val outSo = jniLibsDirectory.get().asFile.resolve("${abi.get()}/libmelora_usb_audio.so")
+        outSo.parentFile.mkdirs()
+        execOperations.exec {
+            commandLine(
+                clang.absolutePath,
+                "-std=c11",
+                "-Os",
+                "-fPIC",
+                "-fvisibility=hidden",
+                "-ffunction-sections",
+                "-fdata-sections",
+                "-Wall",
+                "-Werror",
+                "-shared",
+                "-Wl,--no-undefined,--gc-sections,--pack-dyn-relocs=android,-Bsymbolic-functions,-z,max-page-size=16384",
+                "-Wl,-soname,libmelora_usb_audio.so",
+                "-I${uacCoreSource.get().asFile.parentFile.absolutePath}",
+                uacCoreSource.get().asFile.absolutePath,
+                dsdPackerSource.get().asFile.absolutePath,
+                jniSource.get().asFile.absolutePath,
+                "-lm",
+                "-llog",
+                "-o",
+                outSo.absolutePath,
+            )
+        }
+        execOperations.exec {
+            commandLine(strip.absolutePath, "--strip-unneeded", outSo.absolutePath)
+        }
+    }
+}
+
 val ffmpegCacheDirectory = providers.gradleProperty("melora.ffmpegCacheDir")
     .map { rootProject.file(it) }
     .orElse(gradle.gradleUserHomeDir.resolve("caches/melora-ffmpeg"))
@@ -172,6 +240,16 @@ androidComponents.onVariants { variant ->
         jniLibsDirectory.set(layout.buildDirectory.dir("generated/meloraAudio/$variantName/$variantAbi"))
     }
     variant.sources.jniLibs?.addGeneratedSourceDirectory(buildAudio, BuildMeloraAudio::jniLibsDirectory)
+    val buildUsbAudio = tasks.register<BuildMeloraUsbAudio>("build${variantName.replaceFirstChar(Char::uppercaseChar)}MeloraUsbAudio") {
+        abi.set(variantAbi)
+        minApi.set(variant.minSdk.apiLevel)
+        ndkInfo.set(androidNdkInfo)
+        uacCoreSource.set(layout.projectDirectory.file("src/main/cpp/usb/uac_core.c"))
+        dsdPackerSource.set(layout.projectDirectory.file("src/main/cpp/usb/dsd_packer.c"))
+        jniSource.set(layout.projectDirectory.file("src/main/cpp/usb/usb_audio_jni.c"))
+        jniLibsDirectory.set(layout.buildDirectory.dir("generated/meloraUsbAudio/$variantName/$variantAbi"))
+    }
+    variant.sources.jniLibs?.addGeneratedSourceDirectory(buildUsbAudio, BuildMeloraUsbAudio::jniLibsDirectory)
 }
 
 dependencies {

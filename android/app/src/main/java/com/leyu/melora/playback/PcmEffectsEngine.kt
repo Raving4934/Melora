@@ -24,11 +24,17 @@ internal class PcmEffectsEngine(
 
     private var current = Bank(sampleRate, channelCount)
     private var next = Bank(sampleRate, channelCount)
-    private val currentFrame = FloatArray(channelCount)
-    private val nextFrame = FloatArray(channelCount)
+    private val channelBuf = DoubleArray(CHUNK_FRAMES)
+    private val nextChunkBuf = FloatArray(CHUNK_FRAMES * channelCount)
+    private val singleFrame = FloatArray(channelCount)
     private val transitionFrames = (sampleRate * 0.050).toInt().coerceAtLeast(2)
     private var transitionPosition = -1
     private var requested = initialPreset
+
+    var modifiedStartFrame: Int = 0
+        private set
+    var modifiedEndFrame: Int = 0
+        private set
 
     init { current.configure(initialPreset) }
 
@@ -45,39 +51,92 @@ internal class PcmEffectsEngine(
         requested = preset
         current.configure(preset)
         transitionPosition = -1
+        modifiedStartFrame = 0
+        modifiedEndFrame = 0
+    }
+
+    /** 原地分块处理 interleaved float32 样本。返回本次是否改动了任何帧，范围见 modifiedStartFrame..modifiedEndFrame。 */
+    fun processBlock(samples: FloatArray, frameCount: Int): Boolean {
+        modifiedStartFrame = 0
+        modifiedEndFrame = 0
+        if (frameCount <= 0) return false
+        var modStart = Int.MAX_VALUE
+        var modEnd = 0
+        var frameOffset = 0
+        while (frameOffset < frameCount) {
+            if (transitionPosition < 0 && current.preset != requested) {
+                next.configure(requested)
+                transitionPosition = 0
+            }
+            if (transitionPosition < 0) {
+                if (!current.active) break
+                val chunk = minOf(frameCount - frameOffset, CHUNK_FRAMES)
+                current.processBlock(samples, frameOffset * channelCount, chunk, channelBuf)
+                if (frameOffset < modStart) modStart = frameOffset
+                if (frameOffset + chunk > modEnd) modEnd = frameOffset + chunk
+                frameOffset += chunk
+            } else {
+                val chunk = minOf(frameCount - frameOffset, CHUNK_FRAMES, transitionFrames - transitionPosition)
+                val startSample = frameOffset * channelCount
+                val sampleCount = chunk * channelCount
+                samples.copyInto(nextChunkBuf, 0, startSample, startSample + sampleCount)
+                current.processBlock(samples, startSample, chunk, channelBuf)
+                next.processBlock(nextChunkBuf, 0, chunk, channelBuf)
+                val curActive = current.active
+                val nxtActive = next.active
+                val denom = (transitionFrames - 1).toDouble()
+                for (i in 0 until chunk) {
+                    val t = (transitionPosition + i).toDouble() / denom
+                    // 等幅而非等功率：同源、相关的两份音频相加不产生中点+3dB。
+                    val mix = t * t * (3.0 - 2.0 * t)
+                    val inv = 1.0 - mix
+                    val sBase = startSample + i * channelCount
+                    val nBase = i * channelCount
+                    for (channel in 0 until channelCount) {
+                        samples[sBase + channel] = (samples[sBase + channel] * inv + nextChunkBuf[nBase + channel] * mix).toFloat()
+                    }
+                    if ((curActive && mix < 1.0) || (nxtActive && mix > 0.0)) {
+                        val fIdx = frameOffset + i
+                        if (fIdx < modStart) modStart = fIdx
+                        if (fIdx + 1 > modEnd) modEnd = fIdx + 1
+                    }
+                }
+                transitionPosition += chunk
+                if (transitionPosition == transitionFrames) {
+                    val previous = current
+                    current = next
+                    next = previous
+                    transitionPosition = -1
+                }
+                frameOffset += chunk
+            }
+        }
+        return if (modStart < modEnd) {
+            modifiedStartFrame = modStart
+            modifiedEndFrame = modEnd
+            true
+        } else {
+            false
+        }
     }
 
     /** 返回该帧是否含有效处理量。纯原声帧保留输入字节，包括淡化的两个端点。 */
     fun processFrame(input: FloatArray, output: FloatArray): Boolean {
         require(input.size >= channelCount && output.size >= channelCount)
-        if (transitionPosition < 0 && current.preset != requested) {
-            next.configure(requested)
-            transitionPosition = 0
+        if (transitionPosition < 0 && current.preset == requested && !current.active) {
+            for (channel in 0 until channelCount) {
+                val raw = input[channel]
+                output[channel] = if (raw.isFinite()) raw.coerceIn(-1f, 1f) else 0f
+            }
+            return false
         }
-        current.process(input, currentFrame)
-        if (transitionPosition < 0) {
-            currentFrame.copyInto(output, endIndex = channelCount)
-            return current.active
-        }
-        next.process(input, nextFrame)
-        val t = transitionPosition.toDouble() / (transitionFrames - 1)
-        // 等幅而非等功率：同源、相关的两份音频相加不产生中点+3dB。
-        val mix = t * t * (3.0 - 2.0 * t)
-        for (channel in 0 until channelCount) {
-            output[channel] = (currentFrame[channel] * (1.0 - mix) + nextFrame[channel] * mix).toFloat()
-        }
-        val processed = (current.active && mix < 1.0) || (next.active && mix > 0.0)
-        transitionPosition++
-        if (transitionPosition == transitionFrames) {
-            val previous = current
-            current = next
-            next = previous
-            transitionPosition = -1
-        }
+        input.copyInto(singleFrame, endIndex = channelCount)
+        val processed = processBlock(singleFrame, 1)
+        singleFrame.copyInto(output, endIndex = channelCount)
         return processed
     }
 
-    private class Filters(sampleRate: Int, channels: Int) {
+    private class Filters(sampleRate: Int, private val channels: Int) {
         private val rate = sampleRate.toDouble()
         private val filters = Array(GraphicEq.frequencies.lastIndex) { Biquad(channels) }
         private var filterCount = 0
@@ -115,17 +174,44 @@ internal class PcmEffectsEngine(
             return power
         }
 
-        fun process(sample: Double, channel: Int): Double {
-            var value = sample * gain
-            for (i in 0 until filterCount) value = filters[i].process(value, channel)
-            return value
+        fun processBlock(samples: FloatArray, startSample: Int, count: Int, channelBuf: DoubleArray) {
+            val chCount = channels
+            val total = count * chCount
+            if (!active) {
+                val end = startSample + total
+                for (i in startSample until end) {
+                    val raw = samples[i]
+                    samples[i] = if (raw.isFinite()) raw.coerceIn(-1f, 1f) else 0f
+                }
+                return
+            }
+            val lgain = gain
+            val fCount = filterCount
+            val fArr = filters
+            for (ch in 0 until chCount) {
+                var sIdx = startSample + ch
+                for (i in 0 until count) {
+                    val raw = samples[sIdx]
+                    val clamped = if (raw >= -1f && raw <= 1f) raw.toDouble()
+                    else if (raw.isFinite()) (if (raw > 1f) 1.0 else -1.0) else 0.0
+                    channelBuf[i] = clamped * lgain
+                    sIdx += chCount
+                }
+                for (f in 0 until fCount) {
+                    fArr[f].processChannelBlock(channelBuf, count, ch)
+                }
+                sIdx = startSample + ch
+                for (i in 0 until count) {
+                    samples[sIdx] = channelBuf[i].toFloat()
+                    sIdx += chCount
+                }
+            }
         }
     }
 
     private class Bank(sampleRate: Int, private val channels: Int) {
         private val filters = Filters(sampleRate, channels)
         private val room = Room(sampleRate, channels)
-        private val wetFrame = FloatArray(channels)
         private val peakRelease = 1.0 - exp(-1.0 / (sampleRate * 0.12))
         private val peakHoldFrames = (sampleRate * 0.015).toInt()
         private var peakGain = 1.0
@@ -144,38 +230,49 @@ internal class PcmEffectsEngine(
             active = preset.concert || filters.active
         }
 
-        fun process(input: FloatArray, output: FloatArray) {
-            for (channel in 0 until channels) {
-                val raw = input[channel]
-                var sample = if (raw.isFinite()) raw.toDouble().coerceIn(-1.0, 1.0) else 0.0
-                if (active) sample = filters.process(sample, channel)
-                output[channel] = sample.toFloat()
-            }
+        fun processBlock(samples: FloatArray, startSample: Int, count: Int, channelBuf: DoubleArray) {
+            filters.processBlock(samples, startSample, count, channelBuf)
             if (preset.concert) {
-                room.process(output, wetFrame)
-                for (channel in 0 until channels) {
-                    // 保留直接声，混响左右独立延迟形成空间，不再通过压低中置人声换宽度。
-                    output[channel] = (output[channel] + wetFrame[channel] * 0.45f) * 0.9119215f
-                }
+                room.processBlock(samples, startSample, count)
             }
             if (active) {
                 // EQ提升后的峰值用声道联动限幅，不逐采样切平波峰，也不按RMS自动抬高安静段。
                 // 快速衰减 + 短保持 + 平滑释放，状态属于bank并参与已有交叉淡化；不引入延迟。
-                var peak = 0.0
-                for (channel in 0 until channels) {
-                    if (!output[channel].isFinite()) output[channel] = 0f
-                    peak = maxOf(peak, abs(output[channel].toDouble()))
+                var pGain = peakGain
+                var pHold = peakHold
+                val pRel = peakRelease
+                val pHoldFrames = peakHoldFrames
+                val chCount = channels
+                var base = startSample
+                for (i in 0 until count) {
+                    var peak = 0.0
+                    for (channel in 0 until chCount) {
+                        val s = samples[base + channel]
+                        if (!s.isFinite()) {
+                            samples[base + channel] = 0f
+                        } else {
+                            val a = abs(s.toDouble())
+                            if (a > peak) peak = a
+                        }
+                    }
+                    val required = if (peak > 0.98) 0.98 / peak else 1.0
+                    if (required <= pGain) {
+                        pGain = required
+                        pHold = pHoldFrames
+                    } else if (pHold > 0) {
+                        pHold--
+                    } else {
+                        pGain += (1.0 - pGain) * pRel
+                    }
+                    if (pGain != 1.0) {
+                        for (channel in 0 until chCount) {
+                            samples[base + channel] = (samples[base + channel] * pGain).toFloat()
+                        }
+                    }
+                    base += chCount
                 }
-                val required = if (peak > 0.98) 0.98 / peak else 1.0
-                if (required <= peakGain) {
-                    peakGain = required
-                    peakHold = peakHoldFrames
-                } else if (peakHold > 0) {
-                    peakHold--
-                } else {
-                    peakGain += (1.0 - peakGain) * peakRelease
-                }
-                for (channel in 0 until channels) output[channel] = (output[channel] * peakGain).toFloat()
+                peakGain = pGain
+                peakHold = pHold
             }
         }
     }
@@ -221,14 +318,26 @@ internal class PcmEffectsEngine(
             return (nr * nr + ni * ni) / (dr * dr + di * di)
         }
 
-        fun process(input: Double, channel: Int): Double {
-            val output = b0 * input + z1[channel]
-            z1[channel] = b1 * input - a1 * output + z2[channel]
-            z2[channel] = b2 * input - a2 * output
-            // 极小尾数归零，避免长期静音时浮点次正规数拖慢音频线程。
-            if (abs(z1[channel]) < 1e-24) z1[channel] = 0.0
-            if (abs(z2[channel]) < 1e-24) z2[channel] = 0.0
-            return output
+        fun processChannelBlock(buf: DoubleArray, count: Int, channel: Int) {
+            val lb0 = b0
+            val lb1 = b1
+            val lb2 = b2
+            val la1 = a1
+            val la2 = a2
+            var lz1 = z1[channel]
+            var lz2 = z2[channel]
+            for (i in 0 until count) {
+                val input = buf[i]
+                val output = lb0 * input + lz1
+                lz1 = lb1 * input - la1 * output + lz2
+                lz2 = lb2 * input - la2 * output
+                buf[i] = output
+            }
+            // 每块结束归零极小尾数，避免长期静音时浮点次正规数拖慢音频线程。
+            if (abs(lz1) < 1e-24) lz1 = 0.0
+            if (abs(lz2) < 1e-24) lz2 = 0.0
+            z1[channel] = lz1
+            z2[channel] = lz2
         }
     }
 
@@ -246,6 +355,7 @@ internal class PcmEffectsEngine(
         }
         private val positions = IntArray(buffers.size)
         private val damped = DoubleArray(channels * 4)
+        private val wetBuf = DoubleArray(CHUNK_FRAMES)
 
         fun clear() {
             buffers.forEach { it.fill(0f) }
@@ -253,30 +363,61 @@ internal class PcmEffectsEngine(
             damped.fill(0.0)
         }
 
-        fun process(input: FloatArray, output: FloatArray) {
-            for (channel in 0 until channels) {
-                var sum = 0.0
+        fun processBlock(samples: FloatArray, startSample: Int, count: Int) {
+            val chCount = channels
+            val fb = feedback
+            val cg = combGain
+            val damp = damping
+            val wet = wetBuf
+            for (channel in 0 until chCount) {
+                wet.fill(0.0, 0, count)
+                val baseIndex = channel * 6
+                val baseState = channel * 4
                 for (line in 0..3) {
-                    val index = channel * 6 + line
-                    val position = positions[index]
-                    val delayed = buffers[index][position].toDouble()
-                    val state = channel * 4 + line
-                    damped[state] += damping * (delayed - damped[state])
-                    buffers[index][position] = (input[channel] + feedback * damped[state]).toFloat()
-                    positions[index] = (position + 1) % buffers[index].size
-                    sum += delayed * combGain
+                    val index = baseIndex + line
+                    val buf = buffers[index]
+                    val len = buf.size
+                    var pos = positions[index]
+                    val state = baseState + line
+                    var d = damped[state]
+                    var sIdx = startSample + channel
+                    for (i in 0 until count) {
+                        val delayed = buf[pos].toDouble()
+                        d += damp * (delayed - d)
+                        buf[pos] = (samples[sIdx] + fb * d).toFloat()
+                        if (++pos == len) pos = 0
+                        wet[i] += delayed * cg
+                        sIdx += chCount
+                    }
+                    positions[index] = pos
+                    damped[state] = d
                 }
                 for (line in 4..5) {
-                    val index = channel * 6 + line
-                    val position = positions[index]
-                    val delayed = buffers[index][position].toDouble()
-                    val value = delayed - 0.5 * sum
-                    buffers[index][position] = (sum + 0.5 * value).toFloat()
-                    positions[index] = (position + 1) % buffers[index].size
-                    sum = value
+                    val index = baseIndex + line
+                    val buf = buffers[index]
+                    val len = buf.size
+                    var pos = positions[index]
+                    for (i in 0 until count) {
+                        val delayed = buf[pos].toDouble()
+                        val sum = wet[i]
+                        val value = delayed - 0.5 * sum
+                        buf[pos] = (sum + 0.5 * value).toFloat()
+                        if (++pos == len) pos = 0
+                        wet[i] = value
+                    }
+                    positions[index] = pos
                 }
-                output[channel] = sum.toFloat()
+                var sIdx = startSample + channel
+                for (i in 0 until count) {
+                    // 保留直接声，混响左右独立延迟形成空间，不再通过压低中置人声换宽度。
+                    samples[sIdx] = (samples[sIdx] + wet[i].toFloat() * 0.45f) * 0.9119215f
+                    sIdx += chCount
+                }
             }
         }
+    }
+
+    private companion object {
+        const val CHUNK_FRAMES = 512
     }
 }

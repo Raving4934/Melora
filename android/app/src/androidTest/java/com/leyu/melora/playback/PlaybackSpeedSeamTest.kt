@@ -4,6 +4,7 @@ import androidx.media3.common.C
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.audio.AudioProcessingPipeline
 import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.AudioProcessorChain
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.audio.DefaultAudioSink.DefaultAudioProcessorChain
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -178,7 +179,7 @@ class PlaybackSpeedSeamTest {
     private data class Sections(val before: ShortArray, val after: ShortArray)
 
     private fun renderSections(
-        chain: DefaultAudioProcessorChain,
+        chain: AudioProcessorChain,
         source: ShortArray,
         channels: Int,
         cutFrame: Int,
@@ -194,7 +195,7 @@ class PlaybackSpeedSeamTest {
         return Sections(before, pcm.write(source.copyOfRange(cut, source.size)) + pcm.drain())
     }
 
-    private class Pipeline(private val chain: DefaultAudioProcessorChain, channels: Int, speed: Float) {
+    private class Pipeline(private val chain: AudioProcessorChain, channels: Int, speed: Float) {
         private val format = AudioProcessor.AudioFormat(SAMPLE_RATE, channels, C.ENCODING_PCM_16BIT)
         private val pipeline = AudioProcessingPipeline(ImmutableList.copyOf(chain.audioProcessors))
 

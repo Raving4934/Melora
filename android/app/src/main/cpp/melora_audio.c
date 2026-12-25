@@ -56,6 +56,7 @@ typedef struct MeloraAudio {
     AVChannelLayout resampler_input_layout;
 
     enum MeloraCodec codec;
+    bool raw_dsd;
     int output_rate;
     int output_channels;
     enum AVSampleFormat output_format;
@@ -191,7 +192,7 @@ static bool pick_stream(MeloraAudio *audio)
     return true;
 }
 
-static AVCodecContext *open_decoder(const AVStream *stream)
+static AVCodecContext *open_decoder(const AVStream *stream, bool request_dsd)
 {
     const AVCodec *codec = avcodec_find_decoder(stream->codecpar->codec_id);
     if (!codec)
@@ -205,6 +206,8 @@ static AVCodecContext *open_decoder(const AVStream *stream)
     }
     decoder->pkt_timebase = stream->time_base;
     decoder->thread_count = 1;
+    if (request_dsd)
+        decoder->request_sample_fmt = AV_SAMPLE_FMT_DSD;
     if (avcodec_open2(decoder, codec, NULL) < 0)
         avcodec_free_context(&decoder);
     return decoder;
@@ -354,11 +357,13 @@ static int fill_pcm(MeloraAudio *audio)
     while (!audio->eof && !interrupted(audio)) {
         if (audio->decoder_eof) {
             audio->pcm_size = audio->pcm_offset = 0;
-            const int bytes = audio->resampler ? convert_frame(audio, NULL) : 0;
-            if (bytes != 0)
-                return bytes;
-            if (audio->pcm_size > 0)
-                continue; /* Resampler output was fully discarded. */
+            if (!audio->raw_dsd) {
+                const int bytes = audio->resampler ? convert_frame(audio, NULL) : 0;
+                if (bytes != 0)
+                    return bytes;
+                if (audio->pcm_size > 0)
+                    continue; /* Resampler output was fully discarded. */
+            }
             audio->eof = true;
             break;
         }
@@ -396,10 +401,36 @@ static int fill_pcm(MeloraAudio *audio)
                 return AVERROR_INVALIDDATA;
             }
         }
-        if (!audio->resampler)
-            result = init_resampler(audio);
-        if (result >= 0)
-            result = convert_frame(audio, audio->frame);
+        if (audio->raw_dsd) {
+            const AVFrame *frame = audio->frame;
+            if (frame->format != AV_SAMPLE_FMT_DSD || frame->ch_layout.nb_channels != 2 || frame->nb_samples <= 0) {
+                av_frame_unref(audio->frame);
+                return AVERROR_INVALIDDATA;
+            }
+            if (frame->nb_samples > MAX_PCM_BYTES / audio->frame_bytes) {
+                av_frame_unref(audio->frame);
+                return AVERROR_INVALIDDATA;
+            }
+            const size_t total_bytes = (size_t)frame->nb_samples * (size_t)audio->frame_bytes;
+            av_fast_malloc(&audio->pcm, &audio->pcm_capacity, total_bytes);
+            if (!audio->pcm) {
+                av_frame_unref(audio->frame);
+                return AVERROR(ENOMEM);
+            }
+            memcpy(audio->pcm, frame->data[0], total_bytes);
+            const int frames = frame->nb_samples;
+            const int64_t discard = audio->seek_target > audio->output_cursor
+                ? FFMIN(frames, av_sat_sub64(audio->seek_target, audio->output_cursor)) : 0;
+            audio->output_cursor = av_sat_add64(audio->output_cursor, frames);
+            audio->pcm_size = (int)total_bytes;
+            audio->pcm_offset = (int)discard * audio->frame_bytes;
+            result = audio->pcm_size - audio->pcm_offset;
+        } else {
+            if (!audio->resampler)
+                result = init_resampler(audio);
+            if (result >= 0)
+                result = convert_frame(audio, audio->frame);
+        }
         av_frame_unref(audio->frame);
         if (result != 0)
             return result;
@@ -484,22 +515,33 @@ static MeloraAudio *open_audio(int fd, int64_t start_offset, int64_t length)
         avformat_find_stream_info(audio->format, NULL) < 0)
         goto failed;
 
-    audio->decoder = open_decoder(audio->stream);
+    const bool want_raw_dsd = is_dsd(audio) && audio->stream->codecpar->ch_layout.nb_channels == 2;
+    audio->decoder = open_decoder(audio->stream, want_raw_dsd);
     audio->packet = av_packet_alloc();
     audio->frame = av_frame_alloc();
     if (!audio->decoder || !audio->packet || !audio->frame ||
         audio->decoder->sample_rate <= 0 || audio->decoder->ch_layout.nb_channels <= 0)
         goto failed;
 
-    const int source_rate = audio->decoder->sample_rate;
-    audio->output_rate = is_dsd(audio) ? (source_rate % 44100 == 0 ? 88200 : 96000) : source_rate;
-    audio->output_channels = FFMIN(2, audio->decoder->ch_layout.nb_channels);
-    const int bit_depth = source_bit_depth(audio);
-    const enum AVSampleFormat packed_format = av_get_packed_sample_fmt(audio->decoder->sample_fmt);
-    const bool wide_output = is_dsd(audio) || bit_depth > 16 ||
-        (audio->codec != CODEC_WMA && bit_depth == 0 && packed_format == AV_SAMPLE_FMT_S32);
-    audio->output_format = wide_output ? AV_SAMPLE_FMT_S32 : AV_SAMPLE_FMT_S16;
-    audio->frame_bytes = av_get_bytes_per_sample(audio->output_format) * audio->output_channels;
+    audio->raw_dsd = want_raw_dsd &&
+        audio->decoder->sample_fmt == AV_SAMPLE_FMT_DSD &&
+        audio->decoder->ch_layout.nb_channels == 2;
+    if (audio->raw_dsd) {
+        audio->output_rate = audio->decoder->sample_rate;
+        audio->output_channels = 2;
+        audio->output_format = AV_SAMPLE_FMT_DSD;
+        audio->frame_bytes = 2;
+    } else {
+        const int source_rate = audio->decoder->sample_rate;
+        audio->output_rate = is_dsd(audio) ? (source_rate % 44100 == 0 ? 88200 : 96000) : source_rate;
+        audio->output_channels = FFMIN(2, audio->decoder->ch_layout.nb_channels);
+        const int bit_depth = source_bit_depth(audio);
+        const enum AVSampleFormat packed_format = av_get_packed_sample_fmt(audio->decoder->sample_fmt);
+        const bool wide_output = is_dsd(audio) || bit_depth > 16 ||
+            (audio->codec != CODEC_WMA && bit_depth == 0 && packed_format == AV_SAMPLE_FMT_S32);
+        audio->output_format = wide_output ? AV_SAMPLE_FMT_S32 : AV_SAMPLE_FMT_S16;
+        audio->frame_bytes = av_get_bytes_per_sample(audio->output_format) * audio->output_channels;
+    }
     audio->total_frames = duration_frames(audio);
     if (fill_pcm(audio) <= 0)
         goto failed;
@@ -613,7 +655,7 @@ static int seek_audio(MeloraAudio *audio, int64_t sample, int64_t preroll)
     const int64_t start = audio->stream->start_time != AV_NOPTS_VALUE ? audio->stream->start_time : 0;
     const int64_t timestamp = preroll == 0 ? FFMIN(origin, start) : av_sat_add64(origin,
         av_rescale_q(preroll, output_time_base, audio->stream->time_base));
-    AVCodecContext *decoder = open_decoder(audio->stream);
+    AVCodecContext *decoder = open_decoder(audio->stream, audio->raw_dsd);
     if (!decoder)
         return AVERROR_INVALIDDATA;
 
@@ -661,4 +703,86 @@ JNIEXPORT void JNICALL Java_com_leyu_melora_playback_local_NativeAudio_close(
     (void)env;
     (void)self;
     close_audio((MeloraAudio *)(intptr_t)handle);
+}
+
+typedef struct MeloraDsdToPcm {
+    SwrContext *swr;
+    int channels;
+    int in_rate;
+    int out_rate;
+} MeloraDsdToPcm;
+
+JNIEXPORT jlong JNICALL Java_com_leyu_melora_playback_local_NativeAudio_dsdToPcmOpen(
+    JNIEnv *env, jobject self, jint dsd_byte_rate, jint channels, jint pcm_rate)
+{
+    (void)env;
+    (void)self;
+    if (channels != 2 || dsd_byte_rate <= 0 || pcm_rate <= 0)
+        return 0;
+    MeloraDsdToPcm *ctx = calloc(1, sizeof(*ctx));
+    if (!ctx)
+        return 0;
+    const AVChannelLayout layout = AV_CHANNEL_LAYOUT_STEREO;
+    int status = swr_alloc_set_opts2(&ctx->swr, &layout, AV_SAMPLE_FMT_S32, pcm_rate,
+                                     &layout, AV_SAMPLE_FMT_DSD, dsd_byte_rate, 0, NULL);
+    if (status < 0 || swr_init(ctx->swr) < 0) {
+        swr_free(&ctx->swr);
+        free(ctx);
+        return 0;
+    }
+    ctx->channels = channels;
+    ctx->in_rate = dsd_byte_rate;
+    ctx->out_rate = pcm_rate;
+    return (jlong)(intptr_t)ctx;
+}
+
+JNIEXPORT jint JNICALL Java_com_leyu_melora_playback_local_NativeAudio_dsdToPcmConvert(
+    JNIEnv *env, jobject self, jlong handle, jobject src_buf, jint src_offset, jint src_bytes,
+    jobject dst_buf, jint dst_offset, jint dst_cap)
+{
+    (void)self;
+    MeloraDsdToPcm *ctx = (MeloraDsdToPcm *)(intptr_t)handle;
+    if (!ctx || !ctx->swr || !dst_buf || dst_offset < 0 || dst_cap < 0)
+        return -1;
+    uint8_t *dst_base = (*env)->GetDirectBufferAddress(env, dst_buf);
+    jlong dst_buf_cap = (*env)->GetDirectBufferCapacity(env, dst_buf);
+    if (!dst_base || dst_buf_cap < 0 || (jlong)dst_offset + dst_cap > dst_buf_cap)
+        return -1;
+
+    const uint8_t *in_ptr = NULL;
+    int in_samples = 0;
+    if (src_buf) {
+        if (src_offset < 0 || src_bytes < 0)
+            return -1;
+        const uint8_t *src_base = (*env)->GetDirectBufferAddress(env, src_buf);
+        jlong src_buf_cap = (*env)->GetDirectBufferCapacity(env, src_buf);
+        if (!src_base || src_buf_cap < 0 || (jlong)src_offset + src_bytes > src_buf_cap)
+            return -1;
+        in_ptr = src_base + src_offset;
+        in_samples = src_bytes / ctx->channels;
+    }
+
+    const int out_frame_bytes = ctx->channels * 4;
+    const int max_out_frames = dst_cap / out_frame_bytes;
+    if (max_out_frames <= 0)
+        return 0;
+
+    uint8_t *out_ptr = dst_base + dst_offset;
+    const uint8_t *const *in_arg = in_ptr ? &in_ptr : NULL;
+    const int frames = swr_convert(ctx->swr, &out_ptr, max_out_frames, in_arg, in_samples);
+    if (frames < 0)
+        return -1;
+    return frames * out_frame_bytes;
+}
+
+JNIEXPORT void JNICALL Java_com_leyu_melora_playback_local_NativeAudio_dsdToPcmClose(
+    JNIEnv *env, jobject self, jlong handle)
+{
+    (void)env;
+    (void)self;
+    MeloraDsdToPcm *ctx = (MeloraDsdToPcm *)(intptr_t)handle;
+    if (!ctx)
+        return;
+    swr_free(&ctx->swr);
+    free(ctx);
 }

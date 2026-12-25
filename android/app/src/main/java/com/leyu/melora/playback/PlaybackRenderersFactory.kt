@@ -28,6 +28,10 @@ import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
 import androidx.media3.exoplayer.mediacodec.DefaultMediaCodecAdapterFactory
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.MediaSource
+import com.leyu.melora.playback.usb.DsdModeDecision
+import com.leyu.melora.playback.usb.UsbDirectAudioOutput
+import com.leyu.melora.playback.usb.UsbDirectAudioOutputProvider
+import com.leyu.melora.playback.usb.UsbExclusiveAudio
 import java.nio.ByteBuffer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -40,7 +44,7 @@ internal class PlaybackRenderersFactory(
     private val publish: (OutputSignal?) -> Unit = {},
 ) : DefaultRenderersFactory(context) {
     val outputProbe = AudioOutputProbe()
-    private val outputRoute = AudioOutputRoute(AudioTrack::routedOutputTypes)
+    private val outputRoute = AudioOutputRoute(ActiveAudioHandle::outputTypes)
     val bluetoothOutput = outputRoute.bluetoothOutput
 
     override fun buildAudioRenderers(
@@ -95,11 +99,11 @@ internal class PlaybackRenderersFactory(
                     super.handleMessage(messageType, message)
                     return
                 }
-                val track = outputRoute.track
+                val active = outputRoute.track
                 outputProbe.sample(
-                    track?.playbackHeadPosition,
-                    track?.let { (it.sampleRate / 20).coerceAtLeast(1) } ?: 1,
-                    inputEnded = track != null && hasReadStreamToEnd(),
+                    active?.headPositionFrames,
+                    active?.let { (it.sampleRate / 20).coerceAtLeast(1) } ?: 1,
+                    inputEnded = active != null && hasReadStreamToEnd(),
                 )
                 val failure = message as? AudioOutputProbe.Failure ?: return
                 // 有效播放令牌由主线程暂停/切项时取消；renderer提前disabled本身可能就是故障，不能永久排除。
@@ -141,7 +145,75 @@ internal class PlaybackRenderersFactory(
                 }
             }
         }.build()
+        val usbOutputs = UsbDirectAudioOutputProvider(
+            sessionProvider = { UsbExclusiveAudio.state.value.activeSession },
+            onDisconnected = UsbExclusiveAudio::onStreamDisconnected,
+        )
+        fun wrapUsbOutput(usbOutput: UsbDirectAudioOutput): AudioOutput {
+            val handle = UsbAudioHandle(usbOutput)
+            outputRoute.attach(handle)
+            outputProbe.reset()
+            route.attachUsbExclusive(usbOutput)
+            return object : ForwardingAudioOutput(usbOutput) {
+                override fun play() {
+                    super.play()
+                    if (outputRoute.track === handle) route.refreshUsbExclusive(usbOutput)
+                }
+
+                override fun pause() {
+                    super.pause()
+                    if (outputRoute.track === handle) route.refreshUsbExclusive(usbOutput)
+                }
+
+                override fun stop() {
+                    super.stop()
+                    if (outputRoute.track === handle) route.refreshUsbExclusive(usbOutput)
+                }
+
+                override fun setVolume(volume: Float) {
+                    super.setVolume(volume)
+                    if (outputRoute.track === handle) route.refreshUsbExclusive(usbOutput)
+                }
+
+                override fun write(buffer: ByteBuffer, encodedAccessUnitCount: Int, presentationTimeUs: Long): Boolean {
+                    val before = buffer.position()
+                    val handled = super.write(buffer, encodedAccessUnitCount, presentationTimeUs)
+                    outputProbe.wrote(buffer.position() - before)
+                    return handled
+                }
+
+                override fun release() {
+                    route.detachUsbExclusive(usbOutput)
+                    outputRoute.detach(handle)
+                    super.release()
+                }
+            }
+        }
+        val usbConnector = object : UsbExclusiveConnector {
+            override fun openPcm(formatConfig: AudioOutputProvider.FormatConfig): Pair<AudioOutputProvider.OutputConfig, AudioOutput>? {
+                if (UsbExclusiveAudio.state.value.activeSession == null) return null
+                val config = try {
+                    usbOutputs.getOutputConfig(formatConfig)
+                } catch (_: AudioOutputProvider.ConfigurationException) {
+                    return null
+                }
+                val usbOutput = try {
+                    usbOutputs.getAudioOutput(config) as UsbDirectAudioOutput
+                } catch (_: AudioOutputProvider.InitializationException) {
+                    return null
+                }
+                return config to wrapUsbOutput(usbOutput)
+            }
+
+            override fun openDsd(decision: DsdModeDecision, sessionId: Int): Pair<AudioOutputProvider.OutputConfig, AudioOutput>? {
+                val (config, usbOutput) = usbOutputs.openDsdOutput(decision, sessionId) ?: return null
+                return config to wrapUsbOutput(usbOutput)
+            }
+        }
         val outputs = object : ForwardingAudioOutputProvider(tracks) {
+            override fun getOutputConfig(formatConfig: AudioOutputProvider.FormatConfig): AudioOutputProvider.OutputConfig =
+                tracks.getOutputConfig(formatConfig)
+
             override fun getAudioOutput(config: AudioOutputProvider.OutputConfig): AudioOutput {
                 val selection = route.prepare(config)
                 val output = try {
@@ -152,11 +224,12 @@ internal class PlaybackRenderersFactory(
                     tracks.getAudioOutput(config)
                 }
                 val track = output.audioTrack
-                outputRoute.attach(track)
+                val handle = AudioTrackHandle(track)
+                outputRoute.attach(handle)
                 outputProbe.reset()
                 fun refresh() {
-                    if (outputRoute.track !== track) return
-                    outputRoute.refresh(track)
+                    if (outputRoute.track !== handle) return
+                    outputRoute.refresh(handle)
                     route.refresh(track)
                 }
                 route.attach(track)
@@ -187,14 +260,14 @@ internal class PlaybackRenderersFactory(
 
                     override fun release() {
                         route.detach(track)
-                        outputRoute.detach(track)
+                        outputRoute.detach(handle)
                         track.removeOnRoutingChangedListener(routeListener)
                         super.release()
                     }
                 }
             }
         }
-        return PcmOutputSink(outputs, effects, outputProbe, route, tracks)
+        return PcmOutputSink(outputs, effects, outputProbe, route, tracks, usbConnector)
     }
 }
 
@@ -242,6 +315,25 @@ internal fun isBluetoothAudioOutputDevice(type: Int): Boolean = when (type) {
     AudioDeviceInfo.TYPE_BLE_HEARING_AID,
     AudioDeviceInfo.TYPE_HEARING_AID -> true
     else -> false
+}
+
+internal interface ActiveAudioHandle {
+    val outputTypes: List<Int>
+    val sampleRate: Int
+    val headPositionFrames: Int
+}
+
+private class AudioTrackHandle(private val track: AudioTrack) : ActiveAudioHandle {
+    override val outputTypes: List<Int> get() = track.routedOutputTypes()
+    override val sampleRate: Int get() = track.sampleRate
+    override val headPositionFrames: Int get() = track.playbackHeadPosition
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+private class UsbAudioHandle(private val output: UsbDirectAudioOutput) : ActiveAudioHandle {
+    override val outputTypes: List<Int> get() = listOf(AudioDeviceInfo.TYPE_USB_DEVICE)
+    override val sampleRate: Int get() = output.sampleRate
+    override val headPositionFrames: Int get() = output.headPositionFrames
 }
 
 private fun AudioTrack.routedOutputTypes() = activeRoutes().map { it.type }

@@ -1,35 +1,47 @@
 package com.leyu.melora.playback
 
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.audio.AudioProcessingPipeline
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.audio.ToInt16PcmAudioProcessor
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.ChannelMappingAudioProcessor
 import androidx.media3.exoplayer.audio.ToFloatPcmAudioProcessor
 import androidx.media3.exoplayer.audio.TrimmingAudioProcessor
 import com.google.common.collect.ImmutableList
+import com.google.common.primitives.ImmutableIntArray
+import com.leyu.melora.playback.local.NativeDsdToPcm
+import java.io.Closeable
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
+internal interface AudioPipeline : Closeable {
+    fun write(input: ByteBuffer, output: (ByteBuffer) -> Boolean): Boolean
+    fun drain(trackEnd: Boolean, output: (ByteBuffer) -> Boolean): Boolean
+    fun reset()
+    override fun close() = reset()
+}
+
 /** 一段连续的 PCM。裁剪和声道映射保持原始字宽，音效和 Sonic 之间只传浮点样本。 */
 @androidx.annotation.OptIn(UnstableApi::class)
 internal class PcmPipeline(
-    config: AudioSink.AudioSinkConfig,
+    inputFormat: Format,
+    outputChannelMapping: ImmutableIntArray?,
     encoding: Int,
     start: Boolean,
     effectsEnabled: Boolean,
     speed: PlaybackParameters,
     chain: PlaybackAudioProcessorChain,
-    outputRate: Int = config.format.sampleRate,
-) {
-    private val input = AudioProcessor.AudioFormat(config.format)
-    private val trim = config.format.let { format ->
+    outputRate: Int = inputFormat.sampleRate,
+) : AudioPipeline {
+    private val input = AudioProcessor.AudioFormat(inputFormat)
+    private val trim = inputFormat.let { format ->
         val delay = if (start) format.encoderDelay else 0
         if (delay == 0 && format.encoderPadding == 0) null
         else TrimmingAudioProcessor().apply { setTrimFrameCount(delay, format.encoderPadding) }
@@ -40,7 +52,7 @@ internal class PcmPipeline(
     init {
         val stages = ImmutableList.builder<AudioProcessor>()
         trim?.let { stages.add(it) }
-        config.outputChannelMapping?.let { map -> stages.add(ChannelMappingAudioProcessor().apply { setChannelMap(map) }) }
+        outputChannelMapping?.let { map -> stages.add(ChannelMappingAudioProcessor().apply { setChannelMap(map) }) }
         chain.applyPlaybackParameters(speed)
         // 原速同格式时音效节点直接读写原字宽，切换预设不改变硬件输出。
         val downsample = input.sampleRate != outputRate
@@ -66,14 +78,14 @@ internal class PcmPipeline(
         }.takeIf { it.isOperational }
     }
 
-    fun write(input: ByteBuffer, output: (ByteBuffer) -> Boolean): Boolean {
+    override fun write(input: ByteBuffer, output: (ByteBuffer) -> Boolean): Boolean {
         val pipe = pipeline ?: return output(input)
         if (!pump(pipe, output)) return false
         pipe.queueInput(input)
         return pump(pipe, output) && !input.hasRemaining()
     }
 
-    fun drain(trackEnd: Boolean, output: (ByteBuffer) -> Boolean): Boolean {
+    override fun drain(trackEnd: Boolean, output: (ByteBuffer) -> Boolean): Boolean {
         val pipe = pipeline ?: return true
         if (!ending) {
             if (!pump(pipe, output)) return false
@@ -93,7 +105,97 @@ internal class PcmPipeline(
         }
     }
 
-    fun reset() { pipeline?.reset() }
+    override fun reset() { pipeline?.reset() }
+}
+
+/** 流式 DSD → S32 PCM（复用 FFmpeg libswresample），随后无缝接入现有 PcmPipeline。 */
+@androidx.annotation.OptIn(UnstableApi::class)
+internal class DsdToPcmPipeline(
+    dsdByteRate: Int,
+    private val channels: Int,
+    pcmRate: Int,
+    private val pcm: PcmPipeline,
+) : AudioPipeline {
+    private val converter = NativeDsdToPcm(dsdByteRate, channels, pcmRate)
+    private val dsdIn = ByteBuffer.allocateDirect(DSD_CHUNK_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+    private val pcmOut = ByteBuffer.allocateDirect(PCM_BUFFER_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+    private var pcmPending = false
+    private var dsdDrained = false
+
+    override fun write(input: ByteBuffer, output: (ByteBuffer) -> Boolean): Boolean {
+        if (!flushPending(output)) return false
+        while (input.hasRemaining()) {
+            val remaining = input.remaining()
+            val aligned = (remaining / channels) * channels
+            if (aligned == 0) {
+                input.position(input.limit())
+                return true
+            }
+            val wrote = if (input.isDirect) {
+                val chunk = minOf(aligned, DSD_CHUNK_BYTES)
+                pcmOut.clear()
+                converter.convert(input, chunk, pcmOut)
+            } else {
+                val chunk = minOf(aligned, DSD_CHUNK_BYTES)
+                val oldLimit = input.limit()
+                dsdIn.clear()
+                input.limit(input.position() + chunk)
+                dsdIn.put(input)
+                input.limit(oldLimit)
+                dsdIn.flip()
+                pcmOut.clear()
+                converter.convert(dsdIn, chunk, pcmOut)
+            }
+            if (wrote < 0) throw IllegalStateException("DSD to PCM conversion failed")
+            if (wrote > 0) {
+                pcmOut.flip()
+                pcmPending = true
+                if (!flushPending(output)) return false
+            }
+        }
+        return true
+    }
+
+    override fun drain(trackEnd: Boolean, output: (ByteBuffer) -> Boolean): Boolean {
+        if (!flushPending(output)) return false
+        if (trackEnd && !dsdDrained && converter.isOpen) {
+            while (true) {
+                pcmOut.clear()
+                val wrote = converter.convert(null, 0, pcmOut)
+                if (wrote < 0) throw IllegalStateException("DSD to PCM drain failed")
+                if (wrote == 0) {
+                    dsdDrained = true
+                    break
+                }
+                pcmOut.flip()
+                pcmPending = true
+                if (!flushPending(output)) return false
+            }
+        }
+        return pcm.drain(trackEnd, output)
+    }
+
+    private fun flushPending(output: (ByteBuffer) -> Boolean): Boolean {
+        if (!pcmPending) return true
+        if (!pcm.write(pcmOut, output)) return false
+        pcmOut.clear()
+        pcmPending = false
+        return true
+    }
+
+    override fun reset() {
+        pcmPending = false
+        dsdDrained = false
+        pcmOut.clear()
+        dsdIn.clear()
+        converter.close()
+        pcm.reset()
+    }
+
+    private companion object {
+        const val DSD_CHUNK_BYTES = 16_384
+        const val PCM_BUFFER_BYTES = 65_536
+    }
 }
 
 /** 仅在超高采样率被拒绝时按 2、4 或 8 倍抽取。对称 Blackman 窗低通，跨包保留左右样本。 */

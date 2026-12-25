@@ -364,9 +364,12 @@ object PlaybackController {
         val group = player.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
             ?: return null
         val index = (0 until group.length).firstOrNull(group::isTrackSelected) ?: return null
-        val selected = AudioSpecification.fromFormat(group.getTrackFormat(index))
-        // 扩展解码器给 Media3 的是 PCM，文件音质必须来自实际打开的源音轨。
-        return if (selected.mimeType == "audio/raw") resolution?.decodedSource ?: selected else selected
+        val trackFormat = group.getTrackFormat(index)
+        val selected = AudioSpecification.fromFormat(trackFormat)
+        // 扩展解码器给 Media3 的是 PCM 或内部 MDSD，文件音质必须来自实际打开的源音轨。
+        return if (trackFormat.sampleMimeType == "audio/raw" ||
+            trackFormat.sampleMimeType == com.leyu.melora.playback.local.MELORA_DSD_MIME_TYPE
+        ) resolution?.decodedSource ?: selected else selected
     }
 
     /** 多音轨文件的文件级规格不能归到其中任何一条，播放器仍展示选中音轨自身的字段。 */

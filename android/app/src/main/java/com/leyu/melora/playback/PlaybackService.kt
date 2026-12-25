@@ -30,7 +30,9 @@ import com.google.common.util.concurrent.ListenableFuture
 import java.util.concurrent.atomic.AtomicInteger
 import com.leyu.melora.MainActivity
 import com.leyu.melora.R
+import com.leyu.melora.playback.local.meloraExtractorsFactory
 import com.leyu.melora.playback.sdk.OnlineSong
+import com.leyu.melora.playback.usb.UsbExclusiveAudio
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -51,6 +53,7 @@ class PlaybackService : MediaSessionService() {
     private var sessionCreated = false
     private var playbackProgress: PlaybackProgress? = null
     private var bluetoothCodecWatch: java.io.Closeable? = null
+    private var usbExclusiveWatch: java.io.Closeable? = null
     private var audioOutputMonitor: AudioOutputMonitor? = null
     private var registeredQueue = emptySet<String>()
     private lateinit var bluetoothOutput: StateFlow<Boolean>
@@ -93,11 +96,12 @@ class PlaybackService : MediaSessionService() {
         val renderers = PlaybackRenderersFactory(this, effects, publish = AudioOutputSignal::publish)
         bluetoothOutput = renderers.bluetoothOutput
         bluetoothCodecWatch = BluetoothPlaybackCodecs.watch(this)
+        usbExclusiveWatch = UsbExclusiveAudio.attach(this)
         val player = ExoPlayer.Builder(this, renderers)
             // 接收解码就绪的即时唤醒；renderer同时保留10ms进度采样，避免逐字歌词抢跑/回退。
             .experimentalSetDynamicSchedulingEnabled(true)
             .setLoadControl(playbackLoadControl())
-            .setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory, meloraExtractorsFactory()))
             .setHandleAudioBecomingNoisy(true)
             .build()
         audioOutputMonitor = AudioOutputMonitor(player, renderers.outputProbe)
@@ -288,6 +292,8 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun releaseSession() {
+        usbExclusiveWatch?.close()
+        usbExclusiveWatch = null
         bluetoothCodecWatch?.close()
         bluetoothCodecWatch = null
         audioOutputMonitor?.close()
