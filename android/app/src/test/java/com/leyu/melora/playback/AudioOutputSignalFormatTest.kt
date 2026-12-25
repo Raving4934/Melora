@@ -22,4 +22,14 @@ class AudioOutputSignalFormatTest {
         assertEquals("16 bit", formatBitDepthSummary(intArrayOf(16, 16, 0)))
         assertEquals("16/24/32 bit", formatBitDepthSummary(intArrayOf(32, 16, 24), hasFloat = true))
     }
+
+    @Test fun refreshCallbackTriggersAndResetsCleanly() {
+        var calls = 0
+        AudioOutputSignal.registerRefresh { calls++ }
+        AudioOutputSignal.requestRefresh()
+        assertEquals(1, calls)
+        AudioOutputSignal.reset()
+        AudioOutputSignal.requestRefresh()
+        assertEquals(1, calls)
+    }
 }

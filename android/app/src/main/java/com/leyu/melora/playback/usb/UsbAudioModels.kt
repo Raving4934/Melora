@@ -271,6 +271,17 @@ internal fun perceptualVolumeToGainQ15(
     return (10.0.pow(db / 20.0) * 32_768.0).roundToInt().coerceIn(0, 32_768)
 }
 
+internal fun selectClosestUsbRate(sourceRate: Int, supportedRates: IntArray): Int {
+    val sorted = supportedRates.asSequence().filter { it > 0 }.distinct().sorted().toList()
+    if (sorted.isEmpty()) return 0
+    if (sourceRate <= 0) return sorted.first()
+    if (sourceRate in sorted) return sourceRate
+    sorted.firstOrNull { it > sourceRate && it % sourceRate == 0 }?.let { return it }
+    sorted.lastOrNull { it < sourceRate && sourceRate % it == 0 }?.let { return it }
+    sorted.firstOrNull { it > sourceRate }?.let { return it }
+    return sorted.last()
+}
+
 internal fun dsdRateLabel(dsdBitRate: Int): String = when {
     dsdBitRate > 0 && dsdBitRate % 44_100 == 0 -> "DSD${dsdBitRate / 44_100}"
     dsdBitRate > 0 && dsdBitRate % 48_000 == 0 -> "DSD${dsdBitRate / 48_000} (48k)"

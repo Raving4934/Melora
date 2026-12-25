@@ -4,6 +4,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackParameters
+import com.google.common.primitives.ImmutableIntArray
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -356,5 +357,73 @@ class PcmPipelineTest {
         assertTrue("rms too low: $rms", rms > 0.05)
         assertTrue("peak too high: $maxSample", maxSample <= 0.995)
         assertTrue("processing 1s of 384kHz stereo took ${elapsedMs}ms (must be <500ms)", elapsedMs < 500L)
+    }
+
+    @Test fun monoToStereoAndNonIntegerResamplingProduceCleanAlignedAudio() {
+        val cases = listOf(
+            Triple(22_050, 44_100, 1 to 2),
+            Triple(24_000, 48_000, 1 to 2),
+            Triple(44_100, 48_000, 2 to 2),
+            Triple(96_000, 44_100, 2 to 2),
+        )
+        for ((inRate, outRate, chPair) in cases) {
+            val (inCh, outCh) = chPair
+            val inFrames = inRate / 2 // 0.5 s
+            val input = data(inFrames * inCh * Float.SIZE_BYTES)
+            repeat(inFrames) { i ->
+                val s = (0.5 * sin(2.0 * PI * 440.0 * i / inRate)).toFloat()
+                if (inCh == 1) input.putFloat(s) else input.putFloat(s).putFloat(s)
+            }
+            input.flip()
+            val format = Format.Builder()
+                .setSampleMimeType(MimeTypes.AUDIO_RAW)
+                .setPcmEncoding(C.ENCODING_PCM_FLOAT)
+                .setSampleRate(inRate)
+                .setChannelCount(inCh)
+                .build()
+            val mapping = if (inCh == 1 && outCh == 2) ImmutableIntArray.of(0, 0) else null
+            val pipeline = PcmPipeline(
+                format, mapping, C.ENCODING_PCM_FLOAT, true,
+                false, PlaybackParameters.DEFAULT, PlaybackAudioProcessorChain(PcmEffectsAudioProcessor()), outRate,
+            )
+            val results = ByteArrayOutputStream()
+            fun write(bytes: ByteBuffer): Boolean {
+                val take = minOf(1024, bytes.remaining())
+                val aligned = (take / (outCh * 4)) * (outCh * 4)
+                if (aligned == 0) return false
+                val part = ByteArray(aligned)
+                bytes.get(part)
+                results.write(part)
+                return !bytes.hasRemaining()
+            }
+            val limit = input.limit()
+            val chunkBytes = 333 * inCh * Float.SIZE_BYTES
+            var spins = 0
+            while (input.position() < limit) {
+                input.limit(minOf(limit, input.position() + chunkBytes))
+                while (!pipeline.write(input, ::write)) check(++spins < 200_000)
+            }
+            while (!pipeline.drain(true, ::write)) check(++spins < 200_000)
+            assertTrue(pipeline.drain(true, ::write))
+            pipeline.reset()
+
+            val out = ByteBuffer.wrap(results.toByteArray()).order(ByteOrder.nativeOrder())
+            assertEquals("$inRate->$outRate alignment", 0, out.remaining() % (outCh * 4))
+            val outFrames = out.remaining() / (outCh * 4)
+            val expectedFrames = (inFrames.toDouble() * outRate / inRate)
+            assertEquals("$inRate->$outRate frameCount", expectedFrames, outFrames.toDouble(), maxOf(2.0, expectedFrames * 0.005))
+            var energy = 0.0
+            for (i in 0 until outFrames) {
+                val l = out.getFloat(i * outCh * 4)
+                val r = if (outCh == 2) out.getFloat(i * outCh * 4 + 4) else l
+                assertTrue("$inRate->$outRate finite", l.isFinite() && r.isFinite())
+                assertTrue("$inRate->$outRate bounds", abs(l) <= 1f && abs(r) <= 1f)
+                if (inCh == 1 && outCh == 2) assertEquals("$inRate->$outRate mono copy", l, r, 0f)
+                if (i in (outFrames / 10) until (outFrames * 9 / 10)) energy += l * l
+            }
+            val measured = outFrames * 8 / 10
+            val rms = kotlin.math.sqrt(energy / measured)
+            assertEquals("$inRate->$outRate sine rms", 0.5 / kotlin.math.sqrt(2.0), rms, 0.02)
+        }
     }
 }

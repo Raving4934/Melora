@@ -1,6 +1,5 @@
 #include "uac_core.h"
 
-#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -67,9 +66,17 @@ static int resolve_clock_id(const UacDeviceInfo *info, uint8_t start_id) {
     if (start_id == 0) return -1;
     if (find_clock(info, start_id) != NULL) return start_id;
     for (uint8_t i = 0; i < info->num_selectors; i++) {
-        if (info->selectors[i].clock_id == start_id && info->selectors[i].num_inputs > 0) {
-            uint8_t first = info->selectors[i].source_ids[0];
-            if (find_clock(info, first) != NULL) return first;
+        if (info->selectors[i].clock_id == start_id) {
+            int fallback = -1;
+            for (uint8_t j = 0; j < info->selectors[i].num_inputs; j++) {
+                uint8_t src_id = info->selectors[i].source_ids[j];
+                const UacClockSource *cs = find_clock(info, src_id);
+                if (cs != NULL) {
+                    if (cs->freq_writable) return src_id;
+                    if (fallback < 0) fallback = src_id;
+                }
+            }
+            if (fallback >= 0) return fallback;
         }
     }
     return -1;
@@ -233,6 +240,7 @@ int uac_parse_descriptors(const uint8_t *desc, size_t len, UacDeviceInfo *out) {
     } while (0)
 
     size_t pos = 0;
+    uint8_t config_count = 0;
     while (pos + 2 <= len) {
         uint8_t dlen = desc[pos];
         uint8_t dtype = desc[pos + 1];
@@ -243,7 +251,12 @@ int uac_parse_descriptors(const uint8_t *desc, size_t len, UacDeviceInfo *out) {
             out->vendor_id = read_le16(p + 8);
             out->product_id = read_le16(p + 10);
         } else if (dtype == DT_CONFIG && dlen >= 9) {
-            if (out->config_value == 0) out->config_value = p[5];
+            if (config_count > 0) {
+                COMMIT_ALT();
+                break;
+            }
+            config_count++;
+            out->config_value = p[5];
         } else if (dtype == DT_INTERFACE && dlen >= 9) {
             COMMIT_ALT();
             cur_iface = p[2];
@@ -434,77 +447,6 @@ int uac_select_pcm_alt(
     return fallback;
 }
 
-static int32_t read_src_sample_q31(int src_encoding, const uint8_t *p) {
-    switch (src_encoding) {
-        case UAC_PCM_S16_LE: {
-            int16_t v = (int16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
-            return (int32_t)((uint32_t)v << 16);
-        }
-        case UAC_PCM_S24_3LE: {
-            uint32_t u = (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16);
-            return (int32_t)(u << 8);
-        }
-        case UAC_PCM_S32_LE:
-            return (int32_t)read_le32(p);
-        case UAC_PCM_FLOAT32: {
-            float f;
-            memcpy(&f, p, sizeof(f));
-            if (!(f == f)) f = 0.0f; /* NaN guard */
-            if (f >= 1.0f) return INT32_MAX;
-            if (f <= -1.0f) return INT32_MIN;
-            double scaled = (double)f * 2147483648.0;
-            if (scaled >= 2147483647.0) return INT32_MAX;
-            if (scaled <= -2147483648.0) return INT32_MIN;
-            return (int32_t)llround(scaled);
-        }
-        default:
-            return 0;
-    }
-}
-
-size_t uac_pack_pcm_samples(
-    int src_encoding,
-    const uint8_t *src,
-    size_t frames,
-    uint8_t channels,
-    uint8_t dst_subslot,
-    uint8_t dst_bits,
-    uint8_t *dst) {
-    if (!src || !dst || frames == 0 || channels == 0) return 0;
-    size_t src_step;
-    switch (src_encoding) {
-        case UAC_PCM_S16_LE: src_step = 2; break;
-        case UAC_PCM_S24_3LE: src_step = 3; break;
-        case UAC_PCM_S32_LE:
-        case UAC_PCM_FLOAT32: src_step = 4; break;
-        default: return 0;
-    }
-    if (dst_subslot != 2 && dst_subslot != 3 && dst_subslot != 4) return 0;
-
-    size_t total = frames * (size_t)channels;
-    for (size_t i = 0; i < total; i++) {
-        uint32_t u = (uint32_t)read_src_sample_q31(src_encoding, src + i * src_step);
-        uint8_t *out = dst + i * dst_subslot;
-        if (dst_subslot == 2) {
-            uint16_t s16 = (uint16_t)(u >> 16);
-            out[0] = (uint8_t)(s16 & 0xFFu);
-            out[1] = (uint8_t)((s16 >> 8) & 0xFFu);
-        } else if (dst_subslot == 3) {
-            uint32_t s24 = u >> 8;
-            out[0] = (uint8_t)(s24 & 0xFFu);
-            out[1] = (uint8_t)((s24 >> 8) & 0xFFu);
-            out[2] = (uint8_t)((s24 >> 16) & 0xFFu);
-        } else {
-            if (dst_bits <= 24) u &= 0xFFFFFF00u; /* left-aligned 24-in-32 */
-            out[0] = (uint8_t)(u & 0xFFu);
-            out[1] = (uint8_t)((u >> 8) & 0xFFu);
-            out[2] = (uint8_t)((u >> 16) & 0xFFu);
-            out[3] = (uint8_t)((u >> 24) & 0xFFu);
-        }
-    }
-    return total * dst_subslot;
-}
-
 void uac_pacer_init(UacPacer *pacer, uint32_t sample_rate, uint32_t packets_per_sec, uint32_t max_frames_per_pkt) {
     memset(pacer, 0, sizeof(*pacer));
     if (packets_per_sec == 0) packets_per_sec = 8000;
@@ -548,15 +490,20 @@ bool uac_pacer_update_feedback(UacPacer *pacer, const uint8_t *buf, size_t len, 
     uint32_t q16;
     if (is_high_speed && len >= 4) {
         q16 = read_le32(buf);
-    } else if (!is_high_speed && len >= 3) {
+    } else if (len >= 3) {
         q16 = read_le24(buf) << 2;
     } else {
         return false;
     }
     if (q16 == 0) return false;
-    if (q16 < pacer->fb_min_q16) q16 = pacer->fb_min_q16;
-    if (q16 > pacer->fb_max_q16) q16 = pacer->fb_max_q16;
-    pacer->fb_q16 = q16;
+    /* USB 2.0 HS 16.16 feedback is always frames per 125 us microframe (FS 10.14 is per 1 ms frame). */
+    uint32_t base_pps = is_high_speed ? 8000u : 1000u;
+    uint32_t scale = (pacer->packets_per_sec > 0 && base_pps > pacer->packets_per_sec)
+        ? (base_pps / pacer->packets_per_sec) : 1u;
+    uint64_t scaled = (uint64_t)q16 * (uint64_t)scale;
+    if (scaled < pacer->fb_min_q16) scaled = pacer->fb_min_q16;
+    if (scaled > pacer->fb_max_q16) scaled = pacer->fb_max_q16;
+    pacer->fb_q16 = (uint32_t)scaled;
     pacer->use_feedback = true;
     return true;
 }

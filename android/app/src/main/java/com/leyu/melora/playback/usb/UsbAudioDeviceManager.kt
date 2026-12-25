@@ -1,18 +1,14 @@
 package com.leyu.melora.playback.usb
 
 import android.app.PendingIntent
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
 import android.os.Build
 import android.util.Log
-import androidx.core.content.ContextCompat
-import java.io.Closeable
 
 internal object UsbAudioDeviceManager {
     private const val TAG = "MeloraUsbAudio"
@@ -48,7 +44,9 @@ internal object UsbAudioDeviceManager {
         try {
             val raw = connection.rawDescriptors ?: return null
             val descriptor = NativeUsbAudio.parseDescriptor(raw) ?: return null
-            val targets = listOf(descriptor.acIface, descriptor.asOutIface).filter { it >= 0 }.distinct()
+            val targets = (listOf(descriptor.acIface, descriptor.asOutIface) + descriptor.alts.map { it.ifaceNum })
+                .filter { it >= 0 }
+                .distinct()
             if (targets.isEmpty()) return null
             for (ifaceId in targets) {
                 val usbIf = (0 until device.interfaceCount)
@@ -115,22 +113,4 @@ internal object UsbAudioDeviceManager {
         (0 until device.interfaceCount).any { idx ->
             device.getInterface(idx).interfaceClass == UsbConstants.USB_CLASS_AUDIO
         }
-
-    fun registerDetachedListener(context: Context, onDetached: (UsbDevice) -> Unit): Closeable {
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(ctx: Context, intent: Intent) {
-                if (intent.action != UsbManager.ACTION_USB_DEVICE_DETACHED) return
-                val device = usbDeviceExtra(intent) ?: return
-                onDetached(device)
-            }
-        }
-        val filter = IntentFilter(UsbManager.ACTION_USB_DEVICE_DETACHED)
-        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-        return Closeable {
-            try {
-                context.unregisterReceiver(receiver)
-            } catch (_: IllegalArgumentException) {
-            }
-        }
-    }
 }

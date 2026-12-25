@@ -233,8 +233,10 @@ internal class PlaybackRenderersFactory(
                     route.refresh(track)
                 }
                 route.attach(track)
+                val playbackHandler = Handler(checkNotNull(Looper.myLooper()))
                 val routeListener = AudioRouting.OnRoutingChangedListener { refresh() }
-                track.addOnRoutingChangedListener(routeListener, Handler(checkNotNull(Looper.myLooper())))
+                track.addOnRoutingChangedListener(routeListener, playbackHandler)
+                AudioOutputSignal.registerRefresh { playbackHandler.post { refresh() } }
                 return object : ForwardingAudioOutput(output) {
                     override fun play() {
                         super.play()
@@ -259,6 +261,7 @@ internal class PlaybackRenderersFactory(
                     }
 
                     override fun release() {
+                        if (outputRoute.track === handle) AudioOutputSignal.registerRefresh(null)
                         route.detach(track)
                         outputRoute.detach(handle)
                         track.removeOnRoutingChangedListener(routeListener)

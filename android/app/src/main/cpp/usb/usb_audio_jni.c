@@ -701,7 +701,7 @@ JNIEXPORT jboolean JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nati
 
 JNIEXPORT jboolean JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeSetMute(
     JNIEnv *env, jobject thiz, jint fd, jint uac_version, jint ac_iface, jint feature_id,
-    jint channel, jboolean muted) {
+    jint channel, jboolean muted, jboolean stereo) {
     (void)env;
     (void)thiz;
     if (feature_id < 0) return JNI_FALSE;
@@ -709,6 +709,9 @@ JNIEXPORT jboolean JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nati
     uint8_t val = muted ? 1 : 0;
     uint8_t req = uac_version == 2 ? UAC2_CUR : UAC1_SET_CUR;
     int rc = usb_ctrl(fd, REQ_TYPE_CLASS_IF_OUT, req, (uint16_t)((FU_MUTE << 8) | (channel & 0xFF)), wIndex, &val, 1, 500);
+    if (rc >= 1 && channel == 1 && stereo) {
+        usb_ctrl(fd, REQ_TYPE_CLASS_IF_OUT, req, (uint16_t)((FU_MUTE << 8) | 2), wIndex, &val, 1, 500);
+    }
     return rc >= 1 ? JNI_TRUE : JNI_FALSE;
 }
 

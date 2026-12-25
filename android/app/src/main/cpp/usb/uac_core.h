@@ -33,13 +33,6 @@ enum UacFormatFlags {
     UAC_FMT_RAW_DATA = 1u << 2,
 };
 
-enum UacPcmEncoding {
-    UAC_PCM_S16_LE = 1,
-    UAC_PCM_S24_3LE = 2,
-    UAC_PCM_S32_LE = 3,
-    UAC_PCM_FLOAT32 = 4,
-};
-
 typedef struct {
     uint8_t clock_id;
     uint8_t attributes;
@@ -143,17 +136,6 @@ int uac_select_pcm_alt(
     uint8_t preferred_bits,
     uint8_t channels,
     bool is_high_speed);
-
-/* Packs interleaved PCM samples into USB wire layout (dst_subslot 2/3/4, dst_bits 16/24/32).
- * Returns bytes written, or 0 on unsupported format combination. */
-size_t uac_pack_pcm_samples(
-    int src_encoding,
-    const uint8_t *src,
-    size_t frames,
-    uint8_t channels,
-    uint8_t dst_subslot,
-    uint8_t dst_bits,
-    uint8_t *dst);
 
 /* Exact packet frame pacer for Sync/Adaptive (Bresenham) and Async (Q16.16 feedback). */
 typedef struct {

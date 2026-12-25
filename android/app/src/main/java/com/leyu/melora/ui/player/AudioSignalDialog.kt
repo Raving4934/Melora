@@ -221,7 +221,7 @@ private fun UsbExclusiveLine(
     val active = usbSnapshot.enabled || signal?.usbExclusive == true
     val textRes = if (active) R.string.usb_exclusive_disable else R.string.usb_exclusive_enable
     Column(Modifier.fillMaxWidth()) {
-        if (active) {
+        if (active && signal?.usbExclusive == true) {
             val volumeLabel = stringResource(R.string.usb_exclusive_volume_label)
             val mutedText = stringResource(R.string.usb_exclusive_volume_muted)
             val sliderValue = if (usbSnapshot.userMuted) 0f else usbSnapshot.userVolumeFraction.coerceIn(0f, 1f)
@@ -299,7 +299,10 @@ private fun BluetoothCodecLine(type: Int, codec: String?) {
         var granted by remember(context) {
             mutableStateOf(ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED)
         }
-        val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
+        val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+            granted = ok
+            if (ok) AudioOutputSignal.requestRefresh()
+        }
         if (!granted) {
             TextButton(onClick = { request.launch(permission) }) {
                 Text(stringResource(R.string.audio_signal_codec_access), color = palette.titleAction)

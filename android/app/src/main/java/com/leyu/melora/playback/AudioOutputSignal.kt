@@ -45,10 +45,16 @@ internal data class OutputSignal(
 internal object AudioOutputSignal {
     private val current = MutableStateFlow<OutputSignal?>(null)
     val state = current.asStateFlow()
+    @Volatile private var refreshCallback: (() -> Unit)? = null
 
     fun publish(signal: OutputSignal?) { current.value = signal }
 
+    fun registerRefresh(callback: (() -> Unit)?) { refreshCallback = callback }
+
+    fun requestRefresh() { refreshCallback?.invoke() }
+
     fun reset() {
+        refreshCallback = null
         current.value = null
         UsbDirectOutput.reset()
     }
@@ -311,6 +317,7 @@ private fun AudioTrack.outputSignal(
     speed: Float,
     volume: Float,
     dsdBitRate: Int = 0,
+    routed: Boolean = routes.isNotEmpty(),
 ): OutputSignal {
     val dsdLabel = if (dsdBitRate > 0) dsdRateLabel(dsdBitRate) else null
     val processing = buildList {
@@ -351,7 +358,7 @@ private fun AudioTrack.outputSignal(
         status = status,
         trackUid = uid,
         bluetoothDeviceKey = BluetoothPlaybackCodecs.keyForRoute(device),
-        routed = routes.isNotEmpty(),
+        routed = routed,
         routeType = device?.type,
         usbDeviceId = device?.takeIf { it.isUsbOutput() && playState == AudioTrack.PLAYSTATE_PLAYING }?.id,
         notice = notice,
@@ -394,31 +401,33 @@ internal class PcmOutputRoute(
 
     private val mixer = UsbPcmMixer(context)
     private var track: AudioTrack? = null
-    private var usbOutput: UsbDirectAudioOutput? = null
+    @Volatile private var usbOutput: UsbDirectAudioOutput? = null
     private var usbVolumeListener: (() -> Unit)? = null
     private var usbExclusiveGeneration = UsbExclusiveAudio.state.value.generation
     private var selection: UsbPcmMixer.Selection? = null
+    private var lastRoutes: List<AudioDeviceInfo> = emptyList()
+    private var lastActiveSelection: UsbPcmMixer.Selection? = null
     val hasUsbPreference get() = selection != null
     val usbExclusiveEnabled get() = usbOutput != null || UsbExclusiveAudio.state.value.activeSession != null
     private var usbId: Int? = null
     private var observedRoute = false
     private val bypassedEffects = AudioEffects.preset(AudioEffects.OFF)
-    private var appliedEffects: AudioEffects.Preset? = bypassedEffects
-    private lateinit var decoded: Format
-    private var uid = ""
+    @Volatile private var appliedEffects: AudioEffects.Preset? = bypassedEffects
+    @Volatile private var decodedFormat: Format? = null
+    @Volatile private var uid = ""
     private var canBypass = false
     private var sourceEncoding = C.ENCODING_INVALID
-    private var dsdBitRate = 0
-    private var dsdDecision: DsdModeDecision? = null
+    @Volatile private var dsdBitRate = 0
+    @Volatile private var dsdDecision: DsdModeDecision? = null
     private var routeChanged = false
     val direct get() = selection?.bitPerfect == true
-    var volume = 1f
+    @Volatile var volume = 1f
         set(value) {
             if (value == field) return
             field = value
             usbOutput?.let(::refreshUsbExclusive) ?: track?.let(::refresh)
         }
-    private var speed = 1f
+    @Volatile private var speed = 1f
     fun updateProcessing() {
         if (direct || dsdDecision?.mode?.isDirect == true) return
         val preset = effects.renderedPreset
@@ -454,13 +463,14 @@ internal class PcmOutputRoute(
         this.dsdDecision = dsdDecision
         routeChanged = false
         usbExclusiveGeneration = UsbExclusiveAudio.state.value.generation
-        decoded = config.format
+        decodedFormat = config.format
         uid = config.trackUid()
         appliedEffects = if (direct || dsdDecision?.mode?.isDirect == true) bypassedEffects else null
         usbOutput?.let(::refreshUsbExclusive) ?: track?.let(::refresh)
     }
 
     fun prepare(config: AudioOutputProvider.OutputConfig): UsbPcmMixer.Selection? {
+        val decoded = decodedFormat ?: return null
         val exact = decoded.sampleRate == config.sampleRate && decoded.channelCount == Integer.bitCount(config.channelMask)
         selection = mixer.prepare(config, exact, canBypass && sourceEncoding == config.encoding)
         if (direct) appliedEffects = bypassedEffects
@@ -470,10 +480,13 @@ internal class PcmOutputRoute(
     fun clearPreference() {
         mixer.clear(selection ?: return)
         selection = null
+        lastActiveSelection = null
     }
 
     fun attach(value: AudioTrack) {
         track = value
+        lastRoutes = emptyList()
+        lastActiveSelection = null
         usbId = selection?.deviceId
         observedRoute = selection != null
         refresh(value)
@@ -481,28 +494,51 @@ internal class PcmOutputRoute(
 
     fun refresh(value: AudioTrack) {
         if (track !== value) return
-        val devices = value.activeRoutes()
-        if (devices.isNotEmpty()) {
-            val usb = devices.singleOrNull()?.takeIf { it.isUsbOutput() }?.id
+        val decoded = decodedFormat ?: return
+        val liveDevices = value.activeRoutes()
+        val displayDevices: List<AudioDeviceInfo>
+        val displayActive: UsbPcmMixer.Selection?
+        if (liveDevices.isNotEmpty()) {
+            val usb = liveDevices.singleOrNull()?.takeIf { it.isUsbOutput() }?.id
             if (observedRoute && usb != usbId) routeChanged = true
             if (UsbDirectOutput.request.value?.deviceId != usb) UsbDirectOutput.reset()
             usbId = usb
             observedRoute = true
+            lastRoutes = liveDevices
+            val liveActive = selection?.takeIf { mixer.isActive(value, it) }
+            lastActiveSelection = liveActive
+            displayDevices = liveDevices
+            displayActive = liveActive
+        } else if (value.playState == AudioTrack.PLAYSTATE_PAUSED && lastRoutes.isNotEmpty()) {
+            displayDevices = lastRoutes
+            displayActive = lastActiveSelection
+        } else {
+            displayDevices = liveDevices
+            displayActive = null
         }
-        val active = selection?.takeIf { mixer.isActive(value, it) }
-        publish(value.outputSignal(context, decoded, uid, devices, active, appliedEffects, speed, volume, dsdBitRate))
+        publish(
+            value.outputSignal(
+                context, decoded, uid, displayDevices, displayActive,
+                appliedEffects, speed, volume, dsdBitRate,
+                routed = liveDevices.isNotEmpty(),
+            ),
+        )
     }
 
     fun detach(value: AudioTrack) {
         if (track !== value) return
         clearPreference()
         track = null
+        lastRoutes = emptyList()
+        lastActiveSelection = null
         publish(null)
     }
 
     fun attachUsbExclusive(output: UsbDirectAudioOutput) {
         clearPreference()
         track = null
+        lastRoutes = emptyList()
+        lastActiveSelection = null
         usbVolumeListener?.let(UsbExclusiveAudio::removeVolumeListener)
         usbOutput = output
         usbExclusiveGeneration = UsbExclusiveAudio.state.value.generation
@@ -514,6 +550,7 @@ internal class PcmOutputRoute(
 
     fun refreshUsbExclusive(output: UsbDirectAudioOutput) {
         if (usbOutput !== output) return
+        val decoded = decodedFormat ?: return
         val bridge = output.bridge
         val activeRate = bridge.readbackRate.takeIf { it > 0 } ?: bridge.sampleRate
         val usbSnapshot = UsbExclusiveAudio.state.value
@@ -598,7 +635,12 @@ internal class PcmOutputRoute(
 
         val processing = buildList {
             if (dsdLabel != null) add(context.getString(R.string.audio_dsd_to_pcm, dsdLabel))
-            else if (decoded.sampleRate != activeRate) add("${khz(decoded.sampleRate)} → ${khz(activeRate)} kHz")
+            else {
+                if (decoded.sampleRate != activeRate) add("${khz(decoded.sampleRate)} → ${khz(activeRate)} kHz")
+                if (decoded.channelCount != bridge.alt.channels) {
+                    add("${context.channelLayoutLabel(decoded.channelCount)} → $stereo")
+                }
+            }
             val preset = appliedEffects
             if (preset == null) add(context.getString(R.string.audio_pcm_effects_pending))
             if (preset != null && preset.equalizer.active) add(
@@ -629,11 +671,16 @@ internal class PcmOutputRoute(
             3 -> C.ENCODING_PCM_24BIT
             else -> C.ENCODING_PCM_32BIT
         }
+        val outputText = if (bridge.alt.bitResolution > 0 && bridge.alt.bitResolution != bridge.alt.subslotSize * 8) {
+            "${bridge.alt.bitResolution}/${bridge.alt.subslotSize * 8} bit · ${khz(activeRate)} kHz · $stereo"
+        } else {
+            context.pcmDescription(encoding, activeRate, bridge.alt.channels)
+        }
         publish(
             OutputSignal(
                 decoded = decodedText,
                 processing = processing.joinToString(" · ").ifEmpty { context.getString(R.string.audio_pcm_bypass) },
-                output = context.pcmDescription(encoding, activeRate, bridge.alt.channels),
+                output = outputText,
                 device = "USB · ${bridge.deviceName}",
                 status = context.getString(R.string.audio_pcm_usb_exclusive, bridge.uacVersion),
                 trackUid = uid,

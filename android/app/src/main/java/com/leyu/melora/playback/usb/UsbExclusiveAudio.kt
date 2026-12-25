@@ -30,6 +30,7 @@ internal object UsbExclusiveAudio {
     private const val EXTRA_VOLUME_STREAM_VALUE = "android.media.EXTRA_VOLUME_STREAM_VALUE"
     private const val EXTRA_VOLUME_STREAM_PREV_VALUE = "android.media.EXTRA_VOLUME_STREAM_PREV_VALUE"
     private const val DETACH_SETTLE_MS = 600L
+    private const val HANDBACK_GUARD_MS = 400L
 
     data class Snapshot(
         val connectedDevice: UsbDevice? = null,
@@ -57,6 +58,15 @@ internal object UsbExclusiveAudio {
     private var detachSettleUntilMs: Long = 0L
     private var lastSystemStep: Int = -1
     private var lastSystemMuted: Boolean = false
+    private var volumeDirty = false
+    private var volumeDispatchPending = false
+    @Volatile private var handbackDeadlineMs: Long = 0L
+
+    val isHandingBackToKernel: Boolean
+        get() {
+            val deadline = handbackDeadlineMs
+            return deadline > 0L && SystemClock.elapsedRealtime() < deadline
+        }
 
     fun addVolumeListener(listener: () -> Unit) {
         volumeListeners.add(listener)
@@ -101,6 +111,8 @@ internal object UsbExclusiveAudio {
                                 prev.activeSession?.device?.deviceId != device.deviceId
                             ) return
                             opSeq++
+                            handbackDeadlineMs = 0L
+                            volumeDirty = false
                             val next = UsbAudioDeviceManager.findAudioDevices(appContext)
                                 .firstOrNull { it.deviceId != device.deviceId }
                             mutableState.value = Snapshot(
@@ -333,51 +345,111 @@ internal object UsbExclusiveAudio {
     fun setUserVolume(fraction: Float, muted: Boolean = fraction <= 0f) {
         val clamped = fraction.coerceIn(0f, 1f)
         val effectiveMuted = muted || clamped <= 0f
-        val (session, gain) = synchronized(lock) {
+        synchronized(lock) {
             val prev = mutableState.value
             mutableState.value = prev.copy(userVolumeFraction = clamped, userMuted = effectiveMuted)
-            prev.activeSession to currentPlayerGain
         }
-        if (session != null) {
-            val updated = session.applyVolume(clamped, effectiveMuted, gain)
-            synchronized(lock) {
-                val prev = mutableState.value
-                if (prev.activeSession === session) {
-                    mutableState.value = prev.copy(
-                        hardwareVolume = updated,
-                        userVolumeFraction = clamped,
-                        userMuted = effectiveMuted,
-                    )
-                }
-            }
-        }
+        scheduleVolumeApply()
         notifyVolumeListeners()
     }
 
     fun setPlayerGain(gain: Float) {
         val clamped = gain.coerceIn(0f, 1f)
-        val (session, userFrac, userMuted) = synchronized(lock) {
+        val hasSession = synchronized(lock) {
             currentPlayerGain = clamped
-            val prev = mutableState.value
-            Triple(prev.activeSession, prev.userVolumeFraction, prev.userMuted)
+            mutableState.value.activeSession != null
         }
-        if (session != null) {
-            val updated = session.applyVolume(userFrac, userMuted, clamped)
-            synchronized(lock) {
-                val prev = mutableState.value
-                if (prev.activeSession === session) {
-                    mutableState.value = prev.copy(hardwareVolume = updated)
+        if (hasSession) {
+            scheduleVolumeApply()
+            notifyVolumeListeners()
+        }
+    }
+
+    private fun scheduleVolumeApply() {
+        var dispatch = false
+        var swApply: Triple<UsbAudioDeviceSession, Float, Boolean>? = null
+        var swGain = 1f
+        synchronized(lock) {
+            val prev = mutableState.value
+            val session = prev.activeSession ?: return
+            val hw = session.hardwareVolume
+            if (!hw.supported) {
+                swApply = Triple(session, prev.userVolumeFraction, prev.userMuted)
+                swGain = currentPlayerGain
+            } else {
+                val targetMuted = prev.userMuted || prev.userVolumeFraction <= 0f || currentPlayerGain <= 0f
+                val targetDbQ8 = hw.fractionToDbQ8(prev.userVolumeFraction, currentPlayerGain)
+                mutableState.value = prev.copy(
+                    hardwareVolume = hw.copy(currentDbQ8 = targetDbQ8, muted = targetMuted),
+                )
+                volumeDirty = true
+                if (!volumeDispatchPending) {
+                    volumeDispatchPending = true
+                    dispatch = true
                 }
             }
-            notifyVolumeListeners()
+        }
+        swApply?.let { (session, frac, muted) ->
+            // Software gain path is a lock-free atomic store; never blocks the main thread.
+            session.applyVolume(frac, muted, swGain)
+        }
+        if (dispatch) {
+            ioExecutor.execute(::drainPendingVolume)
+        }
+    }
+
+    private fun drainPendingVolume() {
+        try {
+            while (true) {
+                val request = synchronized(lock) {
+                    if (!volumeDirty) {
+                        volumeDispatchPending = false
+                        return
+                    }
+                    volumeDirty = false
+                    val prev = mutableState.value
+                    val session = prev.activeSession ?: run {
+                        volumeDispatchPending = false
+                        return
+                    }
+                    arrayOf<Any>(session, prev.userVolumeFraction, prev.userMuted, currentPlayerGain)
+                }
+                val session = request[0] as UsbAudioDeviceSession
+                val frac = request[1] as Float
+                val muted = request[2] as Boolean
+                val gain = request[3] as Float
+                val updated = session.applyVolume(frac, muted, gain)
+                synchronized(lock) {
+                    val prev = mutableState.value
+                    if (prev.activeSession === session) {
+                        mutableState.value = prev.copy(hardwareVolume = updated)
+                    }
+                }
+                notifyVolumeListeners()
+            }
+        } finally {
+            var reschedule = false
+            synchronized(lock) {
+                if (volumeDirty && mutableState.value.activeSession != null) {
+                    reschedule = true
+                } else {
+                    volumeDispatchPending = false
+                }
+            }
+            if (reschedule) ioExecutor.execute(::drainPendingVolume)
         }
     }
 
     fun disable() {
         val toClose = synchronized(lock) {
             opSeq++
+            volumeDirty = false
             val prev = mutableState.value
             if (!prev.enabled && prev.activeSession == null) return
+            val session = prev.activeSession
+            if (session != null) {
+                handbackDeadlineMs = SystemClock.elapsedRealtime() + HANDBACK_GUARD_MS
+            }
             mutableState.value = prev.copy(
                 enabled = false,
                 activeSession = null,
@@ -385,11 +457,17 @@ internal object UsbExclusiveAudio {
                 hardwareVolume = UsbHardwareVolume.UNSUPPORTED,
                 generation = prev.generation + 1L,
             )
-            prev.activeSession
+            session
         }
         if (toClose != null) {
             toClose.beginClose()
-            ioExecutor.execute { toClose.close() }
+            ioExecutor.execute {
+                try {
+                    toClose.close()
+                } finally {
+                    handbackDeadlineMs = 0L
+                }
+            }
         }
     }
 
@@ -400,6 +478,8 @@ internal object UsbExclusiveAudio {
     fun resetForTest() {
         val toClose = synchronized(lock) {
             opSeq++
+            volumeDirty = false
+            handbackDeadlineMs = 0L
             currentPlayerGain = 1f
             detachSettleUntilMs = 0L
             lastSystemStep = -1

@@ -171,6 +171,64 @@ class UsbAudioDriverInstrumentedTest {
         assertEquals(DsdBlockReason.DSP_ACTIVE.code, dspBlocked[1])
     }
 
+    @Test fun parsesOnlyFirstConfigAndPrefersWritableClockInSelector() {
+        val raw = buildMultiConfigSelectorDescriptor()
+        val desc = NativeUsbAudio.parseDescriptor(raw)
+        assertNotNull(desc)
+        desc!!
+        assertEquals(2, desc.uacVersion)
+        // Must pick writable clock 41 (0x29), NOT fixed clock 40 (0x28)
+        assertEquals(41, desc.clockId)
+        // Must NOT include Config 2's UAC1 alt setting
+        assertEquals(1, desc.alts.size)
+        assertEquals(2, desc.alts[0].uacVersion)
+        assertEquals(24, desc.alts[0].bitResolution)
+    }
+
+    private fun buildMultiConfigSelectorDescriptor(): ByteArray {
+        val config1 = listOf(
+            // Config 1 header (total length patched below)
+            "09020000020100c032",
+            // AC interface 0 alt 0 (header 9 + cs40 8 + cs41 8 + sel50 8 + IT 17 + OT 12 = 62 = 0x3e)
+            "090400000001012000",
+            "0924010002083e0000",
+            // Clock source 40 (0x28), bmControls=0x01 (read-only)
+            "08240a2803010000",
+            // Clock source 41 (0x29), bmControls=0x03 (read+write)
+            "08240a2903030000",
+            // Clock selector 50 (0x32), 2 inputs: [40, 41]
+            "08240b3202282900",
+            // Input terminal id=1 linked to selector 50 (0x32) -> Output terminal id=3
+            "1124020101010032020300000000000000",
+            "0c2403030103000132000000",
+            // AS interface 1 alt 0
+            "090401000001022000",
+            // AS interface 1 alt 1: UAC2 PCM 24-bit subslot 3, ep 0x01 async mps=288
+            "090401010101022000",
+            "10240101000101000000020300000000",
+            "062402010318",
+            "07050105200101",
+            "0825010000000000",
+        )
+        val config2 = listOf(
+            // Config 2 header (UAC1 legacy mode, must be ignored)
+            "09020000020200c032",
+            "090400000001010000",
+            "090401010101020000",
+            "07240101010100",
+            "0b2402010202100180bb00",
+            "07050105c00001",
+        )
+        val dev = decodeHex("12010002ef020140b1200800000101020002")
+        val c1 = decodeHex(config1.joinToString(""))
+        c1[2] = (c1.size and 0xFF).toByte()
+        c1[3] = ((c1.size ushr 8) and 0xFF).toByte()
+        val c2 = decodeHex(config2.joinToString(""))
+        c2[2] = (c2.size and 0xFF).toByte()
+        c2[3] = ((c2.size ushr 8) and 0xFF).toByte()
+        return dev + c1 + c2
+    }
+
     private fun buildSyntheticXmosDescriptor(): ByteArray {
         val parts = listOf(
             // Device descriptor (18 bytes)

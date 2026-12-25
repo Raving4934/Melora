@@ -136,4 +136,24 @@ class UsbAudioModelsTest {
         assertEquals("DSD512", dsdRateLabel(22_579_200))
         assertEquals("DSD64 (48k)", dsdRateLabel(3_072_000))
     }
+
+    @Test fun selectClosestUsbRatePrefersExactThenUpsampleThenDecimateThenCrossFamily() {
+        val rates = intArrayOf(44_100, 48_000, 96_000, 192_000)
+        assertEquals(0, selectClosestUsbRate(48_000, intArrayOf()))
+        assertEquals(48_000, selectClosestUsbRate(48_000, rates))
+        // Same-family integer upsampling
+        assertEquals(44_100, selectClosestUsbRate(22_050, rates))
+        assertEquals(48_000, selectClosestUsbRate(24_000, rates))
+        // Same-family integer downsampling
+        assertEquals(192_000, selectClosestUsbRate(384_000, rates))
+        assertEquals(96_000, selectClosestUsbRate(192_000, intArrayOf(44_100, 48_000, 96_000)))
+        assertEquals(48_000, selectClosestUsbRate(192_000, intArrayOf(44_100, 48_000)))
+        // Cross-family upsampling before downsampling (smallest supported > source)
+        assertEquals(48_000, selectClosestUsbRate(44_100, intArrayOf(48_000, 96_000)))
+        assertEquals(44_100, selectClosestUsbRate(32_000, intArrayOf(44_100, 48_000)))
+        // Same-family integer upsampling (96k = 3 * 32k) before cross-family
+        assertEquals(96_000, selectClosestUsbRate(32_000, intArrayOf(48_000, 96_000)))
+        // Fallback to highest supported when all supported are lower and non-divisor
+        assertEquals(48_000, selectClosestUsbRate(88_200, intArrayOf(32_000, 48_000)))
+    }
 }

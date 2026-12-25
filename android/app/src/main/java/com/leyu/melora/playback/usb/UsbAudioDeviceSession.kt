@@ -198,6 +198,7 @@ internal class UsbAudioDeviceSession internal constructor(
                     featureId = descriptor.featureId,
                     channel = 0,
                     muted = shouldMute,
+                    stereo = false,
                 ) || (vol.channel != 0 && NativeUsbAudio.nativeSetMute(
                     fd = connection.fileDescriptor,
                     uacVersion = descriptor.uacVersion,
@@ -205,6 +206,7 @@ internal class UsbAudioDeviceSession internal constructor(
                     featureId = descriptor.featureId,
                     channel = vol.channel,
                     muted = shouldMute,
+                    stereo = vol.channel == 1,
                 ))
                 if (muteOk) updated = updated.copy(muted = shouldMute)
             }
@@ -221,29 +223,6 @@ internal class UsbAudioDeviceSession internal constructor(
             }
             return vol
         }
-    }
-
-    @Synchronized
-    fun setHardwareMute(muted: Boolean): Boolean {
-        val vol = hardwareVolume
-        if (isClosing || !vol.supported) return false
-        val ok = NativeUsbAudio.nativeSetMute(
-            fd = connection.fileDescriptor,
-            uacVersion = descriptor.uacVersion,
-            acIface = descriptor.acIface,
-            featureId = descriptor.featureId,
-            channel = 0,
-            muted = muted,
-        ) || (vol.channel != 0 && NativeUsbAudio.nativeSetMute(
-            fd = connection.fileDescriptor,
-            uacVersion = descriptor.uacVersion,
-            acIface = descriptor.acIface,
-            featureId = descriptor.featureId,
-            channel = vol.channel,
-            muted = muted,
-        ))
-        if (ok) hardwareVolume = vol.copy(muted = muted)
-        return ok
     }
 
     @Synchronized
