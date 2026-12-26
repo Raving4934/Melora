@@ -3,16 +3,16 @@ package com.leyu.melora.playback.usb
 import java.nio.ByteBuffer
 
 internal object NativeUsbAudio {
-    private const val ALT_ENTRY_INTS = 13
+    private const val HEADER_INTS = 5
+    private const val ALT_ENTRY_INTS = 32
     private const val STATS_LONGS = 10
 
     init {
         System.loadLibrary("melora_usb_audio")
     }
 
-    external fun nativeParseHeader(rawDesc: ByteArray): IntArray?
-    external fun nativeParseAlts(rawDesc: ByteArray): IntArray?
-    external fun nativeParseAltRates(rawDesc: ByteArray, altIndex: Int): IntArray
+    private external fun nativeParseDescriptor(rawDesc: ByteArray): IntArray?
+    external fun nativeClockPin(fd: Int, acIface: Int, selectorId: Int): Int
     external fun nativeGetBusSpeed(fd: Int): Int
     external fun nativeQueryClockRates(fd: Int, acIface: Int, clockId: Int): IntArray
     external fun nativeQueryVolume(fd: Int, uacVersion: Int, acIface: Int, featureId: Int): IntArray
@@ -67,42 +67,33 @@ internal object NativeUsbAudio {
     external fun nativeCloseStream(handle: Long, connectionClosed: Boolean): Boolean
 
     fun parseDescriptor(rawDesc: ByteArray): UsbAudioDescriptor? {
-        val header = nativeParseHeader(rawDesc) ?: return null
-        if (header.size < 10) return null
-        val rawAlts = nativeParseAlts(rawDesc) ?: return null
-        val altCount = header[7].coerceAtLeast(0)
-        if (rawAlts.size < altCount * ALT_ENTRY_INTS) return null
-        val alts = List(altCount) { index ->
-            val base = index * ALT_ENTRY_INTS
-            val rates = if (rawAlts[base + 2] == 1) nativeParseAltRates(rawDesc, index) else IntArray(0)
+        val data = nativeParseDescriptor(rawDesc) ?: return null
+        val alts = List((data.size - HEADER_INTS) / ALT_ENTRY_INTS) { index ->
+            val base = HEADER_INTS + index * ALT_ENTRY_INTS
+            val extra = List(data[base + 15]) { data[base + 16 + it] }
+            val selectorId = data[base + 14]
             UsbAudioAltSetting(
-                ifaceNum = rawAlts[base],
-                altSetting = rawAlts[base + 1],
-                uacVersion = rawAlts[base + 2],
-                formatFlags = rawAlts[base + 3],
-                channels = rawAlts[base + 4],
-                subslotSize = rawAlts[base + 5],
-                bitResolution = rawAlts[base + 6],
-                epAddr = rawAlts[base + 7],
-                syncType = UsbSyncType.fromCode(rawAlts[base + 8]),
-                maxPacketSize = rawAlts[base + 9],
-                interval = rawAlts[base + 10],
-                fbEpAddr = rawAlts[base + 11],
-                fbMaxPacketSize = rawAlts[base + 12],
-                discreteRates = rates,
+                ifaceNum = data[base],
+                altSetting = data[base + 1],
+                uacVersion = data[base + 2],
+                formatFlags = data[base + 3],
+                channels = data[base + 4],
+                subslotSize = data[base + 5],
+                bitResolution = data[base + 6],
+                epAddr = data[base + 7],
+                syncType = UsbSyncType.fromCode(data[base + 8]),
+                maxPacketSize = data[base + 9],
+                interval = data[base + 10],
+                fbEpAddr = data[base + 11],
+                fbMaxPacketSize = data[base + 12],
+                clockId = data[base + 13],
+                selector = if (selectorId > 0) UsbClockSelector(selectorId, extra) else null,
+                sampleRates = if (data[base + 2] == 1) extra else emptyList(),
             )
         }
         return UsbAudioDescriptor(
-            uacVersion = header[0],
-            vendorId = header[1],
-            productId = header[2],
-            acIface = header[3],
-            asOutIface = header[4],
-            clockId = header[5],
-            featureId = header[6],
-            masterFeatureFlags = header[8],
-            ch1FeatureFlags = header[9],
-            alts = alts,
+            uacVersion = data[0], vendorId = data[1], productId = data[2],
+            acIface = data[3], featureId = data[4], alts = alts,
         )
     }
 

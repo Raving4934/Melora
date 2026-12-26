@@ -50,8 +50,8 @@ internal object UsbAudioDeviceManager {
             if (!manager.hasPermission(device)) return null
             connection = manager.openDevice(device) ?: return null
             val raw = connection.rawDescriptors ?: return null
-            val descriptor = NativeUsbAudio.parseDescriptor(raw) ?: return null
-            val targets = (listOf(descriptor.acIface, descriptor.asOutIface) + descriptor.alts.map { it.ifaceNum })
+            val parsed = NativeUsbAudio.parseDescriptor(raw) ?: return null
+            val targets = (listOf(parsed.acIface) + parsed.alts.map { it.ifaceNum })
                 .filter { it >= 0 }
                 .distinct()
             if (targets.isEmpty()) return null
@@ -66,11 +66,13 @@ internal object UsbAudioDeviceManager {
                 claimed.add(usbIf)
             }
             val fd = connection.fileDescriptor
-            val clockRates = if (descriptor.uacVersion == 2 && descriptor.clockId >= 0) {
-                NativeUsbAudio.nativeQueryClockRates(fd, descriptor.acIface, descriptor.clockId)
-            } else IntArray(0)
+            val descriptor = parsed.resolveClocks(
+                readPin = { NativeUsbAudio.nativeClockPin(fd, parsed.acIface, it) },
+                readRates = { NativeUsbAudio.nativeQueryClockRates(fd, parsed.acIface, it) },
+            )
+            if (descriptor.alts.none { it.sampleRates.isNotEmpty() }) return null
             val session = UsbAudioDeviceSession(
-                device, connection, claimed, descriptor, NativeUsbAudio.nativeGetBusSpeed(fd), clockRates,
+                device, connection, claimed, descriptor, NativeUsbAudio.nativeGetBusSpeed(fd),
                 NativeUsbAudio.queryVolume(fd, descriptor.uacVersion, descriptor.acIface, descriptor.featureId),
             )
             handedOff = true

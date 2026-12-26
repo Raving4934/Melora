@@ -35,15 +35,6 @@ enum UacFormatFlags {
 
 typedef struct {
     uint8_t clock_id;
-    uint8_t attributes;
-    uint8_t controls;
-    uint8_t assoc_terminal;
-    bool freq_readable;
-    bool freq_writable;
-} UacClockSource;
-
-typedef struct {
-    uint8_t clock_id;
     uint8_t num_inputs;
     uint8_t source_ids[UAC_MAX_SELECTOR_INPUTS];
 } UacClockSelector;
@@ -61,12 +52,6 @@ typedef struct {
 typedef struct {
     uint8_t unit_id;
     uint8_t source_id;
-    uint8_t control_size;
-    uint8_t num_channels;
-    bool has_master_mute;
-    bool has_master_volume;
-    bool has_ch1_mute;
-    bool has_ch1_volume;
 } UacFeatureUnit;
 
 typedef struct {
@@ -74,6 +59,8 @@ typedef struct {
     uint8_t alt_setting;
     uint8_t uac_version;
     uint8_t terminal_link;
+    int clock_id;
+    int selector_index;
     uint8_t format_type;
     uint32_t format_flags;
     uint32_t raw_format_tag;
@@ -104,10 +91,9 @@ typedef struct {
     uint8_t config_value;
     uint8_t uac_version;
     int ac_iface;
-    int as_out_iface;
 
     uint8_t num_clocks;
-    UacClockSource clocks[UAC_MAX_CLOCKS];
+    uint8_t clocks[UAC_MAX_CLOCKS];
     uint8_t num_selectors;
     UacClockSelector selectors[UAC_MAX_SELECTORS];
     uint8_t num_terminals;
@@ -117,12 +103,10 @@ typedef struct {
     uint8_t num_alts;
     UacAltSetting alts[UAC_MAX_ALT_SETTINGS];
 
-    int resolved_clock_id;
     int resolved_feature_id;
 } UacDeviceInfo;
 
 int uac_parse_descriptors(const uint8_t *desc, size_t len, UacDeviceInfo *out);
-const UacFeatureUnit *uac_find_feature(const UacDeviceInfo *info, uint8_t id);
 
 /* Exact packet frame pacer for Sync/Adaptive (Bresenham) and Async (Q16.16 feedback). */
 typedef struct {

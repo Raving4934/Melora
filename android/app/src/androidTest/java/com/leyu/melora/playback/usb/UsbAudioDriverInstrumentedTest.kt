@@ -25,13 +25,13 @@ class UsbAudioDriverInstrumentedTest {
         assertEquals(0x06cb, desc.vendorId)
         assertEquals(0x1595, desc.productId)
         assertEquals(0, desc.acIface)
-        assertEquals(1, desc.asOutIface)
-        assertEquals(9, desc.clockId)
+        assertEquals(1, desc.alts.first().ifaceNum)
+        assertTrue(desc.alts.all { it.clockId == 9 })
         assertEquals(2, desc.featureId)
         assertEquals(3, desc.alts.size)
 
         val rates = intArrayOf(8_000, 16_000, 32_000, 44_100, 48_000, 96_000, 192_000, 384_000)
-        val alt384 = desc.selectBestPcmAlt(rates, 384_000, 32, 2, isHighSpeed = true)
+        val alt384 = desc.resolveClocks({ 0 }) { rates }.selectBestPcmAlt(384_000, 32, 2, isHighSpeed = true)
         assertNotNull(alt384)
         assertEquals(3, alt384!!.altSetting)
         assertEquals(384, alt384.maxPacketSize)
@@ -48,7 +48,7 @@ class UsbAudioDriverInstrumentedTest {
         session!!.use { s ->
             val targets = listOf(44_100 to 16, 48_000 to 24, 96_000 to 24, 192_000 to 32, 384_000 to 32)
             for ((rate, bits) in targets) {
-                if (s.descriptor.uacVersion == 2 && rate !in s.clockRates) continue
+                if (rate !in s.descriptor.supportedPcmRates(s.isHighSpeed)) continue
                 val stream = s.openPcmStream(rate, bits, 2)
                 assertNotNull("openStream failed for $rate/$bits", stream)
                 stream!!.use { st ->
@@ -163,15 +163,15 @@ class UsbAudioDriverInstrumentedTest {
         val nicehck = checkNotNull(NativeUsbAudio.parseDescriptor(decodeHex(NICEHCK_HEX)))
         val rates = intArrayOf(8_000, 16_000, 32_000, 44_100, 48_000, 96_000, 192_000, 384_000)
         for (bitRate in listOf(2_822_400, 3_072_000, 5_644_800, 6_144_000)) {
-            val candidates = nicehck.dsdCandidates(bitRate, rates, true)
+            val candidates = nicehck.resolveClocks({ 0 }) { rates }.dsdCandidates(bitRate, true)
             assertEquals(bitRate / 16 in rates, candidates.isNotEmpty())
             assertEquals(DsdBlockReason.UNCONFIRMED, selectDsdOutputMode(bitRate, 2, true, false, true, true, null))
         }
 
         val xmos = checkNotNull(NativeUsbAudio.parseDescriptor(buildSyntheticXmosDescriptor()))
         val clocks = intArrayOf(88_200, 176_400, 352_800)
-        val native = xmos.dsdCandidates(5_644_800, clocks, true).single { it.mode == DsdOutputMode.NATIVE_U32_LE }
-        val dop = xmos.dsdCandidates(2_822_400, clocks, true).single { it.mode.isDoP }
+        val native = xmos.resolveClocks({ 0 }) { clocks }.dsdCandidates(5_644_800, true).single { it.mode == DsdOutputMode.NATIVE_U32_LE }
+        val dop = xmos.resolveClocks({ 0 }) { clocks }.dsdCandidates(2_822_400, true).single { it.mode.isDoP }
         for (carrier in listOf(native, dop)) {
             assertEquals(176_400, carrier.usbSampleRate)
             assertEquals(carrier, selectDsdOutputMode(carrier.bitRate, 2, true, false, true, true, carrier))
@@ -179,14 +179,20 @@ class UsbAudioDriverInstrumentedTest {
         }
     }
 
-    @Test fun parsesOnlyFirstConfigAndPrefersWritableClockInSelector() {
+    @Test fun parsesOnlyFirstConfigAndUsesActualClockSelectorPin() {
         val raw = buildMultiConfigSelectorDescriptor()
         val desc = NativeUsbAudio.parseDescriptor(raw)
         assertNotNull(desc)
         desc!!
         assertEquals(2, desc.uacVersion)
-        // Must pick writable clock 41 (0x29), NOT fixed clock 40 (0x28)
-        assertEquals(41, desc.clockId)
+        val selector = checkNotNull(desc.alts.single().selector)
+        assertEquals(50, selector.id)
+        assertEquals(listOf(40, 41), selector.sources)
+        for ((pin, expected) in listOf(1 to 40, 2 to 41, 0 to -1, 3 to -1)) {
+            val resolved = desc.resolveClocks({ pin }) { intArrayOf(48_000) }.alts.single()
+            assertEquals(expected, resolved.clockId)
+            assertEquals(expected > 0, resolved.sampleRates.isNotEmpty())
+        }
         // Must NOT include Config 2's UAC1 alt setting
         assertEquals(1, desc.alts.size)
         assertEquals(2, desc.alts[0].uacVersion)

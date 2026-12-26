@@ -20,6 +20,7 @@ static int usb_poll(struct pollfd *fds, nfds_t count, int timeout);
 typedef enum {
     RUN,
     CLOCK_MISMATCH,
+    FIXED_CLOCK,
     CLOCK_UNKNOWN,
     HOLD_UNTIL_PAUSED,
     HOLD_AFTER_DSD_CARRY,
@@ -165,7 +166,17 @@ static int usb_ioctl(int fd, unsigned long request, ...) {
         case USBDEVFS_CONTROL: {
             struct usbdevfs_ctrltransfer *ctl = data;
             if ((ctl->wIndex >> 8) == 2) return simulate_feature_request(ctl);
+            if ((ctl->wIndex >> 8) == 50) {
+                assert(ctl->wLength == 1 && ctl->bRequest == UAC2_CUR && ctl->wValue == 0x100);
+                *(uint8_t *)ctl->data = 2;
+                return 1;
+            }
             assert(ctl->wLength == 4);
+            if (usb.scenario == FIXED_CLOCK) {
+                if (!(ctl->bRequestType & 0x80u)) return -1;
+                write_u32_le(ctl->data, 48000);
+                return 4;
+            }
             if (ctl->bRequestType & 0x80u) {
                 if (usb.scenario == CLOCK_UNKNOWN) return 0;
                 write_u32_le(ctl->data, usb.scenario == CLOCK_MISMATCH ? 44100u : (uint32_t)usb.rate);
@@ -313,7 +324,7 @@ static jlong open_stream(Scenario scenario, int rate, int subslot, DsdOutputMode
         NULL, NULL, 999, 2, 0, 1, 1, 9, 1, 512, 1,
         scenario == FEEDBACK_ONLY ? 0x81 : 0, 4, 2, subslot, rate, MIN_RING_BYTES, dsd);
     if (!handle) {
-        assert(scenario == CLOCK_MISMATCH || (scenario == CLOCK_UNKNOWN && dsd != DSD_OUT_PCM_FALLBACK));
+        assert(scenario == CLOCK_MISMATCH || scenario == FIXED_CLOCK || (scenario == CLOCK_UNKNOWN && dsd != DSD_OUT_PCM_FALLBACK));
         return 0;
     }
     usb.stream = (UsbAudioStream *)(intptr_t)handle;
@@ -570,7 +581,42 @@ static void revoked_dsd(DsdOutputMode mode, int subslot) {
     printf("DSD mode %d: revoke before start and during playback sealed writes and reaped all requests\n", mode);
 }
 
+static void separate_terminal_clocks(void) {
+    const uint8_t raw[] = {
+        9, 4, 0, 0, 0, 1, 1, 0x20, 0,
+        8, 0x24, 10, 41, 3, 3, 0, 0,
+        8, 0x24, 10, 42, 3, 3, 0, 0,
+        9, 0x24, 11, 50, 2, 41, 42, 1, 0,
+        17, 0x24, 2, 1, 1, 1, 0, 41, 2, 3, 0, 0, 0, 0, 0, 0, 0,
+        17, 0x24, 2, 2, 1, 1, 0, 42, 2, 3, 0, 0, 0, 0, 0, 0, 0,
+        17, 0x24, 2, 3, 1, 1, 0, 50, 2, 3, 0, 0, 0, 0, 0, 0, 0,
+        10, 0x24, 6, 9, 1, 15, 0, 0, 0, 0,
+        12, 0x24, 3, 4, 1, 3, 0, 9, 41, 0, 0, 0,
+        9, 4, 1, 1, 1, 1, 2, 0x20, 0,
+        16, 0x24, 1, 1, 0, 1, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0,
+        7, 5, 1, 5, 0, 2, 1,
+        9, 4, 2, 1, 1, 1, 2, 0x20, 0,
+        16, 0x24, 1, 2, 0, 1, 0, 0, 0, 128, 2, 3, 0, 0, 0, 0,
+        7, 5, 2, 5, 0, 2, 1,
+        9, 4, 2, 2, 1, 1, 2, 0x20, 0,
+        16, 0x24, 1, 3, 0, 1, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0,
+        7, 5, 2, 5, 0, 2, 1,
+    };
+    UacDeviceInfo info;
+    assert(uac_parse_descriptors(raw, sizeof(raw), &info) == 0 && info.num_alts == 3);
+    assert(info.alts[0].clock_id == 41 && info.alts[1].clock_id == 42);
+    assert(info.resolved_feature_id == -1);
+    assert(info.alts[2].clock_id == -1 && info.alts[2].selector_index == 0);
+    assert(USB_NATIVE(nativeClockPin)(NULL, NULL, 999, 0, 50) == 2);
+    assert(!open_stream(FIXED_CLOCK, 44100, 2, DSD_OUT_PCM_FALLBACK));
+    const jlong fixed = open_stream(FIXED_CLOCK, 48000, 2, DSD_OUT_PCM_FALLBACK);
+    assert(fixed && usb.stream->readback_rate == 48000);
+    assert(USB_NATIVE(nativeCloseStream)(NULL, NULL, fixed, JNI_FALSE));
+    puts("USB clocks: per-terminal sources, selector pin, isolated volume and fixed-rate readback verified");
+}
+
 int main(void) {
+    separate_terminal_clocks();
     assert(!open_stream(CLOCK_MISMATCH, 48000, 2, DSD_OUT_PCM_FALLBACK));
     assert(!open_stream(CLOCK_UNKNOWN, 192000, 3, DSD_OUT_DOP_S24_3LE));
     const jlong unknown = open_stream(CLOCK_UNKNOWN, 48000, 2, DSD_OUT_PCM_FALLBACK);

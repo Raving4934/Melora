@@ -42,11 +42,11 @@ internal class RealUsbStreamBridge(
         get() = session.device.productName?.trim()?.takeIf(String::isNotEmpty)
             ?: session.device.manufacturerName?.trim()?.takeIf(String::isNotEmpty)
             ?: "DAC"
-    override val uacVersion: Int get() = session.descriptor.uacVersion
+    override val uacVersion: Int get() = alt.uacVersion
     override val readbackRate: Int = stream.stats()?.readbackRate ?: 0
     override val dsdMode: DsdOutputMode get() = stream.dsdMode
     override val isClosed: Boolean get() = stream.isClosed || session.isClosing
-    override val supportedRates = session.descriptor.supportedPcmRates(session.clockRates, session.isHighSpeed)
+    override val supportedRates = session.descriptor.supportedPcmRates(session.isHighSpeed)
     override val supportedBitDepths = session.descriptor.supportedPcmBitDepths()
 
     override fun start(): Boolean = stream.start()

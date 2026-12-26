@@ -28,7 +28,7 @@ internal class UsbAudioStream internal constructor(
     }
 
     @Synchronized
-    fun start(): Boolean = !isClosed && NativeUsbAudio.nativeStartStream(handle)
+    fun start(): Boolean = !isClosed && owner.clockSelected(alt) && NativeUsbAudio.nativeStartStream(handle)
 
     @Synchronized
     fun pause() {
@@ -83,7 +83,6 @@ internal class UsbAudioDeviceSession internal constructor(
     private val claimedInterfaces: List<UsbInterface>,
     val descriptor: UsbAudioDescriptor,
     val busSpeed: Int,
-    val clockRates: IntArray,
     initialVolume: UsbHardwareVolume,
 ) : Closeable {
     private val dsdChoice = MutableStateFlow<DsdCarrier?>(null)
@@ -110,10 +109,10 @@ internal class UsbAudioDeviceSession internal constructor(
     }
 
     fun openPcmStream(sampleRate: Int, preferredBits: Int, channels: Int): UsbAudioStream? =
-        descriptor.pcmCandidates(clockRates, isHighSpeed, sampleRate, preferredBits, channels)
+        descriptor.pcmCandidates(isHighSpeed, sampleRate, preferredBits, channels)
             .firstNotNullOfOrNull { (alt, rate) -> openStream(alt, rate, DsdOutputMode.PCM_FALLBACK) }
 
-    fun dsdCandidates(bitRate: Int) = descriptor.dsdCandidates(bitRate, clockRates, isHighSpeed)
+    fun dsdCandidates(bitRate: Int) = descriptor.dsdCandidates(bitRate, isHighSpeed)
 
     /** 返回是否撤销了仍有可能携带旧数据的直出流。 */
     fun confirmDsd(bitRate: Int, mode: DsdOutputMode): Boolean {
@@ -137,6 +136,13 @@ internal class UsbAudioDeviceSession internal constructor(
         return null
     }
 
+    // 设备面板可在授权或暂停后切换时钟，开流与恢复前都要核对。
+    internal fun clockSelected(alt: UsbAudioAltSetting): Boolean {
+        val selector = alt.selector ?: return true
+        val pin = NativeUsbAudio.nativeClockPin(connection.fileDescriptor, descriptor.acIface, selector.id)
+        return selector.source(pin) == alt.clockId
+    }
+
     @Synchronized
     private fun openStream(alt: UsbAudioAltSetting, sampleRate: Int, mode: DsdOutputMode): UsbAudioStream? {
         if (isClosing) return null
@@ -146,13 +152,14 @@ internal class UsbAudioDeviceSession internal constructor(
             val byteRate = sampleRate * if (mode.isNative) 4 else 2
             (byteRate / 5) * 2
         } else (sampleRate / 3) * alt.channels * alt.subslotSize
+        if (!clockSelected(alt)) return null
         val handle = NativeUsbAudio.nativeOpenStream(
             fd = connection.fileDescriptor,
-            uacVersion = descriptor.uacVersion,
+            uacVersion = alt.uacVersion,
             acIface = descriptor.acIface,
             asIface = alt.ifaceNum,
             altSetting = alt.altSetting,
-            clockId = descriptor.clockId,
+            clockId = alt.clockId,
             epAddr = alt.epAddr,
             epMps = alt.maxPacketSize,
             epInterval = alt.interval,

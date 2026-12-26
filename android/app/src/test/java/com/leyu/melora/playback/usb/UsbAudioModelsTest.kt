@@ -12,15 +12,11 @@ class UsbAudioModelsTest {
         vendorId = 0x06cb,
         productId = 0x1595,
         acIface = 0,
-        asOutIface = 1,
-        clockId = 9,
         featureId = 2,
-        masterFeatureFlags = 1,
-        ch1FeatureFlags = 2,
         alts = listOf(
-            UsbAudioAltSetting(1, 1, 2, UsbFormatFlags.PCM, 2, 2, 16, 0x01, UsbSyncType.SYNC, 192, 1),
-            UsbAudioAltSetting(1, 2, 2, UsbFormatFlags.PCM, 2, 3, 24, 0x01, UsbSyncType.SYNC, 288, 1),
-            UsbAudioAltSetting(1, 3, 2, UsbFormatFlags.PCM, 2, 4, 32, 0x01, UsbSyncType.SYNC, 384, 1),
+            UsbAudioAltSetting(1, 1, 2, UsbFormatFlags.PCM, 2, 2, 16, 0x01, UsbSyncType.SYNC, 192, 1, clockId = 9),
+            UsbAudioAltSetting(1, 2, 2, UsbFormatFlags.PCM, 2, 3, 24, 0x01, UsbSyncType.SYNC, 288, 1, clockId = 9),
+            UsbAudioAltSetting(1, 3, 2, UsbFormatFlags.PCM, 2, 4, 32, 0x01, UsbSyncType.SYNC, 384, 1, clockId = 9),
         ),
     )
 
@@ -62,17 +58,18 @@ class UsbAudioModelsTest {
 
     @Test fun selectBestPcmAltPrefersExactThenWideningThenFallback() {
         val rates = intArrayOf(44_100, 48_000, 96_000, 192_000, 384_000)
-        assertEquals(1, nicehck.selectBestPcmAlt(rates, 44_100, 16, 2, true)?.altSetting)
-        assertEquals(2, nicehck.selectBestPcmAlt(rates, 96_000, 24, 2, true)?.altSetting)
-        assertEquals(3, nicehck.selectBestPcmAlt(rates, 384_000, 32, 2, true)?.altSetting)
-        assertNull(nicehck.selectBestPcmAlt(rates, 176_400, 24, 2, true))
+        val device = nicehck.resolveClocks({ error("fixed clock") }) { rates }
+        assertEquals(1, device.selectBestPcmAlt(44_100, 16, 2, true)?.altSetting)
+        assertEquals(2, device.selectBestPcmAlt(96_000, 24, 2, true)?.altSetting)
+        assertEquals(3, device.selectBestPcmAlt(384_000, 32, 2, true)?.altSetting)
+        assertNull(device.selectBestPcmAlt(176_400, 24, 2, true))
 
-        val only24And32 = nicehck.copy(alts = nicehck.alts.drop(1))
+        val only24And32 = device.copy(alts = device.alts.drop(1))
         // 16-bit prefers minimal lossless widening -> 24-bit
-        assertEquals(2, only24And32.selectBestPcmAlt(rates, 48_000, 16, 2, true)?.altSetting)
+        assertEquals(2, only24And32.selectBestPcmAlt(48_000, 16, 2, true)?.altSetting)
         // Only 16-bit -> falls back to highest <= preferred
-        val only16 = nicehck.copy(alts = listOf(nicehck.alts[0]))
-        assertEquals(1, only16.selectBestPcmAlt(rates, 48_000, 24, 2, true)?.altSetting)
+        val only16 = device.copy(alts = listOf(device.alts[0]))
+        assertEquals(1, only16.selectBestPcmAlt(48_000, 24, 2, true)?.altSetting)
     }
 
     @Test fun hardwareVolumeMapsAndQuantizesDb() {
@@ -133,47 +130,73 @@ class UsbAudioModelsTest {
         assertEquals(32768, software.copy(gainQ15 = 0).pendingGain(loud))
     }
 
+    @Test fun multipleTerminalsKeepSeparateRatesAndReadTheActiveSelectorPinOnce() {
+        val selector = UsbClockSelector(50, listOf(40, 42))
+        val pcm = nicehck.alts[1].copy(clockId = 41)
+        val raw = nicehck.alts[2].copy(
+            ifaceNum = 2, formatFlags = UsbFormatFlags.RAW_DATA, clockId = -1, selector = selector,
+        )
+        val device = nicehck.copy(alts = listOf(pcm, raw, raw.copy(altSetting = 4)))
+        val pins = mutableListOf<Int>()
+        val clocks = mutableListOf<Int>()
+        val resolved = device.resolveClocks({ pins.add(it); 2 }) {
+            clocks.add(it)
+            if (it == 42) intArrayOf(176_400) else intArrayOf(48_000)
+        }
+        assertEquals(listOf(50), pins)
+        assertEquals(listOf(41, 42), clocks)
+        assertEquals(listOf(48_000), resolved.supportedPcmRates(true).toList())
+        val carrier = resolved.dsdCandidates(5_644_800, true).first()
+        assertEquals(2, carrier.alt.ifaceNum)
+        assertEquals(42, carrier.alt.clockId)
+        assertTrue(resolved.dsdCandidates(2_822_400, true).isEmpty())
+        for (pin in listOf(0, 3)) {
+            val missing = device.resolveClocks({ pin }) { intArrayOf(176_400) }
+            assertTrue(missing.dsdCandidates(5_644_800, true).isEmpty())
+        }
+    }
+
     @Test fun pcmClocksAndRawFlagsAloneNeverEnableDsd() {
         val rates = intArrayOf(44_100, 48_000, 96_000, 192_000, 384_000)
         for (rate in listOf(2_822_400, 3_072_000, 5_644_800, 6_144_000, 11_289_600)) {
-            val candidates = nicehck.dsdCandidates(rate, rates, true)
+            val candidates = nicehck.resolveClocks({ 0 }) { rates }.dsdCandidates(rate, true)
             assertEquals(rate / 16 in rates, candidates.isNotEmpty())
             assertEquals(DsdBlockReason.UNCONFIRMED, selectDsdOutputMode(rate, 2, true, false, true, true, null))
         }
         val raw = nicehck.alts.last().copy(formatFlags = UsbFormatFlags.RAW_DATA)
-        val xmos = nicehck.copy(alts = nicehck.alts + raw)
         val clocks = intArrayOf(88_200, 176_400, 352_800)
-        val modes = xmos.dsdCandidates(5_644_800, clocks, true)
+        val xmos = nicehck.copy(alts = nicehck.alts + raw).resolveClocks({ 0 }) { clocks }
+        val modes = xmos.dsdCandidates(5_644_800, true)
         assertEquals(listOf(DsdOutputMode.DOP_S24_3LE, DsdOutputMode.NATIVE_U32_BE, DsdOutputMode.NATIVE_U32_LE),
             modes.map { it.mode })
         assertEquals(listOf(352_800, 176_400, 176_400), modes.map { it.usbSampleRate })
         for (mode in modes) {
             assertEquals(5_644_800, mode.bitRate)
-            assertTrue(mode.alt === if (mode.mode.isNative) raw else nicehck.alts[1])
+            assertTrue(mode.alt === if (mode.mode.isNative) xmos.alts.last() else xmos.alts[1])
             assertEquals(mode, selectDsdOutputMode(mode.bitRate, 2, true, false, true, true, mode))
             assertEquals(DsdBlockReason.UNCONFIRMED, selectDsdOutputMode(6_144_000, 2, true, false, true, true, mode))
         }
     }
 
     @Test fun dsdCandidatesUseOnlyUnambiguousStereoLayoutsAndRealAltRates() {
-        val pcm = nicehck.alts.last()
+        val pcm = nicehck.alts.last().copy(sampleRates = listOf(88_200, 176_400))
         val raw = pcm.copy(formatFlags = UsbFormatFlags.RAW_DATA)
-        val continuous = pcm.copy(uacVersion = 1, discreteRates = intArrayOf(176_400))
+        val continuous = pcm.copy(uacVersion = 1, sampleRates = listOf(176_400))
         fun choices(alt: UsbAudioAltSetting, highSpeed: Boolean = true) = nicehck.copy(alts = listOf(alt))
-            .dsdCandidates(2_822_400, intArrayOf(88_200, 176_400), highSpeed)
+            .dsdCandidates(2_822_400, highSpeed)
         assertEquals(DsdOutputMode.DOP_S32_LE, choices(continuous).single().mode)
-        assertTrue(choices(continuous.copy(discreteRates = intArrayOf(48_000))).isEmpty())
+        assertTrue(choices(continuous.copy(sampleRates = listOf(48_000))).isEmpty())
         assertTrue(choices(pcm, highSpeed = false).isEmpty())
         for (alt in listOf(pcm.copy(channels = 1), pcm.copy(bitResolution = 20),
             pcm.copy(subslotSize = 3), raw.copy(bitResolution = 24), raw.copy(channels = 6),
             raw.copy(formatFlags = UsbFormatFlags.PCM or UsbFormatFlags.RAW_DATA))) {
             assertTrue(choices(alt).isEmpty())
         }
-        assertTrue(nicehck.dsdCandidates(2_822_401, intArrayOf(176_400), true).isEmpty())
+        assertTrue(nicehck.resolveClocks({ 0 }) { intArrayOf(176_400) }.dsdCandidates(2_822_401, true).isEmpty())
     }
 
     @Test fun confirmedDsdStillRequiresTheEntireProcessingPathToBeCompatible() {
-        val mode = nicehck.dsdCandidates(2_822_400, intArrayOf(176_400), true).single()
+        val mode = nicehck.resolveClocks({ 0 }) { intArrayOf(176_400) }.dsdCandidates(2_822_400, true).single()
         assertEquals(DsdBlockReason.NOT_EXCLUSIVE_USB, selectDsdOutputMode(mode.bitRate, 2, false, false, true, true, mode))
         assertEquals(DsdBlockReason.DSP_ACTIVE, selectDsdOutputMode(mode.bitRate, 2, true, true, true, true, mode))
         assertEquals(DsdBlockReason.SPEED_NOT_UNITY, selectDsdOutputMode(mode.bitRate, 2, true, false, false, true, mode))
@@ -191,7 +214,7 @@ class UsbAudioModelsTest {
 
     @Test fun pcmCandidatesPreferTheSourceFamilyAndStayWithinProcessingLimits() {
         fun first(rate: Int, clocks: IntArray) =
-            nicehck.pcmCandidates(clocks, true, rate, 24, 2).firstOrNull()?.second ?: 0
+            nicehck.resolveClocks({ 0 }) { clocks }.pcmCandidates(true, rate, 24, 2).firstOrNull()?.second ?: 0
         val rates = intArrayOf(44_100, 48_000, 96_000, 192_000)
         assertEquals(0, first(48_000, intArrayOf()))
         assertEquals(48_000, first(48_000, rates))
@@ -215,10 +238,10 @@ class UsbAudioModelsTest {
             nicehck.alts.first().copy(channels = 6, maxPacketSize = 1024),
         ))
         val clocks = intArrayOf(384_000, 192_000, 768_000, 384_000)
-        val options = wide.pcmCandidates(clocks, true, 256_000, 32, 1).toList()
+        val options = wide.resolveClocks({ 0 }) { clocks }.pcmCandidates(true, 256_000, 32, 1).toList()
         assertEquals(listOf(384_000, 192_000), options.map { it.second })
         assertTrue(options.all { it.first.channels == 2 })
-        assertTrue(wide.pcmCandidates(clocks, true, 48_000, 24, 4).none())
-        assertTrue(wide.pcmCandidates(intArrayOf(768_000), true, 256_000, 24, 2).none())
+        assertTrue(wide.resolveClocks({ 0 }) { clocks }.pcmCandidates(true, 48_000, 24, 4).none())
+        assertTrue(wide.resolveClocks({ 0 }) { intArrayOf(768_000) }.pcmCandidates(true, 256_000, 24, 2).none())
     }
 }

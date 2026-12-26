@@ -48,45 +48,43 @@ static const UacTerminal *find_terminal(const UacDeviceInfo *info, uint8_t id) {
     return NULL;
 }
 
-const UacFeatureUnit *uac_find_feature(const UacDeviceInfo *info, uint8_t id) {
+static const UacFeatureUnit *find_feature(const UacDeviceInfo *info, uint8_t id) {
     for (uint8_t i = 0; i < info->num_features; i++) {
         if (info->features[i].unit_id == id) return &info->features[i];
     }
     return NULL;
 }
 
-static const UacClockSource *find_clock(const UacDeviceInfo *info, uint8_t id) {
-    for (uint8_t i = 0; i < info->num_clocks; i++) {
-        if (info->clocks[i].clock_id == id) return &info->clocks[i];
-    }
-    return NULL;
+static bool is_clock(const UacDeviceInfo *info, uint8_t id) {
+    return id != 0 && memchr(info->clocks, id, info->num_clocks) != NULL;
 }
 
-static int resolve_clock_id(const UacDeviceInfo *info, uint8_t start_id) {
-    if (start_id == 0) return -1;
-    if (find_clock(info, start_id) != NULL) return start_id;
-    for (uint8_t i = 0; i < info->num_selectors; i++) {
-        if (info->selectors[i].clock_id == start_id) {
-            int fallback = -1;
-            for (uint8_t j = 0; j < info->selectors[i].num_inputs; j++) {
-                uint8_t src_id = info->selectors[i].source_ids[j];
-                const UacClockSource *cs = find_clock(info, src_id);
-                if (cs != NULL) {
-                    if (cs->freq_writable) return src_id;
-                    if (fallback < 0) fallback = src_id;
-                }
-            }
-            if (fallback >= 0) return fallback;
-        }
+// Preserve the selector's pin ordering. A multi-input selector has no
+// knowable active source until the claimed device answers GET_CUR.
+static void resolve_clock(const UacDeviceInfo *info, UacAltSetting *alt) {
+    const UacTerminal *input = find_terminal(info, alt->terminal_link);
+    alt->clock_id = -1;
+    alt->selector_index = -1;
+    if (alt->uac_version != 2 || !input || input->is_output || input->terminal_type != TERM_USB_STREAMING) return;
+    uint8_t id = input->clock_source_id;
+    if (is_clock(info, id)) {
+        alt->clock_id = id;
+        return;
     }
-    return -1;
+    for (int i = 0; i < info->num_selectors; i++) {
+        const UacClockSelector *sel = &info->selectors[i];
+        if (sel->clock_id != id) continue;
+        if (sel->num_inputs == 1 && is_clock(info, sel->source_ids[0])) alt->clock_id = sel->source_ids[0];
+        if (sel->num_inputs > 1) alt->selector_index = i;
+        return;
+    }
 }
 
 static bool chain_reaches(const UacDeviceInfo *info, uint8_t start_id, uint8_t target_id) {
     uint8_t cur = start_id;
     for (int depth = 0; depth < 12 && cur != 0; depth++) {
         if (cur == target_id) return true;
-        const UacFeatureUnit *fu = uac_find_feature(info, cur);
+        const UacFeatureUnit *fu = find_feature(info, cur);
         if (fu) { cur = fu->source_id; continue; }
         const UacTerminal *t = find_terminal(info, cur);
         if (t && t->is_output) { cur = t->source_id; continue; }
@@ -101,7 +99,7 @@ static int find_feature_for_terminal(const UacDeviceInfo *info, uint8_t term_id)
         if (!ot->is_output || ot->terminal_type == TERM_USB_STREAMING) continue;
         uint8_t cur = ot->source_id;
         for (int depth = 0; depth < 12 && cur != 0; depth++) {
-            const UacFeatureUnit *fu = uac_find_feature(info, cur);
+            const UacFeatureUnit *fu = find_feature(info, cur);
             if (fu) {
                 if (chain_reaches(info, fu->source_id, term_id)) return fu->unit_id;
                 cur = fu->source_id;
@@ -117,26 +115,14 @@ static void parse_ac_cs(const uint8_t *p, uint8_t len, uint8_t uac_ver, UacDevic
     if (len < 3) return;
     const uint8_t subtype = p[2];
     if (subtype == AC_CLOCK_SOURCE && uac_ver == 2 && len >= 8) {
-        if (info->num_clocks < UAC_MAX_CLOCKS) {
-            UacClockSource *cs = &info->clocks[info->num_clocks++];
-            cs->clock_id = p[3];
-            cs->attributes = p[4];
-            cs->controls = p[5];
-            cs->assoc_terminal = p[6];
-            uint8_t sam = cs->controls & 0x03u;
-            cs->freq_readable = sam >= 1;
-            cs->freq_writable = sam == 3;
-        }
+        if (info->num_clocks < UAC_MAX_CLOCKS) info->clocks[info->num_clocks++] = p[3];
     } else if (subtype == AC_CLOCK_SELECTOR && uac_ver == 2 && len >= 7) {
-        if (info->num_selectors < UAC_MAX_SELECTORS) {
-            UacClockSelector *sel = &info->selectors[info->num_selectors++];
-            sel->clock_id = p[3];
-            uint8_t n = p[4];
-            if (5 + n > len) n = (uint8_t)(len - 5);
-            if (n > UAC_MAX_SELECTOR_INPUTS) n = UAC_MAX_SELECTOR_INPUTS;
-            sel->num_inputs = n;
-            for (uint8_t i = 0; i < n; i++) sel->source_ids[i] = p[5 + i];
-        }
+        const uint8_t n = p[4];
+        if (info->num_selectors >= UAC_MAX_SELECTORS || !n || n > UAC_MAX_SELECTOR_INPUTS || 5 + n > len) return;
+        UacClockSelector *sel = &info->selectors[info->num_selectors++];
+        sel->clock_id = p[3];
+        sel->num_inputs = n;
+        memcpy(sel->source_ids, p + 5, n);
     } else if (subtype == AC_INPUT_TERMINAL) {
         if (uac_ver == 2 && len >= 17 && info->num_terminals < UAC_MAX_TERMINALS) {
             UacTerminal *t = &info->terminals[info->num_terminals++];
@@ -171,44 +157,10 @@ static void parse_ac_cs(const uint8_t *p, uint8_t len, uint8_t uac_ver, UacDevic
             t->assoc_terminal = p[6];
             t->source_id = p[7];
         }
-    } else if (subtype == AC_FEATURE_UNIT && info->num_features < UAC_MAX_FEATURES) {
+    } else if (subtype == AC_FEATURE_UNIT && len >= (uac_ver == 2 ? 10 : 8) && info->num_features < UAC_MAX_FEATURES) {
         UacFeatureUnit *fu = &info->features[info->num_features++];
         fu->unit_id = p[3];
         fu->source_id = p[4];
-        if (uac_ver == 2 && len >= 10) {
-            fu->control_size = 4;
-            size_t avail = len - 6;
-            size_t nch = avail / 4;
-            fu->num_channels = (uint8_t)nch;
-            if (nch >= 1) {
-                uint32_t m = read_le32(p + 5);
-                fu->has_master_mute = (m & 0x03u) != 0;
-                fu->has_master_volume = ((m >> 2) & 0x03u) != 0;
-            }
-            if (nch >= 2) {
-                uint32_t c1 = read_le32(p + 9);
-                fu->has_ch1_mute = (c1 & 0x03u) != 0;
-                fu->has_ch1_volume = ((c1 >> 2) & 0x03u) != 0;
-            }
-        } else if (uac_ver == 1 && len >= 8) {
-            uint8_t cs = p[5];
-            fu->control_size = cs;
-            if (cs > 0 && len > 7) {
-                size_t avail = len - 7;
-                size_t nch = avail / cs;
-                fu->num_channels = (uint8_t)nch;
-                if (nch >= 1) {
-                    uint32_t m = p[6];
-                    fu->has_master_mute = (m & 0x01u) != 0;
-                    fu->has_master_volume = (m & 0x02u) != 0;
-                }
-                if (nch >= 2) {
-                    uint32_t c1 = p[6 + cs];
-                    fu->has_ch1_mute = (c1 & 0x01u) != 0;
-                    fu->has_ch1_volume = (c1 & 0x02u) != 0;
-                }
-            }
-        }
     }
 }
 
@@ -216,8 +168,6 @@ int uac_parse_descriptors(const uint8_t *desc, size_t len, UacDeviceInfo *out) {
     if (!desc || !out || len < 2) return -1;
     memset(out, 0, sizeof(*out));
     out->ac_iface = -1;
-    out->as_out_iface = -1;
-    out->resolved_clock_id = -1;
     out->resolved_feature_id = -1;
 
     uint8_t cur_class = 0, cur_subclass = 0, cur_proto = 0;
@@ -233,7 +183,6 @@ int uac_parse_descriptors(const uint8_t *desc, size_t len, UacDeviceInfo *out) {
         if (in_as && active_alt_has_data && active_alt.ep_addr != 0 && (active_alt.ep_addr & 0x80u) == 0) { \
             if (out->num_alts < UAC_MAX_ALT_SETTINGS) { \
                 out->alts[out->num_alts++] = active_alt; \
-                if (out->as_out_iface < 0) out->as_out_iface = active_alt.iface_num; \
             } \
         } \
         active_alt_has_data = false; \
@@ -268,8 +217,13 @@ int uac_parse_descriptors(const uint8_t *desc, size_t len, UacDeviceInfo *out) {
             in_as = false;
             if (cur_class == USB_CLASS_AUDIO) {
                 cur_uac = (cur_proto == 0x20) ? 2 : 1;
-                if (out->uac_version == 0) out->uac_version = cur_uac;
-                if (cur_subclass == AUDIO_SUBCLASS_CONTROL && out->ac_iface < 0) {
+                if (cur_subclass == AUDIO_SUBCLASS_CONTROL) {
+                    // Entity IDs are local to an AudioControl function.
+                    if (out->ac_iface >= 0 && cur_iface != out->ac_iface) {
+                        if (out->num_alts) break;
+                        out->num_clocks = out->num_selectors = out->num_terminals = out->num_features = 0;
+                    }
+                    out->uac_version = cur_uac;
                     out->ac_iface = cur_iface;
                 } else if (cur_subclass == AUDIO_SUBCLASS_STREAMING && cur_alt > 0) {
                     memset(&active_alt, 0, sizeof(active_alt));
@@ -362,23 +316,21 @@ int uac_parse_descriptors(const uint8_t *desc, size_t len, UacDeviceInfo *out) {
     COMMIT_ALT();
     #undef COMMIT_ALT
 
-    if (out->num_alts > 0) {
-        uint8_t term_link = out->alts[0].terminal_link;
-        if (out->uac_version == 2) {
-            const UacTerminal *in_term = find_terminal(out, term_link);
-            if (in_term && !in_term->is_output) {
-                out->resolved_clock_id = resolve_clock_id(out, in_term->clock_source_id);
-            }
-            if (out->resolved_clock_id < 0 && out->num_clocks > 0) {
-                out->resolved_clock_id = out->clocks[0].clock_id;
-            }
-        }
-        out->resolved_feature_id = find_feature_for_terminal(out, term_link);
-        if (out->resolved_feature_id < 0 && out->num_features > 0) {
-            out->resolved_feature_id = out->features[0].unit_id;
+    for (int i = 0; i < out->num_selectors; i++) {
+        UacClockSelector *sel = &out->selectors[i];
+        for (int j = 0; j < sel->num_inputs; j++) {
+            if (!is_clock(out, sel->source_ids[j])) sel->source_ids[j] = 0;
         }
     }
-
+    for (int i = 0; i < out->num_alts; i++) {
+        UacAltSetting *alt = &out->alts[i];
+        resolve_clock(out, alt);
+        // A session may adjust a hardware feature only if it is shared by
+        // every selectable output. Never change an unrelated terminal.
+        const int feature = find_feature_for_terminal(out, alt->terminal_link);
+        if (i == 0) out->resolved_feature_id = feature;
+        else if (feature != out->resolved_feature_id) out->resolved_feature_id = -1;
+    }
     return out->num_alts > 0 ? 0 : -1;
 }
 

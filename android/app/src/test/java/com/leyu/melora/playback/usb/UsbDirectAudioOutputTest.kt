@@ -174,13 +174,13 @@ class UsbDirectAudioOutputTest {
     }
 
     @Test fun openedAltDeterminesContainerSizeEvenWhenValidBitsDiffer() {
-        val packed = FakeBridge().alt.copy(bitResolution = 20)
+        val packed = FakeBridge().alt.copy(bitResolution = 20, sampleRates = listOf(48_000))
         val padded = packed.copy(altSetting = 3, subslotSize = 4, bitResolution = 24)
-        val desc = UsbAudioDescriptor(2, 0, 0, 0, 1, 9, 2, 1, 2, listOf(packed, padded))
+        val desc = UsbAudioDescriptor(2, 0, 0, 0, 2, listOf(packed, padded))
         for ((bits, encoding) in listOf(
             16 to C.ENCODING_PCM_24BIT, 24 to C.ENCODING_PCM_32BIT, 32 to C.ENCODING_PCM_32BIT,
         )) {
-            val (alt, rate) = desc.pcmCandidates(intArrayOf(48_000), true, 48_000, bits, 2).first()
+            val (alt, rate) = desc.pcmCandidates(true, 48_000, bits, 2).first()
             val bridge = FakeBridge(sampleRate = rate, alt = alt)
             val out = UsbDirectAudioOutput(bridge, 42, {})
             val config = out.outputConfig(AudioAttributes.DEFAULT)
@@ -193,43 +193,39 @@ class UsbDirectAudioOutputTest {
     }
 
     @Test fun descriptorReportsSupportedRatesBitDepthsAndDsdCapability() {
+        val rates = listOf(44_100, 48_000, 96_000, 176_400, 192_000, 384_000)
         val pcmOnly16 = UsbAudioDescriptor(
             uacVersion = 2,
             vendorId = 1,
             productId = 2,
             acIface = 0,
-            asOutIface = 1,
-            clockId = 9,
             featureId = 2,
-            masterFeatureFlags = 1,
-            ch1FeatureFlags = 2,
             alts = listOf(
-                UsbAudioAltSetting(1, 1, 2, UsbFormatFlags.PCM, 2, 2, 16, 0x01, UsbSyncType.SYNC, 192, 1),
+                UsbAudioAltSetting(1, 1, 2, UsbFormatFlags.PCM, 2, 2, 16, 0x01, UsbSyncType.SYNC, 192, 1, sampleRates = rates),
             ),
         )
-        val rates = intArrayOf(44_100, 48_000, 96_000, 176_400, 192_000, 384_000)
-        assertTrue(pcmOnly16.supportedPcmRates(rates, true).contentEquals(intArrayOf(44_100, 48_000, 96_000, 176_400, 192_000, 384_000)))
+        assertTrue(pcmOnly16.supportedPcmRates(true).contentEquals(intArrayOf(44_100, 48_000, 96_000, 176_400, 192_000, 384_000)))
         assertTrue(pcmOnly16.supportedPcmBitDepths().contentEquals(intArrayOf(16)))
-        assertTrue(pcmOnly16.dsdCandidates(2_822_400, rates, true).isEmpty())
+        assertTrue(pcmOnly16.dsdCandidates(2_822_400, true).isEmpty())
 
         val pcmCarrier = pcmOnly16.copy(
             alts = listOf(
-                UsbAudioAltSetting(1, 1, 2, UsbFormatFlags.PCM, 2, 2, 16, 0x01, UsbSyncType.SYNC, 192, 1),
-                UsbAudioAltSetting(1, 2, 2, UsbFormatFlags.PCM, 2, 3, 24, 0x01, UsbSyncType.SYNC, 288, 1),
-                UsbAudioAltSetting(1, 3, 2, UsbFormatFlags.PCM, 2, 4, 32, 0x01, UsbSyncType.SYNC, 384, 1),
+                UsbAudioAltSetting(1, 1, 2, UsbFormatFlags.PCM, 2, 2, 16, 0x01, UsbSyncType.SYNC, 192, 1, sampleRates = rates),
+                UsbAudioAltSetting(1, 2, 2, UsbFormatFlags.PCM, 2, 3, 24, 0x01, UsbSyncType.SYNC, 288, 1, sampleRates = rates),
+                UsbAudioAltSetting(1, 3, 2, UsbFormatFlags.PCM, 2, 4, 32, 0x01, UsbSyncType.SYNC, 384, 1, sampleRates = rates),
             ),
         )
         assertTrue(pcmCarrier.supportedPcmBitDepths().contentEquals(intArrayOf(16, 24, 32)))
-        assertEquals(DsdOutputMode.DOP_S24_3LE, pcmCarrier.dsdCandidates(2_822_400, rates, true).single().mode)
+        assertEquals(DsdOutputMode.DOP_S24_3LE, pcmCarrier.dsdCandidates(2_822_400, true).single().mode)
 
         val nativeOnly = pcmOnly16.copy(
             alts = listOf(
-                UsbAudioAltSetting(1, 1, 2, UsbFormatFlags.RAW_DATA, 2, 4, 32, 0x01, UsbSyncType.ASYNC, 384, 1),
+                UsbAudioAltSetting(1, 1, 2, UsbFormatFlags.RAW_DATA, 2, 4, 32, 0x01, UsbSyncType.ASYNC, 384, 1, clockId = 9),
             ),
         )
-        assertTrue(nativeOnly.supportedPcmRates(rates, true).isEmpty())
-        assertEquals(2, nativeOnly.dsdCandidates(2_822_400, intArrayOf(88_200, 176_400), true).size)
-        assertTrue(nativeOnly.dsdCandidates(2_822_400, intArrayOf(44_100, 48_000), true).isEmpty())
+        assertTrue(nativeOnly.supportedPcmRates(true).isEmpty())
+        assertEquals(2, nativeOnly.resolveClocks({ 0 }) { intArrayOf(88_200, 176_400) }.dsdCandidates(2_822_400, true).size)
+        assertTrue(nativeOnly.resolveClocks({ 0 }) { intArrayOf(44_100, 48_000) }.dsdCandidates(2_822_400, true).isEmpty())
     }
 
     @Test fun intentionalCloseLeavesUnacceptedBytesAndDoesNotSignalFailure() {

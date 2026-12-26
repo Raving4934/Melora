@@ -24,6 +24,10 @@ internal object UsbFormatFlags {
     const val RAW_DATA = 1 shl 2
 }
 
+internal data class UsbClockSelector(val id: Int, val sources: List<Int>) {
+    fun source(pin: Int): Int = sources.getOrNull(pin - 1)?.takeIf { it > 0 } ?: -1
+}
+
 internal data class UsbAudioAltSetting(
     val ifaceNum: Int,
     val altSetting: Int,
@@ -38,12 +42,12 @@ internal data class UsbAudioAltSetting(
     val interval: Int,
     val fbEpAddr: Int = 0,
     val fbMaxPacketSize: Int = 0,
-    val discreteRates: IntArray = IntArray(0),
+    val clockId: Int = -1,
+    val selector: UsbClockSelector? = null,
+    val sampleRates: List<Int> = emptyList(),
 ) {
     val isPcm: Boolean get() = (formatFlags and UsbFormatFlags.PCM) != 0
     val isIntegerPcm: Boolean get() = isPcm && subslotSize in 2..4 && bitResolution in 1..subslotSize * 8
-
-    fun declaredRates(clockRates: IntArray) = if (uacVersion == 2) clockRates else discreteRates
 
     /** Exact peak packet size check without spurious +1 for rates divisible by pps (e.g. 384k / 8k = 48). */
     fun supportsPacketRate(sampleRate: Int, isHighSpeed: Boolean): Boolean {
@@ -55,22 +59,6 @@ internal data class UsbAudioAltSetting(
         val peakBytes = peakFrames.toLong() * channels.toLong() * subslotSize.toLong()
         return peakBytes <= maxPacketSize.toLong()
     }
-
-    override fun equals(other: Any?): Boolean = other is UsbAudioAltSetting &&
-        ifaceNum == other.ifaceNum && altSetting == other.altSetting && uacVersion == other.uacVersion &&
-        formatFlags == other.formatFlags && channels == other.channels && subslotSize == other.subslotSize &&
-        bitResolution == other.bitResolution && epAddr == other.epAddr && syncType == other.syncType &&
-        maxPacketSize == other.maxPacketSize && interval == other.interval && fbEpAddr == other.fbEpAddr &&
-        fbMaxPacketSize == other.fbMaxPacketSize && discreteRates.contentEquals(other.discreteRates)
-
-    override fun hashCode(): Int {
-        var result = ifaceNum
-        result = 31 * result + altSetting
-        result = 31 * result + epAddr
-        result = 31 * result + maxPacketSize
-        result = 31 * result + discreteRates.contentHashCode()
-        return result
-    }
 }
 
 internal data class UsbAudioDescriptor(
@@ -78,16 +66,23 @@ internal data class UsbAudioDescriptor(
     val vendorId: Int,
     val productId: Int,
     val acIface: Int,
-    val asOutIface: Int,
-    val clockId: Int,
     val featureId: Int,
-    val masterFeatureFlags: Int,
-    val ch1FeatureFlags: Int,
     val alts: List<UsbAudioAltSetting>,
 ) {
+    // UAC1 的采样率随接口声明。UAC2 按实际时钟源查询，每个实体只访问一次。
+    fun resolveClocks(readPin: (Int) -> Int, readRates: (Int) -> IntArray): UsbAudioDescriptor {
+        val pins = mutableMapOf<Int, Int>()
+        val rates = mutableMapOf<Int, List<Int>>()
+        return copy(alts = alts.map { alt ->
+            if (alt.uacVersion != 2) return@map alt
+            val id = alt.selector?.let { it.source(pins.getOrPut(it.id) { readPin(it.id) }) } ?: alt.clockId
+            val supported = if (id > 0) rates.getOrPut(id) { readRates(id).toList() } else emptyList()
+            alt.copy(clockId = id, sampleRates = supported)
+        })
+    }
+
     /** Exact depth first, then minimal lossless widening, then highest supported <= preferred. */
     fun selectBestPcmAlt(
-        clockRates: IntArray,
         sampleRate: Int,
         preferredBits: Int,
         channels: Int,
@@ -99,7 +94,7 @@ internal data class UsbAudioDescriptor(
         var fallback: UsbAudioAltSetting? = null
         for (alt in alts) {
             if (!alt.isIntegerPcm || alt.channels != channels) continue
-            if (sampleRate !in alt.declaredRates(clockRates) || !alt.supportsPacketRate(sampleRate, isHighSpeed)) continue
+            if (sampleRate !in alt.sampleRates || !alt.supportsPacketRate(sampleRate, isHighSpeed)) continue
             when {
                 alt.bitResolution == preferredBits -> {
                     if (exact == null || alt.subslotSize < exact.subslotSize) exact = alt
@@ -117,7 +112,6 @@ internal data class UsbAudioDescriptor(
 
     /** 先保持声道数和源采样率，再尝试同族整数变换，最后跨族重采样。 */
     fun pcmCandidates(
-        clockRates: IntArray,
         isHighSpeed: Boolean,
         sourceRate: Int,
         preferredBits: Int,
@@ -126,7 +120,7 @@ internal data class UsbAudioDescriptor(
         if (sourceRate <= 0 || channels !in 1..8) return@sequence
         val channelOptions = if (channels == 1) intArrayOf(1, 2) else intArrayOf(channels)
         for (count in channelOptions) {
-            val rates = supportedPcmRates(clockRates, isHighSpeed, count)
+            val rates = supportedPcmRates(isHighSpeed, count)
                 .filter { it in PCM_PROCESSING_RATES }
                 .sortedWith(compareBy<Int> {
                     when {
@@ -139,17 +133,17 @@ internal data class UsbAudioDescriptor(
                     }
                 }.thenBy { if (it < sourceRate) -it else it })
             for (rate in rates) {
-                val alt = selectBestPcmAlt(clockRates, rate, preferredBits, count, isHighSpeed) ?: continue
+                val alt = selectBestPcmAlt(rate, preferredBits, count, isHighSpeed) ?: continue
                 yield(alt to rate)
             }
         }
     }
 
-    fun supportedPcmRates(clockRates: IntArray, isHighSpeed: Boolean, channels: Int? = null): IntArray {
+    fun supportedPcmRates(isHighSpeed: Boolean, channels: Int? = null): IntArray {
         val result = sortedSetOf<Int>()
         for (alt in alts) {
             if (!alt.isIntegerPcm || (channels != null && alt.channels != channels)) continue
-            for (rate in alt.declaredRates(clockRates)) {
+            for (rate in alt.sampleRates) {
                 if (rate > 0 && alt.supportsPacketRate(rate, isHighSpeed)) {
                     result.add(rate)
                 }
@@ -168,9 +162,9 @@ internal data class UsbAudioDescriptor(
         .toIntArray()
 
     // 这里只验证传输容量。PCM 载波和 RAW_DATA 均不能证明接收端会按特定 DSD 布局解包。
-    fun dsdCandidates(bitRate: Int, clockRates: IntArray, isHighSpeed: Boolean): List<DsdCarrier> {
+    fun dsdCandidates(bitRate: Int, isHighSpeed: Boolean): List<DsdCarrier> {
         if (bitRate % 8 != 0 || !isValidDsdByteRate(bitRate / 8)) return emptyList()
-        fun UsbAudioAltSetting.fits(rate: Int) = channels == 2 && rate in declaredRates(clockRates) &&
+        fun UsbAudioAltSetting.fits(rate: Int) = channels == 2 && rate in sampleRates &&
             supportsPacketRate(rate, isHighSpeed)
         val dopRate = bitRate / 16
         val nativeRate = bitRate / 32

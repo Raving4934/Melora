@@ -41,6 +41,7 @@ enum {
     UAC1_GET_RES = 0x84,
 
     CS_SAM_FREQ = 0x01,
+    CX_CLOCK_SELECTOR = 0x01,
     FU_MUTE = 0x01,
     FU_VOLUME = 0x02,
     EP_SAM_FREQ = 0x01,
@@ -50,7 +51,8 @@ enum {
     MAX_PKTS_PER_URB = 16,
     MIN_RING_BYTES = 65536,
     MAX_RING_BYTES = 2097152,
-    ALT_ENTRY_INTS = 13,
+    HEADER_INTS = 5,
+    ALT_ENTRY_INTS = 16 + UAC_MAX_DISCRETE_RATES,
     OUT_PROGRESS_TIMEOUT_MS = 300,
     UNITY_GAIN_Q15 = 32768,
 };
@@ -526,61 +528,32 @@ static void stop_locked(UsbAudioStream *st, UsbIoRequest request) {
     st->running = false;
 }
 
-static bool parse_from_java(JNIEnv *env, jbyteArray raw_desc, UacDeviceInfo *out) {
-    if (!raw_desc) return false;
+static const uint32_t std_rates[] = {
+    8000, 11025, 16000, 22050, 32000, 44100, 48000, 64000,
+    88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000
+};
+
+// One descriptor pass, including the rate list (UAC1) or selector pins (UAC2).
+JNIEXPORT jintArray JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeParseDescriptor(
+    JNIEnv *env, jobject thiz, jbyteArray raw_desc) {
+    (void)thiz;
+    if (!raw_desc) return NULL;
     jsize len = (*env)->GetArrayLength(env, raw_desc);
-    if (len < 2) return false;
     jbyte *bytes = (*env)->GetByteArrayElements(env, raw_desc, NULL);
-    if (!bytes) return false;
-    int rc = uac_parse_descriptors((const uint8_t *)bytes, (size_t)len, out);
+    if (!bytes) return NULL;
+    UacDeviceInfo info;
+    int rc = uac_parse_descriptors((const uint8_t *)bytes, (size_t)len, &info);
     (*env)->ReleaseByteArrayElements(env, raw_desc, bytes, JNI_ABORT);
-    return rc == 0;
-}
+    if (rc != 0) return NULL;
 
-JNIEXPORT jintArray JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeParseHeader(
-    JNIEnv *env, jobject thiz, jbyteArray raw_desc) {
-    (void)thiz;
-    UacDeviceInfo info;
-    if (!parse_from_java(env, raw_desc, &info)) return NULL;
-    int master_flags = 0;
-    int ch1_flags = 0;
-    if (info.resolved_feature_id >= 0) {
-        const UacFeatureUnit *fu = uac_find_feature(&info, (uint8_t)info.resolved_feature_id);
-        if (fu) {
-            master_flags = (fu->has_master_mute ? 1 : 0) | (fu->has_master_volume ? 2 : 0);
-            ch1_flags = (fu->has_ch1_mute ? 1 : 0) | (fu->has_ch1_volume ? 2 : 0);
-        }
-    }
-    jint vals[10] = {
-        info.uac_version,
-        info.vendor_id,
-        info.product_id,
-        info.ac_iface,
-        info.as_out_iface,
-        info.resolved_clock_id,
-        info.resolved_feature_id,
-        info.num_alts,
-        master_flags,
-        ch1_flags,
+    _Static_assert(UAC_MAX_SELECTOR_INPUTS <= UAC_MAX_DISCRETE_RATES, "selector table");
+    _Static_assert(sizeof(std_rates) / sizeof(*std_rates) <= UAC_MAX_DISCRETE_RATES, "rate table");
+    jint values[HEADER_INTS + UAC_MAX_ALT_SETTINGS * ALT_ENTRY_INTS] = {
+        info.uac_version, info.vendor_id, info.product_id, info.ac_iface, info.resolved_feature_id,
     };
-    jintArray arr = (*env)->NewIntArray(env, 10);
-    if (arr) (*env)->SetIntArrayRegion(env, arr, 0, 10, vals);
-    return arr;
-}
-
-JNIEXPORT jintArray JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeParseAlts(
-    JNIEnv *env, jobject thiz, jbyteArray raw_desc) {
-    (void)thiz;
-    UacDeviceInfo info;
-    if (!parse_from_java(env, raw_desc, &info)) return NULL;
-    jsize total = (jsize)(info.num_alts * ALT_ENTRY_INTS);
-    jintArray arr = (*env)->NewIntArray(env, total);
-    if (!arr || total == 0) return arr;
-    jint *tmp = (jint *)calloc((size_t)total, sizeof(jint));
-    if (!tmp) return NULL;
     for (uint8_t i = 0; i < info.num_alts; i++) {
         const UacAltSetting *a = &info.alts[i];
-        jint *e = tmp + (size_t)i * ALT_ENTRY_INTS;
+        jint *e = values + HEADER_INTS + (size_t)i * ALT_ENTRY_INTS;
         e[0] = a->iface_num;
         e[1] = a->alt_setting;
         e[2] = a->uac_version;
@@ -594,41 +567,35 @@ JNIEXPORT jintArray JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nat
         e[10] = a->ep_interval;
         e[11] = a->fb_ep_addr;
         e[12] = a->fb_max_packet_size;
+        e[13] = a->clock_id;
+        if (a->selector_index >= 0) {
+            const UacClockSelector *selector = &info.selectors[a->selector_index];
+            e[14] = selector->clock_id;
+            e[15] = selector->num_inputs;
+            for (int k = 0; k < selector->num_inputs; k++) e[16 + k] = selector->source_ids[k];
+        } else if (a->has_continuous_rate) {
+            for (size_t k = 0; k < sizeof(std_rates) / sizeof(*std_rates); k++) {
+                const uint32_t r = std_rates[k];
+                if (r >= a->rate_min && r <= a->rate_max) e[16 + e[15]++] = (jint)r;
+            }
+        } else {
+            e[15] = a->num_rates;
+            for (int k = 0; k < a->num_rates; k++) e[16 + k] = (jint)a->rates[k];
+        }
     }
-    (*env)->SetIntArrayRegion(env, arr, 0, total, tmp);
-    free(tmp);
+    const jsize total = HEADER_INTS + info.num_alts * ALT_ENTRY_INTS;
+    jintArray arr = (*env)->NewIntArray(env, total);
+    if (arr) (*env)->SetIntArrayRegion(env, arr, 0, total, values);
     return arr;
 }
 
-JNIEXPORT jintArray JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeParseAltRates(
-    JNIEnv *env, jobject thiz, jbyteArray raw_desc, jint alt_index) {
+JNIEXPORT jint JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeClockPin(
+    JNIEnv *env, jobject thiz, jint fd, jint ac_iface, jint selector_id) {
+    (void)env;
     (void)thiz;
-    UacDeviceInfo info;
-    if (!parse_from_java(env, raw_desc, &info) || alt_index < 0 || alt_index >= info.num_alts) {
-        return (*env)->NewIntArray(env, 0);
-    }
-    const UacAltSetting *a = &info.alts[alt_index];
-    if (a->has_continuous_rate) {
-        static const uint32_t std_rates[] = {
-            8000, 11025, 16000, 22050, 32000, 44100, 48000, 64000,
-            88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000
-        };
-        jint matched[16];
-        jsize n = 0;
-        for (size_t i = 0; i < sizeof(std_rates) / sizeof(std_rates[0]); i++) {
-            if (std_rates[i] >= a->rate_min && std_rates[i] <= a->rate_max) matched[n++] = (jint)std_rates[i];
-        }
-        jintArray arr = (*env)->NewIntArray(env, n);
-        if (arr && n > 0) (*env)->SetIntArrayRegion(env, arr, 0, n, matched);
-        return arr;
-    }
-    jintArray arr = (*env)->NewIntArray(env, a->num_rates);
-    if (arr && a->num_rates > 0) {
-        jint tmp[UAC_MAX_DISCRETE_RATES];
-        for (uint8_t i = 0; i < a->num_rates; i++) tmp[i] = (jint)a->rates[i];
-        (*env)->SetIntArrayRegion(env, arr, 0, a->num_rates, tmp);
-    }
-    return arr;
+    uint8_t pin = 0;
+    uint16_t index = (uint16_t)(((uint32_t)selector_id << 8) | ((uint32_t)ac_iface & 0xFFu));
+    return usb_ctrl(fd, REQ_TYPE_CLASS_IF_IN, UAC2_CUR, CX_CLOCK_SELECTOR << 8, index, &pin, 1, 1000) == 1 ? pin : 0;
 }
 
 JNIEXPORT jint JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeGetBusSpeed(
@@ -638,6 +605,12 @@ JNIEXPORT jint JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeGe
     return get_bus_speed(fd);
 }
 
+static uint32_t read_clock_rate(int fd, uint16_t index) {
+    uint8_t rb[4];
+    return usb_ctrl(fd, REQ_TYPE_CLASS_IF_IN, UAC2_CUR, CS_SAM_FREQ << 8, index, rb, 4, 1000) == 4
+        ? read_u32_le(rb) : 0;
+}
+
 JNIEXPORT jintArray JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeQueryClockRates(
     JNIEnv *env, jobject thiz, jint fd, jint ac_iface, jint clock_id) {
     (void)thiz;
@@ -645,7 +618,11 @@ JNIEXPORT jintArray JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nat
     uint16_t wValue = (uint16_t)(CS_SAM_FREQ << 8);
     uint16_t wIndex = (uint16_t)(((uint32_t)clock_id << 8) | ((uint32_t)ac_iface & 0xFFu));
     if (usb_ctrl(fd, REQ_TYPE_CLASS_IF_IN, UAC2_RANGE, wValue, wIndex, hdr, 2, 1000) < 2) {
-        return (*env)->NewIntArray(env, 0);
+        // A fixed source may only implement GET_CUR.
+        const jint rate = (jint)read_clock_rate(fd, wIndex);
+        jintArray current = (*env)->NewIntArray(env, rate > 0 ? 1 : 0);
+        if (current && rate > 0) (*env)->SetIntArrayRegion(env, current, 0, 1, &rate);
+        return current;
     }
     uint16_t n = (uint16_t)hdr[0] | ((uint16_t)hdr[1] << 8);
     if (n == 0 || n > 64) return (*env)->NewIntArray(env, 0);
@@ -657,10 +634,6 @@ JNIEXPORT jintArray JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nat
         return (*env)->NewIntArray(env, 0);
     }
 
-    static const uint32_t std_rates[] = {
-        8000, 11025, 16000, 22050, 32000, 44100, 48000, 64000,
-        88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000
-    };
     uint32_t found[64];
     size_t nf = 0;
     for (uint16_t i = 0; i < n; i++) {
@@ -831,19 +804,15 @@ JNIEXPORT jlong JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeO
     }
 
     uint32_t rb_rate = 0;
-    if (uac_version == 2 && clock_id >= 0) {
+    if (uac_version == 2) {
+        if (clock_id <= 0 || ac_iface < 0) return 0;
         uint8_t rate_buf[4];
         write_u32_le(rate_buf, (uint32_t)sample_rate);
         uint16_t wValue = (uint16_t)(CS_SAM_FREQ << 8);
         uint16_t wIndex = (uint16_t)(((uint32_t)clock_id << 8) | ((uint32_t)ac_iface & 0xFFu));
-        if (usb_ctrl(fd, REQ_TYPE_CLASS_IF_OUT, UAC2_CUR, wValue, wIndex, rate_buf, 4, 1000) < 4) {
-            LOGW("UAC2 SET_CUR rate=%d failed errno=%d", sample_rate, errno);
-            return 0;
-        }
-        uint8_t rb[4] = {0};
-        if (usb_ctrl(fd, REQ_TYPE_CLASS_IF_IN, UAC2_CUR, wValue, wIndex, rb, 4, 1000) >= 4) {
-            rb_rate = read_u32_le(rb);
-        }
+        const bool set = usb_ctrl(fd, REQ_TYPE_CLASS_IF_OUT, UAC2_CUR, wValue, wIndex, rate_buf, 4, 1000) == 4;
+        rb_rate = read_clock_rate(fd, wIndex);
+        if (!set && !rb_rate) return 0;
     } else {
         uint8_t rate_buf[3] = {
             (uint8_t)(sample_rate & 0xFF),
