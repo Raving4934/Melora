@@ -28,6 +28,7 @@ import com.leyu.melora.playback.usb.UsbDirectAudioOutput
 import com.leyu.melora.playback.usb.UsbExclusiveAudio
 import com.leyu.melora.playback.usb.selectDsdOutputMode
 import java.nio.ByteBuffer
+import kotlin.math.abs
 
 /** 原始 PCM、DSD 直通与浮点处理共用同一个硬件输出、排空协议与播放头。 */
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -60,6 +61,7 @@ internal class PcmOutputSink(
     private var draining = false
     private var writing = false
     private var discontinuity = false
+    private var expectedInputUs = C.TIME_UNSET
     private var offsetUs = C.TIME_UNSET
 
     override fun setListener(listener: AudioSink.Listener) { this.listener = listener }
@@ -102,14 +104,21 @@ internal class PcmOutputSink(
         resumeDsd() && write(buffer, presentationTimeUs)
 
     private fun write(buffer: ByteBuffer, presentationTimeUs: Long): Boolean {
-        if (!writing && !prepare(presentationTimeUs)) return false
+        if (!writing) {
+            val request = pendingDsd.firstOrNull()?.request ?: checkNotNull(config)
+            val format = request.format
+            // 对照相邻输入包，排除裁剪、变速、重采样及输出短写对帧数的影响。
+            if (!newTrack && expectedInputUs != C.TIME_UNSET && presentationTimeUs != C.TIME_UNSET &&
+                abs(presentationTimeUs - expectedInputUs) > 200_000L
+            ) discontinuity = true
+            if (!prepare(request, presentationTimeUs)) return false
+            expectedInputUs = if (format.sampleMimeType == MimeTypes.AUDIO_RAW && presentationTimeUs != C.TIME_UNSET) {
+                val frames = buffer.remaining() / Util.getPcmFrameSize(format.pcmEncoding, format.channelCount)
+                presentationTimeUs + Util.sampleCountToDurationUs(frames.toLong(), format.sampleRate)
+            } else C.TIME_UNSET
+        }
         val current = checkNotNull(stream)
         if (current.usb?.failed == true) return false
-        if (discontinuity && !writing) {
-            current.mark(presentationTimeUs, applied.speed)
-            listener?.onPositionDiscontinuity()
-            discontinuity = false
-        }
         current.timeUs = presentationTimeUs
         writing = !(pipeline?.write(buffer, current::write) ?: current.write(buffer))
         if (!writing) route.updateProcessing()
@@ -142,8 +151,7 @@ internal class PcmOutputSink(
         )
     }
 
-    private fun prepare(presentationTimeUs: Long): Boolean {
-        val request = pendingDsd.firstOrNull()?.request ?: checkNotNull(config)
+    private fun prepare(request: AudioSink.AudioSinkConfig, presentationTimeUs: Long): Boolean {
         val format = request.format
         val isDsd = format.sampleMimeType == MELORA_DSD_MIME_TYPE
         val speed = parameters
@@ -175,12 +183,13 @@ internal class PcmOutputSink(
         val changeOutput = reopen || dsdModeChanged ||
             (isDsd != (prevDecision != null)) ||
             route.needsReopen(clean && exact, sourceEncoding)
-        if (!newTrack && !draining && !changeOutput && applied == speed) return true
+        val continuous = !newTrack && !discontinuity
+        if (continuous && !draining && !changeOutput && applied == speed) return true
         // 下一块输入才确定切速。此前撤回请求时不能把自然曲尾当作变速尾包。
-        if (!newTrack) processors.onSpeedChangeRequested(speed)
+        if (continuous) processors.onSpeedChangeRequested(speed)
         draining = true
         if (!drain(newTrack)) return false
-        if (newTrack) processors.onDiscontinuity()
+        if (!continuous) processors.onDiscontinuity()
         val effectiveFormat = if (isDsd) {
             format.buildUpon().setSampleMimeType(MimeTypes.AUDIO_RAW)
                 .setPcmEncoding(sourceEncoding)
@@ -384,10 +393,7 @@ internal class PcmOutputSink(
     }
 
     override fun getPlaybackParameters(): PlaybackParameters = parameters
-    override fun handleDiscontinuity() {
-        processors.onDiscontinuity()
-        discontinuity = true
-    }
+    override fun handleDiscontinuity() { discontinuity = true }
 
     fun releaseStream() {
         val current = stream ?: return
@@ -455,7 +461,7 @@ internal class PcmOutputSink(
     override fun setAuxEffectInfo(auxEffectInfo: AuxEffectInfo) = Unit
 
     private data class DsdTail(val request: AudioSink.AudioSinkConfig, val timeUs: Long, val bytes: ByteBuffer)
-    private data class Point(val startUs: Long, val mediaUs: Long, val speed: Float)
+    private data class Point(val startUs: Long, val mediaUs: Long, val speed: Float, val jump: Boolean)
 
     private inner class Stream(
         rawOutput: AudioOutput,
@@ -497,6 +503,7 @@ internal class PcmOutputSink(
         private val frameSize = if (dsdDecision != null) format.channelCount
         else Util.getPcmFrameSize(format.pcmEncoding, format.channelCount)
         private val points = ArrayDeque<Point>()
+        private var playingPoint: Point? = null
         private var written = 0L
         var dsdRequest: AudioSink.AudioSinkConfig? = null
         var stopped = false
@@ -518,8 +525,13 @@ internal class PcmOutputSink(
         }
 
         private fun mediaTime(head: Long): Long {
-            while (points.size > 1 && points[1].startUs <= head) points.removeFirst()
-            val point = points.firstOrNull() ?: return AudioSink.CURRENT_POSITION_NOT_SET
+            // Media3 仅允许下一次位置读数回退。提前在写入时通知会被旧缓冲的读数消费。
+            while (points.isNotEmpty() && points.first().startUs <= head) {
+                val next = points.removeFirst()
+                playingPoint = next
+                if (next.jump) listener?.onPositionDiscontinuity()
+            }
+            val point = playingPoint ?: return AudioSink.CURRENT_POSITION_NOT_SET
             return point.mediaUs + ((head - point.startUs) * point.speed.toDouble()).toLong()
         }
 
@@ -533,7 +545,7 @@ internal class PcmOutputSink(
                 requested.channelMask == target.channelMask
 
         fun mark(timeUs: Long, speed: Float) {
-            points.addLast(Point(durationUs, timeUs, speed))
+            points.addLast(Point(durationUs, timeUs, speed, discontinuity && !newTrack))
         }
 
         // 跳转丢弃旧 PCM 和倍速时间锚点。下一帧仍由 prepare 校验格式和路由。
@@ -541,6 +553,7 @@ internal class PcmOutputSink(
             output.flush()
             written = 0
             points.clear()
+            playingPoint = null
         }
 
         fun stop() {

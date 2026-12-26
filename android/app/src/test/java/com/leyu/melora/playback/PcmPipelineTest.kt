@@ -272,6 +272,46 @@ class PcmPipelineTest {
         }
     }
 
+    @Test fun clockFollowsLargeTimestampStepsAfterDrainingTheOldSegmentOnlyOnce() {
+        for (speed in listOf(1f, 1.25f, 2f)) {
+            RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
+                val sink = playback.sink
+                sink.setPlaybackParameters(PlaybackParameters(speed))
+                val format = playback.config.format.buildUpon().setEncoderDelay(240).setEncoderPadding(48).build()
+                sink.configure(AudioSink.AudioSinkConfig.Builder(format).build())
+                playback.write(data(5_040 * 2), 0)
+                playback.write(data(4_800 * 2), 605_000)
+                playback.write(data(4_848 * 2), 709_000) // 小幅时间戳抖动不能重置时钟。
+                playback.finish()
+                assertEquals(805_000L, sink.getCurrentPositionUs(true))
+                assertEquals((14_400 / speed).toInt() * 2, playback.bytes.size())
+            }
+        }
+        RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
+            var jumps = 0
+            playback.sink.setListener(object : AudioSink.Listener {
+                override fun onPositionDiscontinuity() { jumps++ }
+                override fun onSkipSilenceEnabledChanged(skipSilenceEnabled: Boolean) = Unit
+                override fun onUnderrun(bufferSize: Int, bufferSizeMs: Long, elapsedSinceLastFeedMs: Long) = Unit
+            })
+            playback.playedUs = 70_000
+            playback.write(data(9_600), 900_000)
+            playback.write(data(9_600), 50_000)
+            assertEquals(970_000L, playback.sink.getCurrentPositionUs(false))
+            assertEquals(0, jumps)
+            playback.playedUs = 100_000
+            repeat(2) { assertEquals(50_000L, playback.sink.getCurrentPositionUs(false)) }
+            assertEquals(1, jumps)
+            playback.playedUs = Long.MAX_VALUE
+            playback.sink.handleDiscontinuity()
+            playback.write(data(9_600), 160_000)
+            playback.finish()
+            assertEquals(260_000L, playback.sink.getCurrentPositionUs(true))
+            assertEquals(2, jumps)
+            assertEquals(28_800, playback.bytes.size())
+        }
+    }
+
     @Test fun cancelledSpeedRequestDoesNotSmoothTheNaturalSonicTail() {
         fun render(revert: Boolean) = RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
             val speed = PlaybackParameters(1.25f)
@@ -346,6 +386,7 @@ class PcmPipelineTest {
         val config = AudioSink.AudioSinkConfig.Builder(format).build()
         val bytes = ByteArrayOutputStream()
         var nextOutput: AudioOutput? = null
+        var playedUs = Long.MAX_VALUE
         private val outputs = object : AudioOutputProvider {
             override fun getFormatSupport(config: AudioOutputProvider.FormatConfig) =
                 AudioOutputProvider.FormatSupport.Builder()
@@ -373,7 +414,7 @@ class PcmPipelineTest {
                 }
                 override fun getAudioSessionId() = config.audioSessionId
                 override fun getSampleRate() = config.sampleRate
-                override fun getPositionUs() = Long.MAX_VALUE
+                override fun getPositionUs() = playedUs
                 override fun getBufferSizeInFrames() = 4_096L
                 override fun getPlaybackParameters() = PlaybackParameters.DEFAULT
                 override fun isOffloadedPlayback() = false
