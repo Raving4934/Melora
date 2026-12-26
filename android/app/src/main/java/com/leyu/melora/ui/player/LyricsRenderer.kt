@@ -63,6 +63,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -260,6 +261,9 @@ private fun Modifier.followLyric(
     endMs: Long,
     position: State<Long>,
     runs: List<Pair<LyricWord, List<GlyphRun>>>,
+    miniScale: (() -> Float)?,
+    centerFraction: State<Float>?,
+    textLayout: TextLayoutResult?,
 ): Modifier {
     val overflow = remember { mutableIntStateOf(0) }
     val scrollTime by remember(position, line.startMs, endMs) {
@@ -277,30 +281,52 @@ private fun Modifier.followLyric(
             // 先把字形画在固定像素上，再整体平移，避免慢速滚动时每个字分别取整。
             // 异常长的单行继续按视口绘制，避免申请超宽 GPU 纹理。
             if (distance > 0 && text.width <= 4096) {
-                text.placeRelativeWithLayer(0, 0) { compositingStrategy = CompositingStrategy.Offscreen }
-            } else text.placeRelative(0, 0)
+                text.placeWithLayer(0, 0) { compositingStrategy = CompositingStrategy.Offscreen }
+            } else text.place(0, 0)
         }
     }
     return graphicsLayer {
         clip = true
-        compositingStrategy = if (overflow.intValue > 0) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+        val longLine = overflow.intValue > 0
+        compositingStrategy = if (longLine) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+        // 短句沿对齐点缩放，接近满宽时只放大到刚好能容纳整句。
+        if (miniScale != null) {
+            val zoom = if (longLine) 1f else miniScale()
+            scaleX = if (zoom > 1f && textLayout != null && textLayout.lineCount > 0) {
+                val width = textLayout.getLineRight(0) - textLayout.getLineLeft(0)
+                minOf(zoom, textLayout.size.width / width.coerceAtLeast(1f))
+            } else zoom
+            scaleY = scaleX
+            transformOrigin = TransformOrigin((centerFraction?.value ?: 0f) * 0.5f, 0.5f)
+        }
     }.drawWithCache {
-        val distance = overflow.intValue.toFloat()
-        if (distance == 0f) return@drawWithCache onDrawWithContent { drawContent() }
+        if (overflow.intValue == 0) return@drawWithCache onDrawWithContent { drawContent() }
+        val textWidth = size.width + overflow.intValue
         val scroll = LyricScroll(line, endMs, runs)
-        val edge = minOf(14.dp.toPx(), size.width / 4f)
+        val edge = minOf((if (miniScale != null) 22.dp else 14.dp).toPx(), size.width / 4f)
+        // 迷你歌词滑出约半个字符就要柔化断边，不能等整段渐变移出后才遮住残字。
+        val fadeRate = if (miniScale != null) (edge / 6.dp.toPx()).coerceAtLeast(1f) else 1f
         val left = Brush.horizontalGradient(listOf(Color.Transparent, Color.Black), 0f, edge)
         val right = Brush.horizontalGradient(listOf(Color.Black, Color.Transparent), size.width - edge, size.width)
         onDrawWithContent {
-            val offset = scroll.offset(scrollTime, size.width, distance)
-            val shift = if (layoutDirection == LayoutDirection.Rtl) offset else -offset
-            translate(left = shift) { this@onDrawWithContent.drawContent() }
-            val hiddenLeft = if (layoutDirection == LayoutDirection.Rtl) distance + shift else -shift
-            val hiddenRight = distance - hiddenLeft
-            if (hiddenLeft > 0f) translate(left = minOf(0f, hiddenLeft - edge)) {
+            val factor = miniScale?.invoke() ?: 1f
+            // 长句先缩放再裁切。居中预览可用整行，沉浸交接放大字形时也不能放大视口。
+            val viewport = size.width * (factor + (1f - factor) * (centerFraction?.value ?: 0f)).coerceAtMost(1f)
+            val extra = textWidth * factor - viewport
+            val offset = if (extra > 0f) scroll.offset(scrollTime, viewport / factor, extra / factor) * factor else extra / 2f
+            val hiddenLeft = if (layoutDirection == LayoutDirection.Rtl) extra - offset else offset
+            withTransform({
+                clipRect(right = viewport)
+                translate(left = -hiddenLeft)
+                scale(factor, factor, pivot = Offset(0f, size.height / 2f))
+            }) { this@onDrawWithContent.drawContent() }
+            // 仅遮住仍有字在视口外的一端，完整显示时保留首尾字形。
+            if (extra <= 0f) return@onDrawWithContent
+            if (hiddenLeft > 0f) translate(left = minOf(0f, hiddenLeft * fadeRate - edge)) {
                 drawRect(left, blendMode = BlendMode.DstIn)
             }
-            if (hiddenRight > 0f) translate(left = maxOf(0f, edge - hiddenRight)) {
+            val hiddenRight = extra - hiddenLeft
+            if (hiddenRight > 0f) translate(left = viewport - size.width + maxOf(0f, edge - hiddenRight * fadeRate)) {
                 drawRect(right, blendMode = BlendMode.DstIn)
             }
         }
@@ -325,6 +351,7 @@ internal fun TimedLyricText(
     inactiveAlpha: Float = 0.36f,
     scrollEndMs: Long? = null,
     centerFraction: State<Float>? = null,
+    miniScale: (() -> Float)? = null,
     liftEnabled: Boolean = false,
 ) {
     val eInk = MeloraAppearance.isEInk
@@ -338,7 +365,7 @@ internal fun TimedLyricText(
         } else null
     }
     val alignment = if (centerFraction != null) Modifier.drawWithContent {
-        // 在滚动视口外侧按视口宽度移动字形；不改变整行点击区域和无障碍边界。
+        // 仅移动字形，保持整行点击区域和无障碍边界。
         val text = layout
         val shift = if (text != null && text.lineCount > 0) {
             val left = text.getLineLeft(0)
@@ -359,8 +386,10 @@ internal fun TimedLyricText(
         maxLines = maxLines,
         overflow = if (scrollEndMs != null && !eInk) TextOverflow.Clip else TextOverflow.Ellipsis,
         onTextLayout = { if (!eInk || centerFraction != null) layout = it },
-        modifier = modifier.then(alignment)
-            .then(if (scrollEndMs != null && !eInk) Modifier.followLyric(line, scrollEndMs, position, runs) else Modifier)
+        modifier = modifier
+            .then(if (scrollEndMs != null && !eInk)
+                Modifier.followLyric(line, scrollEndMs, position, runs, miniScale, centerFraction, layout) else Modifier)
+            .then(alignment)
             .then(if (eInk) Modifier else Modifier.drawWithContent {
                 val currentLayout = layout
                 if (liftInProgress?.value == true && currentLayout != null) {
@@ -918,14 +947,9 @@ internal fun LyricsViewport(
                             },
                         )
                         val rowInterlude = interlude?.takeIf { it.anchorIndex == index }
-                        val miniOverflows = mini && width > 0 && remember(line.text, style, width, measurer) {
-                            measurer.measure(
-                                line.text,
-                                style,
-                                maxLines = 1,
-                                constraints = Constraints(maxWidth = Constraints.Infinity),
-                            ).size.width > width
-                        }
+                        val zoom = if (mini && reflows) minOf(textScale, 1.10f) else textScale
+                        val rowScale = { scale.value * zoom }
+                        val miniScale = if (mini && animate) rowScale else null
                         Column(Modifier.fillMaxWidth().then(
                             if (rowInterlude != null) Modifier.drawWithContent {
                                 drawContent()
@@ -964,11 +988,9 @@ internal fun LyricsViewport(
                                     alpha = if (eInk) 1f else (if (line.isBackground) 0.78f else 1f) * depthAlpha.value
                                     if (distance != 0) alpha *= handoffDistance
                                     else if (reflows) alpha *= ((handoffDistance - 0.04f) / 0.36f).coerceIn(0f, 1f)
-                                    val appliedTextScale = if (mini && reflows) minOf(textScale, 1.10f) else textScale
-                                    scaleX = scale.value * appliedTextScale
+                                    scaleX = if (miniScale == null) rowScale() else 1f
                                     scaleY = scaleX
                                     val originX = when {
-                                        mini && miniOverflows -> 0f
                                         mini -> centerFraction.value * 0.5f
                                         alignment == Alignment.CenterHorizontally -> 0.5f
                                         else -> 0f
@@ -983,9 +1005,10 @@ internal fun LyricsViewport(
                                     maxLines = if (mini) 1 else Int.MAX_VALUE,
                                     mutedColor = if (mini) null else muted,
                                     // 换句后保留原排版，已经唱完的行随纵向滚动从句尾离场。
-                                    scrollEndMs = if (mini && animate)
+                                    scrollEndMs = if (miniScale != null)
                                         line.scrollEndMs(nextLeadStart(lines, index)) else null,
                                     centerFraction = if (mini) centerFraction else null,
+                                    miniScale = miniScale,
                                     inactiveAlpha = if (distance == 1) 0.47f else 0.27f,
                                     liftEnabled = !mini && animate && config.isWordLiftEnabled)
                                 if (!mini) for (text in listOfNotNull(line.translation, line.romanization)) Text(

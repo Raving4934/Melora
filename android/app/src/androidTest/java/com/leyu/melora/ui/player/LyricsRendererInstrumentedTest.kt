@@ -401,6 +401,71 @@ class LyricsRendererInstrumentedTest {
     }
 
     @Test
+    fun centeredMiniFitsShrunkenLinesBeforeClippingBothPastAndUpcomingText() {
+        // 原始宽度都超过 240dp，缩到相邻行的 82% 或外侧行的 75% 后应可完整显示。
+        val labels = listOf("田".repeat(18), "目".repeat(17), "当前句", "日".repeat(17), "回".repeat(18))
+        val lines = labels.mapIndexed { index, text -> LyricLine(index * 4_000L, text) }
+        val position = mutableLongStateOf(9_000L)
+        composeRule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1.5f)) {
+                PlayerAppearanceProvider(dark = true) {
+                    LyricsViewport(lines, position, LyricsUiConfig(fontSizeSp = 16f),
+                        modifier = Modifier.size(240.dp, 156.dp).background(Color.Black).testTag(VIEWPORT_TAG),
+                        mini = true, centered = true, onLineClick = {})
+                }
+            }
+        }
+        val viewport = viewportBounds()
+        val image = composeRule.onNodeWithTag(VIEWPORT_TAG).captureToImage()
+        val bitmap = image.asAndroidBitmap()
+        for (index in listOf(0, 1, 3, 4)) {
+            val row = textBounds(labels[index])
+            val top = (row.top - viewport.top).toInt().coerceAtLeast(0)
+            val bottom = (row.bottom - viewport.top).toInt().coerceAtMost(bitmap.height)
+            val ink = (0 until bitmap.width).filter { x ->
+                (top until bottom).any { y -> android.graphics.Color.blue(bitmap.getPixel(x, y)) > 20 }
+            }
+            assertTrue("第 $index 行应有可见文字", ink.isNotEmpty())
+            assertEquals("第 $index 行应沿封面中线缩放", bitmap.width / 2f, (ink.first() + ink.last()) / 2f, 3f)
+            assertTrue("第 $index 行不应截掉首尾：${ink.first()}..${ink.last()}",
+                ink.last() - ink.first() > bitmap.width * 0.86f)
+        }
+        saveProof("mini-long-centered", image)
+    }
+
+    @Test
+    fun centeredMiniKeepsLeadingAndTrailingGlyphsDuringImmersiveZoom() {
+        // 仅在两端放字，避免首尾被裁掉后，后续字形仍让断言误判为可见。
+        fun sample(spaces: Int) = LyricLine(0L, "田" + "　".repeat(spaces) + "田", endMs = 5_000L)
+        val line = mutableStateOf(sample(32))
+        val position = mutableLongStateOf(100L)
+        composeRule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1.5f)) {
+                PlayerAppearanceProvider(dark = true) {
+                    LyricsViewport(listOf(line.value), position, LyricsUiConfig(fontSizeSp = 16f),
+                        modifier = Modifier.size(320.dp, 120.dp).background(Color.Black).testTag(VIEWPORT_TAG),
+                        mini = true, centered = true, previewProgress = 0.35f, onLineClick = {})
+                }
+            }
+        }
+        fun assertEdgeVisible(start: Boolean) {
+            val bitmap = composeRule.onNodeWithTag(VIEWPORT_TAG).captureToImage().asAndroidBitmap()
+            val columns = (0 until 32).count { inset ->
+                val x = if (start) inset else bitmap.width - 1 - inset
+                (0 until bitmap.height).any { y -> android.graphics.Color.blue(bitmap.getPixel(x, y)) > 50 }
+            }
+            assertTrue("沉浸交接时应保留边缘字形，start=$start, 可见宽度=$columns", columns >= 16)
+        }
+        assertEdgeVisible(start = true)
+        composeRule.runOnIdle { position.longValue = 4_999L }
+        assertEdgeVisible(start = false)
+        // 未放大时刚好可容纳的整句，也不能在交接时被从中间撑出边界。
+        composeRule.runOnIdle { line.value = sample(18) }
+        assertEdgeVisible(start = true)
+        assertEdgeVisible(start = false)
+    }
+
+    @Test
     fun fullLyricsCenterSettingOverridesSingerMetadata() {
         val lines = listOf(LyricLine(0, "主唱", alignment = LyricAlignment.Start),
             LyricLine(1000, "对唱", alignment = LyricAlignment.End))

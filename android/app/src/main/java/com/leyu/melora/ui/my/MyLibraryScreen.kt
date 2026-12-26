@@ -51,7 +51,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
@@ -916,6 +915,21 @@ internal fun recentSongCovers(
     .take(RecentCoverCount)
     .toList()
 
+// 首次排版直接占好每张封面的位置。之后只有播放记录换到另一首歌时才移动叠图。
+internal data class RecentCoverStack(
+    val firstSong: String,
+    val urls: List<String>,
+    val moving: Boolean = false,
+) {
+    fun update(first: String, candidates: List<String>, loaded: List<String>): RecentCoverStack {
+        if (candidates == urls) return if (first == firstSong) this else RecentCoverStack(first, urls)
+        // 空位可逐张补齐。若会挤走旧图，就等替换图就绪，避免把旧图暂时挪到队尾。
+        val ready = candidates.filter { it in urls || it in loaded }
+        if (ready == urls || (ready.size < candidates.size && !ready.containsAll(urls))) return this
+        return RecentCoverStack(first, ready, moving = first != firstSong && urls.isNotEmpty())
+    }
+}
+
 @Composable
 private fun RecentSongArtwork(songs: List<OnlineSong>, side: Dp, modifier: Modifier) {
     val shared = LocalSongListState.current
@@ -934,49 +948,43 @@ private fun RecentSongArtwork(songs: List<OnlineSong>, side: Dp, modifier: Modif
         }
     }
     val candidates = remember(songs, live, failed) { recentSongCovers(songs, live, failed) }
-    // 按地址保留已解码的图层。新图就绪再平滑替换旧图，异步查图期间维持原有层数避免宽度回跳。
+    val first = songs.first().uid
     val loaded = remember { mutableStateListOf<String>() }
-    // 清除历史或过滤坏图后，不让不再属于候选集的旧图永久留在卡片中。
-    val ready = candidates.filter { it in loaded }
-    val stack = if (ready.size == candidates.size) ready
-        else (ready + loaded).distinct().take(RecentCoverCount)
-    val step = side * 0.36f
-    val density = LocalDensity.current
-    val stepPx = with(density) { step.toPx() }
-    val sidePx = with(density) { side.toPx() }
+    var previous by remember { mutableStateOf(RecentCoverStack(first, candidates)) }
+    val stack = previous.update(first, candidates, loaded)
+    if (stack != previous) SideEffect { previous = stack }
+    val move = stack.moving && !ink
+    val moveSpec = if (move) spring<Float>(dampingRatio = 0.88f, stiffness = 360f) else snap<Float>()
+    val fadeSpec = if (ink) snap<Float>() else tween<Float>(if (move) 220 else 140)
     val shape = RoundedCornerShape(9.dp)
-    val targetWidth = side + step * stack.lastIndex.coerceAtLeast(0)
-    val animatedWidth by animateDpAsState(
-        targetValue = targetWidth,
-        animationSpec = if (ink) snap() else spring(dampingRatio = 0.9f, stiffness = 360f),
-        label = "recentStackWidth",
-    )
-    Box(modifier.width(animatedWidth)) {
-        if (stack.isEmpty()) SongArtwork(null, Modifier.size(side), cornerRadius = 9)
-        for (url in (stack + candidates).distinct().asReversed()) key(url) {
-            val index = stack.indexOf(url)
+    // 以卡片中心为原点，动画只更新绘制图层，窗口尺寸变化不参与插值。
+    Box(modifier.size(side)) {
+        if (stack.urls.isEmpty()) SongArtwork(null, Modifier.size(side), cornerRadius = 9)
+        for (url in (stack.urls + candidates).distinct().asReversed()) key(url) {
+            val index = stack.urls.indexOf(url)
             DisposableEffect(url) { onDispose { loaded.remove(url) } }
             val visible = index >= 0
-            val moveSpec = if (ink) snap<Float>() else spring(dampingRatio = 0.88f, stiffness = 360f)
-            val fadeSpec = if (ink) snap<Float>() else tween<Float>(220)
-            val tx by animateFloatAsState(if (visible) stepPx * index else -stepPx * 0.25f, moveSpec, label = "recentTx")
-            val ty by animateFloatAsState(if (visible) sidePx * (0.04f * index) else 0f, moveSpec, label = "recentTy")
-            val rot by animateFloatAsState(if (ink || !visible) 0f else -6f + index * 8f, moveSpec, label = "recentRot")
+            val slot = index.coerceAtLeast(0).toFloat()
+            val center = stack.urls.lastIndex.coerceAtLeast(0) * 0.5f
+            val x = (if (visible) slot else -0.25f) - center
+            val tx by animateFloatAsState(x, moveSpec, label = "recentTx")
+            val position by animateFloatAsState(slot, moveSpec, label = "recentSlot")
+            val rotation = if (ink || !visible) 0f else -6f + slot * 8f
+            val rot by animateFloatAsState(rotation, moveSpec, label = "recentRot")
             val layerAlpha by animateFloatAsState(if (visible) 1f else 0f, fadeSpec, label = "recentAlpha")
-            val layerScale by animateFloatAsState(if (visible) 1f else 0.90f, fadeSpec, label = "recentScale")
             val layer = Modifier
                 .zIndex(if (visible) (RecentCoverCount - index).toFloat() else -1f)
                 .size(side)
                 .graphicsLayer {
-                    translationX = tx
-                    translationY = ty
-                    rotationZ = rot
-                    alpha = layerAlpha
-                    scaleX = layerScale
-                    scaleY = layerScale
+                    translationX = size.width * 0.36f * (if (move) tx else x)
+                    translationY = size.height * 0.04f * (if (move) position else slot)
+                    rotationZ = if (move) rot else rotation
+                    alpha = if (ink && visible) 1f else layerAlpha
+                    scaleX = if (move) 0.90f + 0.10f * layerAlpha else 1f
+                    scaleY = scaleX
                 }
                 .then(
-                    if (visible) Modifier.background(Color(0xFF405D80), shape)
+                    if (visible && url in loaded) Modifier.background(Color(0xFF405D80), shape)
                         .border(1.dp, Color.White.copy(alpha = 0.35f), shape)
                     else Modifier,
                 )
@@ -1000,9 +1008,16 @@ private fun RecentAggregateCard(
     onPlay: () -> Unit,
 ) {
     val ink = MeloraAppearance.isEInk
-    val background = if (ink) Modifier.libraryPanel() else Modifier.background(
-        Brush.linearGradient(listOf(Color(0xFF81ACDA), Color(0xFF28456F))),
-    )
+    val background = if (ink) {
+        Modifier.libraryPanel()
+    } else {
+        val colors = if (MeloraAppearance.isDark) {
+            listOf(Color(0xFF435B78), Color(0xFF202F43))
+        } else {
+            listOf(Color(0xFF829FC3), Color(0xFF354F70))
+        }
+        Modifier.background(Brush.linearGradient(colors))
+    }
     val foreground = if (ink) TextMain else Color.White
     Box(
         Modifier.testTag("library-recent-songs").size(width, height)

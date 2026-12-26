@@ -33,13 +33,13 @@ class PlayerSheetMotionTest {
     fun squarePosterSharesTheCoverWidthUntilControlsNeedMoreRoom() {
         val density = Density(2.625f)
         for (height in 280..420) {
-            val poster = density.playerPosterLayout(480.dp, height.dp, 53.dp, 0f)
+            val poster = density.playerPosterLayout(480.dp, height.dp, 53.dp)
             assertEquals(poster.side.coerceAtLeast(272.dp), poster.column)
             assertEquals(height.dp, poster.side + poster.reservedHeight)
         }
-        val largeText = Density(2.625f, 1.5f).playerPosterLayout(480.dp, 310.dp, 80.dp, 0f)
+        val largeText = Density(2.625f, 1.5f).playerPosterLayout(480.dp, 310.dp, 80.dp)
         assertEquals(320.dp, largeText.column)
-        assertEquals(260.dp, density.playerPosterLayout(260.dp, 310.dp, 53.dp, 0f).column)
+        assertEquals(260.dp, density.playerPosterLayout(260.dp, 310.dp, 53.dp).column)
     }
 
     @Test
