@@ -288,9 +288,10 @@ internal class PcmOutputSink(
             C.ENCODING_PCM_FLOAT -> listOf(C.ENCODING_PCM_FLOAT, C.ENCODING_PCM_16BIT)
             else -> listOf(preferred.pcmEncoding, C.ENCODING_PCM_FLOAT, C.ENCODING_PCM_16BIT)
         }
-        // 先试完源采样率的所有字宽。部分系统只接受最高 192 kHz 的 AudioTrack。
-        val rate = preferred.sampleRate
-        val rates = if (rate == 352_800 || rate == 384_000)
+        // 705.6/768 kHz 先折半到同族可处理档，再逐档尝试所有字宽。
+        val sourceRate = preferred.sampleRate
+        val rate = if (sourceRate > PCM_PROCESSING_RATES.last) sourceRate / 2 else sourceRate
+        val rates = if (sourceRate >= 352_800)
             intArrayOf(rate, rate / 2, rate / 4, rate / 8) else intArrayOf(rate)
         for (sampleRate in rates) for (encoding in encodings) {
             val format = preferred.buildUpon().setSampleRate(sampleRate).setPcmEncoding(encoding).build()
@@ -299,6 +300,7 @@ internal class PcmOutputSink(
             val outConfig: AudioOutputProvider.OutputConfig
             val output = try {
                 outConfig = outputs.getOutputConfig(spec)
+                if (outConfig.sampleRate !in PCM_PROCESSING_RATES) continue
                 outputs.getAudioOutput(outConfig)
             } catch (error: AudioOutputProvider.ConfigurationException) {
                 failure = error
@@ -437,7 +439,10 @@ internal class PcmOutputSink(
             AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY
         format.sampleMimeType != MimeTypes.AUDIO_RAW || !Util.isEncodingLinearPcm(format.pcmEncoding) ->
             AudioSink.SINK_FORMAT_UNSUPPORTED
-        format.pcmEncoding == C.ENCODING_PCM_16BIT -> AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY
+        format.sampleRate != Format.NO_VALUE && format.sampleRate !in PCM_PROCESSING_RATES.first..768_000 ->
+            AudioSink.SINK_FORMAT_UNSUPPORTED
+        format.pcmEncoding == C.ENCODING_PCM_16BIT && format.sampleRate <= PCM_PROCESSING_RATES.last ->
+            AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY
         else -> AudioSink.SINK_FORMAT_SUPPORTED_WITH_TRANSCODING
     }
 

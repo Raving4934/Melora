@@ -100,6 +100,24 @@ class PcmPipelineTest {
         }
     }
 
+    @Test fun systemPcmNegotiatesTheHighestProcessableRateInTheSourceFamily() {
+        for (rate in listOf(352_800, 384_000, 705_600, 768_000)) {
+            RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
+                val format = playback.config.format.buildUpon().setSampleRate(rate).build()
+                val sink = playback.sink
+                val divisor = if (rate > 384_000) 2 else 1
+                assertEquals(if (divisor == 2) AudioSink.SINK_FORMAT_SUPPORTED_WITH_TRANSCODING
+                    else AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY, sink.getFormatSupport(format))
+                sink.configure(AudioSink.AudioSinkConfig.Builder(format).build())
+                playback.write(data(8_192), 0)
+                playback.finish()
+                assertEquals(8_192 / divisor, playback.bytes.size())
+                assertEquals(4_096L * 1_000_000 / rate, sink.getCurrentPositionUs(true))
+                assertFalse(sink.supportsFormat(format.buildUpon().setSampleRate(768_001).build()))
+            }
+        }
+    }
+
     @Test fun highRateTrimUsesSourceFramesBeforeDecimationAndSpeed() {
         val frames = 35_280
         fun convert(speed: Float) = render(C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT,
