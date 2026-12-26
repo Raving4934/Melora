@@ -33,6 +33,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.nio.file.Files
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -55,6 +56,7 @@ import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.boundsInSameFrame
 import com.leyu.melora.ui.theme.MeloraTheme
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runBlocking
@@ -86,11 +88,12 @@ class BookCatalogNavigationTest {
         },
         standalone: Boolean = false,
         waitForPicker: Boolean = true,
+        restoration: StateRestorationTester? = null,
         load: suspend (Int) -> KwBookApi.BookChapters = ::page,
     ) {
         val album = OnlinePlaylist(JSONObject().put("source", "kw").put("id", "book_album_$id")
             .put("name", "目录测试专辑").put("total", total).put("img", "file:///catalog-fixture.jpg"))
-        compose.setContent {
+        val content: @Composable () -> Unit = {
             CompositionLocalProvider(LocalContext provides testContext) {
                 viewport {
                     MeloraTheme {
@@ -105,6 +108,7 @@ class BookCatalogNavigationTest {
                 }
             }
         }
+        if (restoration == null) compose.setContent(content) else restoration.setContent(content)
         compose.waitUntil(5_000) { requests.contains(1) }
         if (waitForPicker) compose.awaitStable(compose.onNodeWithTag("book-chapter-picker-trigger"))
     }
@@ -255,10 +259,15 @@ class BookCatalogNavigationTest {
             jump(101)
             compose.waitUntil(5_000) { PlaybackController.state.value.message == "目录读取不完整，请重试" }
             compose.onNodeWithText("目录 1–100").assertExists()
+            assertEquals(listOf(1, 2), requests.toList())
             compose.runOnIdle { recovered = true }
-            jump(101)
+            val field = queryField()
+            field.assertTextContains("101")
+            compose.onNodeWithTag("book-chapter-search-status").assertTextEquals("目录读取不完整，请重试")
+            compose.onNodeWithText("重试定位").performClick()
             awaitChapter(101)
             compose.onNodeWithText("目录 101–200").assertExists()
+            assertEquals(listOf(1, 2, 2), requests.toList())
         } finally {
             PlaybackController.consumeMessage()
         }
@@ -701,6 +710,208 @@ class BookCatalogNavigationTest {
         assertEquals(1, requests.count { it == 2 })
     }
 
+    @Test fun restoringAfterNaturalAppendKeepsTheVisibleChapterInTheSamePlace() {
+        val restoration = StateRestorationTester(compose)
+        show(restoration = restoration)
+        jump(100)
+        awaitChapter(100)
+        val list = compose.onNodeWithTag("collection-song-list")
+        list.performTouchInput { swipeUp() }
+        compose.waitUntil(5_000) { requests.contains(2) }
+        list.performScrollToNode(hasText("目录第1集"))
+        awaitChapter(1)
+        list.performScrollToNode(hasText("目录第150集"))
+        val chapter = compose.onNodeWithText("目录第150集")
+        val before = compose.awaitStable(chapter)
+        compose.onNodeWithText("目录 101–200").assertExists()
+
+        restoration.emulateSavedInstanceStateRestore()
+
+        val after = compose.awaitStable(chapter)
+        chapter.assertIsDisplayed()
+        compose.onNodeWithText("目录 101–200").assertExists()
+        assertEquals(before.top, after.top, 1f)
+        list.performScrollToNode(hasText("目录第1集"))
+        awaitChapter(1)
+        assertEquals(listOf(1, 2), requests.toList())
+    }
+
+    @Test fun diskAnchorWithWarmFirstPageRestoresBothTheHeaderAndPreviousChapters() {
+        val restoration = StateRestorationTester(compose)
+        show(total = 200, restoration = restoration) { number ->
+            val page = twoPageBook(number)
+            if (number == 1) page.copy(metadata = page.metadata.copy(description = "第一页的专辑简介")) else page
+        }
+        jump(100)
+        awaitChapter(100)
+        val list = compose.onNodeWithTag("collection-song-list")
+        list.performTouchInput { swipeUp() }
+        compose.waitUntil(5_000) { requests.contains(2) }
+        list.performScrollToNode(hasText("目录第150集"))
+        val chapter = compose.onNodeWithText("目录第150集")
+        val before = compose.awaitStable(chapter)
+        val album = BookAlbumRef("kw", id)
+        compose.runOnIdle {
+            OnlineCache.clear(BookChapterCache.key(album, 2))
+            assertNotNull(BookChapterCache.peek(album, 1))
+            assertNull(BookChapterCache.peek(album, 2))
+        }
+
+        restoration.emulateSavedInstanceStateRestore()
+
+        assertEquals(before.top, compose.awaitStable(chapter).top, 1f)
+        list.performScrollToIndex(0)
+        awaitChapter(1)
+        compose.onNodeWithText("第一页的专辑简介", substring = true).assertIsDisplayed()
+        assertEquals(listOf(1, 2), requests.toList())
+    }
+
+    @Test fun restoringAfterTheAlbumShrinksDoesNotResurrectTheRemovedPage() {
+        val restoration = StateRestorationTester(compose)
+        show(total = 200, viewport = { PhoneViewport(390, 800, 1f, it) }, restoration = restoration, load = ::twoPageBook)
+        showCatalogPageBoundary()
+        val shortened = twoPageBook(1).copy(hasMore = false, metadata = KwBookApi.BookMetadata(total = 100))
+        compose.runOnIdle { OnlineCache.put(BookChapterCache.key(BookAlbumRef("kw", id), 1), shortened) }
+
+        restoration.emulateSavedInstanceStateRestore()
+
+        awaitChapter(99)
+        compose.onNodeWithText("目录第101集").assertDoesNotExist()
+        compose.onNodeWithText("上滑加载更多").assertDoesNotExist()
+        assertEquals(listOf(1, 2), requests.toList())
+    }
+
+    @Test fun descendingAnchorRestoresWithOnlyTheSavedPageOnDisk() {
+        val restoration = StateRestorationTester(compose)
+        show(restoration = restoration)
+        compose.onNodeWithContentDescription("切换为倒序").performClick()
+        compose.waitUntil(5_000) { requests.contains(15) }
+        jump(1401)
+        awaitChapter(1401)
+        val list = compose.onNodeWithTag("collection-song-list")
+        list.performTouchInput { swipeUp() }
+        compose.waitUntil(5_000) { requests.contains(14) }
+        list.performScrollToNode(hasText("目录第1350集"))
+        val chapter = compose.onNodeWithText("目录第1350集")
+        val before = compose.awaitStable(chapter)
+        compose.onNodeWithText("目录 1301–1400").assertExists()
+
+        // 进程内缓存尚在时，倒序也应能直接向前滚回已读过的第 15 页。
+        restoration.emulateSavedInstanceStateRestore()
+        assertEquals(before.top, compose.awaitStable(chapter).top, 1f)
+        list.performScrollToNode(hasText("目录第1500集"))
+        awaitChapter(1500)
+        list.performScrollToNode(hasText("目录第1350集"))
+        val beforeColdRestore = compose.awaitStable(chapter)
+
+        // 第 14 页已经落盘。清空进程缓存，验证恢复从锚点页读取磁盘而非重新遍历目录。
+        compose.runOnIdle { OnlineCache.clear(BookAlbumRef("kw", id).detailCacheKey) }
+        restoration.emulateSavedInstanceStateRestore()
+
+        val after = compose.awaitStable(chapter)
+        chapter.assertIsDisplayed()
+        compose.onNodeWithText("目录 1301–1400").assertExists()
+        compose.onNodeWithContentDescription("切换为正序").assertExists()
+        assertEquals(beforeColdRestore.top, after.top, 1f)
+        assertEquals(listOf(1, 15, 14), requests.toList())
+    }
+
+    @Test fun restoringAcrossACatalogPageBoundaryKeepsAllTheVisiblePositionsWithNoCache() {
+        val restoration = StateRestorationTester(compose)
+        show(total = 200, viewport = { PhoneViewport(390, 800, 1f, it) }, restoration = restoration, load = ::twoPageBook)
+        val chapters = showCatalogPageBoundary()
+        val before = compose.boundsInSameFrame(*chapters)
+        eraseTestCatalogCache()
+
+        restoration.emulateSavedInstanceStateRestore()
+
+        chapters.forEach { compose.awaitStable(it) }
+        val after = compose.boundsInSameFrame(*chapters)
+        before.zip(after).forEach { (old, restored) -> assertEquals(old.top, restored.top, 1f) }
+        assertEquals(listOf(1, 2, 1, 2), requests.toList())
+    }
+
+    @Test fun restoringAcrossABoundaryKeepsTheAnchorPageIfTheNeighborFails() {
+        val restoration = StateRestorationTester(compose)
+        val failNeighbor = AtomicBoolean()
+        show(total = 200, viewport = { PhoneViewport(390, 800, 1f, it) }, restoration = restoration) { number ->
+            if (number == 2 && failNeighbor.get()) error("相邻目录暂时不可用")
+            twoPageBook(number)
+        }
+        showCatalogPageBoundary()
+        eraseTestCatalogCache()
+        failNeighbor.set(true)
+
+        restoration.emulateSavedInstanceStateRestore()
+
+        awaitChapter(99)
+        compose.onNodeWithText("目录第101集").assertDoesNotExist()
+        assertEquals(listOf(1, 2, 1, 2), requests.toList())
+        val more = compose.onNodeWithText("上滑加载更多")
+        compose.awaitStable(more)
+        failNeighbor.set(false)
+        more.performClick()
+        val list = compose.onNodeWithTag("collection-song-list")
+        list.performScrollToNode(hasText("目录第101集"))
+        awaitChapter(101)
+        assertEquals(listOf(1, 2, 1, 2, 2), requests.toList())
+    }
+
+    @Test fun retryAfterAnUncachedRestoreFailureRequestsTheSavedAnchorPage() {
+        val restoration = StateRestorationTester(compose)
+        val failAnchor = AtomicBoolean()
+        show(total = 200, viewport = { PhoneViewport(390, 800, 1f, it) }, restoration = restoration) { number ->
+            if (number == 2 && failAnchor.get()) error("保存的目录暂时不可用")
+            twoPageBook(number)
+        }
+        showCatalogPageBoundary()
+        val list = compose.onNodeWithTag("collection-song-list")
+        list.performScrollToNode(hasText("目录第150集"))
+        val chapter = compose.onNodeWithText("目录第150集")
+        val before = compose.awaitStable(chapter)
+        eraseTestCatalogCache()
+        failAnchor.set(true)
+
+        restoration.emulateSavedInstanceStateRestore()
+
+        val retry = compose.onNodeWithText("点击重试")
+        compose.awaitStable(retry)
+        assertEquals(listOf(1, 2, 2), requests.toList())
+        failAnchor.set(false)
+        retry.performClick()
+
+        val after = compose.awaitStable(chapter)
+        assertEquals(before.top, after.top, 1f)
+        compose.onNodeWithText("目录 101–200").assertExists()
+        assertEquals(listOf(1, 2, 2, 2), requests.toList())
+    }
+
+    private fun twoPageBook(number: Int): KwBookApi.BookChapters = page(number).copy(
+        hasMore = number < 2,
+        metadata = KwBookApi.BookMetadata(total = 200),
+    )
+
+    private fun eraseTestCatalogCache() = runBlocking {
+        OnlineCache.clearDisk(testContext)
+    }
+
+    private fun showCatalogPageBoundary(): Array<SemanticsNodeInteraction> {
+        jump(100)
+        awaitChapter(100)
+        val list = compose.onNodeWithTag("collection-song-list")
+        list.performTouchInput { swipeUp() }
+        compose.waitUntil(5_000) { requests.contains(2) }
+        list.performScrollToNode(hasText("目录第101集"))
+        val chapters = (99..101).map { compose.onNodeWithText("目录第${it}集") }.toTypedArray()
+        // 索引 0、1 是竖屏详情页头，索引 100 对应第 99 集。
+        list.performScrollToIndex(100)
+        val zeroOffset = compose.awaitStable(chapters.first()).top
+        list.performSemanticsAction(SemanticsActions.ScrollBy) { scrollBy -> check(scrollBy(0f, 16f)) }
+        chapters.forEach { compose.awaitStable(it) }
+        assertTrue(compose.awaitStable(chapters.first()).top < zeroOffset)
+        return chapters
+    }
+
     @Test fun laterPageMetadataEnablesAccurateRangesWhenInitialTotalWasUnknown() {
         show(total = 0) { number ->
             page(number).let { if (number == 1) it.copy(metadata = KwBookApi.BookMetadata()) else it }
@@ -1127,6 +1338,48 @@ class BookCatalogNavigationTest {
     @Test fun openingBookWithSavedProgressLoadsTheResumePageDirectly() = checkResumePage(shrunk = false)
 
     @Test fun emptySavedPageBeyondNewEndFallsBackToFirstPage() = checkResumePage(shrunk = true)
+
+    @Test fun selectingTitleSearchMatchEndsThePreviousPullAndAllowsAnotherRefresh() {
+        val previousPull = MeloraSettings.pullToRefresh.value
+        val pendingRefresh = CompletableDeferred<KwBookApi.BookChapters>()
+        val firstPage = page(1).let { it.copy(hasMore = false, metadata = it.metadata.copy(total = 100)) }
+        MeloraSettings.pullToRefresh.value = true
+        try {
+            show(total = 100) {
+                when (requests.size) {
+                    1 -> firstPage
+                    2 -> pendingRefresh.await()
+                    else -> firstPage.copy(items = firstPage.items.map { song ->
+                        OnlineSong(JSONObject(song.raw.toString()).put("name", "再次刷新后${song.name}"))
+                    })
+                }
+            }
+            awaitChapter(1)
+            val list = compose.onNodeWithTag("collection-song-list")
+            fun pull() = list.performTouchInput {
+                swipeDown(startY = height * 0.25f, endY = height * 0.9f)
+            }
+            val refreshing = compose.onNodeWithContentDescription(testContext.getString(com.leyu.melora.R.string.refresh_busy))
+            pull()
+            compose.waitUntil(5_000) { requests.size == 2 }
+            compose.awaitStable(refreshing)
+
+            queryField().performTextReplacement("目录第1集")
+            compose.awaitStable(compose.onNodeWithText("找到 1 条"))
+            compose.onNode(hasText("目录第1集") and hasAnyAncestor(hasTestTag("book-chapter-search-results"))).performClick()
+            compose.waitUntil(5_000) { compose.onAllNodesWithTag("book-chapter-picker").fetchSemanticsNodes().isEmpty() }
+            awaitChapter(1)
+            list.performScrollToIndex(0)
+            refreshing.assertDoesNotExist()
+
+            pull()
+            compose.awaitStable(compose.onNodeWithText("再次刷新后目录第1集"))
+            assertEquals(listOf(1, 1, 1), requests.toList())
+        } finally {
+            pendingRefresh.complete(firstPage)
+            MeloraSettings.pullToRefresh.value = previousPull
+        }
+    }
 
     private fun checkResumePage(shrunk: Boolean) {
         val previousRemember = MeloraSettings.rememberProgress.value

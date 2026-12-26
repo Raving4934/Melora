@@ -78,9 +78,9 @@ internal object BookChapterCache {
         ) {
             fetch().also {
                 checkAvailable(album)
-                // 部分平台对缩短后的越界页返回成功的空列表。仅断点首次定位允许回退首页。
+                // 只有明确总数能证明空页越界。total=0 也可能只是接口省略了章节总数。
                 if (page > 1 && it.page == page && it.items.isEmpty() && !it.hasMore &&
-                    it.total in 0..((page - 1L) * BOOK_CATALOG_PAGE_SIZE)
+                    it.total in 1..((page - 1L) * BOOK_CATALOG_PAGE_SIZE)
                 ) throw KwBookPageUnavailableException()
                 check(it.items.isNotEmpty()) { "目录读取不完整，请重试" }
                 check(accepts(album, page, it)) { "章节目录不匹配，请重试" }

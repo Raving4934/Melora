@@ -84,6 +84,34 @@ class LeaderboardCachePolicyTest {
         assertTrue(restored.hasMore())
     }
 
+    @Test fun filteredPreviewStopsWhenTheServerRepeatsFullPagesWithoutTotals() = runBlocking {
+        val requests = mutableListOf<Int>()
+        val failure = runCatching {
+            loadBoardFirstPage(cacheContext(), PLATFORM, BOARD_ID) { number ->
+                requests += number
+                SongPage(emptyList(), total = 0, page = number, allPage = 0, rawCount = 30)
+            }
+        }.exceptionOrNull()
+        assertTrue(failure is IllegalStateException)
+        assertEquals(listOf(1, 2, 3, 4), requests)
+        assertNull(OnlineCache.peek<SongPage>(FULL_KEY))
+    }
+
+    @Test fun filteredPreviewRespectsTheReportedLastPageAndSharesItsPlayableSnapshot() = runBlocking {
+        val context = cacheContext()
+        val requests = mutableListOf<Int>()
+        val page = loadBoardFirstPage(context, PLATFORM, BOARD_ID) { number ->
+            requests += number
+            if (number < 5) SongPage(emptyList(), 121, number, 5, rawCount = 30)
+            else songPage("last", 1).copy(total = 121, page = number, allPage = 5)
+        }
+        assertEquals((1..5).toList(), requests)
+        assertEquals(121, page.receivedCount)
+        assertEquals(5, page.page)
+        assertEquals(false, page.hasMore())
+        assertSame(page, loadBoardFirstPage(context, PLATFORM, BOARD_ID) { error("应复用首批可播内容") })
+    }
+
     @Test fun staleDiskPageStaysVisibleWhenTheSourceReturnsEmpty() = runBlocking {
         val context = cacheContext()
         val old = songPage("old", 6)

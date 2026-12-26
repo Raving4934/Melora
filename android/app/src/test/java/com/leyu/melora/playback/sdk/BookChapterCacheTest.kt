@@ -192,6 +192,21 @@ class BookChapterCacheTest {
         assertNull(BookChapterCache.peek(album, 2))
     }
 
+    @Test fun emptyWindowOnlyFallsPastTheEndWhenTheTotalConfirmsIt() = runBlocking {
+        for (total in listOf(0, 100, 150)) {
+            val failure = runCatching {
+                BookChapterCache.load(context, album, page = 2) {
+                    chapters(page = 2, count = 0, hasMore = false, total = total)
+                }
+            }.exceptionOrNull()
+            if (total == 100) assertTrue(failure is KwBookPageUnavailableException)
+            else assertEquals("目录读取不完整，请重试", failure?.message)
+            assertNull(BookChapterCache.peek(album, 2))
+        }
+        val recovered = chapters(page = 2, count = 50, hasMore = false, total = 150)
+        assertSame(recovered, BookChapterCache.load(context, album, page = 2) { recovered })
+    }
+
     private fun chapters(
         page: Int,
         count: Int,
