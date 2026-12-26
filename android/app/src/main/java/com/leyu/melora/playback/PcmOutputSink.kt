@@ -74,13 +74,19 @@ internal class PcmOutputSink(
         failedDsd = null
     }
 
-    // 退出独占会使未提交的数据失去目标。曲末可能只剩排空回调，不再收到输入。
-    private fun discardClosedUsb() {
-        if (stream?.usb?.bridge?.isClosed == true) flush()
+    // 暂停、短写和曲末可能都没有下一块输入。撤销的直出流不能继续排空或恢复。
+    private fun discardInvalidUsb() {
+        val current = stream ?: return
+        val bridge = current.usb?.bridge ?: return
+        if (!bridge.isClosed && (!bridge.dsdMode.isDirect ||
+                evaluateDsdDecision(current.format, parameters, UsbExclusiveAudio.state.value) === activeDsdDecision)
+        ) return
+        releaseStream()
+        flush()
     }
 
     override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
-        discardClosedUsb()
+        discardInvalidUsb()
         if (!writing && !prepare(presentationTimeUs)) return false
         val current = checkNotNull(stream)
         if (current.usb?.failed == true) return false
@@ -300,6 +306,7 @@ internal class PcmOutputSink(
     }
 
     override fun play() {
+        discardInvalidUsb()
         playing = true
         stream?.output?.play()
     }
@@ -315,7 +322,7 @@ internal class PcmOutputSink(
     }
 
     override fun playToEndOfStream() {
-        discardClosedUsb()
+        discardInvalidUsb()
         if (drain(true)) stream?.stop()
     }
 
@@ -327,6 +334,7 @@ internal class PcmOutputSink(
     override fun isEnded(): Boolean {
         val usb = UsbExclusiveAudio.state.value
         if (usb.switching || usb.activeSession?.isClosing == true) return false
+        discardInvalidUsb()
         val ended = stream?.let { it.stopped && !it.pending } ?: true
         if (ended) route.clearPreference()
         return ended
@@ -352,6 +360,7 @@ internal class PcmOutputSink(
 
     override fun setPlaybackParameters(playbackParameters: PlaybackParameters) {
         parameters = playbackParameters
+        discardInvalidUsb()
         processors.onSpeedChangeRequested(parameters)
     }
 

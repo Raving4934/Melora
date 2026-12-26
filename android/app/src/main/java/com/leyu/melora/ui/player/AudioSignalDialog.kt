@@ -299,7 +299,7 @@ private fun UsbExclusiveLine(
                     UsbAction(stringResource(R.string.audio_dsd_output_choice, label, selected.layout)) { choosing = true }
                     if (choosing) DsdOutputDialog(label, modes, selected, onDismiss = { choosing = false }) { mode ->
                         choosing = false
-                        session.confirmDsd(bitRate, mode)
+                        UsbExclusiveAudio.selectDsd(session, signal.trackUid, bitRate, mode)
                     }
                 }
             }

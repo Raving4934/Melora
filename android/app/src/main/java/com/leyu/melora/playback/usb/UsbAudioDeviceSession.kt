@@ -20,7 +20,12 @@ internal class UsbAudioStream internal constructor(
         private set
     val frameBytes: Int get() = alt.channels * alt.subslotSize
 
-    fun abort() = synchronized(owner.stateLock) { isClosed = true }
+    fun abort() = synchronized(owner.stateLock) {
+        if (!isClosed) {
+            isClosed = true
+            NativeUsbAudio.nativeAbortStream(handle)
+        }
+    }
 
     @Synchronized
     fun start(): Boolean = !isClosed && NativeUsbAudio.nativeStartStream(handle)
@@ -110,9 +115,18 @@ internal class UsbAudioDeviceSession internal constructor(
 
     fun dsdCandidates(bitRate: Int) = descriptor.dsdCandidates(bitRate, clockRates, isHighSpeed)
 
-    fun confirmDsd(bitRate: Int, mode: DsdOutputMode) {
-        val carrier = if (mode.isDirect) dsdCandidates(bitRate).firstOrNull { it.mode == mode } ?: return else null
-        synchronized(stateLock) { if (!isClosing) dsdChoice.value = carrier }
+    /** 返回是否撤销了仍有可能携带旧数据的直出流。 */
+    fun confirmDsd(bitRate: Int, mode: DsdOutputMode): Boolean {
+        val carrier = if (mode.isDirect) dsdCandidates(bitRate).firstOrNull { it.mode == mode } ?: return false else null
+        synchronized(stateLock) {
+            if (isClosing) return false
+            val old = dsdChoice.value
+            if (old?.mode == carrier?.mode && old?.bitRate == carrier?.bitRate) return false
+            val direct = activeStream?.takeIf { it.dsdMode.isDirect && !it.isClosed }
+            direct?.abort()
+            dsdChoice.value = carrier
+            return direct != null
+        }
     }
 
     fun openDsdStream(carrier: DsdCarrier): UsbAudioStream? {

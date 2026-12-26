@@ -171,6 +171,7 @@ typedef struct {
     bool running;
     pthread_t io_thread;
     _Atomic UsbIoRequest io_request;
+    _Atomic bool aborted;
 
     _Atomic uint64_t frames_written;
     _Atomic uint64_t frames_played;
@@ -371,6 +372,8 @@ static bool submit_next(UsbAudioStream *st, UrbSlot *slot, bool feedback) {
             }
         }
     }
+    // A layout change can invalidate a filled packet, even during initial priming.
+    if (atomic_load(&st->aborted)) return false;
     if (urb_ioctl(st, USBDEVFS_SUBMITURB, slot->urb) < 0) {
         const int error = errno;
         atomic_fetch_add(&st->urb_errors, 1);
@@ -436,7 +439,7 @@ static void *io_thread_main(void *arg) {
 
     while (out_pending > 0) {
         UsbIoRequest request = atomic_load(&st->io_request);
-        if (request == IO_CANCEL) break;
+        if (request == IO_CANCEL || atomic_load(&st->aborted)) break;
         const int64_t now = now_ms();
         if (request == IO_DRAIN && !drain_deadline) drain_deadline = now + OUT_PROGRESS_TIMEOUT_MS;
         const int64_t until = drain_deadline ? drain_deadline : deadline;
@@ -489,7 +492,7 @@ static void *io_thread_main(void *arg) {
 }
 
 static bool start_locked(UsbAudioStream *st, useconds_t settle_time) {
-    if (atomic_load(&st->last_errno)) return false;
+    if (atomic_load(&st->last_errno) || atomic_load(&st->aborted)) return false;
     if (st->running) return true;
     if (usb_set_interface(st->fd, (uint32_t)st->as_iface, (uint32_t)st->alt_setting) < 0) {
         return fail_stream(st, errno, "SET_INTERFACE(alt)");
@@ -927,6 +930,16 @@ JNIEXPORT jboolean JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nati
     return started ? JNI_TRUE : JNI_FALSE;
 }
 
+// Never take state_lock here. A start or drain may be blocked while the
+// owner revokes a carrier. The normal close path still joins and reaps.
+JNIEXPORT void JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeAbortStream(
+    JNIEnv *env, jobject thiz, jlong handle) {
+    (void)env;
+    (void)thiz;
+    UsbAudioStream *st = (UsbAudioStream *)(intptr_t)handle;
+    if (st) atomic_store(&st->aborted, true);
+}
+
 JNIEXPORT void JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativePauseStream(
     JNIEnv *env, jobject thiz, jlong handle) {
     (void)env;
@@ -955,7 +968,7 @@ JNIEXPORT jint JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeWr
     (void)thiz;
     UsbAudioStream *st = (UsbAudioStream *)(intptr_t)handle;
     if (!st || !buffer || offset < 0 || length < 0) return -1;
-    if (atomic_load(&st->last_errno)) return -1;
+    if (atomic_load(&st->last_errno) || atomic_load(&st->aborted)) return -1;
     if (length == 0) return 0;
 
     jint align = st->dsd_mode != DSD_OUT_PCM_FALLBACK ? 2 : st->frame_bytes;

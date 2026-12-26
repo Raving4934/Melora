@@ -549,6 +549,27 @@ static void buffered_dsd_mute(DsdOutputMode mode, int subslot) {
     printf("DSD mode %d: valid silence and %zu completed frames across mute, unmute and EOS\n", mode, expected);
 }
 
+static void revoked_dsd(DsdOutputMode mode, int subslot) {
+    uint8_t data[4097 * 2];
+    memset(data, 0xa5, sizeof(data));
+    Buffer input = { .data = data, .length = sizeof(data) };
+    for (int playing = 0; playing <= 1; ++playing) {
+        const jlong handle = open_stream(HOLD_AFTER_DSD_CARRY, 192000, subslot, mode);
+        assert(write_stream(handle, &input, 0) == (int)sizeof(data));
+        if (playing) assert(USB_NATIVE(nativeStartStream)(NULL, NULL, handle));
+        USB_NATIVE(nativeAbortStream)(NULL, NULL, handle);
+        USB_NATIVE(nativeAbortStream)(NULL, NULL, handle);
+        USB_NATIVE(nativePauseStream)(NULL, NULL, handle);
+        USB_NATIVE(nativeSignalEndOfStream)(NULL, NULL, handle);
+        assert(usb.queued == 0 && (playing || usb.submits == 0));
+        assert(write_stream(handle, &input, 0) < 0);
+        assert(!USB_NATIVE(nativeStartStream)(NULL, NULL, handle));
+        assert(!atomic_load(&usb.stream->last_errno));
+        assert(USB_NATIVE(nativeCloseStream)(NULL, NULL, handle, JNI_FALSE));
+    }
+    printf("DSD mode %d: revoke before start and during playback sealed writes and reaped all requests\n", mode);
+}
+
 int main(void) {
     assert(!open_stream(CLOCK_MISMATCH, 48000, 2, DSD_OUT_PCM_FALLBACK));
     assert(!open_stream(CLOCK_UNKNOWN, 192000, 3, DSD_OUT_DOP_S24_3LE));
@@ -586,5 +607,9 @@ int main(void) {
     buffered_dsd_mute(DSD_OUT_DOP_S32_LE, 4);
     buffered_dsd_mute(DSD_OUT_NATIVE_U32_BE, 4);
     buffered_dsd_mute(DSD_OUT_NATIVE_U32_LE, 4);
+    revoked_dsd(DSD_OUT_DOP_S24_3LE, 3);
+    revoked_dsd(DSD_OUT_DOP_S32_LE, 4);
+    revoked_dsd(DSD_OUT_NATIVE_U32_BE, 4);
+    revoked_dsd(DSD_OUT_NATIVE_U32_LE, 4);
     return 0;
 }
