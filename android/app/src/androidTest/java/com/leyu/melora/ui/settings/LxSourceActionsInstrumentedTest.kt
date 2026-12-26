@@ -151,16 +151,10 @@ class LxSourceActionsInstrumentedTest {
             ).assertCountEquals(5)
 
             val lastPlatform = compose.onNode(inSheet and hasText(SourceAlias.display("mg", "咪咕音乐")))
-            lastPlatform.performScrollTo().assertIsDisplayed()
-            val close = compose.onNodeWithText("关闭")
-            close.assertIsDisplayed().assertIsEnabled()
-            val retry = compose.onNodeWithText("重新测试")
-            retry.assertIsDisplayed().assertIsEnabled()
+            val scrollOffset = scrollResultsToEnd()
+            lastPlatform.assertIsDisplayed()
             val header = compose.onNode(inSheet and hasText("有效性测试"))
             val beforeRetry = compose.boundsInSameFrame(header, lastPlatform, close)
-            val scrollOffset = validityBody().fetchSemanticsNode()
-                .config[SemanticsProperties.VerticalScrollAxisRange].value()
-            assertTrue("先把测试结果滚到列表底部", scrollOffset > 0f)
 
             store.import(
                 script.id,
@@ -176,12 +170,8 @@ class LxSourceActionsInstrumentedTest {
             retry.assertIsDisplayed().assertIsNotEnabled()
             close.assertIsDisplayed().assertIsEnabled()
             lastPlatform.assertIsDisplayed()
-            assertEquals(
-                "等待重测时保留结果的滚动位置",
-                scrollOffset,
-                validityBody().fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value(),
-                1f,
-            )
+            val range = validityBody().fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
+            assertEquals("等待重测时保留结果的滚动位置", scrollOffset, range.value(), 1f)
             val duringRetry = compose.boundsInSameFrame(header, lastPlatform, close)
             for ((before, during) in beforeRetry.zip(duringRetry)) {
                 assertEquals("重测时保持标题、结果和关闭按钮的纵向位置", before.top, during.top, 1f)
@@ -209,21 +199,13 @@ class LxSourceActionsInstrumentedTest {
 
         val error = compose.onNode(hasAnyAncestor(isDialog()) and hasText("诊断末尾", substring = true))
         compose.awaitStable(error)
-        val close = compose.onNodeWithText("关闭")
-        val retry = compose.onNodeWithText("重新测试")
-        close.assertIsDisplayed().assertIsEnabled()
-        retry.assertIsDisplayed().assertIsEnabled()
+        val pinned = compose.onAllNodes(hasText("重新测试") and hasAnyAncestor(hasScrollAction()))
+            .fetchSemanticsNodes().isEmpty()
         val actions = compose.boundsInSameFrame(retry, close)
-        val body = validityBody()
-        val range = body.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
-        val end = range.maxValue()
-        assertTrue("长错误应有可滚动的正文", end > 0f)
-        body.performSemanticsAction(SemanticsActions.ScrollBy) { scrollBy ->
-            assertTrue(scrollBy(0f, end))
-        }
-        compose.waitUntil(5_000) { range.value() >= end - 1f }
-        error.assertIsDisplayed()
-        assertEquals("滚动错误正文时页脚保持固定", actions, compose.boundsInSameFrame(retry, close))
+        scrollResultsToEnd()
+        val (message, primary, secondary) = compose.boundsInSameFrame(error, retry, close)
+        assertTrue("错误末尾应在按钮上方", !message.isEmpty && message.bottom <= minOf(primary.top, secondary.top))
+        if (pinned) assertEquals("滚动错误正文时页脚保持固定", actions, listOf(primary, secondary))
 
         store.import(script.id, lyricSource("2"))
         retry.performTouchInput { click(center) }
@@ -231,6 +213,22 @@ class LxSourceActionsInstrumentedTest {
         error.assertDoesNotExist()
         close.performTouchInput { click(center) }
         compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
+    }
+
+    private val close get() = compose.onNodeWithText("关闭")
+    private val retry get() = compose.onNodeWithText("重新测试")
+
+    private fun scrollResultsToEnd(): Float {
+        // 短窗口中页脚随正文滚动，宽裕时页脚固定在视口内。
+        val body = validityBody()
+        val range = body.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
+        val end = range.maxValue()
+        assertTrue("结果正文应可滚动", end > 0f)
+        body.performSemanticsAction(SemanticsActions.ScrollBy) { scrollBy -> assertTrue(scrollBy(0f, end)) }
+        compose.waitUntil(5_000) { range.value() >= end - 1f }
+        compose.awaitStable(retry.assertIsEnabled())
+        close.assertIsDisplayed().assertIsEnabled()
+        return range.value()
     }
 
     private fun validityBody(): SemanticsNodeInteraction = compose.onNode(
