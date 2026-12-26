@@ -332,7 +332,25 @@ static void set_int_array(JNIEnv *env, jintArray array, jsize start, jsize lengt
     memcpy((void *)array, values, (size_t)length * sizeof(*values));
 }
 
+static uint8_t recovered[MIN_RING_BYTES];
+static jsize recovered_size;
+
+static jbyteArray new_byte_array(JNIEnv *env, jsize length) {
+    (void)env;
+    assert(length > 0 && (size_t)length <= sizeof(recovered));
+    recovered_size = length;
+    return (jbyteArray)recovered;
+}
+
+static void set_bytes(JNIEnv *env, jbyteArray array, jsize start, jsize length, const jbyte *values) {
+    (void)env;
+    assert(start >= 0 && length > 0 && start + length <= recovered_size);
+    memcpy((uint8_t *)array + start, values, (size_t)length);
+}
+
 static const struct JNINativeInterface_ jni = {
+    .NewByteArray = new_byte_array,
+    .SetByteArrayRegion = set_bytes,
     .GetDirectBufferAddress = get_direct_data,
     .GetDirectBufferCapacity = get_direct_capacity,
     .GetArrayLength = get_array_length,
@@ -360,7 +378,7 @@ static jlong open_stream(Scenario scenario, int rate, int subslot, DsdOutputMode
 }
 
 static int write_stream(jlong handle, Buffer *input, int offset) {
-    return USB_NATIVE(nativeWrite)(&env, NULL, handle, (jobject)input, offset, (jint)input->length - offset);
+    return USB_NATIVE(nativeWrite)(&env, NULL, handle, (jobject)input, NULL, offset, (jint)input->length - offset);
 }
 
 static void wait_for_playout(uint64_t frames) {
@@ -609,6 +627,26 @@ static void revoked_dsd(DsdOutputMode mode, int subslot) {
     printf("DSD mode %d: revoke before start and during playback sealed writes and reaped all requests\n", mode);
 }
 
+// Only completed packets may be overwritten. Preserve the partially packed frame
+// as well as the unread ring suffix across a wrap and a direct layout change.
+static void recover_dsd_tail(DsdOutputMode mode, int subslot) {
+    const jlong handle = open_stream(RUN, 192000, subslot, mode);
+    uint8_t data[MIN_RING_BYTES * 2];
+    for (size_t i = 0; i < sizeof(data); i++) data[i] = sample_byte(i);
+    Buffer input = { .data = data, .length = sizeof(data) };
+    assert(write_stream(handle, &input, 0) == MIN_RING_BYTES);
+    const size_t ack = MIN_RING_BYTES / 2;
+    assert(uac_ring_read(&usb.stream->ring, recovered, ack + 10) == ack + 10);
+    assert(write_stream(handle, &input, MIN_RING_BYTES) == 0);
+    atomic_store(&usb.stream->frames_played, ack / (2 * dsd_packer_input_frames_per_out(mode)));
+    assert(write_stream(handle, &input, MIN_RING_BYTES) == (int)ack);
+    USB_NATIVE(nativeAbortStream)(NULL, NULL, handle);
+    assert(USB_NATIVE(nativeTakePendingDsd)(&env, NULL, handle) == (jbyteArray)recovered);
+    assert(recovered_size == MIN_RING_BYTES && memcmp(recovered, data + ack, MIN_RING_BYTES) == 0);
+    assert(USB_NATIVE(nativeCloseStream)(NULL, NULL, handle, JNI_FALSE));
+    printf("DSD mode %d: recovered %d pending raw bytes across wrap without replay\n", mode, recovered_size);
+}
+
 static void separate_terminal_clocks(void) {
     const uint8_t raw[] = {
         9, 4, 0, 0, 0, 1, 1, 0x20, 0,
@@ -765,6 +803,8 @@ int main(void) {
     buffered_dsd_mute(DSD_OUT_DOP_S32_LE, 4);
     buffered_dsd_mute(DSD_OUT_NATIVE_U32_BE, 4);
     buffered_dsd_mute(DSD_OUT_NATIVE_U32_LE, 4);
+    recover_dsd_tail(DSD_OUT_DOP_S24_3LE, 3);
+    recover_dsd_tail(DSD_OUT_NATIVE_U32_BE, 4);
     revoked_dsd(DSD_OUT_DOP_S24_3LE, 3);
     revoked_dsd(DSD_OUT_DOP_S32_LE, 4);
     revoked_dsd(DSD_OUT_NATIVE_U32_BE, 4);

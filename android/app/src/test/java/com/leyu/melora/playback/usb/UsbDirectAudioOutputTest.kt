@@ -38,6 +38,8 @@ class UsbDirectAudioOutputTest {
 
         override val isClosed: Boolean get() = closedFlag
 
+        override fun takePendingDsd(): ByteArray? = null
+
         override fun signalEndOfStream() {
             eosSignaled = true
         }
@@ -146,7 +148,7 @@ class UsbDirectAudioOutputTest {
     }
 
     @Test fun reportsFatalErrorsExactlyOnceEvenAfterTheLastWrite() {
-        for (phase in listOf("start", "pause", "flush", "eos", "missing")) {
+        for (phase in listOf("start", "pause", "flush", "handoff", "eos", "missing")) {
             val bridge = FakeBridge()
             var failures = 0
             val out = UsbDirectAudioOutput(bridge, 7, { failures++ }, nowMs = { 42L })
@@ -160,6 +162,7 @@ class UsbDirectAudioOutputTest {
                 when (phase) {
                     "pause" -> out.pause()
                     "flush" -> out.flush()
+                    "handoff" -> out.takePendingDsd()
                     else -> assertEquals(0L, out.positionUs)
                 }
             }

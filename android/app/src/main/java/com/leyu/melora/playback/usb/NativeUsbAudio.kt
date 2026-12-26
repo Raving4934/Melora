@@ -62,7 +62,8 @@ internal object NativeUsbAudio {
     external fun nativeAbortStream(handle: Long)
     external fun nativePauseStream(handle: Long)
     external fun nativeSetSoftwareGain(handle: Long, gainQ15: Int)
-    external fun nativeWrite(handle: Long, buffer: ByteBuffer, offset: Int, length: Int): Int
+    external fun nativeWrite(handle: Long, buffer: ByteBuffer, array: ByteArray?, offset: Int, length: Int): Int
+    external fun nativeTakePendingDsd(handle: Long): ByteArray?
     external fun nativeSignalEndOfStream(handle: Long)
     external fun nativeFlush(handle: Long)
     external fun nativeGetStats(handle: Long, out: LongArray): Boolean

@@ -274,10 +274,7 @@ internal object UsbExclusiveAudio {
     fun selectDsd(session: UsbAudioDeviceSession, uid: String, bitRate: Int, mode: DsdOutputMode) {
         val player = player ?: return
         if (state.value.activeSession !== session || player.currentMediaItem?.mediaId != uid) return
-        // 旧载波不能排空。让可定位的 DSD 音源从听到的位置重新提供被取消的尾帧。
-        if (session.confirmDsd(bitRate, mode) && player.isCurrentMediaItemSeekable) {
-            player.seekTo(player.currentPosition)
-        }
+        session.confirmDsd(bitRate, mode)
     }
 
     fun setUserVolume(fraction: Float, muted: Boolean = fraction <= 0f) {

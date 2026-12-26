@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 internal class UsbAudioStream internal constructor(
     private val owner: UsbAudioDeviceSession,
-    private val handle: Long,
+    private var handle: Long,
     val alt: UsbAudioAltSetting,
     val sampleRate: Int,
     val dsdMode: DsdOutputMode = DsdOutputMode.PCM_FALLBACK,
@@ -44,10 +44,16 @@ internal class UsbAudioStream internal constructor(
         if (isClosed) return -1
         if (!buffer.hasRemaining()) return 0
         val offset = buffer.position()
-        val wrote = NativeUsbAudio.nativeWrite(handle, buffer, offset, buffer.remaining())
+        val array = if (buffer.hasArray()) buffer.array() else null
+        val start = if (array == null) offset else buffer.arrayOffset() + offset
+        val wrote = NativeUsbAudio.nativeWrite(handle, buffer, array, start, buffer.remaining())
         if (wrote > 0) buffer.position(offset + wrote)
         return wrote
     }
+
+    // 取消载波只封住提交，仍可在物理释放前取回未完成的原始数据。
+    @Synchronized
+    fun takePendingDsd(): ByteArray? = if (owner.isClosing) null else NativeUsbAudio.nativeTakePendingDsd(handle)
 
     @Synchronized
     fun signalEndOfStream() {
@@ -74,6 +80,7 @@ internal class UsbAudioStream internal constructor(
             closeConnection()
             NativeUsbAudio.nativeCloseStream(handle, true)
         }
+        handle = 0L
     }
 }
 
@@ -114,17 +121,13 @@ internal class UsbAudioDeviceSession internal constructor(
 
     fun dsdCandidates(bitRate: Int) = descriptor.dsdCandidates(bitRate, isHighSpeed)
 
-    /** 返回是否撤销了仍有可能携带旧数据的直出流。 */
-    fun confirmDsd(bitRate: Int, mode: DsdOutputMode): Boolean {
-        val carrier = if (mode.isDirect) dsdCandidates(bitRate).firstOrNull { it.mode == mode } ?: return false else null
+    fun confirmDsd(bitRate: Int, mode: DsdOutputMode) {
+        val carrier = if (mode.isDirect) dsdCandidates(bitRate).firstOrNull { it.mode == mode } ?: return else null
         synchronized(stateLock) {
-            if (isClosing) return false
             val old = dsdChoice.value
-            if (old?.mode == carrier?.mode && old?.bitRate == carrier?.bitRate) return false
-            val direct = activeStream?.takeIf { it.dsdMode.isDirect && !it.isClosed }
-            direct?.abort()
+            if (isClosing || (old?.mode == carrier?.mode && old?.bitRate == carrier?.bitRate)) return
+            activeStream?.takeIf { it.dsdMode.isDirect }?.abort()
             dsdChoice.value = carrier
-            return direct != null
         }
     }
 

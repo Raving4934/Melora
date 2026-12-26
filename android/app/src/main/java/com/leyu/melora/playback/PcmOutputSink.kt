@@ -47,6 +47,7 @@ internal class PcmOutputSink(
     private var releasing: Stream? = null
     private var pipeline: AudioPipeline? = null
     private var activeDsdDecision: DsdModeDecision? = null
+    private val pendingDsd = ArrayDeque<DsdTail>()
     private var failedDsd: DsdCarrier? = null
     private var playing = false
     private var listener: AudioSink.Listener? = null
@@ -74,19 +75,33 @@ internal class PcmOutputSink(
         failedDsd = null
     }
 
-    // 暂停、短写和曲末可能都没有下一块输入。撤销的直出流不能继续排空或恢复。
-    private fun discardInvalidUsb() {
+    // 载波撤销时按已完成的 USB 帧交接。等待下一次 render 再开流，暂停期间不启动设备。
+    private fun retireInvalidUsb() {
         val current = stream ?: return
         val bridge = current.usb?.bridge ?: return
         if (!bridge.isClosed && (!bridge.dsdMode.isDirect ||
                 evaluateDsdDecision(current.format, parameters, UsbExclusiveAudio.state.value) === activeDsdDecision)
         ) return
+        current.takeDsdTail()?.let(pendingDsd::addFirst)
         releaseStream()
-        flush()
+        resetPipeline()
     }
 
-    override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
-        discardInvalidUsb()
+    private fun resumeDsd(): Boolean {
+        retireInvalidUsb()
+        while (pendingDsd.isNotEmpty()) {
+            val tail = pendingDsd.first()
+            if (!write(tail.bytes, tail.timeUs)) return false
+            pendingDsd.removeFirst()
+            newTrack = tail.request !== (pendingDsd.firstOrNull()?.request ?: config)
+        }
+        return true
+    }
+
+    override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean =
+        resumeDsd() && write(buffer, presentationTimeUs)
+
+    private fun write(buffer: ByteBuffer, presentationTimeUs: Long): Boolean {
         if (!writing && !prepare(presentationTimeUs)) return false
         val current = checkNotNull(stream)
         if (current.usb?.failed == true) return false
@@ -128,7 +143,7 @@ internal class PcmOutputSink(
     }
 
     private fun prepare(presentationTimeUs: Long): Boolean {
-        val request = checkNotNull(config)
+        val request = pendingDsd.firstOrNull()?.request ?: checkNotNull(config)
         val format = request.format
         val isDsd = format.sampleMimeType == MELORA_DSD_MIME_TYPE
         val speed = parameters
@@ -201,6 +216,7 @@ internal class PcmOutputSink(
         } else null
         if (directStream != null && targetDirectDsd != null) {
             activeDsdDecision = targetDirectDsd
+            directStream.dsdRequest = request
             directStream.mark(presentationTimeUs, speed.speed)
         } else {
             val fallbackDecision = if (targetDirectDsd != null) {
@@ -306,7 +322,7 @@ internal class PcmOutputSink(
     }
 
     override fun play() {
-        discardInvalidUsb()
+        retireInvalidUsb()
         playing = true
         stream?.output?.play()
     }
@@ -322,19 +338,20 @@ internal class PcmOutputSink(
     }
 
     override fun playToEndOfStream() {
-        discardInvalidUsb()
-        if (drain(true)) stream?.stop()
+        if (resumeDsd() && drain(true)) stream?.stop()
     }
 
-    override fun getCurrentPositionUs(sourceEnded: Boolean) = stream?.positionUs ?: AudioSink.CURRENT_POSITION_NOT_SET
+    override fun getCurrentPositionUs(sourceEnded: Boolean) =
+        stream?.positionUs ?: pendingDsd.firstOrNull()?.timeUs ?: AudioSink.CURRENT_POSITION_NOT_SET
     override fun getAudioTrackBufferSizeUs() = stream?.output?.let {
         Util.sampleCountToDurationUs(it.bufferSizeInFrames, it.sampleRate)
     } ?: C.TIME_UNSET
-    override fun hasPendingData() = stream?.pending == true
+    override fun hasPendingData() = pendingDsd.isNotEmpty() || stream?.pending == true
     override fun isEnded(): Boolean {
         val usb = UsbExclusiveAudio.state.value
         if (usb.switching || usb.activeSession?.isClosing == true) return false
-        discardInvalidUsb()
+        retireInvalidUsb()
+        if (pendingDsd.isNotEmpty()) return false
         val ended = stream?.let { it.stopped && !it.pending } ?: true
         if (ended) route.clearPreference()
         return ended
@@ -360,7 +377,7 @@ internal class PcmOutputSink(
 
     override fun setPlaybackParameters(playbackParameters: PlaybackParameters) {
         parameters = playbackParameters
-        discardInvalidUsb()
+        retireInvalidUsb()
         processors.onSpeedChangeRequested(parameters)
     }
 
@@ -378,6 +395,11 @@ internal class PcmOutputSink(
     }
 
     override fun flush() {
+        pendingDsd.clear()
+        resetPipeline()
+    }
+
+    private fun resetPipeline() {
         processors.onDiscontinuity()
         pipeline?.reset()
         pipeline = null
@@ -427,6 +449,7 @@ internal class PcmOutputSink(
     override fun disableTunneling() = Unit
     override fun setAuxEffectInfo(auxEffectInfo: AuxEffectInfo) = Unit
 
+    private data class DsdTail(val request: AudioSink.AudioSinkConfig, val timeUs: Long, val bytes: ByteBuffer)
     private data class Point(val startUs: Long, val mediaUs: Long, val speed: Float)
 
     private inner class Stream(
@@ -470,6 +493,7 @@ internal class PcmOutputSink(
         else Util.getPcmFrameSize(format.pcmEncoding, format.channelCount)
         private val points = ArrayDeque<Point>()
         private var written = 0L
+        var dsdRequest: AudioSink.AudioSinkConfig? = null
         var stopped = false
             private set
         var timeUs = 0L
@@ -479,8 +503,16 @@ internal class PcmOutputSink(
             val head = output.positionUs
             return usb?.failed == true || head < durationUs
         }
-        val positionUs: Long get() {
-            val head = minOf(output.positionUs, durationUs)
+        val positionUs: Long get() = mediaTime(minOf(output.positionUs, durationUs))
+
+        fun takeDsdTail(): DsdTail? {
+            val request = dsdRequest ?: return null
+            val bytes = usb?.takePendingDsd() ?: return null
+            val played = (written - bytes.size) / frameSize
+            return DsdTail(request, mediaTime(Util.sampleCountToDurationUs(played, format.sampleRate)), ByteBuffer.wrap(bytes))
+        }
+
+        private fun mediaTime(head: Long): Long {
             while (points.size > 1 && points[1].startUs <= head) points.removeFirst()
             val point = points.firstOrNull() ?: return AudioSink.CURRENT_POSITION_NOT_SET
             return point.mediaUs + ((head - point.startUs) * point.speed.toDouble()).toLong()

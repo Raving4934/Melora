@@ -961,8 +961,40 @@ JNIEXPORT void JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeSe
     atomic_store_explicit(&st->sw_gain_q15, clamped, memory_order_release);
 }
 
+// The packer consumes raw bytes before the USB transfer completes. Keep that
+// part of the ring reserved until the endpoint acknowledges its carrier frames.
+static size_t pending_dsd_bytes(const UsbAudioStream *st) {
+    const uint64_t played = atomic_load(&st->frames_played) * dsd_packer_input_frames_per_out(st->dsd_mode) * 2u;
+    const uint64_t written = atomic_load(&st->dsd_bytes_written);
+    return written > played ? (size_t)(written - played) : 0; // EOS can pad a partial frame.
+}
+
+JNIEXPORT jbyteArray JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeTakePendingDsd(
+    JNIEnv *env, jobject thiz, jlong handle) {
+    (void)thiz;
+    UsbAudioStream *st = (UsbAudioStream *)(intptr_t)handle;
+    if (!st || st->dsd_mode == DSD_OUT_PCM_FALLBACK) return NULL;
+    // Serialized with writes and close by UsbAudioStream. Finish only in-flight
+    // requests, or join the already aborted thread after a layout change.
+    pthread_mutex_lock(&st->state_lock);
+    stop_locked(st, IO_DRAIN);
+    atomic_store(&st->aborted, true);
+    pthread_mutex_unlock(&st->state_lock);
+    const size_t bytes = pending_dsd_bytes(st);
+    if (!bytes || atomic_load(&st->last_errno)) return NULL;
+    const size_t start = (atomic_load(&st->ring.write_pos) - bytes) & st->ring.mask;
+    const size_t first = bytes < st->ring.capacity - start ? bytes : st->ring.capacity - start;
+    jbyteArray tail = (*env)->NewByteArray(env, (jsize)bytes);
+    if (!tail) return NULL;
+    (*env)->SetByteArrayRegion(env, tail, 0, (jsize)first, (const jbyte *)st->ring.data + start);
+    if (first < bytes) {
+        (*env)->SetByteArrayRegion(env, tail, (jsize)first, (jsize)(bytes - first), (const jbyte *)st->ring.data);
+    }
+    return tail;
+}
+
 JNIEXPORT jint JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeWrite(
-    JNIEnv *env, jobject thiz, jlong handle, jobject buffer, jint offset, jint length) {
+    JNIEnv *env, jobject thiz, jlong handle, jobject buffer, jbyteArray array, jint offset, jint length) {
     (void)thiz;
     UsbAudioStream *st = (UsbAudioStream *)(intptr_t)handle;
     if (!st || !buffer || offset < 0 || length < 0) return -1;
@@ -972,41 +1004,23 @@ JNIEXPORT jint JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeWr
     jint align = st->dsd_mode != DSD_OUT_PCM_FALLBACK ? 2 : st->frame_bytes;
     jint aligned = (length / align) * align;
     if (aligned == 0) return 0;
-    size_t free_bytes = uac_ring_free_space(&st->ring);
+    size_t free_bytes = st->dsd_mode == DSD_OUT_PCM_FALLBACK
+        ? uac_ring_free_space(&st->ring) : st->ring.capacity - pending_dsd_bytes(st);
     size_t max_write = (free_bytes / (size_t)align) * (size_t)align;
     if (max_write == 0) return 0;
     if ((size_t)aligned > max_write) aligned = (jint)max_write;
 
-    uint8_t *direct = (uint8_t *)(*env)->GetDirectBufferAddress(env, buffer);
-    size_t wrote = 0;
-    if (direct) {
-        jlong cap = (*env)->GetDirectBufferCapacity(env, buffer);
-        if (cap < 0 || (jlong)offset + aligned > cap) return -1;
-        wrote = uac_ring_write(&st->ring, direct + offset, (size_t)aligned);
+    size_t wrote;
+    if (array) {
+        if ((jlong)offset + aligned > (*env)->GetArrayLength(env, array)) return -1;
+        jbyte *ptr = (*env)->GetByteArrayElements(env, array, NULL);
+        if (!ptr) return -1;
+        wrote = uac_ring_write(&st->ring, (const uint8_t *)ptr + offset, (size_t)aligned);
+        (*env)->ReleaseByteArrayElements(env, array, ptr, JNI_ABORT);
     } else {
-        jclass cls = (*env)->GetObjectClass(env, buffer);
-        jmethodID has_arr = (*env)->GetMethodID(env, cls, "hasArray", "()Z");
-        jmethodID get_arr = (*env)->GetMethodID(env, cls, "array", "()[B");
-        jmethodID arr_off = (*env)->GetMethodID(env, cls, "arrayOffset", "()I");
-        if (!has_arr || !get_arr || !arr_off || !(*env)->CallBooleanMethod(env, buffer, has_arr)) {
-            (*env)->DeleteLocalRef(env, cls);
-            return -1;
-        }
-        jbyteArray arr = (jbyteArray)(*env)->CallObjectMethod(env, buffer, get_arr);
-        jint base = (*env)->CallIntMethod(env, buffer, arr_off);
-        (*env)->DeleteLocalRef(env, cls);
-        if (!arr) return -1;
-        jsize arr_len = (*env)->GetArrayLength(env, arr);
-        if (base + offset < 0 || base + offset + aligned > arr_len) {
-            (*env)->DeleteLocalRef(env, arr);
-            return -1;
-        }
-        jbyte *ptr = (*env)->GetByteArrayElements(env, arr, NULL);
-        if (ptr) {
-            wrote = uac_ring_write(&st->ring, (const uint8_t *)(ptr + base + offset), (size_t)aligned);
-            (*env)->ReleaseByteArrayElements(env, arr, ptr, JNI_ABORT);
-        }
-        (*env)->DeleteLocalRef(env, arr);
+        uint8_t *direct = (*env)->GetDirectBufferAddress(env, buffer);
+        if (!direct || (jlong)offset + aligned > (*env)->GetDirectBufferCapacity(env, buffer)) return -1;
+        wrote = uac_ring_write(&st->ring, direct + offset, (size_t)aligned);
     }
     if (wrote > 0) {
         if (st->dsd_mode != DSD_OUT_PCM_FALLBACK) {

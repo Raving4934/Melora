@@ -26,6 +26,7 @@ internal interface UsbStreamBridge : Closeable {
     fun start(): Boolean
     fun pause()
     fun write(buffer: ByteBuffer): Int
+    fun takePendingDsd(): ByteArray?
     fun signalEndOfStream() = Unit
     fun flush()
     fun stats(): UsbStreamStats?
@@ -52,6 +53,7 @@ internal class RealUsbStreamBridge(
     override fun start(): Boolean = stream.start()
     override fun pause() = stream.pause()
     override fun write(buffer: ByteBuffer): Int = stream.write(buffer)
+    override fun takePendingDsd() = stream.takePendingDsd()
     override fun signalEndOfStream() = stream.signalEndOfStream()
     override fun flush() = stream.flush()
     override fun stats(): UsbStreamStats? = stream.stats()
@@ -135,6 +137,12 @@ internal class UsbDirectAudioOutput(
         if (released || failed) return
         bridge.pause()
         currentStats()
+    }
+
+    fun takePendingDsd(): ByteArray? {
+        val bytes = bridge.takePendingDsd()
+        if (bytes == null) currentStats() // 排空超时仍走设备故障处理。
+        return bytes
     }
 
     override fun stop() {
